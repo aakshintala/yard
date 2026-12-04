@@ -279,8 +279,9 @@ fn list(tickets: &[TicketId]) -> String {
 pub struct Store {
     conn: Connection,
     clock: Arc<dyn Clock>,
-    /// A job end waiting for the next write fenced by its ticket's claim.
-    ending: std::cell::RefCell<Option<runs::JobEnd>>,
+    /// A job end, and events, waiting for the next write fenced by its
+    /// ticket's claim.
+    ending: std::cell::RefCell<runs::Pending>,
     /// Who takes each park: from config in `yardd` and the CLI.
     routing: ParkRouting,
     /// Each repo's `environment_hints`, added to the park of its tickets.

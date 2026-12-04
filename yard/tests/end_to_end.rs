@@ -8788,6 +8788,137 @@ fn a_failed_wip_save_is_recorded_and_the_ticket_goes_on() {
     );
 }
 
+/// A world whose record is a file, so a second connection can add a trigger.
+fn file_world(name: &str) -> (World, rusqlite::Connection) {
+    let dir = passes_dir(name);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("yard.db");
+    let clock = Arc::new(FakeClock::new(Timestamp(1_000)));
+    let world = World {
+        passes: dir,
+        store: Store::open(&path, clock.clone()).unwrap(),
+        clock,
+        github: FakeGitHub::new(),
+        jobs: FakeJobRunner::new(),
+        git: FakeGit::new(),
+    };
+    (world, rusqlite::Connection::open(&path).unwrap())
+}
+
+/// contracts.md, Conductor rule 11: a fix job's end and its `fix.done` are one
+/// write, the wip save's record included. When `fix.done` cannot be written,
+/// the job stays unfinished and the next pass adopts it: no second fix job.
+#[test]
+fn a_fix_whose_done_write_fails_is_adopted_not_started_again() {
+    let (world, other) = file_world("wip-atomic");
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let review = JobOutput::Review {
+        findings: vec![(
+            "src/widget.rs:9: a fifth item is dropped".to_string(),
+            Cause::Implementation,
+        )],
+    };
+    world
+        .jobs
+        .script(JobKind::Review, JobState::Succeeded, review);
+    other
+        .execute_batch(
+            "CREATE TRIGGER stop BEFORE INSERT ON events WHEN NEW.name = 'fix.done'
+             BEGIN SELECT RAISE(ABORT, 'stopped'); END;",
+        )
+        .unwrap();
+    let error = world.conductor("lane-a").run(ticket).unwrap_err();
+    assert!(error.to_string().contains("stopped"), "{error}");
+    let fix = world
+        .store
+        .jobs(ticket)
+        .unwrap()
+        .into_iter()
+        .find(|job| job.kind == JobKind::Fix)
+        .unwrap();
+    assert_eq!(fix.state, None, "the fix's end went in without fix.done");
+    let saved_for_fix = |name: &str| {
+        let events = world.store.events(ticket).unwrap();
+        events
+            .iter()
+            .filter(|e| e.name == name && e.payload["after_job"].as_i64() == Some(fix.id.0))
+            .count()
+    };
+    assert_eq!(saved_for_fix("wip.saved"), 0);
+
+    other.execute_batch("DROP TRIGGER stop;").unwrap();
+    assert_eq!(drive(&world, ticket), Outcome::Done);
+    assert_eq!(jobs_of(&world, JobKind::Fix).len(), 1);
+    assert_eq!(saved_for_fix("wip.saved"), 1);
+}
+
+/// A build or fix that succeeded but whose commit fails is still saved: its
+/// dirty worktree goes to the wip ref and the record says so, and the job
+/// stays unfinished for the next pass to commit.
+#[test]
+fn a_commit_that_fails_after_a_build_still_saves_the_work() {
+    let (world, _other) = file_world("wip-commit");
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    world.git.fail_next_commit();
+    let error = world.conductor("lane-a").run(ticket).unwrap_err();
+    assert!(error.to_string().contains("pre-commit hook"), "{error}");
+    let build = (world.store.jobs(ticket).unwrap().into_iter())
+        .find(|job| job.kind == JobKind::Build)
+        .unwrap();
+    let events = world.store.events(ticket).unwrap();
+    let saved: Vec<_> = events
+        .iter()
+        .filter(|e| e.name == "wip.saved" && e.payload["after_job"] == build.id.0)
+        .collect();
+    assert_eq!(saved.len(), 1, "{events:?}");
+    assert_eq!(build.state, None);
+}
+
+/// parks.md section 2: a blocked merge repair parks to switchyard, and the
+/// plain unpark merges main again and sends a new job, not the failed one.
+#[test]
+fn a_blocked_merge_repair_gets_a_new_job_after_the_unpark() {
+    use yard::ports::job_runner::{Blocked, BlockedKind};
+    for (kind, reason) in [
+        (BlockedKind::Environment, ParkReason::Environment),
+        (BlockedKind::Denied, ParkReason::Denied),
+    ] {
+        let world = World::new();
+        let ticket = ci_failed_after_main_moved(&world);
+        conflict_against(&world, 1);
+        let blocked = Blocked {
+            kind,
+            text: "stopped by the host".to_string(),
+            command: None,
+            cwd: None,
+            refused: None,
+            reading: None,
+        };
+        world
+            .jobs
+            .script(JobKind::Fix, JobState::Failed, JobOutput::Blocked(blocked));
+        let Outcome::Park(report) = world.run(ticket).outcome else {
+            panic!("expected a park");
+        };
+        assert_eq!(report.reason, reason);
+        assert!(!world.git.merging());
+        assert_eq!(jobs_of(&world, JobKind::Fix).len(), 1);
+
+        world.append(
+            ticket,
+            &Event::Unparked {
+                by: "switchyard".to_string(),
+                ruling: None,
+            },
+        );
+        conflict_against(&world, 1);
+        let report = world.run(ticket);
+        assert!(!matches!(report.outcome, Outcome::Park(_)), "{report:?}");
+        assert_eq!(jobs_of(&world, JobKind::Fix).len(), 2);
+        assert_eq!(times(&world, ticket, "merge.repaired"), 1);
+    }
+}
+
 /// The fake job runner, with `pick` running `before` first: it runs after
 /// the pass built the job's brief and before the job's start is recorded.
 struct EditAtPick<'a> {

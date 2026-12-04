@@ -584,7 +584,14 @@ impl Facts {
                             .is_some_and(|failure| report.logs.contains(&failure.log));
                     last_park = Some(report.reason);
                     close_parked = facts.close_reason.is_some();
-                    if report.reason == ParkReason::MergeConflict {
+                    // So is one a blocked job ended: the repair's worktree
+                    // is put back, and the unpark starts it anew.
+                    let ends_repair = [
+                        ParkReason::MergeConflict,
+                        ParkReason::Environment,
+                        ParkReason::Denied,
+                    ];
+                    if ends_repair.contains(&report.reason) {
                         facts.merge_repair = None;
                     }
                 }

@@ -133,6 +133,11 @@ pub fn wip_ref(branch: &str) -> String {
 /// as uncommitted changes.
 pub const WIP_SUBJECT: &str = "yard: uncommitted work at the end of a job";
 
+/// A trailer line of that commit's message. The subject alone does not tell
+/// a saved commit from an ordinary one that happens to carry it: a commit is
+/// a save only with this line too, and exactly one parent.
+pub const WIP_TRAILER: &str = "Yard-Wip: saved";
+
 pub trait Git {
     /// Create the ticket's worktree and branch, or return the ones that exist.
     fn worktree(&self, repo: &str, ticket: TicketId) -> Result<Worktree, PortError>;

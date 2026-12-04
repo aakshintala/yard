@@ -21,6 +21,7 @@ pub struct FakeGit {
     saved: RefCell<Vec<CommitSha>>,
     /// The next `save_wip` fails, as a push the remote refuses.
     fail_wip: Cell<bool>,
+    fail_commit: Cell<bool>,
     merge_main: RefCell<MergeMain>,
     /// Each merge of main, with the commit it merged onto.
     main_merges: RefCell<HashMap<CommitSha, CommitSha>>,
@@ -113,6 +114,7 @@ impl FakeGit {
             pushed: RefCell::new(Vec::new()),
             saved: RefCell::new(Vec::new()),
             fail_wip: Cell::new(false),
+            fail_commit: Cell::new(false),
             merge_main: RefCell::new(MergeMain::UpToDate),
             main_merges: RefCell::new(HashMap::new()),
             removed: RefCell::new(Vec::new()),
@@ -157,6 +159,11 @@ impl FakeGit {
     /// Make the next `save_wip` fail.
     pub fn fail_next_wip_save(&self) {
         self.fail_wip.set(true);
+    }
+
+    /// Make the next `commit` fail, as a hook that refuses it.
+    pub fn fail_next_commit(&self) {
+        self.fail_commit.set(true);
     }
 
     /// What `state` names as uncommitted from now on.
@@ -517,6 +524,12 @@ impl Git for FakeGit {
     }
 
     fn commit(&self, _worktree: &Worktree, _message: &str) -> Result<CommitSha, PortError> {
+        if self.fail_commit.replace(false) {
+            return Err(PortError::Failed {
+                port: "git",
+                message: "the pre-commit hook refused the commit".to_string(),
+            });
+        }
         // Where `changed` would now say false, there is nothing to commit, as
         // live git's `nothing to commit` says. This does not consume the
         // count `changed` reads.

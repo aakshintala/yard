@@ -143,12 +143,7 @@ fn patterns(inner: &[(usize, &str)], n: usize, top: usize) -> Option<Vec<String>
     let rest = value(inner[n].1);
     if let Some(flow) = rest.strip_prefix('[') {
         let flow = flow.strip_suffix(']')?;
-        return Some(
-            flow.split(',')
-                .map(unquote)
-                .filter(|p| !p.is_empty())
-                .collect(),
-        );
+        return split_flow(flow);
     }
     if !rest.is_empty() {
         return None;
@@ -161,6 +156,36 @@ fn patterns(inner: &[(usize, &str)], n: usize, top: usize) -> Option<Vec<String>
         }
     }
     Some(found)
+}
+
+/// The items of a flow list's text between its brackets: split at commas
+/// outside quotes. `None` for a quote left open.
+fn split_flow(flow: &str) -> Option<Vec<String>> {
+    let mut items = Vec::new();
+    let mut item = String::new();
+    let mut quote = None;
+    for c in flow.chars() {
+        match (c, quote) {
+            ('\'' | '"', None) => quote = Some(c),
+            (c, Some(open)) if c == open => quote = None,
+            (',', None) => items.push(std::mem::take(&mut item)),
+            _ => {}
+        }
+        if !(quote.is_none() && c == ',') {
+            item.push(c);
+        }
+    }
+    if quote.is_some() {
+        return None;
+    }
+    items.push(item);
+    Some(
+        items
+            .iter()
+            .map(|item| unquote(item))
+            .filter(|p| !p.is_empty())
+            .collect(),
+    )
 }
 
 /// A line without its comment and trailing space. A `#` inside quotes is
@@ -273,6 +298,16 @@ mod tests {
         assert_eq!(verdict("nothing: here\n", &changed), Verdict::May);
         let unsure = "on:\n  push:\n    paths: ['src/[ab]*']\n";
         assert_eq!(verdict(unsure, &changed), Verdict::May);
+    }
+
+    #[test]
+    fn a_comma_inside_a_quoted_flow_pattern_is_part_of_it() {
+        let text = "on:\n  push:\n    paths: ['src/a,b/**']\n";
+        assert_eq!(verdict(text, &paths(&["src/a,b/file.rs"])), Verdict::May);
+        assert_eq!(verdict(text, &paths(&["src/a/file.rs"])), Verdict::Ignored);
+        // An open quote is not understood: the workflow may run.
+        let broken = "on:\n  push:\n    paths: ['src/a,b/**, docs]\n";
+        assert_eq!(verdict(broken, &paths(&["x"])), Verdict::May);
     }
 
     #[test]

@@ -730,31 +730,75 @@ impl Conductor<'_> {
 
     /// Save the worktree to `refs/yard/wip/<branch>` after a job and record
     /// `wip.saved` or `wip.failed` (parks.md section 3). A failed save fails
-    /// no job: only a lost claim ends the pass.
+    /// no job: only a lost claim ends the pass. The record goes in with the
+    /// write that records the job's outcome and its end, in one transaction
+    /// (contracts.md, Conductor rule 11): a pass that dies, or a write that
+    /// fails, between the job's end and its outcome leaves the job
+    /// unfinished for the next pass to adopt.
     fn save_wip(&self, ticket: TicketId, job: JobId) -> Result<(), ConductorError> {
-        let worktree = Facts::fold(&self.events(ticket)?).worktree;
-        let (name, payload) = match worktree.map(|worktree| self.git.save_wip(&worktree)) {
-            Some(Ok(commit)) => (
-                WIP_SAVED,
-                serde_json::json!({"commit": commit.0, "after_job": job.0}),
-            ),
-            Some(Err(error)) => {
-                let error = error.to_string();
-                (
-                    WIP_FAILED,
-                    serde_json::json!({"error": error, "after_job": job.0}),
-                )
-            }
-            None => {
-                let error = "the ticket has no worktree recorded";
-                (
-                    WIP_FAILED,
-                    serde_json::json!({"error": error, "after_job": job.0}),
-                )
-            }
-        };
+        let (name, payload) = self.wip_event(ticket, job)?;
+        self.store.append_with_next_write(ticket, name, &payload);
+        Ok(())
+    }
+
+    /// [`Conductor::save_wip`] for a pass that is ending in an error: the job
+    /// stays unfinished, so the record is written at once and no job end goes
+    /// with it.
+    fn save_wip_now(&self, ticket: TicketId, job: JobId) -> Result<(), ConductorError> {
+        self.store.forget_job_end();
+        let (name, payload) = self.wip_event(ticket, job)?;
         self.store.append_held(self.held(ticket), name, &payload)?;
         Ok(())
+    }
+
+    /// Commit what a job that succeeded left in its worktree. A commit that
+    /// fails (a hook refuses it, the disk is full) still saves the dirty
+    /// worktree, so the work is on another host's reach, and then fails the
+    /// pass: the job stays unfinished and the next pass commits again.
+    fn commit_job_work(
+        &self,
+        ticket: TicketId,
+        job: JobId,
+        worktree: &Worktree,
+        message: &str,
+    ) -> Result<CommitSha, Halt> {
+        match self.git.commit(worktree, message) {
+            Ok(commit) => Ok(commit),
+            Err(error) => {
+                self.save_wip_now(ticket, job)?;
+                Err(error.into())
+            }
+        }
+    }
+
+    fn wip_event(
+        &self,
+        ticket: TicketId,
+        job: JobId,
+    ) -> Result<(&'static str, serde_json::Value), ConductorError> {
+        let worktree = Facts::fold(&self.events(ticket)?).worktree;
+        Ok(
+            match worktree.map(|worktree| self.git.save_wip(&worktree)) {
+                Some(Ok(commit)) => (
+                    WIP_SAVED,
+                    serde_json::json!({"commit": commit.0, "after_job": job.0}),
+                ),
+                Some(Err(error)) => {
+                    let error = error.to_string();
+                    (
+                        WIP_FAILED,
+                        serde_json::json!({"error": error, "after_job": job.0}),
+                    )
+                }
+                None => {
+                    let error = "the ticket has no worktree recorded";
+                    (
+                        WIP_FAILED,
+                        serde_json::json!({"error": error, "after_job": job.0}),
+                    )
+                }
+            },
+        )
     }
 
     fn held(&self, ticket: TicketId) -> Held<'_> {
@@ -1074,7 +1118,7 @@ impl Conductor<'_> {
                 let commit = match self.git.changed(worktree)? {
                     true => {
                         let message = format!("{}: {}", ticket.id, ticket.title);
-                        self.git.commit(worktree, &message)?
+                        self.commit_job_work(ticket.id, job, worktree, &message)?
                     }
                     false if !self.git.ahead_of_main(worktree)? => {
                         self.save_wip(ticket.id, job)?;
@@ -1461,7 +1505,7 @@ impl Conductor<'_> {
                 let commit = match self.git.changed(worktree)? {
                     true => {
                         let message = format!("{}: fix review findings, round {round}", ticket.id);
-                        self.git.commit(worktree, &message)?
+                        self.commit_job_work(ticket.id, job, worktree, &message)?
                     }
                     false => self.git.current_head(worktree)?,
                 };
@@ -2040,7 +2084,7 @@ impl Conductor<'_> {
         let commit = match self.git.changed(worktree)? {
             true => {
                 let message = format!("{}: repair the local check", ticket.id);
-                self.git.commit(worktree, &message)?
+                self.commit_job_work(ticket.id, job, worktree, &message)?
             }
             false => self.git.current_head(worktree)?,
         };
@@ -2127,8 +2171,24 @@ impl Conductor<'_> {
                     merge_review: None,
                 };
                 let (job, state, result) = loop {
-                    let (job, state, result, retried) =
-                        self.run_job(Step::MergeMain, run, &spec, Some(main), true)?;
+                    let ran = self.run_job(Step::MergeMain, run, &spec, Some(main), true);
+                    let (job, state, result, retried) = match ran {
+                        // A job the host or a guard stopped judged nothing
+                        // about the merge: the worktree goes back to the head
+                        // before and the park ends this repair, so the unpark
+                        // merges main again and sends a new job (parks.md
+                        // section 2).
+                        Err(Halt::Park(report))
+                            if matches!(
+                                report.reason,
+                                ParkReason::Environment | ParkReason::Denied
+                            ) =>
+                        {
+                            self.git.reset(worktree, head)?;
+                            return Err(Halt::Park(report));
+                        }
+                        ran => ran?,
+                    };
                     if !retried {
                         break (job, state, result);
                     }

@@ -14,8 +14,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use super::{
-    Git, MergeMain, MergeTree, Remerged, Resolution, Undone, WIP_SUBJECT, Worktree, WorktreeState,
-    closed_ref, wip_ref,
+    Git, MergeMain, MergeTree, Remerged, Resolution, Undone, WIP_SUBJECT, WIP_TRAILER, Worktree,
+    WorktreeState, closed_ref, wip_ref,
 };
 use crate::ports::PortError;
 use crate::types::{CommitSha, TicketId};
@@ -474,8 +474,14 @@ impl LiveGit {
                 return Ok(None);
             }
         }
-        let subject = self.git(clone, &["log", "-1", "--format=%s", &commit])?;
-        Ok(Some(match subject == WIP_SUBJECT {
+        // A save, not an ordinary commit that shares its subject: the
+        // trailer `save_wip` writes and a single parent too.
+        let message = self.git(clone, &["log", "-1", "--format=%B", &commit])?;
+        let parents = self.git(clone, &["log", "-1", "--format=%P", &commit])?;
+        let saved = message.lines().next() == Some(WIP_SUBJECT)
+            && message.lines().any(|line| line == WIP_TRAILER)
+            && parents.split_whitespace().count() == 1;
+        Ok(Some(match saved {
             true => (format!("{commit}^"), Some(commit)),
             false => (commit, None),
         }))
@@ -1253,7 +1259,8 @@ impl Git for LiveGit {
                     .and_then(|_| self.git_env(path, &["add", "--all"], &env))
                     .and_then(|_| self.git_env(path, &["write-tree"], &env))
                     .and_then(|tree| {
-                        let args = ["commit-tree", &tree, "-p", &head.0, "-m", WIP_SUBJECT];
+                        let message = format!("{WIP_SUBJECT}\n\n{WIP_TRAILER}");
+                        let args = ["commit-tree", &tree, "-p", &head.0, "-m", &message];
                         self.git(path, &args)
                     });
                 let _ = fs::remove_file(&index);
@@ -3675,6 +3682,24 @@ mod tests {
         let other = other_host(&sandbox);
         let moved = other.worktree(REPO, TICKET).unwrap();
         assert_eq!(other.head(&moved.path).unwrap(), pushed);
+    }
+
+    /// An ordinary commit whose subject is the one a save carries is not a
+    /// save: the other host starts at it, with its files committed.
+    #[test]
+    fn a_real_commit_with_the_save_subject_is_not_taken_for_a_save() {
+        let sandbox = Sandbox::new();
+        let worktree = sandbox.git.worktree(REPO, TICKET).unwrap();
+        sandbox.write(&worktree.path, "work", "one\n");
+        let real = sandbox
+            .git
+            .commit(&worktree, crate::ports::git::WIP_SUBJECT)
+            .unwrap();
+        sandbox.git.save_wip(&worktree).unwrap();
+        let other = other_host(&sandbox);
+        let moved = other.worktree(REPO, TICKET).unwrap();
+        assert_eq!(other.head(&moved.path).unwrap(), real);
+        assert_eq!(sandbox.run(&moved.path, &["status", "--porcelain"]), "");
     }
 
     /// The wip ref is deleted with the branch.

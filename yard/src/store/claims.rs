@@ -62,11 +62,13 @@ impl Store {
                 holder: held.holder.to_string(),
             });
         }
+        self.write_held_events(held.ticket)?;
         let written = write()?;
         let ending = self.write_job_end(held.ticket)?;
         tx.commit()?;
+        self.drop_held_events(held.ticket);
         if ending {
-            self.ending.take();
+            self.ending.borrow_mut().end = None;
         }
         Ok(written)
     }
