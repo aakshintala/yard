@@ -706,8 +706,11 @@ fn subject_part(
 /// A decision post or row, newest first by time, as one entry.
 struct Entry {
     at: Timestamp,
-    /// Between entries of one time: a decision row ahead of a post, which
-    /// the store cannot order against it, then the later record first.
+    /// Breaks a tie in time so the order is the same on every read: posts
+    /// by post id and decision rows by row id, each its table's insertion
+    /// order, and a row after every post of that millisecond. Posts and rows
+    /// share no counter, so this is not insertion order across the two; it
+    /// is the written order when one transaction writes posts then a row.
     rank: (u8, i64),
     ticket: TicketId,
     text: String,
@@ -1990,7 +1993,51 @@ mod tests {
             .unwrap();
         let text = store.factory_lines(None).unwrap().join("\n");
         assert!(!text.contains("running"), "{text}");
-        assert!(text.contains("parked t-1: questions, 0 min"), "{text}");
+        assert!(
+            text.contains("parked t-1: questions for surveyor, 0 min"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn the_factory_names_each_parks_taker_and_follows_a_moved_park() {
+        let (store, _) = store();
+        let t1 = ticket(&store, "stuck", &[]).id;
+        let t2 = ticket(&store, "broken", &[]).id;
+        let park = store
+            .append_event(t1, "parked", &json!({"reason": "questions"}))
+            .unwrap();
+        store
+            .append_event(t2, "parked", &json!({"reason": "ci_failed"}))
+            .unwrap();
+        let text = store.factory_lines(None).unwrap().join("\n");
+        assert!(
+            text.contains("parked t-1: questions for surveyor"),
+            "{text}"
+        );
+        assert!(
+            text.contains("parked t-2: ci_failed for flywheel"),
+            "{text}"
+        );
+        store
+            .move_park(t1, "switchyard", "surveyor", "a guard question", || Ok(()))
+            .unwrap();
+        let text = store.factory_lines(None).unwrap().join("\n");
+        assert!(
+            text.contains("parked t-1: questions for switchyard"),
+            "{text}"
+        );
+        let built = brief(&store, &format!("park:{}", park.seq));
+        let factory = part(&built, "The factory now");
+        assert!(
+            factory.contains("- parked t-1: questions for switchyard,"),
+            "{factory}"
+        );
+        assert!(
+            factory.contains("- parked t-2: ci_failed for flywheel,"),
+            "{factory}"
+        );
+        assert!(!factory.contains("for surveyor"), "{factory}");
     }
 
     #[test]
@@ -2533,7 +2580,7 @@ mod tests {
     }
 
     #[test]
-    fn a_decision_row_recorded_after_ten_posts_in_the_same_millisecond_is_not_cut() {
+    fn in_one_millisecond_posts_sort_by_id_then_a_decision_row_so_ten_posts_keep_the_row() {
         let (store, _clock) = store();
         let t1 = ticket(&store, "subject", &[]).id;
         for n in 0..SAME_TICKET_CAP {

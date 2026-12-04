@@ -2,13 +2,14 @@
 //! Pure: no clock, no store, no network.
 
 use super::event::Event;
+use super::evidence::Note as EvidenceNote;
 use super::measure::Full;
 use super::rounds::Rounds;
 use super::step::{ParkReason, ParkReport, Step, Wait};
 use crate::ports::git::Worktree;
 use crate::ports::github::{Check, CheckState, PrRead, PrSnapshot, PrState, RunAttempt};
 use crate::ports::job_runner::JobKind;
-use crate::store::{ReviewKind, TicketKind};
+use crate::store::{ReviewKind, Ticket, TicketKind};
 use crate::types::{CommitSha, FindingId, JobId, PrNumber, Tier};
 
 /// What the event record says, folded into one value.
@@ -66,6 +67,11 @@ pub struct Facts {
     pub fix_findings: Vec<FindingId>,
     /// Of those, the ones the last fix's report claims no fix for.
     pub fix_unclaimed: Vec<FindingId>,
+    /// The notes on the last fix's `EVIDENCE` blocks.
+    pub fix_evidence_notes: Vec<EvidenceNote>,
+    /// Each finding's latest evidence, with the fix job that gave it, in
+    /// the order the findings first got one.
+    pub evidence: Vec<(FindingId, JobId, String)>,
     /// The findings surveyor settled. Settlement is final: a verify that
     /// names one, before or after, does not open it again.
     pub settled: Vec<FindingId>,
@@ -237,7 +243,7 @@ impl Facts {
             };
             match event {
                 // A pick comes before every model job, so it would break any run.
-                Event::Parked(_) | Event::JobModelPicked { .. } => {
+                Event::Parked(_) | Event::JobModelPicked { .. } | Event::JobStarted { .. } => {
                     if matches!(event, Event::Parked(_)) {
                         facts.stop_pending = None;
                     }
@@ -464,6 +470,7 @@ impl Facts {
                     report,
                     findings,
                     unclaimed,
+                    evidence_notes,
                     ..
                 } => {
                     // A CI fix sent no findings: on a fix still waiting on its
@@ -474,6 +481,7 @@ impl Facts {
                     if first {
                         facts.fix_findings = findings.clone();
                         facts.fix_unclaimed = unclaimed.clone();
+                        facts.fix_evidence_notes = evidence_notes.clone();
                         facts.fix_base = before;
                         facts.fix_report = report.clone();
                     }
@@ -485,6 +493,12 @@ impl Facts {
                     facts.check_failed = None;
                     facts.fix_unverified = true;
                     facts.fixes += 1;
+                }
+                Event::FindingEvidence { job, finding, text } => {
+                    match facts.evidence.iter_mut().find(|(of, ..)| of == finding) {
+                        Some(entry) => *entry = (*finding, *job, text.clone()),
+                        None => facts.evidence.push((*finding, *job, text.clone())),
+                    }
                 }
                 Event::Verified { open, surveyor, .. } => {
                     let live = |ids: &[FindingId]| -> Vec<FindingId> {
@@ -539,7 +553,7 @@ impl Facts {
                 Event::JobRetried {
                     kind, commit, rule, ..
                 } => facts.retried.push((*kind, commit.clone(), rule.clone())),
-                Event::JobModelPicked { .. } => {}
+                Event::JobModelPicked { .. } | Event::JobStarted { .. } => {}
                 Event::JobStopped { job, by } => {
                     facts.stopped.push((*job, by.clone()));
                     facts.stop_pending = Some(by.clone());
@@ -621,15 +635,62 @@ pub struct Derived {
     pub rounds: Rounds,
 }
 
+/// What of a ticket, beside its record, decides where it is: its kind,
+/// whether it is diagnosed first whatever its kind, and the fix rounds it
+/// used before it came to yard, which count toward the round alert and limit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Shape {
+    pub kind: TicketKind,
+    pub diagnose_first: bool,
+    pub rounds_before: u32,
+}
+
+impl Shape {
+    /// Whether the ticket gets the diagnose step before its build.
+    fn diagnoses(self) -> bool {
+        self.kind == TicketKind::Bug || self.diagnose_first
+    }
+
+    /// The round the ticket is in: its rounds before yard and its fixes here.
+    fn round(self, facts: &Facts) -> u32 {
+        self.rounds_before + facts.fixes
+    }
+
+    /// The next round, about to start.
+    fn starting(self, facts: &Facts) -> Rounds {
+        Rounds::starting(self.round(facts) + 1, facts.acknowledged)
+    }
+}
+
+impl From<TicketKind> for Shape {
+    fn from(kind: TicketKind) -> Shape {
+        Shape {
+            kind,
+            diagnose_first: false,
+            rounds_before: 0,
+        }
+    }
+}
+
+impl From<&Ticket> for Shape {
+    fn from(ticket: &Ticket) -> Shape {
+        Shape {
+            kind: ticket.kind,
+            diagnose_first: ticket.diagnose_first,
+            rounds_before: ticket.rounds_before,
+        }
+    }
+}
+
 /// The current position of a ticket: its event record plus a read of its PR.
 /// Pass `None` for `pr` while no PR is open.
-pub fn position(kind: TicketKind, events: &[Event], pr: Option<&PrRead>) -> Derived {
-    place(kind, &Facts::fold(events), pr)
+pub fn position(shape: Shape, events: &[Event], pr: Option<&PrRead>) -> Derived {
+    place(shape, &Facts::fold(events), pr)
 }
 
 /// [`position`] for a caller that already folded the record.
-pub fn place(kind: TicketKind, facts: &Facts, pr: Option<&PrRead>) -> Derived {
-    let mut rounds = Rounds::during(facts.fixes);
+pub fn place(shape: Shape, facts: &Facts, pr: Option<&PrRead>) -> Derived {
+    let mut rounds = Rounds::during(shape.round(facts));
     let state = match pr {
         Some(PrRead::Ready(snapshot)) => Some(snapshot.state),
         _ => None,
@@ -641,7 +702,7 @@ pub fn place(kind: TicketKind, facts: &Facts, pr: Option<&PrRead>) -> Derived {
             .to_row()
             .unwrap_or_else(|_| (format!("{event:?}"), serde_json::Value::Null));
         park(
-            next_step(kind, facts),
+            next_step(shape, facts),
             ParkReason::NoProgress,
             format!("the last {NO_PROGRESS} events are the same: {name} {payload}"),
         )
@@ -649,18 +710,18 @@ pub fn place(kind: TicketKind, facts: &Facts, pr: Option<&PrRead>) -> Derived {
         Position::Run(Step::AfterMerge)
     } else if let Some(by) = &facts.stop_pending {
         park(
-            next_step(kind, facts),
+            next_step(shape, facts),
             ParkReason::JobFailed,
             format!("a job was stopped by {by}"),
         )
     } else if let Some(PrRead::Moved { seen, pushed }) = pr {
-        head_moved(next_step(kind, facts), seen, pushed)
+        head_moved(next_step(shape, facts), seen, pushed)
     } else if facts.merge_repair.is_some() {
         // The merge is in progress in the worktree: wait on or judge its job,
         // whatever the PR shows.
         Position::Run(Step::MergeMain)
     } else {
-        match next_step(kind, facts) {
+        match next_step(shape, facts) {
             step if state == Some(PrState::Closed) => park(
                 step,
                 ParkReason::PrClosed,
@@ -671,7 +732,7 @@ pub fn place(kind: TicketKind, facts: &Facts, pr: Option<&PrRead>) -> Derived {
             Step::WaitCi | Step::Merge
                 if facts.fix_owed == Some(ParkReason::CiFailed) && ci_failing(pr) =>
             {
-                rounds = Rounds::starting(facts.fixes + 1, facts.acknowledged);
+                rounds = shape.starting(facts);
                 Position::Run(Step::Fix)
             }
             Step::WaitCi => judge_ci(facts, pr),
@@ -722,11 +783,11 @@ pub fn place(kind: TicketKind, facts: &Facts, pr: Option<&PrRead>) -> Derived {
             // The round alert is the one the fix would have raised. A ruling
             // since the park buys one fix round past both brakes.
             Step::Fix if !facts.stuck().is_empty() && facts.fix_owed.is_none() => {
-                rounds = Rounds::starting(facts.fixes + 1, facts.acknowledged);
+                rounds = shape.starting(facts);
                 park(
                     Step::Verify,
                     ParkReason::FindingStuck,
-                    stuck_seen(facts, |_| None),
+                    stuck_seen(shape, facts, |_| None),
                 )
             }
             Step::Fix
@@ -745,7 +806,7 @@ pub fn place(kind: TicketKind, facts: &Facts, pr: Option<&PrRead>) -> Derived {
                 )
             }
             Step::Fix => {
-                rounds = Rounds::starting(facts.fixes + 1, facts.acknowledged);
+                rounds = shape.starting(facts);
                 rounds.stop &= facts.fix_owed.is_none();
                 if rounds.stop {
                     park(
@@ -769,13 +830,13 @@ pub fn place(kind: TicketKind, facts: &Facts, pr: Option<&PrRead>) -> Derived {
 
 /// The first step the record does not show as done. Check, push and wait-CI
 /// are keyed on the head commit, so each new commit goes through them again.
-pub(super) fn next_step(kind: TicketKind, facts: &Facts) -> Step {
+pub(super) fn next_step(shape: Shape, facts: &Facts) -> Step {
     if facts.worktree.is_none() {
         Step::Claim
     } else if !facts.questions_asked || (!facts.questions.is_empty() && !facts.questions_answered) {
         Step::Questions
     } else if facts.head.is_none() {
-        if kind == TicketKind::Bug && facts.diagnosis.is_none() {
+        if shape.diagnoses() && facts.diagnosis.is_none() {
             Step::Diagnose
         } else {
             Step::Build
@@ -912,7 +973,11 @@ pub(super) const REVIEWS: [ReviewKind; 2] = [ReviewKind::Code, ReviewKind::Behav
 /// and then the first line of its text when `first_line` gives one, and a
 /// line saying so when the round limit is reached too. The conductor places
 /// the park with no text and adds each finding's from the store.
-pub fn stuck_seen(facts: &Facts, first_line: impl Fn(FindingId) -> Option<String>) -> String {
+pub fn stuck_seen(
+    shape: Shape,
+    facts: &Facts,
+    first_line: impl Fn(FindingId) -> Option<String>,
+) -> String {
     let mut seen = format!("findings {STUCK} verifies in a row left open:");
     for id in facts.stuck() {
         seen.push_str(&format!("\n{id}"));
@@ -920,7 +985,7 @@ pub fn stuck_seen(facts: &Facts, first_line: impl Fn(FindingId) -> Option<String
             seen.push_str(&format!(" {line}"));
         }
     }
-    let rounds = Rounds::starting(facts.fixes + 1, facts.acknowledged);
+    let rounds = shape.starting(facts);
     if rounds.stop {
         seen.push_str(&format!(
             "\nthe round limit is reached too: round {} would start and no role has acknowledged",
@@ -1052,6 +1117,7 @@ mod tests {
             report: None,
             findings: Vec::new(),
             unclaimed: Vec::new(),
+            evidence_notes: Vec::new(),
         }];
         events.extend(shipped(&commit));
         events.push(Event::Verified {
@@ -1089,7 +1155,7 @@ mod tests {
     }
 
     fn at(events: &[Event], pr: Option<&PrRead>) -> Position {
-        position(TicketKind::Task, events, pr).position
+        position(TicketKind::Task.into(), events, pr).position
     }
 
     #[test]
@@ -1160,7 +1226,7 @@ mod tests {
     #[test]
     fn a_bug_is_diagnosed_before_it_is_built() {
         let mut events = vec![claimed(), asked(&[])];
-        let bug = |events: &[Event]| position(TicketKind::Bug, events, None).position;
+        let bug = |events: &[Event]| position(TicketKind::Bug.into(), events, None).position;
         assert_eq!(bug(&events), Position::Run(Step::Diagnose));
         events.push(Event::Diagnosed {
             job: JobId(1),
@@ -1181,6 +1247,7 @@ mod tests {
             round: 1,
             findings: Vec::new(),
             unclaimed: Vec::new(),
+            evidence_notes: Vec::new(),
         });
         assert_eq!(at(&events, None), Position::Run(Step::Check));
         events.extend(shipped("c2"));
@@ -1206,6 +1273,7 @@ mod tests {
             round: 1,
             findings: Vec::new(),
             unclaimed: Vec::new(),
+            evidence_notes: Vec::new(),
         });
         events.extend(shipped("c2"));
         events.push(Event::FindingsSettled {
@@ -1276,7 +1344,7 @@ mod tests {
     fn a_verify_that_leaves_a_finding_open_starts_another_round() {
         let mut events = up_to_review(&[1]);
         events.extend(round(1));
-        let derived = position(TicketKind::Task, &events, None);
+        let derived = position(TicketKind::Task.into(), &events, None);
         assert_eq!(derived.position, Position::Run(Step::Fix));
         assert_eq!(derived.rounds, Rounds::starting(2, false));
     }
@@ -1286,7 +1354,7 @@ mod tests {
         let mut events = up_to_review(&[1]);
         let mut seen = Vec::new();
         for number in 1..=6 {
-            let derived = position(TicketKind::Task, &events, None);
+            let derived = position(TicketKind::Task.into(), &events, None);
             assert_eq!(derived.rounds.round, number);
             let runs = derived.position == Position::Run(Step::Fix);
             seen.push((derived.rounds.alert, runs));
@@ -1317,7 +1385,7 @@ mod tests {
         events.push(Event::RoundsAcknowledged {
             by: "flywheel".to_string(),
         });
-        let derived = position(TicketKind::Task, &events, None);
+        let derived = position(TicketKind::Task.into(), &events, None);
         assert_eq!(derived.position, Position::Run(Step::Fix));
         assert_eq!(derived.rounds, Rounds::starting(6, true));
         assert!(derived.rounds.alert);
@@ -1383,7 +1451,7 @@ mod tests {
             by: "flywheel".to_string(),
         });
         assert_eq!(
-            next_step(TicketKind::Task, &Facts::fold(&events)),
+            next_step(TicketKind::Task.into(), &Facts::fold(&events)),
             Step::Merge
         );
         assert!(!matches!(at(&events, None), Position::Park(_)));
@@ -1394,7 +1462,7 @@ mod tests {
         let mut events = up_to_review(&[1]);
         (1..=4).for_each(|number| events.extend(round(number)));
         events.extend(round_open(5, &[4], &[]));
-        let derived = position(TicketKind::Task, &events, None);
+        let derived = position(TicketKind::Task.into(), &events, None);
         assert!(matches!(derived.position, Position::Park(_)));
         assert_eq!(derived.rounds, Rounds::starting(6, false));
         assert!(derived.rounds.alert);
@@ -1472,7 +1540,7 @@ mod tests {
         ));
 
         events.push(unparked(Some("D-1-1")));
-        let derived = position(TicketKind::Task, &events, None);
+        let derived = position(TicketKind::Task.into(), &events, None);
         assert_eq!(derived.position, Position::Run(Step::Fix));
         assert!(!derived.rounds.stop);
         events.extend(round(6));
@@ -1523,11 +1591,47 @@ mod tests {
             report: None,
             findings: Vec::new(),
             unclaimed: Vec::new(),
+            evidence_notes: Vec::new(),
         });
         let facts = Facts::fold(&events);
         assert_eq!(facts.fix_owed, None);
         assert_eq!(facts.fix_base, Some(sha("c1")));
         assert_eq!(at(&events, Some(&failed)), Position::Run(Step::Check));
+    }
+
+    #[test]
+    fn a_ci_fix_on_an_imported_ticket_counts_the_rounds_before_yard() {
+        let mut events = vec![
+            claimed(),
+            asked(&[]),
+            Event::Built {
+                job: JobId(1),
+                commit: sha("c1"),
+            },
+            Event::PrOpened { pr: PrNumber(5) },
+        ];
+        events.extend(shipped("c1"));
+        events.pop();
+        events.push(parked(Step::WaitCi, ParkReason::CiFailed));
+        events.push(unparked(Some("D-1-1")));
+        let failed = pr_read("c1", PrState::Open, &[CheckState::Failed]);
+        let shape = |rounds_before| Shape {
+            kind: TicketKind::Task,
+            diagnose_first: false,
+            rounds_before,
+        };
+
+        let derived = position(shape(3), &events, Some(&failed));
+        assert_eq!(derived.position, Position::Run(Step::Fix));
+        assert_eq!(derived.rounds, Rounds::starting(4, false));
+        assert!(derived.rounds.alert);
+
+        // Five rounds before: the fix is round 6, past the limit, and the
+        // ruling buys it.
+        let derived = position(shape(5), &events, Some(&failed));
+        assert_eq!(derived.position, Position::Run(Step::Fix));
+        assert_eq!(derived.rounds.round, 6);
+        assert!(derived.rounds.alert);
     }
 
     #[test]
@@ -1540,6 +1644,7 @@ mod tests {
             report: Some("fix-1.log".to_string()),
             findings: vec![FindingId(1)],
             unclaimed: Vec::new(),
+            evidence_notes: Vec::new(),
         });
         events.extend(shipped("f1"));
         events.pop();
@@ -1554,6 +1659,7 @@ mod tests {
             report: Some("fix-2.log".to_string()),
             findings: Vec::new(),
             unclaimed: Vec::new(),
+            evidence_notes: Vec::new(),
         });
         let facts = Facts::fold(&events);
         assert_eq!(facts.head, Some(sha("f2")));
@@ -1574,8 +1680,9 @@ mod tests {
             round: 5,
             findings: Vec::new(),
             unclaimed: Vec::new(),
+            evidence_notes: Vec::new(),
         });
-        let derived = position(TicketKind::Task, &events, None);
+        let derived = position(TicketKind::Task.into(), &events, None);
         assert_eq!(derived.position, Position::Run(Step::Check));
         assert_eq!(derived.rounds, Rounds::during(5));
     }
@@ -2164,6 +2271,7 @@ mod tests {
             round: 1,
             findings: Vec::new(),
             unclaimed: Vec::new(),
+            evidence_notes: Vec::new(),
         });
         events.extend(shipped("c2"));
         assert_eq!(Facts::fold(&events).fix_base, Some(sha("c1")));
@@ -2211,6 +2319,7 @@ mod tests {
             round: 1,
             findings: Vec::new(),
             unclaimed: Vec::new(),
+            evidence_notes: Vec::new(),
         });
         events.extend(shipped("c2"));
         events.push(Event::FindingsSettled {
@@ -2309,6 +2418,7 @@ mod tests {
             round: 1,
             findings: Vec::new(),
             unclaimed: Vec::new(),
+            evidence_notes: Vec::new(),
         });
         events.push(Event::WorktreeMoved { commit: sha("x9") });
         events.extend(shipped("x9"));

@@ -169,6 +169,8 @@ fn start(
             .parent()
             .map_or_else(|| config.jobs.state.clone(), Path::to_path_buf),
         brief: text,
+        // An activation's brief is not a ticket's text: nothing to pin.
+        revision: 0,
         findings: Vec::new(),
         authors: Vec::new(),
         builder: None,

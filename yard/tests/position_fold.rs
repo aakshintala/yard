@@ -52,7 +52,7 @@ fn fold_caught(fold: fn(&[Event]) -> Facts, events: &[Event]) -> Folded {
 
 /// The fold under test: [`position`] for a record already folded.
 fn the_fold(kind: TicketKind, _: &[Event], facts: &Facts, pr: Option<&PrRead>) -> Derived {
-    place(kind, facts, pr)
+    place(kind.into(), facts, pr)
 }
 
 /// One record and PR read, with the position `derive` gives it and the model
@@ -880,7 +880,9 @@ impl World {
                     description: Default::default(),
                     warning: None,
                 });
-                if let Position::Park(report) = position(self.kind, &self.events, None).position {
+                if let Position::Park(report) =
+                    position(self.kind.into(), &self.events, None).position
+                {
                     self.push(Event::Parked(report));
                 }
                 return;
@@ -1034,6 +1036,7 @@ impl World {
                     report: Some("logs/fix.log".to_string()),
                     findings: findings.collect(),
                     unclaimed: Vec::new(),
+                    evidence_notes: Vec::new(),
                 }
             }
             Step::Verify => {
@@ -1230,6 +1233,7 @@ fn any_event(rng: &mut Rng) -> Event {
             report: rng.chance(50).then(|| "logs/f.log".to_string()),
             findings: rng.chance(50).then_some(finding).into_iter().collect(),
             unclaimed: Vec::new(),
+            evidence_notes: Vec::new(),
         },
         20 => Event::Verified {
             job,
@@ -1493,6 +1497,7 @@ fn the_ci_check_fails_on_a_merge_before_ci_on_the_fixed_head() {
         report: None,
         findings: Vec::new(),
         unclaimed: Vec::new(),
+        evidence_notes: Vec::new(),
     });
     events.extend(shipped("f1").into_iter().take(2));
     let pr = green("f1");
@@ -1535,7 +1540,7 @@ fn the_park_check_fails_on_a_fold_that_runs_past_its_own_park() {
             warning: None,
         },
     ];
-    let Position::Park(report) = position(TicketKind::Task, &events, None).position else {
+    let Position::Park(report) = position(TicketKind::Task.into(), &events, None).position else {
         panic!("questions park");
     };
     events.push(Event::Parked(report));
@@ -1610,7 +1615,7 @@ fn the_owned_park_check_fails_on_a_fold_that_resets_the_count_at_the_park() {
             count,
         });
     }
-    let Position::Park(report) = position(TicketKind::Task, &events, None).position else {
+    let Position::Park(report) = position(TicketKind::Task.into(), &events, None).position else {
         panic!("five refusals park");
     };
     assert_eq!(report.reason, ParkReason::MergeRefused);
@@ -1621,7 +1626,7 @@ fn the_owned_park_check_fails_on_a_fold_that_resets_the_count_at_the_park() {
         if events.iter().any(|event| matches!(event, Event::Parked(_))) {
             facts.merge_refusals = 0;
         }
-        place(kind, &facts, pr)
+        place(kind.into(), &facts, pr)
     };
     assert!(holds(&AN_OWNED_PARK_HOLDS, the_fold, &events, None));
     assert!(!holds(
@@ -1719,7 +1724,7 @@ fn a_conflict_park_holds_until_its_unpark() {
         ruling: None,
     });
     assert_eq!(
-        position(TicketKind::Task, &events, Some(&pr)).position,
+        position(TicketKind::Task.into(), &events, Some(&pr)).position,
         Position::Run(Step::MergeMain)
     );
 }
@@ -1796,6 +1801,7 @@ fn the_round_trip_check_fails_on_a_store_that_drops_a_field() {
         report: Some("logs/fix.log".to_string()),
         findings: Vec::new(),
         unclaimed: Vec::new(),
+        evidence_notes: Vec::new(),
     });
     let mut read = events.clone();
     if let Some(Event::Fixed { report, .. }) = read.last_mut() {

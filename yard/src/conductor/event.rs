@@ -4,6 +4,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use super::evidence::Note as EvidenceNote;
 use super::measure::Full;
 use super::step::ParkReport;
 use crate::ports::git::Worktree;
@@ -193,7 +194,9 @@ pub enum Event {
     /// verify has closed them since. Absent in older records: the open ones.
     /// `unclaimed` are those of `findings` the report shows no
     /// `F-<id>: FIXED` line for: the verify is shown them first. Nothing
-    /// parks on them.
+    /// parks on them. `evidence_notes` name each `EVIDENCE` block the report
+    /// gave that was not kept as given: the verify is shown each beside its
+    /// finding.
     #[serde(rename = "fix.done")]
     Fixed {
         job: JobId,
@@ -205,6 +208,18 @@ pub enum Event {
         findings: Vec<FindingId>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         unclaimed: Vec<FindingId>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        evidence_notes: Vec<EvidenceNote>,
+    },
+    /// A fix job's `EVIDENCE` block for `finding`: what it measured or
+    /// found, at most 20 lines. Appended with the job's `fix.done`, whether
+    /// or not it made a commit; the latest per finding goes in the PR body
+    /// and beside the finding in the verify brief.
+    #[serde(rename = "finding.evidence")]
+    FindingEvidence {
+        job: JobId,
+        finding: FindingId,
+        text: String,
     },
     #[serde(rename = "verify.done")]
     Verified {
@@ -275,8 +290,16 @@ pub enum Event {
         #[serde(default)]
         commit: Option<CommitSha>,
     },
+    /// The start of a job that picks no model (a check): `revision` is the
+    /// ticket revision its brief was built from, read in the transaction that
+    /// appends this.
+    #[serde(rename = "job.started")]
+    JobStarted { job: JobId, revision: i64 },
     /// The entry the job `job` starts on, and each entry of its list passed
-    /// over before it with why (`docs/design/models.md`, section 3).
+    /// over before it with why (`docs/design/models.md`, section 3): the
+    /// job's start. `revision` is the ticket revision its brief was built
+    /// from, read in the transaction that appends this; absent before it was
+    /// recorded.
     #[serde(rename = "job.model_picked")]
     JobModelPicked {
         job: JobId,
@@ -284,6 +307,8 @@ pub enum Event {
         provider: String,
         #[serde(default)]
         skipped: Vec<Skipped>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        revision: Option<i64>,
     },
     /// `yard job stop` stopped the job `job`, which had not ended: when it
     /// ends, failed or not, the conductor parks with `job_failed` and no retry or
@@ -378,6 +403,7 @@ mod tests {
             report: None,
             findings: Vec::new(),
             unclaimed: Vec::new(),
+            evidence_notes: Vec::new(),
         };
         let (name, payload) = event.to_row().unwrap();
         assert_eq!(name, "fix.done");

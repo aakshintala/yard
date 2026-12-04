@@ -67,6 +67,7 @@ The `parked` event gains `for`: who takes it, a role in every case but the one t
 | `head_moved` | flywheel | Someone pushed to the lane's branch |
 | `round_limit` | flywheel | A brake |
 | `no_progress` | flywheel | A brake |
+| `branch_missing` (move.md section 4) | flywheel | The ticket's branch is gone from the remote. `seen` names it; the taker pushes it back and unparks, or closes the ticket |
 | `spend.stopped` | flywheel | A brake: the ticket's cost passed three times the upper median cost of its repo's merged tickets. A job with no cost recorded counts at the median cost of the repo's jobs of its step and the tier it ran under, else of its step, else $0; the payload's `estimated_jobs` and `jobs_at_zero` count those jobs (models.md section 3). The record is `spend.stopped`, not `parked`; it gets a taker and a topic the same way |
 | `stopped` (console-api.md, the stop-lane button) | flywheel | Someone stopped the job by hand; `seen` names who |
 | `ci_missing` | switchyard | CI did not start: tooling. `seen` says why, below |
@@ -137,7 +138,7 @@ What a role does with a park, all of it existing commands:
 |---|---|
 | Send the lane back with guidance | `yard unpark <ticket> --note <text>` (#109): the note reaches the next job's brief and the PR body |
 | Settle a question or a finding | `yard answer` (releases a `questions` park), `yard settle` (releases a `round_limit` or `surveyor` park when no open finding is left, a `finding_stuck` park when no stuck finding is left), `yard unpark --ruling` |
-| Lift a brake | `yard ack` then `yard unpark` for `round_limit` (the acknowledgement alone leaves the ticket stopped); `yard unpark` for `spend.stopped` and `no_progress` |
+| Lift a brake | `yard unpark` for `round_limit`, `spend.stopped` and `no_progress`. An unpark of a `round_limit` park is the acknowledgement: the ticket runs its next round, and every later one, with no `yard ack` (`yard ack` alone leaves the ticket stopped) |
 | Give up | `yard close` |
 | Change what the ticket says | `yard unpark --ruling <text> --body <file>` (review-rounds.md section 1g) |
 | Hand it to another role | `yard park move <ticket> --to <role> --why <text>`: appends `park.moved`, closes the park's topic with a `closed` post from `yardd` that names the new taker and the reason, and opens a new `park` topic to that role whose body adds the old topic's id. A topic stays between two names, as the board requires |

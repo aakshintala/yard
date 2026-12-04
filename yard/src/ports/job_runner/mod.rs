@@ -69,6 +69,10 @@ pub struct JobSpec {
     pub worktree: PathBuf,
     /// The ticket's text and, for a build, where the diagnosis report is.
     pub brief: String,
+    /// The ticket revision `brief` begins with the text of. The conductor
+    /// reads the revision again as it records the job's start, and builds the
+    /// brief once more from the new text when an edit came between.
+    pub revision: i64,
     /// The open findings a fix or verify job works on. Empty for other kinds.
     pub findings: Vec<Finding>,
     /// The model families recorded on the ticket's build and fix jobs, which

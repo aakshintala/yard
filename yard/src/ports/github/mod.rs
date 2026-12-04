@@ -205,8 +205,8 @@ pub enum IssueClose {
 pub trait GitHub {
     /// Open a PR for the branch. Idempotent by repo and branch: when the
     /// branch already has an open PR, an adapter returns that PR and opens
-    /// nothing but its body, which it sets to the request's: a PR opened by
-    /// hand, or before the caller recorded it, may hold an older one.
+    /// nothing but its title and body, which it sets to the request's: a PR
+    /// opened by hand, or before the caller recorded it, may hold older ones.
     fn open_pr(&self, request: &OpenPr) -> Result<PrNumber, PortError>;
 
     /// The PR whose head is `branch`: the open one when there is one, else the
@@ -233,6 +233,9 @@ pub trait GitHub {
     /// Set the PR's body to `body`. Idempotent: the same body twice leaves the
     /// PR as once.
     fn set_pr_body(&self, repo: &str, pr: PrNumber, body: &str) -> Result<(), PortError>;
+
+    /// Set the PR's title to `title`. Idempotent.
+    fn set_pr_title(&self, repo: &str, pr: PrNumber, title: &str) -> Result<(), PortError>;
 
     /// Merge the PR if its head is still `head`. Returns the merge commit.
     fn merge(&self, repo: &str, pr: PrNumber, head: &CommitSha) -> Result<CommitSha, PortError>;
@@ -345,6 +348,10 @@ impl GitHub for ForTicket<'_> {
 
     fn set_pr_body(&self, repo: &str, pr: PrNumber, body: &str) -> Result<(), PortError> {
         self.scoped(|github| github.set_pr_body(repo, pr, body))
+    }
+
+    fn set_pr_title(&self, repo: &str, pr: PrNumber, title: &str) -> Result<(), PortError> {
+        self.scoped(|github| github.set_pr_title(repo, pr, title))
     }
 
     fn merge(&self, repo: &str, pr: PrNumber, head: &CommitSha) -> Result<CommitSha, PortError> {
