@@ -26,6 +26,7 @@
     "findings_open": 0,
     "findings_closed": 0
   },
+  "revision": 1,
   "spend": {
     "jobs": 5,
     "cost_usd": 4.23,
