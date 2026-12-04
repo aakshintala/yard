@@ -983,6 +983,9 @@ impl Worker {
                     json(serde_json::to_value(git.current_head(&worktree)?))
                 }
                 GitCall::Push { worktree } => json(serde_json::to_value(git.push(&worktree)?)),
+                GitCall::SaveWip { worktree } => {
+                    json(serde_json::to_value(git.save_wip(&worktree)?))
+                }
                 GitCall::MergeMain { worktree } => {
                     json(serde_json::to_value(git.merge_main(&worktree)?))
                 }
@@ -1020,6 +1023,9 @@ impl Worker {
                 }
                 GitCall::ChangedPaths { worktree } => {
                     json(serde_json::to_value(git.changed_paths(&worktree)?))
+                }
+                GitCall::Workflows { worktree } => {
+                    json(serde_json::to_value(git.workflows(&worktree)?))
                 }
                 GitCall::DiffStat { worktree } => {
                     json(serde_json::to_value(git.diff_stat(&worktree)?))
