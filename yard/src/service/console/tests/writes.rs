@@ -100,6 +100,8 @@ fn a_reply_is_refused_with_the_status_the_table_names() {
         r#"{}"#,
         r#"["hi"]"#,
         r#"{"text": "hi", "extra": 1}"#,
+        // The owner's reply is never quiet (console-api.md ticket 21).
+        r#"{"text": "hi", "quiet": true}"#,
         "not json",
     ] {
         assert_eq!(refused(world.addr, &phone, &path, body), "400", "{body}");

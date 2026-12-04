@@ -61,8 +61,12 @@ pub struct ParkRouting {
     /// (`docs/design/descriptions.md`, section 3).
     pub unknown_filer: String,
     /// Roles with `activations` on and no `max_tokens_per_day`: a role's
-    /// tag of one is refused (console-api.md, "Changes to the board").
+    /// tag of one is refused (console-api.md, "Changes to the board"), and
+    /// a role's post to one starts no activation (console-api.md, ticket 21).
     pub unbudgeted: Vec<String>,
+    /// Roles `yardd` starts activations for: a `[roles.<name>]` table with
+    /// `activations` on. A role with no table is a long session.
+    pub activating: Vec<String>,
 }
 
 impl Default for ParkRouting {
@@ -74,6 +78,7 @@ impl Default for ParkRouting {
             workflows: vec!["switchyard".to_string()],
             unknown_filer: "surveyor".to_string(),
             unbudgeted: Vec::new(),
+            activating: Vec::new(),
         }
     }
 }
@@ -370,6 +375,7 @@ impl Store {
             tags: Vec::new(),
             cc: Vec::new(),
             headline: Some(super::posts::fit_headline(headline)),
+            quiet: false,
         })?;
         self.fire_on_post(&post)?;
         Ok(post)
@@ -666,6 +672,7 @@ mod tests {
             workflows: workflows.iter().map(|role| role.to_string()).collect(),
             unknown_filer: "surveyor".to_string(),
             unbudgeted: Vec::new(),
+            activating: Vec::new(),
         }
     }
 

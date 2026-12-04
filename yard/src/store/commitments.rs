@@ -645,6 +645,7 @@ impl Store {
                 commitment.role,
                 age_words(at.0 - commitment.created_at.0)
             ))),
+            quiet: false,
         })?;
         self.conn.execute(
             "UPDATE commitments SET state = ?2, fired_at = ?3, fired_post = ?4 WHERE id = ?1",
