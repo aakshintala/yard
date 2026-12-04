@@ -12,6 +12,8 @@ mod experiment;
 mod filings;
 mod github_calls;
 mod lessons;
+#[cfg(test)]
+mod migration_checks;
 mod owner;
 mod owner_said;
 mod parks;
@@ -53,7 +55,9 @@ pub use owner_said::{
 };
 pub use parks::{PARK_MOVED, Park, ParkRouting, is_annotation, last_record};
 pub use posts::{
-    NewPost, OWNER, Post, PostFilter, PostKind, QuestionBody, QuestionOption, Topic, red_main_title,
+    HEADLINE_MAX, MAIN_GREEN_HEADLINE, MAIN_RED_HEADLINE, NewPost, OWNER, Post, PostFilter,
+    PostKind, QuestionBody, QuestionOption, Topic, check_headline, closed_headline, fit_headline,
+    post_headline, red_main_title,
 };
 pub use reviews::{Cause, Finding, FindingState, ReviewKind, Verdict};
 pub use roles::RoleStatus;
@@ -62,7 +66,8 @@ pub use runs::{Job, Run, Spent, TokenSum};
 pub use service::{BrakeSpend, JobCostMedians, MainChange, RepoSpends, Spend, UnfinishedJob};
 pub use slots::Caps;
 pub use tickets::{
-    NewTicket, TICKET_EDITED, Ticket, TicketEdit, TicketKind, TicketState, UNKNOWN_FILER,
+    Effective, NewTicket, PRIORITY_WHY_MAX, TICKET_EDITED, Ticket, TicketEdit, TicketKind,
+    TicketState, UNKNOWN_FILER,
 };
 pub use tokens::{NewToken, Revoke, Token};
 
@@ -746,7 +751,11 @@ mod tests {
         let path = store_from_before(&dir);
         let store = Store::open(&path, Arc::new(SystemClock)).unwrap();
         assert_eq!(names(&store), known());
-        assert_eq!(store.list_tickets().unwrap().len(), 1);
+        let tickets = store.list_tickets().unwrap();
+        assert_eq!(tickets.len(), 1);
+        // A ticket from before priorities is `normal`, set by nobody.
+        assert_eq!(tickets[0].priority, crate::types::Priority::Normal);
+        assert_eq!(tickets[0].priority_by, None);
         let version: i64 = store
             .conn
             .query_row("PRAGMA user_version", [], |row| row.get(0))

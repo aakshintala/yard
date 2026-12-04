@@ -39,7 +39,8 @@ impl Check {
 }
 
 /// The brief files `prepare` reads: one per model job kind, the check
-/// repair section and the merge repair brief.
+/// repair section and the merge repair brief. `activation.md` is not here:
+/// nothing in `yardd` reads it, so an install without it still starts.
 pub fn brief_files() -> Vec<String> {
     let kinds = [
         JobKind::Diagnose,
