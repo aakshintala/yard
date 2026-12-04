@@ -206,6 +206,14 @@ fn parse_at(text: &str) -> Option<Timestamp> {
     Some(Timestamp(days * DAY_MS + (hour * 60 + minute) * MINUTE_MS))
 }
 
+/// `YYYY-MM-DD` to 00:00 UTC of that day, in ms. None when malformed or
+/// not a real date.
+pub fn parse_day(text: &str) -> Option<Timestamp> {
+    (text.len() == 10)
+        .then(|| parse_at(&format!("{text}T00:00Z")))
+        .flatten()
+}
+
 /// `at` as `YYYY-MM-DDTHH:MMZ`, UTC, seconds dropped.
 pub fn format_at(at: Timestamp) -> String {
     let days = at.0.div_euclid(DAY_MS);

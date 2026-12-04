@@ -415,15 +415,21 @@ const SEEDS: &[(&str, &str)] = &[
         // `ticket_id <> blocked_by` needs a second ticket.
         "deps",
         "INSERT INTO tickets (repo, title, body, state, kind, internal, created_at)
-         VALUES ('x', 'x', 'x', 'x', 'x', 0, 1);
-     INSERT INTO deps (ticket_id, blocked_by)
-         VALUES ((SELECT MIN(id) FROM tickets), last_insert_rowid());",
+             VALUES ('x', 'x', 'x', 'x', 'x', 0, 1);
+         INSERT INTO deps (ticket_id, blocked_by)
+             VALUES ((SELECT MIN(id) FROM tickets), last_insert_rowid());",
     ),
     (
-        // A stream has a keeper and a piece of work has none.
+        // Only a stream has a `keeper`.
         "works",
-        "INSERT INTO works (slug, name, kind, scope, opened_by, keeper, at, last_at)
-         VALUES ('x', 'x', 'work', 'x', 'x', NULL, 1, 1);",
+        "INSERT INTO works (slug, name, kind, scope, opened_by, at, last_at)
+             VALUES ('x', 'x', 'work', 'x', 'x', 1, 1);",
+    ),
+    (
+        // `issue` is 0 unless the kind is `issue`.
+        "holds",
+        "INSERT INTO holds (ticket_id, kind, issue, until, set_at)
+             VALUES ((SELECT MIN(id) FROM tickets), 'sighting', 0, NULL, 1);",
     ),
 ];
 
