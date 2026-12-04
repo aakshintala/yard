@@ -2139,6 +2139,22 @@ mod tests {
     }
 
     #[test]
+    fn one_dropped_pipe_line_is_a_changed_line_for_an_always_full_file() {
+        // `merge_always_full` fires on `added + removed > 0` in the file.
+        let resolution = resolved_in(
+            "file",
+            &[],
+            b"base\n",
+            b"|||||||\nmine\n",
+            &[b"theirs\n"],
+            &["main moves"],
+            b"mine\ntheirs\n",
+            &[],
+        );
+        assert_eq!(counts(&resolution), [("file".to_string(), true, 0, 1)]);
+    }
+
+    #[test]
     fn a_user_zdiff3_style_does_not_change_the_count() {
         let (base, mine, theirs) = (lines("base", 50), lines("mine", 50), lines("theirs", 50));
         let both = format!("{mine}{theirs}");
