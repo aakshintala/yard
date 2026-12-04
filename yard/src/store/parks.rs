@@ -65,6 +65,9 @@ pub struct ParkRouting {
     /// tag of one is refused (console-api.md, "Changes to the board"), and
     /// a role's post to one starts no activation (console-api.md, ticket 21).
     pub unbudgeted: Vec<String>,
+    /// Roles with a `max_tokens_per_day`, whether or not `activations` is on.
+    /// Their unstarted posts are forgotten when the store opens.
+    pub budgeted: Vec<String>,
     /// Roles `yardd` starts activations for: a `[roles.<name>]` table with
     /// `activations` on. A role with no table is a long session.
     pub activating: Vec<String>,
@@ -82,6 +85,7 @@ impl Default for ParkRouting {
             workflows: vec!["switchyard".to_string()],
             unknown_filer: "surveyor".to_string(),
             unbudgeted: Vec::new(),
+            budgeted: Vec::new(),
             activating: Vec::new(),
             triage: crate::config::DEFAULT_TRIAGE.to_string(),
         }
@@ -139,9 +143,10 @@ impl Store {
     /// without it uses the default roles. Panics when the store cannot be
     /// written: production opens through [`Store::try_with_routing`].
     ///
-    /// A role that has a budget under `routing` has no posts that started
-    /// nothing: those it had are forgotten, so removing the budget later
-    /// does not bring them back (console-api.md, ticket 21).
+    /// A role that has a budget under `routing`, with activations on or off,
+    /// has no posts that started nothing: those it had are forgotten, so
+    /// removing the budget later does not bring them back (console-api.md,
+    /// ticket 21).
     #[allow(clippy::expect_used)]
     pub fn with_routing(self, routing: ParkRouting) -> Store {
         self.try_with_routing(routing)
@@ -151,18 +156,12 @@ impl Store {
     /// [`Store::with_routing`], failing when a budgeted role's entries
     /// cannot be forgotten (a lock held past the busy timeout while there are
     /// some): a swallowed failure would let them reappear when
-    /// the budget is removed again. A role with `activations` off is left
-    /// alone: it has no budget to forget its entries for, and `unstarted`
-    /// does not read it.
+    /// the budget is removed again. A role with no budget keeps its entries
+    /// even while its `activations` are off: `unstarted` hides it at read
+    /// time.
     pub fn try_with_routing(mut self, routing: ParkRouting) -> Result<Store, StoreError> {
         self.routing = routing;
-        let budgeted: Vec<&String> = self
-            .routing
-            .activating
-            .iter()
-            .filter(|role| !self.routing.unbudgeted.contains(role))
-            .collect();
-        let budgeted = serde_json::to_string(&budgeted).unwrap_or_default();
+        let budgeted = serde_json::to_string(&self.routing.budgeted).unwrap_or_default();
         // A read first: a store opened while another connection holds the
         // write lock still opens when there is nothing to forget.
         let any: bool = self.conn.query_row(

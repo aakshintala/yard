@@ -1167,6 +1167,13 @@ impl Config {
         }
         crate::store::ParkRouting {
             unbudgeted: self.unbudgeted_roles(),
+            budgeted: self
+                .roles
+                .iter()
+                .flatten()
+                .filter(|(_, role)| role.max_tokens_per_day.is_some())
+                .map(|(name, _)| name.clone())
+                .collect(),
             activating: self
                 .roles
                 .iter()

@@ -3587,6 +3587,7 @@ mod quiet_tests {
         ParkRouting {
             activating: names(&["surveyor", "flywheel", "switchyard"]),
             unbudgeted: names(&["flywheel"]),
+            budgeted: names(&["surveyor", "switchyard"]),
             ..Default::default()
         }
     }
@@ -3773,6 +3774,7 @@ mod quiet_tests {
         // Written while flywheel had a budget: it started, so it never counts.
         let budgeted = ParkRouting {
             unbudgeted: Vec::new(),
+            budgeted: names(&["surveyor", "flywheel", "switchyard"]),
             ..routing()
         };
         let store = store.with_routing(budgeted);
@@ -3785,6 +3787,7 @@ mod quiet_tests {
         assert_eq!(store.unstarted().unwrap().len(), 1);
         let budgeted = ParkRouting {
             unbudgeted: Vec::new(),
+            budgeted: names(&["surveyor", "flywheel", "switchyard"]),
             ..routing()
         };
         let store = store.with_routing(budgeted);
@@ -3872,6 +3875,7 @@ mod quiet_tests {
         assert_eq!(store.unstarted().unwrap().len(), 1);
         let budgeted = ParkRouting {
             unbudgeted: Vec::new(),
+            budgeted: names(&["surveyor", "flywheel", "switchyard"]),
             ..routing()
         };
         assert!(store.with_routing(budgeted).unstarted().unwrap().is_empty());
@@ -3922,6 +3926,27 @@ mod quiet_tests {
     }
 
     #[test]
+    fn a_budget_given_while_activations_are_off_forgets_the_history_for_good() {
+        let (store, _) = store();
+        let store = store.with_routing(routing());
+        store.new_post(&note("surveyor", "flywheel")).unwrap();
+        assert_eq!(store.unstarted().unwrap().len(), 1);
+        // flywheel's activations go off and it gets a budget in the same
+        // config: the history is forgotten though it does not activate.
+        let off_with_budget = ParkRouting {
+            activating: names(&["surveyor", "switchyard"]),
+            unbudgeted: Vec::new(),
+            budgeted: names(&["surveyor", "flywheel", "switchyard"]),
+            ..routing()
+        };
+        let store = store.with_routing(off_with_budget);
+        assert!(store.unstarted().unwrap().is_empty());
+        // The budget goes and activations come back: nothing returns.
+        let store = store.with_routing(routing());
+        assert!(store.unstarted().unwrap().is_empty());
+    }
+
+    #[test]
     fn a_failed_forgetting_is_an_error_not_a_budget_that_forgot() {
         let dir = std::env::temp_dir().join(format!("yard-forget-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -3939,6 +3964,7 @@ mod quiet_tests {
         store.conn.busy_timeout(Duration::ZERO).unwrap();
         let budgeted = ParkRouting {
             unbudgeted: Vec::new(),
+            budgeted: names(&["surveyor", "flywheel", "switchyard"]),
             ..routing()
         };
         assert!(store.try_with_routing(budgeted).is_err());
