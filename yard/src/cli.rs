@@ -7041,10 +7041,56 @@ mod brief_posts {
                 checked += 1;
             }
         }
-        // The activation preamble's good example is one.
-        assert!(checked >= 1);
+        // The activation preamble's examples are among them.
+        assert!(checked >= 3);
         let activation = std::fs::read_to_string(dir.join("activation.md")).unwrap();
-        assert_eq!(post_lines(&activation).len(), 1);
+        let lines = post_lines(&activation);
+        assert_eq!(lines.len(), 4, "{lines:#?}");
+        // The headline example, a team decision, a ratification, and a
+        // question to the owner.
+        assert!(lines[0].contains("--kind reply --reply-to 41 --headline"));
+        assert!(lines[1].contains("--to flywheel --kind decision --headline"));
+        assert!(lines[2].contains("--kind reply --reply-to 88 --text \"RATIFIED P-88\""));
+        assert!(lines[3].contains("--to owner --kind question"));
+        // Every kind an example uses has a row in "What you post".
+        for line in lines {
+            let kind = words(line)
+                .windows(2)
+                .find(|pair| pair[0] == "--kind")
+                .map(|pair| pair[1].clone())
+                .unwrap();
+            assert!(activation.contains(&format!("| `{kind}` |")), "{kind}");
+        }
+    }
+
+    #[test]
+    fn the_activation_preamble_says_how_to_ratify_cite_a_commit_and_ask_the_owner() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs/activation.md");
+        let activation = std::fs::read_to_string(path).unwrap();
+        let reply_row = activation
+            .lines()
+            .find(|line| line.starts_with("| `reply` |"))
+            .unwrap();
+        assert!(reply_row.contains("`--quiet`") && reply_row.contains("\"no objection\""));
+        assert!(reply_row.contains("Never on a ratification"), "{reply_row}");
+        assert!(activation.contains("You keep no state of your own."));
+        for said in [
+            "the authority file above",
+            "`RATIFIED <decision id>`",
+            "`OBJECTION <decision id>`",
+            "a role never ratifies its own decision, and a lane never ratifies",
+            "`Read at <sha>.`, the first 12 hex characters",
+            "`path@<sha>`",
+            "`Read at: none.`",
+            "## Questions to the owner",
+            "One question per post",
+        ] {
+            assert!(activation.contains(said), "{said}");
+        }
+        let json = activation.split("```json\n").nth(1).unwrap();
+        let json = &json[..json.find("```").unwrap()];
+        let question = crate::store::QuestionBody::parse(json).unwrap();
+        assert!(question.options.len() >= 2 && !question.recommendation.is_empty());
     }
 
     #[test]
