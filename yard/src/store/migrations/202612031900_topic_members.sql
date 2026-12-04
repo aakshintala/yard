@@ -5,6 +5,10 @@
 -- and a question may now sit inside a topic, so `topic` is set on a
 -- `question` or `event` too: the kind and topic CHECKs are rebuilt, as in
 -- 202612031500_parks, setting aside the rows that reference posts.
+-- Edited in place by t-143 to set `decisions.topic` aside too. That is safe
+-- because `Store::migrate_with` tracks an applied migration by name alone
+-- (`migrations (name, applied_at)`, no checksum), and no store had applied
+-- this file.
 CREATE TEMP TABLE aside_fired (id INTEGER PRIMARY KEY, fired_post INTEGER NOT NULL);
 INSERT INTO aside_fired SELECT id, fired_post FROM commitments WHERE fired_post IS NOT NULL;
 UPDATE commitments SET fired_post = NULL WHERE fired_post IS NOT NULL;
