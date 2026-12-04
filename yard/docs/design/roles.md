@@ -682,7 +682,7 @@ Measures:
 | Stable-prefix changes | None | Distinct `stable_hash` per day | Few per day |
 | Wakes after the cache lifetime | None | Activations resumed more than the cache lifetime after the thread's last one, with their cache-write tokens | Reported |
 | Journal use | None | Lines per activation; activations that wrote none | Reported |
-| Lookups that found nothing | None | `yard search` and `yard query` runs by the role that returned no rows | Reported; read beside `misses` of kind `context` |
+| Lookups that found nothing | None | `yard search` and `yard query` runs by the role that returned no rows; beside it, runs of `yard thread show`, which is how a session finds a log to read | Reported; read beside `misses` of kind `context` |
 | Time from a park to the role's answer | Step 1's day | From the `parked` event to the role's `answer` or `unpark`, the wait behind a running activation of the same thread included; the median | At most the baseline |
 | Quota share by thread kind | None | Price-weighted tokens, cache writes at their own price, summed per kind of thread (`ticket`, `topic`, `dm`, `due`) | Reported |
 | Journal lines left open | None | Lines never closed whose thread's ticket has closed | Reported |
@@ -716,7 +716,7 @@ Table `threads`: `id`, `role`, `kind` (`ticket`, `topic`, `post`, `dm`, `improve
 
 - The thread's first activation starts a session with the full brief (section 6).
 - Every later activation resumes that session, however long ago the last one ended. Its prompt is the boundary prompt below.
-- A session starts again from a full brief only when the harness cannot resume it, when the role's `model` changed, or after `yard thread reset <id> --by <role|owner> --why <s>`. Work built in parts, each with its own pull request, is not one thread: the ticket is split into one ticket per part, and the original stays open as their tracker, blocked by each of them. Each part then has a session of its own, and the blocker edges put the other parts' decisions first in its headlines. Rejected: resetting a ticket's thread when its pull request changes. It guesses at a split from a side effect, and resets a session whose context was still good when a pull request is only reopened. That brief carries the returning-subject block (section 3).
+- A session starts again from a full brief only when the harness cannot resume it, when the role's `model` changed, or after `yard thread reset <id> --by <role|owner> --why <s>`. Work built in parts, each with its own pull request, is not one thread: the ticket is split into one ticket per part, and the original stays open as their tracker, blocked by each of them. Each part then has a session of its own, and the blocker edges put the other parts' decisions first in its headlines. Rejected: resetting a ticket's thread when its pull request changes. It guesses at a split from a side effect, and resets a session whose context was still good when a pull request is only reopened. That brief carries the returning-subject block (section 3) and, as every brief does, the thread's posts in part 6; for a `dm` thread part 6 is the newest posts to its budget, since the oldest are the least likely to matter. A failed resume should not show in the reply.
 
 Rejected: a cap on the context a session may be resumed with (`resume_max_tokens`, 40,000). It traded what the session had worked out for a smaller prompt, and the cache already makes the larger prompt cheap. Rejected: a fresh session whenever the cache has expired. It loses the session's working state on every late reply to save one cache write. Rejected: one session per role. A session that carries every subject is the long session of Evidence.
 
@@ -1099,7 +1099,7 @@ Done when:
 - [ ] `yard query --schema` prints the listed tables and their columns.
 - [ ] A lane token is refused both commands. A role's query reads journal lines only through the view `journal_own`, defined on its connection as the caller's rows; `SELECT` on `journal` itself is refused, and a test shows a join or subquery cannot reach another role's lines.
 - [ ] `briefs/activation.md` names the three layers of section 10 and one example of each command.
-- [ ] `yard activation cost` reports, per day, the searches and queries a role ran and how many returned no rows.
+- [ ] `yard activation cost` reports, per day, the searches and queries a role ran and how many returned no rows, and its runs of `yard thread show`.
 - [ ] Tests: an `INSERT`, a `PRAGMA`, an `ATTACH` and a read of `tokens` are each refused; a search finds a journal line by a word in its text; a query past 5 seconds is stopped.
 
 Depends on: R14.
