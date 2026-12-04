@@ -59,6 +59,9 @@ kind = { "bug" = "bug", "enhancement" = "task", "test-only" = "task" }
 diagnose_first = [{ title_prefix = "Flaky tests:" }]
 skip_labels = ["security"]
 default_kind = "task"
+triage = "surveyor"            # takes gates, unlabelled and unmapped parks
+scheduler = "flywheel"         # takes a park file with no for: line
+blocked_marker = '(?i)\bblock(s|ed|er|ing)?\b'
 ```
 
 An issue with no mapped label takes `default_kind`. An issue carrying a `skip_labels` label is never imported, pulled or put in the archive: a report that should have been a private advisory must not reach a brief or a search.
@@ -69,12 +72,12 @@ Rejected: a field per label family (`area`, `category`, `wayfinder`). Each is on
 
 ## 3. The import
 
-`yard import github <owner>/<name> [--dry-run]`, admin or any role.
+`yard import github <owner>/<name> [--parks <dir>] [--dry-run]`, admin or any role.
 
 | Rule | Detail |
 |---|---|
 | Idempotent | One ticket per repo and issue number (the store's unique index). A second run changes nothing it already imported, so a stopped import is resumed by running it again |
-| Dry run | Prints, per issue, the ticket it would make: kind, labels, milestone, edges, the park and its taker, the decisions and note found. Writes nothing. The roles read this before the real run |
+| Dry run | Prints, per issue, the ticket it would make: kind, labels, milestone, the blocking sentences it used, edges, holds, the park and its taker, the decisions and note found. Writes nothing. The roles read this before the real run |
 | The fence | While `[repos."<owner>/<name>"] only_label` is set, the import and the poll of section 5 both take only issues carrying that label, and treat every other issue of the repo as not yard's. The trial (section 6) sets it; the switch removes it. One key governs both, so the poll cannot make a ticket the import would have left alone |
 | `outside` | Set as identities.md section 3 gives it, from the issue's author |
 | Calls | Through the `GitHub` adapter, paged, within its rate-limit rules. 143 open issues with comments is a few hundred calls |
@@ -93,11 +96,17 @@ The state at import, from a map in the same config table:
 | Result | What the import writes |
 |---|---|
 | `ready` | An open ticket with no park. It is launched when its turn comes |
-| `blocked` | Every blocker the issue names is kept, not the first found. Each "blocked on #N" in the body or the last ruling becomes an edge when #N is an open issue yard has a ticket for, and an `issue` hold when #N is open and yard has none (it is outside the fence, or skipped). Then every rule of `[[repos."<owner>/<name>".import.blockers]]` that matches the blocking sentence applies, below. The ticket is ready only when all of them have cleared. When the issue yields no edge, no hold, no gate and no park, it gets a park for the role in `unmapped_blocker` with the sentence that names the blocker in `seen` |
+| `blocked` | Every blocker the issue names is kept, not the first found. Each `#N` in a blocking sentence (`blocked_marker`) of the body or the last ruling becomes an edge when #N is an open issue yard has a ticket for, and an `issue` hold when #N is open and yard has none (it is outside the fence, or skipped). Then every rule of `[[repos."<owner>/<name>".import.blockers]]` that matches a blocking sentence applies, below. The ticket is ready only when all of them have cleared. When the issue yields no edge, no hold, no gate and no park, it gets a park for the role in `unmapped_blocker` with the blocking sentences in `seen` |
 | `{ park = "<taker>" }` | A park with reason `imported`, for that taker |
 | No state label | A park with reason `imported` for the triage role |
 
-Blockers that are not tickets. Most of a large repo's blocked issues wait on something that happens by itself, and a topic each for a role would be fifty topics nobody needs. A blocker rule is a pattern over the blocking sentence and what to do:
+A blocking sentence is a sentence or list item, in the body or the last ruling, that matches `blocked_marker` (default `(?i)\bblock(s|ed|er|ing)?\b`). Only blocking sentences are read for `#N` and matched against blocker rules.
+
+An issue with several mapped labels. Of its state labels the most cautious wins: park over blocked over ready, and of two parks the one for `owner`, else the label first in byte order. That label is kept on the ticket as `imported_label`. Two labels that map to different kinds are not guessed between: the ticket takes `default_kind` and is parked `imported` for the triage role, with `seen` naming the labels.
+
+The roles the import names are config: `triage` (default `surveyor`) and `scheduler` (default `flywheel`); `unmapped_blocker` defaults to the triage role.
+
+Blockers that are not tickets. Most of a large repo's blocked issues wait on something that happens by itself, and a topic each for a role would be fifty topics nobody needs. A blocker rule is a pattern over a blocking sentence and what to do:
 
 ```toml
 [[repos."<owner>/<name>".import.blockers]]
@@ -121,17 +130,17 @@ then = { park = "owner" }
 |---|---|
 | `hold = "date"` | The ticket is held until the date, then is ready. No role acts |
 | `hold = "sighting"` | The ticket is held until a comment by one of the repo's `sighting_logins` lands on its issue, seen by the poll of section 5 |
-| (no rule: an open issue yard has no ticket for) | An `issue` hold on #N: held until that issue closes on GitHub. The poll reads the state of the issues holds name, and nothing else of them, whatever the fence |
-| `gate = "<title>"` | An edge to one internal ticket of that title, made once per repo and title, parked for the scope role. Closing it frees every ticket behind it |
+| (no rule: an open issue yard has no ticket for) | An `issue` hold on #N: held until that issue closes on GitHub. The poll reads the state of the issues holds name, and nothing else of them, whatever the fence. V2 adds the read and the store function that ends the hold; the poll calls it from V5 |
+| `gate = "<title>"` | An edge to one internal ticket of that title, made once per repo and title: kind `task`, no issue, body "Made by the import. Close this when it is true; every ticket behind it is then free.", parked `imported` for the triage role. Closing it frees every ticket behind it |
 | `park = "<taker>"` | A park with reason `imported` |
 
 A hold is not a park and not a conductor wait: the ticket has not started. A ticket carries a set of holds and is ready when the set is empty and no edge blocks it: at most one date hold, at most one sighting hold, and any number of issue holds. Each is set with `yard ticket hold <ticket> --until <YYYY-MM-DD>`, `--sighting` or `--issue <n>`. A date hold ends at 00:00 UTC on its date, and a second `--until` replaces it. `--clear` alone removes every hold; `--clear --until`, `--clear --sighting` or `--clear --issue <n>` removes that one. Each is shown with its reason by `yard ticket show`. A date hold, a sighting hold and an issue hold each end by themselves. A role can set one on any ticket that is not running.
 
 A park written by the import is an ordinary park: it has a taker and a topic (parks.md), and it ends with `yard unpark`, `yard ticket block` or a close. So the blocked issues become edges where a ticket blocks them, holds where time or a sighting frees them, and topics only where a person must say what they wait on. Nothing is launched on a guess.
 
-Parks the old tools held. Each ticket parked by the old tools has a file saying what it waits on. The import takes a directory of them, `--parks <dir>`, one file per issue number, and writes each as a park with reason `imported`, the file's text in `seen`, and the taker from a first line `for: <role>` or else the scheduler role.
+Parks the old tools held. Each ticket parked by the old tools has a file saying what it waits on. The import takes a directory of them, `--parks <dir>`, one file per issue, named `<issue number>.md`; any other name fails the run, naming it. The first lines, up to the first blank line, are keys in any order: `for: <role>` (else the scheduler role), `round: <n>` (the ticket's `rounds_before`) and `branch: <name>` (the ticket's `branch`; the import does not search PRs, and no PR number is stored). The rest is `seen`. The file's park, with reason `imported`, adds to what the state map gives: the ticket keeps its edges and holds, and where the state map also gives a park the file's park is written. A file for an issue that is not imported is a warning line in both the dry run and the real run, not a failure.
 
-Rulings and plans are found by pattern, also config: `ruling_pattern` (a regex over a comment whose first group is the ruling's id) and `plan_pattern`. A ruling becomes a decision of kind `role` by the comment's author with `ref` set to the old id, and any command that takes a decision's id takes its `ref` too. The newest comment matching `plan_pattern` becomes one note.
+Rulings and plans are found by pattern, also config: `ruling_pattern` (a regex over a comment whose first group is the ruling's id) and `plan_pattern`. A ruling becomes a decision of kind `role` by the comment's author with `ref` set to the old id, and any command that takes a decision's id takes its `ref` too. The newest comment matching `plan_pattern` becomes one note. A ruling's text is the comment from the matched id to its end, cut at 2,000 bytes on a character boundary with a last line "(cut; full text: <comment URL>)"; the plan note is the same at 6,000 bytes, from the match. Both record `github:<login>` as author and the comment URL.
 
 The archive. Closed issues, and every comment of every issue, go into one table with SQLite's full-text index. `yard archive search <words> [--repo]` returns issue number, title, a snippet and the URL; `yard archive show <owner>/<name>#<n>` prints the issue and its comments. The archive is read-only and is not a ticket: nothing launches from it. A role's brief does not include archive text; a role searches it as a tool.
 
@@ -326,14 +335,17 @@ Done when:
 Depends on: V1; parks.md P1.
 
 Done when:
-- [ ] `yard import github` follows section 3: the kind and state maps, `skip_labels`, `diagnose_first`, the blocker rules (date and sighting holds, gates, parks), edges from "blocked on #N", parks with reason `imported`, rulings as decisions with `ref`, the newest plan as a note, `only_label`, `--parks` (with `for:` and `round:`), `--dry-run`.
-- [ ] Tests on the fake `GitHub`: a second run writes nothing; a run stopped half way and run again ends with the same store as one full run; a blocked issue naming an open issue gets an edge, one naming an open issue outside the fence gets an `issue` hold that ends when that issue closes, one naming both an open issue and a date gets the edge and the hold and is ready only after both, one matching a date rule gets a hold, two matching one gate rule share one gate ticket, and one matching nothing gets a park; an issue with a skip label is in neither the store nor the archive; a dry run writes nothing and prints every ticket.
+- [ ] `yard import github` follows section 3: the kind and state maps, `skip_labels`, `diagnose_first`, the blocker rules (date and sighting holds, gates, parks), edges from "blocked on #N", parks with reason `imported`, rulings as decisions with `ref`, the newest plan as a note, `only_label`, `--parks` (with `for:`, `round:` and `branch:`), `--dry-run`.
+- [ ] Park files are `<issue number>.md`, any other name failing the run; a park file adds to the state map's edges and holds and its park is written over the state map's; a file for an issue not imported is a warning.
+- [ ] The import writes `labels`, `milestone`, `imported_label`, `rounds_before` and `branch`; `branch` only from a park file; no PR number.
+- [ ] The `GitHub` port reads an issue's state, and one store function ends the `issue` holds whose issue has closed; nothing runs it on the tick yet.
+- [ ] Tests on the fake `GitHub`: a second run writes nothing; a run stopped half way and run again ends with the same store as one full run; a blocked issue naming an open issue gets an edge, one naming an open issue outside the fence gets an `issue` hold that ends when that issue closes, one naming both an open issue and a date gets the edge and the hold and is ready only after both, one matching a date rule gets a hold, two matching one gate rule share one gate ticket, and one matching nothing gets a park; an issue with a skip label is not in the store; a dry run writes nothing and prints every ticket.
 
 ### V3. The archive
 
 Done when:
 - [ ] Closed issues and all comments are stored and indexed by the import; `yard archive search` and `show` work; nothing in the archive is offered by the dispatcher.
-- [ ] Tests: a ruling id in a closed issue's comment is found by search.
+- [ ] Tests: a ruling id in a closed issue's comment is found by search; an issue with a skip label is not in the archive.
 
 ### V4. Docs named in briefs; environment hints
 

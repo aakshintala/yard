@@ -1,0 +1,282 @@
+//! What `yard import github` writes (`docs/design/move.md`, section 3): one
+//! issue's ticket, with its holds, edges, gates, park, rulings and plan, in
+//! one transaction; and the end of `issue` holds whose issue has closed.
+
+use rusqlite::{OptionalExtension, params};
+use serde_json::json;
+
+use super::decisions::DecisionKind;
+use super::tickets::{Hold, Moved, NewTicket, Ticket, TicketKind};
+use super::{Store, StoreError};
+use crate::types::{IssueNumber, TicketId, Tier};
+
+/// The body of a gate ticket the import makes.
+pub const GATE_BODY: &str =
+    "Made by the import. Close this when it is true; every ticket behind it is then free.";
+
+/// Text the import carries from one comment: a ruling, or the plan.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImportedText {
+    pub text: String,
+    /// `github:<login>`.
+    pub author: String,
+    pub url: String,
+    /// A ruling's old id; none for the plan.
+    pub reference: Option<String>,
+}
+
+/// One issue's ticket as the import writes it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImportedTicket {
+    /// `blocked_by` is left empty: edges are named by issue below.
+    pub new: NewTicket,
+    pub moved: Moved,
+    pub filed_by: String,
+    pub holds: Vec<Hold>,
+    /// Issues of the repo whose tickets block this one. One with no ticket
+    /// when this is written becomes an `issue` hold instead.
+    pub blocked_by: Vec<IssueNumber>,
+    /// Titles of the gate tickets that block this one.
+    pub gates: Vec<String>,
+    /// The park's taker and `seen`, with reason `imported`.
+    pub park: Option<(String, String)>,
+    pub rulings: Vec<ImportedText>,
+    pub plan: Option<ImportedText>,
+}
+
+impl Store {
+    /// The ticket of the repo's issue, if one exists.
+    pub fn ticket_for_issue(
+        &self,
+        repo: &str,
+        issue: IssueNumber,
+    ) -> Result<Option<TicketId>, StoreError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT id FROM tickets WHERE repo = ?1 AND github_issue = ?2",
+                params![repo, issue.0],
+                |row| row.get(0),
+            )
+            .optional()?
+            .map(TicketId))
+    }
+
+    /// The gate ticket an import made for `title` in `repo`, open or closed.
+    pub fn gate_ticket(&self, repo: &str, title: &str) -> Result<Option<TicketId>, StoreError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT id FROM tickets
+                 WHERE repo = ?1 AND title = ?2 AND body = ?3 AND internal = 1
+                   AND github_issue IS NULL
+                 ORDER BY id LIMIT 1",
+                params![repo, title, GATE_BODY],
+                |row| row.get(0),
+            )
+            .optional()?
+            .map(TicketId))
+    }
+
+    /// Write one issue's ticket and all it carries in one transaction, the
+    /// gate tickets it needs made first (each parked `imported` for
+    /// `gate_taker`). `None`, writing nothing, when the issue has a ticket.
+    pub fn import_ticket(
+        &self,
+        imported: &ImportedTicket,
+        gate_taker: &str,
+    ) -> Result<Option<Ticket>, StoreError> {
+        let tx = self.transaction()?;
+        let repo = &imported.new.repo;
+        if let Some(issue) = imported.new.github_issue
+            && self.ticket_for_issue(repo, issue)?.is_some()
+        {
+            return Ok(None);
+        }
+        let mut blockers = Vec::new();
+        for title in &imported.gates {
+            let gate = match self.gate_ticket(repo, title)? {
+                Some(gate) => gate,
+                None => {
+                    let gate = NewTicket {
+                        github_issue: None,
+                        repo: repo.clone(),
+                        title: title.clone(),
+                        body: GATE_BODY.to_string(),
+                        kind: TicketKind::Task,
+                        internal: true,
+                        blocked_by: Vec::new(),
+                        tier: Tier::default(),
+                    };
+                    let gate = self.insert_ticket(&gate, &imported.filed_by)?.id;
+                    self.park_imported(gate, gate_taker, "A gate the import made.")?;
+                    gate
+                }
+            };
+            blockers.push(gate);
+        }
+        let mut holds = imported.holds.clone();
+        for issue in &imported.blocked_by {
+            match self.ticket_for_issue(repo, *issue)? {
+                Some(blocker) => blockers.push(blocker),
+                None => holds.push(Hold::Issue { issue: *issue }),
+            }
+        }
+        let new = NewTicket {
+            blocked_by: blockers,
+            ..imported.new.clone()
+        };
+        let id = self
+            .new_ticket_moved_by(Some(&imported.filed_by), &new, &imported.moved)?
+            .id;
+        for hold in &holds {
+            let (kind, issue, until) = match hold {
+                Hold::Date { until } => ("date", 0, Some(until.0)),
+                Hold::Sighting => ("sighting", 0, None),
+                Hold::Issue { issue } => ("issue", issue.0, None),
+            };
+            self.conn.execute(
+                "INSERT OR IGNORE INTO holds (ticket_id, kind, issue, until, set_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![id.0, kind, issue, until, self.now().0],
+            )?;
+        }
+        for text in imported.rulings.iter().chain(&imported.plan) {
+            let decision = self.insert_decision(
+                id,
+                DecisionKind::Role,
+                &text.text,
+                None,
+                Some(&text.author),
+                None,
+            )?;
+            self.conn.execute(
+                "UPDATE decisions SET ref = ?3, url = ?4 WHERE ticket_id = ?1 AND n = ?2",
+                params![id.0, decision.n, text.reference, text.url],
+            )?;
+        }
+        if let Some((taker, seen)) = &imported.park {
+            self.park_imported(id, taker, seen)?;
+        }
+        let ticket = self.ticket(id)?;
+        tx.commit()?;
+        Ok(Some(ticket))
+    }
+
+    /// Park `ticket` with reason `imported` for `taker`, inside the caller's
+    /// transaction. It has not started, so the step is the claim.
+    fn park_imported(&self, ticket: TicketId, taker: &str, seen: &str) -> Result<(), StoreError> {
+        let payload = json!({
+            "step": "claim", "reason": "imported", "seen": seen, "logs": [], "for": taker,
+        });
+        self.append_event(ticket, "parked", &payload)?;
+        Ok(())
+    }
+
+    /// End every `issue` hold whose issue `closed` says has closed, asking
+    /// once per repo and issue. Returns the tickets whose holds ended.
+    pub fn end_issue_holds<E: From<StoreError>>(
+        &self,
+        mut closed: impl FnMut(&str, IssueNumber) -> Result<bool, E>,
+    ) -> Result<Vec<TicketId>, E> {
+        let named: Vec<(String, i64)> = self
+            .conn
+            .prepare(
+                "SELECT DISTINCT tickets.repo, holds.issue FROM holds
+                 JOIN tickets ON tickets.id = holds.ticket_id
+                 WHERE holds.kind = 'issue' ORDER BY 1, 2",
+            )
+            .map_err(StoreError::from)?
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .map_err(StoreError::from)?
+            .collect::<Result<_, _>>()
+            .map_err(StoreError::from)?;
+        let mut ended = Vec::new();
+        for (repo, issue) in named {
+            if !closed(&repo, IssueNumber(issue))? {
+                continue;
+            }
+            let tickets: Vec<i64> = self
+                .conn
+                .prepare(
+                    "DELETE FROM holds WHERE kind = 'issue' AND issue = ?2
+                       AND ticket_id IN (SELECT id FROM tickets WHERE repo = ?1)
+                     RETURNING ticket_id",
+                )
+                .map_err(StoreError::from)?
+                .query_map(params![repo, issue], |row| row.get(0))
+                .map_err(StoreError::from)?
+                .collect::<Result<_, _>>()
+                .map_err(StoreError::from)?;
+            ended.extend(tickets.into_iter().map(TicketId));
+        }
+        ended.sort();
+        ended.dedup();
+        Ok(ended)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::store::testing::{new_ticket, store};
+
+    fn imported(issue: i64, reference: &str) -> ImportedTicket {
+        ImportedTicket {
+            new: NewTicket {
+                github_issue: Some(IssueNumber(issue)),
+                ..new_ticket("imported", &[])
+            },
+            moved: Moved::default(),
+            filed_by: "surveyor".to_string(),
+            holds: Vec::new(),
+            blocked_by: Vec::new(),
+            gates: Vec::new(),
+            park: None,
+            rulings: vec![ImportedText {
+                text: format!("{reference} Do it this way."),
+                author: "github:someone".to_string(),
+                url: format!("https://example/{issue}"),
+                reference: Some(reference.to_string()),
+            }],
+            plan: None,
+        }
+    }
+
+    #[test]
+    fn a_decision_is_found_by_its_ref_and_a_shared_ref_is_refused() {
+        let (store, _) = store();
+        let one = store
+            .import_ticket(&imported(1, "D-7-1"), "surveyor")
+            .unwrap()
+            .unwrap();
+        let found = store.decision_named("D-7-1").unwrap();
+        assert_eq!(found.ticket, Some(one.id));
+        assert_eq!(found.reference.as_deref(), Some("D-7-1"));
+        assert_eq!(found.url.as_deref(), Some("https://example/1"));
+        assert_eq!(store.decision_named(&found.name()).unwrap(), found);
+        store
+            .import_ticket(&imported(2, "D-7-1"), "surveyor")
+            .unwrap()
+            .unwrap();
+        let error = store.decision_named("D-7-1").unwrap_err().to_string();
+        assert!(error.contains("2 tickets"), "{error}");
+        assert!(store.decision_named("D-9-9").is_err());
+    }
+
+    #[test]
+    fn an_issue_with_a_ticket_is_not_written_again() {
+        let (store, _) = store();
+        store
+            .import_ticket(&imported(1, "D-7-1"), "surveyor")
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            store
+                .import_ticket(&imported(1, "D-7-2"), "surveyor")
+                .unwrap(),
+            None
+        );
+        assert!(store.decision_named("D-7-2").is_err());
+    }
+}

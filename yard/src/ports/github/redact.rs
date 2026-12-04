@@ -467,6 +467,26 @@ impl GitHub for Redacting<'_> {
         self.github.base_ci(repo)
     }
 
+    fn open_issues(&self, repo: &str) -> Result<Vec<crate::ports::github::Issue>, PortError> {
+        self.github.open_issues(repo)
+    }
+
+    fn issue_comments(
+        &self,
+        repo: &str,
+        issue: IssueNumber,
+    ) -> Result<Vec<crate::ports::github::IssueComment>, PortError> {
+        self.github.issue_comments(repo, issue)
+    }
+
+    fn issue_state(
+        &self,
+        repo: &str,
+        issue: IssueNumber,
+    ) -> Result<crate::ports::github::IssueState, PortError> {
+        self.github.issue_state(repo, issue)
+    }
+
     fn set_ticket(&self, ticket: Option<TicketId>) {
         self.github.set_ticket(ticket);
     }

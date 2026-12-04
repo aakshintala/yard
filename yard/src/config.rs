@@ -647,6 +647,175 @@ pub struct Repo {
     /// Files in which any line a resolution adds or drops resets the reviews.
     #[serde(default)]
     pub merge_always_full: Vec<Glob>,
+    /// The issue labels a ticket carries (move.md section 2); `*` matches
+    /// any run of characters.
+    #[serde(default)]
+    pub labels: Vec<Glob>,
+    /// Labels a workflow of the repo reads. The import refuses to run when
+    /// `labels` does not carry one.
+    #[serde(default)]
+    pub ci_labels: Vec<String>,
+    /// While set, the import takes only issues carrying this label (move.md
+    /// section 3, the fence).
+    #[serde(default)]
+    pub only_label: Option<String>,
+    /// `[repos.<repo>.import]`: how `yard import github` maps an issue.
+    #[serde(default)]
+    pub import: Import,
+}
+
+/// `[repos.<repo>.import]` (move.md section 3).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Import {
+    /// Label to kind.
+    #[serde(default)]
+    pub kind: BTreeMap<String, crate::store::TicketKind>,
+    /// Rules that set `diagnose_first`.
+    #[serde(default)]
+    pub diagnose_first: Vec<DiagnoseFirst>,
+    /// An issue with one of these is never imported.
+    #[serde(default)]
+    pub skip_labels: Vec<String>,
+    /// The kind of an issue with no mapped label, or two that disagree.
+    #[serde(default = "default_kind")]
+    pub default_kind: crate::store::TicketKind,
+    /// Process label to the state at import.
+    #[serde(default)]
+    pub state: BTreeMap<String, ImportState>,
+    /// What a blocking sentence that matches a pattern does, in order.
+    #[serde(default)]
+    pub blockers: Vec<BlockerRule>,
+    /// Who takes the park of a blocked issue nothing else resolved; the
+    /// triage role when unset.
+    #[serde(default)]
+    pub unmapped_blocker: Option<String>,
+    /// A regex over a comment: its first group is a ruling's id.
+    #[serde(default)]
+    pub ruling_pattern: Option<String>,
+    /// A regex over a comment that marks it as a plan.
+    #[serde(default)]
+    pub plan_pattern: Option<String>,
+    /// A regex: a sentence or list item it matches is a blocking sentence.
+    #[serde(default = "default_blocked_marker")]
+    pub blocked_marker: String,
+    /// The role that triages: takes the parks of unmapped issues and gates.
+    #[serde(default = "default_triage_role")]
+    pub triage: String,
+    /// The role that takes a park file's park when it names none.
+    #[serde(default = "default_scheduler_role")]
+    pub scheduler: String,
+}
+
+impl Default for Import {
+    fn default() -> Import {
+        Import {
+            kind: BTreeMap::new(),
+            diagnose_first: Vec::new(),
+            skip_labels: Vec::new(),
+            default_kind: default_kind(),
+            state: BTreeMap::new(),
+            blockers: Vec::new(),
+            unmapped_blocker: None,
+            ruling_pattern: None,
+            plan_pattern: None,
+            blocked_marker: default_blocked_marker(),
+            triage: default_triage_role(),
+            scheduler: default_scheduler_role(),
+        }
+    }
+}
+
+/// The default `blocked_marker` (D-70-1).
+pub const DEFAULT_BLOCKED_MARKER: &str = r"(?i)\bblock(s|ed|er|ing)?\b";
+
+fn default_kind() -> crate::store::TicketKind {
+    crate::store::TicketKind::Task
+}
+
+fn default_blocked_marker() -> String {
+    DEFAULT_BLOCKED_MARKER.to_string()
+}
+
+fn default_triage_role() -> String {
+    "surveyor".to_string()
+}
+
+fn default_scheduler_role() -> String {
+    "flywheel".to_string()
+}
+
+impl Import {
+    /// Each regex compiles, and those that must have a group have one.
+    fn check(&self) -> Result<(), String> {
+        let compile = |what: &str, pattern: &str, groups: bool| {
+            let regex = regex::Regex::new(pattern).map_err(|error| format!("{what}: {error}"))?;
+            match groups && regex.captures_len() < 2 {
+                true => Err(format!("{what} {pattern:?} has no group")),
+                false => Ok(()),
+            }
+        };
+        compile("blocked_marker", &self.blocked_marker, false)?;
+        if let Some(pattern) = &self.ruling_pattern {
+            compile("ruling_pattern", pattern, true)?;
+        }
+        if let Some(pattern) = &self.plan_pattern {
+            compile("plan_pattern", pattern, false)?;
+        }
+        for rule in &self.blockers {
+            let date = rule.then == BlockerThen::Hold(HoldWord::Date);
+            compile("a blocker pattern", &rule.pattern, date)?;
+        }
+        Ok(())
+    }
+}
+
+/// `{ title_prefix = "..." }`: an issue whose title starts so gets the
+/// diagnose step.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DiagnoseFirst {
+    pub title_prefix: String,
+}
+
+/// A state map's value: `"ready"`, `"blocked"` or `{ park = "<taker>" }`.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(untagged)]
+pub enum ImportState {
+    Word(StateWord),
+    Park { park: String },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StateWord {
+    Ready,
+    Blocked,
+}
+
+/// `[[repos.<repo>.import.blockers]]`.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BlockerRule {
+    pub pattern: String,
+    pub then: BlockerThen,
+}
+
+/// `{ hold = "date" }`, `{ hold = "sighting" }`, `{ gate = "<title>" }` or
+/// `{ park = "<taker>" }`.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BlockerThen {
+    Hold(HoldWord),
+    Gate(String),
+    Park(String),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HoldWord {
+    Date,
+    Sighting,
 }
 
 /// What resets the reviews after a merge of main that git does not make
@@ -1269,6 +1438,11 @@ impl Config {
     pub fn parse(text: &str, base: &Path) -> Result<Config, toml::de::Error> {
         let mut config: Config = toml::from_str(text)?;
         config.host_order = table_order(text, "hosts")?;
+        for (name, repo) in &config.repos {
+            repo.import.check().map_err(|error| {
+                serde::de::Error::custom(format!("[repos.{name:?}.import] {error}"))
+            })?;
+        }
         config.role_order = table_order(text, "roles")?;
         let resolve = |path: &mut PathBuf| *path = base.join(&*path);
         let jobs = &mut config.jobs;
@@ -1720,6 +1894,10 @@ mod tests {
             merge_full_review_lines: DEFAULT_MERGE_FULL_REVIEW_LINES,
             merge_uncounted: Vec::new(),
             merge_always_full: Vec::new(),
+            labels: Vec::new(),
+            ci_labels: Vec::new(),
+            only_label: None,
+            import: Import::default(),
         };
         let touches = |paths: &[&str]| {
             let paths: Vec<String> = paths.iter().map(|path| path.to_string()).collect();

@@ -124,6 +124,9 @@ pub enum ParkReason {
     /// The owner pressed Stop on the console: the ticket's job was
     /// cancelled and a role decides what follows.
     Stopped,
+    /// Written by `yard import github` (move.md section 3): a role says what
+    /// the ticket waits on, or that it is ready, before it starts.
+    Imported,
 }
 
 /// The short report the conductor writes when it stops a ticket: the step,

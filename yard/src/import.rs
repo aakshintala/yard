@@ -1,0 +1,1478 @@
+//! `yard import github` (`docs/design/move.md`, section 3): a repo's open
+//! issues become tickets. [`plan`] reads GitHub and the store and decides
+//! every ticket; [`apply`] writes them, one issue per transaction, blockers
+//! before the tickets they block, so a run stopped part way and run again
+//! ends where one full run would. An issue that has a ticket is left alone.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
+
+use regex::Regex;
+use serde::Serialize;
+
+use crate::config::{BlockerThen, Config, HoldWord, ImportState, Repo, StateWord};
+use crate::ports::PortError;
+use crate::ports::github::{GitHub, Issue, IssueComment, IssueState};
+use crate::store::{
+    Hold, ImportedText, ImportedTicket, Moved, NewTicket, Store, StoreError, TicketKind,
+};
+use crate::types::{IssueNumber, TicketId, Tier};
+
+/// The most bytes of a ruling a decision keeps (D-70-1, item 8).
+pub const RULING_MAX: usize = 2_000;
+/// The most bytes of a plan the note keeps.
+pub const PLAN_MAX: usize = 6_000;
+
+#[derive(Debug, thiserror::Error)]
+pub enum ImportError {
+    #[error(transparent)]
+    Store(#[from] StoreError),
+    #[error(transparent)]
+    Port(#[from] PortError),
+    #[error("{0}")]
+    Refused(String),
+}
+
+fn refused(text: impl Into<String>) -> ImportError {
+    ImportError::Refused(text.into())
+}
+
+/// A park file (D-70-1, item 3): `for:`, `round:` and `branch:` lines up to
+/// the first blank line, then what the ticket waits on.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ParkFile {
+    pub taker: Option<String>,
+    pub round: Option<u32>,
+    pub branch: Option<String>,
+    pub seen: String,
+}
+
+/// Every file of `dir`, by name, with its text.
+pub fn read_park_dir(dir: &Path) -> Result<Vec<(String, String)>, ImportError> {
+    let failed = |error: std::io::Error| refused(format!("--parks {}: {error}", dir.display()));
+    let mut files = Vec::new();
+    for entry in std::fs::read_dir(dir).map_err(failed)? {
+        let entry = entry.map_err(failed)?;
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let text = std::fs::read_to_string(entry.path())
+            .map_err(|error| refused(format!("--parks {}/{name}: {error}", dir.display())))?;
+        files.push((name, text));
+    }
+    files.sort();
+    Ok(files)
+}
+
+/// The park files by issue. A name that is not `<issue number>.md`, a header
+/// that mixes keys with other lines, a key given twice and a `round:` that
+/// is not a number each fail, naming the file.
+pub fn park_files(
+    files: &[(String, String)],
+) -> Result<BTreeMap<IssueNumber, ParkFile>, ImportError> {
+    let key =
+        Regex::new(r"^(for|round|branch):\s*(.*?)\s*$").map_err(|e| refused(e.to_string()))?;
+    let mut parks = BTreeMap::new();
+    for (name, text) in files {
+        let number = name
+            .strip_suffix(".md")
+            .filter(|n| {
+                !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()) && !n.starts_with('0')
+            })
+            .and_then(|n| n.parse::<i64>().ok())
+            .ok_or_else(|| {
+                refused(format!(
+                    "park file {name}: name each file <issue number>.md"
+                ))
+            })?;
+        let text = text.replace("\r\n", "\n");
+        let (head, rest) = match text.split_once("\n\n") {
+            Some((head, rest)) => (head, rest),
+            None => (text.as_str(), ""),
+        };
+        let lines: Vec<&str> = head.lines().collect();
+        let keyed = lines.iter().filter(|line| key.is_match(line)).count();
+        let mut park = ParkFile {
+            taker: None,
+            round: None,
+            branch: None,
+            seen: String::new(),
+        };
+        if keyed == 0 {
+            park.seen = text.trim().to_string();
+        } else if keyed < lines.len() {
+            let line = lines.iter().find(|line| !key.is_match(line)).unwrap_or(&"");
+            return Err(refused(format!(
+                "park file {name}: {line:?} is not a for:, round: or branch: line; \
+                 end the keys with a blank line"
+            )));
+        } else {
+            for line in lines {
+                let Some(found) = key.captures(line) else {
+                    continue;
+                };
+                let value = found[2].to_string();
+                let twice = || refused(format!("park file {name}: {} is given twice", &found[1]));
+                match &found[1] {
+                    "for" if park.taker.is_none() => park.taker = Some(value),
+                    "round" if park.round.is_none() => {
+                        park.round = Some(value.parse().map_err(|_| {
+                            refused(format!(
+                                "park file {name}: round: {value:?} is not a number"
+                            ))
+                        })?);
+                    }
+                    "branch" if park.branch.is_none() => park.branch = Some(value),
+                    _ => return Err(twice()),
+                }
+            }
+            park.seen = rest.trim().to_string();
+        }
+        if park.seen.is_empty() {
+            park.seen = "The park file gives no reason.".to_string();
+        }
+        parks.insert(IssueNumber(number), park);
+    }
+    Ok(parks)
+}
+
+/// What the import would do with one issue.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Planned {
+    pub issue: IssueNumber,
+    pub title: String,
+    /// The ticket the issue already has: the import writes nothing for it.
+    pub existing: Option<TicketId>,
+    /// The process label the state came from.
+    pub state: String,
+    /// The blocking sentences read.
+    pub sentences: Vec<String>,
+    #[serde(skip)]
+    pub ticket: Option<ImportedTicket>,
+}
+
+/// Everything a run would write, in the order it writes it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Plan {
+    pub repo: String,
+    pub issues: Vec<Planned>,
+    /// Gate titles no ticket has yet, in the order they would be made.
+    pub new_gates: Vec<String>,
+    pub warnings: Vec<String>,
+    #[serde(skip)]
+    pub triage: String,
+}
+
+/// A rule's regex, compiled.
+struct Rule {
+    pattern: Regex,
+    then: BlockerThen,
+}
+
+/// The repo's import settings, checked and compiled.
+struct Settings<'a> {
+    repo: &'a Repo,
+    marker: Regex,
+    ruling: Option<Regex>,
+    plan: Option<Regex>,
+    rules: Vec<Rule>,
+    unmapped: String,
+}
+
+fn compile(pattern: &str) -> Result<Regex, ImportError> {
+    Regex::new(pattern).map_err(|error| refused(format!("pattern {pattern:?}: {error}")))
+}
+
+fn settings<'a>(config: &'a Config, repo: &str) -> Result<Settings<'a>, ImportError> {
+    let settings = config
+        .repos
+        .get(repo)
+        .ok_or_else(|| refused(format!("repo {repo} is not in the config")))?;
+    let import = &settings.import;
+    if let Some(label) = settings
+        .ci_labels
+        .iter()
+        .find(|label| !settings.labels.iter().any(|glob| glob.matches(label)))
+    {
+        return Err(refused(format!(
+            "[repos.{repo:?}] ci_labels names {label:?}, which labels does not carry"
+        )));
+    }
+    let roles = config.role_names();
+    let unmapped = import
+        .unmapped_blocker
+        .clone()
+        .unwrap_or_else(|| import.triage.clone());
+    let mut takers = vec![
+        ("triage", import.triage.as_str()),
+        ("scheduler", import.scheduler.as_str()),
+        ("unmapped_blocker", unmapped.as_str()),
+    ];
+    for state in import.state.values() {
+        if let ImportState::Park { park } = state {
+            takers.push(("state", park));
+        }
+    }
+    for rule in &import.blockers {
+        if let BlockerThen::Park(park) = &rule.then {
+            takers.push(("blockers", park));
+        }
+    }
+    if let Some((key, name)) = takers
+        .into_iter()
+        .find(|(_, name)| *name != "owner" && !roles.contains(name))
+    {
+        return Err(refused(format!(
+            "[repos.{repo:?}.import] {key} names {name:?}, which is not a role or owner"
+        )));
+    }
+    Ok(Settings {
+        repo: settings,
+        marker: compile(&import.blocked_marker)?,
+        ruling: import.ruling_pattern.as_deref().map(compile).transpose()?,
+        plan: import.plan_pattern.as_deref().map(compile).transpose()?,
+        rules: import
+            .blockers
+            .iter()
+            .map(|rule| {
+                Ok(Rule {
+                    pattern: compile(&rule.pattern)?,
+                    then: rule.then.clone(),
+                })
+            })
+            .collect::<Result<_, ImportError>>()?,
+        unmapped,
+    })
+}
+
+/// `text` cut to at most `max` bytes on a character boundary, with a last
+/// line naming `url` when cut.
+pub fn cut(text: &str, max: usize, url: &str) -> String {
+    let text = text.trim_end();
+    if text.len() <= max {
+        return text.to_string();
+    }
+    let mut end = max;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}\n(cut; full text: {url})", &text[..end])
+}
+
+/// A list item's start: `-`, `*` or `+`, or a number and `.` or `)`, then a
+/// space.
+fn list_item(line: &str) -> bool {
+    let digits = line.bytes().take_while(u8::is_ascii_digit).count();
+    let rest = &line[digits..];
+    match digits {
+        0 => ["- ", "* ", "+ "]
+            .iter()
+            .any(|start| rest.starts_with(start)),
+        _ => rest.starts_with(". ") || rest.starts_with(") "),
+    }
+}
+
+/// The sentences and list items of `text`: a list item whole, other text
+/// split after `.`, `!` or `?` and a space. A paragraph's lines are joined.
+pub fn sentences(text: &str) -> Vec<String> {
+    fn flush(units: &mut Vec<String>, current: &mut String, item: bool) {
+        let text = std::mem::take(current);
+        if text.is_empty() {
+            return;
+        }
+        if item {
+            units.push(text);
+            return;
+        }
+        let mut start = 0;
+        let chars: Vec<(usize, char)> = text.char_indices().collect();
+        for (i, (at, c)) in chars.iter().enumerate() {
+            let ends = matches!(c, '.' | '!' | '?')
+                && chars
+                    .get(i + 1)
+                    .is_some_and(|(_, next)| next.is_whitespace());
+            if ends {
+                let sentence = text[start..at + c.len_utf8()].trim();
+                if !sentence.is_empty() {
+                    units.push(sentence.to_string());
+                }
+                start = at + c.len_utf8();
+            }
+        }
+        let tail = text[start..].trim();
+        if !tail.is_empty() {
+            units.push(tail.to_string());
+        }
+    }
+    let mut units = Vec::new();
+    let mut current = String::new();
+    let mut item = false;
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with("```") {
+            flush(&mut units, &mut current, item);
+            item = false;
+            continue;
+        }
+        if list_item(line) {
+            flush(&mut units, &mut current, item);
+            item = true;
+        }
+        if !current.is_empty() {
+            current.push(' ');
+        }
+        current.push_str(line);
+    }
+    flush(&mut units, &mut current, item);
+    units
+}
+
+/// Every `#N` in `text`.
+fn issue_refs(text: &str) -> Vec<IssueNumber> {
+    let mut found = Vec::new();
+    let bytes = text.as_bytes();
+    for (at, _) in text.match_indices('#') {
+        let before = at.checked_sub(1).map(|i| bytes[i]);
+        if before.is_some_and(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'&') {
+            continue;
+        }
+        let digits: String = text[at + 1..]
+            .chars()
+            .take_while(char::is_ascii_digit)
+            .collect();
+        let after = text[at + 1 + digits.len()..].chars().next();
+        if digits.is_empty() || after.is_some_and(|c| c.is_alphanumeric() || c == '_') {
+            continue;
+        }
+        if let Ok(n) = digits.parse::<i64>()
+            && n > 0
+        {
+            found.push(IssueNumber(n));
+        }
+    }
+    found
+}
+
+/// A ruling read from one comment: its id and its text from the id on.
+struct Ruling {
+    id: String,
+    text: String,
+    comment: IssueComment,
+}
+
+fn rulings(settings: &Settings<'_>, comments: &[IssueComment]) -> Vec<Ruling> {
+    let Some(pattern) = &settings.ruling else {
+        return Vec::new();
+    };
+    let mut found: Vec<Ruling> = Vec::new();
+    for comment in comments {
+        let Some(id) = pattern.captures(&comment.body).and_then(|c| c.get(1)) else {
+            continue;
+        };
+        // A ruling given again under the same id replaces the earlier one.
+        found.retain(|earlier| earlier.id != id.as_str());
+        found.push(Ruling {
+            id: id.as_str().to_string(),
+            text: comment.body[id.start()..].to_string(),
+            comment: comment.clone(),
+        });
+    }
+    found
+}
+
+fn author(login: &str) -> String {
+    format!("github:{login}")
+}
+
+/// The park candidates of one issue, most binding first.
+#[derive(Default)]
+struct Parks {
+    file: Option<(String, String)>,
+    state: Option<(String, String)>,
+    rule: Option<(String, String)>,
+    kinds: Option<(String, String)>,
+    unlabelled: Option<(String, String)>,
+    unmapped: Option<(String, String)>,
+}
+
+impl Parks {
+    /// The taker of the most binding, and every reason's text.
+    fn park(self) -> Option<(String, String)> {
+        let all: Vec<(String, String)> = [
+            self.file,
+            self.state,
+            self.rule,
+            self.kinds,
+            self.unlabelled,
+            self.unmapped,
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        let taker = all.first()?.0.clone();
+        let seen: Vec<String> = all.into_iter().map(|(_, seen)| seen).collect();
+        Some((taker, seen.join("\n")))
+    }
+}
+
+/// Read the repo's open issues and decide every ticket. Writes nothing.
+pub fn plan(
+    store: &Store,
+    config: &Config,
+    github: &dyn GitHub,
+    repo: &str,
+    park_files: &BTreeMap<IssueNumber, ParkFile>,
+    by: &str,
+) -> Result<Plan, ImportError> {
+    let settings = settings(config, repo)?;
+    let import = &settings.repo.import;
+    let roles = config.role_names();
+    for (issue, park) in park_files {
+        if let Some(taker) = &park.taker
+            && taker != "owner"
+            && !roles.contains(&taker.as_str())
+        {
+            return Err(refused(format!(
+                "park file {issue}.md: for: {taker:?} is not a role or owner"
+            )));
+        }
+    }
+    let fenced = |issue: &Issue| {
+        settings
+            .repo
+            .only_label
+            .as_ref()
+            .is_none_or(|label| issue.labels.contains(label))
+    };
+    let skipped = |issue: &Issue| {
+        issue
+            .labels
+            .iter()
+            .any(|label| import.skip_labels.contains(label))
+    };
+    let issues: Vec<Issue> = github
+        .open_issues(repo)?
+        .into_iter()
+        .filter(|issue| fenced(issue) && !skipped(issue))
+        .collect();
+    let taken: BTreeSet<IssueNumber> = issues.iter().map(|issue| issue.number).collect();
+    let mut warnings = Vec::new();
+    for issue in park_files.keys() {
+        if !taken.contains(issue) {
+            warnings.push(format!(
+                "park file {issue}.md: #{issue} is not imported (closed, skipped or outside the \
+                 fence), so the file is not used"
+            ));
+        }
+    }
+    let mut planned = Vec::new();
+    // An open issue outside the set: asked once each.
+    let mut open_elsewhere: BTreeMap<IssueNumber, bool> = BTreeMap::new();
+    for issue in &issues {
+        if let Some(existing) = store.ticket_for_issue(repo, issue.number)? {
+            planned.push(Planned {
+                issue: issue.number,
+                title: issue.title.clone(),
+                existing: Some(existing),
+                state: String::new(),
+                sentences: Vec::new(),
+                ticket: None,
+            });
+            continue;
+        }
+        let comments = github.issue_comments(repo, issue.number)?;
+        let mut parks = Parks::default();
+        // Kind.
+        let mut kinds: Vec<TicketKind> = Vec::new();
+        for kind in issue
+            .labels
+            .iter()
+            .filter_map(|label| import.kind.get(label))
+        {
+            if !kinds.contains(kind) {
+                kinds.push(*kind);
+            }
+        }
+        let kind = match kinds.len() {
+            1 => kinds.into_iter().next().unwrap_or(import.default_kind),
+            0 => import.default_kind,
+            _ => {
+                let mut mapped: Vec<&str> = issue
+                    .labels
+                    .iter()
+                    .filter(|label| import.kind.contains_key(*label))
+                    .map(String::as_str)
+                    .collect();
+                mapped.sort_unstable();
+                parks.kinds = Some((
+                    import.triage.clone(),
+                    format!(
+                        "The labels {} map to different kinds; the import took {}.",
+                        mapped.join(", "),
+                        serde_json::to_value(import.default_kind)
+                            .ok()
+                            .and_then(|v| v.as_str().map(str::to_string))
+                            .unwrap_or_default()
+                    ),
+                ));
+                import.default_kind
+            }
+        };
+        // State: park over blocked over ready; of two parks, owner's, else
+        // the label first in byte order.
+        let states: Vec<(&String, &ImportState)> = issue
+            .labels
+            .iter()
+            .filter_map(|label| import.state.get_key_value(label))
+            .collect::<BTreeMap<_, _>>()
+            .into_iter()
+            .collect();
+        let park_state = states
+            .iter()
+            .filter(|(_, state)| matches!(state, ImportState::Park { park } if park == "owner"))
+            .chain(
+                states
+                    .iter()
+                    .filter(|(_, state)| matches!(state, ImportState::Park { .. })),
+            )
+            .next();
+        let word = |want: StateWord| {
+            states
+                .iter()
+                .find(|(_, state)| **state == ImportState::Word(want))
+        };
+        let chosen = park_state
+            .or_else(|| word(StateWord::Blocked))
+            .or_else(|| word(StateWord::Ready));
+        let imported_label = chosen.map(|(label, _)| (*label).clone());
+        let mut holds = Vec::new();
+        let mut blocked_by = Vec::new();
+        let mut gates: Vec<String> = Vec::new();
+        let mut sentences_used = Vec::new();
+        let issue_rulings = rulings(&settings, &comments);
+        match chosen.map(|(_, state)| *state) {
+            None => {
+                parks.unlabelled = Some((
+                    import.triage.clone(),
+                    "The issue has no state label.".to_string(),
+                ));
+            }
+            Some(ImportState::Park { park }) => {
+                parks.state = Some((
+                    park.clone(),
+                    format!(
+                        "The issue had the label {}.",
+                        imported_label.as_deref().unwrap_or_default()
+                    ),
+                ));
+            }
+            Some(ImportState::Word(StateWord::Ready)) => {}
+            Some(ImportState::Word(StateWord::Blocked)) => {
+                let last = issue_rulings.last().map(|ruling| ruling.text.as_str());
+                sentences_used = [issue.body.as_str()]
+                    .into_iter()
+                    .chain(last)
+                    .flat_map(sentences)
+                    .filter(|sentence| settings.marker.is_match(sentence))
+                    .collect();
+                let mut dates = Vec::new();
+                for sentence in &sentences_used {
+                    for number in issue_refs(sentence) {
+                        if number == issue.number || blocked_by.contains(&number) {
+                            continue;
+                        }
+                        if taken.contains(&number)
+                            || store.ticket_for_issue(repo, number)?.is_some()
+                        {
+                            blocked_by.push(number);
+                            continue;
+                        }
+                        let open = match open_elsewhere.get(&number) {
+                            Some(open) => *open,
+                            None => {
+                                let open = github.issue_state(repo, number)? == IssueState::Open;
+                                open_elsewhere.insert(number, open);
+                                open
+                            }
+                        };
+                        let hold = Hold::Issue { issue: number };
+                        if open && !holds.contains(&hold) {
+                            holds.push(hold);
+                        }
+                    }
+                    for rule in &settings.rules {
+                        let Some(found) = rule.pattern.captures(sentence) else {
+                            continue;
+                        };
+                        match &rule.then {
+                            BlockerThen::Hold(HoldWord::Date) => {
+                                let day = found.get(1).map_or("", |m| m.as_str());
+                                let until = crate::store::parse_day(day).ok_or_else(|| {
+                                    refused(format!(
+                                        "#{}: the date rule {:?} read {day:?}, which is not \
+                                         YYYY-MM-DD",
+                                        issue.number,
+                                        rule.pattern.as_str()
+                                    ))
+                                })?;
+                                dates.push(until);
+                            }
+                            BlockerThen::Hold(HoldWord::Sighting) => {
+                                if !holds.contains(&Hold::Sighting) {
+                                    holds.push(Hold::Sighting);
+                                }
+                            }
+                            BlockerThen::Gate(title) => {
+                                if !gates.contains(title) {
+                                    gates.push(title.clone());
+                                }
+                            }
+                            BlockerThen::Park(taker) => {
+                                if parks.rule.is_none() {
+                                    parks.rule = Some((taker.clone(), sentence.clone()));
+                                }
+                            }
+                        }
+                    }
+                }
+                // One date hold: the latest date named.
+                if let Some(until) = dates.into_iter().max() {
+                    holds.insert(0, Hold::Date { until });
+                }
+                if blocked_by.is_empty()
+                    && holds.is_empty()
+                    && gates.is_empty()
+                    && parks.rule.is_none()
+                {
+                    let seen = match sentences_used.is_empty() {
+                        true => "The issue is blocked and names no blocker.".to_string(),
+                        false => sentences_used.join("\n"),
+                    };
+                    parks.unmapped = Some((settings.unmapped.clone(), seen));
+                }
+            }
+        }
+        let park_file = park_files.get(&issue.number);
+        if let Some(file) = park_file {
+            parks.file = Some((
+                file.taker
+                    .clone()
+                    .unwrap_or_else(|| import.scheduler.clone()),
+                file.seen.clone(),
+            ));
+        }
+        let plan_comment = settings.plan.as_ref().and_then(|pattern| {
+            comments.iter().rev().find_map(|comment| {
+                let found = pattern.find(&comment.body)?;
+                Some(ImportedText {
+                    text: cut(&comment.body[found.start()..], PLAN_MAX, &comment.url),
+                    author: author(&comment.author),
+                    url: comment.url.clone(),
+                    reference: None,
+                })
+            })
+        });
+        let labels: Vec<String> = issue
+            .labels
+            .iter()
+            .filter(|label| settings.repo.labels.iter().any(|glob| glob.matches(label)))
+            .cloned()
+            .collect();
+        let ticket = ImportedTicket {
+            new: NewTicket {
+                github_issue: Some(issue.number),
+                repo: repo.to_string(),
+                title: issue.title.clone(),
+                body: issue.body.clone(),
+                kind,
+                internal: false,
+                blocked_by: Vec::new(),
+                tier: Tier::default(),
+            },
+            moved: Moved {
+                labels,
+                milestone: issue.milestone.clone(),
+                branch: park_file.and_then(|file| file.branch.clone()),
+                rounds_before: park_file.and_then(|file| file.round).unwrap_or(0),
+                diagnose_first: import
+                    .diagnose_first
+                    .iter()
+                    .any(|rule| issue.title.starts_with(&rule.title_prefix)),
+                imported_label: imported_label.clone(),
+            },
+            filed_by: by.to_string(),
+            holds,
+            blocked_by,
+            gates,
+            park: parks.park(),
+            rulings: issue_rulings
+                .iter()
+                .map(|ruling| ImportedText {
+                    text: cut(&ruling.text, RULING_MAX, &ruling.comment.url),
+                    author: author(&ruling.comment.author),
+                    url: ruling.comment.url.clone(),
+                    reference: Some(ruling.id.clone()),
+                })
+                .collect(),
+            plan: plan_comment,
+        };
+        planned.push(Planned {
+            issue: issue.number,
+            title: issue.title.clone(),
+            existing: None,
+            state: imported_label.unwrap_or_default(),
+            sentences: sentences_used,
+            ticket: Some(ticket),
+        });
+    }
+    let planned = blockers_first(planned);
+    let mut new_gates: Vec<String> = Vec::new();
+    for title in planned
+        .iter()
+        .filter_map(|p| p.ticket.as_ref())
+        .flat_map(|ticket| &ticket.gates)
+    {
+        if !new_gates.contains(title) && store.gate_ticket(repo, title)?.is_none() {
+            new_gates.push(title.clone());
+        }
+    }
+    Ok(Plan {
+        repo: repo.to_string(),
+        issues: planned,
+        new_gates,
+        warnings,
+        triage: import.triage.clone(),
+    })
+}
+
+/// `planned` with the issues that have a ticket first, then each new
+/// ticket after the new tickets that block it, else by issue number. A run
+/// that resumes a stopped one thus writes the rest in the order the full
+/// run would have. In a cycle the lowest issue goes first, and its edge to
+/// a ticket not yet written becomes an `issue` hold.
+fn blockers_first(planned: Vec<Planned>) -> Vec<Planned> {
+    let (mut ordered, new): (Vec<Planned>, Vec<Planned>) =
+        planned.into_iter().partition(|p| p.ticket.is_none());
+    ordered.sort_by_key(|p| p.issue);
+    let mut left: BTreeMap<IssueNumber, Planned> = new.into_iter().map(|p| (p.issue, p)).collect();
+    while !left.is_empty() {
+        let free = |p: &&Planned| {
+            p.ticket
+                .as_ref()
+                .is_none_or(|t| t.blocked_by.iter().all(|n| !left.contains_key(n)))
+        };
+        let next = left
+            .values()
+            .find(free)
+            .or_else(|| left.values().next())
+            .map(|p| p.issue);
+        let Some(next) = next.and_then(|issue| left.remove(&issue)) else {
+            break;
+        };
+        ordered.push(next);
+    }
+    ordered
+}
+
+/// Write the plan's tickets in order, at most `limit` of them. Returns the
+/// tickets written, by issue.
+pub fn apply(
+    store: &Store,
+    plan: &Plan,
+    limit: Option<usize>,
+) -> Result<Vec<(IssueNumber, TicketId)>, ImportError> {
+    let mut written = Vec::new();
+    let todo = plan
+        .issues
+        .iter()
+        .filter_map(|p| Some((p.issue, p.ticket.as_ref()?)));
+    for (issue, ticket) in todo.take(limit.unwrap_or(usize::MAX)) {
+        if let Some(made) = store.import_ticket(ticket, &plan.triage)? {
+            written.push((issue, made.id));
+        }
+    }
+    Ok(written)
+}
+
+fn hold_text(hold: &Hold) -> String {
+    match hold {
+        Hold::Date { until } => format!("date {}", &crate::store::format_at(*until)[..10]),
+        Hold::Sighting => "sighting".to_string(),
+        Hold::Issue { issue } => format!("issue #{issue}"),
+    }
+}
+
+/// The dry run's text: every ticket the run would make, and every issue it
+/// leaves alone.
+pub fn render(plan: &Plan) -> String {
+    let mut text = String::new();
+    for warning in &plan.warnings {
+        text += &format!("warning: {warning}\n");
+    }
+    for title in &plan.new_gates {
+        text += &format!(
+            "gate {title:?}: a new internal task, parked imported for {}\n",
+            plan.triage
+        );
+    }
+    for planned in &plan.issues {
+        let Some(ticket) = &planned.ticket else {
+            if let Some(existing) = planned.existing {
+                text += &format!("#{} {}: already {existing}\n", planned.issue, planned.title);
+            }
+            continue;
+        };
+        let moved = &ticket.moved;
+        text += &format!("#{} {}: a new ticket\n", planned.issue, planned.title);
+        let kind = serde_json::to_value(ticket.new.kind)
+            .ok()
+            .and_then(|v| v.as_str().map(str::to_string))
+            .unwrap_or_default();
+        let mut line = format!("  kind: {kind}");
+        if moved.diagnose_first {
+            line += ", diagnose first";
+        }
+        line += &format!("; labels: {}", list(&moved.labels));
+        if let Some(milestone) = &moved.milestone {
+            line += &format!("; milestone: {milestone}");
+        }
+        text += &format!("{line}\n");
+        let state = match &moved.imported_label {
+            Some(label) => label.as_str(),
+            None => "no state label",
+        };
+        text += &format!("  state: {state}\n");
+        for sentence in &planned.sentences {
+            text += &format!("  blocking sentence: {sentence}\n");
+        }
+        let edges: Vec<String> = ticket
+            .blocked_by
+            .iter()
+            .map(|n| format!("#{n}"))
+            .chain(ticket.gates.iter().map(|title| format!("gate {title:?}")))
+            .collect();
+        if !edges.is_empty() {
+            text += &format!("  blocked by: {}\n", edges.join(", "));
+        }
+        if !ticket.holds.is_empty() {
+            let holds: Vec<String> = ticket.holds.iter().map(hold_text).collect();
+            text += &format!("  holds: {}\n", holds.join(", "));
+        }
+        if let Some((taker, seen)) = &ticket.park {
+            text += &format!(
+                "  park: imported for {taker}: {}\n",
+                seen.replace('\n', " / ")
+            );
+        }
+        if moved.branch.is_some() || moved.rounds_before > 0 {
+            text += &format!(
+                "  branch: {}; rounds before: {}\n",
+                moved.branch.as_deref().unwrap_or("none"),
+                moved.rounds_before
+            );
+        }
+        let refs: Vec<&str> = ticket
+            .rulings
+            .iter()
+            .filter_map(|ruling| ruling.reference.as_deref())
+            .collect();
+        if !refs.is_empty() {
+            text += &format!("  decisions: {}\n", refs.join(", "));
+        }
+        if let Some(note) = &ticket.plan {
+            text += &format!("  note: the plan in {}\n", note.url);
+        }
+    }
+    text
+}
+
+fn list(items: &[String]) -> String {
+    match items.is_empty() {
+        true => "none".to_string(),
+        false => items.join(", "),
+    }
+}
+
+/// What a run did, or would do with `dry_run`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Report {
+    pub dry_run: bool,
+    pub plan: Plan,
+    /// The tickets made, by issue; empty on a dry run.
+    pub made: Vec<(IssueNumber, TicketId)>,
+    pub text: String,
+}
+
+/// `yard import github <repo> [--parks <dir>] [--dry-run]`, with the park
+/// files already read as `(name, text)`.
+pub fn github(
+    store: &Store,
+    config: &Config,
+    github: &dyn GitHub,
+    repo: &str,
+    parks: &[(String, String)],
+    dry_run: bool,
+    by: &str,
+) -> Result<Report, ImportError> {
+    let parks = park_files(parks)?;
+    let plan = plan(store, config, github, repo, &parks, by)?;
+    if dry_run {
+        let text = render(&plan);
+        return Ok(Report {
+            dry_run,
+            plan,
+            made: Vec::new(),
+            text,
+        });
+    }
+    let made = apply(store, &plan, None)?;
+    let mut text = String::new();
+    for warning in &plan.warnings {
+        text += &format!("warning: {warning}\n");
+    }
+    for (issue, ticket) in &made {
+        text += &format!("#{issue}: {ticket}\n");
+    }
+    for title in &plan.new_gates {
+        if let Some(gate) = store.gate_ticket(repo, title)? {
+            text += &format!("gate {title:?}: {gate}\n");
+        }
+    }
+    let existing = plan.issues.iter().filter(|p| p.existing.is_some()).count();
+    text += &format!(
+        "imported {} issue(s) of {repo}; {existing} had a ticket already\n",
+        made.len()
+    );
+    Ok(Report {
+        dry_run,
+        plan,
+        made,
+        text,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+    use std::time::Duration;
+
+    use super::*;
+    use crate::ports::github::fake::FakeGitHub;
+    use crate::store::testing::{dump, store};
+    use crate::store::{GATE_BODY, parse_day};
+
+    const REPO: &str = "example/widgets";
+
+    const IMPORT: &str = r#"
+[repos."example/widgets".import]
+kind = { "bug" = "bug", "enhancement" = "task", "sweep" = "sweep" }
+diagnose_first = [{ title_prefix = "Flaky tests:" }]
+skip_labels = ["security"]
+ruling_pattern = '(?m)^(D-\d+-\d+)\b'
+plan_pattern = '(?m)^## Plan'
+
+[repos."example/widgets".import.state]
+"ready-for-agent" = "ready"
+"blocked" = "blocked"
+"needs-owner" = { park = "owner" }
+"needs-triage" = { park = "surveyor" }
+
+[[repos."example/widgets".import.blockers]]
+pattern = '(?i)until (\d{4}-\d{2}-\d{2})'
+then = { hold = "date" }
+
+[[repos."example/widgets".import.blockers]]
+pattern = '(?i)next sighting'
+then = { hold = "sighting" }
+
+[[repos."example/widgets".import.blockers]]
+pattern = '(?i)macOS 27'
+then = { gate = "macOS 27 ships" }
+"#;
+
+    fn config() -> Config {
+        let text = crate::config::testing::text("yard.db").replacen(
+            "[repos.\"example/widgets\"]\n",
+            "[repos.\"example/widgets\"]\nlabels = [\"bug\", \"area:*\"]\nonly_label = \"yard\"\n",
+            1,
+        ) + IMPORT;
+        Config::parse(&text, Path::new("etc")).unwrap()
+    }
+
+    fn issue(number: i64, title: &str, labels: &[&str], body: &str) -> Issue {
+        let mut labels: Vec<String> = labels.iter().map(|l| l.to_string()).collect();
+        labels.push("yard".to_string());
+        Issue {
+            number: IssueNumber(number),
+            title: title.to_string(),
+            body: body.to_string(),
+            labels,
+            milestone: None,
+            author: "someone".to_string(),
+        }
+    }
+
+    fn comment(n: i64, author: &str, body: &str) -> IssueComment {
+        IssueComment {
+            author: author.to_string(),
+            body: body.to_string(),
+            url: format!("https://github.com/example/widgets/issues/1#issuecomment-{n}"),
+        }
+    }
+
+    /// The repo of the Done-when cases.
+    fn github() -> FakeGitHub {
+        let github = FakeGitHub::new();
+        github.add_issue(Issue {
+            milestone: Some("v1".to_string()),
+            ..issue(
+                1,
+                "Ready one",
+                &["ready-for-agent", "bug", "area:tui"],
+                "Do it.",
+            )
+        });
+        github.add_comment(IssueNumber(1), comment(11, "flywheel-bot", "Looks fine."));
+        github.add_comment(
+            IssueNumber(1),
+            comment(
+                12,
+                "owner-login",
+                "Context first.\nD-1-1 Use the TUI crate.\nThat is all.",
+            ),
+        );
+        github.add_comment(IssueNumber(1), comment(13, "planner", "## Plan\nOld plan."));
+        github.add_comment(IssueNumber(1), comment(14, "planner", "## Plan\nNew plan."));
+        github.add_issue(issue(
+            2,
+            "Waits on one",
+            &["blocked"],
+            "This is blocked on #1.",
+        ));
+        github.add_issue(issue(3, "Waits outside", &["blocked"], "Blocked on #50."));
+        github.add_issue(issue(
+            4,
+            "Waits on both",
+            &["blocked"],
+            "Some context.\n\nBlocked on #1 until 2027-01-15. Nothing else.",
+        ));
+        github.add_issue(issue(
+            5,
+            "Waits on a date",
+            &["blocked"],
+            "Blocked until 2027-02-01.",
+        ));
+        github.add_issue(issue(6, "Gate a", &["blocked"], "Blocked by macOS 27."));
+        github.add_issue(issue(7, "Gate b", &["blocked"], "- blocked: macOS 27 beta"));
+        github.add_issue(issue(
+            8,
+            "Unmapped",
+            &["blocked"],
+            "Blocked by the vendor's answer.",
+        ));
+        github.add_issue(issue(
+            9,
+            "Secret",
+            &["security", "ready-for-agent"],
+            "A hole.",
+        ));
+        github.add_issue(issue(
+            10,
+            "Owner's",
+            &["needs-triage", "needs-owner"],
+            "Ask.",
+        ));
+        github.add_issue(issue(
+            11,
+            "Two kinds",
+            &["bug", "sweep", "ready-for-agent"],
+            "Both.",
+        ));
+        github.add_issue(issue(
+            12,
+            "Flaky tests: one",
+            &["ready-for-agent"],
+            "Flakes.",
+        ));
+        // Open, but outside the fence: no `yard` label.
+        github.add_issue(Issue {
+            labels: vec!["blocked".to_string()],
+            ..issue(50, "Not yard's", &[], "Elsewhere.")
+        });
+        github
+    }
+
+    fn run(store: &Store, github: &FakeGitHub, parks: &[(String, String)], dry: bool) -> Report {
+        super::github(store, &config(), github, REPO, parks, dry, "surveyor").unwrap()
+    }
+
+    fn ticket(store: &Store, issue: i64) -> crate::store::Ticket {
+        let id = store
+            .ticket_for_issue(REPO, IssueNumber(issue))
+            .unwrap()
+            .unwrap();
+        store.ticket(id).unwrap()
+    }
+
+    fn ready(store: &Store, id: TicketId) -> bool {
+        store.ready_list().unwrap().iter().any(|t| t.id == id)
+    }
+
+    fn last_park(store: &Store, id: TicketId) -> serde_json::Value {
+        store
+            .events(id)
+            .unwrap()
+            .into_iter()
+            .rev()
+            .find(|e| e.name == "parked")
+            .map(|e| e.payload)
+            .unwrap_or_default()
+    }
+
+    #[test]
+    fn a_second_run_writes_nothing() {
+        let (store, _) = store();
+        let github = github();
+        let first = run(&store, &github, &[], false);
+        assert_eq!(first.made.len(), 11);
+        let before = dump(&store);
+        let second = run(&store, &github, &[], false);
+        assert!(second.made.is_empty());
+        assert_eq!(dump(&store), before);
+    }
+
+    #[test]
+    fn a_run_stopped_half_way_and_run_again_ends_as_one_full_run() {
+        let (full, _) = store();
+        let github = github();
+        run(&full, &github, &[], false);
+        for stop in [1, 4, 7] {
+            let (resumed, _) = store();
+            let plan = plan(
+                &resumed,
+                &config(),
+                &github,
+                REPO,
+                &BTreeMap::new(),
+                "surveyor",
+            )
+            .unwrap();
+            assert_eq!(apply(&resumed, &plan, Some(stop)).unwrap().len(), stop);
+            run(&resumed, &github, &[], false);
+            assert_eq!(dump(&resumed), dump(&full), "stopped after {stop}");
+        }
+    }
+
+    #[test]
+    fn a_blocked_issue_naming_an_open_issue_gets_an_edge() {
+        let (store, _) = store();
+        run(&store, &github(), &[], false);
+        let one = ticket(&store, 1);
+        let two = ticket(&store, 2);
+        assert_eq!(store.open_blockers(two.id).unwrap(), [one.id]);
+        assert!(store.holds(two.id).unwrap().is_empty());
+        assert!(!store.parked(two.id).unwrap());
+        assert!(!ready(&store, two.id));
+        store.close_ticket(one.id).unwrap();
+        assert!(ready(&store, two.id));
+    }
+
+    #[test]
+    fn an_open_issue_outside_the_fence_is_a_hold_that_ends_when_it_closes() {
+        let (store, _) = store();
+        let github = github();
+        run(&store, &github, &[], false);
+        assert!(
+            store
+                .ticket_for_issue(REPO, IssueNumber(50))
+                .unwrap()
+                .is_none()
+        );
+        let three = ticket(&store, 3);
+        assert_eq!(
+            store.holds(three.id).unwrap(),
+            [Hold::Issue {
+                issue: IssueNumber(50)
+            }]
+        );
+        assert!(store.open_blockers(three.id).unwrap().is_empty());
+        assert!(!ready(&store, three.id));
+        let closed = |repo: &str, issue| -> Result<bool, ImportError> {
+            Ok(github.issue_state(repo, issue)? == IssueState::Closed)
+        };
+        assert!(store.end_issue_holds(closed).unwrap().is_empty());
+        assert!(!ready(&store, three.id));
+        github.set_issue_state(IssueNumber(50), IssueState::Closed);
+        assert_eq!(store.end_issue_holds(closed).unwrap(), [three.id]);
+        assert!(store.holds(three.id).unwrap().is_empty());
+        assert!(ready(&store, three.id));
+    }
+
+    #[test]
+    fn an_issue_and_a_date_give_an_edge_and_a_hold_and_ready_needs_both() {
+        let (store, clock) = store();
+        run(&store, &github(), &[], false);
+        let one = ticket(&store, 1);
+        let four = ticket(&store, 4);
+        let until = parse_day("2027-01-15").unwrap();
+        assert_eq!(store.open_blockers(four.id).unwrap(), [one.id]);
+        assert_eq!(store.holds(four.id).unwrap(), [Hold::Date { until }]);
+        store.close_ticket(one.id).unwrap();
+        assert!(!ready(&store, four.id), "the date has not come");
+        clock.advance(Duration::from_millis(
+            (until.0 - clock_now(&store)) as u64 + 1,
+        ));
+        assert!(ready(&store, four.id));
+
+        // The other order: the date passes first.
+        let (store, clock) = crate::store::testing::store();
+        run(&store, &github(), &[], false);
+        let four = ticket(&store, 4);
+        clock.advance(Duration::from_millis(
+            (until.0 - clock_now(&store)) as u64 + 1,
+        ));
+        assert!(!ready(&store, four.id), "the edge is open");
+        store.close_ticket(ticket(&store, 1).id).unwrap();
+        assert!(ready(&store, four.id));
+    }
+
+    fn clock_now(store: &Store) -> i64 {
+        store.now().0
+    }
+
+    #[test]
+    fn an_issue_matching_a_date_rule_gets_a_hold() {
+        let (store, _) = store();
+        run(&store, &github(), &[], false);
+        let five = ticket(&store, 5);
+        let until = parse_day("2027-02-01").unwrap();
+        assert_eq!(store.holds(five.id).unwrap(), [Hold::Date { until }]);
+        assert!(!store.parked(five.id).unwrap());
+    }
+
+    #[test]
+    fn two_issues_matching_one_gate_rule_share_one_gate_ticket() {
+        let (store, _) = store();
+        run(&store, &github(), &[], false);
+        let gate = store.gate_ticket(REPO, "macOS 27 ships").unwrap().unwrap();
+        assert_eq!(store.open_blockers(ticket(&store, 6).id).unwrap(), [gate]);
+        assert_eq!(store.open_blockers(ticket(&store, 7).id).unwrap(), [gate]);
+        let gate = store.ticket(gate).unwrap();
+        assert!(gate.internal);
+        assert_eq!(gate.github_issue, None);
+        assert_eq!(gate.kind, TicketKind::Task);
+        assert_eq!(gate.body, GATE_BODY);
+        assert_eq!(last_park(&store, gate.id)["for"], "surveyor");
+        assert_eq!(last_park(&store, gate.id)["reason"], "imported");
+        let gates = (1..=20)
+            .filter_map(|n| store.ticket(TicketId(n)).ok())
+            .filter(|t| t.body == GATE_BODY)
+            .count();
+        assert_eq!(gates, 1);
+    }
+
+    #[test]
+    fn an_issue_matching_nothing_is_parked_with_its_blocking_sentences() {
+        let (store, _) = store();
+        run(&store, &github(), &[], false);
+        let eight = ticket(&store, 8);
+        assert!(store.parked(eight.id).unwrap());
+        let park = last_park(&store, eight.id);
+        assert_eq!(park["reason"], "imported");
+        assert_eq!(park["for"], "surveyor");
+        assert_eq!(park["seen"], "Blocked by the vendor's answer.");
+        let parks = store.parks().unwrap();
+        let park = parks.iter().find(|p| p.ticket == eight.id).unwrap();
+        assert_eq!(
+            (park.reason.as_str(), park.taker.as_str()),
+            ("imported", "surveyor")
+        );
+    }
+
+    #[test]
+    fn an_issue_with_a_skip_label_is_not_in_the_store() {
+        let (store, _) = store();
+        let report = run(&store, &github(), &[], false);
+        assert!(
+            store
+                .ticket_for_issue(REPO, IssueNumber(9))
+                .unwrap()
+                .is_none()
+        );
+        assert!(!report.text.contains("Secret"));
+        assert!(!dump(&store).contains("A hole."));
+    }
+
+    #[test]
+    fn a_dry_run_writes_nothing_and_prints_every_ticket() {
+        let (store, _) = store();
+        let before = dump(&store);
+        let report = run(&store, &github(), &[], true);
+        assert_eq!(dump(&store), before);
+        assert!(report.made.is_empty());
+        for issue in [1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12] {
+            assert!(
+                report.text.contains(&format!("\n#{issue} "))
+                    || report.text.starts_with(&format!("#{issue} ")),
+                "#{issue} missing from:\n{}",
+                report.text
+            );
+        }
+        assert!(!report.text.contains("#9 "));
+        assert!(
+            report
+                .text
+                .contains("  blocking sentence: Blocked on #1 until 2027-01-15.\n")
+        );
+        assert!(
+            report
+                .text
+                .contains("gate \"macOS 27 ships\": a new internal task")
+        );
+        assert!(report.text.contains("  holds: issue #50\n"));
+        assert!(report.text.contains("  decisions: D-1-1\n"));
+    }
+
+    #[test]
+    fn rulings_become_decisions_and_the_newest_plan_a_note() {
+        let (store, _) = store();
+        run(&store, &github(), &[], false);
+        let one = ticket(&store, 1);
+        assert_eq!(one.kind, TicketKind::Bug);
+        assert_eq!(one.labels, ["area:tui", "bug"]);
+        assert_eq!(one.milestone.as_deref(), Some("v1"));
+        assert_eq!(one.imported_label.as_deref(), Some("ready-for-agent"));
+        assert_eq!(one.filed_by, "surveyor");
+        assert!(ready(&store, one.id));
+        let decisions = store.decisions(one.id).unwrap();
+        assert_eq!(decisions.len(), 2);
+        assert_eq!(decisions[0].reference.as_deref(), Some("D-1-1"));
+        assert_eq!(decisions[0].text, "D-1-1 Use the TUI crate.\nThat is all.");
+        assert_eq!(
+            decisions[0].decided_by.as_deref(),
+            Some("github:owner-login")
+        );
+        assert!(
+            decisions[0]
+                .url
+                .as_deref()
+                .unwrap()
+                .ends_with("issuecomment-12")
+        );
+        assert_eq!(decisions[1].reference, None);
+        assert_eq!(decisions[1].text, "## Plan\nNew plan.");
+        assert_eq!(decisions[1].decided_by.as_deref(), Some("github:planner"));
+        assert!(ticket(&store, 12).diagnose_first);
+        assert!(!one.diagnose_first);
+    }
+
+    #[test]
+    fn several_state_and_kind_labels_take_the_most_cautious() {
+        let (store, _) = store();
+        run(&store, &github(), &[], false);
+        let ten = ticket(&store, 10);
+        assert_eq!(ten.imported_label.as_deref(), Some("needs-owner"));
+        let park = last_park(&store, ten.id);
+        assert_eq!(park["for"], "owner");
+        let eleven = ticket(&store, 11);
+        assert_eq!(eleven.kind, TicketKind::Task);
+        let park = last_park(&store, eleven.id);
+        assert_eq!(park["for"], "surveyor");
+        assert!(park["seen"].as_str().unwrap().contains("bug, sweep"));
+    }
+
+    fn file(name: &str, text: &str) -> (String, String) {
+        (name.to_string(), text.to_string())
+    }
+
+    #[test]
+    fn a_park_file_adds_a_park_round_and_branch_and_keeps_the_holds() {
+        let (store, _) = store();
+        let parks = [
+            file(
+                "4.md",
+                "round: 3\nbranch: fix/four\nfor: owner\n\nWaits on the owner's call.",
+            ),
+            file("1.md", "Just a reason."),
+            file("10.md", "for: switchyard\n\nThe file's park."),
+            file("77.md", "for: owner\n\nNo such issue."),
+        ];
+        let report = run(&store, &github(), &parks, false);
+        assert!(report.text.contains("warning: park file 77.md"));
+        let four = ticket(&store, 4);
+        assert_eq!(four.rounds_before, 3);
+        assert_eq!(four.branch.as_deref(), Some("fix/four"));
+        assert_eq!(store.holds(four.id).unwrap().len(), 1);
+        assert_eq!(store.open_blockers(four.id).unwrap().len(), 1);
+        let park = last_park(&store, four.id);
+        assert_eq!(park["for"], "owner");
+        assert_eq!(park["seen"], "Waits on the owner's call.");
+        let one = ticket(&store, 1);
+        assert_eq!(last_park(&store, one.id)["for"], "flywheel");
+        assert_eq!(last_park(&store, one.id)["seen"], "Just a reason.");
+        // The file's park is written over the state map's.
+        assert_eq!(
+            last_park(&store, ticket(&store, 10).id)["for"],
+            "switchyard"
+        );
+    }
+
+    #[test]
+    fn a_park_file_not_named_by_issue_number_fails_the_run_naming_it() {
+        let (store, _) = store();
+        for name in ["notes.txt", "4.txt", "04.md", "x4.md"] {
+            let error = super::github(
+                &store,
+                &config(),
+                &github(),
+                REPO,
+                &[file(name, "Why.")],
+                true,
+                "surveyor",
+            )
+            .unwrap_err();
+            assert!(error.to_string().contains(name), "{error}");
+        }
+        let error = park_files(&[file("4.md", "for: owner\nWhy.\n\nMore.")]).unwrap_err();
+        assert!(error.to_string().contains("4.md"), "{error}");
+        let error = park_files(&[file("4.md", "round: three\n\nWhy.")]).unwrap_err();
+        assert!(error.to_string().contains("round"), "{error}");
+    }
+
+    #[test]
+    fn a_park_file_for_an_issue_not_imported_is_a_warning_in_the_dry_run_too() {
+        let (store, _) = store();
+        let report = run(&store, &github(), &[file("9.md", "Why.")], true);
+        assert!(
+            report.text.starts_with("warning: park file 9.md"),
+            "{}",
+            report.text
+        );
+    }
+
+    #[test]
+    fn text_is_cut_on_a_character_boundary_with_the_url() {
+        assert_eq!(cut("short", 10, "u"), "short");
+        let cut = cut("aé", 2, "https://x/1");
+        assert_eq!(cut, "a\n(cut; full text: https://x/1)");
+    }
+
+    #[test]
+    fn blocking_sentences_are_sentences_and_list_items() {
+        assert_eq!(
+            sentences(
+                "First one. Blocked on\n#3 here! Last\n\n- item one\n- item\n  two\n1. three"
+            ),
+            [
+                "First one.",
+                "Blocked on #3 here!",
+                "Last",
+                "- item one",
+                "- item two",
+                "1. three"
+            ]
+        );
+        assert_eq!(
+            issue_refs("#1, (#22) and x#3 #4a &#5; #6."),
+            [IssueNumber(1), IssueNumber(22), IssueNumber(6)]
+        );
+    }
+}

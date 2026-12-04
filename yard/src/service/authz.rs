@@ -239,6 +239,12 @@ pub fn authorize(
             Lane(_) => refuse("unpark a ticket other than its own"),
             _ => refuse("unpark a ticket"),
         },
+        // move.md section 3: the import files tickets as its role.
+        Command::Import { .. } => match who {
+            Admin => Ok(()),
+            _ if role => Ok(()),
+            _ => refuse("import issues: only a role or admin may"),
+        },
         Command::Park { .. } => match who {
             Owner | Admin => Ok(()),
             _ if role => Ok(()),

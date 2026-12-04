@@ -476,6 +476,12 @@ pub enum Command {
         #[command(subcommand)]
         command: LaneCommand,
     },
+    /// Bring a repo's open issues in as tickets
+    /// (`docs/design/move.md`, section 3).
+    Import {
+        #[command(subcommand)]
+        command: ImportCommand,
+    },
     /// A 1-hour token of the agents App for one repo, limited to what the
     /// caller may do. Prints the token; `--json` prints `{token,
     /// expires_at}`. yardd only.
@@ -490,6 +496,29 @@ pub enum Command {
     Credential {
         /// What git asks: `get`, `store` or `erase`.
         action: String,
+    },
+}
+
+#[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ImportCommand {
+    /// Make a ticket of each open issue of the repo that has none, with
+    /// its kind, labels, holds, edges, gates, park, rulings and plan. A
+    /// second run writes nothing; a stopped run, run again, finishes.
+    Github {
+        /// The repo, `owner/name`, as the config names it.
+        repo: String,
+        /// A directory of park files, `<issue number>.md`: `for:`, `round:`
+        /// and `branch:` lines, a blank line, then what the ticket waits on.
+        #[arg(long)]
+        parks: Option<PathBuf>,
+        /// Print every ticket the run would make, and write nothing.
+        #[arg(long)]
+        dry_run: bool,
+        /// The role importing: the tickets' filer. Checked against the
+        /// caller's token. Default: the caller.
+        #[arg(long)]
+        by: Option<String>,
     },
 }
 
@@ -1051,6 +1080,8 @@ pub enum CliError {
     NeedsService(&'static str),
     #[error("{0}")]
     Usage(String),
+    #[error(transparent)]
+    Import(#[from] crate::import::ImportError),
 }
 
 /// What a command prints, and the exit code.
@@ -1217,6 +1248,16 @@ fn check_arguments(command: &Command) -> Result<(), CliError> {
 fn request(command: &Command) -> Result<Request, CliError> {
     let mut command = command.clone();
     let mut stdin = String::new();
+    // A park directory's files go as JSON `[[name, text], ...]`.
+    if let Command::Import {
+        command: ImportCommand::Github { parks, .. },
+    } = &mut command
+        && let Some(dir) = parks.take()
+    {
+        *parks = Some(PathBuf::from("-"));
+        let files = crate::import::read_park_dir(&dir)?;
+        stdin = serde_json::to_string(&files)?;
+    }
     let file = match &mut command {
         Command::Ticket {
             command: TicketCommand::New(new),
@@ -1322,6 +1363,10 @@ pub fn live_ports(
         merge_full_review_lines: crate::config::DEFAULT_MERGE_FULL_REVIEW_LINES,
         merge_uncounted: Vec::new(),
         merge_always_full: Vec::new(),
+        labels: Vec::new(),
+        ci_labels: Vec::new(),
+        only_label: None,
+        import: crate::config::Import::default(),
     });
     let mut git = LiveGit::new(&config.clones, &config.worktrees);
     git.main = repo.base_branch.clone();
@@ -1414,8 +1459,41 @@ pub fn execute(command: &Command, env: &Env<'_>, stdin: &mut dyn Read) -> Result
             let rows = conductor::adopt(env.store, env.git, env.github, *ticket, by, note)?;
             adopted(&rows)
         }
+        Command::Import { command } => {
+            import_command(command, env.store, env.config, env.github, stdin)
+        }
         command => execute_store(command, env.store, env.config, stdin),
     }
+}
+
+/// `yard import github`. Park files come from the directory named, or, for
+/// `--parks -`, from `stdin` as JSON `[[name, text], ...]`: what the client
+/// sends yardd.
+pub fn import_command(
+    command: &ImportCommand,
+    store: &Store,
+    config: &Config,
+    github: &dyn GitHub,
+    stdin: &mut dyn Read,
+) -> Result<Output, CliError> {
+    let ImportCommand::Github {
+        repo,
+        parks,
+        dry_run,
+        by,
+    } = command;
+    let files: Vec<(String, String)> = match parks {
+        None => Vec::new(),
+        Some(path) if path.as_os_str() == "-" => {
+            let mut text = String::new();
+            stdin.read_to_string(&mut text).map_err(CliError::Body)?;
+            serde_json::from_str(&text)?
+        }
+        Some(dir) => crate::import::read_park_dir(dir)?,
+    };
+    let report = crate::import::github(store, config, github, repo, &files, *dry_run, named(by)?)?;
+    let text = report.text.trim_end().to_string();
+    Output::new(report, text)
 }
 
 /// Run a command that needs only the store: every command but `run` and
@@ -1476,6 +1554,7 @@ pub fn execute_store_guarded(
         }
         Command::Run { .. } => Err(CliError::NeedsService("run")),
         Command::Adopt { .. } => Err(CliError::NeedsService("adopt")),
+        Command::Import { .. } => Err(CliError::NeedsService("import")),
         Command::Pause { .. } => Err(CliError::NeedsService("pause")),
         Command::Resume { .. } => Err(CliError::NeedsService("resume")),
         Command::Caps { .. } => Err(CliError::NeedsService("caps")),
@@ -2054,6 +2133,9 @@ pub fn by_of(command: &mut Command) -> Option<&mut Option<String>> {
         | Command::Pause { by, .. }
         | Command::Unpark { by, .. }
         | Command::Adopt { by, .. }
+        | Command::Import {
+            command: ImportCommand::Github { by, .. },
+        }
         | Command::Answer { by, .. }
         | Command::Settle { by, .. }
         | Command::Decision {
@@ -4489,6 +4571,7 @@ mod tests {
                 "branch": null,
                 "rounds_before": 0,
                 "diagnose_first": false,
+                "imported_label": null,
             })
         );
         let body = world.dir.join("body.md");

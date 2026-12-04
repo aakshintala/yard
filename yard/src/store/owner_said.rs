@@ -147,7 +147,7 @@ pub fn parse_said_at(text: &str) -> Result<Timestamp, String> {
 
 /// The columns [`Store::select_decisions`] reads, in order.
 const COLUMNS: &str = "ticket_id, topic, n, kind, text, doc, decided_by, ratified_by, ratified_at, \
-                       recorded_by, said_at, retracted_at, at";
+                       recorded_by, said_at, retracted_at, at, ref, url";
 
 fn row_decision(row: &rusqlite::Row<'_>) -> rusqlite::Result<Decision> {
     let time = |i| row.get::<_, Option<i64>>(i).map(|at| at.map(Timestamp));
@@ -165,6 +165,8 @@ fn row_decision(row: &rusqlite::Row<'_>) -> rusqlite::Result<Decision> {
         said_at: time(10)?,
         retracted_at: time(11)?,
         at: Timestamp(row.get(12)?),
+        reference: row.get(13)?,
+        url: row.get(14)?,
     })
 }
 
@@ -192,8 +194,28 @@ impl Store {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
-    /// The decision named `D-<ticket>-<n>` or `D-P<topic>-<n>`.
+    /// The decision named `D-<ticket>-<n>` or `D-P<topic>-<n>`, or else the
+    /// one imported with `name` as its `ref` (move.md section 3); refused
+    /// when that `ref` is on more than one ticket.
     pub fn decision_named(&self, name: &str) -> Result<Decision, StoreError> {
+        match self.decision_by_name(name) {
+            Err(StoreError::OwnerSaid(missing)) => {
+                let mut found =
+                    self.select_decisions("WHERE ref = ?1 ORDER BY ticket_id, n", params![name])?;
+                match found.len() {
+                    0 => Err(StoreError::OwnerSaid(missing)),
+                    1 => Ok(found.remove(0)),
+                    _ => Err(StoreError::OwnerSaid(format!(
+                        "{name} is the ref of decisions on {} tickets: name one as D-<ticket>-<n>",
+                        found.len()
+                    ))),
+                }
+            }
+            other => other,
+        }
+    }
+
+    fn decision_by_name(&self, name: &str) -> Result<Decision, StoreError> {
         let missing = || StoreError::OwnerSaid(format!("no decision is named {name}"));
         let rest = name.strip_prefix("D-").ok_or_else(missing)?;
         let (subject, n) = rest.rsplit_once('-').ok_or_else(missing)?;
@@ -317,6 +339,8 @@ impl Store {
             said_at: Some(said.said_at),
             retracted_at: None,
             at: now,
+            reference: None,
+            url: None,
         };
         self.new_post_headed(
             &NewPost {

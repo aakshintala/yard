@@ -23,10 +23,10 @@ use super::owner::owner_command;
 use super::tokens::token_command;
 use super::{Lanes, Shared, holder};
 use crate::cli::{
-    CliError, Command, CommitmentCommand, DecisionCommand, JobCommand, LaneCommand, LessonCommand,
-    Output, Pace, ParkCommand, RestartCommand, SessionCommand, TicketCommand, TopicCommand,
-    WorkCommand, adopted, execute_store_guarded, named, outcome, record_lane_stop, set_by,
-    stop_jobs, stop_why, wait_output,
+    CliError, Command, CommitmentCommand, DecisionCommand, ImportCommand, JobCommand, LaneCommand,
+    LessonCommand, Output, Pace, ParkCommand, RestartCommand, SessionCommand, TicketCommand,
+    TopicCommand, WorkCommand, adopted, execute_store_guarded, named, outcome, record_lane_stop,
+    set_by, stop_jobs, stop_why, wait_output,
 };
 use crate::conductor::ParkReason;
 use crate::config::{Config, Enforce};
@@ -355,6 +355,17 @@ impl Server {
             }
             Command::Adopt { ticket, by, note } => {
                 adopted(&self.lanes.adopt(*ticket, named(by)?, note)?)
+            }
+            Command::Import { command } => {
+                let store = Store::open_configured(&self.config, self.clock.clone())?;
+                let github = crate::cli::live_github(&self.config, "main", &self.shared.tokens)?;
+                crate::cli::import_command(
+                    command,
+                    &store,
+                    &self.config,
+                    &github,
+                    &mut request.stdin.as_bytes(),
+                )
             }
             Command::Pause { reason, by } => {
                 let reason = super::pause_reason(reason.as_deref()).map_err(CliError::Usage)?;
@@ -890,6 +901,12 @@ fn names_a_path(command: &Command) -> Option<&'static str> {
             .as_ref()
             .filter(|path| path.as_os_str() != "-")
             .map(|_| "note_file"),
+        Command::Import {
+            command: ImportCommand::Github { parks, .. },
+        } => parks
+            .as_ref()
+            .filter(|path| path.as_os_str() != "-")
+            .map(|_| "parks"),
         Command::Claim { .. }
         | Command::Decision { .. }
         | Command::Settle { .. }
@@ -964,6 +981,9 @@ fn claimed_name(command: &Command) -> Option<&str> {
         Command::Ack { by, .. }
         | Command::Unpark { by, .. }
         | Command::Adopt { by, .. }
+        | Command::Import {
+            command: ImportCommand::Github { by, .. },
+        }
         | Command::Answer { by, .. }
         | Command::Settle { by, .. }
         | Command::Decision {

@@ -202,6 +202,43 @@ pub enum IssueClose {
     NotPlanned,
 }
 
+/// An open issue as the import reads it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Issue {
+    pub number: IssueNumber,
+    pub title: String,
+    pub body: String,
+    pub labels: Vec<String>,
+    pub milestone: Option<String>,
+    /// The author's login.
+    pub author: String,
+}
+
+/// A comment on an issue.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IssueComment {
+    /// The author's login.
+    pub author: String,
+    pub body: String,
+    pub url: String,
+}
+
+/// Whether an issue is open. A number with no issue reads as closed: there
+/// is nothing to wait on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum IssueState {
+    Open,
+    Closed,
+}
+
+fn reads_no_issues() -> PortError {
+    PortError::Failed {
+        port: "github",
+        message: "this GitHub adapter reads no issues".to_string(),
+    }
+}
+
 pub trait GitHub {
     /// Open a PR for the branch. Idempotent by repo and branch: when the
     /// branch already has an open PR, an adapter returns that PR and opens
@@ -286,6 +323,25 @@ pub trait GitHub {
     /// when all have finished and one failed, pending while any is still
     /// running or there are none.
     fn base_ci(&self, repo: &str) -> Result<BaseCi, PortError>;
+
+    /// The repo's open issues, pull requests left out, by number, every page.
+    fn open_issues(&self, _repo: &str) -> Result<Vec<Issue>, PortError> {
+        Err(reads_no_issues())
+    }
+
+    /// The comments on an issue, oldest first, every page.
+    fn issue_comments(
+        &self,
+        _repo: &str,
+        _issue: IssueNumber,
+    ) -> Result<Vec<IssueComment>, PortError> {
+        Err(reads_no_issues())
+    }
+
+    /// Whether the issue is open or closed.
+    fn issue_state(&self, _repo: &str, _issue: IssueNumber) -> Result<IssueState, PortError> {
+        Err(reads_no_issues())
+    }
 
     /// Name the ticket the next calls are made for, so the call log can count
     /// calls per ticket. `None` clears it. Only [`ForTicket`] calls this; an
@@ -401,6 +457,22 @@ impl GitHub for ForTicket<'_> {
 
     fn base_ci(&self, repo: &str) -> Result<BaseCi, PortError> {
         self.scoped(|github| github.base_ci(repo))
+    }
+
+    fn open_issues(&self, repo: &str) -> Result<Vec<Issue>, PortError> {
+        self.scoped(|github| github.open_issues(repo))
+    }
+
+    fn issue_comments(
+        &self,
+        repo: &str,
+        issue: IssueNumber,
+    ) -> Result<Vec<IssueComment>, PortError> {
+        self.scoped(|github| github.issue_comments(repo, issue))
+    }
+
+    fn issue_state(&self, repo: &str, issue: IssueNumber) -> Result<IssueState, PortError> {
+        self.scoped(|github| github.issue_state(repo, issue))
     }
 }
 
