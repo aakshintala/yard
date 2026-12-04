@@ -23,16 +23,16 @@ use super::owner::owner_command;
 use super::tokens::token_command;
 use super::{Lanes, Shared, holder};
 use crate::cli::{
-    CliError, Command, CommitmentCommand, DecisionCommand, JobCommand, LessonCommand, Output, Pace,
-    ParkCommand, SessionCommand, TicketCommand, adopted, execute_store_guarded, named, outcome,
-    set_by, stop_jobs, wait_output,
+    CliError, Command, CommitmentCommand, DecisionCommand, JobCommand, LaneCommand, LessonCommand,
+    Output, Pace, ParkCommand, RestartCommand, SessionCommand, TicketCommand, adopted,
+    execute_store_guarded, named, outcome, set_by, stop_jobs, wait_output,
 };
 use crate::conductor::ParkReason;
 use crate::config::{Config, Enforce};
 use crate::dispatcher::{self, admit, held_and_running, lanes_in_use, parked, pass};
 use crate::ports::clock::Clock;
 use crate::ports::github::live::{GhToken, TokenCache};
-use crate::store::{Store, StoreError};
+use crate::store::{Store, StoreError, TicketState};
 use crate::types::TicketId;
 
 /// The longest request line, newline included. A ticket body is the largest
@@ -362,6 +362,17 @@ impl Server {
                 // console's button holds it: a pause that changes nothing
                 // writes no post.
                 let mut state = self.shared.lock();
+                // Whose pause it is stays theirs: a second `pause` from
+                // another name would otherwise take it over, and a bare
+                // `resume` then lifts what the owner or another role set.
+                if state.paused
+                    && let Some(holder) = state.paused_by.as_deref().filter(|by| *by != actor)
+                {
+                    return Err(CliError::Service(format!(
+                        "launching is already paused by {holder}: `yard resume --why <text>` \
+                         lifts a role's pause first, and only the owner lifts the owner's"
+                    )));
+                }
                 let same = state.paused
                     && state.pause_reason == reason
                     && state.paused_by.as_deref() == Some(actor.as_str());
@@ -453,19 +464,54 @@ impl Server {
             } => {
                 let store = Store::open_configured(&self.config, self.clock.clone())?;
                 // What the worktree held, read before anything is stopped. A
-                // worktree that cannot be read is no reason to leave a job
-                // running: the stop goes on and records none.
-                let state = match self.lanes.worktree_state(*ticket) {
-                    Ok(state) => state,
-                    Err(error) => {
-                        eprintln!("yardd: job stop: reading {ticket}'s worktree: {error}");
-                        None
-                    }
-                };
+                // ticket with no worktree has nothing to read; one whose
+                // worktree cannot be read is not stopped, since the stop
+                // would be recorded without what it must record.
+                let state = self.lanes.worktree_state(*ticket).map_err(|error| {
+                    CliError::Service(format!(
+                        "{ticket}'s worktree could not be read, so no job was stopped: {error}"
+                    ))
+                })?;
                 stop_jobs(&store, *ticket, by, why, state, &|key| {
                     self.lanes.stop_job(*ticket, key)
                 })
             }
+            Command::Restart {
+                command: RestartCommand::Role { role },
+            } => {
+                if !self.config.role_names().contains(&role.as_str()) {
+                    return Err(CliError::Service(format!("no role is named {role}")));
+                }
+                // debt: no role activation runs through yardd's job runner
+                // until roles.md R5's runner; then this cancels the role's
+                // running one. Upgrade with R5, as the console's button.
+                Err(CliError::Service(format!("{role} has nothing running")))
+            }
+            Command::Restart {
+                command: RestartCommand::Workers,
+            } => {
+                let (up, down) = super::workers_up(&self.config, &self.shared);
+                let missed = super::restart_workers(&self.shared, &up);
+                let reached: Vec<String> = up
+                    .iter()
+                    .filter(|host| !missed.contains(host))
+                    .cloned()
+                    .collect();
+                let text = super::restart_text(&reached, &down, &missed);
+                if !reached.is_empty() {
+                    let store = Store::open_configured(&self.config, self.clock.clone())?;
+                    store.action_post(&caller.actor.name(), None, &text)?;
+                }
+                Ok(Output {
+                    value: json!({ "restarted": reached, "not_reached": missed, "down": down }),
+                    text,
+                    code: 0,
+                    raw: false,
+                })
+            }
+            Command::Lane {
+                command: LaneCommand::Stop { ticket, by },
+            } => self.stop_lane(*ticket, named(by)?),
             Command::Wait {
                 for_name,
                 after,
@@ -494,6 +540,51 @@ impl Server {
                 execute_store_guarded(command, &store, &self.config, stdin, &guard)
             }
         }
+    }
+
+    /// `yard lane stop`: the console's stop-lane press for a caller that
+    /// holds no passkey. Parks a claimed, unparked ticket `stopped`, under
+    /// the same fence, then cancels its running jobs through the job runner.
+    /// A ticket waiting on CI can be stopped.
+    fn stop_lane(&self, id: TicketId, by: &str) -> Result<Output, CliError> {
+        // Held from before the park until the scan below is done: a job
+        // start already past its read of the record has its job started
+        // first, and one after reads the park and starts nothing.
+        let fence = self.shared.starts.stop(id);
+        let store = Store::open_configured(&self.config, self.clock.clone())?;
+        if store.ticket(id)?.state == TicketState::Closed {
+            return Err(CliError::Service(format!("{id} is closed")));
+        }
+        if !store.is_claimed(id)? {
+            return Err(CliError::Service(format!("{id} is not running")));
+        }
+        if store.parks()?.iter().any(|park| park.ticket == id) {
+            return Err(CliError::Service(format!("{id} is already parked")));
+        }
+        dispatcher::park_here(
+            &store,
+            id,
+            ParkReason::Stopped,
+            format!("{by} stopped the lane with `yard lane stop`"),
+        )?;
+        let stopped = self.lanes.stop_jobs(id, None, &self.shared);
+        let pending = {
+            let mut state = self.shared.lock();
+            dispatcher::note_stop(&mut state, id, &stopped);
+            state.unstopped.values().any(|ticket| *ticket == id)
+        };
+        drop(fence);
+        store.action_post(by, Some(id), &format!("Stopped {id}"))?;
+        let mut text = format!("Stopped {id}; it is parked");
+        if stopped.is_err() || pending {
+            text.push_str(". Its job did not stop yet, and yardd tries again");
+        }
+        Ok(Output {
+            value: json!({ "ticket": id.to_string(), "parked": "stopped", "job_pending": pending }),
+            text,
+            code: 0,
+            raw: false,
+        })
     }
 
     fn status(&self) -> Result<Output, CliError> {
@@ -799,6 +890,8 @@ fn names_a_path(command: &Command) -> Option<&'static str> {
         | Command::Miss { .. }
         | Command::Session { .. }
         | Command::Job { .. }
+        | Command::Restart { .. }
+        | Command::Lane { .. }
         | Command::GhToken { .. }
         | Command::Credential { .. } => None,
     }
@@ -854,6 +947,9 @@ fn claimed_name(command: &Command) -> Option<&str> {
         | Command::Pause { by, .. }
         | Command::Job {
             command: JobCommand::Stop { by, .. },
+        }
+        | Command::Lane {
+            command: LaneCommand::Stop { by, .. },
         }
         | Command::Ticket {
             command:

@@ -2079,6 +2079,107 @@ fn a_close_whose_save_fails_parks_for_the_closer_and_an_unpark_runs_it() {
     );
 }
 
+/// A `close.saved` from an earlier try does not stand for the worktree as it
+/// is now: a retry before the worktree is removed saves it again, so what was
+/// changed after the first save is in the ref.
+#[test]
+fn a_retried_close_saves_the_worktree_again_before_removing_it() {
+    let world = World::new();
+    let ticket = asked_to_close_with_an_open_pr(&world, "split into t-4.");
+    // An earlier try saved, then died before it removed anything.
+    world.append(
+        ticket,
+        &Event::CloseSaved {
+            reference: "refs/yard/closed/t-1".to_string(),
+            commit: sha("old"),
+        },
+    );
+
+    assert_eq!(world.run(ticket), done());
+
+    assert_eq!(world.git.save_attempts(), 1);
+    assert_eq!(
+        world.git.closed(ticket),
+        Some(CommitSha("saved-t-1".to_string()))
+    );
+    let saved = world
+        .record(ticket)
+        .into_iter()
+        .filter(|name| name == "close.saved")
+        .count();
+    assert_eq!(saved, 2);
+}
+
+/// A PR merged outside yardd has its work on main: the close saves nothing,
+/// and a save that would fail does not park the ticket.
+#[test]
+fn a_close_of_a_pr_merged_by_hand_saves_nothing_and_does_not_park_on_a_failed_save() {
+    let world = World::new();
+    let ticket = asked_to_close_with_an_open_pr(&world, "duplicate of t-4.");
+    let merged = PrSnapshot {
+        state: PrState::Merged,
+        ..FakeGitHub::snapshot(&sha("c1"), CheckState::Passed)
+    };
+    world.github.set_pr(PrNumber(1), merged).unwrap();
+    world.git.fail_next_save();
+
+    assert_eq!(world.run(ticket), done());
+
+    assert_eq!(world.git.save_attempts(), 0);
+    assert_eq!(world.git.closed(ticket), None);
+    assert_eq!(
+        world.store.ticket(ticket).unwrap().state,
+        TicketState::Closed
+    );
+}
+
+/// A close's own stop is recorded before the job is stopped, once: a pass
+/// that died between the stop and the record would leave a finished job and
+/// nothing to record from, and a retry does not record it twice.
+#[test]
+fn a_closes_stop_of_a_job_is_recorded_once_with_the_job_still_unfinished() {
+    let world = World::new();
+    let ticket = world.published(false);
+    let worktree = world.worktree(ticket);
+    world.append(
+        ticket,
+        &Event::Claimed {
+            holder: "lane-a".to_string(),
+            worktree,
+        },
+    );
+    let run = world.store.start_run(ticket, "test-host").unwrap();
+    let job = world.store.new_job(run, ticket, JobKind::Build).unwrap();
+    world.append(
+        ticket,
+        &Event::CloseRequested {
+            reason: "split into t-4.".to_string(),
+            by: "coordinator".to_string(),
+        },
+    );
+    world.jobs.fail_next_stop();
+
+    // The stop of the job fails: the record of it is already there, and the
+    // job is still unfinished for the retry.
+    assert!(world.conductor("lane-a").run(ticket).is_err());
+    assert_eq!(world.store.unfinished_jobs(ticket).unwrap().len(), 1);
+    let stopped = |world: &World| {
+        world
+            .store
+            .events(ticket)
+            .unwrap()
+            .into_iter()
+            .filter(|event| event.name == "job.stopped")
+            .count()
+    };
+    assert_eq!(stopped(&world), 1);
+
+    assert_eq!(world.run(ticket), done());
+    assert!(world.store.unfinished_jobs(ticket).unwrap().is_empty());
+    assert_eq!(stopped(&world), 1);
+    let _ = job;
+}
+
 #[test]
 fn a_close_request_closes_the_open_pr_with_its_reason_then_deletes_the_branch() {
     let world = World::new();

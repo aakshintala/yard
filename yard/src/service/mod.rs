@@ -922,6 +922,63 @@ pub fn main() -> Result<(), ServiceError> {
     Ok(())
 }
 
+/// The hosts that run a worker, in config order: those with a worker
+/// connected, and those not connected.
+pub(crate) fn workers_up(config: &Config, shared: &Shared) -> (Vec<String>, Vec<String>) {
+    let (mut up, mut down) = (Vec::new(), Vec::new());
+    for (name, host) in &config.hosts {
+        if host.worker_token.is_none() {
+            continue;
+        }
+        match shared.workers.get(name).is_some() {
+            true => up.push(name.clone()),
+            false => down.push(name.clone()),
+        }
+    }
+    (up, down)
+}
+
+/// Send `restart` to the worker of each of `hosts`, in order, and return the
+/// hosts it did not reach. The worker re-execs itself; its jobs outlive it
+/// (worker.md, section 5).
+pub(crate) fn restart_workers(shared: &Shared, hosts: &[String]) -> Vec<String> {
+    let mut missed = Vec::new();
+    for name in hosts {
+        let sent = shared
+            .workers
+            .get(name)
+            .map(|c| c.send(&crate::worker::protocol::Message::Restart));
+        if !matches!(sent, Some(Ok(()))) {
+            eprintln!("yardd: restart workers: the worker on {name} was not reached");
+            missed.push(name.clone());
+        }
+    }
+    missed
+}
+
+/// What a restart-workers press says: the hosts whose workers were sent
+/// `restart` (`restarted`), those with no worker connected (`down`), and those
+/// whose worker dropped before the message went (`missed`).
+pub(crate) fn restart_text(restarted: &[String], down: &[String], missed: &[String]) -> String {
+    let mut text = match restarted.is_empty() && missed.is_empty() {
+        true => "No worker is connected".to_string(),
+        false if restarted.is_empty() => "No worker was restarted".to_string(),
+        false => format!("Restarted the workers on {}", restarted.join(", ")),
+    };
+    if !missed.is_empty() {
+        text += &format!("; not reached: {}", missed.join(", "));
+    }
+    if !down.is_empty() {
+        let sep = if restarted.is_empty() && missed.is_empty() {
+            ": "
+        } else {
+            "; not connected: "
+        };
+        text += &format!("{sep}{}", down.join(", "));
+    }
+    text
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

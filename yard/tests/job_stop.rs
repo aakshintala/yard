@@ -653,3 +653,53 @@ fn flywheels_own_stop_sends_no_report_and_a_stop_needs_a_reason() {
         .unwrap();
     assert!(reports.is_empty(), "{reports:?}");
 }
+
+/// The report goes to flywheel, as parks.md's stop row says, whatever
+/// `[roles.<name>] parks` does to who takes the `stopped` park; a stop by
+/// flywheel sends none.
+#[test]
+fn the_stop_report_goes_to_flywheel_though_the_park_is_routed_to_another_role() {
+    use std::collections::BTreeMap;
+    use yard::store::{ParkRouting, PostFilter, PostKind};
+
+    let routing = ParkRouting {
+        roles: vec!["flywheel".to_string(), "switchyard".to_string()],
+        parks: BTreeMap::from([("stopped".to_string(), "switchyard".to_string())]),
+        ..ParkRouting::default()
+    };
+    let mut world = World::new("routed");
+    let plain = std::mem::replace(
+        &mut world.store,
+        Store::in_memory(world.clock.clone()).unwrap(),
+    );
+    world.store = plain.with_routing(routing);
+    let reports = |to: &str| {
+        world
+            .store
+            .read_posts(&PostFilter {
+                addressee: to,
+                after: 0,
+                kind: Some(PostKind::Report),
+                open_questions: false,
+            })
+            .unwrap()
+            .len()
+    };
+
+    let ticket = world.ticket();
+    let run = world.store.start_run(ticket, "test-host").unwrap();
+    world.store.new_job(run, ticket, JobKind::Build).unwrap();
+    let by = Some("coordinator".to_string());
+    stop_jobs(&world.store, ticket, &by, "wrong approach", None, &|_| {
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!((reports("flywheel"), reports("switchyard")), (1, 0));
+
+    // Flywheel's own stop sends nothing, though another role takes the park.
+    let run = world.store.start_run(ticket, "test-host").unwrap();
+    world.store.new_job(run, ticket, JobKind::Build).unwrap();
+    let by = Some("flywheel".to_string());
+    stop_jobs(&world.store, ticket, &by, "done", None, &|_| Ok(())).unwrap();
+    assert_eq!((reports("flywheel"), reports("switchyard")), (1, 0));
+}

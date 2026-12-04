@@ -299,7 +299,7 @@ Every topic write is a post from `owner`, made under the board's rules (contract
 | `POST /api/tickets/{id}/park-move` with `why` blank or missing | | 400. Nothing is written |
 | `POST /api/tickets/{id}/park-move` with `to` naming no configured role | | 404. Nothing is written |
 
-The restart-role, restart-workers and stop-lane presses have CLI forms, which admin and any role may run (identities.md section 1); only the presses need the passkey.
+The restart-role, restart-workers and stop-lane presses have CLI forms, which admin and any role may run (identities.md section 1): `yard restart role <role>`, `yard restart workers` and `yard lane stop <ticket>`. Each does what its press does, with its actor's name in the `action` post; only the presses need the passkey.
 
 Status codes for the topic writes:
 

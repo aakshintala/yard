@@ -152,14 +152,6 @@ impl Store {
         report.with_hints(self.hints.get(repo).map_or(&[], Vec::as_slice))
     }
 
-    /// Who takes a park with `reason` on `ticket` now, by the config's
-    /// routing.
-    pub fn park_taker(&self, ticket: TicketId, reason: &str) -> Result<String, StoreError> {
-        Ok(self
-            .routing
-            .taker(reason, self.filed_by(ticket)?.as_deref()))
-    }
-
     /// The ticket's filer, when one was recorded.
     pub(super) fn filed_by(&self, ticket: TicketId) -> Result<Option<String>, StoreError> {
         Ok(self.conn.query_row(

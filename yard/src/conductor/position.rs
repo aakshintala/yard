@@ -111,8 +111,6 @@ pub struct Facts {
     pub close_reason: Option<String>,
     /// Who asked last for the close with no merge.
     pub closed_by: Option<String>,
-    /// The close saved the worktree's work under its ref.
-    pub close_saved: bool,
     pub noted: bool,
     pub issue_closed: bool,
     pub worktree_removed: bool,
@@ -499,8 +497,7 @@ impl Facts {
                     facts.close_reason.get_or_insert_with(|| reason.clone());
                     facts.closed_by = Some(by.clone());
                 }
-                Event::CloseSaved { .. } => facts.close_saved = true,
-                Event::CloseSavedDeleted { .. } => {}
+                Event::CloseSaved { .. } | Event::CloseSavedDeleted { .. } => {}
                 Event::ResolutionNoted { .. } => facts.noted = true,
                 Event::IssueClosed { .. } => facts.issue_closed = true,
                 Event::WorktreeRemoved { .. } => facts.worktree_removed = true,

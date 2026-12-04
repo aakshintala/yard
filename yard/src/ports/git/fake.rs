@@ -56,6 +56,10 @@ pub struct FakeGit {
     closed: RefCell<HashMap<TicketId, CommitSha>>,
     /// The next `save_closed` fails, as a refused push.
     fail_save: Cell<bool>,
+    /// How many times `save_closed` ran against a worktree, failed or not.
+    saves: Cell<u32>,
+    /// The next `state` fails, as a worktree git cannot read.
+    fail_state: Cell<bool>,
 }
 
 /// What the job sent a conflicted merge leaves in the worktree, seen at the
@@ -100,6 +104,8 @@ impl FakeGit {
             uncommitted: RefCell::new(Vec::new()),
             closed: RefCell::new(HashMap::new()),
             fail_save: Cell::new(false),
+            saves: Cell::new(0),
+            fail_state: Cell::new(false),
         }
     }
 
@@ -111,6 +117,16 @@ impl FakeGit {
     /// Make the next `save_closed` fail, as a refused push.
     pub fn fail_next_save(&self) {
         self.fail_save.set(true);
+    }
+
+    /// Make the next `state` fail, as a worktree git cannot read.
+    pub fn fail_next_state(&self) {
+        self.fail_state.set(true);
+    }
+
+    /// How many times a close tried to save a worktree.
+    pub fn save_attempts(&self) -> u32 {
+        self.saves.get()
     }
 
     /// The commit saved under the ticket's closed ref, while it lives.
@@ -519,6 +535,12 @@ impl Git for FakeGit {
     }
 
     fn state(&self, _repo: &str, ticket: TicketId) -> Result<Option<WorktreeState>, PortError> {
+        if self.fail_state.replace(false) {
+            return Err(PortError::Failed {
+                port: "git",
+                message: "git status: not a git repository".to_string(),
+            });
+        }
         if !self.has_worktree(ticket) {
             return Ok(None);
         }
@@ -533,6 +555,7 @@ impl Git for FakeGit {
         if !self.has_worktree(ticket) {
             return Ok(None);
         }
+        self.saves.set(self.saves.get() + 1);
         if self.fail_save.replace(false) {
             return Err(PortError::Failed {
                 port: "git",

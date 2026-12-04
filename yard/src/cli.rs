@@ -408,6 +408,17 @@ pub enum Command {
         #[command(subcommand)]
         command: JobCommand,
     },
+    /// The console's restart buttons, from the CLI: a role's session, or
+    /// every connected worker. yardd only.
+    Restart {
+        #[command(subcommand)]
+        command: RestartCommand,
+    },
+    /// The console's stop-lane button, from the CLI. yardd only.
+    Lane {
+        #[command(subcommand)]
+        command: LaneCommand,
+    },
     /// A 1-hour token of the agents App for one repo, limited to what the
     /// caller may do. Prints the token; `--json` prints `{token,
     /// expires_at}`. yardd only.
@@ -470,6 +481,34 @@ pub enum JobCommand {
         /// Why: recorded on `job.stopped` and sent to flywheel.
         #[arg(long)]
         why: String,
+    },
+}
+
+#[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RestartCommand {
+    /// Cancel a role's running session; the next tag, note or commitment
+    /// starts a fresh one. Nothing runs through yardd until roles.md R5, so
+    /// it says the role has nothing running.
+    Role { role: String },
+    /// Send `restart` to the worker of every connected host: each re-execs
+    /// itself and its jobs keep running.
+    Workers,
+}
+
+#[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LaneCommand {
+    /// Park a ticket that holds a live claim with `stopped` for flywheel,
+    /// then cancel its running job, if one runs. A ticket waiting on CI can
+    /// be stopped; `yard job stop` needs a job.
+    Stop {
+        #[arg(value_parser = parse_ticket)]
+        ticket: TicketId,
+        /// Who stops it. Checked against the caller's token: it must be the caller's own name.
+        /// Default: the caller.
+        #[arg(long)]
+        by: Option<String>,
     },
 }
 
@@ -1154,6 +1193,8 @@ pub fn execute_store_guarded(
         } => lessons::miss(store, *post, kind, named(by)?, why),
         Command::Session { command } => lessons::session_command(command, store),
         Command::Job { .. } => Err(CliError::NeedsService("job stop")),
+        Command::Restart { .. } => Err(CliError::NeedsService("restart")),
+        Command::Lane { .. } => Err(CliError::NeedsService("lane stop")),
         Command::Claim {
             ticket,
             holder,
@@ -1636,6 +1677,9 @@ pub fn by_of(command: &mut Command) -> Option<&mut Option<String>> {
         | Command::Job {
             command: JobCommand::Stop { by, .. },
         }
+        | Command::Lane {
+            command: LaneCommand::Stop { by, .. },
+        }
         | Command::Ticket {
             command:
                 TicketCommand::Close { by, .. }
@@ -1652,6 +1696,9 @@ pub fn by_of(command: &mut Command) -> Option<&mut Option<String>> {
     }
 }
 
+/// Who a `yard job stop` reports to: the role a `stopped` park is for.
+const STOP_REPORT_TO: &str = "flywheel";
+
 /// `yard job stop`: for each job of `ticket` that has not ended, `stop` it
 /// by key and, once that succeeds, append `job.stopped`. The check that the
 /// job has not ended and the append are one transaction. A job whose stop
@@ -1664,8 +1711,8 @@ pub fn by_of(command: &mut Command) -> Option<&mut Option<String>> {
 ///
 /// `why` is required. `state` is what the worktree held, read before any
 /// stop: each `job.stopped` records it with `why`. Once a stop is recorded
-/// the park's taker (`stopped`, flywheel by default) gets a `report` from
-/// `by` with the reason, unless `by` is the taker.
+/// flywheel gets a `report` from `by` with the reason (the ticket parks
+/// `stopped` for flywheel, parks.md), unless `by` is flywheel.
 pub fn stop_jobs(
     store: &Store,
     ticket: TicketId,
@@ -1732,12 +1779,11 @@ pub fn stop_jobs(
             ended = true;
         }
     }
-    let taker = store.park_taker(ticket, "stopped")?;
-    if !stopped.is_empty() && taker != by {
+    if !stopped.is_empty() && by != STOP_REPORT_TO {
         let jobs: Vec<String> = stopped.iter().map(|job| job.id.to_string()).collect();
         store.new_post(&NewPost {
             sender: by.to_string(),
-            addressee: Some(taker),
+            addressee: Some(STOP_REPORT_TO.to_string()),
             kind: PostKind::Report,
             ticket: Some(ticket),
             reply_to: None,

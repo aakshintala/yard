@@ -245,11 +245,16 @@ pub fn authorize(
             _ if role => Ok(()),
             _ => refuse("settle findings: only a role or admin rules"),
         },
-        // The CLI equivalent of the console's "stop a lane" button.
         Command::Job { .. } => match who {
             Owner | Admin => Ok(()),
             _ if role => Ok(()),
             _ => refuse("stop a ticket's jobs"),
+        },
+        // The CLI forms of the console's restart and stop-lane buttons.
+        Command::Restart { .. } | Command::Lane { .. } => match who {
+            Owner | Admin => Ok(()),
+            _ if role => Ok(()),
+            _ => refuse("restart a role or the workers, or stop a lane"),
         },
         // A role's resume of a pause the owner set is refused by the
         // resume itself, which knows who paused.
@@ -374,6 +379,8 @@ pub fn always_applied(command: &Command) -> bool {
         Command::Token { .. }
             | Command::Owner { .. }
             | Command::Job { .. }
+            | Command::Restart { .. }
+            | Command::Lane { .. }
             | Command::Caps { .. }
             | Command::Decision { .. }
             | Command::Answer {

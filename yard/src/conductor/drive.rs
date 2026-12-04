@@ -1848,19 +1848,12 @@ impl Conductor<'_> {
     ///
     /// A close with no merge first saves the worktree as it stands, under
     /// `refs/yard/closed/<ticket>` on the remote, before anything is closed
-    /// or removed. When the save fails the ticket parks `job_failed` for the
+    /// or removed, and saves it again on a retry while the worktree is there. When the save fails the ticket parks `job_failed` for the
     /// closer with git's error and nothing else happens: an unpark or a
     /// second close runs it again.
     fn after_merge(&self, ticket: &Ticket, facts: &Facts) -> Result<(), Halt> {
         if facts.close_reason.is_some() {
             self.stop_jobs(ticket, facts)?;
-        }
-        if facts.close_reason.is_some()
-            && !facts.merged
-            && !facts.close_saved
-            && !facts.worktree_removed
-        {
-            self.save_closed(ticket, facts)?;
         }
         let github = self.github.for_ticket(ticket.id);
         // The record names the PR once its open is recorded. A crash between
@@ -1879,6 +1872,18 @@ impl Conductor<'_> {
             Some(pr) if !facts.merged => Some(github.fetch_pr(&ticket.repo, pr)?),
             _ => None,
         };
+        // The work is saved before the PR is closed or anything is removed,
+        // and again on every try until the worktree is gone, so what a job
+        // or a role left in it between two tries is in the ref. A PR merged
+        // outside yardd has its work on main: nothing to save.
+        let merged_by_hand = seen.as_ref().map(|seen| seen.state) == Some(PrState::Merged);
+        if facts.close_reason.is_some()
+            && !facts.merged
+            && !merged_by_hand
+            && !facts.worktree_removed
+        {
+            self.save_closed(ticket, facts)?;
+        }
         if let (Some(reason), Some(pr)) = (&facts.close_reason, pr)
             && seen.as_ref().map(|seen| seen.state) == Some(PrState::Open)
         {
@@ -2005,6 +2010,24 @@ impl Conductor<'_> {
             false => self.git.state(&closing.repo, ticket)?,
         };
         for job in jobs {
+            // Recorded first: a pass that dies between the stop and the
+            // record would leave a job that is no longer unfinished, and
+            // nothing to retry the record from. One already recorded (by
+            // `yard job stop`, or by a pass that died before the stop took)
+            // is not recorded twice.
+            if !facts.stopped.iter().any(|(stopped, _)| *stopped == job.id) {
+                let stopped = Event::JobStopped {
+                    job: job.id,
+                    by: facts.closed_by.clone().unwrap_or_default(),
+                    why: Some(CLOSE_STOP.to_string()),
+                    head: state.as_ref().map(|state| state.head.clone()),
+                    uncommitted: state
+                        .as_ref()
+                        .map(|state| state.uncommitted.clone())
+                        .unwrap_or_default(),
+                };
+                self.append(ticket, &stopped)?;
+            }
             self.jobs.stop(&job.key)?;
             let handle = match job.handle {
                 Some(handle) => Some(JobHandle(handle)),
@@ -2019,17 +2042,6 @@ impl Conductor<'_> {
             };
             self.store
                 .finish_job_using(job.id, JobState::Failed, &log, tokens, &usage)?;
-            let stopped = Event::JobStopped {
-                job: job.id,
-                by: facts.closed_by.clone().unwrap_or_default(),
-                why: Some(CLOSE_STOP.to_string()),
-                head: state.as_ref().map(|state| state.head.clone()),
-                uncommitted: state
-                    .as_ref()
-                    .map(|state| state.uncommitted.clone())
-                    .unwrap_or_default(),
-            };
-            self.append(ticket, &stopped)?;
         }
         Ok(())
     }
