@@ -15,7 +15,7 @@ use super::position::{
     Shape, failed_checks, next_step, place, stuck_seen,
 };
 use super::step::{Outcome, ParkReason, ParkReport, Step, Wait};
-use crate::config::{EnvironmentHint, MergeMeasure, touches_deep};
+use crate::config::{Docs, EnvironmentHint, MergeMeasure, touches_deep};
 use crate::dispatcher::{PLACED, UNPARKED, placed};
 use crate::ports::PortError;
 use crate::ports::git::{Git, MergeMain, Resolution, Worktree};
@@ -56,6 +56,8 @@ pub struct Config {
     /// The repo's `environment_hints`, added to the `seen` of a park whose
     /// text they match.
     pub environment_hints: Vec<EnvironmentHint>,
+    /// The repo's docs, named in each job's brief.
+    pub docs: Docs,
     /// The repo's measure of a merge resolution: past it the reviews run
     /// again in full.
     pub merge: MergeMeasure,
@@ -1012,6 +1014,7 @@ impl Conductor<'_> {
                 repair: None,
                 conflict: None,
                 merge_review: None,
+                docs: String::new(),
             };
             self.job(step, run, &spec, on)
         };
@@ -1203,6 +1206,7 @@ impl Conductor<'_> {
                     repair: None,
                     conflict: None,
                     merge_review: None,
+                    docs: String::new(),
                 };
                 let (job, state, result, _) =
                     self.run_job(step, run, &spec, Some(&commit), false)?;
@@ -1492,6 +1496,7 @@ impl Conductor<'_> {
                             repair: None,
                             conflict: None,
                             merge_review: Some(sections.join("\n\n")),
+                            docs: String::new(),
                         };
                         self.job(step, run, &spec, Some(&commit))?
                     }
@@ -2112,6 +2117,7 @@ impl Conductor<'_> {
             }),
             conflict: None,
             merge_review: None,
+            docs: String::new(),
         };
         let (job, log, spent) = match recovered {
             Some(done) => {
@@ -2210,6 +2216,7 @@ impl Conductor<'_> {
                         files: pending.files.clone(),
                     }),
                     merge_review: None,
+                    docs: String::new(),
                 };
                 let (job, state, result) = loop {
                     let (job, state, result, retried) =
@@ -2814,6 +2821,38 @@ impl Conductor<'_> {
         Ok(started)
     }
 
+    /// The `{{docs}}` section of a `kind` job on `ticket`: the files the
+    /// repo's `docs` config names it (move.md section 9), less those not at
+    /// the base head, which are logged, then the `rule`. Empty when the
+    /// config names nothing.
+    fn docs(&self, ticket: TicketId, kind: JobKind) -> Result<String, Halt> {
+        let docs = &self.config.docs;
+        let Some(worktree) = Facts::fold(&self.events(ticket)?).worktree else {
+            return Ok(String::new());
+        };
+        let changed = match Docs::reads_diff(kind) && !docs.by_path.is_empty() {
+            true => self.git.changed_paths(&worktree)?,
+            false => Vec::new(),
+        };
+        let labels = self.store.ticket(ticket)?.labels;
+        let named = docs.named(kind, &labels, &changed);
+        let found = self.git.on_main(&worktree, &named)?;
+        for missing in named.iter().filter(|file| !found.contains(file)) {
+            eprintln!("yardd: {ticket}: the doc {missing} is not at the base head; left out");
+        }
+        let mut section = String::new();
+        if !found.is_empty() {
+            section.push_str("## Repo docs\n\nRead these files of the repo before you start:\n\n");
+            for file in &found {
+                section.push_str(&format!("- `{file}`\n"));
+            }
+        }
+        if let Some(rule) = &docs.rule {
+            section.push_str(&format!("\n{rule}\n"));
+        }
+        Ok(section.trim_start().to_string())
+    }
+
     /// `spec` with its brief built from `ticket`'s text, when `ticket` is at
     /// a later revision than the one the brief began with: what the brief
     /// added after the ticket's text (amendments, a diagnosis, a CI failure)
@@ -2851,17 +2890,15 @@ impl Conductor<'_> {
         retry: bool,
     ) -> Result<(JobId, JobState, JobResult, bool), Halt> {
         let kind = spec.kind;
+        let mut filled = spec.clone();
         // A fix prefers the family of the ticket's build.
-        let filled;
-        let spec = match kind {
-            JobKind::Fix => {
-                let mut fix = spec.clone();
-                fix.builder = self.store.build_family(spec.ticket)?;
-                filled = fix;
-                &filled
-            }
-            _ => spec,
-        };
+        if kind == JobKind::Fix {
+            filled.builder = self.store.build_family(spec.ticket)?;
+        }
+        if kind != JobKind::Check {
+            filled.docs = self.docs(spec.ticket, kind)?;
+        }
+        let spec = &filled;
         let (job, handle) = loop {
             let (job, left_behind) = loop {
                 let (job, left_behind) =

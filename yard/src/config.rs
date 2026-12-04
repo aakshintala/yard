@@ -4,7 +4,7 @@
 //! Unknown keys are an error, so a typo never silently falls back to a
 //! default. A relative path is read against the config file's directory.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -666,6 +666,9 @@ pub struct Repo {
     /// matches, in config order (move.md section 9).
     #[serde(default)]
     pub environment_hints: Vec<EnvironmentHint>,
+    /// The repo docs a job's brief names (move.md section 9).
+    #[serde(default)]
+    pub docs: Docs,
     /// A resolution of a conflict with main that adds, or drops, more lines
     /// than this, conflict markers left out, resets the reviews
     /// (conductor-holes.md section 4). At least 1.
@@ -719,6 +722,102 @@ fn at_least_one_line<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Resul
         )),
         lines => Ok(lines),
     }
+}
+
+/// `[repos."<owner>/<name>".docs]`: the files a job's brief names for it to
+/// read, never their text (move.md section 9).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Docs {
+    /// Named to every job.
+    #[serde(default)]
+    pub always: Vec<String>,
+    /// Named to a job of the step, by job kind: `build`, `fix`, `review` and
+    /// so on.
+    #[serde(default)]
+    pub by_step: HashMap<JobKind, Vec<String>>,
+    /// Named when the ticket carries the label.
+    #[serde(default)]
+    pub by_label: BTreeMap<String, Vec<String>>,
+    /// Named to a fix, review or verify when the branch's diff touches a path
+    /// under the key: a path prefix in which `*` matches one directory.
+    #[serde(default)]
+    pub by_path: BTreeMap<String, Vec<String>>,
+    /// A line given after the list.
+    #[serde(default)]
+    pub rule: Option<String>,
+}
+
+impl Docs {
+    /// Whether a job of `kind` is named the `by_path` lists: a fix, review
+    /// or verify, which read a diff.
+    pub fn reads_diff(kind: JobKind) -> bool {
+        matches!(
+            kind,
+            JobKind::Fix | JobKind::Review | JobKind::Behaviour | JobKind::Verify
+        )
+    }
+
+    /// The files named to a job of `kind` on a ticket with `labels` whose
+    /// branch changes `changed`, each once, in order: `always`, the step's
+    /// list, the lists of the labels the ticket carries, then, for a job
+    /// [`Docs::reads_diff`] holds for, the lists of the paths `changed`
+    /// touches.
+    pub fn named(&self, kind: JobKind, labels: &[String], changed: &[String]) -> Vec<String> {
+        let by_label = self
+            .by_label
+            .iter()
+            .filter(|(label, _)| labels.contains(label))
+            .flat_map(|(_, files)| files);
+        let by_path = self
+            .by_path
+            .iter()
+            .filter(|(prefix, _)| {
+                Docs::reads_diff(kind) && changed.iter().any(|path| under(prefix, path))
+            })
+            .flat_map(|(_, files)| files);
+        let mut named: Vec<String> = Vec::new();
+        for file in self
+            .always
+            .iter()
+            .chain(self.by_step.get(&kind).into_iter().flatten())
+            .chain(by_label)
+            .chain(by_path)
+        {
+            if !named.contains(file) {
+                named.push(file.clone());
+            }
+        }
+        named
+    }
+}
+
+/// Whether `path` is under the `by_path` key `prefix`: a path prefix in which
+/// a `*` part matches one whole directory. The last part is a plain prefix:
+/// `crates/*/tests/` covers `crates/a/tests/x.rs`, `Cargo.toml` covers only
+/// the root's `Cargo.toml` and names that begin with it.
+fn under(prefix: &str, path: &str) -> bool {
+    let mut rest = path;
+    let mut parts = prefix.split('/').peekable();
+    while let Some(part) = parts.next() {
+        if parts.peek().is_none() {
+            return match part {
+                // One directory: a file directly under the parent is no match.
+                "*" => rest
+                    .split_once('/')
+                    .is_some_and(|(directory, _)| !directory.is_empty()),
+                part => rest.starts_with(part),
+            };
+        }
+        let Some((directory, after)) = rest.split_once('/') else {
+            return false;
+        };
+        if part != "*" && part != directory {
+            return false;
+        }
+        rest = after;
+    }
+    true
 }
 
 /// One `[[repos."<owner>/<name>".environment_hints]]` entry: `hint` is added
@@ -1708,6 +1807,75 @@ mod tests {
     }
 
     #[test]
+    fn repo_docs_load_and_name_files_by_step_label_and_path_each_once() {
+        let docs = "\n[repos.\"example/widgets\".docs]\n\
+            always = [\"AGENTS.md\", \"docs/workflow.md\"]\n\
+            by_step = { build = [\"docs/code-quality.md\", \"AGENTS.md\"], review-behaviour = [\"docs/ux.md\"] }\n\
+            by_label = { \"area:tui\" = [\"docs/tui.md\"], \"area:cli\" = [\"docs/cli.md\"] }\n\
+            by_path = { \"Cargo.toml\" = [\"docs/dependencies.md\"], \"crates/*/tests/\" = [\"docs/testing.md\"] }\n\
+            rule = \"When code and a doc disagree, the doc wins.\"\n";
+        let text = testing::text("yard.db") + docs;
+        let config = Config::parse(&text, Path::new("")).unwrap();
+        let docs = &config.repos["example/widgets"].docs;
+        assert_eq!(
+            docs.rule.as_deref(),
+            Some("When code and a doc disagree, the doc wins.")
+        );
+        let labels = ["area:tui".to_string(), "bug".to_string()];
+        let changed = ["crates/app/tests/screens.rs".to_string()];
+        // A build reads no diff: the path lists are not named to it.
+        assert_eq!(
+            docs.named(JobKind::Build, &labels, &changed),
+            [
+                "AGENTS.md",
+                "docs/workflow.md",
+                "docs/code-quality.md",
+                "docs/tui.md"
+            ]
+        );
+        assert_eq!(
+            docs.named(JobKind::Fix, &labels, &changed),
+            [
+                "AGENTS.md",
+                "docs/workflow.md",
+                "docs/tui.md",
+                "docs/testing.md"
+            ]
+        );
+        assert_eq!(
+            docs.named(JobKind::Behaviour, &[], &["Cargo.toml".to_string()]),
+            [
+                "AGENTS.md",
+                "docs/workflow.md",
+                "docs/ux.md",
+                "docs/dependencies.md"
+            ]
+        );
+
+        let unset = Config::parse(&testing::text("yard.db"), Path::new("")).unwrap();
+        let unset = &unset.repos["example/widgets"].docs;
+        assert_eq!(unset, &Docs::default());
+        assert!(unset.named(JobKind::Fix, &labels, &changed).is_empty());
+
+        let bad = text.replacen("review-behaviour = [", "deploy = [", 1);
+        assert!(Config::parse(&bad, Path::new("")).is_err());
+    }
+
+    #[test]
+    fn a_docs_path_key_is_a_prefix_in_which_a_star_is_one_directory() {
+        assert!(under("Cargo.toml", "Cargo.toml"));
+        assert!(!under("Cargo.toml", "crates/app/Cargo.toml"));
+        assert!(under(".github/workflows/", ".github/workflows/ci.yml"));
+        assert!(!under(".github/workflows/", ".github/dependabot.yml"));
+        assert!(under("crates/*/tests/", "crates/app/tests/screens.rs"));
+        assert!(!under("crates/*/tests/", "crates/app/src/tests/x.rs"));
+        assert!(!under("crates/*/tests/", "crates/tests/x.rs"));
+        assert!(under("crates/*", "crates/app/src/lib.rs"));
+        assert!(!under("crates/*", "crates/"));
+        assert!(!under("crates/*", "crates/README.md"));
+    }
+
+    #[test]
     fn the_merge_measure_is_read_per_repo_with_its_defaults() {
         let text = testing::text("yard.db");
         let config = Config::parse(&text, Path::new("")).unwrap();
@@ -1771,6 +1939,7 @@ mod tests {
             ci_start_minutes: 15,
             required_checks: Vec::new(),
             environment_hints: Vec::new(),
+            docs: Default::default(),
             merge_full_review_lines: DEFAULT_MERGE_FULL_REVIEW_LINES,
             merge_uncounted: Vec::new(),
             merge_always_full: Vec::new(),

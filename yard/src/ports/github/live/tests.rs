@@ -1279,6 +1279,7 @@ fn one_ticket_from_open_pr_to_merge_logs_twenty_one_calls() {
             required_checks: Vec::new(),
             waits: Default::default(),
             environment_hints: Vec::new(),
+            docs: Default::default(),
             merge: Default::default(),
         },
     };

@@ -13,6 +13,8 @@ You may add a new finding only when it is a P1 (wrong results, a crash, lost dat
 ## Findings
 
 {{findings}}
+
+{{docs}}
 ## Ticket
 
 {{brief}}

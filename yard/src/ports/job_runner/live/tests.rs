@@ -236,6 +236,7 @@ impl Setup {
             repair: None,
             conflict: None,
             merge_review: None,
+            docs: String::new(),
         }
     }
 }
@@ -530,6 +531,23 @@ fn a_verify_job_lists_the_findings_in_its_prompt_and_returns_the_open_ids() {
 }
 
 #[test]
+fn a_finding_that_quotes_a_placeholder_reaches_the_job_as_written() {
+    let setup = Setup::new("quoted-placeholder");
+    let runner = setup.runner();
+    let mut spec = setup.spec(JobKind::Verify);
+    spec.findings[0].body = "The brief shows `{{docs}}` and `{{ticket}}` unfilled.".to_string();
+    spec.docs = "## Repo docs\n\n- `AGENTS.md`\n".to_string();
+    let prompt = runner.prepare(&spec).unwrap().prompt.unwrap();
+    assert!(
+        prompt.contains("- [7] (test_gap) The brief shows `{{docs}}` and `{{ticket}}` unfilled.\n"),
+        "{prompt}"
+    );
+    spec.docs = String::new();
+    let prompt = runner.prepare(&spec).unwrap().prompt.unwrap();
+    assert!(prompt.contains("shows `{{docs}}` and"), "{prompt}");
+}
+
+#[test]
 fn a_job_delegate_does_not_call_done_fails_and_keeps_its_text() {
     let setup = Setup::new("failure");
     let runner = setup.runner();
@@ -815,6 +833,40 @@ fn each_model_job_kind_has_a_brief_and_the_examples_in_them_parse() {
     }
 }
 
+/// Every brief that carries the ticket names the repo docs: `{{docs}}` is
+/// filled with the section the conductor built, and left empty when there
+/// is none.
+#[test]
+fn every_brief_with_the_ticket_fills_the_docs_section() {
+    let briefs = Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs");
+    for entry in fs::read_dir(&briefs).unwrap() {
+        let path = entry.unwrap().path();
+        let brief = fs::read_to_string(&path).unwrap();
+        if brief.contains("{{brief}}") {
+            assert!(brief.contains("{{docs}}"), "{}", path.display());
+        }
+    }
+
+    let setup = Setup::new("docs");
+    let runner = LiveJobRunner::new(setup.config());
+    let docs = "## Repo docs\n\nRead these files of the repo before you start:\n\n- `AGENTS.md`\n";
+    let spec = JobSpec {
+        docs: docs.to_string(),
+        ..setup.spec(JobKind::Build)
+    };
+    let prompt = runner.prepare(&spec).unwrap().prompt.unwrap();
+    assert!(prompt.contains(&format!("{docs}\n## Ticket\n")), "{prompt}");
+    let prompt = runner
+        .prepare(&setup.spec(JobKind::Build))
+        .unwrap()
+        .prompt
+        .unwrap();
+    assert!(
+        !prompt.contains("{{") && !prompt.contains("Repo docs"),
+        "{prompt}"
+    );
+}
+
 /// The question pass runs after every claim and usually finds nothing, so its
 /// brief, as `prepare` assembles it, stays short around the ticket: under 360
 /// words for a `task`, which gets the two more checks and the description
@@ -879,7 +931,11 @@ fn the_merge_brief_is_short_and_names_main_and_the_files() {
         assert!(brief.contains(placeholder), "{placeholder}");
     }
     assert!(brief.contains("Do not delegate further."));
-    let words = brief.replace("{{brief}}", "").split_whitespace().count();
+    let words = brief
+        .replace("{{brief}}", "")
+        .replace("{{docs}}", "")
+        .split_whitespace()
+        .count();
     assert!(words < 120, "{words} words");
 }
 
@@ -2126,6 +2182,7 @@ fn a_questions_job_ending_needing_context_parks_by_what_it_wrote() {
                 required_checks: Vec::new(),
                 waits: Default::default(),
                 environment_hints: Vec::new(),
+                docs: Default::default(),
                 merge: Default::default(),
             },
         };

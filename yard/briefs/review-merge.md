@@ -14,6 +14,7 @@ Each finding names the file and line and what goes wrong, and carries a cause: `
 
 {{resolution}}
 
+{{docs}}
 ## Ticket
 
 The ticket ends with its amendments, which override its text.

@@ -349,13 +349,14 @@ pub fn run_pass(
         retry: Duration::from_secs(config.service.wait_secs),
     };
     let repo = ports.store.ticket(ticket)?.repo;
-    let (deep_paths, ci_start, required_checks, environment_hints, merge) =
+    let (deep_paths, ci_start, required_checks, environment_hints, docs, merge) =
         match config.repos.get(&repo) {
             Some(repo) => (
                 repo.deep_paths.clone(),
                 repo.ci_start(),
                 repo.required_checks.clone(),
                 repo.environment_hints.clone(),
+                repo.docs.clone(),
                 repo.merge_measure(),
             ),
             None => (
@@ -363,6 +364,7 @@ pub fn run_pass(
                 crate::config::Repo::default_ci_start(),
                 Vec::new(),
                 Vec::new(),
+                crate::config::Docs::default(),
                 crate::config::MergeMeasure::default(),
             ),
         };
@@ -389,6 +391,7 @@ pub fn run_pass(
             required_checks,
             waits: config.waits,
             environment_hints,
+            docs,
             merge,
         },
     };
