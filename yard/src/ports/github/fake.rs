@@ -292,13 +292,16 @@ impl GitHub for FakeGitHub {
                 && pr.state == PrState::Open
         });
         let number = open.map_or(prs.len() + 1, |index| index + 1);
+        let pr = i64::try_from(number)
+            .map(PrNumber)
+            .map_err(|error| failed(error.to_string()))?;
         if open.is_none() {
             opened.push(request.clone());
             prs.push(FakeGitHub::snapshot(&request.head, self.opens_with.get()));
+        } else {
+            self.bodies.borrow_mut().push((pr, request.body.clone()));
         }
-        i64::try_from(number)
-            .map(PrNumber)
-            .map_err(|error| failed(error.to_string()))
+        Ok(pr)
     }
 
     fn find_pr(&self, repo: &str, branch: &str) -> Result<Option<PrNumber>, PortError> {

@@ -159,10 +159,6 @@ fn before_done_when(body: &str) -> &str {
     body
 }
 
-/// Punctuation that can follow a reference in prose, and GitHub still reads
-/// the reference before it.
-const TRAILING: [char; 11] = ['.', '!', '?', ':', '*', '_', '"', '\'', ']', '>', '}'];
-
 const CLOSING: [&str; 9] = [
     "close", "closes", "closed", "fix", "fixes", "fixed", "resolve", "resolves", "resolved",
 ];
@@ -195,32 +191,42 @@ pub fn unlink_closing(text: &str) -> String {
         let colon = usize::from(rest.starts_with(':'));
         let after = rest[colon..].trim_start_matches([' ', '\t']);
         let gap = rest.len() - after.len();
-        let length = after
-            .find(|c: char| c.is_whitespace() || matches!(c, ',' | ';' | ')'))
-            .unwrap_or(after.len());
-        let candidate = after[..length].trim_end_matches(TRAILING);
-        if is_issue_reference(candidate) {
+        if let Some(length) = reference_length(after) {
             out.push_str(&rest[..gap]);
-            out.push_str(&format!("`{candidate}`"));
-            rest = &after[candidate.len()..];
+            out.push_str(&format!("`{}`", &after[..length]));
+            rest = &after[length..];
             prev = Some('`');
         }
     }
     out
 }
 
-/// `#12`, `owner/repo#12` or a GitHub issue or pull request URL.
-fn is_issue_reference(text: &str) -> bool {
-    let digits = |s: &str| !s.is_empty() && s.chars().all(|c| c.is_ascii_digit());
-    if let Some((repo, number)) = text.rsplit_once('#') {
-        let named = repo.is_empty() || repo.split('/').filter(|part| !part.is_empty()).count() == 2;
-        return named && digits(number);
+/// The length of the issue reference at the start of `text`: `#12`,
+/// `owner/repo#12` or a GitHub issue or pull request URL. Whatever follows
+/// the number, such as `.` or `…`, is not part of it, and GitHub reads the
+/// reference before it.
+fn reference_length(text: &str) -> Option<usize> {
+    let digits = |s: &str| s.find(|c: char| !c.is_ascii_digit()).unwrap_or(s.len());
+    if text.starts_with("http") {
+        let end = text
+            .find(|c: char| c.is_whitespace() || matches!(c, ',' | ';' | ')'))
+            .unwrap_or(text.len());
+        let url = &text[..end];
+        let (at, marker) = ["/issues/", "/pull/"]
+            .iter()
+            .filter_map(|marker| url.rfind(marker).map(|at| (at, marker.len())))
+            .max()?;
+        let number = digits(&url[at + marker..]);
+        return (url.contains("github") && number > 0).then_some(at + marker + number);
     }
-    text.starts_with("http")
-        && text.contains("github")
-        && text.rsplit_once('/').is_some_and(|(path, number)| {
-            digits(number) && (path.ends_with("/issues") || path.ends_with("/pull"))
-        })
+    let repo_end = text
+        .find(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '/')))
+        .unwrap_or(text.len());
+    let repo = &text[..repo_end];
+    let after = text[repo_end..].strip_prefix('#')?;
+    let named = repo.is_empty() || repo.split('/').filter(|part| !part.is_empty()).count() == 2;
+    let number = digits(after);
+    (named && number > 0).then_some(repo_end + 1 + number)
 }
 
 #[cfg(test)]

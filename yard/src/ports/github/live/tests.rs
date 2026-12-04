@@ -439,7 +439,7 @@ fn a_second_401_on_a_cached_token_fails_the_call() {
 }
 
 #[test]
-fn open_pr_returns_the_branch_s_open_pr_and_opens_nothing() {
+fn open_pr_returns_the_branch_s_open_pr_and_sets_its_body() {
     let stub = Stub::start(vec![
         installation(),
         token(1),
@@ -448,11 +448,15 @@ fn open_pr_returns_the_branch_s_open_pr_and_opens_nothing() {
             200,
             &format!("[{}]", pull(7, "open", "null", "c1")),
         ),
+        reply("PATCH /repos/example/widgets/pulls/7", 200, "{}"),
     ]);
     let h = harness(&stub, "existing");
 
     assert_eq!(h.github.open_pr(&open_pr_request()).unwrap(), PrNumber(7));
-    assert_eq!(stub.sent().len(), 3);
+    // It opens nothing, and sets the request's body on the PR it found.
+    assert_eq!(stub.sent().len(), 4);
+    assert_eq!(stub.sent()[3].line, "PATCH /repos/example/widgets/pulls/7");
+    assert!(stub.sent()[3].body.contains(&open_pr_request().body));
     assert_eq!(jwt_claims(&stub.sent()[0].authorization)["iss"], "101");
 }
 
@@ -1053,6 +1057,7 @@ fn a_branch_name_with_an_ampersand_is_searched_whole() {
             200,
             &format!("[{}]", pull(7, "open", "null", "c1")),
         ),
+        reply("PATCH /repos/example/widgets/pulls/7", 200, "{}"),
     ]);
     let h = harness(&stub, "encoded");
     let request = OpenPr {
@@ -1078,6 +1083,7 @@ fn a_create_that_loses_the_race_returns_the_pr_that_won() {
                 "message": "A pull request already exists for example:yard/t-1."}]}"#,
         ),
         reply(list, 200, &format!("[{}]", pull(9, "open", "null", "c1"))),
+        reply("PATCH /repos/example/widgets/pulls/9", 200, "{}"),
     ]);
     let h = harness(&stub, "race");
 

@@ -3296,6 +3296,13 @@ fn a_pass_that_died_while_the_repair_ran_waits_on_that_job_and_starts_no_second(
     assert_eq!(checked(&world, ticket), ["c1"]);
 }
 
+/// The path of an empty report file: a build's report is read for the PR body.
+fn empty_report() -> String {
+    let path = std::env::temp_dir().join(format!("yard-e2e-empty-{}.log", std::process::id()));
+    std::fs::write(&path, "").unwrap();
+    path.display().to_string()
+}
+
 /// The record of a build whose check failed with `widgets::holds_three`,
 /// before any repair job: three jobs in the store, as the record names them.
 fn failed_check_awaiting_repair(world: &World, ticket: TicketId) -> yard::types::RunId {
@@ -3305,7 +3312,7 @@ fn failed_check_awaiting_repair(world: &World, ticket: TicketId) -> yard::types:
         let state = JobState::Succeeded;
         world
             .store
-            .finish_job(job.id, state, "logs/old.log", None)
+            .finish_job(job.id, state, &empty_report(), None)
             .unwrap();
     }
     for event in [
@@ -3363,7 +3370,7 @@ fn a_pass_that_died_after_the_repair_finished_takes_its_commit_and_starts_no_sec
     let state = JobState::Succeeded;
     world
         .store
-        .finish_job(left.id, state, "logs/repair.log", None)
+        .finish_job(left.id, state, &empty_report(), None)
         .unwrap();
     world.git.set_head(sha("C"));
     world.git.leave_unchanged();
@@ -3706,7 +3713,7 @@ fn a_fix_that_changes_nothing_keeps_the_head_and_the_verify_gets_its_report() {
     assert_eq!(fixed.len(), 1);
     assert_eq!(fixed[0].payload["commit"], "c1");
     let report = fixed[0].payload["report"].as_str().unwrap().to_string();
-    assert!(report.starts_with("logs/"), "{report}");
+    assert!(std::path::Path::new(&report).is_file(), "{report}");
     let started = world.jobs.started();
     let verify = started.iter().find(|s| s.kind == JobKind::Verify).unwrap();
     assert!(
@@ -3715,7 +3722,6 @@ fn a_fix_that_changes_nothing_keeps_the_head_and_the_verify_gets_its_report() {
         verify.brief
     );
     assert!(verify.brief.contains("## Fix report"));
-    assert!(verify.brief.contains(&report));
     assert_eq!(world.git.pushed(), [sha("c1")]);
 }
 
@@ -5649,7 +5655,7 @@ fn a_build_job_that_ended_with_no_done_event_is_taken_and_not_run_again() {
     for job in [asked.id, left.id] {
         world
             .store
-            .finish_job(job, state, "logs/job.log", None)
+            .finish_job(job, state, &empty_report(), None)
             .unwrap();
     }
     world.git.set_head(sha("B"));

@@ -1108,6 +1108,7 @@ impl Status {
 impl GitHub for LiveGitHub {
     fn open_pr(&self, request: &OpenPr) -> Result<PrNumber, PortError> {
         if let Some(pr) = self.find_open_pr(request)? {
+            self.set_pr_body(&request.repo, pr, &request.body)?;
             return Ok(pr);
         }
         let what = format!("open a PR from {}", request.branch);
@@ -1133,6 +1134,7 @@ impl GitHub for LiveGitHub {
                 .contains("pull request already exists")
             && let Some(pr) = self.find_open_pr(request)?
         {
+            self.set_pr_body(&request.repo, pr, &request.body)?;
             return Ok(pr);
         }
         let created: Pull = answer.expect_ok(&what)?.json(&what)?;

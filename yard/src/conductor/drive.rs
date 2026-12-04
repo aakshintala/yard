@@ -94,6 +94,11 @@ pub enum ConductorError {
     },
     #[error("the pass panicked: {0}")]
     Panicked(String),
+    #[error("the report at {path} cannot be read: {source}")]
+    Report {
+        path: String,
+        source: std::io::Error,
+    },
 }
 
 impl ConductorError {
@@ -732,19 +737,17 @@ impl Conductor<'_> {
             }
             Step::OpenPr => {
                 let github = self.github.for_ticket(ticket.id);
-                let body = self.pr_body(ticket, None)?;
                 let pr = github.open_pr(&OpenPr {
                     repo: ticket.repo.clone(),
                     branch: need(&facts.worktree, "a worktree")?.branch.clone(),
                     head: need(&facts.pushed, "a pushed commit")?.clone(),
                     title: ticket.title.clone(),
-                    body,
+                    body: self.pr_body(ticket, None)?,
                 })?;
-                // `open_pr` returns a PR already open for the branch as it is:
-                // one opened before `pr.opened` was recorded, or by hand. Its
-                // body lacks the role decisions, so set it. The decisions are
-                // read again: a note recorded since `body` was built is in
-                // the body set. Idempotent.
+                // `open_pr` sets the body on a PR already open for the branch,
+                // opened before `pr.opened` was recorded or by hand. A role
+                // decision recorded while it ran is not in that body, so the
+                // body is built again and set. Idempotent.
                 if self.has_role_decisions(ticket.id)? {
                     let body = self.pr_body(ticket, None)?;
                     github.set_pr_body(&ticket.repo, pr, &body)?;
@@ -1239,19 +1242,14 @@ impl Conductor<'_> {
     /// ticket's problem and outcome, the latest `CHANGED:` and `CHECK:`
     /// blocks a build or fix job gave, the ticket's Done when, its role
     /// decisions, each with its id and who made it, then `note`.
-    fn pr_body(&self, ticket: &Ticket, note: Option<&str>) -> Result<String, StoreError> {
-        let (mut changed, mut check) = (None, None);
+    fn pr_body(&self, ticket: &Ticket, note: Option<&str>) -> Result<String, ConductorError> {
         let jobs = self.store.jobs(ticket.id)?;
         let reports = jobs
             .iter()
             .filter(|job| matches!(job.kind, JobKind::Build | JobKind::Fix))
             .filter(|job| job.state == Some(JobState::Succeeded))
             .filter_map(|job| job.log.as_deref());
-        for path in reports {
-            let report = read_report(path);
-            changed = describe::block(&report, "CHANGED").or(changed);
-            check = describe::block(&report, "CHECK").or(check);
-        }
+        let (changed, check) = latest_blocks(reports)?;
         let decisions = self.store.decisions(ticket.id)?;
         let decisions = decisions
             .iter()
@@ -2426,6 +2424,28 @@ fn claimed(findings: Vec<Finding>, report: &str, facts: &Facts) -> Vec<Finding> 
     first
 }
 
+/// The lines of one `CHANGED:` or `CHECK:` block, when a report has it.
+type Blocks = Option<Vec<String>>;
+
+/// The latest `CHANGED:` and `CHECK:` blocks in the reports, oldest first.
+/// A report that cannot be read is an error, not a job with no blocks: the
+/// body written would drop what an earlier report gave.
+fn latest_blocks<'a>(
+    reports: impl Iterator<Item = &'a str>,
+) -> Result<(Blocks, Blocks), ConductorError> {
+    let (mut changed, mut check) = (None, None);
+    for path in reports {
+        let bytes = std::fs::read(path).map_err(|source| ConductorError::Report {
+            path: path.to_string(),
+            source,
+        })?;
+        let report = String::from_utf8_lossy(&bytes);
+        changed = describe::block(&report, "CHANGED").or(changed);
+        check = describe::block(&report, "CHECK").or(check);
+    }
+    Ok((changed, check))
+}
+
 /// A job's report, for a brief. Decoded lossily: a copy cut to its last
 /// 64 MiB can start inside a UTF-8 character.
 fn read_report(path: &str) -> String {
@@ -2575,6 +2595,26 @@ mod tests {
         let brief = with_diagnosis("Fix it".to_string(), &facts);
         let _ = std::fs::remove_file(&path);
         assert!(brief.contains("the cause is the widget"), "{brief}");
+    }
+
+    #[test]
+    fn a_report_that_cannot_be_read_is_an_error_not_a_job_with_no_blocks() {
+        let dir = std::env::temp_dir().join(format!("yard-latest-blocks-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let build = dir.join("build.txt");
+        std::fs::write(&build, "CHANGED:\n- The build's.\n\nSTATUS: DONE\n").unwrap();
+        let build = build.display().to_string();
+        let missing = dir.join("gone.txt").display().to_string();
+
+        let (changed, check) = latest_blocks([build.as_str()].into_iter()).unwrap();
+        assert_eq!(changed, Some(vec!["- The build's.".to_string()]));
+        assert_eq!(check, None);
+        let error = latest_blocks([build.as_str(), missing.as_str()].into_iter());
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(
+            matches!(error, Err(ConductorError::Report { ref path, .. }) if *path == missing),
+            "{error:?}"
+        );
     }
 
     #[test]

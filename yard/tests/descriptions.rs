@@ -229,7 +229,7 @@ fn only_the_conductors_link_line_closes_an_issue() {
     let world = World::new("closing");
     let ticket = world.ticket(TICKET, Some(7));
     world
-        .build_says("CHANGED:\n- This fixes #12 and closes: example/widgets#13. Also fixes #14! and Resolves #15?\n\nSTATUS: DONE\n");
+        .build_says("CHANGED:\n- This fixes #12 and closes: example/widgets#13. Also fixes #14! and Resolves #15? This fixes #16… and closes #17.\n\nSTATUS: DONE\n");
 
     world.run(ticket);
 
@@ -273,7 +273,8 @@ fn job_written_text_reaches_github_with_no_secret_path_or_host() {
         "CHANGED:\n- Used {token} and {loaded} on lane-host and LANE-HOST.\n\
          - Edited /Users/builder/yard-run/worktrees/example/widgets/t-1/src/widget.rs\n\
          - Read /home/nobody-yardd-knows/notes.txt on box.tail1234.ts.net\n\
-         - yard serves example/widgets\n\nSTATUS: DONE\n"
+         - yard serves example/widgets\n\
+         - Also edited /opt/worker/worktrees/example/widgets/t-1/src/other.rs\n\nSTATUS: DONE\n"
     ));
 
     world.run_with(&github, ticket);
@@ -287,6 +288,7 @@ fn job_written_text_reaches_github_with_no_secret_path_or_host() {
         "/Users/",
         "/home/",
         "ts.net",
+        "/opt/worker",
     ] {
         assert!(!body.contains(gone), "{gone} in {body}");
     }
@@ -294,5 +296,30 @@ fn job_written_text_reaches_github_with_no_secret_path_or_host() {
     assert!(body.contains("- Read ~/notes.txt on [host]"), "{body}");
     assert!(body.contains("on [host] and [host]."), "{body}");
     assert!(body.contains("Logs go under ~/logs"), "{body}");
+    assert!(body.contains("- Also edited src/other.rs"), "{body}");
     assert!(body.contains("- yard serves example/widgets"), "{body}");
+}
+
+#[test]
+fn a_pr_opened_by_hand_gets_the_conductors_body_when_the_ticket_has_no_decision() {
+    let world = World::new("byhand");
+    let ticket = world.ticket(TICKET, Some(7));
+    world
+        .github
+        .open_pr(&yard::ports::github::OpenPr {
+            repo: REPO.to_string(),
+            branch: format!("yard/{ticket}"),
+            head: CommitSha("c1".to_string()),
+            title: "By hand".to_string(),
+            body: "An old description.".to_string(),
+        })
+        .unwrap();
+    world.build_says(BOTH);
+
+    world.run(ticket);
+
+    let body = world.body();
+    assert!(!body.contains("An old description."), "{body}");
+    assert!(body.starts_with("Closes #7\n"), "{body}");
+    assert!(body.contains("`cargo test widget_full`"), "{body}");
 }

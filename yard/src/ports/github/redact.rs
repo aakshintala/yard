@@ -114,6 +114,7 @@ impl<'a> Redactor<'a> {
             Some(root) => inside_worktree(&text, root),
             None => text,
         };
+        let text = worker_worktrees(&text);
         let text = home_paths(&text);
         let text = mask_hosts(&text, &self.hosts);
         let host_char = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '.';
@@ -258,6 +259,49 @@ fn inside_worktree(text: &str, root: &str) -> String {
         }
     }
     out.push_str(rest);
+    out
+}
+
+/// `text` with each path inside a worktree of any root cut to read from the
+/// repo's root. A worker's `worktrees` root is its own, so yardd cannot know
+/// it, but the layout is fixed: a path with at least a root, an owner and a
+/// repo before a `t-<n>` segment is `<root>/<owner>/<repo>/t-<n>/<inner>`.
+fn worker_worktrees(text: &str) -> String {
+    let path_char = |c: char| !(c.is_whitespace() || "`'\"(),;<>[]".contains(c));
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    let mut prev: Option<char> = None;
+    while let Some(c) = rest.chars().next() {
+        let starts = c == '/'
+            && !prev
+                .is_some_and(|p| p.is_alphanumeric() || matches!(p, '_' | '-' | '.' | ':' | '/'));
+        if starts {
+            let end = rest.find(|c: char| !path_char(c)).unwrap_or(rest.len());
+            let end = rest[..end].trim_end_matches(['.', ':']).len();
+            let segments: Vec<&str> = rest[..end].split('/').collect();
+            let ticket = segments
+                .iter()
+                .enumerate()
+                .skip(4)
+                .position(|(_, segment)| {
+                    segment
+                        .strip_prefix("t-")
+                        .is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()))
+                });
+            if let Some(at) = ticket.map(|at| at + 4) {
+                match segments.get(at + 1..) {
+                    Some([]) | None => out.push('.'),
+                    Some(inner) => out.push_str(&inner.join("/")),
+                }
+                rest = &rest[end..];
+                prev = out.chars().last();
+                continue;
+            }
+        }
+        out.push(c);
+        rest = &rest[c.len_utf8()..];
+        prev = Some(c);
+    }
     out
 }
 
@@ -466,6 +510,18 @@ mod tests {
         assert_eq!(
             redactor.redact("a fd7a:115c:a1e0::10 b"),
             "a fd7a:115c:a1e0::10 b"
+        );
+    }
+
+    #[test]
+    fn a_path_in_another_hosts_worktree_root_is_cut_to_the_repo() {
+        let redactor = redactor();
+        assert_eq!(
+            redactor.redact(
+                "Edited /opt/worker/worktrees/acme/app/t-3/src/a.rs:4:2, (/srv/w/o/r/t-12/x/y.rs) \
+                 and /srv/w/o/r/t-9 ok. Not /acme/app/t-3/src or https://h.example/o/r/t-3/x."
+            ),
+            "Edited src/a.rs:4:2, (x/y.rs) and . ok. Not /acme/app/t-3/src or https://h.example/o/r/t-3/x."
         );
     }
 
