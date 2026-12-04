@@ -78,7 +78,7 @@ A rule the role must follow every time, such as a guard it must not trip or a ki
 
 A lesson is a fact, not a rule. When the self-improvement run (section 4) sees one refusal or mistake recur across activations, it proposes the charter edit as a topic with the exact text change. A role never edits its own charter.
 
-Who may change a charter is split. The section `## May decide`, which says what the role decides alone, with another role, or never, is changed only by the owner. Every other part changes by a team decision: one role proposes the exact diff, which may be the role whose charter it is, and a different role ratifies it and applies it. The ratifier is never the proposer and never the role whose charter it is. What is kept for the owner and how the roles decide as a team are the same for every role, so they are not in a charter at all: they are in the shared brief every activation reads (`briefs/activation.md`), which changes by a pull request like any brief.
+Who may change a charter is split. The section `## May decide`, which says what the role decides alone, with another role, or never, is changed only by the owner. Every other part changes by a team decision: one role proposes the exact diff, which may be the role whose charter it is, and a different role ratifies it and applies it. The ratifier is never the proposer and never the role whose charter it is. What is kept for the owner and how the roles decide as a team are the same for every role, so they are not in a charter at all. They are in one authority file, named by `[roles] authority`, which sits with `yard.toml` like a charter, is read-only to every role, and is changed only by the owner. It also holds the form a question to the owner takes. Every brief carries it whole, before the charter; config load fails when it is missing or over `authority_max_bytes` (default 6000), and that budget counts in the brief's sum. A charter does not restate it: the ratifier of a charter edit rejects a diff that does, and where the two disagree the authority file wins, which the preamble says.
 
 `yard role charter apply <role> --decision <id>` applies a ratified diff. `yardd` writes the file; it refuses when the decision is not ratified, when the ratifier is the proposer or the charter's own role, when the caller is not the ratifier, when the diff does not apply cleanly, when the result is over `charter_max_bytes`, and when the diff touches `## May decide` (that part the owner changes, by editing the file or from the console). Each apply appends `charter.changed` {`role`, `by`, `decision`, `bytes`} and the old text is kept in the event.
 
@@ -118,7 +118,7 @@ Config load also fails when a role name is over 64 bytes or a repo's `owner/name
 
 The charter file sits with `yard.toml`, owned by `yard`, mode 0644. The role user can read it and cannot write it.
 
-Rejected: the charter in the store, editable by the role. A role would rewrite its own rules. Rejected: every charter edit waiting for the owner. Most edits are a standing rule learned from a repeated mistake, and a second role's reading is the check that matters; what a role may decide is the part that stays with the owner.
+Rejected: the charter in the store, editable by the role. A role would rewrite its own rules. Rejected: the team's rules in a brief in the repo, which the team could change by merging a pull request. Rejected: every charter edit waiting for the owner. Most edits are a standing rule learned from a repeated mistake, and a second role's reading is the check that matters; what a role may decide is the part that stays with the owner.
 
 ## 2. Memory
 
@@ -655,7 +655,7 @@ Each choice this design left open, what was chosen and what was rejected.
 6. Self-improvement run. Chosen: every 24 hours. Rejected: every 12 hours, at twice the cost on thinner evidence; weekly, which lets a wrong lesson live a week.
 7. Who may change lessons. Chosen: the role only; the owner asks by note, and the note is the evidence the role records. Rejected: a console button to retire a lesson. It is one more signed write, and the role does not learn why.
 8. Experiment length. Chosen: 1 day of baseline and 3 days of activations (section 9). Rejected: 7 or 14 days each side, which is a month before the other roles can move. Rejected: 1 day each side, which measures cost and nothing the daily run or a 24-hour miss can show.
-9. Who may change a charter. Chosen: the owner for `## May decide`; for every other part a team decision, proposed by one role and ratified and applied by another, never the charter's own role (section 1). Rejected: the owner for every edit; the role itself.
+9. Who may change a charter. Chosen: the owner for `## May decide` and for the authority file every brief carries; for every other part a team decision, proposed by one role and ratified and applied by another, never the charter's own role (section 1). Rejected: the owner for every edit; the role itself.
 
 ## Tickets
 
@@ -794,6 +794,7 @@ Done when:
 - [ ] It is refused, writing nothing and naming the reason, when: the decision is not ratified; the ratifier is the proposer; the ratifier is the charter's own role; the caller is not the ratifier (the proposer, the charter's own role and a lane are each tested); the diff does not apply cleanly; the result is over `charter_max_bytes`; the diff adds, removes or changes a line in the section `## May decide` or its heading.
 - [ ] A charter with no `## May decide` section fails config load, naming the role.
 - [ ] `briefs/improve.md` says a proposed charter edit is a decision post to the other roles, and to `owner` only when it touches `## May decide`. The `improve` scope allows that post and still refuses any other post to another role; a test shows both.
-- [ ] `briefs/activation.md` states what is kept for the owner and how the roles decide as a team (one decides, another ratifies, neither is an owner answer), and no longer tells a role to propose a standing rule to the owner.
+- [ ] `[roles] authority` names the authority file and `authority_max_bytes` caps it; config load fails when it is missing, over the cap, or pushes a role's budgets past `brief_max_bytes`. Every brief, the `improve` brief included, carries it whole before the charter. `yard role charter apply` cannot write it.
+- [ ] `briefs/activation.md` says the authority file wins over a charter, and no longer tells a role to propose a standing rule to the owner.
 - [ ] Tests: one per refusal; an applied edit is in the next `yard role brief`; an edit by the owner to the file is picked up without a restart, as config reload does today.
 
