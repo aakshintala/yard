@@ -1006,6 +1006,7 @@ fn a_settle_landing_before_a_round_limit_park_is_not_parked_over() {
         let settled = Event::FindingsSettled {
             findings: open.clone(),
             by: "flywheel".to_string(),
+            cause: Some(yard::store::Cause::Disputed),
         };
         let (name, payload) = settled.to_row().unwrap();
         world
@@ -1087,6 +1088,7 @@ fn a_settle_landing_before_a_stuck_park_leaves_the_settled_finding_out_of_seen()
         let event = Event::FindingsSettled {
             findings: one.clone(),
             by: "flywheel".to_string(),
+            cause: Some(yard::store::Cause::Disputed),
         };
         let (name, payload) = event.to_row().unwrap();
         world
@@ -4425,6 +4427,7 @@ fn an_undecided_user_visible_finding_holds_the_merge_until_surveyor_settles_it()
     let settled = Event::FindingsSettled {
         findings: vec![FindingId(1)],
         by: "surveyor".to_string(),
+        cause: Some(yard::store::Cause::Disputed),
     };
     let (name, payload) = settled.to_row().unwrap();
     world
@@ -4537,6 +4540,7 @@ fn a_verify_already_running_cannot_undo_a_settlement() {
     let settled = Event::FindingsSettled {
         findings: vec![a],
         by: "surveyor".to_string(),
+        cause: Some(yard::store::Cause::Disputed),
     };
     let (name, payload) = settled.to_row().unwrap();
     world
