@@ -25,7 +25,7 @@ use crate::ports::job_runner::{JobKind, JobRunner, JobState};
 use crate::service::server::{self, Request};
 use crate::store::{
     Commitment, CommitmentState, EventRow, NewPost, NewTicket, OwnerSaid, Post, PostFilter,
-    PostKind, QuestionBody, Store, StoreError, Ticket, TicketKind, Topic,
+    PostKind, QuestionBody, Spent, Store, StoreError, Ticket, TicketKind, Topic,
 };
 use crate::types::{BadTicketId, FindingId, IssueNumber, TicketId, Tier, Timestamp};
 
@@ -2082,12 +2082,17 @@ fn show(store: &Store, id: TicketId) -> Result<Output, CliError> {
     if !blockers.is_empty() {
         text += &format!("\nblocked by: {}", ids(&blockers));
     }
+    let spent = Spent::of(&store.jobs(id)?);
+    if spent.jobs > 0 {
+        text += &format!("\nspent: {}", spent.line());
+    }
     if !ticket.body.is_empty() {
         text += &format!("\n\n{}", ticket.body);
     }
     let mut value = serde_json::to_value(ticket)?;
     value["effective_tier"] = json!(effective);
     value["blocked_by"] = json!(blockers);
+    value["spent"] = json!(spent);
     Output::new(value, text)
 }
 
@@ -3313,6 +3318,7 @@ mod tests {
         let shown = world.yard(&["ticket", "show", "t-2"]).unwrap();
         assert_eq!(shown.value["body"], "Sweep the lot.");
         assert_eq!(shown.value["blocked_by"], json!(["t-1"]));
+        assert_eq!(shown.value["spent"]["jobs"], 0);
         assert_eq!(
             shown.text,
             "t-2\topen\tsweep\texample/widgets\tSecond\ntier: normal\nissue: #12\ninternal\n\

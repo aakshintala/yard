@@ -23,7 +23,7 @@ use crate::ports::github::{
 use crate::ports::job_runner::live::unusable as no_entry;
 use crate::ports::job_runner::{
     CheckEnd, CheckFailure, JobHandle, JobKind, JobOutput, JobResult, JobRunner, JobSpec, JobState,
-    MergeConflict,
+    MergeConflict, Usage,
 };
 use crate::store::{
     DecisionKind, EventRow, Finding, Held, Job, NewTicket, ReviewKind, Store, StoreError, Ticket,
@@ -1604,14 +1604,14 @@ impl Conductor<'_> {
             conflict: None,
             merge_review: None,
         };
-        let (job, log, tokens) = match recovered {
+        let (job, log, spent) = match recovered {
             Some(done) => {
                 let tokens = done.tokens.and_then(|tokens| u64::try_from(tokens).ok());
-                (done.id, done.log.unwrap_or_default(), tokens)
+                (done.id, done.log.unwrap_or_default(), (tokens, done.usage))
             }
             None => {
                 let (job, result) = self.job(Step::Check, run, &spec, None)?;
-                (job, result.log, result.tokens)
+                (job, result.log, (result.tokens, result.usage))
             }
         };
         let commit = match self.git.changed(worktree)? {
@@ -1627,7 +1627,7 @@ impl Conductor<'_> {
             // which is how the fold knows its unpark reruns the check with
             // no second repair.
             self.store
-                .end_job_with_next_write(ticket.id, job, JobState::Failed, &log, tokens);
+                .end_job_with_next_write(ticket.id, job, JobState::Failed, &log, spent);
             return Err(Halt::Park(ParkReport {
                 step: Step::Check,
                 reason: ParkReason::JobFailed,
@@ -1929,12 +1929,15 @@ impl Conductor<'_> {
                 Some(handle) => Some(JobHandle(handle)),
                 None => self.jobs.find(&job.key)?,
             };
-            let log = match handle {
-                Some(handle) => self.jobs.result(&handle)?.log,
-                None => String::new(),
+            let (log, tokens, usage) = match handle {
+                Some(handle) => {
+                    let result = self.jobs.result(&handle)?;
+                    (result.log, result.tokens, result.usage)
+                }
+                None => (String::new(), None, Usage::default()),
             };
             self.store
-                .finish_job(job.id, JobState::Failed, &log, None)?;
+                .finish_job_using(job.id, JobState::Failed, &log, tokens, &usage)?;
         }
         Ok(())
     }
@@ -2192,8 +2195,9 @@ impl Conductor<'_> {
         // also when it ended well before the stop reached it.
         let stopped = Facts::fold(&self.events(spec.ticket)?).stopped;
         if let Some((_, by)) = stopped.into_iter().find(|(stopped, _)| *stopped == job) {
+            let spent = (result.tokens, result.usage);
             self.store
-                .end_job_with_next_write(spec.ticket, job, state, &result.log, result.tokens);
+                .end_job_with_next_write(spec.ticket, job, state, &result.log, spent);
             return Err(Halt::Park(ParkReport {
                 step,
                 reason: ParkReason::JobFailed,
@@ -2201,7 +2205,7 @@ impl Conductor<'_> {
                 logs: vec![result.log],
             }));
         }
-        let ended = (state, result.log.as_str(), result.tokens);
+        let ended = (state, result.log.as_str(), result.tokens, &result.usage);
         let retried = match retry {
             true => self.retried(spec, job, state, &result)?,
             false => None,
@@ -2214,9 +2218,9 @@ impl Conductor<'_> {
                     .finish_job_held(held, job, ended, (&name, &payload))?;
             }
             None => {
-                let (state, log, tokens) = ended;
+                let (state, log, tokens, usage) = ended;
                 self.store
-                    .end_job_with_next_write(spec.ticket, job, state, log, tokens);
+                    .end_job_with_next_write(spec.ticket, job, state, log, (tokens, *usage));
             }
         }
         Ok((job, state, result, retried.is_some()))
