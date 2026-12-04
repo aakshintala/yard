@@ -33,6 +33,22 @@ pub enum JobKind {
     Fix,
     /// The scoped verify that judges a fix or a refutation.
     Verify,
+    /// A role's activation (`docs/design/roles.md`, section 3): one session
+    /// on one subject, its prompt the brief `yardd` built. Not a row in
+    /// `jobs`.
+    Activation,
+}
+
+/// What an activation's job needs beyond its brief.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ActivationJob {
+    /// The activation's id, set in the job's environment as
+    /// `YARD_ACTIVATION`.
+    pub id: i64,
+    /// The `--model` argument, effort included: the role's model.
+    pub model: String,
+    /// How long the job may run before its supervisor cancels it.
+    pub timeout_ms: u64,
 }
 
 impl fmt::Display for JobKind {
@@ -76,6 +92,8 @@ pub struct JobSpec {
     /// prompt is the merge review brief, not the review brief. `None` for
     /// every other job.
     pub merge_review: Option<String>,
+    /// For an activation: its id and model. `None` for every other job.
+    pub activation: Option<ActivationJob>,
 }
 
 /// A merge of main left in progress with conflicts, as the job sent to

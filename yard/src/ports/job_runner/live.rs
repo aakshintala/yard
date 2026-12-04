@@ -209,6 +209,10 @@ pub struct Order {
     /// this job resumes with `prompt`, instead of starting a new session.
     #[serde(default)]
     pub resume: Option<String>,
+    /// Variables set in a model job's environment: `YARD_ACTIVATION` for
+    /// an activation.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub env: Vec<(String, String)>,
 }
 
 /// The repo's check settings a check job runs with.
@@ -413,6 +417,9 @@ impl LiveJobRunner {
         command.arg("--prompt-file").arg(&prompt);
         if let Some(path) = &self.config.path {
             command.env("PATH", path);
+        }
+        for (name, value) in &order.env {
+            command.env(name, value);
         }
         Ok(command)
     }
@@ -845,9 +852,23 @@ impl LiveJobRunner {
             check: None,
             job_timeout_ms: None,
             resume: None,
+            env: Vec::new(),
         };
         if spec.kind == JobKind::Check {
             order.check = Some(self.check_order());
+            return Ok(order);
+        }
+        // An activation's model is its role's, and its prompt the brief
+        // `yardd` built: no list, no template.
+        if spec.kind == JobKind::Activation {
+            let job = spec
+                .activation
+                .as_ref()
+                .ok_or_else(|| failed("an activation job names no activation".to_string()))?;
+            order.model = Some(job.model.clone());
+            order.prompt = Some(spec.brief.clone());
+            order.job_timeout_ms = Some(job.timeout_ms);
+            order.env = vec![("YARD_ACTIVATION".to_string(), job.id.to_string())];
             return Ok(order);
         }
         order.model = Some(self.model(spec)?);

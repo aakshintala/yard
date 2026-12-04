@@ -2208,6 +2208,7 @@ fn abandoned_mid_build(world: &World) -> (TicketId, String) {
         repair: None,
         conflict: None,
         merge_review: None,
+        activation: None,
     };
     let handle = world.jobs.start(&job.key, &spec).unwrap();
     world.store.set_job_handle(job.id, &handle.0).unwrap();
@@ -3877,6 +3878,7 @@ fn a_pass_that_died_while_the_repair_ran_waits_on_that_job_and_starts_no_second(
         repair: None,
         conflict: None,
         merge_review: None,
+        activation: None,
     };
     let handle = world.jobs.start(&left.key, &spec).unwrap();
     world.store.set_job_handle(left.id, &handle.0).unwrap();
@@ -4243,6 +4245,7 @@ fn a_verify_already_running_cannot_undo_a_settlement() {
         repair: None,
         conflict: None,
         merge_review: None,
+        activation: None,
     };
     assert_eq!(spec.findings.len(), 2);
     let handle = world.jobs.start(&job.key, &spec).unwrap();
@@ -5712,6 +5715,7 @@ fn a_check_left_behind_on_an_earlier_commit_is_discarded_and_the_new_head_checke
         repair: None,
         conflict: None,
         merge_review: None,
+        activation: None,
     };
     let handle = world.jobs.start(&stale.key, &spec).unwrap();
     world.store.set_job_handle(stale.id, &handle.0).unwrap();
@@ -6601,6 +6605,7 @@ fn a_verify_left_behind_before_an_adoption_does_not_close_the_adopted_heads_find
         repair: None,
         conflict: None,
         merge_review: None,
+        activation: None,
     };
     let handle = world.jobs.start(&left.key, &spec).unwrap();
     world.store.set_job_handle(left.id, &handle.0).unwrap();

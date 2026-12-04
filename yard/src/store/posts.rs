@@ -58,7 +58,7 @@ impl PostKind {
     }
 
     /// A question, a note or a park: the kinds that open a topic.
-    fn opens_topic(self) -> bool {
+    pub(super) fn opens_topic(self) -> bool {
         matches!(self, PostKind::Question | PostKind::Note | PostKind::Park)
     }
 }
@@ -1013,6 +1013,7 @@ impl Store {
             decision: None,
             headline: Some(closed_headline(by, text)),
         })?;
+        self.detach_closed(root.id)?;
         self.fire_on_post(&post)?;
         if let Some(tx) = tx {
             tx.commit()?;

@@ -438,6 +438,7 @@ mod tests {
             }),
             job_timeout_ms: None,
             resume: None,
+            env: Vec::new(),
         };
         let key = "t-1-check-1-1".to_string();
         round_trip(Message::Launch { id: 1, key, order }, "launch");

@@ -179,10 +179,38 @@ pub struct Role {
     /// start each other without a bound.
     #[serde(default)]
     pub max_tokens_per_day: Option<u64>,
+    /// Triggers that start a `due` activation with no commitment
+    /// (roles.md, section 3): a commitment trigger form, with `*` for any
+    /// ticket, or `ticket:*:new`.
+    #[serde(default)]
+    pub wake_on: Vec<String>,
+    /// The most of the role's activations that run at once (section 5).
+    #[serde(default = "default_max_parallel")]
+    pub max_parallel: u32,
+    /// An activation still running after this long is stopped, end reason
+    /// `timeout`.
+    #[serde(default = "default_activation_max_minutes")]
+    pub activation_max_minutes: u64,
+    /// A live session attached to a topic with no heartbeat for this long
+    /// is detached (section 8).
+    #[serde(default = "default_attach_stale_secs")]
+    pub attach_stale_secs: u64,
 }
 
 fn default_activations() -> bool {
     true
+}
+
+fn default_max_parallel() -> u32 {
+    2
+}
+
+fn default_activation_max_minutes() -> u64 {
+    30
+}
+
+fn default_attach_stale_secs() -> u64 {
+    crate::store::ATTACH_STALE_SECS
 }
 
 impl Default for Role {
@@ -205,6 +233,10 @@ impl Default for Role {
             model: None,
             activations: default_activations(),
             max_tokens_per_day: None,
+            wake_on: Vec::new(),
+            max_parallel: default_max_parallel(),
+            activation_max_minutes: default_activation_max_minutes(),
+            attach_stale_secs: default_attach_stale_secs(),
         }
     }
 }
@@ -318,6 +350,15 @@ impl Role {
                 "[roles.{name}]: the brief's part budgets ({listed}) sum to {sum}, \
                  more than brief_max_bytes {}",
                 self.brief_max_bytes
+            ));
+        }
+        for written in &self.wake_on {
+            crate::store::WakeOn::parse(written)
+                .map_err(|error| format!("[roles.{name}] {error}"))?;
+        }
+        if self.max_parallel == 0 {
+            return Err(format!(
+                "[roles.{name}] max_parallel is 0: no activation could run"
             ));
         }
         if let Some(path) = &self.charter {
@@ -1171,7 +1212,39 @@ impl Config {
             parks,
             workflows,
             unknown_filer: self.tickets.unknown_filer.clone(),
+            activating: self
+                .activating_roles()
+                .into_iter()
+                .map(|(name, role)| {
+                    let activating = crate::store::Activating {
+                        wake_on: role.wake_on.clone(),
+                        max_parallel: role.max_parallel,
+                        max_minutes: role.activation_max_minutes,
+                        max_tokens_per_day: role.max_tokens_per_day,
+                    };
+                    (name.to_string(), activating)
+                })
+                .collect(),
+            attach_stale_secs: self
+                .roles
+                .iter()
+                .flatten()
+                .map(|(name, role)| (name.clone(), role.attach_stale_secs))
+                .collect(),
         }
+    }
+
+    /// The roles `yardd` starts activations for: a `[roles.<name>]` table
+    /// with `activations` on, a charter and a model. A table without a
+    /// charter or model cannot build a brief or start a job, so it stays a
+    /// long session.
+    pub fn activating_roles(&self) -> Vec<(&str, &Role)> {
+        self.roles
+            .iter()
+            .flatten()
+            .filter(|(_, role)| role.activations && role.charter.is_some() && role.model.is_some())
+            .map(|(name, role)| (name.as_str(), role))
+            .collect()
     }
 
     /// The roles with a `[roles.<name>]` table, `activations` on and no
@@ -1871,6 +1944,40 @@ mod tests {
             1,
         );
         assert!(Config::parse(&with_models(&fine), Path::new("")).is_ok());
+    }
+
+    #[test]
+    fn a_roles_activation_keys_load_and_a_bad_wake_on_is_refused() {
+        let full = testing::text("yard.db");
+        let table = "\n[roles.flywheel]\nwake_on = [\"ticket:*:new\", \"ticket:*:parked:ci_failed\", \
+                     \"post:alert\"]\nmax_parallel = 3\nactivation_max_minutes = 20\n\
+                     attach_stale_secs = 60\n";
+        let config = Config::parse(&(full.clone() + table), Path::new("")).unwrap();
+        let role = config.role("flywheel");
+        assert_eq!(role.wake_on.len(), 3);
+        assert_eq!(
+            (
+                role.max_parallel,
+                role.activation_max_minutes,
+                role.attach_stale_secs
+            ),
+            (3, 20, 60)
+        );
+        // No charter or model: the table loads, and starts no activation.
+        assert!(config.activating_roles().is_empty());
+        assert_eq!(config.park_routing().attach_stale_secs["flywheel"], 60);
+        for bad in ["at:2026-12-01T00:00Z", "topic:4:closed", "ticket:*:opened"] {
+            let text = format!("{full}\n[roles.flywheel]\nwake_on = [{bad:?}]\n");
+            let error = Config::parse(&text, Path::new("")).unwrap_err().to_string();
+            assert!(error.contains("wake_on") && error.contains(bad), "{error}");
+        }
+        let error = Config::parse(
+            &format!("{full}\n[roles.flywheel]\nmax_parallel = 0\n"),
+            Path::new(""),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(error.contains("max_parallel"), "{error}");
     }
 
     #[test]

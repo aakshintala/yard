@@ -316,7 +316,7 @@ pub fn authorize(
         Command::Activation { .. } => match who {
             Owner | Admin => Ok(()),
             _ if role => Ok(()),
-            _ => refuse("print an activation brief"),
+            _ => refuse("print, list, start or stop activations"),
         },
         Command::Session { .. } => match who {
             Admin => Ok(()),

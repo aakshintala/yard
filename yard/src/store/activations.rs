@@ -1,0 +1,1063 @@
+//! Activations (`docs/design/roles.md`, sections 3, 5 and 8; ticket R5):
+//! the store queues one for each subject event of a role with `activations`
+//! on, in the transaction that writes the event; `yardd`'s engine
+//! (`crate::activations`) starts and ends them. Which queued ones may start,
+//! how one ended and whether it starts again are decided here, from the
+//! store, so every rule reads the same rows the writes do.
+
+use std::collections::BTreeSet;
+
+use rusqlite::{OptionalExtension, Row, params};
+use serde::{Deserialize, Serialize};
+
+use super::commitments::{CommitmentState, Trigger, YARDD, format_at};
+use super::lessons::{Subject, SubjectKind, Wake};
+use super::posts::OWNER;
+use super::{EventRow, Post, PostKind, Store, StoreError, Ticket, TicketState, parsed, text};
+use crate::types::{TicketId, Timestamp};
+
+const DAY_MS: i64 = 24 * 60 * 60 * 1000;
+
+/// The default `attach_stale_secs` (section 8).
+pub const ATTACH_STALE_SECS: u64 = 900;
+
+/// What the store needs of a role with `activations` on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Activating {
+    /// The role's `wake_on` triggers, as written.
+    pub wake_on: Vec<String>,
+    pub max_parallel: u32,
+    pub max_minutes: u64,
+    pub max_tokens_per_day: Option<u64>,
+}
+
+/// A `wake_on` trigger (section 3): a commitment trigger form, or one with
+/// `*` for the ticket, or `ticket:*:new`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WakeOn {
+    /// `ticket:*:new`.
+    NewTicket,
+    /// `ticket:*:<closed|merged|parked[:reason]>`: the same event on any
+    /// ticket.
+    AnyTicket(Trigger),
+    /// A commitment trigger form other than `at:` and `topic:`.
+    Trigger(Trigger),
+}
+
+/// The forms a `wake_on` entry may take, as its refusal lists them.
+pub const WAKE_ON_FORMS: &str = "ticket:*:new, ticket:<id|*>:closed, ticket:<id|*>:merged, \
+     ticket:<id|*>:parked, ticket:<id|*>:parked:<reason>, post:<kind>, post:<kind>:<ticket>";
+
+impl WakeOn {
+    pub fn parse(written: &str) -> Result<WakeOn, String> {
+        let bad = || format!("wake_on \"{written}\" is not one of: {WAKE_ON_FORMS}");
+        if written == "ticket:*:new" {
+            return Ok(WakeOn::NewTicket);
+        }
+        if let Some(rest) = written.strip_prefix("ticket:*:") {
+            // Any ticket: parse it as ticket 1 and match on the event alone.
+            return Trigger::parse(&format!("ticket:1:{rest}"))
+                .map(WakeOn::AnyTicket)
+                .map_err(|_| bad());
+        }
+        match Trigger::parse(written) {
+            Ok(Trigger::At(_) | Trigger::TopicClosed(_)) | Err(_) => Err(bad()),
+            Ok(trigger) => Ok(WakeOn::Trigger(trigger)),
+        }
+    }
+
+    fn matches(&self, role: &str, event: Option<&EventRow>, post: Option<&Post>) -> bool {
+        match (self, event, post) {
+            (WakeOn::AnyTicket(trigger), Some(event), _) => {
+                let event = EventRow {
+                    ticket: TicketId(1),
+                    ..event.clone()
+                };
+                trigger.matches(&event)
+            }
+            (WakeOn::Trigger(trigger), Some(event), _) => trigger.matches(event),
+            (WakeOn::Trigger(trigger), _, Some(post)) => trigger.matches_post(role, post),
+            _ => false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ActivationState {
+    Queued,
+    Running,
+    Ended,
+}
+
+/// How an activation ended (section 3, "How an activation ends"; D-169-1, 3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EndReason {
+    Settled,
+    Waiting,
+    Unsettled,
+    Timeout,
+    Failed,
+    /// `yard activation stop` ended it: not restarted, no alert.
+    Stopped,
+}
+
+impl EndReason {
+    /// Whether an activation that ended so is started once more.
+    pub fn retried(self) -> bool {
+        matches!(
+            self,
+            EndReason::Unsettled | EndReason::Timeout | EndReason::Failed
+        )
+    }
+}
+
+/// An `activations` row.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Activation {
+    pub id: i64,
+    pub role: String,
+    /// `<kind>:<id>`, or `improve`.
+    pub subject: String,
+    pub ticket: Option<TicketId>,
+    pub state: ActivationState,
+    pub end_reason: Option<EndReason>,
+    pub key: Option<String>,
+    pub handle: Option<String>,
+    pub model: Option<String>,
+    pub family: Option<String>,
+    pub brief_bytes: Option<i64>,
+    pub stable_bytes: Option<i64>,
+    pub stable_hash: Option<String>,
+    pub lessons_applied: Vec<i64>,
+    pub lessons_left_out: Vec<i64>,
+    pub queued_at: Timestamp,
+    pub started_at: Option<Timestamp>,
+    pub ended_at: Option<Timestamp>,
+    pub tokens: Option<i64>,
+    /// `unknown` when the job reported no usage (D-169-1, 1).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub usage: Option<String>,
+    pub log: Option<String>,
+    pub retry_of: Option<i64>,
+    pub again: bool,
+    pub uncapped: bool,
+    pub started_by: String,
+    pub stop_requested_at: Option<Timestamp>,
+}
+
+impl Activation {
+    pub fn subject(&self) -> Result<Subject, StoreError> {
+        Subject::parse(&self.subject)
+    }
+
+    /// The job runner's key: `activation-<role>-<id>`, the form a runner key
+    /// may take of section 3's `activation:<role>:<id>`.
+    pub fn job_key(&self) -> String {
+        format!("activation-{}-{}", self.role, self.id)
+    }
+}
+
+const COLUMNS: &str = "id, role, subject_kind, subject_id, ticket, state, end_reason, key, handle, \
+     model, family, brief_bytes, stable_bytes, stable_hash, lessons_applied, lessons_left_out, \
+     queued_at, started_at, ended_at, tokens, usage_unknown, log, retry_of, again, uncapped, \
+     started_by, stop_requested_at";
+
+fn row_activation(row: &Row<'_>) -> rusqlite::Result<Activation> {
+    let kind: String = row.get(2)?;
+    let id: Option<String> = row.get(3)?;
+    let ids = |index: usize| -> rusqlite::Result<Vec<i64>> {
+        let written: String = row.get(index)?;
+        serde_json::from_str(&written).map_err(|error| {
+            rusqlite::Error::FromSqlConversionFailure(
+                index,
+                rusqlite::types::Type::Text,
+                Box::new(error),
+            )
+        })
+    };
+    let at = |index: usize| -> rusqlite::Result<Option<Timestamp>> {
+        Ok(row.get::<_, Option<i64>>(index)?.map(Timestamp))
+    };
+    let end_reason: Option<String> = row.get(6)?;
+    Ok(Activation {
+        id: row.get(0)?,
+        role: row.get(1)?,
+        subject: match id {
+            Some(id) => format!("{kind}:{id}"),
+            None => kind,
+        },
+        ticket: row.get::<_, Option<i64>>(4)?.map(TicketId),
+        state: parsed(row, 5)?,
+        end_reason: match end_reason {
+            Some(_) => Some(parsed(row, 6)?),
+            None => None,
+        },
+        key: row.get(7)?,
+        handle: row.get(8)?,
+        model: row.get(9)?,
+        family: row.get(10)?,
+        brief_bytes: row.get(11)?,
+        stable_bytes: row.get(12)?,
+        stable_hash: row.get(13)?,
+        lessons_applied: ids(14)?,
+        lessons_left_out: ids(15)?,
+        queued_at: Timestamp(row.get(16)?),
+        started_at: at(17)?,
+        ended_at: at(18)?,
+        tokens: row.get(19)?,
+        usage: row.get::<_, bool>(20)?.then(|| "unknown".to_string()),
+        log: row.get(21)?,
+        retry_of: row.get(22)?,
+        again: row.get(23)?,
+        uncapped: row.get(24)?,
+        started_by: row.get(25)?,
+        stop_requested_at: at(26)?,
+    })
+}
+
+/// What the engine records when it starts an activation's job.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Started {
+    pub key: String,
+    pub model: Option<String>,
+    pub family: Option<String>,
+    pub brief_bytes: usize,
+    pub stable_bytes: usize,
+    pub stable_hash: String,
+    pub lessons_applied: Vec<i64>,
+    pub lessons_left_out: Vec<i64>,
+}
+
+/// Why the engine ends an activation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Exit {
+    /// The job ended: succeeded is `DONE` or `DONE_WITH_CONCERNS`.
+    Job { succeeded: bool },
+    /// Stopped at `activation_max_minutes`.
+    Timeout,
+    /// Stopped by `yard activation stop`.
+    Stopped,
+}
+
+/// What the engine read of the job when it ended.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Ended {
+    pub log: Option<String>,
+    /// The job's reported total; None when it reported none.
+    pub tokens: Option<u64>,
+    pub tokens_in: Option<u64>,
+    pub tokens_out: Option<u64>,
+    pub cache_read: Option<u64>,
+    pub cache_write: Option<u64>,
+}
+
+impl Store {
+    fn activating(&self, role: &str) -> Option<&Activating> {
+        self.routing.activating.get(role)
+    }
+
+    /// Queue an activation of `role` on `subject` unless one of the role's is
+    /// queued or running on it: that one is marked `again` instead, so a new
+    /// event that came while it ran is not lost (section 5). Returns the new
+    /// row's id. For the caller's transaction.
+    fn queue_activation(
+        &self,
+        role: &str,
+        subject: Subject,
+        ticket: Option<TicketId>,
+        uncapped: bool,
+        started_by: &str,
+    ) -> Result<Option<i64>, StoreError> {
+        let (kind, id) = (text(&subject.kind)?, subject.written_id());
+        let live: Option<(i64, String)> = self
+            .conn
+            .query_row(
+                "SELECT id, state FROM activations
+                 WHERE role = ?1 AND subject_kind = ?2 AND subject_id IS ?3
+                   AND state IN ('queued', 'running')
+                 ORDER BY id LIMIT 1",
+                params![role, kind, id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        if let Some((live, state)) = live {
+            if state == "running" {
+                self.conn
+                    .execute("UPDATE activations SET again = 1 WHERE id = ?1", [live])?;
+            }
+            if uncapped {
+                self.conn.execute(
+                    "UPDATE activations SET uncapped = 1 WHERE id = ?1 AND state = 'queued'",
+                    [live],
+                )?;
+            }
+            return Ok(None);
+        }
+        self.insert_activation(role, subject, ticket, uncapped, started_by, None)
+            .map(Some)
+    }
+
+    fn insert_activation(
+        &self,
+        role: &str,
+        subject: Subject,
+        ticket: Option<TicketId>,
+        uncapped: bool,
+        started_by: &str,
+        retry_of: Option<i64>,
+    ) -> Result<i64, StoreError> {
+        Ok(self.conn.query_row(
+            "INSERT INTO activations
+                 (role, subject_kind, subject_id, ticket, state, queued_at, uncapped, started_by, retry_of)
+             VALUES (?1, ?2, ?3, ?4, 'queued', ?5, ?6, ?7, ?8) RETURNING id",
+            params![
+                role,
+                text(&subject.kind)?,
+                subject.written_id(),
+                ticket.map(|ticket| ticket.0),
+                self.now().0,
+                uncapped,
+                started_by,
+                retry_of
+            ],
+            |row| row.get(0),
+        )?)
+    }
+
+    /// Queue the activations `post` starts (section 3): a `post` subject
+    /// for a `note` from `owner`, or an `alert` or `decision` outside a
+    /// topic, addressed to the role; a `topic` subject for each role the
+    /// post makes owe the next post in its topic, unless a live session is
+    /// attached to it; the park subject for a post in a parked ticket's
+    /// park topic (D-169-1, 4); and a `due` subject for a `wake_on` match.
+    /// For the caller's transaction.
+    pub(super) fn activate_on_post(&self, post: &Post) -> Result<(), StoreError> {
+        if self.routing.activating.is_empty()
+            || matches!(
+                post.kind,
+                PostKind::Event | PostKind::Action | PostKind::Due | PostKind::Park
+            ) && post.topic.is_none()
+        {
+            return Ok(());
+        }
+        self.wake_on_post(post)?;
+        let subject = |kind| Subject::of(kind, Some(post.id));
+        let addressed = self.activating(&post.addressee).is_some() && post.sender != post.addressee;
+        if post.topic.is_none() {
+            let owner_note = post.kind == PostKind::Note && post.sender == OWNER;
+            if addressed
+                && (owner_note || matches!(post.kind, PostKind::Alert | PostKind::Decision))
+            {
+                self.queue_activation(
+                    &post.addressee,
+                    subject(SubjectKind::Post),
+                    post.ticket,
+                    owner_note,
+                    YARDD,
+                )?;
+                return Ok(());
+            }
+            if !post.kind.opens_topic() {
+                return Ok(());
+            }
+        }
+        let topic = self.topic(post.id)?;
+        if !topic.open || matches!(post.kind, PostKind::Event | PostKind::Action) {
+            return Ok(());
+        }
+        if topic.root.kind == PostKind::Park {
+            return self.activate_in_park(&topic.root, post);
+        }
+        if self.attached_live(topic.root.id)?.is_some() {
+            return Ok(());
+        }
+        let owes = topic.owes.clone().unwrap_or_default();
+        for role in owes.split(',').filter(|role| !role.is_empty()) {
+            if role != post.sender && self.activating(role).is_some() {
+                self.queue_activation(
+                    role,
+                    Subject::of(SubjectKind::Topic, Some(topic.root.id)),
+                    topic.root.ticket,
+                    false,
+                    YARDD,
+                )?;
+            }
+        }
+        Ok(())
+    }
+
+    /// A post in a park topic: an event on the park subject while the
+    /// ticket is parked, for the taker, from anyone but the taker and
+    /// `yardd`. The topic itself starts nothing.
+    fn activate_in_park(&self, root: &Post, post: &Post) -> Result<(), StoreError> {
+        let taker = &root.addressee;
+        let Some(ticket) = root.ticket else {
+            return Ok(());
+        };
+        if post.id == root.id
+            || post.sender == *taker
+            || post.sender == YARDD
+            || self.activating(taker).is_none()
+        {
+            return Ok(());
+        }
+        let parked: Option<i64> = self.conn.query_row(
+            "SELECT MAX(seq) FROM events WHERE ticket_id = ?1 AND name = 'parked'",
+            [ticket.0],
+            |row| row.get(0),
+        )?;
+        if let Some(seq) = parked
+            && self.parked(ticket)?
+        {
+            self.queue_activation(
+                taker,
+                Subject::of(SubjectKind::Park, Some(seq)),
+                Some(ticket),
+                false,
+                YARDD,
+            )?;
+        }
+        Ok(())
+    }
+
+    fn wake_on_post(&self, post: &Post) -> Result<(), StoreError> {
+        for (role, activating) in &self.routing.activating {
+            if post.sender == *role {
+                continue;
+            }
+            let woken = activating.wake_on.iter().any(|written| {
+                WakeOn::parse(written).is_ok_and(|wake| wake.matches(role, None, Some(post)))
+            });
+            if woken {
+                let subject = Subject {
+                    kind: SubjectKind::Due,
+                    id: Some(post.id),
+                    wake: Some(Wake::Post),
+                };
+                self.queue_activation(role, subject, post.ticket, false, YARDD)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Queue the activations `event` starts: a `park` subject for the
+    /// park's taker on `parked`, and a `due` subject for a `wake_on`
+    /// match. For the caller's transaction.
+    pub(super) fn activate_on_event(&self, event: &EventRow) -> Result<(), StoreError> {
+        if self.routing.activating.is_empty() {
+            return Ok(());
+        }
+        if event.name == "parked"
+            && let Some(taker) = event.payload["for"].as_str()
+            && self.activating(taker).is_some()
+        {
+            self.queue_activation(
+                taker,
+                Subject::of(SubjectKind::Park, Some(event.seq)),
+                Some(event.ticket),
+                false,
+                YARDD,
+            )?;
+        }
+        for (role, activating) in &self.routing.activating {
+            let woken = activating.wake_on.iter().any(|written| {
+                WakeOn::parse(written).is_ok_and(|wake| wake.matches(role, Some(event), None))
+            });
+            if woken {
+                let subject = Subject {
+                    kind: SubjectKind::Due,
+                    id: Some(event.seq),
+                    wake: Some(Wake::Event),
+                };
+                self.queue_activation(role, subject, Some(event.ticket), false, YARDD)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Queue a `due` subject for each role whose `wake_on` holds
+    /// `ticket:*:new`. For the caller's transaction.
+    pub(super) fn activate_on_new_ticket(&self, ticket: &Ticket) -> Result<(), StoreError> {
+        for (role, activating) in &self.routing.activating {
+            if activating
+                .wake_on
+                .iter()
+                .any(|written| written == "ticket:*:new")
+            {
+                let subject = Subject {
+                    kind: SubjectKind::Due,
+                    id: Some(ticket.id.0),
+                    wake: Some(Wake::Ticket),
+                };
+                self.queue_activation(role, subject, Some(ticket.id), false, YARDD)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Queue the `due` activation a fired commitment starts. For the
+    /// caller's transaction.
+    pub(super) fn activate_on_fire(
+        &self,
+        role: &str,
+        commitment: i64,
+        ticket: Option<TicketId>,
+    ) -> Result<(), StoreError> {
+        if self.activating(role).is_some() {
+            let subject = Subject::of(SubjectKind::Due, Some(commitment));
+            self.queue_activation(role, subject, ticket, false, YARDD)?;
+        }
+        Ok(())
+    }
+
+    /// The ticket and text of the record a `wake_on` trigger matched.
+    pub fn woken_by(&self, subject: Subject) -> Result<(Option<TicketId>, String), StoreError> {
+        let id = subject
+            .id
+            .ok_or_else(|| StoreError::BadSubject(subject.to_string()))?;
+        match subject.wake {
+            Some(Wake::Event) => {
+                let event: Option<(i64, String, String)> = self
+                    .conn
+                    .query_row(
+                        "SELECT ticket_id, name, payload FROM events WHERE seq = ?1",
+                        [id],
+                        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                    )
+                    .optional()?;
+                let (ticket, name, payload) =
+                    event.ok_or_else(|| StoreError::BadSubject(subject.to_string()))?;
+                Ok((
+                    Some(TicketId(ticket)),
+                    format!("event E-{id} on t-{ticket}: {name} {payload}"),
+                ))
+            }
+            Some(Wake::Post) => {
+                let post = self.post(id)?;
+                Ok((post.ticket, post.body))
+            }
+            Some(Wake::Ticket) => {
+                let ticket = self.ticket(TicketId(id))?;
+                Ok((
+                    Some(ticket.id),
+                    format!(
+                        "new ticket {}: {}\n{}",
+                        ticket.id, ticket.title, ticket.body
+                    ),
+                ))
+            }
+            None => Err(StoreError::BadSubject(subject.to_string())),
+        }
+    }
+
+    /// The ticket of `subject` (section 3's table).
+    pub fn subject_ticket(&self, subject: Subject) -> Result<Option<TicketId>, StoreError> {
+        let bad = || StoreError::BadSubject(subject.to_string());
+        Ok(match (subject.kind, subject.id) {
+            (SubjectKind::Topic, Some(id)) => self.topic(id)?.root.ticket,
+            (SubjectKind::Post, Some(id)) => self.post(id)?.ticket,
+            (SubjectKind::Park, Some(seq)) => Some(TicketId(
+                self.event_ticket(seq)?
+                    .ok_or(StoreError::NoParkEvent(seq))?,
+            )),
+            (SubjectKind::Due, Some(_)) if subject.wake.is_some() => self.woken_by(subject)?.0,
+            (SubjectKind::Due, Some(id)) => {
+                let commitment = self.commitment(id)?;
+                self.commitment_ticket(&commitment)?
+            }
+            (SubjectKind::Improve, None) => None,
+            _ => return Err(bad()),
+        })
+    }
+
+    /// Queue an activation by hand (`yard activation start`): not held by
+    /// `max_tokens_per_day`. Refused for a role with `activations` off and
+    /// a subject that already has one queued or running.
+    pub fn start_activation(
+        &self,
+        role: &str,
+        subject: Subject,
+        by: &str,
+    ) -> Result<Activation, StoreError> {
+        if self.activating(role).is_none() {
+            return Err(StoreError::Activation(format!(
+                "{role} has no activations: its [roles.{role}] table needs activations = true, a charter and a model"
+            )));
+        }
+        let tx = self.transaction()?;
+        let ticket = self.subject_ticket(subject)?;
+        let id = self
+            .queue_activation(role, subject, ticket, true, by)?
+            .ok_or_else(|| {
+                StoreError::Activation(format!(
+                    "{role} already has an activation queued or running on {subject}"
+                ))
+            })?;
+        let row = self.activation(id)?;
+        tx.commit()?;
+        Ok(row)
+    }
+
+    pub fn activation(&self, id: i64) -> Result<Activation, StoreError> {
+        self.conn
+            .query_row(
+                &format!("SELECT {COLUMNS} FROM activations WHERE id = ?1"),
+                [id],
+                row_activation,
+            )
+            .optional()?
+            .ok_or(StoreError::NoActivation(id))
+    }
+
+    /// Activations, newest first: of `role` when given, queued since
+    /// `since` when given.
+    pub fn activations(
+        &self,
+        role: Option<&str>,
+        since: Option<Timestamp>,
+    ) -> Result<Vec<Activation>, StoreError> {
+        let mut statement = self.conn.prepare(&format!(
+            "SELECT {COLUMNS} FROM activations
+             WHERE (?1 IS NULL OR role = ?1) AND (?2 IS NULL OR queued_at >= ?2)
+             ORDER BY id DESC"
+        ))?;
+        let rows = statement.query_map(params![role, since.map(|at| at.0)], row_activation)?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// Every running activation, oldest first.
+    pub fn running_activations(&self) -> Result<Vec<Activation>, StoreError> {
+        let mut statement = self.conn.prepare(&format!(
+            "SELECT {COLUMNS} FROM activations WHERE state = 'running' ORDER BY id"
+        ))?;
+        let rows = statement.query_map([], row_activation)?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// The tokens `role`'s activations started this UTC day have used: each
+    /// ended one's reported total, and each running one's last figure.
+    pub fn activation_tokens_today(&self, role: &str) -> Result<u64, StoreError> {
+        let day = self.now().0 - self.now().0.rem_euclid(DAY_MS);
+        let used: i64 = self.conn.query_row(
+            "SELECT COALESCE(SUM(tokens), 0) FROM activations
+             WHERE role = ?1 AND started_at >= ?2",
+            params![role, day],
+            |row| row.get(0),
+        )?;
+        Ok(used.max(0) as u64)
+    }
+
+    /// The queued activations that may start now, in `queued_at` order
+    /// (section 5): none on a subject or, for the same role, a ticket that
+    /// has one running or ahead of it in the queue; at most `max_parallel`
+    /// running per role; none of a role past `max_tokens_per_day` this UTC
+    /// day unless it is uncapped. The first held start of a role in a day
+    /// alerts `owner`, once (D-169-1, 2).
+    pub fn startable_activations(&self) -> Result<Vec<Activation>, StoreError> {
+        let tx = self.transaction()?;
+        let mut statement = self.conn.prepare(&format!(
+            "SELECT {COLUMNS} FROM activations WHERE state IN ('queued', 'running')
+             ORDER BY state = 'queued', queued_at, id"
+        ))?;
+        let rows = statement
+            .query_map([], row_activation)?
+            .collect::<Result<Vec<_>, _>>()?;
+        drop(statement);
+        let mut busy_subjects = BTreeSet::new();
+        let mut busy_tickets = BTreeSet::new();
+        let mut running = std::collections::BTreeMap::<String, u32>::new();
+        let mut startable = Vec::new();
+        for row in rows {
+            let subject = (row.role.clone(), row.subject.clone());
+            let ticket = row.ticket.map(|ticket| (row.role.clone(), ticket));
+            let free = |busy_subjects: &BTreeSet<_>, busy_tickets: &BTreeSet<_>| {
+                !busy_subjects.contains(&subject)
+                    && ticket
+                        .as_ref()
+                        .is_none_or(|ticket| !busy_tickets.contains(ticket))
+            };
+            let starts = row.state == ActivationState::Running
+                || (free(&busy_subjects, &busy_tickets) && self.may_start(&row, &running)?);
+            busy_subjects.insert(subject);
+            busy_tickets.extend(ticket);
+            if starts {
+                *running.entry(row.role.clone()).or_default() += 1;
+                if row.state == ActivationState::Queued {
+                    startable.push(row);
+                }
+            }
+        }
+        tx.commit()?;
+        Ok(startable)
+    }
+
+    /// Whether `row` is within its role's `max_parallel` and token cap;
+    /// alerts `owner` on the day's first start the cap holds.
+    fn may_start(
+        &self,
+        row: &Activation,
+        running: &std::collections::BTreeMap<String, u32>,
+    ) -> Result<bool, StoreError> {
+        let Some(activating) = self.activating(&row.role) else {
+            return Ok(false);
+        };
+        if running.get(&row.role).copied().unwrap_or(0) >= activating.max_parallel {
+            return Ok(false);
+        }
+        let Some(cap) = activating.max_tokens_per_day else {
+            return Ok(true);
+        };
+        if row.uncapped {
+            return Ok(true);
+        }
+        let used = self.activation_tokens_today(&row.role)?;
+        if used < cap {
+            return Ok(true);
+        }
+        let now = self.now();
+        let day = format_at(Timestamp(now.0 - now.0.rem_euclid(DAY_MS)));
+        let day = &day[..10];
+        let first = self.conn.execute(
+            "INSERT OR IGNORE INTO activation_cap_alerts (role, day) VALUES (?1, ?2)",
+            params![row.role, day],
+        )? == 1;
+        if first {
+            self.new_post(&super::NewPost {
+                sender: YARDD.to_string(),
+                addressee: Some(OWNER.to_string()),
+                kind: PostKind::Alert,
+                ticket: None,
+                reply_to: None,
+                body: format!(
+                    "{} has used {used} tokens of its max_tokens_per_day of {cap} on {day} (UTC): \
+                     its activations wait queued until the day turns",
+                    row.role
+                ),
+            })?;
+        }
+        Ok(false)
+    }
+
+    /// Mark a queued activation running with what its brief and job are,
+    /// and set `last_applied_at` and `last_applied_activation` on every
+    /// lesson its brief rendered, in one transaction.
+    pub fn mark_running(&self, id: i64, started: &Started) -> Result<Activation, StoreError> {
+        let tx = self.transaction()?;
+        let now = self.now();
+        let changed = self.conn.execute(
+            "UPDATE activations SET state = 'running', started_at = ?2, seen_at = ?2, key = ?3,
+                 model = ?4, family = ?5, brief_bytes = ?6, stable_bytes = ?7, stable_hash = ?8,
+                 lessons_applied = ?9, lessons_left_out = ?10
+             WHERE id = ?1 AND state = 'queued'",
+            params![
+                id,
+                now.0,
+                started.key,
+                started.model,
+                started.family,
+                started.brief_bytes as i64,
+                started.stable_bytes as i64,
+                started.stable_hash,
+                serde_json::to_string(&started.lessons_applied)?,
+                serde_json::to_string(&started.lessons_left_out)?,
+            ],
+        )?;
+        if changed == 0 {
+            return Err(StoreError::Activation(format!("A-{id} is not queued")));
+        }
+        for lesson in &started.lessons_applied {
+            self.conn.execute(
+                "UPDATE lessons SET last_applied_at = ?2, last_applied_activation = ?3 WHERE id = ?1",
+                params![lesson, now.0, id],
+            )?;
+        }
+        let row = self.activation(id)?;
+        tx.commit()?;
+        Ok(row)
+    }
+
+    pub fn set_activation_handle(&self, id: i64, handle: &str) -> Result<(), StoreError> {
+        self.conn.execute(
+            "UPDATE activations SET handle = ?2 WHERE id = ?1",
+            params![id, handle],
+        )?;
+        Ok(())
+    }
+
+    /// Ask for an activation to end (`yard activation stop`): a queued one
+    /// ends `stopped` now; a running one is marked, and the engine stops its
+    /// job and ends it `stopped`. An ended one is refused.
+    pub fn stop_activation(&self, id: i64) -> Result<Activation, StoreError> {
+        let tx = self.transaction()?;
+        let row = self.activation(id)?;
+        match row.state {
+            ActivationState::Ended => {
+                return Err(StoreError::Activation(format!("A-{id} has already ended")));
+            }
+            ActivationState::Queued => {
+                self.conn.execute(
+                    "UPDATE activations SET state = 'ended', end_reason = 'stopped', ended_at = ?2
+                     WHERE id = ?1",
+                    params![id, self.now().0],
+                )?;
+            }
+            ActivationState::Running => {
+                self.conn.execute(
+                    "UPDATE activations SET stop_requested_at = ?2 WHERE id = ?1",
+                    params![id, self.now().0],
+                )?;
+            }
+        }
+        let row = self.activation(id)?;
+        tx.commit()?;
+        Ok(row)
+    }
+
+    /// End a running activation, or a queued one whose start failed: record its end reason, read from the
+    /// store, and what its job reported, in one transaction. An
+    /// `unsettled`, `timeout` or `failed` end queues one fresh restart; a
+    /// second in a row alerts `owner` instead. A `stopped` end starts
+    /// nothing. Another end with a new event on the subject while it ran
+    /// queues a new activation.
+    pub fn end_activation(
+        &self,
+        id: i64,
+        exit: Exit,
+        ended: &Ended,
+    ) -> Result<Activation, StoreError> {
+        let tx = self.transaction()?;
+        let row = self.activation(id)?;
+        if row.state == ActivationState::Ended {
+            return Err(StoreError::Activation(format!("A-{id} has already ended")));
+        }
+        let reason = match exit {
+            Exit::Stopped => EndReason::Stopped,
+            Exit::Timeout => EndReason::Timeout,
+            Exit::Job { succeeded } => self.end_reason(&row, succeeded)?,
+        };
+        let now = self.now();
+        let wall = row.started_at.map(|started| now.0 - started.0);
+        let figure = |value: Option<u64>| value.map(|value| value as i64);
+        self.conn.execute(
+            "UPDATE activations SET state = 'ended', end_reason = ?2, ended_at = ?3, log = ?4,
+                 tokens = ?5, usage_unknown = ?6, tokens_in = ?7, tokens_out = ?8,
+                 cache_read = ?9, cache_write = ?10, wall_ms = ?11
+             WHERE id = ?1",
+            params![
+                id,
+                text(&reason)?,
+                now.0,
+                ended.log,
+                figure(ended.tokens).unwrap_or(0),
+                ended.tokens.is_none(),
+                figure(ended.tokens_in),
+                figure(ended.tokens_out),
+                figure(ended.cache_read),
+                figure(ended.cache_write),
+                wall,
+            ],
+        )?;
+        let subject = row.subject()?;
+        if reason.retried() {
+            match row.retry_of {
+                Some(_) => {
+                    self.alert_owner_once(
+                        row.ticket,
+                        &format!("activation A-{id} "),
+                        &format!(
+                            "activation A-{id} of {} on {subject} ended {} twice in a row; \
+                             yardd starts no more on it",
+                            row.role,
+                            text(&reason)?
+                        ),
+                    )?;
+                }
+                None => {
+                    self.insert_activation(
+                        &row.role,
+                        subject,
+                        row.ticket,
+                        row.uncapped,
+                        YARDD,
+                        Some(id),
+                    )?;
+                }
+            }
+        } else if row.again && !matches!(reason, EndReason::Settled | EndReason::Stopped) {
+            self.insert_activation(&row.role, subject, row.ticket, false, YARDD, None)?;
+        }
+        let row = self.activation(id)?;
+        tx.commit()?;
+        Ok(row)
+    }
+
+    /// Section 3's end reason of a job that exited.
+    fn end_reason(&self, row: &Activation, succeeded: bool) -> Result<EndReason, StoreError> {
+        let subject = row.subject()?;
+        let wake = subject.kind == SubjectKind::Due && subject.wake.is_some();
+        // A `wake_on` match has nothing to settle: a clean exit settles it,
+        // any other is `unsettled` (D-169-1, 5).
+        if wake || subject.kind == SubjectKind::Improve {
+            return Ok(match succeeded {
+                true => EndReason::Settled,
+                false => EndReason::Unsettled,
+            });
+        }
+        if !succeeded {
+            return Ok(EndReason::Failed);
+        }
+        let id = subject.id.unwrap_or_default();
+        let settled = match subject.kind {
+            SubjectKind::Topic => {
+                let topic = self.topic(id)?;
+                if topic.open && topic.owes.is_some() && !topic.owed_by(&row.role) {
+                    return Ok(EndReason::Waiting);
+                }
+                !topic.open
+            }
+            SubjectKind::Post => self.conn.query_row(
+                "SELECT EXISTS (SELECT 1 FROM posts WHERE sender = ?1 AND id > ?2
+                                AND (reply_to = ?2 OR topic = ?2))",
+                params![row.role, id],
+                |row| row.get(0),
+            )?,
+            SubjectKind::Park => {
+                let ticket = row.ticket.ok_or(StoreError::NoParkEvent(id))?;
+                self.ticket(ticket)?.state == TicketState::Closed
+                    || self.conn.query_row(
+                        "SELECT EXISTS (SELECT 1 FROM events WHERE ticket_id = ?1 AND seq > ?2
+                                        AND name IN ('unparked', 'close.requested'))",
+                        params![ticket.0, id],
+                        |row| row.get(0),
+                    )?
+            }
+            SubjectKind::Due => matches!(
+                self.commitment(id)?.state,
+                CommitmentState::Done | CommitmentState::Dropped
+            ),
+            SubjectKind::Improve => true,
+        };
+        Ok(match settled {
+            true => EndReason::Settled,
+            false => EndReason::Unsettled,
+        })
+    }
+
+    /// The role attached to topic `id` with a fresh heartbeat, if any.
+    fn attached_live(&self, id: i64) -> Result<Option<String>, StoreError> {
+        let attached: Option<(String, i64)> = self
+            .conn
+            .query_row(
+                "SELECT role, heartbeat_at FROM topics_attached WHERE topic_id = ?1",
+                [id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        Ok(attached.and_then(|(role, heartbeat)| {
+            let stale = self
+                .routing
+                .attach_stale_secs
+                .get(&role)
+                .copied()
+                .unwrap_or(ATTACH_STALE_SECS);
+            (self.now().0 - heartbeat < stale as i64 * 1000).then_some(role)
+        }))
+    }
+
+    /// Attach `role`'s live session to the topic `id` is in (section 8), or,
+    /// when it is attached already, renew its heartbeat. Refused, naming
+    /// the holder, while another role's heartbeat is fresh, and on a closed
+    /// topic. Returns the topic's root id.
+    pub fn attach_topic(&self, id: i64, role: &str) -> Result<i64, StoreError> {
+        let tx = self.join()?;
+        let topic = self.topic(id)?;
+        if !topic.open {
+            return Err(StoreError::Activation(format!(
+                "topic {} is closed",
+                topic.root.id
+            )));
+        }
+        if let Some(holder) = self.attached_live(topic.root.id)?
+            && holder != role
+        {
+            return Err(StoreError::Activation(format!(
+                "topic {} is attached to {holder}'s session; one session per topic",
+                topic.root.id
+            )));
+        }
+        let now = self.now().0;
+        self.conn.execute(
+            "INSERT INTO topics_attached (topic_id, role, since, heartbeat_at) VALUES (?1, ?2, ?3, ?3)
+             ON CONFLICT (topic_id) DO UPDATE SET
+                 since = CASE WHEN role = excluded.role THEN since ELSE excluded.since END,
+                 role = excluded.role, heartbeat_at = excluded.heartbeat_at",
+            params![topic.root.id, role, now],
+        )?;
+        // While attached, nothing starts for the topic: a queued one is
+        // dropped; a running one ends as it would.
+        self.conn.execute(
+            "DELETE FROM activations
+             WHERE state = 'queued' AND subject_kind = 'topic' AND subject_id = ?1",
+            [topic.root.id.to_string()],
+        )?;
+        if let Some(tx) = tx {
+            tx.commit()?;
+        }
+        Ok(topic.root.id)
+    }
+
+    /// Detach `role`'s session from the topic `id` is in. Refused when
+    /// another role holds it.
+    pub fn detach_topic(&self, id: i64, role: &str) -> Result<i64, StoreError> {
+        let tx = self.join()?;
+        let root = self.topic_root(id)?.id;
+        let holder: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT role FROM topics_attached WHERE topic_id = ?1",
+                [root],
+                |row| row.get(0),
+            )
+            .optional()?;
+        match holder {
+            Some(holder) if holder != role => {
+                return Err(StoreError::Activation(format!(
+                    "topic {root} is attached to {holder}, not {role}"
+                )));
+            }
+            _ => {
+                self.conn
+                    .execute("DELETE FROM topics_attached WHERE topic_id = ?1", [root])?;
+            }
+        }
+        if let Some(tx) = tx {
+            tx.commit()?;
+        }
+        Ok(root)
+    }
+
+    /// Open a topic with `new` and attach `new.sender`'s session to it, in
+    /// one transaction (`yard topic attach --new`).
+    pub fn open_attached(&self, new: &super::NewPost) -> Result<Post, StoreError> {
+        let tx = self.transaction()?;
+        if !new.kind.opens_topic() {
+            return Err(StoreError::Activation(format!(
+                "a {} post opens no topic: give --kind question or note",
+                new.kind.word()
+            )));
+        }
+        let post = self.new_post(new)?;
+        self.attach_topic(post.id, &new.sender)?;
+        tx.commit()?;
+        Ok(post)
+    }
+
+    /// Closing a topic detaches it. For the caller's transaction.
+    pub(super) fn detach_closed(&self, root: i64) -> Result<(), StoreError> {
+        self.conn
+            .execute("DELETE FROM topics_attached WHERE topic_id = ?1", [root])?;
+        Ok(())
+    }
+}

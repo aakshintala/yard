@@ -105,7 +105,7 @@ impl Trigger {
     }
 
     /// Whether `event`, on this trigger's ticket, is what it waits for.
-    fn matches(&self, event: &EventRow) -> bool {
+    pub(super) fn matches(&self, event: &EventRow) -> bool {
         if self.ticket() != Some(event.ticket) {
             return false;
         }
@@ -123,7 +123,7 @@ impl Trigger {
     }
 
     /// Whether `post` is what this trigger waits for, for `role`.
-    fn matches_post(&self, role: &str, post: &Post) -> bool {
+    pub(super) fn matches_post(&self, role: &str, post: &Post) -> bool {
         match self {
             Trigger::Post(kind, ticket) => {
                 post.kind == *kind
@@ -544,7 +544,7 @@ impl Store {
                 self.fire(&commitment, &format!("event: {}", event.name), None)?;
             }
         }
-        Ok(())
+        self.activate_on_event(event)
     }
 
     /// Fire every open commitment whose post or topic trigger `post`
@@ -579,7 +579,7 @@ impl Store {
                 self.fire(&commitment, &format!("post: {}", post.id), post.ticket)?;
             }
         }
-        Ok(())
+        self.activate_on_post(post)
     }
 
     /// Fire every open commitment whose time has come, each once, and
@@ -685,6 +685,7 @@ impl Store {
                 post.id
             ],
         )?;
+        self.activate_on_fire(&commitment.role, commitment.id, post.ticket)?;
         self.fire_on_post(&post)?;
         Ok(Some(post))
     }

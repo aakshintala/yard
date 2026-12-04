@@ -27,6 +27,8 @@ pub struct FakeJobRunner {
     resumable: std::cell::Cell<bool>,
     resumed: RefCell<Vec<(JobHandle, String)>>,
     usage: RefCell<Usage>,
+    tokens: std::cell::Cell<Option<u64>>,
+    held: std::cell::Cell<bool>,
 }
 
 impl FakeJobRunner {
@@ -43,7 +45,21 @@ impl FakeJobRunner {
             resumable: std::cell::Cell::new(false),
             resumed: RefCell::new(Vec::new()),
             usage: RefCell::new(Usage::default()),
+            tokens: std::cell::Cell::new(Some(100)),
+            held: std::cell::Cell::new(false),
         }
+    }
+
+    /// Say what every job reports as its token total from now on; `None`
+    /// for a job that reports no usage. 100 until set.
+    pub fn use_tokens(&self, tokens: Option<u64>) {
+        self.tokens.set(tokens);
+    }
+
+    /// Hold every job running: [`JobRunner::wait_for`] says it still runs
+    /// until `hold(false)`.
+    pub fn hold(&self, held: bool) {
+        self.held.set(held);
     }
 
     /// Say what every job's record gives for its usage from now on.
@@ -252,6 +268,17 @@ impl JobRunner for FakeJobRunner {
         Ok(self.job(job)?.0)
     }
 
+    fn wait_for(
+        &self,
+        job: &JobHandle,
+        _: std::time::Duration,
+    ) -> Result<Option<JobState>, PortError> {
+        match self.held.get() {
+            true => Ok(None),
+            false => self.wait(job).map(Some),
+        }
+    }
+
     fn result(&self, job: &JobHandle) -> Result<JobResult, PortError> {
         if self.fail_result.replace(false) {
             return Err(PortError::Failed {
@@ -262,7 +289,7 @@ impl JobRunner for FakeJobRunner {
         let (_, output, log) = self.job(job)?;
         Ok(JobResult {
             log: log.unwrap_or_else(|| format!("logs/{}.log", job.0)),
-            tokens: Some(100),
+            tokens: self.tokens.get(),
             usage: *self.usage.borrow(),
             output,
         })

@@ -21,15 +21,60 @@ pub struct EarlierActivation {
 impl Store {
     /// The ended activations of `role` on `subject` (`<kind>:<id>`) or, for
     /// a `park` or `due` subject, on `ticket`, newest first; with no
-    /// subject, the role's newest. None until the `activations` table
-    /// exists (ticket R5).
+    /// subject, the role's newest. The newest carries its final text, read
+    /// from its log (the brief shows only that one's); the others, and one
+    /// whose log cannot be read, carry none.
     pub fn earlier_activations(
         &self,
-        _role: &str,
-        _subject: Option<&str>,
-        _ticket: Option<TicketId>,
+        role: &str,
+        subject: Option<&str>,
+        ticket: Option<TicketId>,
     ) -> Result<Vec<EarlierActivation>, StoreError> {
-        Ok(Vec::new())
+        let (kind, id) = match subject {
+            Some(subject) => match subject.split_once(':') {
+                Some((kind, id)) => (Some(kind), Some(id)),
+                None => (Some(subject), None),
+            },
+            None => (None, None),
+        };
+        let by_ticket = matches!(kind, Some("park" | "due")) && ticket.is_some();
+        let mut statement = self.conn.prepare(
+            "SELECT id, subject_kind, subject_id, end_reason, ended_at, log FROM activations
+             WHERE role = ?1 AND state = 'ended'
+               AND (?2 IS NULL
+                    OR (subject_kind = ?2 AND subject_id IS ?3)
+                    OR (?4 AND subject_kind IN ('park', 'due') AND ticket = ?5))
+             ORDER BY ended_at DESC, id DESC",
+        )?;
+        let rows = statement.query_map(
+            rusqlite::params![role, kind, id, by_ticket, ticket.map(|ticket| ticket.0)],
+            |row| {
+                let kind: String = row.get(1)?;
+                let id: Option<String> = row.get(2)?;
+                Ok((
+                    EarlierActivation {
+                        id: row.get(0)?,
+                        subject: match id {
+                            Some(id) => format!("{kind}:{id}"),
+                            None => kind,
+                        },
+                        end_reason: row.get(3)?,
+                        ended_at: Timestamp(row.get(4)?),
+                        final_text: String::new(),
+                    },
+                    row.get::<_, Option<String>>(5)?,
+                ))
+            },
+        )?;
+        let mut earlier = Vec::new();
+        for row in rows {
+            let (mut activation, log) = row?;
+            if let Some(log) = log.filter(|_| earlier.is_empty()) {
+                activation.final_text = std::fs::read_to_string(log).unwrap_or_default();
+            }
+            earlier.push(activation);
+        }
+        Ok(earlier)
     }
 
     /// The ticket of the event `seq`, if there is one.

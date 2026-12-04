@@ -137,11 +137,33 @@ impl Dispatcher {
         if let Err(error) = self.store.idle_close(self.config.idle_close_days()) {
             eprintln!("yardd: closing idle topics: {error}");
         }
+        self.activate();
         self.read_main();
         self.stop_again();
         let launched = self.launch();
         backup?;
         Ok(launched?)
+    }
+
+    /// End and start activations (`docs/design/roles.md`, section 3) on
+    /// `[service] host`'s job runner, while that host is connected.
+    fn activate(&self) {
+        let host = &self.config.service.host;
+        if self.config.activating_roles().is_empty() || !connected(&self.config, &self.shared, host)
+        {
+            return;
+        }
+        let result = self
+            .lanes
+            .activation_jobs()
+            .map_err(|error| error.to_string())
+            .and_then(|jobs| {
+                crate::activations::tick(&self.store, &self.config, &*jobs)
+                    .map_err(|error| error.to_string())
+            });
+        if let Err(error) = result {
+            eprintln!("yardd: activations: {error}");
+        }
     }
 
     /// Mark each repo whose main is red, and record each change between red

@@ -240,6 +240,17 @@ worker_token_days = 30
 # Tokens its activations may spend in a day. An activating role without it
 # is warned about at load, and another role's tag of it is refused.
 # max_tokens_per_day = 2000000
+# What else wakes the role (docs/design/roles.md, section 3): new_ticket,
+# or a trigger such as ticket:<id>:status:closed or any_ticket:pr.opened.
+# at: and topic: forms are refused. Default none.
+# wake_on = ["new_ticket"]
+# How many of its activations run at once. Default 2; 0 is refused.
+# max_parallel = 2
+# How long one activation may run, in minutes. Default 30.
+# activation_max_minutes = 30
+# How long after its heartbeat an attached topic counts as stale and wakes
+# the role again, in seconds. Default 900.
+# attach_stale_secs = 900
 # The charter file, relative to this file; a role needs one for a brief.
 # charter = "roles/coordinator.md"
 # The models the role runs on, a [models] step: one table, a list, or a

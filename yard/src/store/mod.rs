@@ -3,6 +3,7 @@
 //! Each table group has its own file with its row types and its `impl Store`
 //! block. The schema lives in `migrations/`, applied in name order at open.
 
+mod activations;
 mod brief_facts;
 mod claims;
 mod commitments;
@@ -44,6 +45,10 @@ use serde_json::Value;
 use crate::ports::clock::Clock;
 use crate::types::{TicketId, Timestamp};
 
+pub use activations::{
+    ATTACH_STALE_SECS, Activating, Activation, ActivationState, EndReason, Ended, Exit, Started,
+    WAKE_ON_FORMS, WakeOn,
+};
 pub use brief_facts::EarlierActivation;
 pub use claims::{Claim, Held};
 pub use commitments::{
@@ -55,7 +60,7 @@ pub use experiment::{Miss, MissKind, SessionDay};
 pub use github_calls::GithubCall;
 pub use lessons::{
     ALWAYS_HEADING, Lesson, LessonKind, Matched, NewLesson, SCOPE_FORMS, Scope, Subject,
-    SubjectKind, always_part_len, render_always,
+    SubjectKind, Wake, always_part_len, render_always,
 };
 pub use owner::{Challenge, Consumed, MAX_CHALLENGES, OwnerAnswer, OwnerCredential, Session};
 pub use owner_said::{
@@ -249,6 +254,11 @@ pub enum StoreError {
     BadSubject(String),
     #[error("event E-{0} is not a parked event")]
     NoParkEvent(i64),
+    #[error("no activation A-{0}")]
+    NoActivation(i64),
+    /// An activation or topic attach rule refused the call.
+    #[error("{0}")]
+    Activation(String),
     #[error("\"{0}\" is not a kind of miss: context or commitment")]
     BadMissKind(String),
     #[error("say why, with --why")]

@@ -37,6 +37,7 @@ run|resume)
     echo "$1" > "$dir/run-$n.cmd"
     shift
     echo "$@" > "$dir/run-$n.args"
+    echo "$YARD_ACTIVATION" > "$dir/run-$n.activation"
     hold() {
         echo $$ > "$dir/run-started.tmp" && mv "$dir/run-started.tmp" "$dir/run-started"
         while [ ! -f "$dir/release" ] && [ -d "$dir" ]; do sleep 0.01; done
@@ -234,6 +235,7 @@ impl Setup {
             repair: None,
             conflict: None,
             merge_review: None,
+            activation: None,
         }
     }
 }
@@ -452,6 +454,41 @@ fn run_git(dir: &Path, args: &[&str]) -> String {
         String::from_utf8_lossy(&output.stderr)
     );
     String::from_utf8_lossy(&output.stdout).trim().to_string()
+}
+
+#[test]
+fn an_activation_job_runs_its_brief_on_the_roles_model_with_yard_activation_set() {
+    let setup = Setup::new("activation");
+    let runner = setup.runner();
+    let text = setup.record("DONE", "Closed the topic.");
+    let spec = JobSpec {
+        kind: JobKind::Activation,
+        brief: "## How an activation works\n\nThe brief.\n".to_string(),
+        activation: Some(super::super::ActivationJob {
+            id: 9,
+            model: "example/role:high".to_string(),
+            timeout_ms: 60_000,
+        }),
+        ..setup.spec(JobKind::Activation)
+    };
+    let key = "activation-flywheel-9";
+    let job = runner.start(key, &spec).unwrap();
+    wait_for_file(&setup.root.join(format!("state/{key}/exit")));
+    assert_eq!(
+        runner.wait_for(&job, MINUTE).unwrap(),
+        Some(JobState::Succeeded)
+    );
+    let result = runner.result(&job).unwrap();
+    assert_eq!(fs::read_to_string(&result.log).unwrap(), text);
+    let prompt = setup.root.join(format!("state/{key}/prompt.md"));
+    assert_eq!(fs::read_to_string(&prompt).unwrap(), spec.brief);
+    let args = fs::read_to_string(setup.bin("run-1.args")).unwrap();
+    assert!(
+        args.starts_with("--model example/role:high --cwd "),
+        "{args}"
+    );
+    let activation = fs::read_to_string(setup.bin("run-1.activation")).unwrap();
+    assert_eq!(activation, "9\n");
 }
 
 #[test]

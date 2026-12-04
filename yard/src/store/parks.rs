@@ -66,6 +66,11 @@ pub struct ParkRouting {
     /// `[console] triage`: the role that places threads and opens streams
     /// beside the owner (console-api.md, "Pieces of work and streams").
     pub triage: String,
+    /// The roles with `activations` on, a charter and a model, and what the
+    /// store needs of each (`docs/design/roles.md`, sections 3 and 5).
+    pub activating: BTreeMap<String, super::Activating>,
+    /// Each configured role's `attach_stale_secs` (section 8).
+    pub attach_stale_secs: BTreeMap<String, u64>,
 }
 
 impl Default for ParkRouting {
@@ -78,6 +83,8 @@ impl Default for ParkRouting {
             unknown_filer: "surveyor".to_string(),
             unbudgeted: Vec::new(),
             triage: crate::config::DEFAULT_TRIAGE.to_string(),
+            activating: BTreeMap::new(),
+            attach_stale_secs: BTreeMap::new(),
         }
     }
 }
