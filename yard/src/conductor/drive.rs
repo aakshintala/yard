@@ -1469,7 +1469,8 @@ impl Conductor<'_> {
                 let findings = self.store.open_findings(ticket.id)?;
                 let brief = format!(
                     "{brief}\n\n## Fix diff\n\n{diff}\n\n## Fix report\n\nThe fix job's own \
-                     account, for each finding fixed, refuted or proposed:\n\n{report}"
+                     account, for each finding fixed, refuted or proposed:\n\n{report}{}",
+                    unmatched_notes(&findings, facts)
                 );
                 // A verify left behind by a pass that died judged the fix on
                 // the commit it started on: on another head, such as one
@@ -3047,6 +3048,26 @@ fn claimed(findings: Vec<Finding>, report: &str, facts: &Facts) -> Vec<Finding> 
     }
     first.extend(rest);
     first
+}
+
+/// The last fix's notes on `EVIDENCE` blocks for a finding that is not an
+/// open one, so no finding in the verify carries them: a section for the
+/// brief, or nothing. The ids are not findings to judge.
+fn unmatched_notes(findings: &[Finding], facts: &Facts) -> String {
+    let lines: Vec<String> = facts
+        .fix_evidence_notes
+        .iter()
+        .filter(|note| findings.iter().all(|finding| finding.id != note.finding))
+        .map(|note| format!("- id {}: {}", note.finding.0, note.case.says()))
+        .collect();
+    match lines.is_empty() {
+        true => String::new(),
+        false => format!(
+            "\n\n## Evidence notes\n\nThe fix's EVIDENCE blocks for ids that are not findings \
+             open in this verify. They are not findings to judge:\n\n{}",
+            lines.join("\n")
+        ),
+    }
 }
 
 /// The lines of one `CHANGED:` or `CHECK:` block, when a report has it.

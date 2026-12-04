@@ -4473,6 +4473,17 @@ fn evidence_blocks_not_kept_as_given_are_noted_for_the_verify() {
         "{}",
         two.body
     );
+    // The note for the id that is not a finding reaches the brief, and the id
+    // is not added to the findings the verify judges.
+    assert!(verify.findings.iter().all(|f| f.id.0 != 9));
+    assert!(verify.brief.contains("## Evidence notes"), "{}", verify.brief);
+    assert!(
+        verify
+            .brief
+            .contains("- id 9: the fix gave an EVIDENCE block for it though it was not sent it"),
+        "{}",
+        verify.brief
+    );
 }
 
 /// Review three findings, fix them with `report` as the fix job's final

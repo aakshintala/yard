@@ -330,7 +330,7 @@ The conductor reads it leniently and says what it did (D-144-1). Each case is re
 |---|---|
 | `repeated`: more than one block for a finding | The last |
 | `not_sent`: a block for a finding the job was not sent | Nothing |
-| `cut`: more than 20 lines | The first 20, then `(cut)` |
+| `cut`: more than 20 lines | The first 19, then `(cut)` as the 20th |
 | `empty`: no text | Nothing: an empty block is no evidence |
 
 Each kept block is appended as `finding.evidence` {`job`, `finding`, `text`} in `fix.done`'s transaction, whether or not the job made a commit. The latest per finding is shown in two places: the PR body's `## Evidence` section, and beside the finding in the next verify brief. A fix with no commit is not pushed, so the conductor sets the PR body again before that verify.

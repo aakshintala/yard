@@ -19,6 +19,9 @@ use crate::types::FindingId;
 /// The most lines a block keeps.
 pub const MAX_LINES: usize = 20;
 
+/// The last line of a block that was cut.
+const CUT: &str = "(cut)";
+
 /// What became of a block yard did not keep as given.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -27,7 +30,8 @@ pub enum Case {
     Repeated,
     /// The finding was not one the job was sent: the block is ignored.
     NotSent,
-    /// The block ran past [`MAX_LINES`]: it is cut and ends `(cut)`.
+    /// The block ran past [`MAX_LINES`]: it is cut to that many lines, the
+    /// last of them `(cut)`.
     Cut,
     /// The block had no text: it is no evidence.
     Empty,
@@ -85,6 +89,17 @@ pub fn evidence(report: &str, sent: &[FindingId]) -> (Vec<(FindingId, String)>, 
             note(finding, Case::NotSent);
             continue;
         }
+        // Each block is judged as it is read: a later block for the same
+        // finding replaces it, and the note on it stays.
+        let mut text = text;
+        if text.is_empty() {
+            note(finding, Case::Empty);
+        } else if text.len() > MAX_LINES {
+            note(finding, Case::Cut);
+            // The marker is one of the `MAX_LINES`.
+            text.truncate(MAX_LINES - 1);
+            text.push(CUT.to_string());
+        }
         match kept.iter_mut().find(|(of, _)| *of == finding) {
             Some(entry) => {
                 note(finding, Case::Repeated);
@@ -93,19 +108,11 @@ pub fn evidence(report: &str, sent: &[FindingId]) -> (Vec<(FindingId, String)>, 
             None => kept.push((finding, text)),
         }
     }
-    let mut found = Vec::new();
-    for (finding, mut text) in kept {
-        if text.is_empty() {
-            note(finding, Case::Empty);
-            continue;
-        }
-        if text.len() > MAX_LINES {
-            note(finding, Case::Cut);
-            text.truncate(MAX_LINES);
-            text.push("(cut)".to_string());
-        }
-        found.push((finding, text.join("\n")));
-    }
+    let found = kept
+        .into_iter()
+        .filter(|(_, text)| !text.is_empty())
+        .map(|(finding, text)| (finding, text.join("\n")))
+        .collect();
     (found, notes)
 }
 
@@ -202,9 +209,38 @@ mod tests {
         let report = format!("EVIDENCE F-5:\n{}\n", body.join("\n"));
         let (found, notes) = evidence(&report, &SENT);
         let text = &found[0].1;
-        assert_eq!(text.lines().count(), MAX_LINES + 1);
-        assert!(text.ends_with("line 20\n(cut)"), "{text}");
+        assert_eq!(text.lines().count(), MAX_LINES);
+        assert!(text.ends_with("line 19\n(cut)"), "{text}");
         assert_eq!(notes[0].case, Case::Cut);
+    }
+
+    #[test]
+    fn a_block_noted_empty_or_cut_keeps_its_note_when_a_later_block_replaces_it() {
+        let long: Vec<String> = (1..=25).map(|n| format!("line {n}")).collect();
+        let report = format!(
+            "EVIDENCE F-3:\n\nEVIDENCE F-5:\n{}\n\nEVIDENCE F-3:\nreal\n\nEVIDENCE F-5:\nreal\n",
+            long.join("\n")
+        );
+        let (found, notes) = evidence(&report, &SENT);
+        assert_eq!(
+            found,
+            vec![
+                (FindingId(3), "real".to_string()),
+                (FindingId(5), "real".to_string())
+            ]
+        );
+        for (finding, case) in [
+            (3, Case::Empty),
+            (3, Case::Repeated),
+            (5, Case::Cut),
+            (5, Case::Repeated),
+        ] {
+            let note = Note {
+                finding: FindingId(finding),
+                case,
+            };
+            assert!(notes.contains(&note), "{note:?} missing from {notes:?}");
+        }
     }
 
     #[test]
