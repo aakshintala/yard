@@ -17,8 +17,8 @@ use crate::types::{TicketId, Timestamp};
 /// The owner's name on the board.
 const OWNER: &str = "owner";
 
-/// `GET /api/activity`.
-pub fn list(store: &Store) -> Result<Value, StoreError> {
+/// `GET /api/activity`. Pushes and CI results are left out unless `all`.
+pub fn list(store: &Store, all: bool) -> Result<Value, StoreError> {
     let today = start_of_day(store.now());
     let mut tickets = BTreeMap::new();
     let mut items: Vec<(Timestamp, Value)> = Vec::new();
@@ -26,7 +26,7 @@ pub fn list(store: &Store) -> Result<Value, StoreError> {
         let kind = match row.name.as_str() {
             "merge.done" => "merge",
             "parked" | UNPARKED | SPEND_STOPPED => "park",
-            "push.done" | "wait_ci.done" | "wait_ci.rerun" => "ci",
+            "push.done" | "wait_ci.done" | "wait_ci.rerun" if all => "ci",
             _ => continue,
         };
         let ticket = ticket(store, &mut tickets, row.ticket)?;
@@ -40,10 +40,13 @@ pub fn list(store: &Store) -> Result<Value, StoreError> {
             true => format!("Main on {repo} red; launches and merges held"),
             false => format!("Main on {repo} green again"),
         };
-        items.push((change.at, yardd(change.at, "ci", None, &text)));
+        items.push((change.at, yardd(change.at, "main", None, &text)));
     }
     for post in store.posts_since(today)? {
-        if post.sender == OWNER {
+        if post.kind == PostKind::Action {
+            let text = action_text(&post);
+            items.push((post.at, yardd(post.at, "button", post.ticket, &text)));
+        } else if post.sender == OWNER {
             if let Some(text) = owner_text(&post) {
                 items.push((post.at, yardd(post.at, "button", post.ticket, &text)));
             }
@@ -90,7 +93,7 @@ fn event_text(name: &str, event: &Event, ticket: &Ticket) -> String {
         (_, Event::Parked(report)) => {
             format!("{id} parked: {} ({repo})", park_reason(report.reason))
         }
-        (_, Event::Unparked { by }) if !by.is_empty() => format!("{id} unparked by {by}"),
+        (_, Event::Unparked { by, .. }) if !by.is_empty() => format!("{id} unparked by {by}"),
         (_, Event::Pushed { .. }) => format!("{id} pushed; CI starts ({repo})"),
         (_, Event::CiPassed { .. }) => format!("{id} CI green ({repo})"),
         (_, Event::RerunRequested { .. }) => format!("{id} CI failed: rerun asked ({repo})"),
@@ -111,6 +114,26 @@ fn owner_text(post: &Post) -> Option<String> {
         PostKind::Note => format!("You left a note for {to}"),
         _ => return None,
     })
+}
+
+/// The line for an `action` post: its body, which says what the press did
+/// ("Paused launching: ..."), under the name of who pressed it: "You
+/// paused ..." for the owner, "Flywheel paused ..." for an actor.
+fn action_text(post: &Post) -> String {
+    let who = match post.sender.as_str() {
+        OWNER => "You".to_string(),
+        name => {
+            let mut chars = name.chars();
+            chars.next().map_or(String::new(), |first| {
+                first.to_uppercase().chain(chars).collect()
+            })
+        }
+    };
+    let mut chars = post.body.chars();
+    let first: String = chars
+        .next()
+        .map_or(String::new(), |c| c.to_lowercase().collect());
+    format!("{who} {first}{}", chars.as_str())
 }
 
 /// A role's post, as `roles/{name}.posts` shows it.

@@ -27,12 +27,8 @@ pub enum Step {
     /// off the common path.
     RerunCi,
     /// Merge main into the branch when GitHub reports the PR conflicts with
-    /// it, at the CI wait or the merge step: off the common path, a clean
-    /// merge at most [`MAIN_MERGES`] times per ticket. A conflicting merge is
-    /// sent to a fix job, at most [`MERGE_REPAIRS`] times per ticket.
-    ///
-    /// [`MAIN_MERGES`]: super::position::MAIN_MERGES
-    /// [`MERGE_REPAIRS`]: super::position::MERGE_REPAIRS
+    /// it, at the CI wait or the merge step: off the common path, with no
+    /// limit. A conflicting merge is sent to a fix job every time.
     MergeMain,
     Review,
     Fix,
@@ -64,6 +60,9 @@ pub enum Wait {
     /// GitHub rate limited a call and asked for a wait longer than the adapter
     /// sleeps. Run the pass again after this long.
     RateLimited(std::time::Duration),
+    /// The worker of the named host is not connected. Like a rate limit, it
+    /// does not count toward `pass_failed`.
+    HostDown(String),
     /// Another pass over the ticket holds its pass lock on this host.
     PassRunning,
     /// CI was asked to rerun the failed jobs, and the PR still shows the
@@ -72,6 +71,8 @@ pub enum Wait {
     /// A failed Actions run has jobs still running, so it cannot be rerun
     /// yet; nothing was asked.
     FailedRunNotDone,
+    /// No entry of the step's model list may run, for the reasons given.
+    NoModel(String),
 }
 
 /// Why the conductor left the common path.
@@ -120,6 +121,9 @@ pub enum ParkReason {
     /// The ticket's `branch` is not on the remote: its work cannot be
     /// started from it, and is never started afresh instead.
     BranchMissing,
+    /// The owner pressed Stop on the console: the ticket's job was
+    /// cancelled and a role decides what follows.
+    Stopped,
 }
 
 /// The short report the conductor writes when it stops a ticket: the step,
@@ -130,6 +134,25 @@ pub struct ParkReport {
     pub reason: ParkReason,
     pub seen: String,
     pub logs: Vec<String>,
+}
+
+impl ParkReport {
+    /// The park with the hints whose pattern is in its `seen` added to
+    /// `seen`, one line each, in config order, each hint once. The text
+    /// matched is `seen` as given, before any hint: call this once, on a
+    /// park just built, whatever its reason.
+    pub fn with_hints(mut self, hints: &[crate::config::EnvironmentHint]) -> ParkReport {
+        let mut added: Vec<&str> = Vec::new();
+        for hint in crate::config::environment_hints(hints, &self.seen) {
+            if !added.contains(&hint) {
+                added.push(hint);
+            }
+        }
+        for hint in added {
+            self.seen = format!("{}\n{hint}", self.seen);
+        }
+        self
+    }
 }
 
 /// What running a step, or a whole pass of the conductor, comes to.

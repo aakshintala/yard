@@ -39,6 +39,18 @@ ci_start_minutes = 15
 # such as those the base branch's ruleset requires. CI is green only once
 # each has passed: one GitHub has not created yet is pending. Default none.
 required_checks = ["ci"]
+# Optional: a conflict with main is repaired by a job, and the code and
+# behaviour reviews run again when its resolution adds, or drops, more lines
+# than this, conflict markers left out (at least 1). Under it, one `merge`
+# review reads the resolution. Default 30.
+merge_full_review_lines = 30
+# Optional: globs of files whose lines a resolution's counts leave out, such
+# as lockfiles and snapshots. A glob with no `/` matches a file's name at any
+# depth; `*` stops at `/`, `**` does not. Default none.
+merge_uncounted = ["Cargo.lock"]
+# Optional: globs of files in which any line a resolution adds or drops
+# resets the reviews, such as docs that state invariants. Default none.
+# merge_always_full = ["docs/contracts.md"]
 
 # One table per host lanes run on.
 [hosts.lane-host]
@@ -59,7 +71,10 @@ api = "https://api.github.com"
 # The App agents act through: opens, reads and merges PRs.
 [github.agents]
 app_id = 1
-# The App's private key file. Read at use, never copied.
+# The App's private key file. Read at use, never copied. On the box, use
+# key_credential = "agents.pem" instead: the key's name in
+# $CREDENTIALS_DIRECTORY, which systemd's LoadCredential= fills for yardd.
+# Set exactly one of the two.
 key_path = "keys/agents.pem"
 
 # The App that posts the review status and nothing else.
@@ -89,16 +104,31 @@ check_env = []
 # rustup's cargo nor anything outside the system directories.
 # path = "/var/lib/yard/.cargo/bin:/usr/local/bin:/usr/bin:/bin"
 
-# The model per model job kind, as a `delegate models` id, with an
-# optional effort (low, medium, high, xhigh or max) and the model's family.
-# review, behaviour and verify must be of another family than build and fix.
-# A ticket's review tier picks one model of each of those three: small,
-# normal or deep. All three tiers are required.
+# The models per model job kind, as `delegate models` ids, with an optional
+# effort (low, medium, high, xhigh or max) and the model's family. A step is
+# an ordered list, the first entry the one wanted: a job takes the first
+# entry the family rules allow. One table is a list of one. A step may
+# instead be a table of the ticket tiers, small, normal and deep, each a
+# list: a job takes the list of the ticket's tier when it starts. All three
+# tiers are required.
+# Optional on an entry: provider, the subscription it draws on (default
+# model:<model>); quota_key, a limit inside the provider for this model
+# alone.
+# Each review, behaviour and verify list needs an entry of a family outside
+# every build and fix list. A fix prefers the build's family.
 [models]
 diagnose = { model = "model-a", effort = "high", family = "family-a" }
-build = { model = "model-a", family = "family-a" }
 questions = { model = "model-a", family = "family-a" }
-fix = { model = "model-a", family = "family-a" }
+
+[models.build]
+small = [{ model = "model-a-small", family = "family-a" }]
+normal = [{ model = "model-a", family = "family-a" }]
+deep = [{ model = "model-a-large", family = "family-a" }]
+
+[models.fix]
+small = [{ model = "model-a-small", family = "family-a" }]
+normal = [{ model = "model-a", family = "family-a" }]
+deep = [{ model = "model-a-large", family = "family-a" }]
 
 [models.review.small]
 model = "model-b"
@@ -132,6 +162,13 @@ family = "family-b"
 model = "model-b"
 effort = "high"
 family = "family-b"
+
+# The role sent the note about a ticket that does not say what goes wrong
+# today or what changes after it, when the ticket's filer is not a configured
+# role: `admin`, `owner`, `unknown` (filed before filers were recorded) or a
+# role since removed. Required; it must name a role.
+[tickets]
+unknown_filer = "surveyor"
 
 # yardd: the service that owns the database and runs passes.
 [service]
@@ -183,11 +220,54 @@ worker_token_days = 30
 # rp_id = "box.example.ts.net"
 # Days a passkey sign-in lasts.
 # session_days = 7
+# Days with no post after which yardd closes a topic the owner started, or
+# its own alert to the owner, that holds no unanswered question.
+# idle_close_days = 14
+# The role that places the owner's new threads, and that opens streams and
+# places threads beside the owner. A configured role.
+# triage = "surveyor"
 
 # Optional: the roles, one [roles.<name>] table each. The table names are
 # the roles: the names `yard status --role` takes and the console lists.
-# A name is lowercase letters, digits, - and _, and not owner, admin or all.
+# A name is lowercase letters, digits, - and _, and not owner, admin, all or yardd.
 # Absent, the roles are surveyor, flywheel and switchyard, with defaults.
 # [roles.coordinator]
 # Open commitments the role may have at most. Default 30.
 # commitments_cap = 30
+# Whether yardd starts the role's activations. Default true for a role with
+# a table; a role with none is a long session.
+# activations = true
+# Tokens its activations may spend in a day. An activating role without it
+# is warned about at load, and another role's tag of it is refused.
+# max_tokens_per_day = 2000000
+# The charter file, relative to this file; a role needs one for a brief.
+# charter = "roles/coordinator.md"
+# The models the role runs on, a [models] step: one table, a list, or a
+# table of small, normal and deep (docs/design/models.md, section 1).
+# model = { model = "claude-opus-5-5", effort = "medium", family = "anthropic" }
+# effort = "medium"
+# Brief budgets in bytes, part by part (docs/design/roles.md, section 6).
+# With the 6,000 of briefs/activation.md and the 1,000 of the ask, they must
+# sum within brief_max_bytes, or config load fails.
+# charter_max_bytes = 12000
+# lessons_always_max_bytes = 8000
+# commitments_max_bytes = 8000
+# lessons_matched_max_bytes = 8000
+# subject_max_bytes = 28000
+# decisions_max_bytes = 6000
+# factory_max_bytes = 4000
+# brief_max_bytes = 81920
+# Grants beyond the shared set (docs/design/identities.md, section 1):
+# close, tier, block, run, pause, settle, models, workflows, cancel, caps,
+# caps_lower, cache. Any other name fails the load. For surveyor, flywheel
+# and switchyard they add to the column's defaults; may_not takes one away.
+# may = ["settle"]
+# may_not = []
+
+# How long a wait lasts before yardd tells the owner (docs/design/parks.md,
+# section 1). A CI outage alerts after alert_after_minutes; a ticket that has
+# waited ci_minutes on one head's checks alerts as a queued job. Each ends
+# with a note to the owner when it clears.
+[waits]
+alert_after_minutes = 30
+ci_minutes = 60

@@ -17,6 +17,9 @@ pub enum ReviewKind {
     /// The findings a scoped verify added: new defects the fix diff itself
     /// introduced.
     Verify,
+    /// The review of how a merge of main that git does not reproduce was
+    /// resolved (`merge.resolved`).
+    Merge,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -157,6 +160,18 @@ impl Store {
         Ok(findings)
     }
 
+    /// How many of the ticket's findings are open and how many are not,
+    /// across every round.
+    pub fn finding_counts(&self, ticket: TicketId) -> Result<(i64, i64), StoreError> {
+        Ok(self.conn.query_row(
+            "SELECT COALESCE(SUM(state = ?2), 0), COALESCE(SUM(state != ?2), 0)
+             FROM findings JOIN reviews ON reviews.id = findings.review_id
+             WHERE reviews.ticket_id = ?1",
+            params![ticket.0, text(&FindingState::Open)?],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?)
+    }
+
     /// The findings named by `ids` that belong to the ticket, open or closed,
     /// oldest first.
     pub fn findings_named(
@@ -266,9 +281,12 @@ impl Store {
 
     /// A role settles open findings, held for surveyor or not: close them
     /// and append the event, in one transaction. The role does not hold the
-    /// ticket's claim, so this is not fenced by it; the parked conductor
-    /// picks the event up on its next pass. Fails, writing nothing, when a
-    /// finding is not an open finding of the ticket.
+    /// ticket's claim, so this is not fenced by it. This releases no park:
+    /// `yard settle` goes through [`Store::settle_findings_with_ruling`],
+    /// whose `stop` appends `unparked` when the settle leaves no open finding
+    /// on a `round_limit` or `surveyor` park, or no stuck finding on a
+    /// `finding_stuck` park. Fails, writing nothing, when a finding is not an
+    /// open finding of the ticket.
     pub fn settle_findings(
         &self,
         ticket: TicketId,
@@ -287,7 +305,8 @@ impl Store {
     /// finding of the ticket may be settled. `stop` reads the ticket's record
     /// inside the transaction, before the settle, and whether an open finding
     /// is left after it; the row it returns, if any, is appended after
-    /// `name`, so a stop the settle does not lift stays the last record. When
+    /// `name`: the stop again, so a stop the settle does not lift stays the
+    /// last record, or `unparked`, which releases one it does. When
     /// a finding is not an open finding of the ticket, this fails with
     /// [`StoreError::NotOpen`] and writes nothing.
     pub fn settle_findings_with_ruling(

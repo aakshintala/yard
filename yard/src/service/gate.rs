@@ -1,19 +1,19 @@
 //! The per-host build cap: builds and checks take a slot, and one that finds
 //! every slot taken is queued: the pass ends as a wait and asks again on its
-//! next pass. The spend brake is checked here too, before each job starts.
+//! next pass. The spend brake is checked here too, before each job starts,
+//! and so is a stop of the ticket, under the fence the owner's Stop takes
+//! ([`Starts`]).
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use crate::dispatcher::{Medians, brake};
+use crate::dispatcher::{Medians, brake, stopped};
 use crate::ports::PortError;
-use crate::ports::job_runner::{
-    JobHandle, JobKind, JobModel, JobResult, JobRunner, JobSpec, JobState,
-};
+use crate::ports::job_runner::{JobHandle, JobKind, JobResult, JobRunner, JobSpec, JobState, Pick};
 use crate::store::{Held, Store, StoreError};
-use crate::types::Tier;
+use crate::types::TicketId;
 
 /// The kinds that compile or test, and so take a build slot. A diagnose,
 /// review or verify job reads code and takes none.
@@ -131,7 +131,8 @@ impl BuildSlots {
         Ok(())
     }
 
-    fn free_key(&self, key: &str) {
+    /// Free the slot `key` holds, and any handle tied to it.
+    pub fn free_key(&self, key: &str) {
         let mut taken = self.lock();
         taken.handles.retain(|_, held| held != key);
         if taken.keys.remove(key) {
@@ -158,6 +159,146 @@ impl BuildSlots {
                 .unwrap_or_else(PoisonError::into_inner);
         }
     }
+
+    /// Block until `count` starts wait for a slot.
+    #[cfg(test)]
+    pub(crate) fn until_queued(&self, count: usize) {
+        self.until(|taken| taken.queued == count);
+    }
+}
+
+/// The fence between the starts of a ticket's jobs and the owner's Stop
+/// (`docs/design/console-api.md`, stop-lane), one per ticket: a start holds
+/// it shared from its read of the ticket's record until the runner's start
+/// returns, and a Stop holds it alone across the transaction that parks the
+/// ticket. So a start either reads the park and starts nothing, or its job
+/// has started before the park commits, and the Stop's scan for the ticket's
+/// jobs, which comes after the commit, finds and stops it.
+#[derive(Default)]
+pub struct Starts {
+    tickets: Mutex<HashMap<TicketId, Fence>>,
+    changed: Condvar,
+}
+
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+struct Fence {
+    /// Starts between their read of the record and the runner's answer.
+    starting: usize,
+    /// A Stop holds the fence.
+    stopping: bool,
+    /// Stops waiting for those starts.
+    waiting: usize,
+}
+
+/// A start's hold on its ticket's fence, released when dropped.
+pub struct Starting<'a> {
+    starts: &'a Starts,
+    ticket: TicketId,
+}
+
+/// A Stop's hold on its ticket's fence, released when dropped.
+pub struct Stopping<'a> {
+    starts: &'a Starts,
+    ticket: TicketId,
+}
+
+impl Starts {
+    fn lock(&self) -> MutexGuard<'_, HashMap<TicketId, Fence>> {
+        self.tickets.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn wait<'a>(
+        &self,
+        tickets: MutexGuard<'a, HashMap<TicketId, Fence>>,
+    ) -> MutexGuard<'a, HashMap<TicketId, Fence>> {
+        self.changed
+            .wait(tickets)
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Hold `ticket`'s fence for a start, once no Stop holds it.
+    fn start(&self, ticket: TicketId) -> Starting<'_> {
+        let mut tickets = self.lock();
+        while tickets.get(&ticket).is_some_and(|fence| fence.stopping) {
+            tickets = self.wait(tickets);
+        }
+        tickets.entry(ticket).or_default().starting += 1;
+        Starting {
+            starts: self,
+            ticket,
+        }
+    }
+
+    /// Hold `ticket`'s fence for a Stop, once no start of it is under way:
+    /// one that read the record has had its job started.
+    pub fn stop(&self, ticket: TicketId) -> Stopping<'_> {
+        let mut tickets = self.lock();
+        tickets.entry(ticket).or_default().waiting += 1;
+        self.changed.notify_all();
+        while tickets
+            .get(&ticket)
+            .is_some_and(|fence| fence.starting > 0 || fence.stopping)
+        {
+            tickets = self.wait(tickets);
+        }
+        let fence = tickets.entry(ticket).or_default();
+        fence.waiting -= 1;
+        fence.stopping = true;
+        Stopping {
+            starts: self,
+            ticket,
+        }
+    }
+
+    fn release(&self, ticket: TicketId, change: impl FnOnce(&mut Fence)) {
+        let mut tickets = self.lock();
+        if let Some(fence) = tickets.get_mut(&ticket) {
+            change(fence);
+            if *fence == Fence::default() {
+                tickets.remove(&ticket);
+            }
+        }
+        self.changed.notify_all();
+    }
+
+    /// Block until a Stop of `ticket` waits on a start of it, or `or` holds.
+    /// `or` is read again on each [`Starts::wake`]. For tests that press Stop
+    /// while a start is under way.
+    #[cfg(test)]
+    pub(crate) fn until_a_stop_waits(&self, ticket: TicketId, or: impl Fn() -> bool) {
+        let mut tickets = self.lock();
+        while !or() && tickets.get(&ticket).is_none_or(|fence| fence.waiting == 0) {
+            tickets = self.wait(tickets);
+        }
+    }
+
+    /// Whether a Stop holds `ticket`'s fence. For tests that look from inside
+    /// the Stop's scan.
+    #[cfg(test)]
+    pub(crate) fn is_stopping(&self, ticket: TicketId) -> bool {
+        self.lock().get(&ticket).is_some_and(|fence| fence.stopping)
+    }
+
+    /// Wake [`Starts::until_a_stop_waits`] to read its `or` again.
+    #[cfg(test)]
+    pub(crate) fn wake(&self) {
+        let _tickets = self.lock();
+        self.changed.notify_all();
+    }
+}
+
+impl Drop for Starting<'_> {
+    fn drop(&mut self) {
+        self.starts
+            .release(self.ticket, |fence| fence.starting -= 1);
+    }
+}
+
+impl Drop for Stopping<'_> {
+    fn drop(&mut self) {
+        self.starts
+            .release(self.ticket, |fence| fence.stopping = false);
+    }
 }
 
 /// A job runner whose builds and checks never start over the cap, and that
@@ -170,9 +311,18 @@ impl BuildSlots {
 /// the claim before it asks again. A start that got a slot checks the claim
 /// once more before the job starts, since another holder may have taken the
 /// ticket while it was queued.
+///
+/// Every start, of any kind, reads the ticket's record last, under its
+/// ticket's fence in `starts`, and starts nothing when it shows a park or a
+/// spend stop with no release after it ([`stopped`]).
 pub struct Gated<'a> {
     pub jobs: &'a dyn JobRunner,
     pub slots: &'a BuildSlots,
+    pub starts: &'a Starts,
+    /// Set `slots`' cap to the host's caps now, the ones `yard status`
+    /// reads, before each slot is taken: a ceiling lowered, or a worker that
+    /// connected, since the last tick or the pass's start holds at once.
+    pub apply_caps: &'a dyn Fn() -> Result<(), StoreError>,
     pub store: &'a Store,
     /// The holder and lease the pass's conductor writes under.
     pub holder: &'a str,
@@ -208,18 +358,33 @@ impl Gated<'_> {
     }
 
     /// Fail unless the holder still has a live claim on the ticket.
-    fn still_held(&self, ticket: crate::types::TicketId) -> Result<(), PortError> {
+    fn still_held(&self, ticket: TicketId) -> Result<(), PortError> {
         match self.store.holds_claim(ticket, self.holder) {
-            Ok(true) => Ok(()),
-            Ok(false) => Err(PortError::ClaimLost {
-                port: "yardd",
-                message: StoreError::ClaimLost {
-                    ticket,
-                    holder: self.holder.to_string(),
-                }
-                .to_string(),
-            }),
+            Ok(true) => self.not_stopped(ticket),
+            Ok(false) => Err(self.lost(ticket)),
             Err(error) => Err(failed(format!("reading the claim: {error}"))),
+        }
+    }
+
+    /// Fail as a lost claim when the ticket's record shows a park or a spend
+    /// stop with no release after it, as the owner's Stop leaves it: the pass
+    /// finds the ticket stopped, with no park of its own and no error count.
+    fn not_stopped(&self, ticket: TicketId) -> Result<(), PortError> {
+        match self.store.events(ticket) {
+            Ok(events) if stopped(&events).is_none() => Ok(()),
+            Ok(_) => Err(self.lost(ticket)),
+            Err(error) => Err(failed(format!("reading the record: {error}"))),
+        }
+    }
+
+    fn lost(&self, ticket: TicketId) -> PortError {
+        PortError::ClaimLost {
+            port: "yardd",
+            message: StoreError::ClaimLost {
+                ticket,
+                holder: self.holder.to_string(),
+            }
+            .to_string(),
         }
     }
 }
@@ -232,39 +397,27 @@ fn failed(message: String) -> PortError {
 }
 
 impl JobRunner for Gated<'_> {
-    fn model(&self, kind: JobKind, tier: Tier) -> Option<JobModel> {
-        self.jobs.model(kind, tier)
+    fn pick(&self, spec: &JobSpec) -> Option<Pick> {
+        self.jobs.pick(spec)
     }
 
     fn start(&self, key: &str, spec: &JobSpec) -> Result<JobHandle, PortError> {
-        self.brake(key, spec)?;
-        if !takes_a_slot(spec.kind) {
-            return self.jobs.start(key, spec);
-        }
-        if !self.slots.take(key, self.queue) {
-            return Err(PortError::RateLimited {
-                port: "yardd",
-                wait: self.retry,
-                message: format!(
-                    "queued: all {} build slots are taken, so the {} job waits",
-                    self.slots.cap(),
-                    spec.kind
-                ),
-            });
-        }
-        let started = self
-            .still_held(spec.ticket)
-            .and_then(|()| self.jobs.start(key, spec));
-        match started {
-            Ok(handle) => {
-                self.slots.bind(key, &handle);
-                Ok(handle)
-            }
-            Err(error) => {
-                self.slots.free_key(key);
-                Err(error)
-            }
-        }
+        self.launch(key, spec, || self.jobs.start(key, spec))
+    }
+
+    fn can_resume(&self, job: &JobHandle) -> bool {
+        self.jobs.can_resume(job)
+    }
+
+    /// Gated as a start is: a resume runs a model too.
+    fn resume(
+        &self,
+        key: &str,
+        from: &JobHandle,
+        spec: &JobSpec,
+        prompt: &str,
+    ) -> Result<JobHandle, PortError> {
+        self.launch(key, spec, || self.jobs.resume(key, from, spec, prompt))
     }
 
     fn find(&self, key: &str) -> Result<Option<JobHandle>, PortError> {
@@ -298,6 +451,66 @@ impl JobRunner for Gated<'_> {
     }
 }
 
+impl Gated<'_> {
+    /// Run `go`, which starts the job `spec` under `key`, past the brake and,
+    /// for a kind that takes one, a build slot, then past the ticket's record.
+    ///
+    /// The record is read under the ticket's fence, held until `go` returns,
+    /// and the owner's Stop parks the ticket under the same fence, alone
+    /// (`service/console/actions.rs`). So one of two orders holds. The read
+    /// comes after the park commits: it sees the stop and nothing starts.
+    /// Or the read comes before: the job has started before the park
+    /// commits, its row was reserved before that under the claim, and the
+    /// Stop's scan, which runs after the commit, finds the row and stops the
+    /// job by key. No job starts on a ticket once Stop has parked it, and
+    /// none started before is missed by its scan.
+    fn launch(
+        &self,
+        key: &str,
+        spec: &JobSpec,
+        go: impl FnOnce() -> Result<JobHandle, PortError>,
+    ) -> Result<JobHandle, PortError> {
+        self.brake(key, spec)?;
+        let slot = takes_a_slot(spec.kind);
+        if slot {
+            (self.apply_caps)()
+                .map_err(|error| failed(format!("reading the build cap: {error}")))?;
+        }
+        if slot && !self.slots.take(key, self.queue) {
+            return Err(PortError::RateLimited {
+                port: "yardd",
+                wait: self.retry,
+                message: format!(
+                    "queued: all {} build slots are taken, so the {} job waits",
+                    self.slots.cap(),
+                    spec.kind
+                ),
+            });
+        }
+        let started = {
+            let _fence = self.starts.start(spec.ticket);
+            // A slot may have been waited on: the claim may have gone since.
+            let ready = match slot {
+                true => self.still_held(spec.ticket),
+                false => self.not_stopped(spec.ticket),
+            };
+            ready.and_then(|()| go())
+        };
+        match started {
+            Ok(handle) => {
+                self.slots.bind(key, &handle);
+                Ok(handle)
+            }
+            Err(error) => {
+                if slot {
+                    self.slots.free_key(key);
+                }
+                Err(error)
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
@@ -305,8 +518,9 @@ mod tests {
     use std::sync::atomic::{AtomicBool, AtomicUsize};
 
     use super::*;
-    use crate::ports::job_runner::JobOutput;
+    use crate::ports::job_runner::{JobModel, JobOutput};
     use crate::store::testing::{store, ticket};
+    use crate::types::Tier;
 
     /// Long enough that a queued start in a test waits for the test to free
     /// a slot, not for the bound.
@@ -341,10 +555,19 @@ mod tests {
     }
 
     impl JobRunner for Held {
-        fn model(&self, kind: JobKind, _tier: Tier) -> Option<JobModel> {
-            let model = format!("example/{kind}");
+        fn pick(&self, spec: &JobSpec) -> Option<Pick> {
+            let model = format!("example/{}", spec.kind);
             let family = "example".to_string();
-            Some(JobModel { model, family })
+            let provider = format!("model:{model}");
+            let chosen = Some(JobModel {
+                model,
+                family,
+                provider,
+            });
+            Some(Pick {
+                chosen,
+                skipped: Vec::new(),
+            })
         }
         fn start(&self, key: &str, _: &JobSpec) -> Result<JobHandle, PortError> {
             let _ended = self.ended.lock().unwrap();
@@ -379,6 +602,7 @@ mod tests {
             Ok(JobResult {
                 log: String::new(),
                 tokens: None,
+                usage: Default::default(),
                 output: JobOutput::None,
             })
         }
@@ -393,9 +617,11 @@ mod tests {
             brief: String::new(),
             findings: Vec::new(),
             authors: Vec::new(),
+            builder: None,
             tier: Tier::Normal,
             repair: None,
             conflict: None,
+            merge_review: None,
         }
     }
 
@@ -414,9 +640,13 @@ mod tests {
         store: &'a Store,
         queue: Duration,
     ) -> Gated<'a> {
+        // No test here stops a ticket, so its starts never wait on the fence.
+        static STARTS: std::sync::LazyLock<Starts> = std::sync::LazyLock::new(Starts::default);
         Gated {
             jobs,
             slots,
+            starts: &STARTS,
+            apply_caps: &|| Ok(()),
             store,
             holder: HOLDER,
             lease: LEASE,
@@ -587,6 +817,49 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[test]
+    fn a_start_queued_when_the_owner_stops_the_ticket_starts_nothing() {
+        let dir = std::env::temp_dir().join(format!("yard-gate-stop-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("yard.db");
+        let clock = Arc::new(crate::ports::clock::fake::FakeClock::new(
+            crate::types::Timestamp(1_000),
+        ));
+        let store = Store::open(&path, clock.clone()).unwrap();
+        let id = ticket(&store, "t", &[]).id;
+        store.claim(id, HOLDER, LEASE).unwrap();
+
+        let jobs = Arc::new(Held::default());
+        let slots = Arc::new(BuildSlots::new(1));
+        slots.reserve("b0", None);
+        let queued = {
+            let (jobs, slots, path) = (jobs.clone(), slots.clone(), path.clone());
+            std::thread::spawn(move || {
+                let store = Store::open(&path, clock).unwrap();
+                let gate = gate(&jobs, &slots, &store, FOREVER);
+                gate.start("c1", &spec(JobKind::Check)).unwrap_err()
+            })
+        };
+        slots.until(|taken| taken.queued == 1);
+        // The console parks it `stopped` while the start waits on a slot; the
+        // claim is still the holder's.
+        store
+            .append_event(
+                id,
+                "parked",
+                &serde_json::json!({"reason": "stopped", "step": "build", "seen": "", "logs": []}),
+            )
+            .unwrap();
+        slots.free_key("b0");
+
+        let lost = queued.join().unwrap();
+        assert!(matches!(lost, PortError::ClaimLost { .. }), "{lost:?}");
+        assert_eq!(jobs.running.load(Ordering::SeqCst), 0);
+        assert_eq!(slots.in_use(), 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// The gate passes the runner's model through, so a job started behind
     /// it still records the model and family it runs on.
     #[test]
@@ -594,8 +867,8 @@ mod tests {
         let jobs = Held::default();
         let slots = BuildSlots::new(1);
         let model = gated(&jobs, &slots, Duration::ZERO, |gate| {
-            gate.model(JobKind::Fix, Tier::Normal)
+            gate.pick(&spec(JobKind::Fix))
         });
-        assert_eq!(model.unwrap().model, "example/fix");
+        assert_eq!(model.unwrap().chosen.unwrap().model, "example/fix");
     }
 }

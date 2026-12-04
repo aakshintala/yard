@@ -1,18 +1,59 @@
 {
-  "id": "t-36",
-  "repo": "fiber",
-  "title": "Fix flaky resize test on narrow terminals",
-  "group": "done",
-  "position": "merged, PR #5291",
-  "tone": "good",
-  "host": "box",
-  "pr": 5291,
-  "issue": null,
-  "review": "light review, OpenCode",
-  "note": null,
-  "pr_url": "https://github.com/example/fiber/pull/5291",
-  "issue_url": null,
+  "after": null,
+  "decisions": [],
   "done_when": [],
+  "group": "done",
+  "host": "box",
+  "id": "t-36",
+  "intro": null,
+  "issue": null,
+  "issue_url": null,
+  "note": null,
+  "park": null,
+  "position": "merged, PR #5291",
+  "pr": 5291,
+  "pr_url": "https://github.com/example/fiber/pull/5291",
+  "problem": null,
+  "question": null,
+  "repo": "fiber",
+  "review": {
+    "tier": "small",
+    "tier_words": "quick",
+    "reviewers": [
+      "opencode"
+    ],
+    "round": 1,
+    "findings_open": 0,
+    "findings_closed": 1
+  },
+  "spend": {
+    "jobs": 0,
+    "cost_usd": 0.0,
+    "cost_jobs": 0,
+    "estimated_usd": 0.0,
+    "tokens": [
+      {
+        "kind": "input",
+        "total": 0,
+        "jobs": 0
+      },
+      {
+        "kind": "output",
+        "total": 0,
+        "jobs": 0
+      },
+      {
+        "kind": "cache_read",
+        "total": 0,
+        "jobs": 0
+      },
+      {
+        "kind": "cache_write",
+        "total": 0,
+        "jobs": 0
+      }
+    ]
+  },
   "steps": [
     {
       "at": 1796205720000,
@@ -20,7 +61,6 @@
       "state": "done"
     }
   ],
-  "park": null,
-  "question": null,
-  "decisions": []
+  "title": "Fix flaky resize test on narrow terminals",
+  "tone": "good"
 }

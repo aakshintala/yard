@@ -250,7 +250,7 @@ Rejected: keeping process labels in step during the 14 days. It would be a secon
 
 ## 9. Roles and briefs
 
-Roles. Each role needs a charter file for yard (roles.md section 1). A role drafts its own from its current role document: what it is responsible for and what it may decide stay; every command of the old tools is replaced by yard's or dropped. The charter's owner approves the text. The drafts are due before the trial ends, because the trial is where they are tested.
+Roles. Each role needs a charter file for yard (roles.md section 1). A role drafts its own from its current role document: what it is responsible for and what it may decide stay; every command of the old tools is replaced by yard's or dropped. Another role ratifies the draft, and the owner approves its section `## May decide` (roles.md section 1). The drafts are due before the trial ends, because the trial is where they are tested.
 
 Not every duty has a yard command, and none is needed: deploying the tools, administering a host, keeping guards and allowlists, and reviewing yard's own PRs are done with the role's own tools, and the charter says so. A role's own repo becomes one more configured repo when its tickets move, by this same document.
 
@@ -278,9 +278,9 @@ Tickets that cannot run as designed:
 | A loaded repeat run for a flake | `yard slot run`, and `yard job cancel` to stop it (repos.md, parks.md) |
 | A check that runs only on the base branch | `main_checks` (repos.md section 4) |
 
-`yard ticket mark <ticket> not-harness:<name>`: every job of the ticket, its reviews and verifies included, skips each list entry whose provider is that harness, by the rules of models.md section 3; with no entry left, the ticket waits and the wait names the mark. It is a mark like `host:`, set by a role. `yard ticket mark --clear not-harness:<name> --all <repo>` removes it from every ticket of a repo, for the day the cause is fixed.
+`yard ticket mark <ticket> not-harness:<name>`: every job of the ticket, its reviews and verifies included, skips each list entry whose `harness` is that name (models.md section 1), by the rules of models.md section 3; a name no entry carries is refused. With no entry left, the ticket waits and the wait names the mark. It is a mark like `host:`, set by a role. `yard ticket mark --clear not-harness:<name> --all <repo>` removes it from every ticket of a repo, for the day the cause is fixed.
 
-Nobody knows in advance which tickets need it: the need shows when a test refuses to start. So a repo's config can name the fix where an `environment` park's text matches:
+Nobody knows in advance which tickets need it: the need shows when a test refuses to start. So a repo's config can name the fix where a park's text, whatever its reason, matches:
 
 ```toml
 [[repos."<owner>/<name>".environment_hints]]
@@ -288,7 +288,9 @@ pattern = "from_session"
 hint = "This test will not start inside the product's own session. Set the mark not-harness:<name> and unpark."
 ```
 
-The hint is added to the park's `seen`. The taker sets the mark and unparks; the ticket does not go back to the old tools.
+The text matched is the park's `seen` before hints are added; each matching hint is added once.
+
+`pattern` is matched as a case-sensitive substring of a park's text, whatever its reason. The hint is added to the park's `seen`. The taker sets the mark and unparks; the ticket does not go back to the old tools. The mark arrives with V4c; until then the taker moves the ticket by hand.
 
 ## Open
 
@@ -333,13 +335,19 @@ Done when:
 - [ ] Closed issues and all comments are stored and indexed by the import; `yard archive search` and `show` work; nothing in the archive is offered by the dispatcher.
 - [ ] Tests: a ruling id in a closed issue's comment is found by search.
 
-### V4. Docs named in briefs; the harness mark
+### V4. Docs named in briefs; environment hints
 
 Done when:
 - [ ] `[repos."<owner>/<name>".docs]` loads and `{{docs}}` is filled as section 9 gives it, in every brief that has `{{brief}}`.
-- [ ] `not-harness:<name>` is a mark; every job on a marked ticket, reviews and verifies included, skips that harness's entries and waits when none is left; `--clear ... --all <repo>` removes it from every ticket of the repo.
-- [ ] An `environment` park whose text matches an `environment_hints` pattern carries the hint in `seen`.
+- [ ] A park whose text matches an `environment_hints` pattern carries the hint in `seen`, for any reason; tests for `job_failed` and a failed check, and that a second park of the same ticket does not double the hint.
 - [ ] Tests: a ticket with an area label gets that label's docs; a fix whose diff touches a mapped path gets that path's docs; a missing file is left out.
+
+### V4c. The harness mark
+
+Depends on: identities marks ticket, parks P2.
+
+Done when:
+- [ ] `not-harness:<name>` is a mark; every job on a marked ticket, reviews and verifies included, skips that harness's entries and waits when none is left; `--clear ... --all <repo>` removes it from every ticket of the repo.
 
 ### V5. Issues in, tickets out
 

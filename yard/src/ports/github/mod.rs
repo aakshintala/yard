@@ -3,6 +3,7 @@
 
 pub mod fake;
 pub mod live;
+pub mod redact;
 
 use serde::{Deserialize, Serialize};
 
@@ -54,6 +55,9 @@ pub struct Check {
     /// check run: it counts as attempt 1 and cannot be rerun. Adapters need
     /// only fill it in for a failed check.
     pub run: Option<RunAttempt>,
+    /// A pending check that has not started: queued, or not yet created.
+    /// A check that is running or finished is not queued.
+    pub queued: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -91,6 +95,7 @@ impl PrSnapshot {
                     name: name.clone(),
                     state: CheckState::Pending,
                     run: None,
+                    queued: true,
                 });
             }
         }
@@ -173,6 +178,14 @@ pub struct Reruns {
     pub tests: Vec<String>,
 }
 
+/// A failed CI job and its log.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FailedLog {
+    pub job: String,
+    /// Empty when GitHub no longer has it.
+    pub log: String,
+}
+
 /// The review status yard posts on a commit. The ruleset on `main` requires it
 /// on the exact commit being merged.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -192,7 +205,8 @@ pub enum IssueClose {
 pub trait GitHub {
     /// Open a PR for the branch. Idempotent by repo and branch: when the
     /// branch already has an open PR, an adapter returns that PR and opens
-    /// nothing, so a caller that lost the number can ask again.
+    /// nothing but its body, which it sets to the request's: a PR opened by
+    /// hand, or before the caller recorded it, may hold an older one.
     fn open_pr(&self, request: &OpenPr) -> Result<PrNumber, PortError>;
 
     /// The PR whose head is `branch`: the open one when there is one, else the
@@ -261,6 +275,10 @@ pub trait GitHub {
     /// only a run past its first attempt is reported.
     fn past_reruns(&self, repo: &str, commit: &CommitSha) -> Result<Reruns, PortError>;
 
+    /// The failed jobs of the failed Actions runs on `commit`, each run at
+    /// its latest attempt, with their logs. Asks for nothing.
+    fn failed_logs(&self, repo: &str, commit: &CommitSha) -> Result<Vec<FailedLog>, PortError>;
+
     /// CI on the head of the base branch: green when every check passed, red
     /// when all have finished and one failed, pending while any is still
     /// running or there are none.
@@ -270,6 +288,12 @@ pub trait GitHub {
     /// calls per ticket. `None` clears it. Only [`ForTicket`] calls this; an
     /// adapter with no call log keeps the default.
     fn set_ticket(&self, _ticket: Option<TicketId>) {}
+
+    /// The credentials this adapter holds now, which no text sent to GitHub
+    /// may contain. Only a live adapter holds any.
+    fn held_tokens(&self) -> Vec<String> {
+        Vec::new()
+    }
 }
 
 impl dyn GitHub + '_ {
@@ -364,6 +388,10 @@ impl GitHub for ForTicket<'_> {
         self.scoped(|github| github.past_reruns(repo, commit))
     }
 
+    fn failed_logs(&self, repo: &str, commit: &CommitSha) -> Result<Vec<FailedLog>, PortError> {
+        self.scoped(|github| github.failed_logs(repo, commit))
+    }
+
     fn base_ci(&self, repo: &str) -> Result<BaseCi, PortError> {
         self.scoped(|github| github.base_ci(repo))
     }
@@ -409,6 +437,7 @@ mod tests {
             name: "ci".to_string(),
             state,
             run: None,
+            queued: false,
         }
     }
 

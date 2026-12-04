@@ -17,9 +17,9 @@ use std::sync::Arc;
 
 use serde_json::json;
 use yard::conductor::{
-    Derived, Event, Facts, MERGE_REPAIRS, ParkReason, ParkReport, Position, Rounds, Step, place,
-    position,
+    Derived, Event, Facts, Full, ParkReason, ParkReport, Position, Rounds, Step, place, position,
 };
+use yard::dispatcher;
 use yard::ports::clock::fake::FakeClock;
 use yard::ports::git::Worktree;
 use yard::ports::github::{Check, CheckState, PrRead, PrSnapshot, PrState, PrWait, RunAttempt};
@@ -115,6 +115,8 @@ const ALL: &[Invariant] = &[
     MERGE_NEEDS_CI_ON_THE_READ_HEAD,
     AFTER_MERGE_IS_TERMINAL,
     AN_UNREAD_HEAD_NEVER_MERGES,
+    AN_OWNED_PARK_HOLDS,
+    THE_DISPATCHER_HOLDS_EVERY_PARK,
 ];
 
 const NEVER_PANICS: Invariant = Invariant {
@@ -212,27 +214,92 @@ fn fold_before_park(before: &[Event], derive: impl FnOnce(&Facts) -> Derived) ->
     })
 }
 
-/// The ticket's invariant read strictly: any park, a step's or `yardd`'s
-/// too, holds until something releases it. The fold does not hold these
-/// today: `parked` is a record, not a state, and the dispatcher holds the
-/// parks it did not give. See [`random_tickets_hold_every_park`].
-const EVERY_PARK_HOLDS: Invariant = Invariant {
-    name: "every park holds until an unpark, answer or settle",
+/// The parks the fold owns hold in the fold until their unpark: after a
+/// `merge_conflict` or `merge_refused` park, a PR read that parked the record
+/// before it parks it still, whatever else is recorded (an answer, a settle,
+/// a commit by hand), until `unparked` or `close.requested`. The fold keeps
+/// the count that gave such a park until its unpark (contracts.md, `parked`
+/// and `merge.refused`). A read that would not have parked it may run on.
+/// Every other park is a record, not a state, and the dispatcher holds it
+/// ([`THE_DISPATCHER_HOLDS_EVERY_PARK`]).
+const AN_OWNED_PARK_HOLDS: Invariant = Invariant {
+    name: "a merge_conflict or merge_refused park holds in the fold until its unpark",
     check: |case| {
-        let Some(at) = case.events.iter().rposition(releases_or_parks) else {
+        let Some(at) = case.events.iter().rposition(stops_or_releases) else {
             return Ok(());
         };
-        match (&case.events[at], &case.position) {
-            (Event::Parked(report), Ok(position)) if !matches!(position, Position::Park(_)) => {
-                Err(format!(
-                    "the record parked with {:?} at {:?} and the position is now {position:?}",
-                    report.reason, report.step
-                ))
-            }
-            _ => Ok(()),
+        let Event::Parked(report) = &case.events[at] else {
+            return Ok(());
+        };
+        if !OWNED_PARKS.contains(&report.reason) {
+            return Ok(());
+        }
+        let before = &case.events[..at];
+        let derived = fold_before_park(before, |facts| {
+            (case.derive)(case.kind, before, facts, case.pr)
+        });
+        if !matches!(derived.position, Position::Park(_)) {
+            return Ok(());
+        }
+        match &case.position {
+            Ok(Position::Park(_)) | Err(_) => Ok(()),
+            Ok(other) => Err(format!(
+                "the record parked with {:?} at {:?} and the position is now {other:?}",
+                report.reason, report.step
+            )),
         }
     },
 };
+
+/// The parks the fold holds until their unpark.
+const OWNED_PARKS: [ParkReason; 2] = [ParkReason::MergeConflict, ParkReason::MergeRefused];
+
+/// Every park, whoever wrote it, stops the ticket in the dispatcher until
+/// an unpark or a close request.
+const THE_DISPATCHER_HOLDS_EVERY_PARK: Invariant = Invariant {
+    name: "the dispatcher holds every park until an unpark or a close request",
+    check: |case| {
+        let Some(Event::Parked(report)) = case
+            .events
+            .iter()
+            .rev()
+            .find(|event| stops_or_releases(event))
+        else {
+            return Ok(());
+        };
+        let rows = case
+            .events
+            .iter()
+            .enumerate()
+            .map(|(index, event)| {
+                let (name, payload) = event.to_row().map_err(|error| error.to_string())?;
+                Ok(EventRow {
+                    seq: index as i64 + 1,
+                    ticket: TicketId(1),
+                    name,
+                    payload,
+                    at: Timestamp(0),
+                })
+            })
+            .collect::<Result<Vec<_>, String>>()?;
+        match dispatcher::stopped(&rows) {
+            Some(_) => Ok(()),
+            None => Err(format!(
+                "the record parked with {:?} at {:?} and the dispatcher reads no stop",
+                report.reason, report.step
+            )),
+        }
+    },
+};
+
+/// A `parked`, `unparked` or `close.requested`: the events the dispatcher
+/// stops and releases a ticket on.
+fn stops_or_releases(event: &Event) -> bool {
+    matches!(
+        event,
+        Event::Parked(_) | Event::Unparked { .. } | Event::CloseRequested { .. }
+    )
+}
 
 /// A park, or an event that releases one: an unpark, an answer, a settle,
 /// or what ends a park by its own rule (a close request, an acknowledgement
@@ -322,17 +389,25 @@ impl Model {
                 Event::Built { commit, .. }
                 | Event::CheckRepaired { commit, .. }
                 | Event::WorktreeMoved { commit }
-                | Event::MergeRepaired { commit, .. }
                 | Event::HeadAdopted { commit, .. }
                 | Event::Fixed { commit, .. } => model.head = Some(commit.clone()),
-                // A clean merge of main changes no reviewed code; a merge a
-                // fix job repaired (above) does, and is read again.
-                Event::MainMerged { commit } | Event::MainMergedBeforeRerun { commit } => {
+                // A merge of main changes no reviewed code unless its
+                // `merge.resolved` (below) says it does.
+                Event::MainMerged { commit }
+                | Event::MainMergedBeforeRerun { commit }
+                | Event::MergeRepaired { commit, .. } => {
                     if model.head.is_some() && model.head == model.latest_read {
                         model.read.push(commit.clone());
                         model.latest_read = Some(commit.clone());
                     }
                     model.head = Some(commit.clone());
+                }
+                // The resolution is code no review read until its own does.
+                Event::MergeResolved { commit, .. } => {
+                    model.read.retain(|read| read != commit);
+                    if model.latest_read.as_ref() == Some(commit) {
+                        model.latest_read = None;
+                    }
                 }
                 Event::CiPassed { commit } => model.ci_passed = Some(commit.clone()),
                 Event::Reviewed {
@@ -699,7 +774,12 @@ impl World {
             };
             let run = (!self.rng.chance(5)).then_some(RunAttempt { run, attempt });
             let name = format!("check-{checks}", checks = checks.len());
-            checks.push(Check { name, state, run });
+            checks.push(Check {
+                name,
+                state,
+                run,
+                queued: false,
+            });
         }
         Some(PrRead::Ready(PrSnapshot {
             head: pushed,
@@ -718,6 +798,7 @@ impl World {
             if world.parked {
                 world.push(Event::Unparked {
                     by: "flywheel".to_string(),
+                    ruling: None,
                 });
             }
         };
@@ -749,6 +830,7 @@ impl World {
             ),
             6 | 7 if self.parked => self.push(Event::Unparked {
                 by: "flywheel".to_string(),
+                ruling: None,
             }),
             8 if self.rng.chance(10) => self.push(Event::CloseRequested {
                 reason: "won't do".to_string(),
@@ -792,7 +874,12 @@ impl World {
                 };
                 // The conductor appends questions and their park together.
                 let job = self.job();
-                self.push(Event::QuestionsAsked { job, questions });
+                self.push(Event::QuestionsAsked {
+                    job,
+                    questions,
+                    description: Default::default(),
+                    warning: None,
+                });
                 if let Position::Park(report) =
                     position(self.kind.into(), &self.events, None).position
                 {
@@ -884,21 +971,28 @@ impl World {
                     let commit = self.commit("r");
                     self.git_head = Some(commit.clone());
                     let repair = facts.merge_repair.clone().unwrap();
-                    Event::MergeRepaired {
-                        job: self.job(),
-                        commit,
+                    let job = self.job();
+                    self.push(Event::MergeRepaired {
+                        job,
+                        commit: commit.clone(),
                         main: repair.main,
-                        files: repair.files,
+                        files: repair.files.clone(),
+                    });
+                    Event::MergeResolved {
+                        commit,
+                        conflicted: repair.files.clone(),
+                        differs: repair.files,
+                        added: 0,
+                        dropped: 0,
+                        full: self.rng.chance(4).then_some(Full::Added),
                     }
                 }
                 false => park(yard_next_step(facts), ParkReason::MergeConflict),
             },
-            Step::MergeMain if self.rng.chance(10) => match facts.merge_repairs < MERGE_REPAIRS {
-                true => Event::MergeRepairStarted {
-                    main: sha("main1"),
-                    files: vec!["src/lib.rs".to_string()],
-                },
-                false => park(yard_next_step(facts), ParkReason::MergeConflict),
+            Step::MergeMain if self.rng.chance(10) => Event::MergeRepairStarted {
+                main: sha("main1"),
+                files: vec!["src/lib.rs".to_string()],
+                after_job: None,
             },
             Step::MergeMain => {
                 let commit = self.commit("m");
@@ -906,9 +1000,13 @@ impl World {
                 Event::MainMerged { commit }
             }
             Step::Review => {
-                let kind = match facts.reviewed.contains(&ReviewKind::Code) {
-                    true => ReviewKind::Behaviour,
-                    false => ReviewKind::Code,
+                let kind = match (
+                    facts.reviewed.contains(&ReviewKind::Code),
+                    facts.reviewed.contains(&ReviewKind::Behaviour),
+                ) {
+                    (false, _) => ReviewKind::Code,
+                    (true, false) => ReviewKind::Behaviour,
+                    (true, true) => ReviewKind::Merge,
                 };
                 let findings = (0..self.rng.pick(&[0, 0, 1, 2]))
                     .map(|_| self.finding())
@@ -1065,7 +1163,7 @@ fn any_event(rng: &mut Rng) -> Event {
     let finding = FindingId(rng.below(4) as i64);
     let job = JobId(rng.below(4) as i64);
     let by = "flywheel".to_string();
-    match rng.below(44) {
+    match rng.below(45) {
         0 => Event::Claimed {
             holder: "lane-a".to_string(),
             worktree: worktree(),
@@ -1073,6 +1171,8 @@ fn any_event(rng: &mut Rng) -> Event {
         1 => Event::QuestionsAsked {
             job,
             questions: (0..rng.below(2)).map(|n| format!("q{n}")).collect(),
+            description: Default::default(),
+            warning: None,
         },
         2 => Event::QuestionsAnswered { by },
         3 => Event::Diagnosed {
@@ -1187,10 +1287,11 @@ fn any_event(rng: &mut Rng) -> Event {
             ]),
         ),
         33 => Event::RoundsAcknowledged { by },
-        34 => Event::Unparked { by },
+        34 => Event::Unparked { by, ruling: None },
         35 => Event::MergeRepairStarted {
             main: commit,
             files: vec!["a".to_string()],
+            after_job: None,
         },
         36 => Event::MergeRepaired {
             job,
@@ -1207,6 +1308,14 @@ fn any_event(rng: &mut Rng) -> Event {
             note: "adopted".to_string(),
         },
         41 => Event::JobStopped { job, by },
+        44 => Event::MergeResolved {
+            commit,
+            conflicted: vec!["a".to_string()],
+            differs: vec!["a".to_string()],
+            added: 0,
+            dropped: 0,
+            full: None,
+        },
         38 => Event::MergeRefused {
             commit,
             message: "Base branch was modified".to_string(),
@@ -1243,18 +1352,6 @@ fn random_tickets_hold_every_invariant() {
     run(ALL, true, play_ticket);
 }
 
-/// Fails today, on 4,706 of the 10,000 seeds, first seed 1: a `pr_closed`
-/// park, then a read that shows the PR open, and the fold derives the fix
-/// again. A `job_failed` park does the same with no read at all. The
-/// contract says so (`parked` is a record, not a state; the dispatcher holds
-/// a park until `unparked`). Holding every park in the fold changes that
-/// contract and is not a few lines, so it is listed on #89 and left here.
-#[test]
-#[ignore = "fails today: the fold holds only the parks it gives (#89)"]
-fn random_tickets_hold_every_park() {
-    run(&[EVERY_PARK_HOLDS], false, play_ticket);
-}
-
 /// Sequences no conductor writes: only the invariants that hold for any
 /// record, and the store round trip, which covers every event this way.
 #[test]
@@ -1289,6 +1386,8 @@ fn reviewed(findings: &[i64]) -> Vec<Event> {
         Event::QuestionsAsked {
             job: JobId(1),
             questions: Vec::new(),
+            description: Default::default(),
+            warning: None,
         },
         Event::Built {
             job: JobId(2),
@@ -1334,6 +1433,7 @@ fn green(head: &str) -> PrRead {
             name: "ci".to_string(),
             state: CheckState::Passed,
             run: None,
+            queued: false,
         }],
         conflicting: false,
         behind: false,
@@ -1433,6 +1533,8 @@ fn the_park_check_fails_on_a_fold_that_runs_past_its_own_park() {
         Event::QuestionsAsked {
             job: JobId(1),
             questions: vec!["Which flag name?".to_string()],
+            description: Default::default(),
+            warning: None,
         },
     ];
     let Position::Park(report) = position(TicketKind::Task.into(), &events, None).position else {
@@ -1472,17 +1574,87 @@ fn the_park_check_fails_on_a_fold_that_runs_past_its_own_park() {
 }
 
 #[test]
-fn the_strict_park_check_fails_on_a_job_failure_park() {
+fn a_job_failure_park_is_held_by_the_dispatcher_not_the_fold() {
     let mut events = reviewed(&[1]);
     events.push(park(Step::Fix, ParkReason::JobFailed));
-    // The fold gave no park here: the park the fold-given check holds does
-    // not apply, and the strict one fails.
-    assert!(holds(&A_PARK_HOLDS, the_fold, &events, None));
-    assert!(!holds(&EVERY_PARK_HOLDS, the_fold, &events, None));
+    // The fold does not own this park: a fold that runs past it passes the
+    // owned-park check, and the dispatcher holds it.
+    let runs_past: Derive = |_, _, _, _| Derived {
+        position: Position::Run(Step::Fix),
+        rounds: Rounds::during(0),
+    };
+    assert!(holds(&AN_OWNED_PARK_HOLDS, runs_past, &events, None));
+    assert!(holds(
+        &THE_DISPATCHER_HOLDS_EVERY_PARK,
+        the_fold,
+        &events,
+        None
+    ));
     events.push(Event::Unparked {
         by: "flywheel".to_string(),
+        ruling: None,
     });
-    assert!(holds(&EVERY_PARK_HOLDS, the_fold, &events, None));
+    assert!(holds(
+        &THE_DISPATCHER_HOLDS_EVERY_PARK,
+        the_fold,
+        &events,
+        None
+    ));
+}
+
+#[test]
+fn the_owned_park_check_fails_on_a_fold_that_resets_the_count_at_the_park() {
+    let mut events = reviewed(&[]);
+    for count in 1..=5 {
+        events.push(Event::MergeRefused {
+            commit: sha("c1"),
+            message: "Base branch was modified".to_string(),
+            count,
+        });
+    }
+    let Position::Park(report) = position(TicketKind::Task.into(), &events, None).position else {
+        panic!("five refusals park");
+    };
+    assert_eq!(report.reason, ParkReason::MergeRefused);
+    events.push(Event::Parked(report));
+    // A mutant that starts the count again at the park, not at its unpark.
+    let resets_at_the_park: Derive = |kind, events, facts, pr| {
+        let mut facts = facts.clone();
+        if events.iter().any(|event| matches!(event, Event::Parked(_))) {
+            facts.merge_refusals = 0;
+        }
+        place(kind.into(), &facts, pr)
+    };
+    assert!(holds(&AN_OWNED_PARK_HOLDS, the_fold, &events, None));
+    assert!(!holds(
+        &AN_OWNED_PARK_HOLDS,
+        resets_at_the_park,
+        &events,
+        None
+    ));
+    // A settle releases nothing the fold owns.
+    events.push(Event::FindingsSettled {
+        findings: Vec::new(),
+        by: "surveyor".to_string(),
+    });
+    assert!(holds(&AN_OWNED_PARK_HOLDS, the_fold, &events, None));
+    assert!(!holds(
+        &AN_OWNED_PARK_HOLDS,
+        resets_at_the_park,
+        &events,
+        None
+    ));
+    // The unpark does.
+    events.push(Event::Unparked {
+        by: "flywheel".to_string(),
+        ruling: None,
+    });
+    assert!(holds(
+        &AN_OWNED_PARK_HOLDS,
+        resets_at_the_park,
+        &events,
+        None
+    ));
 }
 
 #[test]
@@ -1527,35 +1699,31 @@ fn the_row_check_fails_on_an_event_that_reads_back_as_another() {
 fn a_conflict_park_holds_until_its_unpark() {
     // The fold once started the main-merge cap again at the conflict park
     // itself, so the position ran a third merge of main past it (seed 574).
-    // The ticket's one merge repair is spent and its park released.
+    // There is no cap now: a repair that failed parks, and the park holds.
     let mut events = reviewed(&[]);
     events.extend([
         Event::MergeRepairStarted {
             main: sha("main1"),
             files: vec!["src/lib.rs".to_string()],
+            after_job: None,
         },
         park(Step::Merge, ParkReason::MergeConflict),
-        Event::Unparked {
-            by: "flywheel".to_string(),
-        },
     ]);
-    for commit in ["m1", "m2"] {
-        events.push(Event::MainMerged {
-            commit: sha(commit),
-        });
-        events.extend(shipped(commit));
-    }
-    let PrRead::Ready(mut snapshot) = green("m2") else {
+    let PrRead::Ready(mut snapshot) = green("c1") else {
         unreachable!()
     };
     snapshot.conflicting = true;
     let pr = PrRead::Ready(snapshot);
-    let Position::Park(report) = position(TicketKind::Task.into(), &events, Some(&pr)).position
-    else {
-        panic!("the third conflict parks");
-    };
-    events.push(Event::Parked(report));
     assert!(holds(&A_PARK_HOLDS, the_fold, &events, Some(&pr)));
+    // After its unpark the next conflict is merged, and repaired, again.
+    events.push(Event::Unparked {
+        by: "flywheel".to_string(),
+        ruling: None,
+    });
+    assert_eq!(
+        position(TicketKind::Task.into(), &events, Some(&pr)).position,
+        Position::Run(Step::MergeMain)
+    );
 }
 
 #[test]
@@ -1570,6 +1738,7 @@ fn the_terminal_check_fails_on_a_fold_that_moves_after_the_close() {
     });
     events.push(Event::Unparked {
         by: "flywheel".to_string(),
+        ruling: None,
     });
     assert!(holds(&AFTER_MERGE_IS_TERMINAL, the_fold, &events, None));
     assert!(!holds(

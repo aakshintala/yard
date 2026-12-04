@@ -1,7 +1,10 @@
 use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
 
-use super::{JobHandle, JobKind, JobModel, JobOutput, JobResult, JobRunner, JobSpec, JobState};
+use super::live;
+use super::{
+    JobHandle, JobKind, JobModel, JobOutput, JobResult, JobRunner, JobSpec, JobState, Pick, Usage,
+};
 use crate::ports::PortError;
 use crate::types::Tier;
 
@@ -18,7 +21,12 @@ pub struct FakeJobRunner {
     keys: RefCell<Vec<String>>,
     stopped: RefCell<Vec<String>>,
     fail_stop: std::cell::Cell<bool>,
+    fail_result: std::cell::Cell<bool>,
     models: RefCell<HashMap<JobKind, JobModel>>,
+    lists: RefCell<HashMap<(JobKind, Tier), Vec<live::Model>>>,
+    resumable: std::cell::Cell<bool>,
+    resumed: RefCell<Vec<(JobHandle, String)>>,
+    usage: RefCell<Usage>,
 }
 
 impl FakeJobRunner {
@@ -29,17 +37,31 @@ impl FakeJobRunner {
             keys: RefCell::new(Vec::new()),
             stopped: RefCell::new(Vec::new()),
             fail_stop: std::cell::Cell::new(false),
+            fail_result: std::cell::Cell::new(false),
             models: RefCell::new(HashMap::new()),
+            lists: RefCell::new(HashMap::new()),
+            resumable: std::cell::Cell::new(false),
+            resumed: RefCell::new(Vec::new()),
+            usage: RefCell::new(Usage::default()),
         }
+    }
+
+    /// Say what every job's record gives for its usage from now on.
+    pub fn use_usage(&self, usage: Usage) {
+        *self.usage.borrow_mut() = usage;
     }
 
     /// Say that jobs of `kind` run on `model` of `family` from now on.
     pub fn use_model(&self, kind: JobKind, model: &str, family: &str) {
-        let model = JobModel {
-            model: model.to_string(),
-            family: family.to_string(),
-        };
-        self.models.borrow_mut().insert(kind, model);
+        self.models
+            .borrow_mut()
+            .insert(kind, JobModel::of(model, family));
+    }
+
+    /// Say that jobs of `kind` at `tier` pick from `list` by the live
+    /// runner's rules from now on.
+    pub fn use_list(&self, kind: JobKind, tier: Tier, list: Vec<live::Model>) {
+        self.lists.borrow_mut().insert((kind, tier), list);
     }
 
     /// Set how the next unscripted job of `kind` ends.
@@ -75,9 +97,45 @@ impl FakeJobRunner {
         self.stopped.borrow().clone()
     }
 
+    /// Say that every ended job can be resumed from now on.
+    pub fn resumable(&self) {
+        self.resumable.set(true);
+    }
+
+    /// The job each resume went on from, and its prompt, oldest first.
+    pub fn resumed(&self) -> Vec<(JobHandle, String)> {
+        self.resumed.borrow().clone()
+    }
+
     /// Make the next `stop` fail, as a job that will not end would.
     pub fn fail_next_stop(&self) {
         self.fail_stop.set(true);
+    }
+
+    /// Make the next `result` fail, as a worker that dropped would.
+    pub fn fail_next_result(&self) {
+        self.fail_result.set(true);
+    }
+
+    fn begin(&self, key: &str, spec: &JobSpec) -> Result<JobHandle, PortError> {
+        self.keys.borrow_mut().push(key.to_string());
+        let (state, output, text) = self
+            .scripted
+            .borrow_mut()
+            .get_mut(&spec.kind)
+            .and_then(VecDeque::pop_front)
+            .unwrap_or_else(|| (JobState::Succeeded, default_output(spec.kind), None));
+        // A build or fix job's report is read for the PR body, so it is a file, empty
+        // unless scripted, as the live runner's always is.
+        let text =
+            text.or_else(|| matches!(spec.kind, JobKind::Build | JobKind::Fix).then(String::new));
+        let log = match text {
+            Some(text) => Some(write_text(&text)?),
+            None => None,
+        };
+        let mut jobs = self.jobs.borrow_mut();
+        jobs.push((spec.clone(), (state, output, log)));
+        Ok(JobHandle(format!("job-{}", jobs.len())))
     }
 
     fn job(&self, handle: &JobHandle) -> Result<(JobState, JobOutput, Option<String>), PortError> {
@@ -126,31 +184,51 @@ fn default_output(kind: JobKind) -> JobOutput {
         },
         JobKind::Questions => JobOutput::Questions {
             questions: Vec::new(),
+            description: Default::default(),
+            warning: None,
         },
         _ => JobOutput::None,
     }
 }
 
 impl JobRunner for FakeJobRunner {
-    fn model(&self, kind: JobKind, _tier: Tier) -> Option<JobModel> {
-        self.models.borrow().get(&kind).cloned()
+    fn pick(&self, spec: &JobSpec) -> Option<Pick> {
+        if let Some(list) = self.lists.borrow().get(&(spec.kind, spec.tier)) {
+            return Some(live::pick_from(list, spec));
+        }
+        let chosen = self.models.borrow().get(&spec.kind).cloned()?;
+        Some(Pick {
+            chosen: Some(chosen),
+            skipped: Vec::new(),
+        })
     }
 
     fn start(&self, key: &str, spec: &JobSpec) -> Result<JobHandle, PortError> {
-        self.keys.borrow_mut().push(key.to_string());
-        let (state, output, text) = self
-            .scripted
+        self.begin(key, spec)
+    }
+
+    fn can_resume(&self, job: &JobHandle) -> bool {
+        self.resumable.get() && self.job(job).is_ok()
+    }
+
+    /// A resume ends as a started job does: as the kind's next scripted job.
+    fn resume(
+        &self,
+        key: &str,
+        from: &JobHandle,
+        spec: &JobSpec,
+        prompt: &str,
+    ) -> Result<JobHandle, PortError> {
+        if !self.can_resume(from) {
+            return Err(PortError::Failed {
+                port: "job_runner",
+                message: format!("job {} cannot be resumed", from.0),
+            });
+        }
+        self.resumed
             .borrow_mut()
-            .get_mut(&spec.kind)
-            .and_then(VecDeque::pop_front)
-            .unwrap_or_else(|| (JobState::Succeeded, default_output(spec.kind), None));
-        let log = match text {
-            Some(text) => Some(write_text(&text)?),
-            None => None,
-        };
-        let mut jobs = self.jobs.borrow_mut();
-        jobs.push((spec.clone(), (state, output, log)));
-        Ok(JobHandle(format!("job-{}", jobs.len())))
+            .push((from.clone(), prompt.to_string()));
+        self.begin(key, spec)
     }
 
     fn find(&self, key: &str) -> Result<Option<JobHandle>, PortError> {
@@ -175,10 +253,17 @@ impl JobRunner for FakeJobRunner {
     }
 
     fn result(&self, job: &JobHandle) -> Result<JobResult, PortError> {
+        if self.fail_result.replace(false) {
+            return Err(PortError::Failed {
+                port: "job_runner",
+                message: "the worker dropped".to_string(),
+            });
+        }
         let (_, output, log) = self.job(job)?;
         Ok(JobResult {
             log: log.unwrap_or_else(|| format!("logs/{}.log", job.0)),
             tokens: Some(100),
+            usage: *self.usage.borrow(),
             output,
         })
     }

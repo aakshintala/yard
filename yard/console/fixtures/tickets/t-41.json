@@ -1,10 +1,13 @@
 {
+  "after": "The notice fades.",
   "decisions": [
     {
+      "at": 1796216280000,
       "decided_by": "surveyor",
       "id": "D-41-1",
       "kind": "team",
       "ratified_by": "flywheel",
+      "replaced_by": null,
       "text": "The timer restarts."
     }
   ],
@@ -15,6 +18,7 @@
   "group": "flight",
   "host": "box",
   "id": "t-41",
+  "intro": "## Problem\n\nThe notice stays up.\n\n## After this\n\nThe notice fades.",
   "issue": 5277,
   "issue_url": "https://github.com/example/fiber/issues/5277",
   "note": null,
@@ -22,9 +26,38 @@
   "position": "waiting on CI",
   "pr": 5302,
   "pr_url": "https://github.com/example/fiber/pull/5302",
+  "problem": "The notice stays up.",
   "question": null,
   "repo": "fiber",
   "review": null,
+  "spend": {
+    "cost_jobs": 0,
+    "cost_usd": 0.0,
+    "estimated_usd": 0.0,
+    "jobs": 0,
+    "tokens": [
+      {
+        "jobs": 0,
+        "kind": "input",
+        "total": 0
+      },
+      {
+        "jobs": 0,
+        "kind": "output",
+        "total": 0
+      },
+      {
+        "jobs": 0,
+        "kind": "cache_read",
+        "total": 0
+      },
+      {
+        "jobs": 0,
+        "kind": "cache_write",
+        "total": 0
+      }
+    ]
+  },
   "steps": [
     {
       "at": 1796216280000,

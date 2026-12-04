@@ -1,0 +1,205 @@
+{
+  "id": 10,
+  "kind": "note",
+  "at": 1796209800000,
+  "last_at": 1796213160000,
+  "from": "owner",
+  "to": "surveyor",
+  "ticket": null,
+  "label": "identities",
+  "keep_list": false,
+  "title": "Touch ID on every answer",
+  "state": "open",
+  "owes": [
+    "owner"
+  ],
+  "replies": 8,
+  "last": "Keep the touch off, given the browser gap?",
+  "closed_at": null,
+  "closed_by": null,
+  "muted": false,
+  "work": "identities",
+  "headline": "Keep the touch off, given the browser gap?",
+  "members": [
+    "owner",
+    "surveyor",
+    "design",
+    "switchyard",
+    "flywheel",
+    "coordinator"
+  ],
+  "sightings_7d": null,
+  "last_id": 18,
+  "last_from": "design",
+  "question": null,
+  "posts": [
+    {
+      "id": 10,
+      "at": 1796209800000,
+      "sender": "owner",
+      "kind": "note",
+      "text": "Touch ID needed for every decision I send is ridiculous. What's the threat model?",
+      "headline": null,
+      "tags": [],
+      "cc": [],
+      "reply_to": null,
+      "question": null,
+      "answered": null,
+      "to": null
+    },
+    {
+      "id": 11,
+      "at": 1796209920000,
+      "sender": "yardd",
+      "kind": "event",
+      "text": "Surveyor put this in Identities and added design.",
+      "headline": "Surveyor put this in Identities and added design.",
+      "tags": [],
+      "cc": [],
+      "reply_to": null,
+      "question": null,
+      "answered": null,
+      "to": null
+    },
+    {
+      "id": 12,
+      "at": 1796210040000,
+      "sender": "design",
+      "kind": "reply",
+      "text": "The prompt proves your device made one approval. The roles' sessions run as the same user that owns yard's records, so a session that set out to forge an answer would not go through the console at all.\n\nSign-in by passkey stays. <img src=\"https://example.invalid/x.png\"> <script>alert(1)</script> is how a page would try to load more, and this one does not.",
+      "headline": "The touch only stops an agent on your Mac from approving its own request, and those agents could write the record directly anyway. I'd drop it.",
+      "tags": [],
+      "cc": [],
+      "reply_to": null,
+      "question": null,
+      "answered": null,
+      "to": null
+    },
+    {
+      "id": 13,
+      "at": 1796210460000,
+      "sender": "owner",
+      "kind": "reply",
+      "text": "Yes, drop the per-answer touch.",
+      "headline": null,
+      "tags": [],
+      "cc": [],
+      "reply_to": null,
+      "question": null,
+      "answered": null,
+      "to": null
+    },
+    {
+      "id": 14,
+      "at": 1796211600000,
+      "sender": "design",
+      "kind": "reply",
+      "text": "Written up as a design change. I've asked switchyard, flywheel and coordinator one question each.",
+      "headline": "Written up as a design change. I've asked switchyard, flywheel and coordinator one question each.",
+      "tags": [
+        "switchyard",
+        "flywheel",
+        "coordinator"
+      ],
+      "cc": [],
+      "reply_to": null,
+      "question": null,
+      "answered": null,
+      "to": null
+    },
+    {
+      "id": 15,
+      "at": 1796212320000,
+      "sender": "flywheel",
+      "kind": "reply",
+      "text": "Fine by me. Resume should ask \"are you sure\" when the pause had a reason or main is red.",
+      "headline": "Fine by me. Resume should ask \"are you sure\" when the pause had a reason or main is red.",
+      "tags": [],
+      "cc": [],
+      "reply_to": null,
+      "question": null,
+      "answered": null,
+      "to": null
+    },
+    {
+      "id": 16,
+      "at": 1796212680000,
+      "sender": "switchyard",
+      "kind": "reply",
+      "text": "A direct write to the record would be refused by the permission rules. A click on a web page looks harmless to them. See https://example.com/notes and #12.",
+      "headline": "That misses one case. An agent that drives a browser you're signed in to can click \"approve\", and nothing would stop it.",
+      "tags": [],
+      "cc": [],
+      "reply_to": 12,
+      "question": null,
+      "answered": null,
+      "to": null
+    },
+    {
+      "id": 17,
+      "at": 1796212920000,
+      "sender": "yardd",
+      "kind": "event",
+      "text": "Coordinator reviewed the change and is holding the merge for your answer.",
+      "headline": "Coordinator reviewed the change and is holding the merge for your answer.",
+      "tags": [],
+      "cc": [],
+      "reply_to": null,
+      "question": null,
+      "answered": null,
+      "to": null
+    },
+    {
+      "id": 18,
+      "at": 1796213160000,
+      "sender": "design",
+      "kind": "question",
+      "text": "Keep the touch off, given the browser gap?",
+      "headline": "Keep the touch off, given the browser gap?",
+      "tags": [],
+      "cc": [],
+      "reply_to": 10,
+      "question": {
+        "context": [
+          "An agent that drives a signed-in browser can click approve."
+        ],
+        "options": [
+          {
+            "key": "A",
+            "label": "Keep it off, and use the console in a browser no agent drives",
+            "recommended": true,
+            "for": [
+              "No touches after sign-in."
+            ],
+            "against": [
+              "It relies on your habit. Yard can't check it."
+            ]
+          },
+          {
+            "key": "B",
+            "label": "Keep the touch for approvals and buttons only",
+            "recommended": false,
+            "for": [
+              "Closes the gap in any browser."
+            ],
+            "against": [
+              "One touch per approval, which is what you objected to."
+            ]
+          }
+        ],
+        "recommendation": "A: the gap is closed by where you sign in, and the touch costs you every answer."
+      },
+      "answered": null,
+      "to": "owner"
+    }
+  ],
+  "summary": {
+    "text": "You asked to stop the Touch ID prompt on each answer. Design agreed it protects little today and wrote the change. Switchyard then found one case the prompt does stop: an agent driving a browser you are signed in to. Design now asks you which way to close it.",
+    "upto": 17,
+    "at": 1796213040000,
+    "pending": false
+  },
+  "continues": null,
+  "continued_in": [],
+  "reading": []
+}

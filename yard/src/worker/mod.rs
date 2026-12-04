@@ -21,7 +21,7 @@ use std::fs;
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -46,8 +46,9 @@ const LOCK_WAIT: Duration = Duration::from_secs(10);
 /// The most a `fetch` reply carries, whatever `max` it was asked for.
 const FETCH_MAX: u64 = 4 << 20;
 
-/// `worker.toml`. Every key is required and an unknown key is an error. A
-/// relative path is read against the file's directory.
+/// `worker.toml`. Every key but `lanes` and `builds` is required and an
+/// unknown key is an error. A relative path is read against the file's
+/// directory.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WorkerConfig {
@@ -69,6 +70,12 @@ pub struct WorkerConfig {
     /// worktrees, where its `git` calls run.
     pub clones: PathBuf,
     pub worktrees: PathBuf,
+    /// Optional: this host's own ceiling on lanes and on builds. Absent is
+    /// no ceiling; `yardd` takes the lower of this and its own cap.
+    #[serde(default)]
+    pub lanes: Option<u32>,
+    #[serde(default)]
+    pub builds: Option<u32>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -89,6 +96,10 @@ pub enum WorkerError {
     Refused(String),
     #[error("yardd: {0}")]
     Protocol(String),
+    #[error("git: {0}")]
+    Git(String),
+    #[error("re-exec after yardd's restart: {0}")]
+    Restart(std::io::Error),
 }
 
 impl WorkerConfig {
@@ -167,9 +178,58 @@ pub fn key_kind(key: &str) -> Option<JobKind> {
     serde_json::from_value(serde_json::Value::String(kind.to_string())).ok()
 }
 
+/// The reload trigger of the process's worker, which `SIGHUP` raises. Each
+/// [`Worker`] has its own, so workers sharing a process (tests) never take
+/// each other's.
+static HUP: std::sync::OnceLock<Arc<AtomicBool>> = std::sync::OnceLock::new();
+
+extern "C" fn on_hup(_: libc::c_int) {
+    if let Some(hup) = HUP.get() {
+        hup.store(true, Ordering::SeqCst);
+    }
+}
+
+/// Whether `path` is a git clone: a work tree with a `.git`, or a bare repo.
+fn is_clone(path: &Path) -> bool {
+    path.join(".git").exists() || (path.join("HEAD").is_file() && path.join("objects").is_dir())
+}
+
+/// The `owner/name` of each clone under `clones`: each `<owner>/<name>` dir
+/// that is a git clone.
+pub fn repos(clones: &Path) -> Vec<String> {
+    let dirs = |path: &Path| -> Vec<(String, PathBuf)> {
+        let Ok(entries) = fs::read_dir(path) else {
+            return Vec::new();
+        };
+        entries
+            .flatten()
+            .filter(|entry| entry.path().is_dir())
+            .filter_map(|entry| Some((entry.file_name().to_str()?.to_string(), entry.path())))
+            .collect()
+    };
+    let mut repos: Vec<String> = dirs(clones)
+        .into_iter()
+        .flat_map(|(owner, path)| {
+            dirs(&path)
+                .into_iter()
+                .filter(|(_, clone)| is_clone(clone))
+                .map(move |(name, _)| format!("{owner}/{name}"))
+        })
+        .collect();
+    repos.sort();
+    repos
+}
+
 /// One worker process: its config, token and which connection is live.
 pub struct Worker {
     config: WorkerConfig,
+    /// The file the config came from, reread on `SIGHUP`; none in tests.
+    path: Option<PathBuf>,
+    /// The ceilings `capacity` sends: the config's, as last read.
+    ceiling: Mutex<(Option<u32>, Option<u32>)>,
+    /// Raised by `SIGHUP`: the worker rereads its config's ceilings and sends
+    /// a fresh `capacity`, at once or as its next connection's first.
+    hup: Arc<AtomicBool>,
     token: String,
     /// The number of the live connection; 0 while none is.
     live: AtomicU64,
@@ -182,6 +242,14 @@ pub struct Worker {
     writer: Mutex<Option<(u64, TcpStream)>>,
     /// Keys a thread in this process is waiting on to send `finished`.
     watching: Mutex<HashSet<String>>,
+    /// Calls being answered on their own threads.
+    in_flight: AtomicU64,
+    /// yardd sent `restart`: [`Worker::run`] returns once the connection's
+    /// calls have all answered, and [`cli`] re-execs.
+    restart: AtomicBool,
+    /// How many times a restart's drain found a call still in flight and
+    /// waited: what a test reads to know the drain is at its boundary.
+    drain_waits: AtomicU64,
 }
 
 impl Worker {
@@ -193,6 +261,9 @@ impl Worker {
             })?;
         Ok(Worker {
             token: token.trim().to_string(),
+            path: None,
+            ceiling: Mutex::new((config.lanes, config.builds)),
+            hup: Arc::new(AtomicBool::new(false)),
             config,
             live: AtomicU64::new(0),
             connections: AtomicU64::new(0),
@@ -200,6 +271,9 @@ impl Worker {
             served: AtomicU64::new(0),
             writer: Mutex::new(None),
             watching: Mutex::new(HashSet::new()),
+            in_flight: AtomicU64::new(0),
+            restart: AtomicBool::new(false),
+            drain_waits: AtomicU64::new(0),
         })
     }
 
@@ -213,10 +287,15 @@ impl Worker {
         self.serve(stream)
     }
 
-    /// Serve until killed: reconnect a second after each drop.
+    /// Serve until killed or told to restart: reconnect a second after each
+    /// drop. `Ok` means yardd sent `restart` and every call has answered.
     pub fn run(self: &Arc<Worker>) -> Result<(), WorkerError> {
         loop {
-            match self.connect_once() {
+            let served = self.connect_once();
+            if self.restarting() {
+                return Ok(());
+            }
+            match served {
                 Err(WorkerError::Refused(reason)) => return Err(WorkerError::Refused(reason)),
                 Err(error) => eprintln!("yard worker: {error}"),
                 Ok(()) => eprintln!("yard worker: yardd closed the connection"),
@@ -253,11 +332,32 @@ impl Worker {
         }
         *self.lock_writer() = Some((number, writer.try_clone().map_err(protocol)?));
         self.live.store(number, Ordering::SeqCst);
+        // A `SIGHUP` while no connection was live is still owed its reread:
+        // the first `capacity` of this connection must carry the new ceiling.
+        if self.hup.swap(false, Ordering::SeqCst) {
+            self.reload();
+        }
+        self.send_capacity();
         self.heartbeats(number);
+        let reloads = self.reloads(number);
         self.watch_unfinished();
         while let Ok(Some(message)) = read(&mut reader) {
+            if message == Message::Restart {
+                self.restart.store(true, Ordering::SeqCst);
+                break;
+            }
             let worker = self.clone();
-            std::thread::spawn(move || worker.call(number, message));
+            self.in_flight.fetch_add(1, Ordering::SeqCst);
+            std::thread::spawn(move || {
+                worker.clone().call(number, message);
+                worker.in_flight.fetch_sub(1, Ordering::SeqCst);
+            });
+        }
+        // A restart reads no more calls, and lets each one in flight write
+        // its record and answer on this connection before the process goes.
+        while self.restarting() && self.in_flight.load(Ordering::SeqCst) > 0 {
+            self.drain_waits.fetch_add(1, Ordering::SeqCst);
+            std::thread::sleep(Duration::from_millis(20));
         }
         // A reconnect is a new connection: nothing this one carried starts.
         let _ = self
@@ -267,7 +367,15 @@ impl Worker {
         if held.as_ref().is_some_and(|(n, _)| *n == number) {
             *held = None;
         }
+        drop(held);
+        // Once this returns, a `SIGHUP` is the next connection's to answer.
+        let _ = reloads.join();
         Ok(())
+    }
+
+    /// Whether yardd sent `restart`.
+    pub fn restarting(&self) -> bool {
+        self.restart.load(Ordering::SeqCst)
     }
 
     fn lock_writer(&self) -> std::sync::MutexGuard<'_, Option<(u64, TcpStream)>> {
@@ -279,6 +387,48 @@ impl Worker {
         if let Some((_, writer)) = self.lock_writer().as_mut() {
             let _ = writer.write_all(message.line().as_bytes());
         }
+    }
+
+    /// Send this host's ceiling and the repos it has clones of.
+    fn send_capacity(&self) {
+        let (lanes, builds) = *self.ceiling.lock().unwrap_or_else(PoisonError::into_inner);
+        let repos = repos(&self.config.clones);
+        self.send(&Message::Capacity {
+            lanes,
+            builds,
+            repos,
+        });
+    }
+
+    /// Reread the config's ceilings: on a `SIGHUP`, from the file it came
+    /// from. Other keys take a restart. A config that no longer loads keeps
+    /// the ceilings it had.
+    fn reload(&self) {
+        let Some(path) = &self.path else {
+            return;
+        };
+        match WorkerConfig::load(path) {
+            Ok(config) => {
+                *self.ceiling.lock().unwrap_or_else(PoisonError::into_inner) =
+                    (config.lanes, config.builds);
+            }
+            Err(error) => eprintln!("yard worker: rereading the config: {error}"),
+        }
+    }
+
+    /// While connection `number` is live, check each second for a `SIGHUP`
+    /// and answer it with a fresh `capacity`.
+    fn reloads(self: &Arc<Worker>, number: u64) -> std::thread::JoinHandle<()> {
+        let worker = self.clone();
+        std::thread::spawn(move || {
+            while worker.live.load(Ordering::SeqCst) == number {
+                std::thread::sleep(Duration::from_secs(1));
+                if worker.hup.swap(false, Ordering::SeqCst) {
+                    worker.reload();
+                    worker.send_capacity();
+                }
+            }
+        })
     }
 
     /// A heartbeat every 15 s while connection `number` is live.
@@ -362,7 +512,7 @@ impl Worker {
                 base_branch,
                 call,
             } => (id, self.git(number, ticket, &base_branch, call)),
-            Message::HeartbeatAck { .. } => return,
+            Message::HeartbeatAck { .. } | Message::Capacity { .. } => return,
             other => {
                 eprintln!("yard worker: unexpected message: {other:?}");
                 return;
@@ -397,6 +547,13 @@ impl Worker {
         let ticket = order.ticket.to_string();
         if key_ticket(key) != Some(ticket.as_str()) {
             return Err(failed(format!("key {key} is not of {ticket}")));
+        }
+        if let Some(from) = &order.resume
+            && key_ticket(from) != Some(ticket.as_str())
+        {
+            return Err(failed(format!(
+                "launch {key}: cannot resume {from}, of another ticket"
+            )));
         }
         let started = self.locked(&ticket, || {
             if self.live.load(Ordering::SeqCst) != number {
@@ -512,6 +669,7 @@ impl Worker {
             exit: exit.trim().to_string(),
             log: log.to_string(),
             tokens: result.tokens,
+            usage: result.usage,
             output: result.output,
             files,
         }))
@@ -655,8 +813,21 @@ impl Worker {
                 GitCall::ReproducesMerge { worktree, commit } => json(serde_json::to_value(
                     git.reproduces_merge(&worktree, &commit)?,
                 )),
+                GitCall::MergeTree {
+                    worktree,
+                    ours,
+                    theirs,
+                } => json(serde_json::to_value(
+                    git.merge_tree(&worktree, &ours, &theirs)?,
+                )),
+                GitCall::Resolution { worktree, commit } => {
+                    json(serde_json::to_value(git.resolution(&worktree, &commit)?))
+                }
                 GitCall::ChangedPaths { worktree } => {
                     json(serde_json::to_value(git.changed_paths(&worktree)?))
+                }
+                GitCall::DiffStat { worktree } => {
+                    json(serde_json::to_value(git.diff_stat(&worktree)?))
                 }
                 GitCall::AheadOfMain { worktree } => {
                     json(serde_json::to_value(git.ahead_of_main(&worktree)?))
@@ -763,8 +934,45 @@ struct Args {
 /// `args` starts with `worker`.
 pub fn cli(args: impl IntoIterator<Item = std::ffi::OsString>) -> Result<(), WorkerError> {
     let args = <Args as clap::Parser>::parse_from(args);
-    let worker = Arc::new(Worker::new(WorkerConfig::load(&args.config)?)?);
-    worker.run()
+    let version = std::process::Command::new("git")
+        .arg("--version")
+        .output()
+        .map_err(|e| WorkerError::Git(format!("git --version: {e}")))?;
+    git_new_enough(&String::from_utf8_lossy(&version.stdout)).map_err(WorkerError::Git)?;
+    let mut worker = Worker::new(WorkerConfig::load(&args.config)?)?;
+    worker.path = Some(args.config);
+    let _ = HUP.set(worker.hup.clone());
+    // SAFETY: the handler only stores to an atomic.
+    unsafe { libc::signal(libc::SIGHUP, on_hup as *const () as libc::sighandler_t) };
+    Arc::new(worker).run()?;
+    // yardd sent `restart`: the same binary with the same argv, which
+    // carries nothing yardd sent. Jobs run in their own sessions and outlive
+    // this process (worker.md, section 5).
+    use std::os::unix::process::CommandExt;
+    let mut argv = std::env::args_os();
+    let program = argv.next().unwrap_or_default();
+    Err(WorkerError::Restart(
+        std::process::Command::new(program).args(argv).exec(),
+    ))
+}
+
+/// The oldest git a worker runs on: `git merge-tree --write-tree` reads
+/// `merge.*` config from 2.40 on, so its merge is the one `git merge` makes.
+pub const GIT_MIN: (u32, u32) = (2, 40);
+
+/// Whether `version`, the output of `git --version`, is [`GIT_MIN`] or later.
+pub fn git_new_enough(version: &str) -> Result<(), String> {
+    let number = version.split_whitespace().nth(2).unwrap_or_default();
+    let mut parts = number.split('.').map(|part| part.parse::<u32>().ok());
+    match (parts.next().flatten(), parts.next().flatten()) {
+        (Some(major), Some(minor)) if (major, minor) >= GIT_MIN => Ok(()),
+        _ => Err(format!(
+            "a worker needs git {}.{} or later; found {:?}",
+            GIT_MIN.0,
+            GIT_MIN.1,
+            version.trim()
+        )),
+    }
 }
 
 #[cfg(test)]

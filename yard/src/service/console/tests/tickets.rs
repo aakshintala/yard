@@ -90,6 +90,8 @@ fn to_ci(world: &World, id: TicketId, pr: i64) {
             Event::QuestionsAsked {
                 job: JobId(1),
                 questions: Vec::new(),
+                description: Default::default(),
+                warning: None,
             },
             Event::Built {
                 job: JobId(2),
@@ -152,6 +154,164 @@ fn pairs(list: &[(&str, &str)]) -> Vec<(String, String)> {
         .collect()
 }
 
+/// The review counts findings across rounds, and stays once a new head
+/// clears the review the conductor judges by.
+#[test]
+fn a_review_counts_its_findings_across_fix_rounds_and_survives_a_new_head() {
+    use crate::store::Cause;
+
+    let world = world("review-counts", Duration::from_secs(5));
+    let id = ticket_n(&world, 1, "example/yard", "Reviewed", "Why.\n", Some(1));
+    to_ci(&world, id, 7);
+    let run = world.store.start_run(id, "box").unwrap();
+    let job = world.store.new_job(run, id, JobKind::Review).unwrap();
+    let held = crate::store::Held {
+        ticket: id,
+        holder: &holder("box"),
+        lease: LEASE,
+    };
+    let findings = ["one", "two", "three"].map(|text| (text.to_string(), Cause::Implementation));
+    let (review, ids) = world
+        .store
+        .record_review(
+            held,
+            ReviewKind::Code,
+            &sha("a"),
+            job.id,
+            &findings,
+            |review, ids| {
+                Event::Reviewed {
+                    job: job.id,
+                    review,
+                    commit: sha("a"),
+                    findings: ids.to_vec(),
+                    kind: ReviewKind::Code,
+                    causes: Vec::new(),
+                }
+                .to_row()
+            },
+        )
+        .unwrap();
+    assert_eq!(review, ReviewId(1));
+    let one = json_of(&world, &format!("/api/tickets/{id}"));
+    assert_eq!(one["review"]["round"], 1);
+    assert_eq!(one["review"]["findings_open"], 3);
+    assert_eq!(one["review"]["findings_closed"], 0);
+
+    // A fix round settles two of them.
+    let fixed = Event::Fixed {
+        job: job.id,
+        commit: sha("b"),
+        round: 1,
+        report: None,
+        findings: ids[..2].to_vec(),
+        unclaimed: Vec::new(),
+    };
+    let (name, payload) = fixed.to_row().unwrap();
+    world
+        .store
+        .settle_findings(id, &ids[..2], &name, &payload)
+        .unwrap();
+    let one = json_of(&world, &format!("/api/tickets/{id}"));
+    assert_eq!(one["review"]["round"], 2);
+    assert_eq!(one["review"]["findings_open"], 1);
+    assert_eq!(one["review"]["findings_closed"], 2);
+
+    // A commit made by hand: the conductor clears its reviewed facts until
+    // the new head is reviewed, and the page still shows the review.
+    append(&world, id, &[Event::WorktreeMoved { commit: sha("c") }]);
+    let one = json_of(&world, &format!("/api/tickets/{id}"));
+    assert_eq!(one["review"]["findings_open"], 1);
+    assert_eq!(one["review"]["findings_closed"], 2);
+}
+
+/// A model on a `diagnose` entry with no `display` and on the `review`
+/// entry with one: the page names the reviewer by the review entry's.
+#[test]
+fn a_reviewer_is_named_by_its_review_entry_whatever_an_earlier_entry_says() {
+    let text = crate::config::testing::text("yard.db")
+        .replace(
+            "diagnose = { model = \"model-a\", effort = \"high\", family = \"family-a\" }",
+            "diagnose = { model = \"model-b\", family = \"family-b\" }",
+        )
+        .replace(
+            "[models.review.normal]\nmodel = \"model-b\"\n",
+            "[models.review.normal]\nmodel = \"model-b\"\ndisplay = \"Reviewer B\"\n",
+        );
+    assert!(text.contains("Reviewer B"));
+    let world = world_from("review-display", Duration::from_secs(5), None, None, &text);
+    let id = ticket_n(&world, 1, "example/yard", "Reviewed", "Why.\n", Some(1));
+    to_ci(&world, id, 7);
+    let run = world.store.start_run(id, "box").unwrap();
+    let job = world.store.new_job(run, id, JobKind::Review).unwrap();
+    world
+        .store
+        .set_job_model(
+            job.id,
+            &crate::ports::job_runner::JobModel::of("model-b", "family-b"),
+            crate::types::Tier::Normal,
+        )
+        .unwrap();
+    append(
+        &world,
+        id,
+        &[Event::Reviewed {
+            job: job.id,
+            review: ReviewId(1),
+            commit: sha("a"),
+            findings: Vec::new(),
+            kind: ReviewKind::Code,
+            causes: Vec::new(),
+        }],
+    );
+    let one = json_of(&world, &format!("/api/tickets/{id}"));
+    assert_eq!(one["review"]["reviewers"], json!(["Reviewer B"]));
+}
+
+/// An entry on another tier with a display does not name a job that ran
+/// under a tier whose entry has none: the page shows the recorded model id.
+#[test]
+fn a_reviewer_takes_no_display_from_another_tiers_entry() {
+    let text = crate::config::testing::text("yard.db").replace(
+        "[models.review.deep]\nmodel = \"model-b\"\n",
+        "[models.review.deep]\nmodel = \"model-b\"\ndisplay = \"Deep Reviewer\"\n",
+    );
+    assert!(text.contains("Deep Reviewer"));
+    let world = world_from(
+        "review-tier-display",
+        Duration::from_secs(5),
+        None,
+        None,
+        &text,
+    );
+    let id = ticket_n(&world, 1, "example/yard", "Reviewed", "Why.\n", Some(1));
+    to_ci(&world, id, 7);
+    let run = world.store.start_run(id, "box").unwrap();
+    let job = world.store.new_job(run, id, JobKind::Review).unwrap();
+    world
+        .store
+        .set_job_model(
+            job.id,
+            &crate::ports::job_runner::JobModel::of("model-b", "family-b"),
+            crate::types::Tier::Normal,
+        )
+        .unwrap();
+    append(
+        &world,
+        id,
+        &[Event::Reviewed {
+            job: job.id,
+            review: ReviewId(1),
+            commit: sha("a"),
+            findings: Vec::new(),
+            kind: ReviewKind::Code,
+            causes: Vec::new(),
+        }],
+    );
+    let one = json_of(&world, &format!("/api/tickets/{id}"));
+    assert_eq!(one["review"]["reviewers"], json!(["model-b"]));
+}
+
 #[test]
 fn ticket_reads_give_each_group_with_the_fixtures_fields() {
     let world = world("tickets", Duration::from_secs(5));
@@ -160,12 +320,13 @@ fn ticket_reads_give_each_group_with_the_fixtures_fields() {
 
     // The tickets, numbered as the fixtures'.
     let done = ticket_n(&world, 39, "example/yard", "Base-commit check", body, None);
+    let parts = "## Problem\n\nThe notice stays up.\n\n## After this\n\nThe notice fades.\n\n";
     let flight = ticket_n(
         &world,
         41,
         "example/fiber",
         "Fade the notice",
-        body,
+        &format!("{parts}{}", body.trim_start_matches("Why.\n\n")),
         Some(5277),
     );
     let parked = ticket_n(&world, 49, "example/fiber", "Renamed panes", "", Some(5290));
@@ -189,7 +350,11 @@ fn ticket_reads_give_each_group_with_the_fixtures_fields() {
     let job = world.store.new_job(run, done, JobKind::Review).unwrap();
     world
         .store
-        .set_job_model(job.id, "a-model", "codex")
+        .set_job_model(
+            job.id,
+            &crate::ports::job_runner::JobModel::of("a-model", "codex"),
+            crate::types::Tier::Normal,
+        )
         .unwrap();
     at(&world, 1_796_205_300_000);
     append(
@@ -233,6 +398,8 @@ fn ticket_reads_give_each_group_with_the_fixtures_fields() {
             Event::QuestionsAsked {
                 job: JobId(4),
                 questions: vec!["what a renamed tab shows".to_string()],
+                description: Default::default(),
+                warning: None,
             },
             Event::Parked(ParkReport {
                 step: Step::Questions,
@@ -348,8 +515,13 @@ fn ticket_reads_give_each_group_with_the_fixtures_fields() {
             "kind": "team",
             "decided_by": "surveyor",
             "ratified_by": "flywheel",
+            "at": 1_796_216_280_000_i64,
+            "replaced_by": null,
         }])
     );
+    assert_eq!(one["problem"], "The notice stays up.");
+    assert_eq!(one["after"], "The notice fades.");
+    assert_eq!(one["review"], Value::Null);
 
     let one = json_of(&world, &format!("/api/tickets/{parked}"));
     rebuilt("tickets/t-49.json", &one);
@@ -365,10 +537,26 @@ fn ticket_reads_give_each_group_with_the_fixtures_fields() {
     assert_eq!(one["park"]["seen"], "no doc settles it");
     assert_eq!(one["question"], question);
     assert_eq!(one["done_when"], json!([]));
+    assert_eq!(
+        (&one["problem"], &one["after"]),
+        (&Value::Null, &Value::Null)
+    );
 
     let one = json_of(&world, &format!("/api/tickets/{done}"));
     rebuilt("tickets/t-39.json", &one);
-    assert_eq!(one["review"], "normal review, codex");
+    assert_eq!(
+        one["review"],
+        json!({
+            "tier": "standard",
+            "tier_words": "standard",
+            "reviewers": ["a-model"],
+            "round": 1,
+            "findings_open": 0,
+            "findings_closed": 0,
+        })
+    );
+    assert_eq!(one["problem"], Value::Null);
+    assert_eq!(one["intro"], "Why.");
     assert_eq!(one["issue"], Value::Null);
     assert_eq!(
         one["steps"].as_array().unwrap().last().unwrap()["text"],

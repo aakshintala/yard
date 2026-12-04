@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
-use serde_json::json;
+use serde_json::{Value, json};
 
 use super::actor::{self, Caller, Presented};
 use super::authz::{self, Facts};
@@ -23,13 +23,15 @@ use super::owner::owner_command;
 use super::tokens::token_command;
 use super::{Lanes, Shared, holder};
 use crate::cli::{
-    CliError, Command, CommitmentCommand, JobCommand, LessonCommand, Output, Pace, SessionCommand,
-    TicketCommand, adopted, execute_store_guarded, named, outcome, set_by, stop_jobs, wait_output,
+    CliError, Command, CommitmentCommand, DecisionCommand, JobCommand, LessonCommand, Output, Pace,
+    ParkCommand, SessionCommand, TicketCommand, TopicCommand, WorkCommand, adopted,
+    execute_store_guarded, named, outcome, set_by, stop_jobs, wait_output,
 };
 use crate::conductor::ParkReason;
 use crate::config::{Config, Enforce};
-use crate::dispatcher::{admit, parked, pass};
+use crate::dispatcher::{self, admit, held_and_running, lanes_in_use, parked, pass};
 use crate::ports::clock::Clock;
+use crate::ports::github::live::{GhToken, TokenCache};
 use crate::store::{Store, StoreError};
 use crate::types::TicketId;
 
@@ -78,6 +80,12 @@ pub struct Server {
     pub clock: Arc<dyn Clock>,
     pub lanes: Arc<dyn Lanes>,
     pub shared: Arc<Shared>,
+    /// How long a client has to send its whole request: [`REQUEST_TIMEOUT`]
+    /// outside tests.
+    pub request_timeout: Duration,
+    /// How long a peer has to read the whole answer: [`RESPONSE_TIMEOUT`]
+    /// outside tests.
+    pub response_timeout: Duration,
 }
 
 impl Server {
@@ -116,7 +124,7 @@ impl Server {
     fn connection(&self, stream: UnixStream) {
         let deadline = Deadline {
             stream: &stream,
-            until: Some(Instant::now() + REQUEST_TIMEOUT),
+            until: Some(Instant::now() + self.request_timeout),
         };
         let read = read_line_max(&mut BufReader::new(deadline), MAX_REQUEST);
         let response = match read {
@@ -134,7 +142,7 @@ impl Server {
         };
         let mut answer = serde_json::to_vec(&response).unwrap_or_default();
         answer.push(b'\n');
-        let _ = write_by(&stream, &answer, Instant::now() + RESPONSE_TIMEOUT);
+        let _ = write_by(&stream, &answer, Instant::now() + self.response_timeout);
     }
 
     /// Run one command, as a peer on yardd's own uid, and say how it went.
@@ -152,10 +160,27 @@ impl Server {
     fn respond(&self, request: &Request, peer: u32, gone: &mut dyn FnMut() -> bool) -> Response {
         let result = self.caller(request, peer).and_then(|caller| {
             refuse_reserved(&request.command)?;
-            self.admit(&request.command, &caller)?;
+            if let Err(refusal) = self.admit(&request.command, &caller) {
+                // `gh-token` writes a row for every request, admission's
+                // refusals included.
+                if let Command::GhToken { repo } = &request.command {
+                    let _ = record_gh_token(&self.config, &caller.actor, repo, "refused");
+                }
+                return Err(refusal);
+            }
             // The record names the actor, never a name the caller typed.
             let mut request = request.clone();
-            set_by(&mut request.command, &caller.actor.name(), false);
+            // A ticket's filer is who filed it: another actor's typed name
+            // would send the missing-part note and the count to the wrong
+            // role, so only admin, which may name a role, keeps its own.
+            let files = matches!(
+                request.command,
+                Command::Ticket {
+                    command: TicketCommand::New(_)
+                }
+            );
+            let typed = files && matches!(caller.actor, super::actor::Actor::Admin);
+            set_by(&mut request.command, &caller.actor.name(), files && !typed);
             if let Command::Claim { holder, .. } = &mut request.command
                 && holder.is_none()
             {
@@ -177,15 +202,24 @@ impl Server {
                 let looked_up = Store::open_configured(&self.config, self.clock.clone())
                     .map_err(CliError::from)
                     .and_then(|store| {
-                        Ok(actor::resolve(&store, Some(token), peer, actor::own_uid())?)
+                        Ok(actor::resolve(
+                            &store,
+                            &self.config,
+                            Some(token),
+                            peer,
+                            actor::own_uid(),
+                        )?)
                     });
                 match looked_up {
                     Ok(caller) => caller,
                     // Opening the store takes the write lock. Under `off` and
                     // `warn` a busy store must not stop a command that does
-                    // not need it, so run it as it would run with no token.
+                    // not need it, so run it as it would run with no token. A
+                    // role token is the exception: the store says whether its
+                    // role has left the config, so it is not run unchecked.
                     Err(error)
                         if !matches!(request.command, Command::Token { .. })
+                            && !token.starts_with("yard_role_")
                             && self.config.identity.enforce != Enforce::On =>
                     {
                         eprintln!("yardd: the token was not checked: {error}");
@@ -198,7 +232,7 @@ impl Server {
         let name = caller.actor.name();
         let word = command_word(&request.command);
         eprintln!("yardd: {word} from {name}");
-        if caller.token == Presented::Bad {
+        if caller.token.is_rejected() {
             eprintln!("yardd: {word} from {name} carried a token that is not valid");
         }
         Ok(caller)
@@ -214,11 +248,20 @@ impl Server {
         let word = command_word(command);
         // A token that is missing from the store, expired, revoked or bound
         // to another uid: one answer, with no detail about which.
-        if caller.token == Presented::Bad && (on || authz::always_applied(command)) {
+        if caller.token == Presented::Retired
+            || (caller.token == Presented::Bad && (on || authz::always_applied(command)))
+        {
             return Err(CliError::Service("unauthorized".to_string()));
         }
+        // A lane sets no priority, whatever `--by` it types, under every
+        // `enforce` value.
+        if name.starts_with("lane:") && authz::sets_priority(command) {
+            return Err(CliError::Service(format!(
+                "{name} may not set a ticket's priority"
+            )));
+        }
         let refusals = [
-            authz::authorize(&caller.actor, command, &StoreFacts(self)).err(),
+            authz::authorize(&caller.actor, command, &StoreFacts(self), &self.config).err(),
             claimed_name(command)
                 .filter(|claimed| *claimed != name)
                 .map(|claimed| {
@@ -251,38 +294,51 @@ impl Server {
         match &request.command {
             Command::Token { command } => {
                 let store = Store::open_configured(&self.config, self.clock.clone())?;
-                token_command(command, caller, &store, &self.config.identity)
+                token_command(command, caller, &store, &self.config)
             }
             Command::Owner { command } => {
                 let store = Store::open_configured(&self.config, self.clock.clone())?;
                 owner_command(command, caller, &store)
+            }
+            Command::GhToken { repo } => {
+                gh_token(&self.config, &caller.actor, repo, &self.shared.tokens)
             }
             Command::Run {
                 ticket,
                 host: asked,
                 holder: as_holder,
             } => {
-                if asked.as_ref().is_some_and(|asked| asked != host) {
-                    return Err(CliError::Service(format!(
-                        "yardd runs passes on {host}; run on another host with --direct"
-                    )));
-                }
-                if as_holder
-                    .as_ref()
-                    .is_some_and(|as_holder| *as_holder != holder(host))
+                if let Some(asked) = asked
+                    && !self.config.hosts.contains_key(asked)
                 {
                     return Err(CliError::Service(format!(
-                        "yardd runs passes as {}; use another holder with --direct",
-                        holder(host)
+                        "host {asked} is not in yardd's [hosts]"
                     )));
                 }
                 let store = Store::open_configured(&self.config, self.clock.clone())?;
+                // The host `admit` runs it on: the one asked for, else the
+                // one it is placed on, else `[service] host`.
+                let on = match asked {
+                    Some(asked) => asked.clone(),
+                    None => dispatcher::pinned(&store.events(*ticket)?, &self.config)
+                        .unwrap_or_else(|| host.clone()),
+                };
+                if as_holder
+                    .as_ref()
+                    .is_some_and(|as_holder| *as_holder != holder(&on))
+                {
+                    return Err(CliError::Service(format!(
+                        "yardd runs passes on {on} as {}; use another holder with --direct",
+                        holder(&on)
+                    )));
+                }
                 admit(
                     &store,
                     &self.config,
                     &*self.lanes,
                     &self.shared,
                     *ticket,
+                    asked.as_deref(),
                     &mut Default::default(),
                 )?
                 .map_err(|reason| CliError::Service(format!("{ticket} not run: {reason}")))?;
@@ -299,12 +355,33 @@ impl Server {
             Command::Adopt { ticket, by, note } => {
                 adopted(&self.lanes.adopt(*ticket, named(by)?, note)?)
             }
-            Command::Pause => {
-                self.shared.lock().paused = true;
+            Command::Pause { reason, by } => {
+                let reason = super::pause_reason(reason.as_deref()).map_err(CliError::Usage)?;
+                let actor = by.clone().unwrap_or_else(|| "admin".to_string());
+                // The lock is held from the check to the change, as the
+                // console's button holds it: a pause that changes nothing
+                // writes no post.
+                let mut state = self.shared.lock();
+                let same = state.paused
+                    && state.pause_reason == reason
+                    && state.paused_by.as_deref() == Some(actor.as_str());
+                if !same {
+                    let store = Store::open_configured(&self.config, self.clock.clone())?
+                        .with_held_tokens(self.shared.tokens.clone());
+                    store.action_post(&actor, None, &super::pause_line(reason.as_deref()))?;
+                }
+                state.paused = true;
+                state.pause_reason = reason;
+                state.paused_by = Some(actor);
+                drop(state);
                 self.status()
             }
             Command::Resume => {
-                self.shared.lock().paused = false;
+                let mut state = self.shared.lock();
+                state.paused = false;
+                state.pause_reason = None;
+                state.paused_by = None;
+                drop(state);
                 self.status()
             }
             Command::Status { role: None, .. } => self.status(),
@@ -330,13 +407,14 @@ impl Server {
                 wait_output(&store, &pace, for_name, *after, *timeout, gone)
             }
             command => {
-                let store = Store::open_configured(&self.config, self.clock.clone())?;
+                let store = Store::open_configured(&self.config, self.clock.clone())?
+                    .with_held_tokens(self.shared.tokens.clone());
                 // The table's answer can depend on the ticket's record and
                 // claim. The write asks again inside its own transaction, so
                 // a record that changed since `admit` refuses it.
                 let enforced = self.config.identity.enforce == Enforce::On;
                 let guard = || match enforced {
-                    true => authz::authorize(&caller.actor, command, &store)
+                    true => authz::authorize(&caller.actor, command, &store, &self.config)
                         .map_err(|refusal| refusal.to_string()),
                     false => Ok(()),
                 };
@@ -347,39 +425,217 @@ impl Server {
     }
 
     fn status(&self) -> Result<Output, CliError> {
-        let store = Store::open_configured(&self.config, self.clock.clone())?;
-        let held = store.held_by(&holder(&self.config.service.host))?;
-        let parked = parked(&store, &held)?;
-        let state = self.shared.lock().clone();
-        let slots = &self.shared.slots;
-        let value = json!({
-            "host": self.config.service.host,
-            "paused": state.paused,
-            "red": state.red,
-            "running": state.running,
-            "parked": parked,
-            "builds": {"in_use": slots.in_use(), "cap": slots.cap()},
-        });
-        let mut text = match state.paused {
-            true => "launching: paused".to_string(),
-            false => "launching: on".to_string(),
-        };
-        let list = |items: Vec<String>| match items.is_empty() {
-            true => "none".to_string(),
-            false => items.join(", "),
-        };
-        text += &format!("\nred main: {}", list(state.red.into_iter().collect()));
-        let running = state.running.iter().map(ToString::to_string).collect();
-        text += &format!("\nrunning: {}", list(running));
-        let parked = parked.iter().map(ToString::to_string).collect();
-        text += &format!("\nparked: {}", list(parked));
-        text += &format!("\nbuilds: {} of {}", slots.in_use(), slots.cap());
+        let (value, text) = status(&self.config, &self.clock, &self.shared)?;
         Ok(Output {
             value,
             text,
             code: 0,
             raw: false,
         })
+    }
+}
+
+/// `yard gh-token`: a 1-hour token of the agents App for `repo` alone, with
+/// the permissions [`authz::gh_token_permissions`] gives `actor`. Its
+/// GitHub calls are logged with the actor, and the request itself writes one
+/// `github_calls` row with the actor, the repo and how it ended, refused or
+/// not. A token whose row cannot be written is withheld. The text is the
+/// bare token; the value is `{token, expires_at}`.
+pub fn gh_token(
+    config: &Config,
+    actor: &actor::Actor,
+    repo: &str,
+    tokens: &TokenCache,
+) -> Result<Output, CliError> {
+    let result = issue_gh_token(config, actor, repo, tokens);
+    let outcome = match &result {
+        Ok(_) => "granted",
+        Err((outcome, _)) => outcome,
+    };
+    record_gh_token(config, actor, repo, outcome)?;
+    let issued = result.map_err(|(_, error)| error)?;
+    Ok(Output {
+        value: serde_json::to_value(&issued)?,
+        text: issued.token,
+        code: 0,
+        raw: false,
+    })
+}
+
+/// The one `github_calls` row a `gh-token` request leaves.
+fn record_gh_token(
+    config: &Config,
+    actor: &actor::Actor,
+    repo: &str,
+    outcome: &str,
+) -> Result<(), CliError> {
+    let store = Store::open_configured(config, Arc::new(crate::ports::clock::SystemClock))?;
+    store.record_github_call(&crate::store::GithubCall {
+        app: "agents".to_string(),
+        method: "gh-token".to_string(),
+        route: repo.to_string(),
+        status: None,
+        remaining: None,
+        ticket: None,
+        actor: Some(actor.name()),
+        outcome: Some(outcome.to_string()),
+    })?;
+    Ok(())
+}
+
+/// The token [`gh_token`] hands out, or the outcome its row records and the
+/// error: `unconfigured`, `refused` or `github_error`.
+fn issue_gh_token(
+    config: &Config,
+    actor: &actor::Actor,
+    repo: &str,
+    tokens: &TokenCache,
+) -> Result<GhToken, (&'static str, CliError)> {
+    let name = actor.name();
+    let Some(served) = config.repos.get(repo) else {
+        let error = CliError::Service(format!("{repo} is not a repo yard serves"));
+        return Err(("unconfigured", error));
+    };
+    let permissions = authz::gh_token_permissions(actor).ok_or_else(|| {
+        let error = CliError::Service(format!("{name} may not get a GitHub token"));
+        ("refused", error)
+    })?;
+    let github_error = |error: CliError| ("github_error", error);
+    let github = crate::cli::live_github(config, &served.base_branch, tokens)
+        .map_err(|error| github_error(error.into()))?
+        .with_actor(name);
+    github
+        .scoped_token(repo, &permissions)
+        .map_err(|error| github_error(CliError::Service(error.to_string())))
+}
+
+/// The `yard status` payload and its text: launching, red mains, running
+/// tickets, `parked` (the ids this host holds that are stopped), `parks`
+/// (every parked ticket with its reason, taker and since when) and builds.
+/// `GET /api/status` returns the same payload.
+pub fn status(
+    config: &Config,
+    clock: &Arc<dyn Clock>,
+    shared: &Shared,
+) -> Result<(Value, String), StoreError> {
+    let store = Store::open_configured(config, clock.clone())?;
+    let mut held = Vec::new();
+    for name in config.hosts.keys() {
+        held.extend(store.held_by(&holder(name))?);
+    }
+    let parked = parked(&store, &held)?;
+    let parks = store.parks()?;
+    let (here, running) = held_and_running(&store, config, shared, &config.service.host)?;
+    let lanes = lanes_in_use(&store, &here, &running, None)?;
+    let lane_cap = dispatcher::caps(&store, config, shared, &config.service.host)?.lanes;
+    let state = shared.lock().clone();
+    let slots = shared.slots(&config.service.host);
+    let mut hosts = Vec::new();
+    let mut host_lines = Vec::new();
+    for name in config.host_order() {
+        let caps = dispatcher::caps(&store, config, shared, name)?;
+        let host_slots = shared.slots(name);
+        let (held_here, running_here) = held_and_running(&store, config, shared, name)?;
+        let in_use = lanes_in_use(&store, &held_here, &running_here, None)?
+            .taking
+            .len();
+        let in_process = !config.remote(name);
+        let connected = dispatcher::connected(config, shared, name);
+        let down_since = shared.workers.down_since(name);
+        hosts.push(json!({
+            "name": name,
+            "connected": connected,
+            "in_process": in_process,
+            "down_since": down_since,
+            "lanes": {"in_use": in_use, "cap": caps.lanes},
+            "builds": {"in_use": host_slots.in_use(), "cap": caps.builds},
+        }));
+        let standing = match (connected, down_since) {
+            (true, _) => "connected".to_string(),
+            (false, Some(at)) => format!("down since {at} (ms since the epoch)"),
+            (false, None) => "never connected".to_string(),
+        };
+        host_lines.push(format!(
+            "\nhost {name}: {standing}; lanes {in_use} of {}; builds {} of {}",
+            caps.lanes,
+            host_slots.in_use(),
+            caps.builds
+        ));
+    }
+    let unplaced: Vec<_> = state
+        .unplaced
+        .iter()
+        .map(|(ticket, (repo, why))| json!({"ticket": ticket, "repo": repo, "why": why}))
+        .collect();
+    let costless = store.jobs_without_cost()?;
+    let at_zero = store.jobs_at_zero()?;
+    let value = json!({
+        "host": config.service.host,
+        "paused": state.paused,
+        "pause_reason": state.pause_reason,
+        "red": state.red,
+        "running": state.running,
+        "parked": parked,
+        "parks": parks.iter().map(|park| json!({
+            "ticket": park.ticket,
+            "reason": park.reason,
+            "taker": park.taker,
+            "since": park.since,
+        })).collect::<Vec<_>>(),
+        "lanes": {"in_use": lanes.taking.len(), "cap": lane_cap},
+        "builds": {"in_use": slots.in_use(), "cap": slots.cap()},
+        "hosts": hosts,
+        "unplaced": unplaced,
+        "keys": state.keys,
+        "jobs_without_cost": costless,
+        "jobs_at_zero": at_zero,
+    });
+    let mut text = match (state.paused, &state.pause_reason) {
+        (true, Some(reason)) => format!("launching: paused: {reason}"),
+        (true, None) => "launching: paused".to_string(),
+        (false, _) => "launching: on".to_string(),
+    };
+    let list = |items: Vec<String>| match items.is_empty() {
+        true => "none".to_string(),
+        false => items.join(", "),
+    };
+    text += &format!("\nred main: {}", list(state.red.into_iter().collect()));
+    let running = state.running.iter().map(ToString::to_string).collect();
+    text += &format!("\nrunning: {}", list(running));
+    let parked = parked.iter().map(ToString::to_string).collect();
+    text += &format!("\nparked: {}", list(parked));
+    text += &format!("\nlanes: {} of {lane_cap}", lanes.taking.len());
+    text += &format!("\nbuilds: {} of {}", slots.in_use(), slots.cap());
+    text += &host_lines.concat();
+    for (ticket, (repo, why)) in &state.unplaced {
+        text += &format!("\nunplaced: {ticket} ({repo}): {why}");
+    }
+    for (step, count) in &costless {
+        text += &format!("\njobs_without_cost: {step}\t{count}");
+    }
+    for (step, count) in &at_zero {
+        text += &format!("\njobs_at_zero: {step}\t{count}");
+    }
+    let now = store.now();
+    for park in &parks {
+        let minutes = (now.0 - park.since.0).max(0) / 60_000;
+        text += &format!(
+            "\npark: {}\t{}\t{}\t{}",
+            park.ticket,
+            park.reason,
+            park.taker,
+            age(minutes)
+        );
+    }
+    Ok((value, text))
+}
+
+/// An age in whole minutes, as `45m`, `3h 5m` or `2d 4h`.
+fn age(minutes: i64) -> String {
+    match minutes {
+        m if m < 60 => format!("{m}m"),
+        m if m < 24 * 60 => format!("{}h {}m", m / 60, m % 60),
+        m => format!("{}d {}h", m / (24 * 60), m / 60 % 24),
     }
 }
 
@@ -390,7 +646,27 @@ impl Server {
 /// on the board under. Elsewhere admin may still name itself. Runs on the
 /// request as sent, before yardd fills an absent `--by` with the actor.
 fn refuse_reserved(command: &Command) -> Result<(), CliError> {
-    let board = matches!(command, Command::Post { .. } | Command::Close { .. });
+    let board = matches!(
+        command,
+        Command::Post { .. } | Command::Close { .. } | Command::Work { .. } | Command::Topic { .. }
+    );
+    // A park's topic is closed by the store when the park ends, never by a
+    // caller who names yardd: that would leave the ticket stopped and
+    // unlisted.
+    if matches!(command, Command::Close { by, .. } if by == "yardd") {
+        return Err(CliError::Service(
+            "yardd takes no close from yardd on the socket; yardd closes its own topics".into(),
+        ));
+    }
+    // A ticket yardd filed is its own failure report and gets no note: like
+    // `owner`, `yardd` is reserved, and no caller files one as yardd under
+    // any `enforce` value. yardd files its own in the store, not here.
+    if matches!(command, Command::Ticket { command: TicketCommand::New(new) } if new.by.as_deref() == Some("yardd"))
+    {
+        return Err(CliError::Service(
+            "yardd takes no ticket filed by yardd on the socket; yardd is reserved and files its own".into(),
+        ));
+    }
     match claimed_name(command) {
         Some(name) if name == "owner" || (board && name == "admin") => {
             Err(CliError::Service(format!(
@@ -423,6 +699,7 @@ fn names_a_path(command: &Command) -> Option<&'static str> {
             | TicketCommand::Ready
             | TicketCommand::Close { .. }
             | TicketCommand::Tier { .. }
+            | TicketCommand::Priority { .. }
             | TicketCommand::Block { .. }
             | TicketCommand::Unblock { .. } => None,
         },
@@ -435,24 +712,31 @@ fn names_a_path(command: &Command) -> Option<&'static str> {
             .filter(|path| path.as_os_str() != "-")
             .map(|_| "note_file"),
         Command::Claim { .. }
+        | Command::Decision { .. }
         | Command::Settle { .. }
         | Command::Run { .. }
         | Command::Events { .. }
         | Command::Ack { .. }
         | Command::Adopt { .. }
-        | Command::Pause
+        | Command::Park { .. }
+        | Command::Pause { .. }
         | Command::Resume
         | Command::Status { .. }
         | Command::Read { .. }
         | Command::Close { .. }
         | Command::Wait { .. }
+        | Command::Work { .. }
+        | Command::Topic { .. }
         | Command::Token { .. }
         | Command::Owner { .. }
         | Command::Commitment { .. }
         | Command::Lesson { .. }
         | Command::Miss { .. }
         | Command::Session { .. }
-        | Command::Job { .. } => None,
+        | Command::Activation { .. }
+        | Command::Job { .. }
+        | Command::GhToken { .. }
+        | Command::Credential { .. } => None,
     }
 }
 
@@ -466,8 +750,8 @@ fn command_word(command: &Command) -> String {
 }
 
 /// The actor a command names by argument, when it names one: `--by` on
-/// `ack`, `unpark`, `adopt`, `answer`, `settle`, `close`, `ticket close` and
-/// `ticket tier`, `--from` on `post`, `--role` on `status`,
+/// `ack`, `unpark`, `adopt`, `answer`, `settle`, `pause`, `close`,
+/// `ticket close`, `ticket tier` and `ticket priority`, `--from` on `post`, `--role` on `status`,
 /// `commitment add` and `lesson add`, and `--by` on `miss` and
 /// `session record`. A `--holder` is not the caller's name: the table
 /// decides who may give one.
@@ -478,12 +762,31 @@ fn claimed_name(command: &Command) -> Option<&str> {
         | Command::Adopt { by, .. }
         | Command::Answer { by, .. }
         | Command::Settle { by, .. }
+        | Command::Decision {
+            command: DecisionCommand::Record { by, .. },
+        }
+        | Command::Pause { by, .. }
         | Command::Job {
             command: JobCommand::Stop { by, .. },
         }
         | Command::Ticket {
-            command: TicketCommand::Close { by, .. } | TicketCommand::Tier { by, .. },
+            command:
+                TicketCommand::Close { by, .. }
+                | TicketCommand::Tier { by, .. }
+                | TicketCommand::Priority { by, .. },
+        }
+        | Command::Park {
+            command: ParkCommand::Move { by, .. },
+        }
+        | Command::Work {
+            command: WorkCommand::Open { by, .. },
+        }
+        | Command::Topic {
+            command: TopicCommand::Place { by, .. },
         } => by.as_deref(),
+        Command::Ticket {
+            command: TicketCommand::New(new),
+        } => new.by.as_deref(),
         Command::Close { by: name, .. } | Command::Post { from: name, .. } => Some(name),
         Command::Status { role, .. } => role.as_deref(),
         Command::Commitment {
@@ -521,6 +824,10 @@ impl Facts for StoreFacts<'_> {
 
     fn merged(&self, ticket: TicketId) -> Result<bool, StoreError> {
         self.store()?.merged(ticket)
+    }
+
+    fn repo(&self, ticket: TicketId) -> Result<String, StoreError> {
+        Facts::repo(&self.store()?, ticket)
     }
 }
 
@@ -602,6 +909,180 @@ pub fn ask(socket: &Path, request: &Request) -> Result<Output, CliError> {
 mod tests {
     use super::*;
     use clap::Parser;
+
+    #[test]
+    fn gh_token_answers_a_scoped_token_and_logs_its_calls_with_the_actor() {
+        use crate::ports::github::live::stub::{Stub, reply};
+        use crate::ports::github::live::tests::key_file;
+        let stub = Stub::start(vec![
+            reply(
+                "GET /repos/example/widgets/installation",
+                200,
+                r#"{"id": 42, "app_slug": "agents"}"#,
+            ),
+            reply(
+                "POST /app/installations/42/access_tokens",
+                201,
+                r#"{"token": "ghs_1", "expires_at": "2026-12-01T13:00:00Z"}"#,
+            ),
+        ]);
+        let dir = std::env::temp_dir().join(format!("yard-gh-token-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let key = key_file("server-gh-token");
+        let text = crate::config::testing::text("yard.db")
+            .replacen(
+                "api = \"https://api.github.com\"",
+                &format!("api = {:?}", stub.url),
+                1,
+            )
+            .replacen("\"keys/agents.pem\"", &format!("{key:?}"), 1);
+        let config = Config::parse(&text, &dir).unwrap();
+        let lane = actor::Actor::Identity("lane:t-1".to_string());
+
+        let tokens = TokenCache::default();
+        let output = gh_token(&config, &lane, "example/widgets", &tokens).unwrap();
+
+        assert_eq!(output.text, "ghs_1");
+        // The conductor's adapter shares the cache, so its redactor sees the
+        // issued token and no job can put it in a PR body.
+        let conductor = crate::cli::live_github(&config, "main", &tokens).unwrap();
+        assert_eq!(
+            crate::ports::github::GitHub::held_tokens(&conductor),
+            ["ghs_1"]
+        );
+        assert_eq!(
+            output.value,
+            json!({ "token": "ghs_1", "expires_at": "2026-12-01T13:00:00Z" })
+        );
+        let sent: serde_json::Value = serde_json::from_str(&stub.sent()[1].body).unwrap();
+        assert_eq!(sent["permissions"], json!({ "contents": "read" }));
+        assert_eq!(sent["repositories"], json!(["widgets"]));
+        let store =
+            Store::open_configured(&config, Arc::new(crate::ports::clock::SystemClock)).unwrap();
+        let calls = store.github_calls(crate::types::Timestamp(0)).unwrap();
+        assert_eq!(calls.len(), 3);
+        assert!(
+            calls
+                .iter()
+                .all(|(_, call)| call.actor.as_deref() == Some("lane:t-1"))
+        );
+        assert_eq!(calls[2].1.outcome.as_deref(), Some("granted"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_token_gh_token_issued_is_redacted_from_a_pr_body_the_conductor_sends() {
+        use crate::ports::github::GitHub;
+        use crate::ports::github::live::stub::{Stub, reply};
+        use crate::ports::github::live::tests::key_file;
+        use crate::ports::github::redact::{Redacting, Redactor};
+        const SCOPED: &str = "ghs_scopedTokenForTheLane0123456789";
+        // The first token is the scoped one; the conductor's own is another.
+        let minted = AtomicUsize::new(0);
+        let stub = Stub::serve(move |line| match line {
+            "GET /repos/example/widgets/installation" => {
+                reply("", 200, r#"{"id": 42, "app_slug": "agents"}"#)
+            }
+            "POST /app/installations/42/access_tokens" => {
+                let token = match minted.fetch_add(1, Ordering::SeqCst) {
+                    0 => SCOPED,
+                    _ => "ghs_theConductorsOwnToken0123456789",
+                };
+                let body = json!({"token": token, "expires_at": "2099-01-01T00:00:00Z"});
+                reply("", 201, &body.to_string())
+            }
+            _ => reply("", 200, "{}"),
+        });
+        let dir = std::env::temp_dir().join(format!("yard-gh-redact-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let key = key_file("server-gh-redact");
+        let text = crate::config::testing::text("yard.db")
+            .replacen(
+                "api = \"https://api.github.com\"",
+                &format!("api = {:?}", stub.url),
+                1,
+            )
+            .replacen("\"keys/agents.pem\"", &format!("{key:?}"), 1);
+        let config = Config::parse(&text, &dir).unwrap();
+        let lane = actor::Actor::Identity("lane:t-1".to_string());
+        // yardd's one cache: `gh-token` and every conductor pass share it.
+        let tokens = Shared::new(1).tokens.clone();
+
+        let output = gh_token(&config, &lane, "example/widgets", &tokens).unwrap();
+        assert_eq!(output.text, SCOPED);
+
+        // A pass's adapter, wrapped in the redactor `run_pass` builds.
+        let conductor = crate::cli::live_github(&config, "main", &tokens).unwrap();
+        let redactor = Redactor::from_config(&config, Box::new(|_| false));
+        let github = Redacting {
+            github: &conductor,
+            redactor: &redactor,
+        };
+        github
+            .set_pr_body(
+                "example/widgets",
+                crate::types::PrNumber(7),
+                &format!("the job used {SCOPED} to push"),
+            )
+            .unwrap();
+
+        let sent = stub.sent();
+        let patch = sent
+            .iter()
+            .find(|sent| sent.line == "PATCH /repos/example/widgets/pulls/7")
+            .unwrap();
+        let body: Value = serde_json::from_str(&patch.body).unwrap();
+        assert_eq!(body["body"], "the job used [redacted] to push");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_refused_or_unconfigured_gh_token_request_still_leaves_a_row() {
+        let dir = std::env::temp_dir().join(format!("yard-gh-refused-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let text = crate::config::testing::text("yard.db");
+        let config = Config::parse(&text, &dir).unwrap();
+        let surveyor = actor::Actor::Identity("surveyor".to_string());
+        let lane = actor::Actor::Identity("lane:t-1".to_string());
+
+        assert!(
+            gh_token(
+                &config,
+                &surveyor,
+                "example/widgets",
+                &TokenCache::default()
+            )
+            .is_err()
+        );
+        assert!(gh_token(&config, &lane, "example/unknown", &TokenCache::default()).is_err());
+
+        let store =
+            Store::open_configured(&config, Arc::new(crate::ports::clock::SystemClock)).unwrap();
+        let rows: Vec<_> = store
+            .github_calls(crate::types::Timestamp(0))
+            .unwrap()
+            .into_iter()
+            .map(|(_, call)| (call.actor, call.route, call.outcome))
+            .collect();
+        let row = |actor: &str, repo: &str, outcome: &str| {
+            (
+                Some(actor.to_string()),
+                repo.to_string(),
+                Some(outcome.to_string()),
+            )
+        };
+        assert_eq!(
+            rows,
+            [
+                row("surveyor", "example/widgets", "refused"),
+                row("lane:t-1", "example/unknown", "unconfigured"),
+            ]
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn a_post_names_its_sender_so_warn_logs_a_mismatch() {

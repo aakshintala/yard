@@ -226,9 +226,42 @@ pub fn format_at(at: Timestamp) -> String {
     )
 }
 
+/// `at` as `YYYYMMDDTHHMMSSZ`, UTC: a timestamp for a file name, which
+/// sorts by time.
+pub(super) fn file_stamp(at: Timestamp) -> String {
+    let days = at.0.div_euclid(DAY_MS);
+    let seconds = at.0.rem_euclid(DAY_MS) / 1_000;
+    let (year, month, day) = civil_from_days(days);
+    format!(
+        "{year:04}{month:02}{day:02}T{:02}{:02}{:02}Z",
+        seconds / 3_600,
+        seconds / 60 % 60,
+        seconds % 60
+    )
+}
+
+/// The time a [`file_stamp`] names, or `None` for text that is not one.
+pub(super) fn parse_file_stamp(text: &str) -> Option<Timestamp> {
+    let bytes = text.as_bytes();
+    let shape = bytes.len() == 16
+        && bytes[8] == b'T'
+        && bytes[15] == b'Z'
+        && bytes[..8]
+            .iter()
+            .chain(&bytes[9..15])
+            .all(u8::is_ascii_digit);
+    if !shape {
+        return None;
+    }
+    let field = |from: usize, to: usize| text[from..to].parse::<i64>().ok();
+    let days = days_from_civil(field(0, 4)?, field(4, 6)?, field(6, 8)?);
+    let seconds = field(9, 11)? * 3_600 + field(11, 13)? * 60 + field(13, 15)?;
+    Some(Timestamp(days * DAY_MS + seconds * 1_000))
+}
+
 /// Days since 1970-01-01 of a proleptic Gregorian date (H. Hinnant's
 /// algorithm).
-fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
+pub(super) fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
     let year = if month <= 2 { year - 1 } else { year };
     let era = year.div_euclid(400);
     let yoe = year - era * 400;
@@ -238,7 +271,7 @@ fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
 }
 
 /// The date `days` after 1970-01-01, the inverse of [`days_from_civil`].
-fn civil_from_days(days: i64) -> (i64, i64, i64) {
+pub(super) fn civil_from_days(days: i64) -> (i64, i64, i64) {
     let z = days + 719_468;
     let era = z.div_euclid(146_097);
     let doe = z - era * 146_097;
@@ -316,6 +349,21 @@ fn check_text(text: &str) -> Result<(), StoreError> {
     Ok(())
 }
 
+/// An age in words, as the console prints one: "1 minute", "2 hours",
+/// "3 days", in the largest whole unit.
+pub fn age_words(ms: i64) -> String {
+    let minutes = (ms / 60_000).max(1);
+    let (n, unit) = match minutes {
+        m if m < 60 => (m, "minute"),
+        m if m < 24 * 60 => (m / 60, "hour"),
+        m => (m / (24 * 60), "day"),
+    };
+    match n {
+        1 => format!("1 {unit}"),
+        n => format!("{n} {unit}s"),
+    }
+}
+
 impl Store {
     /// Add an open commitment for `role`: when `trigger`, then `text`.
     /// `in:` is stored as `at:`, and `topic:<id>:closed` names the topic's
@@ -347,6 +395,16 @@ impl Store {
                 let root = self.topic(id)?;
                 if !root.open {
                     return Err(StoreError::TopicClosed(root.root.id));
+                }
+                // Only the owner, or idle close, closes a topic the owner
+                // started: nothing a role does waits on a close the owner
+                // may never press.
+                if root.root.sender == super::posts::OWNER {
+                    return Err(StoreError::Board(format!(
+                        "topic:{}:closed is refused: the owner started topic {} and only the \
+                         owner or idle close closes it",
+                        root.root.id, root.root.id
+                    )));
                 }
                 written = format!("topic:{}:closed", root.root.id);
                 trigger = Trigger::TopicClosed(root.root.id);
@@ -401,6 +459,28 @@ impl Store {
             )
             .optional()?
             .ok_or(StoreError::NoCommitment(id))
+    }
+
+    /// The ticket a commitment is about: the one in its row, else the
+    /// ticket of the topic root for a `topic:<id>:closed` trigger (even when
+    /// the closing answer names another), else the ticket of the post that
+    /// fired it.
+    pub fn commitment_ticket(
+        &self,
+        commitment: &Commitment,
+    ) -> Result<Option<TicketId>, StoreError> {
+        if commitment.ticket.is_some() {
+            return Ok(commitment.ticket);
+        }
+        if let Ok(Trigger::TopicClosed(root)) = Trigger::parse(&commitment.trigger)
+            && let Some(ticket) = self.topic(root)?.root.ticket
+        {
+            return Ok(Some(ticket));
+        }
+        match commitment.fired_post {
+            Some(post) => Ok(self.post(post)?.ticket),
+            None => Ok(None),
+        }
     }
 
     /// Commitments, oldest first: of `role` when given, in `states`.
@@ -469,7 +549,7 @@ impl Store {
                 continue;
             };
             if trigger.matches(event) {
-                self.fire(&commitment, &format!("event: {}", event.name))?;
+                self.fire(&commitment, &format!("event: {}", event.name), None)?;
             }
         }
         Ok(())
@@ -487,12 +567,24 @@ impl Store {
         let open = statement
             .query_map([text_of(CommitmentState::Open)?], row_commitment)?
             .collect::<Result<Vec<_>, _>>()?;
+        // An answer to a question inside a topic closes only that question.
+        let inner_answer = post.kind == PostKind::Answer
+            && match post.reply_to {
+                Some(id) => {
+                    let target = self.post(id)?;
+                    target.kind == PostKind::Question && target.topic.is_some()
+                }
+                None => false,
+            };
         for commitment in open {
             let Ok(trigger) = Trigger::parse(&commitment.trigger) else {
                 continue;
             };
+            if inner_answer && matches!(trigger, Trigger::TopicClosed(_)) {
+                continue;
+            }
             if trigger.matches_post(&commitment.role, post) {
-                self.fire(&commitment, &format!("post: {}", post.id))?;
+                self.fire(&commitment, &format!("post: {}", post.id), post.ticket)?;
             }
         }
         Ok(())
@@ -515,7 +607,7 @@ impl Store {
             .collect::<Result<Vec<_>, _>>()?;
         let mut posts = Vec::new();
         for commitment in &due {
-            posts.extend(self.fire(commitment, &format!("time: {}", format_at(now)))?);
+            posts.extend(self.fire(commitment, &format!("time: {}", format_at(now)), None)?);
         }
         drop(statement);
         tx.commit()?;
@@ -534,7 +626,7 @@ impl Store {
             let closed = matches!(Trigger::parse(&commitment.trigger), Ok(Trigger::Closed(_)));
             if !(keep_closed && closed) {
                 let line = format!("ticket closed before {}", commitment.trigger);
-                self.fire(&commitment, &line)?;
+                self.fire(&commitment, &line, None)?;
             }
         }
         Ok(())
@@ -556,7 +648,12 @@ impl Store {
     /// `C-<id>: <text>`, then the trigger, then `matched`. None, writing
     /// nothing, when the commitment is no longer open: a firing it set off
     /// fired it first.
-    fn fire(&self, commitment: &Commitment, matched: &str) -> Result<Option<Post>, StoreError> {
+    fn fire(
+        &self,
+        commitment: &Commitment,
+        matched: &str,
+        about: Option<TicketId>,
+    ) -> Result<Option<Post>, StoreError> {
         if self.commitment(commitment.id)?.state != CommitmentState::Open {
             return Ok(None);
         }
@@ -567,7 +664,9 @@ impl Store {
             sender: YARDD.to_string(),
             addressee: commitment.role.clone(),
             kind: PostKind::Due,
-            ticket: commitment.ticket,
+            // A commitment on a topic or a kind of post names no ticket: the
+            // due post is about the one the matching post is about.
+            ticket: commitment.ticket.or(about),
             reply_to: None,
             body: format!(
                 "{}: {}\ntrigger: {}\n{matched}",
@@ -576,6 +675,14 @@ impl Store {
                 commitment.trigger
             ),
             topic: None,
+            tags: Vec::new(),
+            cc: Vec::new(),
+            decision: None,
+            headline: Some(super::posts::fit_headline(&format!(
+                "{} has owed a reply here for {}",
+                commitment.role,
+                age_words(at.0 - commitment.created_at.0)
+            ))),
         })?;
         self.conn.execute(
             "UPDATE commitments SET state = ?2, fired_at = ?3, fired_post = ?4 WHERE id = ?1",
@@ -756,6 +863,10 @@ mod tests {
             .unwrap();
         assert_eq!(due(&store, "surveyor").len(), 1);
         assert_eq!(due(&store, "flywheel").len(), 1);
+        assert_eq!(
+            due(&store, "surveyor")[0].headline.as_deref(),
+            Some("surveyor has owed a reply here for 1 minute")
+        );
         for c in [a, b] {
             assert_eq!(
                 store.commitment(c.id).unwrap().state,
@@ -932,6 +1043,15 @@ mod tests {
     }
 
     #[test]
+    fn ages_read_as_the_console_prints_them() {
+        let minute = 60_000;
+        assert_eq!(age_words(0), "1 minute");
+        assert_eq!(age_words(59 * minute), "59 minutes");
+        assert_eq!(age_words(2 * 60 * minute), "2 hours");
+        assert_eq!(age_words(3 * 24 * 60 * minute), "3 days");
+    }
+
+    #[test]
     fn a_post_of_kind_due_is_only_yardds() {
         let (store, _) = store();
         let error = store
@@ -1045,7 +1165,8 @@ mod tests {
             .unwrap();
         assert!(due(&store, "surveyor").is_empty());
 
-        // To all on another ticket: only the one with no ticket.
+        // To all on another ticket: only the one with no ticket, and its due
+        // post is about the ticket of the post that fired it.
         let first = note(&store, "owner", "all", Some(other));
         let posts = due(&store, "surveyor");
         assert_eq!(posts.len(), 1);
@@ -1053,7 +1174,7 @@ mod tests {
             posts[0].body,
             format!("C-{}: a\ntrigger: post:note\npost: {}", any.id, first.id)
         );
-        assert_eq!(posts[0].ticket, None);
+        assert_eq!(posts[0].ticket, Some(other));
         assert_eq!(posts[0].at, first.at);
         let fired = store.commitment(any.id).unwrap();
         assert_eq!(fired.state, CommitmentState::Fired);
@@ -1092,10 +1213,10 @@ mod tests {
     #[test]
     fn a_topic_trigger_fires_once_on_the_close_or_answer_of_its_topic() {
         let (store, _) = store();
-        let root = note(&store, "owner", "flywheel", None);
+        let root = note(&store, "flywheel", "owner", None);
         let reply = store
             .new_post(&crate::store::NewPost {
-                sender: "flywheel".into(),
+                sender: "owner".into(),
                 addressee: None,
                 kind: PostKind::Reply,
                 ticket: None,
@@ -1103,7 +1224,7 @@ mod tests {
                 body: "ok".into(),
             })
             .unwrap();
-        let other = note(&store, "owner", "flywheel", None);
+        let other = note(&store, "flywheel", "owner", None);
         // Named by a reply in it, the trigger names the root.
         let added = store
             .add_commitment("surveyor", &format!("topic:{}:closed", reply.id), "x", CAP)
@@ -1156,6 +1277,50 @@ mod tests {
             })
             .unwrap();
         assert_eq!(due(&store, "surveyor").len(), 2);
+    }
+
+    #[test]
+    fn a_topic_trigger_is_refused_on_a_topic_the_owner_started() {
+        let (store, _) = store();
+        let root = note(&store, "owner", "flywheel", None);
+        let refused =
+            store.add_commitment("flywheel", &format!("topic:{}:closed", root.id), "x", CAP);
+        assert!(
+            matches!(&refused, Err(StoreError::Board(why)) if why.contains("owner started")),
+            "{refused:?}"
+        );
+    }
+
+    #[test]
+    fn an_answer_to_a_question_inside_a_topic_fires_no_topic_trigger() {
+        let (store, _) = store();
+        let root = note(&store, "flywheel", "surveyor", None);
+        store
+            .add_commitment("switchyard", &format!("topic:{}:closed", root.id), "x", CAP)
+            .unwrap();
+        let body = r#"{"topic":"t","keep_list":false,"title":"?","context":[],"options":[],"recommendation":"r"}"#;
+        let question = store
+            .new_post(&crate::store::NewPost {
+                sender: "flywheel".into(),
+                addressee: Some("surveyor".into()),
+                kind: PostKind::Question,
+                ticket: None,
+                reply_to: Some(root.id),
+                body: body.into(),
+            })
+            .unwrap();
+        store
+            .new_post(&crate::store::NewPost {
+                sender: "surveyor".into(),
+                addressee: None,
+                kind: PostKind::Answer,
+                ticket: None,
+                reply_to: Some(question.id),
+                body: "A".into(),
+            })
+            .unwrap();
+        assert!(store.topic(root.id).unwrap().open);
+        assert!(due(&store, "switchyard").is_empty());
     }
 
     #[test]

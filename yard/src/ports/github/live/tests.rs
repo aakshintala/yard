@@ -62,25 +62,33 @@ fn harness(stub: &Stub, test: &str) -> Harness {
     harness_on(stub, test, store, clock)
 }
 
+/// The adapter's config against `stub`, with `key_path` as both Apps' key.
+fn live_config(stub: &Stub, key_path: PathBuf) -> LiveConfig {
+    config_on(&stub.url, key_path)
+}
+
+fn config_on(api: &str, key_path: PathBuf) -> LiveConfig {
+    LiveConfig {
+        api: api.to_string(),
+        base_branch: "main".to_string(),
+        agents: TokenSource::Key(AppConfig {
+            app_id: AGENTS_APP,
+            key_path: Ok(key_path.clone()),
+        }),
+        reviewer: AppConfig {
+            app_id: REVIEWER_APP,
+            key_path: Ok(key_path),
+        },
+    }
+}
+
 /// A harness on `store` and its clock, for a test whose stub moves the clock.
 fn harness_on(stub: &Stub, test: &str, store: Store, clock: Arc<FakeClock>) -> Harness {
     let store = Rc::new(store);
     let logger = store.clone();
     let slept = Rc::new(RefCell::new(Vec::new()));
     let sleeps = slept.clone();
-    let key_path = key_file(test);
-    let config = LiveConfig {
-        api: stub.url.clone(),
-        base_branch: "main".to_string(),
-        agents: AppConfig {
-            app_id: AGENTS_APP,
-            key_path: key_path.clone(),
-        },
-        reviewer: AppConfig {
-            app_id: REVIEWER_APP,
-            key_path,
-        },
-    };
+    let config = live_config(stub, key_file(test));
     let github = LiveGitHub::new(
         config,
         clock.clone(),
@@ -181,6 +189,7 @@ fn check(name: &str, state: CheckState) -> Check {
         name: name.to_string(),
         state,
         run: None,
+        queued: false,
     }
 }
 
@@ -269,7 +278,7 @@ fn the_jwt_is_signed_with_the_time_taken_after_the_key_is_read() {
         now: Timestamp(1_000_000_000),
         key: key.clone(),
     };
-    let jwt = auth::jwt(AGENTS_APP, &key, &clock).unwrap();
+    let jwt = auth::jwt("agents", AGENTS_APP, &key, &clock).unwrap();
     let claims = jwt_claims(&format!("Bearer {jwt}"));
     assert_eq!(claims["iat"], 1_000_000 - 60);
     assert_eq!(claims["exp"], 1_000_000 + 540);
@@ -431,7 +440,7 @@ fn a_second_401_on_a_cached_token_fails_the_call() {
 }
 
 #[test]
-fn open_pr_returns_the_branch_s_open_pr_and_opens_nothing() {
+fn open_pr_returns_the_branch_s_open_pr_and_sets_its_body() {
     let stub = Stub::start(vec![
         installation(),
         token(1),
@@ -440,11 +449,15 @@ fn open_pr_returns_the_branch_s_open_pr_and_opens_nothing() {
             200,
             &format!("[{}]", pull(7, "open", "null", "c1")),
         ),
+        reply("PATCH /repos/example/widgets/pulls/7", 200, "{}"),
     ]);
     let h = harness(&stub, "existing");
 
     assert_eq!(h.github.open_pr(&open_pr_request()).unwrap(), PrNumber(7));
-    assert_eq!(stub.sent().len(), 3);
+    // It opens nothing, and sets the request's body on the PR it found.
+    assert_eq!(stub.sent().len(), 4);
+    assert_eq!(stub.sent()[3].line, "PATCH /repos/example/widgets/pulls/7");
+    assert!(stub.sent()[3].body.contains(&open_pr_request().body));
     assert_eq!(jwt_claims(&stub.sent()[0].authorization)["iss"], "101");
 }
 
@@ -764,7 +777,7 @@ fn a_rate_limited_answer_is_retried_after_the_wait_it_gives() {
             r#"{"message": "You have exceeded a secondary rate limit."}"#,
         )
         .header("retry-after", "7"),
-        reply(get, 429, r#"{"message": "Too many requests"}"#),
+        reply(get, 429, r#"{"message": "Too many requests"}"#).header("retry-after", "20"),
         // The fake clock reads 1 s; the window resets at 31 s.
         reply(get, 403, r#"{"message": "API rate limit exceeded"}"#)
             .header("x-ratelimit-remaining", "0")
@@ -813,11 +826,35 @@ fn a_rate_limited_answer_is_retried_after_the_wait_it_gives() {
 }
 
 #[test]
+fn a_secondary_rate_limit_with_no_wait_given_is_waited_out_for_a_minute() {
+    let get = "GET /repos/example/widgets/pulls/7";
+    let limited = || {
+        reply(
+            get,
+            403,
+            r#"{"message": "You have exceeded a secondary rate limit"}"#,
+        )
+    };
+    let stub = Stub::start(vec![installation(), token(1), limited(), limited()]);
+    let h = harness(&stub, "secondary");
+
+    let error = h.github.fetch_pr(REPO, PrNumber(7)).unwrap_err();
+    // One wait of GitHub's minimum, then the repeat goes to the conductor.
+    assert_eq!(*h.slept.borrow(), [Duration::from_secs(60)]);
+    assert!(
+        matches!(error, PortError::RateLimited { wait, .. } if wait >= Duration::from_secs(60)),
+        "{error}"
+    );
+}
+
+#[test]
 fn retries_stop_after_a_bound_and_a_plain_403_is_not_retried() {
     let get = "GET /repos/example/widgets/pulls/7";
     let mut script = vec![installation(), token(1)];
     for _ in 0..4 {
-        script.push(reply(get, 429, r#"{"message": "Too many requests"}"#));
+        script.push(
+            reply(get, 429, r#"{"message": "Too many requests"}"#).header("retry-after", "5"),
+        );
     }
     script.push(reply(
         get,
@@ -1021,6 +1058,7 @@ fn a_branch_name_with_an_ampersand_is_searched_whole() {
             200,
             &format!("[{}]", pull(7, "open", "null", "c1")),
         ),
+        reply("PATCH /repos/example/widgets/pulls/7", 200, "{}"),
     ]);
     let h = harness(&stub, "encoded");
     let request = OpenPr {
@@ -1046,6 +1084,7 @@ fn a_create_that_loses_the_race_returns_the_pr_that_won() {
                 "message": "A pull request already exists for example:yard/t-1."}]}"#,
         ),
         reply(list, 200, &format!("[{}]", pull(9, "open", "null", "c1"))),
+        reply("PATCH /repos/example/widgets/pulls/9", 200, "{}"),
     ]);
     let h = harness(&stub, "race");
 
@@ -1141,7 +1180,7 @@ fn a_call_log_that_cannot_be_written_does_not_fail_the_call_and_is_reported_once
     let warned = Rc::new(RefCell::new(Vec::new()));
     let warnings = warned.clone();
     let github = LiveGitHub::new(
-        h.github.config.clone(),
+        live_config(&stub, key_file("log-down")),
         h.clock.clone(),
         Box::new(|_| Err(StoreError::NoTicket(TicketId(1)))),
     )
@@ -1217,6 +1256,9 @@ fn one_ticket_from_open_pr_to_merge_logs_twenty_one_calls() {
             deep_paths: Vec::new(),
             ci_start: Duration::from_secs(15 * 60),
             required_checks: Vec::new(),
+            waits: Default::default(),
+            environment_hints: Vec::new(),
+            merge: Default::default(),
         },
     };
 
@@ -1575,4 +1617,275 @@ fn base_ci_is_red_only_once_every_check_on_the_base_branch_finished() {
     let answers: Vec<BaseCi> = (0..5).map(|_| h.github.base_ci(REPO).unwrap()).collect();
     use BaseCi::{Green, Pending, Red};
     assert_eq!(answers, [Green, Pending, Pending, Pending, Red]);
+}
+
+#[test]
+fn a_scoped_token_names_its_one_repo_and_permissions_and_is_logged_with_the_actor() {
+    let stub = Stub::start(vec![installation(), token(1), token(2)]);
+    let (store, clock) = store();
+    let store = Rc::new(store);
+    let logger = store.clone();
+    let github = LiveGitHub::new(
+        live_config(&stub, key_file("scoped")),
+        clock,
+        Box::new(move |call| logger.record_github_call(call)),
+    )
+    .with_actor("lane:t-1".to_string());
+    let permissions = serde_json::json!({ "contents": "read" });
+
+    let issued = github.scoped_token(REPO, &permissions).unwrap();
+    // Never cached: each call makes a new one.
+    let again = github.scoped_token(REPO, &permissions).unwrap();
+
+    assert_eq!(
+        issued,
+        GhToken {
+            token: "tok-1".to_string(),
+            expires_at: "2026-12-01T13:00:00Z".to_string(),
+        }
+    );
+    assert_eq!(again.token, "tok-2");
+    let sent: Value = serde_json::from_str(&stub.sent()[1].body).unwrap();
+    assert_eq!(
+        sent,
+        serde_json::json!({ "repositories": ["widgets"], "permissions": { "contents": "read" } })
+    );
+    let calls = store.github_calls(Timestamp(0)).unwrap();
+    assert_eq!(calls.len(), 3);
+    assert!(
+        calls
+            .iter()
+            .all(|(_, call)| call.actor.as_deref() == Some("lane:t-1"))
+    );
+}
+
+#[test]
+fn a_scoped_token_whose_calls_cannot_be_logged_is_withheld() {
+    let stub = Stub::start(vec![installation(), token(1)]);
+    let h = harness(&stub, "scoped-unlogged");
+    let github = LiveGitHub::new(
+        live_config(&stub, key_file("scoped-unlogged")),
+        h.clock.clone(),
+        Box::new(|_| Err(StoreError::NoTicket(TicketId(1)))),
+    )
+    .with_warn(Box::new(|_| {}))
+    .with_actor("lane:t-1".to_string());
+    let error = github
+        .scoped_token(REPO, &serde_json::json!({ "contents": "read" }))
+        .unwrap_err();
+    assert!(error.to_string().contains("withheld"), "{error}");
+}
+
+#[test]
+fn a_worker_s_adapter_takes_its_agents_tokens_from_gh_token_and_signs_nothing() {
+    let comments = "GET /repos/example/widgets/issues/9/comments?per_page=100&page=1";
+    let stub = Stub::start(vec![
+        reply(
+            comments,
+            200,
+            &format!(r#"[{{"id": 1, "body": "{MARKER}", "user": {{"login": "agents[bot]"}}}}]"#),
+        ),
+        reply(comments, 200, "[]"),
+        reply(
+            "POST /repos/example/widgets/issues/9/comments",
+            201,
+            r#"{"id": 3}"#,
+        ),
+    ]);
+    let (store, clock) = store();
+    let asked = Rc::new(RefCell::new(Vec::new()));
+    let fetched = asked.clone();
+    let mut config = live_config(&stub, key_file("gh-token"));
+    config.agents = TokenSource::GhToken {
+        fetch: Box::new(move |repo| {
+            fetched.borrow_mut().push(repo.to_string());
+            Ok(GhToken {
+                token: "ghs_from_yardd".to_string(),
+                expires_at: "2026-12-01T13:00:00Z".to_string(),
+            })
+        }),
+        login: "agents[bot]".to_string(),
+    };
+    let github = LiveGitHub::new(
+        config,
+        clock,
+        Box::new(move |call| store.record_github_call(call)),
+    );
+
+    // The App's own comment carries the marker: nothing is posted.
+    github
+        .post_resolution(REPO, IssueNumber(9), MARKER, "Resolved by #7.")
+        .unwrap();
+    github
+        .post_resolution(REPO, IssueNumber(9), MARKER, "Resolved by #7.")
+        .unwrap();
+
+    let sent = stub.sent();
+    assert_eq!(sent.len(), 3, "{:?}", stub.lines());
+    assert!(
+        sent.iter()
+            .all(|sent| sent.authorization == "Bearer ghs_from_yardd")
+    );
+    // Cached like a token the key made.
+    assert_eq!(*asked.borrow(), [REPO]);
+}
+
+#[test]
+fn a_key_that_cannot_be_read_names_the_app_and_not_the_path() {
+    let stub = Stub::start(vec![]);
+    let h = harness(&stub, "no-key");
+    let missing = std::env::temp_dir().join(format!("yard-no-such-key-{}.pem", std::process::id()));
+    let config = live_config(&stub, missing.clone());
+    let github = LiveGitHub::new(config, h.clock.clone(), Box::new(|_| Ok(())));
+
+    let error = github.fetch_pr(REPO, PrNumber(7)).unwrap_err().to_string();
+    assert!(error.contains("agents App"), "{error}");
+    assert!(error.contains("cannot read the key file"), "{error}");
+    assert!(!error.contains(missing.to_str().unwrap()), "{error}");
+    assert!(!error.contains("yard-no-such-key"), "{error}");
+}
+
+#[test]
+fn instances_sharing_a_cache_make_one_token() {
+    let mut script = vec![installation(), token(1)];
+    for _ in 0..2 {
+        script.extend(read(
+            pull(7, "open", "null", "c1"),
+            check_runs(&[("build", "completed", r#""success""#)]),
+            statuses(&[]),
+        ));
+    }
+    let stub = Stub::start(script);
+    let first = harness(&stub, "cache-1");
+    let second = harness(&stub, "cache-2");
+    let cache = TokenCache::default();
+    let (one, two) = (
+        first.github.with_cache(cache.clone()),
+        second.github.with_cache(cache),
+    );
+
+    one.fetch_pr(REPO, PrNumber(7)).unwrap();
+    two.fetch_pr(REPO, PrNumber(7)).unwrap();
+
+    let lines = stub.lines();
+    let made = lines
+        .iter()
+        .filter(|line| line.starts_with("POST /app/installations/42/access_tokens"))
+        .count();
+    assert_eq!(made, 1, "{lines:?}");
+}
+
+/// A clock that counts its reads: a pass reads it on its way to making a
+/// token, so a second read shows the pass got past the cache.
+struct CountedClock {
+    inner: Arc<FakeClock>,
+    reads: std::sync::atomic::AtomicUsize,
+}
+
+impl Clock for CountedClock {
+    fn now(&self) -> crate::types::Timestamp {
+        self.reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.inner.now()
+    }
+}
+
+#[test]
+fn passes_that_find_the_token_missing_together_make_one() {
+    use std::sync::atomic::Ordering::SeqCst;
+    let pulls = || {
+        read(
+            pull(7, "open", "null", "c1"),
+            check_runs(&[("build", "completed", r#""success""#)]),
+            statuses(&[]),
+        )
+    };
+    let (_, fake) = store();
+    let clock = Arc::new(CountedClock {
+        inner: fake.clone(),
+        reads: Default::default(),
+    });
+    // The first pass is making the token when the second starts. The second
+    // finds no token, so a second clock read means it went on to make one
+    // too; the stub waits for that read before it answers the first.
+    let (go, started) = std::sync::mpsc::channel::<()>();
+    let go = std::sync::Mutex::new(go);
+    let counted = clock.clone();
+    let stub = Stub::serve(move |line| {
+        let (counted, go) = (counted.clone(), go.lock().unwrap().clone());
+        let slow = token(1).before_send(move || {
+            let before = counted.reads.load(SeqCst);
+            go.send(()).unwrap();
+            let deadline = std::time::Instant::now() + Duration::from_secs(2);
+            while counted.reads.load(SeqCst) < before + 2 && std::time::Instant::now() < deadline {
+                std::thread::yield_now();
+            }
+        });
+        std::iter::once(installation())
+            .chain(std::iter::once(slow))
+            .chain(pulls())
+            .find(|reply| reply.expect == line)
+            .unwrap_or_else(|| reply("", 599, line))
+    });
+    let (api, key_path) = (stub.url.clone(), key_file("together"));
+    let cache = TokenCache::default();
+    let pass = move |cache: TokenCache| {
+        let clock = clock.clone() as Arc<dyn Clock>;
+        let config = config_on(&api, key_path.clone());
+        LiveGitHub::new(config, clock, Box::new(|_| Ok(()))).with_cache(cache)
+    };
+    let first = pass(cache.clone());
+    let second = std::thread::spawn(move || {
+        started.recv().unwrap();
+        pass(cache).fetch_pr(REPO, PrNumber(7)).unwrap();
+    });
+    first.fetch_pr(REPO, PrNumber(7)).unwrap();
+    second.join().unwrap();
+
+    let made = stub
+        .lines()
+        .iter()
+        .filter(|line| line.starts_with("POST /app/installations/42/access_tokens"))
+        .count();
+    assert_eq!(made, 1);
+}
+
+#[test]
+fn text_holding_an_installation_token_the_adapter_holds_is_redacted_before_it_is_sent() {
+    let held = "ghs_anInstallationTokenYardHolds";
+    let patch = || {
+        reply(
+            "PATCH /repos/example/widgets/pulls/7",
+            200,
+            r#"{"number": 7, "state": "open"}"#,
+        )
+    };
+    let stub = Stub::start(vec![
+        installation(),
+        reply(
+            "POST /app/installations/42/access_tokens",
+            201,
+            &format!(r#"{{"token": "{held}", "expires_at": "2026-12-01T13:00:00Z"}}"#),
+        ),
+        patch(),
+        patch(),
+    ]);
+    let h = harness(&stub, "held-token");
+    let redactor = crate::ports::github::redact::Redactor::new(
+        Vec::new(),
+        Box::new(|_| false),
+        None,
+        Vec::new(),
+    );
+    let github = crate::ports::github::redact::Redacting {
+        github: &h.github,
+        redactor: &redactor,
+    };
+    // The first call makes the token; the second carries it in its text.
+    github.set_pr_body(REPO, PrNumber(7), "first").unwrap();
+    github
+        .set_pr_body(REPO, PrNumber(7), &format!("the job saw {held}."))
+        .unwrap();
+
+    let sent: Value = serde_json::from_str(&stub.sent()[3].body).unwrap();
+    assert_eq!(sent["body"], "the job saw [redacted].");
 }

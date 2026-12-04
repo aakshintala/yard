@@ -6,7 +6,7 @@
       "post": {
         "at": 1796220360000,
         "decision": null,
-        "id": 9,
+        "id": 12,
         "kind": "report",
         "lines": [
           "Next free slots: t-55"
@@ -40,7 +40,7 @@
       "post": {
         "at": 1796219760000,
         "decision": null,
-        "id": 8,
+        "id": 11,
         "kind": "alert",
         "lines": [
           "t-38 parked on a merge conflict. Lane agent started."
@@ -51,14 +51,6 @@
       "source": "flywheel",
       "text": null,
       "ticket": "t-38"
-    },
-    {
-      "at": 1796219340000,
-      "kind": "ci",
-      "post": null,
-      "source": "yardd",
-      "text": "t-41 pushed; CI starts (fiber)",
-      "ticket": "t-41"
     },
     {
       "at": 1796216700000,
@@ -86,7 +78,7 @@
     },
     {
       "at": 1796208180000,
-      "kind": "ci",
+      "kind": "main",
       "post": null,
       "source": "yardd",
       "text": "Main on yard green again",
@@ -94,7 +86,7 @@
     },
     {
       "at": 1796207460000,
-      "kind": "ci",
+      "kind": "main",
       "post": null,
       "source": "yardd",
       "text": "Main on yard red; launches and merges held",

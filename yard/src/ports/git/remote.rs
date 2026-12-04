@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use serde::de::DeserializeOwned;
 
-use super::{Git, MergeMain, Worktree};
+use super::{Git, MergeMain, MergeTree, Resolution, Worktree};
 use crate::ports::PortError;
 use crate::ports::job_runner::remote::Workers;
 use crate::types::{CommitSha, TicketId};
@@ -36,7 +36,9 @@ impl RemoteGit {
         let connection = self
             .workers
             .get(&self.host)
-            .ok_or_else(|| failed(format!("the worker for {} is not connected", self.host)))?;
+            .ok_or_else(|| PortError::HostDown {
+                host: self.host.clone(),
+            })?;
         let base_branch = self.main.clone();
         let reply = connection.call_for(PORT, |id| Message::Git {
             id,
@@ -160,8 +162,38 @@ impl Git for RemoteGit {
         })
     }
 
+    fn merge_tree(
+        &self,
+        worktree: &Worktree,
+        ours: &CommitSha,
+        theirs: &CommitSha,
+    ) -> Result<MergeTree, PortError> {
+        let (ours, theirs) = (ours.clone(), theirs.clone());
+        self.in_worktree(worktree, |worktree| GitCall::MergeTree {
+            worktree,
+            ours,
+            theirs,
+        })
+    }
+
+    fn resolution(
+        &self,
+        worktree: &Worktree,
+        commit: &CommitSha,
+    ) -> Result<Option<Resolution>, PortError> {
+        let commit = commit.clone();
+        self.in_worktree(worktree, |worktree| GitCall::Resolution {
+            worktree,
+            commit,
+        })
+    }
+
     fn changed_paths(&self, worktree: &Worktree) -> Result<Vec<String>, PortError> {
         self.in_worktree(worktree, |worktree| GitCall::ChangedPaths { worktree })
+    }
+
+    fn diff_stat(&self, worktree: &Worktree) -> Result<String, PortError> {
+        self.in_worktree(worktree, |worktree| GitCall::DiffStat { worktree })
     }
 
     fn ahead_of_main(&self, worktree: &Worktree) -> Result<bool, PortError> {

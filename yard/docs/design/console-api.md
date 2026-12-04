@@ -7,6 +7,7 @@ Status: slices 1 to 5 below are served; the rest is a proposal, 2026-12-02. The 
 - `yardd` serves the console's static files and this API on the tailnet, under one origin: `/` for the files, `/api/` for the endpoints.
 - `yardd` answers only a request whose `Host` names the console: the listen address, `localhost` on its port, or the host of `[console] origin`. Anything else gets 421, so a page on another name that rebinds its DNS to the console's address reads nothing; to the browser such a request is same-origin, so CORS and the content-type rule below do not stop it. A write also needs `Origin` to be one of those origins, or it gets 403. A client has 5 seconds to send its whole request and 5 more to read the answer, so slow clients cannot hold the 16 connections (#115).
 - Every response is one JSON object. Every field in the tables below is always present; an empty value is `null` or `[]`, never a missing key. `yard/console/check.sh` holds the fixtures to this.
+- A table row whose Meaning or Source says "not built (t-<n>)" names a field ahead of its code: `check.sh` skips it, so neither the fixture nor the response has it yet, and ticket t-<n> removes the mark and adds the field to the fixture.
 - Times are Unix milliseconds, as in the store (`Timestamp`). The app shows them as `HH:MM` in the phone's time zone.
 - A ticket id is the string `t-<tickets.id>`. A topic id is the post id of its root, a question or a note (an integer); the app shows a question's as `Q-<id>` and a note's as `N-<id>`. A decision id is `D-<ticket number>-<n>` from the `decisions` table.
 - `repo` in a response is the name part of `tickets.repo` (`owner/name` → `name`).
@@ -128,7 +129,16 @@ One ticket. Fixture: `fixtures/tickets/*.json`. Unknown id: 404. Every ticket th
 | `pr_url` | string or null | PR link | built from tickets.repo and `pr` |
 | `issue` | integer or null | GitHub issue number | tickets.github_issue |
 | `issue_url` | string or null | Issue link | built from tickets.repo and `issue` |
-| `review` | string or null | Review tier and reviewer family, once reviewed | tickets.tier, `tier.raised`, jobs.family of the review jobs |
+| `problem` | string or null | The text under the body's `## Problem` heading (descriptions.md); `null` when the heading is absent | tickets.body |
+| `after` | string or null | The text under the body's `## After this` heading; `null` when the heading is absent | tickets.body |
+| `intro` | string or null | The body's text before `## Done when` (all of it without that heading); `null` when blank. The page shows it when `problem` and `after` are both `null` | tickets.body |
+| `review` | object or null | The review, once one is recorded; `null` before | see below |
+| `review.tier` | `small`, `standard`, `deep` | The review's tier | tickets.tier, `tier.raised` |
+| `review.tier_words` | string | The tier as the page shows it: `quick`, `standard`, `thorough` | fixed map |
+| `review.reviewers` | string[] | Each review job's model, by the `display` of its own entry (models.md: the job's step, at the tier it ran under), else the model id; the family where no model is recorded | jobs.model, jobs.family, `[models]` |
+| `review.round` | integer | The newest round: 1 for the first review, one more for each fix round | events |
+| `review.findings_open` | integer | Findings still open, across rounds | findings |
+| `review.findings_closed` | integer | Findings no longer open, across rounds | findings |
 | `note` | string or null | Why a ready ticket waits, such as a hold | not stored yet (a hold is a flywheel post today); `null` until it is |
 | `done_when` | string[] | The ticket's done-when list | the `## Done when` list in tickets.body |
 | `steps[].at` | ms or null | When the step happened; `null` for a step still to come | events.at |
@@ -145,8 +155,18 @@ One ticket. Fixture: `fixtures/tickets/*.json`. Unknown id: 404. Every ticket th
 | `decisions[].kind` | `owner`, `team`, `role` | Kind | decisions.kind |
 | `decisions[].decided_by` | string or null | Role that decided | decisions.decided_by; `null` for a decision recorded before the column |
 | `decisions[].ratified_by` | string or null | Role that ratified | decisions.ratified_by |
+| `decisions[].at` | ms | When it was recorded | decisions.at |
+| `decisions[].replaced_by` | string or null | `D-<n>-<k>` of the decision that replaced it | not stored yet: always `null` |
+| `spend` | object | What the ticket's jobs used: the sum of the values they recorded | jobs of the ticket's runs, every one but a check, ended or running; a running job has given nothing yet |
+| `spend.jobs` | integer | How many jobs the sums are over | as above |
+| `spend.cost_usd` | number | Cost in USD, estimated or not | jobs.cost_usd |
+| `spend.cost_jobs` | integer | How many of `spend.jobs` gave a cost; fewer means the cost is partial ("3 of 5 jobs") | jobs.cost_usd not NULL |
+| `spend.estimated_usd` | number | How much of `spend.cost_usd` is the runner's estimate; a cost with no flag counts as estimated | jobs.cost_estimated |
+| `spend.tokens[].kind` | `input`, `output`, `cache_read`, `cache_write` | Kind of token, in that order | |
+| `spend.tokens[].total` | integer | Tokens of that kind | jobs.input_tokens, output_tokens, cache_read_tokens, cache_write_tokens |
+| `spend.tokens[].jobs` | integer | How many of `spend.jobs` gave that kind; fewer means the total is partial | that column not NULL |
 
-The ticket's page also lists its topics with the owner, open first, from `GET /api/topics?state=open&ticket=<id>` and then `GET /api/topics?state=closed&ticket=<id>`.
+The ticket's page reads, in order: title; position, and the park when parked; Problem; After this (or the intro when the body has neither); Done when; Review; Spend; Decisions, one a row, a replaced one behind "Show replaced"; Topics; then Steps, a `<details>` closed except while the ticket is parked. It lists its topics with the owner, open first, from `GET /api/topics?state=open&ticket=<id>` and then `GET /api/topics?state=closed&ticket=<id>`; with none, the Topics section and its heading are absent.
 
 ### GET /api/roles
 
@@ -190,6 +210,13 @@ A role's status sheet. Fixture: `fixtures/roles/*.json`. Unknown role: 404.
 | `commitments[].text` | string | What to do | commitments.text |
 | `commitments[].state` | `open`, `fired` | State | commitments.state |
 | `commitments[].fired_at` | ms or null | When it fired | commitments.fired_at |
+| `repo_decisions[].id` | string | `P-<id>`; the role's live `repo` decisions (`docs/design/roles.md`, section 2b), oldest first | posts.id |
+| `repo_decisions[].repo` | string | `owner/name` | posts.repo |
+| `repo_decisions[].doc` | string | The document the rule belongs in | posts.doc |
+| `repo_decisions[].doc_ticket` | string | `t-<n>`: the ticket whose PR writes it | posts.doc_ticket |
+| `repo_decisions[].state` | `pending`, `lapsed` | `lapsed` once the document ticket closed unmerged | derived |
+| `repo_decisions[].text` | string | The decision | posts.body |
+| `repo_decisions[].at` | ms | When posted | posts.at |
 
 The owner changes lessons and commitments only by a note to the role (`docs/design/roles.md`, section 2).
 
@@ -197,20 +224,24 @@ Posts are today's posts sent by the role, of kinds `decision`, `alert` and `repo
 
 ### GET /api/activity
 
-Today's record: yardd's events and every role's posts, newest first. Fixture: `fixtures/activity.json`.
+Today's record: yardd's events and every role's posts, newest first, without pushes and CI results; `?all=1` returns those too, for debugging. Fixture: `fixtures/activity.json`.
 
 | Field | Type | Meaning | Source |
 |---|---|---|---|
 | `items[].at` | ms | When | events.at or posts.at |
 | `items[].source` | string | `yardd` for its own record, else the posting role | posts.sender |
-| `items[].kind` | `merge`, `park`, `ci`, `button`, `decision`, `alert`, `report` | Row label and filter | see below |
+| `items[].kind` | `merge`, `park`, `main`, `button`, `decision`, `alert`, `report`; `ci` only with `?all=1` | Row label and filter | see below |
 | `items[].ticket` | string or null | The row opens this ticket | events.ticket_id or posts.ticket |
 | `items[].text` | string or null | One line, for a yardd row | written by yardd from the event |
 | `items[].post` | object or null | For a role's post: the post, as in `roles/{name}`.posts | posts |
 
-yardd rows come from: `merge.done` (merge); `parked`, `unparked`, `spend.stopped` (park); `push.done`, `wait_ci.done`, `wait_ci.rerun`, main turning red or green (ci; from the `main_states` record, so it survives a restart); and the owner's own writes: replies, answers, closes, notes and button presses (button; presses are not stored yet, see the Actions ticket).
+yardd rows come from: `merge.done` (merge); `parked`, `unparked`, `spend.stopped` (park); main turning red or green (main; from the `main_states` record, so it survives a restart); `push.done`, `wait_ci.done`, `wait_ci.rerun` (ci, with `?all=1` only); and the owner's own writes: replies, answers, closes, notes and button presses (button; the `action` posts).
 
-A role's row is one of its `decision`, `alert` or `report` posts; other posts by roles are not in the activity. A decision post's `decision` is the first `D-<ticket>-<n>` its body names that the store has, with every field `null` when it names none.
+A role's row is one of its `decision`, `alert` or `report` posts, and yardd's own alert posts to `owner` show the same way, with source `yardd`; other posts by roles are not in the activity. A decision post's `decision` is the first `D-<ticket>-<n>` its body names that the store has, with every field `null` when it names none.
+
+### GET /api/status
+
+The whole `yard status` payload (contracts.md, Service): `host`, `paused`, `red`, `running`, `parked` (the ids this host holds that are stopped), `parks` (every parked ticket as `{ticket, reason, taker, since}`), `lanes` (`{in_use, cap}`, the lane cap's count) and `builds`. A signed-in session only: without one, 401 `sign_in`. Fixture: `fixtures/status.json`.
 
 ### GET /api/system
 
@@ -220,11 +251,22 @@ Fixture: `fixtures/system.json`.
 |---|---|---|---|
 | `hosts[].name` | string | Lane host | slots.host |
 | `hosts[].lanes` | integer | Lane cap | slots.lane_cap |
-| `hosts[].lanes_busy` | integer | Lanes in use | live claims on that host (the lane cap's count, contracts.md Service) |
+| `hosts[].lanes_busy` | integer | Lanes in use | the lane cap's own count (contracts.md Service): running tickets and held ones neither parked nor unparked and waiting for a run |
+| `hosts[].lanes_held_parked` | integer | Held tickets that take no lane | live claims on that host stopped by `parked` or `spend.stopped`, or unparked with no run started since |
 | `hosts[].builds` | integer | Build slot cap | slots.build_cap |
 | `hosts[].builds_busy` | integer | Build slots in use | memory: the build cap's count |
 | `launching.on` | bool | Launching is on | memory (pause state) |
-| `launching.paused_by` | string or null | Who paused it: `owner` for the button, `red-main` for a hold | memory |
+| `launching.paused_by` | string or null | Who paused: `owner`, a role, `admin` or `red-main`. The console's button is `owner`; `yard pause` is the actor the socket resolves: until tokens are enforced, the `--by` it was given, and `admin` with none | memory |
+| `launching.reason` | string or null | The reason the pause was given (`{"reason"}` on the button, `yard pause --reason`): one line, at most 200 bytes. Cleared by a resume and lost on a restart, as the pause is | memory |
+| `launching.since` | ms or null | When launching was paused; `null` while it is on | not built (t-131) |
+| `merging.now` | integer | Tickets merging now | not built (t-131) |
+| `merging.waiting` | integer | Tickets ready to merge and waiting their turn | not built (t-131) |
+| `stuck` | integer | Tickets whose step has run for over an hour | not built (t-131) |
+| `waiting[].ticket` | string | A ticket waiting on someone | not built (t-131) |
+| `waiting[].title` | string | Its title | not built (t-131) |
+| `waiting[].kind` | `owner`, `role`, `blocker` | Who it waits on: the owner, a role, or open blockers | not built (t-131) |
+| `waiting[].on` | string | The taker's name, or the open blockers' ids joined with ", " | not built (t-131) |
+| `waiting[].since` | ms | Since when it has waited | not built (t-131) |
 | `mains[].repo` | string | Configured repo | configuration |
 | `mains[].state` | `green`, `red`, `running` | Main's CI | memory (red-main state) |
 | `mains[].note` | string or null | The last red spell today | not stored yet |
@@ -235,8 +277,21 @@ Fixture: `fixtures/system.json`.
 | `backup.target` | string | Where copies go, in words (no path) | configuration |
 | `backup.nightly_at` | ms or null | Last nightly push | not stored yet |
 | `backup.nightly_ok` | bool or null | Whether it worked | not stored yet |
+| `passkeys[].label` | string | The passkey's label | owner_credentials.label; live passkeys only, newest first |
+| `passkeys[].kind` | `built_in`, `separate`, `unknown` | Built into the device it was made on, or a separate key or another device | the transports stored in owner_credentials.passkey at enrolment: `built_in` when they include `internal`, `separate` for any others (a phone used through the hybrid flow included), `unknown` when it holds none |
+| `passkeys[].created_at` | ms | When it was registered | owner_credentials.created_at |
+| `passkeys[].last_used_at` | ms or null | When it last signed | owner_credentials.last_used_at |
+| `recorded_answers[].decision` | string | The answer's decision, by its name, as the retract endpoint takes it (`D-<ticket>-<n>` or `D-P<topic>-<n>`). The list holds each answer a role recorded in the owner's name in the last 30 days by `recorded_at`, retracted ones included, newest recorded first, at most 200 (identities.md section 4a) | decisions |
+| `recorded_answers[].text` | string | The owner's words, quoted | decisions.text |
+| `recorded_answers[].role` | string | The role that recorded it | decisions.recorded_by |
+| `recorded_answers[].said_at` | ms | When the owner said it | decisions.said_at |
+| `recorded_answers[].recorded_at` | ms | When the role recorded it | decisions.at |
+| `recorded_answers[].topic` | integer or null | The topic it answers, as its root post | decisions.topic |
+| `recorded_answers[].retracted` | bool | The owner retracted it | decisions.retracted_at |
 
 Until quota is stored, `quota` is `[]` and the app shows "Not known".
+
+System shows each passkey with its kind in words: "Built into this kind of device", "Separate key or another device" or "Not recorded". Whenever one is live it offers "Add another passkey", which opens `/enrol`. Enrolling stays an act on the host: no endpoint issues an enrolment code to a session, at any tier, so a stolen session cookie cannot become a passkey (D-104-1).
 
 ## Write endpoints
 
@@ -250,13 +305,17 @@ Every topic write is a post from `owner`, made under the board's rules (contract
 | `POST /api/topics/{id}/close` | `{}` or `{"text": "..."}` | Closes the topic: writes a `closed` post from `owner` with the text, empty when none |
 | `POST /api/questions/{id}/answer` | `{"option": "A"}` | Answers a question with one of its options: writes an `answer` from `owner` to the asker whose text is the option's key and label, which closes the topic. The role records the decision (`yard answer`), which unparks the ticket. An answer in words is a reply, then a close |
 | `POST /api/roles/{name}/notes` | `{"text": "..."}` | Writes a `note` from `owner` to `{name}`, which opens a topic. Replies `{"ok": true, "text": ..., "topic": <id>}` |
-| `POST /api/actions/pause` | `{}` | Pauses launching (memory) |
-| `POST /api/actions/resume` | `{}` | Resumes launching |
-| `POST /api/actions/restart-role` | `{"role": "..."}` | Restarts the role's process |
-| `POST /api/actions/restart-workers` | `{}` | Restarts the worker on each lane host |
-| `POST /api/actions/stop-lane` | `{"ticket": "t-<n>"}` | Cancels the ticket's running job and parks it with reason `stopped` |
-| `POST /api/tickets/{id}/unpark` | `{}` or `{"note": "..."}` | Signed. `yard unpark` by `owner`, with the note when given (parks.md section 2). Refused with 409 when the ticket is not parked. Parked is what the position fold says, not the last record: a `tier.set` or `park.moved` after the park leaves it parked (contracts.md, `unparked`) |
-| `POST /api/tickets/{id}/park-move` | `{"to": "<role>", "why": "..."}` | Signed. `yard park move` by `owner` |
+| `POST /api/decisions/{id}/retract` | `{}` | A session write. `{id}` is the name of an owner answer a role recorded in session (`D-<ticket>-<n>`, or `D-P<topic>-<n>`): it stops counting, `decision.retracted` is appended, a ticket it unparked that has not merged is parked again on `questions`, and the recording role gets an `alert` (identities.md, section 4a). Replies `{"ok": true, "text": ..., "reparked": <ticket> or null}`; 404 for no such decision, 409 for one that is not such a record or is already retracted |
+| `POST /api/actions/pause` | `{}` or `{"reason": "..."}` | Pauses launching (memory), holding the reason when given: one line, at most 200 bytes, else 400 |
+| `POST /api/actions/resume` | `{}` or `{"confirm": true}` | Resumes launching. Answers 409 `confirm` while the pause holds a reason or a base branch is red, unless the body confirms; checked against the state at the press, not what the page last loaded |
+| `POST /api/actions/restart-role` | `{"role": "..."}` | Cancels the role's running activation through the job runner; the next tag, note or commitment starts a fresh one. 404 for an unknown role, 409 `<role> has nothing running` otherwise. Until roles.md R5's runner no activation runs through yardd, so it answers 409. Confirm sheet: "Stops <role>'s current session. It starts again the next time something is addressed to it." |
+| `POST /api/actions/restart-workers` | `{}` | Sends `restart` (worker.md, section 2) to the worker of every connected host, the box's own included; each re-execs itself and its jobs keep running. A host that is not connected is named in the 200 `text` and does not fail the press. A worker that drops between the press's read and the send is named there as `not reached`. The press's one `action` post is written after the sends and names the hosts that took the restart and, apart, those not reached; it is not written when none took it, and if writing it fails the 200 `text` says the press was not recorded. The confirm sheet says jobs keep running |
+| `POST /api/actions/stop-lane` | `{"ticket": "t-<n>"}` | Parks with reason `stopped` a ticket that holds a live claim and is not parked, then cancels its running job, when one runs, through the job runner; a ticket waiting on CI can be stopped. 409 for a parked, closed or unclaimed ticket, 404 for an unknown id. Any live claim counts, a role's or a remote worker's included: a job on a worker's host runs through this yardd's runner for that host, and is cancelled there. The park is the fence: a pass that began before it ends as one that lost its claim and starts no job after it. Every job start reads the record under a per-ticket fence that the park takes too, so a start already past that read when Stop is pressed has its job running before the park commits, and the cancel, which comes after, stops it. The fence stays held through the scan, so a pass that an unpark lets in starts its job after the scan and is not stopped by it. A cancel that fails, for the whole ticket or for one job, is retried on every tick, and the 200 `text` says so |
+| `POST /api/tickets/{id}/unpark` | `{}`, `{"note": "..."}`, either with `"confirm": true`, and `"topic": <post id>` when sent from a sheet | Signed. `yard unpark` by `owner`, with the note when given (parks.md section 2). The note is recorded as an `owner` decision in the owner's words, the ruling the unpark runs with (identities.md section 4a). Refused with 409 when the ticket is not parked, or when `topic` is given and is not the ticket's open park topic: the sheet showed a park that has since moved or ended. Parked is what the position fold says, not the last record: a `tier.set` or `park.moved` after the park leaves it parked (contracts.md, `unparked`). While a ticket it is blocked on is open, answers 409 `confirm` with one reason per open blocker in `detail`, unless the body carries `"confirm": true`; the 409 consumes the challenge, so the retry takes a new one. Writes no post of its own: the `unparked` event, yardd's `closed` post on the park topic and the note's decision record it |
+| `POST /api/tickets/{id}/park-move` | `{"to": "<role>", "why": "..."}`, with `"topic": <post id>` when sent from a sheet | Signed. `yard park move` by `owner`. 409 when `topic` is given and is not the ticket's open park topic, as for unpark. Writes no post of its own beyond the park topics `yard park move` closes and opens |
+| `POST /api/tickets/{id}/park-move` on a ticket that is not parked | | 409. Nothing is written |
+| `POST /api/tickets/{id}/park-move` with `why` blank or missing | | 400. Nothing is written |
+| `POST /api/tickets/{id}/park-move` with `to` naming no configured role | | 404. Nothing is written |
 
 Status codes for the topic writes:
 
@@ -264,15 +323,16 @@ Status codes for the topic writes:
 |---|---|
 | 200 | Written |
 | 400 | The body is not the JSON above; `text` is empty or only spaces (reply, note); `option` is not one of the question's keys |
-| 403 | The owner may not write this: not a party to the topic, or closing a topic for `all` someone else opened; or `Origin` is not the console's |
+| 403 | The owner may not write this: answering a question for `all` someone else asked; or `Origin` is not the console's. The owner may reply in and close any open topic (ticket 12) |
 | 404 | No such post or topic; for an answer, `{id}` is not in a question's topic; no such role |
 | 409 | The topic is closed. Nothing is written |
+| 409 | `{"ok": false, "error": "confirm", "detail": ["<reason>", ...]}`: the action needs the owner to confirm; one string per reason that holds. Retried with `"confirm": true` in the body. The 409 consumes the challenge, and the retry takes a new one |
 | 413 | The body is over the size limit |
 | 415 | Not `application/json` |
 
-Each button press is recorded on the board as a post from `owner`.
+Each button press that took effect is recorded on the board as an `action` post from `owner` to `all` (contracts.md, Board), carrying the ticket when the press names one, with one plain line saying what it did ("Paused launching: <reason>"). It opens no topic and makes no one owe. `yard pause` writes the same post from its actor. Activity shows it as a `button` row naming who pressed it ("You paused launching: <reason>", "Flywheel paused launching: <reason>"). A press that changes nothing writes none.
 
-Every write needs the owner's session, and a signed write also needs a fresh passkey assertion: see Passkey below, and `identities.md` section 4 for the two tiers (#211). A request under `/api/` with a method other than `GET` or `HEAD` that lacks what its tier needs, once its `Host` and `Origin` have passed (421 and 403, #115), gets 401 and `{"ok": false, "error": "<why>"}`, before its content type or body is looked at; `error` is `sign_in` with no live session and `assertion_required` for a signed write with no valid assertion.
+Every write needs the owner's session. With `[console] signed_writes` on (default off, `identities.md` section 4 and its ticket 15), a signed write also needs a fresh passkey assertion: see Passkey below, and `identities.md` section 4 for the two tiers (#211). A request under `/api/` with a method other than `GET` or `HEAD` that lacks what its tier needs, once its `Host` and `Origin` have passed (421 and 403, #115), gets 401 and `{"ok": false, "error": "<why>"}`, before its content type or body is looked at; `error` is `sign_in` with no live session, `assertion_required` for a one-use write with no valid assertion while `signed_writes` is on, and `challenge_required` for one with no valid `X-Yard-Challenge` while it is off.
 
 ## Passkey
 
@@ -286,7 +346,7 @@ A browser offers WebAuthn only in a secure context: an `https` page, or `http://
 tailscale serve --bg --https=443 http://127.0.0.1:7878
 ```
 
-The console's origin is then `https://<host>.<tailnet>.ts.net`, reachable only from the owner's tailnet. `[console] rp_id` is that host name and `[console] origin` is that URL. `yardd` refuses to start when `origin` is neither `https` nor `http://localhost`, or when `rp_id` is not its host or a parent domain of it. `origin` is also what #115 checks `Host` and `Origin` against. Without `rp_id` the console serves reads and refuses every write. For tests and work on the box itself, `rp_id = "localhost"` and `origin = "http://localhost:<port>"` work with no certificate. Rejected: TLS inside `yardd`, which would need a certificate, its renewal and a TLS dependency for what `tailscale serve` already does.
+The console's origin is then `https://<host>.<tailnet>.ts.net`, reachable only from the owner's tailnet. `[console] rp_id` is that host name and `[console] origin` is that URL. `yardd` refuses to start when `origin` is neither `https` nor `http://localhost`, or when `rp_id` is not its host or a parent domain of it. `origin` is also what #115 checks `Host` and `Origin` against. Without `rp_id` the console serves reads and refuses every write. `GET /auth/origin` answers `{"origin": "<[console] origin or null>"}` with no session, behind the same `Host` check as everything else (421 otherwise). When a page is opened on `localhost` or a loopback address and the origin names another host, the enrol page and the console say that passkeys work only at the console's own address, and link to it, at the view open when the link is shown; a draft is kept per origin, so the sign-in sheet tells the owner to copy unsent text first; there is no notice when the origin is itself localhost or unset. For tests and work on the box itself, `rp_id = "localhost"` and `origin = "http://localhost:<port>"` work with no certificate. Rejected: TLS inside `yardd`, which would need a certificate, its renewal and a TLS dependency for what `tailscale serve` already does.
 
 ### Enrol
 
@@ -298,11 +358,11 @@ A code that is unknown, used or expired gets 401. A credential that does not ver
 
 ### Sign in
 
-Reads need no sign-in. The app shows a sign-in sheet when a write answers 401 `sign_in`. It posts to `POST /auth/login/options`, calls `navigator.credentials.get`, and posts the credential to `POST /auth/login`, which sets the session cookie for `[console] session_days` (default 7). A reply, a note, a close and an answer to a question without `keep_list` then go out with no prompt. `POST /auth/logout` ends the session.
+Reads need no sign-in. The app shows a sign-in sheet when a write answers 401 `sign_in`. It posts to `POST /auth/login/options`, calls `navigator.credentials.get`, and posts the credential to `POST /auth/login`, which sets the session cookie for `[console] session_days` (default 7). With `signed_writes` off, every write then goes out with no prompt. With it on, a reply, a note, a close and an answer to a question without `keep_list` do. `POST /auth/logout` ends the session.
 
 ### Each signed write
 
-An answer to a question whose `keep_list` is set, and each action button:
+An answer to a question whose `keep_list` is set, and each action button. With `[console] signed_writes` off, step 1 answers `{"id", "assertion": false}`, step 2 is skipped, step 3 sends the id in `X-Yard-Challenge`, and step 4 checks everything but the assertion. With it on:
 
 1. The app posts `{"method": "POST", "path": "/api/...", "body": "<the body as text>"}` to `POST /auth/challenge`. `yardd` stores a challenge with the SHA-256 of `method`, `path` (the request target, query included) and `body`, for 2 minutes, and answers with WebAuthn request options. At most 64 challenges wait at once; over that the answer is 503. With no passkey registered it is 409.
 2. The app calls `navigator.credentials.get` with those options: the device asks for the owner's face, finger or PIN.
@@ -393,7 +453,7 @@ Built (#88), ahead of 4 and 7: the guard covers every write they add.
 Done when:
 - [ ] The owner registers one passkey from a phone; its public key is in the store.
 - [ ] Every write endpoint refuses a request without a valid assertion with 401.
-- [ ] The confirm sheet asks for the passkey and the "comes in a later slice" line is gone.
+- [ ] The confirm sheet of a keep-list answer or a button promises no passkey, since the page holds no copy of `signed_writes`; the device asks for it only when the challenge says `"assertion": true`. Pause and resume have no sheet: one press sends the write, and a 409 `confirm` is what asks.
 
 ### 9. Quota and nightly push
 
@@ -409,3 +469,409 @@ Done when:
 - [ ] `POST /api/tickets/{id}/unpark` and `POST /api/tickets/{id}/park-move` exist as signed writes and do what the CLI commands do, by `owner`.
 - [ ] A park topic the owner owes shows both as buttons, each behind a confirm sheet.
 - [ ] Tests through a socket: each write with a valid assertion changes the record; each without one is refused and writes nothing; unpark on a ticket that is not parked returns 409; unpark on a parked ticket whose last record is `park.moved` succeeds.
+
+## Amendment 2026-12-03: after the first day of use
+
+What the first reader of the console could not use, and what changes. Whether the tabs stay as the console's shape is not decided here; every change below holds under either answer.
+
+| Seen | Change |
+|---|---|
+| System has no list, yet sits in the three-pane layout with an empty pane | A tab with no list uses one pane across the list and detail panes. Its content is laid out as cards in a grid that wraps, not capped at the 72-character measure |
+| Activity is mostly pushes and CI results, which the reader can do nothing with | `GET /api/activity` leaves out `push.done`, `wait_ci.done` and `wait_ci.rerun`. What stays is what only the reader can act on or what stops everything: a main turning red or green (kind `main`: it holds launches); a PR that can merge only past a red check (a required check red on its head with no rerun left; one alert per head sha) (kind `alert`: that merge is the owner's); and CI that cannot run, by an outage or a job queued over an hour (kind `alert`). CI queue and outage alerts arrive with parks P2; until then the owner sees a red check only. The kind `ci` is gone. `?all=1` returns every row, for debugging |
+| A ticket's page starts with its steps | The page's order: title; position, and the park when parked; Problem; After this; Done when; Review; Decisions; Topics; then Steps, closed by default (`<details>`), open by default only while the ticket is parked |
+| A ticket shows a title and Done when, and the reader cannot tell what it is for | `GET /api/tickets/{id}` gains `problem` and `after`, the text under the body's `## Problem` and `## After this` headings (descriptions.md), each `null` when the heading is absent. With both `null` the page shows the body's text before `## Done when`, and when that is empty the line "This ticket does not say what it is for" |
+| The review box reads "Deep review; gpt" | `review` becomes an object, and the app writes it as a sentence: "Reviewed by GPT-6.1 Terra (thorough): 3 findings, 2 fixed, 1 open. Round 2." A ticket not yet reviewed says "Not reviewed yet" |
+| Decisions run together | One decision a row: its text first, in full; under it one line, "<decided by>, ratified by <role>, <date>", and the id in small type. A decision replaced by a later one is behind "Show replaced" |
+| Topics on a ticket is always blank | Shown only when the ticket has a topic. The section and its heading are absent otherwise |
+
+The CI alerts to `owner` are `yardd`'s, one per condition, beside the roles' alerts of parks.md section 1: an outage after `[waits] alert_after_minutes`, a queued job at one hour (a required check GitHub lists as not started, counted from the first pass that saw it queued on that head, per ticket (`ci.queued_seen`, contracts.md): a ticket holds the repo's condition only once its own clock has run the hour, and a ticket whose job starts or whose head changes lets it go; one that is running does not count, and a new head starts again), each with a clearing note when it ends. A pass that could not read the checks leaves an open condition as it is.
+
+`review`, when not `null`:
+
+| Field | Type | Meaning | Source |
+|---|---|---|---|
+| `review.tier` | `small`, `standard`, `deep` | The review's tier | tickets.tier, `tier.raised` |
+| `review.tier_words` | string | The tier as the page shows it: `quick`, `standard`, `thorough` | fixed map |
+| `review.reviewers[]` | string[] | Each review job's model, by the `display` of its own entry (models.md: the job's step, at the tier it ran under), else the model id; the family where the model is not recorded | jobs.model, jobs.family |
+| `review.round` | integer | The newest round | events |
+| `review.findings_open`, `review.findings_closed` | integer | Counts across rounds | findings |
+
+`decisions[]` gains `at` (ms, when it was recorded) and `replaced_by` (`D-<n>-<k>` or `null`).
+
+Two things the first day showed that are not console faults. Needs you was empty because questions reached their reader by other channels; a role's question to the owner is a `question` post, and the roles' charters say so. The Topics tab was empty because roles not yet run by yard do not post to its board.
+
+### 11. Fixes after the first day of use
+
+Done when:
+- [ ] System spans both panes at 900px and wider, as a grid of cards; under 900px it is unchanged.
+- [ ] `GET /api/activity` omits the three CI rows and gives main's turns the kind `main`; a PR whose only way to merge is past a red check, and a CI job queued over an hour or an outage the adapter reports, each write one alert post to `owner`; `?all=1` returns every row. The fixture and the filter chips follow.
+- [ ] The ticket page has the order above; Steps is a closed `<details>` except while the ticket is parked.
+- [ ] `GET /api/tickets/{id}` returns `problem`, `after`, the `review` object, and `at` and `replaced_by` on each decision; fixtures cover a ticket with both parts, with neither, and not yet reviewed.
+- [ ] The review sentence and the decision rows render as above; a replaced decision is hidden until "Show replaced".
+- [ ] A ticket with no topic shows no Topics section.
+- [ ] Tests through the HTTP server for each new field, and a DOM test for the page order.
+
+
+## Amendment 2026-12-03 (2): the console is the board, with the owner on it
+
+This replaces the tabs. The console is a chat app over the board: pieces of work in a left column, threads in the middle, one open thread on the right. `console-sketch.html` beside this file is the reference for layout, type and colour; it is a static page with made-up content. It shows each state when the address ends in that state's name after a `#`, among them `#thread`, `#touch`, `#answered`, `#tag`, `#hover`, `#muted`, `#archived`, `#new-thread`, `#new-work`, `#new-stream`, `#stream`, `#move`, `#all`, `#finished`, `#system-paused`, `#trouble`, `#empty-needs` and `#empty-work`. Where a picture and this text disagree, the text decides. Everything in the sections above holds unless a row below changes it.
+
+### What it is for
+
+- The owner works with every role in one place, by subject and not by role. A thread can hold posts from several roles.
+- Threads that need the owner come first. There is no second inbox object: "Needs you" is a view of threads.
+- The owner sees by default only threads the owner takes part in, and can open any other.
+- A role's post can be read in one line by someone who does not know yard's vocabulary.
+- It works on a phone.
+
+Rejected: an existing chat product (Slack, Discord), because decision cards, status pages and the board's rules would be outside our control. Rejected: adopting a self-hosted agent chat server. The two read either need a database server, cache and object store and have no phone browser client, or run and sandbox the agents themselves, which is the conductor's job. Staged: this page is the first client of the API below, and the API is written so a second client needs nothing from the first. A native app for phone and laptop follows as its own design once the layout has settled in use, and brings notifications; the page sends none. Rejected: the native app first. Its screen work is about three times the page's, it builds on one host only, and each change of layout costs a build where the page costs a reload.
+
+### Words
+
+| On screen | In the store |
+|---|---|
+| Thread | A topic (contracts.md, Board) |
+| Piece of work | A row in `works` with kind `work`: something that ends, such as a design being built. It holds threads |
+| Stream | A row in `works` with kind `stream`: a standing flow of like threads that never ends, such as flaky tests or review findings |
+| General | Threads with no piece of work |
+| Direct | The threads between the owner and one role that have no piece of work, shown as one conversation |
+| Needs you | Threads in which the owner owes (below) |
+
+Two levels only: a piece of work holds threads. Rejected: grouping by repo (two groups, so it sorts nothing) and nesting pieces of work.
+
+### Changes to the board
+
+| Rule | Change |
+|---|---|
+| Members | Table `topic_members` (`topic`, `name`, `since`, `added_by`, `muted`). A topic's members at its start are its author and addressee; a topic for `all` has its author and each writer, as now: a topic whose root is addressed to `all` takes a reply from anyone, who becomes a member by writing. A member may write a `reply` in the topic. A tag, copy or question that adds a member writes an `event` from `yardd`, "<name> added by <by>"; the root's first two members and the owner's first reply get none. Members are in join order (`since`), ties broken by name |
+| Tags | `yard post --tag <name>` tags a configured role or `owner`; `--cc <name>` copies one in. Both are command-line flags and never read from the body, so text a job copied from a repository cannot start a role. `yardd` stores them in `posts.tags` and `posts.cc` (JSON arrays) and adds each name as a member. Only a role or the owner may tag or copy, and only as a member of the topic; a lane's post with either flag is refused. A tag of a role starts an activation for it with subject `topic` (roles.md section 3) unless one is running or a live session is attached. Until roles.md ticket R5, a tag is stored and starts nothing. `--tag` and `--cc` are valid only on a topic root or a reply; on a post that belongs to no topic they are refused. A copy makes no one owe and starts nothing: a tag means "you must answer", a copy means "you may want to read this". Tags have no count limit of their own. A role's tag of a role with `activations = true` (the default for a `[roles.<name>]` table; a role with no table is a long session and is neither refused nor warned about) that has no `max_tokens_per_day` is refused at post time, with an error naming the role and the missing key, and config load warns for each such role; the owner's tag of it always starts it. So no valid configuration lets two roles start each other without a bound. What stops two roles that tag each other is then what stops every other activation: the role's `max_tokens_per_day`, past which `yardd` starts nothing for it and alerts the owner (roles.md section 1), and `activation_max_minutes`. Rejected: a limit of activations per role per thread. It stopped real work in a long thread at an arbitrary count, and the daily budget already bounds the spend |
+| Secrets | Not in ticket 12: a later ticket, after #87, builds it. `yardd` replaces every secret it holds (each token loaded or issued, the App keys' text) with `[redacted]` in a post's body and headline as it is written, with the function descriptions.md section 4 adds |
+| Who owes | Until ticket 15, `owes` stays a string holding the comma-joined set in join order, a topic is listed for a name when the set contains it, and the reads leave `event` posts out (no `replies`, `last` or `last_at` counts one). A name owes in an open topic in two cases. One: the topic holds a question addressed to it that has no answer; it owes until that question is answered, whatever else it writes, so an open question to the owner stays in Needs you through any number of replies. Two: a post addresses or tags it and it has not written in the topic since. `owes` becomes a set. Between two names with no open question this gives today's answer, since each reply is addressed to the other; with an open question both may owe at once, the asked party the answer and the other the reply. A role's open work is the topics in which it owes, not those it is a member of: a role that has said it is done in a thread owes nothing there, though the thread stays open. In a topic of three or more members a reply to `all` makes no one owe, and `owes` prints `-`. `yard read --open-topics` lists every open topic the name is a member of, those where it owes first, with the other members comma-separated: `all` for a topic for `all` no one but its author has written in, else its writers in join order |
+| A reply's addressee | In a topic with more than two members a reply is addressed to `all` and makes no one owe; the writer tags whoever must answer. With two members it is unchanged. One case is not left to the writer: an `answer` is addressed to its question's author, whatever the member count, so the asker owes the next step once it is answered. Rejected: relying on a tag there. A ruling answered to `all` in a thread of three is the hand-off that gets dropped |
+| A reply that asks nothing | `yard post --kind reply --reply-to <id> --quiet` writes a reply addressed to `all` whatever the member count. It makes no one owe and starts no activation; members read it when they next read the topic. It is for an acknowledgement or a note that needs no answer, and `--quiet` with `--tag` or on a question is refused. Only a configured role may write one: a lane's post always reaches the role it reports to, so `--quiet` from a lane is refused. It is also refused while the topic holds an unanswered question addressed to the writer, or when its `reply_to` is a question: an acknowledgement answers a statement, and a role that owes an answer cannot clear its owing by writing a quiet line. Without it, two roles alone in a topic start each other with every reply, each addressed to the other, so "thanks" and "noted" run until both daily budgets are spent. There is no count or rate limit on roles starting each other, in a topic or across them: the role's `max_tokens_per_day` is the bound. For that bound to exist, a role's post starts no activation for a role that has `activations = true` and no `max_tokens_per_day` (a role `yardd` never starts cannot loop, and the rule does not touch it); the post is stored, `yard post` tells the writer on stderr that `<role>` was not started and why, the role reads it when something else starts it, and the owner's post always starts it. That must not fail silently: `GET /api/system` `trouble[]` carries, for each such role with a stored post that started nothing, "<role> has no daily budget: <n> posts to it since <time> started nothing". Rejected: a count of role-started activations per topic, and a rate per hour; either stops real work at a number someone guessed |
+| Questions inside a thread | `yard post --kind question --reply-to <id>` puts a question in an existing topic. An `answer` whose `reply_to` is that question closes the question and not the topic. A question that is a root is unchanged: its answer closes the topic. A question in a thread names a role or `owner`; `--to all` is refused. Its addressee becomes a member if it is not one, under the rules of a tag. The addressee or the owner answers it; a second answer is refused |
+| The owner writes anywhere | The owner may reply in any open topic and becomes a member by doing so. Every other name needs membership first |
+| Closing | The root's author closes a topic; in a topic of two names its recipient may too. The owner may close any topic. A topic the owner started is closed only by the owner or by `idle_close_days`: a role says it is done and the owner closes. An answer to a root question closes the topic, so only one who may close it may give it. `idle_close_days` (`[console]`, default 14) closes an owner-started topic, or an alert from `yardd` to the owner, that has had no post for that many days and holds no unanswered question; an `event` does not count as a post. `yard commitment add --when topic:<id>:closed` is refused for a topic the owner started, and no park waits on one, so nothing a role does waits on a close the owner may never press |
+| Alerts | An `alert` addressed to `owner` is a topic root, so trouble arrives as a thread the owner can answer in. `yardd`'s own alerts (a red main, CI that cannot run, a merge only possible past a red check) are roots from `yardd`. Only alerts to the owner posted after migration `202612031900_topic_members` are roots; older ones stay as they were. The alerts for CI that cannot run and for a merge past a red check stay open until the owner archives them or idle close. When `yardd` reads a repo's main green it writes "Main is green again; <n> merges were held" into that repo's open red-main thread (first line `Main of <owner/name> is red: merges into it are held`) and closes it; a thread left open at startup closes on the first green read. Writing the red-main root belongs to a later alert ticket. Until ticket 15 alert roots show only in `alerts[]` |
+| Events | New kind `event`, written only by `yardd` inside a topic: a placement, a member added, a live session attached or detached. Body is one plain sentence. It makes no one owe and starts nothing |
+| Editing | No post is edited or deleted, by anyone |
+
+### Headlines
+
+Every post by a role carries `headline`: one line, at most 140 bytes, saying in plain words what the post changes for its reader. `yard post --headline <text>`; a role's post without one is refused, writing nothing. A question's headline is its `title`, so `--headline` is not given there. A body that is one line of at most 140 bytes is its own headline, and `--headline` may be left off. A post that records an answer the owner gave (`yard answer --owner-said`, `yard decision record --owner-said`) takes its headline from `yardd`'s template, the option's key and label, not from the recording role's words. `yardd`'s own posts carry a headline from a fixed template. The owner's posts carry none.
+
+The console shows the headline and keeps the body behind "Show the detail". A post from before this column shows its first line.
+
+`yardd` cannot check that a headline is plain. The activation preamble states the rule: a verb, and what the reader should now know or do; and in a thread the owner is a member of, no ticket or post ids and no names of yard's parts. Between roles an id is often the plainest word. The self-improvement run reads the owner's "Summarise" presses per role as a signal that headlines did not do their job.
+
+Rejected: `yardd` writing each headline with a model. It costs a job per post and puts a second voice between the role and the reader.
+
+A headline a role or a lane passes that is blank, over 140 bytes or holds a newline is refused. A lane's post is held to the role's rule until identities.md ticket 13 refuses a lane's `post`. `--headline` on a question is refused with an error saying a question's headline is its title, and on the owner's post with one saying the owner's posts carry none. The rule is in the activation preamble, `briefs/activation.md`, with one good and one bad example.
+
+`yardd`'s templates (D-116-1). Plain words; no ticket id, post id, reason code or name of a part of yard, since the thread carries the ticket; a full sentence with no final full stop; `{role}` is the role's name as configured. A template is never refused: newlines become spaces, and one over 140 bytes is cut at a character boundary to at most 137 bytes with "…" appended.
+
+| Post | Headline |
+|---|---|
+| `park`, reason `questions`, `spec_gap`, `surveyor` | The builder has questions before it can go on |
+| `park`, `no_ci_job` | No check proves this change, so it needs a ruling |
+| `park`, `pr_closed` | The pull request was closed without merging |
+| `park`, `nothing_built` | The builder made no change |
+| `park`, `job_failed` | The build job failed |
+| `park`, `finding_stuck` | A review finding is still open after two fixes |
+| `park`, `ci_failed` | The checks failed and the fix did not hold |
+| `park`, `merge_conflict` | The change conflicts with main |
+| `park`, `merge_refused` | GitHub refused the merge |
+| `park`, `head_moved` | Someone else pushed to this branch |
+| `park`, `round_limit`, `no_progress` | Stopped after too many rounds without progress |
+| `park`, `spend.stopped` | Stopped at the spending limit |
+| `park`, `stopped` | Stopped by hand |
+| `park`, `ci_missing` | The checks did not start |
+| `park`, `environment` | The machine or a tool failed, not the change |
+| `park`, `denied` | A permission guard refused a command the job needed |
+| `park`, `pass_failed` | Yard itself failed three times on this |
+| `park`, `workflow_edit` | The change edits a workflow file |
+| `park`, any other reason | Work stopped and needs a decision |
+| A reply in a park topic: what the conductor saw changed | There is news on why this stopped |
+| `due` | {role} has owed a reply here for {age}, `{age}` as the console prints ages ("2 hours", "3 days") |
+| `alert` | The alert's own first line when it is one line of at most 140 bytes; otherwise "Alert from {role}". An alert `yardd` raises itself uses a fixed sentence per cause, written where it is raised |
+| `alert`, main red | Main is red, so new work is held |
+| A post that main is green again | Main is green again |
+| `alert` to a role: the owner retracted an answer it recorded | The owner took back an answer you recorded |
+| `report` to the owner: a role recorded the owner's answer in session | Recorded as your answer: "{the owner's words}" |
+| `event` | The event's one-line text, which the console shows as the quiet line |
+| `closed` | The closing text when it is one line of at most 140 bytes; else "{role} closed this", "You closed this" for the owner, and "This thread is closed" for `yardd`
+
+### Summarise
+
+`POST /api/topics/{id}/summary` starts one model job, step `summarise` in `[models]`, whose brief is the topic's posts and whose output is at most 600 bytes of plain text. Stored in `topic_summaries` (`topic`, `upto` the newest post summarised, `text`, `at`, `job`). A press while the stored row's `upto` is the topic's newest post returns that row and starts nothing.
+
+One job per topic at a time. The press and the job's start are one transaction: it finds no running summary job for the topic, takes `[console] summary_reserve_tokens` (default 20000) from the day's `[console] max_summary_tokens_per_day`, and starts the job. A press that finds a running job joins it: it answers `pending` with that job and starts nothing. A press whose reserve would pass the day's cap answers 429 and starts nothing, so jobs running at once cannot pass it. The reserve is also the job's limit: `yardd` stops a summary job whose use reaches `summary_reserve_tokens`, and a stopped job counts as failed and leaves the stored row as it was. When the job ends, its reserve is replaced by what it used, which is never more, so the day's cap holds.
+
+### Pieces of work and streams
+
+Table `works`: `id`, `slug` (`[a-z][a-z0-9-]*`, unique), `name`, `kind` (`work` or `stream`), `scope`, `opened_by`, `keeper` (a role, streams only), `at`. A piece of work has no state of its own: it is current while it holds an open thread or is under 7 days old, and is otherwise listed with the finished ones. A thread started or placed in it makes it current again. Rejected: a finish command. It was a second thing to press after the last thread was archived, and it could not be undone. A root post gains `work` (a `works.id` or NULL).
+
+| Command | Effect | Who |
+|---|---|---|
+| `yard work open --name <text> --slug <slug> --scope <one line>` | Adds a piece of work. `scope` says in one line what belongs in it | Any role, for a ticket list it files; the owner |
+| `yard work open --stream --keeper <role> ...` | Adds a stream | The triage role and the owner |
+| `yard topic place <topic> --work <slug>`, or `--general` | Sets the root's `work`, and writes an `event` in the topic | The triage role and the owner |
+| `yard post ... --work <slug>` on a root | Opens the topic already placed | Anyone who may post the root |
+
+The triage role is `[console] triage`, default `surveyor`.
+
+A stream's threads do not show in the owner's default lists unless the owner owes in one.
+
+A stream holds one thread per thing, not per day: a flaky test's thread is its history. A root posted with `--work <slug> --key <text>` (a test id, a PR number) is refused while that stream holds an open thread with the same key, and the refusal names it, so the next sighting lands in the same thread. A stream has a `keeper` role (`yard work open --stream --keeper <role>`), which may place a thread out of its stream into a piece of work, as the triage role may. The keeper moves one out when it stops being routine: main is red from it, it is seen a third time in 7 days, or a ruling names its cause. A red main is never posted to a stream. Each stream row in the left column shows its count of open threads.
+
+A design document's ticket list is one piece of work, opened by the role that files the tickets, and a thread's `ticket` still names the ticket it is about. Tickets and merges have no list of their own in the console: they are read through the threads about them, and a ticket's page stays reachable from any line that names one.
+
+### The owner as a participant
+
+| The owner does | What happens |
+|---|---|
+| Starts a thread with no role named | A `note` from `owner` to the triage role, with the piece of work when the owner picked one. One exception: when the owner picked a piece of work and the first message tags a role, nothing is left to triage, so the note goes to the first role tagged and the triage role is not started. The triage role's activation places it, tags the roles that should answer, and writes one line saying so. It does not answer on their behalf |
+| Starts a thread to a role, or writes in Direct | A `note` from `owner` to that role, with no piece of work |
+| Replies | A `reply`. With a post selected, `reply_to` is that post and the screen shows it quoted above the reply |
+| Tags a role | Typing `@` in the composer picks a role from a list; the page sends the picked names as `tags` beside the text (and `cc` for a copy), not as text for `yardd` to parse. The role becomes a member and an activation starts. Before sending, the composer shows which roles the post will start |
+| Refers to a post | `#<post id>` in a body renders as a link to that post in its thread |
+| Answers a question card | `POST /api/questions/{id}/answer` gains optional `text`, stored after the option's key and label in the answer |
+
+### Reads
+
+The thread reads below have their own fixtures (`nav.json`, `threads.json`, `threads/*.json`, `direct/*.json`), which the screen reads in fixtures mode for `nav`, `topics?…`, `topics/{id}` and `direct/{role}`. The fixtures of the sections above stay what yardd serves today; ticket 15 makes the served API match these and folds the two sets into one.
+
+### GET /api/nav
+
+The left column. Fixture: `fixtures/nav.json`.
+
+| Field | Type | Meaning | Source |
+|---|---|---|---|
+| `needs_you` | integer | Open threads in which the owner owes | topics |
+| `merged_today` | integer | Tickets merged today | events |
+| `works[].slug`, `works[].name`, `works[].kind` | string | Open pieces of work, then streams | works |
+| `works[].scope` | string | The one line saying what belongs in it | works.scope |
+| `works[].keeper` | string or null | A stream's keeper; `null` for a piece of work | works.keeper |
+| `works[].open`, `works[].needs_you` | integer | Open threads in it; those in which the owner owes | topics |
+| `works[].waiting` | bool | Every open thread in it waits on the owner or on nobody | topics |
+| `general.open`, `general.needs_you` | integer | The same for threads with no piece of work that are not Direct | topics |
+| `direct[].role`, `direct[].needs_you` | | One row per role | config, topics |
+| `direct[].reading` | bool | An activation or live session of the role is running on one of its Direct threads | as `reading[]` below |
+| `system.state` | `running`, `paused`, `trouble` | The dot beside System | memory, open `yardd` alerts |
+
+### GET /api/topics (threads)
+
+The thread list. Fixture: `fixtures/threads.json` (every thread; in fixtures mode the app applies the query itself, and each summary carries `closed_post` as in `topics.json`).
+
+| Field | Type | Meaning | Source |
+|---|---|---|---|
+| `topics[].id`, `topics[].kind`, `topics[].at`, `topics[].last_at`, `topics[].from`, `topics[].to`, `topics[].label`, `topics[].keep_list`, `topics[].title`, `topics[].state`, `topics[].replies`, `topics[].last` | | As in a topic summary | As in needs-you |
+| `topics[].ticket`, `topics[].closed_at`, `topics[].closed_by` | string, ms, string, each or null | As in a topic summary | As in needs-you |
+| `topics[].owes` | string[] | Who owes, by the rule in Changes to the board; `[]` when nobody does or once closed | topics |
+| `topics[].muted` | bool | The owner muted it | topic_members.muted |
+| `topics[].work` | string or null | The slug of its piece of work or stream | the root's `work` |
+| `topics[].headline` | string or null | The newest post's headline; `null` for the owner's post | posts.headline |
+| `topics[].members` | string[] | Its members | topic_members |
+| `topics[].sightings_7d` | integer or null | For a thread in a stream with a key, posts written to it with that key in the last 7 days, the root included; `null` elsewhere | posts |
+| `topics[].last_id` | integer | The newest post's id | posts.id |
+| `topics[].last_from` | string | The newest post's sender | posts.sender |
+| `next_before` | integer or null | As in `GET /api/topics` | as there |
+
+The row reads "Seen <n> times in 7 days" from `sightings_7d`, and "Seen once in 7 days" for 1.
+
+### GET /api/topics/{id} (threads)
+
+One thread. Fixture: `fixtures/threads/*.json`.
+
+| Field | Type | Meaning | Source |
+|---|---|---|---|
+| `id`, `kind`, `at`, `last_at`, `from`, `to`, `label`, `keep_list`, `title`, `state`, `replies`, `last`, `muted`, `members`, `last_id`, `last_from` | | As in the thread list | As there |
+| `owes` | string[] | As in the thread list | As there |
+| `ticket`, `closed_at`, `closed_by`, `work`, `headline`, `sightings_7d` | each or null | As in the thread list | As there |
+| `question` | object or null | The root's question, as in `GET /api/topics/{id}`; `null` for a note or alert | the root's body |
+| `posts[].id`, `posts[].at`, `posts[].sender`, `posts[].kind`, `posts[].text` | | As in `GET /api/topics/{id}`; `kind` may also be `event`, `alert` or `park` | posts |
+| `posts[].headline` | string or null | The headline; `null` for the owner's posts and posts from before the column | posts.headline |
+| `posts[].tags`, `posts[].cc` | string[] | Names tagged and copied by this post | posts.tags, posts.cc |
+| `posts[].reply_to` | integer or null | The post this one answers or quotes | posts.reply_to |
+| `posts[].question` | object or null | For a question, its structured body, as `question` | the post's body |
+| `posts[].answered` | integer or null | For a question, its answer's post id | posts |
+| `posts[].to` | string or null | For a question, the name it is put to: `owner` or a role. A question's owner card shows only when this is `owner`. `null` for every other kind | posts.addressee |
+| `summary` | object or null | The stored summary, or a job running | topic_summaries |
+| `summary.text`, `summary.upto`, `summary.at` | string, integer, ms, each or null | The text, the newest post it covers, when written; `null` while the first job runs | topic_summaries |
+| `summary.pending` | bool | A summary job is running | jobs |
+| `continues` | object or null | `id` and `title` of the thread its root points at | the root's reply_to |
+| `continued_in[]` | object | `id` and `title` of each thread whose root points at this one | posts.reply_to |
+| `reading[].role` | string | A role with an activation running on this thread, or a live session attached | activations, sessions |
+| `reading[].since` | ms | Since when | as above |
+
+### GET /api/direct/{role}
+
+Fixture: `fixtures/direct/*.json`.
+
+| Field | Type | Meaning | Source |
+|---|---|---|---|
+| `role` | string | The role | the path |
+| `posts[].id`, `posts[].at`, `posts[].sender`, `posts[].kind`, `posts[].text`, `posts[].tags`, `posts[].cc` | | As in a thread | posts |
+| `posts[].headline`, `posts[].reply_to` | each or null | As in a thread | posts |
+| `posts[].topic` | integer | The thread it is in | posts |
+| `posts[].state` | `open` or `closed` | That thread's state | topics |
+| `next_before` | integer or null | Pass as `before` for the next page of 50; `null` on the last | posts.id |
+
+### What the thread reads change
+
+A muted topic stays in every list it would be in, with `muted: true`, and is left out of every count (`needs_you`, each `nav` count, unread) unless the owner owes in it; the screen sorts muted rows last. `GET /api/topics` gains the queries `work=<slug>`, `general=1`, `needs=1`, `all=1` (every topic, the owner a member or not) and `state=any`. The rule "The console shows only topics the owner takes part in" becomes the default and not a limit. Each summary gains `muted` (bool), `work` (slug or null), `headline` (the newest post's), `members[]`, and `owes` as a string array.
+
+`GET /api/topics` lists a stream's threads in full under `work=<slug>`, the owner a member or not; the default lists hold only the threads the owner takes part in, and a stream's thread only while the owner owes in it. Each summary also gains `sightings_7d`, `last_id` and `last_from`, for the row's "Seen" line, the unread mark and the row's last line.
+
+`GET /api/topics/{id}` gains, per post, `headline`, `tags[]`, `cc[]`, `reply_to`, and for a question inside the thread its `question` object, `answered` (the answer's post id or null) and `to` (who it is put to); `kind` may be `event`, `alert` or `park`. Per topic it gains `work`, `members[]`, `summary` (`text`, `upto`, `at`, `pending`) or null, and `continues` (the `id` and `title` of the topic its root points at, or null), `continued_in[]` (the same for each topic whose root points at this one), and `reading[]`: `role` and `since` for each activation now running whose subject is this topic, and for an attached live session. `live_session` is dropped in favour of `reading`. A topic the owner is no member of answers 200, not 404.
+
+`GET /api/direct/{role}` (table above): the posts of every thread between the owner and that role that has no piece of work, oldest first, 50 to a page with `before=<id>`, each post with its `topic` and the topic's `state`. The composer there replies in the newest open one, or starts a new note when none is open.
+
+### Writes
+
+| Endpoint | Body | Effect |
+|---|---|---|
+| `POST /api/topics` | `{"text": "...", "work": "<slug>" or null, "to": "<role>" or null, "tags": [], "cc": [], "continues": <topic id> or null}`. `to` with `work` is refused with 400. `continues` names a closed topic the owner can read: it is stored as the new root's `reply_to`, the plain pointer a root may already carry, and an `event` in the old topic says where it continues; `POST /api/topics/{id}/reply` gains `tags` and `cc` too | Starts a thread as above. Replaces `POST /api/roles/{name}/notes`, which stays as an alias |
+| `POST /api/topics/{id}/place` | `{"work": "<slug>"}` or `{"general": true}` | `yard topic place` by `owner` |
+| `POST /api/works` | `{"name": "...", "scope": "...", "stream": false}`, or with `"stream": true` also `"keeper": "<role>"` | `yard work open` by `owner`. `name` and `scope` are each one line, not blank, at most 140 bytes. `keeper` is required for a stream and must be a configured role; given without `stream` it is refused. The slug is made from the name: lower case, runs of other characters to `-`. 400 for a field that breaks these; 409 when the slug exists, naming it |
+| `POST /api/topics/{id}/summary` | `{}` | Summarise, above |
+| `POST /api/topics/{id}/reply` | `{"text": "...", "reply_to": <post id> or null, "tags": [], "cc": []}` | As above; `reply_to` names the post the reply quotes, a post in the same thread, else 400 |
+| `POST /api/questions/{id}/answer` | `{"option": "A", "text": "..."}` | As above; `text` is optional and stored after the option's key and label. `{id}` may be a question inside a thread |
+| `POST /api/topics/{id}/mute` | `{"muted": true}` or `false` | Sets `topic_members.muted` on the owner's row, making the owner a member when not one. A session write |
+
+Tiers (identities.md section 4):
+
+| Tier | Writes | Why |
+|---|---|---|
+| Session | `POST /api/topics`, `POST /api/works` for a piece of work, a reply with `tags` or `cc`, `POST /api/topics/{id}/place`, `POST /api/topics/{id}/summary` | Words on the board and a label on a thread, as a note and a reply are. What each can spend is capped (the role's daily budget, the summary cap), and a placement is undone by placing again |
+| Action | `POST /api/works` with `stream` true | A stream takes its threads out of the default lists and is never removed. Each takes the one-use challenge, and with `[console] signed_writes` on a fresh assertion, as the action buttons do |
+
+### Screen
+
+One page; the hash routes as now, with `#needs`, `#w/<slug>`, `#general`, `#dm/<role>`, `#system`, `#all`, and `/topic/<id>` after any of them.
+
+- From 900px: three columns as in the sketch. Left: Needs you with its count, Work, Streams, Direct, and System at the foot with the "all threads" link. Middle: the thread list for what is picked, threads needing the owner first with a marked edge, then "Yours, nothing needed". Right: the open thread.
+- Under 900px: the left column is a row of chips, the list fills the screen, and a thread covers it with Back.
+- A thread: the owner's posts to the right; a role's post is its coloured initial, name, time, headline, and the body behind "Show the detail"; an `event` is one quiet line; a question is a card with its options, each with For and Against, and the recommendation; a quoted post is one line above the reply.
+- Mute: each thread has a Mute control in its header and on its row. Mute stops what a thread sends the owner and nothing else: a muted thread adds to no count, shows no unread mark and, once the app exists, sends no notification. It stays in its list, under a "Muted" heading at the foot of that list, and reads and takes replies as before. A question put to the owner in it, or a tag of the owner, lifts it back to its place and counts for as long as the owner owes; it stays muted and drops back after. Unmute is the same control. Muting is the owner's alone and changes nothing for the roles in the thread. Rejected: hiding a muted thread from the lists, which made the owner go and look for a thread they only wanted quiet.
+- Archive: each open thread has an Archive control, a box glyph with the accessible name "Archive", on its row in the thread list (shown on hover and focus from 900px, always under it) and in its header. It closes the thread (`POST /api/topics/{id}/close`) after one confirm. An archived thread is read-only and offers "Continue in a new thread", which starts one with `continues` set, so each thread links to the other.
+- New thread is not a form. It opens an empty thread in the right column with the usual composer; above the box are two optional chips, a piece of work or a role, and picking one clears the other: a role chip makes it a Direct conversation, which has no piece of work. To put a question to a role inside a piece of work, pick the piece of work and tag the role in the message. With neither chip the line under the box says the triage role will place it and bring in who should answer.
+- Sending: Enter sends and Shift+Enter makes a new line, in every composer. Enter during text composition (`isComposing`) does nothing, so an input method's own Enter is left alone. On a touch keyboard Enter makes a new line and the Send button sends. This is the one key handler a text box has; dictation and pasted text are untouched. It replaces Cmd-Enter and Ctrl-Enter above.
+- Typing `@` in a composer opens the role picker at once.
+- An answer needs no confirm sheet: selecting an option and pressing Send answer are the two steps. Sheets are for archive, move, pause, resume when it warns, unpark and park-move. Pressing the selected option again deselects it, and the button reads Send. A question to the owner with `keep_list` set fetches the one-use challenge on that press.
+- Each post has a visible Reply control, reachable by keyboard. Pressing it selects the post: the composer shows it quoted as its sender and headline, and the reply carries `reply_to`.
+- Unread is the page's own: the last post id seen per thread, in `localStorage`, so it is per device. No server field holds it and no count uses it. A thread is unread when its newest post is newer than that and is not the owner's; opening it clears the mark, and a thread with no last-seen id on this device is unread until it is opened; a muted thread never shows it.
+- Move, New piece of work and New stream are built as the sketch shows them.
+- The composer: for an open question to the owner, a button per option, then a text box, then Send. Below it, who is reading (`reading[]`), or "Replies take a few minutes" when nobody is. Text entry and drafts keep the rules above.
+- System: today's merges, each repo's main, workers, tickets waiting on someone with who holds each, subscription use, and Pause. A paused yard and `lanes_held_parked` over zero are stated at the top. Dashboards added later are cards on this page. A card or line whose field is not served is left out.
+- A post's body and headline are set as text, never as HTML. The page loads no image, frame or script a post names. A URL in a body is a link that opens in a new tab with no referrer; `#<post id>` is the only other thing made a link.
+- Each role has one colour, used only for its initial and name. The amber is used only for what needs the owner.
+- The typeface's files are served by `yardd` from `yard/console/fonts/`. The page loads nothing from another origin.
+- The Tickets, Roles and Activity tabs are removed. `GET /api/tickets`, `/api/roles` and `/api/activity` stay served; the ticket page and the role sheet are reached by links, the role sheet from the head of a Direct conversation.
+
+### Owner's steps
+
+- Nothing here needs a credential, a permission or a spend limit beyond `max_summary_tokens_per_day`, which has a default.
+
+### 12. Board: members, tags, who owes, questions inside a thread
+
+Done when:
+- [ ] Migration adds `topic_members`, `posts.tags`, and fills members for every existing topic.
+- [ ] A role's `--tag` of a role with no `max_tokens_per_day` is refused with an error naming the role and the key, config load warns for it, and the owner's tag of the same role starts it.
+- [ ] `--tag` and `--cc` add members and are stored; either from a lane or a non-member is refused with the post, as is an unknown name; `@name` in a body does nothing.
+- [ ] `owes` is a set by the rule above; a name with an unanswered question to it owes through its own later replies; `yard read --open-topics` and `--topic` print it comma-separated; two-party topics print what they print today (test over the existing fixtures).
+- [ ] A question inside a topic is answered without closing the topic; a root question's answer still closes it.
+- [ ] The owner replies in a topic the owner was no member of and becomes one; a role doing the same is refused.
+- [ ] An answer in a thread of three or more is addressed to the question's author, who then owes; `--cc` adds a member, starts no activation and changes no one's owing.
+- [ ] `topic:<id>:closed` is refused as a trigger on an owner-started topic.
+- [ ] Closing follows the table; `idle_close_days` closes an idle owner-started topic with a `closed` post from `yardd`.
+- [ ] An `alert` to `owner` is a root; `event` is refused from every peer.
+- [ ] The code matches contracts.md, Board, "Threads with several members", which this design adds; the "not built" mark on it is removed.
+
+### 13. Headlines
+
+Depends on 12. Done when:
+- [ ] `posts.headline`; `yard post --headline`; a role's post without one is refused, a question and a one-line body of at most 140 bytes excepted; a recorded owner answer carries the template headline; over 140 bytes or holding a newline is refused.
+- [ ] `yardd`'s `park`, `due`, `alert`, `event` and `closed` posts carry template headlines.
+- [ ] The activation preamble carries the rule, with one good and one bad example.
+- [ ] Every charter and brief in `yard/briefs/` that posts is changed to pass a headline; a test runs each brief's post commands against the parser.
+
+### 14. Pieces of work and streams
+
+Depends on 12. Done when:
+- [ ] `works`, the root's `work`, the four commands, and the `event` on placement.
+- [ ] Any role opens a piece of work; only the triage role and the owner open a stream and place (a stream's keeper excepted, below); `--work` on a root needs an existing row, current or finished; a thread started in a finished one makes it current.
+- [ ] A piece of work with no open thread and over 7 days old is listed as finished; a thread started or placed in it makes it current.
+- [ ] `--key`: a second open thread with a stream's key is refused, naming the first; a stream's keeper may place a thread out of it and no other.
+- [ ] `yard read --open-topics` gains `--work <slug>`.
+
+### 15. Console API for threads
+
+Depends on 12, 13, 14. Done when:
+- [ ] `GET /api/nav`, the new queries and fields on `GET /api/topics` and `GET /api/topics/{id}`, `GET /api/direct/{role}`.
+- [ ] `reading[]` names a running activation on the topic and an attached live session, and is empty otherwise.
+- [ ] `POST /api/topics`, `/place`, `/api/works` with each refusal in its row, `to` with `work` refused, `/mute` and its effect on each list and on `needs_you`, `continues` stored and returned both ways and refused for an open or unknown topic, each in its tier (opening a stream without its challenge gets 401, and with `signed_writes` on without an assertion `assertion_required`), and `text` on an answer.
+- [ ] A topic the owner is no member of is readable and listed only under `all=1`.
+- [ ] The fixtures of tickets 18 and 19, held by `check.sh`, match what the server returns; where the two disagree the doc decides and the loser changes. Tests through the HTTP server.
+
+### 16. Triage of the owner's new threads
+
+Depends on 14. Done when:
+- [ ] A `note` from `owner` to the triage role with no ticket starts an activation whose brief says: place it, tag who should answer, say so in one line, do not answer for them. The line and its tags are one post, so it is addressed to `all` and only the tagged roles owe; a line posted alone would be addressed to the owner, who would owe for nothing.
+- [ ] The brief says what to do for a role with no `max_tokens_per_day`, which a role cannot tag: copy it in with `--cc` and ask the owner, in a post that is not quiet, to tag it.
+- [ ] The brief lists: each open piece of work with its name, scope, last three headlines and the tickets its threads name; the owner's other open threads, so a duplicate is replied into and not placed; each role's one-line charter.
+- [ ] The brief says when to open a new piece of work (the thread starts something that will take more than one thread and fits no scope listed) and that the triage role may tag itself when the answer is its own to give.
+- [ ] A thread still unplaced and untagged an hour after it opened is an alert on System.
+
+### 17. Summarise
+
+Depends on 15. Done when:
+- [ ] The step, the table, the endpoint, the cached answer and the daily cap as above.
+- [ ] Two presses at once start one job and both answer with it; with the day's cap one reserve short, the second topic's press answers 429 while the first job runs (tests).
+- [ ] A summary job that reaches its reserve is stopped and fails; two jobs at once cannot spend more than two reserves (test).
+- [ ] `summary.pending` is true while the job runs; a failed job leaves the old row and reports the failure in the reply.
+
+### 18. Screen: columns, lists and the thread
+
+Depends on nothing: it is built against fixtures (`index.html?fixtures=1`) written to the Reads and Writes above, so the screen can be used and corrected while the server tickets are built. Ticket 15 holds the served API to the same fixtures through `check.sh`, and the screen then runs on it unchanged. Done when:
+- [ ] Fixtures cover: a thread with three roles, a question card answered and unanswered, a quoted reply, events, a tag and a copy, a summary pending and done, a role reading, a piece of work, a stream with keyed threads, General, and a Direct conversation.
+- [ ] At 1440, 900 and 390 the page renders the columns and panels the sketch shows, asserted in app.test.js; `console/shots.sh` writes both sets of screenshots for the reviewer to compare.
+- [ ] Needs-you rows first; a question card answers with one press and a confirm; a reply with a post selected quotes it.
+- [ ] Tagging shows which roles will start before Send, and sends names as `tags`; typing `@` opens the picker.
+- [ ] Enter sends, Shift+Enter makes a new line, Enter while composing does neither; on a touch keyboard Enter makes a new line (tests).
+- [ ] Archive is on each row and in the header, with its accessible name; Mute moves a thread under "Muted" at the foot of its list and takes it out of the counts and unread marks, a question or tag to the owner lifts it back while the owner owes, and the same control unmutes it.
+- [ ] New thread is an empty thread with the composer and two chips of which at most one is set; a continued thread and the one it continues link to each other; Archive closes a thread after a confirm.
+- [ ] A post body holding `<img>` and `<script>` renders as those characters and causes no request (test).
+- [ ] Fonts are served locally; the page makes no request to another origin (test).
+- [ ] Keys: the existing ones, with `g` then `n`, `g`, `s` for Needs you, General, System; the removed tabs' keys are gone.
+- [ ] Each control has a name a screen reader announces; focus is visible; colour is never the only mark of "needs you".
+
+### 19. Screen: Direct, streams, System, all threads
+
+Depends on 18, and like it is built against fixtures. Done when:
+- [ ] Direct shows one conversation per role and its composer follows the rule above.
+- [ ] A stream lists its threads with its note that they stay out of the default lists.
+- [ ] System shows the cards listed, the paused state and `lanes_held_parked`, and Pause asks for a reason.
+- [ ] Empty lists say what is true in one line ("Nothing needs you.", "No threads here yet.", "Nothing between you and <role> yet."), and an empty piece of work offers "New thread".
+- [ ] `lanes_held_parked` over zero reads "<n> tickets are waiting on someone and still holding a worker."
+- [ ] System has "Answers recorded for you", from `recorded_answers` on `GET /api/system`: each answer a role recorded in the owner's name in the last 30 days, newest first, with the quoted words, who recorded it, when it was said, and "Not what I said", which calls `POST /api/decisions/{id}/retract` after a confirm (identities.md section 4a). A recorded answer's `event` post shows in its thread as any event does. None of them counts as needing the owner.
+- [ ] "All threads" lists every topic, those of finished pieces of work included, read-only until the owner writes.
+
+### 20. Sign-in page fixes
+
+Done when:
+- [ ] System offers "Add another passkey" to a signed-in owner; it opens `/enrol`, which names the command to run on the host. No endpoint issues an enrolment code to a session.
+- [ ] `GET /api/system` gains `passkeys[]`: `label`, `kind`, `created_at` and `last_used_at`, for live credentials only, newest first. The offer shows whenever one is live.
+- [ ] `kind` is `built_in` when the stored transports include `internal`, `separate` for any other transports (a phone used through the hybrid flow included), and `unknown` when the row holds none. No column and no backfill. The screen says "Built into this kind of device", "Separate key or another device" or "Not recorded".
+- [ ] The notice shows on the enrol page and on the sign-in sheet when the page's host is `localhost` or a loopback address and `[console] origin` is set to another host. It links to the origin, read from `GET /auth/origin` (`{"origin": "<[console] origin or null>"}`, under `/auth/`, behind the same `Host` check as everything else, 421 otherwise). There is no notice when the origin is itself localhost or unset.
+
+### 21. A reply that asks nothing
+
+Depends on ticket 13.
+
+Done when:
+- [ ] `yard post --kind reply --reply-to <id> --quiet` stores a reply addressed to `all` in a topic of two members and of three; no member's owing changes and no activation starts.
+- [ ] `--quiet` with `--tag`, with `--kind question`, or on a root is refused with an error naming the flag. So is `--quiet` from a lane, on a reply to a question, and while the topic holds an unanswered question addressed to the writer.
+- [ ] A role's post addressed to a role with `activations = true` and no `max_tokens_per_day` is stored and starts no activation, and the command says so on stderr and exits 0; the same post from `owner` starts one; config load warns for each such role, and `trouble[]` names the role, the count and the time of the first such post until the role has a budget or reads them.
+- [ ] The activation preamble (roles.md section 3) carries the three lines on acknowledgements and on what a reply must ask, and the brief's test shows them.
+- [ ] The console's composer never sends `quiet`: the owner's reply is never quiet.

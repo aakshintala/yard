@@ -123,7 +123,13 @@ fn passed(name: &str) -> Check {
 
 #[test]
 fn open_pr_returns_the_open_pr_github_lists_for_the_branch() {
-    let r = replay("open-existing", &[(PULLS_OPEN, "pulls_open.json")]);
+    let r = replay(
+        "open-existing",
+        &[
+            (PULLS_OPEN, "pulls_open.json"),
+            ("PATCH /repos/example/widgets/pulls/84", "pull_closed.json"),
+        ],
+    );
     assert_eq!(
         r.h.github.open_pr(&open_pr_request()).unwrap(),
         PrNumber(84)
@@ -155,6 +161,7 @@ fn open_pr_that_github_says_already_exists_returns_the_existing_one() {
             (PULLS_OPEN, "pulls_none.json"),
             ("POST /repos/example/widgets/pulls", "pull_exists.json"),
             (PULLS_OPEN, "pulls_open.json"),
+            ("PATCH /repos/example/widgets/pulls/84", "pull_closed.json"),
         ],
     );
     assert_eq!(
@@ -265,6 +272,7 @@ fn a_failed_actions_check_carries_the_run_and_attempt_of_its_job() {
             name: "check".to_string(),
             state: CheckState::Failed,
             run,
+            queued: false,
         }]
     );
     r.done();

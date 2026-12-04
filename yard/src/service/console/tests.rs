@@ -5,6 +5,7 @@ use std::time::Instant;
 
 use super::*;
 use crate::ports::clock::fake::FakeClock;
+use crate::service::holder;
 use crate::store::{NewTicket, TicketKind};
 use crate::types::Tier;
 
@@ -16,6 +17,74 @@ struct World {
     store: Store,
     shared: Arc<Shared>,
     clock: Arc<FakeClock>,
+    /// The lanes the console stops a ticket's jobs through.
+    lanes: Arc<Stops>,
+}
+
+/// Lanes that run no pass and record each ticket whose jobs they are asked
+/// to stop.
+#[derive(Default)]
+struct Stops(
+    std::sync::Mutex<Vec<TicketId>>,
+    /// Every stop fails, before it lists any job.
+    std::sync::atomic::AtomicBool,
+    /// Every stop leaves the job it was sent for in `unstopped` and answers
+    /// `Ok`, as the service's stop does when the runner cannot cancel one.
+    std::sync::atomic::AtomicBool,
+    /// The tickets whose stop ran while a Stop held their fence.
+    std::sync::Mutex<Vec<TicketId>>,
+);
+
+impl Stops {
+    fn stopped(&self) -> Vec<TicketId> {
+        self.0.lock().unwrap().clone()
+    }
+}
+
+impl Lanes for Stops {
+    fn pass(
+        &self,
+        _: TicketId,
+        _: &Shared,
+    ) -> Result<crate::conductor::Report, crate::conductor::ConductorError> {
+        unreachable!("the console runs no pass")
+    }
+
+    fn main_ci(
+        &self,
+        _: &str,
+    ) -> Result<crate::ports::github::BaseCi, crate::conductor::ConductorError> {
+        unreachable!("the console reads no main")
+    }
+
+    fn stop_jobs(
+        &self,
+        ticket: TicketId,
+        _: Option<&[String]>,
+        shared: &Shared,
+    ) -> Result<(), crate::service::ServiceError> {
+        self.0.lock().unwrap().push(ticket);
+        if shared.starts.is_stopping(ticket) {
+            self.3.lock().unwrap().push(ticket);
+        }
+        if self.2.load(std::sync::atomic::Ordering::SeqCst) {
+            shared.lock().unstopped.insert("job-key".into(), ticket);
+            return Ok(());
+        }
+        match self.1.load(std::sync::atomic::Ordering::SeqCst) {
+            true => Err(crate::service::ServiceError::UnknownHost("down".into())),
+            false => Ok(()),
+        }
+    }
+
+    fn adopt(
+        &self,
+        _: TicketId,
+        _: &str,
+        _: &str,
+    ) -> Result<Vec<crate::store::EventRow>, crate::conductor::ConductorError> {
+        unreachable!("the console adopts nothing")
+    }
 }
 
 impl Drop for World {
@@ -25,41 +94,71 @@ impl Drop for World {
 }
 
 fn world(name: &str, timeout: Duration) -> World {
-    world_at(name, timeout, None, false, "")
+    world_at(name, timeout, None, None, "")
 }
 
 /// A world whose config ends with `more`, such as `[roles.<name>]` tables.
 fn world_config(name: &str, more: &str) -> World {
-    world_at(name, Duration::from_secs(5), None, false, more)
+    world_at(name, Duration::from_secs(5), None, None, more)
 }
 
 /// A world whose config has `[console] origin`.
 fn world_with(name: &str, timeout: Duration, origin: Option<&str>) -> World {
-    world_at(name, timeout, origin, false, "")
+    world_at(name, timeout, origin, None, "")
 }
 
-/// A world whose console is a WebAuthn relying party on `localhost`.
+/// A world whose console is a WebAuthn relying party on `localhost`, with
+/// `[console] signed_writes` on: ticket 8's tiers.
 fn world_with_passkeys(name: &str) -> World {
-    world_at(name, Duration::from_secs(5), None, true, "")
+    world_with_signed_writes(name, true)
+}
+
+/// A world whose console is a WebAuthn relying party on `localhost`, with
+/// `[console] signed_writes` as given.
+fn world_with_signed_writes(name: &str, signed_writes: bool) -> World {
+    world_at(name, Duration::from_secs(5), None, Some(signed_writes), "")
 }
 
 fn world_at(
     name: &str,
     timeout: Duration,
     origin: Option<&str>,
-    passkeys: bool,
+    // `Some(signed_writes)` for a console that is a relying party.
+    passkeys: Option<bool>,
     more: &str,
+) -> World {
+    let mut text = crate::config::testing::text("yard.db") + more;
+    // A host with a worker needs the address its worker connects to.
+    if more.contains("worker_token") {
+        text = text.replacen(
+            "\n[service]\n",
+            "\n[service]\nworker_listen = \"127.0.0.1:0\"\n",
+            1,
+        );
+    }
+    world_from(name, timeout, origin, passkeys, &text)
+}
+
+/// A world whose config is `text`, which names `yard.db` as its database.
+fn world_from(
+    name: &str,
+    timeout: Duration,
+    origin: Option<&str>,
+    passkeys: Option<bool>,
+    text: &str,
 ) -> World {
     let dir = std::env::temp_dir().join(format!("yard-console-{}-{name}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    let text = crate::config::testing::text("yard.db") + more;
-    let mut config = Config::parse(&text, &dir).unwrap();
+    let mut config = Config::parse(text, &dir).unwrap();
     config.console = origin.map(|origin| crate::config::Console {
         listen: "127.0.0.1:7878".parse().unwrap(),
         origin: Some(origin.to_string()),
         rp_id: None,
         session_days: 7,
+        idle_close_days: 14,
+        signed_writes: false,
+        triage: "surveyor".to_string(),
     });
     let fake = Arc::new(FakeClock::new(Timestamp(1_000_000)));
     let clock: Arc<dyn Clock> = fake.clone();
@@ -67,18 +166,23 @@ fn world_at(
     let shared = Arc::new(Shared::new(1));
     let listener = bind("127.0.0.1:0".parse().unwrap()).unwrap();
     let addr = listener.local_addr().unwrap();
-    if passkeys {
+    if let Some(signed_writes) = passkeys {
         config.console = Some(crate::config::Console {
             listen: addr,
             rp_id: Some("localhost".to_string()),
             origin: Some(format!("http://localhost:{}", addr.port())),
             session_days: 7,
+            idle_close_days: 14,
+            signed_writes,
+            triage: "surveyor".to_string(),
         });
     }
+    let lanes = Arc::new(Stops::default());
     let console = Console {
         config: config.clone(),
         clock,
         shared: shared.clone(),
+        lanes: lanes.clone(),
         timeout,
     };
     std::thread::spawn(move || console.serve(listener));
@@ -89,6 +193,7 @@ fn world_at(
         store,
         shared,
         clock: fake,
+        lanes,
     }
 }
 
@@ -150,6 +255,7 @@ fn the_page_and_its_files_are_served_with_their_types() {
         ("/", "text/html; charset=utf-8", INDEX),
         ("/app.js", "text/javascript; charset=utf-8", APP_JS),
         ("/app.css", "text/css; charset=utf-8", APP_CSS),
+        ("/origin.js", "text/javascript; charset=utf-8", ORIGIN_JS),
     ] {
         let answer = get(world.addr, path);
         assert_eq!(status(&answer), "200", "{path}");
@@ -169,6 +275,39 @@ fn the_page_and_its_files_are_served_with_their_types() {
     );
     assert_eq!(body(&head), "");
     assert_eq!(status(&get(world.addr, "/fixtures/system.json")), "404");
+    // Both pages load the notice that sends a loopback reader to the origin.
+    for page in [INDEX, ENROL] {
+        assert!(page.contains(r#"<script src="origin.js"></script>"#));
+        assert!(page.contains(r#"id="origin-notice""#));
+    }
+}
+
+#[test]
+fn the_typeface_is_served_by_yardd() {
+    let world = world("fonts", Duration::from_secs(5));
+    for (path, bytes) in [
+        (
+            "/fonts/AtkinsonHyperlegibleNext-Regular.woff2",
+            FONT_REGULAR,
+        ),
+        ("/fonts/AtkinsonHyperlegibleNext-Bold.woff2", FONT_BOLD),
+    ] {
+        let head = send(
+            world.addr,
+            format!("HEAD {path} HTTP/1.1\r\n\r\n").as_bytes(),
+        );
+        assert_eq!(status(&head), "200", "{path}");
+        assert_eq!(header(&head, "content-type"), Some("font/woff2"));
+        assert_eq!(
+            header(&head, "content-length"),
+            Some(bytes.len().to_string().as_str())
+        );
+    }
+    // The stylesheet names only these files, by a path on this origin.
+    for url in APP_CSS.split("url(").skip(1) {
+        let url = url.split(')').next().unwrap().trim_matches(['"', '\'']);
+        assert!(url.starts_with("fonts/"), "{url}");
+    }
 }
 
 #[test]
@@ -233,10 +372,11 @@ fn api_system_reads_slots_claims_and_memory_with_the_fixtures_fields() {
         .store
         .claim(ticket, &holder("lane-host"), Duration::from_secs(60))
         .unwrap();
-    world.shared.slots.reserve("build-1", None);
+    world.shared.slots("lane-host").reserve("build-1", None);
     {
         let mut state = world.shared.lock();
         state.paused = true;
+        state.paused_by = Some("owner".to_string());
         state.red.insert("example/widgets".to_string());
     }
     let backups = world.dir.join("backups");
@@ -267,7 +407,7 @@ fn api_system_reads_slots_claims_and_memory_with_the_fixtures_fields() {
     );
     assert_eq!(
         value["launching"],
-        json!({"on": false, "paused_by": "owner"})
+        json!({"on": false, "paused_by": "owner", "reason": null})
     );
     assert_eq!(
         value["mains"],
@@ -276,6 +416,200 @@ fn api_system_reads_slots_claims_and_memory_with_the_fixtures_fields() {
     assert_eq!(value["quota"], json!([]));
     assert_eq!(value["backup"]["last_at"], 900);
     assert_eq!(value["backup"]["nightly_at"], Value::Null);
+}
+
+/// `recorded_answers` lists the owner answers recorded in session in the
+/// last 30 days by when they were recorded, newest first, retracted ones
+/// marked; one recorded 31 days ago is gone.
+#[test]
+fn api_system_lists_the_answers_recorded_in_the_last_30_days() {
+    let world = world("system-answers", Duration::from_secs(5));
+    let day = 86_400_000;
+    let id = crate::store::testing::ticket(&world.store, "one", &[]).id;
+    let record = |at: i64, text: &str, said_at: i64| {
+        world.clock.step(Timestamp(at * day));
+        world
+            .store
+            .record_owner_said(&crate::store::OwnerSaid {
+                ticket: Some(id),
+                topic: None,
+                text,
+                recorded_by: "surveyor",
+                said_at: Timestamp(said_at * day),
+            })
+            .unwrap()
+    };
+    record(100, "Too old.", 100);
+    let live = record(102, "Ship it.", 60);
+    let gone = record(130, "Not that.", 130);
+    world.store.retract_decision(&gone.name(), "owner").unwrap();
+    world.clock.step(Timestamp(131 * day));
+
+    let answer = get(world.addr, "/api/system");
+    assert_eq!(status(&answer), "200");
+    let value: Value = serde_json::from_str(body(&answer)).unwrap();
+    assert_eq!(
+        value["recorded_answers"],
+        json!([
+            {
+                "decision": gone.name(),
+                "text": "Not that.",
+                "role": "surveyor",
+                "said_at": 130 * day,
+                "recorded_at": 130 * day,
+                "topic": null,
+                "retracted": true,
+            },
+            {
+                "decision": live.name(),
+                "text": "Ship it.",
+                "role": "surveyor",
+                "said_at": 60 * day,
+                "recorded_at": 102 * day,
+                "topic": null,
+                "retracted": false,
+            },
+        ])
+    );
+}
+
+/// More than 200 recent answers: the response holds the newest 200 by when
+/// they were recorded, so the limit is applied after the sort.
+#[test]
+fn api_system_lists_at_most_the_newest_200_recorded_answers() {
+    let world = world("system-answers-max", Duration::from_secs(5));
+    let day = 86_400_000;
+    let id = crate::store::testing::ticket(&world.store, "one", &[]).id;
+    for n in 0..205 {
+        let at = Timestamp(100 * day + n * 1_000);
+        world.clock.step(at);
+        world
+            .store
+            .record_owner_said(&crate::store::OwnerSaid {
+                ticket: Some(id),
+                topic: None,
+                text: &n.to_string(),
+                recorded_by: "surveyor",
+                said_at: at,
+            })
+            .unwrap();
+    }
+    world.clock.step(Timestamp(101 * day));
+
+    let answer = get(world.addr, "/api/system");
+    assert_eq!(status(&answer), "200");
+    let value: Value = serde_json::from_str(body(&answer)).unwrap();
+    let texts: Vec<String> = value["recorded_answers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["text"].as_str().unwrap().to_string())
+        .collect();
+    let newest: Vec<String> = (5..205).rev().map(|n| n.to_string()).collect();
+    assert_eq!(texts, newest);
+}
+
+/// An answer on a topic with no ticket is listed with its topic id and the
+/// `D-P<topic>-<n>` name the retract endpoint takes.
+#[test]
+fn api_system_lists_a_topic_only_answer_by_its_topic_and_name() {
+    let world = world("system-answers-topic", Duration::from_secs(5));
+    let question = r#"{"topic": "t", "keep_list": true, "title": "May I?", "context": [], "options": [{"key": "A", "label": "Yes", "recommended": true, "for": [], "against": []}], "recommendation": "A."}"#;
+    let topic = world
+        .store
+        .new_post(&crate::store::NewPost {
+            sender: "surveyor".into(),
+            addressee: Some("owner".into()),
+            kind: crate::store::PostKind::Question,
+            ticket: None,
+            reply_to: None,
+            body: question.into(),
+        })
+        .unwrap()
+        .id;
+    let said_at = world.clock.now();
+    let decision = world
+        .store
+        .record_owner_said(&crate::store::OwnerSaid {
+            ticket: None,
+            topic: Some(topic),
+            text: "Yes.",
+            recorded_by: "surveyor",
+            said_at,
+        })
+        .unwrap();
+    assert_eq!(decision.name(), format!("D-P{topic}-1"));
+
+    let answer = get(world.addr, "/api/system");
+    assert_eq!(status(&answer), "200");
+    let value: Value = serde_json::from_str(body(&answer)).unwrap();
+    assert_eq!(
+        value["recorded_answers"],
+        json!([{
+            "decision": format!("D-P{topic}-1"),
+            "text": "Yes.",
+            "role": "surveyor",
+            "said_at": said_at.0,
+            "recorded_at": said_at.0,
+            "topic": topic,
+            "retracted": false,
+        }])
+    );
+}
+
+/// `lanes_busy` is the lane cap's count: a parked hold and an unparked one
+/// not yet run take no lane, and `lanes_held_parked` counts them.
+#[test]
+fn api_system_counts_lanes_as_the_cap_does() {
+    let world = world("system-lanes", Duration::from_secs(5));
+    let host = holder(&world.config.service.host);
+    let mut tickets = Vec::new();
+    for n in 0..6 {
+        let new = NewTicket {
+            github_issue: None,
+            repo: "example/widgets".to_string(),
+            title: format!("Ticket {n}"),
+            body: String::new(),
+            kind: TicketKind::Task,
+            internal: false,
+            blocked_by: Vec::new(),
+            tier: Tier::Normal,
+        };
+        let id = world.store.new_ticket(&new).unwrap().id;
+        world
+            .store
+            .claim(id, &host, Duration::from_secs(60))
+            .unwrap();
+        tickets.push(id);
+    }
+    world.shared.lock().running.extend(&tickets[..4]);
+    let park = json!({"reason": "questions", "step": "build"});
+    world
+        .store
+        .append_event(tickets[4], "parked", &park)
+        .unwrap();
+    world
+        .store
+        .append_event(tickets[5], "parked", &park)
+        .unwrap();
+    world
+        .store
+        .append_event(
+            tickets[5],
+            crate::dispatcher::UNPARKED,
+            &json!({ "by": "yard unpark" }),
+        )
+        .unwrap();
+
+    let answer = get(world.addr, "/api/system");
+    assert_eq!(status(&answer), "200");
+    let value: Value = serde_json::from_str(body(&answer)).unwrap();
+    let host = &value["hosts"][0];
+    assert_eq!(
+        (&host["lanes_busy"], &host["lanes_held_parked"]),
+        (&json!(4), &json!(2)),
+        "{value}"
+    );
 }
 
 #[test]
@@ -554,8 +888,35 @@ fn a_client_that_sends_slowly_is_dropped_at_its_deadline() {
 }
 
 mod activity;
+mod parks;
 mod passkey;
 mod roles;
+mod rounds;
 mod tickets;
 mod topics;
 mod writes;
+
+/// The system table's caps are the ones the dispatcher enforces: a worker's
+/// ceiling lowers them, and a worker that has sent no `capacity` has none.
+#[test]
+fn api_system_applies_the_workers_ceiling_to_the_caps() {
+    use crate::ports::job_runner::remote::Connection;
+    use crate::worker::protocol::Message;
+    let world = world("system-ceiling", Duration::from_secs(5));
+    let tcp = TcpListener::bind("127.0.0.1:0").unwrap();
+    let _peer = TcpStream::connect(tcp.local_addr().unwrap()).unwrap();
+    let connection = Arc::new(Connection::new("lane-host", tcp.accept().unwrap().0));
+    assert!(world.shared.workers.insert(connection.clone()));
+    let caps = || {
+        let value: Value = serde_json::from_str(body(&get(world.addr, "/api/system"))).unwrap();
+        let host = &value["hosts"][0];
+        (host["lanes"].clone(), host["builds"].clone())
+    };
+    assert_eq!(caps(), (json!(0), json!(0)));
+    connection.receive(Message::Capacity {
+        lanes: Some(1),
+        builds: Some(0),
+        repos: Vec::new(),
+    });
+    assert_eq!(caps(), (json!(1), json!(0)));
+}

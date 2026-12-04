@@ -1,14 +1,19 @@
 //! The topic writes of the console API: reply, close, answer and note
 //! (`docs/design/console-api.md`, Write endpoints). Each is a post from
 //! `owner` made through the same store calls as `yard post` and
-//! `yard close`, so the board's rules are checked in one place.
+//! `yard close`, so the board's rules are checked in one place. The ticket
+//! writes, unpark and park-move, are `yard unpark` and `yard park move` by
+//! `owner`, through the same store calls. Retract takes back an owner answer
+//! a role recorded from its session (`docs/design/identities.md`, section
+//! 4a).
 
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
 use super::topics::OWNER;
-use crate::store::{NewPost, PostKind, QuestionBody, Store, StoreError};
+use crate::store::{DecisionKind, NewPost, PostKind, QuestionBody, Store, StoreError};
+use crate::types::TicketId;
 
 /// A write endpoint, with the id or name its path carries, unparsed.
 #[derive(Debug, PartialEq, Eq)]
@@ -17,6 +22,10 @@ pub enum Target {
     Close(String),
     Answer(String),
     Note(String),
+    Unpark(String),
+    ParkMove(String),
+    /// `POST /api/decisions/{id}/retract`: `id` is the decision's name.
+    Retract(String),
 }
 
 impl Target {
@@ -33,19 +42,24 @@ impl Target {
             ("topics", "close") => Some(Target::Close(id)),
             ("questions", "answer") => Some(Target::Answer(id)),
             ("roles", "notes") => Some(Target::Note(id)),
+            ("tickets", "unpark") => Some(Target::Unpark(id)),
+            ("tickets", "park-move") => Some(Target::ParkMove(id)),
+            ("decisions", "retract") => Some(Target::Retract(id)),
             _ => None,
         }
     }
 }
 
 /// Why a request was refused, as a status and the reason the app shows:
-/// `error`, and for a tier refusal (`sign_in`, `assertion_required`) the
-/// code in `error` and the reason in `detail`.
+/// `error`, and for a refusal the app acts on by its code (`sign_in`,
+/// `assertion_required`, `challenge_required`, `confirm`) the code in
+/// `error` and the reason in `detail`: a string, or for `confirm` one
+/// string per reason.
 #[derive(Debug)]
 pub struct Refusal {
     pub status: u16,
     pub error: String,
-    pub detail: Option<String>,
+    pub detail: Option<Value>,
 }
 
 impl Refusal {
@@ -62,14 +76,30 @@ impl Refusal {
         Refusal {
             status,
             error: code.to_string(),
-            detail: Some(detail.to_string()),
+            detail: Some(json!(detail)),
         }
+    }
+
+    /// 409 `confirm`: the write runs only when sent again with
+    /// `"confirm": true`. It still consumes its challenge.
+    pub fn confirm(reasons: Vec<String>) -> Refusal {
+        Refusal {
+            status: 409,
+            error: "confirm".to_string(),
+            detail: Some(json!(reasons)),
+        }
+    }
+
+    /// Whether the write's transaction commits though it refused: a 409
+    /// `confirm`, which consumes the challenge so the retry takes a new one.
+    pub fn commits(&self) -> bool {
+        self.error == "confirm"
     }
 
     pub fn answer(&self) -> super::Answer {
         let mut value = json!({ "ok": false, "error": self.error });
         if let Some(detail) = &self.detail {
-            value["detail"] = json!(detail);
+            value["detail"] = detail.clone();
         }
         super::Answer::json(self.status, &value)
     }
@@ -87,7 +117,8 @@ impl From<StoreError> for Refusal {
             StoreError::NoPost(_) | StoreError::NotInTopic(_) | StoreError::NotAQuestion(_) => 404,
             StoreError::TopicClosed(_) => 409,
             StoreError::NotAParty { .. } | StoreError::MayNotClose { .. } => 403,
-            StoreError::BlankPost => 400,
+            StoreError::BlankPost | StoreError::BlankWhy => 400,
+            StoreError::NoTicket(_) => 404,
             _ => {
                 eprintln!("yardd: console write: {error}");
                 return Refusal::new(500, "Internal Server Error");
@@ -113,6 +144,10 @@ struct Close {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct Nothing {}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Choice {
     option: String,
 }
@@ -127,6 +162,57 @@ fn parse<T: DeserializeOwned>(body: &[u8]) -> Result<T, Refusal> {
         return Err(bad("it must be an object".into()));
     }
     serde_json::from_value(value).map_err(|error| bad(error.to_string()))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Unpark {
+    #[serde(default)]
+    note: Option<String>,
+    /// Unpark though a ticket it is blocked on is open.
+    #[serde(default)]
+    confirm: bool,
+    /// The park topic the owner's sheet showed. Refused with 409 when it is
+    /// no longer the ticket's open one.
+    #[serde(default)]
+    topic: Option<i64>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ParkMove {
+    to: String,
+    #[serde(default)]
+    why: String,
+    /// The park topic the owner's sheet showed, as for [`Unpark`].
+    #[serde(default)]
+    topic: Option<i64>,
+}
+
+/// Refuse with 409 when the owner pressed on `topic` and it is not the
+/// ticket's open park topic: another actor moved or ended that park since.
+fn current_park(store: &Store, ticket: TicketId, topic: Option<i64>) -> Result<(), Refusal> {
+    let Some(topic) = topic else { return Ok(()) };
+    match store.open_park(ticket)? {
+        Some(park) if park.id == topic => Ok(()),
+        _ => Err(Refusal::new(
+            409,
+            format!("the park on {ticket} changed since topic {topic} was shown"),
+        )),
+    }
+}
+
+fn ticket_id(id: &str) -> Result<TicketId, Refusal> {
+    id.parse()
+        .map_err(|_| Refusal::new(404, format!("ticket {id} does not exist")))
+}
+
+/// A refusal of the store's park checks: the ticket is not parked.
+fn not_parked(error: StoreError) -> Refusal {
+    match error {
+        StoreError::Refused { reason, .. } => Refusal::new(409, reason),
+        error => error.into(),
+    }
 }
 
 fn post_id(id: &str) -> Result<i64, Refusal> {
@@ -221,6 +307,93 @@ pub fn run(
                 "topic": post.id,
             });
             Ok((reply, Some(post.id)))
+        }
+        Target::Unpark(id) => {
+            let Unpark {
+                note,
+                confirm,
+                topic,
+            } = parse(body)?;
+            let ticket = ticket_id(id)?;
+            store.ticket(ticket)?;
+            if !store.parked(ticket)? {
+                return Err(Refusal::new(409, format!("{ticket} is not parked")));
+            }
+            current_park(store, ticket, topic)?;
+            let blockers = store.open_blockers(ticket)?;
+            if !blockers.is_empty() && !confirm {
+                let reasons = blockers
+                    .iter()
+                    .map(|blocker| format!("{ticket} is blocked on {blocker}, which is open"))
+                    .collect();
+                return Err(Refusal::confirm(reasons));
+            }
+            let Some(note) = note else {
+                store.unpark(ticket, OWNER, || Ok(())).map_err(not_parked)?;
+                let text = format!("{ticket} may run again");
+                return Ok((json!({ "ok": true, "text": text }), None));
+            };
+            if note.chars().count() > crate::cli::NOTE_MAX {
+                let max = crate::cli::NOTE_MAX;
+                return Err(Refusal::new(
+                    400,
+                    format!("the note is over {max} characters"),
+                ));
+            }
+            let note = note.trim();
+            if note.is_empty() {
+                return Err(Refusal::new(400, "the note is blank"));
+            }
+            // The owner's note is the owner's decision, in the owner's words
+            // (D-114-2), and the ruling the unpark runs with, as a role's is.
+            let unparked = |decision: &crate::store::Decision| {
+                let payload = json!({ "by": OWNER, "ruling": decision.name() });
+                vec![(crate::dispatcher::UNPARKED.to_string(), payload)]
+            };
+            let before = |rows: &[crate::store::EventRow]| {
+                crate::store::round_limit_acknowledgement(rows, OWNER)
+                    .map_err(|error| error.to_string())
+            };
+            let decision = store
+                .record_answer(ticket, DecisionKind::Owner, OWNER, note, before, unparked)
+                .map_err(not_parked)?;
+            let text = format!("{} recorded; {ticket} may run again", decision.name());
+            Ok((json!({ "ok": true, "text": text }), None))
+        }
+        Target::ParkMove(id) => {
+            let ParkMove { to, why, topic } = parse(body)?;
+            let ticket = ticket_id(id)?;
+            store.ticket(ticket)?;
+            if why.trim().is_empty() {
+                return Err(StoreError::BlankWhy.into());
+            }
+            if !roles.contains(&to.as_str()) {
+                return Err(Refusal::new(404, format!("no role is named {to}")));
+            }
+            current_park(store, ticket, topic)?;
+            store
+                .move_park(ticket, &to, OWNER, why.trim(), || Ok(()))
+                .map_err(not_parked)?;
+            let text = format!("{ticket}'s park moved to {to}");
+            Ok((json!({ "ok": true, "text": text }), None))
+        }
+        Target::Retract(name) => {
+            let Nothing {} = parse(body)?;
+            let retraction = store
+                .retract_decision(name, OWNER)
+                .map_err(|error| match error {
+                    StoreError::OwnerSaid(reason) if reason.starts_with("no decision") => {
+                        Refusal::new(404, reason)
+                    }
+                    StoreError::OwnerSaid(reason) => Refusal::new(409, reason),
+                    error => error.into(),
+                })?;
+            let reply = json!({
+                "ok": true,
+                "text": format!("{name} retracted"),
+                "reparked": retraction.reparked,
+            });
+            Ok((reply, None))
         }
     }
 }

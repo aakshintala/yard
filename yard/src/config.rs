@@ -4,13 +4,18 @@
 //! Unknown keys are an error, so a typo never silently falls back to a
 //! default. A relative path is read against the config file's directory.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use serde::Deserialize;
 
+use crate::ports::job_runner::JobKind;
 use crate::types::Tier;
+
+pub mod glob;
+
+pub use glob::Glob;
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -30,6 +35,10 @@ pub struct Config {
     pub repos: BTreeMap<String, Repo>,
     /// The hosts lanes run on, by name.
     pub hosts: BTreeMap<String, Host>,
+    /// The `[hosts.<name>]` names in the order the file gives them: ties in
+    /// placement go to the earlier.
+    #[serde(skip)]
+    pub host_order: Vec<String>,
     pub github: GitHub,
     pub jobs: Jobs,
     pub models: Models,
@@ -41,41 +50,316 @@ pub struct Config {
     /// Optional: the console over HTTP. Absent, `yardd` opens no TCP port.
     #[serde(default)]
     pub console: Option<Console>,
+    /// How long a wait lasts before the owner hears of it.
+    #[serde(default)]
+    pub waits: Waits,
+    /// Required, but read as absent here so the error names the key: an
+    /// empty `unknown_filer` fails the load below.
+    #[serde(default)]
+    pub tickets: Tickets,
     /// Per-role settings, by role name. A role with no table takes the
-    /// defaults. Absent, the roles are [`DEFAULT_ROLES`]; present, its keys
-    /// are the roles, even when there are none.
+    /// defaults. The roles are its keys and [`DEFAULT_ROLES`].
     #[serde(default)]
     pub roles: Option<BTreeMap<String, Role>>,
+    /// The names of `[roles]` in the order the file gives them: the order
+    /// a park looks for a grant holder in (`docs/design/parks.md`, section 2).
+    #[serde(skip)]
+    pub role_order: Vec<String>,
+    /// The absolute path this config was loaded from; none when parsed from
+    /// text. A lane's credential helper is given it, so it finds this
+    /// config from a check's clean environment.
+    #[serde(skip)]
+    pub source: Option<PathBuf>,
+}
+
+/// `[waits]` (`docs/design/parks.md`, section 1): when a wait that lasts
+/// reaches the owner.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Waits {
+    /// Minutes a CI outage is open before `yardd` alerts the owner.
+    #[serde(default = "default_alert_after_minutes")]
+    pub alert_after_minutes: u32,
+    /// Minutes a ticket waits on one head's checks before `yardd` alerts the
+    /// owner to a queued job.
+    #[serde(default = "default_ci_minutes")]
+    pub ci_minutes: u32,
+}
+
+impl Default for Waits {
+    fn default() -> Waits {
+        Waits {
+            alert_after_minutes: default_alert_after_minutes(),
+            ci_minutes: default_ci_minutes(),
+        }
+    }
+}
+
+fn default_alert_after_minutes() -> u32 {
+    30
+}
+
+fn default_ci_minutes() -> u32 {
+    60
+}
+
+/// `[tickets]`: who hears of a ticket whose filer is not a role.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Tickets {
+    /// The role sent the missing-part note of a ticket whose filer is not
+    /// a configured role (`docs/design/descriptions.md`, section 3). No
+    /// default: a role's name is config, and an empty one fails the load.
+    #[serde(default)]
+    pub unknown_filer: String,
 }
 
 /// One role's settings (`docs/design/roles.md`, section 1).
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Role {
+    /// The charter file, relative to the config file. Needed to build a
+    /// brief; a role table from before briefs has none.
+    #[serde(default)]
+    pub charter: Option<PathBuf>,
+    /// Config load fails when the charter is larger.
+    #[serde(default = "default_charter_max_bytes")]
+    pub charter_max_bytes: usize,
+    #[serde(default)]
+    pub effort: Option<String>,
     /// Open commitments the role may have at most.
     #[serde(default = "default_commitments_cap")]
     pub commitments_cap: u32,
     /// Budget for the rendered `always` lessons: adding one past it is
     /// refused.
-    #[serde(default = "default_lessons_max_bytes")]
+    #[serde(default = "default_part_max_bytes")]
     pub lessons_always_max_bytes: usize,
     /// Budget for the rendered matched lessons: the rest are left out.
-    #[serde(default = "default_lessons_max_bytes")]
+    #[serde(default = "default_part_max_bytes")]
     pub lessons_matched_max_bytes: usize,
+    /// Budget for the rendered commitments, brief part 4.
+    #[serde(default = "default_part_max_bytes")]
+    pub commitments_max_bytes: usize,
+    /// Budget for the subject, brief part 6.
+    #[serde(default = "default_subject_max_bytes")]
+    pub subject_max_bytes: usize,
+    /// Budget for the decisions, brief part 7.
+    #[serde(default = "default_decisions_max_bytes")]
+    pub decisions_max_bytes: usize,
+    /// Budget for the factory's state, brief part 8.
+    #[serde(default = "default_factory_max_bytes")]
+    pub factory_max_bytes: usize,
+    /// Hard cap on a brief: the part budgets must sum within it.
+    #[serde(default = "default_brief_max_bytes")]
+    pub brief_max_bytes: usize,
+    /// Park reasons this role takes in place of the default taker
+    /// (`docs/design/parks.md`, section 2). A reason may be on one role's
+    /// list only.
+    #[serde(default)]
+    pub parks: Vec<String>,
+    /// Grants the role holds beyond the shared set (identities.md section
+    /// 1). For a built-in role they add to its column's defaults.
+    #[serde(default)]
+    pub may: Vec<Grant>,
+    /// Defaults a built-in role gives up.
+    #[serde(default)]
+    pub may_not: Vec<Grant>,
+    /// The models the role's session runs on (`docs/design/models.md`,
+    /// section 1): a list, one table, or a table of the three tiers, as a
+    /// `[models]` step. Absent, the role has none configured.
+    #[serde(default)]
+    pub model: Option<Step>,
+    /// Whether `yardd` starts the role's activations (roles.md, section 3).
+    /// A role with no `[roles.<name>]` table is a long session and starts
+    /// none.
+    #[serde(default = "default_activations")]
+    pub activations: bool,
+    /// The tokens the role's activations may spend in a day. A role's tag
+    /// of an activating role without one is refused, so two roles cannot
+    /// start each other without a bound.
+    #[serde(default)]
+    pub max_tokens_per_day: Option<u64>,
+}
+
+fn default_activations() -> bool {
+    true
 }
 
 impl Default for Role {
     fn default() -> Role {
         Role {
+            charter: None,
+            charter_max_bytes: default_charter_max_bytes(),
+            effort: None,
             commitments_cap: default_commitments_cap(),
-            lessons_always_max_bytes: default_lessons_max_bytes(),
-            lessons_matched_max_bytes: default_lessons_max_bytes(),
+            lessons_always_max_bytes: default_part_max_bytes(),
+            lessons_matched_max_bytes: default_part_max_bytes(),
+            commitments_max_bytes: default_part_max_bytes(),
+            subject_max_bytes: default_subject_max_bytes(),
+            decisions_max_bytes: default_decisions_max_bytes(),
+            factory_max_bytes: default_factory_max_bytes(),
+            brief_max_bytes: default_brief_max_bytes(),
+            parks: Vec::new(),
+            may: Vec::new(),
+            may_not: Vec::new(),
+            model: None,
+            activations: default_activations(),
+            max_tokens_per_day: None,
         }
     }
 }
 
-fn default_lessons_max_bytes() -> usize {
+/// A row of the permission table that not every role holds, named by its
+/// command (identities.md section 1). An unknown name fails the config
+/// load. A grant whose command is not built yet loads and checks nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Grant {
+    /// `ticket close`.
+    Close,
+    /// `ticket tier`.
+    Tier,
+    /// `ticket block` and `unblock`.
+    Block,
+    /// `run`.
+    Run,
+    /// `pause` and `resume`.
+    Pause,
+    /// `settle`.
+    Settle,
+    /// `unpark --model` (models.md section 3).
+    Models,
+    /// A `gh-token` carrying `workflows` (section 5).
+    Workflows,
+    /// `job cancel`.
+    Cancel,
+    /// `caps`, raising or lowering.
+    Caps,
+    /// `caps`, lowering only.
+    CapsLower,
+    /// `cache clear`.
+    Cache,
+}
+
+impl Grant {
+    /// What a built-in role holds with no `may` line: its column's grants.
+    pub fn defaults(role: &str) -> &'static [Grant] {
+        use Grant::*;
+        match role {
+            "surveyor" => &[Close, Tier, Block, Settle],
+            "flywheel" => &[Tier, Block, Run, Pause, Models, Cancel, Caps, Cache],
+            "switchyard" => &[Models, Workflows, Cancel, CapsLower, Cache],
+            _ => &[],
+        }
+    }
+}
+
+/// The fixed budgets of brief parts 1 (`briefs/activation.md`) and 9 (the
+/// ask), section 6.
+pub const PREAMBLE_MAX_BYTES: usize = 6000;
+pub const ASK_MAX_BYTES: usize = 1000;
+/// The heading and the blank lines a fixed text part wraps its text in
+/// (`## Charter`, a blank line, the text, a blank line). A charter's budget
+/// holds them, so config load counts them against `charter_max_bytes`.
+pub const CHARTER_WRAP_BYTES: usize = "## Charter\n\n".len() + "\n\n".len();
+/// The least budget a variable part may have: its heading, its empty text
+/// and its "left out" lines fit in it, so rendering can hold any budget
+/// config load accepts.
+pub const MIN_PART_BYTES: usize = 512;
+/// The longest a role name or a repo's `owner/name` may be. A left-out line
+/// names its role, or its repo, and must fit `MIN_PART_BYTES` with its
+/// heading and the other lines of its part, so a longer name is refused at
+/// load rather than cut out of a brief.
+pub const MAX_NAME_BYTES: usize = 64;
+pub const MAX_REPO_BYTES: usize = 140;
+
+impl Role {
+    /// Each part budget of a brief, by name, in brief order.
+    pub fn part_budgets(&self) -> [(&'static str, usize); 9] {
+        [
+            ("briefs/activation.md", PREAMBLE_MAX_BYTES),
+            ("charter_max_bytes", self.charter_max_bytes),
+            ("lessons_always_max_bytes", self.lessons_always_max_bytes),
+            ("commitments_max_bytes", self.commitments_max_bytes),
+            ("lessons_matched_max_bytes", self.lessons_matched_max_bytes),
+            ("subject_max_bytes", self.subject_max_bytes),
+            ("decisions_max_bytes", self.decisions_max_bytes),
+            ("factory_max_bytes", self.factory_max_bytes),
+            ("the ask", ASK_MAX_BYTES),
+        ]
+    }
+
+    /// Why the role's budgets or charter do not hold, if they do not.
+    fn check(&self, name: &str) -> Result<(), String> {
+        let variable = [
+            ("lessons_always_max_bytes", self.lessons_always_max_bytes),
+            ("commitments_max_bytes", self.commitments_max_bytes),
+            ("lessons_matched_max_bytes", self.lessons_matched_max_bytes),
+            ("subject_max_bytes", self.subject_max_bytes),
+            ("decisions_max_bytes", self.decisions_max_bytes),
+            ("factory_max_bytes", self.factory_max_bytes),
+        ];
+        if let Some((key, bytes)) = variable.iter().find(|(_, bytes)| *bytes < MIN_PART_BYTES) {
+            return Err(format!(
+                "[roles.{name}] {key} is {bytes}, less than the {MIN_PART_BYTES} bytes \
+                 a part needs for its heading and its left-out lines"
+            ));
+        }
+        let budgets = self.part_budgets();
+        // Summed wide: two budgets near `usize::MAX` must refuse, not wrap.
+        let sum: u128 = budgets.iter().map(|(_, bytes)| *bytes as u128).sum();
+        if sum > self.brief_max_bytes as u128 {
+            let listed = budgets
+                .iter()
+                .map(|(budget, bytes)| format!("{budget} {bytes}"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            return Err(format!(
+                "[roles.{name}]: the brief's part budgets ({listed}) sum to {sum}, \
+                 more than brief_max_bytes {}",
+                self.brief_max_bytes
+            ));
+        }
+        if let Some(path) = &self.charter {
+            let size = std::fs::metadata(path)
+                .map_err(|error| format!("[roles.{name}] charter {}: {error}", path.display()))?
+                .len();
+            if size + CHARTER_WRAP_BYTES as u64 > self.charter_max_bytes as u64 {
+                return Err(format!(
+                    "[roles.{name}] charter {} is {size} bytes, and with the \
+                     {CHARTER_WRAP_BYTES} bytes of its heading more than \
+                     charter_max_bytes {}",
+                    path.display(),
+                    self.charter_max_bytes
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
+fn default_part_max_bytes() -> usize {
     8000
+}
+
+fn default_charter_max_bytes() -> usize {
+    12000
+}
+
+fn default_subject_max_bytes() -> usize {
+    28000
+}
+
+fn default_decisions_max_bytes() -> usize {
+    6000
+}
+
+fn default_factory_max_bytes() -> usize {
+    4000
+}
+
+fn default_brief_max_bytes() -> usize {
+    81920
 }
 
 fn default_commitments_cap() -> u32 {
@@ -157,6 +441,31 @@ pub struct Console {
     /// Days a sign-in lasts before the owner signs in again.
     #[serde(default = "session_days")]
     pub session_days: u32,
+    /// Days with no post after which `yardd` closes a topic the owner
+    /// started, or its own alert to the owner, that holds no unanswered
+    /// question.
+    #[serde(default = "idle_close_days")]
+    pub idle_close_days: u32,
+    /// Whether a keep-list answer, `pause`, `resume` and each action button
+    /// need a fresh passkey assertion (identities.md section 4). Off, they
+    /// run on the session and a one-use challenge.
+    #[serde(default)]
+    pub signed_writes: bool,
+    /// The role that places the owner's new threads, and that opens
+    /// streams and places threads beside the owner. Default `surveyor`.
+    #[serde(default = "triage")]
+    pub triage: String,
+}
+
+/// `[console] triage` when none is given.
+pub const DEFAULT_TRIAGE: &str = "surveyor";
+
+fn triage() -> String {
+    DEFAULT_TRIAGE.to_string()
+}
+
+fn idle_close_days() -> u32 {
+    14
 }
 
 fn session_days() -> u32 {
@@ -312,6 +621,84 @@ pub struct Repo {
     /// pending.
     #[serde(default)]
     pub required_checks: Vec<String>,
+    /// Text to add to a park's `seen` when the park's text
+    /// matches, in config order (move.md section 9).
+    #[serde(default)]
+    pub environment_hints: Vec<EnvironmentHint>,
+    /// A resolution of a conflict with main that adds, or drops, more lines
+    /// than this, conflict markers left out, resets the reviews
+    /// (conductor-holes.md section 4). At least 1.
+    #[serde(
+        default = "default_merge_full_review_lines",
+        deserialize_with = "at_least_one_line"
+    )]
+    pub merge_full_review_lines: u32,
+    /// Files whose lines a resolution's counts leave out: lockfiles,
+    /// snapshots, formatter output.
+    #[serde(default)]
+    pub merge_uncounted: Vec<Glob>,
+    /// Files in which any line a resolution adds or drops resets the reviews.
+    #[serde(default)]
+    pub merge_always_full: Vec<Glob>,
+}
+
+/// What resets the reviews after a merge of main that git does not make
+/// itself: a repo's `merge_full_review_lines`, `merge_uncounted` and
+/// `merge_always_full`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MergeMeasure {
+    pub limit: u32,
+    pub uncounted: Vec<Glob>,
+    pub always_full: Vec<Glob>,
+}
+
+impl Default for MergeMeasure {
+    fn default() -> MergeMeasure {
+        MergeMeasure {
+            limit: DEFAULT_MERGE_FULL_REVIEW_LINES,
+            uncounted: Vec::new(),
+            always_full: Vec::new(),
+        }
+    }
+}
+
+/// The default `merge_full_review_lines`.
+pub const DEFAULT_MERGE_FULL_REVIEW_LINES: u32 = 30;
+
+fn default_merge_full_review_lines() -> u32 {
+    DEFAULT_MERGE_FULL_REVIEW_LINES
+}
+
+/// A limit of zero would reset the reviews on every resolution.
+fn at_least_one_line<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<u32, D::Error> {
+    use serde::de::Error;
+    match u32::deserialize(deserializer)? {
+        0 => Err(D::Error::custom(
+            "merge_full_review_lines must be at least 1",
+        )),
+        lines => Ok(lines),
+    }
+}
+
+/// One `[[repos."<owner>/<name>".environment_hints]]` entry: `hint` is added
+/// to the `seen` of a park whose text holds `pattern`.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EnvironmentHint {
+    #[serde(deserialize_with = "not_empty")]
+    pub pattern: String,
+    #[serde(deserialize_with = "not_empty")]
+    pub hint: String,
+}
+
+fn not_empty<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
+    use serde::de::Error;
+    match String::deserialize(deserializer)? {
+        text if text.is_empty() => Err(D::Error::custom(
+            "an environment hint's pattern and hint may not be empty",
+        )),
+        text => Ok(text),
+    }
 }
 
 /// The default `ci_start_minutes`, and the window for a repo not in the config.
@@ -353,10 +740,29 @@ impl Repo {
         Duration::from_secs(60 * u64::from(self.ci_start_minutes))
     }
 
+    /// The repo's measure of a merge resolution.
+    pub fn merge_measure(&self) -> MergeMeasure {
+        MergeMeasure {
+            limit: self.merge_full_review_lines,
+            uncounted: self.merge_uncounted.clone(),
+            always_full: self.merge_always_full.clone(),
+        }
+    }
+
     /// [`Repo::ci_start`] at the default window, for a repo not in the config.
     pub fn default_ci_start() -> Duration {
         Duration::from_secs(60 * u64::from(DEFAULT_CI_START_MINUTES))
     }
+}
+
+/// The hints whose `pattern` is a case-sensitive substring of a park's text,
+/// in config order.
+pub fn environment_hints<'a>(hints: &'a [EnvironmentHint], text: &str) -> Vec<&'a str> {
+    hints
+        .iter()
+        .filter(|hint| text.contains(&hint.pattern))
+        .map(|hint| hint.hint.as_str())
+        .collect()
 }
 
 /// Whether any of `paths` is under one of `deep_paths`. A prefix matches
@@ -402,8 +808,39 @@ pub struct GitHub {
 #[serde(deny_unknown_fields)]
 pub struct App {
     pub app_id: u64,
-    /// The App's private key file. Read at use, never copied.
-    pub key_path: PathBuf,
+    /// The App's private key file. Read at use, never copied. For tests and
+    /// the scratch setup; the box uses `key_credential`.
+    #[serde(default)]
+    pub key_path: Option<PathBuf>,
+    /// The name of the App's key in `$CREDENTIALS_DIRECTORY`, where
+    /// systemd's `LoadCredential=` puts it for `yardd` alone. The config
+    /// load does not read it; `yardd` does, at startup.
+    #[serde(default)]
+    pub key_credential: Option<String>,
+}
+
+impl App {
+    /// The key file: `key_path`, or `key_credential` in
+    /// `$CREDENTIALS_DIRECTORY`. An error when that is unset.
+    pub fn key_file(&self) -> Result<PathBuf, String> {
+        let dir = std::env::var_os("CREDENTIALS_DIRECTORY").map(PathBuf::from);
+        self.key_file_in(dir.as_deref())
+    }
+
+    /// [`App::key_file`] with `dir` as `$CREDENTIALS_DIRECTORY`.
+    pub fn key_file_in(&self, dir: Option<&Path>) -> Result<PathBuf, String> {
+        match (&self.key_path, &self.key_credential) {
+            (Some(path), _) => Ok(path.clone()),
+            (None, Some(name)) => match dir {
+                Some(dir) if !dir.as_os_str().is_empty() => Ok(dir.join(name)),
+                _ => Err(format!(
+                    "key_credential {name}: $CREDENTIALS_DIRECTORY is unset; systemd sets it \
+                     for yardd from LoadCredential="
+                )),
+            },
+            (None, None) => Err("neither key_path nor key_credential is set".to_string()),
+        }
+    }
 }
 
 /// How jobs run: `delegate` for model jobs, the repo's check for the check.
@@ -437,18 +874,128 @@ pub struct Jobs {
     pub path: Option<String>,
 }
 
-/// The model each kind of model job runs on. The check is not a model job.
-/// The review, behaviour and verify jobs differ by review tier.
+/// The models each kind of model job runs on (`docs/design/models.md`,
+/// section 1). The check is not a model job. Every step is a list, or a table
+/// of one list per ticket tier.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Models {
-    pub diagnose: Model,
-    pub build: Model,
-    pub review: Tiers<Model>,
-    pub behaviour: Tiers<Model>,
-    pub questions: Model,
-    pub fix: Model,
-    pub verify: Tiers<Model>,
+    pub diagnose: Step,
+    pub build: Step,
+    pub review: Step,
+    pub behaviour: Step,
+    pub questions: Step,
+    pub fix: Step,
+    pub verify: Step,
+}
+
+impl Models {
+    /// The `display` of the entry a `kind` job's recorded `model` came from:
+    /// the entry on that step's list for the `tier` the job ran under whose
+    /// recorded identity is `model` (`<model>:<effort>` for an entry with an
+    /// effort, the model alone for one without). No other step's or tier's
+    /// entry is read; `None` when that entry names no display, and for a
+    /// kind the console does not name.
+    pub fn display(&self, kind: JobKind, tier: Tier, model: &str) -> Option<&str> {
+        let step = match kind {
+            JobKind::Review => &self.review,
+            JobKind::Behaviour => &self.behaviour,
+            _ => return None,
+        };
+        step.get(tier)
+            .iter()
+            .find(|entry| entry.recorded() == model)?
+            .display
+            .as_deref()
+    }
+
+    /// The steps whose families wrote the change, and those that must run on
+    /// another family.
+    fn authors(&self) -> [&Step; 2] {
+        [&self.build, &self.fix]
+    }
+
+    /// A review, behaviour or verify list with no entry of a family outside
+    /// every build and fix list could reach a review nobody may run.
+    fn check_families(&self) -> Result<(), String> {
+        let authors: Vec<&str> = self
+            .authors()
+            .iter()
+            .flat_map(|step| Tier::ALL.map(|tier| step.get(tier)))
+            .flatten()
+            .map(|entry| entry.family.as_str())
+            .collect();
+        for (name, step) in [
+            ("review", &self.review),
+            ("behaviour", &self.behaviour),
+            ("verify", &self.verify),
+        ] {
+            for tier in Tier::ALL {
+                let list = step.get(tier);
+                if list
+                    .iter()
+                    .all(|entry| authors.contains(&entry.family.as_str()))
+                {
+                    return Err(format!(
+                        "[models] {name} at tier {tier} has no entry of a family outside \
+                         the build and fix lists ({}): no {name} job could run",
+                        authors.join(", ")
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// One step's models: an ordered list per ticket tier. Written as one table
+/// (a list of one), a list for every tier, or a table of `small`, `normal`
+/// and `deep`, each a list or one table.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Step(pub Tiers<Vec<Model>>);
+
+impl Step {
+    /// The list a job of the ticket's `tier` walks, in preference order.
+    pub fn get(&self, tier: Tier) -> &[Model] {
+        self.0.get(tier)
+    }
+}
+
+/// A list, or one table as a list of one. Never empty.
+fn list<E: serde::de::Error>(value: toml::Value) -> Result<Vec<Model>, E> {
+    let list = match value {
+        toml::Value::Array(_) => value.try_into::<Vec<Model>>(),
+        value => value.try_into::<Model>().map(|model| vec![model]),
+    }
+    .map_err(E::custom)?;
+    match list.is_empty() {
+        true => Err(E::custom("a model list with no entry")),
+        false => Ok(list),
+    }
+}
+
+impl<'de> Deserialize<'de> for Step {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Step, D::Error> {
+        use serde::de::Error;
+        let value = toml::Value::deserialize(deserializer)?;
+        let tiered = value
+            .as_table()
+            .is_some_and(|table| !table.contains_key("model"));
+        if !tiered {
+            let list = list(value)?;
+            return Ok(Step(Tiers {
+                small: list.clone(),
+                normal: list.clone(),
+                deep: list,
+            }));
+        }
+        let tiers: Tiers<toml::Value> = value.try_into().map_err(D::Error::custom)?;
+        Ok(Step(Tiers {
+            small: list(tiers.small)?,
+            normal: list(tiers.normal)?,
+            deep: list(tiers.deep)?,
+        }))
+    }
 }
 
 /// One value per review tier. All three are required.
@@ -470,6 +1017,7 @@ impl<T> Tiers<T> {
     }
 }
 
+/// One entry of a step's list: a model at an effort.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Model {
@@ -478,6 +1026,54 @@ pub struct Model {
     /// The model's family. A review or verify job never runs on the family
     /// of the build or fix model.
     pub family: String,
+    /// The subscription the model draws on. Absent, `model:<model>`.
+    #[serde(default)]
+    pub provider: Option<String>,
+    /// A limit inside the provider that applies to this model alone.
+    #[serde(default)]
+    pub quota_key: Option<String>,
+    /// The model's name as a reader should see it. Used by the console only.
+    #[serde(default)]
+    pub display: Option<String>,
+    /// The program the job's model runs in, `[a-z][a-z0-9-]*`. Read by the
+    /// `not-harness:<name>` mark only (move.md), which is not built yet.
+    #[serde(default, deserialize_with = "harness_name")]
+    pub harness: Option<String>,
+}
+
+impl Model {
+    /// The provider the entry draws on: its own, or `model:<model>`.
+    pub fn provider(&self) -> String {
+        match &self.provider {
+            Some(provider) => provider.clone(),
+            None => format!("model:{}", self.model),
+        }
+    }
+
+    /// The entry as a job records its model: `<model>:<effort>`, or the
+    /// model alone when the entry has no effort.
+    pub fn recorded(&self) -> String {
+        match &self.effort {
+            Some(effort) => format!("{}:{effort}", self.model),
+            None => self.model.clone(),
+        }
+    }
+}
+
+fn harness_name<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<String>, D::Error> {
+    use serde::de::Error;
+    let name = String::deserialize(deserializer)?;
+    let mut bytes = name.bytes();
+    let valid = bytes.next().is_some_and(|b| b.is_ascii_lowercase())
+        && bytes.all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
+    match valid {
+        true => Ok(Some(name)),
+        false => Err(D::Error::custom(format!(
+            "harness {name:?}: a harness name is [a-z][a-z0-9-]*"
+        ))),
+    }
 }
 
 fn default_lease_secs() -> u64 {
@@ -501,25 +1097,142 @@ pub enum ConfigError {
 /// Names that are not roles: the owner, yardd's own uid and every
 /// addressee. A role name also lands in URL paths and identity names, so
 /// it is held to a plain charset.
-const RESERVED_NAMES: [&str; 3] = ["owner", "admin", "all"];
+const RESERVED_NAMES: [&str; 4] = ["owner", "admin", "all", "yardd"];
 
 /// The role names of a config with no `[roles]` table.
 pub const DEFAULT_ROLES: [&str; 3] = ["surveyor", "flywheel", "switchyard"];
 
 impl Config {
-    /// The roles: the keys of `[roles]`, or [`DEFAULT_ROLES`] without it.
-    /// The names `yard status --role` takes and the console lists.
+    /// The hosts in the order the config file lists them.
+    pub fn host_order(&self) -> Vec<&String> {
+        let mut hosts: Vec<&String> = self.hosts.keys().collect();
+        hosts.sort_by_key(|host| self.host_order.iter().position(|h| h == *host));
+        hosts
+    }
+
+    /// Whether `host`'s jobs and git run in its worker: it has a
+    /// `worker_token`.
+    pub fn remote(&self, host: &str) -> bool {
+        self.hosts
+            .get(host)
+            .is_some_and(|host| host.worker_token.is_some())
+    }
+}
+
+impl Config {
+    /// The roles: the keys of `[roles]` in the order the file gives them,
+    /// then the [`DEFAULT_ROLES`] it leaves out, which stay roles. The names
+    /// `yard status --role` takes and the console lists; the order is the
+    /// "config order" of `docs/design/parks.md` section 2.
     pub fn role_names(&self) -> Vec<&str> {
-        match &self.roles {
-            None => DEFAULT_ROLES.to_vec(),
-            Some(roles) => roles.keys().map(String::as_str).collect(),
+        let mut names: Vec<&str> = Vec::new();
+        if let Some(roles) = &self.roles {
+            let listed = self
+                .role_order
+                .iter()
+                .map(String::as_str)
+                .filter(|name| roles.contains_key(*name));
+            // A role added after parsing, as tests do, comes after the file's.
+            let added = roles.keys().map(String::as_str);
+            for name in listed.chain(added) {
+                if !names.contains(&name) {
+                    names.push(name);
+                }
+            }
         }
+        for name in DEFAULT_ROLES {
+            if !names.contains(&name) {
+                names.push(name);
+            }
+        }
+        names
+    }
+
+    /// Who takes each park, from the roles' `parks` lists and grants.
+    pub fn park_routing(&self) -> crate::store::ParkRouting {
+        let roles: Vec<String> = self.role_names().into_iter().map(String::from).collect();
+        let mut parks = BTreeMap::new();
+        let mut workflows = Vec::new();
+        for name in &roles {
+            for reason in self.role(name).parks {
+                parks.insert(reason, name.clone());
+            }
+            if self
+                .grants(name)
+                .is_some_and(|grants| grants.contains(&Grant::Workflows))
+            {
+                workflows.push(name.clone());
+            }
+        }
+        crate::store::ParkRouting {
+            unbudgeted: self.unbudgeted_roles(),
+            triage: self.triage().to_string(),
+            roles,
+            parks,
+            workflows,
+            unknown_filer: self.tickets.unknown_filer.clone(),
+        }
+    }
+
+    /// The roles with a `[roles.<name>]` table, `activations` on and no
+    /// `max_tokens_per_day`: a role's tag of one is refused.
+    pub fn unbudgeted_roles(&self) -> Vec<String> {
+        let tables = self.roles.iter().flatten();
+        tables
+            .filter(|(_, role)| role.activations && role.max_tokens_per_day.is_none())
+            .map(|(name, _)| name.clone())
+            .collect()
+    }
+
+    /// What a load warns about without failing: each activating role with
+    /// no `max_tokens_per_day`.
+    pub fn warnings(&self) -> Vec<String> {
+        self.unbudgeted_roles()
+            .into_iter()
+            .map(|name| {
+                format!(
+                    "role {name} has activations on and no max_tokens_per_day: \
+                     a role's tag of it is refused until [roles.{name}] sets one"
+                )
+            })
+            .collect()
+    }
+
+    /// `[console] triage`, or `surveyor` with no console.
+    pub fn triage(&self) -> &str {
+        self.console
+            .as_ref()
+            .map_or(DEFAULT_TRIAGE, |console| console.triage.as_str())
+    }
+
+    /// `[console] idle_close_days`, or its default with no console.
+    pub fn idle_close_days(&self) -> u32 {
+        self.console
+            .as_ref()
+            .map_or_else(idle_close_days, |console| console.idle_close_days)
     }
 
     /// The settings of role `name`: its table, or the defaults.
     pub fn role(&self, name: &str) -> Role {
         let table = self.roles.as_ref().and_then(|roles| roles.get(name));
         table.cloned().unwrap_or_default()
+    }
+
+    /// The grants of role `name`: a built-in's defaults plus its `may` and
+    /// less its `may_not`, or a configured role's `may`. None for a name
+    /// that is neither a built-in nor a `[roles.<name>]` table: no role.
+    pub fn grants(&self, name: &str) -> Option<BTreeSet<Grant>> {
+        let table = self.roles.as_ref().and_then(|roles| roles.get(name));
+        if table.is_none() && !DEFAULT_ROLES.contains(&name) {
+            return None;
+        }
+        let role = table.cloned().unwrap_or_default();
+        let mut grants: BTreeSet<Grant> = Grant::defaults(name).iter().copied().collect();
+        grants.extend(role.may);
+        for grant in role.may_not {
+            grants.remove(&grant);
+        }
+        Some(grants)
     }
 
     /// Read and check the config file.
@@ -534,23 +1247,28 @@ impl Config {
             source,
         })?;
         let base = absolute.parent().unwrap_or(Path::new("/"));
-        Config::parse(&text, base).map_err(|source| ConfigError::Parse {
+        let mut config = Config::parse(&text, base).map_err(|source| ConfigError::Parse {
             path: path.to_path_buf(),
             source: Box::new(source),
-        })
+        })?;
+        config.source = Some(absolute);
+        for warning in config.warnings() {
+            eprintln!("yard: config {}: {warning}", path.display());
+        }
+        Ok(config)
     }
 
     /// Parse config text, reading relative paths against `base`.
     pub fn parse(text: &str, base: &Path) -> Result<Config, toml::de::Error> {
         let mut config: Config = toml::from_str(text)?;
+        config.host_order = table_order(text, "hosts")?;
+        config.role_order = table_order(text, "roles")?;
         let resolve = |path: &mut PathBuf| *path = base.join(&*path);
         let jobs = &mut config.jobs;
         for path in [
             &mut config.database,
             &mut config.clones,
             &mut config.worktrees,
-            &mut config.github.agents.key_path,
-            &mut config.github.reviewer.key_path,
             &mut jobs.state,
             &mut jobs.briefs,
             &mut jobs.check_tmp,
@@ -558,6 +1276,26 @@ impl Config {
             &mut config.service.backup_dir,
         ] {
             resolve(path);
+        }
+        for (table, app) in [
+            ("agents", &mut config.github.agents),
+            ("reviewer", &mut config.github.reviewer),
+        ] {
+            match (&mut app.key_path, &app.key_credential) {
+                (Some(path), None) => resolve(path),
+                (None, Some(name))
+                    if !name.is_empty() && Path::new(name).file_name() == Some(name.as_ref()) => {}
+                (None, Some(name)) => {
+                    return Err(serde::de::Error::custom(format!(
+                        "[github.{table}] key_credential {name:?} is not a file name"
+                    )));
+                }
+                _ => {
+                    return Err(serde::de::Error::custom(format!(
+                        "[github.{table}]: set exactly one of key_path and key_credential"
+                    )));
+                }
+            }
         }
         for host in config.hosts.values_mut() {
             if let Some(token) = &mut host.worker_token {
@@ -571,6 +1309,7 @@ impl Config {
             .map(|(name, _)| name)
             .find(|name| {
                 name.is_empty()
+                    || name.len() > MAX_NAME_BYTES
                     || RESERVED_NAMES.contains(&name.as_str())
                     || !name.bytes().all(|b| {
                         b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_'
@@ -579,8 +1318,34 @@ impl Config {
         {
             return Err(serde::de::Error::custom(format!(
                 "[roles.{name:?}]: a role name is lowercase letters, digits, - and _, \
-                 and not owner, admin or all"
+                 at most {MAX_NAME_BYTES} bytes, and not owner, admin, all or yardd"
             )));
+        }
+        if let Some(repo) = config.repos.keys().find(|repo| repo.len() > MAX_REPO_BYTES) {
+            return Err(serde::de::Error::custom(format!(
+                "[repos.{repo:?}]: a repo name is at most {MAX_REPO_BYTES} bytes"
+            )));
+        }
+        for (name, role) in config.roles.iter_mut().flatten() {
+            if let Some(path) = &mut role.charter {
+                resolve(path);
+            }
+            role.check(name).map_err(serde::de::Error::custom)?;
+        }
+        config
+            .models
+            .check_families()
+            .map_err(serde::de::Error::custom)?;
+        let mut listed: BTreeMap<&str, &str> = BTreeMap::new();
+        for (name, role) in config.roles.iter().flatten() {
+            for reason in &role.parks {
+                if let Some(first) = listed.insert(reason, name) {
+                    return Err(serde::de::Error::custom(format!(
+                        "park reason {reason} is in the parks of both [roles.{first}] and \
+                         [roles.{name}]: a reason has one taker"
+                    )));
+                }
+            }
         }
         if config.service.worker_listen.is_none()
             && let Some((name, _)) = config
@@ -612,6 +1377,32 @@ impl Config {
         if jobs.delegate.components().count() > 1 {
             resolve(&mut jobs.delegate);
         }
+        if !config.role_names().contains(&config.triage()) {
+            return Err(serde::de::Error::custom(format!(
+                "[console] triage {:?} is not a configured role",
+                config.triage()
+            )));
+        }
+        let filer = &config.tickets.unknown_filer;
+        if filer.is_empty() {
+            return Err(serde::de::Error::custom(
+                "[tickets] unknown_filer is required: name the role that hears of tickets \
+                 whose filer is not a role",
+            ));
+        }
+        if !config.role_names().contains(&filer.as_str()) {
+            return Err(serde::de::Error::custom(format!(
+                "[tickets] unknown_filer = {filer:?} names no configured role"
+            )));
+        }
+        // The note is a post to this name, and a post's addressee starts
+        // with a letter.
+        if !filer.starts_with(|c: char| c.is_ascii_lowercase()) {
+            return Err(serde::de::Error::custom(format!(
+                "[tickets] unknown_filer = {filer:?} cannot be written to: a role that \
+                 hears of tickets starts with a lowercase letter"
+            )));
+        }
         Ok(config)
     }
 
@@ -626,6 +1417,29 @@ impl Config {
     pub fn job_timeout(&self) -> Duration {
         Duration::from_secs(self.jobs.job_timeout_secs)
     }
+}
+
+/// The keys of `[hosts]` or `[roles]`, in the order the file gives them.
+/// Read as key spans, so a comment on a header or any valid TOML spelling of
+/// the key does not change the order.
+fn table_order(text: &str, table: &str) -> Result<Vec<String>, toml::de::Error> {
+    type Keys = BTreeMap<toml::Spanned<String>, serde::de::IgnoredAny>;
+    #[derive(Deserialize)]
+    struct Tables {
+        #[serde(default)]
+        hosts: Keys,
+        #[serde(default)]
+        roles: Keys,
+    }
+    let tables: Tables = toml::from_str(text)?;
+    let mut keys: Vec<_> = match table {
+        "hosts" => tables.hosts,
+        _ => tables.roles,
+    }
+    .into_keys()
+    .collect();
+    keys.sort_by_key(|key| key.span().start);
+    Ok(keys.into_iter().map(toml::Spanned::into_inner).collect())
 }
 
 #[cfg(test)]
@@ -645,6 +1459,23 @@ pub(crate) mod testing {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn host_order_follows_the_file_whatever_a_header_carries_after_it() {
+        let text = testing::text("yard.db").replacen(
+            "\n[github]\n",
+            "\n[hosts.zed] # primary\nlanes = 1\nbuilds = 1\n\n\
+             [hosts.\"far-host\"]   # remote worker\nlanes = 1\nbuilds = 1\n\n[github]\n",
+            1,
+        );
+        let config = Config::parse(&text, Path::new("etc")).unwrap();
+        let order: Vec<&str> = config
+            .host_order()
+            .into_iter()
+            .map(|h| h.as_str())
+            .collect();
+        assert_eq!(order, ["lane-host", "zed", "far-host"]);
+    }
 
     #[test]
     fn a_full_config_parses_and_relative_paths_follow_the_file() {
@@ -670,7 +1501,7 @@ mod tests {
         assert_eq!(config.github.reviewer.app_id, 2);
         assert_eq!(
             config.github.agents.key_path,
-            PathBuf::from("etc/keys/agents.pem")
+            Some(PathBuf::from("etc/keys/agents.pem"))
         );
         let jobs = &config.jobs;
         assert_eq!(jobs.delegate, PathBuf::from("delegate"));
@@ -680,11 +1511,19 @@ mod tests {
         assert_eq!(config.check_timeout(), Duration::from_secs(1_800));
         assert_eq!(config.job_timeout(), Duration::from_secs(14_400));
         assert!(jobs.check_env.is_empty());
-        assert_eq!(config.models.diagnose.effort.as_deref(), Some("high"));
-        assert_eq!(config.models.review.normal.model, "model-b");
-        assert_eq!(config.models.review.deep.family, "family-b");
-        assert_eq!(config.models.behaviour.small.family, "family-b");
-        assert_eq!(config.models.verify.get(Tier::Deep).model, "model-b");
+        assert_eq!(
+            config.models.diagnose.get(Tier::Normal)[0]
+                .effort
+                .as_deref(),
+            Some("high")
+        );
+        assert_eq!(config.models.review.get(Tier::Normal)[0].model, "model-b");
+        assert_eq!(config.models.review.get(Tier::Deep)[0].family, "family-b");
+        assert_eq!(
+            config.models.behaviour.get(Tier::Small)[0].family,
+            "family-b"
+        );
+        assert_eq!(config.models.verify.get(Tier::Deep)[0].model, "model-b");
         assert_eq!(
             repo.deep_paths,
             [
@@ -694,8 +1533,11 @@ mod tests {
                 "yard/src/ports"
             ]
         );
-        assert_eq!(config.models.questions.model, "model-a");
-        assert_eq!(config.models.build.family, "family-a");
+        assert_eq!(config.models.questions.get(Tier::Small)[0].model, "model-a");
+        assert_eq!(
+            config.models.build.get(Tier::Deep)[0].model,
+            "model-a-large"
+        );
         let service = &config.service;
         assert_eq!(service.socket, PathBuf::from("etc/yardd.sock"));
         assert_eq!(service.host, "lane-host");
@@ -769,6 +1611,96 @@ mod tests {
     }
 
     #[test]
+    fn environment_hints_match_as_case_sensitive_substrings_in_config_order() {
+        let hints = "\n[[repos.\"example/widgets\".environment_hints]]\n\
+            pattern = \"from_session\"\nhint = \"first\"\n\
+            [[repos.\"example/widgets\".environment_hints]]\n\
+            pattern = \"disk\"\nhint = \"second\"\n\
+            [[repos.\"example/widgets\".environment_hints]]\n\
+            pattern = \"session\"\nhint = \"third\"\n";
+        let text = testing::text("yard.db") + hints;
+        let config = Config::parse(&text, Path::new("")).unwrap();
+        let repo = &config.repos["example/widgets"];
+        assert_eq!(
+            environment_hints(
+                &repo.environment_hints,
+                "test refuses from_session; disk full"
+            ),
+            ["first", "second", "third"]
+        );
+        assert_eq!(
+            environment_hints(&repo.environment_hints, "a new session"),
+            ["third"]
+        );
+        assert!(environment_hints(&repo.environment_hints, "FROM_SESSION").is_empty());
+
+        let unset = Config::parse(&testing::text("yard.db"), Path::new("")).unwrap();
+        assert!(unset.repos["example/widgets"].environment_hints.is_empty());
+
+        for bad in [
+            text.replacen("pattern = \"disk\"", "pattern = \"\"", 1),
+            text.replacen("hint = \"second\"", "hint = \"\"", 1),
+        ] {
+            let error = Config::parse(&bad, Path::new("")).unwrap_err();
+            assert!(error.to_string().contains("may not be empty"), "{error}");
+        }
+    }
+
+    #[test]
+    fn the_merge_measure_is_read_per_repo_with_its_defaults() {
+        let text = testing::text("yard.db");
+        let config = Config::parse(&text, Path::new("")).unwrap();
+        let measure = config.repos["example/widgets"].merge_measure();
+        assert_eq!(measure.limit, 30);
+        assert_eq!(measure.uncounted, [Glob::parse("Cargo.lock").unwrap()]);
+        assert!(measure.always_full.is_empty());
+
+        let unset = text
+            .replacen("merge_full_review_lines = 30\n", "", 1)
+            .replacen("merge_uncounted = [\"Cargo.lock\"]\n", "", 1);
+        let config = Config::parse(&unset, Path::new("")).unwrap();
+        assert_eq!(
+            config.repos["example/widgets"].merge_measure(),
+            MergeMeasure::default()
+        );
+
+        let set = text
+            .replacen(
+                "merge_full_review_lines = 30",
+                "merge_full_review_lines = 12",
+                1,
+            )
+            .replacen(
+                "# merge_always_full = [\"docs/contracts.md\"]",
+                "merge_always_full = [\"docs/**/*.md\"]",
+                1,
+            );
+        let config = Config::parse(&set, Path::new("")).unwrap();
+        let measure = config.repos["example/widgets"].merge_measure();
+        assert_eq!(measure.limit, 12);
+        assert!(measure.always_full[0].matches("docs/design/x.md"));
+
+        let zero = text.replacen(
+            "merge_full_review_lines = 30",
+            "merge_full_review_lines = 0",
+            1,
+        );
+        let error = Config::parse(&zero, Path::new("")).unwrap_err();
+        assert!(error.to_string().contains("at least 1"), "{error}");
+        for bad in [
+            text.replacen("[\"Cargo.lock\"]", "[\"src/[ab\"]", 1),
+            text.replacen(
+                "# merge_always_full = [\"docs/contracts.md\"]",
+                "merge_always_full = [\"docs/[]\"]",
+                1,
+            ),
+        ] {
+            let error = Config::parse(&bad, Path::new("")).unwrap_err();
+            assert!(error.to_string().contains("glob"), "{error}");
+        }
+    }
+
+    #[test]
     fn a_deep_path_prefix_matches_whole_components_only() {
         let repo = Repo {
             base_branch: "main".to_string(),
@@ -777,6 +1709,10 @@ mod tests {
             deep_paths: vec!["yard/src/store/".to_string(), "yard/src/ports".to_string()],
             ci_start_minutes: 15,
             required_checks: Vec::new(),
+            environment_hints: Vec::new(),
+            merge_full_review_lines: DEFAULT_MERGE_FULL_REVIEW_LINES,
+            merge_uncounted: Vec::new(),
+            merge_always_full: Vec::new(),
         };
         let touches = |paths: &[&str]| {
             let paths: Vec<String> = paths.iter().map(|path| path.to_string()).collect();
@@ -790,18 +1726,151 @@ mod tests {
         assert!(!touches(&[]));
     }
 
-    #[test]
-    fn a_model_per_tier_is_required_and_the_old_single_entry_form_fails() {
+    /// The `[models]` section with `body` in place of the example's.
+    fn with_models(body: &str) -> String {
         let text = testing::text("yard.db");
-        // The old form: one model table where the tiers go.
-        let start = text.find("[models.review.small]").unwrap();
-        let end = start + text[start..].find("[models.behaviour.small]").unwrap();
-        let single = "[models]\nreview = { model = \"model-b\", family = \"family-b\" }\n";
-        let old = format!("{}{single}{}", &text[..start], &text[end..]);
-        assert!(Config::parse(&old, Path::new("")).is_err());
-        // A tier left out.
-        let missing = text.replacen("[models.verify.deep]", "[models.verify.other]", 1);
-        assert!(Config::parse(&missing, Path::new("")).is_err());
+        let start = text.find("[models]").unwrap();
+        let end = text.find("# The role sent the note").unwrap();
+        format!("{}{body}\n{}", &text[..start], &text[end..])
+    }
+
+    const REVIEWS: &str = "review = { model = \"model-b\", family = \"family-b\" }\n\
+        behaviour = { model = \"model-b\", family = \"family-b\" }\n\
+        verify = { model = \"model-b\", family = \"family-b\" }\n";
+
+    /// The key the step test's second questions entry ends on.
+    const WEEKLY: &str = "quota_key = \"weekly\"";
+
+    #[test]
+    fn a_step_loads_as_one_table_a_list_or_a_table_of_the_three_tiers() {
+        let body = format!(
+            "[models]\n{REVIEWS}\
+             diagnose = {{ model = \"model-a\", family = \"family-a\" }}\n\
+             questions = [{{ model = \"q1\", family = \"family-a\" }}, \
+                          {{ model = \"q2\", family = \"family-c\", provider = \"p2\", \
+                            quota_key = \"weekly\" }}]\n\
+             fix = {{ model = \"model-a\", family = \"family-a\" }}\n\
+             [models.build]\n\
+             small = {{ model = \"s\", family = \"family-a\" }}\n\
+             normal = [{{ model = \"n1\", family = \"family-a\" }}, {{ model = \"n2\", family = \"family-a\" }}]\n\
+             deep = [{{ model = \"d\", family = \"family-a\" }}]\n"
+        );
+        let config = Config::parse(&with_models(&body), Path::new("")).unwrap();
+        let models = &config.models;
+        let names = |list: &[Model]| list.iter().map(|m| m.model.clone()).collect::<Vec<_>>();
+        // One table is a list of one at every tier.
+        for tier in Tier::ALL {
+            assert_eq!(names(models.diagnose.get(tier)), ["model-a"]);
+            assert_eq!(names(models.questions.get(tier)), ["q1", "q2"]);
+        }
+        assert_eq!(names(models.build.get(Tier::Small)), ["s"]);
+        assert_eq!(names(models.build.get(Tier::Normal)), ["n1", "n2"]);
+        assert_eq!(names(models.build.get(Tier::Deep)), ["d"]);
+        let first = &models.questions.get(Tier::Normal)[0];
+        assert_eq!(
+            (first.provider(), first.quota_key.as_deref()),
+            ("model:q1".to_string(), None)
+        );
+        let second = &models.questions.get(Tier::Normal)[1];
+        assert_eq!(
+            (second.provider(), second.quota_key.as_deref()),
+            ("p2".to_string(), Some("weekly"))
+        );
+
+        assert_eq!(first.harness, None);
+
+        // `harness` is a name, [a-z][a-z0-9-]*.
+        let named = body.replacen(WEEKLY, &format!("{WEEKLY}, harness = \"code-2\""), 1);
+        let config = Config::parse(&with_models(&named), Path::new("")).unwrap();
+        assert_eq!(
+            config.models.questions.get(Tier::Normal)[1]
+                .harness
+                .as_deref(),
+            Some("code-2")
+        );
+        for bad in ["", "2code", "Code", "code_2", "-code"] {
+            let bad = body.replacen(WEEKLY, &format!("{WEEKLY}, harness = {bad:?}"), 1);
+            let error = Config::parse(&with_models(&bad), Path::new("")).unwrap_err();
+            assert!(error.to_string().contains("[a-z][a-z0-9-]*"), "{error}");
+        }
+
+        // An old config's `weight`, which the price list's cost replaced,
+        // fails naming the key.
+        let weighted = body.replacen(WEEKLY, &format!("{WEEKLY}, weight = 3"), 1);
+        let error = Config::parse(&with_models(&weighted), Path::new("")).unwrap_err();
+        assert!(
+            error.to_string().contains("unknown field `weight`"),
+            "{error}"
+        );
+
+        // A table missing a tier, an empty list: each fails.
+        for bad in [
+            body.replacen("deep = [{ model = \"d\", family = \"family-a\" }]\n", "", 1),
+            body.replacen(
+                "deep = [{ model = \"d\", family = \"family-a\" }]",
+                "deep = []",
+                1,
+            ),
+            body.replacen("deep = [", "other = [", 1),
+        ] {
+            assert!(
+                Config::parse(&with_models(&bad), Path::new("")).is_err(),
+                "{bad}"
+            );
+        }
+        let error = Config::parse(
+            &with_models(&body.replacen(
+                "deep = [{ model = \"d\", family = \"family-a\" }]\n",
+                "",
+                1,
+            )),
+            Path::new(""),
+        )
+        .unwrap_err();
+        assert!(
+            error.to_string().contains("missing field `deep`"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn a_review_list_with_no_family_outside_the_author_lists_fails() {
+        let text = testing::text("yard.db");
+        // Every review entry of the build's family.
+        let same = text.replacen(
+            "[models.review.deep]\nmodel = \"model-b\"\neffort = \"high\"\nfamily = \"family-b\"",
+            "[models.review.deep]\nmodel = \"model-b\"\neffort = \"high\"\nfamily = \"family-a\"",
+            1,
+        );
+        let error = Config::parse(&same, Path::new("")).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("review at tier deep has no entry of a family outside"),
+            "{error}"
+        );
+        // A family only a fix list at another tier names counts as an author.
+        let body = "[models]\ndiagnose = { model = \"a\", family = \"family-a\" }\n\
+             questions = { model = \"a\", family = \"family-a\" }\n\
+             build = { model = \"a\", family = \"family-a\" }\n\
+             review = [{ model = \"c\", family = \"family-c\" }]\n\
+             behaviour = [{ model = \"a\", family = \"family-a\" }, { model = \"b\", family = \"family-b\" }]\n\
+             verify = { model = \"b\", family = \"family-b\" }\n\
+             [models.fix]\nsmall = { model = \"a\", family = \"family-a\" }\n\
+             normal = { model = \"a\", family = \"family-a\" }\n\
+             deep = { model = \"c\", family = \"family-c\" }\n";
+        let error = Config::parse(&with_models(body), Path::new("")).unwrap_err();
+        assert!(
+            error.to_string().contains("[models] review at tier small"),
+            "{error}"
+        );
+        // A list with one entry outside them loads.
+        let fine = body.replacen(
+            "[{ model = \"c\", family = \"family-c\" }]",
+            "[{ model = \"c\", family = \"family-c\" }, { model = \"b\", family = \"family-b\" }]",
+            1,
+        );
+        assert!(Config::parse(&with_models(&fine), Path::new("")).is_ok());
     }
 
     #[test]
@@ -822,6 +1891,25 @@ mod tests {
     }
 
     #[test]
+    fn an_activating_role_with_no_daily_budget_is_warned_about_and_a_long_session_is_not() {
+        let full = testing::text("yard.db");
+        // No `[roles]` table: surveyor, flywheel and switchyard are long
+        // sessions, so nothing is warned about.
+        let config = Config::parse(&full, Path::new("")).unwrap();
+        assert!(config.warnings().is_empty());
+        assert!(config.park_routing().unbudgeted.is_empty());
+        let tables = "\n[roles.reviewer]\n\n[roles.builder]\nmax_tokens_per_day = 500000\n\
+                      \n[roles.session]\nactivations = false\n";
+        let config = Config::parse(&(full + tables), Path::new("")).unwrap();
+        assert!(config.role("reviewer").activations);
+        assert_eq!(config.role("builder").max_tokens_per_day, Some(500_000));
+        assert_eq!(config.park_routing().unbudgeted, ["reviewer"]);
+        let warnings = config.warnings();
+        assert_eq!(warnings.len(), 1);
+        assert!(warnings[0].contains("reviewer") && warnings[0].contains("max_tokens_per_day"));
+    }
+
+    #[test]
     fn a_role_table_sets_its_caps_and_budgets_and_refuses_unknown_keys() {
         let full = testing::text("yard.db");
         let config = Config::parse(&full, Path::new("")).unwrap();
@@ -829,7 +1917,7 @@ mod tests {
         assert_eq!(Role::default().lessons_always_max_bytes, 8000);
         assert_eq!(Role::default().lessons_matched_max_bytes, 8000);
         let table = "\n[roles.flywheel]\ncommitments_cap = 5\n\
-                     lessons_always_max_bytes = 100\nlessons_matched_max_bytes = 200\n";
+                     lessons_always_max_bytes = 600\nlessons_matched_max_bytes = 700\n";
         let config = Config::parse(&(full.clone() + table), Path::new("")).unwrap();
         let role = config.role("flywheel");
         assert_eq!(
@@ -838,7 +1926,7 @@ mod tests {
                 role.lessons_always_max_bytes,
                 role.lessons_matched_max_bytes
             ),
-            (5, 100, 200)
+            (5, 600, 700)
         );
         assert_eq!(config.role("surveyor"), Role::default());
         let unknown = full + "\n[roles.flywheel]\nlessons_max_bytes = 1\n";
@@ -846,19 +1934,241 @@ mod tests {
         assert!(error.to_string().contains("unknown field"), "{error}");
     }
 
+    struct Dir(PathBuf);
+
+    impl Dir {
+        fn path(&self) -> &Path {
+            &self.0
+        }
+    }
+
     #[test]
-    fn the_roles_are_the_tables_keys_and_the_defaults_only_with_no_table() {
+    fn a_charter_over_its_cap_or_budgets_past_the_brief_cap_fail_config_load() {
+        let full = testing::text("yard.db");
+        let dir = std::env::temp_dir().join(format!("yard-charter-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let dir = Dir(dir);
+        std::fs::write(dir.path().join("charter.md"), "x".repeat(101)).unwrap();
+        let table =
+            |more: &str| format!("{full}\n[roles.coordinator]\ncharter = \"charter.md\"\n{more}");
+        let config = Config::parse(&table("charter_max_bytes = 115\n"), dir.path()).unwrap();
+        let role = config.role("coordinator");
+        assert_eq!(role.charter, Some(dir.path().join("charter.md")));
+        assert_eq!(
+            (role.decisions_max_bytes, role.brief_max_bytes),
+            (6000, 81920)
+        );
+        // The cap holds the rendered part: the file and its 14-byte heading.
+        let error = Config::parse(&table("charter_max_bytes = 114\n"), dir.path()).unwrap_err();
+        assert!(
+            error.to_string().contains("101 bytes")
+                && error
+                    .to_string()
+                    .contains("more than charter_max_bytes 114"),
+            "{error}"
+        );
+        for key in [
+            "subject_max_bytes",
+            "commitments_max_bytes",
+            "decisions_max_bytes",
+            "factory_max_bytes",
+            "lessons_matched_max_bytes",
+            "lessons_always_max_bytes",
+        ] {
+            for small in [0, 1, 511] {
+                let error = Config::parse(&table(&format!("{key} = {small}\n")), dir.path());
+                let error = error.unwrap_err().to_string();
+                assert!(error.contains(&format!("{key} is {small}")), "{error}");
+            }
+        }
+        let error = Config::parse(&table("subject_max_bytes = 29000\n"), dir.path()).unwrap_err();
+        let error = error.to_string();
+        assert!(error.contains("subject_max_bytes 29000"), "{error}");
+        assert!(error.contains("decisions_max_bytes 6000"), "{error}");
+        assert!(
+            error.contains("sum to 82000, more than brief_max_bytes 81920"),
+            "{error}"
+        );
+        let raised = table("subject_max_bytes = 29000\nbrief_max_bytes = 82000\n");
+        assert!(Config::parse(&raised, dir.path()).is_ok());
+        // Two budgets at the largest integer a config holds refuse, naming
+        // the budgets and the sum, rather than overflow the sum.
+        let huge = i64::MAX;
+        let wrapped = format!("subject_max_bytes = {huge}\ndecisions_max_bytes = {huge}\n");
+        let error = Config::parse(&table(&wrapped), dir.path()).unwrap_err();
+        let error = error.to_string();
+        assert!(
+            error.contains(&format!("subject_max_bytes {huge}")),
+            "{error}"
+        );
+        assert!(
+            error.contains(&format!("decisions_max_bytes {huge}")),
+            "{error}"
+        );
+        assert!(error.contains("more than brief_max_bytes"), "{error}");
+    }
+
+    #[test]
+    fn a_role_s_model_takes_one_table_a_list_or_a_table_of_tiers() {
+        let full = testing::text("yard.db");
+        let names = |config: &Config| {
+            let step = config.role("flywheel").model.unwrap();
+            Tier::ALL.map(|tier| {
+                step.get(tier)
+                    .iter()
+                    .map(|m| m.model.clone())
+                    .collect::<Vec<_>>()
+            })
+        };
+        let one = full.clone()
+            + "\n[roles.flywheel]\nmodel = { model = \"role-model\", family = \"family-a\" }\n";
+        let config = Config::parse(&one, Path::new("")).unwrap();
+        assert_eq!(names(&config), [["role-model"]; 3]);
+        let list = full.clone()
+            + "\n[roles.flywheel]\nmodel = [{ model = \"m1\", family = \"family-a\" }, \
+               { model = \"m2\", family = \"family-b\" }]\n";
+        let config = Config::parse(&list, Path::new("")).unwrap();
+        assert_eq!(names(&config), [["m1", "m2"]; 3]);
+        let tiers = full.clone()
+            + "\n[roles.flywheel.model]\nsmall = { model = \"s\", family = \"family-a\" }\n\
+               normal = { model = \"n\", family = \"family-a\" }\n\
+               deep = [{ model = \"d\", family = \"family-a\" }]\n";
+        let config = Config::parse(&tiers, Path::new("")).unwrap();
+        assert_eq!(names(&config), [["s"], ["n"], ["d"]]);
+        // A tier table missing a tier fails, as it does under `[models]`.
+        let missing = tiers.replacen("deep = ", "other = ", 1);
+        assert!(Config::parse(&missing, Path::new("")).is_err());
+        // No `model`: none.
+        let none = full + "\n[roles.flywheel]\ncommitments_cap = 5\n";
+        assert!(
+            Config::parse(&none, Path::new(""))
+                .unwrap()
+                .role("flywheel")
+                .model
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn a_roles_grants_are_its_columns_defaults_with_may_added_and_may_not_taken() {
+        use Grant::*;
+        let full = testing::text("yard.db");
+        let config = Config::parse(&full, Path::new("")).unwrap();
+        let grants = |config: &Config, name| -> Option<Vec<Grant>> {
+            config
+                .grants(name)
+                .map(|grants| grants.into_iter().collect())
+        };
+        assert_eq!(
+            grants(&config, "surveyor"),
+            Some(vec![Close, Tier, Block, Settle])
+        );
+        assert_eq!(
+            grants(&config, "flywheel"),
+            Some(vec![Tier, Block, Run, Pause, Models, Cancel, Caps, Cache])
+        );
+        assert_eq!(
+            grants(&config, "switchyard"),
+            Some(vec![Models, Workflows, Cancel, CapsLower, Cache])
+        );
+        assert_eq!(grants(&config, "coordinator"), None);
+        let tables = "\n[roles.coordinator]\nmay = [\"settle\", \"caps_lower\"]\n\n\
+                      [roles.flywheel]\nmay = [\"close\"]\nmay_not = [\"pause\", \"run\"]\n";
+        let config = Config::parse(&(full.clone() + tables), Path::new("")).unwrap();
+        assert_eq!(
+            grants(&config, "coordinator"),
+            Some(vec![Settle, CapsLower])
+        );
+        assert_eq!(
+            grants(&config, "flywheel"),
+            Some(vec![Close, Tier, Block, Models, Cancel, Caps, Cache])
+        );
+        // The built-ins stay roles when `[roles]` leaves them out.
+        assert_eq!(grants(&config, "surveyor").map(|g| g.len()), Some(4));
+        // A `may` line that leaves a default out does not remove it.
+        let text = full.clone() + "\n[roles.surveyor]\nmay = [\"run\"]\n";
+        let config = Config::parse(&text, Path::new("")).unwrap();
+        assert_eq!(
+            grants(&config, "surveyor"),
+            Some(vec![Close, Tier, Block, Run, Settle])
+        );
+    }
+
+    #[test]
+    fn an_unknown_grant_fails_the_load() {
+        let full = testing::text("yard.db");
+        for line in [
+            "may = [\"merge\"]",
+            "may_not = [\"rule\"]",
+            "may = [\"Settle\"]",
+        ] {
+            let text = format!("{full}\n[roles.coordinator]\n{line}\n");
+            let error = Config::parse(&text, Path::new("")).unwrap_err();
+            assert!(
+                error.to_string().contains("unknown variant"),
+                "{line}: {error}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_built_ins_are_roles_whether_or_not_the_table_names_them() {
         let full = testing::text("yard.db");
         let names = |more: &str| {
             let config = Config::parse(&(full.clone() + more), Path::new("")).unwrap();
             config.role_names().join(" ")
         };
         assert_eq!(names(""), "surveyor flywheel switchyard");
-        assert_eq!(names("\n[roles]\n"), "");
+        assert_eq!(names("\n[roles]\n"), "surveyor flywheel switchyard");
         assert_eq!(
             names("\n[roles.design]\n\n[roles.coordinator]\n"),
-            "coordinator design"
+            "design coordinator surveyor flywheel switchyard"
         );
+        assert_eq!(
+            names("\n[roles.flywheel]\n\n[roles.coordinator]\n"),
+            "flywheel coordinator surveyor switchyard"
+        );
+        assert_eq!(
+            names("\n[roles.coordinator]\nmay = [\"workflows\"]\n\n[roles.switchyard]\n"),
+            "coordinator switchyard surveyor flywheel"
+        );
+    }
+
+    #[test]
+    fn two_roles_listing_one_park_reason_fail_the_load_naming_both() {
+        let full = testing::text("yard.db");
+        let text = full
+            + "\n[roles.flywheel]\nparks = [\"ci_failed\", \"round_limit\"]\n\
+               \n[roles.surveyor]\nparks = [\"round_limit\"]\n";
+        let error = Config::parse(&text, Path::new("")).unwrap_err().to_string();
+        assert!(error.contains("round_limit"), "{error}");
+        assert!(error.contains("[roles.flywheel]"), "{error}");
+        assert!(error.contains("[roles.surveyor]"), "{error}");
+    }
+
+    #[test]
+    fn park_routing_reads_parks_lists_and_workflows_holders_in_file_order() {
+        let full = testing::text("yard.db");
+        let text = full.clone()
+            + "\n[roles.zeta]\nmay = [\"workflows\"]\nparks = [\"ci_failed\"]\n\
+               \n[roles.alpha]\nmay = [\"workflows\"]\n";
+        let routing = Config::parse(&text, Path::new("")).unwrap().park_routing();
+        assert_eq!(
+            routing.roles,
+            ["zeta", "alpha", "surveyor", "flywheel", "switchyard"]
+        );
+        assert_eq!(routing.workflows, ["zeta", "alpha", "switchyard"]);
+        assert_eq!(routing.parks["ci_failed"], "zeta");
+        let before =
+            full.clone() + "\n[roles.coordinator]\nmay = [\"workflows\"]\n\n[roles.switchyard]\n";
+        let routing = Config::parse(&before, Path::new(""))
+            .unwrap()
+            .park_routing();
+        assert_eq!(routing.workflows, ["coordinator", "switchyard"]);
+        let default = Config::parse(&testing::text("yard.db"), Path::new(""))
+            .unwrap()
+            .park_routing();
+        assert_eq!(default.workflows, ["switchyard"]);
     }
 
     #[test]
@@ -872,6 +2182,7 @@ mod tests {
             "owner",
             "admin",
             "all",
+            "yardd",
         ] {
             let text = format!("{full}\n[roles.{name}]\n");
             let error = Config::parse(&text, Path::new("")).unwrap_err();
@@ -880,8 +2191,28 @@ mod tests {
                 "{name}: {error}"
             );
         }
-        let text = format!("{full}\n[roles.code-review_2]\n");
-        assert!(Config::parse(&text, Path::new("")).is_ok());
+        for name in ["code-review_2", "1st", "_triage"] {
+            let text = format!("{full}\n[roles.{name}]\n");
+            assert!(Config::parse(&text, Path::new("")).is_ok(), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_role_or_repo_name_too_long_for_a_left_out_line_is_refused() {
+        let full = testing::text("yard.db");
+        let role = "r".repeat(MAX_NAME_BYTES + 1);
+        let error = Config::parse(&format!("{full}\n[roles.{role}]\n"), Path::new("")).unwrap_err();
+        assert!(error.to_string().contains("at most 64 bytes"), "{error}");
+        let role = "r".repeat(MAX_NAME_BYTES);
+        assert!(Config::parse(&format!("{full}\n[roles.{role}]\n"), Path::new("")).is_ok());
+        let repo = format!("example/{}", "w".repeat(MAX_REPO_BYTES));
+        let text =
+            format!("{full}\n[repos.\"{repo}\"]\nbase_branch = \"main\"\ncheck = \"true\"\n");
+        let error = Config::parse(&text, Path::new("")).unwrap_err();
+        assert!(
+            error.to_string().contains("a repo name is at most"),
+            "{error}"
+        );
     }
 
     #[test]
@@ -937,6 +2268,26 @@ mod tests {
             let want = Some((origin.to_string(), host.to_string()));
             assert_eq!(canonical_origin(text), want, "{text}");
         }
+    }
+
+    #[test]
+    fn the_triage_role_is_surveyor_unless_console_names_a_configured_role() {
+        let text = testing::text("yard.db");
+        let config = Config::parse(&text, Path::new("")).unwrap();
+        assert_eq!(config.triage(), "surveyor");
+        assert_eq!(config.park_routing().triage, "surveyor");
+        let on = format!("{text}\n[console]\nlisten = \"127.0.0.1:7878\"\n");
+        let named = format!("{on}triage = \"flywheel\"\n");
+        let config = Config::parse(&named, Path::new("")).unwrap();
+        assert_eq!(config.park_routing().triage, "flywheel");
+        let unknown = format!("{on}triage = \"nobody\"\n");
+        let error = Config::parse(&unknown, Path::new("")).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("triage \"nobody\" is not a configured role"),
+            "{error}"
+        );
     }
 
     #[test]
@@ -1074,6 +2425,76 @@ mod tests {
     }
 
     #[test]
+    fn tickets_unknown_filer_is_required_and_must_name_a_role() {
+        let full = testing::text("yard.db");
+        let config = Config::parse(&full, Path::new("")).unwrap();
+        assert_eq!(config.tickets.unknown_filer, "surveyor");
+        assert_eq!(config.park_routing().unknown_filer, "surveyor");
+        let line = "[tickets]\nunknown_filer = \"surveyor\"\n";
+        assert!(full.contains(line));
+        let absent = full.replacen(line, "", 1);
+        let error = Config::parse(&absent, Path::new(""))
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("[tickets] unknown_filer"), "{error}");
+        let empty = full.replacen(line, "[tickets]\n", 1);
+        let error = Config::parse(&empty, Path::new(""))
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("[tickets] unknown_filer"), "{error}");
+        for name in ["nobody", "owner", "admin"] {
+            let text = full.replacen(
+                "unknown_filer = \"surveyor\"",
+                &format!("unknown_filer = \"{name}\""),
+                1,
+            );
+            let error = Config::parse(&text, Path::new("")).unwrap_err().to_string();
+            assert!(error.contains("[tickets] unknown_filer"), "{error}");
+        }
+        let added = full.replacen(
+            "unknown_filer = \"surveyor\"",
+            "unknown_filer = \"triage\"",
+            1,
+        ) + "\n[roles.triage]\n";
+        let config = Config::parse(&added, Path::new("")).unwrap();
+        assert_eq!(config.park_routing().unknown_filer, "triage");
+    }
+
+    #[test]
+    fn an_app_takes_exactly_one_of_key_path_and_key_credential() {
+        let base = testing::text("yard.db");
+        let credential = base.replacen(
+            "key_path = \"keys/agents.pem\"",
+            "key_credential = \"agents.pem\"",
+            1,
+        );
+        let config = Config::parse(&credential, Path::new("etc")).unwrap();
+        assert_eq!(config.github.agents.key_path, None);
+        assert_eq!(
+            config.github.agents.key_credential.as_deref(),
+            Some("agents.pem")
+        );
+        let both = base.replacen(
+            "key_path = \"keys/agents.pem\"",
+            "key_path = \"keys/agents.pem\"\nkey_credential = \"agents.pem\"",
+            1,
+        );
+        let neither = base.replacen("key_path = \"keys/reviewer.pem\"\n", "", 1);
+        let a_path = base.replacen(
+            "key_path = \"keys/agents.pem\"",
+            "key_credential = \"../agents.pem\"",
+            1,
+        );
+        for (text, table) in [(both, "agents"), (neither, "reviewer"), (a_path, "agents")] {
+            let error = Config::parse(&text, Path::new("etc")).unwrap_err();
+            assert!(
+                error.to_string().contains(&format!("[github.{table}]")),
+                "{error}"
+            );
+        }
+    }
+
+    #[test]
     fn a_missing_key_is_an_error() {
         let text = testing::text("yard.db").replacen("check = \"cargo test\"\n", "", 1);
         let error = Config::parse(&text, Path::new("")).unwrap_err();
@@ -1093,8 +2514,14 @@ mod tests {
             (&config.database, "yard.db"),
             (&config.clones, "clones"),
             (&config.worktrees, "worktrees"),
-            (&config.github.agents.key_path, "keys/agents.pem"),
-            (&config.github.reviewer.key_path, "keys/reviewer.pem"),
+            (
+                config.github.agents.key_path.as_ref().unwrap(),
+                "keys/agents.pem",
+            ),
+            (
+                config.github.reviewer.key_path.as_ref().unwrap(),
+                "keys/reviewer.pem",
+            ),
             (&jobs.state, "jobs"),
             (&jobs.briefs, "briefs"),
             (&jobs.check_tmp, "tmp"),
@@ -1114,6 +2541,66 @@ mod tests {
             error
                 .to_string()
                 .starts_with("config no-such-dir/yard.toml: ")
+        );
+    }
+
+    const DISPLAY_BODY: &str = "[models]\ndiagnose = { model = \"a\", family = \"family-a\" }\n\
+                    build = { model = \"a\", family = \"family-a\" }\n\
+                    review = { model = \"b\", family = \"family-b\", display = \"Model B\" }\n\
+                    behaviour = { model = \"b\", family = \"family-b\" }\n\
+                    questions = { model = \"a\", family = \"family-a\" }\n\
+                    fix = { model = \"a\", family = \"family-a\" }\n\
+                    verify = { model = \"b\", family = \"family-b\" }\n";
+
+    #[test]
+    fn a_job_reads_its_display_from_its_own_step_only() {
+        let config = Config::parse(&with_models(DISPLAY_BODY), Path::new("/")).unwrap();
+        let models = &config.models;
+        // Review names it; behaviour and verify list the same model without.
+        assert_eq!(
+            models.display(JobKind::Review, Tier::Normal, "b"),
+            Some("Model B")
+        );
+        assert_eq!(models.display(JobKind::Behaviour, Tier::Normal, "b"), None);
+        assert_eq!(models.display(JobKind::Verify, Tier::Normal, "b"), None);
+        assert_eq!(models.display(JobKind::Review, Tier::Normal, "c"), None);
+    }
+
+    #[test]
+    fn a_job_reads_its_display_from_the_tier_it_ran_under() {
+        let body = DISPLAY_BODY.replace(
+            "review = { model = \"b\", family = \"family-b\", display = \"Model B\" }",
+            "review = { small = { model = \"b\", family = \"family-b\" },\n\
+             normal = { model = \"b\", family = \"family-b\" },\n\
+             deep = { model = \"b\", family = \"family-b\", display = \"Deep B\" } }",
+        );
+        let config = Config::parse(&with_models(&body), Path::new("/")).unwrap();
+        let models = &config.models;
+        assert_eq!(
+            models.display(JobKind::Review, Tier::Deep, "b"),
+            Some("Deep B")
+        );
+        // The deep entry's display does not mask the normal entry's none.
+        assert_eq!(models.display(JobKind::Review, Tier::Normal, "b"), None);
+        assert_eq!(models.display(JobKind::Review, Tier::Small, "b"), None);
+    }
+
+    #[test]
+    fn a_display_matches_the_recorded_identity_with_its_effort() {
+        let body = DISPLAY_BODY.replace(
+            "review = { model = \"b\", family",
+            "review = { model = \"b\", effort = \"high\", family",
+        );
+        let config = Config::parse(&with_models(&body), Path::new("/")).unwrap();
+        assert_eq!(
+            config
+                .models
+                .display(JobKind::Review, Tier::Normal, "b:high"),
+            Some("Model B")
+        );
+        assert_eq!(
+            config.models.display(JobKind::Review, Tier::Normal, "b"),
+            None
         );
     }
 }

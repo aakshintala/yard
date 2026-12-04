@@ -58,6 +58,9 @@ pub struct JobSpec {
     /// The model families recorded on the ticket's build and fix jobs, which
     /// wrote the change. A review or verify job may not run on any of them.
     pub authors: Vec<String>,
+    /// The family recorded on the ticket's latest build job: a fix job
+    /// prefers it. `None` before the build and for other kinds.
+    pub builder: Option<String>,
     /// The ticket's effective review tier when the job starts. It picks the
     /// model of a review, behaviour or verify job.
     pub tier: Tier,
@@ -68,6 +71,11 @@ pub struct JobSpec {
     /// and the conflicted files. Its prompt is the merge brief, not the fix
     /// brief. `None` for every other job.
     pub conflict: Option<MergeConflict>,
+    /// For the review of a merge of main's resolution (`merge.resolved`):
+    /// the section naming the merge, what each side meant and the diff. Its
+    /// prompt is the merge review brief, not the review brief. `None` for
+    /// every other job.
+    pub merge_review: Option<String>,
 }
 
 /// A merge of main left in progress with conflicts, as the job sent to
@@ -88,11 +96,32 @@ pub struct CheckFailure {
     pub log: String,
 }
 
-/// The model a job runs on and that model's family.
+/// The entry a job runs on: the model at its effort, written
+/// `<model>:<effort>`, its family and the provider it draws on.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct JobModel {
     pub model: String,
     pub family: String,
+    pub provider: String,
+}
+
+impl JobModel {
+    /// An entry with no provider of its own: `model:<model>`.
+    pub fn of(model: &str, family: &str) -> JobModel {
+        JobModel {
+            model: model.to_string(),
+            family: family.to_string(),
+            provider: format!("model:{model}"),
+        }
+    }
+}
+
+/// What a pick over a step's list found: the entry taken, `None` when no
+/// entry may run, and each entry passed over before it with why.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Pick {
+    pub chosen: Option<JobModel>,
+    pub skipped: Vec<(String, String)>,
 }
 
 /// The runner's own name for a job it started.
@@ -113,8 +142,70 @@ pub struct JobResult {
     pub log: String,
     /// Input plus output tokens; `None` when the runner could not tell.
     pub tokens: Option<u64>,
+    /// Every token count and the cost the job's record gives. Absent from a
+    /// result sent by a worker that predates it.
+    #[serde(default)]
+    pub usage: Usage,
     pub output: JobOutput,
 }
+
+/// What a question pass's `DESCRIPTION:` line says of a ticket's two
+/// opening parts, `## Problem` and `## After this`: both there, or which are
+/// missing. Written as the line's own token.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Description {
+    #[default]
+    #[serde(rename = "ok")]
+    Ok,
+    #[serde(rename = "problem")]
+    Problem,
+    #[serde(rename = "after")]
+    After,
+    #[serde(rename = "problem,after")]
+    Both,
+}
+
+impl Description {
+    /// The line's token, `ok`, `problem`, `after` or `problem,after`, read
+    /// with the whitespace around each comma-separated part trimmed, so
+    /// `problem, after` is `problem,after`. `None` for anything else.
+    pub fn parse(token: &str) -> Option<Description> {
+        let parts: Vec<&str> = token.split(',').map(str::trim).collect();
+        match parts.as_slice() {
+            ["ok"] => Some(Description::Ok),
+            ["problem"] => Some(Description::Problem),
+            ["after"] => Some(Description::After),
+            ["problem", "after"] => Some(Description::Both),
+            _ => None,
+        }
+    }
+
+    /// The parts the ticket is missing, as a note names them; empty for `ok`.
+    pub fn missing(self) -> &'static [&'static str] {
+        match self {
+            Description::Ok => &[],
+            Description::Problem => &["Problem"],
+            Description::After => &["After this"],
+            Description::Both => &["Problem", "After this"],
+        }
+    }
+}
+
+/// What a job's record says it used. A field the record lacks is `None`:
+/// unknown, never 0.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+pub struct Usage {
+    pub input_tokens: Option<u64>,
+    pub output_tokens: Option<u64>,
+    pub cache_read_tokens: Option<u64>,
+    pub cache_write_tokens: Option<u64>,
+    pub cost_usd: Option<f64>,
+    /// Whether `cost_usd` is the runner's estimate rather than a billed figure.
+    pub cost_estimated: Option<bool>,
+}
+
+// A cost is read from JSON, which has no NaN.
+impl Eq for Usage {}
 
 /// The part of a job's result the conductor parses.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -137,9 +228,16 @@ pub enum JobOutput {
         surveyor: Vec<FindingId>,
         preexisting: Vec<FindingId>,
     },
-    /// A question pass: one entry per question no doc answers.
+    /// A question pass: one entry per question no doc answers, and its
+    /// `DESCRIPTION:` line: which of the ticket's two opening parts it found
+    /// missing (`docs/design/descriptions.md`, section 3). A missing or
+    /// malformed line reads as `ok`, and `warning` says what was wrong.
     Questions {
         questions: Vec<String>,
+        #[serde(default)]
+        description: Description,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        warning: Option<String>,
     },
     /// A local check: the tests that failed, and of those the ones that fail
     /// on the base commit too. Both empty when the log names none. `exit` is
@@ -150,6 +248,15 @@ pub enum JobOutput {
         failed_on_base: Vec<String>,
         #[serde(default)]
         exit: String,
+    },
+    /// A job whose kind answers with a block, that ended done but whose last
+    /// message holds no block, or one that does not parse: `error` says
+    /// which. Its work may be done and only its delivery failed, so the
+    /// conductor runs it once more (rule `no_block`). A block that parses but
+    /// names a finding the job was not sent, or names one twice, is not this:
+    /// it is [`JobOutput::None`].
+    NoBlock {
+        error: String,
     },
 }
 
@@ -186,11 +293,12 @@ impl CheckEnd {
 }
 
 pub trait JobRunner {
-    /// The model a job of `kind` at review `tier` starts on, recorded on the
-    /// job's row before it starts. `None` for a kind that runs no model, or a
-    /// runner that cannot tell.
-    fn model(&self, kind: JobKind, tier: Tier) -> Option<JobModel> {
-        let _ = (kind, tier);
+    /// The entry a job for `spec` starts on, picked from its step's list at
+    /// the ticket's tier by the family rules, recorded on the job's row
+    /// before it starts. `None` for a kind that runs no model, or a runner
+    /// that cannot tell.
+    fn pick(&self, spec: &JobSpec) -> Option<Pick> {
+        let _ = spec;
         None
     }
 
@@ -220,4 +328,29 @@ pub trait JobRunner {
 
     /// The result of a job that has ended.
     fn result(&self, job: &JobHandle) -> Result<JobResult, PortError>;
+
+    /// Whether the ended job `job` can be resumed: its session kept, so a
+    /// new prompt reaches the same model with what it already did.
+    fn can_resume(&self, job: &JobHandle) -> bool {
+        let _ = job;
+        false
+    }
+
+    /// Resume the ended job `from` under `key` with `prompt`, as a new job of
+    /// `spec`'s kind: the session goes on, it is not started again. Fails on
+    /// a runner or job that cannot be resumed; the caller then starts the job
+    /// fresh with [`JobRunner::start`].
+    fn resume(
+        &self,
+        key: &str,
+        from: &JobHandle,
+        spec: &JobSpec,
+        prompt: &str,
+    ) -> Result<JobHandle, PortError> {
+        let _ = (key, spec, prompt);
+        Err(PortError::Failed {
+            port: "job_runner",
+            message: format!("job {} cannot be resumed", from.0),
+        })
+    }
 }

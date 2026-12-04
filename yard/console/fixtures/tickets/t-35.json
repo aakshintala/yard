@@ -1,18 +1,59 @@
 {
-  "id": "t-35",
-  "repo": "yard",
-  "title": "Log every GitHub call with its ticket",
-  "group": "done",
-  "position": "merged, PR #46",
-  "tone": "good",
-  "host": "box",
-  "pr": 46,
-  "issue": null,
-  "review": "full review, Codex",
-  "note": null,
-  "pr_url": "https://github.com/example/yard/pull/46",
-  "issue_url": null,
+  "after": null,
+  "decisions": [],
   "done_when": [],
+  "group": "done",
+  "host": "box",
+  "id": "t-35",
+  "intro": null,
+  "issue": null,
+  "issue_url": null,
+  "note": null,
+  "park": null,
+  "position": "merged, PR #46",
+  "pr": 46,
+  "pr_url": "https://github.com/example/yard/pull/46",
+  "problem": null,
+  "question": null,
+  "repo": "yard",
+  "review": {
+    "tier": "deep",
+    "tier_words": "thorough",
+    "reviewers": [
+      "GPT-6.1 Terra"
+    ],
+    "round": 2,
+    "findings_open": 0,
+    "findings_closed": 3
+  },
+  "spend": {
+    "jobs": 0,
+    "cost_usd": 0.0,
+    "cost_jobs": 0,
+    "estimated_usd": 0.0,
+    "tokens": [
+      {
+        "kind": "input",
+        "total": 0,
+        "jobs": 0
+      },
+      {
+        "kind": "output",
+        "total": 0,
+        "jobs": 0
+      },
+      {
+        "kind": "cache_read",
+        "total": 0,
+        "jobs": 0
+      },
+      {
+        "kind": "cache_write",
+        "total": 0,
+        "jobs": 0
+      }
+    ]
+  },
   "steps": [
     {
       "at": 1796203200000,
@@ -20,7 +61,6 @@
       "state": "done"
     }
   ],
-  "park": null,
-  "question": null,
-  "decisions": []
+  "title": "Log every GitHub call with its ticket",
+  "tone": "good"
 }

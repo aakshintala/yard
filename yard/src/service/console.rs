@@ -28,10 +28,11 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
-use super::{Shared, holder};
+use super::{Lanes, Shared};
 use crate::config::Config;
+use crate::dispatcher::{held_and_running, lanes_in_use};
 use crate::ports::clock::Clock;
-use crate::store::{Caps, Store};
+use crate::store::Store;
 use crate::types::{TicketId, Timestamp};
 
 /// Connections served at once.
@@ -50,17 +51,29 @@ const CSP: &str = "default-src 'self'; img-src 'self' data:; style-src 'self' 'u
 const INDEX: &str = include_str!("../../console/index.html");
 const APP_JS: &str = include_str!("../../console/app.js");
 const APP_CSS: &str = include_str!("../../console/app.css");
+/// How far back `recorded_answers` on `GET /api/system` reaches, by when
+/// each answer was recorded, and how many it lists at most.
+const RECORDED_ANSWERS_DAYS: i64 = 30;
+const RECORDED_ANSWERS_MAX: i64 = 200;
+
 /// A write route only the tests have: it answers with the passkey's label.
 #[cfg(test)]
 const TEST_WRITE: &str = "/api/test/write";
 
 const ENROL: &str = include_str!("../../console/enrol.html");
 const ENROL_JS: &str = include_str!("../../console/enrol.js");
+const ORIGIN_JS: &str = include_str!("../../console/origin.js");
+/// The typeface, served from here so the page loads nothing from another origin.
+const FONT_REGULAR: &[u8] =
+    include_bytes!("../../console/fonts/AtkinsonHyperlegibleNext-Regular.woff2");
+const FONT_BOLD: &[u8] = include_bytes!("../../console/fonts/AtkinsonHyperlegibleNext-Bold.woff2");
 
 pub struct Console {
     pub config: Config,
     pub clock: Arc<dyn Clock>,
     pub shared: Arc<Shared>,
+    /// What stop-lane cancels a ticket's jobs through.
+    pub lanes: Arc<dyn Lanes>,
     /// How long a client may take to send its whole request, and then to
     /// read the whole answer.
     pub timeout: Duration,
@@ -93,6 +106,9 @@ struct Request<'a> {
     content_type: Option<&'a str>,
     /// The `X-Yard-Assertion` header: the passkey assertion of a write.
     assertion: Option<&'a str>,
+    /// The `X-Yard-Challenge` header: the one-use challenge of a write made
+    /// with `[console] signed_writes` off.
+    challenge: Option<&'a str>,
     /// The value of the session cookie.
     session: Option<&'a str>,
     body: &'a [u8],
@@ -112,7 +128,7 @@ impl Answer {
 
     /// A console page or file: the browser revalidates it, so a rebuilt yardd's script
     /// reaches an open browser.
-    fn asset(content_type: &'static str, body: &'static str) -> Answer {
+    fn asset(content_type: &'static str, body: impl Into<Vec<u8>>) -> Answer {
         Answer {
             revalidate: true,
             ..Answer::new(200, content_type, body)
@@ -150,7 +166,9 @@ fn reason(status: u16) -> &'static str {
     }
 }
 
-/// What reading a request came to.
+/// What reading a request came to. One lives per connection, briefly, so
+/// the size of its request variant costs nothing worth a box.
+#[allow(clippy::large_enum_variant)]
 enum Incoming {
     Request {
         method: String,
@@ -158,6 +176,8 @@ enum Incoming {
         content_type: Option<String>,
         /// The `X-Yard-Assertion` header: the passkey assertion of a write.
         assertion: Option<String>,
+        /// The `X-Yard-Challenge` header.
+        challenge: Option<String>,
         /// The value of the session cookie.
         session: Option<String>,
         /// The body's bytes that came with the head.
@@ -215,37 +235,47 @@ impl Console {
 
     fn connection(&self, stream: &TcpStream, names: &Names) {
         let mut request = Timed::new(stream, self.timeout);
-        let (method, target, content_type, assertion, session, mut body, rest, host, origin) =
-            match read_request(&mut request) {
-                Incoming::Request {
-                    method,
-                    target,
-                    content_type,
-                    assertion,
-                    session,
-                    start,
-                    rest,
-                    host,
-                    origin,
-                } => (
-                    method,
-                    target,
-                    content_type,
-                    assertion,
-                    session,
-                    start,
-                    rest,
-                    host,
-                    origin,
-                ),
-                Incoming::Refuse(status, head_only) => {
-                    // The path may not be known, so every refusal is `no-store`.
-                    let mut answer = Timed::new(stream, self.timeout);
-                    let _ = write(&mut answer, &Answer::error(status, true), head_only, true);
-                    return;
-                }
-                Incoming::Drop => return,
-            };
+        let (
+            method,
+            target,
+            content_type,
+            (assertion, challenge),
+            session,
+            mut body,
+            rest,
+            host,
+            origin,
+        ) = match read_request(&mut request) {
+            Incoming::Request {
+                method,
+                target,
+                content_type,
+                assertion,
+                challenge,
+                session,
+                start,
+                rest,
+                host,
+                origin,
+            } => (
+                method,
+                target,
+                content_type,
+                (assertion, challenge),
+                session,
+                start,
+                rest,
+                host,
+                origin,
+            ),
+            Incoming::Refuse(status, head_only) => {
+                // The path may not be known, so every refusal is `no-store`.
+                let mut answer = Timed::new(stream, self.timeout);
+                let _ = write(&mut answer, &Answer::error(status, true), head_only, true);
+                return;
+            }
+            Incoming::Drop => return,
+        };
         // Read the whole body, also when no endpoint takes it, so closing
         // does not reset the connection before the client reads the answer.
         let length = body.len() + rest;
@@ -283,6 +313,7 @@ impl Console {
                 target: &target,
                 content_type: content_type.as_deref(),
                 assertion: assertion.as_deref(),
+                challenge: challenge.as_deref(),
                 session: session.as_deref(),
                 body: &body,
             })
@@ -330,6 +361,18 @@ impl Console {
                 Err(refusal) => refusal.answer(),
             };
         }
+        if let Some(action) = path.strip_prefix("/api/actions/")
+            && actions::ACTIONS.contains(&action)
+        {
+            return match (&by, method) {
+                (Some(by), "POST") => self.action(action, by, content_type, body),
+                _ => {
+                    let mut answer = Answer::error(405, true);
+                    answer.allow = Some("POST");
+                    answer
+                }
+            };
+        }
         if let Some(write) = writes::Target::of(path) {
             // `by` is there only for a write past the tiers.
             return match (&by, method) {
@@ -353,6 +396,11 @@ impl Console {
             "/app.css" => Answer::asset("text/css; charset=utf-8", APP_CSS),
             "/enrol" => Answer::asset("text/html; charset=utf-8", ENROL),
             "/enrol.js" => Answer::asset("text/javascript; charset=utf-8", ENROL_JS),
+            "/origin.js" => Answer::asset("text/javascript; charset=utf-8", ORIGIN_JS),
+            "/fonts/AtkinsonHyperlegibleNext-Regular.woff2" => {
+                Answer::asset("font/woff2", FONT_REGULAR)
+            }
+            "/fonts/AtkinsonHyperlegibleNext-Bold.woff2" => Answer::asset("font/woff2", FONT_BOLD),
             "/api/system" => match self.system() {
                 Ok(value) => Answer::json(200, &value),
                 Err(error) => {
@@ -360,11 +408,29 @@ impl Console {
                     Answer::error(500, true)
                 }
             },
-            "/api/activity" => self.read("/api/activity", |store| activity::list(store).map(Some)),
+            "/api/status" => self.status(request),
+            "/api/activity" => {
+                let query = target.split('#').next().unwrap_or("");
+                let query = query.split_once('?').map_or("", |(_, query)| query);
+                let all = query.split('&').any(|pair| pair == "all=1");
+                self.read("/api/activity", |store| {
+                    activity::list(store, all).map(Some)
+                })
+            }
             "/api/tickets" => self.read("/api/tickets", |store| tickets::list(store).map(Some)),
             "/api/roles" => {
                 let names = self.config.role_names();
                 self.read("/api/roles", |store| roles::list(store, &names).map(Some))
+            }
+            "/api/rounds" => {
+                let query = target.split('#').next().unwrap_or("");
+                let query = query.split_once('?').map_or("", |(_, query)| query);
+                match rounds::days(query) {
+                    Some(days) => {
+                        self.read("/api/rounds", |store| rounds::report(store, days).map(Some))
+                    }
+                    None => Answer::error(400, true),
+                }
             }
             "/api/needs-you" => {
                 self.read("/api/needs-you", |store| topics::needs_you(store).map(Some))
@@ -382,7 +448,10 @@ impl Console {
             _ => {
                 if let Some(id) = path.strip_prefix("/api/tickets/") {
                     match id.parse::<TicketId>() {
-                        Ok(id) => self.read("/api/tickets/{id}", |store| tickets::one(store, id)),
+                        Ok(id) => {
+                            let models = &self.config.models;
+                            self.read("/api/tickets/{id}", |store| tickets::one(store, models, id))
+                        }
                         Err(_) => Answer::error(404, true),
                     }
                 } else if let Some(name) = path.strip_prefix("/api/roles/") {
@@ -418,6 +487,7 @@ impl Console {
                 "send the body as Content-Type: application/json",
             )),
             true => Store::open_configured(&self.config, self.clock.clone())
+                .map(|store| store.with_held_tokens(self.shared.tokens.clone()))
                 .map_err(writes::Refusal::from)
                 .and_then(|store| {
                     let roles = self.config.role_names();
@@ -448,25 +518,45 @@ impl Console {
         }
     }
 
+    /// `GET /api/status`: the whole `yard status` payload, to a signed-in
+    /// session only.
+    fn status(&self, request: &Request<'_>) -> Answer {
+        let value = Store::open_configured(&self.config, self.clock.clone()).and_then(|store| {
+            let hash = request
+                .session
+                .map(|value| crate::service::owner::sha256_hex(value.as_bytes()));
+            match hash {
+                Some(hash) if store.session(&hash)?.is_some() => {
+                    super::server::status(&self.config, &self.clock, &self.shared).map(Some)
+                }
+                _ => Ok(None),
+            }
+        });
+        match value {
+            Ok(Some((value, _))) => Answer::json(200, &value),
+            Ok(None) => passkey::sign_in("sign in with your passkey").answer(),
+            Err(error) => {
+                eprintln!("yardd: console /api/status: {error}");
+                Answer::error(500, true)
+            }
+        }
+    }
+
     /// The system table of the console API, from slots, claims and memory.
     pub fn system(&self) -> Result<Value, crate::store::StoreError> {
         let store = Store::open_configured(&self.config, self.clock.clone())?;
         let state = self.shared.lock().clone();
-        let service_host = &self.config.service.host;
         let mut hosts = Vec::new();
-        for (name, host) in &self.config.hosts {
-            let caps = store.caps(name)?.unwrap_or(Caps {
-                lanes: host.lanes,
-                builds: host.builds,
-            });
-            let builds_busy = match name == service_host {
-                true => self.shared.slots.in_use(),
-                false => 0,
-            };
+        for name in self.config.hosts.keys() {
+            let caps = crate::dispatcher::caps(&store, &self.config, &self.shared, name)?;
+            let builds_busy = self.shared.slots(name).in_use();
+            let (held, running) = held_and_running(&store, &self.config, &self.shared, name)?;
+            let lanes = lanes_in_use(&store, &held, &running, None)?;
             hosts.push(json!({
                 "name": name,
                 "lanes": caps.lanes,
-                "lanes_busy": store.held_by(&holder(name))?.len(),
+                "lanes_busy": lanes.taking.len(),
+                "lanes_held_parked": lanes.held_parked.len(),
                 "builds": caps.builds,
                 "builds_busy": builds_busy,
             }));
@@ -484,11 +574,42 @@ impl Console {
                 json!({ "repo": name, "state": state, "note": null })
             })
             .collect();
+        // Newest first by creation time; the id breaks a tie, so a clock that stepped back does not reorder them.
+        let mut credentials = store.owner_credentials()?;
+        credentials.sort_by_key(|c| std::cmp::Reverse((c.created_at.0, c.id)));
+        let passkeys: Vec<Value> = credentials
+            .iter()
+            .map(|credential| {
+                json!({
+                    "label": credential.label,
+                    "kind": passkey::kind(&credential.passkey),
+                    "created_at": credential.created_at.0,
+                    "last_used_at": credential.last_used_at.map(|at| at.0),
+                })
+            })
+            .collect();
+        let since = Timestamp(self.clock.now().0 - RECORDED_ANSWERS_DAYS * 86_400_000);
+        let recorded_answers: Vec<Value> = store
+            .recorded_answers(since, RECORDED_ANSWERS_MAX)?
+            .into_iter()
+            .map(|(decision, recorded_at)| {
+                json!({
+                    "decision": decision.name(),
+                    "text": decision.text,
+                    "role": decision.recorded_by,
+                    "said_at": decision.said_at.map(|at| at.0),
+                    "recorded_at": recorded_at.0,
+                    "topic": decision.topic,
+                    "retracted": decision.retracted_at.is_some(),
+                })
+            })
+            .collect();
         Ok(json!({
             "hosts": hosts,
             "launching": {
                 "on": !state.paused,
-                "paused_by": if state.paused { Some("owner") } else { None },
+                "paused_by": if state.paused { state.paused_by.clone() } else { None },
+                "reason": state.pause_reason,
             },
             "mains": mains,
             "quota": [],
@@ -498,6 +619,8 @@ impl Console {
                 "nightly_at": null,
                 "nightly_ok": null,
             },
+            "passkeys": passkeys,
+            "recorded_answers": recorded_answers,
         }))
     }
 }
@@ -620,6 +743,7 @@ fn read_request(stream: &mut impl Read) -> Incoming {
     let mut body = 0usize;
     let mut content_type = None;
     let mut assertion = None;
+    let mut challenge = None;
     let mut session = None;
     let (mut host, mut origin) = (None, None);
     for line in lines {
@@ -636,6 +760,8 @@ fn read_request(stream: &mut impl Read) -> Incoming {
             content_type = Some(value.to_string());
         } else if name.eq_ignore_ascii_case(passkey::ASSERTION_HEADER) {
             assertion = Some(value.to_string());
+        } else if name.eq_ignore_ascii_case(passkey::CHALLENGE_HEADER) {
+            challenge = Some(value.to_string());
         } else if name.eq_ignore_ascii_case("cookie") {
             let named = value.split(';').find_map(|pair| {
                 let (key, value) = pair.split_once('=')?;
@@ -666,6 +792,7 @@ fn read_request(stream: &mut impl Read) -> Incoming {
         target: target.to_string(),
         content_type,
         assertion,
+        challenge,
         session,
         start,
         rest: body.saturating_sub(already),
@@ -718,9 +845,11 @@ fn write(
     stream.flush()
 }
 
+mod actions;
 mod activity;
 mod passkey;
 mod roles;
+mod rounds;
 #[cfg(test)]
 use passkey::CHALLENGE_LIFE;
 pub use passkey::relying_party;

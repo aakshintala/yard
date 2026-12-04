@@ -49,8 +49,8 @@ use serde_json::Value;
 
 use super::supervise::{self, LOCKED, STOPPED, TIMED_OUT};
 use super::{
-    CheckEnd, CheckFailure, JobHandle, JobKind, JobModel, JobOutput, JobResult, JobRunner, JobSpec,
-    JobState,
+    CheckEnd, CheckFailure, Description, JobHandle, JobKind, JobModel, JobOutput, JobResult,
+    JobRunner, JobSpec, JobState, Pick, Usage,
 };
 use crate::ports::PortError;
 use crate::ports::git::live::LiveGit;
@@ -62,6 +62,10 @@ const STATUS: &str = "/status";
 const TEXT: &str = "/result/text";
 const INPUT_TOKENS: &str = "/result/usage/inputTokens";
 const OUTPUT_TOKENS: &str = "/result/usage/outputTokens";
+const CACHE_READ_TOKENS: &str = "/result/usage/cacheReadTokens";
+const CACHE_WRITE_TOKENS: &str = "/result/usage/cacheWriteTokens";
+const COST_USD: &str = "/result/costUsd";
+const COST_ESTIMATED: &str = "/result/costEstimated";
 
 /// `delegate watch` exits 0 when every job has ended and 1 when `--timeout`
 /// ran out with a job still `RUNNING`. Any other code is an error.
@@ -83,7 +87,18 @@ const STOP_WAIT: Duration = Duration::from_secs(2);
 /// prints the job id on its first stdout line, `watch --timeout` exits 0 once
 /// the job has ended and 1 on a timeout, and `status` prints `<id>: <STATE>`
 /// first, which says whether a job that did not end is still running.
-pub const RECORD_FIELDS: [&str; 4] = [STATUS, TEXT, INPUT_TOKENS, OUTPUT_TOKENS];
+/// Of these, the cache counts and the cost are optional: a record without
+/// them, or with one that is malformed, leaves that field unknown.
+pub const RECORD_FIELDS: [&str; 8] = [
+    STATUS,
+    TEXT,
+    INPUT_TOKENS,
+    OUTPUT_TOKENS,
+    CACHE_READ_TOKENS,
+    CACHE_WRITE_TOKENS,
+    COST_USD,
+    COST_ESTIMATED,
+];
 
 /// The fenced block a review job ends with:
 /// `{"findings": [{"text": "...", "cause": "implementation"}, ...]}`.
@@ -94,6 +109,10 @@ pub const REVIEW_BLOCK: &str = "yard-review";
 pub const VERIFY_BLOCK: &str = "yard-verify";
 /// The fenced block a question pass ends with: `{"questions": ["...", ...]}`.
 pub const QUESTIONS_BLOCK: &str = "yard-questions";
+
+/// The line a question pass gives before its block: which of the ticket's
+/// opening parts are missing.
+pub const DESCRIPTION_LINE: &str = "DESCRIPTION:";
 
 /// The model a kind of job runs on.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -107,6 +126,18 @@ pub struct Model {
     /// on a family recorded on the ticket's build and fix jobs, which wrote
     /// the change.
     pub family: String,
+    /// The subscription the model draws on.
+    pub provider: String,
+}
+
+impl Model {
+    /// The entry as `delegate --model` takes it: `<model>:<effort>`.
+    fn name(&self) -> String {
+        match &self.effort {
+            Some(effort) => format!("{}:{effort}", self.model),
+            None => self.model.clone(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -122,9 +153,9 @@ pub struct LiveConfig {
     pub state: PathBuf,
     /// The installed brief templates, one `<kind>.md` per model job kind.
     pub briefs: PathBuf,
-    /// The model for each model job kind at each review tier. A kind with none
-    /// for a tier cannot start.
-    pub models: HashMap<(JobKind, Tier), Model>,
+    /// The list of each model job kind at each ticket tier, in preference
+    /// order. A kind with none for a tier cannot start.
+    pub models: HashMap<(JobKind, Tier), Vec<Model>>,
     /// The repo's check command, run with `/bin/sh -c` in the worktree.
     pub check: String,
     /// The repo's command that runs the tests named in its arguments. A
@@ -174,6 +205,10 @@ pub struct Order {
     /// the job dir, before it is cancelled and fails. `None`: no limit.
     #[serde(default)]
     pub job_timeout_ms: Option<u64>,
+    /// The key of an ended model job on this host whose `delegate` session
+    /// this job resumes with `prompt`, instead of starting a new session.
+    #[serde(default)]
+    pub resume: Option<String>,
 }
 
 /// The repo's check settings a check job runs with.
@@ -277,38 +312,26 @@ impl LiveJobRunner {
         command
     }
 
-    /// The `--model` argument for a kind of model job at `tier`.
-    fn model(&self, kind: JobKind, tier: Tier) -> Result<String, PortError> {
-        let model = self.config.models.get(&(kind, tier));
-        let model = model.ok_or_else(|| {
-            failed(format!(
-                "no model configured for {kind} jobs at tier {tier}"
-            ))
-        })?;
-        Ok(match &model.effort {
-            Some(effort) => format!("{}:{effort}", model.model),
-            None => model.model.clone(),
-        })
+    /// The pick over the list of `spec`'s kind at its tier. `None` for a
+    /// kind with no list.
+    fn pick_entry(&self, spec: &JobSpec) -> Option<Pick> {
+        let list = self.config.models.get(&(spec.kind, spec.tier))?;
+        Some(pick_from(list, spec))
     }
 
-    /// A review or verify job's model must be of another family than every
-    /// model that wrote the change: the families recorded on the ticket's
-    /// build and fix jobs, whatever the config says now.
-    fn cross_family(&self, kind: JobKind, tier: Tier, authors: &[String]) -> Result<(), PortError> {
-        if !matches!(kind, JobKind::Review | JobKind::Behaviour | JobKind::Verify) {
-            return Ok(());
-        }
-        let family = self
-            .config
-            .models
-            .get(&(kind, tier))
-            .map(|model| &model.family);
-        match family.filter(|family| authors.contains(family)) {
-            Some(family) => Err(failed(format!(
-                "{kind} jobs must run on another model family than the change's \
-                 build and fix jobs, which ran on {family}"
+    /// The `--model` argument for `spec`'s job: the picked entry, or why
+    /// none may run.
+    fn model(&self, spec: &JobSpec) -> Result<String, PortError> {
+        let (kind, tier) = (spec.kind, spec.tier);
+        match self.pick_entry(spec) {
+            None => Err(failed(format!(
+                "no model configured for {kind} jobs at tier {tier}"
             ))),
-            None => Ok(()),
+            Some(Pick {
+                chosen: Some(entry),
+                ..
+            }) => Ok(entry.model),
+            Some(Pick { skipped, .. }) => Err(failed(unusable(kind, tier, &skipped))),
         }
     }
 
@@ -367,13 +390,27 @@ impl LiveJobRunner {
         if let Some(limit) = order.job_timeout_ms {
             command.arg("--job-timeout-ms").arg(limit.to_string());
         }
-        command
-            .arg("--")
-            .arg(&self.config.delegate)
-            .args(["run", "--model", model, "--cwd"])
-            .arg(&order.worktree)
-            .arg("--prompt-file")
-            .arg(&prompt);
+        match &order.resume {
+            // `delegate resume` takes no `--cwd`: the session keeps its own,
+            // and the supervisor runs where the job's worktree is.
+            Some(from) => {
+                let id = self.resumable_id(from)?;
+                command
+                    .arg("--cwd")
+                    .arg(&order.worktree)
+                    .arg("--")
+                    .arg(&self.config.delegate)
+                    .args(["resume", &id, "--model", model]);
+            }
+            None => {
+                command
+                    .arg("--")
+                    .arg(&self.config.delegate)
+                    .args(["run", "--model", model, "--cwd"])
+                    .arg(&order.worktree);
+            }
+        }
+        command.arg("--prompt-file").arg(&prompt);
         if let Some(path) = &self.config.path {
             command.env("PATH", path);
         }
@@ -554,6 +591,17 @@ impl LiveJobRunner {
         let stdout = read(&self.dir(key).join("stdout"))?.unwrap_or_default();
         let id = stdout.lines().next().unwrap_or("").trim();
         Ok((!id.is_empty()).then(|| id.to_string()))
+    }
+
+    /// The `delegate` id of the ended model job `key`, when its session can
+    /// be resumed: it was a model job and `delegate run` printed an id.
+    fn resumable_id(&self, key: &str) -> Result<String, PortError> {
+        check_key(key)?;
+        let id = match self.kind(key)? {
+            JobKind::Check => None,
+            _ => self.delegate_id(key)?,
+        };
+        id.ok_or_else(|| failed(format!("job {key} has no delegate session to resume")))
     }
 
     /// The ids of the findings the job `key` was sent.
@@ -796,20 +844,21 @@ impl LiveJobRunner {
             model: None,
             check: None,
             job_timeout_ms: None,
+            resume: None,
         };
         if spec.kind == JobKind::Check {
             order.check = Some(self.check_order());
             return Ok(order);
         }
-        order.model = Some(self.model(spec.kind, spec.tier)?);
+        order.model = Some(self.model(spec)?);
         order.job_timeout_ms = self
             .config
             .job_timeout
             .map(|limit| u64::try_from(limit.as_millis()).unwrap_or(u64::MAX));
-        self.cross_family(spec.kind, spec.tier, &spec.authors)?;
-        let name = match &spec.conflict {
-            Some(_) => MERGE_BRIEF.to_string(),
-            None => format!("{}.md", spec.kind),
+        let name = match (&spec.conflict, &spec.merge_review) {
+            (Some(_), _) => MERGE_BRIEF.to_string(),
+            (None, Some(_)) => MERGE_REVIEW_BRIEF.to_string(),
+            (None, None) => format!("{}.md", spec.kind),
         };
         let template = self.config.briefs.join(name);
         let template = fs::read_to_string(&template).map_err(io_failed(&template))?;
@@ -839,6 +888,12 @@ impl LiveJobRunner {
         }
         let dir = self.dir(key);
         if !dir.exists() {
+            // Checked before the job dir exists: a resume that cannot start
+            // leaves no inputs behind, so the fresh start under this key is
+            // not bound to the resume's order.
+            if let Some(from) = &order.resume {
+                self.resumable_id(from)?;
+            }
             self.write_order(key, order)?;
         }
         // The inputs on disk decide, whoever wrote them: the order a job dir
@@ -1039,6 +1094,84 @@ fn alive(lock: &str) -> bool {
     !start.is_empty() && process_start(pid).as_deref() == Some(start)
 }
 
+/// Block until the process `pid` ends, at most `timeout`: `true` once it has
+/// ended (or there was none), `false` when it still runs at the timeout. Any
+/// process's end, not only a child's, so a test can wait for a supervisor.
+#[doc(hidden)]
+pub fn wait_gone(pid: u32, timeout: Duration) -> io::Result<bool> {
+    let Ok(pid) = libc::pid_t::try_from(pid) else {
+        return Err(io::Error::from(io::ErrorKind::InvalidInput));
+    };
+    wait_pid(pid, timeout)
+}
+
+#[cfg(target_os = "linux")]
+fn wait_pid(pid: libc::pid_t, timeout: Duration) -> io::Result<bool> {
+    // SAFETY: pidfd_open takes plain integers and returns a new fd we own.
+    let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0) };
+    if fd < 0 {
+        let error = io::Error::last_os_error();
+        return match error.raw_os_error() {
+            Some(libc::ESRCH) => Ok(true),
+            _ => Err(error),
+        };
+    }
+    let fd = fd as libc::c_int;
+    let mut poll = libc::pollfd {
+        fd,
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    let millis = libc::c_int::try_from(timeout.as_millis()).unwrap_or(libc::c_int::MAX);
+    // SAFETY: `poll` is one valid pollfd; `fd` is ours and closed once.
+    let ready = unsafe { libc::poll(&mut poll, 1, millis) };
+    let error = io::Error::last_os_error();
+    // SAFETY: as above.
+    unsafe { libc::close(fd) };
+    match ready {
+        0 => Ok(false),
+        n if n > 0 => Ok(true),
+        _ => Err(error),
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn wait_pid(pid: libc::pid_t, timeout: Duration) -> io::Result<bool> {
+    // SAFETY: kqueue takes no arguments and returns a new fd we own.
+    let queue = unsafe { libc::kqueue() };
+    if queue < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: kevent is plain data, valid zeroed.
+    let mut change: libc::kevent = unsafe { std::mem::zeroed() };
+    change.ident = pid as libc::uintptr_t;
+    change.filter = libc::EVFILT_PROC;
+    change.flags = libc::EV_ADD | libc::EV_ONESHOT;
+    change.fflags = libc::NOTE_EXIT;
+    // SAFETY: as above.
+    let mut event: libc::kevent = unsafe { std::mem::zeroed() };
+    let wait = libc::timespec {
+        tv_sec: libc::time_t::try_from(timeout.as_secs()).unwrap_or(libc::time_t::MAX),
+        tv_nsec: libc::c_long::from(timeout.subsec_nanos() as i32),
+    };
+    // SAFETY: one change and room for one event, both valid; `queue` is ours.
+    let ready = unsafe { libc::kevent(queue, &change, 1, &mut event, 1, &wait) };
+    let error = io::Error::last_os_error();
+    // SAFETY: `queue` is ours and closed once.
+    unsafe { libc::close(queue) };
+    match ready {
+        0 => Ok(false),
+        // A process already gone cannot be watched: it has ended.
+        n if n > 0 && event.flags & libc::EV_ERROR != 0 => match event.data as i32 {
+            libc::ESRCH => Ok(true),
+            code => Err(io::Error::from_raw_os_error(code)),
+        },
+        n if n > 0 => Ok(true),
+        _ if error.raw_os_error() == Some(libc::ESRCH) => Ok(true),
+        _ => Err(error),
+    }
+}
+
 /// When the process `pid` started, as `ps` prints it, or `None` when there is
 /// no such process, or it has ended and only waits to be reaped. With the pid
 /// it names one process: a pid another process has since taken has another
@@ -1182,6 +1315,10 @@ pub const TASK_QUESTIONS_BRIEF: &str = "questions-task.md";
 /// dir, in place of the fix brief.
 pub const MERGE_BRIEF: &str = "merge.md";
 
+/// The brief of the review of a merge of main's resolution, in the briefs
+/// dir, in place of the review brief.
+pub const MERGE_REVIEW_BRIEF: &str = "review-merge.md";
+
 /// How many lines from the end of the check's output a repair brief quotes.
 const REPAIR_LINES: usize = 200;
 
@@ -1248,6 +1385,11 @@ fn fill(template: &str, spec: &JobSpec) -> String {
         .replace("{{files}}", &files)
         .replace("{{findings}}", &findings)
         .replace("{{brief}}", &spec.brief)
+        // Last: the diff may quote a brief's own placeholders.
+        .replace(
+            "{{resolution}}",
+            spec.merge_review.as_deref().unwrap_or_default(),
+        )
 }
 
 /// The JSON in the fenced block tagged `tag`, when the text holds exactly one
@@ -1268,6 +1410,32 @@ fn block<'a>(text: &'a str, tag: &str) -> Option<&'a str> {
     let start = text.find(&open)? + open.len();
     let body = text[start..].strip_suffix("```")?;
     (!body.contains("```")).then_some(body)
+}
+
+/// The `DESCRIPTION:` line a question pass gives on the line before its
+/// `yard-questions` block, or why it gives none that reads: the line is
+/// absent, or holds a token other than `ok`, `problem`, `after` or
+/// `problem,after`.
+fn description_line(text: &str) -> Result<Description, String> {
+    let open = format!("```{QUESTIONS_BLOCK}\n");
+    let before = text.find(&open).map_or("", |at| &text[..at]);
+    // Just before: a blank line between the two leaves the line empty.
+    let line = before
+        .strip_suffix('\n')
+        .and_then(|before| before.rsplit('\n').next())
+        .unwrap_or("");
+    let Some(token) = line.trim().strip_prefix(DESCRIPTION_LINE) else {
+        return Err(format!(
+            "no `{DESCRIPTION_LINE}` line before the `{QUESTIONS_BLOCK}` block: read as ok"
+        ));
+    };
+    Description::parse(token.trim()).ok_or_else(|| {
+        format!(
+            "the `{DESCRIPTION_LINE}` line holds {:?}, not ok, problem, after or \
+             problem,after: read as ok",
+            token.trim()
+        )
+    })
 }
 
 /// Whether `line` is a `STATUS: <WORD>` line: one word of capitals and
@@ -1310,49 +1478,130 @@ struct QuestionsBlock {
     questions: Vec<String>,
 }
 
+/// Why a job's text gave no output.
+#[derive(Debug, PartialEq, Eq)]
+enum Unparsed {
+    /// No block, or a block that does not parse: what was wrong.
+    NoBlock(String),
+    /// A block that parses but cannot be used: a finding the job was not
+    /// sent, or one named twice.
+    Invalid,
+}
+
 /// The output a kind of job ends with, or `None` when its text does not hold
 /// one that parses. A verify job may only name findings it was `sent`.
 fn parse_output(kind: JobKind, text: &str, sent: &[FindingId]) -> Option<JobOutput> {
+    parse(kind, text, sent).ok()
+}
+
+/// The JSON of the block tagged `tag` in `text`, decoded, or why not.
+fn decode<T: serde::de::DeserializeOwned>(text: &str, tag: &str) -> Result<T, Unparsed> {
+    let body = block(text, tag).ok_or_else(|| {
+        Unparsed::NoBlock(format!(
+            "the last message does not end with one `{tag}` block"
+        ))
+    })?;
+    serde_json::from_str(body)
+        .map_err(|error| Unparsed::NoBlock(format!("the `{tag}` block does not parse: {error}")))
+}
+
+/// Whether `ids` names no finding twice.
+fn distinct(ids: &[FindingId]) -> bool {
+    let set: std::collections::HashSet<_> = ids.iter().collect();
+    set.len() == ids.len()
+}
+
+/// [`parse_output`], saying why there is no output.
+fn parse(kind: JobKind, text: &str, sent: &[FindingId]) -> Result<JobOutput, Unparsed> {
     match kind {
         JobKind::Review | JobKind::Behaviour => {
-            let parsed: ReviewBlock = serde_json::from_str(block(text, REVIEW_BLOCK)?).ok()?;
+            let parsed: ReviewBlock = decode(text, REVIEW_BLOCK)?;
             let findings: Vec<(String, Cause)> = parsed
                 .findings
                 .into_iter()
                 .map(|item| (item.text, item.cause))
                 .collect();
-            let allowed = findings
+            let given = findings
                 .iter()
-                .all(|(_, cause)| Cause::REVIEW.contains(cause));
-            allowed.then_some(JobOutput::Review { findings })
+                .find(|(_, cause)| !Cause::REVIEW.contains(cause));
+            match given {
+                None => Ok(JobOutput::Review { findings }),
+                Some((_, cause)) => Err(Unparsed::NoBlock(format!(
+                    "the `{REVIEW_BLOCK}` block gives a cause a review may not give: {cause}"
+                ))),
+            }
         }
         JobKind::Verify => {
-            let parsed: VerifyBlock = serde_json::from_str(block(text, VERIFY_BLOCK)?).ok()?;
+            let parsed: VerifyBlock = decode(text, VERIFY_BLOCK)?;
             let open: Vec<FindingId> = parsed.open.into_iter().map(FindingId).collect();
             let surveyor: Vec<FindingId> = parsed.surveyor.into_iter().map(FindingId).collect();
             let preexisting: Vec<FindingId> =
                 parsed.preexisting.into_iter().map(FindingId).collect();
             let known = open.iter().chain(&preexisting).all(|id| sent.contains(id));
+            let once = distinct(&open) && distinct(&surveyor) && distinct(&preexisting);
             // A finding held for surveyor stays open until surveyor settles it.
             let held = surveyor.iter().all(|id| open.contains(id));
             // A pre-existing finding closes here, so it cannot stay open too.
             let apart = !preexisting.iter().any(|id| open.contains(id));
-            (known && held && apart).then_some(JobOutput::Verify {
-                open,
-                new: parsed.new,
-                surveyor,
-                preexisting,
-            })
+            match known && once && held && apart {
+                true => Ok(JobOutput::Verify {
+                    open,
+                    new: parsed.new,
+                    surveyor,
+                    preexisting,
+                }),
+                false => Err(Unparsed::Invalid),
+            }
         }
         JobKind::Questions => {
-            let block = block(text, QUESTIONS_BLOCK)?;
-            let parsed: QuestionsBlock = serde_json::from_str(block).ok()?;
-            Some(JobOutput::Questions {
+            let parsed: QuestionsBlock = decode(text, QUESTIONS_BLOCK)?;
+            let (description, warning) = match description_line(text) {
+                Ok(description) => (description, None),
+                Err(warning) => (Description::Ok, Some(warning)),
+            };
+            Ok(JobOutput::Questions {
                 questions: parsed.questions,
+                description,
+                warning,
             })
         }
-        _ => Some(JobOutput::None),
+        _ => Ok(JobOutput::None),
     }
+}
+
+/// Whether a job of `kind` answers with a block.
+fn answers_with_block(kind: JobKind) -> bool {
+    matches!(
+        kind,
+        JobKind::Review | JobKind::Behaviour | JobKind::Verify | JobKind::Questions
+    )
+}
+
+/// Why a job of `kind` that ended with `record` failed only in delivering
+/// its block: it says `DONE` (not `DONE_WITH_CONCERNS`, which parks at once)
+/// and its token count is well formed, but its final text is missing, holds no block, or holds one
+/// that does not parse. `None` for anything else.
+fn no_block(kind: JobKind, record: Option<&Value>, sent: &[FindingId]) -> Option<String> {
+    let record = record?;
+    let done_clean = record.pointer(STATUS).and_then(Value::as_str) == Some("DONE");
+    if !answers_with_block(kind) || !done_clean || tokens(record).is_err() {
+        return None;
+    }
+    match text(record) {
+        None => Some("the job has no last message".to_string()),
+        Some(text) => match parse(kind, text, sent) {
+            Err(Unparsed::NoBlock(error)) => Some(error),
+            _ => None,
+        },
+    }
+}
+
+/// Whether the record says `DONE` or `DONE_WITH_CONCERNS`.
+fn done(record: &Value) -> bool {
+    matches!(
+        record.pointer(STATUS).and_then(Value::as_str),
+        Some("DONE" | "DONE_WITH_CONCERNS")
+    )
 }
 
 /// The record's final text, when it has one that is a string.
@@ -1373,24 +1622,99 @@ fn tokens(record: &Value) -> Result<Option<u64>, ()> {
     }
 }
 
+/// Every count and the cost the record gives; what it lacks, or gives in a
+/// form that is not a whole count, a finite non-negative cost or a bool, is
+/// unknown.
+fn usage(record: &Value) -> Usage {
+    let count = |field| record.pointer(field).and_then(Value::as_u64);
+    Usage {
+        input_tokens: count(INPUT_TOKENS),
+        output_tokens: count(OUTPUT_TOKENS),
+        cache_read_tokens: count(CACHE_READ_TOKENS),
+        cache_write_tokens: count(CACHE_WRITE_TOKENS),
+        cost_usd: record
+            .pointer(COST_USD)
+            .and_then(Value::as_f64)
+            .filter(|cost| cost.is_finite() && *cost >= 0.0),
+        cost_estimated: record.pointer(COST_ESTIMATED).and_then(Value::as_bool),
+    }
+}
+
 /// A job succeeded only when `delegate` printed a record that says `DONE` or
 /// `DONE_WITH_CONCERNS` (what a reviewer with findings ends on: the job did
 /// its work, and the check and the reviews judge the result), its text is a string holding the output its kind must end with, and its
 /// token count, if it has one, is well formed. Anything else failed: never a
-/// guess.
+/// guess. One exception: a questions job that ends `NEEDS_CONTEXT` with one
+/// valid `yard-questions` block holding at least one question has done its
+/// job, since asking is what it is for (t-100).
 fn record_state(kind: JobKind, record: Option<&Value>, sent: &[FindingId]) -> JobState {
     let Some(record) = record else {
         return JobState::Failed;
     };
-    let done = matches!(
-        record.pointer(STATUS).and_then(Value::as_str),
-        Some("DONE" | "DONE_WITH_CONCERNS")
-    );
     let output = text(record).and_then(|text| parse_output(kind, text, sent));
-    match done && output.is_some() && tokens(record).is_ok() {
+    let asked = kind == JobKind::Questions
+        && record.pointer(STATUS).and_then(Value::as_str) == Some("NEEDS_CONTEXT")
+        && matches!(&output, Some(JobOutput::Questions { questions, .. }) if !questions.is_empty());
+    match (done(record) || asked) && output.is_some() && tokens(record).is_ok() {
         true => JobState::Succeeded,
         false => JobState::Failed,
     }
+}
+
+/// Walk `list` in order and take the first entry the family rules allow
+/// (`docs/design/models.md`, section 3): a review, behaviour or verify job
+/// never runs on a family recorded on the ticket's build and fix jobs; a fix
+/// job takes the build's family when the list has an entry of it.
+pub fn pick_from(list: &[Model], spec: &JobSpec) -> Pick {
+    let reviews = matches!(
+        spec.kind,
+        JobKind::Review | JobKind::Behaviour | JobKind::Verify
+    );
+    let builder = match spec.kind {
+        JobKind::Fix => spec
+            .builder
+            .as_ref()
+            .filter(|family| list.iter().any(|entry| &entry.family == *family)),
+        _ => None,
+    };
+    let mut skipped = Vec::new();
+    for entry in list {
+        let why = match builder {
+            _ if reviews && spec.authors.contains(&entry.family) => {
+                format!("family {} wrote the change", entry.family)
+            }
+            Some(family) if *family != entry.family => format!("not the build's family {family}"),
+            _ => {
+                let chosen = JobModel {
+                    model: entry.name(),
+                    family: entry.family.clone(),
+                    provider: entry.provider.clone(),
+                };
+                return Pick {
+                    chosen: Some(chosen),
+                    skipped,
+                };
+            }
+        };
+        skipped.push((entry.name(), why));
+    }
+    Pick {
+        chosen: None,
+        skipped,
+    }
+}
+
+/// Why no entry of a step's list may run: each entry and the rule that
+/// passed over it.
+pub fn unusable(kind: JobKind, tier: Tier, skipped: &[(String, String)]) -> String {
+    let entries: Vec<String> = skipped
+        .iter()
+        .map(|(model, why)| format!("{model} ({why})"))
+        .collect();
+    format!(
+        "no entry of the {kind} list at tier {tier} is usable: {}",
+        entries.join(", ")
+    )
 }
 
 /// Keys name dirs, so only plain names are accepted.
@@ -1403,10 +1727,8 @@ pub(crate) fn check_key(key: &str) -> Result<(), PortError> {
 }
 
 impl JobRunner for LiveJobRunner {
-    fn model(&self, kind: JobKind, tier: Tier) -> Option<JobModel> {
-        let family = self.config.models.get(&(kind, tier))?.family.clone();
-        let model = self.model(kind, tier).ok()?;
-        Some(JobModel { model, family })
+    fn pick(&self, spec: &JobSpec) -> Option<Pick> {
+        self.pick_entry(spec)
     }
 
     fn start(&self, key: &str, spec: &JobSpec) -> Result<JobHandle, PortError> {
@@ -1422,6 +1744,30 @@ impl JobRunner for LiveJobRunner {
 
     /// A job exists once its supervisor, or a stop, has taken the job dir's
     /// lock.
+    fn can_resume(&self, job: &JobHandle) -> bool {
+        self.resumable_id(&job.0).is_ok()
+    }
+
+    /// A new job under `key` that runs `delegate resume` on `from`'s session
+    /// with `prompt`. It is a job of `spec`'s kind in every other way: its
+    /// model, findings and timeout come from `spec`.
+    fn resume(
+        &self,
+        key: &str,
+        from: &JobHandle,
+        spec: &JobSpec,
+        prompt: &str,
+    ) -> Result<JobHandle, PortError> {
+        check_key(key)?;
+        if let Some(started) = self.find(key)? {
+            return Ok(started);
+        }
+        let mut order = self.prepare(spec)?;
+        order.prompt = Some(prompt.to_string());
+        order.resume = Some(from.0.clone());
+        self.launch(key, &order)
+    }
+
     fn find(&self, key: &str) -> Result<Option<JobHandle>, PortError> {
         check_key(key)?;
         let found = self.dir(key).join("lock").exists();
@@ -1504,6 +1850,7 @@ impl JobRunner for LiveJobRunner {
         let failed_launch = |log: &str| JobResult {
             log: dir.join(log).display().to_string(),
             tokens: None,
+            usage: Usage::default(),
             output: JobOutput::None,
         };
         if kind == JobKind::Check {
@@ -1521,6 +1868,7 @@ impl JobRunner for LiveJobRunner {
             return Ok(JobResult {
                 log: dir.join("stdout").display().to_string(),
                 tokens: None,
+                usage: Usage::default(),
                 output: JobOutput::Check {
                     failed,
                     failed_on_base,
@@ -1557,11 +1905,15 @@ impl JobRunner for LiveJobRunner {
             JobState::Succeeded if timed_out.is_none() => record
                 .and_then(text)
                 .and_then(|t| parse_output(kind, t, &sent)),
+            JobState::Failed if timed_out.is_none() => {
+                no_block(kind, record, &sent).map(|error| JobOutput::NoBlock { error })
+            }
             _ => None,
         };
         Ok(JobResult {
             log: log.display().to_string(),
             tokens: record.and_then(|record| tokens(record).ok().flatten()),
+            usage: record.map(usage).unwrap_or_default(),
             output: output.unwrap_or(JobOutput::None),
         })
     }

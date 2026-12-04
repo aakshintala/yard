@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use crate::ports::PortError;
 use crate::ports::git::Worktree;
 use crate::ports::job_runner::live::Order;
-use crate::ports::job_runner::{JobKind, JobOutput, JobState};
+use crate::ports::job_runner::{JobKind, JobOutput, JobState, Usage};
 use crate::types::{CommitSha, TicketId};
 
 /// The version both sides must run: a skewed worker is refused.
@@ -53,7 +53,9 @@ impl CallError {
             PortError::Failed { message, .. } => ("failed", message.clone(), None),
             PortError::ClaimLost { message, .. } => ("claim_lost", message.clone(), None),
             PortError::BranchMissing { message, .. } => ("branch_missing", message.clone(), None),
-            PortError::NotImplemented { .. } => ("failed", error.to_string(), None),
+            PortError::NotImplemented { .. } | PortError::HostDown { .. } => {
+                ("failed", error.to_string(), None)
+            }
         };
         CallError {
             kind: kind.to_string(),
@@ -131,7 +133,19 @@ pub enum GitCall {
         worktree: Worktree,
         commit: CommitSha,
     },
+    MergeTree {
+        worktree: Worktree,
+        ours: CommitSha,
+        theirs: CommitSha,
+    },
+    Resolution {
+        worktree: Worktree,
+        commit: CommitSha,
+    },
     ChangedPaths {
+        worktree: Worktree,
+    },
+    DiffStat {
         worktree: Worktree,
     },
     AheadOfMain {
@@ -167,7 +181,10 @@ impl GitCall {
             | GitCall::ConflictMarkers { worktree, .. }
             | GitCall::IsMainMerge { worktree, .. }
             | GitCall::ReproducesMerge { worktree, .. }
+            | GitCall::MergeTree { worktree, .. }
+            | GitCall::Resolution { worktree, .. }
             | GitCall::ChangedPaths { worktree }
+            | GitCall::DiffStat { worktree }
             | GitCall::AheadOfMain { worktree }
             | GitCall::IsAncestor { worktree, .. } => Some(worktree),
             GitCall::Worktree { .. }
@@ -210,6 +227,9 @@ pub struct Ended {
     /// `text` for a model job, `stderr` for a failed launch.
     pub log: String,
     pub tokens: Option<u64>,
+    /// Absent from a worker that predates it.
+    #[serde(default)]
+    pub usage: Usage,
     pub output: JobOutput,
     /// The [`FILES`] the job dir holds.
     pub files: Vec<JobFile>,
@@ -240,6 +260,14 @@ pub enum Message {
     Registered {
         lease_secs: u64,
         stop: Vec<String>,
+    },
+    /// worker: this host's own ceiling, after `registered` and again after
+    /// the worker rereads its config (`SIGHUP`). `None` is no ceiling;
+    /// `repos` are the `owner/name` clones present.
+    Capacity {
+        lanes: Option<u32>,
+        builds: Option<u32>,
+        repos: Vec<String>,
     },
     /// yardd: the worker is not accepted, and the connection closes.
     Refused {
@@ -317,6 +345,11 @@ pub enum Message {
     HeartbeatAck {
         seq: u64,
     },
+    /// yardd: re-exec yourself, with your own binary and argv, once every
+    /// call in flight has written what it writes. Carries nothing the worker
+    /// executes. Not answered: the connection drops and the new process
+    /// registers. Jobs outlive it (section 5).
+    Restart,
 }
 
 impl Message {
@@ -348,6 +381,7 @@ mod tests {
             exit: "exit 1".to_string(),
             log: "stdout".to_string(),
             tokens: None,
+            usage: Usage::default(),
             output: JobOutput::Check {
                 failed: vec!["a::b".to_string()],
                 failed_on_base: Vec::new(),
@@ -412,6 +446,7 @@ mod tests {
                 check_env: vec!["CI".to_string()],
             }),
             job_timeout_ms: None,
+            resume: None,
         };
         let key = "t-1-check-1-1".to_string();
         round_trip(Message::Launch { id: 1, key, order }, "launch");
@@ -485,6 +520,16 @@ mod tests {
     #[test]
     fn heartbeat_round_trips() {
         round_trip(Message::Heartbeat { seq: 7, running: 2 }, "heartbeat");
+    }
+
+    #[test]
+    fn capacity_round_trips() {
+        let message = Message::Capacity {
+            lanes: Some(2),
+            builds: None,
+            repos: vec!["owner/name".to_string()],
+        };
+        round_trip(message, "capacity");
     }
 
     #[test]

@@ -33,6 +33,82 @@ pub enum MergeMain {
     },
 }
 
+/// Two commits merged in memory (`git merge-tree --write-tree`): the tree
+/// git's own merge gives, and the files that conflicted. Where a file
+/// conflicted, the tree holds it with conflict markers.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MergeTree {
+    pub tree: String,
+    pub conflicted: Vec<String>,
+}
+
+/// How a merge of main differs from the merge git makes of its two parents:
+/// what a review of the resolution reads (conductor-holes.md section 1).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Resolution {
+    /// The files git's own merge of the parents conflicted in.
+    pub conflicted: Vec<String>,
+    /// The files whose content in the merge commit is not git's own merge,
+    /// conflicted or not.
+    pub differs: Vec<String>,
+    /// Per file of `conflicted` and `differs`: the merge commit against git's
+    /// own merge, and, where the file conflicted, against each parent.
+    pub diff: String,
+    /// Per file named, the subject lines of the base branch's commits since
+    /// the merge base that touched it, newest first.
+    pub subjects: Vec<(String, Vec<String>)>,
+    /// Each file `git show --remerge-diff` shows for the merge commit: the
+    /// commit against git's own merge, conflict markers and all.
+    #[serde(default)]
+    pub remerged: Vec<Remerged>,
+    /// The conflicted files that are binary, whose lines no count sees.
+    #[serde(default)]
+    pub binary: Vec<String>,
+    /// Per conflicted file, each change of either side the merge commit
+    /// undid, in file order.
+    #[serde(default)]
+    pub undone: Vec<Undone>,
+}
+
+/// One file of a merge commit's remerge diff.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Remerged {
+    pub path: String,
+    /// Shown under a `remerge CONFLICT` header: the file conflicted.
+    pub conflicted: bool,
+    /// Lines the merge commit adds against git's own merge, conflict-marker
+    /// lines left out.
+    pub added: u32,
+    /// Lines it removes, conflict-marker lines left out.
+    pub removed: u32,
+}
+
+/// A change one side of a merge made that the merge commit undid.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Undone {
+    pub file: String,
+    /// The side deleted the line and the merge holds it; otherwise the side
+    /// added the line and the merge lacks it.
+    pub restored: bool,
+    /// The subject of the main commit that made the change; `None` for a
+    /// change the branch made.
+    pub main: Option<String>,
+    pub line: String,
+}
+
+impl Resolution {
+    /// The files the resolution names: conflicted, then differing, each once.
+    pub fn files(&self) -> Vec<String> {
+        let mut files = self.conflicted.clone();
+        for file in &self.differs {
+            if !files.contains(file) {
+                files.push(file.clone());
+            }
+        }
+        files
+    }
+}
+
 pub trait Git {
     /// Create the ticket's worktree and branch, or return the ones that exist.
     fn worktree(&self, repo: &str, ticket: TicketId) -> Result<Worktree, PortError>;
@@ -105,6 +181,30 @@ pub trait Git {
     /// nothing changed by hand. A commit without exactly two parents, a
     /// merge-tree that conflicts, and one that fails to run are not.
     fn reproduces_merge(&self, worktree: &Worktree, commit: &CommitSha) -> Result<bool, PortError>;
+
+    /// Merge `ours` and `theirs` in memory, with no strategy option and no
+    /// change to the worktree: the tree git's merge gives and the files that
+    /// conflicted. Needs git 2.40 or later.
+    fn merge_tree(
+        &self,
+        worktree: &Worktree,
+        ours: &CommitSha,
+        theirs: &CommitSha,
+    ) -> Result<MergeTree, PortError>;
+
+    /// For a merge commit with two parents whose tree is not the one
+    /// [`Git::merge_tree`] gives for them, or whose merge conflicts: what the
+    /// merge resolved by other means. `None` for a merge git makes clean and
+    /// for a commit without exactly two parents.
+    fn resolution(
+        &self,
+        worktree: &Worktree,
+        commit: &CommitSha,
+    ) -> Result<Option<Resolution>, PortError>;
+
+    /// The size of the ticket's branch against main, as `git diff
+    /// --shortstat` gives it: files changed, lines added and removed.
+    fn diff_stat(&self, worktree: &Worktree) -> Result<String, PortError>;
 
     /// The paths the ticket's branch changes against main: the files its pull
     /// request's diff holds, whichever commits made them.

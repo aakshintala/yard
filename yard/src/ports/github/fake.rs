@@ -1,8 +1,8 @@
 use std::cell::{Cell, RefCell};
 
 use super::{
-    BaseCi, Check, CheckState, GitHub, IssueClose, OpenPr, PrSnapshot, PrState, Rerun, Reruns,
-    ReviewStatus, RunAttempt,
+    BaseCi, Check, CheckState, FailedLog, GitHub, IssueClose, OpenPr, PrSnapshot, PrState, Rerun,
+    Reruns, ReviewStatus, RunAttempt,
 };
 use crate::ports::PortError;
 use crate::types::{CommitSha, IssueNumber, PrNumber};
@@ -11,8 +11,10 @@ use crate::types::{CommitSha, IssueNumber, PrNumber};
 /// test says otherwise with [`FakeGitHub::open_with`], unless the
 /// branch already has an open PR, which is returned instead; a test
 /// changes what later reads see with [`FakeGitHub::set_pr`]. Like the real
-/// ruleset, `merge` refuses a head with no approved review status; like the
-/// API, a moved head and an unmergeable PR are different errors.
+/// ruleset, `merge` refuses a head with no approved review status, and one
+/// where a check named by [`FakeGitHub::require_check`] is not passing; a
+/// check nobody requires may be red. Like the API, a moved head and an
+/// unmergeable PR are different errors.
 pub struct FakeGitHub {
     opened: RefCell<Vec<OpenPr>>,
     bodies: RefCell<Vec<(PrNumber, String)>>,
@@ -28,11 +30,13 @@ pub struct FakeGitHub {
     die_after_merge: Cell<bool>,
     die_after_rerun: Cell<bool>,
     failed_tests: RefCell<Vec<(CommitSha, Vec<String>)>>,
+    failed_logs: RefCell<Vec<(CommitSha, FailedLog)>>,
     reruns: RefCell<Vec<CommitSha>>,
     extra_runs: RefCell<Vec<(CommitSha, RunAttempt, bool)>>,
     next_rerun: RefCell<Option<Rerun>>,
     base: Cell<BaseCi>,
     opens_with: Cell<CheckState>,
+    required: RefCell<Vec<String>>,
 }
 
 fn failed(message: String) -> PortError {
@@ -59,11 +63,13 @@ impl FakeGitHub {
             die_after_merge: Cell::new(false),
             die_after_rerun: Cell::new(false),
             failed_tests: RefCell::new(Vec::new()),
+            failed_logs: RefCell::new(Vec::new()),
             reruns: RefCell::new(Vec::new()),
             extra_runs: RefCell::new(Vec::new()),
             next_rerun: RefCell::new(None),
             base: Cell::new(BaseCi::Green),
             opens_with: Cell::new(CheckState::Passed),
+            required: RefCell::new(Vec::new()),
         }
     }
 
@@ -82,6 +88,7 @@ impl FakeGitHub {
                 name: "ci".to_string(),
                 state,
                 run: Some(RunAttempt { run: 1, attempt }),
+                queued: state == CheckState::Pending,
             }],
             conflicting: false,
             merge_commit: None,
@@ -120,6 +127,51 @@ impl FakeGitHub {
     /// Every body set on a PR after it opened, oldest first.
     pub fn bodies(&self) -> Vec<(PrNumber, String)> {
         self.bodies.borrow().clone()
+    }
+
+    /// The PR's body as GitHub shows it now: the last one set, else the one
+    /// it opened with.
+    pub fn body(&self, pr: PrNumber) -> Option<String> {
+        let set = self
+            .bodies
+            .borrow()
+            .iter()
+            .rev()
+            .find(|(on, _)| *on == pr)
+            .cloned();
+        let opened = usize::try_from(pr.0 - 1).ok();
+        let opened = opened.and_then(|index| self.opened.borrow().get(index).cloned());
+        set.map(|(_, body)| body).or(opened.map(|open| open.body))
+    }
+
+    /// The issues the PR's body links for closing, as GitHub reads it: a
+    /// closing keyword, an optional colon and spaces, then `#N` or
+    /// `owner/repo#N` outside a code span.
+    pub fn closing_references(&self, pr: PrNumber) -> Vec<IssueNumber> {
+        const KEYWORDS: [&str; 9] = [
+            "close", "closes", "closed", "fix", "fixes", "fixed", "resolve", "resolves", "resolved",
+        ];
+        let body = self.body(pr).unwrap_or_default();
+        let mut found = Vec::new();
+        for line in body.lines() {
+            let words: Vec<&str> = line.split_whitespace().collect();
+            for pair in words.windows(2) {
+                let keyword = pair[0].trim_end_matches(':').to_ascii_lowercase();
+                let keyword = keyword.trim_start_matches(|c: char| !c.is_ascii_alphabetic());
+                if !KEYWORDS.contains(&keyword) {
+                    continue;
+                }
+                if pair[1].starts_with('`') {
+                    continue;
+                }
+                let reference = pair[1].trim_end_matches(|c: char| !c.is_ascii_alphanumeric());
+                let number = reference.rsplit_once('#').map(|(_, number)| number);
+                if let Some(Ok(number)) = number.map(str::parse::<i64>) {
+                    found.push(IssueNumber(number));
+                }
+            }
+        }
+        found
     }
 
     /// Every review status posted so far, oldest first.
@@ -182,6 +234,15 @@ impl FakeGitHub {
         self.failed_tests.borrow_mut().push((commit.clone(), tests));
     }
 
+    /// A failed job's log on `commit`, for [`GitHub::failed_logs`].
+    pub fn add_failed_log(&self, commit: &CommitSha, job: &str, log: &str) {
+        let log = FailedLog {
+            job: job.to_string(),
+            log: log.to_string(),
+        };
+        self.failed_logs.borrow_mut().push((commit.clone(), log));
+    }
+
     /// Every commit whose failed jobs were rerun, oldest first.
     pub fn reruns(&self) -> Vec<CommitSha> {
         self.reruns.borrow().clone()
@@ -195,6 +256,13 @@ impl FakeGitHub {
     /// Set what [`GitHub::base_ci`] answers. Green at first.
     pub fn set_base(&self, ci: BaseCi) {
         self.base.set(ci);
+    }
+
+    /// Make `name` a required check, as the ruleset's list does: `merge`
+    /// refuses a PR where it is absent or not passing. None are required at
+    /// first.
+    pub fn require_check(&self, name: &str) {
+        self.required.borrow_mut().push(name.to_string());
     }
 
     fn index(&self, pr: PrNumber) -> Result<usize, PortError> {
@@ -225,13 +293,16 @@ impl GitHub for FakeGitHub {
                 && pr.state == PrState::Open
         });
         let number = open.map_or(prs.len() + 1, |index| index + 1);
+        let pr = i64::try_from(number)
+            .map(PrNumber)
+            .map_err(|error| failed(error.to_string()))?;
         if open.is_none() {
             opened.push(request.clone());
             prs.push(FakeGitHub::snapshot(&request.head, self.opens_with.get()));
+        } else {
+            self.bodies.borrow_mut().push((pr, request.body.clone()));
         }
-        i64::try_from(number)
-            .map(PrNumber)
-            .map_err(|error| failed(error.to_string()))
+        Ok(pr)
     }
 
     fn find_pr(&self, repo: &str, branch: &str) -> Result<Option<PrNumber>, PortError> {
@@ -282,11 +353,12 @@ impl GitHub for FakeGitHub {
             .statuses
             .borrow()
             .contains(&(head.clone(), ReviewStatus::Approved));
-        let green = !snapshot.checks.is_empty()
-            && snapshot
+        let green = self.required.borrow().iter().all(|name| {
+            snapshot
                 .checks
                 .iter()
-                .all(|check| check.state == CheckState::Passed);
+                .any(|check| check.name == *name && check.state == CheckState::Passed)
+        });
         if snapshot.state == PrState::Open && snapshot.head != *head {
             return Err(PortError::HeadMoved {
                 port: "github",
@@ -297,7 +369,7 @@ impl GitHub for FakeGitHub {
             return Err(PortError::NotMergeable {
                 port: "github",
                 message: format!(
-                    "#{pr} at {head} needs to be open, with passing checks, an \
+                    "#{pr} at {head} needs to be open, with its required checks passing, an \
                      approved review status and no conflict with its base"
                 ),
             });
@@ -452,7 +524,67 @@ impl GitHub for FakeGitHub {
         Ok(Reruns { runs, tests })
     }
 
+    /// The logs added for `commit`.
+    fn failed_logs(&self, _repo: &str, commit: &CommitSha) -> Result<Vec<FailedLog>, PortError> {
+        let logs = self.failed_logs.borrow();
+        let on = logs.iter().filter(|(on, _)| on == commit);
+        Ok(on.map(|(_, log)| log.clone()).collect())
+    }
+
     fn base_ci(&self, _repo: &str) -> Result<BaseCi, PortError> {
         Ok(self.base.get())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A PR at `c1` with one check, `lint`, in `state`, opened and approved.
+    fn approved(github: &FakeGitHub, state: CheckState) -> (PrNumber, CommitSha) {
+        let head = CommitSha("c1".to_string());
+        let pr = github
+            .open_pr(&OpenPr {
+                repo: "example/widgets".to_string(),
+                branch: "yard/t-1".to_string(),
+                head: head.clone(),
+                title: "t".to_string(),
+                body: String::new(),
+            })
+            .unwrap();
+        let mut snapshot = FakeGitHub::snapshot(&head, state);
+        snapshot.checks[0].name = "lint".to_string();
+        github.set_pr(pr, snapshot).unwrap();
+        github
+            .post_status("example/widgets", &head, ReviewStatus::Approved)
+            .unwrap();
+        (pr, head)
+    }
+
+    #[test]
+    fn a_red_check_nobody_requires_does_not_stop_a_merge() {
+        let github = FakeGitHub::new();
+        let (pr, head) = approved(&github, CheckState::Failed);
+        github.merge("example/widgets", pr, &head).unwrap();
+    }
+
+    #[test]
+    fn a_required_check_that_is_not_passing_or_not_there_stops_a_merge() {
+        let github = FakeGitHub::new();
+        let (pr, head) = approved(&github, CheckState::Failed);
+        github.require_check("lint");
+        let refused = github.merge("example/widgets", pr, &head).unwrap_err();
+        assert!(
+            matches!(refused, PortError::NotMergeable { .. }),
+            "{refused}"
+        );
+        github
+            .set_pr(pr, FakeGitHub::snapshot(&head, CheckState::Passed))
+            .unwrap();
+        let refused = github.merge("example/widgets", pr, &head).unwrap_err();
+        assert!(
+            matches!(refused, PortError::NotMergeable { .. }),
+            "{refused}"
+        );
     }
 }

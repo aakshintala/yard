@@ -15,13 +15,17 @@ use clap::Parser;
 use crate::config::Config;
 use crate::ports::git::live::LiveGit;
 use crate::ports::job_runner::JobKind;
-use crate::ports::job_runner::live::{MERGE_BRIEF, REPAIR_BRIEF, TASK_QUESTIONS_BRIEF};
+use crate::ports::job_runner::live::{
+    MERGE_BRIEF, MERGE_REVIEW_BRIEF, REPAIR_BRIEF, TASK_QUESTIONS_BRIEF,
+};
 
 /// One thing checked and what is wrong with it, if anything.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Check {
     pub name: String,
     pub problem: Option<String>,
+    /// What a check that passed could not see for itself.
+    pub note: Option<String>,
 }
 
 impl Check {
@@ -29,12 +33,14 @@ impl Check {
         Check {
             name: name.into(),
             problem: result.err(),
+            note: None,
         }
     }
 }
 
 /// The brief files `prepare` reads: one per model job kind, the check
-/// repair section and the merge repair brief.
+/// repair section and the merge repair brief, and the activation preamble
+/// `yard activation brief` reads.
 pub fn brief_files() -> Vec<String> {
     let kinds = [
         JobKind::Diagnose,
@@ -46,7 +52,16 @@ pub fn brief_files() -> Vec<String> {
         JobKind::Verify,
     ];
     let mut files: Vec<String> = kinds.iter().map(|kind| format!("{kind}.md")).collect();
-    files.extend([REPAIR_BRIEF, MERGE_BRIEF, TASK_QUESTIONS_BRIEF].map(str::to_string));
+    files.extend(
+        [
+            REPAIR_BRIEF,
+            MERGE_BRIEF,
+            MERGE_REVIEW_BRIEF,
+            TASK_QUESTIONS_BRIEF,
+            crate::brief::PREAMBLE_FILE,
+        ]
+        .map(str::to_string),
+    );
     files
 }
 
@@ -90,15 +105,18 @@ pub fn start_checks(config: &Config) -> Vec<Check> {
 /// `PATH`.
 pub fn all_checks(config: &Config) -> Vec<Check> {
     let mut checks = start_checks(config);
-    for (table, app) in [
-        ("[github.agents]", &config.github.agents),
-        ("[github.reviewer]", &config.github.reviewer),
+    let loaded = || yardd_keys(config);
+    for (name, app) in [
+        ("agents", &config.github.agents),
+        ("reviewer", &config.github.reviewer),
     ] {
-        checks.push(Check::new(
-            format!("{table} key_path"),
-            key_file(&app.key_path),
-        ));
+        checks.push(key_check(name, app, &loaded));
     }
+    let signed = config.console.as_ref().is_some_and(|c| c.signed_writes);
+    checks.push(Check::new(
+        format!("[console] signed_writes = {signed}"),
+        Ok(()),
+    ));
     let mut git = LiveGit::new(&config.clones, &config.worktrees);
     git.timeout = Duration::from_secs(30);
     let path = jobs_path(config);
@@ -131,39 +149,81 @@ fn jobs_path(config: &Config) -> OsString {
     }
 }
 
+/// A shell word with its quoting removed, and whether any of it was quoted
+/// or escaped: only an unquoted word can be a keyword, as `"if"` names a
+/// command.
+type Word = (String, bool);
+
 /// The program each simple command in a shell line starts: the first word
 /// after any `&&`, `||`, `;` or `|` outside quotes and not escaped with a
 /// backslash, past `NAME=value` assignments, with its quoting removed.
 fn programs(line: &str) -> Vec<String> {
     let mut programs = Vec::new();
-    let mut words: Vec<String> = Vec::new();
-    let mut word: Option<String> = None;
+    let mut words: Vec<Word> = Vec::new();
+    let mut word: Option<Word> = None;
     let mut quote = None;
     let mut escaped = false;
     // A final `;` ends the last command.
     for c in line.chars().chain([';']) {
         if escaped {
             escaped = false;
-            word.get_or_insert_default().push(c);
+            let word = word.get_or_insert_default();
+            word.0.push(c);
+            word.1 = true;
             continue;
         }
         match (quote, c) {
             (None | Some('"'), '\\') => escaped = true,
             (Some(open), c) if c == open => quote = None,
-            (Some(_), c) => word.get_or_insert_default().push(c),
+            (Some(_), c) => word.get_or_insert_default().0.push(c),
             (None, '\'' | '"') => {
                 quote = Some(c);
-                word.get_or_insert_default();
+                word.get_or_insert_default().1 = true;
             }
             (None, c) if c.is_whitespace() => words.extend(word.take()),
             (None, '&' | '|' | ';') => {
                 words.extend(word.take());
-                programs.extend(words.drain(..).find(|word| !assignment(word)));
+                programs.extend(program(&words));
+                words.clear();
             }
-            (None, c) => word.get_or_insert_default().push(c),
+            (None, c) => word.get_or_insert_default().0.push(c),
         }
     }
     programs
+}
+
+/// The program a simple command's words start, if any. Leading
+/// assignments and the keywords that precede a command (`if`, `then`, `do`,
+/// `!`, ...) are dropped and the next word taken; `time` also takes its
+/// `-p` and `--`. A command that is only a closing keyword, only
+/// assignments, or a `for` or `case` head starts none.
+fn program(words: &[Word]) -> Option<String> {
+    const LEADING: [&str; 10] = [
+        "if", "then", "elif", "else", "while", "until", "do", "!", "time", "{",
+    ];
+    let mut rest = words.iter();
+    let first = loop {
+        let (word, quoted) = rest.next()?;
+        let keyword = !quoted && LEADING.contains(&word.as_str());
+        if !quoted && word == "time" {
+            let mut flags = rest.clone().peekable();
+            while flags
+                .next_if(|(w, quoted)| !quoted && (w == "-p" || w == "--"))
+                .is_some()
+            {
+                rest.next();
+            }
+        } else if !(keyword || assignment(word)) {
+            break (word, *quoted);
+        }
+    };
+    let (name, quoted) = first;
+    let closing = !quoted && ["fi", "done", "esac", "}"].contains(&name.as_str());
+    match name.as_str() {
+        "for" | "case" if !quoted => None,
+        _ if closing && rest.next().is_none() => None,
+        _ => Some(name.clone()),
+    }
 }
 
 /// Whether a shell word is a `NAME=value` assignment.
@@ -174,14 +234,19 @@ fn assignment(word: &str) -> bool {
     })
 }
 
-/// Whether `program` names an executable file: itself when it has a `/`,
-/// else in a directory of `path`, as `Command` finds it. A shell builtin
-/// does not count: `delegate` is started directly, not through a shell.
+/// Whether `program` names a file this process may execute, as the OS
+/// answers `access(X_OK)`: itself when it has a `/`, else in a directory of
+/// `path`, as `Command` finds it. A shell builtin does not count: `delegate`
+/// is started directly, not through a shell.
 fn executable(program: &Path, path: &OsString) -> Result<(), String> {
-    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::ffi::OsStrExt;
     let runs = |file: &Path| {
-        fs::metadata(file)
-            .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
+        let Ok(c_path) = std::ffi::CString::new(file.as_os_str().as_bytes()) else {
+            return false;
+        };
+        // SAFETY: `c_path` is a NUL-terminated string that outlives the call.
+        let allowed = unsafe { libc::access(c_path.as_ptr(), libc::X_OK) } == 0;
+        allowed && fs::metadata(file).is_ok_and(|meta| meta.is_file())
     };
     let found = match program.components().count() > 1 {
         true => runs(program),
@@ -200,6 +265,52 @@ fn executable(program: &Path, path: &OsString) -> Result<(), String> {
 /// Whether an App key file is a regular file this process can open and no
 /// other user can read or write. Opened, never read: yardd reads it only to
 /// sign.
+/// The check of one App's key. A `key_path` is checked here. A
+/// `key_credential` is readable only by `yardd`'s unit, so `yardd` is asked
+/// which keys it loaded; `loaded` answers that, or why it cannot.
+fn key_check(
+    name: &str,
+    app: &crate::config::App,
+    loaded: &dyn Fn() -> Result<Vec<String>, String>,
+) -> Check {
+    let table = format!("[github.{name}]");
+    if let Some(path) = &app.key_path {
+        return Check::new(format!("{table} key_path"), key_file(path));
+    }
+    let check = format!("{table} key_credential");
+    match loaded() {
+        Ok(keys) if keys.iter().any(|key| key == name) => Check::new(check, Ok(())),
+        Ok(_) => Check::new(
+            check,
+            Err("yardd says it did not load this key".to_string()),
+        ),
+        Err(why) => Check {
+            note: Some(format!(
+                "cannot check: {why}; systemd loads the key for yardd, which refuses to \
+                 start without it"
+            )),
+            ..Check::new(check, Ok(()))
+        },
+    }
+}
+
+/// The App keys the running `yardd` loaded, from its status.
+fn yardd_keys(config: &Config) -> Result<Vec<String>, String> {
+    let request = crate::service::server::Request {
+        command: crate::cli::Command::Status {
+            role: None,
+            doing: None,
+            waiting: Vec::new(),
+        },
+        stdin: String::new(),
+        token: None,
+    };
+    let output = crate::service::server::ask(&config.service.socket, &request)
+        .map_err(|_| "yardd is not answering".to_string())?;
+    serde_json::from_value(output.value["keys"].clone())
+        .map_err(|error| format!("yardd's status names no keys: {error}"))
+}
+
 fn key_file(path: &Path) -> Result<(), String> {
     use std::os::unix::fs::PermissionsExt;
     let shown = |error: std::io::Error| format!("{}: {error}", path.display());
@@ -307,7 +418,10 @@ pub fn cli(args: impl IntoIterator<Item = OsString>) -> u8 {
     let checks = all_checks(&config);
     for check in &checks {
         let _ = match &check.problem {
-            None => writeln!(out, "ok   {}", check.name),
+            None => match &check.note {
+                None => writeln!(out, "ok   {}", check.name),
+                Some(note) => writeln!(out, "ok   {}: {note}", check.name),
+            },
             Some(problem) => writeln!(out, "FAIL {}: {problem}", check.name),
         };
     }

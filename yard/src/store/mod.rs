@@ -3,23 +3,33 @@
 //! Each table group has its own file with its row types and its `impl Store`
 //! block. The schema lives in `migrations/`, applied in name order at open.
 
+mod brief_facts;
 mod claims;
 mod commitments;
+mod conditions;
 mod decisions;
+mod descriptions;
 mod events;
 mod experiment;
 mod filings;
 mod github_calls;
 mod lessons;
+#[cfg(test)]
+mod migration_checks;
 mod owner;
+mod owner_said;
+mod parks;
 mod posts;
+mod reach;
 mod reviews;
 mod roles;
+mod rounds;
 mod runs;
 mod service;
 mod slots;
 mod tickets;
 mod tokens;
+mod works;
 
 use std::path::Path;
 use std::sync::Arc;
@@ -34,27 +44,43 @@ use serde_json::Value;
 use crate::ports::clock::Clock;
 use crate::types::{TicketId, Timestamp};
 
+pub use brief_facts::EarlierActivation;
 pub use claims::{Claim, Held};
 pub use commitments::{
     Commitment, CommitmentState, TEXT_MAX_BYTES, TRIGGER_FORMS, Trigger, YARDD, format_at,
     parse_day,
 };
-pub use decisions::{Decision, DecisionKind};
+pub use decisions::{Decision, DecisionKind, round_limit_acknowledgement};
 pub use events::EventRow;
 pub use experiment::{Miss, MissKind, SessionDay};
 pub use github_calls::GithubCall;
 pub use lessons::{
-    Lesson, LessonKind, Matched, NewLesson, SCOPE_FORMS, Scope, Subject, SubjectKind, render_always,
+    ALWAYS_HEADING, Lesson, LessonKind, Matched, NewLesson, SCOPE_FORMS, Scope, Subject,
+    SubjectKind, always_part_len, render_always,
 };
 pub use owner::{Challenge, Consumed, MAX_CHALLENGES, OwnerAnswer, OwnerCredential, Session};
-pub use posts::{NewPost, Post, PostFilter, PostKind, QuestionBody, QuestionOption, Topic};
+pub use owner_said::{
+    DECISION_RETRACTED, OwnerSaid, Retraction, SAID_AT_SLACK_MS, SessionAnswer, parse_said_at,
+};
+pub use parks::{PARK_MOVED, Park, ParkRouting, is_annotation, last_record};
+pub use posts::{
+    HEADLINE_MAX, MAIN_GREEN_HEADLINE, MAIN_RED_HEADLINE, NewPost, OWNER, Post, PostFilter,
+    PostKind, QuestionBody, QuestionOption, Topic, check_headline, closed_headline, fit_headline,
+    post_headline, red_main_title,
+};
+pub use reach::{NewReach, Reach, ReachKind, RepoDecision, RepoDecisionState};
 pub use reviews::{Cause, Finding, FindingState, ReviewKind, Verdict};
 pub use roles::RoleStatus;
-pub use runs::{Job, Run};
-pub use service::{MainChange, Spend, UnfinishedJob};
+pub use rounds::RoundsReport;
+pub use runs::{Job, Run, Spent, TokenSum};
+pub use service::{BrakeSpend, JobCostMedians, MainChange, RepoSpends, Spend, UnfinishedJob};
 pub use slots::Caps;
-pub use tickets::{Hold, Moved, NewTicket, Ticket, TicketKind, TicketState};
+pub use tickets::{
+    Effective, Hold, Moved, NewTicket, PRIORITY_WHY_MAX, Ticket, TicketKind, TicketState,
+    UNKNOWN_FILER,
+};
 pub use tokens::{NewToken, Revoke, Token};
+pub use works::{NewWork, Work, WorkKind};
 
 /// Every migration as `(name, sql)`, in name order: each file in
 /// `migrations/`, listed by `build.rs`. The `migrations` table records which
@@ -108,14 +134,21 @@ pub enum StoreError {
     },
     #[error("{reason}")]
     Refused { ticket: TicketId, reason: String },
+    /// An owner answer recorded in session, or its retraction, refused.
+    #[error("{0}")]
+    OwnerSaid(String),
     #[error(
-        "\"{0}\" is not a name: use lowercase letters, digits and hyphens, starting with a letter"
+        "\"{0}\" is not a name: use lowercase letters, digits, hyphens and underscores, starting with a letter"
     )]
     BadName(String),
     #[error("all names everyone, so it cannot be a sender")]
     ReservedSender,
     #[error("the body is blank")]
     BlankPost,
+    #[error("--reach, --repo, --doc, --doc-ticket and --replaces are for a decision only")]
+    ReachNotDecision,
+    #[error("{0}")]
+    ReachRefused(String),
     #[error("post {0} does not exist")]
     NoPost(i64),
     #[error("an answer must name the question it replies to, with --reply-to")]
@@ -132,7 +165,11 @@ pub enum StoreError {
     TopicClosed(i64),
     #[error("{name} is not a party to topic {topic}, so cannot write in it")]
     NotAParty { name: String, topic: i64 },
-    #[error("{name} may not close topic {topic}: only its author, or its one named recipient, may")]
+    #[error(
+        "{name} may not close topic {topic}: its author closes it, in a topic of two names its \
+         recipient may too, the owner may close any, and one the owner started only the owner \
+         or idle close does"
+    )]
     MayNotClose { name: String, topic: i64 },
     #[error("a post in topic {topic} by this sender goes to {derived}, not {given}")]
     WrongAddressee {
@@ -146,6 +183,17 @@ pub enum StoreError {
     CloseByPost,
     #[error("only yardd writes a post of kind due, when a commitment fires")]
     DueByPost,
+    #[error("only yardd writes a post of kind park, when a ticket parks")]
+    ParkByPost,
+    #[error("only the console writes a post of kind action, when the owner presses a button")]
+    ActionByPost,
+    /// A board rule of threads with several members refused the post.
+    #[error("{0}")]
+    Board(String),
+    #[error(
+        "topic {0} is a park: it closes when the ticket is unparked or closed, or the park moves"
+    )]
+    ParkClosedByHand(i64),
     #[error("\"{0}\" is not a trigger; the forms are: {forms}", forms = commitments::TRIGGER_FORMS)]
     BadTrigger(String),
     #[error("{0} is not in the future: act now instead")]
@@ -191,8 +239,8 @@ pub enum StoreError {
         owner: String,
     },
     #[error(
-        "lessons_always_max_bytes is {max}: the always lessons are {size} bytes now and would be \
-         {with} bytes with this one; retire or narrow one first"
+        "lessons_always_max_bytes is {max}: the always part of a brief is {size} bytes now and \
+         would be {with} bytes with this one; retire or narrow one first"
     )]
     AlwaysBudget {
         max: usize,
@@ -230,6 +278,18 @@ pub struct Store {
     clock: Arc<dyn Clock>,
     /// A job end waiting for the next write fenced by its ticket's claim.
     ending: std::cell::RefCell<Option<runs::JobEnd>>,
+    /// Who takes each park: from config in `yardd` and the CLI.
+    routing: ParkRouting,
+    /// Each repo's `environment_hints`, added to the park of its tickets.
+    hints: std::collections::BTreeMap<String, Vec<crate::config::EnvironmentHint>>,
+    /// The redactor every board post's body and headline go through on
+    /// write (descriptions.md, section 4): from config in `yardd` and the
+    /// CLI; a store opened without it redacts nothing.
+    redactor: Option<crate::ports::github::redact::Known>,
+    /// The GitHub tokens yardd holds now, which the redactor removes too:
+    /// set where yardd writes a post for a caller that may have asked
+    /// for one.
+    held: Option<crate::ports::github::live::TokenCache>,
 }
 
 impl Store {
@@ -242,7 +302,8 @@ impl Store {
     /// [`Store::open`], but when a migration is pending (or the store counts
     /// its migrations the old way) it first writes a `VACUUM INTO` copy of the
     /// database to `backup_dir`, named `yard-before-<last applied
-    /// migration>.db`, so the binary that wrote the store can be put back. A
+    /// migration>-<UTC time>.db`, so the binary that wrote the store can be
+    /// put back. A
     /// fresh store has nothing to copy. Fails, leaving the store as it was,
     /// when the copy cannot be written.
     pub fn open_backed_up(
@@ -264,7 +325,7 @@ impl Store {
         std::fs::create_dir_all(backup_dir).map_err(error)?;
         let lock = std::fs::File::create(backup_dir.join("yard-upgrade.lock")).map_err(error)?;
         lock.lock().map_err(error)?;
-        back_up_before_migrating(&conn, MIGRATIONS, backup_dir)?;
+        back_up_before_migrating(&conn, MIGRATIONS, backup_dir, clock.now())?;
         // The lock is released when `lock` drops, after the migration.
         Store::prepare(conn, clock)
     }
@@ -275,7 +336,12 @@ impl Store {
         config: &crate::config::Config,
         clock: Arc<dyn Clock>,
     ) -> Result<Store, StoreError> {
-        Store::open_backed_up(&config.database, clock, &config.service.backup_dir)
+        let store = Store::open_backed_up(&config.database, clock, &config.service.backup_dir)?
+            .with_routing(config.park_routing())
+            .with_environment_hints(config)
+            .with_redactor(crate::ports::github::redact::Known::from_config(config));
+        store.route_backfilled()?;
+        Ok(store)
     }
 
     fn connect(path: &Path) -> Result<Connection, StoreError> {
@@ -300,6 +366,10 @@ impl Store {
             conn,
             clock,
             ending: Default::default(),
+            routing: ParkRouting::default(),
+            hints: Default::default(),
+            redactor: None,
+            held: None,
         };
         store.migrate()?;
         Ok(store)
@@ -476,13 +546,26 @@ fn copy_name(conn: &Connection, migrations: &[(&str, &str)]) -> Result<Option<St
     Ok(Some(last))
 }
 
-/// Write `dir/yard-before-<name from [`copy_name`]>.db` when there is one. The
-/// file for a state that was copied before is replaced, since the data has
-/// moved on.
+/// The time in the name of a copy taken before migrating,
+/// `yard-before-<migration>-<UTC time>.db`; `None` for any other name, a
+/// `.partial` file included.
+pub(crate) fn pre_migration_copy_time(name: &str) -> Option<Timestamp> {
+    let rest = name.strip_prefix("yard-before-")?.strip_suffix(".db")?;
+    commitments::parse_file_stamp(rest.rsplit_once('-')?.1)
+}
+
+/// Write `dir/yard-before-<name from [`copy_name`]>-<UTC time>.db`
+/// when there is one. A name is never reused, and a later copy never sorts
+/// before an earlier one: the time is `now` or, when a copy already in `dir`
+/// is as new as that (two attempts in one second, or a wall clock stepped
+/// back), the second after the newest copy. The copy is written under a
+/// `.partial` name and renamed once whole, so one a crash cut short is never
+/// taken for a backup; leftovers of that kind are removed first.
 fn back_up_before_migrating(
     conn: &Connection,
     migrations: &[(&str, &str)],
     dir: &Path,
+    now: Timestamp,
 ) -> Result<(), StoreError> {
     let Some(last) = copy_name(conn, migrations)? else {
         return Ok(());
@@ -492,13 +575,33 @@ fn back_up_before_migrating(
         source,
     };
     std::fs::create_dir_all(dir).map_err(error)?;
-    let target = dir.join(format!("yard-before-{last}.db"));
-    match std::fs::remove_file(&target) {
-        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(error(e)),
-        _ => {}
+    let mut newest = None;
+    for entry in std::fs::read_dir(dir).map_err(error)? {
+        let entry = entry.map_err(error)?;
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if name.starts_with("yard-before-") && name.ends_with(".db.partial") {
+            std::fs::remove_file(entry.path()).map_err(error)?;
+        }
+        newest = newest.max(pre_migration_copy_time(&name));
     }
-    conn.execute("VACUUM INTO ?1", [target.to_string_lossy()])?;
-    Ok(())
+    let at = match newest {
+        Some(newest) if newest.0 / 1_000 >= now.0.div_euclid(1_000) => Timestamp(newest.0 + 1_000),
+        _ => now,
+    };
+    let target = dir.join(format!(
+        "yard-before-{last}-{}.db",
+        commitments::file_stamp(at)
+    ));
+    let partial = target.with_extension("db.partial");
+    let copied = conn
+        .execute("VACUUM INTO ?1", [partial.to_string_lossy()])
+        .map_err(StoreError::from);
+    let renamed = copied.and_then(|_| std::fs::rename(&partial, &target).map_err(error));
+    if renamed.is_err() {
+        let _ = std::fs::remove_file(&partial);
+    }
+    renamed
 }
 
 /// Err naming a recorded migration that `migrations` does not list.
@@ -564,6 +667,18 @@ pub(crate) mod testing {
 
     pub(crate) fn ticket(store: &Store, title: &str, blocked_by: &[TicketId]) -> Ticket {
         store.new_ticket(&new_ticket(title, blocked_by)).unwrap()
+    }
+
+    /// Mark lesson `id` as last loaded into a brief at `at`, as an
+    /// activation's start will.
+    pub(crate) fn set_applied(store: &Store, id: i64, at: i64) {
+        store
+            .conn
+            .execute(
+                "UPDATE lessons SET last_applied_at = ?2 WHERE id = ?1",
+                rusqlite::params![id, at],
+            )
+            .unwrap();
     }
 }
 
@@ -676,7 +791,11 @@ mod tests {
         let path = store_from_before(&dir);
         let store = Store::open(&path, Arc::new(SystemClock)).unwrap();
         assert_eq!(names(&store), known());
-        assert_eq!(store.list_tickets().unwrap().len(), 1);
+        let tickets = store.list_tickets().unwrap();
+        assert_eq!(tickets.len(), 1);
+        // A ticket from before priorities is `normal`, set by nobody.
+        assert_eq!(tickets[0].priority, crate::types::Priority::Normal);
+        assert_eq!(tickets[0].priority_by, None);
         let version: i64 = store
             .conn
             .query_row("PRAGMA user_version", [], |row| row.get(0))
@@ -696,6 +815,10 @@ mod tests {
             conn,
             clock: Arc::new(SystemClock),
             ending: Default::default(),
+            routing: Default::default(),
+            hints: Default::default(),
+            redactor: None,
+            held: None,
         };
         store
             .conn
@@ -737,6 +860,9 @@ mod tests {
         found
     }
 
+    /// 2026-12-03T12:00:00Z.
+    const NOON: Timestamp = Timestamp(1_796_299_200_000);
+
     #[test]
     fn a_pending_migration_is_preceded_by_a_copy_that_the_old_list_opens() {
         let dir = std::env::temp_dir().join(format!("yard-pre-migration-{}", std::process::id()));
@@ -752,19 +878,118 @@ mod tests {
         let mut list = MIGRATIONS.to_vec();
         list.push(("299912312359_next", "CREATE TABLE next (x INTEGER) STRICT;"));
         let conn = Store::connect(&path).unwrap();
-        back_up_before_migrating(&conn, &list, &backup_dir).unwrap();
+        back_up_before_migrating(&conn, &list, &backup_dir, NOON).unwrap();
         let store = Store::prepare(conn, Arc::new(SystemClock)).unwrap();
         store.migrate_with(&list).unwrap();
         drop(store);
-        assert_eq!(backups(&backup_dir), [format!("yard-before-{last}.db")]);
-        let old = Store::open(
-            &backup_dir.join(format!("yard-before-{last}.db")),
-            Arc::new(SystemClock),
-        )
-        .unwrap();
+        let copy = format!("yard-before-{last}-20261203T120000Z.db");
+        assert_eq!(backups(&backup_dir), std::slice::from_ref(&copy));
+        let old = Store::open(&backup_dir.join(copy), Arc::new(SystemClock)).unwrap();
         assert_eq!(names(&old), known());
         assert_eq!(old.list_tickets().unwrap().len(), 1);
         drop(old);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_crash_between_two_pending_migrations_keeps_the_copy_from_before_both() {
+        let dir = std::env::temp_dir().join(format!("yard-crash-between-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("yard.db");
+        let backup_dir = dir.join("backups");
+        std::fs::create_dir_all(&dir).unwrap();
+        drop(Store::open(&path, Arc::new(SystemClock)).unwrap());
+        let last = known().pop().unwrap();
+        // Both sort before the last recorded migration, so the name of the
+        // last applied one does not change when the first is applied.
+        let first = (
+            "000000000001_first",
+            "CREATE TABLE first (x INTEGER) STRICT;",
+        );
+        let second = (
+            "000000000002_second",
+            "CREATE TABLE second (x INTEGER) STRICT;",
+        );
+        let mut upgrade = MIGRATIONS.to_vec();
+        upgrade.extend([first, second]);
+        // The first start copies, applies `first` and crashes before `second`.
+        let conn = Store::connect(&path).unwrap();
+        back_up_before_migrating(&conn, &upgrade, &backup_dir, NOON).unwrap();
+        let store = Store::prepare(conn, Arc::new(SystemClock)).unwrap();
+        let mut crashed = MIGRATIONS.to_vec();
+        crashed.push(first);
+        store.migrate_with(&crashed).unwrap();
+        drop(store);
+        // The next start, in the same second, copies the half-migrated store.
+        let conn = Store::connect(&path).unwrap();
+        back_up_before_migrating(&conn, &upgrade, &backup_dir, NOON).unwrap();
+        drop(conn);
+        let before = format!("yard-before-{last}-20261203T120000Z.db");
+        assert_eq!(
+            backups(&backup_dir),
+            [
+                before.clone(),
+                format!("yard-before-{last}-20261203T120001Z.db")
+            ]
+        );
+        let old = Store::open(&backup_dir.join(before), Arc::new(SystemClock)).unwrap();
+        assert_eq!(names(&old), known());
+        drop(old);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_wall_clock_stepped_back_still_sorts_the_later_copy_last() {
+        let dir = std::env::temp_dir().join(format!("yard-step-back-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("yard.db");
+        let backup_dir = dir.join("backups");
+        std::fs::create_dir_all(&dir).unwrap();
+        drop(Store::open(&path, Arc::new(SystemClock)).unwrap());
+        let mut upgrade = MIGRATIONS.to_vec();
+        upgrade.push(("299912312359_next", "CREATE TABLE next (x INTEGER) STRICT;"));
+        let conn = Store::connect(&path).unwrap();
+        let later = Timestamp(NOON.0 + 3_600_000);
+        back_up_before_migrating(&conn, &upgrade, &backup_dir, later).unwrap();
+        // The clock is an hour back: the copy must still be the newest.
+        back_up_before_migrating(&conn, &upgrade, &backup_dir, NOON).unwrap();
+        drop(conn);
+        let mut times: Vec<_> = backups(&backup_dir)
+            .iter()
+            .map(|name| pre_migration_copy_time(name).unwrap())
+            .collect();
+        times.sort();
+        assert_eq!(times, [later, Timestamp(later.0 + 1_000)]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_copy_cut_short_is_removed_and_never_counted_as_a_backup() {
+        let dir = std::env::temp_dir().join(format!("yard-cut-short-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("yard.db");
+        let backup_dir = dir.join("backups");
+        std::fs::create_dir_all(&backup_dir).unwrap();
+        drop(Store::open(&path, Arc::new(SystemClock)).unwrap());
+        let last = known().pop().unwrap();
+        let cut = backup_dir.join(format!("yard-before-{last}-20261203T115959Z.db.partial"));
+        std::fs::write(&cut, "half").unwrap();
+        let mut upgrade = MIGRATIONS.to_vec();
+        upgrade.push(("299912312359_next", "CREATE TABLE next (x INTEGER) STRICT;"));
+        let conn = Store::connect(&path).unwrap();
+        back_up_before_migrating(&conn, &upgrade, &backup_dir, NOON).unwrap();
+        drop(conn);
+        assert!(!cut.exists());
+        let mut left: Vec<String> = std::fs::read_dir(&backup_dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        left.sort();
+        assert_eq!(left, [format!("yard-before-{last}-20261203T120000Z.db")]);
+        assert_eq!(
+            pre_migration_copy_time("yard-before-x-20261203T120000Z.db.partial"),
+            None
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -787,8 +1012,10 @@ mod tests {
         let path = store_from_before(&dir);
         let backup_dir = dir.join("backups");
         drop(Store::open_backed_up(&path, Arc::new(SystemClock), &backup_dir).unwrap());
-        assert_eq!(backups(&backup_dir), ["yard-before-user_version_13.db"]);
-        let copy = Connection::open(backup_dir.join("yard-before-user_version_13.db")).unwrap();
+        let found = backups(&backup_dir);
+        assert_eq!(found.len(), 1);
+        assert!(found[0].starts_with("yard-before-user_version_13-"));
+        let copy = Connection::open(backup_dir.join(&found[0])).unwrap();
         let version: i64 = copy
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .unwrap();
@@ -824,7 +1051,9 @@ mod tests {
             for opener in openers {
                 opener.join().unwrap();
             }
-            let copy = Connection::open(backup_dir.join("yard-before-user_version_13.db")).unwrap();
+            let found = backups(&backup_dir);
+            assert_eq!(found.len(), 1, "round {round}: {found:?}");
+            let copy = Connection::open(backup_dir.join(&found[0])).unwrap();
             let version: i64 = copy
                 .query_row("PRAGMA user_version", [], |row| row.get(0))
                 .unwrap();
@@ -907,6 +1136,10 @@ mod tests {
             conn,
             clock: Arc::new(SystemClock),
             ending: Default::default(),
+            routing: Default::default(),
+            hints: Default::default(),
+            redactor: None,
+            held: None,
         };
         let list = [
             ("0001_a", "CREATE TABLE a (x INTEGER);"),

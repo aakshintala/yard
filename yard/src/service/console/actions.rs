@@ -1,0 +1,378 @@
+//! The console's action buttons (`docs/design/console-api.md`, ticket 7):
+//! pause, resume, stop-lane, restart-role and restart-workers. Each is a
+//! one-use write, and each press that takes effect writes one `action` post
+//! from `owner` to `all`: in the press's transaction, except restart-workers,
+//! whose post follows its sends.
+
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+use super::passkey::Admitted;
+use super::writes::Refusal;
+use super::{Answer, Console};
+use crate::conductor::ParkReason;
+use crate::store::{Store, StoreError, TicketState};
+use crate::types::TicketId;
+use crate::worker::protocol::Message;
+
+/// The paths under `/api/actions/` that are buttons.
+pub const ACTIONS: [&str; 5] = [
+    "pause",
+    "resume",
+    "stop-lane",
+    "restart-role",
+    "restart-workers",
+];
+
+/// The name a press is recorded under in `launching.paused_by`.
+const OWNER: &str = "owner";
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Pause {
+    #[serde(default)]
+    reason: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Resume {
+    #[serde(default)]
+    confirm: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StopLane {
+    ticket: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RestartRole {
+    role: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Empty {}
+
+/// What a press changes outside the store, once its transaction commits:
+/// a failed commit rolls the challenge back, and the press must not have
+/// run.
+enum Effect {
+    Pause(Option<String>),
+    Resume,
+    Stop(TicketId),
+    /// `restart` goes to the first hosts' workers, which are connected; the
+    /// second are not.
+    Restart(Vec<String>, Vec<String>),
+}
+
+fn parse<T: serde::de::DeserializeOwned>(value: Value) -> Result<T, Refusal> {
+    serde_json::from_value(value)
+        .map_err(|error| Refusal::new(400, format!("the body is not the JSON asked for: {error}")))
+}
+
+impl Console {
+    /// Answer a press of the button `action`, one of [`ACTIONS`], past
+    /// [`Console::admit`].
+    pub(super) fn action(
+        &self,
+        action: &str,
+        by: &Admitted,
+        content_type: Option<&str>,
+        body: &[u8],
+    ) -> Answer {
+        let json = content_type
+            .and_then(|value| value.split(';').next())
+            .is_some_and(|kind| kind.trim().eq_ignore_ascii_case("application/json"));
+        if !json {
+            return Refusal::new(415, "send the body as Content-Type: application/json").answer();
+        }
+        let bad = |error: String| {
+            Refusal::new(400, format!("the body is not the JSON asked for: {error}")).answer()
+        };
+        let value = match serde_json::from_slice::<Value>(body) {
+            Ok(value) if value.is_object() => value,
+            Ok(_) => return bad("it must be an object".into()),
+            Err(error) => return bad(error.to_string()),
+        };
+        // Stop parks the ticket under its fence, held alone from before the
+        // transaction until it has committed: a start of the ticket's job
+        // already past its read of the record has its job started first, and
+        // one after reads the park and starts nothing (`Gated::launch`). The
+        // scan below, after the commit, then finds every job started before
+        // the park. Taken before the state lock, so nothing waits on that
+        // lock while a start finishes.
+        let fence = match action {
+            "stop-lane" => value["ticket"]
+                .as_str()
+                .and_then(|ticket| ticket.parse::<TicketId>().ok())
+                .map(|id| self.shared.starts.stop(id)),
+            _ => None,
+        };
+        // A 409 is the answer, but the challenge is spent all the same. The
+        // lock is held from the check to the change.
+        let mut refused = None;
+        let mut effect = None;
+        let mut state = self.shared.lock();
+        let done = Store::open_configured(&self.config, self.clock.clone())
+            .map(|store| store.with_held_tokens(self.shared.tokens.clone()))
+            .map_err(Refusal::from)
+            .and_then(|store| {
+                by.run(&store, || {
+                    let mut refuse = |refusal: Refusal| {
+                        refused = Some(refusal);
+                        Ok((Value::Null, None))
+                    };
+                    match action {
+                        "pause" => {
+                            let Pause { reason } = parse(value)?;
+                            let reason = super::super::pause_reason(reason.as_deref())
+                                .map_err(|why| Refusal::new(400, why))?;
+                            // A press that changes nothing writes no post.
+                            let same = state.paused
+                                && state.pause_reason == reason
+                                && state.paused_by.as_deref() == Some(OWNER);
+                            let post = match same {
+                                true => None,
+                                false => {
+                                    let line = super::super::pause_line(reason.as_deref());
+                                    Some(store.action_post(OWNER, None, &line)?.id)
+                                }
+                            };
+                            effect = Some(Effect::Pause(reason));
+                            Ok((json!({ "ok": true, "text": "Launching paused" }), post))
+                        }
+                        "resume" => {
+                            let Resume { confirm } = parse(value)?;
+                            let mut reasons = Vec::new();
+                            if state.paused
+                                && let Some(reason) = &state.pause_reason
+                            {
+                                reasons.push(format!("Launching was paused: {reason}"));
+                            }
+                            for repo in &state.red {
+                                reasons.push(format!("The base branch of {repo} is red"));
+                            }
+                            if !confirm && !reasons.is_empty() {
+                                return refuse(Refusal::confirm(reasons));
+                            }
+                            // A resume of launching that is on changes nothing.
+                            let (post, text) = match state.paused {
+                                true => (
+                                    Some(store.action_post(OWNER, None, "Resumed launching")?.id),
+                                    "Launching resumed",
+                                ),
+                                false => (None, "Launching is already on"),
+                            };
+                            effect = Some(Effect::Resume);
+                            Ok((json!({ "ok": true, "text": text }), post))
+                        }
+                        "stop-lane" => {
+                            let StopLane { ticket } = parse(value)?;
+                            let unknown = || Refusal::new(404, format!("{ticket} does not exist"));
+                            let id: TicketId = ticket.parse().map_err(|_| unknown())?;
+                            let found = match store.ticket(id) {
+                                Err(StoreError::NoTicket(_)) => return Err(unknown()),
+                                found => found?,
+                            };
+                            if found.state == TicketState::Closed {
+                                return refuse(Refusal::new(409, format!("{id} is closed")));
+                            }
+                            // Any live claim is a lane: this host's passes, a
+                            // remote worker's (its jobs run through this
+                            // yardd's runner, on the ticket's host) or a
+                            // role's. The scan below stops each job on the
+                            // host that holds it.
+                            if !store.is_claimed(id)? {
+                                return refuse(Refusal::new(409, format!("{id} is not running")));
+                            }
+                            if store.parks()?.iter().any(|park| park.ticket == id) {
+                                return refuse(Refusal::new(
+                                    409,
+                                    format!("{id} is already parked"),
+                                ));
+                            }
+                            crate::dispatcher::park_here(
+                                &store,
+                                id,
+                                ParkReason::Stopped,
+                                "the owner pressed Stop on the console".to_string(),
+                            )?;
+                            let post =
+                                store.action_post(OWNER, Some(id), &format!("Stopped {id}"))?;
+                            effect = Some(Effect::Stop(id));
+                            let text = format!("Stopped {id}; it is parked");
+                            Ok((json!({ "ok": true, "text": text }), Some(post.id)))
+                        }
+                        "restart-role" => {
+                            let RestartRole { role } = parse(value)?;
+                            if !self.config.role_names().contains(&role.as_str()) {
+                                return Err(Refusal::new(404, format!("no role is named {role}")));
+                            }
+                            // debt: no role activation runs through yardd's
+                            // job runner until roles.md R5's runner; then this
+                            // cancels the role's running one. Upgrade with R5.
+                            refuse(Refusal::new(409, format!("{role} has nothing running")))
+                        }
+                        "restart-workers" => {
+                            let Empty {} = parse(value)?;
+                            // Which workers are connected is read here; the
+                            // message goes once the transaction commits, so a
+                            // failed commit restarts nothing and the one-use
+                            // challenge cannot restart them again. The post
+                            // is written after the sends, from what they did.
+                            let (up, down) = self.workers_up();
+                            let text = restart_text(&up, &down, &[]);
+                            if !up.is_empty() {
+                                effect = Some(Effect::Restart(up, down));
+                            }
+                            Ok((json!({ "ok": true, "text": text }), None))
+                        }
+                        _ => Err(Refusal::new(404, format!("no action is named {action}"))),
+                    }
+                })
+            });
+        let (mut stop, mut restart) = (None, None);
+        match (&done, effect) {
+            (Ok(_), Some(Effect::Pause(reason))) => {
+                state.paused = true;
+                state.pause_reason = reason;
+                state.paused_by = Some(OWNER.to_string());
+            }
+            (Ok(_), Some(Effect::Resume)) => {
+                state.paused = false;
+                state.pause_reason = None;
+                state.paused_by = None;
+            }
+            (Ok(_), Some(Effect::Stop(id))) => stop = Some(id),
+            (Ok(_), Some(Effect::Restart(up, down))) => restart = Some((up, down)),
+            _ => {}
+        }
+        drop(state);
+        let mut done = done;
+        // The park has committed, or the press failed and parked nothing. The
+        // fence stays held across the scan below: a pass that an unpark lets
+        // in meanwhile starts its job only after the scan, which would
+        // otherwise stop that new job.
+        //
+        // The park is recorded; now cancel the ticket's job through the job
+        // runner. A stop that fails, as a whole or for one job, is retried by
+        // the dispatcher's tick: the ticket goes into `unlisted`, or the job
+        // into `unstopped`, as when the dispatcher stops it.
+        if let Some(id) = stop {
+            let stopped = self.lanes.stop_jobs(id, None, &self.shared);
+            let pending = {
+                let mut state = self.shared.lock();
+                crate::dispatcher::note_stop(&mut state, id, &stopped);
+                state.unstopped.values().any(|ticket| *ticket == id)
+            };
+            if let Ok(value) = &mut done
+                && (stopped.is_err() || pending)
+            {
+                let why = match &stopped {
+                    Err(error) => format!(" ({error})"),
+                    Ok(()) => String::new(),
+                };
+                value["text"] = json!(format!(
+                    "Stopped {id}; it is parked. Its job did not stop yet, and yardd tries again{why}"
+                ));
+            }
+        }
+        drop(fence);
+        // The restart is committed; now send it. A send that fails, because
+        // the worker dropped since the press read who is connected, is told to
+        // the owner. The post is written after the sends and names the hosts
+        // that took the restart and, apart, those not reached; a press that
+        // restarted nothing writes none.
+        if let Some((up, down)) = restart {
+            let missed = self.restart_workers(&up);
+            let reached: Vec<String> = up
+                .iter()
+                .filter(|host| !missed.contains(host))
+                .cloned()
+                .collect();
+            let text = restart_text(&reached, &down, &missed);
+            let noted = match reached.is_empty() {
+                true => Ok(()),
+                false => Store::open_configured(&self.config, self.clock.clone())
+                    .map(|store| store.with_held_tokens(self.shared.tokens.clone()))
+                    .and_then(|store| store.action_post(OWNER, None, &text).map(|_| ())),
+            };
+            if let Ok(value) = &mut done {
+                value["text"] = json!(match &noted {
+                    Ok(()) => text,
+                    Err(error) => {
+                        eprintln!("yardd: console restart-workers: recording the press: {error}");
+                        format!("{text}. The press was not recorded as a post")
+                    }
+                });
+            }
+        }
+        match (refused, done) {
+            (Some(refusal), Ok(_)) => refusal.answer(),
+            (_, Ok(value)) => Answer::json(200, &value),
+            (_, Err(refusal)) => refusal.answer(),
+        }
+    }
+
+    /// The hosts that run a worker, in config order: those with a worker
+    /// connected, and those not connected.
+    pub(super) fn workers_up(&self) -> (Vec<String>, Vec<String>) {
+        let (mut up, mut down) = (Vec::new(), Vec::new());
+        for (name, host) in &self.config.hosts {
+            if host.worker_token.is_none() {
+                continue;
+            }
+            match self.shared.workers.get(name).is_some() {
+                true => up.push(name.clone()),
+                false => down.push(name.clone()),
+            }
+        }
+        (up, down)
+    }
+
+    /// Send `restart` to the worker of each of `hosts`, in order, and return
+    /// the hosts it did not reach. The worker re-execs itself; its jobs
+    /// outlive it (worker.md, section 5).
+    pub(super) fn restart_workers(&self, hosts: &[String]) -> Vec<String> {
+        let mut missed = Vec::new();
+        for name in hosts {
+            let sent = self
+                .shared
+                .workers
+                .get(name)
+                .map(|c| c.send(&Message::Restart));
+            if !matches!(sent, Some(Ok(()))) {
+                eprintln!("yardd: console restart-workers: the worker on {name} was not reached");
+                missed.push(name.clone());
+            }
+        }
+        missed
+    }
+}
+
+/// What a restart-workers press says: the hosts whose workers were sent
+/// `restart` (`restarted`), those with no worker connected (`down`), and those
+/// whose worker dropped before the message went (`missed`).
+fn restart_text(restarted: &[String], down: &[String], missed: &[String]) -> String {
+    let mut text = match restarted.is_empty() && missed.is_empty() {
+        true => "No worker is connected".to_string(),
+        false if restarted.is_empty() => "No worker was restarted".to_string(),
+        false => format!("Restarted the workers on {}", restarted.join(", ")),
+    };
+    if !missed.is_empty() {
+        text += &format!("; not reached: {}", missed.join(", "));
+    }
+    if !down.is_empty() {
+        let sep = if restarted.is_empty() && missed.is_empty() {
+            ": "
+        } else {
+            "; not connected: "
+        };
+        text += &format!("{sep}{}", down.join(", "));
+    }
+    text
+}

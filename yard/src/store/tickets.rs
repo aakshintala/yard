@@ -1,12 +1,14 @@
 //! Tickets, their dependency edges and the ready list.
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use rusqlite::{OptionalExtension, Row, params};
 use serde::{Deserialize, Serialize};
 
 use serde_json::Value;
 
-use super::{EventRow, Held, Store, StoreError, parsed, text};
-use crate::types::{IssueNumber, TicketId, Tier, Timestamp};
+use super::{EventRow, Held, OWNER, Store, StoreError, parsed, text};
+use crate::types::{IssueNumber, Priority, TicketId, Tier, Timestamp};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -51,6 +53,20 @@ pub struct Ticket {
     pub rounds_before: u32,
     /// The ticket gets the diagnose step before its build, whatever its kind.
     pub diagnose_first: bool,
+    /// Who filed the ticket (`docs/design/descriptions.md`, section 3): the
+    /// caller of `yard ticket new`, `yardd` for a ticket the conductor filed,
+    /// `unknown` for one filed before the column or with no caller named.
+    pub filed_by: String,
+    /// The level a role or the owner set (`docs/design/order.md`, section
+    /// 2). The level the ready list sorts by also takes what the ticket
+    /// inherits; see [`Effective`].
+    pub priority: Priority,
+    /// Who set `priority`, and why; `None` for a level nobody set.
+    pub priority_by: Option<String>,
+    pub priority_why: Option<String>,
+    /// When the ticket's current unbroken `urgent` stretch began; `None`
+    /// when it is not `urgent`.
+    pub priority_at: Option<Timestamp>,
 }
 
 /// What a ticket moved onto yard carries beside a [`NewTicket`]'s fields.
@@ -75,6 +91,27 @@ pub enum Hold {
     Issue { issue: IssueNumber },
 }
 
+/// The longest `why` a priority takes, in bytes.
+pub const PRIORITY_WHY_MAX: usize = 200;
+
+/// A ticket's priority as the ready list reads it (`docs/design/order.md`,
+/// section 3): the highest of its own and that of every open ticket it
+/// blocks, through any number of edges. Computed at read, stored nowhere.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct Effective {
+    pub level: Priority,
+    /// When `urgent` was set: the earliest of the ticket's own time and
+    /// every inherited one, so a blocker never sorts after the ticket it
+    /// blocks. `None` unless `level` is `urgent`.
+    pub urgent_at: Option<Timestamp>,
+    /// The ticket whose level or time is the one in effect, when that is
+    /// not the ticket's own.
+    pub from: Option<TicketId>,
+}
+
+/// The filer of a ticket filed before `filed_by`, or with no caller named.
+pub const UNKNOWN_FILER: &str = "unknown";
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NewTicket {
     pub github_issue: Option<IssueNumber>,
@@ -88,8 +125,9 @@ pub struct NewTicket {
     pub tier: Tier,
 }
 
-const COLUMNS: &str = "id, github_issue, repo, title, body, state, kind, internal, created_at, tier, \
-     labels, milestone, branch, rounds_before, diagnose_first";
+const COLUMNS: &str = "id, github_issue, repo, title, body, state, kind, internal, created_at, \
+     tier, filed_by, priority, priority_by, priority_why, priority_at, labels, milestone, branch, \
+     rounds_before, diagnose_first";
 
 /// A held ticket, as SQL over `tickets.id` with the clock at `?now`: a hold
 /// row that is not a date already reached.
@@ -108,13 +146,34 @@ fn ticket_from(row: &Row<'_>) -> rusqlite::Result<Ticket> {
         internal: row.get(7)?,
         created_at: Timestamp(row.get(8)?),
         tier: parsed(row, 9)?,
-        labels: serde_json::from_str(&row.get::<_, String>(10)?).map_err(|error| {
-            rusqlite::Error::FromSqlConversionFailure(10, rusqlite::types::Type::Text, error.into())
+        filed_by: row
+            .get::<_, Option<String>>(10)?
+            .unwrap_or_else(|| UNKNOWN_FILER.to_string()),
+        priority: parsed(row, 11)?,
+        priority_by: row.get(12)?,
+        priority_why: row.get(13)?,
+        priority_at: row.get::<_, Option<i64>>(14)?.map(Timestamp),
+        labels: serde_json::from_str(&row.get::<_, String>(15)?).map_err(|error| {
+            rusqlite::Error::FromSqlConversionFailure(15, rusqlite::types::Type::Text, error.into())
         })?,
-        milestone: row.get(11)?,
-        branch: row.get(12)?,
-        rounds_before: row.get(13)?,
-        diagnose_first: row.get(14)?,
+        milestone: row.get(16)?,
+        branch: row.get(17)?,
+        rounds_before: row.get(18)?,
+        diagnose_first: row.get(19)?,
+    })
+}
+
+/// Why `why` is not a priority's reason: more than one line, or over
+/// [`PRIORITY_WHY_MAX`] bytes.
+fn bad_why(why: &str) -> Option<String> {
+    if why.contains(['\n', '\r']) {
+        return Some("--why is one line".to_string());
+    }
+    (why.len() > PRIORITY_WHY_MAX).then(|| {
+        format!(
+            "--why is at most {PRIORITY_WHY_MAX} bytes, not {}",
+            why.len()
+        )
     })
 }
 
@@ -139,14 +198,37 @@ fn hold_row(hold: &Hold) -> (&'static str, i64, Option<i64>) {
 impl Store {
     /// Create an open ticket. The store picks the id.
     pub fn new_ticket(&self, new: &NewTicket) -> Result<Ticket, StoreError> {
-        self.new_ticket_moved(new, &Moved::default())
+        self.new_ticket_by(None, new)
+    }
+
+    /// [`Store::new_ticket`], recording `filed_by` as the ticket's filer:
+    /// the default taker of its `questions` and `spec_gap` parks and the
+    /// addressee of a missing-part note. `None` records `unknown`.
+    pub fn new_ticket_by(
+        &self,
+        filed_by: Option<&str>,
+        new: &NewTicket,
+    ) -> Result<Ticket, StoreError> {
+        self.new_ticket_moved_by(filed_by, new, &Moved::default())
     }
 
     /// [`Store::new_ticket`] with what a moved ticket carries, in one
     /// transaction.
     pub fn new_ticket_moved(&self, new: &NewTicket, moved: &Moved) -> Result<Ticket, StoreError> {
-        let tx = self.transaction()?;
-        let id = self.insert_ticket(new)?.id;
+        self.new_ticket_moved_by(None, new, moved)
+    }
+
+    /// [`Store::new_ticket_by`] with what a moved ticket carries.
+    pub fn new_ticket_moved_by(
+        &self,
+        filed_by: Option<&str>,
+        new: &NewTicket,
+        moved: &Moved,
+    ) -> Result<Ticket, StoreError> {
+        let tx = self.join()?;
+        let id = self
+            .insert_ticket(new, filed_by.unwrap_or(UNKNOWN_FILER))?
+            .id;
         self.conn.execute(
             "UPDATE tickets SET labels = ?2, milestone = ?3, branch = ?4, rounds_before = ?5,
                  diagnose_first = ?6
@@ -161,7 +243,9 @@ impl Store {
             ],
         )?;
         let ticket = self.ticket(id)?;
-        tx.commit()?;
+        if let Some(tx) = tx {
+            tx.commit()?;
+        }
         Ok(ticket)
     }
 
@@ -304,12 +388,16 @@ impl Store {
     }
 
     /// The writes of [`Store::new_ticket`], for a caller's transaction.
-    pub(super) fn insert_ticket(&self, new: &NewTicket) -> Result<Ticket, StoreError> {
+    pub(super) fn insert_ticket(
+        &self,
+        new: &NewTicket,
+        filed_by: &str,
+    ) -> Result<Ticket, StoreError> {
         let tx = &self.conn;
         let ticket = tx.query_row(
             &format!(
-                "INSERT INTO tickets (github_issue, repo, title, body, state, kind, internal, created_at, tier)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+                "INSERT INTO tickets (github_issue, repo, title, body, state, kind, internal, created_at, tier, filed_by)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
                  RETURNING {COLUMNS}"
             ),
             params![
@@ -322,6 +410,7 @@ impl Store {
                 new.internal,
                 self.now().0,
                 text(&new.tier)?,
+                filed_by,
             ],
             ticket_from,
         )?;
@@ -388,6 +477,161 @@ impl Store {
             .collect())
     }
 
+    /// Set a ticket's priority and append `ticket.priority` {`level`, `by`,
+    /// `why`}, in one transaction (`docs/design/order.md`, section 2).
+    /// Refused: a `by` naming a lane, a `why` of more than one line or over
+    /// [`PRIORITY_WHY_MAX`] bytes as given (before any trimming), `urgent`
+    /// with no `why`, and a level `owner` set when `by` is not `owner`. Marking an urgent
+    /// ticket `urgent` again keeps the time its stretch began and replaces
+    /// only the reason.
+    pub fn set_priority(
+        &self,
+        id: TicketId,
+        level: Priority,
+        by: &str,
+        why: Option<&str>,
+    ) -> Result<EventRow, StoreError> {
+        let refuse = |reason: String| StoreError::Refused { ticket: id, reason };
+        if by.starts_with("lane:") {
+            return Err(refuse(format!("{by} may not set a ticket's priority")));
+        }
+        // The limits hold for the text as given: trimming first would pass a
+        // `why` of 200 bytes and a space, or one with a trailing newline.
+        if let Some(reason) = why.and_then(bad_why) {
+            return Err(refuse(reason));
+        }
+        let why = why.map(str::trim).filter(|why| !why.is_empty());
+        if level == Priority::Urgent && why.is_none() {
+            return Err(refuse(
+                "urgent needs --why: one line on what is failing for want of it".to_string(),
+            ));
+        }
+        let tx = self.join()?;
+        let ticket = self.ticket(id)?;
+        if ticket.priority_by.as_deref() == Some(OWNER) && by != OWNER {
+            return Err(refuse(format!(
+                "{id}'s priority {} was set by {OWNER}; only {OWNER} changes it",
+                ticket.priority
+            )));
+        }
+        let at = match (level, ticket.priority, ticket.priority_at) {
+            (Priority::Urgent, Priority::Urgent, Some(at)) => Some(at),
+            (Priority::Urgent, _, _) => Some(self.now()),
+            _ => None,
+        };
+        self.conn.execute(
+            "UPDATE tickets SET priority = ?1, priority_by = ?2, priority_why = ?3, priority_at = ?4
+             WHERE id = ?5",
+            params![text(&level)?, by, why, at.map(|at| at.0), id.0],
+        )?;
+        let row = self.append_event(
+            id,
+            "ticket.priority",
+            &serde_json::json!({ "level": level, "by": by, "why": why }),
+        )?;
+        if let Some(tx) = tx {
+            tx.commit()?;
+        }
+        Ok(row)
+    }
+
+    /// The [`Effective`] priority of every open ticket.
+    pub fn effective_priorities(&self) -> Result<BTreeMap<TicketId, Effective>, StoreError> {
+        let open = text(&TicketState::Open)?;
+        let mut own: BTreeMap<TicketId, (Priority, Option<Timestamp>)> = BTreeMap::new();
+        {
+            let mut statement = self
+                .conn
+                .prepare("SELECT id, priority, priority_at FROM tickets WHERE state = ?1")?;
+            let rows = statement.query_map([&open], |row| {
+                Ok((
+                    TicketId(row.get(0)?),
+                    parsed::<Priority>(row, 1)?,
+                    row.get::<_, Option<i64>>(2)?.map(Timestamp),
+                ))
+            })?;
+            for row in rows {
+                let (id, level, at) = row?;
+                own.insert(id, (level, at.filter(|_| level == Priority::Urgent)));
+            }
+        }
+        // Each open ticket's open dependents: the tickets it blocks.
+        let mut blocks: BTreeMap<TicketId, Vec<TicketId>> = BTreeMap::new();
+        {
+            let mut statement = self.conn.prepare(
+                "SELECT deps.blocked_by, deps.ticket_id FROM deps
+                 JOIN tickets blocker ON blocker.id = deps.blocked_by
+                 JOIN tickets blocked ON blocked.id = deps.ticket_id
+                 WHERE blocker.state = ?1 AND blocked.state = ?1",
+            )?;
+            let rows = statement.query_map([&open], |row| {
+                Ok((TicketId(row.get(0)?), TicketId(row.get(1)?)))
+            })?;
+            for row in rows {
+                let (blocker, blocked) = row?;
+                blocks.entry(blocker).or_default().push(blocked);
+            }
+        }
+        let mut effective = BTreeMap::new();
+        for (&id, &(level, at)) in &own {
+            // The source in effect among the tickets `id` blocks: the
+            // highest level, then the earliest urgent time, then the lowest id.
+            let mut best: Option<(Priority, Option<Timestamp>, TicketId)> = None;
+            let mut seen = BTreeSet::from([id]);
+            let mut next: Vec<TicketId> = blocks.get(&id).cloned().unwrap_or_default();
+            while let Some(other) = next.pop() {
+                if !seen.insert(other) {
+                    continue;
+                }
+                let (other_level, other_at) = own[&other];
+                let key = |(level, at, id): (Priority, Option<Timestamp>, TicketId)| {
+                    (level, at.map_or(i64::MAX, |at| at.0), id)
+                };
+                let candidate = (other_level, other_at, other);
+                if best.is_none_or(|best| key(candidate) < key(best)) {
+                    best = Some(candidate);
+                }
+                next.extend(blocks.get(&other).into_iter().flatten());
+            }
+            let found = match best {
+                Some((other_level, _, other)) if other_level < level => Effective {
+                    level: other_level,
+                    urgent_at: best.and_then(|(_, at, _)| at),
+                    from: Some(other),
+                },
+                Some((Priority::Urgent, Some(other_at), other))
+                    if level == Priority::Urgent && at.is_none_or(|at| other_at < at) =>
+                {
+                    Effective {
+                        level,
+                        urgent_at: Some(other_at),
+                        from: Some(other),
+                    }
+                }
+                _ => Effective {
+                    level,
+                    urgent_at: at,
+                    from: None,
+                },
+            };
+            effective.insert(id, found);
+        }
+        Ok(effective)
+    }
+
+    /// A ticket's [`Effective`] priority. A closed ticket has its own level.
+    pub fn effective_priority(&self, id: TicketId) -> Result<Effective, StoreError> {
+        if let Some(effective) = self.effective_priorities()?.remove(&id) {
+            return Ok(effective);
+        }
+        let ticket = self.ticket(id)?;
+        Ok(Effective {
+            level: ticket.priority,
+            urgent_at: ticket.priority_at,
+            from: None,
+        })
+    }
+
     /// Every ticket, oldest first.
     pub fn list_tickets(&self) -> Result<Vec<Ticket>, StoreError> {
         let mut statement = self
@@ -416,8 +660,39 @@ impl Store {
     }
 
     /// The ready list: every open ticket with no open blocker, no live claim
-    /// and no hold that has not ended, oldest first.
+    /// and no hold that has not ended, in the order of [`Store::ready_ordered`].
     pub fn ready_list(&self) -> Result<Vec<Ticket>, StoreError> {
+        Ok(self
+            .ready_ordered()?
+            .into_iter()
+            .map(|(ticket, _)| ticket)
+            .collect())
+    }
+
+    /// The ready list with each ticket's [`Effective`] priority, in the
+    /// order the dispatcher starts them (`docs/design/order.md`, section
+    /// 3): effective priority, then among `urgent` tickets the time
+    /// `urgent` was set, earliest first, then id.
+    pub fn ready_ordered(&self) -> Result<Vec<(Ticket, Effective)>, StoreError> {
+        let effective = self.effective_priorities()?;
+        let mut ready: Vec<(Ticket, Effective)> = self
+            .ready_by_id()?
+            .into_iter()
+            .map(|ticket| {
+                let found = effective.get(&ticket.id).copied().unwrap_or(Effective {
+                    level: ticket.priority,
+                    urgent_at: ticket.priority_at,
+                    from: None,
+                });
+                (ticket, found)
+            })
+            .collect();
+        ready.sort_by_key(|(ticket, effective)| (effective.level, effective.urgent_at, ticket.id));
+        Ok(ready)
+    }
+
+    /// The ready list, oldest first.
+    fn ready_by_id(&self) -> Result<Vec<Ticket>, StoreError> {
         let mut statement = self.conn.prepare(
             &format!(
                 "SELECT {COLUMNS} FROM tickets
@@ -586,6 +861,9 @@ impl Store {
         if changed == 0 {
             return Err(StoreError::NoTicket(id));
         }
+        // A ticket that ends parked (a settled round-limit park merges with
+        // no `unparked`) has no park left to take.
+        self.close_park(id, "closed: the ticket closed")?;
         let unblocked = {
             let mut statement = tx.prepare(
                 "SELECT deps.ticket_id FROM deps
@@ -774,6 +1052,136 @@ mod tests {
             Err(StoreError::Closed(_))
         ));
         assert_eq!(store.events(id).unwrap().len(), 1);
+    }
+
+    fn ready_ids(store: &Store) -> Vec<TicketId> {
+        store.ready_list().unwrap().iter().map(|t| t.id).collect()
+    }
+
+    fn urgent(store: &Store, id: TicketId) {
+        store
+            .set_priority(id, Priority::Urgent, "surveyor", Some("checks fail"))
+            .unwrap();
+    }
+
+    #[test]
+    fn an_urgent_ticket_comes_before_older_normal_ones_and_low_after_them() {
+        let (store, _) = store();
+        let low = ticket(&store, "low", &[]).id;
+        let old = ticket(&store, "old", &[]).id;
+        let fix = ticket(&store, "fix", &[]).id;
+        store
+            .set_priority(low, Priority::Low, "flywheel", None)
+            .unwrap();
+        urgent(&store, fix);
+        assert_eq!(ready_ids(&store), vec![fix, old, low]);
+    }
+
+    #[test]
+    fn urgent_tickets_start_in_the_order_they_were_marked_whatever_their_ids() {
+        let (store, clock) = store();
+        let first = ticket(&store, "first", &[]).id;
+        let second = ticket(&store, "second", &[]).id;
+        urgent(&store, second);
+        clock.advance(Duration::from_secs(1));
+        urgent(&store, first);
+        assert_eq!(ready_ids(&store), vec![second, first]);
+
+        // Marking it again keeps its time and replaces the reason only.
+        clock.advance(Duration::from_secs(1));
+        store
+            .set_priority(second, Priority::Urgent, "flywheel", Some("still failing"))
+            .unwrap();
+        assert_eq!(ready_ids(&store), vec![second, first]);
+        let again = store.ticket(second).unwrap();
+        assert_eq!(again.priority_why.as_deref(), Some("still failing"));
+        // Cleared and marked again, a new stretch starts.
+        store
+            .set_priority(second, Priority::Normal, "flywheel", None)
+            .unwrap();
+        assert_eq!(store.ticket(second).unwrap().priority_at, None);
+        urgent(&store, second);
+        assert_eq!(ready_ids(&store), vec![first, second]);
+    }
+
+    #[test]
+    fn a_blocker_of_an_urgent_ticket_reads_urgent_until_the_edge_or_the_ticket_goes() {
+        let (store, clock) = store();
+        let old = ticket(&store, "old", &[]).id;
+        let deeper = ticket(&store, "deeper", &[]).id;
+        let blocker = ticket(&store, "blocker", &[deeper]).id;
+        let target = ticket(&store, "target", &[blocker]).id;
+        urgent(&store, target);
+        // Two edges away, `deeper` inherits too.
+        assert_eq!(ready_ids(&store), vec![deeper, old]);
+        let effective = store.effective_priority(deeper).unwrap();
+        assert_eq!(effective.level, Priority::Urgent);
+        assert_eq!(effective.from, Some(target));
+        assert_eq!(
+            effective.urgent_at,
+            store.ticket(target).unwrap().priority_at
+        );
+
+        // A blocker marked urgent later than what it blocks takes the
+        // earlier time, so it never sorts after the ticket it blocks.
+        let other = ticket(&store, "other", &[]).id;
+        clock.advance(Duration::from_secs(1));
+        urgent(&store, other);
+        clock.advance(Duration::from_secs(1));
+        urgent(&store, deeper);
+        assert_eq!(ready_ids(&store), vec![deeper, other, old]);
+        assert_eq!(store.effective_priority(deeper).unwrap().from, Some(target));
+        store
+            .set_priority(deeper, Priority::Normal, "surveyor", None)
+            .unwrap();
+        store
+            .set_priority(other, Priority::Normal, "surveyor", None)
+            .unwrap();
+
+        // With the edge gone it is normal again and sorts by id; the
+        // blocker, now ready, still blocks the urgent ticket.
+        store.unblock(blocker, deeper).unwrap();
+        let effective = store.effective_priority(deeper).unwrap();
+        assert_eq!((effective.level, effective.from), (Priority::Normal, None));
+        assert_eq!(ready_ids(&store), vec![blocker, old, deeper, other]);
+        store.block(blocker, deeper).unwrap();
+        assert_eq!(ready_ids(&store), vec![deeper, old, other]);
+
+        // Once the urgent ticket closes, its blockers are normal again.
+        store.close_ticket(target).unwrap();
+        assert_eq!(ready_ids(&store), vec![old, deeper, other]);
+        assert_eq!(store.effective_priority(blocker).unwrap().from, None);
+    }
+
+    #[test]
+    fn a_why_is_checked_as_given_not_as_trimmed() {
+        let (store, _) = store();
+        let id = ticket(&store, "t", &[]).id;
+        let long_then_space = format!("{} ", "x".repeat(PRIORITY_WHY_MAX));
+        for why in [long_then_space.as_str(), "reason\n", "reason\n\n", "a\nb"] {
+            assert!(
+                matches!(
+                    store.set_priority(id, Priority::Urgent, "surveyor", Some(why)),
+                    Err(StoreError::Refused { .. })
+                ),
+                "{why:?}"
+            );
+        }
+        let exact = "x".repeat(PRIORITY_WHY_MAX);
+        store
+            .set_priority(id, Priority::Urgent, "surveyor", Some(&exact))
+            .unwrap();
+    }
+
+    #[test]
+    fn a_closed_ticket_takes_a_priority_change() {
+        let (store, _) = store();
+        let id = ticket(&store, "done", &[]).id;
+        store.close_ticket(id).unwrap();
+        store
+            .set_priority(id, Priority::Low, "surveyor", None)
+            .unwrap();
+        assert_eq!(store.ticket(id).unwrap().priority, Priority::Low);
     }
 
     #[test]

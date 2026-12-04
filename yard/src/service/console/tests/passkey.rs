@@ -140,6 +140,20 @@ pub(super) fn request(
     assertion: Option<&str>,
 ) -> String {
     let assertion = assertion.map_or(String::new(), |a| format!("X-Yard-Assertion: {a}\r\n"));
+    send_with(addr, session, method, path, body, &assertion)
+}
+
+/// Send `body` as JSON with `method`, the session cookie when given, and
+/// `extra` header lines, each ending in CRLF.
+pub(super) fn send_with(
+    addr: SocketAddr,
+    session: Option<&str>,
+    method: &str,
+    path: &str,
+    body: &str,
+    extra: &str,
+) -> String {
+    let assertion = extra;
     let cookie = session.map_or(String::new(), |s| {
         format!("Cookie: other=1; yard_session={s}\r\n")
     });
@@ -206,9 +220,18 @@ pub(super) fn sign_in(addr: SocketAddr, authenticator: &mut Authenticator) {
 }
 
 /// A world whose owner has the passkey `phone` on the returned
-/// authenticator, signed in.
+/// authenticator, signed in, with `[console] signed_writes` on.
 pub(super) fn enrolled(name: &str) -> (World, Authenticator) {
-    let world = world_with_passkeys(name);
+    enrolled_with(name, true)
+}
+
+/// As [`enrolled`], with `[console] signed_writes` as given.
+pub(super) fn enrolled_with(name: &str, signed_writes: bool) -> (World, Authenticator) {
+    enrolled_in(world_with_signed_writes(name, signed_writes))
+}
+
+/// `world`, with a passkey enrolled and signed in.
+pub(super) fn enrolled_in(world: World) -> (World, Authenticator) {
     let mut phone = Authenticator::new(7);
     code(&world, "abcde-12345", "phone");
     let answer = enrol(world.addr, &phone, "abcde-12345");
@@ -702,6 +725,29 @@ fn a_revoked_passkey_signs_nothing_and_its_sessions_end() {
     assert_eq!(status(&answer), "409", "{answer}");
 }
 
+/// `GET /api/status` is the `yard status` payload, `parks` included, and
+/// only a signed-in session reads it.
+#[test]
+fn the_status_read_needs_a_session() {
+    let (world, phone) = enrolled("status-read");
+    refused_with(&get(world.addr, "/api/status"), "sign_in", "sign in");
+    let answer = request(
+        world.addr,
+        Some(&phone.session),
+        "GET",
+        "/api/status",
+        "",
+        None,
+    );
+    assert_eq!(status(&answer), "200", "{answer}");
+    let value: Value = serde_json::from_str(body(&answer)).unwrap();
+    assert_eq!(value["parks"], json!([]));
+    assert!(
+        value["parked"].is_array() && value["builds"].is_object(),
+        "{value}"
+    );
+}
+
 #[test]
 fn every_method_but_get_and_head_under_api_needs_a_session() {
     let (world, phone) = enrolled("methods");
@@ -814,6 +860,7 @@ fn console(world: &World) -> Console {
         config: world.config.clone(),
         clock: world.clock.clone(),
         shared: world.shared.clone(),
+        lanes: world.lanes.clone(),
         timeout: Duration::from_secs(5),
     }
 }
@@ -833,6 +880,7 @@ fn a_session_that_ends_after_admission_writes_nothing() {
                 target: path,
                 content_type: Some("application/json"),
                 assertion: assertion.map(String::as_str),
+                challenge: None,
                 session: Some(&phone.session),
                 body: signed_body.as_bytes(),
             })
@@ -873,6 +921,9 @@ fn the_relying_party_needs_a_secure_origin_that_matches_its_id() {
         rp_id: rp_id.map(str::to_string),
         origin: origin.map(str::to_string),
         session_days: 7,
+        idle_close_days: 14,
+        signed_writes: false,
+        triage: "surveyor".to_string(),
     };
     assert!(relying_party(&console(None, None)).unwrap().is_none());
     let no_passkeys = console(None, Some("https://box.example.ts.net"));
@@ -917,4 +968,83 @@ fn the_relying_party_needs_a_secure_origin_that_matches_its_id() {
     };
     let error = relying_party(&never).err().unwrap();
     assert!(error.contains("session_days"), "{error}");
+}
+
+#[test]
+fn system_lists_live_passkeys_newest_first_with_their_kind() {
+    let (world, _phone) = enrolled("system-passkeys");
+    let key = Authenticator::new(9);
+    code(&world, "fghij-67890", "key");
+    let answer = enrol(world.addr, &key, "fghij-67890");
+    assert_eq!(status(&answer), "200", "{answer}");
+    let passkeys = json_body(&get(world.addr, "/api/system"))["passkeys"].clone();
+    let labels: Vec<&str> = passkeys
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p["label"].as_str().unwrap())
+        .collect();
+    assert_eq!(labels, ["key", "phone"]);
+    // The browser reported `internal` among the transports.
+    assert_eq!(passkeys[1]["kind"], "built_in");
+    assert_eq!(passkeys[1]["created_at"], world.store.now().0);
+    assert!(passkeys[1]["last_used_at"].is_i64(), "{passkeys}");
+    assert!(passkeys[0]["last_used_at"].is_null());
+
+    let id = world.store.owner_credentials().unwrap()[1].id;
+    world.store.revoke_owner_credential(id, "admin").unwrap();
+    let passkeys = json_body(&get(world.addr, "/api/system"))["passkeys"].clone();
+    assert_eq!(passkeys.as_array().unwrap().len(), 1);
+    assert_eq!(passkeys[0]["label"], "phone");
+}
+
+#[test]
+fn system_orders_passkeys_by_creation_time_when_the_clock_stepped_back() {
+    let (world, _phone) = enrolled("system-passkeys-clock");
+    let phone_at = world.store.now();
+    world.clock.step(Timestamp(phone_at.0 - 3_600_000));
+    code(&world, "fghij-67890", "older");
+    let answer = enrol(world.addr, &Authenticator::new(9), "fghij-67890");
+    assert_eq!(status(&answer), "200", "{answer}");
+    let passkeys = json_body(&get(world.addr, "/api/system"))["passkeys"].clone();
+    let labels: Vec<&str> = passkeys
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p["label"].as_str().unwrap())
+        .collect();
+    assert_eq!(labels, ["phone", "older"]);
+}
+
+#[test]
+fn a_passkeys_kind_follows_its_stored_transports() {
+    let kind = |transports: &str| {
+        super::super::passkey::kind(&format!(r#"{{"cred":{{"transports":{transports}}}}}"#))
+    };
+    assert_eq!(kind(r#"["internal","hybrid"]"#), "built_in");
+    assert_eq!(kind(r#"["hybrid"]"#), "separate");
+    assert_eq!(kind(r#"["usb","nfc"]"#), "separate");
+    assert_eq!(kind("[]"), "unknown");
+    assert_eq!(kind("null"), "unknown");
+    assert_eq!(super::super::passkey::kind("{}"), "unknown");
+}
+
+#[test]
+fn the_origin_read_needs_no_session_and_names_the_configured_origin() {
+    let world = world_with_passkeys("origin");
+    let answer = get(world.addr, "/auth/origin");
+    assert_eq!(status(&answer), "200", "{answer}");
+    assert_eq!(json_body(&answer), json!({ "origin": origin(world.addr) }));
+    assert_eq!(status(&post(world.addr, "/auth/origin", &json!({}))), "405");
+    let other = send(
+        world.addr,
+        b"GET /auth/origin HTTP/1.1\r\nHost: attacker.example\r\n\r\n",
+    );
+    assert_eq!(status(&other), "421");
+
+    let bare = super::world("origin-unset", std::time::Duration::from_secs(5));
+    assert_eq!(
+        json_body(&get(bare.addr, "/auth/origin")),
+        json!({ "origin": null })
+    );
 }

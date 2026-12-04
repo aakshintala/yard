@@ -142,6 +142,8 @@ fn to_fix(world: &World, id: TicketId, fixes: u32) {
         Event::QuestionsAsked {
             job: JobId(1),
             questions: Vec::new(),
+            description: Default::default(),
+            warning: None,
         },
         Event::Built {
             job: JobId(1),
@@ -343,7 +345,7 @@ fn topic_reads_rebuild_the_fixtures() {
 }
 
 #[test]
-fn a_question_leaves_needs_you_when_the_owner_replies_and_comes_back_when_the_role_does() {
+fn an_open_question_to_the_owner_stays_in_needs_you_through_the_owners_replies() {
     let world = world("topics-owes", Duration::from_secs(5));
     let store = &world.store;
     let asked = store
@@ -366,12 +368,16 @@ fn a_question_leaves_needs_you_when_the_owner_replies_and_comes_back_when_the_ro
             })
             .unwrap();
     };
+    // The owner owes the answer through any number of replies, and the
+    // role owes the owner's reply until it writes.
     reply("owner");
-    assert_eq!(listed(), Vec::<i64>::new());
+    assert_eq!(listed(), [asked]);
     let mine = json_of(&world, "/api/topics");
-    assert_eq!(mine["topics"][0]["owes"], "surveyor");
+    assert_eq!(mine["topics"][0]["owes"], "owner,surveyor");
     reply("surveyor");
     assert_eq!(listed(), [asked]);
+    let mine = json_of(&world, "/api/topics");
+    assert_eq!(mine["topics"][0]["owes"], "owner");
     let summary = &json_of(&world, "/api/needs-you")["topics"][0];
     assert_eq!(
         (&summary["replies"], &summary["last"], &summary["label"]),
@@ -449,6 +455,49 @@ fn the_archive_pages_through_45_closed_topics_newest_closed_first() {
         let answer = get(world.addr, &format!("/api/topics?{query}"));
         assert_eq!(status(&answer), "400", "{query}");
     }
+}
+
+#[test]
+fn the_role_filter_matches_any_member_of_a_topic_with_several_roles() {
+    let world = world("topics-role-filter", Duration::from_secs(5));
+    let store = &world.store;
+    let root = store
+        .new_post(&post("owner", "surveyor", PostKind::Note, "Both."))
+        .unwrap()
+        .id;
+    let reply = NewPost {
+        kind: PostKind::Reply,
+        reply_to: Some(root),
+        addressee: None,
+        ..post("owner", "surveyor", PostKind::Reply, "Add flywheel.")
+    };
+    store
+        .new_post_tagged(&reply, &["flywheel".to_string()], &[])
+        .unwrap();
+    let filtered =
+        |role: &str| ids(&json_of(&world, &format!("/api/topics?role={role}"))["topics"]);
+    assert_eq!(filtered("surveyor"), [root]);
+    assert_eq!(filtered("flywheel"), [root]);
+    assert!(filtered("switchyard").is_empty());
+}
+
+#[test]
+fn the_role_filter_keeps_an_all_topic_for_the_roles_copied_in() {
+    let world = world("topics-role-filter-all", Duration::from_secs(5));
+    let root = world
+        .store
+        .new_post_tagged(
+            &post("owner", "all", PostKind::Note, "Everyone."),
+            &[],
+            &["surveyor".to_string(), "flywheel".to_string()],
+        )
+        .unwrap()
+        .id;
+    let filtered =
+        |role: &str| ids(&json_of(&world, &format!("/api/topics?role={role}"))["topics"]);
+    assert_eq!(filtered("surveyor"), [root]);
+    assert_eq!(filtered("flywheel"), [root]);
+    assert!(filtered("switchyard").is_empty());
 }
 
 #[test]

@@ -30,10 +30,11 @@ use crate::types::{CommitSha, ReviewId, TicketId, Tier};
 const FAKE_DELEGATE: &str = r#"#!/bin/sh
 dir=$(dirname "$0")
 case "$1" in
-run)
+run|resume)
     n=$(cat "$dir/count" 2>/dev/null || echo 0)
     n=$((n + 1))
     echo "$n" > "$dir/count"
+    echo "$1" > "$dir/run-$n.cmd"
     shift
     echo "$@" > "$dir/run-$n.args"
     hold() {
@@ -89,19 +90,20 @@ impl Setup {
             model: name.to_string(),
             effort: effort.map(str::to_string),
             family: name.to_string(),
+            provider: format!("model:{name}"),
         };
         let models = HashMap::from([
             (
                 (JobKind::Build, Tier::Normal),
-                model("example/builder", None),
+                vec![model("example/builder", None)],
             ),
             (
                 (JobKind::Review, Tier::Normal),
-                model("example/reviewer", Some("medium")),
+                vec![model("example/reviewer", Some("medium"))],
             ),
             (
                 (JobKind::Verify, Tier::Normal),
-                model("example/reviewer", Some("medium")),
+                vec![model("example/reviewer", Some("medium"))],
             ),
         ]);
         // The fake first, then the real `PATH` for the check's own commands.
@@ -227,9 +229,11 @@ impl Setup {
             brief: "Add the widget\n\nIt should hold three items.".to_string(),
             findings: vec![finding],
             authors: vec!["example/builder".to_string()],
+            builder: None,
             tier: Tier::Normal,
             repair: None,
             conflict: None,
+            merge_review: None,
         }
     }
 }
@@ -253,17 +257,175 @@ fn yard_binary() -> PathBuf {
     yard
 }
 
-/// Wait for `path` to appear, failing the test after a deadline.
+/// A watch on a directory, taken before the caller looks, so an entry made
+/// after it is never missed. `wait` blocks in the kernel, with no sleeping.
+struct DirWatch {
+    dir: PathBuf,
+    queue: std::os::fd::OwnedFd,
+    #[cfg(not(target_os = "linux"))]
+    _dir: fs::File,
+}
+
+#[cfg(target_os = "linux")]
+impl DirWatch {
+    fn new(dir: &Path) -> DirWatch {
+        use std::ffi::CString;
+        use std::os::fd::{FromRawFd, OwnedFd};
+        use std::os::unix::ffi::OsStrExt;
+
+        // SAFETY: inotify_init1 takes a flag and returns a new fd we own.
+        let fd = unsafe { libc::inotify_init1(libc::IN_CLOEXEC) };
+        assert!(fd >= 0, "{}", std::io::Error::last_os_error());
+        // SAFETY: `fd` is new and owned by nothing else.
+        let queue = unsafe { OwnedFd::from_raw_fd(fd) };
+        let path = CString::new(dir.as_os_str().as_bytes()).unwrap();
+        let mask = libc::IN_CREATE | libc::IN_MOVED_TO | libc::IN_CLOSE_WRITE;
+        // SAFETY: `fd` is an inotify fd and `path` a valid C string.
+        let watch = unsafe { libc::inotify_add_watch(fd, path.as_ptr(), mask) };
+        assert!(watch >= 0, "{}", std::io::Error::last_os_error());
+        DirWatch {
+            dir: dir.to_path_buf(),
+            queue,
+        }
+    }
+
+    /// `true` once something happened in the directory since the watch was
+    /// taken, `false` at the timeout.
+    fn wait(&self, timeout: Duration) -> bool {
+        use std::os::fd::AsRawFd;
+
+        let mut poll = libc::pollfd {
+            fd: self.queue.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        let millis = libc::c_int::try_from(timeout.as_millis()).unwrap_or(libc::c_int::MAX);
+        // SAFETY: `poll` is one valid pollfd.
+        let ready = unsafe { libc::poll(&mut poll, 1, millis) };
+        if ready > 0 {
+            // Drain the queue so the next wait sees only newer events.
+            let mut buffer = [0u8; 4096];
+            // SAFETY: the buffer is valid for its length; the fd is ours.
+            let drained = unsafe { libc::read(poll.fd, buffer.as_mut_ptr().cast(), buffer.len()) };
+            assert!(drained > 0, "{}", std::io::Error::last_os_error());
+        }
+        ready > 0
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+impl DirWatch {
+    fn new(dir: &Path) -> DirWatch {
+        use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+
+        // SAFETY: kqueue takes no arguments and returns a new fd we own.
+        let fd = unsafe { libc::kqueue() };
+        assert!(fd >= 0, "{}", std::io::Error::last_os_error());
+        // SAFETY: `fd` is new and owned by nothing else.
+        let queue = unsafe { OwnedFd::from_raw_fd(fd) };
+        let handle = fs::File::open(dir).unwrap();
+        // SAFETY: kevent is plain data, valid zeroed.
+        let mut change: libc::kevent = unsafe { std::mem::zeroed() };
+        change.ident = handle.as_raw_fd() as libc::uintptr_t;
+        change.filter = libc::EVFILT_VNODE;
+        change.flags = libc::EV_ADD | libc::EV_CLEAR;
+        change.fflags = libc::NOTE_WRITE;
+        let none = libc::timespec {
+            tv_sec: 0,
+            tv_nsec: 0,
+        };
+        // SAFETY: one valid change, no event wanted; the queue is ours.
+        let ready = unsafe { libc::kevent(fd, &change, 1, std::ptr::null_mut(), 0, &none) };
+        assert!(ready >= 0, "{}", std::io::Error::last_os_error());
+        DirWatch {
+            dir: dir.to_path_buf(),
+            queue,
+            _dir: handle,
+        }
+    }
+
+    /// `true` once something happened in the directory since the watch was
+    /// taken, `false` at the timeout.
+    fn wait(&self, timeout: Duration) -> bool {
+        use std::os::fd::AsRawFd;
+
+        let limit = libc::timespec {
+            tv_sec: libc::time_t::try_from(timeout.as_secs()).unwrap_or(libc::time_t::MAX),
+            tv_nsec: libc::c_long::from(timeout.subsec_nanos() as i32),
+        };
+        // SAFETY: kevent is plain data, valid zeroed.
+        let mut event: libc::kevent = unsafe { std::mem::zeroed() };
+        // SAFETY: room for one event, valid; the queue is ours.
+        let ready = unsafe {
+            libc::kevent(
+                self.queue.as_raw_fd(),
+                std::ptr::null(),
+                0,
+                &mut event,
+                1,
+                &limit,
+            )
+        };
+        assert!(ready >= 0, "{}", std::io::Error::last_os_error());
+        ready > 0
+    }
+}
+
+/// The closest directory that exists above `path`.
+fn nearest_dir(path: &Path) -> PathBuf {
+    path.ancestors()
+        .skip(1)
+        .find(|dir| dir.is_dir())
+        .unwrap_or(Path::new("/"))
+        .to_path_buf()
+}
+
+/// Wait for `path` to appear, failing the test after a deadline. It blocks
+/// on a watch of the nearest directory above it, taken before each look.
 fn wait_for_file(path: &Path) {
     let deadline = Instant::now() + Duration::from_secs(20);
-    while !path.exists() {
-        assert!(
-            Instant::now() < deadline,
-            "{} never appeared",
-            path.display()
-        );
-        thread::sleep(Duration::from_millis(5));
+    loop {
+        let watch = DirWatch::new(&nearest_dir(path));
+        if path.exists() {
+            return;
+        }
+        // A directory made since the watch was taken needs a watch of its own.
+        if nearest_dir(path) != watch.dir {
+            continue;
+        }
+        let left = deadline.saturating_duration_since(Instant::now());
+        assert!(!left.is_zero(), "{} never appeared", path.display());
+        watch.wait(left);
     }
+}
+
+/// An entry made after the watch is taken wakes it; with none, it times out.
+#[test]
+fn a_dir_watch_wakes_for_an_entry_made_after_it_was_taken() {
+    let setup = Setup::new("dir-watch");
+    let watch = DirWatch::new(&setup.root);
+    assert!(!watch.wait(Duration::from_millis(20)));
+
+    fs::write(setup.root.join("made"), "").unwrap();
+
+    assert!(watch.wait(MINUTE));
+}
+
+/// A file in a directory that does not exist yet is waited for too.
+#[test]
+fn wait_for_file_finds_a_file_in_a_directory_made_later() {
+    let setup = Setup::new("wait-nested");
+    let path = setup.root.join("later/deeper/file");
+    let made = path.clone();
+    let (ready, go) = mpsc::channel::<()>();
+    let maker = thread::spawn(move || {
+        go.recv().unwrap();
+        fs::create_dir_all(made.parent().unwrap()).unwrap();
+        fs::write(&made, "").unwrap();
+    });
+    ready.send(()).unwrap();
+    wait_for_file(&path);
+    maker.join().unwrap();
 }
 
 const MINUTE: Duration = Duration::from_secs(60);
@@ -406,8 +568,13 @@ fn a_review_whose_output_does_not_parse_fails_with_the_raw_text_kept() {
             runner.wait_for(&job, MINUTE).unwrap(),
             Some(JobState::Failed)
         );
+        // Done with no block that parses: the conductor's `no_block` retry.
         let result = runner.result(&job).unwrap();
-        assert_eq!(result.output, JobOutput::None);
+        assert!(
+            matches!(result.output, JobOutput::NoBlock { .. }),
+            "{:?}",
+            result.output
+        );
         assert_eq!(fs::read_to_string(&result.log).unwrap(), text);
     }
 }
@@ -570,7 +737,11 @@ fn the_record_fields_read_are_these_and_the_documented_record_has_them() {
             "/status",
             "/result/text",
             "/result/usage/inputTokens",
-            "/result/usage/outputTokens"
+            "/result/usage/outputTokens",
+            "/result/usage/cacheReadTokens",
+            "/result/usage/cacheWriteTokens",
+            "/result/costUsd",
+            "/result/costEstimated"
         ]
     );
     let documented = r#"{"status":"DONE","result":{"status":"DONE","text":"Renamed the helper in 4 files.\n\nSTATUS: DONE","sessionId":"7c1e0a52-3b9f-4e0c-9a55-0d6f1b2c8e41","backend":"cursor","model":"model-id","usage":{"inputTokens":18234,"outputTokens":1207,"cacheReadTokens":9100,"cacheWriteTokens":0},"costUsd":0.0148,"costEstimated":true,"durationMs":84213,"jobId":"d2f4a8e6-51c7-4b3a-8f90-6e1a7c3b5d02"},"supervisorPid":48213}"#;
@@ -591,7 +762,35 @@ fn the_record_fields_read_are_these_and_the_documented_record_has_them() {
         runner.wait_for(&job, MINUTE).unwrap(),
         Some(JobState::Succeeded)
     );
-    assert_eq!(runner.result(&job).unwrap().tokens, Some(7));
+    let result = runner.result(&job).unwrap();
+    assert_eq!(result.tokens, Some(7));
+    // A record with only input and output leaves the rest unknown.
+    assert_eq!(
+        result.usage,
+        Usage {
+            input_tokens: Some(3),
+            output_tokens: Some(4),
+            ..Usage::default()
+        }
+    );
+
+    // The documented record gives all six.
+    fs::write(setup.bin("record.json"), documented).unwrap();
+    let job = runner
+        .start("t-3-build-1-2", &setup.spec(JobKind::Build))
+        .unwrap();
+    runner.wait_for(&job, MINUTE).unwrap();
+    assert_eq!(
+        runner.result(&job).unwrap().usage,
+        Usage {
+            input_tokens: Some(18_234),
+            output_tokens: Some(1_207),
+            cache_read_tokens: Some(9_100),
+            cache_write_tokens: Some(0),
+            cost_usd: Some(0.0148),
+            cost_estimated: Some(true),
+        }
+    );
 }
 
 #[test]
@@ -615,15 +814,16 @@ fn each_model_job_kind_has_a_brief_and_the_examples_in_them_parse() {
 }
 
 /// The question pass runs after every claim and usually finds nothing, so its
-/// brief, as `prepare` assembles it, stays short around the ticket: under 200
-/// words for a `task`, which gets the two more checks, and under 120 for a
-/// `bug` or `sweep`.
+/// brief, as `prepare` assembles it, stays short around the ticket: under 360
+/// words for a `task`, which gets the two more checks and the description
+/// check again, and under 220 for a `bug` or `sweep`. The description check
+/// (`docs/design/descriptions.md`, section 3) is about 90 of them.
 #[test]
 fn the_question_brief_is_short() {
     for (kind, limit) in [
-        (TicketKind::Task, 200),
-        (TicketKind::Bug, 120),
-        (TicketKind::Sweep, 120),
+        (TicketKind::Task, 360),
+        (TicketKind::Bug, 220),
+        (TicketKind::Sweep, 220),
     ] {
         let prompt = question_prompt(kind);
         let ticket = "Add the widget\n\nIt should hold three items.";
@@ -700,8 +900,12 @@ fn every_block_kind_reads_a_status_line_with_no_trailing_newline() {
         ),
         (
             JobKind::Questions,
-            "```yard-questions\n{\"questions\": []}\n```",
-            JobOutput::Questions { questions: vec![] },
+            "DESCRIPTION: ok\n```yard-questions\n{\"questions\": []}\n```",
+            JobOutput::Questions {
+                questions: vec![],
+                description: Description::Ok,
+                warning: None,
+            },
         ),
         (
             JobKind::Verify,
@@ -717,6 +921,74 @@ fn every_block_kind_reads_a_status_line_with_no_trailing_newline() {
         let text = format!("Read it.\n\n{block}\nSTATUS: DONE");
         assert_eq!(parse_output(kind, &text, &sent), Some(output), "{kind}");
     }
+}
+
+/// A question pass's `DESCRIPTION:` line, on the line before its block,
+/// reads as one of four tokens. The whitespace around each part is trimmed,
+/// so `problem, after` reads as `problem,after`. A missing line or any other
+/// token reads as `ok` with a warning, and the job still parses.
+#[test]
+fn the_description_line_reads_four_tokens_and_anything_else_is_ok_with_a_warning() {
+    let block = "```yard-questions\n{\"questions\": []}\n```\nSTATUS: DONE";
+    let read = |line: &str| {
+        let text = format!("Read the ticket.\n\n{line}{block}");
+        match parse_output(JobKind::Questions, &text, &[]) {
+            Some(JobOutput::Questions {
+                description,
+                warning,
+                ..
+            }) => (description, warning),
+            other => panic!("{line:?}: {other:?}"),
+        }
+    };
+    for (line, expected) in [
+        ("DESCRIPTION: ok\n", Description::Ok),
+        ("DESCRIPTION: problem\n", Description::Problem),
+        ("DESCRIPTION: after\n", Description::After),
+        ("DESCRIPTION: problem,after\n", Description::Both),
+        // Trimmed around each token.
+        ("DESCRIPTION:  problem, after \n", Description::Both),
+    ] {
+        assert_eq!(read(line), (expected, None), "{line:?}");
+    }
+    for line in [
+        "",
+        "DESCRIPTION: fine\n",
+        "DESCRIPTION: after,problem\n",
+        "DESCRIPTION: problem\nSomething else.\n",
+        // Not on the line just before the block.
+        "DESCRIPTION: problem\n\n",
+        "DESCRIPTION: problem\n\n\n",
+    ] {
+        let (description, warning) = read(line);
+        assert_eq!(description, Description::Ok, "{line:?}");
+        let warning = warning.unwrap_or_else(|| panic!("{line:?}: no warning"));
+        assert!(warning.contains("DESCRIPTION:"), "{warning}");
+    }
+}
+
+/// Both question briefs carry the description check of
+/// `docs/design/descriptions.md` section 3 word for word, and the brief
+/// asks for the `DESCRIPTION:` line before the block.
+#[test]
+fn the_question_briefs_carry_the_description_check_word_for_word() {
+    let doc = Path::new(env!("CARGO_MANIFEST_DIR")).join("docs/design/descriptions.md");
+    let doc = fs::read_to_string(doc).unwrap();
+    let check = doc
+        .lines()
+        .find_map(|line| line.strip_prefix("> Does the ticket say"))
+        .map(|rest| format!("Does the ticket say{rest}"))
+        .unwrap();
+    for name in ["questions.md", TASK_QUESTIONS_BRIEF] {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("briefs")
+            .join(name);
+        let brief = fs::read_to_string(path).unwrap();
+        assert!(brief.contains(&check), "{name}");
+    }
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs/questions.md");
+    let brief = fs::read_to_string(path).unwrap();
+    assert!(brief.contains("DESCRIPTION: ok\n```yard-questions\n"));
 }
 
 /// A verify job may only report the findings it was sent. An id it was not
@@ -782,6 +1054,46 @@ fn the_check_does_not_inherit_the_runners_environment() {
     for name in names {
         assert!(listed.contains(&name) || shell.contains(&name), "{name}");
     }
+}
+
+/// A check runs with a cleared environment, yet git in the lane's worktree
+/// still reaches `yard credential` with the client config.
+#[test]
+fn a_check_reaches_the_credential_helper_with_its_config() {
+    let setup = Setup::new("check-credential");
+    let lane = setup.repo();
+    let config = setup.root.join("yard.toml");
+    let mut git = LiveGit::new(setup.root.join("clones"), setup.root.join("worktrees"));
+    git.credential_config = Some(config.clone());
+    crate::ports::git::Git::worktree(&git, "example/widgets", TicketId(3)).unwrap();
+    // A `yard` that answers only when given a config, as the real one does.
+    let yard = setup.bin("yard");
+    fs::write(
+        &yard,
+        "#!/bin/sh\ncat >/dev/null\n[ \"$1\" = --config ] || { echo 'no config' >&2; exit 2; }\n\
+         echo \"config=$2\" >&2\nprintf 'username=x-access-token\\npassword=tok\\n'\n",
+    )
+    .unwrap();
+    fs::set_permissions(&yard, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let mut live = setup.config();
+    live.check = "printf 'protocol=https\\nhost=github.com\\npath=example/widgets.git\\n\\n' \
+                  | GIT_TERMINAL_PROMPT=0 git credential fill"
+        .to_string();
+    let runner = LiveJobRunner::new(live);
+    let spec = JobSpec {
+        worktree: lane,
+        ..setup.spec(JobKind::Check)
+    };
+    let job = runner.start("t-3-check-1-1", &spec).unwrap();
+    let state = runner.wait(&job).unwrap();
+    let log = fs::read_to_string(runner.result(&job).unwrap().log).unwrap();
+    assert_eq!(state, JobState::Succeeded, "{log}");
+    assert!(log.contains("password=tok"), "{log}");
+    assert!(
+        log.contains(&format!("config={}", config.display())),
+        "{log}"
+    );
 }
 
 /// `delegate watch` exits 1 on a timeout, and that alone does not mean the
@@ -944,6 +1256,23 @@ fn kill_supervisor(setup: &Setup, key: &str) {
 /// Whether the process `pid` runs and is not a zombie.
 fn running(pid: &str) -> bool {
     process_start(pid.trim().parse().unwrap()).is_some()
+}
+
+/// `wait_gone` blocks while the process runs and returns once it ends.
+#[test]
+fn wait_gone_returns_only_once_the_process_has_ended() {
+    let mut child = Command::new("/bin/sh")
+        .args(["-c", "read line"])
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let pid = child.id();
+    assert!(!super::wait_gone(pid, Duration::from_millis(50)).unwrap());
+
+    drop(child.stdin.take());
+    assert!(super::wait_gone(pid, MINUTE).unwrap());
+    child.wait().unwrap();
+    assert!(super::wait_gone(pid, MINUTE).unwrap());
 }
 
 /// A supervisor killed before it recorded an exit leaves a failed job, and
@@ -1390,11 +1719,13 @@ fn a_verify_adds_findings_and_holds_undecided_ones_for_surveyor() {
         verify("```yard-verify\n{\"open\": [7], \"surveyor\": [8]}\n```"),
         None
     );
-    let questions = "```yard-questions\n{\"questions\": [\"Which flag?\"]}\n```\nSTATUS: DONE";
+    let questions = "DESCRIPTION: problem\n```yard-questions\n{\"questions\": [\"Which flag?\"]}\n```\nSTATUS: DONE";
     assert_eq!(
         parse_output(JobKind::Questions, questions, &[]),
         Some(JobOutput::Questions {
             questions: vec!["Which flag?".to_string()],
+            description: Description::Problem,
+            warning: None,
         })
     );
     let behaviour = "```yard-review\n{\"findings\": []}\n```";
@@ -1404,12 +1735,12 @@ fn a_verify_adds_findings_and_holds_undecided_ones_for_surveyor() {
     );
 }
 
-/// The cross-family check reads the families recorded on the ticket's build
-/// and fix jobs, not the config's build model now: a config changed since the
+/// The family rules read the families recorded on the ticket's build and
+/// fix jobs, not the config's build list now: a config changed since the
 /// build neither blocks a review on another family nor lets one through on
 /// the family that wrote the change.
 #[test]
-fn the_cross_family_check_is_against_the_recorded_authors() {
+fn the_family_rules_are_against_the_recorded_authors() {
     let setup = Setup::new("authors");
     let mut config = setup.config();
     let reviewer = config.models[&(JobKind::Review, Tier::Normal)].clone();
@@ -1417,20 +1748,20 @@ fn the_cross_family_check_is_against_the_recorded_authors() {
         .models
         .insert((JobKind::Build, Tier::Normal), reviewer.clone());
     let runner = LiveJobRunner::new(config);
-    let recorded = ["example/builder".to_string()];
-    assert!(
-        runner
-            .cross_family(JobKind::Review, Tier::Normal, &recorded)
-            .is_ok()
-    );
+    let mut spec = setup.spec(JobKind::Review);
+    spec.authors = vec!["example/builder".to_string()];
+    let pick = JobRunner::pick(&runner, &spec).unwrap();
+    assert_eq!(pick.chosen.unwrap().model, "example/reviewer:medium");
 
     let runner = LiveJobRunner::new(setup.config());
-    let wrote = [reviewer.family.clone()];
-    let error = runner
-        .cross_family(JobKind::Verify, Tier::Normal, &wrote)
-        .unwrap_err();
+    let mut spec = setup.spec(JobKind::Verify);
+    spec.authors = vec![reviewer[0].family.clone()];
+    let error = runner.prepare(&spec).unwrap_err();
     assert!(
-        error.to_string().contains("another model family"),
+        error.to_string().contains(
+            "no entry of the verify list at tier normal is usable: \
+             example/reviewer:medium (family example/reviewer wrote the change)"
+        ),
         "{error}"
     );
 
@@ -1441,12 +1772,90 @@ fn the_cross_family_check_is_against_the_recorded_authors() {
         .models
         .insert((JobKind::Verify, Tier::Deep), builder.clone());
     let runner = LiveJobRunner::new(config);
-    let error = runner
-        .cross_family(JobKind::Verify, Tier::Deep, &[builder.family])
-        .unwrap_err();
-    assert!(
-        error.to_string().contains("another model family"),
-        "{error}"
+    let mut spec = setup.spec(JobKind::Verify);
+    (spec.tier, spec.authors) = (Tier::Deep, vec![builder[0].family.clone()]);
+    let pick = JobRunner::pick(&runner, &spec).unwrap();
+    assert_eq!(pick.chosen, None);
+}
+
+/// An entry of `family` named `model`.
+fn entry(model: &str, family: &str) -> Model {
+    Model {
+        model: model.to_string(),
+        effort: None,
+        family: family.to_string(),
+        provider: format!("p-{family}"),
+    }
+}
+
+/// A review skips an entry of the build's family and takes the next; the
+/// pick names what it passed over and why.
+#[test]
+fn a_review_skips_an_entry_of_the_builds_family_and_takes_the_next() {
+    let setup = Setup::new("pick-review");
+    let mut config = setup.config();
+    let list = vec![entry("a-1", "a"), entry("b-1", "b"), entry("c-1", "c")];
+    config.models.insert((JobKind::Review, Tier::Normal), list);
+    let runner = LiveJobRunner::new(config);
+    let mut spec = setup.spec(JobKind::Review);
+    spec.authors = vec!["a".to_string()];
+    let pick = JobRunner::pick(&runner, &spec).unwrap();
+    let chosen = pick.chosen.unwrap();
+    assert_eq!(
+        (chosen.model.as_str(), chosen.provider.as_str()),
+        ("b-1", "p-b")
+    );
+    assert_eq!(
+        pick.skipped,
+        [("a-1".to_string(), "family a wrote the change".to_string())]
+    );
+    assert_eq!(runner.prepare(&spec).unwrap().model.as_deref(), Some("b-1"));
+    // With no author recorded the first entry is taken.
+    spec.authors.clear();
+    assert_eq!(
+        JobRunner::pick(&runner, &spec)
+            .unwrap()
+            .chosen
+            .unwrap()
+            .model,
+        "a-1"
+    );
+}
+
+/// A fix takes the build's family when it is second on the list, and the
+/// first entry when the list has none of it.
+#[test]
+fn a_fix_takes_the_builds_family_when_it_is_second_on_the_list() {
+    let setup = Setup::new("pick-fix");
+    let mut config = setup.config();
+    let list = vec![entry("b-1", "b"), entry("a-1", "a")];
+    config.models.insert((JobKind::Fix, Tier::Normal), list);
+    let runner = LiveJobRunner::new(config);
+    let mut spec = setup.spec(JobKind::Fix);
+    spec.builder = Some("a".to_string());
+    let pick = JobRunner::pick(&runner, &spec).unwrap();
+    assert_eq!(pick.chosen.unwrap().model, "a-1");
+    assert_eq!(
+        pick.skipped,
+        [("b-1".to_string(), "not the build's family a".to_string())]
+    );
+    spec.builder = Some("z".to_string());
+    assert_eq!(
+        JobRunner::pick(&runner, &spec)
+            .unwrap()
+            .chosen
+            .unwrap()
+            .model,
+        "b-1"
+    );
+    spec.builder = None;
+    assert_eq!(
+        JobRunner::pick(&runner, &spec)
+            .unwrap()
+            .chosen
+            .unwrap()
+            .model,
+        "b-1"
     );
 }
 
@@ -1488,10 +1897,7 @@ fn a_review_on_the_builder_family_does_not_start() {
     let error = runner
         .start("t-3-behaviour-1-1", &setup.spec(JobKind::Behaviour))
         .unwrap_err();
-    assert!(
-        error.to_string().contains("another model family"),
-        "{error}"
-    );
+    assert!(error.to_string().contains("wrote the change"), "{error}");
     assert!(!setup.root.join("state/t-3-behaviour-1-1").exists());
 }
 
@@ -1589,6 +1995,155 @@ fn a_review_that_ends_with_concerns_succeeded() {
             JobState::Failed,
             "{status}"
         );
+    }
+}
+
+/// A questions job that asks ends `NEEDS_CONTEXT`: with one block holding at
+/// least one question it succeeded and its questions are used, so the ticket
+/// parks `questions`. No block, two, or an empty list fail (`job_failed`).
+#[test]
+fn a_questions_job_that_ends_needing_context_with_its_questions_succeeded() {
+    let one = "```yard-questions\n{\"questions\": [\"Refuse or drop?\"]}\n```\n";
+    let setup = Setup::new("questions-context");
+    let mut config = setup.config();
+    let reviewer = config.models[&(JobKind::Review, Tier::Normal)].clone();
+    config
+        .models
+        .insert((JobKind::Questions, Tier::Normal), reviewer);
+    let runner = LiveJobRunner::new(config);
+    setup.record("NEEDS_CONTEXT", one);
+    let key = "t-3-questions-1-1";
+    let job = runner.start(key, &setup.spec(JobKind::Questions)).unwrap();
+    wait_for_file(&setup.root.join(format!("state/{key}/exit")));
+    assert_eq!(
+        runner.wait_for(&job, MINUTE).unwrap(),
+        Some(JobState::Succeeded)
+    );
+    let JobOutput::Questions { questions, .. } = runner.result(&job).unwrap().output else {
+        panic!("expected questions");
+    };
+    assert_eq!(questions, ["Refuse or drop?"]);
+
+    let record = |status: &str, text: &str| serde_json::json!({ "status": status, "result": { "text": format!("{text}\nSTATUS: {status}") } });
+    let empty = "```yard-questions\n{\"questions\": []}\n```\n";
+    let two = format!("{one}{one}");
+    for (status, text, state) in [
+        ("NEEDS_CONTEXT", one, JobState::Succeeded),
+        ("NEEDS_CONTEXT", "I lack context.\n", JobState::Failed),
+        ("NEEDS_CONTEXT", two.as_str(), JobState::Failed),
+        ("NEEDS_CONTEXT", empty, JobState::Failed),
+        ("DONE", empty, JobState::Succeeded),
+        ("BLOCKED", one, JobState::Failed),
+        ("ERROR", one, JobState::Failed),
+    ] {
+        assert_eq!(
+            record_state(JobKind::Questions, Some(&record(status, text)), &[]),
+            state,
+            "{status}: {text}"
+        );
+    }
+    // A failed one gives no output and no `no_block` retry: it parks
+    // `job_failed` at once.
+    assert_eq!(
+        no_block(
+            JobKind::Questions,
+            Some(&record("NEEDS_CONTEXT", "none\n")),
+            &[]
+        ),
+        None
+    );
+    // Every other kind is unchanged: a review that needs context fails.
+    let review = "```yard-review\n{\"findings\": []}\n```\n";
+    assert_eq!(
+        record_state(JobKind::Review, Some(&record("NEEDS_CONTEXT", review)), &[]),
+        JobState::Failed
+    );
+}
+
+/// The conductor over the live runner and a record the harness wrote: a
+/// questions job ending `NEEDS_CONTEXT` with one block holding a question
+/// parks `questions` with that question; with no block, two, or an empty
+/// list it parks `job_failed`. `BLOCKED` parks `job_failed` whatever it holds.
+#[test]
+fn a_questions_job_ending_needing_context_parks_by_what_it_wrote() {
+    use crate::conductor::{Conductor, Config, Outcome, ParkReason, Step};
+    use crate::ports::clock::fake::FakeClock;
+    use crate::ports::git::fake::FakeGit;
+    use crate::ports::github::fake::FakeGitHub;
+    use crate::store::{NewTicket, Store};
+    use crate::types::Timestamp;
+    use std::sync::Arc;
+
+    let one = "```yard-questions\n{\"questions\": [\"Refuse or drop?\"]}\n```\n";
+    let two = format!("{one}{one}");
+    let empty = "```yard-questions\n{\"questions\": []}\n```\n";
+    let cases = [
+        ("NEEDS_CONTEXT", one, Some(ParkReason::Questions)),
+        ("NEEDS_CONTEXT", "I lack context.\n", None),
+        ("NEEDS_CONTEXT", two.as_str(), None),
+        ("NEEDS_CONTEXT", empty, None),
+        ("BLOCKED", one, None),
+    ];
+    for (n, (status, text, parks)) in cases.into_iter().enumerate() {
+        let setup = Setup::new(&format!("questions-park-{n}"));
+        let mut config = setup.config();
+        let reviewer = config.models[&(JobKind::Review, Tier::Normal)].clone();
+        config
+            .models
+            .insert((JobKind::Questions, Tier::Normal), reviewer);
+        let runner = LiveJobRunner::new(config);
+        setup.record(status, text);
+
+        let store = Store::in_memory(Arc::new(FakeClock::new(Timestamp(1_000)))).unwrap();
+        let ticket = store
+            .new_ticket(&NewTicket {
+                github_issue: None,
+                repo: "example/widgets".to_string(),
+                title: "Add the widget".to_string(),
+                body: "It should hold three items.".to_string(),
+                kind: TicketKind::Task,
+                internal: false,
+                blocked_by: Vec::new(),
+                tier: Tier::Normal,
+            })
+            .unwrap()
+            .id;
+        let (github, git) = (FakeGitHub::new(), FakeGit::new());
+        let conductor = Conductor {
+            store: &store,
+            github: &github,
+            jobs: &runner,
+            git: &git,
+            config: Config {
+                holder: "lane-a".to_string(),
+                host: "test-host".to_string(),
+                lease: Duration::from_secs(600),
+                passes: setup.root.join("passes"),
+                deep_paths: Vec::new(),
+                ci_start: Duration::from_secs(900),
+                required_checks: Vec::new(),
+                waits: Default::default(),
+                environment_hints: Vec::new(),
+                merge: Default::default(),
+            },
+        };
+        let Outcome::Park(report) = conductor.run(ticket).unwrap().outcome else {
+            panic!("{status}: {text}: expected a park");
+        };
+        let events = store.events(ticket).unwrap();
+        let record: Vec<&str> = events.iter().map(|event| event.name.as_str()).collect();
+        assert_eq!(report.step, Step::Questions, "{status}: {text}");
+        match parks {
+            Some(reason) => {
+                assert_eq!(report.reason, reason, "{status}: {text}");
+                assert!(report.seen.contains("Refuse or drop?"), "{}", report.seen);
+                assert!(record.contains(&"questions.done"), "{record:?}");
+            }
+            None => {
+                assert_eq!(report.reason, ParkReason::JobFailed, "{status}: {text}");
+                assert!(!record.contains(&"questions.done"), "{record:?}");
+            }
+        }
     }
 }
 
@@ -2059,13 +2614,11 @@ fn a_left_behind_job_dir_is_checked_at_the_tier_it_launches_at() {
         tier: Tier::Deep,
         repair: None,
         conflict: None,
+        merge_review: None,
         ..setup.spec(JobKind::Review)
     };
     let error = runner.start(key, &deep).unwrap_err();
-    assert!(
-        error.to_string().contains("another model family"),
-        "{error}"
-    );
+    assert!(error.to_string().contains("wrote the change"), "{error}");
 }
 
 /// A start that failed before its supervisor locked leaves a job dir. The
@@ -2165,6 +2718,56 @@ fn a_fix_job_sent_a_conflicted_merge_gets_the_merge_brief_with_main_and_the_file
     assert!(prompt.contains("- `src/lib.rs`\n- `README.md`\n"));
     assert!(!prompt.contains("Fix review findings"));
     assert!(!prompt.contains("{{"));
+}
+
+#[test]
+fn the_review_of_a_merge_resolution_gets_the_merge_review_brief_with_its_section() {
+    let setup = Setup::new("review-merge");
+    let section =
+        "This branch (t-3): Widget\n\n- `src/lib.rs`: main moves\n\n```diff\n+{{brief}}\n```";
+    let spec = JobSpec {
+        merge_review: Some(section.to_string()),
+        ..setup.spec(JobKind::Review)
+    };
+    let runner = LiveJobRunner::new(setup.config());
+    runner.start("t-3-review-1-1", &spec).unwrap();
+
+    let prompt = fs::read_to_string(setup.root.join("state/t-3-review-1-1/prompt.md")).unwrap();
+    assert!(
+        prompt.contains("# Review the merge of main into t-3"),
+        "{prompt}"
+    );
+    assert!(prompt.contains("this is how a conflict with the base branch was resolved"));
+    // The section as given: a placeholder quoted in its diff is left alone.
+    assert!(prompt.contains(section), "{prompt}");
+    assert!(prompt.contains("```yard-review"));
+}
+
+/// The format the merge review brief shows must be one the parser takes: a
+/// reviewer who copies it records its finding instead of failing the job.
+#[test]
+fn the_merge_review_brief_example_parses_and_names_the_spec_gap_cause() {
+    let setup = Setup::new("review-merge-format");
+    let brief = fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs/review-merge.md"),
+    )
+    .unwrap();
+    assert!(brief.contains("`spec_gap`") && brief.contains("`UNDECIDED:`"));
+    let example = brief
+        .split("```yard-review\n")
+        .nth(1)
+        .and_then(|rest| rest.split("\n```").next())
+        .unwrap();
+    let runner = setup.runner();
+    setup.record("DONE", &format!("```yard-review\n{example}\n```"));
+    let job = runner
+        .start("t-3-review-1-1", &setup.spec(JobKind::Review))
+        .unwrap();
+    assert_eq!(runner.wait(&job).unwrap(), JobState::Succeeded);
+    let JobOutput::Review { findings } = runner.result(&job).unwrap().output else {
+        panic!("not a review");
+    };
+    assert_eq!(findings.len(), 1);
 }
 
 /// The log a repair brief quotes comes from the store, where a worker's
@@ -2283,12 +2886,11 @@ fn a_model_job_that_ended_within_its_limit_keeps_its_end_however_late_it_is_seen
     wait_for_file(&setup.root.join(format!("state/{key}/exit")));
     // The supervisor saw the job end within its limit and has gone.
     let lock = fs::read_to_string(setup.root.join(format!("state/{key}/lock"))).unwrap();
-    let pid = lock.split_whitespace().next().unwrap().to_string();
-    let until = Instant::now() + MINUTE;
-    while running(&pid) {
-        assert!(Instant::now() < until, "the supervisor did not end");
-        thread::sleep(Duration::from_millis(20));
-    }
+    let pid = lock.split_whitespace().next().unwrap().parse().unwrap();
+    assert!(
+        super::wait_gone(pid, MINUTE).unwrap(),
+        "the supervisor did not end"
+    );
     started_ago(&setup, key, 2 * MINUTE);
 
     assert_eq!(
@@ -2349,6 +2951,115 @@ fn a_model_job_whose_delegate_run_hangs_past_its_timeout_is_killed_and_fails() {
     assert_eq!(fs::read_to_string(exit).unwrap(), "timeout");
     let log = fs::read_to_string(runner.result(&job).unwrap().log).unwrap();
     assert!(log.contains("ran past its timeout of 60 s"), "{log}");
+}
+
+/// H2: the `no_block` retry resumes the first job's `delegate` session with
+/// the short ask, as a new job under its own key. A job with no session to
+/// resume fails the resume before any job dir exists, so the fresh start under
+/// that key runs `delegate run`.
+#[test]
+fn a_resume_runs_delegate_resume_on_the_first_jobs_session() {
+    let setup = Setup::new("resume");
+    let runner = setup.runner();
+    setup.record("DONE", "I read the diff and found nothing.\n");
+    let spec = setup.spec(JobKind::Review);
+
+    let first = runner.start("t-3-review-1-1", &spec).unwrap();
+    wait_for_file(&setup.root.join("state/t-3-review-1-1/exit"));
+    assert!(runner.can_resume(&first));
+
+    let block = "```yard-review\n{\"findings\": []}\n```\n";
+    setup.record("DONE", block);
+    let second = runner
+        .resume("t-3-review-1-2", &first, &spec, "Reply with the block.")
+        .unwrap();
+    assert_eq!(second, JobHandle("t-3-review-1-2".to_string()));
+    wait_for_file(&setup.root.join("state/t-3-review-1-2/exit"));
+    assert_eq!(
+        fs::read_to_string(setup.bin("run-2.cmd")).unwrap(),
+        "resume\n"
+    );
+    let prompt = setup.root.join("state/t-3-review-1-2/prompt.md");
+    let args = fs::read_to_string(setup.bin("run-2.args")).unwrap();
+    assert_eq!(
+        args,
+        format!(
+            "job-1 --model example/reviewer:medium --prompt-file {}\n",
+            prompt.display()
+        )
+    );
+    assert_eq!(fs::read_to_string(prompt).unwrap(), "Reply with the block.");
+    assert_eq!(
+        runner.wait_for(&second, MINUTE).unwrap(),
+        Some(JobState::Succeeded)
+    );
+    assert_eq!(
+        runner.result(&second).unwrap().output,
+        JobOutput::Review {
+            findings: Vec::new()
+        }
+    );
+
+    // A job that never started has no session: the resume fails and leaves no
+    // job dir, so a start under the same key is a fresh `delegate run`.
+    let gone = JobHandle("t-3-review-1-7".to_string());
+    assert!(!runner.can_resume(&gone));
+    assert!(
+        runner
+            .resume("t-3-review-1-8", &gone, &spec, "ask")
+            .is_err()
+    );
+    assert!(!setup.root.join("state/t-3-review-1-8").exists());
+    runner.start("t-3-review-1-8", &spec).unwrap();
+    wait_for_file(&setup.root.join("state/t-3-review-1-8/exit"));
+    assert_eq!(fs::read_to_string(setup.bin("run-3.cmd")).unwrap(), "run\n");
+}
+
+/// H2: a job that ended done with no block, or one that does not parse,
+/// failed only in delivering it, and its result says so. A block that parses
+/// but names a finding not sent, or one twice, or a status other than done,
+/// is an ordinary failure.
+#[test]
+fn a_done_job_with_no_block_fails_with_the_parse_error() {
+    let setup = Setup::new("no-block");
+    let runner = setup.runner();
+    setup.record("DONE", "I read the diff and found nothing.\n");
+
+    let job = runner
+        .start("t-3-review-1-1", &setup.spec(JobKind::Review))
+        .unwrap();
+    wait_for_file(&setup.root.join("state/t-3-review-1-1/exit"));
+    assert_eq!(
+        runner.wait_for(&job, MINUTE).unwrap(),
+        Some(JobState::Failed)
+    );
+    let JobOutput::NoBlock { error } = runner.result(&job).unwrap().output else {
+        panic!("expected no block");
+    };
+    assert!(error.contains("yard-review"), "{error}");
+
+    let record = |status: &str, text: &str| serde_json::json!({ "status": status, "result": { "text": text } });
+    let sent = [FindingId(7)];
+    let malformed = record("DONE", "```yard-review\n{\"findings\": \"one\"}\n```\n");
+    let error = no_block(JobKind::Review, Some(&malformed), &sent).unwrap();
+    assert!(error.contains("does not parse"), "{error}");
+    let lost = serde_json::json!({ "status": "DONE" });
+    assert!(no_block(JobKind::Verify, Some(&lost), &sent).is_some());
+
+    let blocked = record("BLOCKED", "no block");
+    assert_eq!(no_block(JobKind::Review, Some(&blocked), &sent), None);
+    let concerns = record("DONE_WITH_CONCERNS", "no block");
+    assert_eq!(no_block(JobKind::Review, Some(&concerns), &sent), None);
+    let unsent = record("DONE", "```yard-verify\n{\"open\": [9]}\n```\n");
+    assert_eq!(no_block(JobKind::Verify, Some(&unsent), &sent), None);
+    let twice = record("DONE", "```yard-verify\n{\"open\": [7, 7]}\n```\n");
+    assert_eq!(no_block(JobKind::Verify, Some(&twice), &sent), None);
+    assert_eq!(
+        record_state(JobKind::Verify, Some(&twice), &sent),
+        JobState::Failed
+    );
+    let build = record("DONE", "no block");
+    assert_eq!(no_block(JobKind::Build, Some(&build), &sent), None);
 }
 
 /// A reviewer now reports an unsettled behaviour as a `spec_gap` finding with

@@ -8,9 +8,10 @@ use std::cmp::Reverse;
 use serde_json::{Value, json};
 
 use crate::conductor::{Event, Facts, ParkReason, ParkReport, Position, Shape, Step, place};
+use crate::config::Models;
 use crate::dispatcher::{SPEND_STOPPED, STOPS};
 use crate::ports::job_runner::JobKind;
-use crate::store::{EventRow, PostFilter, PostKind, Store, StoreError, Ticket, TicketState};
+use crate::store::{EventRow, PostFilter, PostKind, Spent, Store, StoreError, Ticket, TicketState};
 use crate::types::{TicketId, Timestamp};
 
 /// The events that close a ticket: a merge's after-merge step, or a close
@@ -87,7 +88,7 @@ fn read(
     let group = if ticket.state == TicketState::Closed {
         Some(Group::Done)
     } else if store.is_claimed(ticket.id)? {
-        match rows.last() {
+        match crate::store::last_record(&rows) {
             Some(last) if STOPS.contains(&last.name.as_str()) => Some(Group::Parked),
             _ => Some(Group::Flight),
         }
@@ -144,7 +145,7 @@ pub fn list(store: &Store) -> Result<Value, StoreError> {
 
 /// `GET /api/tickets/{id}`; `None` for a ticket the store does not have. Any
 /// ticket it has is shown, listed or not.
-pub fn one(store: &Store, id: TicketId) -> Result<Option<Value>, StoreError> {
+pub fn one(store: &Store, models: &Models, id: TicketId) -> Result<Option<Value>, StoreError> {
     let ticket = match store.ticket(id) {
         Ok(ticket) => ticket,
         Err(StoreError::NoTicket(_)) => return Ok(None),
@@ -152,7 +153,7 @@ pub fn one(store: &Store, id: TicketId) -> Result<Option<Value>, StoreError> {
     };
     let today = start_of_day(store.now());
     let ready: Vec<TicketId> = store.ready_list()?.iter().map(|t| t.id).collect();
-    detail(store, &read(store, ticket, &ready, today)?).map(Some)
+    detail(store, models, &read(store, ticket, &ready, today)?).map(Some)
 }
 
 fn summary(read: &Read) -> Value {
@@ -167,7 +168,7 @@ fn summary(read: &Read) -> Value {
     })
 }
 
-fn detail(store: &Store, read: &Read) -> Result<Value, StoreError> {
+fn detail(store: &Store, models: &Models, read: &Read) -> Result<Value, StoreError> {
     let ticket = &read.ticket;
     let mut value = summary(read);
     let host = store.runs(ticket.id)?.pop().map(|run| run.host);
@@ -186,6 +187,8 @@ fn detail(store: &Store, read: &Read) -> Result<Value, StoreError> {
         .into_iter()
         .find(|post| post.ticket == Some(ticket.id))
         .map(|post| post.id);
+    // Nothing records that one decision replaces another yet: `replaced_by`
+    // is null until it does.
     let decisions: Vec<Value> = store
         .decisions(ticket.id)?
         .iter()
@@ -196,6 +199,8 @@ fn detail(store: &Store, read: &Read) -> Result<Value, StoreError> {
                 "kind": decision.kind,
                 "decided_by": decision.decided_by,
                 "ratified_by": decision.ratified_by,
+                "at": decision.at.0,
+                "replaced_by": null,
             })
         })
         .collect();
@@ -205,13 +210,17 @@ fn detail(store: &Store, read: &Read) -> Result<Value, StoreError> {
         "pr_url": link("pull", pr),
         "issue": issue,
         "issue_url": link("issues", issue),
-        "review": review(store, read)?,
+        "problem": section(&ticket.body, "problem"),
+        "after": section(&ticket.body, "after this"),
+        "intro": intro(&ticket.body),
+        "review": review(store, models, read)?,
         "note": null,
         "done_when": done_when(&ticket.body),
         "steps": steps(read),
         "park": park(read),
         "question": question,
         "decisions": decisions,
+        "spend": Spent::of(&store.jobs(ticket.id)?),
     });
     if let (Value::Object(value), Value::Object(fields)) = (&mut value, fields) {
         value.extend(fields);
@@ -224,25 +233,84 @@ pub fn repo_name(repo: &str) -> &str {
     repo.rsplit('/').next().unwrap_or(repo)
 }
 
-/// The review tier and the reviewers' families, once a review is recorded.
-fn review(store: &Store, read: &Read) -> Result<Option<String>, StoreError> {
-    if read.facts.reviewed.is_empty() {
-        return Ok(None);
+/// The review, once one is recorded: its tier, its reviewers by display
+/// name, the newest round and the findings open and closed.
+fn review(store: &Store, models: &Models, read: &Read) -> Result<Value, StoreError> {
+    // `facts.reviewed` clears when a new head is adopted, until its review
+    // runs; the record of a review stays.
+    if !store
+        .events(read.ticket.id)?
+        .iter()
+        .any(|row| row.name == "review.done")
+    {
+        return Ok(Value::Null);
     }
-    let mut families: Vec<String> = Vec::new();
+    let mut reviewers: Vec<String> = Vec::new();
     for job in store.jobs(read.ticket.id)? {
-        if matches!(job.kind, JobKind::Review | JobKind::Behaviour)
-            && let Some(family) = job.family
-            && !families.contains(&family)
-        {
-            families.push(family);
+        if !matches!(job.kind, JobKind::Review | JobKind::Behaviour) {
+            continue;
+        }
+        let name = match (&job.model, job.family) {
+            // The entry the job ran from names it; no other entry does.
+            (Some(model), _) => job
+                .tier
+                .and_then(|tier| models.display(job.kind, tier, model))
+                .unwrap_or(model)
+                .to_string(),
+            (None, Some(family)) => family,
+            (None, None) => continue,
+        };
+        if !reviewers.contains(&name) {
+            reviewers.push(name);
         }
     }
-    let tier = read.facts.tier(read.ticket.tier);
-    Ok(Some(match families.is_empty() {
-        true => format!("{tier} review"),
-        false => format!("{tier} review, {}", families.join(", ")),
+    let (tier, words) = match read.facts.tier(read.ticket.tier) {
+        crate::types::Tier::Small => ("small", "quick"),
+        crate::types::Tier::Normal => ("standard", "standard"),
+        crate::types::Tier::Deep => ("deep", "thorough"),
+    };
+    let (open, closed) = store.finding_counts(read.ticket.id)?;
+    Ok(json!({
+        "tier": tier,
+        "tier_words": words,
+        "reviewers": reviewers,
+        // The first review is round 1; each fix round opens the next.
+        "round": read.facts.fixes + 1,
+        "findings_open": open,
+        "findings_closed": closed,
     }))
+}
+
+/// The body's text before its `## Done when` heading, all of it without
+/// one; `None` when that is blank. The page shows it when the body has
+/// neither a Problem nor an After this.
+pub fn intro(body: &str) -> Option<String> {
+    let text: Vec<&str> = body
+        .lines()
+        .take_while(|line| {
+            !line
+                .trim()
+                .strip_prefix("## ")
+                .is_some_and(|title| title.trim().eq_ignore_ascii_case("done when"))
+        })
+        .collect();
+    let text = text.join("\n").trim().to_string();
+    (!text.is_empty()).then_some(text)
+}
+
+/// The text under the body's `## <name>` heading, up to the next heading of
+/// its level or above; `None` when the body has no such heading.
+pub fn section(body: &str, name: &str) -> Option<String> {
+    let mut lines = body.lines();
+    lines.by_ref().find(|line| {
+        line.trim()
+            .strip_prefix("## ")
+            .is_some_and(|title| title.trim().eq_ignore_ascii_case(name))
+    })?;
+    let text: Vec<&str> = lines
+        .take_while(|line| !(line.starts_with("# ") || line.starts_with("## ")))
+        .collect();
+    Some(text.join("\n").trim().to_string())
 }
 
 /// The items of the body's `## Done when` list, checkboxes dropped. The list
@@ -289,7 +357,11 @@ pub fn done_when(body: &str) -> Vec<String> {
 /// The last park or spend stop, when it is the last record.
 fn stop(read: &Read) -> Option<&Event> {
     match read.group {
-        Some(Group::Parked) => read.events.last(),
+        Some(Group::Parked) => read
+            .rows
+            .iter()
+            .rposition(|row| !crate::store::is_annotation(&row.name))
+            .and_then(|at| read.events.get(at)),
         _ => None,
     }
 }
@@ -311,6 +383,7 @@ pub(super) fn park_reason(reason: ParkReason) -> &'static str {
         ParkReason::BranchMissing => "the ticket's branch is gone from the remote",
         ParkReason::MergeRefused => "GitHub kept refusing the merge",
         ParkReason::FindingStuck => "a finding two verifies left open",
+        ParkReason::Stopped => "the owner stopped it",
     }
 }
 
@@ -472,6 +545,12 @@ fn step_text(event: &Event) -> Option<String> {
             )
         }
         Event::MergeRepaired { .. } => "Merge of main repaired".to_string(),
+        Event::MergeResolved { full: None, .. } => {
+            "Merge of main resolved: its resolution is reviewed".to_string()
+        }
+        Event::MergeResolved { full: Some(_), .. } => {
+            "Merge of main resolved: the code and behaviour reviews run again".to_string()
+        }
         Event::MainMergedBeforeRerun { .. } => "CI failed: merged main before a rerun".to_string(),
         Event::FlakeSeen { test, .. } => format!("Flaky test: {test}"),
         Event::FlakeFiled { test, ticket } => format!("Filed {ticket} for flaky {test}"),
@@ -482,6 +561,7 @@ fn step_text(event: &Event) -> Option<String> {
                 crate::store::ReviewKind::Code => "Code review",
                 crate::store::ReviewKind::Behaviour => "Behaviour review",
                 crate::store::ReviewKind::Verify => "Verify",
+                crate::store::ReviewKind::Merge => "Merge resolution review",
             };
             match findings.len() {
                 0 => format!("{what}: approved"),
@@ -501,7 +581,7 @@ fn step_text(event: &Event) -> Option<String> {
         Event::TierRaised { to, .. } => format!("Review tier raised to {to}"),
         Event::Parked(report) => format!("Parked: {}", park_reason(report.reason)),
         Event::RoundsAcknowledged { by } => format!("Rounds acknowledged by {by}"),
-        Event::Unparked { by } => match by.is_empty() {
+        Event::Unparked { by, .. } => match by.is_empty() {
             true => "Unparked".to_string(),
             false => format!("Unparked by {by}"),
         },
@@ -518,6 +598,7 @@ fn step_text(event: &Event) -> Option<String> {
         | Event::IssueClosed { .. }
         | Event::WorktreeRemoved { .. }
         | Event::BranchDeleted { .. }
+        | Event::JobModelPicked { .. }
         | Event::Unknown => return None,
     })
 }
@@ -546,6 +627,24 @@ fn steps(read: &Read) -> Vec<Value> {
     steps
 }
 
+/// What a `spend.stopped` payload says, by the measure the brake used. A stop
+/// recorded before `measure` counted tokens.
+fn spend_seen(payload: &Value) -> String {
+    let cost = |field: &str| payload[field].as_f64().unwrap_or_default();
+    match payload["measure"].as_str() {
+        Some("cost") => format!(
+            "${:.2} spent, {:.0}% of it estimated; the median of merged tickets is ${:.2}",
+            cost("cost_usd"),
+            cost("estimated_share") * 100.0,
+            cost("median_cost_usd"),
+        ),
+        _ => format!(
+            "{} tokens spent; the median of merged tickets is {}",
+            payload["tokens"], payload["median_tokens"]
+        ),
+    }
+}
+
 fn park(read: &Read) -> Value {
     match stop(read) {
         Some(Event::Parked(ParkReport {
@@ -559,10 +658,7 @@ fn park(read: &Read) -> Value {
         Some(Event::Other { payload, .. }) => json!({
             "step": current(read).to_string(),
             "reason": "Stopped by the spend brake",
-            "seen": format!(
-                "{} tokens spent; the median of merged tickets is {}",
-                payload["tokens"], payload["median_tokens"]
-            ),
+            "seen": spend_seen(payload),
             "who": null,
         }),
         _ => Value::Null,
@@ -587,6 +683,24 @@ mod tests {
         assert_eq!(done_when(body), ["a", "b"]);
         assert!(done_when("## Done when\n## Notes\n- not this\n").is_empty());
         assert_eq!(done_when("## Done when\nAll of:\n- a\n"), ["a"]);
+    }
+
+    #[test]
+    fn a_section_is_the_text_under_its_heading() {
+        let body = "Intro.\n\n## Problem\n\nIt breaks.\nOften.\n\n### Detail\nmore\n\n## After this\nFixed.\n";
+        assert_eq!(
+            section(body, "problem").as_deref(),
+            Some("It breaks.\nOften.\n\n### Detail\nmore")
+        );
+        assert_eq!(section(body, "after this").as_deref(), Some("Fixed."));
+        assert_eq!(section(body, "done when"), None);
+        assert_eq!(section("## Problem\n", "problem").as_deref(), Some(""));
+        assert_eq!(
+            intro("Why.\n\n## Done when\n- a\n").as_deref(),
+            Some("Why.")
+        );
+        assert_eq!(intro("## Done when\n- a\n"), None);
+        assert_eq!(intro("Only prose.\n").as_deref(), Some("Only prose."));
     }
 
     #[test]

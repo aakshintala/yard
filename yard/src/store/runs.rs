@@ -2,10 +2,11 @@
 
 use rusqlite::{OptionalExtension, Row, params};
 use serde::Serialize;
+use serde_json::Value;
 
 use super::{Held, Store, StoreError, parsed, text};
-use crate::ports::job_runner::{JobKind, JobState};
-use crate::types::{CommitSha, JobId, RunId, TicketId, Timestamp};
+use crate::ports::job_runner::{JobKind, JobModel, JobState, Usage};
+use crate::types::{CommitSha, JobId, RunId, TicketId, Tier, Timestamp};
 
 /// One conductor invocation on a ticket.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -35,16 +36,108 @@ pub struct Job {
     pub state: Option<JobState>,
     /// Where the job's log or report is.
     pub log: Option<String>,
+    /// Input plus output tokens.
     pub tokens: Option<i64>,
+    /// Every count and the cost the job's record gave; unknown for a job
+    /// recorded before they were kept.
+    pub usage: Usage,
     /// The model the job ran on and its family, recorded when it starts.
     /// Empty for a check.
     pub model: Option<String>,
     pub family: Option<String>,
+    /// The provider the model draws on, recorded with the model.
+    pub provider: Option<String>,
+    /// The ticket tier whose model list the job's model was picked from,
+    /// recorded with the model. Empty for a check, and for a job recorded
+    /// before the tier was kept.
+    pub tier: Option<Tier>,
     /// The commit a check was started on, recorded before it starts. Empty
     /// for other jobs.
     pub commit: Option<CommitSha>,
     pub started_at: Timestamp,
     pub ended_at: Option<Timestamp>,
+}
+
+/// What a ticket's jobs used, as the sum of the values they recorded. A
+/// figure is partial when fewer than `jobs` gave it.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Spent {
+    /// The jobs that ran a model, ended or not: every job but a check. A
+    /// job still running has given nothing yet, so it makes every figure
+    /// partial.
+    pub jobs: usize,
+    pub cost_usd: f64,
+    /// How many of `jobs` gave a cost.
+    pub cost_jobs: usize,
+    /// How much of `cost_usd` is the runner's estimate; a cost whose record
+    /// lacks the flag counts as estimated.
+    pub estimated_usd: f64,
+    /// Input, output, cache read and cache write, in that order.
+    pub tokens: Vec<TokenSum>,
+}
+
+/// One kind of token, summed over the jobs that gave it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct TokenSum {
+    /// `input`, `output`, `cache_read` or `cache_write`.
+    pub kind: &'static str,
+    pub total: u64,
+    pub jobs: usize,
+}
+
+impl Spent {
+    pub fn of(jobs: &[Job]) -> Spent {
+        let ended: Vec<&Usage> = jobs
+            .iter()
+            .filter(|job| job.kind != JobKind::Check)
+            .map(|job| &job.usage)
+            .collect();
+        let sum = |kind, field: fn(&Usage) -> Option<u64>| {
+            let given: Vec<u64> = ended.iter().filter_map(|usage| field(usage)).collect();
+            TokenSum {
+                kind,
+                total: given.iter().fold(0, |sum, n| sum.saturating_add(*n)),
+                jobs: given.len(),
+            }
+        };
+        let costs = ended
+            .iter()
+            .filter_map(|usage| Some((usage.cost_usd?, usage.cost_estimated)));
+        Spent {
+            jobs: ended.len(),
+            cost_usd: costs.clone().fold(0.0, |sum, (cost, _)| sum + cost),
+            cost_jobs: costs.clone().count(),
+            estimated_usd: costs
+                .filter(|(_, estimated)| *estimated != Some(false))
+                .fold(0.0, |sum, (cost, _)| sum + cost),
+            tokens: vec![
+                sum("input", |usage| usage.input_tokens),
+                sum("output", |usage| usage.output_tokens),
+                sum("cache_read", |usage| usage.cache_read_tokens),
+                sum("cache_write", |usage| usage.cache_write_tokens),
+            ],
+        }
+    }
+
+    /// One line: the cost, then the tokens by kind, each marked with the job
+    /// count behind it when some jobs did not give it.
+    pub fn line(&self) -> String {
+        let of = |given: usize| match given == self.jobs {
+            true => String::new(),
+            false => format!(" ({given} of {} jobs)", self.jobs),
+        };
+        let mut line = format!("${:.2}{}", self.cost_usd, of(self.cost_jobs));
+        if self.estimated_usd > 0.0 {
+            line += &format!(", ${:.2} estimated", self.estimated_usd);
+        }
+        line += "; tokens:";
+        for (i, sum) in self.tokens.iter().enumerate() {
+            let kind = sum.kind.replace('_', " ");
+            let comma = if i == 0 { "" } else { "," };
+            line += &format!("{comma} {kind} {}{}", sum.total, of(sum.jobs));
+        }
+        line
+    }
 }
 
 /// How a job ended, held until the write that records its outcome.
@@ -55,10 +148,13 @@ pub(super) struct JobEnd {
     state: JobState,
     log: String,
     tokens: Option<u64>,
+    usage: Usage,
 }
 
 const JOB_COLUMNS: &str = "jobs.id, run_id, kind, key, handle, state, log, tokens,
-                           jobs.started_at, jobs.ended_at, model, family, commit_sha";
+                           jobs.started_at, jobs.ended_at, model, family, commit_sha,
+                           provider, input_tokens, output_tokens, cache_read_tokens,
+                           cache_write_tokens, cost_usd, cost_estimated, jobs.tier";
 
 fn job_from(row: &Row<'_>) -> rusqlite::Result<Job> {
     Ok(Job {
@@ -78,7 +174,32 @@ fn job_from(row: &Row<'_>) -> rusqlite::Result<Job> {
         model: row.get(10)?,
         family: row.get(11)?,
         commit: row.get::<_, Option<String>>(12)?.map(CommitSha),
+        provider: row.get(13)?,
+        usage: Usage {
+            input_tokens: count(row, 14)?,
+            output_tokens: count(row, 15)?,
+            cache_read_tokens: count(row, 16)?,
+            cache_write_tokens: count(row, 17)?,
+            cost_usd: row.get(18)?,
+            cost_estimated: row.get(19)?,
+        },
+        tier: match row.get::<_, Option<String>>(20)? {
+            Some(_) => Some(parsed(row, 20)?),
+            None => None,
+        },
     })
+}
+
+/// A count SQLite holds as a signed integer.
+fn count(row: &Row<'_>, index: usize) -> rusqlite::Result<Option<u64>> {
+    Ok(row
+        .get::<_, Option<i64>>(index)?
+        .map(|count| u64::try_from(count).unwrap_or_default()))
+}
+
+/// A count as SQLite holds it; one past `i64::MAX` is held at the maximum.
+fn stored(count: Option<u64>) -> Option<i64> {
+    count.map(|count| i64::try_from(count).unwrap_or(i64::MAX))
 }
 
 impl Store {
@@ -187,22 +308,53 @@ impl Store {
             state: None,
             log: None,
             tokens: None,
+            usage: Usage::default(),
             model: None,
             family: None,
+            provider: None,
+            tier: None,
             commit: None,
             started_at,
             ended_at: None,
         })
     }
 
-    /// Record the model a job is started on and its family, before the
+    /// Record the entry a job is started on: its model, family and
+    /// provider, and the tier whose list it was picked from, before the
     /// runner is asked to start it.
-    pub fn set_job_model(&self, job: JobId, model: &str, family: &str) -> Result<(), StoreError> {
+    pub fn set_job_model(
+        &self,
+        job: JobId,
+        model: &JobModel,
+        tier: Tier,
+    ) -> Result<(), StoreError> {
         self.conn.execute(
-            "UPDATE jobs SET model = ?2, family = ?3 WHERE id = ?1",
-            params![job.0, model, family],
+            "UPDATE jobs SET model = ?2, family = ?3, provider = ?4, tier = ?5 WHERE id = ?1",
+            params![
+                job.0,
+                model.model,
+                model.family,
+                model.provider,
+                tier.to_string()
+            ],
         )?;
         Ok(())
+    }
+
+    /// The family recorded on the ticket's latest build job: a fix job
+    /// prefers it.
+    pub fn build_family(&self, ticket: TicketId) -> Result<Option<String>, StoreError> {
+        let family = self
+            .conn
+            .query_row(
+                "SELECT family FROM jobs JOIN runs ON runs.id = jobs.run_id
+                 WHERE runs.ticket_id = ?1 AND kind = ?2 AND family IS NOT NULL
+                 ORDER BY jobs.id DESC LIMIT 1",
+                params![ticket.0, text(&JobKind::Build)?],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(family)
     }
 
     /// The families recorded on the ticket's build and fix jobs: the models
@@ -273,7 +425,33 @@ impl Store {
         Ok(jobs)
     }
 
-    /// Record how a job ended.
+    /// Append the event `event` makes for `job` of `ticket` unless the job
+    /// ended before `since`: a job still running, or one that ended at or
+    /// after `since`, gets it. The read and the write are one transaction, so
+    /// no job ends between them. Returns whether it appended.
+    pub fn append_unless_ended_before(
+        &self,
+        ticket: TicketId,
+        job: JobId,
+        since: Timestamp,
+        event: impl FnOnce() -> Result<(String, Value), StoreError>,
+    ) -> Result<bool, StoreError> {
+        let tx = self.transaction()?;
+        let append: bool = self.conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM jobs WHERE id = ?1
+                            AND (state IS NULL OR ended_at >= ?2))",
+            params![job.0, since.0],
+            |row| row.get(0),
+        )?;
+        if append {
+            let (name, payload) = event()?;
+            self.append_event(ticket, &name, &payload)?;
+        }
+        tx.commit()?;
+        Ok(append)
+    }
+
+    /// Record how a job ended, with no usage beyond `tokens` known.
     pub fn finish_job(
         &self,
         job: JobId,
@@ -281,14 +459,35 @@ impl Store {
         log: &str,
         tokens: Option<u64>,
     ) -> Result<(), StoreError> {
+        self.finish_job_using(job, state, log, tokens, &Usage::default())
+    }
+
+    /// Record how a job ended and what it used.
+    pub fn finish_job_using(
+        &self,
+        job: JobId,
+        state: JobState,
+        log: &str,
+        tokens: Option<u64>,
+        usage: &Usage,
+    ) -> Result<(), StoreError> {
         self.conn.execute(
-            "UPDATE jobs SET state = ?2, log = ?3, tokens = ?4, ended_at = ?5 WHERE id = ?1",
+            "UPDATE jobs SET state = ?2, log = ?3, tokens = ?4, ended_at = ?5,
+                 input_tokens = ?6, output_tokens = ?7, cache_read_tokens = ?8,
+                 cache_write_tokens = ?9, cost_usd = ?10, cost_estimated = ?11
+             WHERE id = ?1",
             params![
                 job.0,
                 text(&state)?,
                 log,
-                tokens.map(|tokens| i64::try_from(tokens).unwrap_or(i64::MAX)),
-                self.now().0
+                stored(tokens),
+                self.now().0,
+                stored(usage.input_tokens),
+                stored(usage.output_tokens),
+                stored(usage.cache_read_tokens),
+                stored(usage.cache_write_tokens),
+                usage.cost_usd,
+                usage.cost_estimated,
             ],
         )?;
         Ok(())
@@ -306,7 +505,7 @@ impl Store {
         job: JobId,
         state: JobState,
         log: &str,
-        tokens: Option<u64>,
+        (tokens, usage): (Option<u64>, Usage),
     ) {
         let log = log.to_string();
         let end = JobEnd {
@@ -315,6 +514,7 @@ impl Store {
             state,
             log,
             tokens,
+            usage,
         };
         self.ending.replace(Some(end));
     }
@@ -332,7 +532,7 @@ impl Store {
         let Some(end) = ending.as_ref().filter(|end| end.ticket == ticket) else {
             return Ok(false);
         };
-        self.finish_job(end.job, end.state, &end.log, end.tokens)?;
+        self.finish_job_using(end.job, end.state, &end.log, end.tokens, &end.usage)?;
         Ok(true)
     }
 
@@ -342,11 +542,11 @@ impl Store {
         &self,
         held: Held<'_>,
         job: JobId,
-        (state, log, tokens): (JobState, &str, Option<u64>),
+        (state, log, tokens, usage): (JobState, &str, Option<u64>, &Usage),
         (name, payload): (&str, &serde_json::Value),
     ) -> Result<(), StoreError> {
         self.while_held(held, || {
-            self.finish_job(job, state, log, tokens)?;
+            self.finish_job_using(job, state, log, tokens, usage)?;
             self.append_event(held.ticket, name, payload)?;
             Ok(())
         })
@@ -371,6 +571,57 @@ mod tests {
 
     use super::*;
     use crate::store::testing::{store, ticket};
+
+    /// `yard job stop`'s lookup and write: no other connection can end a
+    /// job between reading it unfinished and appending its event.
+    #[test]
+    fn a_jobs_lookup_and_its_event_are_one_transaction() {
+        use std::sync::Arc;
+
+        use crate::ports::clock::SystemClock;
+
+        let path = std::env::temp_dir().join(format!("yard-runs-stop-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let store = Store::open(&path, Arc::new(SystemClock)).unwrap();
+        let id = ticket(&store, "work", &[]).id;
+        let run = store.start_run(id, "test-host").unwrap();
+        let job = store.new_job(run, id, JobKind::Build).unwrap();
+        let conductor = rusqlite::Connection::open(&path).unwrap();
+        conductor.busy_timeout(Duration::ZERO).unwrap();
+        let end = || {
+            conductor.execute(
+                "UPDATE jobs SET state = 'succeeded' WHERE id = ?1",
+                [job.id.0],
+            )
+        };
+
+        let appended = store
+            .append_unless_ended_before(id, job.id, store.now(), || {
+                assert!(end().is_err(), "the job ended between lookup and write");
+                Ok(("job.stopped".to_string(), serde_json::json!({})))
+            })
+            .unwrap();
+        assert!(appended);
+        assert_eq!(
+            store.events(id).unwrap().last().unwrap().name,
+            "job.stopped"
+        );
+
+        // A job that ended before `since` gets no event.
+        end().unwrap();
+        let events = store.events(id).unwrap().len();
+        let appended = store
+            .append_unless_ended_before(id, job.id, Timestamp(i64::MAX), || {
+                panic!("no event for a job that ended before the stop")
+            })
+            .unwrap();
+        assert!(!appended);
+        assert_eq!(store.events(id).unwrap().len(), events);
+        drop((store, conductor));
+        for suffix in ["", "-wal", "-shm"] {
+            let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
+        }
+    }
 
     #[test]
     fn a_job_is_reserved_only_under_a_live_claim_and_only_once() {
@@ -408,6 +659,98 @@ mod tests {
     }
 
     #[test]
+    fn a_job_keeps_every_count_and_the_cost_its_record_gives() {
+        let (store, _) = store();
+        let id = ticket(&store, "work", &[]).id;
+        let run = store.start_run(id, "test-host").unwrap();
+        let all = Usage {
+            input_tokens: Some(144),
+            output_tokens: Some(51_142),
+            cache_read_tokens: Some(9_050_561),
+            cache_write_tokens: Some(173_988),
+            cost_usd: Some(4.23),
+            cost_estimated: Some(false),
+        };
+        let some = Usage {
+            input_tokens: Some(3),
+            output_tokens: Some(4),
+            ..Usage::default()
+        };
+        for usage in [all, some] {
+            let job = store.new_job(run, id, JobKind::Build).unwrap().id;
+            let tokens = Some(usage.input_tokens.unwrap() + usage.output_tokens.unwrap());
+            store
+                .finish_job_using(job, JobState::Succeeded, "log", tokens, &usage)
+                .unwrap();
+        }
+        let jobs = store.jobs(id).unwrap();
+        assert_eq!(jobs[0].usage, all);
+        assert_eq!(jobs[0].tokens, Some(51_286));
+        // What the record lacked is unknown, not 0.
+        assert_eq!(jobs[1].usage, some);
+        assert_eq!(jobs[1].usage.cache_read_tokens, None);
+        assert_eq!(jobs[1].usage.cost_usd, None);
+        assert_eq!(jobs[1].usage.cost_estimated, None);
+    }
+
+    #[test]
+    fn a_tickets_spend_sums_what_its_jobs_gave_and_counts_the_jobs_behind_it() {
+        let (store, _) = store();
+        let id = ticket(&store, "work", &[]).id;
+        let run = store.start_run(id, "test-host").unwrap();
+        let full = Usage {
+            input_tokens: Some(144),
+            output_tokens: Some(51_142),
+            cache_read_tokens: Some(9_050_561),
+            cache_write_tokens: Some(173_988),
+            cost_usd: Some(4.0),
+            cost_estimated: Some(true),
+        };
+        let bare = Usage {
+            input_tokens: Some(6),
+            output_tokens: Some(8),
+            ..Usage::default()
+        };
+        for usage in [full, bare] {
+            let job = store.new_job(run, id, JobKind::Review).unwrap().id;
+            store
+                .finish_job_using(job, JobState::Succeeded, "log", Some(1), &usage)
+                .unwrap();
+        }
+        // A check is not counted; a job still running is, and gave nothing yet.
+        let check = store.new_job(run, id, JobKind::Check).unwrap().id;
+        store
+            .finish_job(check, JobState::Failed, "log", None)
+            .unwrap();
+        store.new_job(run, id, JobKind::Fix).unwrap();
+
+        let spent = Spent::of(&store.jobs(id).unwrap());
+        assert_eq!(spent.jobs, 3);
+        assert_eq!((spent.cost_usd, spent.cost_jobs), (4.0, 1));
+        assert_eq!(spent.estimated_usd, 4.0);
+        let sums: Vec<_> = spent
+            .tokens
+            .iter()
+            .map(|t| (t.kind, t.total, t.jobs))
+            .collect();
+        assert_eq!(
+            sums,
+            [
+                ("input", 150, 2),
+                ("output", 51_150, 2),
+                ("cache_read", 9_050_561, 1),
+                ("cache_write", 173_988, 1)
+            ]
+        );
+        assert_eq!(
+            spent.line(),
+            "$4.00 (1 of 3 jobs), $4.00 estimated; tokens: input 150 (2 of 3 jobs), \
+             output 51150 (2 of 3 jobs), cache read 9050561 (1 of 3 jobs), \
+             cache write 173988 (1 of 3 jobs)"
+        );
+    }
+
+    #[test]
     fn the_author_families_are_those_recorded_on_build_and_fix_jobs() {
         let (store, _) = store();
         let id = ticket(&store, "work", &[]).id;
@@ -416,7 +759,9 @@ mod tests {
         let elsewhere = store.start_run(other, "test-host").unwrap();
         let record = |run, ticket, kind, family: &str| {
             let job = store.new_job(run, ticket, kind).unwrap().id;
-            store.set_job_model(job, "some/model", family).unwrap();
+            store
+                .set_job_model(job, &JobModel::of("some/model", family), Tier::Normal)
+                .unwrap();
         };
         record(run, id, JobKind::Build, "claude");
         record(run, id, JobKind::Fix, "codex");
@@ -476,7 +821,10 @@ mod tests {
                 state: Some(JobState::Failed),
                 log: Some("logs/job-1.log".to_string()),
                 tokens: Some(1_200),
+                usage: Usage::default(),
                 model: None,
+                provider: None,
+                tier: None,
                 family: None,
                 commit: None,
                 started_at: Timestamp(1_000),

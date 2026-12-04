@@ -1,21 +1,142 @@
 //! What `yardd` reads to schedule passes: the claims a holder has, what a
 //! ticket has spent, and the backup copy.
 
+use std::collections::HashMap;
 use std::path::Path;
 
 use rusqlite::{OptionalExtension, params};
 use serde::Serialize;
 
 use super::{Held, Store, StoreError};
-use crate::ports::job_runner::{JobKind, JobState};
+use crate::ports::job_runner::{JobKind, JobState, Usage};
 use crate::types::{JobId, TicketId, Timestamp};
 
-/// What a ticket has spent so far: tokens over all its jobs, and wall clock
-/// over all its finished conductor passes, in milliseconds.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
+/// What a ticket has spent so far: tokens (input plus output) over all its
+/// jobs, wall clock over all its finished conductor passes, in milliseconds,
+/// and cost.
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize)]
 pub struct Spend {
     pub tokens: i64,
     pub wall_ms: i64,
+    /// The cost of its jobs, estimated or not, in USD. `None` when a model
+    /// job (any but a check), ended or not, has no cost, so the sum would
+    /// leave it out.
+    pub cost_usd: Option<f64>,
+    /// How much of `cost_usd` is the runner's estimate. A cost whose record
+    /// lacks the flag counts as estimated: it is not known to be exact.
+    pub estimated_usd: f64,
+}
+
+/// What a ticket's model jobs cost, as the spend brake counts it
+/// (`docs/design/models.md`, section 3): each job's recorded cost, and a
+/// started job with none at [`JobCostMedians::of`] its step and tier.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct BrakeSpend {
+    /// The tokens the jobs reported, input plus output.
+    pub tokens: i64,
+    /// Recorded and estimated cost, in USD.
+    pub cost_usd: f64,
+    /// The part of `cost_usd` the runner itself estimated. A cost whose
+    /// record lacks the flag counts as estimated: it is not known to be exact.
+    pub runner_estimated_usd: f64,
+    /// The jobs with no cost counted at a median.
+    pub estimated_jobs: i64,
+    /// The jobs with no cost and no median to take, counted as $0.
+    pub zero_jobs: i64,
+}
+
+/// The upper median cost of a repo's jobs that recorded one, by step and the
+/// tier recorded on the job, and by step across tiers.
+#[derive(Debug, Clone, Default)]
+pub struct JobCostMedians {
+    by_tier: HashMap<(String, String), f64>,
+    by_step: HashMap<String, f64>,
+}
+
+impl JobCostMedians {
+    fn from_rows(rows: &[CostRow]) -> Self {
+        let mut by_tier: HashMap<(String, String), Vec<f64>> = HashMap::new();
+        let mut by_step: HashMap<String, Vec<f64>> = HashMap::new();
+        for row in rows {
+            let Some(cost) = row.cost_usd else { continue };
+            by_step.entry(row.kind.clone()).or_default().push(cost);
+            if let Some(tier) = &row.tier {
+                let key = (row.kind.clone(), tier.clone());
+                by_tier.entry(key).or_default().push(cost);
+            }
+        }
+        JobCostMedians {
+            by_tier: by_tier
+                .into_iter()
+                .map(|(k, v)| (k, upper_median(v)))
+                .collect(),
+            by_step: by_step
+                .into_iter()
+                .map(|(k, v)| (k, upper_median(v)))
+                .collect(),
+        }
+    }
+
+    /// What a job of `kind` run under `tier` with no cost counts as: the
+    /// median of its step and tier, else of its step across tiers, else
+    /// `None`, which counts as $0.
+    pub fn of(&self, kind: &str, tier: Option<&str>) -> Option<f64> {
+        tier.and_then(|tier| self.by_tier.get(&(kind.to_string(), tier.to_string())))
+            .or_else(|| self.by_step.get(kind))
+            .copied()
+    }
+}
+
+/// A repo's job cost medians, and what each of its merged tickets spent.
+#[derive(Debug, Clone, Default)]
+pub struct RepoSpends {
+    pub medians: JobCostMedians,
+    pub merged: Vec<BrakeSpend>,
+}
+
+/// One model job as the brake reads it.
+struct CostRow {
+    ticket: i64,
+    kind: String,
+    tier: Option<String>,
+    tokens: Option<i64>,
+    cost_usd: Option<f64>,
+    runner_estimated: bool,
+    started: bool,
+}
+
+fn upper_median(mut values: Vec<f64>) -> f64 {
+    values.sort_unstable_by(f64::total_cmp);
+    values[values.len() / 2]
+}
+
+/// Fold a ticket's rows into what it spent. A job never started (no handle)
+/// spent nothing.
+fn brake_spend<'a>(
+    rows: impl Iterator<Item = &'a CostRow>,
+    medians: &JobCostMedians,
+) -> BrakeSpend {
+    let mut spend = BrakeSpend::default();
+    for row in rows {
+        spend.tokens += row.tokens.unwrap_or(0);
+        match row.cost_usd {
+            Some(cost) => {
+                spend.cost_usd += cost;
+                if row.runner_estimated {
+                    spend.runner_estimated_usd += cost;
+                }
+            }
+            None if row.started => match medians.of(&row.kind, row.tier.as_deref()) {
+                Some(median) => {
+                    spend.cost_usd += median;
+                    spend.estimated_jobs += 1;
+                }
+                None => spend.zero_jobs += 1,
+            },
+            None => {}
+        }
+    }
+    spend
 }
 
 /// A repo's main turning red or green, as `yardd` read it.
@@ -40,7 +161,26 @@ const SPEND: &str = "
     (SELECT COALESCE(SUM(jobs.tokens), 0) FROM jobs
      JOIN runs ON runs.id = jobs.run_id WHERE runs.ticket_id = tickets.id),
     (SELECT COALESCE(SUM(runs.ended_at - runs.started_at), 0) FROM runs
-     WHERE runs.ticket_id = tickets.id AND runs.ended_at IS NOT NULL)";
+     WHERE runs.ticket_id = tickets.id AND runs.ended_at IS NOT NULL),
+    (SELECT COALESCE(SUM(jobs.cost_usd), 0.0) FROM jobs
+     JOIN runs ON runs.id = jobs.run_id WHERE runs.ticket_id = tickets.id),
+    (SELECT COALESCE(SUM(jobs.cost_usd), 0.0) FROM jobs
+     JOIN runs ON runs.id = jobs.run_id
+     WHERE runs.ticket_id = tickets.id AND COALESCE(jobs.cost_estimated, 1) = 1),
+    (SELECT COUNT(*) FROM jobs JOIN runs ON runs.id = jobs.run_id
+     WHERE runs.ticket_id = tickets.id AND jobs.kind != 'check'
+       AND jobs.cost_usd IS NULL
+       AND NOT (jobs.state IS NULL AND jobs.handle IS NULL))";
+
+fn spend_from(row: &rusqlite::Row<'_>) -> rusqlite::Result<Spend> {
+    let uncosted: i64 = row.get(4)?;
+    Ok(Spend {
+        tokens: row.get(0)?,
+        wall_ms: row.get(1)?,
+        cost_usd: (uncosted == 0).then(|| row.get(2)).transpose()?,
+        estimated_usd: row.get(3)?,
+    })
+}
 
 impl Store {
     /// The tickets `holder` has a live claim on, oldest first.
@@ -62,17 +202,121 @@ impl Store {
         let spend = self.conn.query_row(
             &format!("SELECT {SPEND} FROM tickets WHERE id = ?1"),
             [ticket.0],
-            |row| {
-                Ok(Spend {
-                    tokens: row.get(0)?,
-                    wall_ms: row.get(1)?,
-                })
-            },
+            spend_from,
         );
         match spend {
             Err(rusqlite::Error::QueryReturnedNoRows) => Err(StoreError::NoTicket(ticket)),
             other => Ok(other?),
         }
+    }
+
+    /// The model jobs (any but a check) of the tickets `filter` picks, a
+    /// clause on `tickets` with one parameter.
+    fn cost_rows(
+        &self,
+        filter: &str,
+        value: &dyn rusqlite::ToSql,
+    ) -> Result<Vec<CostRow>, StoreError> {
+        let mut statement = self.conn.prepare(&format!(
+            "SELECT tickets.id, jobs.kind, jobs.tier, jobs.tokens, jobs.cost_usd,
+                    COALESCE(jobs.cost_estimated, 1) = 1, jobs.handle IS NOT NULL
+             FROM jobs JOIN runs ON runs.id = jobs.run_id
+             JOIN tickets ON tickets.id = runs.ticket_id
+             WHERE {filter} AND jobs.kind != ?2"
+        ))?;
+        let check = super::text(&JobKind::Check)?;
+        let rows = statement
+            .query_map(params![value, check], |row| {
+                Ok(CostRow {
+                    ticket: row.get(0)?,
+                    kind: row.get(1)?,
+                    tier: row.get(2)?,
+                    tokens: row.get(3)?,
+                    cost_usd: row.get(4)?,
+                    runner_estimated: row.get(5)?,
+                    started: row.get(6)?,
+                })
+            })?
+            .collect::<Result<_, _>>()?;
+        Ok(rows)
+    }
+
+    /// The upper median cost of `repo`'s jobs by step and tier, and what
+    /// each of its merged tickets spent by [`BrakeSpend`].
+    pub fn repo_spends(&self, repo: &str) -> Result<RepoSpends, StoreError> {
+        let rows = self.cost_rows("tickets.repo = ?1", &repo)?;
+        let medians = JobCostMedians::from_rows(&rows);
+        let mut merged = self.conn.prepare(
+            "SELECT id FROM tickets WHERE repo = ?1 AND EXISTS (
+                 SELECT 1 FROM events
+                 WHERE events.ticket_id = tickets.id AND events.name = 'merge.done')",
+        )?;
+        let merged: Vec<i64> = merged
+            .query_map([repo], |row| row.get(0))?
+            .collect::<Result<_, _>>()?;
+        let merged = merged
+            .into_iter()
+            .map(|id| brake_spend(rows.iter().filter(|row| row.ticket == id), &medians))
+            .collect();
+        Ok(RepoSpends { medians, merged })
+    }
+
+    /// What `ticket` spent by [`BrakeSpend`], its jobs with no cost counted
+    /// at `medians`.
+    pub fn brake_spend(
+        &self,
+        ticket: TicketId,
+        medians: &JobCostMedians,
+    ) -> Result<BrakeSpend, StoreError> {
+        let rows = self.cost_rows("tickets.id = ?1", &ticket.0)?;
+        Ok(brake_spend(rows.iter(), medians))
+    }
+
+    /// How many ended jobs that started recorded no cost, by step (job
+    /// kind). The spend brake counts such a job at a median, and as $0 when
+    /// its step has no job with a cost, so this is the blind spot made
+    /// visible. A check is not a model job, and a job never started (no
+    /// handle) is left out.
+    pub fn jobs_without_cost(&self) -> Result<std::collections::BTreeMap<String, i64>, StoreError> {
+        let mut statement = self.conn.prepare(
+            "SELECT jobs.kind, COUNT(*) FROM jobs
+             WHERE jobs.kind != ?1 AND jobs.state IS NOT NULL
+               AND jobs.handle IS NOT NULL AND jobs.cost_usd IS NULL
+             GROUP BY jobs.kind",
+        )?;
+        let check = super::text(&JobKind::Check)?;
+        let counts = statement
+            .query_map([check], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<Result<_, _>>()?;
+        Ok(counts)
+    }
+
+    /// How many started jobs with no cost, ended or running, the brake counts
+    /// as $0, by step: those whose repo has no costed job of their step to
+    /// take a median from. Unlike [`Store::jobs_without_cost`], a job counted
+    /// at a median is left out.
+    pub fn jobs_at_zero(&self) -> Result<std::collections::BTreeMap<String, i64>, StoreError> {
+        let check = super::text(&JobKind::Check)?;
+        let mut statement = self.conn.prepare(
+            "SELECT DISTINCT tickets.repo FROM jobs
+             JOIN runs ON runs.id = jobs.run_id
+             JOIN tickets ON tickets.id = runs.ticket_id
+             WHERE jobs.kind != ?1 AND jobs.handle IS NOT NULL AND jobs.cost_usd IS NULL",
+        )?;
+        let repos: Vec<String> = statement
+            .query_map([check], |row| row.get(0))?
+            .collect::<Result<_, _>>()?;
+        let mut counts = std::collections::BTreeMap::new();
+        for repo in repos {
+            let rows = self.cost_rows("tickets.repo = ?1", &repo)?;
+            let medians = JobCostMedians::from_rows(&rows);
+            for row in rows.iter().filter(|r| r.started && r.cost_usd.is_none()) {
+                if medians.of(&row.kind, row.tier.as_deref()).is_none() {
+                    *counts.entry(row.kind.clone()).or_insert(0) += 1;
+                }
+            }
+        }
+        Ok(counts)
     }
 
     /// What each merged ticket of `repo` spent: every ticket in it whose
@@ -84,12 +328,7 @@ impl Store {
                  WHERE events.ticket_id = tickets.id AND events.name = 'merge.done')"
         ))?;
         let spends = statement
-            .query_map([repo], |row| {
-                Ok(Spend {
-                    tokens: row.get(0)?,
-                    wall_ms: row.get(1)?,
-                })
-            })?
+            .query_map([repo], spend_from)?
             .collect::<Result<_, _>>()?;
         Ok(spends)
     }
@@ -141,18 +380,32 @@ impl Store {
         key: &str,
         log: &str,
     ) -> Result<(), StoreError> {
-        self.while_held(held, || self.end_unstarted(key, log))
+        self.while_held(held, || {
+            self.end_unstarted(key, log, None, &Usage::default())
+        })
     }
 
     /// End the unfinished job under `key` as [`Store::end_unstarted_job`]
     /// does, with no claim to fence it. For yardd only, on a job no pass will
     /// end: at its start, before it serves anything, and on a ticket it has
-    /// just stopped, which no pass runs until a release.
-    pub fn end_job_unfenced(&self, key: &str, log: &str) -> Result<(), StoreError> {
-        self.end_unstarted(key, log)
+    /// just stopped, which no pass runs until a release. `tokens` and `usage`
+    /// are what the job's record gave before it was stopped.
+    pub fn end_job_unfenced(
+        &self,
+        key: &str,
+        log: &str,
+        (tokens, usage): (Option<u64>, Usage),
+    ) -> Result<(), StoreError> {
+        self.end_unstarted(key, log, tokens, &usage)
     }
 
-    fn end_unstarted(&self, key: &str, log: &str) -> Result<(), StoreError> {
+    fn end_unstarted(
+        &self,
+        key: &str,
+        log: &str,
+        tokens: Option<u64>,
+        usage: &Usage,
+    ) -> Result<(), StoreError> {
         let job = self
             .conn
             .query_row(
@@ -162,7 +415,7 @@ impl Store {
             )
             .optional()?;
         if let Some(job) = job {
-            self.finish_job(JobId(job), JobState::Failed, log, None)?;
+            self.finish_job_using(JobId(job), JobState::Failed, log, tokens, usage)?;
         }
         Ok(())
     }
@@ -217,6 +470,7 @@ mod tests {
 
     use super::*;
     use crate::ports::clock::fake::FakeClock;
+    use crate::ports::job_runner::Usage;
     use crate::store::testing::{store, ticket};
     use crate::types::Timestamp;
 
@@ -317,9 +571,12 @@ mod tests {
             .append_event(merged, "merge.done", &json!({"pr": 1, "commit": "m1"}))
             .unwrap();
 
+        // A job with tokens and no cost leaves the cost unknown.
         let want = Spend {
             tokens: 100,
             wall_ms: 3_000,
+            cost_usd: None,
+            estimated_usd: 0.0,
         };
         assert_eq!(store.spend(t).unwrap(), want);
         assert_eq!(store.merged_spends("example/widgets").unwrap(), [want]);
@@ -327,6 +584,65 @@ mod tests {
             store.spend(TicketId(99)),
             Err(StoreError::NoTicket(_))
         ));
+    }
+
+    #[test]
+    fn spend_has_a_cost_once_every_job_with_tokens_has_one() {
+        let (store, _) = store();
+        let t = ticket(&store, "t", &[]).id;
+        let run = store.start_run(t, "h").unwrap();
+        let end = |cost_usd, cost_estimated| {
+            let job = store.new_job(run, t, JobKind::Build).unwrap();
+            let usage = Usage {
+                cost_usd,
+                cost_estimated,
+                ..Usage::default()
+            };
+            store
+                .finish_job_using(job.id, JobState::Succeeded, "log", Some(10), &usage)
+                .unwrap();
+        };
+        end(Some(3.0), Some(false));
+        end(Some(1.0), Some(true));
+        // A check records no tokens and does not stand in the way.
+        store.new_job(run, t, JobKind::Check).unwrap();
+        let spend = store.spend(t).unwrap();
+        assert_eq!(spend.tokens, 20);
+        assert_eq!(spend.cost_usd, Some(4.0));
+        assert_eq!(spend.estimated_usd, 1.0);
+
+        end(None, None);
+        assert_eq!(store.spend(t).unwrap().cost_usd, None);
+    }
+
+    #[test]
+    fn a_cost_with_no_estimated_flag_counts_as_estimated() {
+        let (store, _) = store();
+        let t = ticket(&store, "t", &[]).id;
+        let run = store.start_run(t, "h").unwrap();
+        let job = store.new_job(run, t, JobKind::Build).unwrap();
+        let usage = Usage {
+            cost_usd: Some(4.0),
+            ..Usage::default()
+        };
+        store
+            .finish_job_using(job.id, JobState::Succeeded, "log", None, &usage)
+            .unwrap();
+        let spend = store.spend(t).unwrap();
+        assert_eq!(spend.cost_usd, Some(4.0));
+        assert_eq!(spend.estimated_usd, 4.0);
+    }
+
+    #[test]
+    fn a_model_job_that_ended_with_no_cost_leaves_the_cost_unknown_with_or_without_tokens() {
+        let (store, _) = store();
+        let t = ticket(&store, "t", &[]).id;
+        let run = store.start_run(t, "h").unwrap();
+        let job = store.new_job(run, t, JobKind::Build).unwrap();
+        store
+            .finish_job_using(job.id, JobState::Succeeded, "log", None, &Usage::default())
+            .unwrap();
+        assert_eq!(store.spend(t).unwrap().cost_usd, None);
     }
 
     #[test]

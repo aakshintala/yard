@@ -4,7 +4,7 @@ use rusqlite::params;
 use serde::Serialize;
 use serde_json::Value;
 
-use super::{Held, Store, StoreError};
+use super::{Held, NewPost, Store, StoreError};
 use crate::types::{TicketId, Timestamp};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -43,6 +43,10 @@ impl Store {
         payload: &Value,
     ) -> Result<EventRow, StoreError> {
         self.ticket(ticket)?;
+        // A park gets its taker in `for`, and its topic, here: every park,
+        // whoever writes it, has one (`docs/design/parks.md`, section 2).
+        let mut payload = payload.clone();
+        let after = self.before_append(ticket, name, &mut payload)?;
         let at = self.now();
         let seq = self.conn.query_row(
             "INSERT INTO events (ticket_id, name, payload, at) VALUES (?1, ?2, ?3, ?4)
@@ -54,9 +58,10 @@ impl Store {
             seq,
             ticket,
             name: name.to_string(),
-            payload: payload.clone(),
+            payload,
             at,
         };
+        self.after_append(&row, after)?;
         self.fire_on_event(&row)?;
         Ok(row)
     }
@@ -102,6 +107,23 @@ impl Store {
             for (name, payload) in events {
                 self.append_event(held.ticket, name, payload)?;
             }
+            Ok(())
+        })
+    }
+
+    /// [`Store::append_held_all`] with a post written in the same
+    /// transaction: both land or neither does.
+    pub fn append_held_all_posting(
+        &self,
+        held: Held<'_>,
+        events: &[(String, Value)],
+        post: &NewPost,
+    ) -> Result<(), StoreError> {
+        self.while_held(held, || {
+            for (name, payload) in events {
+                self.append_event(held.ticket, name, payload)?;
+            }
+            self.new_post(post)?;
             Ok(())
         })
     }

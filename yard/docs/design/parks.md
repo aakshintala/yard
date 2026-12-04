@@ -62,13 +62,13 @@ The `parked` event gains `for`: who takes it, a role in every case but the one t
 | `job_failed` | flywheel | A lane that cannot go on |
 | `finding_stuck` (review-rounds.md, #141) | flywheel | A finding two verifies left open: the lane cannot go on |
 | `ci_failed` | flywheel | The same |
-| `merge_conflict` | flywheel | The lane already tried once (contracts.md, Conductor) |
+| `merge_conflict` | flywheel | A merge repair failed: the job failed, left uncommitted changes, made no merge commit or left markers, or the repaired merge fails the local check; `seen` names the way. Or the conflict was at the claim step, the one place that gets no repair (contracts.md, Conductor). Every conflict elsewhere is repaired, with no cap; the taker also gets a `report` at a ticket's third repair and every third after |
 | `merge_refused` | flywheel | |
 | `head_moved` | flywheel | Someone pushed to the lane's branch |
 | `round_limit` | flywheel | A brake |
 | `no_progress` | flywheel | A brake |
 | `branch_missing` (move.md section 4) | flywheel | The ticket's branch is gone from the remote. `seen` names it; the taker pushes it back and unparks, or closes the ticket |
-| `spend.stopped` | flywheel | A brake. The record is `spend.stopped`, not `parked`; it gets a taker and a topic the same way |
+| `spend.stopped` | flywheel | A brake: the ticket's cost passed three times the upper median cost of its repo's merged tickets. A job with no cost recorded counts at the median cost of the repo's jobs of its step and the tier it ran under, else of its step, else $0; the payload's `estimated_jobs` and `jobs_at_zero` count those jobs (models.md section 3). The record is `spend.stopped`, not `parked`; it gets a taker and a topic the same way |
 | `stopped` (console-api.md, the stop-lane button) | flywheel | Someone stopped the job by hand; `seen` names who |
 | `ci_missing` | switchyard | CI did not start: tooling. `seen` says why, below |
 | `environment` (review-rounds.md) | switchyard | The host or a tool failed, not the change |
@@ -110,12 +110,16 @@ When `parked` is appended, in the same transaction, `yardd` opens a topic to the
 |---|---|
 | Kind | `park`, a new post kind, from `yardd` to the taker |
 | Body | The ticket and its title, the reason, the step, `seen`, the log paths, how many times this ticket has parked with this reason, and the commands that end it (`yard unpark`, `yard answer`, `yard settle`, `yard close`) |
-| Owes | The taker, until the ticket is unparked or closed |
-| Closed | By `yardd`, in the transaction that appends `unparked` or `close.requested`, with a `closed` post naming who did it |
+| Owes | The taker, until the ticket is unparked or closed, whoever replies in the topic |
+| Closed | By `yardd`, in the transaction that appends `unparked` or `close.requested`, with a `closed` post naming who did it; or when the park moves or parks again with another reason, or when the ticket closes. `yard settle` appends `unparked` when it leaves no open finding on a `round_limit` or `surveyor` park, or no stuck finding on a `finding_stuck` park (D-129-1); it releases no other park and no `spend.stopped`. No other close is accepted, `yard close` included, and the socket refuses `yard close --by yardd` |
 
 So the board's "who owes" answers "what is stuck and on whom" with no new view, and a role's activation on a park (roles.md R5) has a topic as its subject from the start. Before R5 is built, the topic reaches a long role session through `yard wait`, like any post.
 
-`yard status` lists parked tickets with reason, taker and age (#182). `GET /api/status` gains `parked[]` with the same fields.
+`yard status` lists parked tickets with reason, taker and age (#182). `parked` keeps its meaning, the ids this host holds; a new key `parks` lists every parked ticket as `{ticket, reason, taker, since}`. `GET /api/status` returns the whole `yard status` payload, to a signed-in session only (D-45-1).
+
+Backfill: the migration that adds the `park` kind gives every ticket that is stopped (its last `parked` or `spend.stopped` has no `unparked` or `close.requested` after it, so a later ack or tier change leaves it stopped, as the dispatcher reads it) a taker by the default table (`filed_by` where the table says so, surveyor when it is NULL) and an open `park` topic whose body carries the step, `seen`, logs, count and commands as any park topic does, so every park has a taker and something for `unparked` to close (D-45-1). The migration cannot read the config, so the first open that has it sets each backfilled topic's taker from the roles' `parks` lists and the `workflows` grant (`workflow_edit` goes to the first holder, or to `owner` with none).
+
+A second `parked` with the same reason while the park's topic is open keeps the topic and the taker; when `seen` changed, the new `seen` is posted as a reply in it. A different reason closes the topic and opens a new one, taker recomputed. A role whose `parks` list changed in between uses `yard park move` (D-45-1). A `park.moved` event changes who takes the park, not what the ticket last did: every check that the last record is a given park (`yard answer`, `yard settle`, `yard adopt`, a lane's own unpark, the status group) looks past it. `since` is the time of the first of the run of `parked` events with the reason the park has now, so a repeat does not reset the age.
 
 Rejected: an `alert` to flywheel for every park (the first form of #182). Flywheel would forward most of them, and the board would not show who owes. Rejected: the conductor choosing the taker. The routing would then be code in each step, and a new park reason could ship with none.
 
@@ -124,7 +128,7 @@ Rejected: an `alert` to flywheel for every park (the first form of #182). Flywhe
 Spec 4.4 gave every park that does not wait on an edge to a lane agent: a model session that "repairs the situation and reruns the conductor, or escalates to the roles". It is removed, with its glossary line.
 
 Why:
-- A repair that recurs and is mechanical belongs in the conductor (spec 4.4's own rule), and the ones seen so far went there: a merge conflict goes back to the lane once, a failed check merges main before a rerun, a job that never reached a model is started again.
+- A repair that recurs and is mechanical belongs in the conductor (spec 4.4's own rule), and the ones seen so far went there: a merge conflict goes back to the lane (every time, once conductor-holes.md ticket H4 is built), a failed check merges main before a rerun, a job that never reached a model is started again.
 - What is left after those is judgement: is the ticket still wanted, is the finding right, is the tool broken. That is a role's work, and a role already has the ticket's history, its decisions and its lessons in its brief. A lane agent would start with none of them.
 - A session whose task is "repair whatever is wrong" has no done-when and no check, which is the kind of job that runs long (review-rounds.md, Evidence).
 
@@ -133,7 +137,7 @@ What a role does with a park, all of it existing commands:
 | Move | Command |
 |---|---|
 | Send the lane back with guidance | `yard unpark <ticket> --note <text>` (#109): the note reaches the next job's brief and the PR body |
-| Settle a question or a finding | `yard answer`, `yard settle`, `yard unpark --ruling` |
+| Settle a question or a finding | `yard answer` (releases a `questions` park), `yard settle` (releases a `round_limit` or `surveyor` park when no open finding is left, a `finding_stuck` park when no stuck finding is left), `yard unpark --ruling` |
 | Lift a brake | `yard ack` then `yard unpark` for `round_limit` (the acknowledgement alone leaves the ticket stopped); `yard unpark` for `spend.stopped` and `no_progress` |
 | Give up | `yard close` |
 | Change what the ticket says | `yard unpark --ruling <text> --body <file>` (review-rounds.md section 1g) |
@@ -252,7 +256,9 @@ Depends on: #175.
 Done when:
 - [ ] `yardd` keeps a record per condition (`github`, `host:<name>`, `main:<repo>`, `ci:<repo>`), opened and closed as in section 1.
 - [ ] One `alert` to the condition's role after `[waits] alert_after_minutes`, with the count of tickets waiting; a condition that closes after its alert writes the clearing `note`, and one that closes before it writes nothing.
+- [ ] `ci_queued` (a required check queued over one hour) and `ci_outage` (the adapter reports an outage for `[waits] alert_after_minutes`) each alert `owner` from `yardd` once per condition and post a clearing note when it ends.
 - [ ] `yard status` and `GET /api/status` list open conditions.
+- [ ] Part 8 of an activation's brief (roles.md section 6) lists each open condition, and a red main's failed checks as the `main:<repo>` alert names them.
 - [ ] Tests on the fake clock and fake `GitHub`: twenty tickets waiting on an outage for an hour give one alert and no park, and its end one note; an outage of ten minutes gives no post; a ticket waiting 61 minutes on one head's checks opens `ci:<repo>` with its alert.
 
 ### P3. A stale park reaches the owner

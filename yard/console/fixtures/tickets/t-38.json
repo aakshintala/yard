@@ -1,21 +1,68 @@
 {
-  "id": "t-38",
-  "repo": "yard",
-  "title": "Ready list skips tickets whose claim lease expired",
-  "group": "parked",
-  "position": "parked: merge conflict in 2 files",
-  "tone": "bad",
-  "host": "box",
-  "pr": 45,
-  "issue": null,
-  "review": null,
-  "note": null,
-  "pr_url": "https://github.com/example/yard/pull/45",
-  "issue_url": null,
+  "after": null,
+  "decisions": [
+    {
+      "id": "D-38-1",
+      "text": "An expired lease frees the ticket; the old lane's worktree is kept until the next claim.",
+      "kind": "team",
+      "decided_by": "flywheel",
+      "ratified_by": "surveyor",
+      "at": 1796200000000,
+      "replaced_by": null
+    }
+  ],
   "done_when": [
     "A ticket with an expired lease is back on the ready list within one minute",
     "The old lane's events stay in the log"
   ],
+  "group": "parked",
+  "host": "box",
+  "id": "t-38",
+  "intro": null,
+  "issue": null,
+  "issue_url": null,
+  "note": null,
+  "park": {
+    "step": "merge",
+    "reason": "Merge conflict in 2 files, second time on the same step.",
+    "seen": "src/store/claims.rs and src/dispatch.rs conflict with t-42 (PR #50). The one mechanical try did not apply cleanly.",
+    "who": "A lane agent on the box. Alert raised to flywheel."
+  },
+  "position": "parked: merge conflict in 2 files",
+  "pr": 45,
+  "pr_url": "https://github.com/example/yard/pull/45",
+  "problem": null,
+  "question": null,
+  "repo": "yard",
+  "review": null,
+  "spend": {
+    "jobs": 0,
+    "cost_usd": 0.0,
+    "cost_jobs": 0,
+    "estimated_usd": 0.0,
+    "tokens": [
+      {
+        "kind": "input",
+        "total": 0,
+        "jobs": 0
+      },
+      {
+        "kind": "output",
+        "total": 0,
+        "jobs": 0
+      },
+      {
+        "kind": "cache_read",
+        "total": 0,
+        "jobs": 0
+      },
+      {
+        "kind": "cache_write",
+        "total": 0,
+        "jobs": 0
+      }
+    ]
+  },
   "steps": [
     {
       "at": 1796202300000,
@@ -68,20 +115,6 @@
       "state": "bad"
     }
   ],
-  "park": {
-    "step": "merge",
-    "reason": "Merge conflict in 2 files, second time on the same step.",
-    "seen": "src/store/claims.rs and src/dispatch.rs conflict with t-42 (PR #50). The one mechanical try did not apply cleanly.",
-    "who": "A lane agent on the box. Alert raised to flywheel."
-  },
-  "question": null,
-  "decisions": [
-    {
-      "id": "D-38-1",
-      "text": "An expired lease frees the ticket; the old lane's worktree is kept until the next claim.",
-      "kind": "team",
-      "decided_by": "flywheel",
-      "ratified_by": "surveyor"
-    }
-  ]
+  "title": "Ready list skips tickets whose claim lease expired",
+  "tone": "bad"
 }
