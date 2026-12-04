@@ -56,6 +56,9 @@ pub struct Ticket {
     /// When the ticket's current unbroken `urgent` stretch began; `None`
     /// when it is not `urgent`.
     pub priority_at: Option<Timestamp>,
+    /// 1 when filed, raised by each `yard ticket edit`. An edit names the
+    /// revision it read, so two edits from one revision cannot both win.
+    pub revision: i64,
 }
 
 /// The longest `why` a priority takes, in bytes.
@@ -76,6 +79,23 @@ pub struct Effective {
     pub from: Option<TicketId>,
 }
 
+/// The event `yard ticket edit` appends: `ticket`, `by`, `revision` (the
+/// one the edit made) and the `title` and `body` it replaced.
+pub const TICKET_EDITED: &str = "ticket.edited";
+
+/// What `yard ticket edit` changes, and the revision its caller read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TicketEdit<'a> {
+    /// The revision the edit was written from; `None` is refused.
+    pub at: Option<i64>,
+    pub title: Option<&'a str>,
+    pub body: Option<&'a str>,
+    pub by: &'a str,
+    /// Edit while a job of the ticket has not ended. That job keeps the
+    /// brief it started with; the next reads the new text.
+    pub running: bool,
+}
+
 /// The filer of a ticket filed before `filed_by`, or with no caller named.
 pub const UNKNOWN_FILER: &str = "unknown";
 
@@ -93,7 +113,7 @@ pub struct NewTicket {
 }
 
 const COLUMNS: &str = "id, github_issue, repo, title, body, state, kind, internal, created_at, \
-     tier, filed_by, priority, priority_by, priority_why, priority_at";
+     tier, filed_by, priority, priority_by, priority_why, priority_at, revision";
 
 fn ticket_from(row: &Row<'_>) -> rusqlite::Result<Ticket> {
     Ok(Ticket {
@@ -114,6 +134,7 @@ fn ticket_from(row: &Row<'_>) -> rusqlite::Result<Ticket> {
         priority_by: row.get(12)?,
         priority_why: row.get(13)?,
         priority_at: row.get::<_, Option<i64>>(14)?.map(Timestamp),
+        revision: row.get(15)?,
     })
 }
 
@@ -226,6 +247,87 @@ impl Store {
         )?;
         tx.commit()?;
         Ok(row)
+    }
+
+    /// Change an open ticket's title or body, raise its revision and append
+    /// [`TICKET_EDITED`] holding the text it replaced, in one transaction.
+    /// Refused when `edit.at` is not the ticket's revision, and while a job
+    /// of the ticket has not ended unless `edit.running`: that job's brief
+    /// was built from the old text. Blockers, holds and marks are not text
+    /// and keep their own commands.
+    pub fn edit_ticket(
+        &self,
+        id: TicketId,
+        edit: &TicketEdit<'_>,
+    ) -> Result<(Ticket, EventRow), StoreError> {
+        let tx = self.transaction()?;
+        let before = self.ticket(id)?;
+        if before.state == TicketState::Closed {
+            return Err(StoreError::Closed(id));
+        }
+        let refuse = |reason: String| StoreError::Refused { ticket: id, reason };
+        if edit.at != Some(before.revision) {
+            let given = match edit.at {
+                Some(at) => format!("not {at}"),
+                None => "and the edit names none".to_string(),
+            };
+            return Err(refuse(format!(
+                "{id} is at revision {}, {given}: read it again with `yard ticket show {id}` and \
+                 give --at {}",
+                before.revision, before.revision
+            )));
+        }
+        if let Some(job) = self.unfinished_jobs(id)?.first()
+            && !edit.running
+        {
+            return Err(refuse(format!(
+                "{id} has {} job {} running, whose brief was built from the old text: give \
+                 --running to edit it anyway; that job keeps its brief and the next job reads \
+                 the new text",
+                job.kind, job.id
+            )));
+        }
+        let revision = before.revision + 1;
+        let title = edit.title.unwrap_or(&before.title);
+        let body = edit.body.unwrap_or(&before.body);
+        self.conn.execute(
+            "UPDATE tickets SET title = ?1, body = ?2, revision = ?3 WHERE id = ?4",
+            params![title, body, revision, id.0],
+        )?;
+        let row = self.append_event(
+            id,
+            TICKET_EDITED,
+            &serde_json::json!({
+                "ticket": id,
+                "by": edit.by,
+                "revision": revision,
+                "title": before.title,
+                "body": before.body,
+            }),
+        )?;
+        let ticket = self.ticket(id)?;
+        tx.commit()?;
+        Ok((ticket, row))
+    }
+
+    /// The title and body `id` had at `revision`: the ticket's own at its
+    /// present revision, else the text the edit that ended `revision` kept.
+    /// `None` for a revision the ticket never had.
+    pub fn ticket_text_at(
+        &self,
+        id: TicketId,
+        revision: i64,
+    ) -> Result<Option<(String, String)>, StoreError> {
+        let ticket = self.ticket(id)?;
+        if revision == ticket.revision {
+            return Ok(Some((ticket.title, ticket.body)));
+        }
+        let text = |value: &Value| value.as_str().unwrap_or_default().to_string();
+        Ok(self
+            .events(id)?
+            .into_iter()
+            .find(|row| row.name == TICKET_EDITED && row.payload["revision"] == revision + 1)
+            .map(|row| (text(&row.payload["title"]), text(&row.payload["body"]))))
     }
 
     /// Set a ticket's priority and append `ticket.priority` {`level`, `by`,
@@ -767,6 +869,145 @@ mod tests {
             Err(StoreError::Closed(_))
         ));
         assert_eq!(store.ticket(id).unwrap().tier, Tier::Deep);
+    }
+
+    fn edit<'a>(at: i64, by: &'a str) -> TicketEdit<'a> {
+        TicketEdit {
+            at: Some(at),
+            title: None,
+            body: None,
+            by,
+            running: false,
+        }
+    }
+
+    #[test]
+    fn an_edit_by_a_role_that_did_not_file_the_ticket_keeps_the_old_text_in_its_event() {
+        let (store, _) = store();
+        let blocker = ticket(&store, "blocker", &[]).id;
+        let filed = store
+            .new_ticket_by(Some("owner"), &new_ticket("Old title", &[blocker]))
+            .unwrap();
+        assert_eq!(filed.revision, 1);
+
+        let (edited, row) = store
+            .edit_ticket(
+                filed.id,
+                &TicketEdit {
+                    title: Some("New title"),
+                    ..edit(1, "flywheel")
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            (edited.title.as_str(), edited.body.as_str(), edited.revision),
+            ("New title", filed.body.as_str(), 2)
+        );
+        assert_eq!(row.name, TICKET_EDITED);
+        assert_eq!(
+            row.payload,
+            serde_json::json!({
+                "ticket": filed.id, "by": "flywheel", "revision": 2,
+                "title": "Old title", "body": filed.body,
+            })
+        );
+        // The filer and the blockers are not text: an edit keeps them.
+        assert_eq!(edited.filed_by, "owner");
+        assert_eq!(store.open_blockers(filed.id).unwrap(), vec![blocker]);
+
+        let (edited, _) = store
+            .edit_ticket(
+                filed.id,
+                &TicketEdit {
+                    body: Some("A new body."),
+                    ..edit(2, "surveyor")
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            (edited.title.as_str(), edited.body.as_str(), edited.revision),
+            ("New title", "A new body.", 3)
+        );
+        // Each revision's text can be had again.
+        let at = |revision| store.ticket_text_at(filed.id, revision).unwrap();
+        assert_eq!(at(1), Some(("Old title".to_string(), filed.body.clone())));
+        assert_eq!(at(2), Some(("New title".to_string(), filed.body.clone())));
+        assert_eq!(
+            at(3),
+            Some(("New title".to_string(), "A new body.".to_string()))
+        );
+        assert_eq!(at(4), None);
+    }
+
+    #[test]
+    fn an_edit_from_an_older_revision_is_refused_and_names_the_current_one() {
+        let (store, _) = store();
+        let id = ticket(&store, "base", &[]).id;
+        let title = |title| TicketEdit {
+            title: Some(title),
+            ..edit(1, "surveyor")
+        };
+        store.edit_ticket(id, &title("first")).unwrap();
+        // A second editor who read revision 1 does not also win.
+        let refused = store.edit_ticket(id, &title("second")).unwrap_err();
+        assert!(matches!(refused, StoreError::Refused { .. }), "{refused}");
+        assert!(refused.to_string().contains("revision 2"), "{refused}");
+        assert!(refused.to_string().contains("--at 2"), "{refused}");
+        let missing = TicketEdit {
+            at: None,
+            ..title("second")
+        };
+        let refused = store.edit_ticket(id, &missing).unwrap_err().to_string();
+        assert!(refused.contains("revision 2"), "{refused}");
+        let ticket = store.ticket(id).unwrap();
+        assert_eq!((ticket.title.as_str(), ticket.revision), ("first", 2));
+        assert_eq!(store.events(id).unwrap().len(), 1);
+
+        store.close_ticket(id).unwrap();
+        assert!(matches!(
+            store.edit_ticket(id, &edit(2, "surveyor")),
+            Err(StoreError::Closed(_))
+        ));
+    }
+
+    #[test]
+    fn an_edit_while_a_job_runs_needs_running_and_one_with_none_in_flight_does_not() {
+        use crate::ports::job_runner::{JobKind, JobState};
+        let (store, _) = store();
+        let id = ticket(&store, "base", &[]).id;
+        let lease = Duration::from_secs(60);
+        store.claim(id, "lane-a", lease).unwrap();
+        // A live claim with no job in flight: the next job reads the new text.
+        store.edit_ticket(id, &edit(1, "surveyor")).unwrap();
+
+        let run = store.start_run(id, "mac").unwrap();
+        let job = store.new_job(run, id, JobKind::Build).unwrap();
+        let refused = store.edit_ticket(id, &edit(2, "surveyor")).unwrap_err();
+        let refused = refused.to_string();
+        assert!(
+            refused.contains(&format!("build job {}", job.id)),
+            "{refused}"
+        );
+        assert!(refused.contains("--running"), "{refused}");
+        assert_eq!(store.ticket(id).unwrap().revision, 2);
+
+        let running = TicketEdit {
+            running: true,
+            ..edit(2, "surveyor")
+        };
+        assert_eq!(store.edit_ticket(id, &running).unwrap().0.revision, 3);
+
+        store
+            .finish_job(job.id, JobState::Succeeded, "log", None)
+            .unwrap();
+        assert_eq!(
+            store
+                .edit_ticket(id, &edit(3, "surveyor"))
+                .unwrap()
+                .0
+                .revision,
+            4
+        );
     }
 
     #[test]

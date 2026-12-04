@@ -724,6 +724,10 @@ fn names_a_path(command: &Command) -> Option<&'static str> {
                 .as_ref()
                 .filter(|path| path.as_os_str() != "-")
                 .map(|_| "body_file"),
+            TicketCommand::Edit { body_file, .. } => body_file
+                .as_ref()
+                .filter(|path| path.as_os_str() != "-")
+                .map(|_| "body_file"),
             TicketCommand::Show { .. }
             | TicketCommand::List
             | TicketCommand::Ready
@@ -782,7 +786,7 @@ fn command_word(command: &Command) -> String {
 
 /// The actor a command names by argument, when it names one: `--by` on
 /// `ack`, `unpark`, `adopt`, `answer`, `settle`, `pause`, `close`,
-/// `ticket close`, `ticket tier` and `ticket priority`, `--from` on `post`, `--role` on `status`,
+/// `ticket close`, `ticket tier`, `ticket edit` and `ticket priority`, `--from` on `post`, `--role` on `status`,
 /// `commitment add` and `lesson add`, and `--by` on `miss` and
 /// `session record`. A `--holder` is not the caller's name: the table
 /// decides who may give one.
@@ -807,6 +811,7 @@ fn claimed_name(command: &Command) -> Option<&str> {
             command:
                 TicketCommand::Close { by, .. }
                 | TicketCommand::Tier { by, .. }
+                | TicketCommand::Edit { by, .. }
                 | TicketCommand::Priority { by, .. },
         }
         | Command::Park {
