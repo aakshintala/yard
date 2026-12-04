@@ -3404,7 +3404,10 @@ mod tests {
         let error = sandbox.git.on_main(&worktree, &paths).unwrap_err();
         // Git's own error, not an empty list that calls every doc absent.
         let shown = error.to_string();
-        assert!(shown.contains("ls-tree") && shown.contains("origin/main"), "{shown}");
+        assert!(
+            shown.contains("ls-tree") && shown.contains("origin/main"),
+            "{shown}"
+        );
     }
 
     #[test]
