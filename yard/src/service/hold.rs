@@ -218,4 +218,53 @@ mod tests {
         store.close_ticket(first.0).unwrap();
         assert!(hold(second.0).merge(repo, second.1, &second.2).is_ok());
     }
+
+    #[test]
+    fn the_report_names_the_mark_the_hold_check_read_though_it_is_cleared_after() {
+        let (store, _) = crate::store::testing::store();
+        let fake = FakeGitHub::new();
+        let shared = Shared::new(1);
+        let repo = "example/widgets";
+        let ticket = crate::store::testing::ticket(&store, "fix", &[]).id;
+        store
+            .set_fixes_main(ticket, true, "surveyor", Some("the base is broken"))
+            .unwrap();
+        let head = CommitSha("c1".to_string());
+        let pr = fake
+            .open_pr(&OpenPr {
+                repo: repo.to_string(),
+                branch: "yard/t-1".to_string(),
+                head: head.clone(),
+                title: "t".to_string(),
+                body: String::new(),
+            })
+            .unwrap();
+        fake.post_status(repo, &head, ReviewStatus::Approved)
+            .unwrap();
+        shared.lock().red.insert(repo.to_string());
+        let hold = HoldMerges {
+            github: &fake,
+            shared: &shared,
+            wait: Duration::from_secs(60),
+            pass: Some((&store, ticket)),
+        };
+        assert!(hold.merge(repo, pr, &head).is_ok());
+        // A role clears the mark once the merge is under way (D-135-2).
+        store
+            .set_fixes_main(ticket, false, "flywheel", None)
+            .unwrap();
+        let reports: Vec<String> = store
+            .posts_since(crate::types::Timestamp(0))
+            .unwrap()
+            .into_iter()
+            .filter(|post| post.kind == crate::store::PostKind::Report)
+            .map(|post| post.body)
+            .collect();
+        assert_eq!(
+            reports,
+            [format!(
+                "{ticket} merged while main is red, as its fix (marked by surveyor: the base is broken)"
+            )]
+        );
+    }
 }
