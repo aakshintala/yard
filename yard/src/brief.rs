@@ -159,7 +159,17 @@ fn about(store: &Store, subject: Subject) -> Result<About, BriefError> {
             (post.ticket, None, repo)
         }
         SubjectKind::Park => (Some(park_event(store, id)?.ticket), None, None),
-        SubjectKind::Due => (store.commitment(id)?.ticket, None, None),
+        SubjectKind::Due => {
+            let commitment = store.commitment(id)?;
+            // A commitment on a topic or a kind of post names no ticket: the
+            // post that fired it is about the one the matching post was.
+            let fired = commitment
+                .fired_post
+                .map(|post| store.post(post).map(|post| post.ticket))
+                .transpose()?
+                .flatten();
+            (commitment.ticket.or(fired), None, None)
+        }
         SubjectKind::Improve => return Err(BriefError::Improve),
     };
     let repo = match ticket {
@@ -712,7 +722,7 @@ fn mark(holds: bool) -> &'static str {
 fn decision_entry(
     decision: &Decision,
     ticket: TicketId,
-    recorded: Timestamp,
+    (recorded, row): (Timestamp, i64),
     holds: Option<bool>,
 ) -> Entry {
     let (at, by) = match decision.kind {
@@ -736,7 +746,7 @@ fn decision_entry(
     let held = holds.map(|holds| format!(" ({})", mark(holds)));
     Entry {
         at,
-        rank: (1, decision.n),
+        rank: (1, row),
         ticket,
         text: format!(
             "- {} by {by}, {}{}: {}{doc}",
@@ -775,7 +785,8 @@ fn ticket_entries(store: &Store, ticket: TicketId, all: bool) -> Result<Vec<Entr
         .map(|post| decision_post_entry(post, ticket, &post.sender, None))
         .collect();
     let times = store.decision_times(ticket)?;
-    let recorded = |decision: &Decision| times.get(&decision.n).copied().unwrap_or(Timestamp(0));
+    let recorded =
+        |decision: &Decision| times.get(&decision.n).copied().unwrap_or((Timestamp(0), 0));
     // A team decision no second role has ratified is a proposal, not yet a
     // ruling (spec 4.8): it is not shown, so it cannot displace one that is.
     if all {
@@ -964,13 +975,23 @@ fn decisions(store: &Store, role: &Role, about: &About) -> Result<Part, BriefErr
     };
     let mut kept = 0;
     let mut used = head.len() + 1;
-    for (index, (_, entry)) in entries.iter().enumerate() {
-        let room = budget.saturating_sub(used + entry.len());
-        if used + entry.len() + left_out(&entries[..=index], room).len() > budget {
-            break;
+    // The complete set is kept when it fits with the footer its caps leave:
+    // a prefix's longer footer is no reason to drop an entry the whole set
+    // holds.
+    let everything: usize = entries.iter().map(|(_, entry)| entry.len()).sum();
+    let room = budget.saturating_sub(used + everything);
+    if used + everything + left_out(&entries, room).len() <= budget {
+        kept = entries.len();
+        used += everything;
+    } else {
+        for (index, (_, entry)) in entries.iter().enumerate() {
+            let room = budget.saturating_sub(used + entry.len());
+            if used + entry.len() + left_out(&entries[..=index], room).len() > budget {
+                break;
+            }
+            used += entry.len();
+            kept += 1;
         }
-        used += entry.len();
-        kept += 1;
     }
     let mut text = head;
     if entries.is_empty() {
@@ -1451,7 +1472,8 @@ mod tests {
             repos: vec![repo.clone()],
             ..repo_rule(&repo)
         };
-        decide(&store, Some(t1), "R", reach);
+        // Long enough that the whole set does not fit beside the closing line.
+        decide(&store, Some(t1), &format!("R {}", "r".repeat(300)), reach);
         let min = crate::config::MIN_PART_BYTES;
         let role = Role {
             decisions_max_bytes: min,
@@ -2511,6 +2533,115 @@ mod tests {
             ),
             1
         );
+    }
+
+    #[test]
+    fn a_decision_row_written_later_on_another_joined_ticket_survives_the_joined_cap() {
+        let (store, _clock) = store();
+        let blocker = ticket(&store, "blocker", &[]).id;
+        let t1 = ticket(&store, "subject", &[blocker]).id;
+        let later = ticket(&store, "later", &[t1]).id;
+        // One millisecond throughout: the order of writing is the only order.
+        for n in 0..JOINED_CAP {
+            let text = format!("OLD {n}");
+            let kind = DecisionKind::Owner;
+            store
+                .record_decision(blocker, kind, &text, None, Some("owner"), None)
+                .unwrap();
+        }
+        let kind = DecisionKind::Owner;
+        store
+            .record_decision(later, kind, "NEWEST", None, Some("owner"), None)
+            .unwrap();
+        let subject = write(&store, PostKind::Note, Some(t1), "What now?");
+        let built = brief(&store, &format!("topic:{}", subject.id));
+        let decisions = part(&built, "Decisions");
+        assert!(decisions.contains("NEWEST"), "{decisions}");
+        assert!(!decisions.contains("OLD 0"), "{decisions}");
+        assert_eq!(decisions.matches("OLD ").count(), JOINED_CAP - 1);
+    }
+
+    #[test]
+    fn a_decisions_part_keeps_a_set_that_fits_whole_though_a_prefix_footer_would_not() {
+        let repo = format!("example/{}", "w".repeat(crate::config::MAX_REPO_BYTES - 8));
+        let (store, clock) = store();
+        let t1 = store
+            .new_ticket(&NewTicket {
+                repo: repo.clone(),
+                ..crate::store::testing::new_ticket("subject", &[])
+            })
+            .unwrap()
+            .id;
+        for (n, size) in [(0, 60), (1, 270)] {
+            clock.advance(Duration::from_secs(1));
+            let reach = NewReach {
+                repos: vec![repo.clone()],
+                ..repo_rule(&repo)
+            };
+            decide(
+                &store,
+                None,
+                &format!("rule {n} {}", "y".repeat(size)),
+                reach,
+            );
+        }
+        let subject = write(&store, PostKind::Note, Some(t1), "What now?");
+        let subject = format!("topic:{}", subject.id);
+        let lines = repo_decision_lines(&store, &repo).unwrap();
+        let head = heading("Decisions").len() + 1;
+        let whole: usize = lines.iter().map(|line| line.len() + 1).sum();
+        // The newest entry and the footer a prefix of one would need overflow
+        // the budget, the whole set does not.
+        let footer = format!("1 repo decisions left out; `yard read --decisions --repo {repo}`\n");
+        let budget = crate::config::MIN_PART_BYTES;
+        assert!(head + whole <= budget, "{}", head + whole);
+        assert!(
+            head + lines[0].len() + 1 + footer.len() > budget,
+            "{lines:?}"
+        );
+        let role = Role {
+            decisions_max_bytes: budget,
+            ..Role::default()
+        };
+        let built = brief_with(&store, &role, &subject);
+        let decisions = part(&built, "Decisions");
+        assert!(decisions.len() <= budget, "{decisions}");
+        assert_eq!(
+            decisions.lines().filter(|l| l.starts_with("- ")).count(),
+            2,
+            "{decisions}"
+        );
+        assert!(!decisions.contains("left out"), "{decisions}");
+    }
+
+    #[test]
+    fn a_due_subject_on_a_topic_or_a_post_trigger_takes_the_ticket_of_its_record() {
+        let (store, _clock) = store();
+        let t1 = ticket(&store, "subject", &[]).id;
+        let other = ticket(&store, "other", &[]).id;
+        decide(&store, Some(t1), "RULE ON T1", NewReach::default());
+        decide(&store, Some(other), "RULE ON OTHER", NewReach::default());
+        let root = write(&store, PostKind::Note, Some(t1), "A topic.");
+        let on_topic = store
+            .add_commitment(ROLE, &format!("topic:{}:closed", root.id), "follow up", 30)
+            .unwrap();
+        let on_post = store
+            .add_commitment(ROLE, "post:note", "answer the note", 30)
+            .unwrap();
+        // The note that fires `post:note` is about `t1`.
+        write(&store, PostKind::Note, Some(t1), "Another note.");
+        store.close_topic(root.id, "surveyor", None).unwrap();
+        assert_eq!(store.commitment(on_topic.id).unwrap().ticket, None);
+        assert_eq!(store.commitment(on_post.id).unwrap().ticket, None);
+        for commitment in [on_post.id, on_topic.id] {
+            let built = brief(&store, &format!("due:{commitment}"));
+            let decisions = part(&built, "Decisions");
+            assert!(
+                decisions.contains("RULE ON T1"),
+                "{commitment}: {decisions}"
+            );
+            assert!(!decisions.contains("RULE ON OTHER"), "{decisions}");
+        }
     }
 
     #[test]

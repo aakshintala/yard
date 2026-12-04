@@ -236,8 +236,9 @@ impl Role {
             ));
         }
         let budgets = self.part_budgets();
-        let sum: usize = budgets.iter().map(|(_, bytes)| bytes).sum();
-        if sum > self.brief_max_bytes {
+        // Summed wide: two budgets near `usize::MAX` must refuse, not wrap.
+        let sum: u128 = budgets.iter().map(|(_, bytes)| *bytes as u128).sum();
+        if sum > self.brief_max_bytes as u128 {
             let listed = budgets
                 .iter()
                 .map(|(budget, bytes)| format!("{budget} {bytes}"))
@@ -1670,6 +1671,21 @@ mod tests {
         );
         let raised = table("subject_max_bytes = 29000\nbrief_max_bytes = 82000\n");
         assert!(Config::parse(&raised, dir.path()).is_ok());
+        // Two budgets at the largest integer a config holds refuse, naming
+        // the budgets and the sum, rather than overflow the sum.
+        let huge = i64::MAX;
+        let wrapped = format!("subject_max_bytes = {huge}\ndecisions_max_bytes = {huge}\n");
+        let error = Config::parse(&table(&wrapped), dir.path()).unwrap_err();
+        let error = error.to_string();
+        assert!(
+            error.contains(&format!("subject_max_bytes {huge}")),
+            "{error}"
+        );
+        assert!(
+            error.contains(&format!("decisions_max_bytes {huge}")),
+            "{error}"
+        );
+        assert!(error.contains("more than brief_max_bytes"), "{error}");
     }
 
     #[test]

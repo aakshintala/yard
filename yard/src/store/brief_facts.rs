@@ -56,13 +56,18 @@ impl Store {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
-    /// When each of `ticket`'s decisions was recorded, by number.
-    pub fn decision_times(&self, ticket: TicketId) -> Result<BTreeMap<i64, Timestamp>, StoreError> {
+    /// When each of `ticket`'s decisions was recorded, by number, with its
+    /// row id: the order of writing across every ticket.
+    pub fn decision_times(
+        &self,
+        ticket: TicketId,
+    ) -> Result<BTreeMap<i64, (Timestamp, i64)>, StoreError> {
         let mut statement = self
             .conn
-            .prepare("SELECT n, at FROM decisions WHERE ticket_id = ?1")?;
-        let rows =
-            statement.query_map([ticket.0], |row| Ok((row.get(0)?, Timestamp(row.get(1)?))))?;
+            .prepare("SELECT n, at, id FROM decisions WHERE ticket_id = ?1")?;
+        let rows = statement.query_map([ticket.0], |row| {
+            Ok((row.get(0)?, (Timestamp(row.get(1)?), row.get(2)?)))
+        })?;
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
