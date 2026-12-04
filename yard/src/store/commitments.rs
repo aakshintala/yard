@@ -373,6 +373,16 @@ impl Store {
                 if !root.open {
                     return Err(StoreError::TopicClosed(root.root.id));
                 }
+                // Only the owner, or idle close, closes a topic the owner
+                // started: nothing a role does waits on a close the owner
+                // may never press.
+                if root.root.sender == super::posts::OWNER {
+                    return Err(StoreError::Board(format!(
+                        "topic:{}:closed is refused: the owner started topic {} and only the \
+                         owner or idle close closes it",
+                        root.root.id, root.root.id
+                    )));
+                }
                 written = format!("topic:{}:closed", root.root.id);
                 trigger = Trigger::TopicClosed(root.root.id);
             }
@@ -512,10 +522,22 @@ impl Store {
         let open = statement
             .query_map([text_of(CommitmentState::Open)?], row_commitment)?
             .collect::<Result<Vec<_>, _>>()?;
+        // An answer to a question inside a topic closes only that question.
+        let inner_answer = post.kind == PostKind::Answer
+            && match post.reply_to {
+                Some(id) => {
+                    let target = self.post(id)?;
+                    target.kind == PostKind::Question && target.topic.is_some()
+                }
+                None => false,
+            };
         for commitment in open {
             let Ok(trigger) = Trigger::parse(&commitment.trigger) else {
                 continue;
             };
+            if inner_answer && matches!(trigger, Trigger::TopicClosed(_)) {
+                continue;
+            }
             if trigger.matches_post(&commitment.role, post) {
                 self.fire(&commitment, &format!("post: {}", post.id))?;
             }
@@ -601,6 +623,8 @@ impl Store {
                 commitment.trigger
             ),
             topic: None,
+            tags: Vec::new(),
+            cc: Vec::new(),
         })?;
         self.conn.execute(
             "UPDATE commitments SET state = ?2, fired_at = ?3, fired_post = ?4 WHERE id = ?1",
@@ -1117,10 +1141,10 @@ mod tests {
     #[test]
     fn a_topic_trigger_fires_once_on_the_close_or_answer_of_its_topic() {
         let (store, _) = store();
-        let root = note(&store, "owner", "flywheel", None);
+        let root = note(&store, "flywheel", "owner", None);
         let reply = store
             .new_post(&crate::store::NewPost {
-                sender: "flywheel".into(),
+                sender: "owner".into(),
                 addressee: None,
                 kind: PostKind::Reply,
                 ticket: None,
@@ -1128,7 +1152,7 @@ mod tests {
                 body: "ok".into(),
             })
             .unwrap();
-        let other = note(&store, "owner", "flywheel", None);
+        let other = note(&store, "flywheel", "owner", None);
         // Named by a reply in it, the trigger names the root.
         let added = store
             .add_commitment("surveyor", &format!("topic:{}:closed", reply.id), "x", CAP)
@@ -1181,6 +1205,50 @@ mod tests {
             })
             .unwrap();
         assert_eq!(due(&store, "surveyor").len(), 2);
+    }
+
+    #[test]
+    fn a_topic_trigger_is_refused_on_a_topic_the_owner_started() {
+        let (store, _) = store();
+        let root = note(&store, "owner", "flywheel", None);
+        let refused =
+            store.add_commitment("flywheel", &format!("topic:{}:closed", root.id), "x", CAP);
+        assert!(
+            matches!(&refused, Err(StoreError::Board(why)) if why.contains("owner started")),
+            "{refused:?}"
+        );
+    }
+
+    #[test]
+    fn an_answer_to_a_question_inside_a_topic_fires_no_topic_trigger() {
+        let (store, _) = store();
+        let root = note(&store, "flywheel", "surveyor", None);
+        store
+            .add_commitment("switchyard", &format!("topic:{}:closed", root.id), "x", CAP)
+            .unwrap();
+        let body = r#"{"topic":"t","keep_list":false,"title":"?","context":[],"options":[],"recommendation":"r"}"#;
+        let question = store
+            .new_post(&crate::store::NewPost {
+                sender: "flywheel".into(),
+                addressee: Some("surveyor".into()),
+                kind: PostKind::Question,
+                ticket: None,
+                reply_to: Some(root.id),
+                body: body.into(),
+            })
+            .unwrap();
+        store
+            .new_post(&crate::store::NewPost {
+                sender: "surveyor".into(),
+                addressee: None,
+                kind: PostKind::Answer,
+                ticket: None,
+                reply_to: Some(question.id),
+                body: "A".into(),
+            })
+            .unwrap();
+        assert!(store.topic(root.id).unwrap().open);
+        assert!(due(&store, "switchyard").is_empty());
     }
 
     #[test]

@@ -104,11 +104,15 @@ fn a_reply_is_refused_with_the_status_the_table_names() {
     ] {
         assert_eq!(refused(world.addr, &phone, &path, body), "400", "{body}");
     }
+    // The owner replies in any open topic, and becomes a member by it.
     let between = root(&world, "flywheel", "surveyor", PostKind::Note, "roles");
     let path = format!("/api/topics/{between}/reply");
-    assert_eq!(
-        refused(world.addr, &phone, &path, r#"{"text": "hi"}"#),
-        "403"
+    let (status, _) = post_json(world.addr, &phone, &path, r#"{"text": "hi"}"#);
+    assert_eq!(status, "200");
+    assert!(
+        topic(&world, between)
+            .members
+            .contains(&"owner".to_string())
     );
     let report = root(&world, "surveyor", "owner", PostKind::Report, "done");
     for path in [
@@ -121,14 +125,18 @@ fn a_reply_is_refused_with_the_status_the_table_names() {
             "404"
         );
     }
-    world.store.close_topic(note, "surveyor", None).unwrap();
+    world.store.close_topic(note, "owner", None).unwrap();
     let path = format!("/api/topics/{note}/reply");
     assert_eq!(
         refused(world.addr, &phone, &path, r#"{"text": "hi"}"#),
         "409"
     );
     assert_eq!(topic(&world, note).replies.len(), 1, "nothing written");
-    assert_eq!(topic(&world, between).replies.len(), 0, "nothing written");
+    assert_eq!(
+        topic(&world, between).replies.len(),
+        1,
+        "the owner's reply only"
+    );
 }
 
 /// The four write paths, each at a target that would take the write.
@@ -282,15 +290,14 @@ fn a_close_is_refused_with_the_status_the_table_names() {
         assert_eq!(refused(world.addr, &phone, &path, body), "400", "{body}");
         assert!(topic(&world, note).open, "{body}");
     }
-    // A topic for `all` someone else opened, and one between two roles.
+    // The owner may close any topic: one for `all` someone else opened,
+    // and one between two roles.
     let theirs = root(&world, "surveyor", "all", PostKind::Note, "to all");
     let between = root(&world, "flywheel", "surveyor", PostKind::Note, "roles");
     for id in [theirs, between] {
-        assert_eq!(
-            refused(world.addr, &phone, &format!("/api/topics/{id}/close"), "{}"),
-            "403"
-        );
-        assert!(topic(&world, id).open);
+        let (status, _) = post_json(world.addr, &phone, &format!("/api/topics/{id}/close"), "{}");
+        assert_eq!(status, "200");
+        assert!(!topic(&world, id).open);
     }
     let report = root(&world, "surveyor", "owner", PostKind::Report, "done");
     for id in ["9999".to_string(), report.to_string()] {
@@ -299,7 +306,7 @@ fn a_close_is_refused_with_the_status_the_table_names() {
             "404"
         );
     }
-    world.store.close_topic(note, "surveyor", None).unwrap();
+    world.store.close_topic(note, "owner", None).unwrap();
     assert_eq!(refused(world.addr, &phone, &path, "{}"), "409");
     assert_eq!(topic(&world, note).replies.len(), 1, "nothing written");
 }
@@ -339,16 +346,15 @@ fn an_answer_is_refused_with_the_status_the_table_names() {
     ] {
         assert_eq!(refused(world.addr, &phone, &path, body), "400", "{body}");
     }
+    // Only its author answers a question for `all`, as only the author
+    // closes it.
     let to_all = root(&world, "surveyor", "all", PostKind::Question, Q95);
-    let between = root(&world, "flywheel", "surveyor", PostKind::Question, Q95);
-    for id in [to_all, between] {
-        let path = format!("/api/questions/{id}/answer");
-        assert_eq!(
-            refused(world.addr, &phone, &path, r#"{"option": "A"}"#),
-            "403"
-        );
-        assert!(topic(&world, id).open);
-    }
+    let path_all = format!("/api/questions/{to_all}/answer");
+    assert_eq!(
+        refused(world.addr, &phone, &path_all, r#"{"option": "A"}"#),
+        "403"
+    );
+    assert!(topic(&world, to_all).open);
     let note = root(&world, "surveyor", "owner", PostKind::Note, "fyi");
     let report = root(&world, "surveyor", "owner", PostKind::Report, "done");
     for id in [note.to_string(), report.to_string(), "9999".to_string()] {
