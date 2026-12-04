@@ -2,9 +2,13 @@
 //! test per status code. Each is a session write, made in the session of an
 //! enrolled passkey, but an answer to a keep-list question, which is signed.
 
-use super::passkey::{Authenticator, enrolled, enrolled_with, request, send_with, sign};
+use super::passkey::{
+    Authenticator, enrolled, enrolled_in, enrolled_with, request, send_with, sign,
+};
 use super::topics::{Q2, Q95};
 use super::*;
+use crate::ports::PortError;
+use crate::ports::job_runner::{JobHandle, JobKind, JobResult, JobRunner, JobSpec, JobState, Pick};
 use crate::store::{NewPost, PostKind, Topic};
 
 /// `body` posted as JSON to `path`, in `phone`'s session.
@@ -852,4 +856,743 @@ fn a_pause_reason_is_one_line_of_at_most_200_bytes() {
     let body = json!({ "reason": "x".repeat(200) }).to_string();
     let (code, value) = press(&world, &phone, "/api/actions/pause", &body);
     assert_eq!(code, "200", "{value}");
+}
+
+fn json_of(answer: &str) -> Value {
+    serde_json::from_str(body(answer)).unwrap()
+}
+
+/// The `action` posts on the board, oldest first.
+fn actions(world: &World) -> Vec<crate::store::Post> {
+    let mut posts = world.store.posts_since(Timestamp(0)).unwrap();
+    posts.retain(|post| post.kind == PostKind::Action);
+    posts.sort_by_key(|post| post.id);
+    posts
+}
+
+#[test]
+fn a_pause_from_the_console_reports_the_owner_and_each_press_is_an_action_post() {
+    let (world, phone) = enrolled_with("w-action-pause", false);
+    let body = r#"{"reason": "box upgrade"}"#;
+    let (code, value) = press(&world, &phone, "/api/actions/pause", body);
+    assert_eq!(code, "200", "{value}");
+    let system = json_of(&get(world.addr, "/api/system"));
+    assert_eq!(system["launching"]["paused_by"], "owner", "{system}");
+
+    // A resume refused for its reason took no effect, so it is no post.
+    let (code, _) = press(&world, &phone, "/api/actions/resume", "{}");
+    assert_eq!(code, "409");
+    let (code, value) = press(
+        &world,
+        &phone,
+        "/api/actions/resume",
+        r#"{"confirm": true}"#,
+    );
+    assert_eq!(code, "200", "{value}");
+    let system = json_of(&get(world.addr, "/api/system"));
+    assert_eq!(system["launching"]["paused_by"], Value::Null, "{system}");
+
+    let posts = actions(&world);
+    let lines: Vec<&str> = posts.iter().map(|post| post.body.as_str()).collect();
+    assert_eq!(
+        lines,
+        ["Paused launching: box upgrade", "Resumed launching"]
+    );
+    for post in &posts {
+        assert_eq!(
+            (post.sender.as_str(), post.addressee.as_str()),
+            ("owner", "all")
+        );
+        assert_eq!((post.ticket, post.topic, post.reply_to), (None, None, None));
+    }
+    let activity = json_of(&get(world.addr, "/api/activity"));
+    let texts: Vec<&Value> = activity["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| &i["text"])
+        .collect();
+    assert!(
+        texts.contains(&&json!("You paused launching: box upgrade")),
+        "{activity}"
+    );
+}
+
+#[test]
+fn stop_lane_parks_a_running_ticket_stopped_and_stops_its_jobs() {
+    let (world, phone) = enrolled_with("w-action-stop", false);
+    let new = |title: &str| crate::store::NewTicket {
+        github_issue: None,
+        repo: "example/widgets".to_string(),
+        title: title.to_string(),
+        body: String::new(),
+        kind: crate::store::TicketKind::Task,
+        internal: false,
+        blocked_by: Vec::new(),
+        tier: crate::types::Tier::Normal,
+    };
+    let running = world.store.new_ticket(&new("running")).unwrap().id;
+    let idle = world.store.new_ticket(&new("idle")).unwrap().id;
+    let closed = world.store.new_ticket(&new("closed")).unwrap().id;
+    let lease = Duration::from_secs(600);
+    let mine = crate::service::holder(&world.config.service.host);
+    world.store.claim(running, &mine, lease).unwrap();
+    world.store.close_ticket(closed).unwrap();
+    let stop = |id: String| {
+        press(
+            &world,
+            &phone,
+            "/api/actions/stop-lane",
+            &json!({"ticket": id}).to_string(),
+        )
+    };
+
+    let (code, value) = stop(running.to_string());
+    assert_eq!(code, "200", "{value}");
+    let events = world.store.events(running).unwrap();
+    let last = events.last().unwrap();
+    assert_eq!(last.name, "parked");
+    assert_eq!(last.payload["reason"], "stopped", "{:?}", last.payload);
+    assert_eq!(world.lanes.stopped(), [running]);
+    let posts = actions(&world);
+    assert_eq!(posts.len(), 1);
+    assert_eq!(posts[0].ticket, Some(running));
+    assert_eq!(posts[0].body, format!("Stopped {running}"));
+
+    // Parked, unclaimed or closed: 409, and nothing written or stopped.
+    for id in [running, idle, closed] {
+        let (code, value) = stop(id.to_string());
+        assert_eq!(code, "409", "{id}: {value}");
+    }
+    let (code, value) = stop("t-999".to_string());
+    assert_eq!(code, "404", "{value}");
+    assert_eq!(actions(&world).len(), 1);
+    assert_eq!(world.lanes.stopped(), [running]);
+}
+
+#[test]
+fn restart_role_names_a_role_and_with_nothing_running_answers_409_and_writes_nothing() {
+    let (world, phone) = enrolled_with("w-action-role", false);
+    let (code, value) = press(
+        &world,
+        &phone,
+        "/api/actions/restart-role",
+        r#"{"role": "nobody"}"#,
+    );
+    assert_eq!(code, "404", "{value}");
+    let (code, value) = press(
+        &world,
+        &phone,
+        "/api/actions/restart-role",
+        r#"{"role": "flywheel"}"#,
+    );
+    assert_eq!(code, "409", "{value}");
+    assert_eq!(value["error"], "flywheel has nothing running");
+    assert!(actions(&world).is_empty());
+}
+
+#[test]
+fn restart_workers_with_none_connected_says_so_and_writes_nothing() {
+    let (world, phone) = enrolled_with("w-action-workers", false);
+    let (code, value) = press(&world, &phone, "/api/actions/restart-workers", "{}");
+    assert_eq!(code, "200", "{value}");
+    assert_eq!(value["text"], "No worker is connected");
+    assert!(actions(&world).is_empty());
+}
+
+#[test]
+fn restart_workers_sends_restart_to_each_connected_worker_in_config_order() {
+    use crate::ports::job_runner::remote::Connection;
+    use std::io::BufRead;
+    let world = world("w-action-order", Duration::from_secs(5));
+    let mut config = world.config.clone();
+    let template = config.hosts.values().next().unwrap().clone();
+    for name in ["lane-a", "lane-b", "lane-c"] {
+        let mut host = template.clone();
+        host.worker_token = Some(PathBuf::from("token"));
+        config.hosts.insert(name.to_string(), host);
+    }
+    // lane-a and lane-c have a worker connected; lane-b's is down.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let mut far = Vec::new();
+    for name in ["lane-c", "lane-a"] {
+        let near = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        far.push((name, std::io::BufReader::new(listener.accept().unwrap().0)));
+        assert!(
+            world
+                .shared
+                .workers
+                .insert(Arc::new(Connection::new(name, near)))
+        );
+    }
+    let console = Console {
+        config,
+        clock: world.clock.clone(),
+        shared: world.shared.clone(),
+        lanes: world.lanes.clone(),
+        timeout: Duration::from_secs(5),
+    };
+    let (restarted, down) = console.workers_up();
+    assert_eq!(restarted, ["lane-a", "lane-c"]);
+    assert_eq!(down, ["lane-b"]);
+    for (_, reader) in &mut far {
+        reader.get_ref().set_nonblocking(true).unwrap();
+        let mut line = String::new();
+        let nothing = reader.read_line(&mut line).unwrap_err();
+        assert_eq!(nothing.kind(), std::io::ErrorKind::WouldBlock, "sent early");
+        reader.get_ref().set_nonblocking(false).unwrap();
+    }
+    console.restart_workers(&restarted);
+    for (name, reader) in &mut far {
+        let mut line = String::new();
+        reader.read_line(&mut line).unwrap();
+        assert_eq!(line, "{\"type\":\"restart\"}\n", "{name}");
+    }
+}
+
+#[test]
+fn an_action_post_carries_a_headline_equal_to_its_body() {
+    let (world, phone) = enrolled_with("w-action-headline", false);
+    let (code, value) = press(&world, &phone, "/api/actions/pause", r#"{"reason": "r"}"#);
+    assert_eq!(code, "200", "{value}");
+    let post = &actions(&world)[0];
+    let headline = world.store.post_headline(post.id).unwrap();
+    assert_eq!(headline.as_deref(), Some(post.body.as_str()));
+    assert_eq!(headline.as_deref(), Some("Paused launching: r"));
+}
+
+#[test]
+fn a_press_that_changes_nothing_writes_no_action_post() {
+    let (world, phone) = enrolled_with("w-action-noop", false);
+    // Resume while launching is on.
+    let (code, value) = press(&world, &phone, "/api/actions/resume", "{}");
+    assert_eq!(code, "200", "{value}");
+    assert!(actions(&world).is_empty());
+    // The same pause twice: one post.
+    for _ in 0..2 {
+        let (code, _) = press(&world, &phone, "/api/actions/pause", r#"{"reason": "x"}"#);
+        assert_eq!(code, "200");
+    }
+    assert_eq!(actions(&world).len(), 1);
+    // A different reason is a change.
+    let (code, _) = press(&world, &phone, "/api/actions/pause", r#"{"reason": "y"}"#);
+    assert_eq!(code, "200");
+    assert_eq!(actions(&world).len(), 2);
+}
+
+#[test]
+fn restart_workers_sends_nothing_when_the_commit_fails() {
+    use crate::ports::job_runner::remote::Connection;
+    use std::io::BufRead;
+    let more = "\n[hosts.lane-b]\nlanes = 1\nbuilds = 1\nworker_token = \"token\"\n";
+    let (world, phone) = enrolled_in(world_at(
+        "w-action-restart-fail",
+        Duration::from_secs(5),
+        None,
+        Some(false),
+        more,
+    ));
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let near = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    let mut far = std::io::BufReader::new(listener.accept().unwrap().0);
+    assert!(
+        world
+            .shared
+            .workers
+            .insert(Arc::new(Connection::new("lane-b", near)))
+    );
+    // The commit fails after the challenge: the press answers an error, and
+    // the message, sent only after the commit, has not gone.
+    fail_commit_after_a_challenge(&world);
+    let (code, value) = press(&world, &phone, "/api/actions/restart-workers", "{}");
+    assert_ne!(code, "200", "{value}");
+    far.get_ref().set_nonblocking(true).unwrap();
+    let mut line = String::new();
+    let nothing = far.read_line(&mut line).unwrap_err();
+    assert_eq!(nothing.kind(), std::io::ErrorKind::WouldBlock, "{line}");
+    assert!(actions(&world).is_empty());
+}
+
+#[test]
+fn a_stop_whose_job_stop_fails_is_retried_and_says_so() {
+    let (world, phone) = enrolled_with("w-action-stop-fail", false);
+    let ours = stoppable(&world, "ours", None);
+    let other = stoppable(&world, "other", None);
+    let (code, value) = stop(&world, &phone, ours);
+    assert_eq!(code, "200", "{value}");
+    assert!(!value["text"].as_str().unwrap().contains("tries again"));
+
+    // The whole stop fails before it lists a job.
+    world
+        .lanes
+        .1
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let (code, value) = stop(&world, &phone, other);
+    assert_eq!(code, "200", "{value}");
+    assert!(world.shared.lock().unlisted.contains(&other));
+    assert!(value["text"].as_str().unwrap().contains("tries again"));
+}
+
+#[test]
+fn a_stop_whose_runner_cannot_cancel_one_job_says_so_though_the_stop_returns_ok() {
+    let (world, phone) = enrolled_with("w-action-stop-one", false);
+    let id = stoppable(&world, "t", None);
+    world
+        .lanes
+        .2
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let (code, value) = stop(&world, &phone, id);
+    assert_eq!(code, "200", "{value}");
+    assert!(world.shared.lock().unstopped.values().any(|t| *t == id));
+    let text = value["text"].as_str().unwrap();
+    assert!(text.contains("did not stop yet"), "{text}");
+    assert!(text.contains("tries again"), "{text}");
+}
+
+#[test]
+fn a_stop_takes_any_live_claim_and_scans_for_jobs_under_its_fence() {
+    let (world, phone) = enrolled_with("w-action-stop-any", false);
+    // A lane on a worker host, and one a role holds.
+    let remote = stoppable(&world, "remote", Some("run@lane-b"));
+    let role = stoppable(&world, "role", Some("flywheel"));
+    for id in [remote, role] {
+        let (code, value) = stop(&world, &phone, id);
+        assert_eq!(code, "200", "{id}: {value}");
+        let events = world.store.events(id).unwrap();
+        assert_eq!(events.last().unwrap().payload["reason"], "stopped");
+    }
+    assert_eq!(world.lanes.stopped(), [remote, role]);
+    // The scan ran with the fence held, so no start slips in after an
+    // unpark and has its new job stopped.
+    assert_eq!(*world.lanes.3.lock().unwrap(), [remote, role]);
+    assert!(!world.shared.starts.is_stopping(remote));
+}
+
+/// A ticket holding a live claim under `holder`, by default this host's.
+fn stoppable(world: &World, title: &str, holder: Option<&str>) -> crate::types::TicketId {
+    let id = world
+        .store
+        .new_ticket(&crate::store::NewTicket {
+            github_issue: None,
+            repo: "example/widgets".to_string(),
+            title: title.to_string(),
+            body: String::new(),
+            kind: crate::store::TicketKind::Task,
+            internal: false,
+            blocked_by: Vec::new(),
+            tier: crate::types::Tier::Normal,
+        })
+        .unwrap()
+        .id;
+    let mine = crate::service::holder(&world.config.service.host);
+    let lease = Duration::from_secs(600);
+    world
+        .store
+        .claim(id, holder.unwrap_or(&mine), lease)
+        .unwrap();
+    id
+}
+
+fn stop(world: &World, phone: &Authenticator, id: crate::types::TicketId) -> (String, Value) {
+    press(
+        world,
+        phone,
+        "/api/actions/stop-lane",
+        &json!({"ticket": id.to_string()}).to_string(),
+    )
+}
+
+#[test]
+fn restart_workers_tells_a_worker_that_dropped_after_the_read_it_was_not_restarted() {
+    use crate::ports::job_runner::remote::Connection;
+    let more = "\n[hosts.lane-b]\nlanes = 1\nbuilds = 1\nworker_token = \"token\"\n";
+    let (world, phone) = enrolled_in(world_at(
+        "w-action-restart-miss",
+        Duration::from_secs(5),
+        None,
+        Some(false),
+        more,
+    ));
+    // The connection is registered, but its socket cannot be written to.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let near = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    let _far = listener.accept().unwrap().0;
+    near.shutdown(std::net::Shutdown::Write).unwrap();
+    assert!(
+        world
+            .shared
+            .workers
+            .insert(Arc::new(Connection::new("lane-b", near)))
+    );
+    let (code, value) = press(&world, &phone, "/api/actions/restart-workers", "{}");
+    assert_eq!(code, "200", "{value}");
+    let text = value["text"].as_str().unwrap();
+    assert!(!text.contains("Restarted"), "{text}");
+    assert!(text.contains("not reached: lane-b"), "{text}");
+    // Nothing took effect, so there is no post to say otherwise.
+    assert!(actions(&world).is_empty());
+}
+
+#[test]
+fn restart_workers_posts_after_the_sends_naming_the_hosts_reached_and_not() {
+    use crate::ports::job_runner::remote::Connection;
+    use std::io::BufRead;
+    let more = "\n[hosts.lane-b]\nlanes = 1\nbuilds = 1\nworker_token = \"token\"\n\
+                [hosts.lane-c]\nlanes = 1\nbuilds = 1\nworker_token = \"token\"\n";
+    let (world, phone) = enrolled_in(world_at(
+        "w-action-restart-mixed",
+        Duration::from_secs(5),
+        None,
+        Some(false),
+        more,
+    ));
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    // lane-b takes the message; lane-c's socket cannot be written to.
+    let b = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    let mut b_far = std::io::BufReader::new(listener.accept().unwrap().0);
+    let c = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    let _c_far = listener.accept().unwrap().0;
+    c.shutdown(std::net::Shutdown::Write).unwrap();
+    for (name, near) in [("lane-b", b), ("lane-c", c)] {
+        assert!(
+            world
+                .shared
+                .workers
+                .insert(Arc::new(Connection::new(name, near)))
+        );
+    }
+    let (code, value) = press(&world, &phone, "/api/actions/restart-workers", "{}");
+    assert_eq!(code, "200", "{value}");
+    let mut line = String::new();
+    b_far.read_line(&mut line).unwrap();
+    assert_eq!(line, "{\"type\":\"restart\"}\n");
+    let expected = "Restarted the workers on lane-b; not reached: lane-c";
+    assert_eq!(value["text"], expected);
+    let lines: Vec<String> = actions(&world).into_iter().map(|p| p.body).collect();
+    assert_eq!(lines, [expected]);
+}
+
+#[test]
+fn a_pass_that_began_before_a_stop_cannot_start_a_job_or_write_after_it() {
+    let (world, phone) = enrolled_with("w-action-fence", false);
+    let ticket = world
+        .store
+        .new_ticket(&crate::store::NewTicket {
+            github_issue: None,
+            repo: "example/widgets".to_string(),
+            title: "t".to_string(),
+            body: String::new(),
+            kind: crate::store::TicketKind::Task,
+            internal: false,
+            blocked_by: Vec::new(),
+            tier: crate::types::Tier::Normal,
+        })
+        .unwrap()
+        .id;
+    let holder = crate::service::holder(&world.config.service.host);
+    let lease = Duration::from_secs(600);
+    world.store.claim(ticket, &holder, lease).unwrap();
+    let held = crate::store::Held {
+        ticket,
+        holder: &holder,
+        lease,
+    };
+    let run = world
+        .store
+        .start_run(ticket, &world.config.service.host)
+        .unwrap();
+    world
+        .store
+        .append_held(held, "tier.set", &json!({}))
+        .expect("a write before the stop lands");
+    let body = json!({"ticket": ticket.to_string()}).to_string();
+    let (code, value) = press(&world, &phone, "/api/actions/stop-lane", &body);
+    assert_eq!(code, "200", "{value}");
+    let job = world
+        .store
+        .reserve_job(held, run, crate::ports::job_runner::JobKind::Build);
+    assert!(
+        matches!(job, Err(crate::store::StoreError::ClaimLost { .. })),
+        "{job:?}"
+    );
+    let write = world
+        .store
+        .append_held(held, "parked", &json!({"reason": "job_failed"}));
+    assert!(matches!(
+        write,
+        Err(crate::store::StoreError::ClaimLost { .. })
+    ));
+    assert_eq!(
+        world.store.events(ticket).unwrap().last().unwrap().payload["reason"],
+        "stopped"
+    );
+}
+
+#[test]
+fn a_cli_pause_by_an_actor_is_an_action_post_and_an_activity_line_naming_them() {
+    let (world, _phone) = enrolled_with("w-action-actor", false);
+    world
+        .store
+        .action_post("flywheel", None, "Paused launching: maintenance")
+        .unwrap();
+    let activity = json_of(&get(world.addr, "/api/activity"));
+    let texts: Vec<&Value> = activity["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| &i["text"])
+        .collect();
+    assert!(
+        texts.contains(&&json!("Flywheel paused launching: maintenance")),
+        "{activity}"
+    );
+}
+
+/// A press of Stop, from a thread of its own: the status and the reply.
+type Press = Box<dyn FnOnce() -> (String, Value) + Send>;
+
+/// A job runner over the fakes whose first start presses Stop on `ticket`
+/// with `press`, on a thread of its own, while the start is under way: past
+/// the gate's read of the record, before the job runs. It lets the press go
+/// as far as it can (to its answer, or to waiting on the start), then starts
+/// the job, noting for each start whether the ticket's record showed a stop
+/// and whether Stop's scan for the ticket's jobs had run. A wait for a job
+/// first waits for the press's answer, so the pass reads the record after it.
+struct StopAtStart {
+    jobs: crate::ports::job_runner::fake::FakeJobRunner,
+    /// A connection of its own, to read the record at each start.
+    store: Store,
+    shared: Arc<Shared>,
+    lanes: Arc<Stops>,
+    ticket: TicketId,
+    press: std::cell::RefCell<Option<Press>>,
+    pressing: std::cell::RefCell<Option<std::thread::JoinHandle<(String, Value)>>>,
+    answer: std::cell::RefCell<Option<(String, Value)>>,
+    /// For each start: (the record showed a stop, Stop's scan had run).
+    seen: std::cell::RefCell<Vec<(bool, bool)>>,
+}
+
+impl StopAtStart {
+    fn new(world: &World, ticket: TicketId, press: (String, String, String)) -> StopAtStart {
+        let (session, body, challenge) = press;
+        let addr = world.addr;
+        let press = move || {
+            let path = "/api/actions/stop-lane";
+            with_challenge(addr, Some(&session), path, &body, Some(&challenge))
+        };
+        StopAtStart {
+            jobs: crate::ports::job_runner::fake::FakeJobRunner::new(),
+            store: Store::open(&world.config.database, world.clock.clone()).unwrap(),
+            shared: world.shared.clone(),
+            lanes: world.lanes.clone(),
+            ticket,
+            press: std::cell::RefCell::new(Some(Box::new(press))),
+            pressing: std::cell::RefCell::new(None),
+            answer: std::cell::RefCell::new(None),
+            seen: std::cell::RefCell::new(Vec::new()),
+        }
+    }
+
+    /// The press's answer, once it has one.
+    fn answer(&self) -> (String, Value) {
+        if let Some(pressing) = self.pressing.take() {
+            *self.answer.borrow_mut() = Some(pressing.join().unwrap());
+        }
+        self.answer.borrow().clone().expect("Stop was pressed")
+    }
+}
+
+impl JobRunner for StopAtStart {
+    fn pick(&self, spec: &JobSpec) -> Option<Pick> {
+        self.jobs.pick(spec)
+    }
+
+    fn start(&self, key: &str, spec: &JobSpec) -> Result<JobHandle, PortError> {
+        if let Some(press) = self.press.take() {
+            let returned = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let (done, shared) = (returned.clone(), self.shared.clone());
+            *self.pressing.borrow_mut() = Some(std::thread::spawn(move || {
+                let answer = press();
+                done.store(true, Ordering::SeqCst);
+                shared.starts.wake();
+                answer
+            }));
+            // A press that does not wait on this start answers first, so a
+            // start that ran past a Stop fails below instead of hanging.
+            self.shared
+                .starts
+                .until_a_stop_waits(self.ticket, || returned.load(Ordering::SeqCst));
+        }
+        let events = self.store.events(self.ticket).unwrap();
+        let stopped = crate::dispatcher::stopped(&events).is_some();
+        let scanned = !self.lanes.stopped().is_empty();
+        self.seen.borrow_mut().push((stopped, scanned));
+        self.jobs.start(key, spec)
+    }
+
+    fn find(&self, key: &str) -> Result<Option<JobHandle>, PortError> {
+        self.jobs.find(key)
+    }
+
+    fn stop(&self, key: &str) -> Result<(), PortError> {
+        self.jobs.stop(key)
+    }
+
+    fn wait(&self, job: &JobHandle) -> Result<JobState, PortError> {
+        self.answer();
+        self.jobs.wait(job)
+    }
+
+    fn result(&self, job: &JobHandle) -> Result<JobResult, PortError> {
+        self.jobs.result(job)
+    }
+}
+
+/// A ticket on `example/widgets` named `title`.
+fn widget(world: &World, title: &str) -> TicketId {
+    let new = NewTicket {
+        github_issue: None,
+        repo: "example/widgets".to_string(),
+        title: title.to_string(),
+        body: String::new(),
+        kind: TicketKind::Task,
+        internal: false,
+        blocked_by: Vec::new(),
+        tier: Tier::Normal,
+    };
+    world.store.new_ticket(&new).unwrap().id
+}
+
+/// The session, body and spent-on-use challenge of a Stop of `id`, asked
+/// for now so a press from another thread needs nothing of the world.
+fn stop_press(world: &World, phone: &Authenticator, id: TicketId) -> (String, String, String) {
+    let body = json!({"ticket": id.to_string()}).to_string();
+    let challenge = bare_challenge(world, phone, "/api/actions/stop-lane", &body);
+    (phone.session.clone(), body, challenge)
+}
+
+/// The reasons of the ticket's parks, oldest first.
+fn park_reasons(world: &World, id: TicketId) -> Vec<String> {
+    let events = world.store.events(id).unwrap();
+    events
+        .iter()
+        .filter(|event| event.name == "parked")
+        .map(|event| event.payload["reason"].as_str().unwrap().to_string())
+        .collect()
+}
+
+#[test]
+fn a_build_that_waited_for_its_slot_starts_before_a_stop_parks_it_or_not_at_all() {
+    let (world, phone) = enrolled_with("w-stop-slot", false);
+    let id = widget(&world, "build");
+    let mine = crate::service::holder(&world.config.service.host);
+    let lease = Duration::from_secs(600);
+    world.store.claim(id, &mine, lease).unwrap();
+    let run = world
+        .store
+        .start_run(id, &world.config.service.host)
+        .unwrap();
+    let job = world.store.new_job(run, id, JobKind::Build).unwrap();
+    // The host's one build slot is taken, so the build waits for it.
+    world
+        .shared
+        .slots(&world.config.service.host)
+        .reserve("b0", None);
+    let runner = StopAtStart::new(&world, id, stop_press(&world, &phone, id));
+    let config = world.config.clone();
+    let clock: Arc<dyn Clock> = world.clock.clone();
+    let shared = world.shared.clone();
+    let spec = move |kind| JobSpec {
+        ticket: id,
+        ticket_kind: TicketKind::Task,
+        kind,
+        worktree: PathBuf::from("w"),
+        brief: String::new(),
+        findings: Vec::new(),
+        authors: Vec::new(),
+        builder: None,
+        tier: Tier::Normal,
+        repair: None,
+        conflict: None,
+        merge_review: None,
+    };
+
+    let building = std::thread::spawn(move || {
+        let store = Store::open(&config.database, clock).unwrap();
+        let slots = shared.slots(&config.service.host);
+        let gate = crate::service::gate::Gated {
+            jobs: &runner,
+            slots: &slots,
+            starts: &shared.starts,
+            apply_caps: &|| Ok(()),
+            store: &store,
+            holder: &mine,
+            lease,
+            queue: Duration::from_secs(600),
+            retry: Duration::from_secs(60),
+        };
+        let build = gate.start(&job.key, &spec(JobKind::Build));
+        let answer = runner.answer();
+        // Once Stop has parked the ticket, a start reads the park. (Not a
+        // build: the one build slot is the first build's.)
+        let again = gate.start("t-1-review-1-99", &spec(JobKind::Review));
+        (build, answer, again, runner.seen.take())
+    });
+    world
+        .shared
+        .slots(&world.config.service.host)
+        .until_queued(1);
+    world
+        .shared
+        .slots(&world.config.service.host)
+        .free_key("b0");
+    let (build, (code, value), again, seen) = building.join().unwrap();
+
+    assert_eq!(code, "200", "{value}");
+    assert!(build.is_ok(), "{build:?}");
+    // The build started before the park, and before Stop's scan for the
+    // ticket's jobs, which so finds it.
+    assert_eq!(seen, [(false, false)]);
+    assert_eq!(world.lanes.stopped(), [id]);
+    assert_eq!(park_reasons(&world, id), ["stopped"]);
+    let again = again.unwrap_err();
+    assert!(matches!(again, PortError::ClaimLost { .. }), "{again}");
+}
+
+#[test]
+fn a_pass_starting_its_job_as_stop_is_pressed_starts_it_before_the_park_then_stops() {
+    let (world, phone) = enrolled_with("w-stop-pass", false);
+    let id = widget(&world, "pass");
+    let runner = StopAtStart::new(&world, id, stop_press(&world, &phone, id));
+    let config = world.config.clone();
+    let clock: Arc<dyn Clock> = world.clock.clone();
+    let shared = world.shared.clone();
+
+    // The pass reads its position, claims the ticket and reserves its first
+    // job; Stop is pressed as the job starts.
+    let passing = std::thread::spawn(move || {
+        let store = Store::open(&config.database, clock).unwrap();
+        let github = crate::ports::github::fake::FakeGitHub::new();
+        let git = crate::ports::git::fake::FakeGit::new();
+        let ports = crate::service::Ports {
+            store: &store,
+            github: &github,
+            jobs: &runner,
+            git: &git,
+        };
+        let result = crate::service::run_pass(ports, &config, &shared, &config.service.host, id);
+        (result, runner.answer(), runner.seen.take())
+    });
+    let (result, (code, value), seen) = passing.join().unwrap();
+
+    assert_eq!(code, "200", "{value}");
+    assert_eq!(seen, [(false, false)]);
+    assert_eq!(world.lanes.stopped(), [id]);
+    // The pass finds the ticket stopped: it lost its claim, which counts
+    // toward no error streak, and parks nothing of its own.
+    let error = result.unwrap_err();
+    assert!(error.claim_lost(), "{error}");
+    let runs = world.store.runs(id).unwrap();
+    assert_eq!(runs.last().unwrap().outcome.as_deref(), Some("claim_lost"));
+    assert_eq!(park_reasons(&world, id), ["stopped"]);
 }

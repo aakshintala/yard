@@ -149,6 +149,48 @@ pub struct JobResult {
     pub output: JobOutput,
 }
 
+/// What a question pass's `DESCRIPTION:` line says of a ticket's two
+/// opening parts, `## Problem` and `## After this`: both there, or which are
+/// missing. Written as the line's own token.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Description {
+    #[default]
+    #[serde(rename = "ok")]
+    Ok,
+    #[serde(rename = "problem")]
+    Problem,
+    #[serde(rename = "after")]
+    After,
+    #[serde(rename = "problem,after")]
+    Both,
+}
+
+impl Description {
+    /// The line's token, `ok`, `problem`, `after` or `problem,after`, read
+    /// with the whitespace around each comma-separated part trimmed, so
+    /// `problem, after` is `problem,after`. `None` for anything else.
+    pub fn parse(token: &str) -> Option<Description> {
+        let parts: Vec<&str> = token.split(',').map(str::trim).collect();
+        match parts.as_slice() {
+            ["ok"] => Some(Description::Ok),
+            ["problem"] => Some(Description::Problem),
+            ["after"] => Some(Description::After),
+            ["problem", "after"] => Some(Description::Both),
+            _ => None,
+        }
+    }
+
+    /// The parts the ticket is missing, as a note names them; empty for `ok`.
+    pub fn missing(self) -> &'static [&'static str] {
+        match self {
+            Description::Ok => &[],
+            Description::Problem => &["Problem"],
+            Description::After => &["After this"],
+            Description::Both => &["Problem", "After this"],
+        }
+    }
+}
+
 /// What a job's record says it used. A field the record lacks is `None`:
 /// unknown, never 0.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
@@ -186,9 +228,16 @@ pub enum JobOutput {
         surveyor: Vec<FindingId>,
         preexisting: Vec<FindingId>,
     },
-    /// A question pass: one entry per question no doc answers.
+    /// A question pass: one entry per question no doc answers, and its
+    /// `DESCRIPTION:` line: which of the ticket's two opening parts it found
+    /// missing (`docs/design/descriptions.md`, section 3). A missing or
+    /// malformed line reads as `ok`, and `warning` says what was wrong.
     Questions {
         questions: Vec<String>,
+        #[serde(default)]
+        description: Description,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        warning: Option<String>,
     },
     /// A local check: the tests that failed, and of those the ones that fail
     /// on the base commit too. Both empty when the log names none. `exit` is

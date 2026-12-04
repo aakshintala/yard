@@ -1,0 +1,90 @@
+{
+  "_doc": "Rules of the paired eval (docs/design/eval.md). Written before the run starts and not changed after. No path here: paths are arguments. Fill `prices` (dollars per million tokens, keyed by model) from yard's price list before the run; an unpriced model is named as unfilled.",
+  "prices": {},
+  "pairs": [
+    "01",
+    "02",
+    "03",
+    "04",
+    "05",
+    "06",
+    "07",
+    "08",
+    "09",
+    "10",
+    "11",
+    "12",
+    "13",
+    "14",
+    "20"
+  ],
+  "ticket_pattern": "(?<![\\w-])(?:eval-{pair}-|pair {pair}\\b|#{n}\\b)|-{n}\\.state\\b|-{n}-[\\w.-]*\\.md\\b",
+  "scheduler": {
+    "tick_prompt": "^\\s*tick\\b",
+    "noop_rule": "A tick whose tool calls name no ticket by ticket_pattern.",
+    "window": "An old ticket's life runs from the first to the last line of its journal. The real scheduler's ticks count on the calendar days (UTC) of the eval's ticks.",
+    "wrapper_command": "\\beval-lanecheck\\b",
+    "real_wrapper_command": "\\blanecheck\\b",
+    "live_line": "\\bLIVE\\b",
+    "pair_field": "^\\s*{pair}\\b",
+    "any_ticket": "(?<![\\w-])(?:eval-\\d+-|pair \\d+\\b|#\\d+\\b)|-\\d+\\.state\\b|-\\d+-[\\w.-]*\\.md\\b",
+    "chars_per_token": 4
+  },
+  "old_hands": {
+    "_doc": "Hands for old: a steer, an unpark, a manual move of the ticket's state or lane, by a person or a role. The scheduler's own launches, parks and cap-driven moves are not hands. Each kind is looked for in the journal, in the ticket's state file (a `key=value` line) and in transcripts' tool calls; one action recorded in several places counts once, the records matching when their times are within match_seconds (a record with no time matches any).",
+    "match_seconds": 300,
+    "kinds": {
+      "steer": {"journal": "\\bsteer(ed)?\\b", "state": "^steer\\.\\d+=", "calls": "\\blanecheck\\b[^\"]*\\bsteer\\b"},
+      "unpark": {"journal": "\\bunpark(ed)?\\b", "state": "^unpark\\.\\d+=", "calls": "\\bunpark\\b"},
+      "state move": {"journal": "\\bmanual move\\b", "state": "^manual_move\\.\\d+=", "calls": "\\btkt-state\\b[^\"]*\\bset\\b"},
+      "lane move": {"journal": "\\blane-move\\b", "calls": "\\blane-move\\b"}
+    }
+  },
+  "mutants_check": "mutants",
+  "quality_doc": "docs/code-quality.md",
+  "new_test": {
+    "command": "cargo test --workspace --test {stem} -- {test} --exact",
+    "test_files": "(^|/)tests/[^/]+\\.rs$",
+    "_test_files": "Only these files are applied at the base. A test added in any other file (an inline `#[cfg(test)]` module) cannot be applied without the production code beside it, so the field is unfilled.",
+    "test_name": "#\\[(?:tokio::)?test[^\\]]*\\]\\s*(?:#\\[[^\\]]*\\]\\s*)*(?:async\\s+)?fn\\s+(\\w+)",
+    "ran": "running [1-9]\\d* tests?"
+  },
+  "ruling": {
+    "role": "surveyor",
+    "command": [
+      "claude",
+      "-p",
+      "--agent",
+      "{role}",
+      "--output-format",
+      "json"
+    ]
+  },
+  "strip": {
+    "names": [
+      "yard",
+      "yardd",
+      "switchyard",
+      "flywheel",
+      "surveyor"
+    ],
+    "patterns": [
+      "^(\\W*)(?:co-authored-by|signed-off-by|reviewed-by|generated-by):.*$",
+      "co-authored with [^\\n]*",
+      "generated with [^\\n]*",
+      "\\U0001F916",
+      "\\b[\\w.-]+-eval-\\d{2}-(?:old|yard)\\b",
+      "\\beval-\\d{2}-[\\w./-]*",
+      "\\bt-\\d+\\b",
+      "\\b[\\w-]+-\\d+\\.(?:state|journal)\\b",
+      "\\(#\\d+\\)",
+      "/pull/\\d+",
+      "\\bPR\\s*#?\\d+\\b",
+      "\\bpull request\\s*#\\d+\\b",
+      "\\b(?:old|yard) arm\\b",
+      "\\barm[\"']?\\s*[:=]?\\s*[\"'`]?(?:old|yard)\\b",
+      "^\\W*(?:old|yard)\\s*[:|>\\]]",
+      "[\\[(`](?:old|yard)[\\])`]"
+    ]
+  }
+}

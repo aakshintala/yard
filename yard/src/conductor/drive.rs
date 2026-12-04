@@ -23,8 +23,8 @@ use crate::ports::github::{
 };
 use crate::ports::job_runner::live::unusable as no_entry;
 use crate::ports::job_runner::{
-    CheckEnd, CheckFailure, JobHandle, JobKind, JobOutput, JobResult, JobRunner, JobSpec, JobState,
-    MergeConflict, Usage,
+    CheckEnd, CheckFailure, Description, JobHandle, JobKind, JobOutput, JobResult, JobRunner,
+    JobSpec, JobState, MergeConflict, Usage,
 };
 use crate::store::{
     DecisionKind, EventRow, Finding, Held, Job, NewTicket, ReviewKind, Store, StoreError, Ticket,
@@ -819,26 +819,41 @@ impl Conductor<'_> {
             Step::Questions => {
                 let worktree = need(&facts.worktree, "a worktree")?;
                 let (job, result) = job(JobKind::Questions, worktree, brief, Vec::new())?;
-                let JobOutput::Questions { questions } = result.output else {
+                let JobOutput::Questions {
+                    questions,
+                    description,
+                    warning,
+                } = result.output
+                else {
                     return Err(unusable(step, JobKind::Questions, result));
                 };
-                let asked = Event::QuestionsAsked { job, questions };
+                let note = missing_parts_note(ticket, description);
+                let asked = Event::QuestionsAsked {
+                    job,
+                    questions,
+                    description,
+                    warning,
+                };
                 // Questions park the ticket. `questions.done` and the park go
                 // in together, so an answer cannot land between them and be
-                // parked over.
+                // parked over. A missing part of the body parks nothing: the
+                // filer's note goes in with them.
                 let mut events = self.events(ticket.id)?;
                 events.push(asked.clone());
-                match place(ticket.kind, &Facts::fold(&events), None).position {
+                let mut rows = vec![asked.to_row().map_err(StoreError::Json)?];
+                let parked = match place(ticket.kind, &Facts::fold(&events), None).position {
                     Position::Park(mut report) => {
-                        let rows = [
-                            asked.to_row().map_err(StoreError::Json)?,
-                            self.parked_row(&mut report)?,
-                        ];
-                        self.store.append_held_all(self.held(ticket.id), &rows)?;
-                        return Err(Halt::Parked(report));
+                        rows.push(self.parked_row(&mut report)?);
+                        Some(report)
                     }
-                    _ => asked,
-                }
+                    _ => None,
+                };
+                self.store
+                    .append_held_noting(self.held(ticket.id), &rows, note.as_deref())?;
+                return match parked {
+                    Some(report) => Err(Halt::Parked(report)),
+                    None => Ok(()),
+                };
             }
             Step::Diagnose => {
                 let worktree = need(&facts.worktree, "a worktree")?;
@@ -2642,6 +2657,27 @@ fn first_line(text: &str) -> &str {
 
 /// A build's brief: the ticket's, and the diagnosis report's text, read
 /// here, so a build on another host does not need this host's files.
+/// The note a ticket's filer gets when the question pass finds its body
+/// missing a part it opens with (`docs/design/descriptions.md`, section 3):
+/// which part, and that the build goes on. `None` when nothing is missing.
+fn missing_parts_note(ticket: &Ticket, description: Description) -> Option<String> {
+    let missing = description.missing();
+    if missing.is_empty() {
+        return None;
+    }
+    let parts = missing
+        .iter()
+        .map(|part| format!("`## {part}`"))
+        .collect::<Vec<_>>()
+        .join(" and ");
+    Some(format!(
+        "{} {}: the question pass finds no {parts} part: what goes wrong today and what \
+         is different after, in words a reader who has not seen the code follows. The \
+         build goes on; nothing parks.",
+        ticket.id, ticket.title
+    ))
+}
+
 fn with_diagnosis(brief: String, facts: &Facts) -> String {
     match &facts.diagnosis {
         Some(path) => format!("{brief}\n\n## Diagnosis report\n\n{}", read_report(path)),

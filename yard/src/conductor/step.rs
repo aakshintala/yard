@@ -122,6 +122,9 @@ pub enum ParkReason {
     /// A finding the last two verifies in a row left open: a third fix on the
     /// same brief will not close it, so a role decides.
     FindingStuck,
+    /// The owner pressed Stop on the console: the ticket's job was
+    /// cancelled and a role decides what follows.
+    Stopped,
 }
 
 /// The short report the conductor writes when it stops a ticket: the step,

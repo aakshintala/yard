@@ -40,7 +40,14 @@ pub struct Ticket {
     /// conductor recorded; see [`crate::conductor::Facts`].
     pub tier: Tier,
     pub created_at: Timestamp,
+    /// Who filed the ticket (`docs/design/descriptions.md`, section 3): the
+    /// caller of `yard ticket new`, `yardd` for a ticket the conductor filed,
+    /// `unknown` for one filed before the column or with no caller named.
+    pub filed_by: String,
 }
+
+/// The filer of a ticket filed before `filed_by`, or with no caller named.
+pub const UNKNOWN_FILER: &str = "unknown";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NewTicket {
@@ -56,7 +63,7 @@ pub struct NewTicket {
 }
 
 const COLUMNS: &str =
-    "id, github_issue, repo, title, body, state, kind, internal, created_at, tier";
+    "id, github_issue, repo, title, body, state, kind, internal, created_at, tier, filed_by";
 
 fn ticket_from(row: &Row<'_>) -> rusqlite::Result<Ticket> {
     Ok(Ticket {
@@ -70,6 +77,9 @@ fn ticket_from(row: &Row<'_>) -> rusqlite::Result<Ticket> {
         internal: row.get(7)?,
         created_at: Timestamp(row.get(8)?),
         tier: parsed(row, 9)?,
+        filed_by: row
+            .get::<_, Option<String>>(10)?
+            .unwrap_or_else(|| UNKNOWN_FILER.to_string()),
     })
 }
 
@@ -80,31 +90,30 @@ impl Store {
     }
 
     /// [`Store::new_ticket`], recording `filed_by` as the ticket's filer:
-    /// the default taker of its `questions` and `spec_gap` parks.
+    /// the default taker of its `questions` and `spec_gap` parks and the
+    /// addressee of a missing-part note. `None` records `unknown`.
     pub fn new_ticket_by(
         &self,
         filed_by: Option<&str>,
         new: &NewTicket,
     ) -> Result<Ticket, StoreError> {
         let tx = self.transaction()?;
-        let ticket = self.insert_ticket(new)?;
-        if filed_by.is_some() {
-            self.conn.execute(
-                "UPDATE tickets SET filed_by = ?1 WHERE id = ?2",
-                params![filed_by, ticket.id.0],
-            )?;
-        }
+        let ticket = self.insert_ticket(new, filed_by.unwrap_or(UNKNOWN_FILER))?;
         tx.commit()?;
         Ok(ticket)
     }
 
     /// The writes of [`Store::new_ticket`], for a caller's transaction.
-    pub(super) fn insert_ticket(&self, new: &NewTicket) -> Result<Ticket, StoreError> {
+    pub(super) fn insert_ticket(
+        &self,
+        new: &NewTicket,
+        filed_by: &str,
+    ) -> Result<Ticket, StoreError> {
         let tx = &self.conn;
         let ticket = tx.query_row(
             &format!(
-                "INSERT INTO tickets (github_issue, repo, title, body, state, kind, internal, created_at, tier)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+                "INSERT INTO tickets (github_issue, repo, title, body, state, kind, internal, created_at, tier, filed_by)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
                  RETURNING {COLUMNS}"
             ),
             params![
@@ -117,6 +126,7 @@ impl Store {
                 new.internal,
                 self.now().0,
                 text(&new.tier)?,
+                filed_by,
             ],
             ticket_from,
         )?;

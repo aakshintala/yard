@@ -49,8 +49,8 @@ use serde_json::Value;
 
 use super::supervise::{self, LOCKED, STOPPED, TIMED_OUT};
 use super::{
-    CheckEnd, CheckFailure, JobHandle, JobKind, JobModel, JobOutput, JobResult, JobRunner, JobSpec,
-    JobState, Pick, Usage,
+    CheckEnd, CheckFailure, Description, JobHandle, JobKind, JobModel, JobOutput, JobResult,
+    JobRunner, JobSpec, JobState, Pick, Usage,
 };
 use crate::ports::PortError;
 use crate::ports::git::live::LiveGit;
@@ -109,6 +109,10 @@ pub const REVIEW_BLOCK: &str = "yard-review";
 pub const VERIFY_BLOCK: &str = "yard-verify";
 /// The fenced block a question pass ends with: `{"questions": ["...", ...]}`.
 pub const QUESTIONS_BLOCK: &str = "yard-questions";
+
+/// The line a question pass gives before its block: which of the ticket's
+/// opening parts are missing.
+pub const DESCRIPTION_LINE: &str = "DESCRIPTION:";
 
 /// The model a kind of job runs on.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1408,6 +1412,32 @@ fn block<'a>(text: &'a str, tag: &str) -> Option<&'a str> {
     (!body.contains("```")).then_some(body)
 }
 
+/// The `DESCRIPTION:` line a question pass gives on the line before its
+/// `yard-questions` block, or why it gives none that reads: the line is
+/// absent, or holds a token other than `ok`, `problem`, `after` or
+/// `problem,after`.
+fn description_line(text: &str) -> Result<Description, String> {
+    let open = format!("```{QUESTIONS_BLOCK}\n");
+    let before = text.find(&open).map_or("", |at| &text[..at]);
+    // Just before: a blank line between the two leaves the line empty.
+    let line = before
+        .strip_suffix('\n')
+        .and_then(|before| before.rsplit('\n').next())
+        .unwrap_or("");
+    let Some(token) = line.trim().strip_prefix(DESCRIPTION_LINE) else {
+        return Err(format!(
+            "no `{DESCRIPTION_LINE}` line before the `{QUESTIONS_BLOCK}` block: read as ok"
+        ));
+    };
+    Description::parse(token.trim()).ok_or_else(|| {
+        format!(
+            "the `{DESCRIPTION_LINE}` line holds {:?}, not ok, problem, after or \
+             problem,after: read as ok",
+            token.trim()
+        )
+    })
+}
+
 /// Whether `line` is a `STATUS: <WORD>` line: one word of capitals and
 /// underscores, such as `DONE` or `DONE_WITH_CONCERNS`.
 fn status_line(line: &str) -> bool {
@@ -1525,8 +1555,14 @@ fn parse(kind: JobKind, text: &str, sent: &[FindingId]) -> Result<JobOutput, Unp
         }
         JobKind::Questions => {
             let parsed: QuestionsBlock = decode(text, QUESTIONS_BLOCK)?;
+            let (description, warning) = match description_line(text) {
+                Ok(description) => (description, None),
+                Err(warning) => (Description::Ok, Some(warning)),
+            };
             Ok(JobOutput::Questions {
                 questions: parsed.questions,
+                description,
+                warning,
             })
         }
         _ => Ok(JobOutput::None),
@@ -1618,7 +1654,7 @@ fn record_state(kind: JobKind, record: Option<&Value>, sent: &[FindingId]) -> Jo
     let output = text(record).and_then(|text| parse_output(kind, text, sent));
     let asked = kind == JobKind::Questions
         && record.pointer(STATUS).and_then(Value::as_str) == Some("NEEDS_CONTEXT")
-        && matches!(&output, Some(JobOutput::Questions { questions }) if !questions.is_empty());
+        && matches!(&output, Some(JobOutput::Questions { questions, .. }) if !questions.is_empty());
     match (done(record) || asked) && output.is_some() && tokens(record).is_ok() {
         true => JobState::Succeeded,
         false => JobState::Failed,

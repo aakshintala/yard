@@ -151,6 +151,13 @@ model = "model-b"
 effort = "high"
 family = "family-b"
 
+# The role sent the note about a ticket that does not say what goes wrong
+# today or what changes after it, when the ticket's filer is not a configured
+# role: `admin`, `owner`, `unknown` (filed before filers were recorded) or a
+# role since removed. Required; it must name a role.
+[tickets]
+unknown_filer = "surveyor"
+
 # yardd: the service that owns the database and runs passes.
 [service]
 # The Unix socket the CLI talks to yardd on.
@@ -207,7 +214,7 @@ worker_token_days = 30
 
 # Optional: the roles, one [roles.<name>] table each. The table names are
 # the roles: the names `yard status --role` takes and the console lists.
-# A name is lowercase letters, digits, - and _, and not owner, admin or all.
+# A name is lowercase letters, digits, - and _, and not owner, admin, all or yardd.
 # Absent, the roles are surveyor, flywheel and switchyard, with defaults.
 # [roles.coordinator]
 # Open commitments the role may have at most. Default 30.

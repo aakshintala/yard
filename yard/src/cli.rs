@@ -310,6 +310,12 @@ pub enum Command {
         /// the owner to confirm while one is held.
         #[arg(long)]
         reason: Option<String>,
+        /// Who paused. Under `enforce = "on"` it must be the caller's own
+        /// name; until then what is given here is what
+        /// `launching.paused_by` reports; with none, the caller (`admin`
+        /// for the box's own user).
+        #[arg(long)]
+        by: Option<String>,
     },
     /// Let yardd launch passes again.
     Resume,
@@ -1555,6 +1561,7 @@ pub fn by_of(command: &mut Command) -> Option<&mut Option<String>> {
             command: SessionCommand::Record { by, .. },
         }
         | Command::Ack { by, .. }
+        | Command::Pause { by, .. }
         | Command::Unpark { by, .. }
         | Command::Adopt { by, .. }
         | Command::Answer { by, .. }
@@ -2105,6 +2112,7 @@ fn show(store: &Store, id: TicketId) -> Result<Output, CliError> {
     if effective != ticket.tier {
         text += &format!(" (set {}, raised by the conductor)", ticket.tier);
     }
+    text += &format!("\nfiled by: {}", ticket.filed_by);
     if let Some(issue) = ticket.github_issue {
         text += &format!("\nissue: #{issue}");
     }
@@ -2888,6 +2896,8 @@ mod tests {
         let (name, payload) = Event::QuestionsAsked {
             job: JobId(1),
             questions: vec!["Fade or cut?".to_string()],
+            description: Default::default(),
+            warning: None,
         }
         .to_row()
         .unwrap();
@@ -3311,6 +3321,30 @@ mod tests {
     }
 
     #[test]
+    fn show_puts_the_filer_after_the_whole_tier_line() {
+        let world = World::new("raised-filer");
+        world.new_ticket("Typo", &["--by", "surveyor"]);
+        let (name, payload) = Event::TierRaised {
+            to: Tier::Deep,
+            paths: vec!["src/lib.rs".to_string()],
+        }
+        .to_row()
+        .unwrap();
+        world
+            .store
+            .append_event(TicketId(1), &name, &payload)
+            .unwrap();
+        let shown = world.yard(&["ticket", "show", "t-1"]).unwrap();
+        assert!(
+            shown
+                .text
+                .contains("\ntier: deep (set normal, raised by the conductor)\nfiled by: surveyor"),
+            "{}",
+            shown.text
+        );
+    }
+
+    #[test]
     fn ticket_new_show_list_and_ready_print_tickets() {
         let world = World::new("new");
         let first = world.new_ticket("First", &[]);
@@ -3327,6 +3361,7 @@ mod tests {
                 "internal": false,
                 "created_at": 1_000,
                 "tier": "normal",
+                "filed_by": "unknown",
             })
         );
         let body = world.dir.join("body.md");
@@ -3341,6 +3376,8 @@ mod tests {
             "12",
             "--blocked-by",
             "1",
+            "--by",
+            "surveyor",
         ];
         let second = world.new_ticket("Second", &options);
         assert_eq!(second["kind"], "sweep");
@@ -3353,8 +3390,8 @@ mod tests {
         assert_eq!(shown.value["spent"]["jobs"], 0);
         assert_eq!(
             shown.text,
-            "t-2\topen\tsweep\texample/widgets\tSecond\ntier: normal\nissue: #12\ninternal\n\
-             blocked by: t-1\n\nSweep the lot."
+            "t-2\topen\tsweep\texample/widgets\tSecond\ntier: normal\nfiled by: surveyor\n\
+             issue: #12\ninternal\nblocked by: t-1\n\nSweep the lot."
         );
         let list = world.yard(&["ticket", "list"]).unwrap();
         assert_eq!(list.value, json!([first, second]));

@@ -170,7 +170,17 @@ impl Server {
             }
             // The record names the actor, never a name the caller typed.
             let mut request = request.clone();
-            set_by(&mut request.command, &caller.actor.name(), false);
+            // A ticket's filer is who filed it: another actor's typed name
+            // would send the missing-part note and the count to the wrong
+            // role, so only admin, which may name a role, keeps its own.
+            let files = matches!(
+                request.command,
+                Command::Ticket {
+                    command: TicketCommand::New(_)
+                }
+            );
+            let typed = files && matches!(caller.actor, super::actor::Actor::Admin);
+            set_by(&mut request.command, &caller.actor.name(), files && !typed);
             if let Command::Claim { holder, .. } = &mut request.command
                 && holder.is_none()
             {
@@ -338,11 +348,23 @@ impl Server {
             Command::Adopt { ticket, by, note } => {
                 adopted(&self.lanes.adopt(*ticket, named(by)?, note)?)
             }
-            Command::Pause { reason } => {
+            Command::Pause { reason, by } => {
                 let reason = super::pause_reason(reason.as_deref()).map_err(CliError::Usage)?;
+                let actor = by.clone().unwrap_or_else(|| "admin".to_string());
+                // The lock is held from the check to the change, as the
+                // console's button holds it: a pause that changes nothing
+                // writes no post.
                 let mut state = self.shared.lock();
+                let same = state.paused
+                    && state.pause_reason == reason
+                    && state.paused_by.as_deref() == Some(actor.as_str());
+                if !same {
+                    let store = Store::open_configured(&self.config, self.clock.clone())?;
+                    store.action_post(&actor, None, &super::pause_line(reason.as_deref()))?;
+                }
                 state.paused = true;
                 state.pause_reason = reason;
+                state.paused_by = Some(actor);
                 drop(state);
                 self.status()
             }
@@ -350,6 +372,7 @@ impl Server {
                 let mut state = self.shared.lock();
                 state.paused = false;
                 state.pause_reason = None;
+                state.paused_by = None;
                 drop(state);
                 self.status()
             }
@@ -623,6 +646,15 @@ fn refuse_reserved(command: &Command) -> Result<(), CliError> {
             "yardd takes no close from yardd on the socket; yardd closes its own topics".into(),
         ));
     }
+    // A ticket yardd filed is its own failure report and gets no note: like
+    // `owner`, `yardd` is reserved, and no caller files one as yardd under
+    // any `enforce` value. yardd files its own in the store, not here.
+    if matches!(command, Command::Ticket { command: TicketCommand::New(new) } if new.by.as_deref() == Some("yardd"))
+    {
+        return Err(CliError::Service(
+            "yardd takes no ticket filed by yardd on the socket; yardd is reserved and files its own".into(),
+        ));
+    }
     match claimed_name(command) {
         Some(name) if name == "owner" || (board && name == "admin") => {
             Err(CliError::Service(format!(
@@ -699,8 +731,8 @@ fn command_word(command: &Command) -> String {
 }
 
 /// The actor a command names by argument, when it names one: `--by` on
-/// `ack`, `unpark`, `adopt`, `answer`, `settle`, `close`, `ticket close` and
-/// `ticket tier`, `--from` on `post`, `--role` on `status`,
+/// `ack`, `unpark`, `adopt`, `answer`, `settle`, `pause`, `close`,
+/// `ticket close` and `ticket tier`, `--from` on `post`, `--role` on `status`,
 /// `commitment add` and `lesson add`, and `--by` on `miss` and
 /// `session record`. A `--holder` is not the caller's name: the table
 /// decides who may give one.
@@ -714,6 +746,7 @@ fn claimed_name(command: &Command) -> Option<&str> {
         | Command::Decision {
             command: DecisionCommand::Record { by, .. },
         }
+        | Command::Pause { by, .. }
         | Command::Job {
             command: JobCommand::Stop { by, .. },
         }

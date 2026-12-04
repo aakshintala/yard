@@ -656,6 +656,8 @@ fn an_answer_unparks_a_ticket_parked_on_questions() {
         let jobs = world.lanes.jobs.lock().unwrap();
         let questions = JobOutput::Questions {
             questions: vec!["Fade or cut?".to_string()],
+            description: Default::default(),
+            warning: None,
         };
         jobs.script(JobKind::Questions, JobState::Succeeded, questions);
     }
@@ -802,6 +804,40 @@ fn pause_holds_its_reason_until_resume() {
     let long = "x".repeat(201);
     let refused = ask_as(&world, &["pause", "--reason", &long], own(), None);
     assert!(matches!(refused, Response::Error(_)));
+}
+
+#[test]
+fn a_cli_pause_reports_its_by_or_admin_as_who_paused() {
+    let world = World::new("pause-by");
+    world.ask(&["pause", "--by", "flywheel"]);
+    assert_eq!(world.shared.lock().paused_by.as_deref(), Some("flywheel"));
+    world.ask(&["resume"]);
+    assert_eq!(world.shared.lock().paused_by, None);
+    world.ask(&["pause"]);
+    assert_eq!(world.shared.lock().paused_by.as_deref(), Some("admin"));
+}
+
+#[test]
+fn a_cli_pause_writes_an_action_post_from_its_actor_and_a_repeat_writes_none() {
+    let world = World::new("pause-post");
+    let store = &world.store;
+    let lines = || -> Vec<(String, String)> {
+        let mut posts = store.posts_since(yard::types::Timestamp(0)).unwrap();
+        posts.retain(|post| post.kind == yard::store::PostKind::Action);
+        posts.into_iter().map(|p| (p.sender, p.body)).collect()
+    };
+    world.ask(&["pause", "--by", "flywheel", "--reason", "maintenance"]);
+    world.ask(&["pause", "--by", "flywheel", "--reason", "maintenance"]);
+    assert_eq!(
+        lines(),
+        [(
+            "flywheel".to_string(),
+            "Paused launching: maintenance".to_string()
+        )]
+    );
+    world.ask(&["pause", "--reason", "maintenance"]);
+    assert_eq!(lines().len(), 2, "another actor is a change");
+    assert_eq!(lines()[1].0, "admin");
 }
 
 #[test]
@@ -2929,7 +2965,9 @@ fn a_busy_database_does_not_stop_an_existing_command_with_a_valid_token() {
     ));
     let lock = rusqlite::Connection::open(&world.config().database).unwrap();
     lock.execute_batch("BEGIN IMMEDIATE").unwrap();
-    let response = ask_as(&world, &["pause"], own() + 1, Some(&token));
+    // `resume` writes nothing to the store; `pause` writes its action post,
+    // which a held write lock rightly delays.
+    let response = ask_as(&world, &["resume"], own() + 1, Some(&token));
     lock.execute_batch("ROLLBACK").unwrap();
     assert!(matches!(response, Response::Ok(_)), "{response:?}");
 }
@@ -3075,6 +3113,27 @@ fn under_off_and_warn_what_the_table_refuses_still_runs() {
         let by = format!("uid:{}", own() + 1);
         assert_eq!(last_by(&world, a), ("rounds.acknowledged".into(), by));
     }
+}
+
+#[test]
+fn under_on_a_pause_reports_its_caller_and_refuses_a_name_that_is_not() {
+    let world = enforcing("on-pause-by", "on");
+    for by in ["flywheel", "owner"] {
+        let error = refusal(ask_as(&world, &["pause", "--by", by], own(), None));
+        assert!(error.contains(by), "{error}");
+        assert!(!world.shared.lock().paused, "{by} paused launching");
+    }
+    assert!(matches!(
+        ask_as(&world, &["pause", "--by", "admin"], own(), None),
+        Response::Ok(_)
+    ));
+    assert_eq!(world.shared.lock().paused_by.as_deref(), Some("admin"));
+    ask_as(&world, &["resume"], own(), None);
+    assert!(matches!(
+        ask_as(&world, &["pause"], own(), None),
+        Response::Ok(_)
+    ));
+    assert_eq!(world.shared.lock().paused_by.as_deref(), Some("admin"));
 }
 
 #[test]
@@ -4094,6 +4153,102 @@ fn under_on_a_worker_creates_no_ticket_through_the_command() {
     let filed = ask_as(&world, &new, role_uid(), Some(&flywheel));
     assert!(matches!(filed, Response::Ok(_)), "{filed:?}");
     assert_eq!(world.store.list_tickets().unwrap().len(), 1);
+}
+
+/// A ticket's filer is the caller, not a name it types: under `warn` a role
+/// that types another role's name is filed under its own, nobody files as
+/// yardd, and admin, which may name a role, keeps what it types.
+#[test]
+fn a_ticket_is_filed_by_its_caller_and_never_by_yardd() {
+    let world = enforcing("warn-filer", "warn");
+    let flywheel = role_token(&world, "flywheel");
+    let new = ["ticket", "new", "--repo", "example/widgets", "--title", "T"];
+    let with = |by: &str| -> Vec<String> {
+        new.iter()
+            .map(|word| word.to_string())
+            .chain(["--by".to_string(), by.to_string()])
+            .collect()
+    };
+    let ask = |by: &str, uid: u32, token: Option<&str>| {
+        let args = with(by);
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        ask_as(&world, &args, uid, token)
+    };
+    for (uid, token) in [(role_uid(), Some(flywheel.as_str())), (own(), None)] {
+        let error = refusal(ask("yardd", uid, token));
+        assert!(error.contains("ticket filed by yardd"), "{error}");
+    }
+    assert!(world.store.list_tickets().unwrap().is_empty());
+    let filed = ask("surveyor", role_uid(), Some(&flywheel));
+    assert!(matches!(filed, Response::Ok(_)), "{filed:?}");
+    let filed = ask("surveyor", own(), None);
+    assert!(matches!(filed, Response::Ok(_)), "{filed:?}");
+    let filers: Vec<String> = world
+        .store
+        .list_tickets()
+        .unwrap()
+        .into_iter()
+        .map(|ticket| ticket.filed_by)
+        .collect();
+    assert_eq!(filers, ["flywheel", "surveyor"]);
+}
+
+/// `yardd` is reserved like `owner`: under every `enforce` value, from
+/// admin, another uid and a role, `ticket new --by yardd` is refused and
+/// files nothing. yardd's own filing, in the store, still records `yardd`.
+#[test]
+fn the_socket_refuses_a_ticket_filed_by_yardd_and_yardd_still_files_its_own() {
+    let new = [
+        "ticket",
+        "new",
+        "--repo",
+        "example/widgets",
+        "--title",
+        "T",
+        "--by",
+        "yardd",
+    ];
+    for enforce in ["off", "warn", "on"] {
+        let world = enforcing(&format!("new-by-yardd-{enforce}"), enforce);
+        let flywheel = role_token(&world, "flywheel");
+        let peers = [
+            (own(), None),
+            (own() + 1, None),
+            (role_uid(), Some(flywheel.as_str())),
+        ];
+        for (peer, token) in peers {
+            let error = refusal(ask_as(&world, &new, peer, token));
+            assert!(
+                error.contains("yardd is reserved"),
+                "as {peer} under {enforce}: {error}"
+            );
+        }
+        assert!(world.store.list_tickets().unwrap().is_empty(), "{enforce}");
+    }
+    let world = World::new("new-by-yardd-internal");
+    let on = world.ticket("a", TicketKind::Task);
+    let lease = Duration::from_secs(60);
+    world.store.claim(on, "lane-a", lease).unwrap();
+    let held = yard::store::Held {
+        ticket: on,
+        holder: "lane-a",
+        lease,
+    };
+    let flake = NewTicket {
+        github_issue: None,
+        repo: "example/widgets".to_string(),
+        title: "Flake".to_string(),
+        body: String::new(),
+        kind: TicketKind::Bug,
+        internal: false,
+        blocked_by: Vec::new(),
+        tier: Tier::Normal,
+    };
+    let filed = world
+        .store
+        .file_once(held, "flake.filed", &[("t1".to_string(), flake)], &[])
+        .unwrap();
+    assert_eq!(world.store.ticket(filed[0]).unwrap().filed_by, "yardd");
 }
 
 /// A world with two hosts: `lane-host`, in yardd, with one lane, and
