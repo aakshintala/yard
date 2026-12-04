@@ -1,0 +1,994 @@
+//! Owner answers given in a role's session and recorded by that role:
+//! decision kind `owner_session` (`docs/design/identities.md`, section 4a).
+//! Each record carries the owner's words, the role that recorded it and when
+//! the owner said it. It counts as an owner answer, with the same weight as
+//! a console answer: on one subject the answer the owner gave later holds,
+//! whichever way it came. `yardd` reports each record to the owner, who can
+//! retract it from the console.
+
+use rusqlite::params;
+use serde::Serialize;
+use serde_json::{Value, json};
+
+use super::{
+    Decision, DecisionKind, EventRow, NewPost, Post, PostKind, Store, StoreError, YARDD, parsed,
+};
+use crate::conductor::{Event, ParkReason, ParkReport, Step};
+use crate::types::{TicketId, Timestamp};
+
+/// The event a retraction appends to its ticket's record.
+pub const DECISION_RETRACTED: &str = "decision.retracted";
+
+/// How far ahead of yardd's clock a `--said-at` may be, so two hosts whose
+/// clocks differ slightly do not refuse an answer just given.
+pub const SAID_AT_SLACK_MS: i64 = 60_000;
+
+/// An owner answer to record, as the role heard it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OwnerSaid<'a> {
+    pub ticket: Option<TicketId>,
+    /// Any post in the topic it answers; stored as the topic's root.
+    pub topic: Option<i64>,
+    /// The owner's words, quoted, with nothing added.
+    pub text: &'a str,
+    pub recorded_by: &'a str,
+    pub said_at: Timestamp,
+}
+
+/// A live owner answer recorded in session, and whether it holds on its
+/// subject: `false` when the owner gave a later answer there.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SessionAnswer {
+    #[serde(flatten)]
+    pub decision: Decision,
+    pub holds: bool,
+}
+
+/// What a retraction did.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Retraction {
+    pub decision: Decision,
+    /// The ticket parked again: the record had unparked it and it has not
+    /// merged.
+    pub reparked: Option<TicketId>,
+}
+
+/// `--said-at`: RFC 3339 with an offset (`2026-12-03T14:05:00Z`,
+/// `2026-12-03T09:05:00.250-05:00`), or Unix milliseconds. A time with no
+/// offset, or a relative form, is refused.
+pub fn parse_said_at(text: &str) -> Result<Timestamp, String> {
+    let bad = || {
+        format!(
+            "--said-at {text:?} is neither RFC 3339 with an offset \
+             (2026-12-03T14:05:00Z) nor Unix milliseconds"
+        )
+    };
+    if !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit()) {
+        return text.parse().map(Timestamp).map_err(|_| bad());
+    }
+    let b = text.as_bytes();
+    if b.len() < 20
+        || b[4] != b'-'
+        || b[7] != b'-'
+        || !matches!(b[10], b'T' | b't')
+        || b[13] != b':'
+        || b[16] != b':'
+    {
+        return Err(bad());
+    }
+    let number = |range: std::ops::Range<usize>| -> Result<i64, String> {
+        let digits = text.get(range).ok_or_else(bad)?;
+        match !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()) {
+            true => digits.parse().map_err(|_| bad()),
+            false => Err(bad()),
+        }
+    };
+    let (year, month, day) = (number(0..4)?, number(5..7)?, number(8..10)?);
+    let (hour, minute, second) = (number(11..13)?, number(14..16)?, number(17..19)?);
+    let mut rest = &text[19..];
+    let mut millis = 0;
+    if let Some(fraction) = rest.strip_prefix('.') {
+        let digits = fraction.bytes().take_while(u8::is_ascii_digit).count();
+        if digits == 0 {
+            return Err(bad());
+        }
+        let first: String = fraction[..digits]
+            .chars()
+            .chain("000".chars())
+            .take(3)
+            .collect();
+        millis = first.parse::<i64>().map_err(|_| bad())?;
+        rest = &fraction[digits..];
+    }
+    let offset_minutes = match rest {
+        "Z" | "z" => 0,
+        _ if rest.is_ascii()
+            && rest.len() == 6
+            && matches!(&rest[..1], "+" | "-")
+            && &rest[3..4] == ":" =>
+        {
+            let sign = if rest.starts_with('-') { -1 } else { 1 };
+            if !rest[1..3]
+                .bytes()
+                .chain(rest[4..6].bytes())
+                .all(|b| b.is_ascii_digit())
+            {
+                return Err(bad());
+            }
+            let hours = rest[1..3].parse::<i64>().map_err(|_| bad())?;
+            let minutes = rest[4..6].parse::<i64>().map_err(|_| bad())?;
+            if hours > 23 || minutes > 59 {
+                return Err(bad());
+            }
+            sign * (hours * 60 + minutes)
+        }
+        _ => return Err(bad()),
+    };
+    if !(1..=12).contains(&month)
+        || !(1..=31).contains(&day)
+        || hour > 23
+        || minute > 59
+        || second > 60
+    {
+        return Err(bad());
+    }
+    let days = super::commitments::days_from_civil(year, month, day);
+    // A day past the month's end lands in the next month.
+    if super::commitments::civil_from_days(days) != (year, month, day) {
+        return Err(bad());
+    }
+    let seconds = days * 86_400 + hour * 3_600 + minute * 60 + second - offset_minutes * 60;
+    Ok(Timestamp(seconds * 1_000 + millis))
+}
+
+/// The columns [`Store::select_decisions`] reads, in order.
+const COLUMNS: &str = "ticket_id, topic, n, kind, text, doc, decided_by, ratified_by, ratified_at, \
+                       recorded_by, said_at, retracted_at";
+
+fn row_decision(row: &rusqlite::Row<'_>) -> rusqlite::Result<Decision> {
+    let time = |i| row.get::<_, Option<i64>>(i).map(|at| at.map(Timestamp));
+    Ok(Decision {
+        ticket: row.get::<_, Option<i64>>(0)?.map(TicketId),
+        topic: row.get(1)?,
+        n: row.get(2)?,
+        kind: parsed(row, 3)?,
+        text: row.get(4)?,
+        doc: row.get(5)?,
+        decided_by: row.get(6)?,
+        ratified_by: row.get(7)?,
+        ratified_at: time(8)?,
+        recorded_by: row.get(9)?,
+        said_at: time(10)?,
+        retracted_at: time(11)?,
+    })
+}
+
+impl Store {
+    /// The decisions a `WHERE` clause (with its order) picks.
+    pub(super) fn select_decisions(
+        &self,
+        clause: &str,
+        values: impl rusqlite::Params,
+    ) -> Result<Vec<Decision>, StoreError> {
+        let mut statement = self
+            .conn
+            .prepare(&format!("SELECT {COLUMNS} FROM decisions {clause}"))?;
+        let rows = statement.query_map(values, row_decision)?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// The decision named `D-<ticket>-<n>` or `D-P<topic>-<n>`.
+    pub fn decision_named(&self, name: &str) -> Result<Decision, StoreError> {
+        let missing = || StoreError::OwnerSaid(format!("no decision is named {name}"));
+        let rest = name.strip_prefix("D-").ok_or_else(missing)?;
+        let (subject, n) = rest.rsplit_once('-').ok_or_else(missing)?;
+        let n: i64 = n.parse().map_err(|_| missing())?;
+        let found = match subject.strip_prefix('P') {
+            Some(topic) => {
+                let topic: i64 = topic.parse().map_err(|_| missing())?;
+                self.select_decisions(
+                    "WHERE ticket_id IS NULL AND topic = ?1 AND n = ?2",
+                    params![topic, n],
+                )?
+            }
+            None => {
+                let ticket: i64 = subject.parse().map_err(|_| missing())?;
+                self.select_decisions("WHERE ticket_id = ?1 AND n = ?2", params![ticket, n])?
+            }
+        };
+        found.into_iter().next().ok_or_else(missing)
+    }
+
+    /// Record `said` with `yard decision record --owner-said`, and report it
+    /// to the owner, in one transaction.
+    pub fn record_owner_said(&self, said: &OwnerSaid<'_>) -> Result<Decision, StoreError> {
+        let tx = self.join()?;
+        let decision = self.insert_owner_said(said, false)?;
+        if let Some(tx) = tx {
+            tx.commit()?;
+        }
+        Ok(decision)
+    }
+
+    /// `yard answer --owner-said`: as [`Store::record_answer`], but the
+    /// decision is the owner's answer recorded in session, and it is marked
+    /// as having unparked its ticket, so a retraction parks it again.
+    pub fn record_owner_answer(
+        &self,
+        said: &OwnerSaid<'_>,
+        before: impl FnOnce(&[EventRow]) -> Result<Vec<(String, Value)>, String>,
+        events: impl FnOnce(&Decision) -> Vec<(String, Value)>,
+    ) -> Result<Decision, StoreError> {
+        let ticket = said
+            .ticket
+            .ok_or_else(|| StoreError::OwnerSaid("an answer names its ticket".into()))?;
+        let tx = self.transaction()?;
+        let before = before(&self.events(ticket)?)
+            .map_err(|reason| StoreError::Refused { ticket, reason })?;
+        let decision = self.insert_owner_said(said, true)?;
+        for (name, payload) in before.into_iter().chain(events(&decision)) {
+            self.append_event(ticket, &name, &payload)?;
+        }
+        tx.commit()?;
+        Ok(decision)
+    }
+
+    /// Insert an `owner_session` decision and post the owner its report,
+    /// inside the caller's transaction. A topic is stored as its root, and
+    /// gives the ticket when none is named and its root names one.
+    fn insert_owner_said(
+        &self,
+        said: &OwnerSaid<'_>,
+        unparked: bool,
+    ) -> Result<Decision, StoreError> {
+        // The words are kept exactly as given, spaces included.
+        let text = said.text;
+        if text.trim().is_empty() {
+            return Err(StoreError::OwnerSaid("the owner's words are blank".into()));
+        }
+        let now = self.now();
+        if said.said_at.0 > now.0 + SAID_AT_SLACK_MS {
+            return Err(StoreError::OwnerSaid(format!(
+                "--said-at {} is in the future",
+                said.said_at.0
+            )));
+        }
+        let root = said
+            .topic
+            .map(|id| self.topic(id))
+            .transpose()?
+            .map(|t| t.root);
+        let ticket = said.ticket.or(root.as_ref().and_then(|root| root.ticket));
+        let topic = root.as_ref().map(|root| root.id);
+        if ticket.is_none() && topic.is_none() {
+            return Err(StoreError::OwnerSaid(
+                "name the subject: --ticket <id> or --topic <post>".into(),
+            ));
+        }
+        if let Some(ticket) = ticket {
+            self.ticket(ticket)?;
+        }
+        let n: i64 = self.conn.query_row(
+            "INSERT INTO decisions
+                 (ticket_id, topic, n, kind, text, at, after_seq, recorded_by, said_at, unparked)
+             SELECT ?1, ?2, COALESCE(MAX(n), 0) + 1, 'owner_session', ?3, ?4,
+                    (SELECT MAX(seq) FROM events WHERE ticket_id = ?1), ?5, ?6, ?7
+             FROM decisions
+             WHERE (?1 IS NOT NULL AND ticket_id = ?1)
+                OR (?1 IS NULL AND ticket_id IS NULL AND topic = ?2)
+             RETURNING n",
+            params![
+                ticket.map(|t| t.0),
+                topic,
+                text,
+                now.0,
+                said.recorded_by,
+                said.said_at.0,
+                unparked
+            ],
+            |row| row.get(0),
+        )?;
+        let decision = Decision {
+            ticket,
+            topic,
+            n,
+            kind: DecisionKind::OwnerSession,
+            text: text.to_string(),
+            doc: None,
+            decided_by: None,
+            ratified_by: None,
+            ratified_at: None,
+            recorded_by: Some(said.recorded_by.to_string()),
+            said_at: Some(said.said_at),
+            retracted_at: None,
+        };
+        self.new_post(&NewPost {
+            sender: YARDD.to_string(),
+            addressee: Some("owner".to_string()),
+            kind: PostKind::Report,
+            ticket,
+            reply_to: None,
+            body: format!(
+                "{} recorded by {} as your answer in its session, said at {}: \"{text}\"",
+                decision.name(),
+                said.recorded_by,
+                super::commitments::format_at(said.said_at),
+            ),
+        })?;
+        Ok(decision)
+    }
+
+    /// Whether the live `owner_session` decision `decision` holds on its
+    /// subject: no later owner answer is there, by when the owner said it.
+    /// A console answer is on its topic, and on the ticket its question
+    /// names; it was said when it was posted. Between two records said at
+    /// the same moment the one recorded later holds.
+    pub fn owner_answer_holds(&self, decision: &Decision) -> Result<bool, StoreError> {
+        let Some(said) = decision.said_at else {
+            return Ok(true);
+        };
+        let ticket = decision.ticket.map(|t| t.0);
+        if !self.later_console_answers(decision)?.is_empty() {
+            return Ok(false);
+        }
+        let own_id: i64 = self.conn.query_row(
+            "SELECT id FROM decisions WHERE ticket_id IS ?1 AND topic IS ?2 AND n = ?3",
+            params![ticket, decision.topic, decision.n],
+            |row| row.get(0),
+        )?;
+        let later_session: bool = self.conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM decisions
+             WHERE kind = 'owner_session' AND retracted_at IS NULL AND id != ?4
+               AND (said_at > ?3 OR (said_at = ?3 AND id > ?4))
+               AND ((?1 IS NOT NULL AND ticket_id = ?1) OR (?2 IS NOT NULL AND topic = ?2)))",
+            params![ticket, decision.topic, said.0, own_id],
+            |row| row.get(0),
+        )?;
+        Ok(!later_session)
+    }
+
+    /// The console answers the owner gave on `decision`'s subject after the
+    /// time it records, and that no later live answer in session replaces:
+    /// the answers that hold over it, oldest first.
+    pub fn later_console_answers(&self, decision: &Decision) -> Result<Vec<Post>, StoreError> {
+        let Some(said) = decision.said_at else {
+            return Ok(Vec::new());
+        };
+        let columns = super::posts::COLUMNS
+            .split(", ")
+            .map(|column| format!("a.{column}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let mut statement = self.conn.prepare(&format!(
+            "SELECT {columns} FROM posts a JOIN posts q ON q.id = a.topic
+             WHERE a.sender = 'owner' AND a.kind = 'answer' AND a.at > ?3
+               AND (a.topic = ?2 OR (?1 IS NOT NULL AND q.ticket = ?1))
+               AND NOT EXISTS (SELECT 1 FROM decisions d
+                   WHERE d.kind = 'owner_session' AND d.retracted_at IS NULL
+                     AND d.said_at > a.at
+                     AND ((?1 IS NOT NULL AND d.ticket_id = ?1)
+                          OR (?2 IS NOT NULL AND d.topic = ?2)))
+             ORDER BY a.id"
+        ))?;
+        let posts = statement
+            .query_map(
+                params![decision.ticket.map(|t| t.0), decision.topic, said.0],
+                super::posts::row_post,
+            )?
+            .collect::<Result<_, _>>()?;
+        Ok(posts)
+    }
+
+    /// Whether the console answer `post` holds on its subject: no live
+    /// answer in session said at or after it replaces it, on its topic or
+    /// on the ticket its question names.
+    pub fn console_answer_holds(&self, post: &Post) -> Result<bool, StoreError> {
+        let replaced: bool = self.conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM decisions d
+             WHERE d.kind = 'owner_session' AND d.retracted_at IS NULL AND d.said_at >= ?1
+               AND ((?2 IS NOT NULL AND d.topic = ?2)
+                    OR (?3 IS NOT NULL AND d.ticket_id = ?3)))",
+            params![
+                post.at.0,
+                post.topic,
+                post.topic
+                    .map(|topic| self.topic(topic))
+                    .transpose()?
+                    .and_then(|topic| topic.root.ticket)
+                    .map(|t| t.0)
+            ],
+            |row| row.get(0),
+        )?;
+        Ok(!replaced)
+    }
+
+    /// The decisions of `ticket` that count: settled, and an owner answer
+    /// recorded in session only while it holds. With them, the console
+    /// answers that replaced a session answer, so what a reader sees names
+    /// the answer that holds.
+    pub fn holding_decisions(
+        &self,
+        ticket: TicketId,
+    ) -> Result<(Vec<Decision>, Vec<Post>), StoreError> {
+        let mut holding = Vec::new();
+        let mut console: Vec<Post> = Vec::new();
+        for decision in self.decisions(ticket)? {
+            if !decision.settled() {
+                continue;
+            }
+            if decision.kind == DecisionKind::OwnerSession {
+                let later = self.later_console_answers(&decision)?;
+                if !later.is_empty() {
+                    for post in later {
+                        if !console.iter().any(|seen| seen.id == post.id) {
+                            console.push(post);
+                        }
+                    }
+                    continue;
+                }
+                if !self.owner_answer_holds(&decision)? {
+                    continue;
+                }
+            }
+            holding.push(decision);
+        }
+        Ok((holding, console))
+    }
+
+    /// The live owner answers recorded in session that `name` recorded, or
+    /// that answer a question `name` asked, or that are on a ticket `name`
+    /// asked about or recorded a decision on, oldest said first, each with
+    /// whether it holds.
+    pub fn session_answers(&self, name: &str) -> Result<Vec<SessionAnswer>, StoreError> {
+        let decisions = self.select_decisions(
+            "WHERE kind = 'owner_session' AND retracted_at IS NULL
+               AND (recorded_by = ?1
+                    OR topic IN (SELECT id FROM posts WHERE sender = ?1)
+                    OR ticket_id IN (SELECT ticket FROM posts
+                                     WHERE sender = ?1 AND ticket IS NOT NULL)
+                    OR ticket_id IN (SELECT ticket_id FROM decisions
+                                     WHERE (recorded_by = ?1 OR decided_by = ?1)
+                                       AND ticket_id IS NOT NULL))
+             ORDER BY said_at, id",
+            [name],
+        )?;
+        decisions
+            .into_iter()
+            .map(|decision| {
+                let holds = self.owner_answer_holds(&decision)?;
+                Ok(SessionAnswer { decision, holds })
+            })
+            .collect()
+    }
+
+    /// The owner answers recorded in session at or after `since`, retracted
+    /// ones included, newest recorded first, at most `limit`, each with when
+    /// it was recorded: the console's "Answers recorded for you".
+    pub fn recorded_answers(
+        &self,
+        since: Timestamp,
+        limit: i64,
+    ) -> Result<Vec<(Decision, Timestamp)>, StoreError> {
+        let mut statement = self.conn.prepare(&format!(
+            "SELECT {COLUMNS}, at FROM decisions
+             WHERE kind = 'owner_session' AND at >= ?1
+             ORDER BY at DESC, id DESC LIMIT ?2"
+        ))?;
+        let rows = statement.query_map(params![since.0, limit], |row| {
+            Ok((row_decision(row)?, Timestamp(row.get(12)?)))
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// Retract the `owner_session` decision `name` for `by` (the owner),
+    /// in one transaction: mark it, append `decision.retracted` to its
+    /// ticket's record and an audit row, park again with reason
+    /// `questions` a ticket it unparked that has not merged and is not
+    /// stopped, and alert the role that recorded it.
+    pub fn retract_decision(&self, name: &str, by: &str) -> Result<Retraction, StoreError> {
+        let tx = self.join()?;
+        let decision = self.decision_named(name)?;
+        if decision.kind != DecisionKind::OwnerSession {
+            return Err(StoreError::OwnerSaid(format!(
+                "{name} is not an owner answer recorded in session"
+            )));
+        }
+        if decision.retracted_at.is_some() {
+            return Err(StoreError::OwnerSaid(format!(
+                "{name} is already retracted"
+            )));
+        }
+        let now = self.now();
+        let ticket = decision.ticket.map(|t| t.0);
+        let unparked: bool = self.conn.query_row(
+            "UPDATE decisions SET retracted_at = ?4, retracted_by = ?5
+             WHERE ticket_id IS ?1 AND topic IS ?2 AND n = ?3
+             RETURNING unparked",
+            params![ticket, decision.topic, decision.n, now.0, by],
+            |row| row.get(0),
+        )?;
+        self.conn.execute(
+            "INSERT INTO audit (actor, action, subject, at) VALUES (?1, ?2, ?3, ?4)",
+            params![by, DECISION_RETRACTED, name, now.0],
+        )?;
+        let mut reparked = None;
+        if let Some(ticket) = decision.ticket {
+            let rows = self.events(ticket)?;
+            let unparked = unparked
+                || rows.iter().any(|row| {
+                    row.name == crate::dispatcher::UNPARKED
+                        && row.payload["ruling"].as_str() == Some(name)
+                });
+            let merged = rows
+                .iter()
+                .any(|row| matches!(Event::from_row(row), Ok(Event::Merged { .. })));
+            let stopped = super::last_record(&rows)
+                .is_some_and(|last| crate::dispatcher::STOPS.contains(&last.name.as_str()));
+            let open = self.ticket(ticket)?.state == super::TicketState::Open;
+            self.append_event(
+                ticket,
+                DECISION_RETRACTED,
+                &json!({ "by": by, "decision": name }),
+            )?;
+            if unparked && !merged && !stopped && open {
+                let report = ParkReport {
+                    step: Step::Questions,
+                    reason: ParkReason::Questions,
+                    seen: format!("the owner retracted {name}, which unparked it"),
+                    logs: Vec::new(),
+                };
+                let repo = self.ticket(ticket)?.repo;
+                let (event, park) = Event::Parked(self.hinted(&repo, report)).to_row()?;
+                self.append_event(ticket, &event, &park)?;
+                reparked = Some(ticket);
+            }
+        }
+        let recorder = decision.recorded_by.clone().unwrap_or_default();
+        let parked = match reparked {
+            Some(ticket) => format!(" {ticket} is parked again on questions."),
+            None => String::new(),
+        };
+        self.new_post(&NewPost {
+            sender: YARDD.to_string(),
+            addressee: Some(recorder),
+            kind: PostKind::Alert,
+            ticket: decision.ticket,
+            reply_to: None,
+            body: format!(
+                "The owner retracted {name}, recorded by you as their answer: \"{}\". It no \
+                 longer counts. What was done under it is not undone.{parked}",
+                decision.text
+            ),
+        })?;
+        let decision = self.decision_named(name)?;
+        if let Some(tx) = tx {
+            tx.commit()?;
+        }
+        Ok(Retraction { decision, reparked })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::*;
+    use crate::store::testing::{store, ticket};
+
+    #[test]
+    fn said_at_takes_rfc_3339_with_an_offset_or_unix_milliseconds() {
+        let at = |text| parse_said_at(text).map(|at| at.0);
+        assert_eq!(at("1970-01-01T00:00:01Z"), Ok(1_000));
+        assert_eq!(at("1970-01-01T00:00:01.25z"), Ok(1_250));
+        assert_eq!(at("1970-01-01T01:00:00+01:00"), Ok(0));
+        assert_eq!(at("1969-12-31T19:00:00-05:00"), Ok(0));
+        assert_eq!(at("2026-12-03T14:05:00Z"), Ok(1_796_306_700_000));
+        assert_eq!(at("1796306700000"), Ok(1_796_306_700_000));
+        for refused in [
+            "2026-12-03T14:05:00",
+            "2026-12-03 14:05",
+            "5 minutes ago",
+            "-5m",
+            "now",
+            "",
+            "2026-13-03T14:05:00Z",
+            "2026-12-03T14:05:00+5",
+            "2026-12-03T14:05:00.Z",
+        ] {
+            assert!(parse_said_at(refused).is_err(), "{refused} was taken");
+        }
+    }
+
+    fn said<'a>(ticket: Option<TicketId>, topic: Option<i64>, at: Timestamp) -> OwnerSaid<'a> {
+        OwnerSaid {
+            ticket,
+            topic,
+            text: "Yes, install it.",
+            recorded_by: "surveyor",
+            said_at: at,
+        }
+    }
+
+    #[test]
+    fn a_record_said_more_than_a_minute_ahead_is_refused_and_one_just_ahead_is_not() {
+        let (store, _clock) = store();
+        let id = ticket(&store, "one", &[]).id;
+        let ahead = |ms| Timestamp(store.now().0 + ms);
+        let refused = store.record_owner_said(&said(Some(id), None, ahead(SAID_AT_SLACK_MS + 1)));
+        assert!(matches!(refused, Err(StoreError::OwnerSaid(_))));
+        assert!(store.decisions(id).unwrap().is_empty());
+        let taken = store
+            .record_owner_said(&said(Some(id), None, ahead(30_000)))
+            .unwrap();
+        assert_eq!(taken.kind, DecisionKind::OwnerSession);
+        assert_eq!(taken.recorded_by.as_deref(), Some("surveyor"));
+    }
+
+    /// Each record is reported to the owner, with its name and the words.
+    #[test]
+    fn the_owner_gets_a_report_per_record() {
+        let (store, _clock) = store();
+        let id = ticket(&store, "one", &[]).id;
+        let decision = store
+            .record_owner_said(&said(Some(id), None, store.now()))
+            .unwrap();
+        let reports = store.posts_since(Timestamp(0)).unwrap();
+        let report = reports.iter().find(|p| p.kind == PostKind::Report).unwrap();
+        assert_eq!(
+            (report.sender.as_str(), report.addressee.as_str()),
+            (YARDD, "owner")
+        );
+        assert!(report.body.contains(&decision.name()));
+        assert!(report.body.contains("\"Yes, install it.\""));
+        assert_eq!(report.topic, None);
+    }
+
+    /// A question from surveyor to the owner, on `ticket`, and its id.
+    fn question(store: &Store, ticket: Option<TicketId>) -> i64 {
+        let body = r#"{"topic": "t", "keep_list": true, "title": "May I?", "context": [], "options": [{"key": "A", "label": "Yes", "recommended": true, "for": [], "against": []}], "recommendation": "A."}"#;
+        store
+            .new_post(&NewPost {
+                sender: "surveyor".into(),
+                addressee: Some("owner".into()),
+                kind: PostKind::Question,
+                ticket,
+                reply_to: None,
+                body: body.into(),
+            })
+            .unwrap()
+            .id
+    }
+
+    fn console_answer(store: &Store, question: i64) {
+        store
+            .new_post(&NewPost {
+                sender: "owner".into(),
+                addressee: None,
+                kind: PostKind::Answer,
+                ticket: None,
+                reply_to: Some(question),
+                body: "A. Yes".into(),
+            })
+            .unwrap();
+    }
+
+    /// Between a console answer and one recorded in session on one subject,
+    /// the one the owner said later holds: a record said after the console
+    /// answer holds over it, and the console answer holds over one said
+    /// before it, even when that one is recorded after it.
+    #[test]
+    fn the_answer_the_owner_said_later_holds() {
+        let (store, clock) = store();
+        let id = ticket(&store, "one", &[]).id;
+        let start = store.now();
+        clock.advance(Duration::from_secs(60));
+        let asked = question(&store, Some(id));
+        console_answer(&store, asked);
+        clock.advance(Duration::from_secs(60));
+
+        // Said before the console answer, recorded after it: replaced.
+        let earlier = store
+            .record_owner_said(&said(None, Some(asked), start))
+            .unwrap();
+        assert_eq!(
+            earlier.ticket,
+            Some(id),
+            "the topic's question names the ticket"
+        );
+        assert!(!store.owner_answer_holds(&earlier).unwrap());
+
+        // Said after the console answer, on the ticket the question names.
+        let later = store
+            .record_owner_said(&said(Some(id), None, store.now()))
+            .unwrap();
+        assert!(store.owner_answer_holds(&later).unwrap());
+
+        let answers = store.session_answers("surveyor").unwrap();
+        let holds: Vec<_> = answers
+            .iter()
+            .map(|a| (a.decision.name(), a.holds))
+            .collect();
+        assert_eq!(holds, [("D-1-1".into(), false), ("D-1-2".into(), true)]);
+    }
+
+    /// A record on a topic that names no ticket is named by the topic.
+    #[test]
+    fn a_record_on_a_topic_with_no_ticket_is_named_by_the_topic() {
+        let (store, _clock) = store();
+        let asked = question(&store, None);
+        let decision = store
+            .record_owner_said(&said(None, Some(asked), store.now()))
+            .unwrap();
+        assert_eq!(decision.name(), format!("D-P{asked}-1"));
+        assert_eq!(store.decision_named(&decision.name()).unwrap(), decision);
+        let refused = store.record_owner_said(&said(None, None, store.now()));
+        assert!(matches!(refused, Err(StoreError::OwnerSaid(_))));
+    }
+
+    /// A retraction stops the record counting, drops it from the live set,
+    /// appends `decision.retracted`, parks again the ticket it unparked and
+    /// alerts the role that recorded it.
+    #[test]
+    fn a_retraction_parks_again_what_the_record_unparked_and_tells_the_role() {
+        let (store, _clock) = store();
+        let id = ticket(&store, "one", &[]).id;
+        let park = json!({"step": "questions", "reason": "questions", "seen": "q", "logs": []});
+        store.append_event(id, "parked", &park).unwrap();
+        let unparked = || vec![("unparked".to_string(), json!({ "by": "surveyor" }))];
+        let decision = store
+            .record_owner_answer(
+                &said(Some(id), None, store.now()),
+                |_| Ok(vec![]),
+                |_| unparked(),
+            )
+            .unwrap();
+        assert!(decision.settled());
+        assert_eq!(store.session_answers("surveyor").unwrap().len(), 1);
+
+        let retraction = store.retract_decision(&decision.name(), "owner").unwrap();
+        assert_eq!(retraction.reparked, Some(id));
+        assert!(!retraction.decision.settled());
+        assert!(store.session_answers("surveyor").unwrap().is_empty());
+        let names: Vec<_> = store
+            .events(id)
+            .unwrap()
+            .into_iter()
+            .map(|r| r.name)
+            .collect();
+        assert_eq!(names[names.len() - 2..], ["decision.retracted", "parked"]);
+        let last = super::super::last_record(&store.events(id).unwrap())
+            .cloned()
+            .unwrap();
+        assert_eq!(last.payload["reason"], "questions");
+        let alert = store
+            .posts_since(Timestamp(0))
+            .unwrap()
+            .into_iter()
+            .find(|p| p.kind == PostKind::Alert)
+            .unwrap();
+        assert_eq!(
+            (alert.sender.as_str(), alert.addressee.as_str()),
+            (YARDD, "surveyor")
+        );
+        assert!(alert.body.contains(&decision.name()) && alert.body.contains("Yes, install it."));
+
+        let again = store.retract_decision(&decision.name(), "owner");
+        assert!(matches!(again, Err(StoreError::OwnerSaid(_))));
+        let role = store
+            .record_decision(id, DecisionKind::Role, "x", None, None, None)
+            .unwrap();
+        assert!(store.retract_decision(&role.name(), "owner").is_err());
+    }
+
+    /// The park a retraction writes is built like every park: the repo's
+    /// hints whose pattern is in its text are added.
+    #[test]
+    fn a_retraction_park_gets_the_hints_its_text_matches() {
+        let (store, _clock) = store();
+        let mut config = crate::config::Config::parse(
+            &crate::config::testing::text("yard.db"),
+            std::path::Path::new(""),
+        )
+        .unwrap();
+        config
+            .repos
+            .get_mut("example/widgets")
+            .unwrap()
+            .environment_hints = vec![crate::config::EnvironmentHint {
+            pattern: "retracted".to_string(),
+            hint: "ask the owner what changed".to_string(),
+        }];
+        let store = store.with_environment_hints(&config);
+        let id = ticket(&store, "one", &[]).id;
+        let park = json!({"step": "questions", "reason": "questions", "seen": "q", "logs": []});
+        store.append_event(id, "parked", &park).unwrap();
+        let decision = store
+            .record_owner_answer(
+                &said(Some(id), None, store.now()),
+                |_| Ok(vec![]),
+                |_| vec![("unparked".to_string(), json!({ "by": "surveyor" }))],
+            )
+            .unwrap();
+        store.retract_decision(&decision.name(), "owner").unwrap();
+        let last = super::super::last_record(&store.events(id).unwrap())
+            .cloned()
+            .unwrap();
+        let seen = last.payload["seen"].as_str().unwrap();
+        assert!(
+            seen.ends_with("which unparked it\nask the owner what changed"),
+            "{seen}"
+        );
+    }
+
+    /// A record that did not unpark its ticket, or whose ticket merged,
+    /// parks nothing when retracted.
+    #[test]
+    fn a_retraction_parks_nothing_it_did_not_unpark() {
+        let (store, _clock) = store();
+        let id = ticket(&store, "one", &[]).id;
+        let decision = store
+            .record_owner_said(&said(Some(id), None, store.now()))
+            .unwrap();
+        let retraction = store.retract_decision(&decision.name(), "owner").unwrap();
+        assert_eq!(retraction.reparked, None);
+        let last = store.events(id).unwrap().pop().unwrap();
+        assert_eq!(last.name, DECISION_RETRACTED);
+    }
+
+    /// A day the month does not have is refused, not carried into the next
+    /// month; a leap day is taken in a leap year only.
+    #[test]
+    fn said_at_refuses_a_day_the_month_does_not_have() {
+        for refused in [
+            "2026-02-31T00:00:00Z",
+            "2026-02-29T00:00:00Z",
+            "2026-04-31T00:00:00Z",
+            "2100-02-29T00:00:00Z",
+        ] {
+            assert!(parse_said_at(refused).is_err(), "{refused} was taken");
+        }
+        for taken in ["2028-02-29T00:00:00Z", "2026-01-31T00:00:00Z"] {
+            assert!(parse_said_at(taken).is_ok(), "{taken} was refused");
+        }
+    }
+
+    /// The words are stored and reported exactly as given.
+    #[test]
+    fn the_owners_words_are_kept_exactly() {
+        let (store, _clock) = store();
+        let id = ticket(&store, "one", &[]).id;
+        let mut words = said(Some(id), None, store.now());
+        words.text = "  Yes, install it.\n";
+        let decision = store.record_owner_said(&words).unwrap();
+        assert_eq!(decision.text, "  Yes, install it.\n");
+        assert_eq!(store.decisions(id).unwrap()[0].text, decision.text);
+        let reports = store.posts_since(Timestamp(0)).unwrap();
+        assert!(reports[0].body.contains("\"  Yes, install it.\n\""));
+        words.text = " \n";
+        assert!(store.record_owner_said(&words).is_err());
+    }
+
+    /// A retraction written while the ticket is already parked on its
+    /// questions leaves that park the last record, so an answer is taken.
+    #[test]
+    fn a_retraction_leaves_an_existing_park_the_last_record() {
+        let (store, _clock) = store();
+        let id = ticket(&store, "one", &[]).id;
+        let park = json!({"step": "questions", "reason": "questions", "seen": "q", "logs": []});
+        store.append_event(id, "parked", &park).unwrap();
+        let decision = store
+            .record_owner_said(&said(Some(id), None, store.now()))
+            .unwrap();
+        let retraction = store.retract_decision(&decision.name(), "owner").unwrap();
+        assert_eq!(retraction.reparked, None);
+        let rows = store.events(id).unwrap();
+        assert_eq!(rows.last().unwrap().name, DECISION_RETRACTED);
+        assert_eq!(super::super::last_record(&rows).unwrap().name, "parked");
+    }
+
+    /// A bare unpark names no retracted decision, and none an owner answer
+    /// said later replaced, as its ruling.
+    #[test]
+    fn a_bare_unpark_names_no_retracted_or_replaced_ruling() {
+        let (store, clock) = store();
+        let id = ticket(&store, "one", &[]).id;
+        let park = json!({"step": "fix", "reason": "ci_failed", "seen": "", "logs": []});
+        store.append_event(id, "parked", &park).unwrap();
+        let start = store.now();
+        clock.advance(Duration::from_secs(1));
+        let kept = store
+            .record_decision(
+                id,
+                DecisionKind::Role,
+                "Keep.",
+                None,
+                Some("surveyor"),
+                None,
+            )
+            .unwrap();
+        let only = store
+            .record_owner_said(&said(Some(id), None, start))
+            .unwrap();
+        store.retract_decision(&only.name(), "owner").unwrap();
+        let row = store.unpark(id, "surveyor", || Ok(())).unwrap();
+        assert_eq!(row.payload["ruling"], kept.name().as_str());
+
+        // An earlier record replaced by a later one: the later is the ruling.
+        store.append_event(id, "parked", &park).unwrap();
+        clock.advance(Duration::from_secs(1));
+        let first = store
+            .record_owner_said(&said(Some(id), None, store.now()))
+            .unwrap();
+        clock.advance(Duration::from_secs(1));
+        let second = store
+            .record_owner_said(&said(Some(id), None, store.now()))
+            .unwrap();
+        store.retract_decision(&second.name(), "owner").unwrap();
+        let row = store.unpark(id, "surveyor", || Ok(())).unwrap();
+        assert_eq!(row.payload["ruling"], first.name().as_str());
+
+        // A newer record said earlier than an older one is replaced by it.
+        store.append_event(id, "parked", &park).unwrap();
+        clock.advance(Duration::from_secs(1));
+        let said_later = store
+            .record_owner_said(&said(Some(id), None, store.now()))
+            .unwrap();
+        store
+            .record_owner_said(&said(Some(id), None, start))
+            .unwrap();
+        let row = store.unpark(id, "surveyor", || Ok(())).unwrap();
+        assert_eq!(row.payload["ruling"], said_later.name().as_str());
+    }
+
+    /// When a console answer replaces an answer in session, the amendments
+    /// carry the console answer; when a later answer in session replaces
+    /// the console answer, they carry that and not the console answer. The
+    /// reads mark which holds.
+    #[test]
+    fn the_answer_that_holds_is_the_one_carried_and_marked() {
+        let (store, clock) = store();
+        let id = ticket(&store, "one", &[]).id;
+        let session = store
+            .record_owner_said(&said(Some(id), None, store.now()))
+            .unwrap();
+        clock.advance(Duration::from_secs(60));
+        let asked = question(&store, Some(id));
+        console_answer(&store, asked);
+        let (held, console) = store.holding_decisions(id).unwrap();
+        assert!(held.is_empty(), "{held:?}");
+        assert_eq!(console.len(), 1);
+        assert!(store.console_answer_holds(&console[0]).unwrap());
+        assert!(!store.owner_answer_holds(&session).unwrap());
+
+        clock.advance(Duration::from_secs(60));
+        let later = store
+            .record_owner_said(&said(Some(id), None, store.now()))
+            .unwrap();
+        let (held, console) = store.holding_decisions(id).unwrap();
+        assert_eq!(
+            held.iter().map(Decision::name).collect::<Vec<_>>(),
+            [later.name()]
+        );
+        assert!(console.is_empty());
+        let answers = store.owner_answers("surveyor").unwrap();
+        assert_eq!(answers.len(), 1);
+        assert!(!answers[0].holds);
+        assert!(!store.console_answer_holds(&answers[0].post).unwrap());
+    }
+
+    /// A role that asked about a ticket reads an answer another role
+    /// recorded on it, by its own name.
+    #[test]
+    fn a_role_reads_a_reversal_another_role_recorded_on_its_ticket() {
+        let (store, _clock) = store();
+        let id = ticket(&store, "one", &[]).id;
+        question(&store, Some(id));
+        let mut words = said(Some(id), None, store.now());
+        words.recorded_by = "flywheel";
+        store.record_owner_said(&words).unwrap();
+        let seen = store.session_answers("surveyor").unwrap();
+        assert_eq!(seen.len(), 1);
+        assert_eq!(seen[0].decision.recorded_by.as_deref(), Some("flywheel"));
+        assert!(store.session_answers("switchyard").unwrap().is_empty());
+    }
+}

@@ -28,11 +28,11 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
-use super::{Lanes, Shared, holder};
+use super::{Lanes, Shared};
 use crate::config::Config;
 use crate::dispatcher::{held_and_running, lanes_in_use};
 use crate::ports::clock::Clock;
-use crate::store::{Caps, Store};
+use crate::store::Store;
 use crate::types::{TicketId, Timestamp};
 
 /// Connections served at once.
@@ -51,12 +51,22 @@ const CSP: &str = "default-src 'self'; img-src 'self' data:; style-src 'self' 'u
 const INDEX: &str = include_str!("../../console/index.html");
 const APP_JS: &str = include_str!("../../console/app.js");
 const APP_CSS: &str = include_str!("../../console/app.css");
+/// How far back `recorded_answers` on `GET /api/system` reaches, by when
+/// each answer was recorded, and how many it lists at most.
+const RECORDED_ANSWERS_DAYS: i64 = 30;
+const RECORDED_ANSWERS_MAX: i64 = 200;
+
 /// A write route only the tests have: it answers with the passkey's label.
 #[cfg(test)]
 const TEST_WRITE: &str = "/api/test/write";
 
 const ENROL: &str = include_str!("../../console/enrol.html");
 const ENROL_JS: &str = include_str!("../../console/enrol.js");
+const ORIGIN_JS: &str = include_str!("../../console/origin.js");
+/// The typeface, served from here so the page loads nothing from another origin.
+const FONT_REGULAR: &[u8] =
+    include_bytes!("../../console/fonts/AtkinsonHyperlegibleNext-Regular.woff2");
+const FONT_BOLD: &[u8] = include_bytes!("../../console/fonts/AtkinsonHyperlegibleNext-Bold.woff2");
 
 pub struct Console {
     pub config: Config,
@@ -118,7 +128,7 @@ impl Answer {
 
     /// A console page or file: the browser revalidates it, so a rebuilt yardd's script
     /// reaches an open browser.
-    fn asset(content_type: &'static str, body: &'static str) -> Answer {
+    fn asset(content_type: &'static str, body: impl Into<Vec<u8>>) -> Answer {
         Answer {
             revalidate: true,
             ..Answer::new(200, content_type, body)
@@ -386,6 +396,11 @@ impl Console {
             "/app.css" => Answer::asset("text/css; charset=utf-8", APP_CSS),
             "/enrol" => Answer::asset("text/html; charset=utf-8", ENROL),
             "/enrol.js" => Answer::asset("text/javascript; charset=utf-8", ENROL_JS),
+            "/origin.js" => Answer::asset("text/javascript; charset=utf-8", ORIGIN_JS),
+            "/fonts/AtkinsonHyperlegibleNext-Regular.woff2" => {
+                Answer::asset("font/woff2", FONT_REGULAR)
+            }
+            "/fonts/AtkinsonHyperlegibleNext-Bold.woff2" => Answer::asset("font/woff2", FONT_BOLD),
             "/api/system" => match self.system() {
                 Ok(value) => Answer::json(200, &value),
                 Err(error) => {
@@ -510,23 +525,11 @@ impl Console {
     pub fn system(&self) -> Result<Value, crate::store::StoreError> {
         let store = Store::open_configured(&self.config, self.clock.clone())?;
         let state = self.shared.lock().clone();
-        let service_host = &self.config.service.host;
         let mut hosts = Vec::new();
-        for (name, host) in &self.config.hosts {
-            let caps = store.caps(name)?.unwrap_or(Caps {
-                lanes: host.lanes,
-                builds: host.builds,
-            });
-            let builds_busy = match name == service_host {
-                true => self.shared.slots.in_use(),
-                false => 0,
-            };
-            // Only the service host runs passes here; another host's lanes
-            // are its claims as the cap counts them.
-            let (held, running) = match name == service_host {
-                true => held_and_running(&store, &self.shared, name)?,
-                false => (store.held_by(&holder(name))?, Default::default()),
-            };
+        for name in self.config.hosts.keys() {
+            let caps = crate::dispatcher::caps(&store, &self.config, &self.shared, name)?;
+            let builds_busy = self.shared.slots(name).in_use();
+            let (held, running) = held_and_running(&store, &self.config, &self.shared, name)?;
             let lanes = lanes_in_use(&store, &held, &running, None)?;
             hosts.push(json!({
                 "name": name,
@@ -550,6 +553,36 @@ impl Console {
                 json!({ "repo": name, "state": state, "note": null })
             })
             .collect();
+        // Newest first by creation time; the id breaks a tie, so a clock that stepped back does not reorder them.
+        let mut credentials = store.owner_credentials()?;
+        credentials.sort_by_key(|c| std::cmp::Reverse((c.created_at.0, c.id)));
+        let passkeys: Vec<Value> = credentials
+            .iter()
+            .map(|credential| {
+                json!({
+                    "label": credential.label,
+                    "kind": passkey::kind(&credential.passkey),
+                    "created_at": credential.created_at.0,
+                    "last_used_at": credential.last_used_at.map(|at| at.0),
+                })
+            })
+            .collect();
+        let since = Timestamp(self.clock.now().0 - RECORDED_ANSWERS_DAYS * 86_400_000);
+        let recorded_answers: Vec<Value> = store
+            .recorded_answers(since, RECORDED_ANSWERS_MAX)?
+            .into_iter()
+            .map(|(decision, recorded_at)| {
+                json!({
+                    "decision": decision.name(),
+                    "text": decision.text,
+                    "role": decision.recorded_by,
+                    "said_at": decision.said_at.map(|at| at.0),
+                    "recorded_at": recorded_at.0,
+                    "topic": decision.topic,
+                    "retracted": decision.retracted_at.is_some(),
+                })
+            })
+            .collect();
         Ok(json!({
             "hosts": hosts,
             "launching": {
@@ -565,6 +598,8 @@ impl Console {
                 "nightly_at": null,
                 "nightly_ok": null,
             },
+            "passkeys": passkeys,
+            "recorded_answers": recorded_answers,
         }))
     }
 }

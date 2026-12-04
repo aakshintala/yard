@@ -30,6 +30,10 @@ pub struct Config {
     pub repos: BTreeMap<String, Repo>,
     /// The hosts lanes run on, by name.
     pub hosts: BTreeMap<String, Host>,
+    /// The `[hosts.<name>]` names in the order the file gives them: ties in
+    /// placement go to the earlier.
+    #[serde(skip)]
+    pub host_order: Vec<String>,
     pub github: GitHub,
     pub jobs: Jobs,
     pub models: Models,
@@ -391,6 +395,31 @@ pub struct Repo {
     /// pending.
     #[serde(default)]
     pub required_checks: Vec<String>,
+    /// Text to add to a park's `seen` when the park's text
+    /// matches, in config order (move.md section 9).
+    #[serde(default)]
+    pub environment_hints: Vec<EnvironmentHint>,
+}
+
+/// One `[[repos."<owner>/<name>".environment_hints]]` entry: `hint` is added
+/// to the `seen` of a park whose text holds `pattern`.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EnvironmentHint {
+    #[serde(deserialize_with = "not_empty")]
+    pub pattern: String,
+    #[serde(deserialize_with = "not_empty")]
+    pub hint: String,
+}
+
+fn not_empty<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
+    use serde::de::Error;
+    match String::deserialize(deserializer)? {
+        text if text.is_empty() => Err(D::Error::custom(
+            "an environment hint's pattern and hint may not be empty",
+        )),
+        text => Ok(text),
+    }
 }
 
 /// The default `ci_start_minutes`, and the window for a repo not in the config.
@@ -436,6 +465,16 @@ impl Repo {
     pub fn default_ci_start() -> Duration {
         Duration::from_secs(60 * u64::from(DEFAULT_CI_START_MINUTES))
     }
+}
+
+/// The hints whose `pattern` is a case-sensitive substring of a park's text,
+/// in config order.
+pub fn environment_hints<'a>(hints: &'a [EnvironmentHint], text: &str) -> Vec<&'a str> {
+    hints
+        .iter()
+        .filter(|hint| text.contains(&hint.pattern))
+        .map(|hint| hint.hint.as_str())
+        .collect()
 }
 
 /// Whether any of `paths` is under one of `deep_paths`. A prefix matches
@@ -690,6 +729,10 @@ pub struct Model {
     /// cheapest, for the spend brake. At least 1.
     #[serde(default = "default_weight", deserialize_with = "at_least_one_weight")]
     pub weight: u32,
+    /// The program the job's model runs in, `[a-z][a-z0-9-]*`. Read by the
+    /// `not-harness:<name>` mark only (move.md), which is not built yet.
+    #[serde(default, deserialize_with = "harness_name")]
+    pub harness: Option<String>,
 }
 
 impl Model {
@@ -699,6 +742,22 @@ impl Model {
             Some(provider) => provider.clone(),
             None => format!("model:{}", self.model),
         }
+    }
+}
+
+fn harness_name<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<String>, D::Error> {
+    use serde::de::Error;
+    let name = String::deserialize(deserializer)?;
+    let mut bytes = name.bytes();
+    let valid = bytes.next().is_some_and(|b| b.is_ascii_lowercase())
+        && bytes.all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
+    match valid {
+        true => Ok(Some(name)),
+        false => Err(D::Error::custom(format!(
+            "harness {name:?}: a harness name is [a-z][a-z0-9-]*"
+        ))),
     }
 }
 
@@ -739,6 +798,23 @@ const RESERVED_NAMES: [&str; 3] = ["owner", "admin", "all"];
 
 /// The role names of a config with no `[roles]` table.
 pub const DEFAULT_ROLES: [&str; 3] = ["surveyor", "flywheel", "switchyard"];
+
+impl Config {
+    /// The hosts in the order the config file lists them.
+    pub fn host_order(&self) -> Vec<&String> {
+        let mut hosts: Vec<&String> = self.hosts.keys().collect();
+        hosts.sort_by_key(|host| self.host_order.iter().position(|h| h == *host));
+        hosts
+    }
+
+    /// Whether `host`'s jobs and git run in its worker: it has a
+    /// `worker_token`.
+    pub fn remote(&self, host: &str) -> bool {
+        self.hosts
+            .get(host)
+            .is_some_and(|host| host.worker_token.is_some())
+    }
+}
 
 impl Config {
     /// The roles: the keys of `[roles]` in the order the file gives them,
@@ -838,7 +914,8 @@ impl Config {
     /// Parse config text, reading relative paths against `base`.
     pub fn parse(text: &str, base: &Path) -> Result<Config, toml::de::Error> {
         let mut config: Config = toml::from_str(text)?;
-        config.role_order = role_order(text)?;
+        config.host_order = table_order(text, "hosts")?;
+        config.role_order = table_order(text, "roles")?;
         let resolve = |path: &mut PathBuf| *path = base.join(&*path);
         let jobs = &mut config.jobs;
         for path in [
@@ -957,15 +1034,25 @@ impl Config {
     }
 }
 
-/// The keys of `[roles]`, in the order the file gives them.
-fn role_order(text: &str) -> Result<Vec<String>, toml::de::Error> {
+/// The keys of `[hosts]` or `[roles]`, in the order the file gives them.
+/// Read as key spans, so a comment on a header or any valid TOML spelling of
+/// the key does not change the order.
+fn table_order(text: &str, table: &str) -> Result<Vec<String>, toml::de::Error> {
+    type Keys = BTreeMap<toml::Spanned<String>, serde::de::IgnoredAny>;
     #[derive(Deserialize)]
-    struct Roles {
+    struct Tables {
         #[serde(default)]
-        roles: BTreeMap<toml::Spanned<String>, serde::de::IgnoredAny>,
+        hosts: Keys,
+        #[serde(default)]
+        roles: Keys,
     }
-    let roles: Roles = toml::from_str(text)?;
-    let mut keys: Vec<_> = roles.roles.into_keys().collect();
+    let tables: Tables = toml::from_str(text)?;
+    let mut keys: Vec<_> = match table {
+        "hosts" => tables.hosts,
+        _ => tables.roles,
+    }
+    .into_keys()
+    .collect();
     keys.sort_by_key(|key| key.span().start);
     Ok(keys.into_iter().map(toml::Spanned::into_inner).collect())
 }
@@ -987,6 +1074,23 @@ pub(crate) mod testing {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn host_order_follows_the_file_whatever_a_header_carries_after_it() {
+        let text = testing::text("yard.db").replacen(
+            "\n[github]\n",
+            "\n[hosts.zed] # primary\nlanes = 1\nbuilds = 1\n\n\
+             [hosts.\"far-host\"]   # remote worker\nlanes = 1\nbuilds = 1\n\n[github]\n",
+            1,
+        );
+        let config = Config::parse(&text, Path::new("etc")).unwrap();
+        let order: Vec<&str> = config
+            .host_order()
+            .into_iter()
+            .map(|h| h.as_str())
+            .collect();
+        assert_eq!(order, ["lane-host", "zed", "far-host"]);
+    }
 
     #[test]
     fn a_full_config_parses_and_relative_paths_follow_the_file() {
@@ -1122,6 +1226,42 @@ mod tests {
     }
 
     #[test]
+    fn environment_hints_match_as_case_sensitive_substrings_in_config_order() {
+        let hints = "\n[[repos.\"example/widgets\".environment_hints]]\n\
+            pattern = \"from_session\"\nhint = \"first\"\n\
+            [[repos.\"example/widgets\".environment_hints]]\n\
+            pattern = \"disk\"\nhint = \"second\"\n\
+            [[repos.\"example/widgets\".environment_hints]]\n\
+            pattern = \"session\"\nhint = \"third\"\n";
+        let text = testing::text("yard.db") + hints;
+        let config = Config::parse(&text, Path::new("")).unwrap();
+        let repo = &config.repos["example/widgets"];
+        assert_eq!(
+            environment_hints(
+                &repo.environment_hints,
+                "test refuses from_session; disk full"
+            ),
+            ["first", "second", "third"]
+        );
+        assert_eq!(
+            environment_hints(&repo.environment_hints, "a new session"),
+            ["third"]
+        );
+        assert!(environment_hints(&repo.environment_hints, "FROM_SESSION").is_empty());
+
+        let unset = Config::parse(&testing::text("yard.db"), Path::new("")).unwrap();
+        assert!(unset.repos["example/widgets"].environment_hints.is_empty());
+
+        for bad in [
+            text.replacen("pattern = \"disk\"", "pattern = \"\"", 1),
+            text.replacen("hint = \"second\"", "hint = \"\"", 1),
+        ] {
+            let error = Config::parse(&bad, Path::new("")).unwrap_err();
+            assert!(error.to_string().contains("may not be empty"), "{error}");
+        }
+    }
+
+    #[test]
     fn a_deep_path_prefix_matches_whole_components_only() {
         let repo = Repo {
             base_branch: "main".to_string(),
@@ -1130,6 +1270,7 @@ mod tests {
             deep_paths: vec!["yard/src/store/".to_string(), "yard/src/ports".to_string()],
             ci_start_minutes: 15,
             required_checks: Vec::new(),
+            environment_hints: Vec::new(),
         };
         let touches = |paths: &[&str]| {
             let paths: Vec<String> = paths.iter().map(|path| path.to_string()).collect();
@@ -1194,6 +1335,23 @@ mod tests {
             ),
             ("p2".to_string(), Some("weekly"), 3)
         );
+
+        assert_eq!(first.harness, None);
+
+        // `harness` is a name, [a-z][a-z0-9-]*.
+        let named = body.replacen("weight = 3", "weight = 3, harness = \"code-2\"", 1);
+        let config = Config::parse(&with_models(&named), Path::new("")).unwrap();
+        assert_eq!(
+            config.models.questions.get(Tier::Normal)[1]
+                .harness
+                .as_deref(),
+            Some("code-2")
+        );
+        for bad in ["", "2code", "Code", "code_2", "-code"] {
+            let bad = body.replacen("weight = 3", &format!("weight = 3, harness = {bad:?}"), 1);
+            let error = Config::parse(&with_models(&bad), Path::new("")).unwrap_err();
+            assert!(error.to_string().contains("[a-z][a-z0-9-]*"), "{error}");
+        }
 
         // A table missing a tier, an empty list, a zero weight: each fails.
         for bad in [

@@ -118,10 +118,15 @@ A ticket's host is recorded before anything touches its disk: the Claim step app
 Both caps already exist per host: `[hosts.<name>] lanes` and `builds` in the config, and the `slots` table that flywheel sets. What changes is that the dispatcher reads them for every host instead of only `[service] host`.
 
 - Effective cap for a host = the lower of flywheel's cap (`slots`, else config) and the worker's `capacity`. The host's ceiling lets whoever runs it lower the load without touching `yardd`.
+- A connected worker that has not yet sent its first `capacity` has zero lanes and zero builds: nothing starts or builds on the configured limits, which its ceiling may be below. Until yardd has read that `capacity`, a launch on the connection fails as on a down host and the pass waits, so a build slot taken on the caps of a moment before (the host down, or an earlier connection) starts nothing over the new ceiling.
+- A ticket placed on a host no longer in `[hosts]` is listed as unplaced whether it holds a claim, is blocked, or is a candidate. A close needs no free lane: it ends a ticket's work, and a ceiling at zero must not keep it from stopping its job.
 - `Shared.slots` becomes one `BuildSlots` per host; `Gated` takes the pass's host's.
 - Each tick, the dispatcher runs held tickets on their own host as today, then places each ready ticket on the connected host that serves its repo (`capacity.repos`) and has the most free lanes, ties in config order. The sweep rule and red-main rule stay as they are.
 - `admit` counts lanes per host. `yard run <ticket>` through `yardd` accepts `--host` naming any connected host.
 - `yard status` lists each host: connected or down since when, lanes in use of cap, builds in use of cap.
+- A host whose worker never connected shows `connected: false`, `down_since: null`. A host with no `worker_token` shows `connected: true`, `in_process: true` (D-58-1).
+- `yard run --host <h>` is refused up front when `<h>` does not list the ticket's repo, naming both (D-58-1).
+- A ready ticket whose repo no connected host lists, or a ticket placed on a host no longer in `[hosts]` (it waits as on a down host, and nothing of it runs or stops in `yardd`), appears in `yard status` as `unplaced: [{ticket, repo, why}]`, recomputed each tick even while launching is paused, with one log line per ticket per run of `yardd`, not per tick (D-58-1).
 
 ## 7. Linux pieces
 

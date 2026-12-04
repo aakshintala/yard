@@ -21,6 +21,7 @@ python3 -I - "$here" "$here/../docs/design/console-api.md" <<'PY'
 import copy, glob, json, os, re, shutil, sys, tempfile
 
 HOME_RE = re.compile(r"(?<![\w.-])/(Users|home)(?![\w-])")
+NOT_BUILT_RE = re.compile(r"not built \(t-\d+\)")
 
 
 def check_all(root, doc):
@@ -38,7 +39,9 @@ def check_all(root, doc):
             errors.append(f"{sec.splitlines()[0]}: no Fixture line")
             continue
         paths, types = [], {}
-        for cell, typ in re.findall(r"^\| (`[^|]+`) \| ([^|]*) \|", sec, flags=re.M):
+        for cell, typ, meaning in re.findall(r"^\| (`[^|]+`) \| ([^|]*) \|((?:\\\||[^|])*)", sec, flags=re.M):
+            if NOT_BUILT_RE.search(meaning):
+                continue  # named ahead of its code: the ticket that builds it removes the mark
             for p in re.findall(r"[a-z0-9_\[\].]+", cell.replace("`", "")):
                 paths.append(p)
                 types[p] = typ
@@ -105,6 +108,8 @@ def check_page(css, html):
     for sel in (".row .title", "dl.kv dd"):
         if not any(sel in sels and re.search(r"min-width:\s*0", b) for sels, b in rules(css)):
             errors.append(f"app.css: {sel} must set min-width: 0")
+    if not any(re.fullmatch(r"a\.btn", sel) and re.search(r"display:\s*(block|flex|inline-flex)", b) for sels, b in rules(css) for sel in sels):
+        errors.append("app.css: a.btn must set display to block, flex or inline-flex (min-height does not apply to an inline link)")
     foot = re.search(r"<[^>]*id=\"foot\"[^>]*>", html)
     if not foot or re.search(r"role=|aria-live", foot.group(0)):
         errors.append("index.html: #foot must exist and must not be a live region")
@@ -119,6 +124,7 @@ def selftest_page(css, html):
         ("textarea 15px", css.replace("textarea, input { font-size: 16px; }", ""), html, "font-size"),
         ("no overflow-wrap", css.replace(".screen, .list { overflow-wrap: anywhere; }", ""), html, "overflow-wrap"),
         ("title can overflow", css.replace(".row .title { font-weight: 600; flex: 1; min-width: 0; }", ".row .title { flex: 1; }"), html, ".row .title"),
+        ("link button inline", css.replace("a.btn { display: flex; align-items: center; }", ""), html, "a.btn"),
         ("foot is a status", css, html.replace('id="foot"', 'id="foot" role="status"'), "#foot"),
         ("toast hidden", css, html.replace('id="toast"', 'id="toast" hidden'), "#toast"),
     ]
@@ -162,14 +168,17 @@ def walk(name, value, path, types, errors):
 
 def selftest(root, doc):
     """Each bad fixture, written to a temp directory, must be rejected."""
-    def set_at(fix, mutate):
+    def set_at_doc(fix, mutate, against):
         with tempfile.TemporaryDirectory() as tmp:
             shutil.copytree(os.path.join(root, "fixtures"), os.path.join(tmp, "fixtures"))
             f = os.path.join(tmp, "fixtures", fix)
             data = json.load(open(f))
             mutate(data)
             json.dump(data, open(f, "w"))
-            return check_all(tmp, doc)[0]
+            return check_all(tmp, against)[0]
+
+    def set_at(fix, mutate):
+        return set_at_doc(fix, mutate, doc)
 
     cases = [
         ("question.options null", "topics/1.json", lambda d: d["question"].update(options=None), "options"),
@@ -189,6 +198,25 @@ def selftest(root, doc):
         errs = set_at(fix, mutate)
         if not any(want in e for e in errs):
             sys.exit(f"check.sh: self-test: the check accepted a bad fixture ({label})")
+
+    # A row marked "not built (<ticket>)" needs no fixture field; the same row unmarked, or marked
+    # without a ticket, does. The row is found by its field name, not its prose.
+    text = open(doc).read()
+    row = re.search(r"^\| `lessons_changed_7d` \| [^|]* \| ", text, flags=re.M)
+    assert row, "check.sh: self-test: the lessons_changed_7d row moved"
+    drop = lambda d: d.pop("lessons_changed_7d")
+    for label, prefix, skipped in [
+        ("marked", "not built (t-0). ", True),
+        ("marked after an escaped pipe", "A \\| B; not built (t-0). ", True),
+        ("marked without a ticket", "not built (yet). ", False),
+        ("unmarked", "", False),
+    ]:
+        with tempfile.TemporaryDirectory() as tmp:
+            variant = os.path.join(tmp, "console-api.md")
+            open(variant, "w").write(text[:row.end()] + prefix + text[row.end():])
+            rejected = any("lessons_changed_7d" in e for e in set_at_doc("roles/flywheel.json", drop, variant))
+        if rejected == skipped:
+            sys.exit(f"check.sh: self-test: wrong verdict on a missing field ({label})")
 
 
 root, doc = sys.argv[1], sys.argv[2]

@@ -1,30 +1,57 @@
 "use strict";
-/* Yard console. Reads the API described in docs/design/console-api.md.
-   ?fixtures=1 reads fixtures/<name>.json instead and sends nothing. */
+/* Yard console: the board, with the owner on it. Reads the API in docs/design/console-api.md.
+   Three columns from 900px (pieces of work, threads, the open thread); under it a row of chips,
+   the list, and a thread that covers the list. ?fixtures=1 reads fixtures/ instead and sends nothing. */
 
 const FIXTURES = new URLSearchParams(location.search).get("fixtures") === "1";
 const POLL_MS = 10000;
 const FETCH_MS = 8000; // a request that has not finished by then fails, so a stalled one cannot hold the poll
-const state = { tab: "needs", tseg: "flight", afilter: "all", detail: null, src: null, seek: false };
+const TRIAGE = "surveyor"; // [console] triage, by default
+const state = {
+  view: "needs", open: null,   // open: { kind: "topic" | "new" | "t" | "r", id }
+  sel: null,                   // the post a reply quotes
+  pick: null,                  // { post, key }: the answer option selected
+  tags: [], cc: [],            // names the next post tags and copies
+  picker: null,                // "tag", "work" or "role": the open menu
+  nt: { work: null, role: null }, continues: null,
+  shown: new Set()             // topics whose summary is shown
+};
 const data = {};   // endpoint name -> parsed JSON
 const raw = {};    // endpoint name -> response text, to skip redraws when nothing changed
 const errors = {}; // endpoint name -> message of the last failed load
 let updatedAt = null;
-let lastFocus = null;
 
 /* ---------- loading ---------- */
 const PAGE = 20; // closed topics per page, as yardd pages them
-const source = name => !FIXTURES ? `api/${name}` : name.startsWith("topics?") ? "fixtures/topics.json" : `fixtures/${name}.json`;
-/* Fixtures mode: fixtures/topics.json holds every topic, so the app applies a list query itself, as yardd would. */
+/* The thread lists; a ticket page and a role sheet still read the topic lists of the sections before amendment 2. */
+const threadQuery = name => name.startsWith("topics?") && !/[?&](ticket|role)=/.test(name);
+function source(name) {
+  if (!FIXTURES) return `api/${name}`;
+  if (name.startsWith("topics?")) return threadQuery(name) ? "fixtures/threads.json" : "fixtures/topics.json";
+  if (/^topics\/\d+$/.test(name)) return `fixtures/threads/${name.slice(7)}.json`;
+  return `fixtures/${name.split("?")[0]}.json`;
+}
+/* Fixtures mode: a list file holds every topic, so the app applies the query itself, as yardd would. */
 function fixtureTopics(name, text) {
   const q = new URLSearchParams(name.split("?")[1]);
   const st = q.get("state") || "open", role = q.get("role"), ticket = q.get("ticket"), before = q.get("before");
   let ts = JSON.parse(text).topics.filter(t => t.state === st && (!role || t.from === role || t.to === role) && (!ticket || t.ticket === ticket));
   if (st === "open") return JSON.stringify({ topics: ts.sort((a, b) => a.last_at - b.last_at), next_before: null });
-  // yardd pages by the closing post's id. Real summaries do not carry it; fixtures/topics.json adds it as closed_post.
+  // yardd pages by the closing post's id. Real summaries do not carry it; the fixture adds it as closed_post.
   ts = ts.sort((a, b) => b.closed_post - a.closed_post).filter(t => !before || t.closed_post < Number(before));
   const page = ts.slice(0, PAGE);
   return JSON.stringify({ topics: page, next_before: ts.length > PAGE ? page[PAGE - 1].closed_post : null });
+}
+const isDirect = t => !t.work && t.members.length === 2 && t.members.includes("owner");
+const owed = t => t.state === "open" && t.owes.includes("owner");
+function fixtureThreads(name, text) {
+  const q = new URLSearchParams(name.split("?")[1]), st = q.get("state") || "open";
+  const all = JSON.parse(text).topics, streams = new Set(((data.nav || {}).works || []).filter(w => w.kind === "stream").map(w => w.slug));
+  const mine = t => t.members.includes("owner") && (!streams.has(t.work) || owed(t));
+  const keep = t => (st === "any" || t.state === st) && (
+    q.get("all") ? true : q.get("needs") ? owed(t) : q.get("work") ? t.work === q.get("work")
+      : q.get("general") ? mine(t) && !t.work && !isDirect(t) : mine(t));
+  return JSON.stringify({ topics: all.filter(keep), next_before: null });
 }
 const getJSON = url => fetch(url, { cache: "no-store", headers: { Accept: "application/json" }, signal: AbortSignal.timeout(FETCH_MS) });
 async function load(name) {
@@ -32,7 +59,7 @@ async function load(name) {
     const r = await getJSON(source(name));
     if (!r.ok) throw new Error(`HTTP ${r.status}`);
     let text = await r.text();
-    if (FIXTURES && name.startsWith("topics?")) text = fixtureTopics(name, text);
+    if (FIXTURES && name.startsWith("topics?")) text = threadQuery(name) ? fixtureThreads(name, text) : fixtureTopics(name, text);
     const parsed = JSON.parse(text);
     delete errors[name];
     if (raw[name] === text) return false;
@@ -45,18 +72,29 @@ async function load(name) {
     return !same;
   }
 }
-const TAB_SOURCE = { needs: "needs-you", tickets: "tickets", roles: "roles", activity: "activity", system: "system" };
-/* The endpoints behind the open detail view; the first is its main one. */
-function detailSources() {
-  const d = state.detail;
-  if (!d) return [];
-  const id = encodeURIComponent(d.id);
-  if (d.kind === "t") return [`tickets/${id}`, `topics?state=open&ticket=${id}`, `topics?state=closed&ticket=${id}`];
-  if (d.kind === "r") return [`roles/${id}`, `topics?state=open&role=${id}`];
-  if (d.kind === "topic") return [`topics/${id}`];
-  return ["topics?state=closed"];
+/* The list behind a view. */
+function listSource(view = state.view) {
+  if (view === "system") return "system";
+  if (view.startsWith("dm/")) return `direct/${encodeURIComponent(view.slice(3))}`;
+  if (view.startsWith("w/")) return `topics?work=${encodeURIComponent(view.slice(2))}`;
+  // Needs you is the owner's own open threads: those that need the owner first, then "Yours, nothing needed".
+  return { needs: "topics?state=open", general: "topics?general=1", all: "topics?all=1&state=any" }[view] || "topics?state=open";
 }
-/* Polls what is on screen, plus needs-you for the tab badge. */
+/* The endpoints behind the open item; the first is its main one. */
+function openSources() {
+  const o = state.open;
+  if (!o || o.kind === "new") return [];
+  const id = encodeURIComponent(o.id);
+  if (o.kind === "t") return [`tickets/${id}`, `topics?state=open&ticket=${id}`, `topics?state=closed&ticket=${id}`];
+  if (o.kind === "r") return [`roles/${id}`, `topics?state=open&role=${id}`];
+  return [`topics/${id}`];
+}
+/* The open thread is read as soon as it is on screen, before the list is drawn, so its row shows no unread mark. */
+function markSeen() {
+  const o = state.open, v = o && o.kind === "topic" ? data[`topics/${o.id}`] : null;
+  if (v) seen.set(v.id, v.last_id);
+}
+/* Polls what is on screen, plus nav for the counts. */
 let loading = false, again = false;
 async function refresh() {
   if (loading) { again = true; return; }   // what is on screen may have changed: run once more when this pass ends
@@ -64,29 +102,30 @@ async function refresh() {
   try {
     do {
       again = false;
-      const names = new Set(["needs-you", TAB_SOURCE[state.tab]]);
-      detailSources().forEach(n => names.add(n));
+      const names = new Set(["nav", listSource()]);
+      openSources().forEach(n => names.add(n));
       const changed = await Promise.all([...names].map(load));
       for (const n of Object.keys(errors)) if (!names.has(n)) delete errors[n];   // an endpoint no longer on screen is not polled, so its error would never clear
       if (await syncOlder()) changed.push(true);
       if (![...names].some(n => errors[n])) updatedAt = Date.now();
-      if (changed.some(Boolean)) { render(); renderDetail(false); }
+      markSeen();
+      if (changed.some(Boolean)) { render(); renderOpen(false); }
       renderFoot();
     } while (again);
   } finally { loading = false; }
 }
-/* Every 10 s; every 5 s while a topic is open, so a role's reply shows without a reload. */
+/* Every 10 s; every 5 s while a thread is open, so a role's reply shows without a reload. */
 let tick = 0;
 setInterval(() => {
   tick++;
   if (document.hidden || $("#sheet").open) return;
-  if (tick % 2 === 0 || (state.detail && state.detail.kind === "topic")) refresh();
+  if (tick % 2 === 0 || (state.open && state.open.kind === "topic")) refresh();
 }, POLL_MS / 2);
 document.addEventListener("visibilitychange", () => { if (!document.hidden) refresh(); });
 
 /* ---------- writes ---------- */
 /* Writes come in two tiers (identities.md section 4). A reply, a close, a note and an answer to a question without
-   keep_list go out on the session cookie alone. A keep-list answer and every action button are one-use: yardd issues a
+   keep_list go out on the session cookie alone. A keep-list answer, a new stream, every action button and a park's unpark and move are one-use: yardd issues a
    challenge for the method, path and body to this session, and runs the write once. Its answer says whether it wants
    the passkey ("assertion": true, with [console] signed_writes on): then the device signs the challenge and the write
    carries the assertion; else the write carries the challenge's id. The page keeps no copy of the setting.
@@ -101,7 +140,16 @@ async function passkey(publicKey) {
   if (typeof PublicKeyCredential === "undefined" || !PublicKeyCredential.parseRequestOptionsFromJSON) throw new Error("this browser has no passkeys here: open the console over https");
   return (await navigator.credentials.get({ publicKey: PublicKeyCredential.parseRequestOptionsFromJSON(publicKey) })).toJSON();
 }
+/* Passkeys work only at the console's own address. On a loopback page whose origin is another host, say so in
+   a sheet of its own, which stands over any thread or confirm sheet, and try nothing the browser would refuse. */
 async function signIn() {
+  const target = typeof originTarget === "undefined" ? null : await originTarget();
+  if (target) {
+    const s = $("#signin");
+    $("#signin-body").innerHTML = `Passkeys work only at the console's own address: <a href="${esc(target)}">${esc(new URL(target).origin)}</a>. Open it there and sign in. Text you have not sent stays in this page: copy it first.`;
+    if (!s.open) s.showModal();
+    throw new Error("passkeys work only at the console's own address");
+  }
   let [r, j] = await postJSON("auth/login/options", {});
   if (!r.ok) throw new Error(why(j, r));
   [r, j] = await postJSON("auth/login", { credential: await passkey(j.publicKey) });
@@ -117,7 +165,7 @@ async function oneUse(path, body) {
   return { "X-Yard-Assertion": btoa(JSON.stringify(await passkey(j.publicKey))) };
 }
 /* Resolves to yardd's reply when it accepted the write, else false. */
-async function send(path, body, done, signed) {
+async function send(path, body, done, signed, sheet) {
   if (FIXTURES) { toast("fixtures: nothing was sent"); return false; }
   try {
     const url = new URL(`api/${path}`, location.href);
@@ -133,7 +181,10 @@ async function send(path, body, done, signed) {
       const r = await fetch(url, { method: "POST", headers, body: text });
       const j = await r.json().catch(() => ({}));
       if (needsSignIn(r, j) && !tried) { await signIn(); continue; }
+      // 409 confirm: a sheet that asked for it lists the reasons itself and asks again; any other write asks here.
+      // Either way the retry takes a new challenge.
       if (r.status === 409 && j.error === "confirm" && !body.confirm) {
+        if (sheet) return { confirm: [].concat(j.detail || []) };
         if (!confirm([].concat(j.detail || []).join("\n") + "\n\nGo ahead anyway?")) { toast("Not sent"); return false; }
         body = { ...body, confirm: true };
         text = JSON.stringify(body);
@@ -151,35 +202,31 @@ async function send(path, body, done, signed) {
 const $ = s => document.querySelector(s);
 const esc = s => String(s == null ? "" : s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const hm = ms => ms == null ? "" : new Date(ms).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false });
-const tid = t => `${t.kind === "note" ? "N" : "Q"}-${t.id}`;
-/* Drafts: a half-written reply survives a reload. Kept on every input event, cleared when yardd accepts the write. */
+const cap = s => s ? s[0].toUpperCase() + s.slice(1) : "";
+const nameOf = n => n === "owner" ? "You" : n === "yardd" ? "Yard" : cap(n);
+const andList = a => a.length < 2 ? a.join("") : `${a.slice(0, -1).join(", ")} and ${a[a.length - 1]}`;
+const firstLine = s => String(s || "").split("\n")[0];
+const headOf = p => p.headline || firstLine(p.text);
+/* Drafts: a half-written post survives a reload. Kept on every input event, cleared when yardd accepts the write. */
 const DRAFT = k => `yard.draft.${k}`;
-const draft = {
-  get: k => { try { return localStorage.getItem(DRAFT(k)) || ""; } catch { return ""; } },
-  set: (k, v) => { try { v ? localStorage.setItem(DRAFT(k), v) : localStorage.removeItem(DRAFT(k)); } catch { /* storage off: no draft */ } }
+const store = {
+  get: k => { try { return localStorage.getItem(k); } catch { return null; } },
+  set: (k, v) => { try { v ? localStorage.setItem(k, v) : localStorage.removeItem(k); } catch { /* storage off */ } }
 };
-document.addEventListener("input", e => { const k = e.target.dataset && e.target.dataset.draft; if (k) draft.set(k, e.target.value); });
-const TONE = { normal: "", warn: "amber", bad: "red", good: "green" };
-const tagFor = k => ({ decision: "green", alert: "red", report: "plain" }[k] || "plain");
-const roleTag = t => t.keep_list ? "red" : t.kind === "note" ? "plain" : "amber";
-function owesTag(t) {
-  if (t.state === "closed") return `<span class="tag green">closed</span>`;
-  return t.owes === "owner" ? `<span class="tag amber">you owe a reply</span>` : `<span class="tag plain">${esc(t.owes)} owes a reply</span>`;
+const draft = { get: k => store.get(DRAFT(k)) || "", set: (k, v) => store.set(DRAFT(k), v) };
+/* Unread is the page's own: the last post id seen per thread, so it is per device and feeds no count. */
+const seen = { get: id => { const v = store.get(`yard.seen.${id}`); return v == null ? null : Number(v); }, set: (id, last) => store.set(`yard.seen.${id}`, String(last)) };
+function unread(t) {
+  const s = seen.get(t.id);   // never opened on this device: every post is newer than what was seen
+  return !t.muted && t.last_from !== "owner" && t.last_id > (s === null ? 0 : s);
 }
-/* One topic summary as a row. */
-function topicRow(t) {
-  const who = t.from === "owner" ? `you → ${esc(t.to)}` : esc(t.from);
-  return `<button class="row" type="button" data-open="topic" data-id="${esc(t.id)}">
-    <div class="l1"><span class="tag ${roleTag(t)}">${who}</span><span class="id">${tid(t)}</span>
-      <span class="meta">${t.ticket ? `${esc(t.ticket)} · ${esc(t.label)}` : esc(t.label)}</span><span class="meta" style="margin-left:auto">${hm(t.state === "closed" ? t.closed_at : t.last_at)}</span></div>
-    <div class="title" style="margin-top:4px">${esc(t.title)}</div>
-    <div class="l1" style="margin-top:2px">${owesTag(t)}${t.replies ? `<span class="meta last">${t.replies} more · ${esc(t.last)}</span>` : ""}</div>
-    ${t.keep_list && t.state === "open" ? '<div class="meta">Keep list: needs your approval</div>' : ""}
-  </button>`;
-}
-const topicList = (ts, none) => `<div class="list">${ts.length ? ts.map(topicRow).join("") : `<div class="row meta">${none}</div>`}</div>`;
 const httpsOnly = u => typeof u === "string" && u.startsWith("https://") ? u : null;
-const failed = name => `<div class="list"><div class="empty">${errors[name] ? `Could not load: ${esc(errors[name])}` : "Loading…"}</div></div>`;
+const failed = name => `<div class="empty">${errors[name] ? `Could not load: ${esc(errors[name])}` : "Loading…"}</div>`;
+const works = () => (data.nav ? data.nav.works : []);
+const workOf = slug => works().find(w => w.slug === slug);
+const roles = () => (data.nav ? data.nav.direct.map(d => d.role) : []);
+const placeOf = t => t.work ? (workOf(t.work) ? workOf(t.work).name : t.work) : isDirect(t) ? `Direct with ${nameOf(t.members.find(m => m !== "owner"))}` : "General";
+const mark = (n, sm) => `<span class="mark${sm ? " sm" : ""}" data-role="${esc(n)}" aria-hidden="true">${esc(nameOf(n)[0])}</span>`;
 
 function toast(msg) {
   const t = $("#toast"); t.textContent = ""; t.textContent = msg;   // always rendered: a region that appears with its text is not announced
@@ -195,63 +242,136 @@ function renderFoot() {
     ? `Could not reach yardd (${errs[0][1]}).${updatedAt ? ` Showing data from ${hm(updatedAt)}.` : ""}`
     : FIXTURES ? "Fixtures: fake data. Nothing is sent." : updatedAt ? `Updated ${hm(updatedAt)}` : "";
 }
-function postHtml(p) {
-  const body = p.kind === "report"
-    ? `<ul class="facts">${p.lines.map(b => `<li>${esc(b)}</li>`).join("")}</ul>`
-    : p.lines.map(b => `<div class="pos">${esc(b)}</div>`).join("");
-  const d = p.decision;
-  const by = d ? `<div class="by">Decided by ${esc(p.sender)} ${hm(p.at)}; ${d.ratified_by ? `ratified by ${esc(d.ratified_by)} ${hm(d.ratified_at)}` : "not yet ratified"}</div>` : "";
-  return body + by;
+/* A post's text as text: a URL becomes a link that opens in a new tab with no referrer, and #<post id> a link to that post.
+   Nothing else is markup, so a body holding <img> or <script> shows those characters and loads nothing. */
+function bodyHtml(text, inThread) {
+  // Matched on the raw text and escaped piece by piece, so a quote or bracket ends a link and never leaks into its href.
+  return String(text || "").split(/\n{2,}/).map(par => {
+    let out = "", at = 0;
+    for (const m of par.matchAll(/(https:\/\/[^\s<>"'`]+[^\s<>"'`.,;:!?)])|(^|[\s(])#(\d+)\b/g)) {
+      const [all, url, pre, id] = m;
+      out += esc(par.slice(at, m.index)) + (url
+        ? `<a href="${esc(url)}" target="_blank" rel="noopener noreferrer">${esc(url)}</a>`
+        : `${esc(pre)}<a href="${inThread && inThread.has(Number(id)) ? `#post-${id}` : `#${esc(state.view)}/topic/${id}`}" data-post="${id}">#${id}</a>`);
+      at = m.index + all.length;
+    }
+    return `<p>${out + esc(par.slice(at))}</p>`;
+  }).join("");
 }
 
-/* ---------- tabs ---------- */
-const ICONS = {
-  needs: '<path d="M12 3a6 6 0 0 0-6 6v4l-2 3h16l-2-3V9a6 6 0 0 0-6-6z"/><path d="M10 19a2 2 0 0 0 4 0"/>',
-  tickets: '<rect x="4" y="4" width="16" height="16" rx="2"/><path d="M8 9h8M8 13h8M8 17h5"/>',
-  roles: '<circle cx="8" cy="9" r="3"/><circle cx="16" cy="9" r="3"/><path d="M3 19c0-3 2-5 5-5s5 2 5 5M13 19c0-3 1.5-5 4-5s4 2 4 5"/>',
-  activity: '<path d="M3 12h4l3-7 4 14 3-7h4"/>',
-  system: '<rect x="4" y="4" width="16" height="6" rx="1.5"/><rect x="4" y="14" width="16" height="6" rx="1.5"/><path d="M8 7h.01M8 17h.01"/>'
+/* ---------- the left column ---------- */
+const SR = s => `<span class="sr">${s}</span>`;
+function navButton(go, label, n, { cls = "", needs = 0, extra = "" } = {}) {
+  const cur = state.view === go || (go === "new-work" && state.open && state.open.kind === "new" && state.open.id === "work");
+  return `<button type="button" class="${cls}${needs ? " needs" : ""}" data-go="${esc(go)}" ${cur ? 'aria-current="true"' : ""}>
+    <span>${extra}${esc(label)}</span>${needs ? `<span class="n ask">${needs}${SR(" need you")}</span>` : n !== "" ? `<span class="n">${n}</span>` : ""}</button>`;
+}
+function renderNav() {
+  const d = data.nav;
+  if (!d) { $("#nav").innerHTML = `<h1>Yard</h1>${failed("nav")}`; return; }
+  const sys = { running: ["ok", "all running"], paused: ["paused", "paused"], trouble: ["trouble", "needs a look"] }[d.system.state] || ["ok", d.system.state];
+  const ws = d.works.filter(w => w.kind === "work"), ss = d.works.filter(w => w.kind === "stream");
+  $("#nav").innerHTML = `<h1>Yard</h1><p class="status">${d.merged_today} merged today.</p>
+    ${navButton("needs", "Needs you", d.needs_you, { cls: "needs-you", needs: d.needs_you })}
+    <h2>Work</h2>
+    ${ws.map(w => navButton(`w/${w.slug}`, w.name, w.waiting ? "waiting" : w.open, { needs: w.needs_you, cls: w.waiting ? "waiting" : "" })).join("")}
+    ${navButton("general", "General", d.general.open, { needs: d.general.needs_you })}
+    <button type="button" class="add" data-go="new-work" ${state.open && state.open.kind === "new" && state.open.id === "work" ? 'aria-current="true"' : ""}>New piece of work</button>
+    ${ss.length ? `<h2>Streams</h2>${ss.map(w => navButton(`w/${w.slug}`, w.name, w.open, { cls: "stream", needs: w.needs_you })).join("")}` : ""}
+    <h2>Direct</h2>
+    ${d.direct.map(r => navButton(`dm/${r.role}`, nameOf(r.role), r.reading ? "reading" : "", { cls: "dm", needs: r.needs_you, extra: `<i class="dot" data-role="${esc(r.role)}" aria-hidden="true"></i>` })).join("")}
+    <div class="foot">${navButton("system", "System", sys[1], { cls: "sys", extra: `<i class="dot ${sys[0]}" aria-hidden="true"></i>` })}
+      <p><a href="#all">All threads</a></p></div>`;
+}
+
+/* ---------- the thread list ---------- */
+const GLYPH = {
+  mute: '<svg viewBox="0 0 20 20" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6.2 8.5a3.8 3.8 0 0 1 7.6 0v4l1.7 2H4.5l1.7-2z"/><path d="M8.5 16.5a1.6 1.6 0 0 0 3 0"/><path d="M3 3l14 14"/></svg>',
+  archive: '<svg viewBox="0 0 20 20" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2.5" y="3.5" width="15" height="4" rx="1"/><path d="M4 7.5v8a1 1 0 0 0 1 1h10a1 1 0 0 0 1-1v-8M8 11h4"/></svg>'
 };
-const TABS = [["needs", "Needs you"], ["tickets", "Tickets"], ["roles", "Roles"], ["activity", "Activity"], ["system", "System"]];
-const openCount = () => data["needs-you"] ? data["needs-you"].topics.length : 0;
-
-function renderTabs() {
-  const n = openCount();
-  $("#tabbar").innerHTML = TABS.map(([k, label]) => `<button type="button" data-tab="${k}" ${state.tab === k ? 'aria-current="page"' : ""}>
-      <svg viewBox="0 0 24 24" aria-hidden="true">${ICONS[k]}</svg>${label}
-      ${k === "needs" && n ? `<span class="badge" aria-label="${n} open">${n}</span>` : ""}</button>`).join("");
+const muteButton = t => `<button type="button" class="ico${t.muted ? " un" : ""}" data-mute="${esc(t.id)}" data-muted="${t.muted}" aria-label="${t.muted ? "Unmute" : "Mute"}" title="${t.muted ? "Unmute" : "Mute: show nothing from this thread unless it asks you something"}">${GLYPH.mute}<span class="mt" aria-hidden="true">Muted</span></button>`;
+const archiveButton = t => `<button type="button" class="ico" data-archive="${esc(t.id)}" aria-label="Archive" title="Archive">${GLYPH.archive}</button>`;
+function rowWhere(t, inWork) {
+  const roleNames = t.members.filter(m => m !== "owner" && m !== "yardd");
+  const parts = [];
+  if (!inWork) parts.push(placeOf(t));
+  if (t.sightings_7d != null) parts.push(t.sightings_7d === 1 ? "Seen once in 7 days" : `Seen ${t.sightings_7d} times in 7 days`);
+  else if (roleNames.length > 1) parts.push(`${roleNames.length} roles in the thread`);
+  if (state.view === "all" && !t.members.includes("owner")) parts.push("not you");
+  if (t.state === "closed") parts.push("archived");
+  return parts.join(". ");
 }
-function subtitle() {
-  const d = data[TAB_SOURCE[state.tab]];
-  if (!d) return "";
-  switch (state.tab) {
-    case "needs": return openCount() ? `${openCount()} open` : "";
-    case "tickets": return [...new Set(d.tickets.map(t => t.repo))].join(", ");
-    case "roles": return `${d.roles.length} roles`;
-    case "activity": return "today";
-    case "system": return d.launching.on ? "launching on" : "launching paused";
-  }
+function threadRow(t, inWork) {
+  const ask = owed(t), cur = state.open && state.open.kind === "topic" && String(state.open.id) === String(t.id);
+  const who = nameOf(t.last_from), asks = ask && t.last_from !== "owner" && t.owes.includes("owner") && t.kind === "question" ? " asks" : "";
+  return `<div class="trow${t.muted ? " is-muted" : ""}" data-row="${esc(t.id)}">
+    <button type="button" class="t${ask ? " ask" : ""}${unread(t) ? " unread" : ""}" data-open="topic" data-id="${esc(t.id)}"${cur ? ' aria-current="true"' : ""}>
+      <span class="title">${esc(t.title)}${t.muted ? '<span class="mlabel">muted</span>' : ""}</span><time>${hm(t.last_at)}</time>
+      <span class="last">${ask ? `<span class="needs-tag">Needs you.</span> ` : ""}${esc(who)}${asks}: ${esc(t.headline || t.last)}</span>
+      <span class="in">${esc(rowWhere(t, inWork))}${unread(t) ? SR(". New posts") : ""}</span></button>
+    ${t.state === "open" ? `<span class="rowacts">${muteButton(t)}${archiveButton(t)}</span>` : ""}</div>`;
 }
-/* A rewrite of #main destroys the node the browser anchors the scroll to. Note the first row on screen before it, and put it back after. */
-const rowKey = r => `${r.dataset.id ?? ""}|${r.textContent}`;
-const rowId = r => r.dataset.id === undefined ? null : `${r.dataset.open}|${r.dataset.id}|${r.dataset.src ?? ""}`;
-const mainRows = () => [...document.querySelectorAll("#main .row")];
-/* A row is found again by its text; failing that (the poll changed it), by its place among the rows of its item,
-   when the poll left as many rows for that item as before. */
-function anchorRow() {
-  const below = $("header.top").getBoundingClientRect().bottom, rows = mainRows();
-  const i = rows.findIndex(r => r.getBoundingClientRect().bottom > below);
-  if (i < 0) return null;
-  const key = rowKey(rows[i]), id = rowId(rows[i]), kin = id === null ? [] : rows.filter(r => rowId(r) === id);
+/* Rows that need the owner first, then the rest, then muted ones under "Muted"; newest first in each. */
+function sortRows(ts) {
+  const by = (a, b) => b.last_at - a.last_at;
+  const lifted = t => !t.muted || owed(t);
   return {
-    key, nth: rows.slice(0, i).filter(r => rowKey(r) === key).length, top: rows[i].getBoundingClientRect().top,
-    id, idNth: kin.indexOf(rows[i]), idCount: kin.length
+    needs: ts.filter(t => lifted(t) && owed(t)).sort(by),
+    rest: ts.filter(t => lifted(t) && !owed(t)).sort(by),
+    muted: ts.filter(t => !lifted(t)).sort(by)
   };
 }
+const subhead = text => `<header class="sub"><h2>${text}</h2></header>`;
+function listHtml() {
+  const v = state.view, name = listSource(), d = data[name];
+  const newBtn = `<button type="button" class="new" data-go="${esc(v)}/new/thread">New thread</button>`;
+  const w = v.startsWith("w/") ? workOf(v.slice(2)) : null;
+  const title = v === "needs" ? "Needs you" : v === "general" ? "General" : v === "all" ? "All threads" : w ? w.name : v.startsWith("w/") ? v.slice(2) : "Threads";
+  let h = `<header><h2 id="list-title">${esc(title)}</h2>${newBtn}</header>`;
+  if (w && w.kind === "stream") h += `<p class="scope">${w.open} open, kept by ${esc(w.keeper)}. Roles handle these without you. A thread shows under Needs you only when one asks you something.</p>`;
+  else if (w) h += `<p class="scope">${esc(w.scope)}</p>`;
+  if (v === "all") h += `<p class="scope">Every thread, yours or not. A thread you're not in is read-only until you write in it.</p>`;
+  if (!d) return h + failed(name);
+  const g = sortRows(d.topics), inWork = !!w;
+  if (v !== "needs" && g.needs.length) h += subhead("Needs you");
+  h += g.needs.map(t => threadRow(t, inWork)).join("");
+  if (v === "needs" && !g.needs.length) h += `<p class="empty">Nothing needs you.</p>`;
+  if (g.rest.length) h += (v === "needs" || g.needs.length ? subhead("Yours, nothing needed") : "") + g.rest.map(t => threadRow(t, inWork)).join("");
+  if (!d.topics.length && v !== "needs") h += `<p class="empty">No threads here yet.${w ? ` Start one with New thread, or ${TRIAGE} will place one here when it fits.` : ""}</p>`;
+  if (g.muted.length) h += subhead("Muted") + g.muted.map(t => threadRow(t, inWork)).join("");
+  return h;
+}
+/* Pages of a Direct conversation older than the one the poll reads, fetched by "Show older". */
+const dmOlder = { posts: [], next: undefined };
+const dmPosts = d => (d ? dmOlder.posts.concat(d.posts) : []);
+function directPostsHtml(d) {
+  const role = state.view.slice(3), posts = dmPosts(d), ids = new Set(posts.map(p => p.id));
+  const next = dmOlder.next === undefined ? d.next_before : dmOlder.next;
+  return (next != null ? `<button type="button" class="btn" data-dm-older="${esc(next)}">Show older</button>` : "")
+    + (posts.length ? posts.map(p => postHtml(p, { posts, ids })).join("") : `<p class="empty">Nothing between you and ${esc(role)} yet.</p>`);
+}
+function directHtml(d) {
+  const role = state.view.slice(3);
+  return `<header><h2>${esc(nameOf(role))}</h2><p class="where">Just you and this role. For anything about a piece of work, a thread there keeps the others in. <a href="#${esc(state.view)}/r/${esc(role)}">Status sheet</a></p></header>
+    <div class="posts" id="dm-posts">${directPostsHtml(d)}</div>
+    ${composerHtml({ id: `dm.${role}`, direct: role })}`;
+}
+
+/* ---------- rendering ---------- */
+/* A rewrite of the list destroys the node the browser anchors the scroll to. Note the first row on screen before it, and put it back after. */
+const rowKey = r => `${r.dataset.id ?? ""}|${r.textContent}`;
+const listRows = () => [...document.querySelectorAll("#list .t")];
+function anchorRow(box) {
+  const top = box.getBoundingClientRect ? box.getBoundingClientRect().top : 0, rows = listRows();
+  const i = rows.findIndex(r => r.getBoundingClientRect().bottom > top);
+  if (i < 0) return null;
+  const key = rowKey(rows[i]), id = rows[i].dataset.id, kin = rows.filter(r => r.dataset.id === id);
+  return { key, nth: rows.slice(0, i).filter(r => rowKey(r) === key).length, top: rows[i].getBoundingClientRect().top, id, idNth: kin.indexOf(rows[i]), idCount: kin.length };
+}
 function holdRow(box, a) {
-  const rows = mainRows();
+  const rows = listRows();
   let r = rows.filter(x => rowKey(x) === a.key)[a.nth];
-  if (!r && a.id !== null) { const kin = rows.filter(x => rowId(x) === a.id); if (kin.length === a.idCount) r = kin[a.idNth]; }
+  if (!r) { const kin = rows.filter(x => x.dataset.id === a.id); if (kin.length === a.idCount) r = kin[a.idNth]; }
   if (r) box.scrollTop += r.getBoundingClientRect().top - a.top;
 }
 /* Keyboard focus survives a rewrite: before one, the selector of the focused element when it sits in a region about to be rewritten; after, focus the match. */
@@ -268,183 +388,376 @@ function restoreFocus(sel, regions) {
   const n = sel && regions.map(r => r.querySelector(sel)).find(Boolean);
   if (n) n.focus({ preventScroll: true });
 }
+const wide = () => !!(window.matchMedia && window.matchMedia("(min-width: 900px)").matches);
+const touch = () => !!(window.matchMedia && window.matchMedia("(pointer: coarse)").matches);
+const pane = () => state.view === "system" || state.view.startsWith("dm/");   // a view with no list spans both right columns
 function render() {
-  const regions = [$("#tabbar"), $("#main")], key = focusKey(regions);
-  renderTabs();
-  const title = TABS.find(t => t[0] === state.tab)[1];
-  $("#screen-title").textContent = title;
-  document.title = openCount() ? `(${openCount()}) Yard` : "Yard";
-  $("#screen-sub").textContent = subtitle();
-  const name = TAB_SOURCE[state.tab];
-  const box = wide() ? $(".app") : document.scrollingElement, held = box && box.scrollTop > 0 ? anchorRow() : null;
-  $("#main").innerHTML = data[name] ? SCREENS[state.tab](data[name]) : failed(name);
-  if (held) holdRow(box, held);
-  markSelected();
+  const regions = [$("#nav"), $("#list")], key = focusKey(regions);
+  renderNav();
+  const n = data.nav ? data.nav.needs_you : 0;
+  document.title = n ? `(${n}) Yard` : "Yard";
+  $("#app").dataset.view = pane() && !state.open ? "pane" : "threads";
+  if (!pane()) {
+    const box = wide() ? $("#list") : document.scrollingElement, held = box && box.scrollTop > 0 ? anchorRow(box) : null;
+    $("#list").innerHTML = listHtml();
+    if (held) holdRow(box, held);
+  } else if (!state.open) renderPane();
   restoreFocus(key, regions);
 }
-
-/* ---------- screens ---------- */
-const SCREENS = {
-  needs(d) {
-    let h = `<h2 class="sec">Waiting on you, oldest first</h2>`;
-    h += d.topics.length ? topicList(d.topics) : `<div class="list"><div class="empty">Nothing needs you.</div></div>`;
-    const label = a => a.kind === "note" ? ["amber", "no reply"] : { open: ["amber", "open"], info: ["plain", "info"], clear: ["green", "clear"] }[a.state];
-    h += `<h2 class="sec">Alerts</h2><div class="list">${d.alerts.length ? d.alerts.map(a => {
-      const [tone, text] = label(a);
-      const inner = `<div class="l1"><span class="meta">${hm(a.at)}</span><span class="tag ${tone}">${text}</span></div><div class="pos">${esc(a.text)}</div>`;
-      if (a.topic != null) return `<button class="row" type="button" data-open="topic" data-id="${esc(a.topic)}" data-src="alert">${inner}</button>`;
-      if (a.ticket) return `<button class="row" type="button" data-open="t" data-id="${esc(a.ticket)}" data-src="alert">${inner}</button>`;
-      return `<div class="row">${inner}</div>`;
-    }).join("") : `<div class="row meta">None.</div>`}</div>`;
-    h += `<h2 class="sec">Archive</h2><div class="list"><button class="row" type="button" data-open="archive" data-id="closed"><div class="title">Closed topics</div><div class="meta">Every topic you took part in, newest first</div></button></div>`;
-    return h;
-  },
-  tickets(d) {
-    const segs = [["flight", "In flight"], ["parked", "Parked"], ["ready", "Ready"], ["done", "Done today"]];
-    if (state.seek) {   // a ticket was opened by link: show the segment that holds its row
-      const open = state.detail && d.tickets.find(t => t.id === state.detail.id);
-      if (open) state.tseg = open.group;
-      state.seek = false;
-    }
-    const list = d.tickets.filter(t => t.group === state.tseg);
-    return `<div class="seg" role="group" aria-label="Ticket state">${segs.map(([k, l]) =>
-      `<button type="button" data-seg="${k}" aria-pressed="${state.tseg === k}">${l}<span class="n">${d.tickets.filter(t => t.group === k).length}</span></button>`).join("")}</div>
-      <div class="list">${list.length ? list.map(t => `
-        <button class="row" type="button" data-open="t" data-id="${esc(t.id)}">
-          <div class="l1"><span class="id">${esc(t.id)}</span><span class="title">${esc(t.title)}</span></div>
-          <div class="l1"><span class="tag plain">${esc(t.repo)}</span><span class="pos ${TONE[t.tone] || ""}">${esc(t.position)}</span></div>
-        </button>`).join("") : `<div class="empty">None.</div>`}</div>`;
-  },
-  roles(d) {
-    return `<div class="list" style="margin-top:8px">${d.roles.map(r => `
-      <button class="row" type="button" data-open="r" data-id="${esc(r.name)}">
-        <div class="l1"><span class="title">${esc(r.name)}</span><span class="meta">set ${hm(r.since)}</span></div>
-        <div class="pos">${esc(r.doing || "no status set")}</div>
-      </button>`).join("")}</div>
-      <p class="note" style="margin:10px 4px">Each role sets its own line. Roles wake on events: a note from you, a park, a new ticket, a question answered.</p>`;
-  },
-  activity(d) {
-    const chips = [["all", "All"], ["merges", "Merges"], ["parks", "Parks"], ["decisions", "Decisions"], ["posts", "Posts"]];
-    const want = { merges: a => a.kind === "merge", parks: a => a.kind === "park", decisions: a => a.kind === "decision", posts: a => a.source !== "yardd" }[state.afilter] || (() => true);
-    const label = { merge: ["merge", "green"], park: ["park", "amber"], ci: ["CI", "plain"], button: ["button", "plain"], decision: ["decision", "green"], alert: ["alert", "red"], report: ["report", "plain"] };
-    const list = d.items.filter(want);
-    return `<div class="seg" role="group" aria-label="Filter">${chips.map(([k, l]) =>
-      `<button type="button" data-filter="${k}" aria-pressed="${state.afilter === k}">${l}</button>`).join("")}</div>
-      <div class="list">${list.length ? list.map(a => {
-        const [lt, tone] = label[a.kind] || [a.kind, "plain"];
-        const did = a.post && a.post.decision && a.post.decision.id;
-        const head = `<div class="l1"><span class="meta" style="min-width:42px">${hm(a.at)}</span><span class="src" title="${a.source === "yardd" ? "recorded by yardd" : "posted by " + esc(a.source)}">${esc(a.source)}</span><span class="tag ${tone}">${esc(lt)}</span>${did ? `<span class="id">${esc(did)}</span>` : ""}</div>`;
-        if (a.post) return `<button class="row" type="button" data-open="r" data-id="${esc(a.source)}">${head}${postHtml(a.post)}</button>`;
-        const inner = head + `<div class="pos">${esc(a.text)}</div>`;
-        return a.ticket ? `<button class="row" type="button" data-open="t" data-id="${esc(a.ticket)}">${inner}</button>` : `<div class="row">${inner}</div>`;
-      }).join("") : `<div class="empty">Nothing yet today.</div>`}</div>
-      <p class="note" style="margin:10px 4px">yardd: events the service records itself. A role's name: a post that role made on purpose.</p>`;
-  },
-  system(d) {
-    const slots = (n, busy) => `<div class="slots" aria-hidden="true">${Array.from({ length: n }, (_, i) => `<i class="${i < busy ? "busy" : ""}"></i>`).join("")}</div>`;
-    const on = d.launching.on;
-    const mainTag = { green: "green", red: "red", running: "amber" };
-    return `<h2 class="sec">Hosts and lanes</h2><div class="list">${d.hosts.map(h => `
-      <div class="row"><div class="l1"><span class="title">${esc(h.name)}</span><span class="meta">${h.lanes_busy} of ${h.lanes} lanes busy${h.lanes_held_parked ? ` · ${h.lanes_held_parked} held, taking no lane` : ""} · ${h.builds_busy} of ${h.builds} build slots busy</span></div>
-      <div class="meta" style="margin-top:6px">Lanes</div>${slots(h.lanes, h.lanes_busy)}
-      <div class="meta" style="margin-top:6px">Build slots</div>${slots(h.builds, h.builds_busy)}</div>`).join("")}</div>
-      <h2 class="sec">Launching and main</h2><div class="list">
-        <div class="row"><div class="l1"><span class="title">Launching</span>${on ? '<span class="tag green">on</span>' : `<span class="tag amber">paused${d.launching.paused_by === "owner" ? " by you" : ""}</span>`}</div></div>
-        ${d.mains.map(m => `<div class="row"><div class="l1"><span class="title">Main: ${esc(m.repo)}</span><span class="tag ${mainTag[m.state] || "plain"}">${esc(m.state)}</span></div>${m.note ? `<div class="meta">${esc(m.note)}</div>` : ""}</div>`).join("")}
-      </div>
-      <h2 class="sec">Quota left</h2><div class="list">${d.quota.length ? d.quota.map(q => `
-        <div class="row"><div class="l1"><span class="title">${esc(q.name)}</span><span>${Number(q.left)}% left</span></div>
-        <div class="meter ${q.left < 35 ? "low" : ""}" role="img" aria-label="${esc(q.name)}: ${Number(q.left)} percent left"><span style="width:${Math.max(0, Math.min(100, Number(q.left)))}%"></span></div>
-        <div class="meta">${esc(q.reset)}</div></div>`).join("") : `<div class="row meta">Not known.</div>`}</div>
-      <h2 class="sec">Store</h2><div class="list"><div class="row"><div class="l1"><span class="title">Last backup</span><span>${d.backup.last_at ? `${hm(d.backup.last_at)} to ${esc(d.backup.target)}` : "none yet"}</span></div>
-        <div class="meta">${d.backup.nightly_at ? `Nightly push ${hm(d.backup.nightly_at)}, ${d.backup.nightly_ok ? "done" : "failed"}` : "No nightly push yet"}</div></div></div>
-      <h2 class="sec">Actions</h2>
-      ${[["pause", "Pause launching"], ["resume", "Resume launching"], ["restart-role", "Restart a role"], ["restart-workers", "Restart yardd's workers"], ["stop-lane", "Stop a lane"]].map(([k, l]) =>
-        `<button type="button" class="btn ${k === "stop-lane" || k === "restart-workers" ? "danger" : ""}" data-action="${k}" ${(k === "pause" && !on) || (k === "resume" && on) ? "disabled" : ""}>${l}</button>`).join("")}
-      <p class="note" style="margin:10px 4px">SSH to the box stays the fallback when yardd is down.</p>`;
+/* System and Direct have no list: they take the list and thread columns together. */
+function renderPane() {
+  const name = listSource(), d = data[name], col = $("#thread");
+  const direct = state.view.startsWith("dm/"), posts = col.querySelector("#dm-posts");
+  if (d && direct && col.dataset.pane === state.view && posts) {   // a poll redraws the posts and the composer's parts, never the box
+    const regions = [posts], key = focusKey(regions);
+    posts.innerHTML = directPostsHtml(d);
+    syncComposer();
+    restoreFocus(key, regions);
+    return;
   }
-};
-
-/* ---------- routing and selection ----------
-   The hash names the tab and the open item: #tickets, #needs/topic/12, #tickets/t/t-49.
-   Every view change goes through it, so a reload or a pasted link restores the view and Back works. */
-const KINDS = ["t", "r", "topic", "archive"];
-const routeOf = (tab, d) => d ? `${tab}/${d.kind}/${encodeURIComponent(d.id)}` : tab;
-function parseRoute(hash) {
-  const [tab, kind, ...rest] = String(hash || "").replace(/^#\/?/, "").split("/");
-  const id = rest.join("/");
-  let detail = null;
-  if (KINDS.includes(kind) && id) { try { detail = { kind, id: decodeURIComponent(id) }; } catch { /* a bad escape: no detail */ } }
-  return { tab: TABS.some(t => t[0] === tab) ? tab : "needs", detail };
+  col.dataset.pane = d && direct ? state.view : ""; col.dataset.topic = "";
+  col.innerHTML = !d ? failed(name) : state.view === "system" ? `<div class="screen"><h2>System</h2>${systemHtml(d)}</div>` : directHtml(d);
 }
-function navigate(tab, detail) {
-  const h = routeOf(tab, detail);
-  if (location.hash.replace(/^#/, "") === h) applyRoute(parseRoute(h)); else location.hash = h;
-}
-let pendingSrc;   // the row the owner clicked (null: one with no data-src), taken by the openDetail the click causes; undefined: no click
-function applyRoute({ tab, detail }) {
-  if (tab !== state.tab) { state.tab = tab; render(); window.scrollTo(0, 0); refresh(); }
-  const d = state.detail;
-  if (detail && (!d || d.kind !== detail.kind || d.id !== detail.id)) openDetail(detail.kind, detail.id);
-  else if (!detail && d) { closeDetail(); refresh(); }
-  if (pendingSrc !== undefined && state.detail) { state.src = pendingSrc; markSelected(); }   // the same item opened from another row
-  pendingSrc = undefined;
-}
-window.addEventListener("hashchange", () => applyRoute(parseRoute(location.hash)));
-/* Two panes from 900px: the list stays beside the open item. */
-const wide = () => !!(window.matchMedia && window.matchMedia("(min-width: 900px)").matches);
-const listRows = () => [...document.querySelectorAll("#main .row[data-open]")];
-/* One row is marked: the one the owner clicked (its data-src), else the first row for the item. */
-function markSelected() {
-  const d = state.detail;
-  let marked = false;
-  listRows().forEach(b => {
-    const on = !!d && !marked && b.dataset.open === d.kind && b.dataset.id === String(d.id) && (!state.src || b.dataset.src === state.src);
-    if (on) marked = true;
-    b.setAttribute("aria-current", on ? "true" : "false");
-  });
-}
-/* The phone's detail covers the page, so the page must not scroll under it; at laptop width it does not. */
-/* It also makes the covered list and tab bar inert: no Tab stop and no screen-reader reach under the detail. */
+/* The phone's thread covers the list, so the page must not scroll under it and the covered columns are inert. */
 function syncLock() {
-  const covered = !!state.detail && !wide();
-  document.body.style.overflow = covered ? "hidden" : "";
-  $(".app").inert = covered; $("nav.tabs").inert = covered;
+  const covered = !!state.open && !wide();
+  document.body.classList.toggle("open", !!state.open);
+  $("#nav").inert = covered; $("#list").inert = covered;
 }
 window.addEventListener("resize", syncLock);
 /* The row index after a j/k step from i of n rows; from no row, j goes to the first and k to the last. */
 const step = (n, i, dir) => !n ? -1 : i < 0 ? (dir > 0 ? 0 : n - 1) : Math.max(0, Math.min(n - 1, i + dir));
 
-/* ---------- detail views ---------- */
-function openDetail(kind, id) {
-  if (!state.detail) lastFocus = document.activeElement;
-  state.detail = { kind, id };
-  state.src = pendingSrc || null; pendingSrc = undefined;
-  older.length = 0; older.next = undefined; older.start = undefined;
-  renderDetail(true);
-  $("#detail").hidden = false; $("#detail").scrollTop = 0;
-  if (kind === "t" && state.tab === "tickets") { state.seek = true; if (data.tickets) render(); }   // render marks the row
-  markSelected();
-  syncLock();
-  if (!wide()) $("#detail [data-back]").focus();
-  refresh();
+/* ---------- the open thread ---------- */
+function questionHtml(p, t, ctx) {
+  const q = p.question, ans = p.answered != null ? ctx.posts.find(x => x.id === p.answered) : null;
+  const toOwner = p.kind === "question" && p.to === "owner", addressee = p.to || "a role";
+  const chose = ans ? firstLine(ans.text).split(".")[0].trim() : null;
+  const asked = toOwner ? (ans ? `<b>${esc(nameOf(p.sender))}</b> asked you, ${hm(p.at)}. You answered at ${hm(ans.at)}.` : `<b>${esc(nameOf(p.sender))}</b> asks you, ${hm(p.at)}`)
+    : `<b>${esc(nameOf(p.sender))}</b> asked ${esc(addressee)}, ${hm(p.at)}`;
+  const opts = q.options.map(o => `<div class="opt${o.key === chose ? " chosen" : ""}"><span class="k">${esc(o.key)}</span><div>
+      <p><b>${esc(o.label)}</b>${o.key === chose ? `<span class="chose">${ans.sender === "owner" ? "Your answer" : `${esc(nameOf(ans.sender))}'s answer`}</span>` : ""}</p>
+      ${o.for.map(x => `<p class="pro">For: ${esc(x)}</p>`).join("")}${o.against.map(x => `<p class="con">Against: ${esc(x)}</p>`).join("")}
+      ${o.recommended ? `<p class="rec">${esc(nameOf(p.sender))} recommends this.</p>` : ""}</div></div>`).join("");
+  return `<section class="question ${toOwner && !ans ? "yours" : "quiet"}" id="post-${esc(p.id)}" aria-label="Question for ${toOwner ? "you" : esc(addressee)}">
+    <div class="who">${asked}</div><p class="head">${esc(headOf(p))}</p>
+    ${q.context.length ? `<ul class="ctx">${q.context.map(c => `<li>${esc(c)}</li>`).join("")}</ul>` : ""}${opts}
+    <p class="recw">${esc(q.recommendation)}</p>${replyButton(p)}</section>`;
 }
-function closeDetail() {
-  const was = state.detail;
-  state.detail = null; state.src = null;
-  $("#detail").hidden = true; syncLock();   // before render: an inert row cannot take focus back
-  render();
-  // The list was redrawn: put focus back on the row that was open, else where it was before.
-  const row = listRows().find(b => b.dataset.open === was.kind && b.dataset.id === String(was.id));
-  if (row) row.focus(); else if (lastFocus && document.contains(lastFocus)) lastFocus.focus();
+/* A Direct post of an archived thread takes no reply. */
+const replyButton = p => p.state === "closed" ? "" : `<button type="button" class="reply" data-sel="${esc(p.id)}" aria-pressed="${state.sel === p.id}" aria-label="Reply to ${esc(nameOf(p.sender))}, ${esc(hm(p.at))}">Reply</button>`;
+function quoteLine(p) { return p ? `${nameOf(p.sender)}: ${headOf(p)}` : "the post it answers"; }
+function postHtml(p, ctx) {
+  const q = p.reply_to != null && ctx.posts.find(x => x.id === p.reply_to);
+  const quote = p.reply_to != null && p.kind !== "question" && p.kind !== "answer" && q ? `<div class="quote">${esc(quoteLine(q))}</div>` : "";
+  const tagged = [p.tags.length ? `tagged ${andList(p.tags.map(esc))}` : "", p.cc.length ? `copied ${andList(p.cc.map(esc))}` : ""].filter(Boolean).join(", ");
+  if (p.kind === "event") return `<p class="event" id="post-${esc(p.id)}">${esc(headOf(p))}</p>`;
+  if (p.kind === "closed") return `<p class="event" id="post-${esc(p.id)}">${p.sender === "owner" ? "You archived this thread" : `${esc(nameOf(p.sender))} closed this thread`} at ${hm(p.at)}.${p.text ? ` “${esc(p.text)}”` : ""}</p>`;
+  if (p.question) return questionHtml(p, ctx.thread || { id: null }, ctx);
+  if (p.sender === "owner") {
+    return `<div class="mine" id="post-${esc(p.id)}">${quote}<div class="bubble">${bodyHtml(p.text, ctx.ids)}</div>
+      <span class="meta"><time>${hm(p.at)}</time>${tagged ? `, ${tagged}` : ""} ${replyButton(p)}</span></div>`;
+  }
+  // A post from before the headline column has none: its first line is the headline and the rest is the detail.
+  const detail = p.headline ? (p.text && p.text !== p.headline ? p.text : "") : String(p.text || "").slice(firstLine(p.text).length).trim();
+  return `<article class="post" id="post-${esc(p.id)}">${mark(p.sender)}<div>
+    <div class="who"><b>${esc(nameOf(p.sender))}</b>${p.kind === "answer" ? " answered" : ""} ${hm(p.at)}${tagged ? `, ${tagged}` : ""}</div>${quote}
+    <p class="head">${esc(headOf(p))}</p>
+    ${detail ? `<details><summary><span class="more">Show the detail</span><span class="less">Hide the detail</span></summary><div class="body">${bodyHtml(detail, ctx.ids)}</div></details>` : ""}
+    ${replyButton(p)}</div></article>`;
 }
-/* Closed pages after the first, in the archive and on a ticket page, fetched by "Show older"; polling refreshes only the first. */
+/* The question in a thread the owner still owes an answer to, if any. */
+function openQuestion(t) {
+  if (t.state !== "open") return null;
+  const qs = t.posts.filter(p => p.question && p.answered == null && p.to === "owner" && p.sender !== "owner");
+  return qs.length && t.owes.includes("owner") ? qs[qs.length - 1] : null;
+}
+function threadCtx(t) {
+  return { thread: t, posts: t.posts, ids: new Set(t.posts.map(p => p.id)) };
+}
+function summaryHtml(t) {
+  const s = t.summary;
+  if (!s || !state.shown.has(t.id)) return "";
+  if (s.pending && !s.text) return `<div class="summary on"><p>Summarising… This takes about a minute. You can keep reading.</p></div>`;
+  const n = t.posts.filter(p => p.id <= s.upto).length;
+  return `<div class="summary on"><p><b>Where this stands.</b> ${esc(s.text)}</p><p class="by">Written for you from ${n} posts, up to ${hm(s.at)}.${s.pending ? " A newer one is being written." : ""}</p></div>`;
+}
+function whereHtml(t) {
+  const others = t.members.filter(m => m !== "owner");
+  const who = t.members.includes("owner") ? `You${others.length ? `, ${andList(others)}` : ""}` : `${cap(andList(others))}. You're not in this thread`;
+  const next = t.state === "open" && t.owes.length ? ` ${cap(andList(t.owes.map(o => o === "owner" ? "you" : o)))} ${t.owes.length > 1 ? "are" : "is"} next.` : "";
+  const ticket = t.ticket ? ` About <a href="#${esc(state.view)}/t/${esc(t.ticket)}">${esc(t.ticket)}</a>.` : "";
+  const links = (t.continues ? `<p class="where">Continues <a href="#${esc(state.view)}/topic/${esc(t.continues.id)}">${esc(t.continues.title)}</a>.</p>` : "")
+    + t.continued_in.map(c => `<p class="where">Continued in <a href="#${esc(state.view)}/topic/${esc(c.id)}">${esc(c.title)}</a>.</p>`).join("");
+  return `<p class="where">${esc(placeOf(t))}. ${esc(who)}.${next}${ticket}</p>${links}`;
+}
+function sumButton(t) {
+  const s = t.summary, pending = s && s.pending && !s.text, on = state.shown.has(t.id);
+  const label = pending && on ? "Summarising…" : on ? "Hide summary" : "Summarise";
+  return `<button type="button" class="sum" data-sum="${esc(t.id)}" ${pending && on ? "disabled" : ""}>${label}</button>`;
+}
+function threadHead(t, back) {
+  const open = t.state === "open";
+  return `<header><div><h2>${back}<span id="thread-title">${esc(t.title)}</span></h2>${whereHtml(t)}</div>
+    <span class="tools">${open ? `<button type="button" class="sum" data-move="${esc(t.id)}" aria-label="Move to a piece of work">Move</button>` : ""}${sumButton(t)}${open ? muteButton(t) + archiveButton(t) : ""}</span></header>`;
+}
+/* Who the next post would start, and who is reading now. */
+function startsLine(reading, tags, cc) {
+  const live = reading.map(r => r.role), p = [];
+  const start = tags.filter(n => !live.includes(n)), on = tags.filter(n => live.includes(n));
+  if (start.length) p.push(`Sending starts a session for ${andList(start.map(nameOf))}.`);
+  if (on.length) p.push(`${andList(on.map(nameOf))} ${on.length > 1 ? "are" : "is"} already reading, so nothing new starts.`);
+  if (cc.length) p.push(`${andList(cc.map(nameOf))} ${cc.length > 1 ? "are copied in and start" : "is copied in and starts"} nothing.`);
+  return p.join(" ");
+}
+function newLine() {
+  const nt = state.nt, tl = startsLine([], state.tags, state.cc);
+  if (nt.role) return `Sending starts a session for ${nameOf(nt.role)}. A thread to one role has no piece of work.${state.tags.length ? " " + tl : ""}`;
+  if (nt.work && state.tags.length) return tl;
+  return `${nameOf(TRIAGE)} will place this and bring in who should answer.${tl ? " " + tl : ""}`;
+}
+/* The composer's parts that change while the owner types: answer options, the quoted post, the chips, the lines under the box.
+   The box itself is drawn once per thread, so a redraw never touches what is being typed. */
+function composerTop(c) {
+  const t = c.thread, q = t && openQuestion(t);
+  let h = "";
+  if (q) h += `<div class="picks" role="group" aria-label="Your answer"><span>Answer</span>${q.question.options.map(o =>
+    `<button type="button" class="pick" data-pick="${esc(o.key)}" data-q="${esc(q.id)}" aria-pressed="${!!state.pick && state.pick.key === o.key}">${esc(o.key)}, ${esc(o.label)}</button>`).join("")}</div>`;
+  if (c.isNew) h += `<div class="picks" role="group" aria-label="Where it goes, both optional">
+      <button type="button" class="pick${state.nt.work ? " set" : ""}" data-menu="work" aria-haspopup="true" aria-expanded="${state.picker === "work"}" ${state.nt.role ? "disabled" : ""}>${state.nt.work ? `Piece of work: ${esc(workOf(state.nt.work) ? workOf(state.nt.work).name : state.nt.work)}` : "Piece of work"}</button>
+      <button type="button" class="pick${state.nt.role ? " set" : ""}" data-menu="role" aria-haspopup="true" aria-expanded="${state.picker === "role"}">${state.nt.role ? `Role: ${esc(nameOf(state.nt.role))}` : "Role"}</button></div>`;
+  const sel = state.sel != null && (t ? t.posts : c.direct ? dmPosts(data[listSource()]) : []).find(p => p.id === state.sel);
+  if (sel) h += `<div class="quote quoting"><span>Replying to ${esc(quoteLine(sel))}</span><button type="button" class="x" data-unsel aria-label="Stop quoting">×</button></div>`;
+  h += `<div class="chips" role="group" aria-label="Roles this post brings in">${state.tags.map(n => `<span class="chip">@${esc(n)}<button type="button" data-untag="${esc(n)}" aria-label="Don't tag ${esc(n)}">×</button></span>`).join("")}${state.cc.map(n => `<span class="chip cc">${esc(n)}, copied<button type="button" data-untag="${esc(n)}" aria-label="Don't copy ${esc(n)}">×</button></span>`).join("")}</div>`;
+  return h + pickerHtml();
+}
+function pickerHtml() {
+  if (state.picker === "tag") return `<ul class="picker" aria-label="Bring a role in"><li class="ph">Tag a role to ask it to answer. Copy one in to let it read.</li>${roles().map(r =>
+    `<li><button type="button" class="tagit" data-tag="${esc(r)}">${mark(r, true)}${esc(nameOf(r))}</button><button type="button" class="ccit" data-cc="${esc(r)}" aria-label="Copy in ${esc(nameOf(r))}">Copy in</button></li>`).join("")}</ul>`;
+  if (state.picker === "work") return `<ul class="picker" aria-label="Piece of work"><li class="ph">Optional. Without one, ${TRIAGE} places it.</li>
+    <li><button type="button" class="tagit" data-ntwork="">Let ${TRIAGE} choose</button></li>${works().filter(w => w.kind === "work").map(w => `<li><button type="button" class="tagit" data-ntwork="${esc(w.slug)}">${esc(w.name)}</button></li>`).join("")}</ul>`;
+  if (state.picker === "role") return `<ul class="picker" aria-label="Role"><li class="ph">Optional. Pick one to write to it directly.</li>
+    <li><button type="button" class="tagit" data-ntrole="">Nobody yet</button></li>${roles().map(r => `<li><button type="button" class="tagit" data-ntrole="${esc(r)}">${mark(r, true)}${esc(nameOf(r))}</button></li>`).join("")}</ul>`;
+  return "";
+}
+function composerFoot(c) {
+  const t = c.thread;
+  const line = c.isNew ? newLine() : startsLine(t ? t.reading : [], state.tags, state.cc);
+  const hint = c.isNew ? "" : t && t.reading.length ? `${andList(t.reading.map(r => nameOf(r.role)))} ${t.reading.length > 1 ? "are" : "is"} reading now.` : "Replies take a few minutes.";
+  return `<p class="starts"${line ? "" : " hidden"}>${esc(line)}</p>${hint ? `<p class="hint">${esc(hint)}</p>` : ""}`;
+}
+const sendLabel = () => state.pick ? "Send answer" : "Send";
+function composerHtml(c) {
+  const notice = c.thread && !c.thread.members.includes("owner") ? `<p class="notice">Writing here adds you to this thread.</p>` : "";
+  const label = c.isNew ? "The first message" : c.thread && !c.thread.members.includes("owner") ? "Write in this thread, which adds you to it" : c.direct ? `Write to ${nameOf(c.direct)}` : "Write in this thread";
+  return `<form class="composer" data-composer="${esc(c.id)}" onsubmit="return false">${notice}<div class="ctop">${composerTop(c)}</div>
+    <div class="row"><textarea id="reply-text" rows="2" data-draft="${esc(c.id)}" aria-label="${esc(label)}" aria-describedby="cfoot" placeholder="${c.isNew ? "Write the first message." : "Write in this thread."} @ brings a role in.">${esc(draft.get(c.id))}</textarea>
+    <button type="button" class="send" data-send="${esc(c.id)}">${sendLabel()}</button></div><div class="cfoot" id="cfoot" aria-live="polite">${composerFoot(c)}</div></form>`;
+}
+/* Redraws the composer's changing parts, leaving the box and what is typed in it alone. */
+function syncComposer() {
+  const f = $("#thread .composer");
+  if (!f) return;
+  const c = composerCtx();
+  f.querySelector(".ctop").innerHTML = composerTop(c);
+  f.querySelector(".cfoot").innerHTML = composerFoot(c);
+  f.querySelector("[data-send]").textContent = sendLabel();
+}
+function composerCtx() {
+  const o = state.open;
+  if (o && o.kind === "new") return { id: "new", isNew: true };
+  if (o && o.kind === "topic") return { id: String(o.id), thread: data[`topics/${o.id}`] };
+  if (state.view.startsWith("dm/")) return { id: `dm.${state.view.slice(3)}`, direct: state.view.slice(3) };
+  return { id: "none" };
+}
+const BACK = `<button type="button" class="back" data-back aria-label="Back">Back</button>`;
+/* The owner's part in an open park thread they owe: end the park or hand it to a role. Redrawn on each poll, so it goes
+   when the park is moved or ended elsewhere. */
+function parkBar(t) {
+  if (t.kind !== "park" || !t.ticket || t.state !== "open" || !t.owes.includes("owner")) return "";
+  return `<div class="archbar"><p>${esc(t.ticket)} is parked. Unpark lets it run again; Move hands the park to a role, with your reason.</p>
+    <span><button type="button" class="new" data-parkmove="${esc(t.id)}">Move the park</button> <button type="button" class="send" data-unpark="${esc(t.id)}">Unpark ${esc(t.ticket)}</button></span></div>`;
+}
+function topicView(t) {
+  const ctx = threadCtx(t);
+  const posts = summaryHtml(t) + t.posts.map(p => postHtml(p, ctx)).join("");
+  const foot = t.state === "open" ? composerHtml({ id: String(t.id), thread: t })
+    : `<div class="archbar"><p>This thread is archived.</p><button type="button" class="send" data-continue="${esc(t.id)}">Continue in a new thread</button></div>`;
+  return `${threadHead(t, BACK)}<div class="posts" id="posts">${posts}</div><div id="parkbar">${parkBar(t)}</div>${foot}`;
+}
+const newWhere = () => `${state.nt.work ? esc((workOf(state.nt.work) || {}).name || state.nt.work) + ". " : ""}${state.nt.role ? `You and ${esc(state.nt.role)}.` : "Only you so far."}`;
+function newThreadView() {
+  const c = state.continues;
+  return `<header><div><h2>${BACK}New thread</h2><p class="where">${newWhere()}</p></div></header>
+    <div class="posts">${c ? `<div class="quote">Continues “${esc(c.title)}”</div>` : ""}<p class="event first">Write the first message.</p></div>${composerHtml({ id: "new", isNew: true })}`;
+}
+/* Roles arrive with nav, which may be after the form is drawn: fill the keeper menu without touching its value or the fields. */
+function fillKeepers() {
+  const sel = $("#nw-keeper"), k = roles();
+  if (!sel || sel.dataset.n === String(k.length)) return;
+  const v = sel.value;
+  sel.innerHTML = keeperOptions(k); sel.dataset.n = String(k.length);
+  sel.value = v;
+}
+const keeperOptions = k => `<option value="">Pick a role</option>${k.map(r => `<option value="${esc(r)}">${esc(nameOf(r))}</option>`).join("")}`;
+function newWorkView() {
+  const k = roles();
+  return `<header><div><h2>${BACK}New piece of work</h2><p class="where">Something that ends, such as a design being built. It holds threads.</p></div></header>
+    <form class="formbody" id="form-work" onsubmit="return false">
+      <div class="field"><label for="nw-name">Name</label><input type="text" id="nw-name" maxlength="140" required></div>
+      <div class="field"><label for="nw-scope">Scope <span class="note">One line saying what belongs in it.</span></label><input type="text" id="nw-scope" maxlength="140" required></div>
+      <div class="field"><label class="toggle"><input type="checkbox" role="switch" class="switch" id="nw-stream" data-stream>Standing stream</label>
+        <span class="note">A flow of like threads that never ends, such as flaky tests. Its threads stay out of your lists unless one needs you.</span></div>
+      <div class="field" id="nw-keeper-field" hidden><label for="nw-keeper">Keeper <span class="note">The role that looks after its threads, and moves one out when it stops being routine.</span></label>
+        <select id="nw-keeper" data-n="${k.length}" disabled>${keeperOptions(k)}</select></div>
+      <p class="formline q" id="nw-line" hidden></p>
+      <button type="button" class="send" id="nw-send" data-open-work>Open</button>
+    </form>`;
+}
+/* full: rebuild the whole column. A poll never redraws over text the owner is typing: in a thread it redraws the header and posts and leaves the composer alone. */
+function renderOpen(full) {
+  const o = state.open, col = $("#thread");
+  if (o) col.dataset.pane = "";
+  if (!o) { if (!pane()) col.innerHTML = `<p class="placeholder">Pick a thread to read it.</p>`; else if (!full) renderPane(); return; }
+  if (o.kind === "new") {   // only a navigation redraws it; a poll fills in the keeper list and leaves the fields as typed
+    if (full) col.innerHTML = o.id === "work" ? newWorkView() : newThreadView();
+    else if (o.id === "work") fillKeepers();
+    else { col.querySelector("header .where").innerHTML = newWhere(); syncComposer(); }   // nav may have just named the piece of work
+    return;
+  }
+  const [name, ...more] = openSources(), v = data[name];
+  if (o.kind === "topic") {
+    markSeen();
+    const shown = col.querySelector("#posts"), box = col.querySelector("#reply-text");
+    if (!full && v && shown && box && col.dataset.state === v.state && col.dataset.topic === String(v.id)) {
+      const regions = [col.querySelector("header"), shown], key = focusKey(regions);
+      const ctx = threadCtx(v);
+      col.querySelector("header").outerHTML = threadHead(v, BACK);
+      shown.innerHTML = summaryHtml(v) + v.posts.map(p => postHtml(p, ctx)).join("");
+      const bar = col.querySelector("#parkbar");
+      if (bar) bar.innerHTML = parkBar(v);
+      syncComposer();
+      restoreFocus(key, [col]);
+      return;
+    }
+    const typing = [...document.querySelectorAll("#thread textarea")].some(x => x === document.activeElement);
+    if (!full && typing && v && col.dataset.state === v.state) return;
+    col.dataset.state = v ? v.state : ""; col.dataset.topic = v ? String(v.id) : "";
+    col.innerHTML = v ? topicView(v) : `<header><div><h2>${BACK}Thread</h2></div></header>${failed(name)}`;
+    return;
+  }
+  const regions = [col], key = focusKey(regions);
+  const body = !v ? failed(name) : o.kind === "t" ? ticketView(v, more.map(n => data[n])) : roleView(v, data[more[0]]);
+  col.innerHTML = `<header><div><h2>${BACK}${esc(o.kind === "t" ? o.id : nameOf(o.id))}</h2></div></header><div class="screen">${body}</div>`;
+  restoreFocus(key, regions);
+}
+
+/* ---------- routing ----------
+   The hash names the view and the open item: #needs, #w/eval/topic/1, #general/new/thread, #dm/design/r/design.
+   Every change goes through it, so a reload or a pasted link restores the view and Back works. */
+const VIEWS = ["needs", "general", "system", "all"];
+const KINDS = ["topic", "new", "t", "r"];
+function parseRoute(hash) {
+  const parts = String(hash || "").replace(/^#\/?/, "").split("/");
+  let view = parts[0], rest = parts.slice(1);
+  if ((view === "w" || view === "dm") && parts[1]) { view = `${view}/${parts[1]}`; rest = parts.slice(2); }
+  if (!VIEWS.includes(view) && !/^(w|dm)\/[^/]+$/.test(view)) return { view: "needs", open: null };
+  try { view = decodeURIComponent(view); } catch { return { view: "needs", open: null }; }
+  const [kind, ...id] = rest;
+  let open = null;
+  if (KINDS.includes(kind) && id.length && id[0]) { try { open = { kind, id: decodeURIComponent(id.join("/")) }; } catch { /* a bad escape: nothing open */ } }
+  if (open && open.kind === "new" && !["thread", "work"].includes(open.id)) open = null;
+  return { view, open };
+}
+const enc = v => v.split("/").map(encodeURIComponent).join("/");
+const routeOf = (view, o) => o ? `${enc(view)}/${o.kind}/${encodeURIComponent(o.id)}` : enc(view);
+function navigate(view, open) {
+  const h = routeOf(view, open);
+  if (location.hash.replace(/^#/, "") === h) applyRoute(parseRoute(h)); else location.hash = h;
+}
+function applyRoute({ view, open }) {
+  const viewChanged = view !== state.view;
+  if (viewChanged) { state.view = view; window.scrollTo(0, 0); dmOlder.posts = []; dmOlder.next = undefined; }
+  const o = state.open, same = open && o && o.kind === open.kind && String(o.id) === String(open.id);
+  if (!same) {
+    const had = o;
+    state.open = open;
+    if (!open || !had || had.kind !== open.kind || String(had.id) !== String(open.id)) resetComposer(open);
+    older.length = 0; older.next = undefined; older.start = undefined;
+    renderOpen(true);
+    syncLock();
+    const col = $("#thread");
+    if (open) col.scrollTop = 0;
+    if (open && !wide()) { const b = col.querySelector("[data-back]"); if (b) b.focus(); }
+  }
+  if (viewChanged || !same) { render(); refresh(); }
+  if (!open && pane()) renderPane();
+}
+/* A new open item starts with nothing quoted, picked or tagged; a new thread takes its chip from where it was opened. */
+function resetComposer(open) {
+  state.sel = null; state.pick = null; state.tags = []; state.cc = []; state.picker = null;
+  if (open && open.kind === "new") {
+    state.nt = { work: state.view.startsWith("w/") && (workOf(state.view.slice(2)) || {}).kind !== "stream" ? state.view.slice(2) : (state.continues && state.continues.work) || null,
+      role: state.view.startsWith("dm/") ? state.view.slice(3) : null };
+    if (state.nt.role) state.nt.work = null;
+  } else state.continues = null;
+}
+window.addEventListener("hashchange", () => applyRoute(parseRoute(location.hash)));
+
+/* ---------- System, the ticket page and the role sheet (reached by links) ---------- */
+const PASSKEY_KIND = { built_in: "Built into this kind of device", separate: "Separate key or another device", unknown: "Not recorded" };
+function systemHtml(d) {
+  const on = d.launching.on, mainTag = { green: "green", red: "red", running: "amber" };
+  return `<div class="sysgrid">
+    <div><h3>Workers</h3><dl>${d.hosts.map(h => `<dt>${esc(h.name)}, busy</dt><dd>${h.lanes_busy} of ${h.lanes}${h.lanes_held_parked ? `, ${h.lanes_held_parked} held, taking no lane` : ""}</dd>`).join("")}</dl></div>
+    <div><h3>Main branch</h3><dl>${d.mains.map(m => `<dt>${esc(m.repo)}</dt><dd class="${mainTag[m.state] === "red" ? "bad" : ""}">${esc(m.state)}</dd>`).join("")}</dl></div>
+    <div><h3>Launching</h3><p>${on ? "On." : `Paused${d.launching.paused_by === "owner" ? " by you" : ""}.`}</p></div>
+    <div><h3>Subscriptions</h3>${d.quota.length ? d.quota.map(q => `<p>${esc(q.name)}: ${Number(q.left)}% left. ${esc(q.reset)}</p>`).join("") : "<p>Not known.</p>"}</div>
+    <div><h3>Store</h3><p>${d.backup.last_at ? `Last backup ${hm(d.backup.last_at)} to ${esc(d.backup.target)}.` : "No backup yet."}</p></div>
+    <div><h3>Passkeys</h3>${(d.passkeys || []).length ? `<dl>${d.passkeys.map(k => `<dt>${esc(k.label)}<br><span class="note">${PASSKEY_KIND[k.kind] || PASSKEY_KIND.unknown}</span></dt><dd>${k.last_used_at ? `used ${hm(k.last_used_at)}` : "not used yet"}</dd>`).join("")}</dl>
+      <a class="btn" href="enrol">Add another passkey</a>` : `<p>None registered. Run <code>yard owner enroll</code> on the yardd host, then open <a href="enrol">Register a passkey</a>.</p>`}</div>
+    <div><h3>Controls</h3><div class="linkrow">${[["pause", "Pause launching"], ["resume", "Resume launching"], ["restart-role", "Restart a role"], ["restart-workers", "Restart yardd's workers"], ["stop-lane", "Stop a lane"]].map(([k, l]) =>
+      `<button type="button" class="new${k === "stop-lane" || k === "restart-workers" ? " danger" : ""}" data-action="${k}" ${(k === "pause" && !on) || (k === "resume" && on) ? "disabled" : ""}>${l}</button>`).join("")}</div></div></div>`;
+}
+const TONE = { normal: "", warn: "amber", bad: "red", good: "green" };
+const tagFor = k => ({ decision: "green", alert: "red", report: "plain" }[k] || "plain");
+function oldPostHtml(p) {
+  const body = p.kind === "report" ? `<ul class="facts">${p.lines.map(b => `<li>${esc(b)}</li>`).join("")}</ul>` : p.lines.map(b => `<div class="pos">${esc(b)}</div>`).join("");
+  const d = p.decision;
+  return body + (d ? `<div class="by">Decided by ${esc(p.sender)} ${hm(p.at)}; ${d.ratified_by ? `ratified by ${esc(d.ratified_by)} ${hm(d.ratified_at)}` : "not yet ratified"}</div>` : "");
+}
+const topicLink = t => `<a class="row" href="#${esc(state.view)}/topic/${esc(t.id)}"><span class="title">${esc(t.title)}</span> <span class="meta">${t.state === "closed" ? "archived" : "open"}</span></a>`;
+const topicList = (ts, none) => `<div class="list">${ts.length ? ts.map(topicLink).join("") : `<div class="row meta">${none}</div>`}</div>`;
+function ticketView(t, [openTs, closedTs]) {
+  let h = `<div class="l1"><span class="id">${esc(t.id)}</span> <span class="tag plain">${esc(t.repo)}</span>${t.host ? ` <span class="meta">on the ${esc(t.host)}</span>` : ""}</div>
+    <div class="qtitle">${esc(t.title)}</div><div class="pos ${TONE[t.tone] || ""}">${esc(t.position)}</div>`;
+  if (t.group === "ready") h += `<div class="card"><h3>Position</h3><p>On the ready list. Nothing blocks it.${t.note ? " " + esc(t.note) : ""}</p></div>`;
+  if (t.park) h += `<div class="card"><h3>Parked</h3><dl class="kv"><dt>Reason</dt><dd>${esc(t.park.reason)}</dd><dt>Seen</dt><dd>${esc(t.park.seen)}</dd><dt>Who has it</dt><dd>${esc(t.park.who || "not known")}</dd></dl>
+      ${t.question != null ? `<button class="btn primary" type="button" data-open="topic" data-id="${esc(t.question)}">Answer the question</button>` : ""}</div>`;
+  if (t.done_when.length) h += `<div class="card"><h3>Done when</h3><ul>${t.done_when.map(x => `<li>${esc(x)}</li>`).join("")}</ul></div>`;
+  const links = [];
+  if (httpsOnly(t.pr_url)) links.push(`<a href="${esc(t.pr_url)}" target="_blank" rel="noopener noreferrer" data-ext="PR #${esc(t.pr)}">PR #${esc(t.pr)}</a>`);
+  if (httpsOnly(t.issue_url)) links.push(`<a href="${esc(t.issue_url)}" target="_blank" rel="noopener noreferrer" data-ext="issue #${esc(t.issue)}">Issue #${esc(t.issue)}</a>`);
+  if (links.length) h += `<div class="card"><h3>Links</h3><div class="linkrow">${links.join("")}</div></div>`;
+  if (t.review) h += `<div class="card"><h3>Review</h3><p>${esc(t.review)}</p></div>`;
+  const who = d => d.kind === "owner" ? "owner answer" : `${esc(d.decided_by || d.kind)} decided${d.ratified_by ? `, ${esc(d.ratified_by)} ratified` : d.kind === "team" ? ", not yet ratified" : ""}`;
+  h += `<div class="card"><h3>Decisions</h3>${t.decisions.length ? t.decisions.map(d => `<p><span class="id">${esc(d.id)}</span> ${esc(d.text)}<br><span class="meta">${who(d)}</span></p>`).join("") : `<p class="meta">None recorded.</p>`}</div>`;
+  if (openTs && closedTs && (openTs.topics.length || closedTs.topics.length || older.length)) h += `<h3 class="sec">Threads</h3>${topicList(openTs.topics.concat(closedTs.topics, older), "None.")}${olderButton(closedTs.next_before)}`;
+  if (t.steps.length) h += `<details class="card"${t.park ? " open" : ""}><summary>Steps</summary><ol class="tl">${t.steps.map(s => `<li class="${s.state === "done" ? "" : esc(s.state)}"><span class="t">${hm(s.at)}</span><span class="dot" aria-hidden="true"></span><span class="what">${esc(s.text)}${s.state === "now" ? ' <span class="sr">(current)</span>' : ""}</span></li>`).join("")}</ol></details>`;
+  if (t.group === "flight" || t.group === "parked") h += `<button type="button" class="btn danger" data-action="stop-lane" data-lane="${esc(t.id)}">Stop this lane</button>`;
+  return h;
+}
+function roleView(r, topics) {
+  return `<div class="card"><div class="doing">${esc(r.doing || "no status set")}</div><div class="meta">${r.since ? `since ${hm(r.since)}` : ""}</div></div>
+    <h3 class="sec">Waiting on</h3><div class="list">${r.waiting.length ? r.waiting.map(w => `<div class="row">${esc(w)}</div>`).join("") : `<div class="row meta">Nothing.</div>`}</div>
+    <h3 class="sec">Open threads with you</h3>${topics ? topicList(topics.topics, "None open.") : failed(openSources()[1])}
+    <h3 class="sec">Posted today</h3><div class="list">${r.posts.length ? r.posts.map(p => `<div class="row"><span class="meta">${hm(p.at)}</span> <span class="tag ${tagFor(p.kind)}">${esc(p.kind)}</span>${oldPostHtml(p)}</div>`).join("") : `<div class="row meta">Nothing yet.</div>`}</div>`;
+}
+/* Closed pages after the first on a ticket page, fetched by "Show older"; polling refreshes only the first. */
 const older = [];
 older.start = undefined;   // the cursor the first older page was fetched with
 const olderButton = first => { const next = older.next === undefined ? first : older.next; return next != null ? `<button type="button" class="btn" data-older="${esc(next)}">Show older</button>` : ""; };
-/* The closed-topics query behind the open archive or ticket page. */
-const closedQuery = () => state.detail.kind === "t" ? `topics?state=closed&ticket=${encodeURIComponent(state.detail.id)}` : "topics?state=closed";
-/* One page of closed topics older than `before`. */
+const closedQuery = () => `topics?state=closed&ticket=${encodeURIComponent(state.open.id)}`;
 async function closedPage(before) {
   const name = `${closedQuery()}&before=${encodeURIComponent(before)}`;
   const r = await getJSON(source(name));
@@ -453,12 +766,11 @@ async function closedPage(before) {
   return JSON.parse(FIXTURES ? fixtureTopics(name, text) : text);
 }
 const olderMark = () => `${older.length}|${older.start}|${older.next}`;   // changes when loadOlder or syncOlder changes the list
-/* The next page of closed topics: true when it was added, else toasts why not. */
 async function loadOlder(before) {
-  const d = state.detail, was = olderMark();
+  const o = state.open, was = olderMark();
   try {
     const j = await closedPage(before);
-    if (state.detail !== d || olderMark() !== was) return false;   // the owner moved on, or a sync rebuilt the list, while it loaded
+    if (state.open !== o || olderMark() !== was) return false;   // the owner moved on, or a sync rebuilt the list, while it loaded
     if (!older.length) older.start = before;
     older.push(...j.topics); older.next = j.next_before;
     return true;
@@ -467,7 +779,7 @@ async function loadOlder(before) {
 /* When a topic closes, the first page's last topic drops off it and the older pages start below that topic.
    Fetch the pages again from the first page's new cursor, down to the oldest topic held. True when the list changed. */
 async function syncOlder() {
-  const d = state.detail, first = d && (d.kind === "t" || d.kind === "archive") ? data[closedQuery()] : null;
+  const o = state.open, first = o && o.kind === "t" ? data[closedQuery()] : null;
   if (!first || !older.length || String(first.next_before) === String(older.start)) return false;
   const was = olderMark();
   try {
@@ -475,148 +787,40 @@ async function syncOlder() {
     let before = first.next_before, next = before;
     while (before != null) {
       const j = await closedPage(before);
-      if (state.detail !== d || olderMark() !== was) return false;   // a "Show older" landed meanwhile: the next poll starts again
+      if (state.open !== o || olderMark() !== was) return false;
       got.push(...j.topics); next = before = j.next_before;
-      if (held != null && before != null && Number(before) <= Number(held)) break;   // reached the oldest page held
+      if (held != null && before != null && Number(before) <= Number(held)) break;
     }
     const onFirst = new Set(first.topics.map(t => t.id));
     older.length = 0; older.push(...got.filter(t => !onFirst.has(t.id)));
     older.next = next; older.start = first.next_before;
     return true;
-  } catch (e) {   // keep the list as it is; the footer says so, and the next poll tries again
-    errors[closedQuery()] = e.message;
-    return false;
-  }
-}
-function detailLabel() {
-  const d = state.detail, t = data[`topics/${d.id}`];
-  if (d.kind === "topic") return t ? `${t.kind === "note" ? "Note to" : "Question from"} ${t.kind === "note" ? t.to : t.from}` : "Topic";
-  if (d.kind === "archive") return "Closed topics";
-  return d.id;
-}
-/* full: rebuild the header too. A poll never redraws over text the owner is typing:
-   in a topic it redraws the posts and leaves the reply box alone. */
-function renderDetail(full) {
-  const d = state.detail;
-  if (!d) return;
-  const [name, ...more] = detailSources();
-  const v = data[name];
-  let flipped = false;   // the topic's state changed under the open view: redraw even over a focused reply box
-  if (!full && d.kind === "topic" && v) {
-    const shown = $("#detail .topic");
-    if (shown && shown.dataset.state === v.state && $("#reply-text")) {
-      $("#detail .tposts").innerHTML = postsHtml(v);
-      $("#detail .tstate").innerHTML = owesTag(v);
-      return;
-    }
-    flipped = !!shown && shown.dataset.state !== v.state;
-  }
-  const typing = [...document.querySelectorAll("#detail textarea")].some(t => t === document.activeElement);
-  if (!full && typing && !flipped) return;
-  const regions = [$("#detail-body")], key = focusKey(regions);
-  const label = detailLabel();
-  const body = !v ? failed(name) : d.kind === "t" ? ticketView(v, more.map(n => data[n])) : d.kind === "r" ? roleView(v, data[more[0]])
-    : d.kind === "topic" ? topicView(v) : archiveView(v);
-  if (full) {
-    $("#detail-body").innerHTML = `<header class="top"><button class="back" type="button" data-back aria-label="Back"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg>Back</button><h1 style="font-size:17px" id="detail-title"></h1></header><div class="screen"></div>`;
-  }
-  $("#detail-title").textContent = label;
-  $("#detail").setAttribute("aria-label", label);
-  $("#detail .screen").innerHTML = body;
-  restoreFocus(key, regions);
+  } catch (e) { errors[closedQuery()] = e.message; return false; }
 }
 
-const KIND_WORD = { question: "asked", note: "note", reply: "reply", answer: "answer", closed: "closed" };
-function postsHtml(t) {
-  return t.posts.map(p => `<div class="row post ${p.sender === "owner" ? "mine" : ""}"><div class="l1"><span class="meta" style="min-width:42px">${hm(p.at)}</span>
-      <span class="src">${p.sender === "owner" ? "you" : esc(p.sender)}</span>${p.kind === "reply" ? "" : `<span class="tag ${p.kind === "answer" || p.kind === "closed" ? "green" : "plain"}">${KIND_WORD[p.kind] || esc(p.kind)}</span>`}</div>
-      ${p.kind === "closed" && !p.text ? "" : `<div class="ptext">${esc(p.text)}</div>`}</div>`).join("");
-}
-function topicView(t) {
-  const q = t.question, open = t.state === "open";
-  const asker = t.from === "owner" ? t.to : t.from;
-  let h = `<div class="topic" data-state="${esc(t.state)}"><div class="l1"><span class="tag ${roleTag(t)}">${t.from === "owner" ? `you → ${esc(t.to)}` : esc(t.from)}</span><span class="id">${tid(t)}</span>
-      <span class="meta">${t.ticket ? `${esc(t.ticket)} · ${esc(t.label)}` : esc(t.label)}</span><span class="tstate" style="margin-left:auto">${owesTag(t)}</span></div>
-    <div class="qtitle">${esc(t.title)}</div>`;
-  if (t.ticket) h += `<button class="btn" type="button" data-open="t" data-id="${esc(t.ticket)}">Open ${esc(t.ticket)}</button>`;
-  if (q) {
-    h += `<div class="card"><h3>Context</h3><ul>${q.context.map(c => `<li>${esc(c)}</li>`).join("")}</ul></div>
-      <h2 class="sec">Options</h2>
-      ${q.options.map(o => `<div class="opt ${o.recommended ? "rec" : ""}">
-        <h4>${esc(o.key)}. ${esc(o.label)} ${o.recommended ? `<span class="tag">${esc(t.from)} recommends</span>` : ""}</h4>
-        <div class="meta">For</div><ul>${o.for.map(x => `<li>${esc(x)}</li>`).join("")}</ul>
-        <div class="meta">Against</div><ul>${o.against.map(x => `<li>${esc(x)}</li>`).join("")}</ul></div>`).join("")}
-      <div class="card"><h3>Recommendation</h3><p>${esc(q.recommendation)}</p></div>`;
-  }
-  h += `<h2 class="sec">Posts, oldest first</h2><div class="list tposts">${postsHtml(t)}</div>`;
-  if (!open) {
-    h += `<p class="note">Closed by ${t.closed_by === "owner" ? "you" : esc(t.closed_by)} at ${hm(t.closed_at)}. Nothing more can be written in it.</p></div>`;
-    return h;
-  }
-  if (q && t.to === "owner") {
-    h += `<h2 class="sec">Answer with an option</h2>
-      ${q.options.map(o => `<button type="button" class="btn ${o.recommended ? "primary" : ""}" data-answer="${esc(t.id)}" data-key="${esc(o.key)}">${esc(o.key)}. ${esc(o.label)}</button>`).join("")}
-      <p class="note">An option answers and closes the question.</p>`;
-  }
-  h += `<label class="lab" for="reply-text">Reply to ${esc(asker)}</label>
-    <textarea id="reply-text" data-draft="${esc(t.id)}" placeholder="Type, dictate or paste">${esc(draft.get(t.id))}</textarea>
-    <button type="button" class="btn primary" data-reply="${esc(t.id)}">Send reply</button>
-    <button type="button" class="btn" data-close="${esc(t.id)}">Close the topic</button>
-    <p class="note">A reply keeps the topic open and wakes ${esc(asker)}. Close sends the text above, if any, as your last word.</p></div>`;
-  return h;
-}
-function archiveView(v) {
-  return `${topicList(v.topics.concat(older), "No closed topics yet.")}${olderButton(v.next_before)}`;
-}
-
-function ticketView(t, [openTs, closedTs]) {
-  let h = `<div class="l1"><span class="id">${esc(t.id)}</span><span class="tag plain">${esc(t.repo)}</span>${t.host ? `<span class="meta">on the ${esc(t.host)}</span>` : ""}</div>
-    <div class="qtitle">${esc(t.title)}</div><div class="pos ${TONE[t.tone] || ""}">${esc(t.position)}</div>`;
-  if (t.group === "ready") h += `<div class="card"><h3>Position</h3><p>On the ready list. Nothing blocks it.${t.note ? " " + esc(t.note) : ""}</p></div>`;
-  if (t.park) h += `<div class="card" style="border-color:var(--red)"><h3>Parked</h3><dl class="kv">
-      <dt>Reason</dt><dd>${esc(t.park.reason)}</dd><dt>Seen</dt><dd>${esc(t.park.seen)}</dd><dt>Who has it</dt><dd>${esc(t.park.who || "not known")}</dd></dl>
-      ${t.question != null ? `<button class="btn primary" type="button" data-open="topic" data-id="${esc(t.question)}">Answer the question</button>` : ""}</div>`;
-  if (t.done_when.length) h += `<div class="card"><h3>Done when</h3><ul>${t.done_when.map(x => `<li>${esc(x)}</li>`).join("")}</ul></div>`;
-  if (t.steps.length) h += `<div class="card"><h3>Steps</h3><ol class="tl">${t.steps.map(s => `<li class="${s.state === "done" ? "" : esc(s.state)}"><span class="t">${hm(s.at)}</span><span class="dot" aria-hidden="true"></span><span class="what">${esc(s.text)}${s.state === "now" ? ' <span class="sr">(current)</span>' : ""}</span></li>`).join("")}</ol></div>`;
-  const links = [];
-  if (httpsOnly(t.pr_url)) links.push(`<a href="${esc(t.pr_url)}" target="_blank" rel="noopener noreferrer" data-ext="PR #${esc(t.pr)}">PR #${esc(t.pr)}</a>`);
-  if (httpsOnly(t.issue_url)) links.push(`<a href="${esc(t.issue_url)}" target="_blank" rel="noopener noreferrer" data-ext="issue #${esc(t.issue)}">Issue #${esc(t.issue)}</a>`);
-  if (links.length) h += `<div class="card"><h3>Links</h3><div class="linkrow">${links.join("")}</div></div>`;
-  if (t.review) h += `<div class="card"><h3>Review</h3><p>${esc(t.review)}</p></div>`;
-  const who = d => d.kind === "owner" ? "owner answer" : `${esc(d.decided_by || d.kind)} decided${d.ratified_by ? `, ${esc(d.ratified_by)} ratified` : d.kind === "team" ? ", not yet ratified" : ""}`;
-  h += `<div class="card"><h3>Decisions</h3>${t.decisions.length
-    ? t.decisions.map(d => `<p><span class="id">${esc(d.id)}</span> ${esc(d.text)}<br><span class="meta">${who(d)}</span></p>`).join("")
-    : `<p class="meta">None recorded.</p>`}</div>`;
-  h += `<h2 class="sec">Topics, open first</h2>${openTs && closedTs ? topicList(openTs.topics.concat(closedTs.topics, older), "None.") + olderButton(closedTs.next_before) : failed(detailSources()[1])}`;
-  if (t.group === "flight" || t.group === "parked") h += `<button type="button" class="btn danger" data-action="stop-lane" data-lane="${esc(t.id)}">Stop this lane</button>`;
-  return h;
-}
-
-function roleView(r, topics) {
-  return `<h2 class="sec" style="margin-top:8px">Doing</h2>
-    <div class="card" style="margin-top:0"><div class="doing">${esc(r.doing || "no status set")}</div><div class="meta">${r.since ? `since ${hm(r.since)}, set by ${esc(r.name)}` : ""}</div></div>
-    <h2 class="sec">Waiting on</h2>
-    <div class="list">${r.waiting.length ? r.waiting.map(w => `<div class="row" style="min-height:44px">${esc(w)}</div>`).join("") : `<div class="row meta">Nothing.</div>`}</div>
-    <h2 class="sec">Open topics with you</h2>
-    ${topics ? topicList(topics.topics, "None open.") : failed(detailSources()[1])}
-    <button type="button" class="btn primary" style="margin-top:10px" data-note="${esc(r.name)}">Leave a note</button>
-    <h2 class="sec">Posted today, newest first</h2>
-    <div class="list">${r.posts.length ? r.posts.map(p => `<div class="row"><div class="l1"><span class="meta" style="min-width:42px">${hm(p.at)}</span><span class="tag ${tagFor(p.kind)}">${esc(p.kind)}</span>${p.decision && p.decision.id ? `<span class="id">${esc(p.decision.id)}</span>` : ""}</div>${postHtml(p)}</div>`).join("") : `<div class="row meta">Nothing yet.</div>`}</div>`;
-}
-
-/* ---------- confirm sheet ---------- */
+/* ---------- sheets ---------- */
 /* The sheet is shown before yardd says whether this press needs the passkey ([console] signed_writes), and the page keeps
    no copy of that setting, so the note promises only what holds under both. */
 const PASSKEY = `<div class="pk">Keep list</div><p class="note">yardd acts once, and only for your signed-in session. If it asks for your passkey, your device does when you confirm. The press is recorded on the board with the time, your name as owner and the passkey's name.</p>`;
 function openSheet(html, onConfirm, confirmLabel, plain, check) {
   const s = $("#sheet");
   $("#sheet-body").innerHTML = html + (plain ? "" : PASSKEY) + `
-    <div class="acts"><button type="button" class="btn" data-sheet="cancel">Cancel</button><button type="button" class="btn primary" data-sheet="ok">${esc(confirmLabel)}</button></div>`;
+    <div class="acts"><button type="button" class="new" data-sheet="cancel">Cancel</button><button type="button" class="send" data-sheet="ok">${esc(confirmLabel)}</button></div>`;
   s._ok = onConfirm; s._check = check || null;
   s.showModal();
 }
-const picker = items => `<fieldset class="pick" style="border:0;padding:0;margin:8px 0 0"><legend class="meta">Pick one</legend>${items.map(([v, meta, on], i) =>
-  `<label><input type="radio" name="pick" value="${esc(v)}" ${on || (i === 0 && !items.some(x => x[2])) ? "checked" : ""}>${esc(v)} <span class="meta">${esc(meta)}</span></label>`).join("")}</fieldset>`;
+function moveSheet(id) {
+  const t = data[`topics/${id}`];
+  if (!t) return;
+  const from = t.work ? placeOf(t) : "General";
+  const choices = works().filter(w => w.kind === "work" && w.slug !== t.work).map(w => [w.slug, w.name]).concat(t.work ? [["", "General"]] : []);
+  openSheet(`<h3 id="sheet-title">Move to a piece of work</h3><p class="q">It leaves ${esc(from)} and shows in the lists of the piece of work you pick.</p>
+    <fieldset class="pick"><legend class="q">Move it to</legend>${choices.map(([v, l], i) => `<label class="choice"><input type="radio" name="pick" value="${esc(v)}" ${i === 0 ? "checked" : ""}>${esc(l)}</label>`).join("")}</fieldset>`,
+    v => send(`topics/${t.id}/place`, v ? { work: v } : { general: true }, "Moved"), "Move", true);
+}
+/* Restart a role, restart the workers and stop a lane ask first, as before the rewrite; pause and resume are one press. */
+const picker = items => `<fieldset class="pick"><legend class="q">Pick one</legend>${items.map(([v, meta, on], i) =>
+  `<label class="choice"><input type="radio" name="pick" value="${esc(v)}" ${on || (i === 0 && !items.some(x => x[2])) ? "checked" : ""}>${esc(v)} <span class="meta">${esc(meta)}</span></label>`).join("")}</fieldset>`;
 async function sheetForAction(k, lane) {
   const need = { "restart-role": "roles", "stop-lane": "tickets" }[k];
   if (need && !data[need]) await load(need);
@@ -634,81 +838,196 @@ async function sheetForAction(k, lane) {
     return send(`actions/${k}`, body, `${H[0]}${v ? " " + v : ""}: recorded on the board`, true);
   }, "Confirm");
 }
+function archiveSheet(id) {
+  openSheet(`<h3 id="sheet-title">Archive this thread? It becomes read-only.</h3>`, async () => {
+    const sent = await send(`topics/${id}/close`, {}, "Archived");
+    if (sent) draft.set(String(id), "");
+    return sent;
+  }, "Archive", true);
+}
+
+/* ---------- writes from the composer ---------- */
+const slugOf = name => name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
+const oneLine = s => s.trim() && !/\n/.test(s) && new TextEncoder().encode(s).length <= 140;
+async function sendComposer(b) {
+  const c = composerCtx(), ta = $("#reply-text"), text = ta.value.trim();
+  if (b.disabled) return;
+  let path, body, done, signed = false;
+  if (state.pick && c.thread) {
+    const q = c.thread.posts.find(p => p.id === state.pick.post);
+    path = `questions/${state.pick.post}/answer`; body = text ? { option: state.pick.key, text } : { option: state.pick.key }; done = "Answer sent";
+    signed = q && q.id === c.thread.id && !!c.thread.keep_list;   // a keep-list answer is signed: the challenge is fetched on this press
+  } else {
+    if (!text) { ta.focus(); toast("Write something first"); return; }
+    if (c.isNew) {
+      path = "topics"; done = "Thread started";
+      body = { text, work: state.nt.role ? null : state.nt.work, to: state.nt.role, tags: state.tags, cc: state.cc, continues: state.continues ? state.continues.id : null };
+    } else if (c.direct) {
+      // The reply goes to the thread of the post it quotes, else to the newest open one; reply_to is only sent into its own thread.
+      const all = dmPosts(data[listSource()]), quoted = state.sel != null ? all.find(p => p.id === state.sel && p.state === "open") : null;
+      const open = quoted || all.filter(p => p.state === "open").pop();
+      if (open) { path = `topics/${open.topic}/reply`; body = { text, reply_to: quoted ? quoted.id : null, tags: state.tags, cc: state.cc }; }
+      else { path = "topics"; body = { text, work: null, to: c.direct, tags: state.tags, cc: state.cc, continues: null }; }
+      done = "Sent";
+    } else if (c.thread) {
+      path = `topics/${c.thread.id}/reply`; body = { text, reply_to: state.sel, tags: state.tags, cc: state.cc }; done = "Sent";
+    } else return;
+  }
+  b.disabled = true;
+  const mine = { sel: state.sel, pick: state.pick && state.pick.key, tags: state.tags.slice(), cc: state.cc.slice() };
+  const sent = await send(path, body, done, signed).finally(() => { b.disabled = false; });
+  if (!sent) return;
+  // Clear only what was sent: a box edited while the request was out keeps its newer text and draft.
+  const box = $("#reply-text"), now = box && box.dataset.draft === c.id ? box.value : draft.get(c.id);
+  if (now.trim() === text) { draft.set(c.id, ""); if (box && box.dataset.draft === c.id) box.value = ""; }
+  // Clear what this request carried, and only if the owner is still in the composer it was sent from.
+  if (composerCtx().id === c.id) {
+    if (state.sel === mine.sel) state.sel = null;
+    if (state.pick && state.pick.key === mine.pick) state.pick = null;
+    state.tags = state.tags.filter(n => !mine.tags.includes(n)); state.cc = state.cc.filter(n => !mine.cc.includes(n));
+  }
+  if (c.isNew && sent.topic != null) { state.continues = null; navigate(state.view, { kind: "topic", id: String(sent.topic) }); }
+  else if (composerCtx().id === c.id) syncComposer();
+}
+async function openWork() {
+  const name = $("#nw-name").value.trim(), scope = $("#nw-scope").value.trim(), stream = $("#nw-stream").checked, keeper = $("#nw-keeper").value;
+  if (!oneLine(name)) { $("#nw-name").focus(); toast("Give it a name of one line"); return; }
+  if (!oneLine(scope)) { $("#nw-scope").focus(); toast("Say in one line what belongs in it"); return; }
+  if (stream && !keeper) { $("#nw-keeper").focus(); toast("Pick a keeper"); return; }
+  const go = j => { if (j) navigate(`w/${j.slug || slugOf(name)}`, null); return j; };
+  if (!stream) { go(await send("works", { name, scope, stream: false }, "Opened")); return; }
+  openSheet(`<h3 id="sheet-title">Open the stream ${esc(name)}?</h3><p>A stream takes its threads out of your lists unless one needs you, and is never removed. ${esc(nameOf(keeper))} keeps it.</p>`,
+    async () => go(await send("works", { name, scope, stream: true, keeper }, "Stream opened", true)), "Open stream");
+}
 
 /* ---------- events ---------- */
+/* Typing @ opens the role picker at once. An input event, not a key handler, so dictation and paste are untouched. */
+document.addEventListener("input", e => {
+  const ta = e.target, k = ta.dataset && ta.dataset.draft;
+  if (k) draft.set(k, ta.value);
+  if (ta.id === "reply-text" && e.data === "@" && state.picker !== "tag") { state.picker = "tag"; syncComposer(); }
+});
+document.addEventListener("change", e => {
+  if (e.target.dataset && e.target.dataset.stream !== undefined) {
+    const s = e.target.checked;
+    $("#nw-keeper-field").hidden = !s; $("#nw-keeper").disabled = !s;
+    $("#nw-send").textContent = s ? "Open stream" : "Open";
+    const l = $("#nw-line"); l.hidden = !s; l.textContent = s ? "Opening it asks you to confirm. A stream is never removed." : "";
+  }
+});
+function addName(list, other, n) {
+  state[other] = state[other].filter(x => x !== n);
+  if (!state[list].includes(n)) state[list].push(n);
+  state.picker = null;
+  const ta = $("#reply-text");
+  if (ta && /@$/.test(ta.value.slice(0, ta.selectionStart ?? ta.value.length))) {   // the @ that opened the picker becomes @name
+    const at = ta.selectionStart ?? ta.value.length;
+    ta.value = ta.value.slice(0, at) + n + " " + ta.value.slice(at);
+    draft.set(ta.dataset.draft, ta.value);
+  }
+  syncComposer();
+  if (ta) ta.focus();
+}
 document.addEventListener("click", async e => {
   const b = e.target.closest("button, a");
   if (!b) return;
   const d = b.dataset;
-  if (d.tab) { navigate(d.tab, null); return; }
-  if (d.seg) { state.tseg = d.seg; render(); return; }
-  if (d.filter) { state.afilter = d.filter; render(); return; }
-  if (d.back !== undefined) { navigate(state.tab, null); return; }
+  if (d.go !== undefined) {
+    if (d.go === "new-work") { navigate(state.view, { kind: "new", id: "work" }); return; }
+    const m = d.go.match(/^(.*)\/new\/thread$/);
+    if (m) { navigate(m[1], { kind: "new", id: "thread" }); return; }
+    navigate(d.go, null); return;
+  }
+  if (d.back !== undefined) { navigate(state.view, null); return; }
   if (d.ext && FIXTURES) { e.preventDefault(); toast(`Opens ${d.ext} on GitHub`); return; }
-  if (d.open) { pendingSrc = d.src || null; navigate(state.tab, { kind: d.open, id: d.id }); return; }
+  if (d.post && b.getAttribute("href").startsWith("#post-")) { e.preventDefault(); const p = $(`#post-${d.post}`); if (p) { p.scrollIntoView({ block: "center" }); } return; }
+  if (d.open) { navigate(state.view, { kind: d.open, id: d.id }); return; }
+  if (d.mute) { const m = d.muted === "true"; await send(`topics/${d.mute}/mute`, { muted: !m }, m ? "Unmuted" : "Muted"); return; }
+  if (d.archive) { archiveSheet(d.archive); return; }
+  if (d.move) { moveSheet(d.move); return; }
+  if (d.sum) {
+    const t = data[`topics/${d.sum}`], id = Number(d.sum);
+    if (state.shown.has(id)) state.shown.delete(id);
+    else {
+      state.shown.add(id);
+      if (!t || !t.summary || t.summary.upto !== t.last_id) send(`topics/${d.sum}/summary`, {}, "Summarising");
+    }
+    renderOpen(false); return;
+  }
+  if (d.continue) {
+    const t = data[`topics/${d.continue}`];
+    state.continues = t ? { id: t.id, title: t.title, work: t.work } : { id: Number(d.continue), title: "", work: null };
+    navigate(state.view, { kind: "new", id: "thread" }); return;
+  }
+  if (d.sel) { const id = Number(d.sel); state.sel = state.sel === id ? null : id; renderOpen(false); syncComposer(); const ta = $("#reply-text"); if (ta && state.sel != null) ta.focus(); return; }
+  if (d.unsel !== undefined) { state.sel = null; renderOpen(false); syncComposer(); return; }
+  if (d.pick) { const on = state.pick && state.pick.key === d.pick; state.pick = on ? null : { post: Number(d.q), key: d.pick }; syncComposer(); return; }
+  if (d.tag) { addName("tags", "cc", d.tag); return; }
+  if (d.cc) { addName("cc", "tags", d.cc); return; }
+  if (d.untag) { state.tags = state.tags.filter(x => x !== d.untag); state.cc = state.cc.filter(x => x !== d.untag); syncComposer(); return; }
+  if (d.menu) { state.picker = state.picker === d.menu ? null : d.menu; syncComposer(); return; }
+  if (d.ntwork !== undefined) { state.nt = { work: d.ntwork || null, role: null }; state.picker = null; renderOpen(true); return; }
+  if (d.ntrole !== undefined) { state.nt = { work: null, role: d.ntrole || null }; state.picker = null; renderOpen(true); return; }
+  if (d.send) { await sendComposer(b); return; }
+  if (d.openWork !== undefined) { await openWork(); return; }
   if (d.action === "pause" || d.action === "resume") {   // one press: a 409 confirm, not a sheet, asks when it matters
     if (!b.disabled) await send(`actions/${d.action}`, {}, d.action === "pause" ? "Launching paused" : "Launching resumed", true);
     return;
   }
   if (d.action) { sheetForAction(d.action, d.lane); return; }
+  if (d.dmOlder) {
+    if (b.disabled) return;
+    b.disabled = true;
+    try {
+      const role = state.view.slice(3), r = await getJSON(source(`direct/${encodeURIComponent(role)}?before=${encodeURIComponent(d.dmOlder)}`));
+      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      const j = JSON.parse(await r.text());
+      if (state.view === `dm/${role}`) { dmOlder.posts = j.posts.concat(dmOlder.posts); dmOlder.next = j.next_before; renderPane(); }
+    } catch (err) { toast(`Could not load older posts: ${err.message}`); }
+    b.disabled = false;
+    return;
+  }
   if (d.older) {
     if (b.disabled) return;
     b.disabled = true;
     const ok = await loadOlder(d.older);
     b.disabled = false;
-    if (ok) renderDetail(false);
+    if (ok) renderOpen(false);
     return;
   }
-  if (d.answer !== undefined) {
-    const t = data[`topics/${d.answer}`];
+  if (d.unpark) {
+    const t = data[`topics/${d.unpark}`];
     if (!t || t.state !== "open") { toast("Already closed"); return; }
-    const o = t.question.options.find(x => x.key === d.key);
-    openSheet(`<h3 id="sheet-title">Answer ${esc(t.from)} with ${esc(o.key)}</h3><p class="meta">${esc(t.title)}</p><p><strong>Your answer:</strong> ${esc(o.key)}. ${esc(o.label)}</p>
-      <p>This closes the question. ${t.ticket ? `${esc(t.ticket)} relaunches when ${esc(t.from)} records it.` : `${esc(t.from)} acts on it.`}</p>`,
+    let confirm = false;
+    openSheet(`<h3 id="sheet-title">Unpark ${esc(t.ticket)}</h3><p class="q">${esc(t.title)}</p><p>The ticket runs again from where it parked.</p>
+      <div class="field"><label for="unpark-note">Note <span class="note">Optional.</span></label>
+      <textarea id="unpark-note" rows="3" placeholder="What the next run should know"></textarea></div><div id="unpark-confirm"></div>`,
       async () => {
-        const sent = await send(`questions/${t.id}/answer`, { option: o.key }, "Answer recorded on the board", !!t.keep_list);
-        if (sent) { draft.set(t.id, ""); $("#sheet").close(); navigate(state.tab, null); }
+        const note = $("#unpark-note").value.trim(), body = note ? { note, topic: t.id } : { topic: t.id };
+        if (confirm) body.confirm = true;
+        const sent = await send(`tickets/${encodeURIComponent(t.ticket)}/unpark`, body, `${t.ticket} may run again`, true, true);
+        if (sent && sent.confirm) {
+          confirm = true;
+          $("#unpark-confirm").innerHTML = `<p><strong>Unpark anyway?</strong></p><ul>${sent.confirm.map(x => `<li>${esc(x)}</li>`).join("")}</ul>`;
+          $('#sheet [data-sheet="ok"]').textContent = "Unpark anyway";
+          return false;
+        }
         return sent;
-      }, "Send", !t.keep_list);
+      }, "Unpark");
     return;
   }
-  if (d.reply) {
-    const ta = $("#reply-text"), text = ta.value.trim();
-    if (!text) { ta.focus(); toast("Write a reply first"); return; }
-    if (b.disabled) return;
-    b.disabled = true;
-    const sent = await send(`topics/${d.reply}/reply`, { text }, "Reply sent").finally(() => { b.disabled = false; });
-    if (sent) {
-      // Clear only what was sent: a box edited while the request was out keeps its newer text and draft.
-      const box = $("#reply-text"), now = box && box.dataset.draft === d.reply ? box.value : draft.get(d.reply);
-      if (now.trim() === text) { draft.set(d.reply, ""); if (box && box.dataset.draft === d.reply) box.value = ""; }
-    }
-    return;
-  }
-  if (d.close) {
-    const t = data[`topics/${d.close}`];
-    const text = $("#reply-text").value.trim();
-    openSheet(`<h3 id="sheet-title">Close this topic</h3><p class="meta">${esc(t ? t.title : "")}</p>
-      ${text ? `<p><strong>Your last word:</strong> ${esc(text)}</p>` : "<p>Closes it with no text.</p>"}<p>Nothing more can be written in it after this.</p>`,
-      async () => {
-        const sent = await send(`topics/${d.close}/close`, text ? { text } : {}, "Topic closed");
-        if (sent) { draft.set(d.close, ""); $("#sheet").close(); navigate(state.tab, null); }
-        return sent;
-      }, "Close it", true);
-    return;
-  }
-  if (d.note) {
-    const name = d.note, key = `note.${name}`;
-    openSheet(`<h3 id="sheet-title">Leave a note for ${esc(name)}</h3>
-      <label class="lab" for="note-text" style="margin-top:4px">Note</label>
-      <textarea id="note-text" data-draft="${esc(key)}" placeholder="What should ${esc(name)} look at?">${esc(draft.get(key))}</textarea>
-      <p class="note">Opens a topic and wakes the role. Its reply shows in the topic and under Needs you.</p>`,
-      async () => {
-        const sent = await send(`roles/${encodeURIComponent(name)}/notes`, { text: $("#note-text").value.trim() }, `Note delivered to ${name}`);
-        if (sent) { draft.set(key, ""); if (sent.topic != null) { $("#sheet").close(); navigate(state.tab, { kind: "topic", id: String(sent.topic) }); } }
-        return sent;
-      }, "Send note", true,
-      () => { const ta = $("#note-text"); if (ta.value.trim()) return true; ta.focus(); toast("Write a note first"); return false; });
+  if (d.parkmove) {
+    const t = data[`topics/${d.parkmove}`];
+    if (!t || t.state !== "open") { toast("Already closed"); return; }
+    if (!data.roles) await load("roles");
+    if (!data.roles) { toast("Could not load roles"); return; }
+    const takers = data.roles.roles.map(r => r.name).filter(n => n !== "owner" && n !== t.to);
+    openSheet(`<h3 id="sheet-title">Move the park on ${esc(t.ticket)}</h3><p class="q">${esc(t.title)}</p><p>The park and its thread go to the role you pick, with your reason.</p>
+      ${picker(takers.map(n => [n, ""]))}
+      <div class="field"><label for="park-why">Why</label><textarea id="park-why" rows="3" placeholder="What the role should decide"></textarea></div>`,
+      to => send(`tickets/${encodeURIComponent(t.ticket)}/park-move`, { to, why: $("#park-why").value.trim(), topic: t.id }, `Park moved to ${to}`, true),
+      "Move it", false,
+      () => { const ta = $("#park-why"); if (ta.value.trim()) return true; ta.focus(); toast("Say why first"); return false; });
     return;
   }
   if (d.sheet) {
@@ -718,43 +1037,47 @@ document.addEventListener("click", async e => {
       const pick = s.querySelector('input[name="pick"]:checked');
       if (s._busy) return;
       s._busy = true; b.disabled = true;
-      // The sheet, and the note typed in it, stay until the write is accepted.
       let sent;
       try { sent = await s._ok(pick && pick.value); } finally { s._busy = false; b.disabled = false; }
       if (sent !== false || FIXTURES) s.close();
     } else s.close();
   }
 });
+
 /* ---------- keys ----------
-   What a key press does, or null. Keys do nothing while a text field has focus, except Esc and the send chord;
-   the field itself gets no handler, so dictation and paste work as before. */
-const KEYS = [["j or ↓", "Next row"], ["k or ↑", "Previous row"], ["Enter", "Open the row"], ["Esc", "Close a sheet, or clear the selection"],
-  ["g then n, t, r, a, s", "Needs you, Tickets, Roles, Activity, System"], ["r", "Reply box of the open topic"], ["⌘ or Ctrl + Enter", "Send the reply"], ["?", "This list"]];
-const G_TABS = { n: "needs", t: "tickets", r: "roles", a: "activity", s: "system" };
-function keyAction(e, { typing, sheet, g }) {
-  if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) return typing ? "send" : null;
+   What a key press does, or null. While a text field has focus only Esc and Enter in a composer do anything, so typing and
+   dictation reach the field unchanged. Enter sends and Shift+Enter makes a new line; Enter while an input method composes
+   does neither; on a touch keyboard Enter makes a new line and the Send button sends. */
+const KEYS = [["j or ↓", "Next thread"], ["k or ↑", "Previous thread"], ["Enter", "Open the thread; in a composer, send"], ["Shift + Enter", "New line"],
+  ["Esc", "Close a menu or sheet, or the open thread"], ["g then n, g, s", "Needs you, General, System"], ["r", "Write in the open thread"], ["?", "This list"]];
+const G_VIEWS = { n: "needs", g: "general", s: "system" };
+function keyAction(e, { typing, composer, sheet, g, touch: coarse }) {
+  if (e.key === "Enter") {
+    if (!typing || !composer || e.shiftKey || e.isComposing || e.keyCode === 229 || coarse) return null;
+    return "send";
+  }
   if (e.key === "Escape") return sheet ? null : "clear";   // the dialog closes itself on Esc
   if (typing || sheet || e.metaKey || e.ctrlKey || e.altKey) return null;
-  if (g && G_TABS[e.key]) return `tab:${G_TABS[e.key]}`;
+  if (g && G_VIEWS[e.key]) return `view:${G_VIEWS[e.key]}`;
   return { j: "next", ArrowDown: "next", k: "prev", ArrowUp: "prev", g: "g", r: "reply", "?": "help" }[e.key] || null;
 }
 const isField = el => !!el && (el.tagName === "TEXTAREA" || el.tagName === "SELECT" || (el.tagName === "INPUT" && !["radio", "checkbox", "button"].includes(el.type)) || el.isContentEditable);
 let gAt = 0;
 document.addEventListener("keydown", e => {
-  const act = keyAction(e, { typing: isField(document.activeElement), sheet: $("#sheet").open, g: Date.now() - gAt < 1500 });
+  const a = document.activeElement;
+  const act = keyAction(e, { typing: isField(a), composer: !!a && a.id === "reply-text", sheet: $("#sheet").open || $("#signin").open, g: Date.now() - gAt < 1500, touch: touch() });
   gAt = 0;
   if (!act) return;
   if (act === "g") { gAt = Date.now(); return; }
-  if (act === "send") {
-    const id = document.activeElement.id;
-    const b = id === "reply-text" ? $("#detail [data-reply]") : id === "note-text" ? $('#sheet [data-sheet="ok"]') : null;
-    if (b) { e.preventDefault(); b.click(); }
+  if (act === "send") { e.preventDefault(); const b = $("#thread [data-send]"); if (b) b.click(); return; }
+  if (act === "clear") {
+    if (state.picker) { state.picker = null; syncComposer(); return; }
+    if (state.open) navigate(state.view, null);
     return;
   }
-  if (act === "clear") { if (state.detail) navigate(state.tab, null); return; }
-  if (act.startsWith("tab:")) { navigate(act.slice(4), null); return; }
+  if (act.startsWith("view:")) { navigate(act.slice(5), null); return; }
   if (act === "next" || act === "prev") {
-    if (state.detail && !wide()) return;   // the phone's detail covers the list: arrows scroll it
+    if (state.open && !wide()) return;   // the phone's thread covers the list: arrows scroll it
     const rows = listRows(), cur = rows.indexOf(document.activeElement);
     const i = step(rows.length, cur >= 0 ? cur : rows.findIndex(b => b.getAttribute("aria-current") === "true"), act === "next" ? 1 : -1);
     if (i < 0) return;
@@ -764,8 +1087,8 @@ document.addEventListener("keydown", e => {
   if (act === "reply") { const ta = $("#reply-text"); if (ta) { e.preventDefault(); ta.focus(); } return; }
   if (act === "help") {
     $("#sheet-body").innerHTML = `<h3 id="sheet-title">Keys</h3><dl class="kv keys">${KEYS.map(([k, v]) => `<dt><kbd>${esc(k)}</kbd></dt><dd>${esc(v)}</dd>`).join("")}</dl>
-      <p class="note">Keys do nothing while you type, except Esc and the send chord.</p>
-      <div class="acts"><button type="button" class="btn" data-sheet="cancel">Close</button></div>`;
+      <p class="note">Keys do nothing while you type, except Esc and Enter.</p>
+      <div class="acts"><button type="button" class="new" data-sheet="cancel">Close</button></div>`;
     $("#sheet").showModal();
   }
 });

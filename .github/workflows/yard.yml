@@ -19,15 +19,37 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          # The PR's merge commit and its first parent, the base it merges into.
+          fetch-depth: 2
+      # A PR whose every changed file is under yard/docs/ skips the Rust steps:
+      # the job still runs and reports, so the required check is never missing.
+      # console/fixtures/ is outside docs: cargo test compares served fields with it.
+      - id: scope
+        working-directory: .
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          docs_only=false
+          if [ "$EVENT" = pull_request ] && files=$(git diff --name-only HEAD^1 HEAD) && [ -n "$files" ] \
+            && ! printf '%s\n' "$files" | grep -qv '^yard/docs/'; then
+            docs_only=true
+          fi
+          echo "docs_only=$docs_only" >> "$GITHUB_OUTPUT"
+          printf 'changed:\n%s\ndocs only: %s\n' "$files" "$docs_only"
       # Installs the toolchain pinned in yard/rust-toolchain.toml.
-      - run: rustup toolchain install && cargo --version
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - if: steps.scope.outputs.docs_only != 'true'
+        run: rustup toolchain install && cargo --version
+      - if: steps.scope.outputs.docs_only != 'true'
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: yard
       - run: bash console/check.sh
-      - run: cargo fmt --check
-      - run: cargo clippy --all-targets -- -D warnings
-      - run: cargo test
+      - if: steps.scope.outputs.docs_only != 'true'
+        run: cargo fmt --check
+      - if: steps.scope.outputs.docs_only != 'true'
+        run: cargo clippy --all-targets -- -D warnings
+      - if: steps.scope.outputs.docs_only != 'true'
+        run: cargo test
 
   # Lanes run their local check on macOS; this catches a test that passes on
   # Linux and fails there. Formatting and the console check do not depend on
@@ -42,9 +64,30 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: rustup toolchain install && cargo --version
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+          # The PR's merge commit and its first parent, the base it merges into.
+          fetch-depth: 2
+      # A PR whose every changed file is under yard/docs/ skips the Rust steps:
+      # the job still runs and reports, so the required check is never missing.
+      # console/fixtures/ is outside docs: cargo test compares served fields with it.
+      - id: scope
+        working-directory: .
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          docs_only=false
+          if [ "$EVENT" = pull_request ] && files=$(git diff --name-only HEAD^1 HEAD) && [ -n "$files" ] \
+            && ! printf '%s\n' "$files" | grep -qv '^yard/docs/'; then
+            docs_only=true
+          fi
+          echo "docs_only=$docs_only" >> "$GITHUB_OUTPUT"
+          printf 'changed:\n%s\ndocs only: %s\n' "$files" "$docs_only"
+      - if: steps.scope.outputs.docs_only != 'true'
+        run: rustup toolchain install && cargo --version
+      - if: steps.scope.outputs.docs_only != 'true'
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: yard
-      - run: cargo clippy --all-targets -- -D warnings
-      - run: cargo test
+      - if: steps.scope.outputs.docs_only != 'true'
+        run: cargo clippy --all-targets -- -D warnings
+      - if: steps.scope.outputs.docs_only != 'true'
+        run: cargo test

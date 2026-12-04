@@ -556,6 +556,39 @@ fn a_note_goes_only_to_a_role_the_config_names() {
     assert_eq!(note("surveyor").unwrap_err().status, 404);
 }
 
+/// `POST /api/decisions/{id}/retract` is a session write: with a session it
+/// retracts an owner answer recorded in session, once; without one it
+/// writes nothing. A name that is no decision is 404.
+#[test]
+fn a_retraction_is_a_session_write() {
+    let (world, phone) = enrolled("w-retract");
+    let id = crate::store::testing::ticket(&world.store, "one", &[]).id;
+    let decision = world
+        .store
+        .record_owner_said(&crate::store::OwnerSaid {
+            ticket: Some(id),
+            topic: None,
+            text: "Yes.",
+            recorded_by: "surveyor",
+            said_at: world.store.now(),
+        })
+        .unwrap();
+    let path = format!("/api/decisions/{}/retract", decision.name());
+    let answer = request(world.addr, None, "POST", &path, "{}", None);
+    assert_eq!(status(&answer), "401", "{answer}");
+    assert!(world.store.decisions(id).unwrap()[0].settled());
+
+    let (status, value) = post_json(world.addr, &phone, &path, "{}");
+    assert_eq!(status, "200", "{value}");
+    assert_eq!(value["ok"], true);
+    assert!(!world.store.decisions(id).unwrap()[0].settled());
+    assert_eq!(refused(world.addr, &phone, &path, "{}"), "409");
+    assert_eq!(
+        refused(world.addr, &phone, "/api/decisions/D-9-9/retract", "{}"),
+        "404"
+    );
+}
+
 /// A one-use challenge for `path` and `body` in `phone`'s session, with
 /// `[console] signed_writes` off: its id.
 fn bare_challenge(world: &World, phone: &Authenticator, path: &str, body: &str) -> String {
@@ -1338,7 +1371,10 @@ fn a_build_that_waited_for_its_slot_starts_before_a_stop_parks_it_or_not_at_all(
         .unwrap();
     let job = world.store.new_job(run, id, JobKind::Build).unwrap();
     // The host's one build slot is taken, so the build waits for it.
-    world.shared.slots.reserve("b0", None);
+    world
+        .shared
+        .slots(&world.config.service.host)
+        .reserve("b0", None);
     let runner = StopAtStart::new(&world, id, stop_press(&world, &phone, id));
     let config = world.config.clone();
     let clock: Arc<dyn Clock> = world.clock.clone();
@@ -1360,10 +1396,12 @@ fn a_build_that_waited_for_its_slot_starts_before_a_stop_parks_it_or_not_at_all(
 
     let building = std::thread::spawn(move || {
         let store = Store::open(&config.database, clock).unwrap();
+        let slots = shared.slots(&config.service.host);
         let gate = crate::service::gate::Gated {
             jobs: &runner,
-            slots: &shared.slots,
+            slots: &slots,
             starts: &shared.starts,
+            apply_caps: &|| Ok(()),
             store: &store,
             holder: &mine,
             lease,
@@ -1377,8 +1415,14 @@ fn a_build_that_waited_for_its_slot_starts_before_a_stop_parks_it_or_not_at_all(
         let again = gate.start("t-1-review-1-99", &spec(JobKind::Review));
         (build, answer, again, runner.seen.take())
     });
-    world.shared.slots.until_queued(1);
-    world.shared.slots.free_key("b0");
+    world
+        .shared
+        .slots(&world.config.service.host)
+        .until_queued(1);
+    world
+        .shared
+        .slots(&world.config.service.host)
+        .free_key("b0");
     let (build, (code, value), again, seen) = building.join().unwrap();
 
     assert_eq!(code, "200", "{value}");
@@ -1413,7 +1457,7 @@ fn a_pass_starting_its_job_as_stop_is_pressed_starts_it_before_the_park_then_sto
             jobs: &runner,
             git: &git,
         };
-        let result = crate::service::run_pass(ports, &config, &shared, id);
+        let result = crate::service::run_pass(ports, &config, &shared, &config.service.host, id);
         (result, runner.answer(), runner.seen.take())
     });
     let (result, (code, value), seen) = passing.join().unwrap();

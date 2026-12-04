@@ -11,9 +11,10 @@
 <body>
 <div class="app">
   <header class="top"><h1>Register a passkey</h1></header>
+  <p class="note" id="origin-notice" role="status" hidden></p>
   <main>
     <form id="enrol">
-      <p>On the yardd host, run <code>yard owner enroll --label phone</code> as admin. It prints a code that works once, for 10 minutes.</p>
+      <p>Registering a passkey is done on the yardd host. There, run <code>yard owner enroll --label phone</code> as admin, with a label for this device. It prints a code that works once, for 10 minutes: paste it here.</p>
       <p><label for="code">Code</label></p>
       <p><input id="code" name="code" autocomplete="off" autocapitalize="none" spellcheck="false" required style="width:100%;font:inherit;padding:8px"></p>
       <p><button type="submit" class="btn primary" id="go">Register this device</button></p>
@@ -22,6 +23,7 @@
     <p><a href="./">Back to the console</a></p>
   </main>
 </div>
+<script src="origin.js"></script>
 <script src="enrol.js"></script>
 </body>
 </html>
