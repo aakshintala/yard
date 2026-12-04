@@ -112,6 +112,26 @@ impl Store {
         self
     }
 
+    /// The store with each repo's `environment_hints` from `config`.
+    pub fn with_environment_hints(mut self, config: &crate::config::Config) -> Store {
+        self.hints = config
+            .repos
+            .iter()
+            .map(|(name, repo)| (name.clone(), repo.environment_hints.clone()))
+            .collect();
+        self
+    }
+
+    /// `report` with the `environment_hints` of `repo` added. The one place a
+    /// park written outside the conductor gets them.
+    pub fn hinted(
+        &self,
+        repo: &str,
+        report: crate::conductor::ParkReport,
+    ) -> crate::conductor::ParkReport {
+        report.with_hints(self.hints.get(repo).map_or(&[], Vec::as_slice))
+    }
+
     /// The ticket's filer, when one was recorded.
     pub(super) fn filed_by(&self, ticket: TicketId) -> Result<Option<String>, StoreError> {
         Ok(self.conn.query_row(
@@ -861,6 +881,7 @@ mod tests {
             clock: std::sync::Arc::new(FakeClock::new(Timestamp(1_000))),
             ending: Default::default(),
             routing: Default::default(),
+            hints: Default::default(),
         };
         let all = super::super::MIGRATIONS;
         let upto = all
@@ -956,6 +977,7 @@ mod tests {
             clock: std::sync::Arc::new(FakeClock::new(Timestamp(1_000))),
             ending: Default::default(),
             routing: Default::default(),
+            hints: Default::default(),
         };
         let all = super::super::MIGRATIONS;
         let upto = all
