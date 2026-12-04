@@ -1110,12 +1110,17 @@ fn watch_error(id: &str, out: &Output) -> PortError {
 
 /// Whether the process a `lock` file names, `<pid> <start time>`, still runs:
 /// a pid that is gone, or that something else has since taken, does not.
-fn alive(lock: &str) -> bool {
+/// A pid with no process at all is known gone without running `ps`.
+pub(crate) fn alive(lock: &str) -> bool {
     let (pid, start) = lock.split_once(' ').unwrap_or((lock, ""));
     let Ok(pid) = pid.parse::<u32>() else {
         return false;
     };
-    !start.is_empty() && process_start(pid).as_deref() == Some(start)
+    // SAFETY: kill takes plain integers and touches no memory; signal 0
+    // only asks whether the pid exists.
+    let gone = unsafe { kill(pid as i32, 0) } != 0
+        && io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH);
+    !gone && !start.is_empty() && process_start(pid).as_deref() == Some(start)
 }
 
 /// Block until the process `pid` ends, at most `timeout`: `true` once it has

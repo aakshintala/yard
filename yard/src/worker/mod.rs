@@ -187,6 +187,18 @@ impl WorkerConfig {
     }
 }
 
+/// Whether the model job in `dir`, whose `delegate run` ended well, still
+/// runs: its supervisor holds the `delegate` job until that ends, so the job
+/// runs while the supervisor its `lock` names is alive.
+fn holding(dir: &Path) -> bool {
+    let read = |name: &str| fs::read_to_string(dir.join(name)).unwrap_or_default();
+    let kind = read("kind");
+    let model = !kind.trim().is_empty() && kind.trim() != JobKind::Check.to_string();
+    model
+        && read("exit").trim() == "0"
+        && crate::ports::job_runner::live::alive(read("lock").trim())
+}
+
 /// The ticket a job key names: `t-<n>` from `t-<n>-<kind>-...`.
 pub fn key_ticket(key: &str) -> Option<&str> {
     let rest = key.strip_prefix("t-")?;
@@ -580,7 +592,9 @@ impl Worker {
         });
     }
 
-    /// Every job dir under the state root and how it stands.
+    /// Every job dir under the state root and how it stands. A model job's
+    /// `exit` says only how `delegate run` ended: while its supervisor still
+    /// holds the `delegate` job that run started, the job runs.
     fn jobs(&self) -> Vec<JobEntry> {
         let Ok(dirs) = fs::read_dir(&self.config.state) else {
             return Vec::new();
@@ -594,6 +608,7 @@ impl Worker {
                 }
                 let dir = entry.path();
                 let state = match (dir.join("exit").exists(), dir.join("lock").exists()) {
+                    (true, true) if holding(&dir) => JobDirState::Running,
                     (true, _) => JobDirState::Ended,
                     (false, true) => JobDirState::Running,
                     (false, false) => JobDirState::Pending,
