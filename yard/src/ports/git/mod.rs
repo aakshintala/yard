@@ -109,6 +109,16 @@ impl Resolution {
     }
 }
 
+/// Where a ticket's work is saved after every job: `refs/yard/wip/<branch>`.
+pub fn wip_ref(branch: &str) -> String {
+    format!("refs/yard/wip/{branch}")
+}
+
+/// The subject of a commit that saves uncommitted work over the head. A
+/// worktree made from it checks out its parent and lays its files over that
+/// as uncommitted changes.
+pub const WIP_SUBJECT: &str = "yard: uncommitted work at the end of a job";
+
 pub trait Git {
     /// Create the ticket's worktree and branch, or return the ones that exist.
     fn worktree(&self, repo: &str, ticket: TicketId) -> Result<Worktree, PortError>;
@@ -128,6 +138,16 @@ pub trait Git {
 
     /// Push the branch and return the commit that was pushed. Never forces.
     fn push(&self, worktree: &Worktree) -> Result<CommitSha, PortError>;
+
+    /// Save the worktree's work to [`wip_ref`] of its branch on the remote,
+    /// and return the commit pushed: the head when nothing is uncommitted,
+    /// else one commit on top of the head holding the worktree's files,
+    /// untracked ones included and ignored ones left out, written through a
+    /// temporary index. The worktree, its index and the branch do not move,
+    /// and the branch itself is not pushed (`docs/design/parks.md`, section
+    /// 3). The ref is outside `refs/heads/`, so it moves no PR and starts
+    /// no workflow.
+    fn save_wip(&self, worktree: &Worktree) -> Result<CommitSha, PortError>;
 
     /// Merge main into the branch.
     fn merge_main(&self, worktree: &Worktree) -> Result<MergeMain, PortError>;
@@ -195,6 +215,10 @@ pub trait Git {
     /// The paths the ticket's branch changes against main: the files its pull
     /// request's diff holds, whichever commits made them.
     fn changed_paths(&self, worktree: &Worktree) -> Result<Vec<String>, PortError>;
+
+    /// The text of each file under `.github/workflows/` at the worktree's
+    /// head, in path order: what tells why GitHub started no check.
+    fn workflows(&self, worktree: &Worktree) -> Result<Vec<String>, PortError>;
 
     /// Whether the worktree's head holds a commit that main, as the clone
     /// last fetched it (`origin/<main>`), lacks: the branch has something to

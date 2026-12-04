@@ -258,6 +258,100 @@ pub enum JobOutput {
     NoBlock {
         error: String,
     },
+    /// A job that ended with one of the two `STATUS: BLOCKED` forms the
+    /// briefs give: the host or a tool stopped it, or a guard refused a
+    /// command it needs (`docs/design/parks.md`, section 2). It parks.
+    Blocked(Blocked),
+}
+
+/// What stopped a job that says it was blocked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BlockedKind {
+    /// The host or a tool failed, not the change.
+    Environment,
+    /// A permission guard refused a command the job needs.
+    Denied,
+}
+
+impl BlockedKind {
+    /// The park reason it gives.
+    pub fn reason(self) -> &'static str {
+        match self {
+            BlockedKind::Environment => "environment",
+            BlockedKind::Denied => "denied",
+        }
+    }
+}
+
+/// A job's `STATUS: BLOCKED environment: ...` or `STATUS: BLOCKED denied:
+/// ...` line, read. `text` is the line after the kind's word; a `denied`
+/// line also gives the parts it holds of `command`, `cwd` and `refused`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Blocked {
+    pub kind: BlockedKind,
+    pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refused: Option<String>,
+}
+
+/// The marker before a `denied` line's directory.
+const CWD_MARK: &str = " | cwd: ";
+/// The marker before a `denied` line's refusal.
+const REFUSED_MARK: &str = " | refused by: ";
+
+impl Blocked {
+    /// The `blocked` the last `STATUS:` line of `text` gives, when it is
+    /// `STATUS: BLOCKED environment: ...` or `STATUS: BLOCKED denied: ...`.
+    /// Any other last `STATUS:` line, `STATUS: BLOCKED <reason>` included,
+    /// gives none: a failed job, as before. A `denied` line is split on the
+    /// last ` | cwd: ` and the last ` | refused by: `, so a pipe inside the
+    /// command survives; a part the line lacks is left out, and the line
+    /// still parks `denied`.
+    pub fn parse(text: &str) -> Option<Blocked> {
+        let line = text
+            .lines()
+            .map(str::trim)
+            .rfind(|line| line.starts_with("STATUS:"))?;
+        let rest = line
+            .strip_prefix("STATUS:")?
+            .trim_start()
+            .strip_prefix("BLOCKED")?;
+        let rest = rest.trim_start();
+        if let Some(text) = rest.strip_prefix("environment:") {
+            return Some(Blocked {
+                kind: BlockedKind::Environment,
+                text: text.trim().to_string(),
+                command: None,
+                cwd: None,
+                refused: None,
+            });
+        }
+        let text = rest.strip_prefix("denied:")?.trim();
+        let cwd_at = text.rfind(CWD_MARK);
+        let refused_at = text.rfind(REFUSED_MARK);
+        // Each part runs from its marker to the other marker after it, or
+        // to the end.
+        let part = |at: Option<usize>, mark: &str, other: Option<usize>| {
+            at.map(|at| {
+                let end = other.filter(|other| *other > at).unwrap_or(text.len());
+                text[at + mark.len()..end].trim().to_string()
+            })
+        };
+        let first = [cwd_at, refused_at].into_iter().flatten().min();
+        let command = text[..first.unwrap_or(text.len())].trim();
+        Some(Blocked {
+            kind: BlockedKind::Denied,
+            text: text.to_string(),
+            command: (!command.is_empty()).then(|| command.to_string()),
+            cwd: part(cwd_at, CWD_MARK, refused_at).filter(|cwd| !cwd.is_empty()),
+            refused: part(refused_at, REFUSED_MARK, cwd_at).filter(|r| !r.is_empty()),
+        })
+    }
 }
 
 /// How a local check ended, read from its `exit`.
@@ -352,5 +446,56 @@ pub trait JobRunner {
             port: "job_runner",
             message: format!("job {} cannot be resumed", from.0),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Blocked, BlockedKind};
+
+    #[test]
+    fn an_environment_line_gives_its_text() {
+        let text = "Ran the build.\nSTATUS: BLOCKED environment: cargo test killed: signal 9\n";
+        let blocked = Blocked::parse(text).unwrap();
+        assert_eq!(blocked.kind, BlockedKind::Environment);
+        assert_eq!(blocked.text, "cargo test killed: signal 9");
+        assert_eq!(blocked.command, None);
+    }
+
+    #[test]
+    fn a_denied_line_splits_on_the_last_markers_and_keeps_a_pipe_in_the_command() {
+        let text = "STATUS: BLOCKED denied: ps aux | grep yard | cwd: /lanes/t-1 | refused by: Bash(ps:*) is not allowed";
+        let blocked = Blocked::parse(text).unwrap();
+        assert_eq!(blocked.kind, BlockedKind::Denied);
+        assert_eq!(blocked.command.as_deref(), Some("ps aux | grep yard"));
+        assert_eq!(blocked.cwd.as_deref(), Some("/lanes/t-1"));
+        assert_eq!(
+            blocked.refused.as_deref(),
+            Some("Bash(ps:*) is not allowed")
+        );
+    }
+
+    #[test]
+    fn a_denied_line_missing_a_part_still_parks_denied_with_the_parts_it_gave() {
+        let blocked =
+            Blocked::parse("STATUS: BLOCKED denied: rm -rf target | refused by: no").unwrap();
+        assert_eq!(blocked.kind, BlockedKind::Denied);
+        assert_eq!(blocked.text, "rm -rf target | refused by: no");
+        assert_eq!(blocked.command.as_deref(), Some("rm -rf target"));
+        assert_eq!(blocked.cwd, None);
+        assert_eq!(blocked.refused.as_deref(), Some("no"));
+    }
+
+    #[test]
+    fn any_other_blocked_line_or_an_earlier_one_is_no_block() {
+        assert_eq!(
+            Blocked::parse("STATUS: BLOCKED the tests need a database"),
+            None
+        );
+        assert_eq!(Blocked::parse("STATUS: DONE"), None);
+        assert_eq!(
+            Blocked::parse("STATUS: BLOCKED environment: disk full\nSTATUS: DONE"),
+            None
+        );
     }
 }

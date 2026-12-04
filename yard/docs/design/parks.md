@@ -183,6 +183,10 @@ Moving a placed ticket. Today nothing moves one: a lapsed claim never sends a la
 
 UNVERIFIED: that an installation token with `contents` write may push to a ref under `refs/yard/`, and that no workflow starts for it. No ruleset can target such a ref, and a workflow whose `push` trigger filters on `branches` cannot match it; a workflow with a bare `on: push` is the open case. P5 settles both by hand on the scratch repo before the rule is relied on: push a saved ref with the token, list it with `git/matching-refs/yard/wip/`, and find no run for its commit.
 
+Not yet done: the move in the table above. `yard ticket mark` is Identities 12's, so the move and its tests wait for a follow-up ticket blocked by it and by P5. P5 built the saved ref, the record and the new host's start from it.
+
+Not yet done: the by-hand check above. P5's build could not run it, because it needs the agents App's installation token. The code saves to the ref, and a worktree made with no local branch starts from it; until this check passes, neither has run against GitHub.
+
 A ticket that can run only on some hosts is not a park: it carries the `host:<name>` mark from the start, set by whoever files it or by flywheel.
 
 A park that needs code no lane can write, such as a fix to yard itself, becomes a ticket the role files, with the parked ticket blocked on it.

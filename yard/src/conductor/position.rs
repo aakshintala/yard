@@ -237,6 +237,8 @@ impl Facts {
             };
             match event {
                 // A pick comes before every model job, so it would break any run.
+                // A wip save follows every job, so it would break any run too.
+                Event::Other { name, .. } if crate::store::is_wip(name) => {}
                 Event::Parked(_) | Event::JobModelPicked { .. } => {
                     if matches!(event, Event::Parked(_)) {
                         facts.stop_pending = None;
@@ -2379,6 +2381,18 @@ mod tests {
             name: name.to_string(),
             payload: serde_json::json!({"tier": "deep", "by": "surveyor"}),
         }
+    }
+
+    #[test]
+    fn a_wip_save_between_equal_events_does_not_break_the_run() {
+        let pushed = || Event::Pushed { commit: sha("h1") };
+        let saved = || Event::Other {
+            name: "wip.saved".to_string(),
+            payload: serde_json::json!({"commit": "h1", "after_job": 1}),
+        };
+        let mut events = checked_c1();
+        events.extend([pushed(), saved(), pushed(), saved(), pushed()]);
+        assert_eq!(reason(at(&events, None)), Some(ParkReason::NoProgress));
     }
 
     #[test]

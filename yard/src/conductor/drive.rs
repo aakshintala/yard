@@ -24,12 +24,12 @@ use crate::ports::github::{
 };
 use crate::ports::job_runner::live::unusable as no_entry;
 use crate::ports::job_runner::{
-    CheckEnd, CheckFailure, Description, JobHandle, JobKind, JobOutput, JobResult, JobRunner,
-    JobSpec, JobState, MergeConflict, Usage,
+    Blocked, BlockedKind, CheckEnd, CheckFailure, Description, JobHandle, JobKind, JobOutput,
+    JobResult, JobRunner, JobSpec, JobState, MergeConflict, Usage,
 };
 use crate::store::{
     DecisionKind, EventRow, Finding, Held, Job, NewPost, NewTicket, PostKind, ReviewKind, Store,
-    StoreError, Ticket, TicketKind, Verdict,
+    StoreError, Ticket, TicketKind, Verdict, WIP_FAILED, WIP_SAVED,
 };
 use crate::types::{CommitSha, FindingId, JobId, RunId, TicketId, Tier, Timestamp};
 
@@ -285,7 +285,7 @@ impl Conductor<'_> {
                 Position::Wait {
                     step: Step::WaitCi,
                     on: Wait::Pr(PrWait::NoChecks),
-                } => match self.park_ci_missing(ticket.id, facts.pushed.as_ref())? {
+                } => match self.park_ci_missing(ticket.id, &facts)? {
                     Some(report) => {
                         return Ok(Report {
                             outcome: Outcome::Park(report),
@@ -661,21 +661,32 @@ impl Conductor<'_> {
     /// the window, and return the park. The clock is read first; the record is
     /// read and the park written in one transaction under the claim, so an
     /// unpark either is in that read or lands after the park.
+    /// `seen` starts with why no check exists, read from the workflows before
+    /// the transaction, once the window has run out.
     fn park_ci_missing(
         &self,
         ticket: TicketId,
-        pushed: Option<&CommitSha>,
+        facts: &Facts,
     ) -> Result<Option<ParkReport>, ConductorError> {
-        let Some(commit) = pushed else {
+        let Some(commit) = facts.pushed.as_ref() else {
             return Ok(None);
         };
         let now = self.store.now();
+        let window = self.config.ci_start;
+        if ci_missing_report(&self.store.events(ticket)?, now, commit, window).is_none() {
+            return Ok(None);
+        }
+        let workflows = match &facts.worktree {
+            Some(worktree) => self.git.workflows(worktree).map_err(|e| e.to_string()),
+            None => Err("the ticket has no worktree recorded".to_string()),
+        };
+        let cause = ci_missing_cause(commit, workflows);
         let mut parked = None;
         self.store.append_held_if(self.held(ticket), |rows| {
-            let Some(mut report) = ci_missing_report(rows, now, commit, self.config.ci_start)
-            else {
+            let Some(mut report) = ci_missing_report(rows, now, commit, window) else {
                 return Ok(None);
             };
+            report.seen = format!("{cause}; {}", report.seen);
             let (name, payload) = self.parked_row(&mut report)?;
             parked = Some(report);
             Ok(Some((name, payload)))
@@ -707,6 +718,35 @@ impl Conductor<'_> {
             })
         };
         rows.into_iter().map(read).collect()
+    }
+
+    /// Save the worktree to `refs/yard/wip/<branch>` after a job and record
+    /// `wip.saved` or `wip.failed` (parks.md section 3). A failed save fails
+    /// no job: only a lost claim ends the pass.
+    fn save_wip(&self, ticket: TicketId, job: JobId) -> Result<(), ConductorError> {
+        let worktree = Facts::fold(&self.events(ticket)?).worktree;
+        let (name, payload) = match worktree.map(|worktree| self.git.save_wip(&worktree)) {
+            Some(Ok(commit)) => (
+                WIP_SAVED,
+                serde_json::json!({"commit": commit.0, "after_job": job.0}),
+            ),
+            Some(Err(error)) => {
+                let error = error.to_string();
+                (
+                    WIP_FAILED,
+                    serde_json::json!({"error": error, "after_job": job.0}),
+                )
+            }
+            None => {
+                let error = "the ticket has no worktree recorded";
+                (
+                    WIP_FAILED,
+                    serde_json::json!({"error": error, "after_job": job.0}),
+                )
+            }
+        };
+        self.store.append_held(self.held(ticket), name, &payload)?;
+        Ok(())
     }
 
     fn held(&self, ticket: TicketId) -> Held<'_> {
@@ -2527,6 +2567,7 @@ impl Conductor<'_> {
             }
         };
         let result = self.jobs.result(&handle)?;
+        self.save_wip(spec.ticket, job)?;
         // A job `yard job stop` stopped parks, with no retry or check repair,
         // also when it ended well before the stop reached it.
         let stopped = Facts::fold(&self.events(spec.ticket)?).stopped;
@@ -2538,6 +2579,24 @@ impl Conductor<'_> {
                 step,
                 reason: ParkReason::JobFailed,
                 seen: format!("the {kind} job was stopped by {by}"),
+                logs: vec![result.log],
+            }));
+        }
+        // A job that says the host, a tool or a guard stopped it parks for
+        // switchyard: no retry, no fix round and no check.
+        if let JobOutput::Blocked(blocked) = &result.output {
+            let spent = (result.tokens, result.usage);
+            self.store
+                .end_job_with_next_write(spec.ticket, job, state, &result.log, spent);
+            let reason = match blocked.kind {
+                BlockedKind::Environment => ParkReason::Environment,
+                BlockedKind::Denied => ParkReason::Denied,
+            };
+            let seen = blocked_seen(&self.config.host, kind, job, spec, blocked, &result.log);
+            return Err(Halt::Park(ParkReport {
+                step,
+                reason,
+                seen,
                 logs: vec![result.log],
             }));
         }
@@ -2691,6 +2750,118 @@ for; reply with that block and the `STATUS:` line only.";
 
 /// How many bytes of the first job's last message a `no_block` park shows.
 const NO_BLOCK_SEEN: usize = 2000;
+
+/// The `seen` of an `environment` or `denied` park: what the job said, and
+/// what yard knows of it. An `environment` park adds a reading of the host,
+/// taken now: a build killed for memory prints no error of its own.
+fn blocked_seen(
+    host: &str,
+    kind: JobKind,
+    job: JobId,
+    spec: &JobSpec,
+    blocked: &Blocked,
+    log: &str,
+) -> String {
+    let mut seen = match blocked.kind {
+        BlockedKind::Environment => format!(
+            "the {kind} job says the host or a tool stopped it: {}\n",
+            blocked.text
+        ),
+        BlockedKind::Denied => {
+            let part = |part: &Option<String>| part.clone().unwrap_or_else(|| "not given".into());
+            format!(
+                "the {kind} job says a guard refused a command it needs: {}\n\
+                 command: {}\ncwd: {}\nrefused: {}\n",
+                blocked.text,
+                part(&blocked.command),
+                part(&blocked.cwd),
+                part(&blocked.refused),
+            )
+        }
+    };
+    let worktree = spec.worktree.display();
+    seen.push_str(&format!(
+        "host: {host}\njob: {}\nworktree: {worktree}\nlog: {log}",
+        job.0
+    ));
+    if blocked.kind == BlockedKind::Environment {
+        seen.push_str(&format!("\nhost reading: {}", host_reading(&spec.worktree)));
+    }
+    seen
+}
+
+/// Available memory, free swap and free disk on the filesystem of `path`,
+/// read on this host now. A part that cannot be read says so; a `path` not
+/// on this host (a job a worker ran) gives no disk reading.
+fn host_reading(path: &Path) -> String {
+    let run = |program: &str, args: &[&str]| {
+        std::process::Command::new(program)
+            .args(args)
+            .output()
+            .ok()
+            .filter(|out| out.status.success())
+            .map(|out| String::from_utf8_lossy(&out.stdout).into_owned())
+    };
+    let meminfo = std::fs::read_to_string("/proc/meminfo").ok();
+    let field = |name: &str| {
+        meminfo.as_deref().and_then(|info| {
+            info.lines()
+                .find_map(|line| line.strip_prefix(name))
+                .map(|rest| rest.trim().to_string())
+        })
+    };
+    let (memory, swap) = match &meminfo {
+        Some(_) => (field("MemAvailable:"), field("SwapFree:")),
+        // macOS: free plus inactive pages, and the swap line of sysctl.
+        None => {
+            let memory = run("vm_stat", &[]).and_then(|stat| {
+                let pages = |name: &str| -> Option<u64> {
+                    stat.lines()
+                        .find_map(|line| line.strip_prefix(name))
+                        .and_then(|n| n.trim().trim_end_matches('.').parse().ok())
+                };
+                let size: u64 = stat
+                    .split("page size of ")
+                    .nth(1)
+                    .and_then(|rest| rest.split_whitespace().next())
+                    .and_then(|n| n.parse().ok())?;
+                let free = pages("Pages free:")? + pages("Pages inactive:")?;
+                Some(format!("{} MB", free * size / (1024 * 1024)))
+            });
+            let swap = run("sysctl", &["-n", "vm.swapusage"]).and_then(|usage| {
+                usage
+                    .split("free = ")
+                    .nth(1)
+                    .and_then(|rest| rest.split_whitespace().next())
+                    .map(str::to_string)
+            });
+            (memory, swap)
+        }
+    };
+    let disk = match path.exists() {
+        false => Some(format!("not read: {} is not on this host", path.display())),
+        true => path
+            .to_str()
+            .and_then(|path| run("df", &["-Pk", path]))
+            .and_then(|df| {
+                let available = df
+                    .lines()
+                    .nth(1)?
+                    .split_whitespace()
+                    .nth(3)?
+                    .parse::<u64>()
+                    .ok()?;
+                Some(format!("{} MB", available / 1024))
+            }),
+    };
+    let shown = |part: Option<String>| part.unwrap_or_else(|| "unknown".to_string());
+    format!(
+        "available memory {}, free swap {}, free disk {}",
+        shown(memory),
+        shown(swap),
+        shown(disk)
+    )
+}
 
 /// The last `bytes` bytes of `text` at most, starting on a char boundary.
 fn tail(text: &str, bytes: usize) -> &str {
@@ -3008,6 +3179,28 @@ fn unusable(step: Step, kind: JobKind, result: JobResult) -> Halt {
     })
 }
 
+/// Why no check started on `commit` (parks.md section 2): every workflow
+/// filters its trigger by path, so the branch's paths were most likely all
+/// ignored; or one does not, so GitHub should have created a run.
+fn ci_missing_cause(commit: &CommitSha, workflows: Result<Vec<String>, String>) -> String {
+    let filtered = |text: &String| {
+        text.lines().any(|line| {
+            let line = line.trim_start();
+            line.starts_with("paths:") || line.starts_with("paths-ignore:")
+        })
+    };
+    match workflows {
+        Ok(texts) if !texts.is_empty() && texts.iter().all(filtered) => {
+            "every changed path is ignored by the workflows".to_string()
+        }
+        Ok(_) => format!("no workflow run was created for {}", commit.0),
+        Err(error) => format!(
+            "no workflow run was created for {} (the workflows were not read: {error})",
+            commit.0
+        ),
+    }
+}
+
 /// The `ci_missing` park for a PR with no check at `commit`, when the window
 /// since its push, or since the latest unpark if that is later, has run out at
 /// `now`. The window is the store's clock against the record's stamps.
@@ -3233,5 +3426,33 @@ mod tests {
         let text = amendments(&store, id).unwrap();
         assert!(text.contains("Use the new crate."), "{text}");
         assert!(!text.contains("old crate"), "{text}");
+    }
+
+    /// parks.md section 3: `yard note` on a ticket that is not parked goes
+    /// to the caller, on a parked one to the park's taker; a note replaced
+    /// by a second is in the next brief once, as the second.
+    #[test]
+    fn a_note_replaced_by_a_second_appears_once_in_the_next_brief() {
+        use crate::store::testing::{store, ticket};
+        let (store, _) = store();
+        let id = ticket(&store, "one", &[]).id;
+        let first = store
+            .note(id, "surveyor", "Use the old crate.", None)
+            .unwrap();
+        assert_eq!(first.addressee, "surveyor");
+        store
+            .append_event(
+                id,
+                "parked",
+                &serde_json::json!({"reason": "job_failed", "seen": "x"}),
+            )
+            .unwrap();
+        let second = store
+            .note(id, "surveyor", "Use the new crate.", Some(first.id))
+            .unwrap();
+        assert_eq!(second.addressee, "flywheel");
+        let text = amendments(&store, id).unwrap();
+        assert_eq!(text.matches("crate.").count(), 1, "{text}");
+        assert!(text.contains("Use the new crate."), "{text}");
     }
 }

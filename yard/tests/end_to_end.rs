@@ -127,6 +127,8 @@ impl World {
         let names = events.into_iter().map(|event| event.name);
         names
             .filter(|name| name != "placed" && !name.starts_with("ci.queued_"))
+            // A wip save follows every job; `wip_saves` reads them.
+            .filter(|name| !name.starts_with("wip."))
             .collect()
     }
 
@@ -494,6 +496,11 @@ fn no_checks_at_the_pushed_head(world: &World) -> TicketId {
     ticket
 }
 
+/// The `ci_missing` park's `seen` when the repo has no workflow that filters
+/// by path, 16 minutes after the push of `c1`.
+const NO_RUN_IN_16: &str =
+    "no workflow run was created for c1; no check started on c1 in 16 minutes";
+
 fn no_checks_wait() -> Outcome {
     Outcome::Wait {
         step: Step::WaitCi,
@@ -519,10 +526,41 @@ fn a_pr_with_no_check_parks_as_ci_missing_once_the_window_has_run_out() {
     };
     assert_eq!(report.step, Step::WaitCi);
     assert_eq!(report.reason, ParkReason::CiMissing);
-    assert_eq!(report.seen, "no check started on c1 in 16 minutes");
+    assert_eq!(report.seen, NO_RUN_IN_16);
     let last = world.store.events(ticket).unwrap().pop().unwrap();
     assert_eq!(last.name, "parked");
     assert_eq!(last.payload["reason"], "ci_missing");
+}
+
+/// parks.md section 2: when every workflow filters its trigger by path, the
+/// `ci_missing` park says the changed paths were ignored; when one does not,
+/// it says no run was created.
+#[test]
+fn a_ci_missing_park_says_whether_the_workflows_ignored_every_changed_path() {
+    let filtered = "on:\n  pull_request:\n    paths-ignore:\n      - 'docs/**'\n";
+    let bare = "on: push\n";
+    let cases = [
+        (
+            vec![filtered, filtered],
+            "every changed path is ignored by the workflows",
+        ),
+        (vec![filtered, bare], "no workflow run was created for c1"),
+    ];
+    for (workflows, cause) in cases {
+        let world = World::new();
+        let ticket = no_checks_at_the_pushed_head(&world);
+        world.git.set_workflows(&workflows);
+        world.clock.advance(CI_START + Duration::from_secs(90));
+        let Outcome::Park(report) = world.run(ticket).outcome else {
+            panic!("expected a park");
+        };
+        assert_eq!(report.reason, ParkReason::CiMissing);
+        assert!(
+            report.seen.starts_with(&format!("{cause}; ")),
+            "{}",
+            report.seen
+        );
+    }
 }
 
 #[test]
@@ -594,7 +632,7 @@ fn an_unpark_gives_ci_the_full_window_again() {
         panic!("expected a park");
     };
     assert_eq!(report.reason, ParkReason::CiMissing);
-    assert_eq!(report.seen, "no check started on c1 in 16 minutes");
+    assert_eq!(report.seen, NO_RUN_IN_16);
 }
 
 #[test]
@@ -621,7 +659,7 @@ fn an_unpark_that_lands_between_the_window_check_and_the_park_gives_ci_the_windo
     let Outcome::Park(report) = world.run(ticket).outcome else {
         panic!("expected a park");
     };
-    assert_eq!(report.seen, "no check started on c1 in 16 minutes");
+    assert_eq!(report.seen, NO_RUN_IN_16);
 }
 
 #[test]
@@ -6157,6 +6195,13 @@ fn a_build_whose_done_event_was_lost_after_its_commit_is_recorded_with_that_comm
 
     lose_claim_after(&world, ticket, JobKind::Build);
     assert!(!world.record(ticket).contains(&"build.done".to_string()));
+    // The lost pass stops at its first write after the job, the wip save's
+    // event, so the build's commit is made here, as a pass that lost the
+    // claim later, between its commit and its done event, would have.
+    world
+        .git
+        .commit(&world.worktree(ticket), "t-1: work")
+        .unwrap();
     // The commit is in the worktree: the next build job has nothing to add.
     world.git.leave_unchanged();
     world.run(ticket);
@@ -7900,4 +7945,130 @@ fn a_conflict_against_the_same_main_after_an_unpark_gets_a_new_repair_job() {
     assert!(!matches!(report.outcome, Outcome::Park(_)), "{report:?}");
     assert_eq!(jobs_of(&world, JobKind::Fix).len(), 2);
     assert_eq!(times(&world, ticket, "merge.repaired"), 1);
+}
+
+/// parks.md section 2: a job that ends `STATUS: BLOCKED environment:` or
+/// `denied:` parks with that reason for switchyard, with what it said in
+/// `seen`, and no fix, check or second job starts.
+#[test]
+fn a_blocked_job_of_each_kind_parks_to_switchyard_and_starts_no_fix() {
+    use yard::ports::job_runner::{Blocked, BlockedKind};
+    let cases = [
+        (
+            Blocked {
+                kind: BlockedKind::Environment,
+                text: "cargo test killed: signal 9".to_string(),
+                command: None,
+                cwd: None,
+                refused: None,
+            },
+            ParkReason::Environment,
+            "environment",
+            vec![
+                "cargo test killed: signal 9",
+                "host reading: available memory",
+                "log: ",
+            ],
+        ),
+        (
+            Blocked {
+                kind: BlockedKind::Denied,
+                text: "git push | cwd: /lane | refused by: no pushes".to_string(),
+                command: Some("git push".to_string()),
+                cwd: Some("/lane".to_string()),
+                refused: Some("no pushes".to_string()),
+            },
+            ParkReason::Denied,
+            "denied",
+            vec![
+                "command: git push",
+                "cwd: /lane",
+                "refused: no pushes",
+                "log: ",
+            ],
+        ),
+    ];
+    for (blocked, reason, name, wanted) in cases {
+        let world = World::new();
+        let ticket = world.ticket(TicketKind::Task, &[]);
+        world.jobs.script(
+            JobKind::Build,
+            JobState::Failed,
+            JobOutput::Blocked(blocked),
+        );
+        let Outcome::Park(report) = world.run(ticket).outcome else {
+            panic!("expected a park");
+        };
+        assert_eq!((report.step, report.reason), (Step::Build, reason));
+        for part in wanted {
+            assert!(report.seen.contains(part), "{part} not in {}", report.seen);
+        }
+        let parked = world
+            .store
+            .events(ticket)
+            .unwrap()
+            .into_iter()
+            .rfind(|row| row.name == "parked")
+            .unwrap();
+        assert_eq!(parked.payload["reason"], name);
+        assert_eq!(parked.payload["for"], "switchyard");
+        // The build was the last job: no retry, no check, no fix.
+        let kinds = world.job_kinds();
+        assert_eq!(kinds.last(), Some(&JobKind::Build), "{kinds:?}");
+        assert_eq!(
+            kinds.iter().filter(|kind| **kind == JobKind::Build).count(),
+            1
+        );
+        assert!(!kinds.contains(&JobKind::Fix) && !kinds.contains(&JobKind::Check));
+    }
+}
+
+/// parks.md section 3: after every job the worktree is saved to the wip ref
+/// and the save is recorded; the branch itself is pushed only at the push
+/// step.
+#[test]
+fn every_job_is_followed_by_a_wip_save_and_the_branch_is_pushed_once() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+
+    assert_eq!(world.run(ticket), done());
+
+    let events = world.store.events(ticket).unwrap();
+    let saves: Vec<_> = events.iter().filter(|e| e.name == "wip.saved").collect();
+    let jobs = world.job_kinds().len();
+    assert_eq!(saves.len(), jobs);
+    assert_eq!(world.git.wip_saves().len(), jobs);
+    let after: Vec<_> = saves
+        .iter()
+        .map(|e| e.payload["after_job"].as_i64())
+        .collect();
+    assert_eq!(after, (1..=jobs as i64).map(Some).collect::<Vec<_>>());
+    assert!(saves.iter().all(|e| e.payload["commit"].is_string()));
+    assert_eq!(world.git.pushed(), [sha("c1")]);
+}
+
+/// A save that fails is recorded as `wip.failed` with its error and fails
+/// no job: the ticket goes on as it would have.
+#[test]
+fn a_failed_wip_save_is_recorded_and_the_ticket_goes_on() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    world.git.fail_next_save();
+
+    assert_eq!(world.run(ticket), done());
+
+    let events = world.store.events(ticket).unwrap();
+    let names: Vec<_> = events.iter().map(|e| e.name.as_str()).collect();
+    let failed = names.iter().position(|name| *name == "wip.failed").unwrap();
+    assert_eq!(names[failed + 1], "questions.done");
+    let payload = &events[failed].payload;
+    assert_eq!(payload["after_job"], 1);
+    assert!(
+        payload["error"].as_str().unwrap().contains("workflow"),
+        "{payload}"
+    );
+    assert_eq!(
+        names.iter().filter(|name| **name == "wip.failed").count(),
+        1
+    );
 }

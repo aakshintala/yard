@@ -124,6 +124,24 @@ pub enum Command {
         #[arg(long)]
         note_file: Option<PathBuf>,
     },
+    /// Leave guidance for a ticket's next job: a `ticket` decision, which
+    /// every later brief on the ticket carries. It goes to the park's taker
+    /// when the ticket is parked, and otherwise to the caller, so nobody is
+    /// woken. Prints the post's id.
+    Note {
+        #[arg(value_parser = parse_ticket)]
+        ticket: TicketId,
+        /// The guidance.
+        #[arg(long, value_parser = parse_text)]
+        text: String,
+        /// An earlier note this one withdraws, `P-<n>`: later briefs leave it out.
+        #[arg(long, value_parser = lessons::parse_post)]
+        replaces: Option<i64>,
+        /// The role leaving it. Checked against the caller's token: it must be the caller's own name.
+        /// Default: the caller.
+        #[arg(long)]
+        by: Option<String>,
+    },
     /// Hand a parked ticket to another taker.
     Park {
         #[command(subcommand)]
@@ -779,6 +797,14 @@ pub enum ParkCommand {
         #[arg(long)]
         by: Option<String>,
     },
+}
+
+/// A note's text: refused when blank.
+fn parse_text(text: &str) -> Result<String, String> {
+    match text.trim().is_empty() {
+        true => Err("the text is blank".to_string()),
+        false => Ok(text.to_string()),
+    }
 }
 
 /// A resolution note: refused when blank.
@@ -1581,6 +1607,16 @@ pub fn execute_store_guarded(
             *timeout,
             &mut || false,
         ),
+        Command::Note {
+            ticket,
+            text,
+            replaces,
+            by,
+        } => {
+            let post = store.note(*ticket, named(by)?, text, *replaces)?;
+            let text = post.id.to_string();
+            Output::new(post, text)
+        }
         Command::Park {
             command:
                 ParkCommand::Move {
@@ -1911,6 +1947,7 @@ pub fn by_of(command: &mut Command) -> Option<&mut Option<String>> {
         | Command::Park {
             command: ParkCommand::Move { by, .. },
         }
+        | Command::Note { by, .. }
         | Command::Work {
             command: WorkCommand::Open { by, .. },
         }
@@ -4660,9 +4697,12 @@ esac
                 "placed",
                 "claim.done",
                 "job.model_picked",
+                "wip.saved",
                 "questions.done",
                 "job.model_picked",
+                "wip.saved",
                 "build.done",
+                "wip.saved",
                 "check.done",
                 "push.done",
                 "open_pr.done"
@@ -4670,9 +4710,9 @@ esac
         );
         assert_eq!(events[2]["payload"]["model"], "model-a");
         assert_eq!(events[2]["payload"]["provider"], "model:model-a");
-        assert_eq!(events[4]["payload"]["model"], "model-a");
-        assert_eq!(events[8]["payload"]["pr"], 1);
-        let pushed = events[7]["payload"]["commit"].as_str().unwrap();
+        assert_eq!(events[5]["payload"]["model"], "model-a");
+        assert_eq!(events[11]["payload"]["pr"], 1);
+        let pushed = events[10]["payload"]["commit"].as_str().unwrap();
         let remote = std::process::Command::new("git")
             .args([
                 "-C",
@@ -4683,6 +4723,14 @@ esac
             .output()
             .unwrap();
         assert_eq!(String::from_utf8_lossy(&remote.stdout).trim(), pushed);
+        // The check job's save is on the remote at the wip ref.
+        let saved = events[8]["payload"]["commit"].as_str().unwrap();
+        let wip = std::process::Command::new("git")
+            .args(["-C", dir.join("remote.git").to_str().unwrap()])
+            .args(["rev-parse", "refs/yard/wip/yard/t-1"])
+            .output()
+            .unwrap();
+        assert_eq!(String::from_utf8_lossy(&wip.stdout).trim(), saved);
         assert!(
             stub.lines()
                 .contains(&"POST /repos/example/widgets/pulls".to_string())

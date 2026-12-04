@@ -271,3 +271,10 @@ worker_token_days = 30
 [waits]
 alert_after_minutes = 30
 ci_minutes = 60
+
+# When a park nobody acts on reaches the owner (docs/design/parks.md,
+# section 4). While the park's taker has no running activation and no
+# `yard wait --for <taker>` open (or returned in the last 60 seconds), the
+# owner hears after absent_minutes. At least 1.
+[parks]
+absent_minutes = 30

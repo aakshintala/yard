@@ -49,8 +49,8 @@ use serde_json::Value;
 
 use super::supervise::{self, LOCKED, STOPPED, TIMED_OUT};
 use super::{
-    CheckEnd, CheckFailure, Description, JobHandle, JobKind, JobModel, JobOutput, JobResult,
-    JobRunner, JobSpec, JobState, Pick, Usage,
+    Blocked, CheckEnd, CheckFailure, Description, JobHandle, JobKind, JobModel, JobOutput,
+    JobResult, JobRunner, JobSpec, JobState, Pick, Usage,
 };
 use crate::ports::PortError;
 use crate::ports::git::live::LiveGit;
@@ -1905,9 +1905,13 @@ impl JobRunner for LiveJobRunner {
             JobState::Succeeded if timed_out.is_none() => record
                 .and_then(text)
                 .and_then(|t| parse_output(kind, t, &sent)),
-            JobState::Failed if timed_out.is_none() => {
-                no_block(kind, record, &sent).map(|error| JobOutput::NoBlock { error })
-            }
+            JobState::Failed if timed_out.is_none() => record
+                .and_then(text)
+                .and_then(Blocked::parse)
+                .map(JobOutput::Blocked)
+                .or_else(|| {
+                    no_block(kind, record, &sent).map(|error| JobOutput::NoBlock { error })
+                }),
             _ => None,
         };
         Ok(JobResult {

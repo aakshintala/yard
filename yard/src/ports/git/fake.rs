@@ -17,6 +17,10 @@ pub struct FakeGit {
     /// Each commit's parent. `BASE` has none.
     parents: RefCell<HashMap<CommitSha, CommitSha>>,
     pushed: RefCell<Vec<CommitSha>>,
+    /// Every commit saved to the wip ref, oldest first.
+    saved: RefCell<Vec<CommitSha>>,
+    /// The next `save_wip` fails, as a push the remote refuses.
+    fail_save: Cell<bool>,
     merge_main: RefCell<MergeMain>,
     /// Each merge of main, with the commit it merged onto.
     main_merges: RefCell<HashMap<CommitSha, CommitSha>>,
@@ -35,6 +39,7 @@ pub struct FakeGit {
     deleted: RefCell<Vec<String>>,
     unchanged: Cell<u32>,
     changed_paths: RefCell<Vec<String>>,
+    workflows: RefCell<Vec<String>>,
     /// Calls to `is_ancestor` left before the head moves, and where to.
     moves_on_ancestor: RefCell<Option<(u32, CommitSha)>>,
     /// A conflicted merge left in progress: the head, main and the paths.
@@ -87,6 +92,8 @@ impl FakeGit {
             head: RefCell::new(None),
             parents: RefCell::new(HashMap::new()),
             pushed: RefCell::new(Vec::new()),
+            saved: RefCell::new(Vec::new()),
+            fail_save: Cell::new(false),
             merge_main: RefCell::new(MergeMain::UpToDate),
             main_merges: RefCell::new(HashMap::new()),
             removed: RefCell::new(Vec::new()),
@@ -99,6 +106,7 @@ impl FakeGit {
             deleted: RefCell::new(Vec::new()),
             unchanged: Cell::new(0),
             changed_paths: RefCell::new(Vec::new()),
+            workflows: RefCell::new(Vec::new()),
             moves_on_ancestor: RefCell::new(None),
             merging: RefCell::new(None),
             repair: Cell::new(FakeRepair::Merged),
@@ -111,6 +119,16 @@ impl FakeGit {
                 "3 files changed, 40 insertions(+), 2 deletions(-)".to_string(),
             ),
         }
+    }
+
+    /// Every commit `save_wip` pushed to the wip ref, oldest first.
+    pub fn wip_saves(&self) -> Vec<CommitSha> {
+        self.saved.borrow().clone()
+    }
+
+    /// Make the next `save_wip` fail.
+    pub fn fail_next_save(&self) {
+        self.fail_save.set(true);
     }
 
     /// Every remote branch deleted so far, oldest first.
@@ -128,6 +146,11 @@ impl FakeGit {
     /// to commit; the call after them says it has.
     pub fn leave_unchanged_for(&self, times: u32) {
         self.unchanged.set(times);
+    }
+
+    /// What `workflows` returns from now on: the text of each workflow file.
+    pub fn set_workflows(&self, texts: &[&str]) {
+        *self.workflows.borrow_mut() = texts.iter().map(|text| text.to_string()).collect();
     }
 
     /// What `changed_paths` returns from now on: the files the branch changes
@@ -388,6 +411,10 @@ impl Git for FakeGit {
         Ok(self.changed_paths.borrow().clone())
     }
 
+    fn workflows(&self, _worktree: &Worktree) -> Result<Vec<String>, PortError> {
+        Ok(self.workflows.borrow().clone())
+    }
+
     fn changed(&self, _worktree: &Worktree) -> Result<bool, PortError> {
         Ok(self.changed_now())
     }
@@ -414,6 +441,20 @@ impl Git for FakeGit {
             port: "git",
             message: "the branch has no commit".to_string(),
         })
+    }
+
+    /// The head, or the base before the first commit: a fake has no
+    /// uncommitted files to save over it. The branch is not pushed.
+    fn save_wip(&self, _worktree: &Worktree) -> Result<CommitSha, PortError> {
+        if self.fail_save.replace(false) {
+            return Err(PortError::Failed {
+                port: "git",
+                message: "refusing to allow a GitHub App to create or update workflow".into(),
+            });
+        }
+        let head = self.branch_head();
+        self.saved.borrow_mut().push(head.clone());
+        Ok(head)
     }
 
     fn push(&self, _worktree: &Worktree) -> Result<CommitSha, PortError> {

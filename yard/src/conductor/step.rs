@@ -121,6 +121,11 @@ pub enum ParkReason {
     /// The owner pressed Stop on the console: the ticket's job was
     /// cancelled and a role decides what follows.
     Stopped,
+    /// The job said the host or a tool stopped it, not the change
+    /// (`docs/design/parks.md`, section 2). No fix round, no check.
+    Environment,
+    /// The job said a permission guard refused a command it needs.
+    Denied,
 }
 
 /// The short report the conductor writes when it stops a ticket: the step,

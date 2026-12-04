@@ -20,3 +20,6 @@ CHECK:
 `CHECK:` lines are each a command with the result to expect, or a thing to look at with what it should show. "Run the tests" is not one.
 
 End with one line: `STATUS: DONE` when the change is in place and its tests pass, `STATUS: BLOCKED` with the reason when it is not.
+
+If the host or a tool stopped you and the change is not the cause (a command killed for memory, a full disk, a service that is down, a missing program), end with `STATUS: BLOCKED environment: <what failed, with the command and its last error line>`.
+If a permission guard refused a command you need, do not try another way to run it. End with `STATUS: BLOCKED denied: <the exact command> | cwd: <the directory it ran in> | refused by: <the refusal line, word for word>`.

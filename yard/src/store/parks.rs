@@ -17,11 +17,30 @@ use crate::types::{TicketId, Timestamp};
 /// The event a role appends to hand a park to another taker.
 pub const PARK_MOVED: &str = "park.moved";
 
+/// The events the conductor appends after each job's wip save
+/// (parks.md section 3): `{commit, after_job}` or `{error, after_job}`.
+pub const WIP_SAVED: &str = "wip.saved";
+pub const WIP_FAILED: &str = "wip.failed";
+
+/// Whether `name` is a wip save's event.
+pub fn is_wip(name: &str) -> bool {
+    name == WIP_SAVED || name == WIP_FAILED
+}
+
 /// The last line of a topic the migration opened for a park that was there
 /// before parks had takers.
 const BACKFILLED: &str = "parked before parks had takers";
 /// The same line once the taker has been set from the config.
 const ROUTED: &str = "parked before parks had takers; taker set from the config";
+
+/// How often parks with `reason` were moved from `from` to `to`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParkMoves {
+    pub reason: String,
+    pub from: String,
+    pub to: String,
+    pub moves: u32,
+}
 
 /// The index of `events`' last stop when nothing released it since.
 fn open_stop(events: &[EventRow]) -> Option<usize> {
@@ -35,10 +54,11 @@ fn open_stop(events: &[EventRow]) -> Option<usize> {
 }
 
 /// Whether a record only annotates what the ticket last did: a move changes
-/// who takes a park, and a retraction (`decision.retracted`) withdraws an
-/// owner answer; neither is the ticket doing anything.
+/// who takes a park, a retraction (`decision.retracted`) withdraws an owner
+/// answer, and a wip save records where a job's work is kept; none is the
+/// ticket doing anything.
 pub fn is_annotation(name: &str) -> bool {
-    name == PARK_MOVED || name == super::DECISION_RETRACTED
+    [PARK_MOVED, super::DECISION_RETRACTED, WIP_SAVED, WIP_FAILED].contains(&name)
 }
 
 /// The last record of a ticket that is not `park.moved` or
@@ -238,6 +258,39 @@ impl Store {
             .optional()?)
     }
 
+    /// `yard note`: guidance for the ticket's next job, as a `ticket`
+    /// decision post by `by`, so every later brief on the ticket carries it.
+    /// It goes to the park's taker while the ticket is parked, and
+    /// otherwise to `by` itself, so nobody is woken. `replaces` withdraws an
+    /// earlier note, which later briefs then leave out.
+    pub fn note(
+        &self,
+        ticket: TicketId,
+        by: &str,
+        text: &str,
+        replaces: Option<i64>,
+    ) -> Result<Post, StoreError> {
+        self.ticket(ticket)?;
+        let to = match self.open_park(ticket)? {
+            Some(park) => park.addressee,
+            None => by.to_string(),
+        };
+        let new = super::NewPost {
+            sender: by.to_string(),
+            addressee: Some(to),
+            kind: super::PostKind::Decision,
+            ticket: Some(ticket),
+            reply_to: None,
+            body: text.to_string(),
+        };
+        let reach = super::NewReach {
+            replaces,
+            ..super::NewReach::default()
+        };
+        let headline = format!("A note for the next job on {ticket}");
+        self.new_post_with(&new, &[], &[], Some(&headline), (None, None), Some(&reach))
+    }
+
     /// Close the ticket's open park topic, if it has one, with `text`.
     pub(super) fn close_park(&self, ticket: TicketId, text: &str) -> Result<(), StoreError> {
         if let Some(root) = self.open_park(ticket)? {
@@ -426,6 +479,50 @@ impl Store {
             "\nends with: yard unpark {id}, yard answer {id}, yard settle {id}, yard ticket close {id}"
         );
         Ok(body)
+    }
+
+    /// `park_moves[]` of `GET /api/rounds` (parks.md section 5): the
+    /// `park.moved` records since `since`, counted per reason of the park
+    /// they moved and per pair of roles, most moves first.
+    pub fn park_moves(&self, since: Timestamp) -> Result<Vec<ParkMoves>, StoreError> {
+        let mut statement = self
+            .conn
+            .prepare("SELECT DISTINCT ticket_id FROM events WHERE name = ?1 AND at >= ?2")?;
+        let tickets: Vec<i64> = statement
+            .query_map(rusqlite::params![PARK_MOVED, since.0], |row| row.get(0))?
+            .collect::<Result<_, _>>()?;
+        let mut counts: Vec<ParkMoves> = Vec::new();
+        for ticket in tickets {
+            let mut reason = String::new();
+            for event in self.events(TicketId(ticket))? {
+                if let Some(stopped) = stop_reason(&event.name, &event.payload) {
+                    reason = stopped;
+                }
+                if event.name != PARK_MOVED || event.at < since {
+                    continue;
+                }
+                let role = |key: &str| event.payload[key].as_str().unwrap_or_default().to_string();
+                let (from, to) = (role("from"), role("to"));
+                let same = |seen: &&mut ParkMoves| {
+                    (&seen.reason, &seen.from, &seen.to) == (&reason, &from, &to)
+                };
+                match counts.iter_mut().find(same) {
+                    Some(seen) => seen.moves += 1,
+                    None => counts.push(ParkMoves {
+                        reason: reason.clone(),
+                        from,
+                        to,
+                        moves: 1,
+                    }),
+                }
+            }
+        }
+        counts.sort_by(|a, b| {
+            b.moves
+                .cmp(&a.moves)
+                .then_with(|| (&a.reason, &a.from, &a.to).cmp(&(&b.reason, &b.from, &b.to)))
+        });
+        Ok(counts)
     }
 
     /// `yard park move`: hand the park of a parked ticket to `to`, a role or
@@ -926,6 +1023,43 @@ mod tests {
             .append_event(id, "unparked", &json!({"by": "flywheel"}))
             .unwrap();
         assert!(store.topic(root.id).unwrap().owes.is_none());
+    }
+
+    #[test]
+    fn park_moves_are_counted_per_reason_and_pair_of_roles_in_the_window() {
+        let (store, clock) = store();
+        let id = ticket(&store, "one", &[]).id;
+        park(&store, id, "questions", "q");
+        let mv = |to: &str| {
+            store
+                .move_park(id, to, "surveyor", "yours", || Ok(()))
+                .unwrap()
+        };
+        mv("flywheel");
+        clock.advance(std::time::Duration::from_secs(600));
+        let since = store.now();
+        mv("switchyard");
+        for name in ["two", "three"] {
+            let other = ticket(&store, name, &[]).id;
+            park(&store, other, "ci_missing", "c");
+            store
+                .move_park(other, "surveyor", "switchyard", "a filter", || Ok(()))
+                .unwrap();
+        }
+        let moves = |reason: &str, from: &str, to: &str, moves| ParkMoves {
+            reason: reason.to_string(),
+            from: from.to_string(),
+            to: to.to_string(),
+            moves,
+        };
+        assert_eq!(
+            store.park_moves(since).unwrap(),
+            [
+                moves("ci_missing", "switchyard", "surveyor", 2),
+                moves("questions", "flywheel", "switchyard", 1),
+            ]
+        );
+        assert_eq!(store.park_moves(Timestamp(0)).unwrap().len(), 3);
     }
 
     #[test]

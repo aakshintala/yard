@@ -868,7 +868,8 @@ fn question_prompt(kind: TicketKind) -> String {
 }
 
 /// A merge repair is a rare job with one narrow instruction: its brief
-/// stays under 120 words around the ticket and names every placeholder.
+/// stays under 120 words around the ticket and names every placeholder. The
+/// two `STATUS: BLOCKED` lines every status brief carries are not counted.
 #[test]
 fn the_merge_brief_is_short_and_names_main_and_the_files() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs/merge.md");
@@ -877,7 +878,12 @@ fn the_merge_brief_is_short_and_names_main_and_the_files() {
         assert!(brief.contains(placeholder), "{placeholder}");
     }
     assert!(brief.contains("Do not delegate further."));
-    let words = brief.replace("{{brief}}", "").split_whitespace().count();
+    let own: String = brief
+        .lines()
+        .filter(|line| !line.contains("STATUS: BLOCKED "))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let words = own.replace("{{brief}}", "").split_whitespace().count();
     assert!(words < 120, "{words} words");
 }
 
@@ -3080,4 +3086,58 @@ fn the_fix_and_verify_briefs_treat_a_spec_gap_finding_as_undecided() {
             "{name}"
         );
     }
+}
+
+/// parks.md section 2: each of the five status briefs carries both
+/// `STATUS: BLOCKED` forms word for word.
+#[test]
+fn the_five_status_briefs_carry_both_blocked_forms() {
+    let environment = "end with `STATUS: BLOCKED environment: <what failed, with the command and its last error line>`.";
+    let denied = "End with `STATUS: BLOCKED denied: <the exact command> | cwd: <the directory it ran in> | refused by: <the refusal line, word for word>`.";
+    for name in ["build", "fix", "merge", "check-repair", "diagnose"] {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("briefs/{name}.md"));
+        let brief = fs::read_to_string(path).unwrap();
+        assert!(brief.contains(environment), "{name}");
+        assert!(brief.contains(denied), "{name}");
+    }
+}
+
+/// A failed job whose last line is a `STATUS: BLOCKED denied:` form gives a
+/// `blocked` output; a plain `STATUS: BLOCKED` gives none, as before.
+#[test]
+fn a_blocked_form_gives_a_blocked_output_and_a_plain_blocked_line_none() {
+    let setup = Setup::new("blocked-form");
+    let runner = setup.runner();
+    setup.record("BLOCKED", "");
+    // The model's own last line, as it wrote it.
+    let text =
+        "Tried to push.\nSTATUS: BLOCKED denied: git push | cwd: /lane | refused by: no pushes";
+    let record = serde_json::json!({
+        "status": "BLOCKED",
+        "result": {"status": "BLOCKED", "text": text},
+    });
+    fs::write(setup.bin("record.json"), record.to_string()).unwrap();
+    let job = runner
+        .start("t-3-build-1-1", &setup.spec(JobKind::Build))
+        .unwrap();
+    assert_eq!(
+        runner.wait_for(&job, MINUTE).unwrap(),
+        Some(JobState::Failed)
+    );
+    let JobOutput::Blocked(blocked) = runner.result(&job).unwrap().output else {
+        panic!("expected a blocked output");
+    };
+    assert_eq!(blocked.command.as_deref(), Some("git push"));
+
+    let setup = Setup::new("blocked-plain");
+    let runner = setup.runner();
+    setup.record("BLOCKED", "The tests need a database.");
+    let job = runner
+        .start("t-3-build-1-1", &setup.spec(JobKind::Build))
+        .unwrap();
+    assert_eq!(
+        runner.wait_for(&job, MINUTE).unwrap(),
+        Some(JobState::Failed)
+    );
+    assert_eq!(runner.result(&job).unwrap().output, JobOutput::None);
 }

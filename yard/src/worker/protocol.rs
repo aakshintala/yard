@@ -100,6 +100,9 @@ pub enum GitCall {
     Push {
         worktree: Worktree,
     },
+    SaveWip {
+        worktree: Worktree,
+    },
     MergeMain {
         worktree: Worktree,
     },
@@ -139,6 +142,9 @@ pub enum GitCall {
     ChangedPaths {
         worktree: Worktree,
     },
+    Workflows {
+        worktree: Worktree,
+    },
     DiffStat {
         worktree: Worktree,
     },
@@ -166,6 +172,7 @@ impl GitCall {
             | GitCall::Commit { worktree, .. }
             | GitCall::CurrentHead { worktree }
             | GitCall::Push { worktree }
+            | GitCall::SaveWip { worktree }
             | GitCall::MergeMain { worktree }
             | GitCall::AbortMerge { worktree }
             | GitCall::Reset { worktree, .. }
@@ -176,6 +183,7 @@ impl GitCall {
             | GitCall::MergeTree { worktree, .. }
             | GitCall::Resolution { worktree, .. }
             | GitCall::ChangedPaths { worktree }
+            | GitCall::Workflows { worktree }
             | GitCall::DiffStat { worktree }
             | GitCall::AheadOfMain { worktree }
             | GitCall::IsAncestor { worktree, .. } => Some(worktree),
