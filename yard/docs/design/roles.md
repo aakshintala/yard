@@ -413,7 +413,8 @@ An `unsettled`, `timeout` or `failed` activation is started once more, fresh, wi
 An activation starts with no file read, and a ruling can need the PR's diff, two copies of a document and a test run at the base. It hands that work to jobs of its own: readers and workers started with `delegate run`, or subagents of its own harness.
 
 - A job an activation starts does not delegate further. Its brief says so, as a sub-orchestrator's lane brief does today.
-- It runs with the activation's `YARD_ACTIVATION` in its environment and no `YARD_TOKEN`: it reads and computes, and the activation makes every write to the store itself.
+- It reads and computes, and the activation makes every write to the store itself. The job runs with the activation's `YARD_ACTIVATION` and with `YARD_DELEGATED=1`, and without `YARD_TOKEN`. With `YARD_DELEGATED` set, the `yard` CLI refuses every write before it looks for a token, so it does not fall back to the role user's token file (identities.md section 2); reads still work.
+- This stops a mistaken write, not a hostile job. A delegated job runs as the role's user and could unset the variable; it is trusted as far as the activation that wrote its brief, and a write it made would be recorded under the role's name.
 - When the activation ends, `yardd` stops any of its jobs still running. Their time is inside `activation_max_minutes`.
 - Their tokens count against the role's `max_tokens_per_day`. `activations` gains `delegated_jobs` (a count) and `delegated_tokens`, filled at the end from the `delegate` job records that carry the activation's id. A harness subagent's tokens are already in the activation's own usage.
 
@@ -466,7 +467,7 @@ Commands:
 | `yard activation show <id>` | One row and its log path |
 | `yard activation brief --role <r> --subject <kind>:<id>` | Prints the brief it would send, starting nothing and recording nothing |
 | `yard activation start --role <r> --subject <kind>:<id>` | Starts one by hand (admin or owner) |
-| `yard activation stop <id>` | Cancels its job; end reason `timeout` |
+| `yard activation stop <id>` | Cancels its job; end reason `stopped`, which starts no restart and no alert (section 3) |
 | `yard activation cost [--role <r>] [--days <n>]` | The per-day table of section 6 |
 | `yard read --decisions --ticket <id>` | Every live decision on the ticket, with every owner answer on it (a console answer, or one recorded in session, shown as "owner, in session, recorded by <role>" at the time the owner said it) marked `holds` or `replaced`, newest first, then every live decision on the tickets joined to it by a blocker edge, newest first, one line each: the list a brief's "decisions left out" line names, so the count that line gives can be read back whole |
 | `yard read --decisions --repo <owner/name>` | Every live `repo` decision of the repo, newest first, one line each: the list a brief's "repo decisions left out" line names |
@@ -570,7 +571,7 @@ Brief layout and budgets. Each part is cut to its budget when rendered, whatever
 | 7 | Decisions | 6,000 (`decisions_max_bytes`) | 1,500 | No | The 10 newest same-ticket `ticket` decisions, then the 5 newest on tickets joined to it by a blocker edge, then live `repo` decisions of the subject's repo newest first (section 3, part 7), each `repo` entry with its document and document ticket. A replaced decision is left out, and so is a team decision no second role has ratified: it is a proposal, not yet a ruling, and cannot displace one that is. Each entry cut at 400 bytes. Whole entries to the budget, then "<n> decisions left out; `yard read --decisions --ticket <id>`" once for each ticket with any left out, the subject first, with that ticket's count, and, when those lines do not all fit, as many as fit then "<n> decisions left out on <k> more tickets; `yard read --decisions --ticket <subject>`", never cut; then "<n> repo decisions left out; `yard read --decisions --repo <r>`" when its count is not zero. The ticket counts sum to every live decision that qualified for the same-ticket and joined groups and is not shown, and the repo count to every live `repo` decision not shown, whether a cap or the budget cut it |
 | 8 | The factory now | 4,000 (`factory_max_bytes`) | 1,000 | No | In the order of section 3, part 8. Whole lines to the budget, then "<n> lines left out; `yard status`" |
 | 9 | The ask | 1,000, fixed | 250 | No | Fixed template per subject kind |
-| 7a | The role's own recent decisions | 2,000 (`decisions_own_max_bytes`) | 500 | No | Every decision the role recorded in the last 48 hours on any ticket or none, newest first, one line each: its id, its ticket, and the first 150 bytes of its text. Those already in part 7 are left out. Whole lines to the budget, then "<n> decisions left out; `yard read --decisions --for <role>`" |
+| 7a | The role's own recent decisions | 2,000 (`decisions_own_max_bytes`) | 500 | No | Every decision the role recorded in the last 48 hours on any ticket or none, newest first, one line each: its id, its ticket, and the first 150 bytes of its text. Those already in part 7 are left out. The `improve` brief has no part 7a: its cross-subject and reach inputs (section 4) already list the role's decisions of the period. Whole lines to the budget, then "<n> decisions left out; `yard read --decisions --for <role>`" |
 | | The authority file (section 1), between parts 1 and 2 | 6,000 (`authority_max_bytes`) | 1,500 | Yes | Config load fails when it is larger |
 | | Total | 89,000, within `brief_max_bytes` 90,112 | 22,250 | | |
 
@@ -837,7 +838,7 @@ Depends on: R5, R6.
 
 Done when:
 - [ ] `briefs/activation.md` drops "Do not delegate further" and says: delegate wide reads and test runs; a delegated job does not delegate and does not write to the store; every write is the activation's own.
-- [ ] A job an activation starts has `YARD_ACTIVATION` and no `YARD_TOKEN` in its environment; a test shows a `yard` write from it refused.
+- [ ] A job an activation starts has `YARD_ACTIVATION` and `YARD_DELEGATED=1` and no `YARD_TOKEN`. With `YARD_DELEGATED` set the CLI refuses every write and allows reads; tests show a write refused with a valid token file present for the user, and a read allowed.
 - [ ] `activations` gains `delegated_jobs` and `delegated_tokens`, filled at the end from the job records carrying the activation's id; `max_tokens_per_day` counts them. If `delegate` does not record the id, that change lands first.
 - [ ] At an activation's end `yardd` stops its jobs still running; a test on the fake runner shows it.
 - [ ] `yard activation cost` reports delegated tokens beside the activation's own.
@@ -847,6 +848,8 @@ Done when:
 Done when:
 - [ ] Every brief carries part 7a as section 6 gives it, within `decisions_own_max_bytes` (default 2000), leaving out decisions already in part 7; the left-out line gives the count.
 - [ ] `yard lesson add|rescope` take scope `park:<reason>`; an unknown reason is refused, naming the reasons; a lesson with it is rendered for a park of that reason and no other subject.
+- [ ] `yard read --decisions --for <role>`, the command the left-out line names, lists every decision the role recorded, newest first; a test shows the left-out ones in it.
+- [ ] The `improve` brief does not carry part 7a; a test shows it absent.
 - [ ] Tests: a decision the role recorded an hour ago on an unlinked ticket is in the next brief of any subject; one 49 hours old is not; 60 recent decisions stay within the budget.
 
 ### R13. Measures of ruling quality
