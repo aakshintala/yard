@@ -941,6 +941,7 @@ fn a_ticket_runs_from_claim_to_push_with_its_jobs_and_git_in_the_worker() {
         "questions.done",
         "job.model_picked",
         "build.done",
+        "job.started",
         "check.done",
         "push.done",
     ];
@@ -1593,6 +1594,7 @@ fn a_worker_never_gets_a_file_it_names_read_back_in_a_prompt() {
         kind: JobKind::Build,
         worktree: dir.join("worktrees/t-1"),
         brief: "Add the widget".to_string(),
+        revision: 1,
         findings: Vec::new(),
         authors: Vec::new(),
         builder: None,
@@ -1929,6 +1931,7 @@ fn a_worker_with_no_builds_that_connects_as_a_build_starts_launches_nothing() {
             kind: JobKind::Check,
             worktree: dir.join("lane"),
             brief: String::new(),
+            revision: 1,
             findings: Vec::new(),
             authors: Vec::new(),
             builder: None,

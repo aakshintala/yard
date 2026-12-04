@@ -18,6 +18,7 @@ use crate::types::{CommitSha, IssueNumber, PrNumber};
 pub struct FakeGitHub {
     opened: RefCell<Vec<OpenPr>>,
     bodies: RefCell<Vec<(PrNumber, String)>>,
+    titles: RefCell<Vec<(PrNumber, String)>>,
     prs: RefCell<Vec<PrSnapshot>>,
     statuses: RefCell<Vec<(CommitSha, ReviewStatus)>>,
     comments: RefCell<Vec<(IssueNumber, String)>>,
@@ -51,6 +52,7 @@ impl FakeGitHub {
         FakeGitHub {
             opened: RefCell::new(Vec::new()),
             bodies: RefCell::new(Vec::new()),
+            titles: RefCell::new(Vec::new()),
             prs: RefCell::new(Vec::new()),
             statuses: RefCell::new(Vec::new()),
             comments: RefCell::new(Vec::new()),
@@ -127,6 +129,11 @@ impl FakeGitHub {
     /// Every body set on a PR after it opened, oldest first.
     pub fn bodies(&self) -> Vec<(PrNumber, String)> {
         self.bodies.borrow().clone()
+    }
+
+    /// Every title set on a PR after it opened, oldest first.
+    pub fn titles(&self) -> Vec<(PrNumber, String)> {
+        self.titles.borrow().clone()
     }
 
     /// The PR's body as GitHub shows it now: the last one set, else the one
@@ -301,6 +308,7 @@ impl GitHub for FakeGitHub {
             prs.push(FakeGitHub::snapshot(&request.head, self.opens_with.get()));
         } else {
             self.bodies.borrow_mut().push((pr, request.body.clone()));
+            self.titles.borrow_mut().push((pr, request.title.clone()));
         }
         Ok(pr)
     }
@@ -332,6 +340,12 @@ impl GitHub for FakeGitHub {
             return Err(failed("rate limited".to_string()));
         }
         self.bodies.borrow_mut().push((pr, body.to_string()));
+        Ok(())
+    }
+
+    fn set_pr_title(&self, _repo: &str, pr: PrNumber, title: &str) -> Result<(), PortError> {
+        self.index(pr)?;
+        self.titles.borrow_mut().push((pr, title.to_string()));
         Ok(())
     }
 
