@@ -8,7 +8,7 @@ use std::cmp::Reverse;
 use serde_json::{Value, json};
 
 use super::tickets::repo_name;
-use crate::conductor::{Event, Facts, STOP_AT, place};
+use crate::conductor::{Event, Facts, STOP_AT, Shape, place};
 use crate::store::{PostFilter, PostKind, QuestionBody, Store, StoreError, TicketState, Topic};
 use crate::types::{TicketId, Timestamp};
 
@@ -219,7 +219,7 @@ fn round_alerts(store: &Store) -> Result<Vec<Value>, StoreError> {
                 })
             })
             .collect();
-        let rounds = place(ticket.kind, &Facts::fold(&events), None).rounds;
+        let rounds = place(Shape::from(&ticket), &Facts::fold(&events), None).rounds;
         let Some(last) = rows.last() else { continue };
         if !rounds.alert {
             continue;

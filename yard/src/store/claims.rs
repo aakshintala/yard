@@ -115,6 +115,11 @@ impl Store {
             if !by.is_empty() {
                 return Err(StoreError::Blocked { ticket, by });
             }
+            // Only closing a ticket goes past a hold: a held ticket is not
+            // worked, however the claim was asked for.
+            if self.is_held_at(ticket, now)? {
+                return Err(StoreError::Held(ticket));
+            }
         }
         let live = tx
             .query_row(
