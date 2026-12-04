@@ -386,11 +386,17 @@ pub fn check_headline(headline: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// The body itself, when it is one line of at most 140 bytes: such a body
-/// is its own headline.
-fn one_line(body: &str) -> Option<&str> {
-    let body = body.trim();
-    (!body.contains(['\n', '\r']) && body.len() <= HEADLINE_MAX).then_some(body)
+/// The text trimmed, when it is one line of at most 140 bytes.
+fn one_line(text: &str) -> Option<&str> {
+    let text = text.trim();
+    (!text.contains(['\n', '\r']) && text.len() <= HEADLINE_MAX).then_some(text)
+}
+
+/// The body itself, when the body as written is non-blank, holds no newline
+/// and is at most 140 bytes: such a body is its own headline. Nothing is
+/// trimmed first: "First line\n" is two lines' worth of body, not one.
+fn own_headline(body: &str) -> Option<&str> {
+    check_headline(body).ok().map(|()| body)
 }
 
 /// The headline a post by `sender` carries, or why it is refused
@@ -419,9 +425,16 @@ pub fn post_headline(
                     .into(),
             );
         }
-        return Ok(QuestionBody::parse(body)
-            .ok()
-            .map(|question| fit_headline(&question.title)));
+        let Ok(question) = QuestionBody::parse(body) else {
+            return Ok(None);
+        };
+        // A role's title is its headline, so it is held to the headline
+        // rules; `yardd`'s own question is fitted.
+        if sender != super::commitments::YARDD {
+            check_headline(&question.title)
+                .map_err(|why| format!("the question's title is its headline: {why}"))?;
+        }
+        return Ok(Some(fit_headline(&question.title)));
     }
     if sender == super::commitments::YARDD {
         return Ok(Some(fit_headline(given.unwrap_or(body))));
@@ -431,8 +444,8 @@ pub fn post_headline(
             check_headline(headline)?;
             Ok(Some(headline.to_string()))
         }
-        None => one_line(body)
-            .map(|line| Some(line.to_string()))
+        None => own_headline(body)
+            .map(|line| Some(line.trim().to_string()))
             .ok_or_else(|| {
                 format!(
                     "{sender}'s post needs --headline: one line of at most {HEADLINE_MAX} bytes \
@@ -2593,6 +2606,46 @@ mod headline_tests {
         let own = headed(&store, &note("surveyor", "owner", &at_limit), None).unwrap();
         assert_eq!(own.headline.as_deref(), Some(at_limit.as_str()));
         assert_eq!(store.post(own.id).unwrap().headline, own.headline);
+    }
+
+    #[test]
+    fn a_body_with_surrounding_newlines_or_whitespace_past_the_limit_is_not_its_own_headline() {
+        let (store, _clock) = store();
+        for body in [
+            "First line\n".to_string(),
+            "\n\nDone\n\n".to_string(),
+            "\nDone".to_string(),
+            format!("{} ", "x".repeat(140)),
+            format!(" {}", "x".repeat(140)),
+        ] {
+            refused(
+                headed(&store, &note("surveyor", "owner", &body), None),
+                "--headline",
+            );
+        }
+        assert_eq!(store.posts_since(Timestamp(0)).unwrap(), []);
+    }
+
+    #[test]
+    fn a_role_questions_title_over_140_bytes_or_holding_a_newline_is_refused() {
+        let (store, _clock) = store();
+        let question = |title: &str| NewPost {
+            kind: PostKind::Question,
+            ..note(
+                "surveyor",
+                "owner",
+                &serde_json::json!({
+                    "topic": "t", "keep_list": false, "title": title,
+                    "context": [], "options": [], "recommendation": "r"
+                })
+                .to_string(),
+            )
+        };
+        refused(headed(&store, &question(&"t".repeat(141)), None), "140 bytes");
+        refused(headed(&store, &question("two\nlines"), None), "newline");
+        assert_eq!(store.posts_since(Timestamp(0)).unwrap(), []);
+        let made = headed(&store, &question(&"t".repeat(140)), None).unwrap();
+        assert_eq!(made.headline, Some("t".repeat(140)));
     }
 
     #[test]

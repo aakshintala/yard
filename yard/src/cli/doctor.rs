@@ -19,10 +19,6 @@ use crate::ports::job_runner::live::{
     MERGE_BRIEF, MERGE_REVIEW_BRIEF, REPAIR_BRIEF, TASK_QUESTIONS_BRIEF,
 };
 
-/// The activation preamble: the rules every role's activation carries
-/// (roles.md section 3), among them the headline rule.
-pub const ACTIVATION_PREAMBLE: &str = "activation.md";
-
 /// One thing checked and what is wrong with it, if anything.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Check {
@@ -43,7 +39,8 @@ impl Check {
 }
 
 /// The brief files `prepare` reads: one per model job kind, the check
-/// repair section and the merge repair brief; and the activation preamble.
+/// repair section and the merge repair brief. `activation.md` is not here:
+/// nothing in `yardd` reads it, so an install without it still starts.
 pub fn brief_files() -> Vec<String> {
     let kinds = [
         JobKind::Diagnose,
@@ -61,7 +58,6 @@ pub fn brief_files() -> Vec<String> {
             MERGE_BRIEF,
             MERGE_REVIEW_BRIEF,
             TASK_QUESTIONS_BRIEF,
-            ACTIVATION_PREAMBLE,
         ]
         .map(str::to_string),
     );

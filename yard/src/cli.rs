@@ -5060,11 +5060,13 @@ mod brief_posts {
         words
     }
 
-    /// The `yard post` command lines in `text`.
+    /// The `yard post` commands in `text`: from `yard post ` to the end of
+    /// each line that holds it, whatever precedes it (a list marker, `$ `,
+    /// a backtick, `then`), less a closing backtick.
     fn post_lines(text: &str) -> Vec<&str> {
         text.lines()
-            .map(|line| line.trim().trim_start_matches("$ "))
-            .filter(|line| line.starts_with("yard post "))
+            .filter_map(|line| line.find("yard post ").map(|at| &line[at..]))
+            .map(|command| command.trim().trim_end_matches('`'))
             .collect()
     }
 
@@ -5109,6 +5111,24 @@ mod brief_posts {
         assert!(checked >= 1);
         let activation = std::fs::read_to_string(dir.join("activation.md")).unwrap();
         assert_eq!(post_lines(&activation).len(), 1);
+    }
+
+    #[test]
+    fn a_post_command_after_a_list_marker_or_shell_prefix_is_found_and_checked() {
+        let bare = "yard post --from surveyor --kind note --text-file reply.md";
+        for line in [
+            format!("- {bare}"),
+            format!("* `{bare}`"),
+            format!("1. {bare}"),
+            format!("$ {bare}"),
+            format!("  > {bare}"),
+            format!("then {bare}"),
+        ] {
+            let found = post_lines(&line);
+            assert_eq!(found, [bare], "{line}");
+            assert!(check(found[0]).unwrap_err().contains("--headline"));
+        }
+        assert!(post_lines("Pass `--headline` to `yard post`.").is_empty());
     }
 
     #[test]
