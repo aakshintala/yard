@@ -242,8 +242,13 @@ Fixture: `fixtures/system.json`.
 | `backup.target` | string | Where copies go, in words (no path) | configuration |
 | `backup.nightly_at` | ms or null | Last nightly push | not stored yet |
 | `backup.nightly_ok` | bool or null | Whether it worked | not stored yet |
-
-Not built (identities ticket 14 adds it, with its row in the table above and its fixture rows): `GET /api/system` gains `recorded_answers`, a list of each answer a role recorded in the owner's name in the last 30 days, newest first, at most 200. Each entry holds `decision` (id), `text` (the quoted words), `role`, `said_at` (ms), `recorded_at` (ms), `topic` (id or null) and `retracted` (bool), from `decisions` (identities.md section 4a).
+| `recorded_answers[].decision` | string | The answer's decision, by its name, as the retract endpoint takes it (`D-<ticket>-<n>` or `D-P<topic>-<n>`). The list holds each answer a role recorded in the owner's name in the last 30 days by `recorded_at`, retracted ones included, newest recorded first, at most 200 (identities.md section 4a) | decisions |
+| `recorded_answers[].text` | string | The owner's words, quoted | decisions.text |
+| `recorded_answers[].role` | string | The role that recorded it | decisions.recorded_by |
+| `recorded_answers[].said_at` | ms | When the owner said it | decisions.said_at |
+| `recorded_answers[].recorded_at` | ms | When the role recorded it | decisions.at |
+| `recorded_answers[].topic` | integer or null | The topic it answers, as its root post | decisions.topic |
+| `recorded_answers[].retracted` | bool | The owner retracted it | decisions.retracted_at |
 
 Until quota is stored, `quota` is `[]` and the app shows "Not known".
 
