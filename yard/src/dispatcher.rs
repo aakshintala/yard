@@ -42,7 +42,7 @@ use crate::service::{Lanes, ServiceError, Shared, State, holder};
 use crate::store::{
     BrakeSpend, Caps, EventRow, RepoSpends, Store, StoreError, Ticket, TicketKind, TicketState,
 };
-use crate::types::{TicketId, Timestamp};
+use crate::types::{Priority, TicketId, Timestamp};
 
 /// Event names that stop a ticket until one of [`RELEASES`] follows.
 pub const STOPS: [&str; 2] = ["parked", SPEND_STOPPED];
@@ -247,13 +247,18 @@ impl Dispatcher {
                 candidates.push((id, Some(host.clone())));
             }
         }
-        let ready = self.store.ready_list()?;
-        candidates.extend(ready.iter().map(|ticket| (ticket.id, None)));
+        // In start order (`docs/design/order.md`, section 3).
+        let ready = self.store.ready_ordered()?;
+        candidates.extend(ready.iter().map(|(ticket, _)| (ticket.id, None)));
         let closing = self.store.close_requested()?;
         candidates.extend(closing.iter().map(|id| (*id, None)));
         let mut medians = Medians::new();
         let mut launched = Vec::new();
         let mut unplaced = std::collections::BTreeMap::new();
+        // The repos where a ready ticket above `low` started this tick: a
+        // `low` ticket waits while one could start, and a ticket that could
+        // not be placed or admitted holds nothing back.
+        let mut started_above_low = std::collections::BTreeSet::new();
         // A ticket placed on a host that left `[hosts]` waits, whether it
         // holds a claim, is blocked or is a candidate below.
         for ticket in self.store.list_tickets()? {
@@ -276,7 +281,11 @@ impl Dispatcher {
             {
                 continue;
             }
-            let is_ready = ready.iter().any(|ready| ready.id == id);
+            let level = ready
+                .iter()
+                .find(|(ready, _)| ready.id == id)
+                .map(|(_, effective)| effective.level);
+            let is_ready = level.is_some();
             let pinned = match host {
                 Some(_) => None,
                 None => pinned(&self.store.events(id)?, &self.config),
@@ -311,6 +320,9 @@ impl Dispatcher {
             if state.paused || state.not_before.get(&id).is_some_and(|at| *at > now) {
                 continue;
             }
+            if level == Some(Priority::Low) && started_above_low.contains(&ticket.repo) {
+                continue;
+            }
             let admitted = admit(
                 &self.store,
                 &self.config,
@@ -325,6 +337,9 @@ impl Dispatcher {
             }
             if self.start(id) {
                 launched.push(id);
+                if level.is_some_and(|level| level < Priority::Low) {
+                    started_above_low.insert(ticket.repo.clone());
+                }
             }
         }
         let mut state = self.shared.lock();
