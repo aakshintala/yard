@@ -45,6 +45,10 @@ pub struct Config {
     /// Optional: the console over HTTP. Absent, `yardd` opens no TCP port.
     #[serde(default)]
     pub console: Option<Console>,
+    /// Required, but read as absent here so the error names the key: an
+    /// empty `unknown_filer` fails the load below.
+    #[serde(default)]
+    pub tickets: Tickets,
     /// Per-role settings, by role name. A role with no table takes the
     /// defaults. The roles are its keys and [`DEFAULT_ROLES`].
     #[serde(default)]
@@ -58,6 +62,17 @@ pub struct Config {
     /// config from a check's clean environment.
     #[serde(skip)]
     pub source: Option<PathBuf>,
+}
+
+/// `[tickets]`: who hears of a ticket whose filer is not a role.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Tickets {
+    /// The role sent the missing-part note of a ticket whose filer is not
+    /// a configured role (`docs/design/descriptions.md`, section 3). No
+    /// default: a role's name is config, and an empty one fails the load.
+    #[serde(default)]
+    pub unknown_filer: String,
 }
 
 /// One role's settings (`docs/design/roles.md`, section 1).
@@ -761,10 +776,6 @@ pub struct Model {
     /// A limit inside the provider that applies to this model alone.
     #[serde(default)]
     pub quota_key: Option<String>,
-    /// What a token on this entry costs against a token on the list's
-    /// cheapest, for the spend brake. At least 1.
-    #[serde(default = "default_weight", deserialize_with = "at_least_one_weight")]
-    pub weight: u32,
     /// The program the job's model runs in, `[a-z][a-z0-9-]*`. Read by the
     /// `not-harness:<name>` mark only (move.md), which is not built yet.
     #[serde(default, deserialize_with = "harness_name")]
@@ -797,18 +808,6 @@ fn harness_name<'de, D: serde::Deserializer<'de>>(
     }
 }
 
-fn default_weight() -> u32 {
-    1
-}
-
-fn at_least_one_weight<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<u32, D::Error> {
-    use serde::de::Error;
-    match u32::deserialize(deserializer)? {
-        0 => Err(D::Error::custom("weight must be at least 1")),
-        weight => Ok(weight),
-    }
-}
-
 fn default_lease_secs() -> u64 {
     2 * 60 * 60
 }
@@ -830,7 +829,7 @@ pub enum ConfigError {
 /// Names that are not roles: the owner, yardd's own uid and every
 /// addressee. A role name also lands in URL paths and identity names, so
 /// it is held to a plain charset.
-const RESERVED_NAMES: [&str; 3] = ["owner", "admin", "all"];
+const RESERVED_NAMES: [&str; 4] = ["owner", "admin", "all", "yardd"];
 
 /// The role names of a config with no `[roles]` table.
 pub const DEFAULT_ROLES: [&str; 3] = ["surveyor", "flywheel", "switchyard"];
@@ -903,6 +902,7 @@ impl Config {
             roles,
             parks,
             workflows,
+            unknown_filer: self.tickets.unknown_filer.clone(),
         }
     }
 
@@ -1049,7 +1049,7 @@ impl Config {
         {
             return Err(serde::de::Error::custom(format!(
                 "[roles.{name:?}]: a role name is lowercase letters, digits, - and _, \
-                 and not owner, admin or all"
+                 and not owner, admin, all or yardd"
             )));
         }
         config
@@ -1101,6 +1101,26 @@ impl Config {
             return Err(serde::de::Error::custom(format!(
                 "[console] triage {:?} is not a configured role",
                 config.triage()
+            )));
+        }
+        let filer = &config.tickets.unknown_filer;
+        if filer.is_empty() {
+            return Err(serde::de::Error::custom(
+                "[tickets] unknown_filer is required: name the role that hears of tickets \
+                 whose filer is not a role",
+            ));
+        }
+        if !config.role_names().contains(&filer.as_str()) {
+            return Err(serde::de::Error::custom(format!(
+                "[tickets] unknown_filer = {filer:?} names no configured role"
+            )));
+        }
+        // The note is a post to this name, and a post's addressee starts
+        // with a letter.
+        if !filer.starts_with(|c: char| c.is_ascii_lowercase()) {
+            return Err(serde::de::Error::custom(format!(
+                "[tickets] unknown_filer = {filer:?} cannot be written to: a role that \
+                 hears of tickets starts with a lowercase letter"
             )));
         }
         Ok(config)
@@ -1373,13 +1393,16 @@ mod tests {
     fn with_models(body: &str) -> String {
         let text = testing::text("yard.db");
         let start = text.find("[models]").unwrap();
-        let end = text.find("# yardd: the service").unwrap();
+        let end = text.find("# The role sent the note").unwrap();
         format!("{}{body}\n{}", &text[..start], &text[end..])
     }
 
     const REVIEWS: &str = "review = { model = \"model-b\", family = \"family-b\" }\n\
         behaviour = { model = \"model-b\", family = \"family-b\" }\n\
         verify = { model = \"model-b\", family = \"family-b\" }\n";
+
+    /// The key the step test's second questions entry ends on.
+    const WEEKLY: &str = "quota_key = \"weekly\"";
 
     #[test]
     fn a_step_loads_as_one_table_a_list_or_a_table_of_the_three_tiers() {
@@ -1388,7 +1411,7 @@ mod tests {
              diagnose = {{ model = \"model-a\", family = \"family-a\" }}\n\
              questions = [{{ model = \"q1\", family = \"family-a\" }}, \
                           {{ model = \"q2\", family = \"family-c\", provider = \"p2\", \
-                            quota_key = \"weekly\", weight = 3 }}]\n\
+                            quota_key = \"weekly\" }}]\n\
              fix = {{ model = \"model-a\", family = \"family-a\" }}\n\
              [models.build]\n\
              small = {{ model = \"s\", family = \"family-a\" }}\n\
@@ -1408,23 +1431,19 @@ mod tests {
         assert_eq!(names(models.build.get(Tier::Deep)), ["d"]);
         let first = &models.questions.get(Tier::Normal)[0];
         assert_eq!(
-            (first.provider(), first.quota_key.as_deref(), first.weight),
-            ("model:q1".to_string(), None, 1)
+            (first.provider(), first.quota_key.as_deref()),
+            ("model:q1".to_string(), None)
         );
         let second = &models.questions.get(Tier::Normal)[1];
         assert_eq!(
-            (
-                second.provider(),
-                second.quota_key.as_deref(),
-                second.weight
-            ),
-            ("p2".to_string(), Some("weekly"), 3)
+            (second.provider(), second.quota_key.as_deref()),
+            ("p2".to_string(), Some("weekly"))
         );
 
         assert_eq!(first.harness, None);
 
         // `harness` is a name, [a-z][a-z0-9-]*.
-        let named = body.replacen("weight = 3", "weight = 3, harness = \"code-2\"", 1);
+        let named = body.replacen(WEEKLY, &format!("{WEEKLY}, harness = \"code-2\""), 1);
         let config = Config::parse(&with_models(&named), Path::new("")).unwrap();
         assert_eq!(
             config.models.questions.get(Tier::Normal)[1]
@@ -1433,12 +1452,21 @@ mod tests {
             Some("code-2")
         );
         for bad in ["", "2code", "Code", "code_2", "-code"] {
-            let bad = body.replacen("weight = 3", &format!("weight = 3, harness = {bad:?}"), 1);
+            let bad = body.replacen(WEEKLY, &format!("{WEEKLY}, harness = {bad:?}"), 1);
             let error = Config::parse(&with_models(&bad), Path::new("")).unwrap_err();
             assert!(error.to_string().contains("[a-z][a-z0-9-]*"), "{error}");
         }
 
-        // A table missing a tier, an empty list, a zero weight: each fails.
+        // An old config's `weight`, which the price list's cost replaced,
+        // fails naming the key.
+        let weighted = body.replacen(WEEKLY, &format!("{WEEKLY}, weight = 3"), 1);
+        let error = Config::parse(&with_models(&weighted), Path::new("")).unwrap_err();
+        assert!(
+            error.to_string().contains("unknown field `weight`"),
+            "{error}"
+        );
+
+        // A table missing a tier, an empty list: each fails.
         for bad in [
             body.replacen("deep = [{ model = \"d\", family = \"family-a\" }]\n", "", 1),
             body.replacen(
@@ -1446,7 +1474,6 @@ mod tests {
                 "deep = []",
                 1,
             ),
-            body.replacen("weight = 3", "weight = 0", 1),
             body.replacen("deep = [", "other = [", 1),
         ] {
             assert!(
@@ -1588,7 +1615,7 @@ mod tests {
         assert_eq!(names(&config), [["role-model"]; 3]);
         let list = full.clone()
             + "\n[roles.flywheel]\nmodel = [{ model = \"m1\", family = \"family-a\" }, \
-               { model = \"m2\", family = \"family-b\", weight = 2 }]\n";
+               { model = \"m2\", family = \"family-b\" }]\n";
         let config = Config::parse(&list, Path::new("")).unwrap();
         assert_eq!(names(&config), [["m1", "m2"]; 3]);
         let tiers = full.clone()
@@ -1744,6 +1771,7 @@ mod tests {
             "owner",
             "admin",
             "all",
+            "yardd",
         ] {
             let text = format!("{full}\n[roles.{name}]\n");
             let error = Config::parse(&text, Path::new("")).unwrap_err();
@@ -1752,8 +1780,10 @@ mod tests {
                 "{name}: {error}"
             );
         }
-        let text = format!("{full}\n[roles.code-review_2]\n");
-        assert!(Config::parse(&text, Path::new("")).is_ok());
+        for name in ["code-review_2", "1st", "_triage"] {
+            let text = format!("{full}\n[roles.{name}]\n");
+            assert!(Config::parse(&text, Path::new("")).is_ok(), "{name}");
+        }
     }
 
     #[test]
@@ -1963,6 +1993,42 @@ mod tests {
                 .as_deref(),
             Some("127.0.0.1:7879")
         );
+    }
+
+    #[test]
+    fn tickets_unknown_filer_is_required_and_must_name_a_role() {
+        let full = testing::text("yard.db");
+        let config = Config::parse(&full, Path::new("")).unwrap();
+        assert_eq!(config.tickets.unknown_filer, "surveyor");
+        assert_eq!(config.park_routing().unknown_filer, "surveyor");
+        let line = "[tickets]\nunknown_filer = \"surveyor\"\n";
+        assert!(full.contains(line));
+        let absent = full.replacen(line, "", 1);
+        let error = Config::parse(&absent, Path::new(""))
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("[tickets] unknown_filer"), "{error}");
+        let empty = full.replacen(line, "[tickets]\n", 1);
+        let error = Config::parse(&empty, Path::new(""))
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("[tickets] unknown_filer"), "{error}");
+        for name in ["nobody", "owner", "admin"] {
+            let text = full.replacen(
+                "unknown_filer = \"surveyor\"",
+                &format!("unknown_filer = \"{name}\""),
+                1,
+            );
+            let error = Config::parse(&text, Path::new("")).unwrap_err().to_string();
+            assert!(error.contains("[tickets] unknown_filer"), "{error}");
+        }
+        let added = full.replacen(
+            "unknown_filer = \"surveyor\"",
+            "unknown_filer = \"triage\"",
+            1,
+        ) + "\n[roles.triage]\n";
+        let config = Config::parse(&added, Path::new("")).unwrap();
+        assert_eq!(config.park_routing().unknown_filer, "triage");
     }
 
     #[test]

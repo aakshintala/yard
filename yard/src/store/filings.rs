@@ -45,7 +45,7 @@ impl Store {
             if self.sighted_by(filed, field, key)? {
                 continue;
             }
-            let ticket = self.insert_ticket(new)?.id;
+            let ticket = self.insert_ticket(new, super::YARDD)?.id;
             let payload = json!({ field: key, "ticket": ticket });
             self.append_event(on, filed, &payload)?;
             created.push(ticket);

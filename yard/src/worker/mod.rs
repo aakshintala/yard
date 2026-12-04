@@ -98,6 +98,8 @@ pub enum WorkerError {
     Protocol(String),
     #[error("git: {0}")]
     Git(String),
+    #[error("re-exec after yardd's restart: {0}")]
+    Restart(std::io::Error),
 }
 
 impl WorkerConfig {
@@ -240,6 +242,14 @@ pub struct Worker {
     writer: Mutex<Option<(u64, TcpStream)>>,
     /// Keys a thread in this process is waiting on to send `finished`.
     watching: Mutex<HashSet<String>>,
+    /// Calls being answered on their own threads.
+    in_flight: AtomicU64,
+    /// yardd sent `restart`: [`Worker::run`] returns once the connection's
+    /// calls have all answered, and [`cli`] re-execs.
+    restart: AtomicBool,
+    /// How many times a restart's drain found a call still in flight and
+    /// waited: what a test reads to know the drain is at its boundary.
+    drain_waits: AtomicU64,
 }
 
 impl Worker {
@@ -261,6 +271,9 @@ impl Worker {
             served: AtomicU64::new(0),
             writer: Mutex::new(None),
             watching: Mutex::new(HashSet::new()),
+            in_flight: AtomicU64::new(0),
+            restart: AtomicBool::new(false),
+            drain_waits: AtomicU64::new(0),
         })
     }
 
@@ -274,10 +287,15 @@ impl Worker {
         self.serve(stream)
     }
 
-    /// Serve until killed: reconnect a second after each drop.
+    /// Serve until killed or told to restart: reconnect a second after each
+    /// drop. `Ok` means yardd sent `restart` and every call has answered.
     pub fn run(self: &Arc<Worker>) -> Result<(), WorkerError> {
         loop {
-            match self.connect_once() {
+            let served = self.connect_once();
+            if self.restarting() {
+                return Ok(());
+            }
+            match served {
                 Err(WorkerError::Refused(reason)) => return Err(WorkerError::Refused(reason)),
                 Err(error) => eprintln!("yard worker: {error}"),
                 Ok(()) => eprintln!("yard worker: yardd closed the connection"),
@@ -324,8 +342,22 @@ impl Worker {
         let reloads = self.reloads(number);
         self.watch_unfinished();
         while let Ok(Some(message)) = read(&mut reader) {
+            if message == Message::Restart {
+                self.restart.store(true, Ordering::SeqCst);
+                break;
+            }
             let worker = self.clone();
-            std::thread::spawn(move || worker.call(number, message));
+            self.in_flight.fetch_add(1, Ordering::SeqCst);
+            std::thread::spawn(move || {
+                worker.clone().call(number, message);
+                worker.in_flight.fetch_sub(1, Ordering::SeqCst);
+            });
+        }
+        // A restart reads no more calls, and lets each one in flight write
+        // its record and answer on this connection before the process goes.
+        while self.restarting() && self.in_flight.load(Ordering::SeqCst) > 0 {
+            self.drain_waits.fetch_add(1, Ordering::SeqCst);
+            std::thread::sleep(Duration::from_millis(20));
         }
         // A reconnect is a new connection: nothing this one carried starts.
         let _ = self
@@ -339,6 +371,11 @@ impl Worker {
         // Once this returns, a `SIGHUP` is the next connection's to answer.
         let _ = reloads.join();
         Ok(())
+    }
+
+    /// Whether yardd sent `restart`.
+    pub fn restarting(&self) -> bool {
+        self.restart.load(Ordering::SeqCst)
     }
 
     fn lock_writer(&self) -> std::sync::MutexGuard<'_, Option<(u64, TcpStream)>> {
@@ -901,7 +938,16 @@ pub fn cli(args: impl IntoIterator<Item = std::ffi::OsString>) -> Result<(), Wor
     let _ = HUP.set(worker.hup.clone());
     // SAFETY: the handler only stores to an atomic.
     unsafe { libc::signal(libc::SIGHUP, on_hup as *const () as libc::sighandler_t) };
-    Arc::new(worker).run()
+    Arc::new(worker).run()?;
+    // yardd sent `restart`: the same binary with the same argv, which
+    // carries nothing yardd sent. Jobs run in their own sessions and outlive
+    // this process (worker.md, section 5).
+    use std::os::unix::process::CommandExt;
+    let mut argv = std::env::args_os();
+    let program = argv.next().unwrap_or_default();
+    Err(WorkerError::Restart(
+        std::process::Command::new(program).args(argv).exec(),
+    ))
 }
 
 /// The oldest git a worker runs on: `git merge-tree --write-tree` reads

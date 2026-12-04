@@ -97,24 +97,21 @@ pub struct CheckFailure {
 }
 
 /// The entry a job runs on: the model at its effort, written
-/// `<model>:<effort>`, its family, the provider it draws on and its spend
-/// weight.
+/// `<model>:<effort>`, its family and the provider it draws on.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct JobModel {
     pub model: String,
     pub family: String,
     pub provider: String,
-    pub weight: u32,
 }
 
 impl JobModel {
-    /// An entry of weight 1 with no provider of its own: `model:<model>`.
+    /// An entry with no provider of its own: `model:<model>`.
     pub fn of(model: &str, family: &str) -> JobModel {
         JobModel {
             model: model.to_string(),
             family: family.to_string(),
             provider: format!("model:{model}"),
-            weight: 1,
         }
     }
 }
@@ -150,6 +147,48 @@ pub struct JobResult {
     #[serde(default)]
     pub usage: Usage,
     pub output: JobOutput,
+}
+
+/// What a question pass's `DESCRIPTION:` line says of a ticket's two
+/// opening parts, `## Problem` and `## After this`: both there, or which are
+/// missing. Written as the line's own token.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Description {
+    #[default]
+    #[serde(rename = "ok")]
+    Ok,
+    #[serde(rename = "problem")]
+    Problem,
+    #[serde(rename = "after")]
+    After,
+    #[serde(rename = "problem,after")]
+    Both,
+}
+
+impl Description {
+    /// The line's token, `ok`, `problem`, `after` or `problem,after`, read
+    /// with the whitespace around each comma-separated part trimmed, so
+    /// `problem, after` is `problem,after`. `None` for anything else.
+    pub fn parse(token: &str) -> Option<Description> {
+        let parts: Vec<&str> = token.split(',').map(str::trim).collect();
+        match parts.as_slice() {
+            ["ok"] => Some(Description::Ok),
+            ["problem"] => Some(Description::Problem),
+            ["after"] => Some(Description::After),
+            ["problem", "after"] => Some(Description::Both),
+            _ => None,
+        }
+    }
+
+    /// The parts the ticket is missing, as a note names them; empty for `ok`.
+    pub fn missing(self) -> &'static [&'static str] {
+        match self {
+            Description::Ok => &[],
+            Description::Problem => &["Problem"],
+            Description::After => &["After this"],
+            Description::Both => &["Problem", "After this"],
+        }
+    }
 }
 
 /// What a job's record says it used. A field the record lacks is `None`:
@@ -189,9 +228,16 @@ pub enum JobOutput {
         surveyor: Vec<FindingId>,
         preexisting: Vec<FindingId>,
     },
-    /// A question pass: one entry per question no doc answers.
+    /// A question pass: one entry per question no doc answers, and its
+    /// `DESCRIPTION:` line: which of the ticket's two opening parts it found
+    /// missing (`docs/design/descriptions.md`, section 3). A missing or
+    /// malformed line reads as `ok`, and `warning` says what was wrong.
     Questions {
         questions: Vec<String>,
+        #[serde(default)]
+        description: Description,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        warning: Option<String>,
     },
     /// A local check: the tests that failed, and of those the ones that fail
     /// on the base commit too. Both empty when the log names none. `exit` is

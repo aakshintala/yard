@@ -128,6 +128,51 @@ impl FakeGitHub {
         self.bodies.borrow().clone()
     }
 
+    /// The PR's body as GitHub shows it now: the last one set, else the one
+    /// it opened with.
+    pub fn body(&self, pr: PrNumber) -> Option<String> {
+        let set = self
+            .bodies
+            .borrow()
+            .iter()
+            .rev()
+            .find(|(on, _)| *on == pr)
+            .cloned();
+        let opened = usize::try_from(pr.0 - 1).ok();
+        let opened = opened.and_then(|index| self.opened.borrow().get(index).cloned());
+        set.map(|(_, body)| body).or(opened.map(|open| open.body))
+    }
+
+    /// The issues the PR's body links for closing, as GitHub reads it: a
+    /// closing keyword, an optional colon and spaces, then `#N` or
+    /// `owner/repo#N` outside a code span.
+    pub fn closing_references(&self, pr: PrNumber) -> Vec<IssueNumber> {
+        const KEYWORDS: [&str; 9] = [
+            "close", "closes", "closed", "fix", "fixes", "fixed", "resolve", "resolves", "resolved",
+        ];
+        let body = self.body(pr).unwrap_or_default();
+        let mut found = Vec::new();
+        for line in body.lines() {
+            let words: Vec<&str> = line.split_whitespace().collect();
+            for pair in words.windows(2) {
+                let keyword = pair[0].trim_end_matches(':').to_ascii_lowercase();
+                let keyword = keyword.trim_start_matches(|c: char| !c.is_ascii_alphabetic());
+                if !KEYWORDS.contains(&keyword) {
+                    continue;
+                }
+                if pair[1].starts_with('`') {
+                    continue;
+                }
+                let reference = pair[1].trim_end_matches(|c: char| !c.is_ascii_alphanumeric());
+                let number = reference.rsplit_once('#').map(|(_, number)| number);
+                if let Some(Ok(number)) = number.map(str::parse::<i64>) {
+                    found.push(IssueNumber(number));
+                }
+            }
+        }
+        found
+    }
+
     /// Every review status posted so far, oldest first.
     pub fn statuses(&self) -> Vec<(CommitSha, ReviewStatus)> {
         self.statuses.borrow().clone()
@@ -247,13 +292,16 @@ impl GitHub for FakeGitHub {
                 && pr.state == PrState::Open
         });
         let number = open.map_or(prs.len() + 1, |index| index + 1);
+        let pr = i64::try_from(number)
+            .map(PrNumber)
+            .map_err(|error| failed(error.to_string()))?;
         if open.is_none() {
             opened.push(request.clone());
             prs.push(FakeGitHub::snapshot(&request.head, self.opens_with.get()));
+        } else {
+            self.bodies.borrow_mut().push((pr, request.body.clone()));
         }
-        i64::try_from(number)
-            .map(PrNumber)
-            .map_err(|error| failed(error.to_string()))
+        Ok(pr)
     }
 
     fn find_pr(&self, repo: &str, branch: &str) -> Result<Option<PrNumber>, PortError> {

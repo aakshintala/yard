@@ -56,6 +56,10 @@ pub struct ParkRouting {
     pub roles: Vec<String>,
     pub parks: BTreeMap<String, String>,
     pub workflows: Vec<String>,
+    /// The role `[tickets] unknown_filer` names: it takes the missing-part
+    /// note of a ticket whose filer is not a configured role
+    /// (`docs/design/descriptions.md`, section 3).
+    pub unknown_filer: String,
     /// Roles with `activations` on and no `max_tokens_per_day`: a role's
     /// tag of one is refused (console-api.md, "Changes to the board").
     pub unbudgeted: Vec<String>,
@@ -71,6 +75,7 @@ impl Default for ParkRouting {
             roles: crate::config::DEFAULT_ROLES.map(String::from).to_vec(),
             parks: BTreeMap::new(),
             workflows: vec!["switchyard".to_string()],
+            unknown_filer: "surveyor".to_string(),
             unbudgeted: Vec::new(),
             triage: crate::config::DEFAULT_TRIAGE.to_string(),
         }

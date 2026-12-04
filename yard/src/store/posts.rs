@@ -6,7 +6,7 @@
 //! id in `topic`. A topic is open until an `answer` or a `closed` post is in
 //! it.
 
-use rusqlite::{Row, params};
+use rusqlite::{OptionalExtension, Row, params};
 use serde::{Deserialize, Serialize};
 
 use super::{Store, StoreError, parsed};
@@ -31,6 +31,9 @@ pub enum PostKind {
     /// A fact about a topic, such as a member added: written by `yardd`
     /// only, inside a topic. It makes no one owe and starts nothing.
     Event,
+    /// The owner pressed a console button: written by the console only, to
+    /// `all`, one plain line. It opens no topic and makes no one owe.
+    Action,
 }
 
 impl PostKind {
@@ -49,6 +52,7 @@ impl PostKind {
             PostKind::Due => "due",
             PostKind::Park => "park",
             PostKind::Event => "event",
+            PostKind::Action => "action",
         }
     }
 
@@ -326,11 +330,14 @@ fn other_party(root: &Post, sender: &str) -> Result<String, StoreError> {
     }
 }
 
-/// A name is lowercase letters, digits and hyphens, starting with a letter.
+/// A name is lowercase letters, digits, hyphens and underscores, starting
+/// with a letter: what a configured role name is, so every role can be
+/// addressed.
 pub(super) fn check_name(name: &str) -> Result<(), StoreError> {
     let mut chars = name.chars();
     let starts = chars.next().is_some_and(|c| c.is_ascii_lowercase());
-    let rest = chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
+    let rest =
+        chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '-' | '_'));
     match starts && rest {
         true => Ok(()),
         false => Err(StoreError::BadName(name.to_string())),
@@ -446,6 +453,7 @@ impl Store {
                     "only yardd writes a post of kind event, inside a topic".into(),
                 ));
             }
+            (PostKind::Action, _) => return Err(StoreError::ActionByPost),
             (PostKind::Answer, None) => return Err(StoreError::AnswerWithoutQuestion),
             (PostKind::Reply, None) => return Err(StoreError::ReplyWithoutPost),
             (PostKind::Answer, Some(id)) => {
@@ -997,6 +1005,56 @@ fn check_given(given: Option<&str>, derived: &str, topic: i64) -> Result<(), Sto
 }
 
 impl Store {
+    /// Record a press of a button: an `action` post from `by` (`owner` for
+    /// the console) to `all`, about `ticket` when the press named one, whose
+    /// body and headline are `line`, one plain line saying what the press
+    /// did.
+    pub fn action_post(
+        &self,
+        by: &str,
+        ticket: Option<TicketId>,
+        line: &str,
+    ) -> Result<Post, StoreError> {
+        if line.trim().is_empty() || line.contains(['\n', '\r']) {
+            return Err(StoreError::BlankPost);
+        }
+        check_sender(by)?;
+        let tx = self.join()?;
+        if let Some(ticket) = ticket {
+            self.ticket(ticket)?;
+        }
+        let post = self.insert_post(Post {
+            id: 0,
+            at: self.now(),
+            sender: by.to_string(),
+            addressee: "all".to_string(),
+            kind: PostKind::Action,
+            ticket,
+            reply_to: None,
+            body: line.to_string(),
+            topic: None,
+            tags: Vec::new(),
+            cc: Vec::new(),
+        })?;
+        self.conn
+            .execute("UPDATE posts SET headline = body WHERE id = ?1", [post.id])?;
+        if let Some(tx) = tx {
+            tx.commit()?;
+        }
+        Ok(post)
+    }
+
+    /// The headline stored with a post: `None` for a kind that carries none.
+    pub fn post_headline(&self, id: i64) -> Result<Option<String>, StoreError> {
+        let headline = self
+            .conn
+            .query_row("SELECT headline FROM posts WHERE id = ?1", [id], |row| {
+                row.get(0)
+            })
+            .optional()?;
+        Ok(headline.flatten())
+    }
+
     /// Insert `post`, ignoring its id, and return it with the id given.
     pub(super) fn insert_post(&self, post: Post) -> Result<Post, StoreError> {
         let id: i64 = self.conn.query_row(
@@ -1202,7 +1260,7 @@ mod tests {
     #[test]
     fn names_must_be_lowercase_words_and_all_cannot_send() {
         let (store, _) = store();
-        for bad in ["", "Owner", "1st", "-x", "a_b", "a b", "lane t-12"] {
+        for bad in ["", "Owner", "1st", "-x", "_x", "a b", "lane t-12"] {
             assert!(
                 matches!(
                     store.new_post(&post("owner", bad, PostKind::Note, "x")),
@@ -1218,6 +1276,10 @@ mod tests {
                 "sender {bad:?}"
             );
         }
+        // A configured role may have an underscore: it can be written to.
+        store
+            .new_post(&post("owner", "triage_ops", PostKind::Note, "x"))
+            .unwrap();
         assert!(matches!(
             store.new_post(&post("all", "owner", PostKind::Note, "x")),
             Err(StoreError::ReservedSender)
@@ -1774,6 +1836,50 @@ mod tests {
         assert_eq!(store.read_posts(&open).unwrap(), vec![question.clone()]);
         store.close_topic(question.id, "surveyor", None).unwrap();
         assert!(store.read_posts(&open).unwrap().is_empty());
+    }
+
+    #[test]
+    fn the_action_posts_migration_keeps_a_decision_that_names_a_topic() {
+        use crate::ports::clock::fake::FakeClock;
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        conn.pragma_update(None, "foreign_keys", true).unwrap();
+        let store = Store {
+            conn,
+            clock: std::sync::Arc::new(FakeClock::new(Timestamp(1_000))),
+            ending: Default::default(),
+            routing: Default::default(),
+            hints: Default::default(),
+        };
+        let all = super::super::MIGRATIONS;
+        let upto = all
+            .iter()
+            .position(|(name, _)| name.ends_with("_action_posts"))
+            .unwrap();
+        store.migrate_with(&all[..upto]).unwrap();
+        store
+            .conn
+            .execute_batch(
+                "INSERT INTO posts (at, sender, addressee, kind, body) VALUES
+                   (1, 'surveyor', 'owner', 'question', 'which?');
+                 INSERT INTO decisions (ticket_id, topic, n, kind, text, at, recorded_by, said_at)
+                   VALUES (NULL, 1, 1, 'owner_session', 'this one', 2, 'surveyor', 2);",
+            )
+            .unwrap();
+        store.migrate().unwrap();
+        let kept: (i64, i64, String) = store
+            .conn
+            .query_row("SELECT topic, n, text FROM decisions", [], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+            })
+            .unwrap();
+        assert_eq!(kept, (1, 1, "this one".to_string()));
+        let violations: i64 = store
+            .conn
+            .query_row("SELECT count(*) FROM pragma_foreign_key_check", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(violations, 0);
     }
 
     #[test]

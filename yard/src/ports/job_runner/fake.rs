@@ -53,18 +53,9 @@ impl FakeJobRunner {
 
     /// Say that jobs of `kind` run on `model` of `family` from now on.
     pub fn use_model(&self, kind: JobKind, model: &str, family: &str) {
-        self.use_entry(kind, model, family, 1);
-    }
-
-    /// [`FakeJobRunner::use_model`] with the entry's spend weight.
-    pub fn use_entry(&self, kind: JobKind, model: &str, family: &str, weight: u32) {
-        let model = JobModel {
-            model: model.to_string(),
-            family: family.to_string(),
-            provider: format!("model:{model}"),
-            weight,
-        };
-        self.models.borrow_mut().insert(kind, model);
+        self.models
+            .borrow_mut()
+            .insert(kind, JobModel::of(model, family));
     }
 
     /// Say that jobs of `kind` at `tier` pick from `list` by the live
@@ -134,6 +125,10 @@ impl FakeJobRunner {
             .get_mut(&spec.kind)
             .and_then(VecDeque::pop_front)
             .unwrap_or_else(|| (JobState::Succeeded, default_output(spec.kind), None));
+        // A build or fix job's report is read for the PR body, so it is a file, empty
+        // unless scripted, as the live runner's always is.
+        let text =
+            text.or_else(|| matches!(spec.kind, JobKind::Build | JobKind::Fix).then(String::new));
         let log = match text {
             Some(text) => Some(write_text(&text)?),
             None => None,
@@ -189,6 +184,8 @@ fn default_output(kind: JobKind) -> JobOutput {
         },
         JobKind::Questions => JobOutput::Questions {
             questions: Vec::new(),
+            description: Default::default(),
+            warning: None,
         },
         _ => JobOutput::None,
     }

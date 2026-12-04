@@ -47,6 +47,8 @@ The check, word for word:
 
 > Does the ticket say, in words a reader who has not seen the code follows, what goes wrong today and what is different after? Read meaning, not headings: a problem under "What happens" or "Why" counts. If either is missing, or only restates the title or Done when, name which in your answer's `DESCRIPTION:` line.
 
+`DESCRIPTION:` is one of `ok`, `problem`, `after`, `problem,after`, on the line before the `yard-questions` block. A missing or malformed line counts as `ok`, sends no note, and is recorded as a warning on the job (D-86-1).
+
 Why it does not park. A product repo that yard serves may rule that no check refuses or blocks on what a body says, and the first one does: its earlier tools once gated on body wording, and lanes spent rounds fixing prose, not code. A park here would also come at the worst moment, after a lane has a slot. The question pass still asks its questions when a ticket is too unclear to build; that is a different test, of whether a lane can do the work.
 
 Rejected: a refusal in `yard ticket create` of a body without the two headings. A heading with nothing useful under it passes such a check, an issue with the meaning under other headings fails it, and an imported issue (move.md) cannot be refused.
@@ -60,7 +62,7 @@ Who the filer is. A ticket records `filed_by`, which it does not today:
 | `yard import` | The role `[import] triage` names |
 | A row from before the column | `unknown` |
 
-A note for a ticket whose filer is `unknown` goes to the role `[tickets] unknown_filer` names, and such a ticket is never exempt. The key has no default: a role's name is config, not a constant.
+A filer that is not a configured role, `admin` and `owner` included, has its note sent to `[tickets] unknown_filer`. Counts are kept under the filer stored on the ticket. A ticket whose filer is `unknown` is never exempt. The key has no default: a role's name is config, not a constant (D-86-1).
 
 For an imported issue the filer is the triage role (`[import] triage`, move.md), which writes the two parts when it triages. In practice the problem is usually there under some heading and the outcome is the part missing.
 
@@ -71,23 +73,24 @@ The conductor writes a PR's body from the ticket (the open-PR step and every lat
 | Part | From |
 |---|---|
 | Title | The ticket's title |
-| The link line | As today: the line that ties the PR to its issue, written by the conductor and by nobody else |
-| `## Problem`, `## After this` | The ticket's, word for word. Where the ticket has neither heading, the body's text before `## Done when` |
+| The link line | The body's first line: `Closes #N` for a ticket with a `github_issue`, `Refs #N` for a capture ticket (move.md 4a), none for an internal one. Written by the conductor at every body write, and by nobody else |
+| `## Problem`, `## After this` | The ticket's, word for word. Where the ticket has neither heading, the body's text before `## Done when`; with one heading, that part alone |
 | `## What changed` | The build job's `CHANGED:` block: at most 5 lines, each one change in plain words. A fix job that gives a block replaces the build's; nothing is appended, so the text cannot describe an earlier round's code |
-| `## How to check` | The build job's `CHECK:` block: at most 5 lines, each a command to run with the result to expect, or a thing to look at with what it should show. "Run the tests" is not one |
+| `## How to check` | The build job's `CHECK:` block: at most 5 lines, each a command to run with the result to expect, or a thing to look at with what it should show. "Run the tests" is not one. A fix job's block replaces the build's, as `CHANGED:` does; a fix job with none keeps the build's |
 | `## Done when` | The ticket's |
 | `## Decisions` | As today |
 | A role's note | As today, after a rule |
 
-Redaction. Yard has none today, and a job's words have not reached a public page before this. D2 adds one function, applied to the two blocks and to every other text a job wrote that the conductor sends to GitHub:
+Redaction. Yard has none today, and a job's words have not reached a public page before this. D2 adds one pass at the GitHub port, over every free-text field yard sends (PR body and title, issue comments, resolution note, close reason), whoever wrote it:
 
 | Removed | Replaced by |
 |---|---|
 | Every secret yardd holds: each token it has loaded or issued, and the App keys' text | `[redacted]` |
-| A path under a home directory (`/Users/<name>/...`, `/home/<name>/...`), and the worktree and store roots from config | The path from the repo's root where it is inside the worktree, else `[path]` |
-| Each host name in `[hosts]` and in `[service]`, and the Unix user names yardd and its workers run as | `[host]`, `[user]` |
+| A path inside a worktree | The path from the repo's root |
+| A home path, `/Users/<x>` or `/home/<x>` from any host | `~`. A user name outside a path is not matched: it is an ordinary word, and may be the repository owner's name |
+| A configured host name or address of 4 or more characters, as a whole word, any case; and any name ending `.ts.net` | `[host]` |
 
-It works on values yardd knows, not on patterns for what a secret looks like, so it cannot be told what it missed. That is why a lane's brief still says to write no path or host name.
+Apart from the home path's shape and `.ts.net`, it works on values yardd knows, not on patterns for what a secret looks like, so it cannot be told what it missed. That is why a lane's brief still says to write no path or host name.
 
 When the body is written. The conductor writes the PR's body when it opens the PR and again at every push step, whatever the ticket's decisions. Today a push updates the body only when the ticket has a role decision, which would leave a fix's `CHANGED:` unseen.
 
@@ -125,10 +128,10 @@ Done when:
 
 - [ ] The conductor's PR body has the parts of section 4, in that order.
 - [ ] `briefs/build.md` and `briefs/fix.md` ask for `CHANGED:` and `CHECK:` blocks, and `CHECK:` as a command with the result to expect. A longer block is cut at 5 lines with a count of what was left out.
-- [ ] The redaction function of section 4 exists and every job-written text the conductor sends to GitHub passes through it. Tests: a block holding a loaded token, a home path inside the worktree, a home path outside it, a configured host name and the worker's user name reaches the fake with none of them.
+- [ ] The redaction function of section 4 exists and every free-text field sent to GitHub passes through it. Tests: a block holding a loaded token, a home path inside the worktree, a home path outside it, a configured host name, a `.ts.net` name not in config, and a home path of a user yardd has never seen, and a role decision holding a home path, reach the fake with none of them; the word `yard` and `<owner>/<repo>` pass through unchanged.
 - [ ] The body is written again at every push step. Test: a fix job on a ticket with no decision gives a new `CHANGED:`, and the fake's PR body holds it after the push. `contracts.md` is amended to say so.
 - [ ] A closing keyword before an issue reference in a block does not make GitHub link the issue for closing: a test reads the PR's closing references from the fake and finds only the conductor's own.
-- [ ] Tests: a build with both blocks; a build with none (the two parts are absent, the job is not failed); a fix job's `CHANGED:` replaces the build's and a fix job with none leaves the build's; a ticket with no `## Problem` heading uses its text before `## Done when`.
+- [ ] Tests: a build with both blocks; a build with none (the two parts are absent, the job is not failed); a fix job's `CHANGED:` and `CHECK:` replace the build's and a fix job with none leaves the build's; a ticket with neither `## Problem` nor `## After this` uses its text before `## Done when`.
 
 ### D3. `yard ticket edit`
 

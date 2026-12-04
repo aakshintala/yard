@@ -254,11 +254,11 @@ test("a 409 confirm names its reasons and, once confirmed, is sent again with co
   assert.equal(calls[3][1].headers["X-Yard-Challenge"], "c-2");
 });
 
-test("the pause and resume buttons send at one press, with no sheet; a 409 confirm is what asks", async () => {
+test("Pause asks for a reason in a sheet and sends it; Resume sends at one press, and a 409 confirm is what asks", async () => {
   const calls = [];
   const fetch = async (url, opt) => {
     if (!opt || opt.method !== "POST") return down();
-    calls.push(String(url).replace("https://yard.example/", ""));
+    calls.push([String(url).replace("https://yard.example/", ""), opt.body]);
     if (/auth\/challenge$/.test(String(url))) return { ok: true, status: 200, json: async () => ({ id: `c-${calls.length}`, assertion: false }) };
     return { ok: true, status: 200, json: async () => ({ ok: true, text: "done" }) };
   };
@@ -266,10 +266,22 @@ test("the pause and resume buttons send at one press, with no sheet; a 409 confi
   page.ctx.confirm = () => { throw new Error("asked to confirm with nothing to confirm"); };
   await tick();
   await page.click({ dataset: { action: "pause" }, disabled: false });
-  assert.deepEqual(calls, ["auth/challenge", "api/actions/pause"]);
-  assert.doesNotMatch(page.el("#sheet-body").innerHTML, /Confirm/);
+  assert.equal(page.el("#sheet").open, true);
+  assert.match(page.el("#sheet-body").innerHTML, /Why are you pausing\?/);
+  assert.deepEqual(calls, [], "nothing goes out before the reason");
+  await page.click({ dataset: { sheet: "ok" } });
+  assert.deepEqual(calls, [], "an empty reason is not sent");
+  page.el("#pz-why").value = "Upgrading\n the box   tonight.";
+  await page.click({ dataset: { sheet: "ok" } });
+  assert.deepEqual(calls.map(c => c[0]), ["auth/challenge", "api/actions/pause"]);
+  assert.deepEqual(JSON.parse(calls[1][1]), { reason: "Upgrading the box tonight." });
+  page.el("#pz-why").value = "x".repeat(201);
+  await page.click({ dataset: { action: "pause" }, disabled: false });
+  await page.click({ dataset: { sheet: "ok" } });
+  assert.equal(calls.length, 2, "a reason over 200 bytes is not sent");
+  page.el("#sheet").close();
   await page.click({ dataset: { action: "resume" }, disabled: false });
-  assert.deepEqual(calls.slice(2), ["auth/challenge", "api/actions/resume"]);
+  assert.deepEqual(calls.slice(2).map(c => c[0]), ["auth/challenge", "api/actions/resume"]);
 });
 
 test("a write the passkey does not sign is not sent", async () => {
@@ -890,18 +902,153 @@ test("a write's text clears only when what was sent is still in the box", async 
 const countWrites = el => { let html = el.innerHTML, writes = 0; Object.defineProperty(el, "innerHTML", { get: () => html, set: v => { writes++; html = v; }, configurable: true }); return () => writes; };
 const post = (o = {}) => ({ id: 5, at: 1, sender: "design", kind: "reply", headline: null, text: "x", tags: [], cc: [], reply_to: null, answered: null, question: null, to: null, ...o });
 
+const systemWith = (posts, change) => async (url, opt) => {
+  const u = String(url).replace("https://yard.example/", "");
+  if (u === "api/system" && !(opt && opt.method === "POST")) { const j = fixture("system.json"); change(j); const text = JSON.stringify(j); return { ok: true, status: 200, text: async () => text }; }
+  return live(posts)(url, opt);
+};
+async function systemAt(change, posts = []) {
+  const page = boot({ fixtures: false, fetch: systemWith(posts, change), hash: "#system", wide: true });
+  await settle();
+  return page;
+}
+
 test("System keeps Pause, Resume, restart role, restart workers and stop lane", async () => {
   const posts = [];
   const page = await liveAt("#system", posts);
-  const html = page.el("#thread").innerHTML, on = JSON.parse(fs.readFileSync(path.join(__dirname, "fixtures/system.json"), "utf8")).launching.on;
+  const html = page.el("#thread").innerHTML, on = fixture("system.json").launching.on;
   for (const k of ["pause", "resume", "restart-role", "restart-workers", "stop-lane"]) assert.match(html, new RegExp(`data-action="${k}"`));
   assert.match(html, new RegExp(`data-action="${on ? "resume" : "pause"}"[^>]*disabled`));
-  await page.click({ dataset: { action: on ? "pause" : "resume" }, disabled: false });
-  assert.equal(posts[posts.length - 2][0], "auth/challenge");
-  assert.equal(posts[posts.length - 1][0], `api/actions/${on ? "pause" : "resume"}`);
   await page.click({ dataset: { action: "restart-workers" } });
   assert.equal(page.el("#sheet").open, true);
   assert.match(page.el("#sheet-body").innerHTML, /Restart yardd's workers/);
+});
+
+test("System shows the cards, today's merges from nav, and held workers at the top", async () => {
+  const page = await liveAt("#system", []);
+  const html = page.el("#thread").innerHTML;
+  for (const h of ["Today", "Main branch", "Workers", "Subscriptions", "Store", "Answers recorded for you", "Controls"]) assert.match(html, new RegExp(`<h3>${h}</h3>`));
+  assert.match(html, /<p class="big">31<\/p><p>merged\.<\/p>/, "merged_today from nav; merging is not served yet, so its words are left out");
+  assert.match(html, /2 tickets are waiting on someone and still holding a worker\./);
+  assert.ok(html.indexOf('class="held"') < html.indexOf("<h2>System</h2>"), "the held line is at the top");
+  assert.match(html, /Yard: Red for 12 minutes today/);
+  assert.doesNotMatch(html, /Waiting on someone|Stuck over an hour|Yard is paused/, "unserved cards and a running yard's banner are absent");
+  const one = await systemAt(j => { j.hosts[0].lanes_held_parked = 1; });
+  assert.match(one.el("#thread").innerHTML, /1 ticket is waiting on someone and still holding a worker\./);
+  const none = await systemAt(j => { j.hosts.forEach(h => { h.lanes_held_parked = 0; }); });
+  assert.doesNotMatch(none.el("#thread").innerHTML, /holding a worker/);
+});
+
+test("a paused yard is stated at the top with who paused and why, and the time once launching.since is served", async () => {
+  const page = await systemAt(j => { j.launching = { on: false, paused_by: "owner", reason: "Upgrading the box tonight." }; });
+  let html = page.el("#thread").innerHTML;
+  assert.match(html, /<b>Yard is paused\.<\/b> You paused it: “Upgrading the box tonight\.”/);
+  assert.ok(html.indexOf("Yard is paused") < html.indexOf("<h2>System</h2>"));
+  assert.match(html, /Paused\. Trouble still shows up/);
+  assert.match(html, /data-action="pause"[^>]*disabled/);
+  const since = await systemAt(j => { j.launching = { on: false, paused_by: "red-main", reason: null, since: 1796210000000 }; });
+  html = since.el("#thread").innerHTML;
+  assert.match(html, /A red main branch paused it at \d\d:\d\d\./);
+});
+
+test("System reads merging, stuck and waiting when served, and counts waiting by kind", async () => {
+  const page = await systemAt(j => {
+    j.merging = { now: 4, waiting: 9 }; j.stuck = 1;
+    j.waiting = [
+      { ticket: "t-7", title: "Box paths", kind: "owner", on: "owner", since: 1796210000000 },
+      { ticket: "t-8", title: "Lane cap", kind: "role", on: "flywheel", since: 1796210000000 },
+      { ticket: "t-9", title: "Fonts", kind: "blocker", on: "t-3, t-4", since: 1796210000000 },
+      { ticket: "t-10", title: "Keys", kind: "blocker", on: "t-3", since: 1796210000000 }];
+  });
+  const html = page.el("#thread").innerHTML;
+  assert.match(html, /merged\. 4 are merging now, 9 are waiting their turn\./);
+  assert.match(html, /<dt>Stuck over an hour<\/dt><dd class="bad">1<\/dd>/);
+  assert.match(html, /<dt>On you<\/dt><dd>1<\/dd><dt>On a role<\/dt><dd>1<\/dd><dt>On a blocker<\/dt><dd>2<\/dd>/);
+  assert.match(html, /Lane cap<\/a>: on flywheel/);
+  assert.match(html, /Fonts<\/a>: blocked by t-3, t-4/);
+});
+
+test("Answers recorded for you lists each with its words, who and when; Not what I said retracts after a confirm", async () => {
+  const posts = [];
+  const page = await liveAt("#system", posts);
+  const html = page.el("#thread").innerHTML;
+  assert.match(html, /<q>Yes, ship it without the flag\.<\/q><p>Recorded by Surveyor, said \d\d:\d\d\./);
+  assert.ok(html.indexOf("ship it without") < html.indexOf("Use the second disk"), "newest first, as served");
+  assert.match(html, /data-retract="D-118-2"/);
+  assert.doesNotMatch(html, /data-retract="D-P412-1"/, "a retracted answer offers no second retract");
+  assert.match(html, /href="#system\/topic\/412"/);
+  await page.click({ dataset: { retract: "D-118-2" } });
+  assert.equal(page.el("#sheet").open, true);
+  assert.equal(posts.length, 0, "nothing goes out before the confirm");
+  await page.click({ dataset: { sheet: "ok" } });
+  assert.deepEqual(posts.map(p => p[0]), ["api/decisions/D-118-2/retract"]);
+  assert.deepEqual(posts[0][1], {});
+  assert.equal(page.document.title, `(${fixture("nav.json").needs_you}) Yard`, "recorded answers add nothing to Needs you")
+});
+
+test("empty lists say what is true in one line, and an empty piece of work offers New thread", async () => {
+  const empty = async (url, opt) => String(url).endsWith("fixtures/threads.json") ? { ok: true, status: 200, text: async () => '{"topics":[]}' } : fromFixtures(url, opt);
+  const needs = boot({ fixtures: true, fetch: empty, hash: "#needs", wide: true });
+  await settle();
+  assert.match(needs.el("#list").innerHTML, /<p class="empty">Nothing needs you\.<\/p>/);
+  const work = await at("#w/release-notes");
+  const html = work.el("#list").innerHTML;
+  assert.match(html, /No threads here yet\./);
+  assert.match(html, /data-go="w\/release-notes\/new\/thread">New thread<\/button>/);
+  const general = boot({ fixtures: true, fetch: empty, hash: "#general", wide: true });
+  await settle();
+  assert.match(general.el("#list").innerHTML, /<p class="empty">No threads here yet\.<\/p>/);
+  const dm = await at("#dm/design");
+  assert.match(dm.el("#thread").innerHTML, /Nothing between you and design yet\./);
+});
+
+test("All threads says finished pieces of work are included and that a thread you're not in is read-only until you write", async () => {
+  const page = await at("#all");
+  assert.match(page.el("#list").innerHTML, /finished pieces of work included\. A thread you're not in is read-only until you write in it\./);
+});
+
+test("All threads lists archived topics and threads the owner is not in, and the latter offer a write that adds the owner", async () => {
+  const page = await at("#all");
+  const list = page.el("#list").innerHTML;
+  const row = id => list.match(new RegExp(`<div class="trow[^"]*" data-row="${id}">[\\s\\S]*?</button>`));
+  assert.ok(row(80), "the archived topic is listed");
+  assert.match(row(80)[0], /archived/);
+  assert.doesNotMatch(list, /data-archive="80"/, "an archived topic offers no Archive");
+  assert.ok(row(50), "a topic the owner is not in is listed");
+  assert.match(row(50)[0], /not you/);
+  const open = await at("#all/topic/50");
+  const thread = open.el("#thread").innerHTML;
+  assert.match(thread, /You(&#39;|')re not in this thread/);
+  assert.match(thread, /Writing here adds you to this thread\./);
+  assert.match(thread, /Write in this thread, which adds you to it/);
+  const mine = await at("#all/topic/10");
+  assert.doesNotMatch(mine.el("#thread").innerHTML, /adds you/);
+});
+
+test("All threads lists a topic of a finished piece of work that the default lists leave out, and a thread the owner is not in stays read-only until they write", async () => {
+  // "gone-work" is in no nav row: a piece of work with no open thread and over 7 days old is not current.
+  const finished = { ...fixture("threads.json").topics.find(t => t.id === 80), id: 81, title: "Old migration note", work: "gone-work", closed_post: 83 };
+  const withFinished = async (url, opt) => {
+    if (!String(url).endsWith("fixtures/threads.json")) return fromFixtures(url, opt);
+    const body = fixture("threads.json");
+    return { ok: true, status: 200, text: async () => JSON.stringify({ ...body, topics: [...body.topics, finished] }) };
+  };
+  const all = boot({ fixtures: true, fetch: withFinished, hash: "#all", wide: true });
+  await settle();
+  assert.match(all.el("#list").innerHTML, /data-row="81"/, "the finished work's topic is listed");
+  for (const view of ["#needs", "#general"]) {
+    const page = boot({ fixtures: true, fetch: withFinished, hash: view, wide: true });
+    await settle();
+    assert.doesNotMatch(page.el("#list").innerHTML, /data-row="81"/, `${view} leaves it out`);
+  }
+  const posts = [];
+  const page = await liveAt("#all/topic/50", posts);
+  assert.match(page.el("#thread").innerHTML, /Write in this thread, which adds you to it/);
+  assert.equal(posts.length, 0, "opening a thread the owner is not in writes nothing");
+  assert.ok(!fixture("threads/50.json").members.includes("owner"), "still not a member until the write");
+  box(page, 50, "I'm here");
+  await page.click({ dataset: { send: "50" }, disabled: false });
+  assert.deepEqual(posts.map(p => p[0]), ["api/topics/50/reply"], "the first write goes out");
 });
 
 test("the ticket page keeps Answer the question, Stop this lane, the review, the ready note and who decided", async () => {
