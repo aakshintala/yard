@@ -256,6 +256,7 @@ Depends on: #175.
 Done when:
 - [ ] `yardd` keeps a record per condition (`github`, `host:<name>`, `main:<repo>`, `ci:<repo>`), opened and closed as in section 1.
 - [ ] One `alert` to the condition's role after `[waits] alert_after_minutes`, with the count of tickets waiting; a condition that closes after its alert writes the clearing `note`, and one that closes before it writes nothing.
+- [ ] `ci_queued` (a required check queued over one hour) and `ci_outage` (the adapter reports an outage for `[waits] alert_after_minutes`) each alert `owner` from `yardd` once per condition and post a clearing note when it ends.
 - [ ] `yard status` and `GET /api/status` list open conditions.
 - [ ] Part 8 of an activation's brief (roles.md section 6) lists each open condition, and a red main's failed checks as the `main:<repo>` alert names them.
 - [ ] Tests on the fake clock and fake `GitHub`: twenty tickets waiting on an outage for an hour give one alert and no park, and its end one note; an outage of ten minutes gives no post; a ticket waiting 61 minutes on one head's checks opens `ci:<repo>` with its alert.

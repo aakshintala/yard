@@ -1,28 +1,32 @@
 {
-  "id": "t-42",
-  "repo": "yard",
-  "title": "Lane hosts connect out to yardd for launch orders",
-  "group": "done",
-  "position": "merged, PR #50",
-  "tone": "good",
-  "host": "box",
-  "pr": 50,
-  "issue": null,
-  "review": "full review, Codex",
-  "note": null,
-  "pr_url": "https://github.com/example/yard/pull/50",
-  "issue_url": null,
-  "done_when": [],
-  "steps": [
-    {
-      "at": 1796219280000,
-      "text": "Merged, PR #50",
-      "state": "done"
-    }
-  ],
-  "park": null,
-  "question": null,
+  "after": null,
   "decisions": [],
+  "done_when": [],
+  "group": "done",
+  "host": "box",
+  "id": "t-42",
+  "intro": null,
+  "issue": null,
+  "issue_url": null,
+  "note": null,
+  "park": null,
+  "position": "merged, PR #50",
+  "pr": 50,
+  "pr_url": "https://github.com/example/yard/pull/50",
+  "problem": null,
+  "question": null,
+  "repo": "yard",
+  "review": {
+    "tier": "standard",
+    "tier_words": "standard",
+    "reviewers": [
+      "GPT-6.1 Terra",
+      "Claude Opus 5.5"
+    ],
+    "round": 2,
+    "findings_open": 0,
+    "findings_closed": 2
+  },
   "spend": {
     "jobs": 0,
     "cost_usd": 0.0,
@@ -50,5 +54,14 @@
         "jobs": 0
       }
     ]
-  }
+  },
+  "steps": [
+    {
+      "at": 1796219280000,
+      "text": "Merged, PR #50",
+      "state": "done"
+    }
+  ],
+  "title": "Lane hosts connect out to yardd for launch orders",
+  "tone": "good"
 }

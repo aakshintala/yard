@@ -63,6 +63,7 @@ Rejected: letting quota fall through to a cheaper tier. A deep ticket built on t
 | `model`, `effort`, `family` | As today |
 | `provider` | The subscription the model draws on: the name the quota reading uses. Optional in every config. Two entries that draw on one subscription should name it, or each learns the limit separately. An entry with none gets the provider `model:<model>`, so a limit it hits is still marked, against that model alone, and later jobs on it wait rather than fail in turn |
 | `quota_key` | Optional. A limit inside the provider that applies to this model alone, when the provider has one |
+| `display` | Optional. The model's name as a reader should see it. Used by the console only |
 | `harness` | Optional. The program the job's model runs in, where a ticket may need to avoid one (`not-harness:<name>`, move.md). Read by that mark only |
 
 An entry is a model at an effort, so one model at two efforts is two entries, written `<model>:<effort>` wherever an entry is named. Two entries on one provider run out together, so quota never moves a job from one to the other; the second is there for a role to choose (section 3).

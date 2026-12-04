@@ -140,6 +140,7 @@ impl World {
                 deep_paths: Vec::new(),
                 ci_start: Duration::from_secs(15 * 60),
                 required_checks: Vec::new(),
+                waits: Default::default(),
                 environment_hints: Vec::new(),
                 merge: Default::default(),
             },

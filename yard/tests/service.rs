@@ -230,8 +230,11 @@ impl World {
     }
 
     fn last_event(&self, ticket: TicketId) -> String {
+        // The queue sightings time a wait; they are not how far the ticket got.
         let events = self.store.events(ticket).unwrap();
-        events.last().unwrap().name.clone()
+        let progress = events.iter().rev();
+        let mut progress = progress.filter(|event| !event.name.starts_with("ci.queued_"));
+        progress.next().unwrap().name.clone()
     }
 
     /// Show the PR at the newest pushed commit, its checks passed.
@@ -5378,4 +5381,70 @@ fn a_ticket_in_backoff_is_unplaced_when_no_host_lists_its_repo() {
         json!([{"ticket": "t-1", "repo": "example/widgets",
                 "why": "no connected host lists example/widgets"}])
     );
+}
+
+/// A lane's token is refused a placement; any other configured role places
+/// a thread out of a stream, and the event names it.
+#[test]
+fn a_lane_token_is_refused_placing_a_thread_and_a_non_keeper_role_places_it() {
+    let world = enforcing("on-place", "on");
+    let a = world.ticket("a", TicketKind::Task);
+    let ok = |role: &str, args: &[&str]| {
+        let token = role_token(&world, role);
+        match ask_as(&world, args, role_uid(), Some(&token)) {
+            Response::Ok(output) => output,
+            Response::Error(error) => panic!("{args:?}: {error}"),
+        }
+    };
+    ok(
+        "flywheel",
+        &[
+            "work", "open", "--name", "Console", "--slug", "console", "--scope", "S", "--by",
+            "flywheel",
+        ],
+    );
+    ok(
+        "surveyor",
+        &[
+            "work", "open", "--name", "Flakes", "--slug", "flakes", "--scope", "S", "--stream",
+            "--keeper", "flywheel", "--by", "surveyor",
+        ],
+    );
+    let root = ok(
+        "flywheel",
+        &[
+            "post", "--from", "flywheel", "--to", "owner", "--kind", "note", "--text", "hi",
+            "--work", "flakes", "--key", "t::a",
+        ],
+    )
+    .value["id"]
+        .as_i64()
+        .unwrap()
+        .to_string();
+    let place =
+        |by: &str| ["topic", "place", &root, "--work", "console", "--by", by].map(String::from);
+    let lane = lane_token(&world, a);
+    for by in ["flywheel", "switchyard", "surveyor"] {
+        let args = place(by);
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        let error = refusal(ask_as(&world, &args, own() + 3, Some(&lane)));
+        assert!(error.contains("only a role or the owner"), "{error}");
+    }
+    assert_eq!(
+        world
+            .store
+            .work_of(root.parse().unwrap())
+            .unwrap()
+            .unwrap()
+            .slug,
+        "flakes"
+    );
+
+    let token = role_token(&world, "switchyard");
+    let args = place("switchyard");
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let Response::Ok(placed) = ask_as(&world, &args, role_uid(), Some(&token)) else {
+        panic!("a role places")
+    };
+    assert_eq!(placed.text, "Moved from Flakes to Console by switchyard");
 }
