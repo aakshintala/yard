@@ -1,7 +1,8 @@
 //! `GET /api/rounds?days=<n>` (`docs/design/review-rounds.md`, section 1e):
-//! so far the figure `docs/design/descriptions.md` section 3 asks of it,
-//! `description_notes`, the missing-part notes sent over the window, counted
-//! per filer as the ticket stores it.
+//! `tickets`, `per_ticket[]` and `by_cause[]` over the tickets that merged in
+//! the window, and `description_notes`, the missing-part notes sent over the
+//! window, counted per filer as the ticket stores it
+//! (`docs/design/descriptions.md`, section 3).
 
 use serde_json::{Value, json};
 
@@ -26,8 +27,10 @@ pub fn days(query: &str) -> Option<i64> {
     Some(days)
 }
 
-/// `GET /api/rounds` over the last `days` days: `description_notes[]`, each
-/// `{filer, notes}`, most notes first.
+/// `GET /api/rounds` over the last `days` days: `tickets`, `per_ticket[]`
+/// (`{rounds, tickets}`, buckets `0` to `4+`), `by_cause[]` (`{cause, rounds,
+/// share}`, most rounds first) and `description_notes[]`, each `{filer,
+/// notes}`, most notes first.
 pub fn report(store: &Store, days: i64) -> Result<Value, StoreError> {
     let since = Timestamp(store.now().0.saturating_sub(days * DAY_MS));
     let notes: Vec<Value> = store
@@ -35,5 +38,32 @@ pub fn report(store: &Store, days: i64) -> Result<Value, StoreError> {
         .into_iter()
         .map(|(filer, notes)| json!({ "filer": filer, "notes": notes }))
         .collect();
-    Ok(json!({ "description_notes": notes }))
+    let rounds = store.rounds_report(since)?;
+    let per_ticket: Vec<Value> = ["0", "1", "2", "3", "4+"]
+        .iter()
+        .zip(rounds.per_ticket)
+        .map(|(rounds, tickets)| json!({ "rounds": rounds, "tickets": tickets }))
+        .collect();
+    let total: f64 = rounds.by_cause.iter().map(|(_, n)| n).sum();
+    let mut causes = rounds.by_cause;
+    causes.sort_by(|a, b| {
+        b.1.total_cmp(&a.1)
+            .then(a.0.to_string().cmp(&b.0.to_string()))
+    });
+    let by_cause: Vec<Value> = causes
+        .iter()
+        .map(|(cause, n)| {
+            json!({
+                "cause": cause,
+                "rounds": (n * 10.0).round() / 10.0,
+                "share": (n / total * 100.0).round() as i64,
+            })
+        })
+        .collect();
+    Ok(json!({
+        "tickets": rounds.tickets,
+        "per_ticket": per_ticket,
+        "by_cause": by_cause,
+        "description_notes": notes,
+    }))
 }

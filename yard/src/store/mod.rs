@@ -18,6 +18,7 @@ mod parks;
 mod posts;
 mod reviews;
 mod roles;
+mod rounds;
 mod runs;
 mod service;
 mod slots;
@@ -56,6 +57,7 @@ pub use posts::{
 };
 pub use reviews::{Cause, Finding, FindingState, ReviewKind, Verdict};
 pub use roles::RoleStatus;
+pub use rounds::RoundsReport;
 pub use runs::{Job, Run, Spent, TokenSum};
 pub use service::{MainChange, RepoSpends, Spend, UnfinishedJob, Weighted};
 pub use slots::Caps;
