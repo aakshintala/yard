@@ -96,6 +96,7 @@ impl World {
                 required_checks: Vec::new(),
                 waits: Default::default(),
                 environment_hints: Vec::new(),
+                docs: Default::default(),
                 merge: Default::default(),
             },
         }
@@ -413,6 +414,64 @@ fn a_review_finding_is_fixed_and_verified_before_the_merge() {
     let outcomes: Vec<_> = world.store.runs(ticket).unwrap();
     let outcomes: Vec<_> = outcomes.iter().map(|run| run.outcome.as_deref()).collect();
     assert_eq!(outcomes, [Some("wait"), Some("done")]);
+}
+
+/// Each job is named the repo docs its step, the ticket's labels and, for a
+/// fix, review or verify, the branch's diff call for (move.md section 9).
+#[test]
+fn each_job_is_named_the_repo_docs_its_step_labels_and_diff_call_for() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    world.store.label(ticket, "area:tui", false).unwrap();
+    let review = JobOutput::Review {
+        findings: vec![("The widget drops an item.".to_string(), Cause::TestGap)],
+    };
+    world
+        .jobs
+        .script(JobKind::Review, JobState::Succeeded, review);
+    world
+        .git
+        .set_changed_paths(&["crates/app/tests/screens.rs"]);
+    // A named file main does not have is left out.
+    world.git.set_not_on_main(&["docs/gone.md"]);
+    let mut conductor = world.conductor("lane-a");
+    conductor.config.docs = toml::from_str(
+        r#"
+        always = ["AGENTS.md", "docs/gone.md"]
+        by_step = { build = ["docs/code-quality.md"] }
+        by_label = { "area:tui" = ["docs/tui.md"], "area:cli" = ["docs/cli.md"] }
+        by_path = { "crates/*/tests/" = ["docs/testing.md"], "Cargo.toml" = ["docs/deps.md"] }
+        rule = "When code and a doc disagree, the doc wins."
+        "#,
+    )
+    .unwrap();
+    conductor.run(ticket).unwrap();
+    let caught_up = FakeGitHub::snapshot(&sha("c2"), CheckState::Passed);
+    world.github.set_pr(PrNumber(1), caught_up).unwrap();
+    assert_eq!(conductor.run(ticket).unwrap(), done());
+
+    let started = world.jobs.started();
+    let docs = |kind: JobKind| {
+        let spec = started.iter().find(|spec| spec.kind == kind).unwrap();
+        spec.docs.clone()
+    };
+    let section = |files: &[&str]| {
+        let list: String = files.iter().map(|file| format!("- `{file}`\n")).collect();
+        format!(
+            "## Repo docs\n\nRead these files of the repo before you start:\n\n{list}\n\
+             When code and a doc disagree, the doc wins.\n"
+        )
+    };
+    assert_eq!(
+        docs(JobKind::Build),
+        section(&["AGENTS.md", "docs/code-quality.md", "docs/tui.md"])
+    );
+    for kind in [JobKind::Review, JobKind::Fix, JobKind::Verify] {
+        let named = section(&["AGENTS.md", "docs/tui.md", "docs/testing.md"]);
+        assert_eq!(docs(kind), named, "{kind}");
+    }
+    // The check runs no model and reads no brief.
+    assert_eq!(docs(JobKind::Check), "");
 }
 
 #[test]
@@ -2489,6 +2548,7 @@ fn abandoned_mid_build(world: &World) -> (TicketId, String) {
         repair: None,
         conflict: None,
         merge_review: None,
+        docs: String::new(),
     };
     let handle = world.jobs.start(&job.key, &spec).unwrap();
     world.store.set_job_handle(job.id, &handle.0).unwrap();
@@ -4162,6 +4222,7 @@ fn a_pass_that_died_while_the_repair_ran_waits_on_that_job_and_starts_no_second(
         repair: None,
         conflict: None,
         merge_review: None,
+        docs: String::new(),
     };
     let handle = world.jobs.start(&left.key, &spec).unwrap();
     world.store.set_job_handle(left.id, &handle.0).unwrap();
@@ -4529,6 +4590,7 @@ fn a_verify_already_running_cannot_undo_a_settlement() {
         repair: None,
         conflict: None,
         merge_review: None,
+        docs: String::new(),
     };
     assert_eq!(spec.findings.len(), 2);
     let handle = world.jobs.start(&job.key, &spec).unwrap();
@@ -5894,6 +5956,7 @@ fn run_with_deep_paths(world: &World, ticket: TicketId, deep_paths: &[&str]) -> 
             required_checks: Vec::new(),
             waits: Default::default(),
             environment_hints: Vec::new(),
+            docs: Default::default(),
             merge: Default::default(),
         },
     };
@@ -6129,6 +6192,7 @@ fn a_check_left_behind_on_an_earlier_commit_is_discarded_and_the_new_head_checke
         repair: None,
         conflict: None,
         merge_review: None,
+        docs: String::new(),
     };
     let handle = world.jobs.start(&stale.key, &spec).unwrap();
     world.store.set_job_handle(stale.id, &handle.0).unwrap();
@@ -7020,6 +7084,7 @@ fn a_verify_left_behind_before_an_adoption_does_not_close_the_adopted_heads_find
         repair: None,
         conflict: None,
         merge_review: None,
+        docs: String::new(),
     };
     let handle = world.jobs.start(&left.key, &spec).unwrap();
     world.store.set_job_handle(left.id, &handle.0).unwrap();

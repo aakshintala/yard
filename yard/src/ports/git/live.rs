@@ -1451,6 +1451,20 @@ impl Git for LiveGit {
             .collect())
     }
 
+    fn on_main(&self, worktree: &Worktree, paths: &[String]) -> Result<Vec<String>, PortError> {
+        let mut found = Vec::new();
+        for path in paths {
+            let object = format!("refs/remotes/{REMOTE}/{}:{path}", self.main);
+            if self
+                .run(&worktree.path, &["cat-file", "-e", object.as_str()])?
+                .success
+            {
+                found.push(path.clone());
+            }
+        }
+        Ok(found)
+    }
+
     fn ahead_of_main(&self, worktree: &Worktree) -> Result<bool, PortError> {
         let main = format!("refs/remotes/{REMOTE}/{}", self.main);
         Ok(!self.contains(&worktree.path, "HEAD", &main)?)
@@ -3355,6 +3369,23 @@ mod tests {
                 }
             });
         }
+    }
+
+    #[test]
+    fn on_main_keeps_only_the_paths_main_has_whatever_the_branch_holds() {
+        let sandbox = Sandbox::new();
+        sandbox.push_to_main("other", "docs/workflow.md", "rules\n");
+        let worktree = sandbox.git.worktree(REPO, TICKET).unwrap();
+        // A file only the branch has is not at the base head.
+        sandbox.write(&worktree.path, "AGENTS.md", "branch only\n");
+        sandbox.git.commit(&worktree, "t-7: add a doc").unwrap();
+
+        let paths = ["AGENTS.md", "docs/workflow.md", "docs/gone.md"].map(str::to_string);
+        assert_eq!(
+            sandbox.git.on_main(&worktree, &paths).unwrap(),
+            ["docs/workflow.md"]
+        );
+        assert!(sandbox.git.on_main(&worktree, &[]).unwrap().is_empty());
     }
 
     #[test]

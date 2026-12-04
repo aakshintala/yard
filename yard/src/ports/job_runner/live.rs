@@ -1384,6 +1384,7 @@ fn fill(template: &str, spec: &JobSpec) -> String {
         .replace("{{main}}", &main)
         .replace("{{files}}", &files)
         .replace("{{findings}}", &findings)
+        .replace("{{docs}}", &spec.docs)
         .replace("{{brief}}", &spec.brief)
         // Last: the diff may quote a brief's own placeholders.
         .replace(

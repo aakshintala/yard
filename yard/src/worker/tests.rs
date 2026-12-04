@@ -1612,6 +1612,7 @@ fn a_worker_never_gets_a_file_it_names_read_back_in_a_prompt() {
         }),
         conflict: None,
         merge_review: None,
+        docs: String::new(),
     };
     runner.start("t-1-build-1001-2", &spec).unwrap();
     let prompt = prompt.recv_timeout(Duration::from_secs(10)).unwrap();
@@ -1946,6 +1947,7 @@ fn a_worker_with_no_builds_that_connects_as_a_build_starts_launches_nothing() {
             repair: None,
             conflict: None,
             merge_review: None,
+            docs: String::new(),
         };
         let case = format!("reconnect: {reconnect}");
         let before = gate.start("t-1-check-1000-1", &spec);

@@ -80,6 +80,10 @@ pub struct JobSpec {
     /// prompt is the merge review brief, not the review brief. `None` for
     /// every other job.
     pub merge_review: Option<String>,
+    /// The repo docs the job is named to read, as the brief's `{{docs}}`
+    /// section (move.md section 9); empty when the repo's config names
+    /// none. The conductor fills it as the job starts.
+    pub docs: String,
 }
 
 /// A merge of main left in progress with conflicts, as the job sent to

@@ -2127,6 +2127,7 @@ fn a_restart_reserves_a_slot_for_each_unfinished_build_or_check_on_its_host_the_
         repair: None,
         conflict: None,
         merge_review: None,
+        docs: String::new(),
     };
     jobs.start(&build.key, &spec).unwrap();
     world.store.new_job(here, a, JobKind::Review).unwrap();
@@ -2283,6 +2284,7 @@ impl World {
             repair: None,
             conflict: None,
             merge_review: None,
+            docs: String::new(),
         };
         let jobs = self.lanes.jobs.lock().unwrap();
         let handle = jobs.start(&build.key, &spec).unwrap();
