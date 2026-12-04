@@ -625,3 +625,28 @@ mod roles;
 mod tickets;
 mod topics;
 mod writes;
+
+/// The system table's caps are the ones the dispatcher enforces: a worker's
+/// ceiling lowers them, and a worker that has sent no `capacity` has none.
+#[test]
+fn api_system_applies_the_workers_ceiling_to_the_caps() {
+    use crate::ports::job_runner::remote::Connection;
+    use crate::worker::protocol::Message;
+    let world = world("system-ceiling", Duration::from_secs(5));
+    let tcp = TcpListener::bind("127.0.0.1:0").unwrap();
+    let _peer = TcpStream::connect(tcp.local_addr().unwrap()).unwrap();
+    let connection = Arc::new(Connection::new("lane-host", tcp.accept().unwrap().0));
+    assert!(world.shared.workers.insert(connection.clone()));
+    let caps = || {
+        let value: Value = serde_json::from_str(body(&get(world.addr, "/api/system"))).unwrap();
+        let host = &value["hosts"][0];
+        (host["lanes"].clone(), host["builds"].clone())
+    };
+    assert_eq!(caps(), (json!(0), json!(0)));
+    connection.receive(Message::Capacity {
+        lanes: Some(1),
+        builds: Some(0),
+        repos: Vec::new(),
+    });
+    assert_eq!(caps(), (json!(1), json!(0)));
+}

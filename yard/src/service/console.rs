@@ -32,7 +32,7 @@ use super::Shared;
 use crate::config::Config;
 use crate::dispatcher::{held_and_running, lanes_in_use};
 use crate::ports::clock::Clock;
-use crate::store::{Caps, Store};
+use crate::store::Store;
 use crate::types::{TicketId, Timestamp};
 
 /// Connections served at once.
@@ -612,11 +612,8 @@ impl Console {
         let store = Store::open_configured(&self.config, self.clock.clone())?;
         let state = self.shared.lock().clone();
         let mut hosts = Vec::new();
-        for (name, host) in &self.config.hosts {
-            let caps = store.caps(name)?.unwrap_or(Caps {
-                lanes: host.lanes,
-                builds: host.builds,
-            });
+        for name in self.config.hosts.keys() {
+            let caps = crate::dispatcher::caps(&store, &self.config, &self.shared, name)?;
             let builds_busy = self.shared.slots(name).in_use();
             let (held, running) = held_and_running(&store, &self.config, &self.shared, name)?;
             let lanes = lanes_in_use(&store, &held, &running, None)?;

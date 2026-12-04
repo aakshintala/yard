@@ -4444,3 +4444,119 @@ fn gh_token_is_refused_for_another_repo_than_the_lane_s_the_review_worker_and_a_
         ]
     );
 }
+
+/// A request `yard run <args>` as yardd's server answers it.
+fn run_request(world: &World, args: &[&str]) -> Response {
+    let args: Vec<&str> = ["yard", "--config", "c", "run"]
+        .into_iter()
+        .chain(args.iter().copied())
+        .collect();
+    let request = Request {
+        command: Cli::try_parse_from(args).unwrap().command,
+        stdin: String::new(),
+        token: None,
+    };
+    world.server().answer(&request)
+}
+
+/// A job whose stop is tried again after a restart runs on the host its
+/// ticket is placed on, so status and admission count it there.
+#[test]
+fn a_stop_tried_again_counts_on_the_tickets_placed_host() {
+    let mut world = two_hosts("stop-again-host", |text| text);
+    let _far = fake_worker(&world.shared, "far-host", &["example/widgets"]);
+    let a = world.ticket("a", TicketKind::Task);
+    world
+        .store
+        .append_event(a, "placed", &json!({"host": "far-host"}))
+        .unwrap();
+    world.shared.lock().unstopped.insert("job-1".to_string(), a);
+    // Paused, so no pass over the ticket sets its host: only the retry does.
+    world.shared.lock().paused = true;
+    world.tick();
+    assert_eq!(
+        world.shared.lock().on_host.get(&a).map(String::as_str),
+        Some("far-host")
+    );
+}
+
+/// `--holder` is judged against the host `admit` runs the ticket on: the one
+/// it is placed on when `--host` is omitted.
+#[test]
+fn run_holder_is_judged_against_the_placed_host() {
+    let world = two_hosts("holder-placed", |text| text);
+    let _far = fake_worker(&world.shared, "far-host", &["example/widgets"]);
+    let a = world.ticket("a", TicketKind::Task);
+    world
+        .store
+        .append_event(a, "placed", &json!({"host": "far-host"}))
+        .unwrap();
+    let Response::Error(refused) = run_request(&world, &["t-1", "--holder", "run@lane-host"])
+    else {
+        panic!("a run as the wrong holder started");
+    };
+    assert!(
+        refused.contains("yardd runs passes on far-host as run@far-host"),
+        "{refused}"
+    );
+    let answer = run_request(&world, &["t-1", "--holder", "run@far-host"]);
+    if let Response::Error(refused) = answer {
+        assert!(!refused.contains("yardd runs passes on"), "{refused}");
+    }
+}
+
+/// A pass running on one host counts there only, whichever host holds the
+/// claim: admission and placement charge it to the running host, and status
+/// counts it once.
+#[test]
+fn a_pass_running_on_another_host_than_its_claim_counts_on_the_running_host() {
+    let world = two_hosts("claim-elsewhere", |text| text);
+    let _far = fake_worker(&world.shared, "far-host", &["example/widgets"]);
+    let a = world.ticket("a", TicketKind::Task);
+    world
+        .store
+        .claim(a, "run@lane-host", Duration::from_secs(3600))
+        .unwrap();
+    {
+        let mut state = world.shared.lock();
+        state.running.insert(a);
+        state.on_host.insert(a, "far-host".to_string());
+    }
+    let config = world.config();
+    let flying = yard::dispatcher::in_flight(&world.store, config, &world.shared, None).unwrap();
+    let hosts: Vec<&str> = flying.iter().map(|(host, _)| host.as_str()).collect();
+    assert_eq!(hosts, ["far-host"]);
+    let counted = |host: &str| {
+        let (held, running) =
+            yard::dispatcher::held_and_running(&world.store, config, &world.shared, host).unwrap();
+        held.len() + running.len()
+    };
+    assert_eq!((counted("lane-host"), counted("far-host")), (0, 1));
+}
+
+/// A ready ticket in retry backoff whose repo no connected host lists is
+/// still unplaced.
+#[test]
+fn a_ticket_in_backoff_is_unplaced_when_no_host_lists_its_repo() {
+    let mut world = two_hosts("backoff-unplaced", |text| {
+        text.replacen(
+            "builds = 1\n",
+            "builds = 1\nworker_token = \"keys/lane.token\"\n",
+            1,
+        )
+    });
+    let _far = fake_worker(&world.shared, "far-host", &["example/other"]);
+    let a = world.ticket("a", TicketKind::Task);
+    world
+        .shared
+        .lock()
+        .not_before
+        .insert(a, Duration::from_secs(1 << 30));
+    assert_eq!(world.tick(), []);
+    let status = world.ask(&["status"]);
+    assert_eq!(
+        status.value["unplaced"],
+        json!([{"ticket": "t-1", "repo": "example/widgets",
+                "why": "no connected host lists example/widgets"}])
+    );
+}

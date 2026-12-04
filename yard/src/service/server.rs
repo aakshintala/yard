@@ -296,17 +296,23 @@ impl Server {
                         "host {asked} is not in yardd's [hosts]"
                     )));
                 }
-                let on = asked.as_ref().unwrap_or(host);
+                let store = Store::open_configured(&self.config, self.clock.clone())?;
+                // The host `admit` runs it on: the one asked for, else the
+                // one it is placed on, else `[service] host`.
+                let on = match asked {
+                    Some(asked) => asked.clone(),
+                    None => dispatcher::pinned(&store.events(*ticket)?, &self.config)
+                        .unwrap_or_else(|| host.clone()),
+                };
                 if as_holder
                     .as_ref()
-                    .is_some_and(|as_holder| *as_holder != holder(on))
+                    .is_some_and(|as_holder| *as_holder != holder(&on))
                 {
                     return Err(CliError::Service(format!(
                         "yardd runs passes on {on} as {}; use another holder with --direct",
-                        holder(on)
+                        holder(&on)
                     )));
                 }
-                let store = Store::open_configured(&self.config, self.clock.clone())?;
                 admit(
                     &store,
                     &self.config,

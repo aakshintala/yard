@@ -186,12 +186,22 @@ impl Dispatcher {
             .iter()
             .map(|(id, keys)| (*id, Some(keys.as_slice())));
         for (id, keys) in unlisted.chain(keyed) {
-            let waiting = crate::service::ticket_host(&self.store, &self.config, id)
-                .is_ok_and(|host| state.awaiting.contains(&host));
-            if waiting {
+            let host = crate::service::ticket_host(&self.store, &self.config, id)
+                .unwrap_or_else(|_| self.config.service.host.clone());
+            if state.awaiting.contains(&host) {
                 continue;
             }
-            if self.shared.lock().running.insert(id) {
+            // The mark and its host go in together, so status and admission
+            // count the stop on the host that holds the jobs.
+            let marked = {
+                let mut state = self.shared.lock();
+                let marked = state.running.insert(id);
+                if marked {
+                    state.on_host.insert(id, host);
+                }
+                marked
+            };
+            if marked {
                 stop_jobs(&*self.lanes, &self.shared, id, keys);
             }
         }
@@ -237,9 +247,6 @@ impl Dispatcher {
         }
         let now = self.clock.monotonic();
         for (id, mut host) in candidates {
-            if state.not_before.get(&id).is_some_and(|at| *at > now) {
-                continue;
-            }
             let ticket = self.store.ticket(id)?;
             if ticket.state == TicketState::Closed || !self.config.repos.contains_key(&ticket.repo)
             {
@@ -275,8 +282,9 @@ impl Dispatcher {
                 }
                 _ => {}
             }
-            // Paused, nothing starts; the unplaced list above stays current.
-            if state.paused {
+            // In backoff or paused, nothing starts; the unplaced list above
+            // stays current.
+            if state.paused || state.not_before.get(&id).is_some_and(|at| *at > now) {
                 continue;
             }
             let admitted = admit(
@@ -501,21 +509,26 @@ pub fn in_flight(
         let state = shared.lock();
         (state.running.clone(), state.on_host.clone())
     };
-    let host_of = |id: &TicketId| {
-        on_host
-            .get(id)
-            .cloned()
-            .unwrap_or_else(|| config.service.host.clone())
-    };
     let mut held = Vec::new();
     for host in config.hosts.keys() {
         for id in store.held_by(&holder(host))? {
             held.push((host.clone(), id));
         }
     }
-    let running = running.iter().map(|id| (host_of(id), *id));
+    // A running pass counts on the host it runs on, whichever host holds the
+    // claim; one with no recorded host counts where it is held, else on
+    // `[service] host`.
+    let running = running.iter().map(|id| {
+        let host = on_host.get(id).cloned().unwrap_or_else(|| {
+            held.iter()
+                .find(|(_, claimed)| claimed == id)
+                .map_or_else(|| config.service.host.clone(), |(host, _)| host.clone())
+        });
+        (host, *id)
+    });
+    let running: Vec<(String, TicketId)> = running.collect();
     let mut in_flight: Vec<(String, Ticket)> = Vec::new();
-    for (host, other) in held.into_iter().chain(running) {
+    for (host, other) in running.into_iter().chain(held) {
         if Some(other) == except || in_flight.iter().any(|(_, known)| known.id == other) {
             continue;
         }
@@ -665,7 +678,11 @@ pub fn admit(
         // A pass that errored mid-job left the job running: stop it so its
         // build slot frees. The ticket counts as running meanwhile, so no
         // pass a release lets in starts beside the stop.
-        shared.lock().running.insert(id);
+        {
+            let mut state = shared.lock();
+            state.running.insert(id);
+            state.on_host.insert(id, host.clone());
+        }
         stop_jobs(lanes, shared, id, None);
         return Ok(Err(format!("the spend brake stopped {id}")));
     }
@@ -699,7 +716,14 @@ pub fn held_and_running(
     host: &str,
 ) -> Result<(Vec<TicketId>, BTreeSet<TicketId>), StoreError> {
     let state = shared.lock();
-    let held = store.held_by(&holder(host))?;
+    // A claim on this host whose pass runs on another counts there only.
+    let held = store
+        .held_by(&holder(host))?
+        .into_iter()
+        .filter(|id| {
+            !state.running.contains(id) || state.on_host.get(id).is_none_or(|on| on == host)
+        })
+        .collect();
     let running = state
         .running
         .iter()
