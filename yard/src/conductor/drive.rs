@@ -563,6 +563,7 @@ impl Conductor<'_> {
                 kind,
                 worktree: worktree.path.clone(),
                 brief,
+                revision: ticket.revision,
                 findings,
                 authors: authors.clone(),
                 builder: None,
@@ -737,6 +738,7 @@ impl Conductor<'_> {
                     kind: JobKind::Check,
                     worktree: worktree.path.clone(),
                     brief,
+                    revision: ticket.revision,
                     findings: Vec::new(),
                     authors: Vec::new(),
                     builder: None,
@@ -1039,6 +1041,7 @@ impl Conductor<'_> {
                             kind: JobKind::Review,
                             worktree: worktree.path.clone(),
                             brief,
+                            revision: ticket.revision,
                             findings: Vec::new(),
                             authors: authors.clone(),
                             builder: None,
@@ -1255,7 +1258,7 @@ impl Conductor<'_> {
     /// What every model job is started with: the ticket, then its settled
     /// decisions and amendments, which override the ticket text.
     fn brief(&self, ticket: &Ticket) -> Result<String, StoreError> {
-        let mut brief = format!("{}\n\n{}", ticket.title, ticket.body);
+        let mut brief = ticket_text(&ticket.title, &ticket.body);
         // An owner answer recorded in session is carried only while it
         // holds: a later owner answer on its subject replaces it, and a
         // later console answer is carried in its place.
@@ -1619,6 +1622,7 @@ impl Conductor<'_> {
             kind,
             worktree: worktree.path.clone(),
             brief,
+            revision: ticket.revision,
             findings,
             authors,
             builder: None,
@@ -1715,6 +1719,7 @@ impl Conductor<'_> {
                     kind: JobKind::Fix,
                     worktree: worktree.path.clone(),
                     brief,
+                    revision: ticket.revision,
                     findings: Vec::new(),
                     authors,
                     builder: None,
@@ -2118,34 +2123,85 @@ impl Conductor<'_> {
     /// unfinished, and the next pass adopts it by key instead of starting
     /// another.
     /// Pick the entry `job` starts on, record it on the job's row and as
-    /// `job.model_picked`. With no entry the rules allow, the job ends as not
-    /// started and the pass waits at `step`.
-    fn pick(&self, step: Step, job: &crate::store::Job, spec: &JobSpec) -> Result<(), Halt> {
-        let Some(pick) = self.jobs.pick(spec) else {
-            return Ok(());
+    /// `job.model_picked`, the job's start. With no entry the rules allow,
+    /// the job ends as not started and the pass waits at `step`. Returns the
+    /// spec to start: when the ticket was edited since `spec`'s brief was
+    /// built, the brief begins with the new text. The revision is read in the
+    /// transaction that appends the start, so an edit lands wholly before
+    /// the brief or wholly after the start.
+    fn pick(&self, step: Step, job: &crate::store::Job, spec: &JobSpec) -> Result<JobSpec, Halt> {
+        let pick = self.jobs.pick(spec);
+        let model = match pick {
+            Some(crate::ports::job_runner::Pick {
+                chosen: None,
+                skipped,
+            }) => {
+                let why = no_entry(spec.kind, spec.tier, &skipped);
+                let log = format!("not started: {why}");
+                self.store
+                    .end_unstarted_job(self.held(spec.ticket), &job.key, &log)?;
+                return Err(Halt::Wait(step, Wait::NoModel(why)));
+            }
+            Some(crate::ports::job_runner::Pick {
+                chosen: Some(model),
+                skipped,
+            }) => {
+                self.store.set_job_model(job.id, &model, spec.tier)?;
+                Some((model, skipped))
+            }
+            None => None,
         };
-        let Some(model) = pick.chosen else {
-            let why = no_entry(spec.kind, spec.tier, &pick.skipped);
-            let log = format!("not started: {why}");
-            self.store
-                .end_unstarted_job(self.held(spec.ticket), &job.key, &log)?;
-            return Err(Halt::Wait(step, Wait::NoModel(why)));
+        // A job with no pick records no start, so there is nothing to append
+        // in the read's transaction: a plain read takes the same text.
+        let Some((model, skipped)) = model else {
+            return Ok(self.rebrief(spec, &self.store.ticket(spec.ticket)?)?);
         };
-        self.store.set_job_model(job.id, &model, spec.tier)?;
-        let event = Event::JobModelPicked {
-            job: job.id,
-            model: model.model,
-            provider: model.provider,
-            skipped: pick
-                .skipped
-                .into_iter()
-                .map(|(model, why)| Skipped { model, why })
-                .collect(),
-        };
-        let (name, payload) = event.to_row().map_err(StoreError::Json)?;
-        self.store
-            .append_held(self.held(spec.ticket), &name, &payload)?;
-        Ok(())
+        let started = self
+            .store
+            .append_held_at_start(self.held(spec.ticket), |ticket| {
+                let started = self.rebrief(spec, ticket)?;
+                let event = Event::JobModelPicked {
+                    job: job.id,
+                    model: model.model,
+                    provider: model.provider,
+                    skipped: skipped
+                        .into_iter()
+                        .map(|(model, why)| Skipped { model, why })
+                        .collect(),
+                    revision: Some(started.revision),
+                };
+                let row = event.to_row().map_err(StoreError::Json)?;
+                Ok((started, row))
+            })?;
+        Ok(started)
+    }
+
+    /// `spec` with its brief built from `ticket`'s text, when `ticket` is at
+    /// a later revision than the one the brief began with: what the brief
+    /// added after the ticket's text (amendments, a diagnosis, a CI failure)
+    /// is kept.
+    fn rebrief(&self, spec: &JobSpec, ticket: &Ticket) -> Result<JobSpec, StoreError> {
+        let mut started = spec.clone();
+        if ticket.revision == spec.revision {
+            return Ok(started);
+        }
+        let old = self
+            .store
+            .ticket_text_at(ticket.id, spec.revision)?
+            .map(|(title, body)| ticket_text(&title, &body));
+        let rest = old
+            .as_deref()
+            .and_then(|old| spec.brief.strip_prefix(old))
+            .ok_or_else(|| StoreError::Refused {
+                ticket: ticket.id,
+                reason: format!(
+                    "the {} job's brief does not begin with the text of revision {}",
+                    spec.kind, spec.revision
+                ),
+            })?;
+        started.brief = format!("{}{rest}", ticket_text(&ticket.title, &ticket.body));
+        started.revision = ticket.revision;
+        Ok(started)
     }
 
     fn run_job(
@@ -2195,8 +2251,8 @@ impl Conductor<'_> {
                 let handle = match started {
                     Some(handle) => handle,
                     None => {
-                        self.pick(step, &job, spec)?;
-                        self.start_or_resume(spec, &job)?
+                        let spec = self.pick(step, &job, spec)?;
+                        self.start_or_resume(&spec, &job)?
                     }
                 };
                 self.store.set_job_handle(job.id, &handle.0)?;
@@ -2411,6 +2467,11 @@ fn never_reached_model(state: JobState, text: &str) -> Option<&'static str> {
 const NOTHING_BUILT_LINES: usize = 20;
 
 /// The last `count` lines of `text`, in order.
+/// The ticket's text a brief begins with: its title, then its body.
+fn ticket_text(title: &str, body: &str) -> String {
+    format!("{title}\n\n{body}")
+}
+
 /// The brief section of a fix sent for CI: what failed on `commit`, with
 /// the last [`CI_LOG_LINES`] lines of each failed job's log.
 fn ci_failure(commit: &CommitSha, logs: &[FailedLog]) -> String {

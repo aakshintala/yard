@@ -161,6 +161,13 @@ pub fn authorize(
                 _ if granted(Grant::Tier) => Ok(()),
                 _ => refuse("set a ticket's tier"),
             },
+            // Any role edits any open ticket, whoever filed it: the event
+            // keeps the text it replaced (descriptions.md D3, D-88-1).
+            TicketCommand::Edit { .. } => match who {
+                Admin => Ok(()),
+                _ if role => Ok(()),
+                _ => refuse("edit a ticket: only a role or admin may"),
+            },
             TicketCommand::Block { .. } | TicketCommand::Unblock { .. } => match who {
                 Admin => Ok(()),
                 _ if granted(Grant::Block) => Ok(()),
@@ -668,6 +675,23 @@ mod tests {
         let lane = Actor::Identity("lane:t-1".to_string());
         assert_eq!(authorize(&lane, &rotate, &holding(), &config()), Ok(()));
         assert!(authorize(&Actor::Uid(501), &rotate, &holding(), &config()).is_err());
+    }
+
+    /// Descriptions D3, D-88-1: every role and admin edits any open ticket,
+    /// whoever filed it; a lane, a worker and the console owner do not.
+    #[test]
+    fn a_role_or_admin_edits_a_ticket_and_a_lane_does_not() {
+        let facts = holding();
+        row(
+            &["ticket", "edit", "t-1", "--at", "1", "--title", "T"],
+            &facts,
+            "-yyyy----",
+        );
+        row(
+            &["ticket", "edit", "t-1", "--at", "1", "--body-file", "-"],
+            &facts,
+            "-yyyy----",
+        );
     }
 
     #[test]

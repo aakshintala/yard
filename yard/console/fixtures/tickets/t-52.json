@@ -12,6 +12,7 @@
   "note": null,
   "pr_url": "https://github.com/example/yard/pull/51",
   "issue_url": null,
+  "revision": 1,
   "done_when": [
     "An hourly copy lands on the second disk",
     "A torn copy is impossible: the copy uses VACUUM INTO",

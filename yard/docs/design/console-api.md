@@ -129,6 +129,7 @@ One ticket. Fixture: `fixtures/tickets/*.json`. Unknown id: 404. Every ticket th
 | `pr_url` | string or null | PR link | built from tickets.repo and `pr` |
 | `issue` | integer or null | GitHub issue number | tickets.github_issue |
 | `issue_url` | string or null | Issue link | built from tickets.repo and `issue` |
+| `revision` | integer | The ticket's revision: 1 when filed, raised by each `yard ticket edit`, which names it in `--at` | tickets.revision |
 | `review` | string or null | Review tier and reviewer family, once reviewed | tickets.tier, `tier.raised`, jobs.family of the review jobs |
 | `note` | string or null | Why a ready ticket waits, such as a hold | not stored yet (a hold is a flywheel post today); `null` until it is |
 | `done_when` | string[] | The ticket's done-when list | the `## Done when` list in tickets.body |

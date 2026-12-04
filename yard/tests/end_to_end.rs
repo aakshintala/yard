@@ -2194,6 +2194,7 @@ fn abandoned_mid_build(world: &World) -> (TicketId, String) {
         kind: JobKind::Build,
         worktree: world.worktree(ticket).path,
         brief: "Add the widget".to_string(),
+        revision: 1,
         findings: Vec::new(),
         authors: Vec::new(),
         builder: None,
@@ -3350,6 +3351,7 @@ fn a_pass_that_died_while_the_repair_ran_waits_on_that_job_and_starts_no_second(
         kind: JobKind::Build,
         worktree: world.worktree(ticket).path,
         brief: String::new(),
+        revision: 1,
         findings: Vec::new(),
         authors: Vec::new(),
         builder: None,
@@ -3716,6 +3718,7 @@ fn a_verify_already_running_cannot_undo_a_settlement() {
         kind: JobKind::Verify,
         worktree: world.worktree(ticket).path,
         brief: "Add the widget".to_string(),
+        revision: 1,
         findings: world.store.open_findings(ticket).unwrap(),
         authors: Vec::new(),
         builder: None,
@@ -4083,7 +4086,8 @@ fn a_small_ticket_builds_on_the_small_list_and_a_deep_one_on_the_deep_list() {
     assert_eq!(
         picked[0].payload,
         serde_json::json!({
-            "job": build.id.0, "model": "a-large", "provider": "p-a", "skipped": []
+            "job": build.id.0, "model": "a-large", "provider": "p-a", "skipped": [],
+            "revision": 1
         })
     );
 }
@@ -5195,6 +5199,7 @@ fn a_check_left_behind_on_an_earlier_commit_is_discarded_and_the_new_head_checke
         kind: JobKind::Check,
         worktree: world.worktree(ticket).path,
         brief: String::new(),
+        revision: 1,
         findings: Vec::new(),
         authors: Vec::new(),
         builder: None,
@@ -6084,6 +6089,7 @@ fn a_verify_left_behind_before_an_adoption_does_not_close_the_adopted_heads_find
         kind: JobKind::Verify,
         worktree: world.worktree(ticket).path,
         brief: "Add the widget".to_string(),
+        revision: 1,
         findings: world.store.open_findings(ticket).unwrap(),
         authors: Vec::new(),
         builder: None,
@@ -6934,4 +6940,127 @@ fn a_later_console_answer_is_carried_in_the_brief_in_place_of_the_session_answer
         build.brief
     );
     assert!(!build.brief.contains(said), "{}", build.brief);
+}
+
+/// The fake job runner, with `pick` running `before` first: it runs after
+/// the pass built the job's brief and before the job's start is recorded.
+struct EditAtPick<'a> {
+    inner: &'a FakeJobRunner,
+    before: &'a dyn Fn(JobKind),
+}
+
+impl JobRunner for EditAtPick<'_> {
+    fn pick(&self, spec: &JobSpec) -> Option<yard::ports::job_runner::Pick> {
+        (self.before)(spec.kind);
+        self.inner.pick(spec)
+    }
+    fn start(&self, key: &str, spec: &JobSpec) -> Result<JobHandle, PortError> {
+        self.inner.start(key, spec)
+    }
+    fn find(&self, key: &str) -> Result<Option<JobHandle>, PortError> {
+        self.inner.find(key)
+    }
+    fn stop(&self, key: &str) -> Result<(), PortError> {
+        self.inner.stop(key)
+    }
+    fn wait(&self, job: &JobHandle) -> Result<JobState, PortError> {
+        self.inner.wait(job)
+    }
+    fn result(&self, job: &JobHandle) -> Result<JobResult, PortError> {
+        self.inner.result(job)
+    }
+}
+
+/// Descriptions D3: an edit that lands after the pass built the build's
+/// brief and before the build's start is recorded reaches the build. The
+/// brief begins with the new text and keeps what followed the old, and the
+/// start event names the revision it was built from.
+#[test]
+fn an_edit_between_the_brief_and_the_start_reaches_the_job() {
+    let world = World::new();
+    world.jobs.use_model(JobKind::Questions, "q-1", "a");
+    world.jobs.use_model(JobKind::Build, "b-1", "a");
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let edited = Cell::new(false);
+    let before = |kind: JobKind| {
+        if kind == JobKind::Build && !edited.replace(true) {
+            // The build's job row is reserved: a job of the ticket has not
+            // ended, so the edit needs `running`.
+            let edit = |running| yard::store::TicketEdit {
+                at: Some(1),
+                title: Some("The widget holds four items"),
+                body: Some("It should hold four items."),
+                by: "surveyor",
+                running,
+            };
+            let refused = world.store.edit_ticket(ticket, &edit(false)).unwrap_err();
+            assert!(refused.to_string().contains("--running"), "{refused}");
+            world.store.edit_ticket(ticket, &edit(true)).unwrap();
+        }
+    };
+    let jobs = EditAtPick {
+        inner: &world.jobs,
+        before: &before,
+    };
+    let conductor = Conductor {
+        jobs: &jobs,
+        ..world.conductor("lane-a")
+    };
+    assert_eq!(conductor.run(ticket).unwrap(), done());
+    assert!(edited.get());
+
+    let started = world.jobs.started();
+    let questions = started
+        .iter()
+        .find(|s| s.kind == JobKind::Questions)
+        .unwrap();
+    assert!(
+        questions
+            .brief
+            .starts_with("Add the widget\n\nIt should hold three items.\n\n## Amendments"),
+        "{}",
+        questions.brief
+    );
+    assert_eq!(questions.revision, 1);
+    let build = started.iter().find(|s| s.kind == JobKind::Build).unwrap();
+    assert!(
+        build.brief.starts_with(
+            "The widget holds four items\n\nIt should hold four items.\n\n## Amendments"
+        ),
+        "{}",
+        build.brief
+    );
+    assert!(!build.brief.contains("three items"), "{}", build.brief);
+    assert_eq!(build.revision, 2);
+    // Every job after the build was built from the new text.
+    for spec in &started {
+        if spec.kind != JobKind::Questions && spec.kind != JobKind::Check {
+            assert_eq!(spec.revision, 2, "{:?}", spec.kind);
+        }
+    }
+
+    let revisions: Vec<_> = world
+        .store
+        .events(ticket)
+        .unwrap()
+        .into_iter()
+        .filter(|event| event.name == "job.model_picked")
+        .map(|event| event.payload["revision"].clone())
+        .collect();
+    assert_eq!(
+        revisions[..2],
+        [serde_json::json!(1), serde_json::json!(2)],
+        "{revisions:?}"
+    );
+    // The edit is in the record, with the text it replaced.
+    let edit = world
+        .store
+        .events(ticket)
+        .unwrap()
+        .into_iter()
+        .find(|event| event.name == "ticket.edited")
+        .unwrap();
+    assert_eq!(edit.payload["title"], "Add the widget");
+    assert_eq!(edit.payload["body"], "It should hold three items.");
+    assert_eq!(edit.payload["revision"], 2);
 }

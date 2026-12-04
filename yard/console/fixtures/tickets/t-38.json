@@ -12,6 +12,7 @@
   "note": null,
   "pr_url": "https://github.com/example/yard/pull/45",
   "issue_url": null,
+  "revision": 1,
   "done_when": [
     "A ticket with an expired lease is back on the ready list within one minute",
     "The old lane's events stay in the log"

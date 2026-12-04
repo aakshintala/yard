@@ -12,6 +12,7 @@
   "note": null,
   "pr_url": null,
   "issue_url": "https://github.com/example/fiber/issues/5281",
+  "revision": 1,
   "done_when": [
     "The current match is scrolled into view on next and previous",
     "The match is never hidden under the search bar"

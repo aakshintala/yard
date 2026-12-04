@@ -12,6 +12,7 @@
   "note": null,
   "pr_url": "https://github.com/example/yard/pull/49",
   "issue_url": null,
+  "revision": 1,
   "done_when": [
     "A Mac conductor buffers events while yardd is unreachable",
     "Buffered events replay oldest first when it returns",

@@ -205,6 +205,7 @@ fn detail(store: &Store, read: &Read) -> Result<Value, StoreError> {
         "pr_url": link("pull", pr),
         "issue": issue,
         "issue_url": link("issues", issue),
+        "revision": ticket.revision,
         "review": review(store, read)?,
         "note": null,
         "done_when": done_when(&ticket.body),

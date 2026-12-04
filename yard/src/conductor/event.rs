@@ -257,7 +257,10 @@ pub enum Event {
         commit: Option<CommitSha>,
     },
     /// The entry the job `job` starts on, and each entry of its list passed
-    /// over before it with why (`docs/design/models.md`, section 3).
+    /// over before it with why (`docs/design/models.md`, section 3): the
+    /// job's start. `revision` is the ticket revision its brief was built
+    /// from, read in the transaction that appends this; absent before it was
+    /// recorded.
     #[serde(rename = "job.model_picked")]
     JobModelPicked {
         job: JobId,
@@ -265,6 +268,8 @@ pub enum Event {
         provider: String,
         #[serde(default)]
         skipped: Vec<Skipped>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        revision: Option<i64>,
     },
     /// `yard job stop` stopped the job `job`, which had not ended: when it
     /// ends, failed or not, the conductor parks with `job_failed` and no retry or
