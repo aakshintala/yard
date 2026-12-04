@@ -385,6 +385,7 @@ pub(super) fn park_reason(reason: ParkReason) -> &'static str {
         ParkReason::MergeRefused => "GitHub kept refusing the merge",
         ParkReason::FindingStuck => "a finding two verifies left open",
         ParkReason::Stopped => "its job was stopped by hand",
+        ParkReason::Imported => "imported: a role says what it waits on",
         ParkReason::Environment => "the machine or a tool failed",
         ParkReason::Denied => "a guard refused a command",
         ParkReason::HostLost => "its host was forgotten",

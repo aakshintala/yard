@@ -107,6 +107,13 @@ pub struct Decision {
     /// When the owner retracted it; it no longer counts from then.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub retracted_at: Option<Timestamp>,
+    /// The id an imported ruling had before yard (move.md section 3). A
+    /// command that takes a decision's name takes this too.
+    #[serde(rename = "ref", skip_serializing_if = "Option::is_none")]
+    pub reference: Option<String>,
+    /// The comment an imported ruling or plan came from.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
 }
 
 impl Decision {
@@ -330,6 +337,8 @@ impl Store {
             recorded_by: None,
             said_at: None,
             retracted_at: None,
+            reference: None,
+            url: None,
         })
     }
 
