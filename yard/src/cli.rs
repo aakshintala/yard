@@ -1937,6 +1937,7 @@ pub fn execute_store_guarded(
             let event = Event::FindingsSettled {
                 findings: findings.clone(),
                 by: by.to_string(),
+                cause: Some(crate::store::Cause::Disputed),
             };
             let settled = event.to_row()?;
             let settle = event;
