@@ -995,6 +995,7 @@ fn a_settle_landing_before_a_round_limit_park_is_not_parked_over() {
         on_open: Cell::new(false),
         on_read: Cell::new(false),
         after_read: &settle,
+        before_open: &|| {},
         refusals: Cell::new(0),
     };
     let conductor = Conductor {
@@ -1075,6 +1076,7 @@ fn a_settle_landing_before_a_stuck_park_leaves_the_settled_finding_out_of_seen()
         on_open: Cell::new(false),
         on_read: Cell::new(false),
         after_read: &settle,
+        before_open: &|| {},
         refusals: Cell::new(0),
     };
     let conductor = Conductor {
@@ -1367,6 +1369,9 @@ struct Limited<'a> {
     /// Called after each read of the PR: something that lands between the
     /// pass reading the record and placing the ticket.
     after_read: &'a dyn Fn(),
+    /// Called as the PR opens: something that lands after the caller built
+    /// the request and before GitHub opens the PR.
+    before_open: &'a dyn Fn(),
 }
 
 const LIMIT_WAIT: Duration = Duration::from_secs(300);
@@ -1385,6 +1390,7 @@ fn limited(on: &Cell<bool>) -> Result<(), PortError> {
 impl GitHub for Limited<'_> {
     fn open_pr(&self, request: &OpenPr) -> Result<PrNumber, PortError> {
         limited(&self.on_open)?;
+        (self.before_open)();
         self.inner.open_pr(request)
     }
 
@@ -1410,6 +1416,10 @@ impl GitHub for Limited<'_> {
 
     fn set_pr_body(&self, repo: &str, pr: PrNumber, body: &str) -> Result<(), PortError> {
         self.inner.set_pr_body(repo, pr, body)
+    }
+
+    fn set_pr_title(&self, repo: &str, pr: PrNumber, title: &str) -> Result<(), PortError> {
+        self.inner.set_pr_title(repo, pr, title)
     }
 
     fn merge(&self, repo: &str, pr: PrNumber, head: &CommitSha) -> Result<CommitSha, PortError> {
@@ -1485,6 +1495,7 @@ fn a_refused_merge_ends_the_pass_as_a_wait_and_the_next_pass_merges() {
         on_read: Cell::new(false),
         refusals: Cell::new(1),
         after_read: &|| {},
+        before_open: &|| {},
     };
     let conductor = Conductor {
         github: &github,
@@ -1526,6 +1537,7 @@ fn a_rate_limited_call_ends_the_pass_as_a_wait_and_the_next_pass_goes_on() {
             on_read: Cell::new(!on_open),
             refusals: Cell::new(0),
             after_read: &|| {},
+            before_open: &|| {},
         };
         let conductor = Conductor {
             github: &github,
@@ -1568,6 +1580,7 @@ fn a_behind_read_after_a_refusal_neither_parks_on_a_stale_read_nor_on_the_confli
             on_read: Cell::new(false),
             refusals: Cell::new(1),
             after_read: &|| {},
+            before_open: &|| {},
         };
         let conductor = Conductor {
             github: &github,
@@ -1620,6 +1633,7 @@ fn a_behind_read_after_a_refusal_with_a_failed_check_reruns_and_does_not_merge()
         on_read: Cell::new(false),
         refusals: Cell::new(1),
         after_read: &|| {},
+        before_open: &|| {},
     };
     let conductor = Conductor {
         github: &github,
@@ -4829,8 +4843,10 @@ fn a_conflict_at_the_merge_step_is_repaired_and_one_review_reads_the_resolution(
     let section = reviews[1].merge_review.as_deref().unwrap();
     assert!(section.contains("`src/widget.rs`"), "{section}");
     assert!(section.contains("c3"), "{section}");
+    // The title is in the brief, once, and not in the section.
     let title = world.store.ticket(ticket).unwrap().title;
-    assert!(section.contains(&title), "{section}");
+    assert!(!section.contains(&title), "{section}");
+    assert!(reviews[1].brief.contains(&title), "{}", reviews[1].brief);
     assert_eq!(world.git.pushed(), [sha("c1"), sha("c2"), sha("c3")]);
 }
 
@@ -6279,6 +6295,7 @@ fn a_rate_limited_pr_read_after_the_unpark_does_not_block_recording_the_new_head
         on_read: Cell::new(true),
         refusals: Cell::new(0),
         after_read: &|| {},
+        before_open: &|| {},
     };
     let conductor = Conductor {
         github: &github,
@@ -7138,6 +7155,94 @@ fn edit_at<'a>(
             }
         }
     }
+}
+
+/// An edit that lands after a merge review's brief and section were built and
+/// before its start leaves the reviewer one title: the section carries none,
+/// and the brief holds the new one.
+#[test]
+fn an_edit_before_a_merge_review_starts_leaves_the_reviewer_one_title() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    one_finding(&world);
+    world.run(ticket);
+    let green = FakeGitHub::snapshot(&sha("c2"), CheckState::Passed);
+    world.github.set_pr(PrNumber(1), green.clone()).unwrap();
+    world.git.set_merge_main(MergeMain::Conflict {
+        main: sha("main1"),
+        paths: vec!["src/widget.rs".to_string()],
+    });
+    let edit = edit_at(&world, ticket, JobKind::Review, 1);
+    let before = |kind: JobKind| {
+        if kind == JobKind::Verify {
+            let conflicting = PrSnapshot {
+                conflicting: true,
+                ..green.clone()
+            };
+            world.github.set_pr(PrNumber(1), conflicting).unwrap();
+        }
+        edit(kind);
+    };
+    let jobs = EditAtPick {
+        inner: &world.jobs,
+        before: &before,
+        die_at_start: &Cell::new(None),
+    };
+    let conductor = Conductor {
+        jobs: &jobs,
+        ..world.conductor("lane-a")
+    };
+    conductor.run(ticket).unwrap();
+    let green = FakeGitHub::snapshot(&sha("c3"), CheckState::Passed);
+    world.github.set_pr(PrNumber(1), green).unwrap();
+    conductor.run(ticket).unwrap();
+
+    let reviews = jobs_of(&world, JobKind::Review);
+    let merge = &reviews[1];
+    let section = merge.merge_review.as_deref().unwrap();
+    assert_eq!(merge.revision, 2);
+    assert!(merge.brief.starts_with("The widget holds four items"));
+    assert!(!section.contains("Add the widget"), "{section}");
+    assert!(
+        !section.contains("The widget holds four items"),
+        "{section}"
+    );
+}
+
+/// A title edit that lands after the PR step read the ticket and before
+/// GitHub opened the PR reaches the PR's title, not only its body.
+#[test]
+fn an_edit_while_the_pr_opens_reaches_its_title() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let edit = || {
+        let edit = yard::store::TicketEdit {
+            at: Some(1),
+            title: Some("The widget holds four items"),
+            body: None,
+            by: "surveyor",
+            running: true,
+        };
+        world.store.edit_ticket(ticket, &edit).unwrap();
+    };
+    let github = Limited {
+        inner: &world.github,
+        on_open: Cell::new(false),
+        on_read: Cell::new(false),
+        refusals: Cell::new(0),
+        after_read: &|| {},
+        before_open: &edit,
+    };
+    let conductor = Conductor {
+        github: &github,
+        ..world.conductor("lane-a")
+    };
+    conductor.run(ticket).unwrap();
+    assert_eq!(world.github.opened()[0].title, "Add the widget");
+    assert_eq!(
+        world.github.titles(),
+        [(PrNumber(1), "The widget holds four items".to_string())]
+    );
 }
 
 /// A check has no model to pick, so its start is `job.started`: the check's

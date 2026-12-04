@@ -461,6 +461,24 @@ fn open_pr_returns_the_branch_s_open_pr_and_sets_its_body() {
 }
 
 #[test]
+fn set_pr_title_patches_the_pull_with_the_title() {
+    let stub = Stub::start(vec![
+        installation(),
+        token(1),
+        reply("PATCH /repos/example/widgets/pulls/7", 200, "{}"),
+    ]);
+    let h = harness(&stub, "existing");
+
+    h.github
+        .set_pr_title(REPO, PrNumber(7), "A new title")
+        .unwrap();
+    let sent = &stub.sent()[2];
+    assert_eq!(sent.line, "PATCH /repos/example/widgets/pulls/7");
+    let body: Value = serde_json::from_str(&sent.body).unwrap();
+    assert_eq!(body["title"], "A new title");
+}
+
+#[test]
 fn open_pr_opens_a_pr_against_the_base_branch_when_there_is_none() {
     let stub = Stub::start(vec![
         installation(),

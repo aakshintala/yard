@@ -799,10 +799,13 @@ impl Conductor<'_> {
                 // opened before `pr.opened` was recorded or by hand. A role
                 // decision recorded while it ran is not in that body, so the
                 // body is built again and set. Idempotent.
-                // An edit made while it ran is not in it either.
-                if self.has_role_decisions(ticket.id)?
-                    || self.store.ticket(ticket.id)?.revision != current.revision
-                {
+                // An edit made while it ran is in neither the title nor the
+                // body.
+                let edited = self.store.ticket(ticket.id)?;
+                if edited.revision != current.revision {
+                    github.set_pr_title(&ticket.repo, pr, &edited.title)?;
+                }
+                if self.has_role_decisions(ticket.id)? || edited.revision != current.revision {
                     let body = self.pr_body(ticket, None)?;
                     github.set_pr_body(&ticket.repo, pr, &body)?;
                 }
@@ -2688,10 +2691,10 @@ fn resolution_section(
             .join(", "),
     };
     let mut text = format!(
-        "This branch ({}): {}\n\nThe merge commit: {}. Conflicted: {}. Differs from git's own \
-         merge: {}.\n\nThe base branch, per file, its commits since the merge base:\n\n",
+        "This branch ({}); its title and text are in the brief above.\n\nThe merge commit: {}. \
+         Conflicted: {}. Differs from git's own merge: {}.\n\nThe base branch, per file, its \
+         commits since the merge base:\n\n",
         ticket.id,
-        ticket.title,
         resolved.commit,
         list(&resolved.conflicted),
         list(&resolved.differs)

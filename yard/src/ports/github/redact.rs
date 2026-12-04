@@ -382,6 +382,10 @@ impl GitHub for Redacting<'_> {
         self.github.set_pr_body(repo, pr, &self.clean(body))
     }
 
+    fn set_pr_title(&self, repo: &str, pr: PrNumber, title: &str) -> Result<(), PortError> {
+        self.github.set_pr_title(repo, pr, &self.clean(title))
+    }
+
     fn merge(&self, repo: &str, pr: PrNumber, head: &CommitSha) -> Result<CommitSha, PortError> {
         self.github.merge(repo, pr, head)
     }
