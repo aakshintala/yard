@@ -509,6 +509,7 @@ impl Server {
                     text,
                     code: 0,
                     raw: false,
+                    notes: Vec::new(),
                 })
             }
             Command::Restart {
