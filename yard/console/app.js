@@ -125,7 +125,7 @@ document.addEventListener("visibilitychange", () => { if (!document.hidden) refr
 
 /* ---------- writes ---------- */
 /* Writes come in two tiers (identities.md section 4). A reply, a close, a note and an answer to a question without
-   keep_list go out on the session cookie alone. A keep-list answer, a new stream and every action button are one-use: yardd issues a
+   keep_list go out on the session cookie alone. A keep-list answer, a new stream, every action button and a park's unpark and move are one-use: yardd issues a
    challenge for the method, path and body to this session, and runs the write once. Its answer says whether it wants
    the passkey ("assertion": true, with [console] signed_writes on): then the device signs the challenge and the write
    carries the assertion; else the write carries the challenge's id. The page keeps no copy of the setting.
@@ -140,7 +140,16 @@ async function passkey(publicKey) {
   if (typeof PublicKeyCredential === "undefined" || !PublicKeyCredential.parseRequestOptionsFromJSON) throw new Error("this browser has no passkeys here: open the console over https");
   return (await navigator.credentials.get({ publicKey: PublicKeyCredential.parseRequestOptionsFromJSON(publicKey) })).toJSON();
 }
+/* Passkeys work only at the console's own address. On a loopback page whose origin is another host, say so in
+   a sheet of its own, which stands over any thread or confirm sheet, and try nothing the browser would refuse. */
 async function signIn() {
+  const target = typeof originTarget === "undefined" ? null : await originTarget();
+  if (target) {
+    const s = $("#signin");
+    $("#signin-body").innerHTML = `Passkeys work only at the console's own address: <a href="${esc(target)}">${esc(new URL(target).origin)}</a>. Open it there and sign in. Text you have not sent stays in this page: copy it first.`;
+    if (!s.open) s.showModal();
+    throw new Error("passkeys work only at the console's own address");
+  }
   let [r, j] = await postJSON("auth/login/options", {});
   if (!r.ok) throw new Error(why(j, r));
   [r, j] = await postJSON("auth/login", { credential: await passkey(j.publicKey) });
@@ -156,7 +165,7 @@ async function oneUse(path, body) {
   return { "X-Yard-Assertion": btoa(JSON.stringify(await passkey(j.publicKey))) };
 }
 /* Resolves to yardd's reply when it accepted the write, else false. */
-async function send(path, body, done, signed) {
+async function send(path, body, done, signed, sheet) {
   if (FIXTURES) { toast("fixtures: nothing was sent"); return false; }
   try {
     const url = new URL(`api/${path}`, location.href);
@@ -172,7 +181,10 @@ async function send(path, body, done, signed) {
       const r = await fetch(url, { method: "POST", headers, body: text });
       const j = await r.json().catch(() => ({}));
       if (needsSignIn(r, j) && !tried) { await signIn(); continue; }
+      // 409 confirm: a sheet that asked for it lists the reasons itself and asks again; any other write asks here.
+      // Either way the retry takes a new challenge.
       if (r.status === 409 && j.error === "confirm" && !body.confirm) {
+        if (sheet) return { confirm: [].concat(j.detail || []) };
         if (!confirm([].concat(j.detail || []).join("\n") + "\n\nGo ahead anyway?")) { toast("Not sent"); return false; }
         body = { ...body, confirm: true };
         text = JSON.stringify(body);
@@ -559,12 +571,19 @@ function composerCtx() {
   return { id: "none" };
 }
 const BACK = `<button type="button" class="back" data-back aria-label="Back">Back</button>`;
+/* The owner's part in an open park thread they owe: end the park or hand it to a role. Redrawn on each poll, so it goes
+   when the park is moved or ended elsewhere. */
+function parkBar(t) {
+  if (t.kind !== "park" || !t.ticket || t.state !== "open" || !t.owes.includes("owner")) return "";
+  return `<div class="archbar"><p>${esc(t.ticket)} is parked. Unpark lets it run again; Move hands the park to a role, with your reason.</p>
+    <span><button type="button" class="new" data-parkmove="${esc(t.id)}">Move the park</button> <button type="button" class="send" data-unpark="${esc(t.id)}">Unpark ${esc(t.ticket)}</button></span></div>`;
+}
 function topicView(t) {
   const ctx = threadCtx(t);
   const posts = summaryHtml(t) + t.posts.map(p => postHtml(p, ctx)).join("");
   const foot = t.state === "open" ? composerHtml({ id: String(t.id), thread: t })
     : `<div class="archbar"><p>This thread is archived.</p><button type="button" class="send" data-continue="${esc(t.id)}">Continue in a new thread</button></div>`;
-  return `${threadHead(t, BACK)}<div class="posts" id="posts">${posts}</div>${foot}`;
+  return `${threadHead(t, BACK)}<div class="posts" id="posts">${posts}</div><div id="parkbar">${parkBar(t)}</div>${foot}`;
 }
 const newWhere = () => `${state.nt.work ? esc((workOf(state.nt.work) || {}).name || state.nt.work) + ". " : ""}${state.nt.role ? `You and ${esc(state.nt.role)}.` : "Only you so far."}`;
 function newThreadView() {
@@ -615,6 +634,8 @@ function renderOpen(full) {
       const ctx = threadCtx(v);
       col.querySelector("header").outerHTML = threadHead(v, BACK);
       shown.innerHTML = summaryHtml(v) + v.posts.map(p => postHtml(p, ctx)).join("");
+      const bar = col.querySelector("#parkbar");
+      if (bar) bar.innerHTML = parkBar(v);
       syncComposer();
       restoreFocus(key, [col]);
       return;
@@ -685,6 +706,7 @@ window.addEventListener("hashchange", () => applyRoute(parseRoute(location.hash)
 
 /* ---------- System, the ticket page and the role sheet (reached by links) ---------- */
 /* Each card or line whose field yardd does not serve yet is left out (launching.since, merging, stuck, waiting: t-131). */
+const PASSKEY_KIND = { built_in: "Built into this kind of device", separate: "Separate key or another device", unknown: "Not recorded" };
 const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
 function pausedBy(l) {
   const who = l.paused_by === "owner" ? "You paused it" : l.paused_by === "red-main" ? "A red main branch paused it" : `${cap(l.paused_by || "someone")} paused it`;
@@ -706,6 +728,8 @@ function systemHtml(d) {
   cards.push(`<div class="wide"><h3>Answers recorded for you</h3><p>What roles recorded in your name in the last 30 days. Nothing here needs you; press "Not what I said" if one is wrong.</p>
     ${d.recorded_answers.length ? `<ul class="answers">${d.recorded_answers.map(a => `<li><q>${esc(a.text)}</q><p>Recorded by ${esc(nameOf(a.role))}, said ${hm(a.said_at)}${a.topic != null ? `, <a href="#system/topic/${esc(a.topic)}">in its thread</a>` : ""}.${a.retracted ? " You said it was not what you said." : ""}</p>
       ${a.retracted ? "" : `<button type="button" class="new" data-retract="${esc(a.decision)}" aria-label="Not what I said: ${esc(a.text)}">Not what I said</button>`}</li>`).join("")}</ul>` : "<p>None in the last 30 days.</p>"}</div>`);
+  cards.push(`<div><h3>Passkeys</h3>${(d.passkeys || []).length ? `<dl>${d.passkeys.map(k => `<dt>${esc(k.label)}<br><span class="note">${PASSKEY_KIND[k.kind] || PASSKEY_KIND.unknown}</span></dt><dd>${k.last_used_at ? `used ${hm(k.last_used_at)}` : "not used yet"}</dd>`).join("")}</dl>
+    <a class="btn" href="enrol">Add another passkey</a>` : `<p>None registered. Run <code>yard owner enroll</code> on the yardd host, then open <a href="enrol">Register a passkey</a>.</p>`}</div>`);
   cards.push(`<div><h3>Controls</h3><p>${on ? "Pause stops new work from starting. Work in flight finishes." : pausedBy(l)}</p><div class="linkrow">${[["pause", "Pause yard"], ["resume", "Resume yard"], ["restart-role", "Restart a role"], ["restart-workers", "Restart yardd's workers"], ["stop-lane", "Stop a lane"]].map(([k, t]) =>
     `<button type="button" class="new${k === "stop-lane" || k === "restart-workers" ? " danger" : ""}" data-action="${k}" ${(k === "pause" && !on) || (k === "resume" && on) ? "disabled" : ""}>${t}</button>`).join("")}</div></div>`);
   const banner = on ? "" : `<div class="banner" role="status"><div><p><b>Yard is paused.</b> ${pausedBy(l)}</p><p class="q">New work waits. Work already running finishes.</p></div>
@@ -723,6 +747,14 @@ function oldPostHtml(p) {
 }
 const topicLink = t => `<a class="row" href="#${esc(state.view)}/topic/${esc(t.id)}"><span class="title">${esc(t.title)}</span> <span class="meta">${t.state === "closed" ? "archived" : "open"}</span></a>`;
 const topicList = (ts, none) => `<div class="list">${ts.length ? ts.map(topicLink).join("") : `<div class="row meta">${none}</div>`}</div>`;
+/* A ticket's cost and tokens by kind: sums of what its jobs recorded, each marked partial with the jobs behind it. */
+function spendCard(s) {
+  const of = n => n === s.jobs ? "" : ` (${n} of ${s.jobs} jobs)`;
+  const kinds = { input: "Input", output: "Output", cache_read: "Cache read", cache_write: "Cache write" };
+  const est = s.estimated_usd > 0 ? `, $${s.estimated_usd.toFixed(2)} estimated` : "";
+  return `<div class="card"><h3>Spend</h3><dl class="kv"><dt>Cost</dt><dd>$${s.cost_usd.toFixed(2)}${of(s.cost_jobs)}${est}</dd>
+    ${s.tokens.map(k => `<dt>${esc(kinds[k.kind] || k.kind)} tokens</dt><dd>${Number(k.total).toLocaleString("en")}${of(k.jobs)}</dd>`).join("")}</dl></div>`;
+}
 function ticketView(t, [openTs, closedTs]) {
   let h = `<div class="l1"><span class="id">${esc(t.id)}</span> <span class="tag plain">${esc(t.repo)}</span>${t.host ? ` <span class="meta">on the ${esc(t.host)}</span>` : ""}</div>
     <div class="qtitle">${esc(t.title)}</div><div class="pos ${TONE[t.tone] || ""}">${esc(t.position)}</div>`;
@@ -735,6 +767,7 @@ function ticketView(t, [openTs, closedTs]) {
   if (httpsOnly(t.issue_url)) links.push(`<a href="${esc(t.issue_url)}" target="_blank" rel="noopener noreferrer" data-ext="issue #${esc(t.issue)}">Issue #${esc(t.issue)}</a>`);
   if (links.length) h += `<div class="card"><h3>Links</h3><div class="linkrow">${links.join("")}</div></div>`;
   if (t.review) h += `<div class="card"><h3>Review</h3><p>${esc(t.review)}</p></div>`;
+  if (t.spend && t.spend.jobs) h += spendCard(t.spend);
   const who = d => d.kind === "owner" ? "owner answer" : `${esc(d.decided_by || d.kind)} decided${d.ratified_by ? `, ${esc(d.ratified_by)} ratified` : d.kind === "team" ? ", not yet ratified" : ""}`;
   h += `<div class="card"><h3>Decisions</h3>${t.decisions.length ? t.decisions.map(d => `<p><span class="id">${esc(d.id)}</span> ${esc(d.text)}<br><span class="meta">${who(d)}</span></p>`).join("") : `<p class="meta">None recorded.</p>`}</div>`;
   if (openTs && closedTs && (openTs.topics.length || closedTs.topics.length || older.length)) h += `<h3 class="sec">Threads</h3>${topicList(openTs.topics.concat(closedTs.topics, older), "None.")}${olderButton(closedTs.next_before)}`;
@@ -1011,6 +1044,41 @@ document.addEventListener("click", async e => {
     if (ok) renderOpen(false);
     return;
   }
+  if (d.unpark) {
+    const t = data[`topics/${d.unpark}`];
+    if (!t || t.state !== "open") { toast("Already closed"); return; }
+    let confirm = false;
+    openSheet(`<h3 id="sheet-title">Unpark ${esc(t.ticket)}</h3><p class="q">${esc(t.title)}</p><p>The ticket runs again from where it parked.</p>
+      <div class="field"><label for="unpark-note">Note <span class="note">Optional.</span></label>
+      <textarea id="unpark-note" rows="3" placeholder="What the next run should know"></textarea></div><div id="unpark-confirm"></div>`,
+      async () => {
+        const note = $("#unpark-note").value.trim(), body = note ? { note, topic: t.id } : { topic: t.id };
+        if (confirm) body.confirm = true;
+        const sent = await send(`tickets/${encodeURIComponent(t.ticket)}/unpark`, body, `${t.ticket} may run again`, true, true);
+        if (sent && sent.confirm) {
+          confirm = true;
+          $("#unpark-confirm").innerHTML = `<p><strong>Unpark anyway?</strong></p><ul>${sent.confirm.map(x => `<li>${esc(x)}</li>`).join("")}</ul>`;
+          $('#sheet [data-sheet="ok"]').textContent = "Unpark anyway";
+          return false;
+        }
+        return sent;
+      }, "Unpark");
+    return;
+  }
+  if (d.parkmove) {
+    const t = data[`topics/${d.parkmove}`];
+    if (!t || t.state !== "open") { toast("Already closed"); return; }
+    if (!data.roles) await load("roles");
+    if (!data.roles) { toast("Could not load roles"); return; }
+    const takers = data.roles.roles.map(r => r.name).filter(n => n !== "owner" && n !== t.to);
+    openSheet(`<h3 id="sheet-title">Move the park on ${esc(t.ticket)}</h3><p class="q">${esc(t.title)}</p><p>The park and its thread go to the role you pick, with your reason.</p>
+      ${picker(takers.map(n => [n, ""]))}
+      <div class="field"><label for="park-why">Why</label><textarea id="park-why" rows="3" placeholder="What the role should decide"></textarea></div>`,
+      to => send(`tickets/${encodeURIComponent(t.ticket)}/park-move`, { to, why: $("#park-why").value.trim(), topic: t.id }, `Park moved to ${to}`, true),
+      "Move it", false,
+      () => { const ta = $("#park-why"); if (ta.value.trim()) return true; ta.focus(); toast("Say why first"); return false; });
+    return;
+  }
   if (d.sheet) {
     const s = $("#sheet");
     if (d.sheet === "ok") {
@@ -1046,7 +1114,7 @@ const isField = el => !!el && (el.tagName === "TEXTAREA" || el.tagName === "SELE
 let gAt = 0;
 document.addEventListener("keydown", e => {
   const a = document.activeElement;
-  const act = keyAction(e, { typing: isField(a), composer: !!a && a.id === "reply-text", sheet: $("#sheet").open, g: Date.now() - gAt < 1500, touch: touch() });
+  const act = keyAction(e, { typing: isField(a), composer: !!a && a.id === "reply-text", sheet: $("#sheet").open || $("#signin").open, g: Date.now() - gAt < 1500, touch: touch() });
   gAt = 0;
   if (!act) return;
   if (act === "g") { gAt = Date.now(); return; }

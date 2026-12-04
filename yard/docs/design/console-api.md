@@ -146,6 +146,14 @@ One ticket. Fixture: `fixtures/tickets/*.json`. Unknown id: 404. Every ticket th
 | `decisions[].kind` | `owner`, `team`, `role` | Kind | decisions.kind |
 | `decisions[].decided_by` | string or null | Role that decided | decisions.decided_by; `null` for a decision recorded before the column |
 | `decisions[].ratified_by` | string or null | Role that ratified | decisions.ratified_by |
+| `spend` | object | What the ticket's jobs used: the sum of the values they recorded | jobs of the ticket's runs, every one but a check, ended or running; a running job has given nothing yet |
+| `spend.jobs` | integer | How many jobs the sums are over | as above |
+| `spend.cost_usd` | number | Cost in USD, estimated or not | jobs.cost_usd |
+| `spend.cost_jobs` | integer | How many of `spend.jobs` gave a cost; fewer means the cost is partial ("3 of 5 jobs") | jobs.cost_usd not NULL |
+| `spend.estimated_usd` | number | How much of `spend.cost_usd` is the runner's estimate; a cost with no flag counts as estimated | jobs.cost_estimated |
+| `spend.tokens[].kind` | `input`, `output`, `cache_read`, `cache_write` | Kind of token, in that order | |
+| `spend.tokens[].total` | integer | Tokens of that kind | jobs.input_tokens, output_tokens, cache_read_tokens, cache_write_tokens |
+| `spend.tokens[].jobs` | integer | How many of `spend.jobs` gave that kind; fewer means the total is partial | that column not NULL |
 
 The ticket's page also lists its topics with the owner, open first, from `GET /api/topics?state=open&ticket=<id>` and then `GET /api/topics?state=closed&ticket=<id>`.
 
@@ -251,6 +259,10 @@ Fixture: `fixtures/system.json`.
 | `backup.target` | string | Where copies go, in words (no path) | configuration |
 | `backup.nightly_at` | ms or null | Last nightly push | not stored yet |
 | `backup.nightly_ok` | bool or null | Whether it worked | not stored yet |
+| `passkeys[].label` | string | The passkey's label | owner_credentials.label; live passkeys only, newest first |
+| `passkeys[].kind` | `built_in`, `separate`, `unknown` | Built into the device it was made on, or a separate key or another device | the transports stored in owner_credentials.passkey at enrolment: `built_in` when they include `internal`, `separate` for any others (a phone used through the hybrid flow included), `unknown` when it holds none |
+| `passkeys[].created_at` | ms | When it was registered | owner_credentials.created_at |
+| `passkeys[].last_used_at` | ms or null | When it last signed | owner_credentials.last_used_at |
 | `recorded_answers[].decision` | string | The answer's decision, by its name, as the retract endpoint takes it (`D-<ticket>-<n>` or `D-P<topic>-<n>`). The list holds each answer a role recorded in the owner's name in the last 30 days by `recorded_at`, retracted ones included, newest recorded first, at most 200 (identities.md section 4a) | decisions |
 | `recorded_answers[].text` | string | The owner's words, quoted | decisions.text |
 | `recorded_answers[].role` | string | The role that recorded it | decisions.recorded_by |
@@ -260,6 +272,8 @@ Fixture: `fixtures/system.json`.
 | `recorded_answers[].retracted` | bool | The owner retracted it | decisions.retracted_at |
 
 Until quota is stored, `quota` is `[]` and the app shows "Not known".
+
+System shows each passkey with its kind in words: "Built into this kind of device", "Separate key or another device" or "Not recorded". Whenever one is live it offers "Add another passkey", which opens `/enrol`. Enrolling stays an act on the host: no endpoint issues an enrolment code to a session, at any tier, so a stolen session cookie cannot become a passkey (D-104-1).
 
 ## Write endpoints
 
@@ -279,8 +293,11 @@ Every topic write is a post from `owner`, made under the board's rules (contract
 | `POST /api/actions/restart-role` | `{"role": "..."}` | Restarts the role's process |
 | `POST /api/actions/restart-workers` | `{}` | Restarts the worker on each lane host |
 | `POST /api/actions/stop-lane` | `{"ticket": "t-<n>"}` | Cancels the ticket's running job and parks it with reason `stopped` |
-| `POST /api/tickets/{id}/unpark` | `{}` or `{"note": "..."}` | Signed. `yard unpark` by `owner`, with the note when given (parks.md section 2). Refused with 409 when the ticket is not parked. Parked is what the position fold says, not the last record: a `tier.set` or `park.moved` after the park leaves it parked (contracts.md, `unparked`) |
-| `POST /api/tickets/{id}/park-move` | `{"to": "<role>", "why": "..."}` | Signed. `yard park move` by `owner` |
+| `POST /api/tickets/{id}/unpark` | `{}`, `{"note": "..."}`, either with `"confirm": true`, and `"topic": <post id>` when sent from a sheet | Signed. `yard unpark` by `owner`, with the note when given (parks.md section 2). The note is recorded as an `owner` decision in the owner's words, the ruling the unpark runs with (identities.md section 4a). Refused with 409 when the ticket is not parked, or when `topic` is given and is not the ticket's open park topic: the sheet showed a park that has since moved or ended. Parked is what the position fold says, not the last record: a `tier.set` or `park.moved` after the park leaves it parked (contracts.md, `unparked`). While a ticket it is blocked on is open, answers 409 `confirm` with one reason per open blocker in `detail`, unless the body carries `"confirm": true`; the 409 consumes the challenge, so the retry takes a new one. Writes no post of its own: the `unparked` event, yardd's `closed` post on the park topic and the note's decision record it |
+| `POST /api/tickets/{id}/park-move` | `{"to": "<role>", "why": "..."}`, with `"topic": <post id>` when sent from a sheet | Signed. `yard park move` by `owner`. 409 when `topic` is given and is not the ticket's open park topic, as for unpark. Writes no post of its own beyond the park topics `yard park move` closes and opens |
+| `POST /api/tickets/{id}/park-move` on a ticket that is not parked | | 409. Nothing is written |
+| `POST /api/tickets/{id}/park-move` with `why` blank or missing | | 400. Nothing is written |
+| `POST /api/tickets/{id}/park-move` with `to` naming no configured role | | 404. Nothing is written |
 
 Status codes for the topic writes:
 
@@ -311,7 +328,7 @@ A browser offers WebAuthn only in a secure context: an `https` page, or `http://
 tailscale serve --bg --https=443 http://127.0.0.1:7878
 ```
 
-The console's origin is then `https://<host>.<tailnet>.ts.net`, reachable only from the owner's tailnet. `[console] rp_id` is that host name and `[console] origin` is that URL. `yardd` refuses to start when `origin` is neither `https` nor `http://localhost`, or when `rp_id` is not its host or a parent domain of it. `origin` is also what #115 checks `Host` and `Origin` against. Without `rp_id` the console serves reads and refuses every write. For tests and work on the box itself, `rp_id = "localhost"` and `origin = "http://localhost:<port>"` work with no certificate. Rejected: TLS inside `yardd`, which would need a certificate, its renewal and a TLS dependency for what `tailscale serve` already does.
+The console's origin is then `https://<host>.<tailnet>.ts.net`, reachable only from the owner's tailnet. `[console] rp_id` is that host name and `[console] origin` is that URL. `yardd` refuses to start when `origin` is neither `https` nor `http://localhost`, or when `rp_id` is not its host or a parent domain of it. `origin` is also what #115 checks `Host` and `Origin` against. Without `rp_id` the console serves reads and refuses every write. `GET /auth/origin` answers `{"origin": "<[console] origin or null>"}` with no session, behind the same `Host` check as everything else (421 otherwise). When a page is opened on `localhost` or a loopback address and the origin names another host, the enrol page and the console say that passkeys work only at the console's own address, and link to it, at the view open when the link is shown; a draft is kept per origin, so the sign-in sheet tells the owner to copy unsent text first; there is no notice when the origin is itself localhost or unset. For tests and work on the box itself, `rp_id = "localhost"` and `origin = "http://localhost:<port>"` work with no certificate. Rejected: TLS inside `yardd`, which would need a certificate, its renewal and a TLS dependency for what `tailscale serve` already does.
 
 ### Enrol
 
@@ -789,9 +806,10 @@ Depends on 18, and like it is built against fixtures. Done when:
 ### 20. Sign-in page fixes
 
 Done when:
-- [ ] The page opened on `localhost` says passkeys work only at the console's own address and links to it.
-- [ ] A signed-in owner with one passkey is offered "Add another passkey" on System.
-- [ ] Each credential's row records whether its authenticator is built in or a separate key, and System shows it.
+- [ ] System offers "Add another passkey" to a signed-in owner; it opens `/enrol`, which names the command to run on the host. No endpoint issues an enrolment code to a session.
+- [ ] `GET /api/system` gains `passkeys[]`: `label`, `kind`, `created_at` and `last_used_at`, for live credentials only, newest first. The offer shows whenever one is live.
+- [ ] `kind` is `built_in` when the stored transports include `internal`, `separate` for any other transports (a phone used through the hybrid flow included), and `unknown` when the row holds none. No column and no backfill. The screen says "Built into this kind of device", "Separate key or another device" or "Not recorded".
+- [ ] The notice shows on the enrol page and on the sign-in sheet when the page's host is `localhost` or a loopback address and `[console] origin` is set to another host. It links to the origin, read from `GET /auth/origin` (`{"origin": "<[console] origin or null>"}`, under `/auth/`, behind the same `Host` check as everything else, 421 otherwise). There is no notice when the origin is itself localhost or unset.
 
 ### 21. A reply that asks nothing
 

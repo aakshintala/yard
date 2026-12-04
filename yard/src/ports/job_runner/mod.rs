@@ -145,8 +145,28 @@ pub struct JobResult {
     pub log: String,
     /// Input plus output tokens; `None` when the runner could not tell.
     pub tokens: Option<u64>,
+    /// Every token count and the cost the job's record gives. Absent from a
+    /// result sent by a worker that predates it.
+    #[serde(default)]
+    pub usage: Usage,
     pub output: JobOutput,
 }
+
+/// What a job's record says it used. A field the record lacks is `None`:
+/// unknown, never 0.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+pub struct Usage {
+    pub input_tokens: Option<u64>,
+    pub output_tokens: Option<u64>,
+    pub cache_read_tokens: Option<u64>,
+    pub cache_write_tokens: Option<u64>,
+    pub cost_usd: Option<f64>,
+    /// Whether `cost_usd` is the runner's estimate rather than a billed figure.
+    pub cost_estimated: Option<bool>,
+}
+
+// A cost is read from JSON, which has no NaN.
+impl Eq for Usage {}
 
 /// The part of a job's result the conductor parses.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

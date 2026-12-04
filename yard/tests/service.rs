@@ -18,7 +18,7 @@ use yard::ports::git::fake::FakeGit;
 use yard::ports::github::fake::FakeGitHub;
 use yard::ports::github::{BaseCi, CheckState};
 use yard::ports::job_runner::fake::FakeJobRunner;
-use yard::ports::job_runner::{JobKind, JobModel, JobOutput, JobRunner, JobSpec, JobState};
+use yard::ports::job_runner::{JobKind, JobModel, JobOutput, JobRunner, JobSpec, JobState, Usage};
 use yard::service::server::{Request, Response, Server};
 use yard::service::{Lanes, Ports, ServiceError, Shared, run_pass};
 use yard::store::{Caps, Cause, NewTicket, Store, TicketKind};
@@ -57,7 +57,8 @@ impl Lanes for FakeLanes {
             jobs: &*jobs,
             git: &*git,
         };
-        run_pass(ports, &self.config, shared, ticket)
+        let host = shared.host_of(ticket, &self.config);
+        run_pass(ports, &self.config, shared, &host, ticket)
     }
 
     fn main_ci(&self, _repo: &str) -> Result<BaseCi, ConductorError> {
@@ -754,12 +755,16 @@ fn settle_closes_findings_held_for_surveyor_with_a_ruling() {
         "{}",
         settled.text
     );
-    assert_eq!(world.last_event(a), "findings.settled");
+    assert!(
+        settled.text.ends_with("t-1 may run again"),
+        "{}",
+        settled.text
+    );
+    assert_eq!(world.last_event(a), "unparked");
     assert!(world.store.decisions(a).unwrap()[0].settled());
-    // A settle does not release the park: only an unpark does.
+    // Settling the last open finding releases the `surveyor` park: the next
+    // tick runs the ticket with no `yard unpark`.
     world.clock.advance(WAIT);
-    assert_eq!(world.tick(), []);
-    world.ask(&["unpark", "t-1", "--by", "surveyor"]);
     world.tick();
     assert_eq!(world.last_event(a), "after_merge.done");
 }
@@ -907,6 +912,9 @@ fn the_spend_brake_stops_a_ticket_at_three_times_the_median() {
     let stop = events.last().unwrap();
     assert_eq!(stop.name, "spend.stopped");
     assert_eq!(stop.payload["median_tokens"], 100);
+    // The merged tickets record no cost, so the brake counts tokens.
+    assert_eq!(stop.payload["measure"], "tokens");
+    assert!(stop.payload.get("cost_usd").is_none());
     // With no weights, weighted tokens are the tokens.
     assert_eq!(stop.payload["weighted_tokens"], 301);
     assert_eq!(stop.payload["median_weighted_tokens"], 100);
@@ -976,7 +984,7 @@ fn the_spend_brake_counts_tokens_times_the_entrys_weight() {
     assert_eq!(
         stop,
         json!({
-            "tokens": 101, "median_tokens": 100, "weighted_tokens": 303,
+            "measure": "tokens", "tokens": 101, "median_tokens": 100, "weighted_tokens": 303,
             "median_weighted_tokens": 100, "estimated_jobs": 0, "for": "flywheel"
         })
     );
@@ -1043,6 +1051,200 @@ fn the_spend_brake_stops_a_ticket_whose_jobs_report_no_tokens_on_the_estimate() 
         world.store.end_run(run, "done").unwrap();
     }
     assert_eq!(braked(&world, unstarted), None);
+}
+
+#[test]
+fn the_spend_brake_counts_cost_when_every_ticket_compared_has_one() {
+    let world = World::new("brake-cost");
+    let spent = |id: TicketId, tokens: u64, cost_usd: f64, cost_estimated: bool| {
+        let run = world.store.start_run(id, "lane-host").unwrap();
+        let job = world.store.new_job(run, id, JobKind::Build).unwrap();
+        let usage = Usage {
+            cost_usd: Some(cost_usd),
+            cost_estimated: Some(cost_estimated),
+            ..Usage::default()
+        };
+        world
+            .store
+            .finish_job_using(job.id, JobState::Succeeded, "log", Some(tokens), &usage)
+            .unwrap();
+        world.store.end_run(run, "done").unwrap();
+    };
+    for title in ["m1", "m2", "m3"] {
+        let merged = world.ticket(title, TicketKind::Task);
+        spent(merged, 100, 1.0, false);
+        let merge = json!({"pr": 1, "commit": "m"});
+        world
+            .store
+            .append_event(merged, "merge.done", &merge)
+            .unwrap();
+    }
+    let brake = |id| {
+        let mut medians = yard::dispatcher::Medians::new();
+        yard::dispatcher::brake(&world.store, id, &mut medians).unwrap()
+    };
+    // Ten times the median's tokens, but cheap: cost decides.
+    let long = world.ticket("long", TicketKind::Task);
+    spent(long, 1_000, 2.0, false);
+    assert!(!brake(long));
+
+    // Few tokens, but dear, a quarter of it estimated.
+    let dear = world.ticket("dear", TicketKind::Task);
+    spent(dear, 50, 3.0, false);
+    spent(dear, 10, 1.0, true);
+    assert!(brake(dear));
+    let events = world.store.events(dear).unwrap();
+    let stop = events.last().unwrap();
+    assert_eq!(stop.name, "spend.stopped");
+    assert_eq!(stop.payload["measure"], "cost");
+    assert_eq!(stop.payload["cost_usd"], 4.0);
+    assert_eq!(stop.payload["median_cost_usd"], 1.0);
+    assert_eq!(stop.payload["estimated_share"], 0.25);
+    assert_eq!(stop.payload["tokens"], 60);
+    assert_eq!(stop.payload["median_tokens"], 100);
+}
+
+/// Three merged tickets, each one build job of 100 tokens and `median_cost`
+/// dollars, and a closure that spends on a ticket.
+fn costed_merges(world: &World, median_cost: f64) -> impl Fn(TicketId, Option<u64>, Usage) + '_ {
+    let spent = move |id: TicketId, tokens: Option<u64>, usage: Usage| {
+        let run = world.store.start_run(id, "lane-host").unwrap();
+        let job = world.store.new_job(run, id, JobKind::Build).unwrap();
+        world
+            .store
+            .finish_job_using(job.id, JobState::Succeeded, "log", tokens, &usage)
+            .unwrap();
+        world.store.end_run(run, "done").unwrap();
+    };
+    for title in ["m1", "m2", "m3"] {
+        let merged = world.ticket(title, TicketKind::Task);
+        let usage = Usage {
+            cost_usd: Some(median_cost),
+            cost_estimated: Some(false),
+            ..Usage::default()
+        };
+        spent(merged, Some(100), usage);
+        let merge = json!({"pr": 1, "commit": "m"});
+        world
+            .store
+            .append_event(merged, "merge.done", &merge)
+            .unwrap();
+    }
+    spent
+}
+
+fn paid(cost_usd: f64) -> Usage {
+    Usage {
+        cost_usd: Some(cost_usd),
+        cost_estimated: Some(false),
+        ..Usage::default()
+    }
+}
+
+#[test]
+fn a_zero_dollar_median_stops_a_ticket_that_spent_anything() {
+    let world = World::new("brake-zero");
+    let spent = costed_merges(&world, 0.0);
+    let brake = |id| {
+        let mut medians = yard::dispatcher::Medians::new();
+        yard::dispatcher::brake(&world.store, id, &mut medians).unwrap()
+    };
+    let free = world.ticket("free", TicketKind::Task);
+    spent(free, Some(100), paid(0.0));
+    assert!(!brake(free));
+
+    let dear = world.ticket("dear", TicketKind::Task);
+    spent(dear, Some(100), paid(4.0));
+    assert!(brake(dear));
+    let events = world.store.events(dear).unwrap();
+    let stop = events.last().unwrap();
+    assert_eq!(stop.payload["measure"], "cost");
+    assert_eq!(stop.payload["median_cost_usd"], 0.0);
+}
+
+#[test]
+fn a_cost_with_no_estimated_flag_counts_toward_the_estimated_share() {
+    let world = World::new("brake-unflagged");
+    let spent = costed_merges(&world, 1.0);
+    let share = |id| {
+        let mut medians = yard::dispatcher::Medians::new();
+        assert!(yard::dispatcher::brake(&world.store, id, &mut medians).unwrap());
+        let events = world.store.events(id).unwrap();
+        events.last().unwrap().payload["estimated_share"]
+            .as_f64()
+            .unwrap()
+    };
+    let unflagged = world.ticket("unflagged", TicketKind::Task);
+    let usage = Usage {
+        cost_usd: Some(4.0),
+        ..Usage::default()
+    };
+    spent(unflagged, Some(100), usage);
+    assert!(share(unflagged) > 0.0);
+
+    let exact = world.ticket("exact", TicketKind::Task);
+    spent(exact, Some(100), paid(4.0));
+    assert_eq!(share(exact), 0.0);
+}
+
+#[test]
+fn a_model_job_with_no_cost_makes_the_brake_count_tokens_whatever_it_recorded() {
+    let world = World::new("brake-uncosted");
+    let spent = costed_merges(&world, 1.0);
+    let measure = |id| {
+        let mut medians = yard::dispatcher::Medians::new();
+        assert!(yard::dispatcher::brake(&world.store, id, &mut medians).unwrap());
+        let events = world.store.events(id).unwrap();
+        events.last().unwrap().payload["measure"].clone()
+    };
+    // One job costs $2 and 1,000 tokens; the other ended with no usage at all.
+    let bare = world.ticket("bare", TicketKind::Task);
+    spent(bare, Some(1_000), paid(2.0));
+    spent(bare, None, Usage::default());
+    assert_eq!(measure(bare), "tokens");
+
+    // A record that gave input but not output has a count that is not
+    // input plus output, and no cost.
+    let half = world.ticket("half", TicketKind::Task);
+    spent(half, Some(1_000), paid(2.0));
+    let only_input = Usage {
+        input_tokens: Some(5),
+        ..Usage::default()
+    };
+    spent(half, None, only_input);
+    assert_eq!(measure(half), "tokens");
+}
+
+#[test]
+fn the_brake_at_a_job_boundary_counts_cost_though_the_next_job_is_reserved() {
+    let world = World::new("brake-boundary");
+    let spent = costed_merges(&world, 1.0);
+    let measure_of = |id| {
+        let mut medians = yard::dispatcher::Medians::new();
+        (
+            yard::dispatcher::brake(&world.store, id, &mut medians).unwrap(),
+            world.store.events(id).unwrap(),
+        )
+    };
+    // $2 and 1,000 tokens against a median of $1 and 100 tokens: cheap by
+    // cost, dear by tokens.
+    let t = world.ticket("t", TicketKind::Task);
+    spent(t, Some(1_000), paid(2.0));
+    // The conductor reserves the next job before it asks the brake.
+    let run = world.store.start_run(t, "lane-host").unwrap();
+    world.store.new_job(run, t, JobKind::Build).unwrap();
+    let (stopped, _) = measure_of(t);
+    assert!(!stopped, "the brake counted the job that has not started");
+
+    // A job that started and gave no cost yet still makes the cost unknown.
+    let u = world.ticket("u", TicketKind::Task);
+    spent(u, Some(1_000), paid(2.0));
+    let run = world.store.start_run(u, "lane-host").unwrap();
+    let running = world.store.new_job(run, u, JobKind::Build).unwrap();
+    world.store.set_job_handle(running.id, "job-1").unwrap();
+    let (stopped, events) = measure_of(u);
+    assert!(stopped);
+    assert_eq!(events.last().unwrap().payload["measure"], "tokens");
 }
 
 #[test]
@@ -1331,7 +1533,7 @@ fn the_cli_writes_through_the_socket_and_direct_only_when_asked() {
     let done = cli::run(&cli(path, &["run", "t-1"])).unwrap();
     assert_eq!((done.code, done.text.as_str()), (cli::EXIT_DONE, "done"));
     let refused = cli::run(&cli(path, &["run", "t-1", "--host", "elsewhere"])).unwrap_err();
-    assert!(refused.to_string().contains("--direct"), "{refused}");
+    assert!(refused.to_string().contains("host elsewhere"), "{refused}");
 
     let shown = cli::run(&cli(path, &["ticket", "show", "t-1"])).unwrap();
     assert_eq!(shown.value["state"], "closed");
@@ -1461,9 +1663,102 @@ fn a_restart_reserves_a_slot_for_each_unfinished_build_or_check_on_its_host_the_
 
     let shared = Shared::new(1);
     yard::service::reserve_unfinished(&world.store, "lane-host", &shared, &*jobs).unwrap();
-    assert_eq!(shared.slots.in_use(), 1);
+    assert_eq!(shared.slots("lane-host").in_use(), 1);
     let rows = world.store.jobs(a).unwrap();
     assert_eq!(rows.iter().find(|j| j.id == far.id).unwrap().state, None);
+}
+
+/// A record with every field the runner gives.
+fn full_usage() -> Usage {
+    Usage {
+        input_tokens: Some(144),
+        output_tokens: Some(51_142),
+        cache_read_tokens: Some(9_050_561),
+        cache_write_tokens: Some(173_988),
+        cost_usd: Some(4.23),
+        cost_estimated: Some(false),
+    }
+}
+
+#[test]
+fn a_restart_keeps_the_usage_of_a_stopped_tickets_build() {
+    let world = World::new("recover-usage");
+    let a = world.ticket("a", TicketKind::Task);
+    world
+        .store
+        .claim(a, "run@lane-host", Duration::from_secs(3600))
+        .unwrap();
+    let key = world.running_build(a);
+    world
+        .store
+        .append_event(
+            a,
+            "parked",
+            &json!({"step": "build", "reason": "pass_failed", "seen": "", "logs": []}),
+        )
+        .unwrap();
+    let shared = Shared::new(1);
+    let jobs = world.lanes.jobs.lock().unwrap();
+    jobs.use_usage(full_usage());
+    yard::service::reserve_unfinished(&world.store, "lane-host", &shared, &*jobs).unwrap();
+    assert!(jobs.stopped().contains(&key));
+    let ended = world.store.jobs(a).unwrap().pop().unwrap();
+    assert_eq!(ended.usage, full_usage());
+    assert_eq!(ended.tokens, Some(100));
+}
+
+#[test]
+fn a_service_stop_keeps_the_usage_of_the_jobs_it_ends() {
+    let world = World::new("stop-usage");
+    let a = world.ticket("a", TicketKind::Task);
+    let key = world.running_build(a);
+    let jobs = world.lanes.jobs.lock().unwrap();
+    jobs.use_usage(full_usage());
+    yard::service::stop_jobs(&world.store, "lane-host", &world.shared, &*jobs, a, None).unwrap();
+    assert!(jobs.stopped().contains(&key));
+    let ended = world.store.jobs(a).unwrap().pop().unwrap();
+    assert_eq!(ended.state, Some(JobState::Failed));
+    assert_eq!(ended.usage, full_usage());
+}
+
+#[test]
+fn a_record_that_cannot_be_read_after_a_stop_leaves_the_job_to_be_read_again() {
+    let mut world = World::new("stop-unreadable");
+    let a = world.ticket("a", TicketKind::Task);
+    let key = world.running_build(a);
+    let jobs = world.lanes.jobs.lock().unwrap();
+    jobs.use_usage(full_usage());
+    jobs.fail_next_result();
+    yard::service::stop_jobs(&world.store, "lane-host", &world.shared, &*jobs, a, None).unwrap();
+    drop(jobs);
+    // The worker dropped before it gave the record: the job is not ended with
+    // unknown usage, and the dispatcher reads it again.
+    assert_eq!(world.store.unfinished_jobs(a).unwrap().len(), 1);
+    assert!(world.shared.lock().unstopped.values().any(|t| *t == a));
+
+    world.tick();
+    world.assert_stopped(a, &key);
+    let ended = world.store.jobs(a).unwrap().pop().unwrap();
+    assert_eq!(ended.usage, full_usage());
+
+    // The same at a restart.
+    let b = world.ticket("b", TicketKind::Task);
+    let key = world.running_build(b);
+    world
+        .store
+        .append_event(
+            b,
+            "parked",
+            &json!({"step": "build", "reason": "pass_failed", "seen": "", "logs": []}),
+        )
+        .unwrap();
+    let shared = Shared::new(1);
+    let jobs = world.lanes.jobs.lock().unwrap();
+    jobs.fail_next_result();
+    yard::service::reserve_unfinished(&world.store, "lane-host", &shared, &*jobs).unwrap();
+    assert!(jobs.stopped().contains(&key));
+    assert_eq!(world.store.unfinished_jobs(b).unwrap().len(), 1);
+    assert!(shared.lock().unstopped.values().any(|t| *t == b));
 }
 
 #[test]
@@ -1480,7 +1775,7 @@ fn a_restart_stops_and_ends_an_unfinished_row_the_runner_cannot_find() {
     // The supervisor may yet arrive, so the runner is told to stop the key
     // before anything is admitted; the row is ended and holds no slot.
     assert_eq!(jobs.stopped(), std::slice::from_ref(&build.key));
-    assert_eq!(shared.slots.in_use(), 0);
+    assert_eq!(shared.slots("lane-host").in_use(), 0);
     assert_eq!(world.store.unfinished_jobs(a).unwrap(), []);
     let ended = world.store.jobs(a).unwrap().pop().unwrap();
     assert_eq!(ended.state, Some(JobState::Failed));
@@ -1509,13 +1804,15 @@ impl World {
         };
         let jobs = self.lanes.jobs.lock().unwrap();
         let handle = jobs.start(&build.key, &spec).unwrap();
-        self.shared.slots.reserve(&build.key, Some(&handle));
+        self.shared
+            .slots("lane-host")
+            .reserve(&build.key, Some(&handle));
         build.key
     }
 
     /// The build under `key` was stopped and ended, and holds no slot.
     fn assert_stopped(&self, ticket: TicketId, key: &str) {
-        assert_eq!(self.shared.slots.in_use(), 0);
+        assert_eq!(self.shared.slots("lane-host").in_use(), 0);
         assert!(
             self.lanes
                 .jobs
@@ -1554,7 +1851,7 @@ fn a_stop_that_fails_after_a_park_is_tried_again_on_the_next_tick() {
         world.clock.advance(WAIT);
     }
     assert_eq!(world.last_event(a), "parked");
-    assert_eq!(world.shared.slots.in_use(), 1);
+    assert_eq!(world.shared.slots("lane-host").in_use(), 1);
 
     assert_eq!(world.tick(), []);
     world.assert_stopped(a, &key);
@@ -1573,7 +1870,7 @@ fn a_stop_that_fails_before_listing_the_jobs_is_tried_again_on_the_next_tick() {
         world.clock.advance(WAIT);
     }
     assert_eq!(world.last_event(a), "parked");
-    assert_eq!(world.shared.slots.in_use(), 1);
+    assert_eq!(world.shared.slots("lane-host").in_use(), 1);
     assert!(world.shared.lock().unlisted.contains(&a));
 
     assert_eq!(world.tick(), []);
@@ -1636,7 +1933,7 @@ fn a_restart_stops_and_ends_a_parked_ticket_s_build_instead_of_reserving_it() {
     let jobs = world.lanes.jobs.lock().unwrap();
     assert!(jobs.find(&key).unwrap().is_some());
     yard::service::reserve_unfinished(&world.store, "lane-host", &shared, &*jobs).unwrap();
-    assert_eq!(shared.slots.in_use(), 0);
+    assert_eq!(shared.slots("lane-host").in_use(), 0);
     assert!(jobs.stopped().contains(&key));
     assert_eq!(world.store.unfinished_jobs(a).unwrap(), []);
 }
@@ -1652,7 +1949,7 @@ fn a_failed_stop_at_restart_is_tried_again_on_the_next_tick(mut world: World, ti
     yard::service::reserve_unfinished(&world.store, "lane-host", &world.shared, &*jobs).unwrap();
     assert!(jobs.stopped().is_empty());
     drop(jobs);
-    assert_eq!(world.shared.slots.in_use(), 1);
+    assert_eq!(world.shared.slots("lane-host").in_use(), 1);
     assert!(world.shared.lock().unstopped.values().any(|t| *t == ticket));
     assert_eq!(world.store.unfinished_jobs(ticket).unwrap().len(), 1);
 
@@ -1694,11 +1991,11 @@ fn a_retried_reservation_frees_the_slot_a_failed_stop_kept() {
     let jobs = world.lanes.jobs.lock().unwrap();
     jobs.fail_next_stop();
     yard::service::reserve_unfinished(&world.store, "lane-host", &world.shared, &*jobs).unwrap();
-    assert_eq!(world.shared.slots.in_use(), 1);
+    assert_eq!(world.shared.slots("lane-host").in_use(), 1);
 
     yard::service::reserve_unfinished(&world.store, "lane-host", &world.shared, &*jobs).unwrap();
     assert!(jobs.stopped().contains(&build.key));
-    assert_eq!(world.shared.slots.in_use(), 0);
+    assert_eq!(world.shared.slots("lane-host").in_use(), 0);
     assert!(world.shared.lock().unstopped.is_empty());
     assert_eq!(world.store.unfinished_jobs(a).unwrap(), []);
 }
@@ -1722,20 +2019,20 @@ fn a_tick_stops_again_only_the_job_whose_stop_failed() {
         yard::service::reserve_unfinished(&world.store, "lane-host", &world.shared, &*jobs)
             .unwrap();
     }
-    assert_eq!(world.shared.slots.in_use(), 2);
+    assert_eq!(world.shared.slots("lane-host").in_use(), 2);
     world.shared.lock().paused = true;
     world.shared.lock().awaiting.insert("lane-host".to_string());
 
     world.tick();
     assert!(world.lanes.jobs.lock().unwrap().stopped().is_empty());
-    assert_eq!(world.shared.slots.in_use(), 2);
+    assert_eq!(world.shared.slots("lane-host").in_use(), 2);
 
     world.shared.lock().awaiting.clear();
     world.tick();
     let stopped = world.lanes.jobs.lock().unwrap().stopped();
     assert!(stopped.contains(&lost.key));
     assert!(!stopped.contains(&healthy));
-    assert_eq!(world.shared.slots.in_use(), 1);
+    assert_eq!(world.shared.slots("lane-host").in_use(), 1);
     assert!(world.shared.lock().unstopped.is_empty());
     assert_eq!(world.store.unfinished_jobs(a).unwrap().len(), 1);
 }
@@ -2501,8 +2798,28 @@ fn a_busy_database_does_not_stop_an_existing_command_with_a_valid_token() {
     assert!(matches!(response, Response::Ok(_)), "{response:?}");
 }
 
+/// Hold a live connection as `host`'s worker in `shared`, its `capacity`
+/// listing `repos`, as a worker that registered would. The peer end is
+/// returned: dropping it ends nothing, as no reader runs.
+pub fn fake_worker(shared: &Shared, host: &str, repos: &[&str]) -> std::net::TcpStream {
+    use yard::ports::job_runner::remote::Connection;
+    use yard::worker::protocol::Message;
+    let tcp = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let peer = std::net::TcpStream::connect(tcp.local_addr().unwrap()).unwrap();
+    let (stream, _) = tcp.accept().unwrap();
+    let connection = Arc::new(Connection::new(host, stream));
+    connection.receive(Message::Capacity {
+        lanes: None,
+        builds: None,
+        repos: repos.iter().map(ToString::to_string).collect(),
+    });
+    assert!(shared.workers.insert(connection));
+    peer
+}
+
 /// A world under `enforce = "on"`, which loads only with the service host's
-/// jobs in a worker.
+/// jobs in a worker. The fake lanes run its passes; a fake worker holds the
+/// host's connection.
 fn enforcing(name: &str, enforce: &str) -> World {
     let world = World::with(name, |text| {
         let text = text.replacen("enforce = \"off\"", &format!("enforce = \"{enforce}\""), 1);
@@ -2522,13 +2839,14 @@ fn enforcing(name: &str, enforce: &str) -> World {
 }
 
 /// Connects the service host's worker, so passes launch there; its jobs run
-/// in the fake runner. Admission refuses a worker host with none.
+/// in the fake runner. Admission refuses a worker host with none, and one
+/// whose worker does not list the ticket's repo: this one lists every repo
+/// in the config.
 fn connect_worker(world: World) -> World {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let stream = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
-    let host = &world.config().service.host;
-    let connection = yard::ports::job_runner::remote::Connection::new(host, stream);
-    assert!(world.shared.workers.insert(Arc::new(connection)));
+    let host = world.config().service.host.clone();
+    let repos: Vec<String> = world.config().repos.keys().cloned().collect();
+    let repos: Vec<&str> = repos.iter().map(String::as_str).collect();
+    std::mem::forget(fake_worker(&world.shared, &host, &repos));
     world
 }
 
@@ -2734,10 +3052,7 @@ fn under_on_settle_is_surveyors_and_carries_its_name() {
     let surveyor = role_token(&world, "surveyor");
     let settled = ask_as(&world, &args, role_uid(), Some(&surveyor));
     assert!(matches!(settled, Response::Ok(_)), "{settled:?}");
-    assert_eq!(
-        last_by(&world, a),
-        ("findings.settled".into(), "surveyor".into())
-    );
+    assert_eq!(last_by(&world, a), ("unparked".into(), "surveyor".into()));
 }
 
 /// [`enforcing`] under `on`, with `tables` added to the config.
@@ -2836,7 +3151,7 @@ fn a_role_granted_settle_by_the_config_settles() {
     assert!(matches!(settled, Response::Ok(_)), "{settled:?}");
     assert_eq!(
         last_by(&world, a),
-        ("findings.settled".into(), "coordinator".into())
+        ("unparked".into(), "coordinator".into())
     );
 }
 
@@ -3645,6 +3960,700 @@ fn under_on_a_worker_creates_no_ticket_through_the_command() {
     assert_eq!(world.store.list_tickets().unwrap().len(), 1);
 }
 
+/// A world with two hosts: `lane-host`, in yardd, with one lane, and
+/// `far-host`, through a worker, with one lane. `edit` changes the config
+/// text further.
+fn two_hosts(name: &str, edit: impl FnOnce(String) -> String) -> World {
+    let world = World::with(name, |text| {
+        let text = text
+            .replacen("lanes = 2\n", "lanes = 1\n", 1)
+            .replacen(
+                "\n[github]\n",
+                "\n[hosts.far-host]\nlanes = 1\nbuilds = 1\nworker_token = \"keys/far.token\"\n\n[github]\n",
+                1,
+            )
+            .replacen(
+                "[service]\n",
+                "[service]\nworker_listen = \"127.0.0.1:7979\"\n",
+                1,
+            );
+        edit(text)
+    });
+    world.pending_ci();
+    world
+}
+
+/// The host a ticket's latest `placed` names.
+fn placed_on(world: &World, ticket: TicketId) -> Option<String> {
+    let events = world.store.events(ticket).unwrap();
+    yard::dispatcher::placed(&events).map(ToString::to_string)
+}
+
+#[test]
+fn a_ready_ticket_goes_to_the_connected_host_with_free_lanes() {
+    let mut world = two_hosts("placement", |text| text);
+    let _far = fake_worker(&world.shared, "far-host", &["example/widgets"]);
+    let [a, b, c] = ["a", "b", "c"].map(|title| world.ticket(title, TicketKind::Task));
+
+    // A tie goes to the first host in the config; then each host has one
+    // lane, so the second ticket goes to the host with the lane free.
+    assert_eq!(world.tick(), [a, b]);
+    assert_eq!(placed_on(&world, a).as_deref(), Some("lane-host"));
+    assert_eq!(placed_on(&world, b).as_deref(), Some("far-host"));
+    assert_eq!(world.store.held_by("run@far-host").unwrap(), [b]);
+    // Both lanes are taken: the third waits.
+    assert_eq!(world.tick(), []);
+    assert_eq!(placed_on(&world, c), None);
+
+    let status = world.ask(&["status"]).value;
+    let hosts = status["hosts"].as_array().unwrap();
+    assert_eq!(hosts[0]["name"], "lane-host");
+    assert_eq!(hosts[0]["connected"], true);
+    assert_eq!(hosts[0]["in_process"], true);
+    assert_eq!(hosts[0]["lanes"], json!({"in_use": 1, "cap": 1}));
+    assert_eq!(hosts[1]["name"], "far-host");
+    assert_eq!(hosts[1]["connected"], true);
+    assert_eq!(hosts[1]["in_process"], false);
+    assert_eq!(hosts[1]["down_since"], json!(null));
+    assert_eq!(hosts[1]["lanes"], json!({"in_use": 1, "cap": 1}));
+    assert_eq!(hosts[1]["builds"], json!({"in_use": 0, "cap": 1}));
+}
+
+#[test]
+fn a_ticket_pinned_to_a_full_host_waits_while_another_host_has_a_lane() {
+    let mut world = two_hosts("pinned", |text| {
+        text.replacen("lanes = 1\n", "lanes = 2\n", 1)
+    });
+    let _far = fake_worker(&world.shared, "far-host", &["example/widgets"]);
+    let [a, b] = ["a", "b"].map(|title| world.ticket(title, TicketKind::Task));
+    // b was placed on far-host by an earlier pass.
+    let payload = json!({"host": "far-host"});
+    world.store.append_event(b, "placed", &payload).unwrap();
+    // a can go anywhere: lane-host has two lanes free, far-host one.
+    assert_eq!(world.tick(), [a, b]);
+    assert_eq!(placed_on(&world, a).as_deref(), Some("lane-host"));
+    assert_eq!(world.store.held_by("run@far-host").unwrap(), [b]);
+
+    // c, pinned to far-host, waits for its lane though lane-host has one.
+    let c = world.ticket("c", TicketKind::Task);
+    world.store.append_event(c, "placed", &payload).unwrap();
+    assert_eq!(world.tick(), []);
+    assert_eq!(world.store.held_by("run@lane-host").unwrap(), [a]);
+    let request = Request {
+        command: Cli::try_parse_from(["yard", "--config", "c", "run", "t-3"])
+            .unwrap()
+            .command,
+        stdin: String::new(),
+        token: None,
+    };
+    let Response::Error(refused) = world.server().answer(&request) else {
+        panic!("a run of a ticket pinned to a full host started");
+    };
+    assert!(
+        refused.contains("all 1 lanes on far-host are taken"),
+        "{refused}"
+    );
+    // Asked for another host, it is refused too: it is placed.
+    let request = Request {
+        command: Cli::try_parse_from([
+            "yard",
+            "--config",
+            "c",
+            "run",
+            "t-3",
+            "--host",
+            "lane-host",
+        ])
+        .unwrap()
+        .command,
+        stdin: String::new(),
+        token: None,
+    };
+    let Response::Error(refused) = world.server().answer(&request) else {
+        panic!("a pinned ticket ran on another host");
+    };
+    assert!(
+        refused.contains("placed on far-host, not lane-host"),
+        "{refused}"
+    );
+}
+
+#[test]
+fn a_repo_no_host_serves_launches_nowhere_and_shows_as_unplaced() {
+    // Both hosts run through workers; neither lists the ticket's repo.
+    let mut world = two_hosts("unserved", |text| {
+        text.replacen(
+            "builds = 1\n",
+            "builds = 1\nworker_token = \"keys/lane.token\"\n",
+            1,
+        )
+    });
+    let _far = fake_worker(&world.shared, "far-host", &["example/other"]);
+    let a = world.ticket("a", TicketKind::Task);
+
+    assert_eq!(world.tick(), []);
+    assert_eq!(world.tick(), []);
+    assert_eq!(placed_on(&world, a), None);
+    let status = world.ask(&["status"]);
+    let why = "no connected host lists example/widgets";
+    assert_eq!(
+        status.value["unplaced"],
+        json!([{"ticket": "t-1", "repo": "example/widgets", "why": why}])
+    );
+    assert!(status.text.contains("unplaced: t-1"), "{}", status.text);
+    // A worker host that never connected is down, since no time.
+    let hosts = status.value["hosts"].as_array().unwrap();
+    assert_eq!(hosts[0]["name"], "lane-host");
+    assert_eq!(hosts[0]["connected"], false);
+    assert_eq!(hosts[0]["down_since"], json!(null));
+
+    // `yard run --host` on a host that does not list the repo is refused,
+    // naming both.
+    let request = Request {
+        command: Cli::try_parse_from(["yard", "--config", "c", "run", "t-1", "--host", "far-host"])
+            .unwrap()
+            .command,
+        stdin: String::new(),
+        token: None,
+    };
+    let Response::Error(refused) = world.server().answer(&request) else {
+        panic!("a run on a host without the repo started");
+    };
+    assert!(
+        refused.contains("far-host does not list example/widgets"),
+        "{refused}"
+    );
+}
+
+#[test]
+fn a_ticket_pinned_to_a_host_that_no_longer_lists_its_repo_is_refused_and_unplaced() {
+    let mut world = two_hosts("pinned-unserved", |text| {
+        text.replacen(
+            "builds = 1\n",
+            "builds = 1\nworker_token = \"keys/lane.token\"\n",
+            1,
+        )
+    });
+    // Neither worker lists the repo now; b was placed on far-host earlier.
+    let _far = fake_worker(&world.shared, "far-host", &["example/other"]);
+    let _lane = fake_worker(&world.shared, "lane-host", &["example/other"]);
+    let b = world.ticket("b", TicketKind::Task);
+    let payload = json!({"host": "far-host"});
+    world.store.append_event(b, "placed", &payload).unwrap();
+
+    assert_eq!(world.tick(), []);
+    let status = world.ask(&["status"]);
+    let why = "no connected host lists example/widgets";
+    assert_eq!(
+        status.value["unplaced"],
+        json!([{"ticket": "t-1", "repo": "example/widgets", "why": why}])
+    );
+    let request = Request {
+        command: Cli::try_parse_from(["yard", "--config", "c", "run", "t-1", "--host", "far-host"])
+            .unwrap()
+            .command,
+        stdin: String::new(),
+        token: None,
+    };
+    let Response::Error(refused) = world.server().answer(&request) else {
+        panic!("a run on a pinned host without the repo started");
+    };
+    assert!(
+        refused.contains("far-host does not list example/widgets"),
+        "{refused}"
+    );
+}
+
+/// Both hosts through workers: far-host's connected and lists only
+/// `example/other`; lane-host's never connected.
+fn no_host_lists_widgets(name: &str) -> (World, std::net::TcpStream) {
+    let world = two_hosts(name, |text| {
+        text.replacen(
+            "builds = 1\n",
+            "builds = 1\nworker_token = \"keys/lane.token\"\n",
+            1,
+        )
+    });
+    let far = fake_worker(&world.shared, "far-host", &["example/other"]);
+    (world, far)
+}
+
+#[test]
+fn a_close_of_a_placed_ticket_runs_on_its_host_though_no_host_lists_its_repo() {
+    let (mut world, _far) = no_host_lists_widgets("close-placed");
+    let a = world.ticket("a", TicketKind::Task);
+    let payload = json!({"host": "far-host"});
+    world.store.append_event(a, "placed", &payload).unwrap();
+    world.ask(&[
+        "ticket", "close", "t-1", "--note", "dup", "--by", "surveyor",
+    ]);
+
+    assert_eq!(world.tick(), [a]);
+    assert_eq!(world.last_event(a), "after_merge.done");
+    assert_eq!(world.ask(&["status"]).value["unplaced"], json!([]));
+}
+
+#[test]
+fn a_paused_tick_still_lists_the_unplaced_tickets() {
+    let (mut world, _far) = no_host_lists_widgets("paused-unplaced");
+    world.ask(&["pause"]);
+    world.ticket("a", TicketKind::Task);
+
+    assert_eq!(world.tick(), []);
+    let why = "no connected host lists example/widgets";
+    assert_eq!(
+        world.ask(&["status"]).value["unplaced"],
+        json!([{"ticket": "t-1", "repo": "example/widgets", "why": why}])
+    );
+}
+
+#[test]
+fn a_ticket_placed_on_a_host_gone_from_the_config_waits_and_never_runs_here() {
+    // lane-host runs in yardd and lists every repo; gone-host left yard.toml
+    // after a was placed there, and a's close was requested.
+    let mut world = two_hosts("gone-host", |text| text);
+    let a = world.ticket("a", TicketKind::Task);
+    let payload = json!({"host": "gone-host"});
+    world.store.append_event(a, "placed", &payload).unwrap();
+    world.ask(&[
+        "ticket", "close", "t-1", "--note", "dup", "--by", "surveyor",
+    ]);
+
+    assert_eq!(world.tick(), []);
+    assert_eq!(world.tick(), []);
+    let why = "t-1 is placed on gone-host, which is not in [hosts]: it waits until it is";
+    let status = world.ask(&["status"]);
+    assert_eq!(
+        status.value["unplaced"],
+        json!([{"ticket": "t-1", "repo": "example/widgets", "why": why}])
+    );
+    assert!(status.text.contains(why), "{}", status.text);
+    let request = Request {
+        command: Cli::try_parse_from(["yard", "--config", "c", "run", "t-1"])
+            .unwrap()
+            .command,
+        stdin: String::new(),
+        token: None,
+    };
+    let Response::Error(refused) = world.server().answer(&request) else {
+        panic!("a ticket placed on a host gone from the config ran here");
+    };
+    assert!(refused.contains(why), "{refused}");
+}
+
+#[test]
+fn a_ticket_with_a_live_claim_on_a_host_gone_from_the_config_is_unplaced() {
+    // a holds a live claim on gone-host and is neither ready nor closing;
+    // b is placed there and blocked by c.
+    let mut world = two_hosts("gone-host-claimed", |text| text);
+    let [a, b, c] = ["a", "b", "c"].map(|title| world.ticket(title, TicketKind::Task));
+    let payload = json!({"host": "gone-host"});
+    world.store.append_event(a, "placed", &payload).unwrap();
+    world.store.append_event(b, "placed", &payload).unwrap();
+    world
+        .store
+        .claim(a, "run@gone-host", Duration::from_secs(3600))
+        .unwrap();
+    world.store.block(b, c).unwrap();
+
+    world.tick();
+    let unplaced = world.ask(&["status"]).value["unplaced"].clone();
+    let ids: Vec<&str> = unplaced
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["ticket"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, ["t-1", "t-2"], "{unplaced}");
+}
+
+#[test]
+fn a_connected_worker_that_has_sent_no_capacity_has_no_caps_until_it_does() {
+    use yard::ports::job_runner::remote::Connection;
+    use yard::worker::protocol::Message;
+    let world = two_hosts("no-capacity-yet", |text| text);
+    let tcp = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let _peer = std::net::TcpStream::connect(tcp.local_addr().unwrap()).unwrap();
+    let connection = Arc::new(Connection::new("far-host", tcp.accept().unwrap().0));
+    assert!(world.shared.workers.insert(connection.clone()));
+    let caps = || {
+        yard::dispatcher::apply_caps(&world.store, world.config(), &world.shared, "far-host")
+            .unwrap()
+    };
+    assert_eq!(
+        caps(),
+        Caps {
+            lanes: 0,
+            builds: 0
+        }
+    );
+    assert_eq!(world.shared.slots("far-host").cap(), 0);
+    connection.receive(Message::Capacity {
+        lanes: Some(1),
+        builds: None,
+        repos: Vec::new(),
+    });
+    assert_eq!(
+        caps(),
+        Caps {
+            lanes: 1,
+            builds: 1
+        }
+    );
+}
+
+#[test]
+fn a_build_waits_for_the_first_capacity_of_a_worker_that_connected_between_jobs() {
+    use yard::ports::job_runner::remote::Connection;
+    let peer = Mutex::new(None);
+    let started = pass_with_change_before_the_build(
+        "no-capacity-between",
+        |_| (),
+        |shared, ()| {
+            let tcp = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let far = std::net::TcpStream::connect(tcp.local_addr().unwrap()).unwrap();
+            let connection = Arc::new(Connection::new("far-host", tcp.accept().unwrap().0));
+            assert!(shared.workers.insert(connection));
+            *peer.lock().unwrap() = Some(far);
+        },
+    );
+    assert_eq!(started, [JobKind::Questions]);
+}
+
+#[test]
+fn a_close_runs_though_its_hosts_lane_ceiling_fell_to_zero() {
+    use yard::ports::job_runner::remote::Connection;
+    use yard::worker::protocol::Message;
+    let mut world = two_hosts("close-no-lane", |text| text);
+    let tcp = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let _peer = std::net::TcpStream::connect(tcp.local_addr().unwrap()).unwrap();
+    let connection = Arc::new(Connection::new("far-host", tcp.accept().unwrap().0));
+    connection.receive(Message::Capacity {
+        lanes: Some(0),
+        builds: None,
+        repos: vec!["example/widgets".to_string()],
+    });
+    assert!(world.shared.workers.insert(connection));
+    let a = world.ticket("a", TicketKind::Task);
+    let payload = json!({"host": "far-host"});
+    world.store.append_event(a, "placed", &payload).unwrap();
+    world.ask(&[
+        "ticket", "close", "t-1", "--note", "dup", "--by", "surveyor",
+    ]);
+
+    assert_eq!(world.tick(), [a]);
+    assert_eq!(world.last_event(a), "after_merge.done");
+}
+
+#[test]
+fn a_pass_sets_its_hosts_own_build_cap_not_the_first_hosts_or_the_last_ticks() {
+    // The first cap `Shared` was given is lane-host's, 1; far-host's own is 3.
+    let world = two_hosts("pass-cap", |text| {
+        text.replacen(
+            "builds = 1\nworker_token = \"keys/far",
+            "builds = 3\nworker_token = \"keys/far",
+            1,
+        )
+    });
+    let a = world.ticket("a", TicketKind::Task);
+    assert_eq!(world.shared.slots("far-host").cap(), 1);
+    let store = Store::open(&world.config().database, world.clock.clone()).unwrap();
+    let github = world.lanes.github.lock().unwrap();
+    let jobs = world.lanes.jobs.lock().unwrap();
+    let git = world.lanes.git.lock().unwrap();
+    let ports = Ports {
+        store: &store,
+        github: &*github,
+        jobs: &*jobs,
+        git: &*git,
+    };
+    run_pass(ports, world.config(), &world.shared, "far-host", a).unwrap();
+    assert_eq!(world.shared.slots("far-host").cap(), 3);
+    assert_eq!(world.shared.slots("lane-host").cap(), 1);
+}
+
+/// The fakes' runner, which runs `then` once, when the first job's result
+/// is read: between that job and the pass's next, with no tick between.
+struct AfterFirstJob<'a> {
+    jobs: &'a FakeJobRunner,
+    then: Mutex<Option<Box<dyn FnOnce() + 'a>>>,
+}
+
+impl JobRunner for AfterFirstJob<'_> {
+    fn pick(&self, spec: &JobSpec) -> Option<yard::ports::job_runner::Pick> {
+        self.jobs.pick(spec)
+    }
+    fn start(
+        &self,
+        key: &str,
+        spec: &JobSpec,
+    ) -> Result<yard::ports::job_runner::JobHandle, yard::ports::PortError> {
+        self.jobs.start(key, spec)
+    }
+    fn find(
+        &self,
+        key: &str,
+    ) -> Result<Option<yard::ports::job_runner::JobHandle>, yard::ports::PortError> {
+        self.jobs.find(key)
+    }
+    fn stop(&self, key: &str) -> Result<(), yard::ports::PortError> {
+        self.jobs.stop(key)
+    }
+    fn wait(
+        &self,
+        job: &yard::ports::job_runner::JobHandle,
+    ) -> Result<JobState, yard::ports::PortError> {
+        self.jobs.wait(job)
+    }
+    fn result(
+        &self,
+        job: &yard::ports::job_runner::JobHandle,
+    ) -> Result<yard::ports::job_runner::JobResult, yard::ports::PortError> {
+        let result = self.jobs.result(job);
+        if let Some(then) = self.then.lock().unwrap().take() {
+            then();
+        }
+        result
+    }
+}
+
+/// A worker connection for `host` in `shared` whose `capacity` gives
+/// `builds` as its ceiling, inserted as the listener would but without the
+/// listener applying it to the host's slots. The peer end is returned.
+fn worker_with_ceiling(
+    shared: &Shared,
+    host: &str,
+    builds: Option<u32>,
+) -> (
+    Arc<yard::ports::job_runner::remote::Connection>,
+    std::net::TcpStream,
+) {
+    use yard::ports::job_runner::remote::Connection;
+    use yard::worker::protocol::Message;
+    let tcp = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let peer = std::net::TcpStream::connect(tcp.local_addr().unwrap()).unwrap();
+    let connection = Arc::new(Connection::new(host, tcp.accept().unwrap().0));
+    connection.receive(Message::Capacity {
+        lanes: None,
+        builds,
+        repos: vec!["example/widgets".to_string()],
+    });
+    assert!(shared.workers.insert(connection.clone()));
+    (connection, peer)
+}
+
+/// Run one pass over a new ticket on far-host, whose configured build cap
+/// is 2 and one of whose slots another pass holds. `before` runs before the
+/// pass and `between` after its first job, the questions job, and before its
+/// build, with no tick between. The kinds of the jobs it started.
+fn pass_with_change_before_the_build<T>(
+    name: &str,
+    before: impl FnOnce(&Shared) -> T,
+    between: impl FnOnce(&Shared, &T),
+) -> Vec<JobKind> {
+    // A short lease, so a build queued for a slot gives up in a second.
+    let world = two_hosts(name, |text| {
+        text.replacen("lease_secs = 7200\n", "lease_secs = 2\n", 1)
+            .replacen(
+                "builds = 1\nworker_token = \"keys/far",
+                "builds = 2\nworker_token = \"keys/far",
+                1,
+            )
+    });
+    let a = world.ticket("a", TicketKind::Task);
+    world.shared.slots("far-host").reserve("another-pass", None);
+    let kept = before(&world.shared);
+    let store = Store::open(&world.config().database, world.clock.clone()).unwrap();
+    let github = world.lanes.github.lock().unwrap();
+    let fakes = world.lanes.jobs.lock().unwrap();
+    let git = world.lanes.git.lock().unwrap();
+    let jobs = AfterFirstJob {
+        jobs: &fakes,
+        then: Mutex::new(Some(Box::new(|| between(&world.shared, &kept)))),
+    };
+    let ports = Ports {
+        store: &store,
+        github: &*github,
+        jobs: &jobs,
+        git: &*git,
+    };
+    run_pass(ports, world.config(), &world.shared, "far-host", a).unwrap();
+    fakes.started().into_iter().map(|spec| spec.kind).collect()
+}
+
+#[test]
+fn a_build_ceiling_lowered_between_ticks_holds_for_the_next_build_a_running_pass_takes() {
+    let started = pass_with_change_before_the_build(
+        "lowered",
+        |shared| worker_with_ceiling(shared, "far-host", None),
+        |_, (connection, _)| {
+            // The worker lowers its ceiling to 1, the slot another pass holds.
+            connection.receive(yard::worker::protocol::Message::Capacity {
+                lanes: None,
+                builds: Some(1),
+                repos: vec!["example/widgets".to_string()],
+            });
+        },
+    );
+    // The build after the questions job is queued, not started.
+    assert_eq!(started, [JobKind::Questions]);
+}
+
+#[test]
+fn a_newly_connected_hosts_own_build_ceiling_holds_for_the_next_build_taken() {
+    let peer = Mutex::new(None);
+    let started = pass_with_change_before_the_build(
+        "connected",
+        |_| (),
+        |shared, ()| {
+            let (_, connected) = worker_with_ceiling(shared, "far-host", Some(1));
+            *peer.lock().unwrap() = Some(connected);
+        },
+    );
+    assert!(peer.lock().unwrap().is_some());
+    // The build after the questions job is queued, not started.
+    assert_eq!(started, [JobKind::Questions]);
+}
+
+#[test]
+fn a_pass_that_dies_after_its_worktree_runs_again_on_that_host_and_reuses_it() {
+    let mut world = two_hosts("dies", |text| {
+        text.replacen("lanes = 1\n", "lanes = 2\n", 1)
+    });
+    let _far = fake_worker(&world.shared, "far-host", &["example/widgets"]);
+    // lane-host is busy with a, so b goes to far-host, and dies there after
+    // its worktree is made.
+    let a = world.ticket("a", TicketKind::Task);
+    world
+        .store
+        .set_caps(
+            "lane-host",
+            Caps {
+                lanes: 1,
+                builds: 1,
+            },
+        )
+        .unwrap();
+    assert_eq!(world.tick(), [a]);
+    let b = world.ticket("b", TicketKind::Task);
+    world.lanes.git.lock().unwrap().fail_next_merge_main();
+    assert_eq!(world.tick(), [b]);
+    let names: Vec<String> = world
+        .store
+        .events(b)
+        .unwrap()
+        .into_iter()
+        .map(|e| e.name)
+        .collect();
+    assert_eq!(names, ["placed"]);
+    assert_eq!(placed_on(&world, b).as_deref(), Some("far-host"));
+    assert_eq!(world.lanes.git.lock().unwrap().worktree_calls(), 2);
+    // Made once: a's and b's, none made again by the second pass.
+    assert_eq!(world.lanes.git.lock().unwrap().worktrees_made(), 2);
+
+    // a is done with lane-host's lane; b's claim lapses. b runs again on
+    // far-host though lane-host now has the lane free.
+    world
+        .store
+        .set_caps(
+            "lane-host",
+            Caps {
+                lanes: 2,
+                builds: 1,
+            },
+        )
+        .unwrap();
+    world
+        .clock
+        .advance(world.config().lease() + Duration::from_secs(1));
+    world.tick();
+    let events = world.store.events(b).unwrap();
+    let claimed = events.iter().find(|e| e.name == "claim.done").unwrap();
+    assert_eq!(claimed.payload["holder"], "run@far-host");
+    // One `placed`: the second pass found the host already in the record.
+    assert_eq!(events.iter().filter(|e| e.name == "placed").count(), 1);
+    let worktree = &claimed.payload["worktree"]["path"];
+    let first = yard::ports::git::fake::located(b);
+    assert_eq!(worktree, &json!(first.path));
+    // The second pass found b's worktree: it was made once and not removed.
+    let git = world.lanes.git.lock().unwrap();
+    assert_eq!(git.worktree_calls(), 3);
+    assert_eq!(git.worktrees_made(), 2);
+    assert!(git.removed().is_empty());
+}
+
+#[test]
+fn a_hosts_caps_are_the_lower_of_yardds_and_its_workers_ceiling() {
+    use yard::ports::job_runner::remote::Connection;
+    use yard::worker::protocol::Message;
+    let world = two_hosts("ceiling", |text| {
+        text.replacen("lanes = 1\n", "lanes = 2\n", 1)
+    });
+    let caps = |host: &str| {
+        yard::dispatcher::caps(&world.store, world.config(), &world.shared, host).unwrap()
+    };
+    // No worker yet: the config's.
+    assert_eq!(
+        caps("far-host"),
+        Caps {
+            lanes: 1,
+            builds: 1
+        }
+    );
+    let tcp = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let _peer = std::net::TcpStream::connect(tcp.local_addr().unwrap()).unwrap();
+    let connection = Arc::new(Connection::new("far-host", tcp.accept().unwrap().0));
+    assert!(world.shared.workers.insert(connection.clone()));
+    let ceiling = |lanes, builds| Message::Capacity {
+        lanes,
+        builds,
+        repos: Vec::new(),
+    };
+    connection.receive(ceiling(Some(0), None));
+    assert_eq!(
+        caps("far-host"),
+        Caps {
+            lanes: 0,
+            builds: 1
+        }
+    );
+    // A ceiling above yardd's cap leaves it; flywheel's cap in the store
+    // counts as yardd's.
+    connection.receive(ceiling(Some(5), Some(5)));
+    world
+        .store
+        .set_caps(
+            "far-host",
+            Caps {
+                lanes: 3,
+                builds: 2,
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        caps("far-host"),
+        Caps {
+            lanes: 3,
+            builds: 2
+        }
+    );
+    connection.receive(ceiling(Some(2), Some(1)));
+    assert_eq!(
+        caps("far-host"),
+        Caps {
+            lanes: 2,
+            builds: 1
+        }
+    );
+    assert_eq!(
+        caps("lane-host"),
+        Caps {
+            lanes: 2,
+            builds: 1
+        }
+    );
+}
+
 #[test]
 fn gh_token_is_refused_for_another_repo_than_the_lane_s_the_review_worker_and_a_role() {
     let world = World::new("gh-token-refusals");
@@ -3724,5 +4733,121 @@ fn gh_token_is_refused_for_another_repo_than_the_lane_s_the_review_worker_and_a_
             row("surveyor".to_string(), "example/widgets", "refused"),
             row("admin".to_string(), "example/other", "unconfigured"),
         ]
+    );
+}
+
+/// A request `yard run <args>` as yardd's server answers it.
+fn run_request(world: &World, args: &[&str]) -> Response {
+    let args: Vec<&str> = ["yard", "--config", "c", "run"]
+        .into_iter()
+        .chain(args.iter().copied())
+        .collect();
+    let request = Request {
+        command: Cli::try_parse_from(args).unwrap().command,
+        stdin: String::new(),
+        token: None,
+    };
+    world.server().answer(&request)
+}
+
+/// A job whose stop is tried again after a restart runs on the host its
+/// ticket is placed on, so status and admission count it there.
+#[test]
+fn a_stop_tried_again_counts_on_the_tickets_placed_host() {
+    let mut world = two_hosts("stop-again-host", |text| text);
+    let _far = fake_worker(&world.shared, "far-host", &["example/widgets"]);
+    let a = world.ticket("a", TicketKind::Task);
+    world
+        .store
+        .append_event(a, "placed", &json!({"host": "far-host"}))
+        .unwrap();
+    world.shared.lock().unstopped.insert("job-1".to_string(), a);
+    // Paused, so no pass over the ticket sets its host: only the retry does.
+    world.shared.lock().paused = true;
+    world.tick();
+    assert_eq!(
+        world.shared.lock().on_host.get(&a).map(String::as_str),
+        Some("far-host")
+    );
+}
+
+/// `--holder` is judged against the host `admit` runs the ticket on: the one
+/// it is placed on when `--host` is omitted.
+#[test]
+fn run_holder_is_judged_against_the_placed_host() {
+    let world = two_hosts("holder-placed", |text| text);
+    let _far = fake_worker(&world.shared, "far-host", &["example/widgets"]);
+    let a = world.ticket("a", TicketKind::Task);
+    world
+        .store
+        .append_event(a, "placed", &json!({"host": "far-host"}))
+        .unwrap();
+    let Response::Error(refused) = run_request(&world, &["t-1", "--holder", "run@lane-host"])
+    else {
+        panic!("a run as the wrong holder started");
+    };
+    assert!(
+        refused.contains("yardd runs passes on far-host as run@far-host"),
+        "{refused}"
+    );
+    let answer = run_request(&world, &["t-1", "--holder", "run@far-host"]);
+    if let Response::Error(refused) = answer {
+        assert!(!refused.contains("yardd runs passes on"), "{refused}");
+    }
+}
+
+/// A pass running on one host counts there only, whichever host holds the
+/// claim: admission and placement charge it to the running host, and status
+/// counts it once.
+#[test]
+fn a_pass_running_on_another_host_than_its_claim_counts_on_the_running_host() {
+    let world = two_hosts("claim-elsewhere", |text| text);
+    let _far = fake_worker(&world.shared, "far-host", &["example/widgets"]);
+    let a = world.ticket("a", TicketKind::Task);
+    world
+        .store
+        .claim(a, "run@lane-host", Duration::from_secs(3600))
+        .unwrap();
+    {
+        let mut state = world.shared.lock();
+        state.running.insert(a);
+        state.on_host.insert(a, "far-host".to_string());
+    }
+    let config = world.config();
+    let flying = yard::dispatcher::in_flight(&world.store, config, &world.shared, None).unwrap();
+    let hosts: Vec<&str> = flying.iter().map(|(host, _)| host.as_str()).collect();
+    assert_eq!(hosts, ["far-host"]);
+    let counted = |host: &str| {
+        let (held, running) =
+            yard::dispatcher::held_and_running(&world.store, config, &world.shared, host).unwrap();
+        held.len() + running.len()
+    };
+    assert_eq!((counted("lane-host"), counted("far-host")), (0, 1));
+}
+
+/// A ready ticket in retry backoff whose repo no connected host lists is
+/// still unplaced.
+#[test]
+fn a_ticket_in_backoff_is_unplaced_when_no_host_lists_its_repo() {
+    let mut world = two_hosts("backoff-unplaced", |text| {
+        text.replacen(
+            "builds = 1\n",
+            "builds = 1\nworker_token = \"keys/lane.token\"\n",
+            1,
+        )
+    });
+    let _far = fake_worker(&world.shared, "far-host", &["example/other"]);
+    let a = world.ticket("a", TicketKind::Task);
+    world
+        .shared
+        .lock()
+        .not_before
+        .insert(a, Duration::from_secs(1 << 30));
+    assert_eq!(world.tick(), []);
+    let status = world.ask(&["status"]);
+    assert_eq!(
+        status.value["unplaced"],
+        json!([{"ticket": "t-1", "repo": "example/widgets",
+                "why": "no connected host lists example/widgets"}])
     );
 }

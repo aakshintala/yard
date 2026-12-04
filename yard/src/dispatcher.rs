@@ -53,6 +53,9 @@ pub const RELEASES: [&str; 2] = [UNPARKED, "close.requested"];
 pub const SPEND_STOPPED: &str = "spend.stopped";
 /// Appended by `yard unpark`: the ticket may run again.
 pub const UNPARKED: &str = "unparked";
+/// Appended by the Claim step under the claim, before the worktree is made:
+/// `{host}`, the host the ticket runs on from then on.
+pub const PLACED: &str = "placed";
 /// The spend brake stops a ticket past this many times the median.
 pub const SPEND_FACTOR: i64 = 3;
 /// The brake needs this many merged tickets before a median means anything.
@@ -170,9 +173,6 @@ impl Dispatcher {
     /// which jobs hold slots.
     fn stop_again(&self) {
         let state = self.shared.lock().clone();
-        if state.awaiting.contains(&self.config.service.host) {
-            return;
-        }
         let mut by_ticket: BTreeMap<TicketId, Vec<String>> = BTreeMap::new();
         for (key, id) in state.unstopped {
             by_ticket.entry(id).or_default().push(key);
@@ -186,38 +186,105 @@ impl Dispatcher {
             .iter()
             .map(|(id, keys)| (*id, Some(keys.as_slice())));
         for (id, keys) in unlisted.chain(keyed) {
-            if self.shared.lock().running.insert(id) {
+            let host = crate::service::ticket_host(&self.store, &self.config, id)
+                .unwrap_or_else(|_| self.config.service.host.clone());
+            if state.awaiting.contains(&host) {
+                continue;
+            }
+            // The mark and its host go in together, so status and admission
+            // count the stop on the host that holds the jobs.
+            let marked = {
+                let mut state = self.shared.lock();
+                let marked = state.running.insert(id);
+                if marked {
+                    state.on_host.insert(id, host);
+                }
+                marked
+            };
+            if marked {
                 stop_jobs(&*self.lanes, &self.shared, id, keys);
             }
         }
     }
 
     fn launch(&mut self) -> Result<Vec<TicketId>, StoreError> {
-        let caps = caps(&self.store, &self.config)?;
-        self.shared.slots.set_cap(caps.builds);
-        let state = self.shared.lock().clone();
-        if state.paused {
-            return Ok(Vec::new());
+        for host in self.config.hosts.keys() {
+            apply_caps(&self.store, &self.config, &self.shared, host)?;
         }
-        let held = self.store.held_by(&holder(&self.config.service.host))?;
+        let state = self.shared.lock().clone();
+        // Held tickets run on the host that holds them; ready ones are
+        // placed below; a requested close drops the claim and may have open
+        // blockers, so it can be in neither list, and runs where it is
+        // placed. A ticket in two lists is let in once: `admit` counts it
+        // running.
+        let mut candidates: Vec<(TicketId, Option<String>)> = Vec::new();
+        for host in self.config.hosts.keys() {
+            for id in self.store.held_by(&holder(host))? {
+                candidates.push((id, Some(host.clone())));
+            }
+        }
         let ready = self.store.ready_list()?;
-        // A requested close drops the claim and may have open blockers, so
-        // it can be in neither list.
-        let closes = self.store.close_requested()?;
-        // A ticket in two lists is let in once: `admit` counts it running.
-        let candidates = held.iter().copied();
-        let candidates = candidates.chain(ready.iter().map(|ticket| ticket.id));
-        let candidates = candidates.chain(closes);
+        candidates.extend(ready.iter().map(|ticket| (ticket.id, None)));
+        let closing = self.store.close_requested()?;
+        candidates.extend(closing.iter().map(|id| (*id, None)));
         let mut medians = Medians::new();
         let mut launched = Vec::new();
-        let now = self.clock.monotonic();
-        for id in candidates {
-            if state.not_before.get(&id).is_some_and(|at| *at > now) {
+        let mut unplaced = std::collections::BTreeMap::new();
+        // A ticket placed on a host that left `[hosts]` waits, whether it
+        // holds a claim, is blocked or is a candidate below.
+        for ticket in self.store.list_tickets()? {
+            if ticket.state != TicketState::Open {
                 continue;
             }
+            if let Some(on) = placed(&self.store.events(ticket.id)?)
+                .filter(|on| !self.config.hosts.contains_key(*on))
+            {
+                unplaced.insert(
+                    ticket.id,
+                    (ticket.repo.clone(), not_in_hosts(ticket.id, on)),
+                );
+            }
+        }
+        let now = self.clock.monotonic();
+        for (id, mut host) in candidates {
             let ticket = self.store.ticket(id)?;
             if ticket.state == TicketState::Closed || !self.config.repos.contains_key(&ticket.repo)
             {
+                continue;
+            }
+            let is_ready = ready.iter().any(|ready| ready.id == id);
+            let pinned = match host {
+                Some(_) => None,
+                None => pinned(&self.store.events(id)?, &self.config),
+            };
+            match pinned {
+                // Its host left the config: it waits, as on a host that is
+                // down, and is never run here instead.
+                Some(on) if !self.config.hosts.contains_key(&on) => {
+                    unplaced.insert(id, (ticket.repo.clone(), not_in_hosts(id, &on)));
+                    continue;
+                }
+                // A close of a placed ticket runs where it is placed, whether
+                // or not any host could place it anew.
+                Some(_) if closing.contains(&id) => {}
+                // A ready ticket that is already placed runs where it is
+                // placed; one no connected host lists is unplaced all the
+                // same.
+                _ if is_ready => {
+                    match place_ready(&self.store, &self.config, &self.shared, &ticket.repo)? {
+                        Ok(chosen) if pinned.is_none() => host = Some(chosen),
+                        Ok(_) => {}
+                        Err(why) => {
+                            unplaced.insert(id, (ticket.repo.clone(), why));
+                            continue;
+                        }
+                    }
+                }
+                _ => {}
+            }
+            // In backoff or paused, nothing starts; the unplaced list above
+            // stays current.
+            if state.paused || state.not_before.get(&id).is_some_and(|at| *at > now) {
                 continue;
             }
             let admitted = admit(
@@ -226,6 +293,7 @@ impl Dispatcher {
                 &*self.lanes,
                 &self.shared,
                 id,
+                host.as_deref(),
                 &mut medians,
             )?;
             if admitted.is_err() {
@@ -235,6 +303,13 @@ impl Dispatcher {
                 launched.push(id);
             }
         }
+        let mut state = self.shared.lock();
+        for (id, (repo, why)) in &unplaced {
+            if state.unplaced_logged.insert(*id) {
+                eprintln!("yardd: {id} ({repo}) is placed nowhere: {why}");
+            }
+        }
+        state.unplaced = unplaced;
         Ok(launched)
     }
 
@@ -336,60 +411,227 @@ impl Dispatcher {
     }
 }
 
-/// The caps of the service's host: the store's, else the config's.
-pub fn caps(store: &Store, config: &Config) -> Result<Caps, StoreError> {
-    let host = &config.service.host;
+/// The caps of `host`: the store's, else the config's, each lowered to
+/// the host's own ceiling from its worker's `capacity`. A connected worker
+/// that has not sent its first `capacity` has no caps: zero lanes and builds.
+pub fn caps(
+    store: &Store,
+    config: &Config,
+    shared: &Shared,
+    host: &str,
+) -> Result<Caps, StoreError> {
     let configured = config.hosts.get(host).map(|host| Caps {
         lanes: host.lanes,
         builds: host.builds,
     });
-    let caps = store.caps(host)?.or(configured);
-    Ok(caps.unwrap_or(Caps {
+    let mut caps = store.caps(host)?.or(configured).unwrap_or(Caps {
         lanes: 0,
         builds: 0,
-    }))
+    });
+    if let Some(connection) = shared.workers.get(host) {
+        match connection.capacity() {
+            Some(capacity) => {
+                caps.lanes = capacity
+                    .lanes
+                    .map_or(caps.lanes, |lanes| caps.lanes.min(lanes));
+                caps.builds = capacity
+                    .builds
+                    .map_or(caps.builds, |builds| caps.builds.min(builds));
+            }
+            // Connected, ceiling not heard yet: nothing starts or builds
+            // on the configured limits, which the worker may be below.
+            None => {
+                caps.lanes = 0;
+                caps.builds = 0;
+            }
+        }
+    }
+    Ok(caps)
 }
 
-/// Admission: whether a pass over `id` may start now, for the dispatcher's
-/// launches and `yard run` alike. On `Ok(Ok(()))` the ticket is counted as
-/// running; [`pass`] runs it and stops counting it. On `Ok(Err(reason))`
-/// nothing starts.
+/// Set `host`'s build slots to its [`caps`] now. The read and the set run
+/// under one lock, so a tick, a pass and a worker's new ceiling cannot
+/// leave the older read as the cap.
+pub fn apply_caps(
+    store: &Store,
+    config: &Config,
+    shared: &Shared,
+    host: &str,
+) -> Result<Caps, StoreError> {
+    let _one_at_a_time = shared.caps_guard();
+    let caps = caps(store, config, shared, host)?;
+    shared.slots(host).set_cap(caps.builds);
+    Ok(caps)
+}
+
+/// Whether `host` can take calls now: a host with no `worker_token` runs in
+/// this process and always can; any other needs its worker connected. A
+/// host not in `[hosts]` never can.
+pub fn connected(config: &Config, shared: &Shared, host: &str) -> bool {
+    config.hosts.contains_key(host) && (!config.remote(host) || shared.workers.get(host).is_some())
+}
+
+/// Whether `host` serves `repo`: a host in this process serves every repo
+/// in the config; a worker's host the ones its `capacity` lists.
+pub fn serves(config: &Config, shared: &Shared, host: &str, repo: &str) -> bool {
+    match config.remote(host) {
+        false => config.hosts.contains_key(host) && config.repos.contains_key(repo),
+        true => shared
+            .workers
+            .get(host)
+            .and_then(|c| c.capacity())
+            .is_some_and(|capacity| capacity.repos.iter().any(|r| r == repo)),
+    }
+}
+
+/// The host a ticket is pinned to: the one its `placed` names, else
+/// `[service] host` once it has a worktree (it started before placement
+/// was recorded). `None` while it can still go anywhere.
+pub fn pinned(events: &[EventRow], config: &Config) -> Option<String> {
+    if let Some(host) = placed(events) {
+        return Some(host.to_string());
+    }
+    events
+        .iter()
+        .any(|event| event.name == "claim.done")
+        .then(|| config.service.host.clone())
+}
+
+/// The tickets taking a lane now, each with its host: held ones that are
+/// not stopped or waiting on an unpark, and every running pass.
+pub fn in_flight(
+    store: &Store,
+    config: &Config,
+    shared: &Shared,
+    except: Option<TicketId>,
+) -> Result<Vec<(String, Ticket)>, StoreError> {
+    let (running, on_host) = {
+        let state = shared.lock();
+        (state.running.clone(), state.on_host.clone())
+    };
+    let mut held = Vec::new();
+    for host in config.hosts.keys() {
+        for id in store.held_by(&holder(host))? {
+            held.push((host.clone(), id));
+        }
+    }
+    // A running pass counts on the host it runs on, whichever host holds the
+    // claim; one with no recorded host counts where it is held, else on
+    // `[service] host`.
+    let running = running.iter().map(|id| {
+        let host = on_host.get(id).cloned().unwrap_or_else(|| {
+            held.iter()
+                .find(|(_, claimed)| claimed == id)
+                .map_or_else(|| config.service.host.clone(), |(host, _)| host.clone())
+        });
+        (host, *id)
+    });
+    let running: Vec<(String, TicketId)> = running.collect();
+    let mut in_flight: Vec<(String, Ticket)> = Vec::new();
+    for (host, other) in running.into_iter().chain(held) {
+        if Some(other) == except || in_flight.iter().any(|(_, known)| known.id == other) {
+            continue;
+        }
+        // Only a ticket that takes a lane counts against the cap and shares
+        // its repo with a sweep: a parked ticket gave its lane up, and an
+        // unparked one has not taken one again.
+        if !shared.lock().running.contains(&other) && standing(store, other)? != Standing::Taking {
+            continue;
+        }
+        in_flight.push((host, store.ticket(other)?));
+    }
+    Ok(in_flight)
+}
+
+/// The host a ready ticket in `repo` goes to: of the connected hosts that
+/// serve the repo, the one with the most free lanes, ties in config order.
+/// `Err` says why none does.
+pub fn place_ready(
+    store: &Store,
+    config: &Config,
+    shared: &Shared,
+    repo: &str,
+) -> Result<Result<String, String>, StoreError> {
+    let in_flight = in_flight(store, config, shared, None)?;
+    let awaiting = shared.lock().awaiting.clone();
+    let mut best: Option<(i64, String)> = None;
+    for host in config.host_order() {
+        if !connected(config, shared, host)
+            || awaiting.contains(host)
+            || !serves(config, shared, host, repo)
+        {
+            continue;
+        }
+        let used = in_flight.iter().filter(|(on, _)| on == host).count() as i64;
+        let free = i64::from(caps(store, config, shared, host)?.lanes) - used;
+        if best.as_ref().is_none_or(|(most, _)| free > *most) {
+            best = Some((free, host.clone()));
+        }
+    }
+    Ok(best
+        .map(|(_, host)| host)
+        .ok_or_else(|| format!("no connected host lists {repo}")))
+}
+
+/// Admission: whether a pass over `id` may start now, and on which host,
+/// for the dispatcher's launches and `yard run` alike. On `Ok(Ok(host))`
+/// the ticket is counted as running on `host`; [`pass`] runs it and stops
+/// counting it. On `Ok(Err(reason))` nothing starts.
 ///
-/// No pass starts while launching is paused, while one over the ticket
-/// runs, while the host's worker is not connected, while a park or a spend
-/// stop has no release after it, or while it has an open blocker and no
-/// close request, held or not. A ticket
-/// this host does not hold needs a free lane, a green main and no sweep
-/// sharing its repo; a held ticket that was unparked and has not run since
-/// needs a free lane and no sweep sharing its repo too. A held ticket
-/// stopped by a park or a spend stop, or unparked and waiting, takes no lane
-/// and keeps no repo to itself until its pass starts. The spend brake may stop it here.
+/// A ticket runs on the host it is [`pinned`] to; one that is not runs on
+/// `asked`, else `[service] host`, which must serve its repo. No pass
+/// starts while launching is paused, while one over the ticket runs, while
+/// a job of it has not stopped, while its host's worker is not connected or
+/// has not registered since yardd started (a close there waits), while a
+/// park or a spend stop has no release after it, or while it has an open
+/// blocker and no close request, held or not. A ticket its host does not
+/// hold needs a free lane on that host, a green main and no sweep sharing
+/// its repo; a held ticket that was unparked and has not run since needs a
+/// free lane and no sweep sharing its repo too. A held ticket stopped by a
+/// park or a spend stop, or unparked and waiting, takes no lane and keeps no
+/// repo to itself until its pass starts. The spend brake may stop it here.
 pub fn admit(
     store: &Store,
     config: &Config,
     lanes: &dyn Lanes,
     shared: &Shared,
     id: TicketId,
+    asked: Option<&str>,
     medians: &mut Medians,
-) -> Result<Result<(), String>, StoreError> {
+) -> Result<Result<String, String>, StoreError> {
     // The state lock is taken only for in-memory checks: the store calls
     // below can wait seconds on SQLite, and every user of `state` would
     // wait with them. The admission lock keeps two admissions from both
     // taking the last lane.
     let _admitting = shared.admission();
-    if let Some(refused) = refused(&shared.lock(), config, id) {
+    if let Some(refused) = refused(&shared.lock(), config, shared, None, id) {
         return Ok(Err(refused));
-    }
-    let host = &config.service.host;
-    let worker_host = config
-        .hosts
-        .get(host)
-        .is_some_and(|h| h.worker_token.is_some());
-    if worker_host && shared.workers.get(host).is_none() {
-        return Ok(Err(format!("the worker for {host} is not connected")));
     }
     let ticket = store.ticket(id)?;
     let events = store.events(id)?;
+    let host = match (pinned(&events, config), asked) {
+        (Some(pinned), Some(asked)) if pinned != asked => {
+            return Ok(Err(format!("{id} is placed on {pinned}, not {asked}")));
+        }
+        (Some(pinned), _) => pinned,
+        (None, asked) => {
+            let host = asked.unwrap_or(&config.service.host).to_string();
+            if !config.hosts.contains_key(&host) {
+                return Ok(Err(format!("host {host} is not in [hosts]")));
+            }
+            host
+        }
+    };
+    // A host that was asked for, pinned or not, must list the repo.
+    if (asked.is_some() || pinned(&events, config).is_none())
+        && connected(config, shared, &host)
+        && !serves(config, shared, &host, &ticket.repo)
+    {
+        return Ok(Err(format!("{host} does not list {}", ticket.repo)));
+    }
+    if let Some(refused) = refused(&shared.lock(), config, shared, Some(&host), id) {
+        return Ok(Err(refused));
+    }
     if let Some(stop) = stopped(&events) {
         return Ok(Err(format!(
             "{id} is stopped by {stop}: yard unpark it first"
@@ -407,22 +649,21 @@ pub fn admit(
             )));
         }
     }
-    let held = store.held_by(&holder(&config.service.host))?;
-    let running = shared.lock().running.clone();
-    let in_flight = lanes_in_use(store, &held, &running, Some(id))?
-        .taking
-        .into_iter()
-        .map(|other| store.ticket(other))
-        .collect::<Result<Vec<Ticket>, _>>()?;
+    let held = store.held_by(&holder(&host))?;
+    let in_flight = in_flight(store, config, shared, Some(id))?;
     // A ticket this host does not hold, or one unparked and waiting, takes a
     // lane and its repo's share with a sweep when its pass starts.
     let starting = !held.contains(&id) || standing(store, id)? == Standing::Waiting;
     if starting {
-        let lanes = caps(store, config)?.lanes;
-        if in_flight.len() >= lanes as usize {
-            return Ok(Err(format!("all {lanes} lanes on this host are taken")));
+        let lanes = caps(store, config, shared, &host)?.lanes;
+        let used = in_flight.iter().filter(|(on, _)| *on == host).count();
+        // A close ends the ticket's work and starts none, so a ceiling at
+        // or below the lanes in use never keeps it from stopping its job.
+        let closing = events.iter().any(|event| event.name == "close.requested");
+        if used >= lanes as usize && !closing {
+            return Ok(Err(format!("all {lanes} lanes on {host} are taken")));
         }
-        if sweep_conflict(&ticket, in_flight.iter()) {
+        if sweep_conflict(&ticket, in_flight.iter().map(|(_, other)| other)) {
             return Ok(Err(format!("a sweep keeps {} to itself", ticket.repo)));
         }
     }
@@ -437,24 +678,30 @@ pub fn admit(
         // A pass that errored mid-job left the job running: stop it so its
         // build slot frees. The ticket counts as running meanwhile, so no
         // pass a release lets in starts beside the stop.
-        shared.lock().running.insert(id);
+        {
+            let mut state = shared.lock();
+            state.running.insert(id);
+            state.on_host.insert(id, host.clone());
+        }
         stop_jobs(lanes, shared, id, None);
         return Ok(Err(format!("the spend brake stopped {id}")));
     }
     let mut state = shared.lock();
     // Paused, a worker gone, or main red, while the store was read.
-    if let Some(refused) = refused(&state, config, id) {
+    if let Some(refused) = refused(&state, config, shared, Some(&host), id) {
         return Ok(Err(refused));
     }
     if !held.contains(&id) && state.red.contains(&ticket.repo) {
         return Ok(Err(format!("main of {} is red", ticket.repo)));
     }
     state.running.insert(id);
-    Ok(Ok(()))
+    state.on_host.insert(id, host.clone());
+    Ok(Ok(host))
 }
 
-/// The service host's live claims and its running passes, read together
-/// under the state lock, for the console and `yard status`. A pass takes its
+/// `host`'s live claims and the passes running on it (each on the host
+/// `admit` let it in on, else `[service] host`), read together under the
+/// state lock, for the console and `yard status`. A pass takes its
 /// running mark before its claim and gives up its claim before its mark, so
 /// with the lock held no ticket can finish and the next start between the two
 /// reads. Read apart, a snapshot could hold the finished one's claim and the
@@ -464,12 +711,26 @@ pub fn admit(
 /// a torn snapshot there at worst refuses a ticket until the next tick.
 pub fn held_and_running(
     store: &Store,
+    config: &Config,
     shared: &Shared,
     host: &str,
 ) -> Result<(Vec<TicketId>, BTreeSet<TicketId>), StoreError> {
     let state = shared.lock();
-    let held = store.held_by(&holder(host))?;
-    Ok((held, state.running.clone()))
+    // A claim on this host whose pass runs on another counts there only.
+    let held = store
+        .held_by(&holder(host))?
+        .into_iter()
+        .filter(|id| {
+            !state.running.contains(id) || state.on_host.get(id).is_none_or(|on| on == host)
+        })
+        .collect();
+    let running = state
+        .running
+        .iter()
+        .filter(|id| state.on_host.get(id).unwrap_or(&config.service.host) == host)
+        .copied()
+        .collect();
+    Ok((held, running))
 }
 
 /// A host's tickets as the lane cap counts them.
@@ -484,11 +745,12 @@ pub struct LaneUse {
 }
 
 /// How the lane cap counts `held` (the host's live claims) and `running`
-/// (its running passes; empty for a host this service does not run), less
+/// (the passes running on it), less
 /// `exclude`, the ticket `admit` is judging. Only a ticket that takes a lane
 /// counts against the cap and shares its repo with a sweep: a parked ticket
-/// gave its lane up, and an unparked one has not taken one again. `admit`,
-/// the console and `yard status` all count lanes here.
+/// gave its lane up, and an unparked one has not taken one again. The
+/// console and `yard status` count lanes here; `admit` and placement count
+/// them with [`in_flight`], which judges each ticket the same way.
 pub fn lanes_in_use(
     store: &Store,
     held: &[TicketId],
@@ -557,24 +819,37 @@ pub fn parked(store: &Store, held: &[TicketId]) -> Result<Vec<TicketId>, StoreEr
     Ok(parked)
 }
 
-/// Why `state` alone refuses a pass over `id`: launching is paused, one
-/// runs, a job of it has not stopped, or the host's worker has not
-/// registered.
-fn refused(state: &State, config: &Config, id: TicketId) -> Option<String> {
-    let host = &config.service.host;
+/// Why `state` refuses a pass over `id`: launching is paused, one runs, a
+/// job of it has not stopped, `host` is not in `[hosts]`, or `host`'s worker
+/// is not connected or has not registered.
+fn refused(
+    state: &State,
+    config: &Config,
+    shared: &Shared,
+    host: Option<&str>,
+    id: TicketId,
+) -> Option<String> {
     if state.paused {
         Some("launching is paused: yard resume lets passes start".to_string())
     } else if state.running.contains(&id) {
         Some(format!("a pass over {id} is running"))
     } else if state.unlisted.contains(&id) || state.unstopped.values().any(|ticket| *ticket == id) {
         Some(format!("a job of {id} has not stopped yet"))
-    } else if state.awaiting.contains(host) {
+    } else if let Some(host) = host.filter(|host| !config.hosts.contains_key(*host)) {
+        Some(not_in_hosts(id, host))
+    } else if let Some(host) = host.filter(|host| state.awaiting.contains(*host)) {
         Some(format!(
             "the worker for {host} has not registered since yardd started"
         ))
     } else {
-        None
+        host.filter(|host| !connected(config, shared, host))
+            .map(|host| format!("the worker for {host} is not connected"))
     }
+}
+
+/// Why a ticket placed on a host that left `[hosts]` waits.
+fn not_in_hosts(id: TicketId, host: &str) -> String {
+    format!("{id} is placed on {host}, which is not in [hosts]: it waits until it is")
 }
 
 /// The text a panic was raised with, when it is text.
@@ -584,6 +859,15 @@ fn said(panic: &(dyn Any + Send)) -> &str {
         (_, Some(text)) => text,
         _ => "no message",
     }
+}
+
+/// The host the ticket's latest `placed` names, if any.
+pub fn placed(events: &[EventRow]) -> Option<&str> {
+    events
+        .iter()
+        .rev()
+        .find(|event| event.name == PLACED)
+        .and_then(|event| event.payload["host"].as_str())
 }
 
 /// The name of the last stop in `events` when no release follows it: any
@@ -834,13 +1118,16 @@ fn park_failed(
 /// What each repo's tickets spent, as one pass reads it.
 pub type Medians = HashMap<String, RepoSpends>;
 
-/// The spend brake: stop the ticket when its weighted tokens pass
-/// [`SPEND_FACTOR`] times the median of its repo's merged tickets, by
-/// appending [`SPEND_STOPPED`]. Both sides count each job's tokens times its
-/// entry's weight, and a job that reported none at its kind's estimate
-/// ([`Weighted`]). Checked at launch and before each job starts. Wall time is
-/// not spend and is not braked on. Once a role unparks a ticket the brake
-/// stopped, it does not stop that ticket again.
+/// The spend brake: stop the ticket when its spend passes [`SPEND_FACTOR`]
+/// times the median of its repo's merged tickets, by appending
+/// [`SPEND_STOPPED`]. Spend is cost when the ticket and every merged ticket
+/// in the median have one, estimated or not, and weighted tokens otherwise;
+/// the payload's `measure` says which. Weighted tokens count each job's
+/// tokens times its entry's weight, and a job that reported none at its
+/// kind's estimate ([`Weighted`]), on both sides. Checked at launch and
+/// before each job starts. Wall time is not spend and is not braked on. Once
+/// a role unparks a ticket the brake stopped, it does not stop that ticket
+/// again.
 pub fn brake(store: &Store, ticket: TicketId, medians: &mut Medians) -> Result<bool, StoreError> {
     if store
         .events(ticket)?
@@ -860,16 +1147,35 @@ pub fn brake(store: &Store, ticket: TicketId, medians: &mut Medians) -> Result<b
         return Ok(false);
     };
     let spend = spent(&ticket);
-    if median.weighted <= 0 || spend.weighted <= SPEND_FACTOR * median.weighted {
-        return Ok(false);
-    }
-    let payload = json!({
-        "tokens": spend.tokens,
-        "median_tokens": median.tokens,
-        "weighted_tokens": spend.weighted,
-        "median_weighted_tokens": median.weighted,
-        "estimated_jobs": spend.estimated,
-    });
+    let cost = store.spend(ticket)?;
+    let payload = match (cost.cost_usd, median_cost(&spends.merged_costs)) {
+        (Some(cost_usd), Some(median_cost)) => {
+            if cost_usd <= SPEND_FACTOR as f64 * median_cost {
+                return Ok(false);
+            }
+            json!({
+                "measure": "cost",
+                "tokens": spend.tokens,
+                "median_tokens": median.tokens,
+                "cost_usd": cost_usd,
+                "median_cost_usd": median_cost,
+                "estimated_share": cost.estimated_usd / cost_usd,
+            })
+        }
+        _ => {
+            if median.weighted <= 0 || spend.weighted <= SPEND_FACTOR * median.weighted {
+                return Ok(false);
+            }
+            json!({
+                "measure": "tokens",
+                "tokens": spend.tokens,
+                "median_tokens": median.tokens,
+                "weighted_tokens": spend.weighted,
+                "median_weighted_tokens": median.weighted,
+                "estimated_jobs": spend.estimated,
+            })
+        }
+    };
     store.append_event(ticket, SPEND_STOPPED, &payload)?;
     Ok(true)
 }
@@ -899,6 +1205,17 @@ fn median(spends: &[Weighted]) -> Option<Weighted> {
         weighted: middle(|spend| spend.weighted),
         estimated: middle(|spend| spend.estimated),
     })
+}
+
+/// The upper median cost of merged tickets; `None` with fewer than
+/// [`MIN_MERGED`], or unless every one has a cost.
+fn median_cost(costs: &[Option<f64>]) -> Option<f64> {
+    if costs.len() < MIN_MERGED {
+        return None;
+    }
+    let mut costs = costs.iter().copied().collect::<Option<Vec<f64>>>()?;
+    costs.sort_unstable_by(f64::total_cmp);
+    Some(costs[costs.len() / 2])
 }
 
 #[cfg(test)]
@@ -992,7 +1309,8 @@ mod tests {
         };
         let mut most = 0;
         while !done.load(std::sync::atomic::Ordering::SeqCst) {
-            let (held, running) = held_and_running(&store, &shared, &config.service.host).unwrap();
+            let (held, running) =
+                held_and_running(&store, &config, &shared, &config.service.host).unwrap();
             let lanes = lanes_in_use(&store, &held, &running, None).unwrap();
             most = most.max(lanes.taking.len());
         }
@@ -1208,6 +1526,7 @@ mod tests {
             &Failing,
             &shared,
             id,
+            None,
             &mut Default::default(),
         );
         assert_eq!(
@@ -1411,6 +1730,7 @@ mod tests {
             &Failing,
             &shared,
             held,
+            None,
             &mut Default::default(),
         );
         assert_eq!(
@@ -1905,6 +2225,7 @@ mod tests {
                     &Failing,
                     &shared,
                     id,
+                    None,
                     &mut Default::default(),
                 )
                 .unwrap()
@@ -1921,7 +2242,7 @@ mod tests {
         let free = got.recv_timeout(Duration::from_millis(100));
         go.send(()).unwrap();
         assert!(free.is_ok(), "the state lock was held while admit waited");
-        assert_eq!(admitting.join().unwrap(), Ok(()));
+        assert_eq!(admitting.join().unwrap(), Ok("lane-host".to_string()));
         assert!(shared.lock().running.contains(&id));
     }
 
@@ -1953,6 +2274,7 @@ mod tests {
                     &Failing,
                     &shared,
                     ticket.id,
+                    None,
                     &mut Default::default(),
                 )
                 .unwrap()

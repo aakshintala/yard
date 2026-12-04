@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use crate::conductor::{Event, Facts, ParkReason, ParkReport, Position, Step, place};
 use crate::dispatcher::{SPEND_STOPPED, STOPS};
 use crate::ports::job_runner::JobKind;
-use crate::store::{EventRow, PostFilter, PostKind, Store, StoreError, Ticket, TicketState};
+use crate::store::{EventRow, PostFilter, PostKind, Spent, Store, StoreError, Ticket, TicketState};
 use crate::types::{TicketId, Timestamp};
 
 /// The events that close a ticket: a merge's after-merge step, or a close
@@ -212,6 +212,7 @@ fn detail(store: &Store, read: &Read) -> Result<Value, StoreError> {
         "park": park(read),
         "question": question,
         "decisions": decisions,
+        "spend": Spent::of(&store.jobs(ticket.id)?),
     });
     if let (Value::Object(value), Value::Object(fields)) = (&mut value, fields) {
         value.extend(fields);
@@ -554,6 +555,24 @@ fn steps(read: &Read) -> Vec<Value> {
     steps
 }
 
+/// What a `spend.stopped` payload says, by the measure the brake used. A stop
+/// recorded before `measure` counted tokens.
+fn spend_seen(payload: &Value) -> String {
+    let cost = |field: &str| payload[field].as_f64().unwrap_or_default();
+    match payload["measure"].as_str() {
+        Some("cost") => format!(
+            "${:.2} spent, {:.0}% of it estimated; the median of merged tickets is ${:.2}",
+            cost("cost_usd"),
+            cost("estimated_share") * 100.0,
+            cost("median_cost_usd"),
+        ),
+        _ => format!(
+            "{} tokens spent; the median of merged tickets is {}",
+            payload["tokens"], payload["median_tokens"]
+        ),
+    }
+}
+
 fn park(read: &Read) -> Value {
     match stop(read) {
         Some(Event::Parked(ParkReport {
@@ -567,10 +586,7 @@ fn park(read: &Read) -> Value {
         Some(Event::Other { payload, .. }) => json!({
             "step": current(read).to_string(),
             "reason": "Stopped by the spend brake",
-            "seen": format!(
-                "{} tokens spent; the median of merged tickets is {}",
-                payload["tokens"], payload["median_tokens"]
-            ),
+            "seen": spend_seen(payload),
             "who": null,
         }),
         _ => Value::Null,
