@@ -313,6 +313,7 @@ impl Store {
                         PostKind::Reply,
                         Some(root.id),
                         body,
+                        PARK_SEEN_HEADLINE,
                     )?;
                 }
             }
@@ -327,13 +328,21 @@ impl Store {
                     self.close_topic(old.id, YARDD, Some(&text))?;
                 }
                 let body = self.park_body(row, &reason, count, None)?;
-                self.yardd_post(Some(row.ticket), &taker, PostKind::Park, None, &body)?;
+                self.yardd_post(
+                    Some(row.ticket),
+                    &taker,
+                    PostKind::Park,
+                    None,
+                    &body,
+                    park_headline(&reason),
+                )?;
             }
         }
         Ok(())
     }
 
-    /// Write a post from `yardd`: a `park` root, or a reply in one.
+    /// Write a post from `yardd` with its template headline: a `park`
+    /// root, or a reply in one.
     fn yardd_post(
         &self,
         ticket: Option<TicketId>,
@@ -341,6 +350,7 @@ impl Store {
         kind: PostKind,
         topic: Option<i64>,
         body: &str,
+        headline: &str,
     ) -> Result<Post, StoreError> {
         let post = self.insert_post(Post {
             id: 0,
@@ -354,6 +364,7 @@ impl Store {
             topic,
             tags: Vec::new(),
             cc: Vec::new(),
+            headline: Some(super::posts::fit_headline(headline)),
         })?;
         self.fire_on_post(&post)?;
         Ok(post)
@@ -451,7 +462,14 @@ impl Store {
             .count();
         let body = self.park_body(&stop, &reason, count, Some(root.id))?;
         let body = format!("{body}\nmoved by {by}: {why}");
-        self.yardd_post(Some(ticket), to, PostKind::Park, None, &body)?;
+        self.yardd_post(
+            Some(ticket),
+            to,
+            PostKind::Park,
+            None,
+            &body,
+            park_headline(&reason),
+        )?;
         if let Some(tx) = tx {
             tx.commit()?;
         }
@@ -538,6 +556,36 @@ pub(super) enum AfterAppend {
         taker: String,
         count: usize,
     },
+}
+
+/// The headline of `yardd`'s reply in a park topic when what the conductor
+/// saw has changed.
+pub const PARK_SEEN_HEADLINE: &str = "There is news on why this stopped";
+
+/// The headline of a park topic, by the park's reason (console-api.md,
+/// Headlines).
+pub fn park_headline(reason: &str) -> &'static str {
+    match reason {
+        "questions" | "spec_gap" | "surveyor" => "The builder has questions before it can go on",
+        "no_ci_job" => "No check proves this change, so it needs a ruling",
+        "pr_closed" => "The pull request was closed without merging",
+        "nothing_built" => "The builder made no change",
+        "job_failed" => "The build job failed",
+        "finding_stuck" => "A review finding is still open after two fixes",
+        "ci_failed" => "The checks failed and the fix did not hold",
+        "merge_conflict" => "The change conflicts with main",
+        "merge_refused" => "GitHub refused the merge",
+        "head_moved" => "Someone else pushed to this branch",
+        "round_limit" | "no_progress" => "Stopped after too many rounds without progress",
+        "spend.stopped" => "Stopped at the spending limit",
+        "stopped" => "Stopped by hand",
+        "ci_missing" => "The checks did not start",
+        "environment" => "The machine or a tool failed, not the change",
+        "denied" => "A permission guard refused a command the job needed",
+        "pass_failed" => "Yard itself failed three times on this",
+        "workflow_edit" => "The change edits a workflow file",
+        _ => "Work stopped and needs a decision",
+    }
 }
 
 #[cfg(test)]
@@ -756,12 +804,26 @@ mod tests {
             (replies[0].sender.as_str(), replies[0].body.as_str()),
             ("yardd", "second")
         );
+        assert_eq!(replies[0].headline.as_deref(), Some(PARK_SEEN_HEADLINE));
+        assert_eq!(
+            store.post(root.id).unwrap().headline.as_deref(),
+            Some("The build job failed")
+        );
         // The same `seen` again posts nothing.
         park(&store, id, "job_failed", "second");
         assert_eq!(store.topic(root.id).unwrap().replies.len(), 1);
         // A different reason closes the topic and opens one to its taker.
         let row = park(&store, id, "pass_failed", "three errors");
         assert!(!store.topic(root.id).unwrap().open);
+        let closed = store.topic(root.id).unwrap().replies.pop().unwrap();
+        assert_eq!(
+            closed.headline.as_deref(),
+            Some("closed: the ticket parked again with pass_failed")
+        );
+        assert_eq!(
+            store.open_park(id).unwrap().unwrap().headline.as_deref(),
+            Some("Yard itself failed three times on this")
+        );
         assert_eq!(taker(&store, id, &row), "switchyard");
         let parks = store.parks().unwrap();
         assert_eq!(parks.len(), 1);

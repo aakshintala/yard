@@ -234,6 +234,12 @@ pub enum Command {
         /// nothing. Repeat for each.
         #[arg(long = "cc")]
         cc: Vec<String>,
+        /// One line of at most 140 bytes saying in plain words what the post
+        /// changes for its reader. Needed on a role's post unless the body
+        /// is one such line. A question's headline is its title, and the
+        /// owner's posts carry none: both refuse it.
+        #[arg(long)]
+        headline: Option<String>,
     },
     /// Print the posts for a name, or for `all`, oldest first: one tab-separated
     /// line each. With `--id`, print one post's body unescaped instead.
@@ -1137,6 +1143,7 @@ pub fn execute_store_guarded(
             text_file,
             tags,
             cc,
+            headline,
         } => {
             let body = match (text, text_file.as_deref()) {
                 (Some(text), _) => text.clone(),
@@ -1152,7 +1159,7 @@ pub fn execute_store_guarded(
                     ))
                 })?;
             }
-            let post = store.new_post_tagged(
+            let post = store.new_post_headed(
                 &NewPost {
                     sender: from.clone(),
                     addressee: to.clone(),
@@ -1163,6 +1170,7 @@ pub fn execute_store_guarded(
                 },
                 tags,
                 cc,
+                headline.as_deref(),
             )?;
             let text = post.id.to_string();
             Output::new(post, text)
@@ -4233,6 +4241,7 @@ esac
             topic: Some(3),
             tags: Vec::new(),
             cc: Vec::new(),
+            headline: None,
         };
         let line = post_line(&post);
         let fields: Vec<&str> = line.split('\t').collect();
@@ -5010,5 +5019,107 @@ esac
         assert_eq!(lines.len(), 2, "{}", read.text);
         assert!(lines[0].ends_with("\treplaced"), "{}", lines[0]);
         assert!(lines[1].ends_with("\tin_session\tholds"), "{}", lines[1]);
+    }
+}
+
+/// Every `yard post` command in a charter or brief under `briefs/` parses,
+/// and passes the headline rules (console-api.md, Headlines, ticket 13).
+#[cfg(test)]
+mod brief_posts {
+    use super::*;
+
+    /// Split a command line into words as a shell would for plain quoting:
+    /// single and double quotes group, a backslash escapes the next
+    /// character outside single quotes.
+    fn words(line: &str) -> Vec<String> {
+        let (mut words, mut word, mut quote, mut started) =
+            (Vec::new(), String::new(), None, false);
+        let mut chars = line.chars();
+        while let Some(c) = chars.next() {
+            match (quote, c) {
+                (None, ' ' | '\t') => {
+                    if started {
+                        words.push(std::mem::take(&mut word));
+                        started = false;
+                    }
+                }
+                (None, '\'' | '"') => (quote, started) = (Some(c), true),
+                (Some(q), c) if c == q => quote = None,
+                (Some('\''), c) => word.push(c),
+                (_, '\\') => word.extend(chars.next()),
+                (_, c) => {
+                    word.push(c);
+                    started = true;
+                }
+            }
+        }
+        assert!(quote.is_none(), "unclosed quote in: {line}");
+        if started {
+            words.push(word);
+        }
+        words
+    }
+
+    /// The `yard post` command lines in `text`.
+    fn post_lines(text: &str) -> Vec<&str> {
+        text.lines()
+            .map(|line| line.trim().trim_start_matches("$ "))
+            .filter(|line| line.starts_with("yard post "))
+            .collect()
+    }
+
+    /// Why `line` is refused: by the parser, or by the headline rules. A
+    /// body given by file is taken to be longer than one line.
+    fn check(line: &str) -> Result<(), String> {
+        let words = words(line);
+        let args = ["yard", "--config", "unused.toml"]
+            .into_iter()
+            .map(String::from)
+            .chain(words.into_iter().skip(1));
+        let cli = Cli::try_parse_from(args).map_err(|error| error.to_string())?;
+        let Command::Post {
+            from,
+            kind,
+            text,
+            headline,
+            ..
+        } = cli.command
+        else {
+            return Err("not a post".into());
+        };
+        let body = text.unwrap_or_else(|| "a body\nread from a file".into());
+        crate::store::post_headline(&from, kind, &body, headline.as_deref()).map(|_| ())
+    }
+
+    #[test]
+    fn every_post_command_in_the_briefs_passes_the_parser_and_the_headline_rules() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs");
+        let mut checked = 0;
+        for entry in std::fs::read_dir(&dir).unwrap() {
+            let path = entry.unwrap().path();
+            let text = std::fs::read_to_string(&path).unwrap();
+            for line in post_lines(&text) {
+                if let Err(why) = check(line) {
+                    panic!("{}: {line}\n{why}", path.display());
+                }
+                checked += 1;
+            }
+        }
+        // The activation preamble's good example is one.
+        assert!(checked >= 1);
+        let activation = std::fs::read_to_string(dir.join("activation.md")).unwrap();
+        assert_eq!(post_lines(&activation).len(), 1);
+    }
+
+    #[test]
+    fn the_check_refuses_a_post_with_no_headline_or_a_bad_one() {
+        let no_headline = "yard post --from surveyor --to owner --kind note --text-file n.md";
+        assert!(check(no_headline).unwrap_err().contains("--headline"));
+        let two_lines = format!("{no_headline} --headline 'one\ntwo'");
+        assert!(check(&two_lines).unwrap_err().contains("newline"));
+        let short = r#"yard post --from surveyor --to owner --kind note --text "Merged it""#;
+        assert_eq!(check(short), Ok(()));
+        assert!(check("yard post --from surveyor --kind nonsense --text x").is_err());
+        assert_eq!(words(r#"a "b c" 'd\e' f\ g"#), ["a", "b c", "d\\e", "f g"]);
     }
 }
