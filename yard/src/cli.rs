@@ -242,7 +242,7 @@ pub enum Command {
         /// With `--work` naming a stream: what the thread is about, such as
         /// a test id or a PR number. Refused while the stream holds an open
         /// thread with the same key, which the refusal names.
-        #[arg(long, requires = "work")]
+        #[arg(long)]
         key: Option<String>,
     },
     /// Print the posts for a name, or for `all`, oldest first: one tab-separated
@@ -4441,6 +4441,20 @@ esac
             ];
             yard(&[&base[..], more].concat())
         };
+        // A key without a stream is refused with the reason, not a bare
+        // missing-`--work` error from the parser.
+        for more in [
+            &["--key", "t::a"][..],
+            &["--work", "console", "--key", "t::a"],
+        ] {
+            let error = post("flywheel", more).unwrap_err();
+            assert!(
+                error
+                    .to_string()
+                    .contains("a key belongs to a stream's thread"),
+                "{error}"
+            );
+        }
         let keyed = post("flywheel", &["--work", "flakes", "--key", "t::a"]).unwrap();
         let again = post("switchyard", &["--work", "flakes", "--key", "t::a"]).unwrap_err();
         assert!(

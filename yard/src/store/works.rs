@@ -586,6 +586,22 @@ mod tests {
     }
 
     #[test]
+    fn starting_a_thread_in_a_finished_work_restarts_its_7_day_clock() {
+        let (store, clock) = store();
+        store.open_work(&work("design", "flywheel")).unwrap();
+        clock.advance(DAY * 30);
+        assert!(!store.work("design").unwrap().current);
+        // Started and closed at once: the start is the last activity.
+        let root = post_in(&store, "flywheel", "design", None).unwrap();
+        store.close_topic(root.id, "flywheel", None).unwrap();
+        assert!(store.work("design").unwrap().current);
+        clock.advance(DAY * 6);
+        assert!(store.work("design").unwrap().current, "started 6 days ago");
+        clock.advance(DAY);
+        assert!(!store.work("design").unwrap().current, "started 7 days ago");
+    }
+
+    #[test]
     fn a_stream_holds_one_open_thread_per_key_and_a_key_needs_a_stream() {
         let (store, _) = store();
         store.open_work(&work("design", "flywheel")).unwrap();
