@@ -42,6 +42,9 @@ fn main() -> ExitCode {
     let cli = Cli::parse();
     match run(&cli) {
         Ok(output) => {
+            for note in &output.notes {
+                let _ = writeln!(std::io::stderr(), "yard: {note}");
+            }
             let printed = match cli.json {
                 true => writeln!(std::io::stdout(), "{}", output.value),
                 false if output.text.is_empty() => Ok(()),

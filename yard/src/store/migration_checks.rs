@@ -431,6 +431,12 @@ const SEEDS: &[(&str, &str)] = &[
         "INSERT INTO works (slug, name, kind, scope, opened_by, at, last_at)
              VALUES ('x', 'x', 'work', 'x', 'x', 1, 1);",
     ),
+    (
+        // `issue` is 0 unless the kind is `issue`.
+        "holds",
+        "INSERT INTO holds (ticket_id, kind, issue, until, set_at)
+             VALUES ((SELECT MIN(id) FROM tickets), 'sighting', 0, NULL, 1);",
+    ),
 ];
 
 fn seed_table(conn: &Connection, table: &str, done: &mut BTreeSet<String>) -> rusqlite::Result<()> {

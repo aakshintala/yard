@@ -68,6 +68,7 @@ pub fn owner_command(
         text,
         code: 0,
         raw: false,
+        notes: Vec::new(),
     };
     match command {
         OwnerCommand::Enroll { label } => {
