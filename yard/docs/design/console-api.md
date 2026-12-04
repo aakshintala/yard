@@ -7,7 +7,7 @@ Status: slices 1 to 5 below are served; the rest is a proposal, 2026-12-02. The 
 - `yardd` serves the console's static files and this API on the tailnet, under one origin: `/` for the files, `/api/` for the endpoints.
 - `yardd` answers only a request whose `Host` names the console: the listen address, `localhost` on its port, or the host of `[console] origin`. Anything else gets 421, so a page on another name that rebinds its DNS to the console's address reads nothing; to the browser such a request is same-origin, so CORS and the content-type rule below do not stop it. A write also needs `Origin` to be one of those origins, or it gets 403. A client has 5 seconds to send its whole request and 5 more to read the answer, so slow clients cannot hold the 16 connections (#115).
 - Every response is one JSON object. Every field in the tables below is always present; an empty value is `null` or `[]`, never a missing key. `yard/console/check.sh` holds the fixtures to this.
-- A table row whose Meaning says "not built (t-<n>)" names a field ahead of its code: `check.sh` skips it, so neither the fixture nor the response has it yet, and ticket t-<n> removes the mark and adds the field to the fixture.
+- A table row whose Meaning or Source says "not built (t-<n>)" names a field ahead of its code: `check.sh` skips it, so neither the fixture nor the response has it yet, and ticket t-<n> removes the mark and adds the field to the fixture.
 - Times are Unix milliseconds, as in the store (`Timestamp`). The app shows them as `HH:MM` in the phone's time zone.
 - A ticket id is the string `t-<tickets.id>`. A topic id is the post id of its root, a question or a note (an integer); the app shows a question's as `Q-<id>` and a note's as `N-<id>`. A decision id is `D-<ticket number>-<n>` from the `decisions` table.
 - `repo` in a response is the name part of `tickets.repo` (`owner/name` → `name`).
@@ -240,6 +240,15 @@ Fixture: `fixtures/system.json`.
 | `launching.on` | bool | Launching is on | memory (pause state) |
 | `launching.paused_by` | string or null | Who paused it: `owner` for the button, `red-main` for a hold | memory |
 | `launching.reason` | string or null | The reason the pause was given (`{"reason"}` on the button, `yard pause --reason`): one line, at most 200 bytes. Cleared by a resume and lost on a restart, as the pause is | memory |
+| `launching.since` | ms or null | When launching was paused; `null` while it is on | not built (t-131) |
+| `merging.now` | integer | Tickets merging now | not built (t-131) |
+| `merging.waiting` | integer | Tickets ready to merge and waiting their turn | not built (t-131) |
+| `stuck` | integer | Tickets whose step has run for over an hour | not built (t-131) |
+| `waiting[].ticket` | string | A ticket waiting on someone | not built (t-131) |
+| `waiting[].title` | string | Its title | not built (t-131) |
+| `waiting[].kind` | `owner`, `role`, `blocker` | Who it waits on: the owner, a role, or open blockers | not built (t-131) |
+| `waiting[].on` | string | The taker's name, or the open blockers' ids joined with ", " | not built (t-131) |
+| `waiting[].since` | ms | Since when it has waited | not built (t-131) |
 | `mains[].repo` | string | Configured repo | configuration |
 | `mains[].state` | `green`, `red`, `running` | Main's CI | memory (red-main state) |
 | `mains[].note` | string or null | The last red spell today | not stored yet |
@@ -699,7 +708,7 @@ One page; the hash routes as now, with `#needs`, `#w/<slug>`, `#general`, `#dm/<
 - Unread is the page's own: the last post id seen per thread, in `localStorage`, so it is per device. No server field holds it and no count uses it. A thread is unread when its newest post is newer than that and is not the owner's; opening it clears the mark, and a thread with no last-seen id on this device is unread until it is opened; a muted thread never shows it.
 - Move, New piece of work and New stream are built as the sketch shows them.
 - The composer: for an open question to the owner, a button per option, then a text box, then Send. Below it, who is reading (`reading[]`), or "Replies take a few minutes" when nobody is. Text entry and drafts keep the rules above.
-- System: today's merges, each repo's main, workers, tickets waiting on someone with who holds each, subscription use, and Pause. A paused yard and `lanes_held_parked` over zero are stated at the top. Dashboards added later are cards on this page.
+- System: today's merges, each repo's main, workers, tickets waiting on someone with who holds each, subscription use, and Pause. A paused yard and `lanes_held_parked` over zero are stated at the top. Dashboards added later are cards on this page. A card or line whose field is not served is left out.
 - A post's body and headline are set as text, never as HTML. The page loads no image, frame or script a post names. A URL in a body is a link that opens in a new tab with no referrer; `#<post id>` is the only other thing made a link.
 - Each role has one colour, used only for its initial and name. The amber is used only for what needs the owner.
 - The typeface's files are served by `yardd` from `yard/console/fonts/`. The page loads nothing from another origin.
@@ -790,7 +799,7 @@ Depends on 18, and like it is built against fixtures. Done when:
 - [ ] System shows the cards listed, the paused state and `lanes_held_parked`, and Pause asks for a reason.
 - [ ] Empty lists say what is true in one line ("Nothing needs you.", "No threads here yet.", "Nothing between you and <role> yet."), and an empty piece of work offers "New thread".
 - [ ] `lanes_held_parked` over zero reads "<n> tickets are waiting on someone and still holding a worker."
-- [ ] System has "Answers recorded for you", from `recorded_answers` on `GET /api/system`: each answer a role recorded in the owner's name in the last 30 days, newest first, with the quoted words, who recorded it, when it was said, and "Not what I said", which calls `POST /api/decisions/{id}/retract` after a confirm (identities.md section 4a). Where the answer's subject is a thread, the same line shows in that thread as an event. None of them counts as needing the owner.
+- [ ] System has "Answers recorded for you", from `recorded_answers` on `GET /api/system`: each answer a role recorded in the owner's name in the last 30 days, newest first, with the quoted words, who recorded it, when it was said, and "Not what I said", which calls `POST /api/decisions/{id}/retract` after a confirm (identities.md section 4a). A recorded answer's `event` post shows in its thread as any event does. None of them counts as needing the owner.
 - [ ] "All threads" lists every topic, those of finished pieces of work included, read-only until the owner writes.
 
 ### 20. Sign-in page fixes
