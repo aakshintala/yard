@@ -230,9 +230,9 @@ impl Store {
 
     /// Set a ticket's priority and append `ticket.priority` {`level`, `by`,
     /// `why`}, in one transaction (`docs/design/order.md`, section 2).
-    /// Refused: a `by` naming a lane, a closed ticket, a `why` of more than
-    /// one line or over [`PRIORITY_WHY_MAX`] bytes, `urgent` with no `why`,
-    /// and a level `owner` set when `by` is not `owner`. Marking an urgent
+    /// Refused: a `by` naming a lane, a `why` of more than one line or over
+    /// [`PRIORITY_WHY_MAX`] bytes as given (before any trimming), `urgent`
+    /// with no `why`, and a level `owner` set when `by` is not `owner`. Marking an urgent
     /// ticket `urgent` again keeps the time its stretch began and replaces
     /// only the reason.
     pub fn set_priority(
@@ -243,13 +243,15 @@ impl Store {
         why: Option<&str>,
     ) -> Result<EventRow, StoreError> {
         let refuse = |reason: String| StoreError::Refused { ticket: id, reason };
-        let why = why.map(str::trim).filter(|why| !why.is_empty());
         if by.starts_with("lane:") {
             return Err(refuse(format!("{by} may not set a ticket's priority")));
         }
+        // The limits hold for the text as given: trimming first would pass a
+        // `why` of 200 bytes and a space, or one with a trailing newline.
         if let Some(reason) = why.and_then(bad_why) {
             return Err(refuse(reason));
         }
+        let why = why.map(str::trim).filter(|why| !why.is_empty());
         if level == Priority::Urgent && why.is_none() {
             return Err(refuse(
                 "urgent needs --why: one line on what is failing for want of it".to_string(),
@@ -257,9 +259,6 @@ impl Store {
         }
         let tx = self.join()?;
         let ticket = self.ticket(id)?;
-        if ticket.state == TicketState::Closed {
-            return Err(StoreError::Closed(id));
-        }
         if ticket.priority_by.as_deref() == Some(OWNER) && by != OWNER {
             return Err(refuse(format!(
                 "{id}'s priority {} was set by {OWNER}; only {OWNER} changes it",
@@ -899,18 +898,34 @@ mod tests {
     }
 
     #[test]
-    fn a_closed_ticket_keeps_its_priority() {
+    fn a_why_is_checked_as_given_not_as_trimmed() {
+        let (store, _) = store();
+        let id = ticket(&store, "t", &[]).id;
+        let long_then_space = format!("{} ", "x".repeat(PRIORITY_WHY_MAX));
+        for why in [long_then_space.as_str(), "reason\n", "reason\n\n", "a\nb"] {
+            assert!(
+                matches!(
+                    store.set_priority(id, Priority::Urgent, "surveyor", Some(why)),
+                    Err(StoreError::Refused { .. })
+                ),
+                "{why:?}"
+            );
+        }
+        let exact = "x".repeat(PRIORITY_WHY_MAX);
+        store
+            .set_priority(id, Priority::Urgent, "surveyor", Some(&exact))
+            .unwrap();
+    }
+
+    #[test]
+    fn a_closed_ticket_takes_a_priority_change() {
         let (store, _) = store();
         let id = ticket(&store, "done", &[]).id;
         store.close_ticket(id).unwrap();
-        assert!(matches!(
-            store.set_priority(id, Priority::Low, "surveyor", None),
-            Err(StoreError::Closed(_))
-        ));
-        assert_eq!(
-            store.effective_priority(id).unwrap().level,
-            Priority::Normal
-        );
+        store
+            .set_priority(id, Priority::Low, "surveyor", None)
+            .unwrap();
+        assert_eq!(store.ticket(id).unwrap().priority, Priority::Low);
     }
 
     #[test]

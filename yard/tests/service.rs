@@ -4101,6 +4101,29 @@ fn the_socket_refuses_a_ticket_tier_by_owner() {
 }
 
 #[test]
+fn the_socket_refuses_a_ticket_priority_by_owner() {
+    let args = ["ticket", "priority", "t-1", "low", "--by", "owner"];
+    refused_as_owner("ticket-priority", &args, |_| {});
+}
+
+#[test]
+fn the_socket_refuses_a_ticket_new_priority_by_owner() {
+    let args = [
+        "ticket",
+        "new",
+        "--repo",
+        "example/widgets",
+        "--title",
+        "t",
+        "--priority",
+        "low",
+        "--by",
+        "owner",
+    ];
+    refused_as_owner("ticket-new-priority", &args, |_| {});
+}
+
+#[test]
 fn the_socket_refuses_a_status_for_owner() {
     let args = ["status", "--role", "owner", "--doing", "reviewing"];
     refused_as_owner("status", &args, |_| {});
