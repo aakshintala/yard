@@ -56,6 +56,9 @@ pub struct ParkRouting {
     pub roles: Vec<String>,
     pub parks: BTreeMap<String, String>,
     pub workflows: Vec<String>,
+    /// Roles with `activations` on and no `max_tokens_per_day`: a role's
+    /// tag of one is refused (console-api.md, "Changes to the board").
+    pub unbudgeted: Vec<String>,
 }
 
 impl Default for ParkRouting {
@@ -65,6 +68,7 @@ impl Default for ParkRouting {
             roles: crate::config::DEFAULT_ROLES.map(String::from).to_vec(),
             parks: BTreeMap::new(),
             workflows: vec!["switchyard".to_string()],
+            unbudgeted: Vec::new(),
         }
     }
 }
@@ -348,6 +352,8 @@ impl Store {
             reply_to: topic,
             body: body.to_string(),
             topic,
+            tags: Vec::new(),
+            cc: Vec::new(),
         })?;
         self.fire_on_post(&post)?;
         Ok(post)
@@ -605,6 +611,7 @@ mod tests {
                 .map(|(reason, role)| (reason.to_string(), role.to_string()))
                 .collect(),
             workflows: workflows.iter().map(|role| role.to_string()).collect(),
+            unbudgeted: Vec::new(),
         }
     }
 
