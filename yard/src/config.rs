@@ -12,6 +12,10 @@ use serde::Deserialize;
 
 use crate::types::Tier;
 
+pub mod glob;
+
+pub use glob::Glob;
+
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
@@ -413,6 +417,17 @@ pub struct Console {
     /// run on the session and a one-use challenge.
     #[serde(default)]
     pub signed_writes: bool,
+    /// The role that places the owner's new threads, and that opens
+    /// streams and places threads beside the owner. Default `surveyor`.
+    #[serde(default = "triage")]
+    pub triage: String,
+}
+
+/// `[console] triage` when none is given.
+pub const DEFAULT_TRIAGE: &str = "surveyor";
+
+fn triage() -> String {
+    DEFAULT_TRIAGE.to_string()
 }
 
 fn idle_close_days() -> u32 {
@@ -576,6 +591,59 @@ pub struct Repo {
     /// matches, in config order (move.md section 9).
     #[serde(default)]
     pub environment_hints: Vec<EnvironmentHint>,
+    /// A resolution of a conflict with main that adds, or drops, more lines
+    /// than this, conflict markers left out, resets the reviews
+    /// (conductor-holes.md section 4). At least 1.
+    #[serde(
+        default = "default_merge_full_review_lines",
+        deserialize_with = "at_least_one_line"
+    )]
+    pub merge_full_review_lines: u32,
+    /// Files whose lines a resolution's counts leave out: lockfiles,
+    /// snapshots, formatter output.
+    #[serde(default)]
+    pub merge_uncounted: Vec<Glob>,
+    /// Files in which any line a resolution adds or drops resets the reviews.
+    #[serde(default)]
+    pub merge_always_full: Vec<Glob>,
+}
+
+/// What resets the reviews after a merge of main that git does not make
+/// itself: a repo's `merge_full_review_lines`, `merge_uncounted` and
+/// `merge_always_full`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MergeMeasure {
+    pub limit: u32,
+    pub uncounted: Vec<Glob>,
+    pub always_full: Vec<Glob>,
+}
+
+impl Default for MergeMeasure {
+    fn default() -> MergeMeasure {
+        MergeMeasure {
+            limit: DEFAULT_MERGE_FULL_REVIEW_LINES,
+            uncounted: Vec::new(),
+            always_full: Vec::new(),
+        }
+    }
+}
+
+/// The default `merge_full_review_lines`.
+pub const DEFAULT_MERGE_FULL_REVIEW_LINES: u32 = 30;
+
+fn default_merge_full_review_lines() -> u32 {
+    DEFAULT_MERGE_FULL_REVIEW_LINES
+}
+
+/// A limit of zero would reset the reviews on every resolution.
+fn at_least_one_line<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<u32, D::Error> {
+    use serde::de::Error;
+    match u32::deserialize(deserializer)? {
+        0 => Err(D::Error::custom(
+            "merge_full_review_lines must be at least 1",
+        )),
+        lines => Ok(lines),
+    }
 }
 
 /// One `[[repos."<owner>/<name>".environment_hints]]` entry: `hint` is added
@@ -636,6 +704,15 @@ impl Repo {
     /// How long a PR at the pushed head may wait with no check started on it.
     pub fn ci_start(&self) -> Duration {
         Duration::from_secs(60 * u64::from(self.ci_start_minutes))
+    }
+
+    /// The repo's measure of a merge resolution.
+    pub fn merge_measure(&self) -> MergeMeasure {
+        MergeMeasure {
+            limit: self.merge_full_review_lines,
+            uncounted: self.merge_uncounted.clone(),
+            always_full: self.merge_always_full.clone(),
+        }
     }
 
     /// [`Repo::ci_start`] at the default window, for a repo not in the config.
@@ -1031,6 +1108,7 @@ impl Config {
                 .filter(|(_, role)| role.activations)
                 .map(|(name, _)| name.clone())
                 .collect(),
+            triage: self.triage().to_string(),
             roles,
             parks,
             workflows,
@@ -1062,6 +1140,13 @@ impl Config {
                 )
             })
             .collect()
+    }
+
+    /// `[console] triage`, or `surveyor` with no console.
+    pub fn triage(&self) -> &str {
+        self.console
+            .as_ref()
+            .map_or(DEFAULT_TRIAGE, |console| console.triage.as_str())
     }
 
     /// `[console] idle_close_days`, or its default with no console.
@@ -1235,6 +1320,12 @@ impl Config {
         // A bare `delegate` is looked up on `PATH`, not beside the file.
         if jobs.delegate.components().count() > 1 {
             resolve(&mut jobs.delegate);
+        }
+        if !config.role_names().contains(&config.triage()) {
+            return Err(serde::de::Error::custom(format!(
+                "[console] triage {:?} is not a configured role",
+                config.triage()
+            )));
         }
         let filer = &config.tickets.unknown_filer;
         if filer.is_empty() {
@@ -1500,6 +1591,60 @@ mod tests {
     }
 
     #[test]
+    fn the_merge_measure_is_read_per_repo_with_its_defaults() {
+        let text = testing::text("yard.db");
+        let config = Config::parse(&text, Path::new("")).unwrap();
+        let measure = config.repos["example/widgets"].merge_measure();
+        assert_eq!(measure.limit, 30);
+        assert_eq!(measure.uncounted, [Glob::parse("Cargo.lock").unwrap()]);
+        assert!(measure.always_full.is_empty());
+
+        let unset = text
+            .replacen("merge_full_review_lines = 30\n", "", 1)
+            .replacen("merge_uncounted = [\"Cargo.lock\"]\n", "", 1);
+        let config = Config::parse(&unset, Path::new("")).unwrap();
+        assert_eq!(
+            config.repos["example/widgets"].merge_measure(),
+            MergeMeasure::default()
+        );
+
+        let set = text
+            .replacen(
+                "merge_full_review_lines = 30",
+                "merge_full_review_lines = 12",
+                1,
+            )
+            .replacen(
+                "# merge_always_full = [\"docs/contracts.md\"]",
+                "merge_always_full = [\"docs/**/*.md\"]",
+                1,
+            );
+        let config = Config::parse(&set, Path::new("")).unwrap();
+        let measure = config.repos["example/widgets"].merge_measure();
+        assert_eq!(measure.limit, 12);
+        assert!(measure.always_full[0].matches("docs/design/x.md"));
+
+        let zero = text.replacen(
+            "merge_full_review_lines = 30",
+            "merge_full_review_lines = 0",
+            1,
+        );
+        let error = Config::parse(&zero, Path::new("")).unwrap_err();
+        assert!(error.to_string().contains("at least 1"), "{error}");
+        for bad in [
+            text.replacen("[\"Cargo.lock\"]", "[\"src/[ab\"]", 1),
+            text.replacen(
+                "# merge_always_full = [\"docs/contracts.md\"]",
+                "merge_always_full = [\"docs/[]\"]",
+                1,
+            ),
+        ] {
+            let error = Config::parse(&bad, Path::new("")).unwrap_err();
+            assert!(error.to_string().contains("glob"), "{error}");
+        }
+    }
+
+    #[test]
     fn a_deep_path_prefix_matches_whole_components_only() {
         let repo = Repo {
             base_branch: "main".to_string(),
@@ -1509,6 +1654,9 @@ mod tests {
             ci_start_minutes: 15,
             required_checks: Vec::new(),
             environment_hints: Vec::new(),
+            merge_full_review_lines: DEFAULT_MERGE_FULL_REVIEW_LINES,
+            merge_uncounted: Vec::new(),
+            merge_always_full: Vec::new(),
         };
         let touches = |paths: &[&str]| {
             let paths: Vec<String> = paths.iter().map(|path| path.to_string()).collect();
@@ -2072,6 +2220,26 @@ mod tests {
             let want = Some((origin.to_string(), host.to_string()));
             assert_eq!(canonical_origin(text), want, "{text}");
         }
+    }
+
+    #[test]
+    fn the_triage_role_is_surveyor_unless_console_names_a_configured_role() {
+        let text = testing::text("yard.db");
+        let config = Config::parse(&text, Path::new("")).unwrap();
+        assert_eq!(config.triage(), "surveyor");
+        assert_eq!(config.park_routing().triage, "surveyor");
+        let on = format!("{text}\n[console]\nlisten = \"127.0.0.1:7878\"\n");
+        let named = format!("{on}triage = \"flywheel\"\n");
+        let config = Config::parse(&named, Path::new("")).unwrap();
+        assert_eq!(config.park_routing().triage, "flywheel");
+        let unknown = format!("{on}triage = \"nobody\"\n");
+        let error = Config::parse(&unknown, Path::new("")).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("triage \"nobody\" is not a configured role"),
+            "{error}"
+        );
     }
 
     #[test]

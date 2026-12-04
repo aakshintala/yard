@@ -28,6 +28,7 @@ mod service;
 mod slots;
 mod tickets;
 mod tokens;
+mod works;
 
 use std::path::Path;
 use std::sync::Arc;
@@ -76,6 +77,7 @@ pub use tickets::{
     Effective, NewTicket, PRIORITY_WHY_MAX, Ticket, TicketKind, TicketState, UNKNOWN_FILER,
 };
 pub use tokens::{NewToken, Revoke, Token};
+pub use works::{NewWork, Work, WorkKind};
 
 /// Every migration as `(name, sql)`, in name order: each file in
 /// `migrations/`, listed by `build.rs`. The `migrations` table records which

@@ -67,6 +67,9 @@ pub struct ParkRouting {
     /// Roles `yardd` starts activations for: a `[roles.<name>]` table with
     /// `activations` on. A role with no table is a long session.
     pub activating: Vec<String>,
+    /// `[console] triage`: the role that places threads and opens streams
+    /// beside the owner (console-api.md, "Pieces of work and streams").
+    pub triage: String,
 }
 
 impl Default for ParkRouting {
@@ -79,6 +82,7 @@ impl Default for ParkRouting {
             unknown_filer: "surveyor".to_string(),
             unbudgeted: Vec::new(),
             activating: Vec::new(),
+            triage: crate::config::DEFAULT_TRIAGE.to_string(),
         }
     }
 }
@@ -158,6 +162,14 @@ impl Store {
     }
 
     /// The ticket's filer, when one was recorded.
+    /// Who takes a park with `reason` on `ticket`, as a park would be
+    /// routed now.
+    pub fn park_taker(&self, reason: &str, ticket: TicketId) -> Result<String, StoreError> {
+        Ok(self
+            .routing
+            .taker(reason, self.filed_by(ticket)?.as_deref()))
+    }
+
     pub(super) fn filed_by(&self, ticket: TicketId) -> Result<Option<String>, StoreError> {
         Ok(self.conn.query_row(
             "SELECT filed_by FROM tickets WHERE id = ?1",
@@ -671,9 +683,7 @@ mod tests {
                 .map(|(reason, role)| (reason.to_string(), role.to_string()))
                 .collect(),
             workflows: workflows.iter().map(|role| role.to_string()).collect(),
-            unknown_filer: "surveyor".to_string(),
-            unbudgeted: Vec::new(),
-            activating: Vec::new(),
+            ..Default::default()
         }
     }
 
