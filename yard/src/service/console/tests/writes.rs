@@ -7,6 +7,8 @@ use super::passkey::{
 };
 use super::topics::{Q2, Q95};
 use super::*;
+use crate::ports::PortError;
+use crate::ports::job_runner::{JobHandle, JobKind, JobResult, JobRunner, JobSpec, JobState, Pick};
 use crate::store::{NewPost, PostKind, Topic};
 
 /// `body` posted as JSON to `path`, in `phone`'s session.
@@ -1188,4 +1190,242 @@ fn a_cli_pause_by_an_actor_is_an_action_post_and_an_activity_line_naming_them() 
         texts.contains(&&json!("Flywheel paused launching: maintenance")),
         "{activity}"
     );
+}
+
+/// A press of Stop, from a thread of its own: the status and the reply.
+type Press = Box<dyn FnOnce() -> (String, Value) + Send>;
+
+/// A job runner over the fakes whose first start presses Stop on `ticket`
+/// with `press`, on a thread of its own, while the start is under way: past
+/// the gate's read of the record, before the job runs. It lets the press go
+/// as far as it can (to its answer, or to waiting on the start), then starts
+/// the job, noting for each start whether the ticket's record showed a stop
+/// and whether Stop's scan for the ticket's jobs had run. A wait for a job
+/// first waits for the press's answer, so the pass reads the record after it.
+struct StopAtStart {
+    jobs: crate::ports::job_runner::fake::FakeJobRunner,
+    /// A connection of its own, to read the record at each start.
+    store: Store,
+    shared: Arc<Shared>,
+    lanes: Arc<Stops>,
+    ticket: TicketId,
+    press: std::cell::RefCell<Option<Press>>,
+    pressing: std::cell::RefCell<Option<std::thread::JoinHandle<(String, Value)>>>,
+    answer: std::cell::RefCell<Option<(String, Value)>>,
+    /// For each start: (the record showed a stop, Stop's scan had run).
+    seen: std::cell::RefCell<Vec<(bool, bool)>>,
+}
+
+impl StopAtStart {
+    fn new(world: &World, ticket: TicketId, press: (String, String, String)) -> StopAtStart {
+        let (session, body, challenge) = press;
+        let addr = world.addr;
+        let press = move || {
+            let path = "/api/actions/stop-lane";
+            with_challenge(addr, Some(&session), path, &body, Some(&challenge))
+        };
+        StopAtStart {
+            jobs: crate::ports::job_runner::fake::FakeJobRunner::new(),
+            store: Store::open(&world.config.database, world.clock.clone()).unwrap(),
+            shared: world.shared.clone(),
+            lanes: world.lanes.clone(),
+            ticket,
+            press: std::cell::RefCell::new(Some(Box::new(press))),
+            pressing: std::cell::RefCell::new(None),
+            answer: std::cell::RefCell::new(None),
+            seen: std::cell::RefCell::new(Vec::new()),
+        }
+    }
+
+    /// The press's answer, once it has one.
+    fn answer(&self) -> (String, Value) {
+        if let Some(pressing) = self.pressing.take() {
+            *self.answer.borrow_mut() = Some(pressing.join().unwrap());
+        }
+        self.answer.borrow().clone().expect("Stop was pressed")
+    }
+}
+
+impl JobRunner for StopAtStart {
+    fn pick(&self, spec: &JobSpec) -> Option<Pick> {
+        self.jobs.pick(spec)
+    }
+
+    fn start(&self, key: &str, spec: &JobSpec) -> Result<JobHandle, PortError> {
+        if let Some(press) = self.press.take() {
+            let returned = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let (done, shared) = (returned.clone(), self.shared.clone());
+            *self.pressing.borrow_mut() = Some(std::thread::spawn(move || {
+                let answer = press();
+                done.store(true, Ordering::SeqCst);
+                shared.starts.wake();
+                answer
+            }));
+            // A press that does not wait on this start answers first, so a
+            // start that ran past a Stop fails below instead of hanging.
+            self.shared
+                .starts
+                .until_a_stop_waits(self.ticket, || returned.load(Ordering::SeqCst));
+        }
+        let events = self.store.events(self.ticket).unwrap();
+        let stopped = crate::dispatcher::stopped(&events).is_some();
+        let scanned = !self.lanes.stopped().is_empty();
+        self.seen.borrow_mut().push((stopped, scanned));
+        self.jobs.start(key, spec)
+    }
+
+    fn find(&self, key: &str) -> Result<Option<JobHandle>, PortError> {
+        self.jobs.find(key)
+    }
+
+    fn stop(&self, key: &str) -> Result<(), PortError> {
+        self.jobs.stop(key)
+    }
+
+    fn wait(&self, job: &JobHandle) -> Result<JobState, PortError> {
+        self.answer();
+        self.jobs.wait(job)
+    }
+
+    fn result(&self, job: &JobHandle) -> Result<JobResult, PortError> {
+        self.jobs.result(job)
+    }
+}
+
+/// A ticket on `example/widgets` named `title`.
+fn widget(world: &World, title: &str) -> TicketId {
+    let new = NewTicket {
+        github_issue: None,
+        repo: "example/widgets".to_string(),
+        title: title.to_string(),
+        body: String::new(),
+        kind: TicketKind::Task,
+        internal: false,
+        blocked_by: Vec::new(),
+        tier: Tier::Normal,
+    };
+    world.store.new_ticket(&new).unwrap().id
+}
+
+/// The session, body and spent-on-use challenge of a Stop of `id`, asked
+/// for now so a press from another thread needs nothing of the world.
+fn stop_press(world: &World, phone: &Authenticator, id: TicketId) -> (String, String, String) {
+    let body = json!({"ticket": id.to_string()}).to_string();
+    let challenge = bare_challenge(world, phone, "/api/actions/stop-lane", &body);
+    (phone.session.clone(), body, challenge)
+}
+
+/// The reasons of the ticket's parks, oldest first.
+fn park_reasons(world: &World, id: TicketId) -> Vec<String> {
+    let events = world.store.events(id).unwrap();
+    events
+        .iter()
+        .filter(|event| event.name == "parked")
+        .map(|event| event.payload["reason"].as_str().unwrap().to_string())
+        .collect()
+}
+
+#[test]
+fn a_build_that_waited_for_its_slot_starts_before_a_stop_parks_it_or_not_at_all() {
+    let (world, phone) = enrolled_with("w-stop-slot", false);
+    let id = widget(&world, "build");
+    let mine = crate::service::holder(&world.config.service.host);
+    let lease = Duration::from_secs(600);
+    world.store.claim(id, &mine, lease).unwrap();
+    let run = world
+        .store
+        .start_run(id, &world.config.service.host)
+        .unwrap();
+    let job = world.store.new_job(run, id, JobKind::Build).unwrap();
+    // The host's one build slot is taken, so the build waits for it.
+    world.shared.slots.reserve("b0", None);
+    let runner = StopAtStart::new(&world, id, stop_press(&world, &phone, id));
+    let config = world.config.clone();
+    let clock: Arc<dyn Clock> = world.clock.clone();
+    let shared = world.shared.clone();
+    let spec = move |kind| JobSpec {
+        ticket: id,
+        ticket_kind: TicketKind::Task,
+        kind,
+        worktree: PathBuf::from("w"),
+        brief: String::new(),
+        findings: Vec::new(),
+        authors: Vec::new(),
+        builder: None,
+        tier: Tier::Normal,
+        repair: None,
+        conflict: None,
+        merge_review: None,
+    };
+
+    let building = std::thread::spawn(move || {
+        let store = Store::open(&config.database, clock).unwrap();
+        let gate = crate::service::gate::Gated {
+            jobs: &runner,
+            slots: &shared.slots,
+            starts: &shared.starts,
+            store: &store,
+            holder: &mine,
+            lease,
+            queue: Duration::from_secs(600),
+            retry: Duration::from_secs(60),
+        };
+        let build = gate.start(&job.key, &spec(JobKind::Build));
+        let answer = runner.answer();
+        // Once Stop has parked the ticket, a start reads the park. (Not a
+        // build: the one build slot is the first build's.)
+        let again = gate.start("t-1-review-1-99", &spec(JobKind::Review));
+        (build, answer, again, runner.seen.take())
+    });
+    world.shared.slots.until_queued(1);
+    world.shared.slots.free_key("b0");
+    let (build, (code, value), again, seen) = building.join().unwrap();
+
+    assert_eq!(code, "200", "{value}");
+    assert!(build.is_ok(), "{build:?}");
+    // The build started before the park, and before Stop's scan for the
+    // ticket's jobs, which so finds it.
+    assert_eq!(seen, [(false, false)]);
+    assert_eq!(world.lanes.stopped(), [id]);
+    assert_eq!(park_reasons(&world, id), ["stopped"]);
+    let again = again.unwrap_err();
+    assert!(matches!(again, PortError::ClaimLost { .. }), "{again}");
+}
+
+#[test]
+fn a_pass_starting_its_job_as_stop_is_pressed_starts_it_before_the_park_then_stops() {
+    let (world, phone) = enrolled_with("w-stop-pass", false);
+    let id = widget(&world, "pass");
+    let runner = StopAtStart::new(&world, id, stop_press(&world, &phone, id));
+    let config = world.config.clone();
+    let clock: Arc<dyn Clock> = world.clock.clone();
+    let shared = world.shared.clone();
+
+    // The pass reads its position, claims the ticket and reserves its first
+    // job; Stop is pressed as the job starts.
+    let passing = std::thread::spawn(move || {
+        let store = Store::open(&config.database, clock).unwrap();
+        let github = crate::ports::github::fake::FakeGitHub::new();
+        let git = crate::ports::git::fake::FakeGit::new();
+        let ports = crate::service::Ports {
+            store: &store,
+            github: &github,
+            jobs: &runner,
+            git: &git,
+        };
+        let result = crate::service::run_pass(ports, &config, &shared, id);
+        (result, runner.answer(), runner.seen.take())
+    });
+    let (result, (code, value), seen) = passing.join().unwrap();
+
+    assert_eq!(code, "200", "{value}");
+    assert_eq!(seen, [(false, false)]);
+    assert_eq!(world.lanes.stopped(), [id]);
+    // The pass finds the ticket stopped: it lost its claim, which counts
+    // toward no error streak, and parks nothing of its own.
+    let error = result.unwrap_err();
+    assert!(error.claim_lost(), "{error}");
+    let runs = world.store.runs(id).unwrap();
+    assert_eq!(runs.last().unwrap().outcome.as_deref(), Some("claim_lost"));
+    assert_eq!(park_reasons(&world, id), ["stopped"]);
 }

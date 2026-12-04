@@ -43,7 +43,7 @@ use crate::ports::job_runner::remote::{RemoteJobRunner, Workers};
 use crate::store::{EventRow, Store, StoreError};
 use crate::types::TicketId;
 
-use gate::{BuildSlots, Gated};
+use gate::{BuildSlots, Gated, Starts};
 use hold::HoldMerges;
 
 /// The name passes on `host` hold their claims under. `yard run` uses the
@@ -60,6 +60,8 @@ pub struct Shared {
     /// each other while `state` stays free for everyone else.
     admission: Mutex<()>,
     pub slots: BuildSlots,
+    /// The fence between each ticket's job starts and the owner's Stop.
+    pub starts: Starts,
     /// `yard wait` requests being answered now.
     pub waits: AtomicUsize,
     /// The workers' connections, so admission can see a host's is down.
@@ -153,6 +155,7 @@ impl Shared {
             state: Mutex::new(State::default()),
             admission: Mutex::new(()),
             slots: BuildSlots::new(build_cap),
+            starts: Starts::default(),
             waits: AtomicUsize::new(0),
             workers: Arc::new(Workers::default()),
         }
@@ -238,6 +241,7 @@ pub fn run_pass(
     let jobs = Gated {
         jobs: ports.jobs,
         slots: &shared.slots,
+        starts: &shared.starts,
         store: ports.store,
         holder: &held_by,
         lease: config.lease(),

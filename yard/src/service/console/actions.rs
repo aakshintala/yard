@@ -96,6 +96,20 @@ impl Console {
             Ok(_) => return bad("it must be an object".into()),
             Err(error) => return bad(error.to_string()),
         };
+        // Stop parks the ticket under its fence, held alone from before the
+        // transaction until it has committed: a start of the ticket's job
+        // already past its read of the record has its job started first, and
+        // one after reads the park and starts nothing (`Gated::launch`). The
+        // scan below, after the commit, then finds every job started before
+        // the park. Taken before the state lock, so nothing waits on that
+        // lock while a start finishes.
+        let fence = match action {
+            "stop-lane" => value["ticket"]
+                .as_str()
+                .and_then(|ticket| ticket.parse::<TicketId>().ok())
+                .map(|id| self.shared.starts.stop(id)),
+            _ => None,
+        };
         // A 409 is the answer, but the challenge is spent all the same. The
         // lock is held from the check to the change.
         let mut refused = None;
@@ -252,6 +266,8 @@ impl Console {
             _ => {}
         }
         drop(state);
+        // The park has committed, or the press failed and parked nothing.
+        drop(fence);
         let mut done = done;
         // The park is recorded; now cancel the ticket's job through the job
         // runner. A stop that fails is retried by the dispatcher's tick: the
