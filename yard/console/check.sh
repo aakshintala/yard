@@ -108,6 +108,8 @@ def check_page(css, html):
     for sel in (".row .title", "dl.kv dd"):
         if not any(sel in sels and re.search(r"min-width:\s*0", b) for sels, b in rules(css)):
             errors.append(f"app.css: {sel} must set min-width: 0")
+    if not any(re.fullmatch(r"a\.btn", sel) and re.search(r"display:\s*(block|flex|inline-flex)", b) for sels, b in rules(css) for sel in sels):
+        errors.append("app.css: a.btn must set display to block, flex or inline-flex (min-height does not apply to an inline link)")
     foot = re.search(r"<[^>]*id=\"foot\"[^>]*>", html)
     if not foot or re.search(r"role=|aria-live", foot.group(0)):
         errors.append("index.html: #foot must exist and must not be a live region")
@@ -122,6 +124,7 @@ def selftest_page(css, html):
         ("textarea 15px", css.replace("textarea, input { font-size: 16px; }", ""), html, "font-size"),
         ("no overflow-wrap", css.replace(".screen, .list { overflow-wrap: anywhere; }", ""), html, "overflow-wrap"),
         ("title can overflow", css.replace(".row .title { font-weight: 600; flex: 1; min-width: 0; }", ".row .title { flex: 1; }"), html, ".row .title"),
+        ("link button inline", css.replace("a.btn { display: flex; align-items: center; }", ""), html, "a.btn"),
         ("foot is a status", css, html.replace('id="foot"', 'id="foot" role="status"'), "#foot"),
         ("toast hidden", css, html.replace('id="toast"', 'id="toast" hidden'), "#toast"),
     ]

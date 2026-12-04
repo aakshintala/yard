@@ -20,9 +20,10 @@ use super::lines::{Deadline, read_line_max};
 use super::{ServiceError, Shared, reserve_unfinished};
 use crate::cli::live_ports;
 use crate::config::Config;
+use crate::dispatcher;
 use crate::ports::clock::SystemClock;
 use crate::ports::github::live::TokenCache;
-use crate::ports::job_runner::remote::{Connection, RemoteJobRunner, Workers};
+use crate::ports::job_runner::remote::{Connection, RemoteJobRunner};
 use crate::store::Store;
 use crate::worker::protocol::{Message, VERSION};
 
@@ -133,7 +134,6 @@ pub struct Listener {
     pub config: Config,
     pub yard: PathBuf,
     pub shared: Arc<Shared>,
-    pub workers: Arc<Workers>,
     /// How long a registered worker may send nothing before it is dropped.
     pub silence: Duration,
 }
@@ -207,18 +207,21 @@ impl Listener {
             return;
         }
         let connection = Arc::new(Connection::new(&host, writer));
-        if !self.workers.insert(connection.clone()) {
+        if !self.shared.workers.insert(connection.clone()) {
             let reason = format!("a worker for {host} is already connected");
             let _ = connection.send(&Message::Refused { reason });
             connection.close();
             return;
         }
+        // Until its first `capacity` the host has no caps: close its build
+        // slots now, so a pass that applied the older caps takes none.
+        self.apply_ceiling(&host);
         let registered = Message::Registered {
             lease_secs: LEASE_SECS,
             stop: Vec::new(),
         };
         if connection.send(&registered).is_err() {
-            self.workers.remove(&connection);
+            self.shared.workers.remove(&connection);
             return;
         }
         self.reserve(&host, connection.clone());
@@ -227,11 +230,28 @@ impl Listener {
                 Ok(Some(Message::Heartbeat { seq, .. })) => {
                     let _ = connection.send(&Message::HeartbeatAck { seq });
                 }
-                Ok(Some(message)) => connection.receive(message),
+                Ok(Some(message)) => {
+                    let capacity = matches!(message, Message::Capacity { .. });
+                    connection.receive(message);
+                    if capacity {
+                        self.apply_ceiling(&host);
+                    }
+                }
                 Ok(None) | Err(_) => break,
             }
         }
-        self.workers.remove(&connection);
+        self.shared.workers.remove(&connection);
+    }
+
+    /// Set the host's build slots to its caps now that its worker's ceiling
+    /// changed, so builds already waiting or starting before the next tick
+    /// see the new cap.
+    fn apply_ceiling(&self, host: &str) {
+        let applied = Store::open_configured(&self.config, Arc::new(SystemClock))
+            .and_then(|store| dispatcher::apply_caps(&store, &self.config, &self.shared, host));
+        if let Err(error) = applied {
+            eprintln!("yardd: reading {host}'s caps: {error}");
+        }
     }
 
     /// The host a `register` proves, or why it is refused.
@@ -274,7 +294,11 @@ impl Listener {
             return;
         }
         let (config, yard) = (self.config.clone(), self.yard.clone());
-        let (shared, workers, host) = (self.shared.clone(), self.workers.clone(), host.to_string());
+        let (shared, workers, host) = (
+            self.shared.clone(),
+            self.shared.workers.clone(),
+            host.to_string(),
+        );
         std::thread::spawn(move || {
             let attempt = || -> Result<(), ServiceError> {
                 let store = Store::open_configured(&config, Arc::new(SystemClock))?;
@@ -351,7 +375,7 @@ mod tests {
             config,
             yard: PathBuf::from("yard"),
             shared: Arc::new(Shared::new(1)),
-            workers: Arc::new(Workers::default()),
+
             silence: SILENCE,
         };
         std::thread::spawn(move || listener.serve(tcp));
@@ -394,6 +418,29 @@ mod tests {
         let mut line = String::new();
         BufReader::new(stream).read_line(&mut line).unwrap();
         line
+    }
+
+    #[test]
+    fn a_worker_that_registers_closes_its_hosts_build_slots_until_its_capacity() {
+        let dir = std::env::temp_dir().join(format!("yard-listen-{}-slots", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let tcp = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = tcp.local_addr().unwrap().to_string();
+        let shared = Arc::new(Shared::new(1));
+        shared.slots("lane-host").set_cap(1);
+        let listener = Listener {
+            config: config(&dir, &addr, TOKEN),
+            yard: PathBuf::from("yard"),
+            shared: shared.clone(),
+            silence: SILENCE,
+        };
+        std::thread::spawn(move || listener.serve(tcp));
+        // The answer comes after the slots close, so the cap is 0 by now.
+        let answer = register(&addr, "lane-host", TOKEN);
+        assert!(answer.contains("registered"), "{answer}");
+        assert_eq!(shared.slots("lane-host").cap(), 0);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -447,7 +494,7 @@ mod tests {
             config,
             yard: PathBuf::from("yard"),
             shared: Arc::new(Shared::new(1)),
-            workers: Arc::new(Workers::default()),
+
             silence: SILENCE,
         };
         std::thread::spawn(move || listener.serve(tcp));

@@ -49,6 +49,7 @@ A step that finishes appends `<step>.done` to the ticket's record. The store kee
 
 | Name | Payload |
 |---|---|
+| `placed` | `host`: appended by the Claim step under the claim, before it makes the worktree, when the record does not already place the ticket there. The ticket runs only on that host from then on; one with none runs on `[service] host` |
 | `claim.done` | `holder`, `worktree` {`path`, `branch`} |
 | `questions.done` | `job`, `questions`: the question pass ran at claim; empty passes straight through, otherwise the ticket parks with `questions`. `description`: the pass's `DESCRIPTION:` line, `ok`, `problem`, `after` or `problem,after` (`ok` on a record from before it); `warning`, present only when the line was missing or malformed and read as `ok`. A missing part writes one `note` post from `yardd` in the same transaction and parks nothing (see Tickets) |
 | `questions.answered` | `by`: surveyor settled the questions (its answers are decisions on the ticket); the lane goes on. `yard answer` appends it with `unparked`, after recording the answer as a `role` decision, in one transaction |

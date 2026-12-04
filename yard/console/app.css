@@ -218,6 +218,7 @@ ol.tl li.now .dot { background: var(--owner); } ol.tl li.bad .dot { background: 
 ol.tl li.todo .dot { background: transparent; border: 2px solid var(--rule); }
 .doing { font-size: 17px; font-weight: 700; }
 .btn { min-height: 44px; padding: 0 16px; border-radius: 10px; border: 1px solid var(--ink); background: none; margin-top: 8px; }
+a.btn { display: flex; align-items: center; }
 
 /* sheets */
 dialog.sheet { border: 0; border-radius: 14px; padding: 0; background: var(--sheet); color: var(--ink); width: min(92vw, 460px); box-shadow: 0 12px 40px rgba(28, 42, 36, .25); }
@@ -271,3 +272,5 @@ dl.keys { grid-template-columns: max-content 1fr; gap: 8px 14px; }
 @media (prefers-reduced-motion: no-preference) { .t, .work button, .pick { transition: background-color .12s; } }
 
 .btn.danger, .new.danger { color: var(--red); border-color: var(--red); }
+/* Over the columns, not in them: .app is a grid of exactly three. */
+#origin-notice { position: fixed; top: 8px; left: 50%; transform: translateX(-50%); z-index: 30; margin: 0; max-width: 92%; padding: 8px 12px; border: 1px solid var(--rule); border-radius: 10px; background: var(--sheet); }

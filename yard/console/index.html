@@ -8,6 +8,7 @@
 <link rel="stylesheet" href="app.css">
 </head>
 <body>
+<p class="note" id="origin-notice" role="status" hidden></p>
 <div class="app" id="app" data-view="threads">
   <nav class="work" id="nav" aria-label="Pieces of work"></nav>
   <section class="threads" id="list" aria-label="Threads"></section>
@@ -15,9 +16,11 @@
 </div>
 
 <dialog class="sheet" id="sheet" aria-labelledby="sheet-title"><div class="sh" id="sheet-body"></div></dialog>
+<dialog class="sheet" id="signin" aria-labelledby="signin-title"><form method="dialog" class="sh"><h3 id="signin-title">Sign in at the console's own address</h3><p id="signin-body"></p><button class="btn">Close</button></form></dialog>
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
 <div class="foot" id="foot"></div>
 
+<script src="origin.js"></script>
 <script src="app.js"></script>
 </body>
 </html>
