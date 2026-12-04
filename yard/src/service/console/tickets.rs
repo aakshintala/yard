@@ -475,8 +475,11 @@ fn step_text(event: &Event) -> Option<String> {
             )
         }
         Event::MergeRepaired { .. } => "Merge of main repaired".to_string(),
-        Event::MergeResolved { .. } => {
+        Event::MergeResolved { full: None, .. } => {
             "Merge of main resolved: its resolution is reviewed".to_string()
+        }
+        Event::MergeResolved { full: Some(_), .. } => {
+            "Merge of main resolved: the code and behaviour reviews run again".to_string()
         }
         Event::MainMergedBeforeRerun { .. } => "CI failed: merged main before a rerun".to_string(),
         Event::FlakeSeen { test, .. } => format!("Flaky test: {test}"),

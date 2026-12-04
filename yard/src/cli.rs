@@ -942,6 +942,9 @@ pub fn live_ports(
         ci_start_minutes: crate::config::DEFAULT_CI_START_MINUTES,
         required_checks: Vec::new(),
         environment_hints: Vec::new(),
+        merge_full_review_lines: crate::config::DEFAULT_MERGE_FULL_REVIEW_LINES,
+        merge_uncounted: Vec::new(),
+        merge_always_full: Vec::new(),
     });
     let mut git = LiveGit::new(&config.clones, &config.worktrees);
     git.main = repo.base_branch.clone();
@@ -1932,19 +1935,21 @@ fn run_pass(
     if !hosts.contains_key(host) {
         return Err(CliError::UnknownHost(host.to_string()));
     }
-    let (deep_paths, ci_start, required_checks, environment_hints) =
+    let (deep_paths, ci_start, required_checks, environment_hints, merge) =
         match env.config.repos.get(&repo) {
             Some(repo) => (
                 repo.deep_paths.clone(),
                 repo.ci_start(),
                 repo.required_checks.clone(),
                 repo.environment_hints.clone(),
+                repo.merge_measure(),
             ),
             None => (
                 Vec::new(),
                 crate::config::Repo::default_ci_start(),
                 Vec::new(),
                 Vec::new(),
+                crate::config::MergeMeasure::default(),
             ),
         };
     let conductor = Conductor {
@@ -1961,6 +1966,7 @@ fn run_pass(
             ci_start,
             required_checks,
             environment_hints,
+            merge,
         },
     };
     outcome(&conductor.run(ticket)?)

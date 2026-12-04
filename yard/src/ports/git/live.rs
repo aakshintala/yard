@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use super::{Git, MergeMain, MergeTree, Resolution, Worktree};
+use super::{Git, MergeMain, MergeTree, Remerged, Resolution, Undone, Worktree};
 use crate::ports::PortError;
 use crate::types::{CommitSha, TicketId};
 
@@ -487,6 +487,240 @@ const CREDENTIAL_HELPER: &str = "credential.https://github.com.helper";
 /// Makes git send the repo path to the helper.
 const USE_HTTP_PATH: &str = "credential.https://github.com.useHttpPath";
 
+/// The changes `diff -U0` shows: each line removed, with its number on the
+/// old side, and each added, with its number on the new side.
+#[derive(Default)]
+struct LineChanges {
+    removed: Vec<(usize, String)>,
+    added: Vec<(usize, String)>,
+}
+
+fn line_changes(diff: &str) -> LineChanges {
+    let mut changes = LineChanges::default();
+    let (mut old, mut new) = (0, 0);
+    let mut in_hunk = false;
+    for line in diff.lines() {
+        if let Some(header) = line.strip_prefix("@@ -") {
+            // `@@ -old[,count] +new[,count] @@`
+            let mut fields = header.split(' ');
+            let start = |field: Option<&str>| -> usize {
+                field
+                    .and_then(|field| field.trim_start_matches('+').split(',').next())
+                    .and_then(|number| number.parse().ok())
+                    .unwrap_or(0)
+            };
+            old = start(fields.next());
+            new = start(fields.next());
+            in_hunk = true;
+        } else if !in_hunk {
+            continue;
+        } else if let Some(text) = line.strip_prefix('-') {
+            changes.removed.push((old, text.to_string()));
+            old += 1;
+        } else if let Some(text) = line.strip_prefix('+') {
+            changes.added.push((new, text.to_string()));
+            new += 1;
+        }
+    }
+    changes
+}
+
+/// A conflict-marker line, as git writes them into a conflicted file.
+fn marker(line: &str) -> bool {
+    ["<<<<<<<", "=======", ">>>>>>>", "|||||||"]
+        .iter()
+        .any(|marker| line.starts_with(marker))
+}
+
+impl LiveGit {
+    /// The files `git show --remerge-diff` shows for `commit`, with the lines
+    /// it adds and removes against git's own merge, markers left out.
+    fn remerged(
+        &self,
+        worktree: &Worktree,
+        commit: &CommitSha,
+    ) -> Result<Vec<Remerged>, PortError> {
+        let args = [
+            "show",
+            "--remerge-diff",
+            "--format=",
+            "--no-color",
+            "--no-ext-diff",
+            "--no-renames",
+            commit.0.as_str(),
+        ];
+        let shown = self.git(&worktree.path, &args)?;
+        let mut files: Vec<Remerged> = Vec::new();
+        let mut in_hunk = false;
+        for line in shown.lines() {
+            if let Some(names) = line.strip_prefix("diff --git a/") {
+                // `<path> b/<path>`: with no rename both halves are the path.
+                let path = names
+                    .get(..names.len().saturating_sub(3) / 2)
+                    .unwrap_or(names)
+                    .to_string();
+                files.push(Remerged {
+                    path,
+                    ..Remerged::default()
+                });
+                in_hunk = false;
+                continue;
+            }
+            let Some(file) = files.last_mut() else {
+                continue;
+            };
+            if !in_hunk {
+                if line.starts_with("remerge CONFLICT") {
+                    file.conflicted = true;
+                }
+                in_hunk = line.starts_with("@@ ");
+            } else if let Some(text) = line.strip_prefix('+') {
+                file.added += u32::from(!marker(text));
+            } else if let Some(text) = line.strip_prefix('-') {
+                file.removed += u32::from(!marker(text));
+            }
+        }
+        Ok(files)
+    }
+
+    /// Whether `file` is binary on either side of the merge of `ours` and
+    /// `theirs`: `git diff --numstat` counts no lines in it.
+    fn binary(
+        &self,
+        worktree: &Worktree,
+        ours: &CommitSha,
+        theirs: &CommitSha,
+        file: &str,
+    ) -> Result<bool, PortError> {
+        let spec = format!(":(literal){file}");
+        let args = [
+            "diff",
+            "--numstat",
+            "--no-renames",
+            &ours.0,
+            &theirs.0,
+            "--",
+            &spec,
+        ];
+        let numstat = self.git(&worktree.path, &args)?;
+        Ok(numstat.lines().any(|line| line.starts_with("-\t-\t")))
+    }
+
+    /// `git diff -U0` of `file` from `from` to `to`.
+    fn changes(
+        &self,
+        worktree: &Worktree,
+        from: &str,
+        to: &str,
+        file: &str,
+    ) -> Result<LineChanges, PortError> {
+        let spec = format!(":(literal){file}");
+        let args = [
+            "diff",
+            "-U0",
+            "--no-color",
+            "--no-ext-diff",
+            "--no-renames",
+            from,
+            to,
+            "--",
+            &spec,
+        ];
+        Ok(line_changes(&self.git(&worktree.path, &args)?))
+    }
+
+    /// Each change of either side to `file` that the merge `commit` undid,
+    /// from the file's versions at the merge base, each parent and the
+    /// merge: a line a side added that the merge lacks is dropped; a line a
+    /// side deleted that the merge holds is restored. A change of main's
+    /// (`theirs`) is named by the subject of the main commit that made it.
+    fn undone(
+        &self,
+        worktree: &Worktree,
+        commit: &CommitSha,
+        ours: &CommitSha,
+        theirs: &CommitSha,
+        file: &str,
+    ) -> Result<Vec<Undone>, PortError> {
+        let path = &worktree.path;
+        let base = self.git(path, &["merge-base", &ours.0, &theirs.0])?;
+        let merged = self.changes(worktree, &base, &commit.0, file)?;
+        let deleted: Vec<usize> = merged.removed.iter().map(|(at, _)| *at).collect();
+        let mut undone = Vec::new();
+        for (side, main) in [(ours, false), (theirs, true)] {
+            let made = self.changes(worktree, &base, &side.0, file)?;
+            let lost = self.changes(worktree, &side.0, &commit.0, file)?;
+            let lost: Vec<usize> = lost.removed.iter().map(|(at, _)| *at).collect();
+            let range = format!("{base}..{}", side.0);
+            for (at, line) in &made.added {
+                if line.trim().is_empty() || !lost.contains(at) {
+                    continue;
+                }
+                let main = match main {
+                    true => Some(self.blamed(worktree, &range, *at, file)?),
+                    false => None,
+                };
+                undone.push(Undone {
+                    file: file.to_string(),
+                    restored: false,
+                    main,
+                    line: line.clone(),
+                });
+            }
+            for (at, line) in &made.removed {
+                if line.trim().is_empty() || deleted.contains(at) {
+                    continue;
+                }
+                let main = match main {
+                    true => Some(self.deleted_by(worktree, &range, line, file)?),
+                    false => None,
+                };
+                undone.push(Undone {
+                    file: file.to_string(),
+                    restored: true,
+                    main,
+                    line: line.clone(),
+                });
+            }
+        }
+        Ok(undone)
+    }
+
+    /// The subject of the commit in `range` that wrote line `at` of `file`.
+    fn blamed(
+        &self,
+        worktree: &Worktree,
+        range: &str,
+        at: usize,
+        file: &str,
+    ) -> Result<String, PortError> {
+        let lines = format!("{at},{at}");
+        let args = ["blame", "--porcelain", "-L", &lines, range, "--", file];
+        let blame = self.git(&worktree.path, &args)?;
+        Ok(blame
+            .lines()
+            .find_map(|line| line.strip_prefix("summary "))
+            .unwrap_or("a commit on main")
+            .to_string())
+    }
+
+    /// The subject of the newest commit in `range` that changed how often
+    /// `line` occurs in `file`: the one that deleted it.
+    fn deleted_by(
+        &self,
+        worktree: &Worktree,
+        range: &str,
+        line: &str,
+        file: &str,
+    ) -> Result<String, PortError> {
+        let spec = format!(":(literal){file}");
+        let pickaxe = format!("-S{line}");
+        let args = ["log", "--format=%s", &pickaxe, range, "--", &spec];
+        let log = self.git(&worktree.path, &args)?;
+        Ok(log.lines().next().unwrap_or("a commit on main").to_string())
+    }
+}
+
 impl Git for LiveGit {
     fn worktree(&self, repo: &str, ticket: TicketId) -> Result<Worktree, PortError> {
         let relative = repo_path(repo)?;
@@ -841,11 +1075,32 @@ impl Git for LiveGit {
             )?;
             subjects.push((file.clone(), log.lines().map(str::to_string).collect()));
         }
+        let remerged = self.remerged(worktree, commit)?;
+        let mut binary = Vec::new();
+        let mut undone = Vec::new();
+        for file in &resolution.conflicted {
+            match self.binary(worktree, first, second, file)? {
+                true => binary.push(file.clone()),
+                false => undone.extend(self.undone(worktree, commit, first, second, file)?),
+            }
+        }
         Ok(Some(Resolution {
             diff: text.trim_end().to_string(),
             subjects,
+            remerged,
+            binary,
+            undone,
             ..resolution
         }))
+    }
+
+    fn diff_stat(&self, worktree: &Worktree) -> Result<String, PortError> {
+        let main = format!("refs/remotes/{REMOTE}/{}...HEAD", self.main);
+        let stat = self.git(&worktree.path, &["diff", "--shortstat", main.as_str()])?;
+        Ok(match stat.is_empty() {
+            true => "no change".to_string(),
+            false => stat,
+        })
     }
 
     fn changed_paths(&self, worktree: &Worktree) -> Result<Vec<String>, PortError> {
@@ -954,7 +1209,7 @@ mod tests {
 
     use super::{LiveGit, NOTHING_TO_COMMIT};
     use crate::ports::PortError;
-    use crate::ports::git::{Git, MergeMain, Worktree};
+    use crate::ports::git::{Git, MergeMain, Resolution, Undone, Worktree};
     use crate::types::{CommitSha, TicketId};
 
     const REPO: &str = "example/widgets";
@@ -1510,6 +1765,186 @@ mod tests {
         assert!(resolution.diff.contains("-one"), "{}", resolution.diff);
         assert!(resolution.diff.contains("+by hand"), "{}", resolution.diff);
         assert!(!resolution.diff.contains("upstream"), "{}", resolution.diff);
+    }
+
+    /// `file` at `base` on main, rewritten as `mine` on the branch and as
+    /// `theirs` on main by a commit with `subject`, then merged with the
+    /// conflict resolved as `resolved`, and `extra` files written into the
+    /// merge commit as they are.
+    fn resolved_as(
+        base: &[u8],
+        mine: &[u8],
+        theirs: &[u8],
+        subject: &str,
+        resolved: &[u8],
+        extra: &[(&str, &str)],
+    ) -> Resolution {
+        let sandbox = Sandbox::new();
+        let seed = sandbox.checkout("base");
+        fs::write(seed.join("file"), base).unwrap();
+        sandbox.write(&seed, "work", "one\n");
+        sandbox.run(&seed, &["add", "--all"]);
+        sandbox.run(&seed, &["commit", "--quiet", "-m", "base"]);
+        sandbox.run(&seed, &["push", "--quiet", "origin", "main"]);
+        let worktree = sandbox.git.worktree(REPO, TICKET).unwrap();
+        fs::write(worktree.path.join("file"), mine).unwrap();
+        sandbox.git.commit(&worktree, "t-7: work").unwrap();
+        let other = sandbox.checkout("other");
+        fs::write(other.join("file"), theirs).unwrap();
+        sandbox.run(&other, &["commit", "--quiet", "-am", subject]);
+        sandbox.run(&other, &["push", "--quiet", "origin", "main"]);
+        let MergeMain::Conflict { .. } = sandbox.git.merge_main(&worktree).unwrap() else {
+            panic!("expected a conflict");
+        };
+        fs::write(worktree.path.join("file"), resolved).unwrap();
+        for (file, text) in extra {
+            sandbox.write(&worktree.path, file, text);
+        }
+        sandbox.run(&worktree.path, &["add", "--all"]);
+        sandbox.run(&worktree.path, &["commit", "--quiet", "--no-edit"]);
+        let merge = sandbox.git.head(&worktree.path).unwrap();
+        sandbox.git.resolution(&worktree, &merge).unwrap().unwrap()
+    }
+
+    fn lines(prefix: &str, count: usize) -> String {
+        (0..count).map(|n| format!("{prefix} {n}\n")).collect()
+    }
+
+    fn counts(resolution: &Resolution) -> Vec<(String, bool, u32, u32)> {
+        resolution
+            .remerged
+            .iter()
+            .map(|file| (file.path.clone(), file.conflicted, file.added, file.removed))
+            .collect()
+    }
+
+    #[test]
+    fn keeping_both_sides_of_a_long_conflict_adds_and_removes_nothing_but_markers() {
+        let (mine, theirs) = (lines("mine", 300), lines("theirs", 300));
+        let both = format!("{mine}{theirs}");
+        let resolution = resolved_as(
+            b"base\n",
+            mine.as_bytes(),
+            theirs.as_bytes(),
+            "main moves",
+            both.as_bytes(),
+            &[],
+        );
+        assert_eq!(counts(&resolution), [("file".to_string(), true, 0, 0)]);
+        assert!(resolution.binary.is_empty());
+        assert!(resolution.undone.is_empty(), "{:?}", resolution.undone);
+    }
+
+    #[test]
+    fn a_resolution_that_writes_or_drops_lines_counts_them_and_an_edit_elsewhere_shows_unconflicted()
+     {
+        let (mine, theirs) = (lines("mine", 5), lines("theirs", 101));
+        let more = format!("{mine}{theirs}{}", lines("new", 101));
+        let resolution = resolved_as(
+            b"base\n",
+            mine.as_bytes(),
+            theirs.as_bytes(),
+            "main moves",
+            more.as_bytes(),
+            &[],
+        );
+        assert_eq!(counts(&resolution), [("file".to_string(), true, 101, 0)]);
+
+        let resolution = resolved_as(
+            b"base\n",
+            mine.as_bytes(),
+            theirs.as_bytes(),
+            "main moves",
+            mine.as_bytes(),
+            &[],
+        );
+        assert_eq!(counts(&resolution), [("file".to_string(), true, 0, 101)]);
+
+        let both = format!("{mine}{theirs}");
+        let extra = [("work", "by hand\n")];
+        let resolution = resolved_as(
+            b"base\n",
+            mine.as_bytes(),
+            theirs.as_bytes(),
+            "main moves",
+            both.as_bytes(),
+            &extra,
+        );
+        assert_eq!(
+            counts(&resolution),
+            [
+                ("file".to_string(), true, 0, 0),
+                ("work".to_string(), false, 1, 1)
+            ]
+        );
+    }
+
+    #[test]
+    fn a_binary_conflicted_file_is_named_binary() {
+        let resolution = resolved_as(
+            b"\0base",
+            b"\0mine",
+            b"\0theirs",
+            "main moves",
+            b"\0mine",
+            &[],
+        );
+        assert_eq!(resolution.binary, ["file"]);
+        assert!(resolution.undone.is_empty());
+    }
+
+    fn undone(file: &str, restored: bool, main: Option<&str>, line: &str) -> Undone {
+        Undone {
+            file: file.to_string(),
+            restored,
+            main: main.map(str::to_string),
+            line: line.to_string(),
+        }
+    }
+
+    #[test]
+    fn a_resolution_that_drops_a_line_main_added_names_the_main_commit() {
+        let resolution = resolved_as(
+            b"a\nb\nc\n",
+            b"a\nB\nc\n",
+            b"a\nT\nc\n",
+            "main writes T",
+            b"a\nB\nc\n",
+            &[],
+        );
+        assert_eq!(
+            resolution.undone,
+            [undone("file", false, Some("main writes T"), "T")]
+        );
+    }
+
+    #[test]
+    fn a_resolution_that_restores_a_line_main_deleted_names_the_main_commit() {
+        let resolution = resolved_as(
+            b"a\nb\nc\nd\n",
+            b"a\nB\nc\nd\n",
+            b"a\nT\nc\n",
+            "main drops d",
+            b"a\nB\nT\nc\nd\n",
+            &[],
+        );
+        assert_eq!(
+            resolution.undone,
+            [undone("file", true, Some("main drops d"), "d")]
+        );
+    }
+
+    #[test]
+    fn a_resolution_that_drops_a_line_the_ticket_added_names_the_branch() {
+        let resolution = resolved_as(
+            b"a\nb\nc\n",
+            b"a\nB\nc\n",
+            b"a\nT\nc\n",
+            "main writes T",
+            b"a\nT\nc\n",
+            &[],
+        );
+        assert_eq!(resolution.undone, [undone("file", false, None, "B")]);
     }
 
     #[test]

@@ -57,6 +57,43 @@ pub struct Resolution {
     /// Per file named, the subject lines of the base branch's commits since
     /// the merge base that touched it, newest first.
     pub subjects: Vec<(String, Vec<String>)>,
+    /// Each file `git show --remerge-diff` shows for the merge commit: the
+    /// commit against git's own merge, conflict markers and all.
+    #[serde(default)]
+    pub remerged: Vec<Remerged>,
+    /// The conflicted files that are binary, whose lines no count sees.
+    #[serde(default)]
+    pub binary: Vec<String>,
+    /// Per conflicted file, each change of either side the merge commit
+    /// undid, in file order.
+    #[serde(default)]
+    pub undone: Vec<Undone>,
+}
+
+/// One file of a merge commit's remerge diff.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Remerged {
+    pub path: String,
+    /// Shown under a `remerge CONFLICT` header: the file conflicted.
+    pub conflicted: bool,
+    /// Lines the merge commit adds against git's own merge, conflict-marker
+    /// lines left out.
+    pub added: u32,
+    /// Lines it removes, conflict-marker lines left out.
+    pub removed: u32,
+}
+
+/// A change one side of a merge made that the merge commit undid.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Undone {
+    pub file: String,
+    /// The side deleted the line and the merge holds it; otherwise the side
+    /// added the line and the merge lacks it.
+    pub restored: bool,
+    /// The subject of the main commit that made the change; `None` for a
+    /// change the branch made.
+    pub main: Option<String>,
+    pub line: String,
 }
 
 impl Resolution {
@@ -150,6 +187,10 @@ pub trait Git {
         worktree: &Worktree,
         commit: &CommitSha,
     ) -> Result<Option<Resolution>, PortError>;
+
+    /// The size of the ticket's branch against main, as `git diff
+    /// --shortstat` gives it: files changed, lines added and removed.
+    fn diff_stat(&self, worktree: &Worktree) -> Result<String, PortError>;
 
     /// The paths the ticket's branch changes against main: the files its pull
     /// request's diff holds, whichever commits made them.

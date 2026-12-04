@@ -17,8 +17,7 @@ use std::sync::Arc;
 
 use serde_json::json;
 use yard::conductor::{
-    Derived, Event, Facts, MERGE_REPAIRS, ParkReason, ParkReport, Position, Rounds, Step, place,
-    position,
+    Derived, Event, Facts, Full, ParkReason, ParkReport, Position, Rounds, Step, place, position,
 };
 use yard::dispatcher;
 use yard::ports::clock::fake::FakeClock;
@@ -971,16 +970,16 @@ impl World {
                         commit,
                         conflicted: repair.files.clone(),
                         differs: repair.files,
+                        added: 0,
+                        dropped: 0,
+                        full: self.rng.chance(4).then_some(Full::Added),
                     }
                 }
                 false => park(yard_next_step(facts), ParkReason::MergeConflict),
             },
-            Step::MergeMain if self.rng.chance(10) => match facts.merge_repairs < MERGE_REPAIRS {
-                true => Event::MergeRepairStarted {
-                    main: sha("main1"),
-                    files: vec!["src/lib.rs".to_string()],
-                },
-                false => park(yard_next_step(facts), ParkReason::MergeConflict),
+            Step::MergeMain if self.rng.chance(10) => Event::MergeRepairStarted {
+                main: sha("main1"),
+                files: vec!["src/lib.rs".to_string()],
             },
             Step::MergeMain => {
                 let commit = self.commit("m");
@@ -1297,6 +1296,9 @@ fn any_event(rng: &mut Rng) -> Event {
             commit,
             conflicted: vec!["a".to_string()],
             differs: vec!["a".to_string()],
+            added: 0,
+            dropped: 0,
+            full: None,
         },
         38 => Event::MergeRefused {
             commit,
@@ -1676,7 +1678,7 @@ fn the_row_check_fails_on_an_event_that_reads_back_as_another() {
 fn a_conflict_park_holds_until_its_unpark() {
     // The fold once started the main-merge cap again at the conflict park
     // itself, so the position ran a third merge of main past it (seed 574).
-    // The ticket's one merge repair is spent and its park released.
+    // There is no cap now: a repair that failed parks, and the park holds.
     let mut events = reviewed(&[]);
     events.extend([
         Event::MergeRepairStarted {
@@ -1684,27 +1686,22 @@ fn a_conflict_park_holds_until_its_unpark() {
             files: vec!["src/lib.rs".to_string()],
         },
         park(Step::Merge, ParkReason::MergeConflict),
-        Event::Unparked {
-            by: "flywheel".to_string(),
-            ruling: None,
-        },
     ]);
-    for commit in ["m1", "m2"] {
-        events.push(Event::MainMerged {
-            commit: sha(commit),
-        });
-        events.extend(shipped(commit));
-    }
-    let PrRead::Ready(mut snapshot) = green("m2") else {
+    let PrRead::Ready(mut snapshot) = green("c1") else {
         unreachable!()
     };
     snapshot.conflicting = true;
     let pr = PrRead::Ready(snapshot);
-    let Position::Park(report) = position(TicketKind::Task, &events, Some(&pr)).position else {
-        panic!("the third conflict parks");
-    };
-    events.push(Event::Parked(report));
     assert!(holds(&A_PARK_HOLDS, the_fold, &events, Some(&pr)));
+    // After its unpark the next conflict is merged, and repaired, again.
+    events.push(Event::Unparked {
+        by: "flywheel".to_string(),
+        ruling: None,
+    });
+    assert_eq!(
+        position(TicketKind::Task, &events, Some(&pr)).position,
+        Position::Run(Step::MergeMain)
+    );
 }
 
 #[test]

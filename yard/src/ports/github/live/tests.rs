@@ -1250,6 +1250,7 @@ fn one_ticket_from_open_pr_to_merge_logs_twenty_one_calls() {
             ci_start: Duration::from_secs(15 * 60),
             required_checks: Vec::new(),
             environment_hints: Vec::new(),
+            merge: Default::default(),
         },
     };
 

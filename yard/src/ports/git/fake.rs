@@ -2,7 +2,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::path::PathBuf;
 
-use super::{Git, MergeMain, MergeTree, Resolution, Worktree};
+use super::{Git, MergeMain, MergeTree, Remerged, Resolution, Undone, Worktree};
 use crate::ports::PortError;
 use crate::types::{CommitSha, TicketId};
 
@@ -41,7 +41,17 @@ pub struct FakeGit {
     /// Each merge a job finished from a conflict, with the files that
     /// conflicted.
     conflicted: RefCell<HashMap<CommitSha, Vec<String>>>,
+    /// What the remerge diff of every merge a job finishes shows, when set:
+    /// its files, the binary conflicted files and the undone changes. Unset,
+    /// each conflicted file shows with no line added or removed.
+    remerge: RefCell<Option<Remerge>>,
+    /// The diff of the branch against main, as `diff_stat` gives it.
+    diff_stat: RefCell<String>,
 }
+
+/// A resolution's shape: its remerged files, its binary conflicted files and
+/// what it undid.
+type Remerge = (Vec<Remerged>, Vec<String>, Vec<Undone>);
 
 /// What the job sent a conflicted merge leaves in the worktree, seen at the
 /// first `changed` after the conflict.
@@ -55,6 +65,9 @@ pub enum FakeRepair {
     Markers,
     /// The merge still in progress, nothing committed.
     NoCommit,
+    /// The merge dropped and a plain commit made on the head: no merge
+    /// commit.
+    Plain,
 }
 
 impl FakeGit {
@@ -78,6 +91,10 @@ impl FakeGit {
             markers: RefCell::new(Vec::new()),
             by_hand: RefCell::new(Vec::new()),
             conflicted: RefCell::new(HashMap::new()),
+            remerge: RefCell::new(None),
+            diff_stat: RefCell::new(
+                "3 files changed, 40 insertions(+), 2 deletions(-)".to_string(),
+            ),
         }
     }
 
@@ -115,6 +132,19 @@ impl FakeGit {
     /// default is [`FakeRepair::Merged`].
     pub fn set_repair(&self, repair: FakeRepair) {
         self.repair.set(repair);
+    }
+
+    /// What the resolution of every merge a job finishes from now on shows:
+    /// the remerge diff's files, the binary conflicted files and the changes
+    /// the merge undid.
+    pub fn set_remerge(&self, remerged: Vec<Remerged>, binary: &[&str], undone: Vec<Undone>) {
+        let binary = binary.iter().map(|file| file.to_string()).collect();
+        *self.remerge.borrow_mut() = Some((remerged, binary, undone));
+    }
+
+    /// What `diff_stat` returns from now on.
+    pub fn set_diff_stat(&self, stat: &str) {
+        *self.diff_stat.borrow_mut() = stat.to_string();
     }
 
     /// Whether a conflicted merge is in progress in the worktree.
@@ -170,6 +200,13 @@ impl FakeGit {
             let repair = self.repair.get();
             if repair == FakeRepair::NoCommit {
                 return true;
+            }
+            if repair == FakeRepair::Plain {
+                let commit = self.new_commit();
+                self.parents.borrow_mut().insert(commit.clone(), head);
+                *self.head.borrow_mut() = Some(commit);
+                *self.merging.borrow_mut() = None;
+                return false;
             }
             let merge = self.new_commit();
             self.parents
@@ -264,12 +301,39 @@ impl Git for FakeGit {
             .iter()
             .map(|file| (file.clone(), Vec::new()))
             .collect();
+        let (remerged, binary, undone) = match self.remerge.borrow().clone() {
+            Some(shape) if !conflicted.is_empty() => shape,
+            _ => {
+                let remerged = conflicted
+                    .iter()
+                    .map(|path| Remerged {
+                        path: path.clone(),
+                        conflicted: true,
+                        ..Remerged::default()
+                    })
+                    .chain(by_hand.then(|| Remerged {
+                        path: "by-hand".to_string(),
+                        conflicted: true,
+                        added: 1,
+                        removed: 1,
+                    }))
+                    .collect();
+                (remerged, Vec::new(), Vec::new())
+            }
+        };
         Ok(Some(Resolution {
             conflicted,
             differs,
             diff,
             subjects,
+            remerged,
+            binary,
+            undone,
         }))
+    }
+
+    fn diff_stat(&self, _worktree: &Worktree) -> Result<String, PortError> {
+        Ok(self.diff_stat.borrow().clone())
     }
 
     fn changed_paths(&self, _worktree: &Worktree) -> Result<Vec<String>, PortError> {
