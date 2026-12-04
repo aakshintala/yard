@@ -2569,7 +2569,9 @@ mod tests {
         assert!(store.open_conditions().unwrap().is_empty());
         let lines = store.factory_lines(None).unwrap();
         assert!(
-            lines.contains(&format!("main {repo}: red; Failed: test (run 7 on macos-14).")),
+            lines.contains(&format!(
+                "main {repo}: red; Failed: test (run 7 on macos-14)."
+            )),
             "{lines:?}"
         );
         // Green again: the line says only that.
@@ -2624,10 +2626,7 @@ mod tests {
         dispatcher.tick().unwrap();
         let alerts = alerts();
         assert_eq!(alerts.len(), 1, "{alerts:?}");
-        assert!(
-            alerts[0].contains("test (run 7 on macos-14)"),
-            "{alerts:?}"
-        );
+        assert!(alerts[0].contains("test (run 7 on macos-14)"), "{alerts:?}");
     }
 
     /// parks.md section 1: a `main:<repo>` holder is a ticket the red main
@@ -2648,8 +2647,12 @@ mod tests {
             new.repo = repo.clone();
             store.new_ticket(&new).unwrap().id
         };
-        let (waiting, blocked, held, blocker) =
-            (ticket("waiting"), ticket("blocked"), ticket("held"), ticket("blocker"));
+        let (waiting, blocked, held, blocker) = (
+            ticket("waiting"),
+            ticket("blocked"),
+            ticket("held"),
+            ticket("blocker"),
+        );
         let main = Arc::new(Main {
             ci: Mutex::new(BaseCi::Red),
             down: Mutex::new(false),
