@@ -527,12 +527,21 @@ fn line_changes(diff: &str) -> LineChanges {
 
 /// A conflict-marker line of `kind` (one of `<`, `=`, `>`), as git writes it
 /// with `merge.conflictStyle=merge`, which yard pins for every merge and
-/// remerge diff it runs: seven of the character, then a space and a label, or
-/// nothing. The `=` marker has no label. There is no `|` base marker: a
-/// `|||||||` line is the file's own content.
+/// remerge diff it runs: `<` and `>` are seven of the character, a space and
+/// a non-empty label, which git always writes; `=` is seven and nothing
+/// else. A bare `<<<<<<<` is the file's own. There is no `|` base marker: a
+/// `|||||||` line is the file's own content too.
 fn marker(line: &str, kind: char) -> bool {
     let rest = line.trim_start_matches(kind);
-    line.len() - rest.len() == 7 && (rest.is_empty() || (kind != '=' && rest.starts_with(' ')))
+    if line.len() - rest.len() != 7 {
+        return false;
+    }
+    match kind {
+        '=' => rest.is_empty(),
+        _ => rest
+            .strip_prefix(' ')
+            .is_some_and(|label| !label.is_empty()),
+    }
 }
 
 /// Where a removed line of a conflicted file stands among the conflict
@@ -2149,6 +2158,29 @@ mod tests {
             &[b"theirs\n"],
             &["main moves"],
             b"mine\ntheirs\n",
+            &[],
+        );
+        assert_eq!(counts(&resolution), [("file".to_string(), true, 0, 1)]);
+    }
+
+    #[test]
+    fn a_bare_opening_marker_line_dropped_after_a_resolved_conflict_is_counted() {
+        // Git labels every marker it writes, so a bare `<<<<<<<` is the
+        // file's own: it opens no region, and dropping it is a changed line
+        // (`merge_always_full` fires on `added + removed > 0`).
+        let context = lines("context", 9);
+        let base = format!("base\n{context}<<<<<<<\n");
+        let mine = format!("mine\n{context}<<<<<<<\n");
+        let theirs = format!("theirs\n{context}<<<<<<<\n");
+        let resolved = format!("mine\ntheirs\n{context}");
+        let resolution = resolved_in(
+            "file",
+            &[],
+            base.as_bytes(),
+            mine.as_bytes(),
+            &[theirs.as_bytes()],
+            &["main moves"],
+            resolved.as_bytes(),
             &[],
         );
         assert_eq!(counts(&resolution), [("file".to_string(), true, 0, 1)]);
