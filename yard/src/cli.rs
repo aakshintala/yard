@@ -14,8 +14,8 @@ use serde_json::{Value, json};
 use crate::conductor::{self, Conductor, ConductorError, Event, Outcome, ParkReason, Report, Wait};
 use crate::config::{Config, ConfigError};
 use crate::ports::clock::{Clock, SystemClock};
-use crate::ports::git::Git;
 use crate::ports::git::live::LiveGit;
+use crate::ports::git::{Git, WorktreeState};
 use crate::ports::github::live::{
     self as live_github, AppConfig, LiveGitHub, TokenCache, TokenSource,
 };
@@ -317,8 +317,30 @@ pub enum Command {
         #[arg(long)]
         by: Option<String>,
     },
-    /// Let yardd launch passes again.
-    Resume,
+    /// Let yardd launch passes again. A pause the owner set is the owner's
+    /// to lift; a role's resume of it is refused. A red main's hold is not
+    /// a pause: it ends when main is green.
+    Resume {
+        /// Why, when the pause is another name's: required then, and sent
+        /// to that name when it is a role.
+        #[arg(long)]
+        why: Option<String>,
+    },
+    /// Set a host's lane and build caps while yardd runs. A cap never takes
+    /// effect above the host's ceiling: its worker's `capacity`, or for a
+    /// host in this process its `[hosts.<name>]` lanes and builds. Prints the
+    /// effective caps beside the asked ones when they differ.
+    Caps {
+        /// The configured host.
+        #[arg(long)]
+        host: String,
+        /// Lanes at once. Default: the host's cap now.
+        #[arg(long)]
+        lanes: Option<u32>,
+        /// Builds at once. Default: the host's cap now.
+        #[arg(long)]
+        builds: Option<u32>,
+    },
     /// Print yardd's state: paused, red mains, running passes, build slots.
     /// With `--role`, set that role's status for the console instead.
     Status {
@@ -428,7 +450,9 @@ pub enum DecisionCommand {
 #[serde(rename_all = "snake_case")]
 pub enum JobCommand {
     /// Stop every job of the ticket that has not ended. Its pass then parks
-    /// the ticket with `job_failed`; `yard unpark` lets it run again.
+    /// the ticket `stopped` for flywheel, who gets a `report` with the
+    /// reason; `yard unpark` lets it run again. `job cancel` is the same.
+    #[command(visible_alias = "cancel")]
     Stop {
         #[arg(value_parser = parse_ticket)]
         ticket: TicketId,
@@ -436,6 +460,9 @@ pub enum JobCommand {
         /// Default: the caller.
         #[arg(long)]
         by: Option<String>,
+        /// Why: recorded on `job.stopped` and sent to flywheel.
+        #[arg(long)]
+        why: String,
     },
 }
 
@@ -1111,7 +1138,8 @@ pub fn execute_store_guarded(
         Command::Run { .. } => Err(CliError::NeedsService("run")),
         Command::Adopt { .. } => Err(CliError::NeedsService("adopt")),
         Command::Pause { .. } => Err(CliError::NeedsService("pause")),
-        Command::Resume => Err(CliError::NeedsService("resume")),
+        Command::Resume { .. } => Err(CliError::NeedsService("resume")),
+        Command::Caps { .. } => Err(CliError::NeedsService("caps")),
         Command::Status {
             role: Some(role),
             doing,
@@ -1594,13 +1622,26 @@ pub fn by_of(command: &mut Command) -> Option<&mut Option<String>> {
 /// jobs unfinished in the record. A job that ended before its stop began
 /// gets no event: the output names it and the command fails. One that ended
 /// after the stop began is taken as ended by it, and is recorded.
+///
+/// `why` is required. `state` is what the worktree held, read before any
+/// stop: each `job.stopped` records it with `why`. Once a stop is recorded
+/// the park's taker (`stopped`, flywheel by default) gets a `report` from
+/// `by` with the reason, unless `by` is the taker.
 pub fn stop_jobs(
     store: &Store,
     ticket: TicketId,
     by: &Option<String>,
+    why: &str,
+    state: Option<WorktreeState>,
     stop: &dyn Fn(&str) -> Result<(), ConductorError>,
 ) -> Result<Output, CliError> {
     let by = named(by)?;
+    let why = why.trim();
+    if why.is_empty() {
+        return Err(CliError::Usage(
+            "give --why: why the job is stopped".to_string(),
+        ));
+    }
     let jobs = store.unfinished_jobs(ticket)?;
     if jobs.is_empty() {
         return Err(CliError::Service(format!("{ticket} has no job running")));
@@ -1619,6 +1660,12 @@ pub fn stop_jobs(
             let event = Event::JobStopped {
                 job: job.id,
                 by: by.to_string(),
+                why: Some(why.to_string()),
+                head: state.as_ref().map(|state| state.head.clone()),
+                uncommitted: state
+                    .as_ref()
+                    .map(|state| state.uncommitted.clone())
+                    .unwrap_or_default(),
             };
             Ok(event.to_row()?)
         })?;
@@ -1645,6 +1692,21 @@ pub fn stop_jobs(
             ));
             ended = true;
         }
+    }
+    let taker = store.park_taker(ticket, "stopped")?;
+    if !stopped.is_empty() && taker != by {
+        let jobs: Vec<String> = stopped.iter().map(|job| job.id.to_string()).collect();
+        store.new_post(&NewPost {
+            sender: by.to_string(),
+            addressee: Some(taker),
+            kind: PostKind::Report,
+            ticket: Some(ticket),
+            reply_to: None,
+            body: format!(
+                "{by} stopped {ticket}'s job {}: {why}. It parks `stopped` for you.",
+                jobs.join(", ")
+            ),
+        })?;
     }
     if let Some(error) = failed {
         if lines.is_empty() {
@@ -2107,6 +2169,15 @@ fn show(store: &Store, id: TicketId) -> Result<Output, CliError> {
         .map(Event::from_row)
         .collect::<Result<Vec<_>, _>>()?;
     let effective = conductor::Facts::fold(&events).tier(ticket.tier);
+    // Where a close saved the unmerged work, until yardd deletes the ref.
+    let mut saved = None;
+    for event in &events {
+        match event {
+            Event::CloseSaved { reference, commit } => saved = Some((reference, commit)),
+            Event::CloseSavedDeleted { .. } => saved = None,
+            _ => {}
+        }
+    }
     text += &format!("\ntier: {effective}");
     if effective != ticket.tier {
         text += &format!(" (set {}, raised by the conductor)", ticket.tier);
@@ -2125,10 +2196,17 @@ fn show(store: &Store, id: TicketId) -> Result<Output, CliError> {
     if spent.jobs > 0 {
         text += &format!("\nspent: {}", spent.line());
     }
+    if let Some((reference, commit)) = saved {
+        text += &format!("\nsaved work: {reference} at {commit}");
+    }
     if !ticket.body.is_empty() {
         text += &format!("\n\n{}", ticket.body);
     }
     let mut value = serde_json::to_value(ticket)?;
+    value["saved_work"] = match saved {
+        Some((reference, commit)) => json!({ "ref": reference, "commit": commit }),
+        None => Value::Null,
+    };
     value["effective_tier"] = json!(effective);
     value["blocked_by"] = json!(blockers);
     value["spent"] = json!(spent);
@@ -3317,6 +3395,39 @@ mod tests {
         assert_eq!(shown.value["effective_tier"], "deep");
         assert!(shown.text.contains("\ntier: deep"), "{}", shown.text);
         assert!(parse_tier("huge").is_err());
+    }
+
+    #[test]
+    fn show_prints_the_ref_a_close_saved_until_it_is_deleted() {
+        use crate::types::CommitSha;
+        let world = World::new("saved-ref");
+        world.new_ticket("Typo", &["--by", "surveyor"]);
+        let append = |event: Event| {
+            let (name, payload) = event.to_row().unwrap();
+            world
+                .store
+                .append_event(TicketId(1), &name, &payload)
+                .unwrap();
+        };
+        append(Event::CloseSaved {
+            reference: "refs/yard/closed/t-1".to_string(),
+            commit: CommitSha("abc123".to_string()),
+        });
+        let shown = world.yard(&["ticket", "show", "t-1"]).unwrap();
+        assert!(
+            shown
+                .text
+                .contains("\nsaved work: refs/yard/closed/t-1 at abc123"),
+            "{}",
+            shown.text
+        );
+        assert_eq!(shown.value["saved_work"]["ref"], "refs/yard/closed/t-1");
+        append(Event::CloseSavedDeleted {
+            reference: "refs/yard/closed/t-1".to_string(),
+        });
+        let shown = world.yard(&["ticket", "show", "t-1"]).unwrap();
+        assert!(!shown.text.contains("saved work"), "{}", shown.text);
+        assert_eq!(shown.value["saved_work"], Value::Null);
     }
 
     #[test]

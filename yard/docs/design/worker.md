@@ -115,7 +115,7 @@ A ticket's host is recorded before anything touches its disk: the Claim step app
 
 ## 6. Lane cap and build slots per host
 
-Both caps already exist per host: `[hosts.<name>] lanes` and `builds` in the config, and the `slots` table that flywheel sets. What changes is that the dispatcher reads them for every host instead of only `[service] host`.
+Both caps already exist per host: `[hosts.<name>] lanes` and `builds` in the config, and the `slots` table that a role sets with `yard caps`, never above the worker's `capacity`. What changes is that the dispatcher reads them for every host instead of only `[service] host`.
 
 - Effective cap for a host = the lower of flywheel's cap (`slots`, else config) and the worker's `capacity`. The host's ceiling lets whoever runs it lower the load without touching `yardd`.
 - A connected worker that has not yet sent its first `capacity` has zero lanes and zero builds: nothing starts or builds on the configured limits, which its ceiling may be below. Until yardd has read that `capacity`, a launch on the connection fails as on a down host and the pass waits, so a build slot taken on the caps of a moment before (the host down, or an earlier connection) starts nothing over the new ceiling.

@@ -153,6 +153,15 @@ pub enum GitCall {
     DeleteBranch {
         repo: String,
     },
+    State {
+        repo: String,
+    },
+    SaveClosed {
+        repo: String,
+    },
+    DeleteClosed {
+        repo: String,
+    },
 }
 
 impl GitCall {
@@ -177,15 +186,21 @@ impl GitCall {
             | GitCall::IsAncestor { worktree, .. } => Some(worktree),
             GitCall::Worktree { .. }
             | GitCall::RemoveWorktree { .. }
-            | GitCall::DeleteBranch { .. } => None,
+            | GitCall::DeleteBranch { .. }
+            | GitCall::State { .. }
+            | GitCall::SaveClosed { .. }
+            | GitCall::DeleteClosed { .. } => None,
         }
     }
 
-    /// Whether the call is one of the two a closed ticket still takes.
+    /// Whether the call is one of those a closed ticket still takes: the
+    /// removals, and deleting its saved ref 30 days on.
     pub fn cleanup(&self) -> bool {
         matches!(
             self,
-            GitCall::RemoveWorktree { .. } | GitCall::DeleteBranch { .. }
+            GitCall::RemoveWorktree { .. }
+                | GitCall::DeleteBranch { .. }
+                | GitCall::DeleteClosed { .. }
         )
     }
 }

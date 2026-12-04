@@ -368,20 +368,94 @@ impl Server {
                 drop(state);
                 self.status()
             }
-            Command::Resume => {
+            Command::Resume { why } => {
+                let name = caller.actor.name();
+                let role = matches!(&caller.actor, actor::Actor::Identity(identity)
+                    if actor::role_of(identity).is_some());
+                let why = why.as_deref().map(str::trim).filter(|why| !why.is_empty());
+                // The check and the change under one lock, as for a pause.
                 let mut state = self.shared.lock();
+                if state.paused {
+                    let paused_by = state.paused_by.clone().unwrap_or_default();
+                    let line = resume_line(&name, &paused_by, role, why)?;
+                    let store = Store::open_configured(&self.config, self.clock.clone())?;
+                    store.action_post(&name, None, &line)?;
+                    if paused_by != name && self.config.role_names().contains(&paused_by.as_str()) {
+                        store.new_post(&crate::store::NewPost {
+                            sender: name.clone(),
+                            addressee: Some(paused_by.clone()),
+                            kind: crate::store::PostKind::Report,
+                            ticket: None,
+                            reply_to: None,
+                            body: format!(
+                                "{name} resumed the launching you paused: {}",
+                                why.unwrap_or_default()
+                            ),
+                        })?;
+                    }
+                }
                 state.paused = false;
                 state.pause_reason = None;
                 state.paused_by = None;
                 drop(state);
                 self.status()
             }
+            Command::Caps {
+                host: on,
+                lanes,
+                builds,
+            } => {
+                let Some(configured) = self.config.hosts.get(on) else {
+                    return Err(CliError::Service(format!(
+                        "host {on} is not in yardd's [hosts]"
+                    )));
+                };
+                let store = Store::open_configured(&self.config, self.clock.clone())?;
+                let set = store.caps(on)?.unwrap_or(crate::store::Caps {
+                    lanes: configured.lanes,
+                    builds: configured.builds,
+                });
+                let asked = crate::store::Caps {
+                    lanes: lanes.unwrap_or(set.lanes),
+                    builds: builds.unwrap_or(set.builds),
+                };
+                store.set_caps(on, asked)?;
+                let effective = dispatcher::apply_caps(&store, &self.config, &self.shared, on)?;
+                let mut text = format!("{on}: lanes {}, builds {}", asked.lanes, asked.builds);
+                if effective != asked {
+                    text.push_str(&format!(
+                        "; in effect lanes {}, builds {}: the host's ceiling",
+                        effective.lanes, effective.builds
+                    ));
+                }
+                let value = json!({
+                    "host": on,
+                    "asked": { "lanes": asked.lanes, "builds": asked.builds },
+                    "effective": { "lanes": effective.lanes, "builds": effective.builds },
+                });
+                Ok(Output {
+                    value,
+                    text,
+                    code: 0,
+                    raw: false,
+                })
+            }
             Command::Status { role: None, .. } => self.status(),
             Command::Job {
-                command: JobCommand::Stop { ticket, by },
+                command: JobCommand::Stop { ticket, by, why },
             } => {
                 let store = Store::open_configured(&self.config, self.clock.clone())?;
-                stop_jobs(&store, *ticket, by, &|key| {
+                // What the worktree held, read before anything is stopped. A
+                // worktree that cannot be read is no reason to leave a job
+                // running: the stop goes on and records none.
+                let state = match self.lanes.worktree_state(*ticket) {
+                    Ok(state) => state,
+                    Err(error) => {
+                        eprintln!("yardd: job stop: reading {ticket}'s worktree: {error}");
+                        None
+                    }
+                };
+                stop_jobs(&store, *ticket, by, why, state, &|key| {
                     self.lanes.stop_job(*ticket, key)
                 })
             }
@@ -704,7 +778,8 @@ fn names_a_path(command: &Command) -> Option<&'static str> {
         | Command::Adopt { .. }
         | Command::Park { .. }
         | Command::Pause { .. }
-        | Command::Resume
+        | Command::Resume { .. }
+        | Command::Caps { .. }
         | Command::Status { .. }
         | Command::Read { .. }
         | Command::Close { .. }
@@ -718,6 +793,28 @@ fn names_a_path(command: &Command) -> Option<&'static str> {
         | Command::Job { .. }
         | Command::GhToken { .. }
         | Command::Credential { .. } => None,
+    }
+}
+
+/// The line a resume posts, or why it is refused: a role may not lift the
+/// owner's pause, and lifting another name's pause needs a reason.
+fn resume_line(
+    name: &str,
+    paused_by: &str,
+    role: bool,
+    why: Option<&str>,
+) -> Result<String, CliError> {
+    if role && paused_by == "owner" {
+        return Err(CliError::Service(
+            "the owner paused launching: a role does not lift it; ask the owner".to_string(),
+        ));
+    }
+    match why {
+        Some(why) => Ok(format!("Resumed launching: {why}")),
+        None if paused_by.is_empty() || paused_by == name => Ok("Resumed launching".to_string()),
+        None => Err(CliError::Usage(format!(
+            "{paused_by} paused launching: give --why, which is sent to them"
+        ))),
     }
 }
 

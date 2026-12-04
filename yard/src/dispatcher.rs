@@ -64,6 +64,9 @@ pub const MIN_MERGED: usize = 3;
 /// an error.
 pub const MAX_ERRORS: u32 = 3;
 
+/// How long the ref a close saved unmerged work to is kept: 30 days.
+pub const SAVED_WORK_KEPT: Duration = Duration::from_secs(30 * 24 * 60 * 60);
+
 pub struct Dispatcher {
     config: Config,
     store: Store,
@@ -138,10 +141,43 @@ impl Dispatcher {
             eprintln!("yardd: closing idle topics: {error}");
         }
         self.read_main();
+        self.delete_old_saves(now);
         self.stop_again();
         let launched = self.launch();
         backup?;
         Ok(launched?)
+    }
+
+    /// Delete the refs closes saved unmerged work to, 30 days after each
+    /// close, and record each deletion. One that fails is tried next tick.
+    fn delete_old_saves(&self, now: Timestamp) {
+        let before = Timestamp(now.0.saturating_sub(SAVED_WORK_KEPT.as_millis() as i64));
+        let tickets = match self.store.closed_saves_before(before) {
+            Ok(tickets) => tickets,
+            Err(error) => {
+                eprintln!("yardd: reading saved work to delete: {error}");
+                return;
+            }
+        };
+        for ticket in tickets {
+            let deleted = self
+                .lanes
+                .delete_closed(ticket)
+                .map_err(|e| e.to_string())
+                .and_then(|()| {
+                    let event = Event::CloseSavedDeleted {
+                        reference: crate::ports::git::closed_ref(ticket),
+                    };
+                    let (name, payload) = event.to_row().map_err(|e| e.to_string())?;
+                    self.store
+                        .append_event(ticket, &name, &payload)
+                        .map(|_| ())
+                        .map_err(|e| e.to_string())
+                });
+            if let Err(error) = deleted {
+                eprintln!("yardd: deleting {ticket}'s saved work: {error}");
+            }
+        }
     }
 
     /// Mark each repo whose main is red, and record each change between red
@@ -436,7 +472,8 @@ impl Dispatcher {
 }
 
 /// The caps of `host`: the store's, else the config's, each lowered to
-/// the host's own ceiling from its worker's `capacity`. A connected worker
+/// the host's own ceiling: its worker's `capacity`, or for a host that runs
+/// inside yardd its configured `lanes` and `builds`. A connected worker
 /// that has not sent its first `capacity` has no caps: zero lanes and builds.
 pub fn caps(
     store: &Store,
@@ -452,6 +489,12 @@ pub fn caps(
         lanes: 0,
         builds: 0,
     });
+    // An in-process host's ceiling is its config: a raised cap never runs
+    // more lanes or builds inside yardd than `[hosts.<name>]` allows.
+    if let Some(configured) = configured.filter(|_| !config.remote(host)) {
+        caps.lanes = caps.lanes.min(configured.lanes);
+        caps.builds = caps.builds.min(configured.builds);
+    }
     if let Some(connection) = shared.workers.get(host) {
         match connection.capacity() {
             Some(capacity) => {

@@ -109,6 +109,10 @@ pub struct Facts {
     pub merge_commit: Option<CommitSha>,
     /// Why the ticket is to close with no merge, when someone asked.
     pub close_reason: Option<String>,
+    /// Who asked last for the close with no merge.
+    pub closed_by: Option<String>,
+    /// The close saved the worktree's work under its ref.
+    pub close_saved: bool,
     pub noted: bool,
     pub issue_closed: bool,
     pub worktree_removed: bool,
@@ -491,9 +495,12 @@ impl Facts {
                     facts.merged = true;
                     facts.merge_commit = Some(commit.clone());
                 }
-                Event::CloseRequested { reason, .. } => {
+                Event::CloseRequested { reason, by } => {
                     facts.close_reason.get_or_insert_with(|| reason.clone());
+                    facts.closed_by = Some(by.clone());
                 }
+                Event::CloseSaved { .. } => facts.close_saved = true,
+                Event::CloseSavedDeleted { .. } => {}
                 Event::ResolutionNoted { .. } => facts.noted = true,
                 Event::IssueClosed { .. } => facts.issue_closed = true,
                 Event::WorktreeRemoved { .. } => facts.worktree_removed = true,
@@ -505,7 +512,7 @@ impl Facts {
                     kind, commit, rule, ..
                 } => facts.retried.push((*kind, commit.clone(), rule.clone())),
                 Event::JobModelPicked { .. } => {}
-                Event::JobStopped { job, by } => {
+                Event::JobStopped { job, by, .. } => {
                     facts.stopped.push((*job, by.clone()));
                     facts.stop_pending = Some(by.clone());
                 }
@@ -620,7 +627,7 @@ pub fn place(kind: TicketKind, facts: &Facts, pr: Option<&PrRead>) -> Derived {
     } else if let Some(by) = &facts.stop_pending {
         park(
             next_step(kind, facts),
-            ParkReason::JobFailed,
+            ParkReason::Stopped,
             format!("a job was stopped by {by}"),
         )
     } else if let Some(PrRead::Moved { seen, pushed }) = pr {
@@ -2347,12 +2354,15 @@ mod tests {
         events.push(Event::JobStopped {
             job: JobId(7),
             by: "admin".to_string(),
+            why: None,
+            head: None,
+            uncommitted: Vec::new(),
         });
         events.push(Event::Pushed { commit: sha("c1") });
         let Position::Park(report) = at(&events, None) else {
             panic!("expected a park");
         };
-        assert_eq!(report.reason, ParkReason::JobFailed);
+        assert_eq!(report.reason, ParkReason::Stopped);
         assert_eq!(report.seen, "a job was stopped by admin");
 
         let mut parked = events.clone();

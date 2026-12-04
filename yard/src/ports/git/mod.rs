@@ -59,6 +59,20 @@ pub struct Resolution {
     pub subjects: Vec<(String, Vec<String>)>,
 }
 
+/// What a ticket's worktree holds now, read before a job is stopped.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorktreeState {
+    pub head: CommitSha,
+    /// The paths of its changed, new and deleted files, untracked ones
+    /// included and ignored ones left out.
+    pub uncommitted: Vec<String>,
+}
+
+/// The ref a closed ticket's work is kept under on the remote.
+pub fn closed_ref(ticket: TicketId) -> String {
+    format!("refs/yard/closed/{ticket}")
+}
+
 impl Resolution {
     /// The files the resolution names: conflicted, then differing, each once.
     pub fn files(&self) -> Vec<String> {
@@ -181,4 +195,19 @@ pub trait Git {
     /// repo and ticket, like [`Git::remove_worktree`]. A branch already gone
     /// from the remote is removed with success. The local branch is kept.
     fn delete_branch(&self, repo: &str, ticket: TicketId) -> Result<String, PortError>;
+
+    /// The ticket's worktree's head and uncommitted paths, found by repo and
+    /// ticket. `None` when it has no worktree. Makes nothing.
+    fn state(&self, repo: &str, ticket: TicketId) -> Result<Option<WorktreeState>, PortError>;
+
+    /// Save the ticket's worktree as it stands, uncommitted and untracked
+    /// files included and ignored ones left out, as one commit on top of
+    /// its head made through a temporary index, and push that commit to
+    /// [`closed_ref`] on the remote. The branch, the index and the files do
+    /// not move. `None` when the ticket has no worktree: nothing to save.
+    fn save_closed(&self, repo: &str, ticket: TicketId) -> Result<Option<CommitSha>, PortError>;
+
+    /// Delete [`closed_ref`] from the remote. A ref already gone is deleted
+    /// with success.
+    fn delete_closed(&self, repo: &str, ticket: TicketId) -> Result<(), PortError>;
 }

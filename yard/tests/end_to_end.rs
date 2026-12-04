@@ -1751,7 +1751,13 @@ fn a_ticket_closed_without_a_pr_gets_the_note_and_its_worktree_is_removed() {
         [(ISSUE, IssueClose::NotPlanned)]
     );
     assert_eq!(world.git.removed(), [world.worktree(ticket)]);
-    assert_eq!(after_merge(&world, ticket)[2..], ALL_SUB_STEPS);
+    // The worktree is saved to its ref before anything is removed.
+    assert_eq!(after_merge(&world, ticket)[2], "close.saved");
+    assert_eq!(after_merge(&world, ticket)[3..], ALL_SUB_STEPS);
+    assert_eq!(
+        world.git.closed(ticket),
+        Some(CommitSha("saved-t-1".to_string()))
+    );
     assert_eq!(
         world.store.ticket(ticket).unwrap().state,
         TicketState::Closed
@@ -1989,6 +1995,90 @@ fn the_resolution_lists_only_the_owner_answer_that_holds() {
     assert!(!note.contains("Refuse it"), "{note}");
 }
 
+/// Identities ticket 17: a close of an unmerged ticket stops its job and
+/// saves its worktree first. A save that fails removes nothing: the ticket
+/// stays open and parks `job_failed` for the closer, and an unpark tries
+/// the save again.
+#[test]
+fn a_close_whose_save_fails_parks_for_the_closer_and_an_unpark_runs_it() {
+    let world = World::new();
+    let ticket = world.published(false);
+    let worktree = world.worktree(ticket);
+    world.append(
+        ticket,
+        &Event::Claimed {
+            holder: "lane-a".to_string(),
+            worktree: worktree.clone(),
+        },
+    );
+    let run = world.store.start_run(ticket, "test-host").unwrap();
+    let job = world.store.new_job(run, ticket, JobKind::Build).unwrap();
+    world.git.set_uncommitted(&["src/new.rs"]);
+    world.append(
+        ticket,
+        &Event::CloseRequested {
+            reason: "split into t-4.".to_string(),
+            by: "coordinator".to_string(),
+        },
+    );
+    world.git.fail_next_save();
+
+    let report = world.run(ticket);
+
+    assert!(matches!(report.outcome, Outcome::Park(_)), "{report:?}");
+    let events = world.store.events(ticket).unwrap();
+    let last = events.last().unwrap();
+    assert_eq!(last.name, "parked");
+    assert_eq!(last.payload["reason"], "job_failed");
+    assert_eq!(last.payload["for"], "coordinator");
+    let seen = last.payload["seen"].as_str().unwrap();
+    assert!(seen.contains("refs/yard/closed/t-1"), "{seen}");
+    assert!(seen.contains("refused by the fake remote"), "{seen}");
+    // The job is stopped, with what the worktree held and why.
+    assert!(world.store.unfinished_jobs(ticket).unwrap().is_empty());
+    let stopped = events
+        .iter()
+        .find(|event| event.name == "job.stopped")
+        .unwrap();
+    assert_eq!(stopped.payload["job"], job.id.0);
+    assert_eq!(stopped.payload["by"], "coordinator");
+    assert_eq!(stopped.payload["why"], "ticket closed");
+    assert_eq!(
+        stopped.payload["uncommitted"],
+        serde_json::json!(["src/new.rs"])
+    );
+    // Nothing is removed or closed: the worktree, the branch and the issue.
+    assert!(world.git.removed().is_empty());
+    assert!(world.git.deleted_branches().is_empty());
+    assert!(world.git.has_worktree(ticket));
+    assert!(world.github.closed_issues().is_empty());
+    assert_ne!(
+        world.store.ticket(ticket).unwrap().state,
+        TicketState::Closed
+    );
+    // A parked close is not relaunched as a close request.
+    assert!(world.store.close_requested().unwrap().is_empty());
+
+    world.append(
+        ticket,
+        &Event::Unparked {
+            by: "flywheel".to_string(),
+            ruling: None,
+        },
+    );
+    assert_eq!(world.run(ticket), done());
+
+    assert_eq!(
+        world.git.closed(ticket),
+        Some(CommitSha("saved-t-1".to_string()))
+    );
+    assert_eq!(world.git.removed(), [worktree]);
+    assert_eq!(
+        world.store.ticket(ticket).unwrap().state,
+        TicketState::Closed
+    );
+}
+
 #[test]
 fn a_close_request_closes_the_open_pr_with_its_reason_then_deletes_the_branch() {
     let world = World::new();
@@ -2004,7 +2094,7 @@ fn a_close_request_closes_the_open_pr_with_its_reason_then_deletes_the_branch() 
     let pr = world.github.fetch_pr(REPO, PrNumber(1)).unwrap();
     assert_eq!(pr.state, PrState::Closed);
     assert_eq!(world.git.deleted_branches(), ["yard/t-1"]);
-    let mut want = vec!["after_merge.pr_closed"];
+    let mut want = vec!["close.saved", "after_merge.pr_closed"];
     want.extend(ALL_SUB_STEPS);
     // After claim, push, the PR and the close request.
     assert_eq!(after_merge(&world, ticket)[4..], want);

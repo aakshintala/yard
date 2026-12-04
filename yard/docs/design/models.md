@@ -121,7 +121,7 @@ A job that fails for any other reason parks `job_failed`, as today. Quota moves 
 | Item | Rule |
 |---|---|
 | The command | `yard unpark <ticket> --model <model>[:<effort>]`, on a `job_failed`, `finding_stuck`, `round_limit` or `no_progress` park |
-| Who | A role that holds the `models` grant (identities.md, `may`). The default config gives it to the roles that run tickets: flywheel, and switchyard, which runs the tickets that maintain the tools |
+| Who | Any role (identities.md section 1: every role holds every role command) |
 | What it may name | An entry on the list of the step the ticket parked at, by model and, when the list holds the model at more than one effort, by effort too. Raising the effort on the same model is the common move. Where the step is written by tier, an entry of any of its tiers may be named, which is how a role moves one ticket up from the medium model to the large one. A model or effort on none of the step's lists is refused, naming the list, so what can run is still what config says |
 | What still applies | The family rules and the quota rules of this section. A named entry that fails them is refused, saying which rule |
 | How long it lasts | For that step on that ticket until it merges or closes: later fix jobs do not drift back. A later `--model` replaces it |
@@ -179,7 +179,6 @@ Checked: the lane hosts each serve a quota feed locally and log in to the same s
 |---|---|
 | contracts.md Config | `[models]` entries are lists; `provider`, `quota_key`; `[quota]` `feed`, `refresh_secs`, `max_age_minutes`, `backoff_minutes`, `limit_patterns`; `[quota.providers.<name>] min_left`, `limit_patterns` |
 | contracts.md Events | New `job.model_picked` (`job`, `model`, `provider`, `skipped[]` of `model` and `why`); `job.retried` `rule` gains `quota`; `unparked` gains `model`; `spend.stopped` gains `estimated_jobs` and `jobs_at_zero` |
-| identities.md, `may` | New grant `models` |
 | contracts.md Conductor | A job failed on a limit is started on the next entry; no entry is a wait, not a park |
 | parks.md section 1 | Wait condition `quota:<step>`, alert to flywheel |
 | spec.md 4.4 | "picks each job's model from the model ladder and quota headroom" becomes: from the step's list, by the rules of this document |
@@ -229,10 +228,10 @@ Done when:
 
 ### M5. A role moves a parked ticket to another model
 
-Depends on: M1; identities.md ticket for `may` grants.
+Depends on: M1; identities.md ticket 17.
 
 Done when:
-- [ ] `yard unpark <ticket> --model <model>` follows section 3's table: the `models` grant, an entry on any tier's list of the parked step, the family and quota rules, each refusal naming its rule and writing nothing.
+- [ ] `yard unpark <ticket> --model <model>` follows section 3's table: any role, an entry on any tier's list of the parked step, the family and quota rules, each refusal naming its rule and writing nothing.
 - [ ] The choice holds for that step on that ticket until merge or close, and `job.model_picked` carries `chosen_by`.
 - [ ] `GET /api/system` returns `model_moves`.
-- [ ] Tests: a role without the grant is refused; a model off the list is refused; with one model listed at two efforts, `--model <model>:<effort>` picks the second and the bare model name is refused as ambiguous; after `--model`, the next two fix jobs both run on it; a review is refused an entry of the build's family.
+- [ ] Tests: a lane is refused; a model off the list is refused; with one model listed at two efforts, `--model <model>:<effort>` picks the second and the bare model name is refused as ambiguous; after `--model`, the next two fix jobs both run on it; a review is refused an entry of the build's family.

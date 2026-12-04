@@ -81,7 +81,7 @@ Three reasons get more than a taker:
 |---|---|
 | `ci_missing` | Before parking, the conductor reads why no check exists on the head. A PR that conflicts with its base parks `merge_conflict`, as today. Otherwise `seen` is one of `no workflow run was created for <sha>` or `every changed path is ignored by the workflows`, so switchyard can pass the second to surveyor in one move |
 | `environment` | A job's result may say the host or a tool stopped it, with the evidence (the result block gains `blocked: {kind: "environment", text}`), and a verify may give a finding the cause `environment` (review-rounds.md). Either parks here with no fix round. A plain `yard unpark` after the repair runs the step again |
-| `denied` | A job's result may say a guard refused a command (`blocked: {kind: "denied", command, text}`). The taker fixes the guard, changes the brief, or rules that the job does not need the command. It does not run the command for the job, and it does not tell the job to try again another way: an action a guard refused is never passed to another session. A command only the owner may allow becomes a `question` to the owner from the taker. Jobs do not push; the conductor does (contracts.md), so a refused push is a brief that should not have asked for one |
+| `denied` | A job's result may say a guard refused a command (`blocked: {kind: "denied", command, text}`). The taker fixes the guard, changes the brief, or rules that the job does not need the command. It does not run the command for the job, and it does not tell the job to try again another way: an action a guard refused is never passed to another session. A command only the owner may allow becomes a `question` to the owner from the taker. Jobs do not push; the conductor does (contracts.md), so a refused push is a brief that should not have asked for one. Making a guard allow more is the owner's; making it refuse more is a role's. A refusal that is wrong is overridden by a ratified decision (identities.md ticket 18) |
 
 How a job says it. The briefs that end with a `STATUS:` line (`build.md`, `fix.md`, `merge.md`, `check-repair.md`, `diagnose.md`) gain, word for word:
 
@@ -146,7 +146,7 @@ Rules for every taker:
 
 | Rule | Detail |
 |---|---|
-| Unparking sets no order | `yard unpark` returns the ticket to the ready list. When it runs, and where, stays the dispatcher's and flywheel's (`yard caps`, priorities) |
+| Unparking sets no order | `yard unpark` returns the ticket to the ready list. When it runs, and where, stays the dispatcher's and the roles' (`yard caps`, priorities) |
 | The park is a lane's only way to ask | A job asks through its result (a question, `blocked`), which parks. A role answers on the park's topic or with the commands above, never by another channel, so the answer is in the record the next job's brief is built from |
 
 What a role does to a ticket that is not parked. A job is one run with one brief, so nothing reaches it mid-run; these act between jobs:
@@ -154,7 +154,7 @@ What a role does to a ticket that is not parked. A job is one run with one brief
 | Move | Command |
 |---|---|
 | Leave guidance for the next job | `yard note <ticket> --text <text> [--replaces <note>]`: a `ticket` decision post (roles.md section 2b), so it is in every later brief's Amendments. `--replaces` withdraws an earlier note that was wrong, and briefs then leave the withdrawn one out |
-| Stop a job that is going wrong | `yard job cancel <job>`, then a note; the ticket parks `job_failed` for the canceller's `yard unpark` |
+| Stop a job that is going wrong | `yard job cancel <ticket> --why <text>` (another name for `yard job stop`), then a note; the ticket parks `stopped` for flywheel, which gets a `report` with the reason unless flywheel stopped it |
 | Run it on another host | `yard ticket mark <ticket> host:<name>` (identities.md section 3), the command that already sets the mark. On a ticket not yet placed that is all it takes. A placed ticket runs only on the host its `placed` event names (worker.md section 5), so the mark then moves the placement, by the rules below |
 | Hold it for another ticket or PR | `yard ticket block <ticket> --on <ticket>`: a blocker edge, removed with `--remove`. A hold that is a guess is still an edge, with the reason in a note |
 

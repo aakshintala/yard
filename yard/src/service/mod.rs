@@ -260,6 +260,26 @@ pub trait Lanes: Send + Sync {
         }))
     }
 
+    /// The ticket's worktree's head and uncommitted paths on its host, read
+    /// before `yard job stop` stops its jobs. `None` when it has none, or
+    /// for lanes with no worktrees.
+    fn worktree_state(
+        &self,
+        ticket: TicketId,
+    ) -> Result<Option<crate::ports::git::WorktreeState>, ConductorError> {
+        let _ = ticket;
+        Ok(None)
+    }
+
+    /// Delete the ref a close saved the ticket's work to, through the git of
+    /// the ticket's host.
+    fn delete_closed(&self, ticket: TicketId) -> Result<(), ConductorError> {
+        Err(ConductorError::Port(PortError::Failed {
+            port: "git",
+            message: format!("this yardd has no git, so cannot delete {ticket}'s saved work"),
+        }))
+    }
+
     /// `yard adopt`: [`crate::conductor::adopt`] with this host's git and
     /// GitHub for the ticket's repo.
     fn adopt(
@@ -565,6 +585,25 @@ impl Lanes for LiveLanes {
         let host = ticket_host(&store, &self.config, ticket)?;
         let git = self.git(&host, live.git)?;
         crate::conductor::adopt(&store, &*git, &live.github, ticket, by, note)
+    }
+
+    fn worktree_state(
+        &self,
+        ticket: TicketId,
+    ) -> Result<Option<crate::ports::git::WorktreeState>, ConductorError> {
+        let store = Store::open_configured(&self.config, Arc::new(SystemClock))?;
+        let repo = store.ticket(ticket)?.repo;
+        let live = live_ports(&self.config, &self.yard, Some(&repo), &self.tokens)?;
+        let host = ticket_host(&store, &self.config, ticket)?;
+        Ok(self.git(&host, live.git)?.state(&repo, ticket)?)
+    }
+
+    fn delete_closed(&self, ticket: TicketId) -> Result<(), ConductorError> {
+        let store = Store::open_configured(&self.config, Arc::new(SystemClock))?;
+        let repo = store.ticket(ticket)?.repo;
+        let live = live_ports(&self.config, &self.yard, Some(&repo), &self.tokens)?;
+        let host = ticket_host(&store, &self.config, ticket)?;
+        Ok(self.git(&host, live.git)?.delete_closed(&repo, ticket)?)
     }
 
     fn stop_job(&self, ticket: TicketId, key: &str) -> Result<(), ConductorError> {

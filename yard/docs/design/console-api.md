@@ -299,6 +299,8 @@ Every topic write is a post from `owner`, made under the board's rules (contract
 | `POST /api/tickets/{id}/park-move` with `why` blank or missing | | 400. Nothing is written |
 | `POST /api/tickets/{id}/park-move` with `to` naming no configured role | | 404. Nothing is written |
 
+The restart-role, restart-workers and stop-lane presses have CLI forms, which admin and any role may run (identities.md section 1); only the presses need the passkey.
+
 Status codes for the topic writes:
 
 | Status | When |
@@ -559,8 +561,8 @@ Table `works`: `id`, `slug` (`[a-z][a-z0-9-]*`, unique), `name`, `kind` (`work` 
 | Command | Effect | Who |
 |---|---|---|
 | `yard work open --name <text> --slug <slug> --scope <one line>` | Adds a piece of work. `scope` says in one line what belongs in it | Any role, for a ticket list it files; the owner |
-| `yard work open --stream --keeper <role> ...` | Adds a stream | The triage role and the owner |
-| `yard topic place <topic> --work <slug>`, or `--general` | Sets the root's `work`, and writes an `event` in the topic | The triage role and the owner |
+| `yard work open --stream --keeper <role> ...` | Adds a stream | Any role and the owner; the triage role is asked first |
+| `yard topic place <topic> --work <slug>`, or `--general` | Sets the root's `work`, and writes an `event` in the topic | Any role and the owner; the triage role is asked first |
 | `yard post ... --work <slug>` on a root | Opens the topic already placed | Anyone who may post the root |
 
 The triage role is `[console] triage`, default `surveyor`.
@@ -745,7 +747,7 @@ Depends on 12. Done when:
 
 Depends on 12. Done when:
 - [ ] `works`, the root's `work`, the four commands, and the `event` on placement.
-- [ ] Any role opens a piece of work; only the triage role and the owner open a stream and place (a stream's keeper excepted, below); `--work` on a root needs an existing row, current or finished; a thread started in a finished one makes it current.
+- [ ] Any role opens a piece of work, opens a stream and places (identities.md ticket 17; the triage role, or a stream's keeper, is asked first); `--work` on a root needs an existing row, current or finished; a thread started in a finished one makes it current.
 - [ ] A piece of work with no open thread and over 7 days old is listed as finished; a thread started or placed in it makes it current.
 - [ ] `--key`: a second open thread with a stream's key is refused, naming the first; a stream's keeper may place a thread out of it and no other.
 - [ ] `yard read --open-topics` gains `--work <slug>`.

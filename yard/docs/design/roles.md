@@ -437,7 +437,7 @@ Commands:
 | `yard activation list [--role <r>] [--days <n>]` | Rows, newest first |
 | `yard activation show <id>` | One row and its log path |
 | `yard activation brief --role <r> --subject <kind>:<id>` | Prints the brief it would send, starting nothing and recording nothing |
-| `yard activation start --role <r> --subject <kind>:<id>` | Starts one by hand (admin or owner) |
+| `yard activation start --role <r> --subject <kind>:<id>` | Starts one by hand (the owner, admin or any role) |
 | `yard activation stop <id>` | Cancels its job; end reason `timeout` |
 | `yard activation cost [--role <r>] [--days <n>]` | The per-day table of section 6 |
 
@@ -552,7 +552,7 @@ Recorded per activation, from the job record: `tokens_in` (input not from the ca
 
 UNVERIFIED: that `delegate`'s job record carries cache read and write counts. If it does not, ticket R6 needs a `delegate` change first; until then those columns are NULL.
 
-A long session's usage, for the comparison of section 9, is kept in table `session_days` (`role`, `day`, `tokens_in`, `cache_read`, `cache_write`, `tokens_out`, `wall_ms`, `turns`, `recorded_by`, `recorded_at`), one row per role and day. It is measured from the session's transcript as in Evidence and recorded by admin with `yard session record --role <r> --day <YYYY-MM-DD> --in <n> --cache-read <n> --cache-write <n> --out <n> --wall-ms <n> --turns <n>`. Recording a day again replaces its row. It needs no activation, so it lands with R2 and the baseline week can be recorded before activations exist.
+A long session's usage, for the comparison of section 9, is kept in table `session_days` (`role`, `day`, `tokens_in`, `cache_read`, `cache_write`, `tokens_out`, `wall_ms`, `turns`, `recorded_by`, `recorded_at`), one row per role and day. It is measured from the session's transcript as in Evidence and recorded by admin or any role with `yard session record --role <r> --day <YYYY-MM-DD> --in <n> --cache-read <n> --cache-write <n> --out <n> --wall-ms <n> --turns <n>`. Recording a day again replaces its row. It needs no activation, so it lands with R2 and the baseline week can be recorded before activations exist.
 
 `GET /api/roles/{name}/activations?days=<n>` (default 7):
 

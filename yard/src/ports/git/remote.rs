@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use serde::de::DeserializeOwned;
 
-use super::{Git, MergeMain, MergeTree, Resolution, Worktree};
+use super::{Git, MergeMain, MergeTree, Resolution, Worktree, WorktreeState};
 use crate::ports::PortError;
 use crate::ports::job_runner::remote::Workers;
 use crate::types::{CommitSha, TicketId};
@@ -207,5 +207,20 @@ impl Git for RemoteGit {
     fn delete_branch(&self, repo: &str, ticket: TicketId) -> Result<String, PortError> {
         let repo = repo.to_string();
         self.call(ticket, GitCall::DeleteBranch { repo })
+    }
+
+    fn state(&self, repo: &str, ticket: TicketId) -> Result<Option<WorktreeState>, PortError> {
+        let repo = repo.to_string();
+        self.call(ticket, GitCall::State { repo })
+    }
+
+    fn save_closed(&self, repo: &str, ticket: TicketId) -> Result<Option<CommitSha>, PortError> {
+        let repo = repo.to_string();
+        self.call(ticket, GitCall::SaveClosed { repo })
+    }
+
+    fn delete_closed(&self, repo: &str, ticket: TicketId) -> Result<(), PortError> {
+        let repo = repo.to_string();
+        self.call(ticket, GitCall::DeleteClosed { repo })
     }
 }

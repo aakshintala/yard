@@ -225,9 +225,9 @@ worker_token_days = 30
 # Tokens its activations may spend in a day. An activating role without it
 # is warned about at load, and another role's tag of it is refused.
 # max_tokens_per_day = 2000000
-# Grants beyond the shared set (docs/design/identities.md, section 1):
-# close, tier, block, run, pause, settle, models, workflows, cancel, caps,
-# caps_lower, cache. Any other name fails the load. For surveyor, flywheel
-# and switchyard they add to the column's defaults; may_not takes one away.
-# may = ["settle"]
+# Every role holds every role command (docs/design/identities.md, section
+# 1). The one grant is workflows: a gh-token that may push workflow files.
+# Switchyard holds it by default; may gives it to another role and may_not
+# takes it from switchyard. Any other name fails the load.
+# may = ["workflows"]
 # may_not = []

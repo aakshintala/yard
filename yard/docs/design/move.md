@@ -69,7 +69,7 @@ Rejected: a field per label family (`area`, `category`, `wayfinder`). Each is on
 
 ## 3. The import
 
-`yard import github <owner>/<name> [--dry-run]`, admin only.
+`yard import github <owner>/<name> [--dry-run]`, admin or any role.
 
 | Rule | Detail |
 |---|---|

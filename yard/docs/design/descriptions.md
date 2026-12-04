@@ -137,7 +137,7 @@ Done when:
 
 Done when:
 
-- [ ] `yard ticket edit <id> --at <revision> [--title <text>] [--body-file <path>]` changes an open ticket's title or body, by its `filed_by` role or `admin` (and, for a ticket whose filer is `unknown`, the `unknown_filer` role), and appends an event holding the old text. A ticket has a `revision`, starting at 1 and raised by each edit; an edit naming an older revision is refused, so two editors cannot both win.
+- [ ] `yard ticket edit <id> --at <revision> [--title <text>] [--body-file <path>]` changes an open ticket's title or body, by any role or `admin` (identities.md ticket 17; the filer, or the `unknown_filer` role for a ticket filed by `unknown`, is the one asked first), and appends an event holding the old text. A ticket has a `revision`, starting at 1 and raised by each edit; an edit naming an older revision is refused, so two editors cannot both win.
 - [ ] Every job's start event records the ticket revision its brief was built from. When the conductor appends that event it reads the revision again, in the same transaction; if it differs from the one the brief was built from, the brief is built once more from the new text before the job runs. So an edit lands wholly before a job's brief or wholly after its start. A test edits a ticket between the two reads and finds the job's brief holds the new text.
 - [ ] Edit changes text only. Blockers, holds and marks keep their own commands, each of which already reruns the readiness test.
 - [ ] A ticket with a live claim is refused unless `--running` is given: the lane's brief was built from the old text.

@@ -230,7 +230,9 @@ impl Store {
     }
 
     /// Open tickets with a `close.requested` and no `after_merge.done`,
-    /// blocked or not: the dispatcher launches these to run the close.
+    /// blocked or not: the dispatcher launches these to run the close. A
+    /// close that parked after the last request (its work could not be
+    /// saved) waits for an unpark or another request.
     pub fn close_requested(&self) -> Result<Vec<TicketId>, StoreError> {
         let mut statement = self.conn.prepare(
             "SELECT id FROM tickets
@@ -239,10 +241,37 @@ impl Store {
                    WHERE ticket_id = tickets.id AND name = 'close.requested')
                AND NOT EXISTS (SELECT 1 FROM events
                    WHERE ticket_id = tickets.id AND name = 'after_merge.done')
+               AND NOT EXISTS (SELECT 1 FROM events p
+                   WHERE p.ticket_id = tickets.id AND p.name = 'parked'
+                     AND p.seq > (SELECT MAX(seq) FROM events
+                         WHERE ticket_id = tickets.id AND name = 'close.requested')
+                     AND NOT EXISTS (SELECT 1 FROM events u
+                         WHERE u.ticket_id = tickets.id AND u.name = 'unparked'
+                           AND u.seq > p.seq))
              ORDER BY id",
         )?;
         let ids = statement
             .query_map(params![text(&TicketState::Open)?], |row| {
+                Ok(TicketId(row.get(0)?))
+            })?
+            .collect::<Result<_, _>>()?;
+        Ok(ids)
+    }
+
+    /// Closed tickets whose work a close saved to a ref before `before`, and
+    /// whose ref is not deleted yet: yardd deletes these.
+    pub fn closed_saves_before(&self, before: Timestamp) -> Result<Vec<TicketId>, StoreError> {
+        let mut statement = self.conn.prepare(
+            "SELECT DISTINCT tickets.id FROM tickets
+             JOIN events s ON s.ticket_id = tickets.id AND s.name = 'close.saved'
+             WHERE tickets.state = ?1 AND s.at < ?2
+               AND NOT EXISTS (SELECT 1 FROM events d
+                   WHERE d.ticket_id = tickets.id AND d.name = 'close.saved_deleted'
+                     AND d.seq > s.seq)
+             ORDER BY tickets.id",
+        )?;
+        let ids = statement
+            .query_map(params![text(&TicketState::Closed)?, before.0], |row| {
                 Ok(TicketId(row.get(0)?))
             })?
             .collect::<Result<_, _>>()?;

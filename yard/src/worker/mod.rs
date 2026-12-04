@@ -841,6 +841,13 @@ impl Worker {
                 GitCall::DeleteBranch { repo } => {
                     json(serde_json::to_value(git.delete_branch(&repo, ticket)?))
                 }
+                GitCall::State { repo } => json(serde_json::to_value(git.state(&repo, ticket)?)),
+                GitCall::SaveClosed { repo } => {
+                    json(serde_json::to_value(git.save_closed(&repo, ticket)?))
+                }
+                GitCall::DeleteClosed { repo } => {
+                    json(serde_json::to_value(git.delete_closed(&repo, ticket)?))
+                }
             }
         })??;
         Ok(Answer::Value(value))

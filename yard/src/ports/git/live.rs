@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use super::{Git, MergeMain, MergeTree, Resolution, Worktree};
+use super::{Git, MergeMain, MergeTree, Resolution, Worktree, WorktreeState, closed_ref};
 use crate::ports::PortError;
 use crate::types::{CommitSha, TicketId};
 
@@ -170,6 +170,16 @@ impl LiveGit {
     }
 
     fn run<S: AsRef<OsStr>>(&self, dir: &Path, args: &[S]) -> Result<Output, PortError> {
+        self.run_with_index(dir, args, None)
+    }
+
+    /// [`LiveGit::run`], with `GIT_INDEX_FILE` set to `index` when given.
+    fn run_with_index<S: AsRef<OsStr>>(
+        &self,
+        dir: &Path,
+        args: &[S],
+        index: Option<&Path>,
+    ) -> Result<Output, PortError> {
         let shown = describe(args);
         // Output goes to unlinked temp files, not pipes: a hook's background
         // child can inherit them, but nothing here waits for it to let go.
@@ -189,6 +199,9 @@ impl LiveGit {
             if name.to_string_lossy().starts_with("GIT_") && name != "GIT_TERMINAL_PROMPT" {
                 command.env_remove(name);
             }
+        }
+        if let Some(index) = index {
+            command.env("GIT_INDEX_FILE", index);
         }
         let mut child = command
             .spawn()
@@ -302,6 +315,61 @@ impl LiveGit {
         let refspec = format!("{}:refs/heads/{}", commit.0, worktree.branch);
         self.git(&worktree.path, &["push", "--quiet", REMOTE, &refspec])?;
         Ok(())
+    }
+
+    /// The paths of the uncommitted files in the worktree at `dir`, untracked
+    /// ones included and ignored ones left out.
+    fn uncommitted(&self, dir: &Path) -> Result<Vec<String>, PortError> {
+        let args = ["status", "--porcelain=v1", "-z", "--untracked-files=all"];
+        let output = self.run(dir, &args)?;
+        if !output.success {
+            return Err(output.failure(&args));
+        }
+        // `XY path\0`, and a rename or copy adds its old path as the next entry.
+        let mut paths = Vec::new();
+        let mut entries = output.stdout.split('\0').filter(|entry| !entry.is_empty());
+        while let Some(entry) = entries.next() {
+            let (status, path) = entry.split_at(entry.len().min(3));
+            paths.push(path.to_string());
+            if status.starts_with('R') || status.starts_with('C') {
+                entries.next();
+            }
+        }
+        Ok(paths)
+    }
+
+    /// One commit on top of the head of the worktree at `dir` holding its
+    /// files as they stand, untracked ones included and ignored ones left
+    /// out, made through a temporary index so the worktree's own index, the
+    /// branch and the files do not move.
+    fn snapshot(&self, dir: &Path, message: &str) -> Result<CommitSha, PortError> {
+        let git_dir = PathBuf::from(self.git(dir, &["rev-parse", "--absolute-git-dir"])?);
+        let index = git_dir.join("yard-snapshot-index");
+        let own = git_dir.join("index");
+        let copied = match own.exists() {
+            true => fs::copy(&own, &index).map(drop),
+            false => fs::remove_file(&index).or_else(|error| match error.kind() {
+                std::io::ErrorKind::NotFound => Ok(()),
+                _ => Err(error),
+            }),
+        };
+        copied.map_err(|error| failed(format!("cannot copy {}: {error}", own.display())))?;
+        let made = (|| {
+            let indexed = |args: &[&str]| {
+                let output = self.run_with_index(dir, args, Some(&index))?;
+                match output.success {
+                    true => Ok(output.stdout.trim().to_string()),
+                    false => Err(output.failure(args)),
+                }
+            };
+            indexed(&["add", "--all"])?;
+            let tree = indexed(&["write-tree"])?;
+            let head = self.head(dir)?;
+            self.git(dir, &["commit-tree", &tree, "-p", &head.0, "-m", message])
+                .map(CommitSha)
+        })();
+        let _ = fs::remove_file(&index);
+        made
     }
 
     fn head(&self, dir: &Path) -> Result<CommitSha, PortError> {
@@ -942,6 +1010,48 @@ impl Git for LiveGit {
         }
         Ok(branch)
     }
+
+    fn state(&self, repo: &str, ticket: TicketId) -> Result<Option<WorktreeState>, PortError> {
+        let path = self.located(&repo_path(repo)?, ticket).path;
+        if !path.exists() {
+            return Ok(None);
+        }
+        Ok(Some(WorktreeState {
+            head: self.head(&path)?,
+            uncommitted: self.uncommitted(&path)?,
+        }))
+    }
+
+    fn save_closed(&self, repo: &str, ticket: TicketId) -> Result<Option<CommitSha>, PortError> {
+        let worktree = self.located(&repo_path(repo)?, ticket);
+        if !worktree.path.exists() {
+            return Ok(None);
+        }
+        let message = format!("yard: {ticket} as it stood when it was closed");
+        let commit = self.snapshot(&worktree.path, &message)?;
+        let _clone = self.lock_clone_of(&worktree)?;
+        // The ref is yard's own: a second close replaces what a first one
+        // that failed later left there.
+        let refspec = format!("+{}:{}", commit.0, closed_ref(ticket));
+        self.git(&worktree.path, &["push", "--quiet", REMOTE, &refspec])?;
+        Ok(Some(commit))
+    }
+
+    fn delete_closed(&self, repo: &str, ticket: TicketId) -> Result<(), PortError> {
+        let relative = repo_path(repo)?;
+        let clone = self.clones.join(&relative);
+        let _clone = self.lock_clone(&relative)?;
+        let reference = closed_ref(ticket);
+        let listed = |git: &LiveGit| git.git(&clone, &["ls-remote", REMOTE, &reference]);
+        if !listed(self)?.is_empty()
+            && let Err(error) =
+                self.git(&clone, &["push", "--quiet", REMOTE, "--delete", &reference])
+            && !listed(self)?.is_empty()
+        {
+            return Err(error);
+        }
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -1282,6 +1392,113 @@ mod tests {
             sandbox.run(path, &["log", "-1", "--format=%s"]),
             "t-7: work"
         );
+    }
+
+    /// A worktree with one commit, an untracked file, a staged change, an
+    /// unstaged one and an ignored file.
+    fn dirty(sandbox: &Sandbox) -> (Worktree, CommitSha) {
+        let worktree = sandbox.git.worktree(REPO, TICKET).unwrap();
+        sandbox.write(&worktree.path, ".gitignore", "target/\n");
+        sandbox.write(&worktree.path, "committed", "one\n");
+        let commit = sandbox.git.commit(&worktree, "t-7: work").unwrap();
+        sandbox.write(&worktree.path, "untracked", "two\n");
+        sandbox.write(&worktree.path, "README", "changed\n");
+        sandbox.write(&worktree.path, "staged", "three\n");
+        sandbox.run(&worktree.path, &["add", "staged"]);
+        sandbox.write(&worktree.path, "target/build", "ignored\n");
+        (worktree, commit)
+    }
+
+    #[test]
+    fn the_state_is_the_head_and_the_uncommitted_paths_and_none_without_a_worktree() {
+        let sandbox = Sandbox::new();
+        assert_eq!(sandbox.git.state(REPO, TICKET).unwrap(), None);
+        let (_, commit) = dirty(&sandbox);
+        let state = sandbox.git.state(REPO, TICKET).unwrap().unwrap();
+        assert_eq!(state.head, commit);
+        let mut paths = state.uncommitted;
+        paths.sort();
+        assert_eq!(paths, ["README", "staged", "untracked"]);
+    }
+
+    #[test]
+    fn a_closed_tickets_work_is_saved_to_its_ref_without_moving_anything() {
+        let sandbox = Sandbox::new();
+        assert_eq!(sandbox.git.save_closed(REPO, TICKET).unwrap(), None);
+        let (worktree, commit) = dirty(&sandbox);
+        let index =
+            |sandbox: &Sandbox| sandbox.run(&worktree.path, &["diff", "--cached", "--name-only"]);
+        let before = (
+            index(&sandbox),
+            sandbox.run(&worktree.path, &["status", "--porcelain"]),
+        );
+        let saved = sandbox.git.save_closed(REPO, TICKET).unwrap().unwrap();
+        let remote = sandbox.root.join("remote.git");
+        assert_eq!(
+            sandbox.run(&remote, &["rev-parse", "refs/yard/closed/t-7"]),
+            saved.0
+        );
+        // On top of the head; the branch, the index and the files stay.
+        assert_eq!(
+            sandbox.run(&remote, &["rev-parse", "refs/yard/closed/t-7^"]),
+            commit.0
+        );
+        assert_eq!(sandbox.git.current_head(&worktree).unwrap(), commit);
+        let after = (
+            index(&sandbox),
+            sandbox.run(&worktree.path, &["status", "--porcelain"]),
+        );
+        assert_eq!(after, before);
+        // Each file comes back from the ref; the ignored one is left out.
+        let show =
+            |path: &str| sandbox.run(&remote, &["show", &format!("refs/yard/closed/t-7:{path}")]);
+        assert_eq!(show("committed"), "one");
+        assert_eq!(show("untracked"), "two");
+        assert_eq!(show("README"), "changed");
+        assert_eq!(show("staged"), "three");
+        let ignored = sandbox
+            .git
+            .run(
+                &remote,
+                &["cat-file", "-e", "refs/yard/closed/t-7:target/build"],
+            )
+            .unwrap();
+        assert!(!ignored.success);
+        // A second close replaces it; then the ref is deleted, twice.
+        sandbox.write(&worktree.path, "untracked", "four\n");
+        let again = sandbox.git.save_closed(REPO, TICKET).unwrap().unwrap();
+        assert_eq!(
+            sandbox.run(&remote, &["rev-parse", "refs/yard/closed/t-7"]),
+            again.0
+        );
+        sandbox.git.delete_closed(REPO, TICKET).unwrap();
+        sandbox.git.delete_closed(REPO, TICKET).unwrap();
+        let gone = sandbox
+            .git
+            .run(
+                &remote,
+                &["rev-parse", "--verify", "--quiet", "refs/yard/closed/t-7"],
+            )
+            .unwrap();
+        assert!(!gone.success);
+    }
+
+    #[test]
+    fn a_save_whose_push_fails_errs_and_leaves_the_worktree_as_it_was() {
+        let sandbox = Sandbox::new();
+        let (worktree, commit) = dirty(&sandbox);
+        let hook = sandbox.root.join("remote.git/hooks/pre-receive");
+        fs::write(&hook, "#!/bin/sh\necho refused by the test >&2\nexit 1\n").unwrap();
+        fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+        let before = sandbox.run(&worktree.path, &["status", "--porcelain"]);
+        let error = message(sandbox.git.save_closed(REPO, TICKET).unwrap_err());
+        assert!(error.contains("refused by the test"), "{error}");
+        assert_eq!(
+            sandbox.run(&worktree.path, &["status", "--porcelain"]),
+            before
+        );
+        assert_eq!(sandbox.git.current_head(&worktree).unwrap(), commit);
+        assert!(worktree.path.join("untracked").exists());
     }
 
     #[test]
