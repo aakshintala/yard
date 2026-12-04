@@ -65,7 +65,7 @@ Rejected: ordering build slots, model quota and merges by priority. None of them
 `yard ticket new --fixes-main` and `yard ticket fixes-main <ticket> [--clear] --by <role>` mark a ticket as the fix for its repo's red main. Any role or the owner may set it, with `--why` required; a lane may not.
 
 - While its repo's main is red, a marked ticket merges in spite of the hold. Its own checks must pass as for any ticket.
-- Its effective priority is `urgent` while main is red, so it takes the next free lane. It takes no lane from a running ticket (section 3).
+- Its effective priority is `urgent` while main is red, and it may start over a host's lane cap (below). It takes no lane from a running ticket (section 3).
 - While main is green the mark adds nothing: the ticket has its own level and whatever it inherits by section 3. The mark is cleared when the ticket closes.
 - The mark exempts that ticket's merge only: tickets blocking it gain the priority of section 3 and their merges stay held with the rest of the repo. A fix that needs another ticket merged first marks both.
 - Pause still holds it.
@@ -78,20 +78,18 @@ A red main holds merges and nothing else. Tickets start, build, are reviewed and
 
 Two things keep a broken main from costing those tickets fix rounds that are not theirs:
 
-- A ticket that starts while main is red is cut from main's newest commit that was green, not from its head. `main_states` gains `commit`, the commit each state was read at. When no green commit is recorded, the ticket is cut from main's head as today.
-- A head whose failed checks all fail on main's red commit too, by name, is not sent to a fix round. The ticket waits with `main_red` in `waiting`, and when main is green the conductor merges main into the branch as it does before a merge, and the checks run again. A failed check that passes on main goes to a fix round as today, and so does a failed local check.
+- A pushed head whose failed checks all fail, by name, on main's newest red commit is not sent to a fix round. The comparison is with what fails on main now, not with the run that first turned it red: a second break joins the set. The ticket waits with `main_red` in `waiting`, and when main is green the conductor merges main into the branch as it does before a merge, and the checks run again. A failed check that passes on main goes to a fix round as today.
+- A local check that fails while main is red goes to a fix job as today, and that job's brief names main's red commit and its failing checks. A job that finds the failure is main's ends `STATUS: BLOCKED main_red: <what fails>`; the ticket then waits with `main_red`, the round is not counted, and the check runs again after main is green and merged in.
 
-Three kinds of ticket should not start on a red main, and yard can tell only the first:
+A ticket started while main is red is cut from main's head, as on any day. Cutting it from the last green commit was considered: it spares the local check, and costs a merge with the fix later, in the shared files a fix most often touches.
 
-- A ticket with a closed blocker whose merge is not in the newest green commit. Its base would lack what it depends on, so it is not started until main is green; `yard ticket ready` prints `waits for a green main` beside it.
-- A ticket whose files overlap the fix's. It would conflict with the fix or build on what is about to change.
-- A release.
+The fix does not wait for a lane behind the cap. A `fixes_main` ticket may start on a host whose lanes are full by the cap a role set, one such ticket per repo at a time, as long as the host stays at or under the worker's `capacity` (worker.md section 6). On a host already at `capacity` it takes the next lane that frees.
 
-For the last two a role puts a hold on the ticket (move.md section 3) while main is red. The report a red main sends names the fix ticket when one is marked, so a role has what it needs to compare.
+Two kinds of ticket should not start on a red main, and yard cannot tell either: one whose files overlap the fix's, and a release. A role puts a hold on such a ticket (move.md section 3) while main is red. The report a red main sends names the fix ticket when one is marked, so a role has what it needs to compare.
 
 When main turns green the waiting merges go as they would have, in the order the conductor reaches them; nothing new orders them (section 3).
 
-Rejected: keeping the hold on starts. It idles every lane for a break that is often one test, and the work it would have stopped is checked again against a green main before it can merge. Rejected: stopping a running ticket to free a lane for the fix; section 3's rule stands, and the fix is first in line for the next lane. Rejected: letting every `urgent` ticket merge through a red main. The hold exists so that nothing lands on a base that cannot be checked; one named exception is the way out, and a level many tickets carry would be a bypass.
+Rejected: keeping the hold on starts. It idles every lane for a break that is often one test, and the work it would have stopped is checked again against a green main before it can merge. Rejected: stopping or parking a running ticket to free a lane for the fix; section 3's rule stands, and the fix has a lane over the cap. Rejected: letting every `urgent` ticket merge through a red main. The hold exists so that nothing lands on a base that cannot be checked; one named exception is the way out, and a level many tickets carry would be a bypass.
 
 ## 5. The import
 
@@ -120,8 +118,7 @@ Rejected: importing a later milestone's tickets as `low`. The milestone key of s
 |---|---|
 | contracts.md Store | Tickets gain `priority` (`urgent`, `normal`, `low`; default `normal`), `priority_by`, `priority_why`, `fixes_main` |
 | contracts.md Store | The ready list is ordered by effective priority, the time `urgent` was set, effective milestone, id |
-| contracts.md Service | A red main holds merges and no start; it does not hold the merge of a ticket marked `fixes_main` in that repo. A ticket started while main is red is cut from main's newest green commit. A head whose failed checks all fail on main waits `main_red` and gets no fix round |
-| contracts.md Store | `main_states` gains `commit` |
+| contracts.md Service | A red main holds merges and no start; it does not hold the merge of a ticket marked `fixes_main` in that repo. A head whose failed checks all fail on main waits `main_red` and gets no fix round; a fix job may end `BLOCKED main_red`. A `fixes_main` ticket may start over a host's lane cap, under the worker's `capacity` |
 | contracts.md Events | New `ticket.priority` {`level`, `by`, `why`}, `ticket.fixes_main` {`by`, `set`, `why`}, `main.hold_passed` {`ticket`, `step`} |
 | contracts.md CLI | `yard ticket new --priority`, `--why`, `--fixes-main`; `yard ticket priority`; `yard ticket fixes-main`; `yard ticket ready` prints effective priority |
 | contracts.md Configuration | `[repos."<owner>/<name>"] milestones`; `[repos."<owner>/<name>".import] low_labels`, `fixes_main_labels` |
@@ -157,7 +154,7 @@ Blocked by O1.
 - [ ] While its repo's main is red a marked ticket is started by the dispatcher and its merge is not held; `main.hold_passed` is appended and the `report` of section 4 is sent to the owner (as filed, for the start too; O6 drops the start's). Its checks and reviews are required as for any ticket.
 - [ ] Its effective priority is `urgent` while main is red. While main is green the mark adds nothing, and section 3's inheritance still applies.
 - [ ] A ticket blocking a marked ticket is held as any other; a marked ticket is held by a pause.
-- [ ] Tests on the fake `GitHub` and clock: with main red, a marked ticket starts and merges and an unmarked urgent one does neither; after main is green the mark changes nothing; the mark is gone after the ticket closes.
+- [ ] Tests on the fake `GitHub` and clock: with main red, an unmarked ticket starts, builds and waits at its merge, and merges after main is green; a head failing only the check that fails on main waits and is checked again after green with no fix job started; a second check failing on main later joins the set; a head failing another check gets a fix round; a fix job ending `BLOCKED main_red` counts no round; the marked ticket starts over a full cap, not over `capacity`, and merges while red.
 
 ### O4. The import sets priority
 
@@ -182,8 +179,9 @@ Blocked by O1, O3 and console-api.md ticket 15.
 Blocked by O3.
 
 - [ ] A red main no longer stops the dispatcher starting tickets in its repo. Merges are held as today, a `fixes_main` ticket's excepted. `main.hold_passed` and its report are written for a merge only.
-- [ ] `main_states` gains `commit`. A ticket started while its repo's main is red is cut from the newest commit recorded green, and from main's head when none is recorded; the claim's event names the base commit. A ticket with a closed blocker whose merge commit is not an ancestor of that green commit is not started while main is red, and `yard ticket ready` says so.
-- [ ] While main is red, a pushed head whose failed checks are all, by name, among the failed checks of main's red commit gets no fix round and no `ci_failed` park: the ticket waits with `main_red`. When main is green the conductor merges main into the branch and waits for the checks again. A head with a failed check that passed on main goes to a fix round as today.
+- [ ] While main is red, a pushed head whose failed checks are all, by name, among the failed checks of main's newest red commit gets no fix round and no `ci_failed` park: the ticket waits with `main_red`. When main is green the conductor merges main into the branch and waits for the checks again. A head with a failed check that passed on main goes to a fix round as today.
+- [ ] While main is red a fix job's brief names main's red commit and failing checks; `STATUS: BLOCKED main_red: <text>` from it makes the ticket wait with `main_red`, counts no round, and the local check runs again after main is green and merged in.
+- [ ] While its repo's main is red, one `fixes_main` ticket per repo may start on a host whose lanes are at the cap a role set, when the host is under its worker's `capacity`; at `capacity` it waits for a lane.
 - [ ] `yard status` and the console say that main is red and merges are held, not that work is held; `yardd`'s headline for a main turning red reads "Main is red, so merges are held".
 - [ ] contracts.md's Service line on a red main is rewritten to this, and spec.md's where it says launches stop.
 - [ ] Tests on the fake `GitHub` and clock: with main red, an unmarked ticket starts, is cut from the last green commit, builds and waits at its merge, and merges after main is green; a head failing only the check that fails on main waits and is checked again after green with no fix job started; a head failing another check gets a fix round; the marked ticket merges while red; a ticket whose blocker merged after the last green commit starts only after green.
