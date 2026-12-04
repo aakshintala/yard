@@ -75,7 +75,8 @@ pub use runs::{Job, Run, Spent, TokenSum};
 pub use service::{BrakeSpend, JobCostMedians, MainChange, RepoSpends, Spend, UnfinishedJob};
 pub use slots::Caps;
 pub use tickets::{
-    Effective, NewTicket, PRIORITY_WHY_MAX, Ticket, TicketKind, TicketState, UNKNOWN_FILER,
+    Effective, NewTicket, PRIORITY_WHY_MAX, TICKET_EDITED, Ticket, TicketEdit, TicketKind,
+    TicketState, UNKNOWN_FILER,
 };
 pub use tokens::{NewToken, Revoke, Token};
 pub use works::{NewWork, Work, WorkKind};

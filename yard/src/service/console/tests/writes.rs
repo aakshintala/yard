@@ -1514,6 +1514,7 @@ fn a_build_that_waited_for_its_slot_starts_before_a_stop_parks_it_or_not_at_all(
         kind,
         worktree: PathBuf::from("w"),
         brief: String::new(),
+        revision: 1,
         findings: Vec::new(),
         authors: Vec::new(),
         builder: None,
