@@ -1065,6 +1065,7 @@ mod tests {
                 run: index as i64,
                 attempt,
             }),
+            queued: false,
         });
         PrRead::Ready(PrSnapshot {
             head: sha(head),

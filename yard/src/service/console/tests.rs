@@ -58,11 +58,22 @@ fn world_at(
     passkeys: Option<bool>,
     more: &str,
 ) -> World {
+    let text = crate::config::testing::text("yard.db") + more;
+    world_from(name, timeout, origin, passkeys, &text)
+}
+
+/// A world whose config is `text`, which names `yard.db` as its database.
+fn world_from(
+    name: &str,
+    timeout: Duration,
+    origin: Option<&str>,
+    passkeys: Option<bool>,
+    text: &str,
+) -> World {
     let dir = std::env::temp_dir().join(format!("yard-console-{}-{name}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    let text = crate::config::testing::text("yard.db") + more;
-    let mut config = Config::parse(&text, &dir).unwrap();
+    let mut config = Config::parse(text, &dir).unwrap();
     config.console = origin.map(|origin| crate::config::Console {
         listen: "127.0.0.1:7878".parse().unwrap(),
         origin: Some(origin.to_string()),

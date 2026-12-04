@@ -87,6 +87,10 @@ impl Store {
             )
             .optional()?;
         let Some((opened, alert)) = row.filter(|_| left == 0) else {
+            // Other holders remain: this holder's removal still commits.
+            if let Some(tx) = tx {
+                tx.commit()?;
+            }
             return Ok(false);
         };
         self.conn
@@ -115,5 +119,45 @@ fn owner_post(
         ticket,
         reply_to,
         body: body.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::store::posts::PostFilter;
+    use crate::store::testing::{store, ticket};
+
+    fn owner_posts(store: &Store) -> Vec<super::super::posts::Post> {
+        store
+            .read_posts(&PostFilter {
+                addressee: "owner",
+                after: 0,
+                kind: None,
+                open_questions: false,
+            })
+            .unwrap()
+    }
+
+    #[test]
+    fn a_condition_with_two_holders_closes_when_both_have_released() {
+        let (store, _) = store();
+        let a = ticket(&store, "a", &[]).id;
+        let b = ticket(&store, "b", &[]).id;
+        store.condition_hold("ci:r", a).unwrap();
+        store.condition_hold("ci:r", b).unwrap();
+        assert!(store.condition_alert("ci:r", "down").unwrap());
+
+        // The first release keeps the condition open and is kept.
+        assert!(!store.condition_release("ci:r", a, |_| "up".into()).unwrap());
+        assert_eq!(owner_posts(&store).len(), 1);
+        // The second finds one holder, not two, and closes with the note.
+        assert!(store.condition_release("ci:r", b, |_| "up".into()).unwrap());
+        let posts = owner_posts(&store);
+        assert_eq!(posts.len(), 2);
+        assert_eq!(posts[1].body, "up");
+        // A later occurrence is a new condition and alerts again.
+        store.condition_hold("ci:r", a).unwrap();
+        assert!(store.condition_alert("ci:r", "down again").unwrap());
     }
 }

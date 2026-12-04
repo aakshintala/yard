@@ -632,15 +632,17 @@ pub struct Models {
 }
 
 impl Models {
-    /// The `display` of the first entry on any step's list whose recorded
-    /// identity is `model`: `<model>:<effort>` for an entry with an effort,
-    /// the model alone for one without (what a job records).
+    /// The `display` of the first entry on any step's list that names one and
+    /// whose recorded identity is `model`: `<model>:<effort>` for an entry
+    /// with an effort, the model alone for one without (what a job records).
+    /// The review and behaviour lists come first, the jobs the console names;
+    /// an entry of the same model with no display does not hide one.
     pub fn display(&self, model: &str) -> Option<&str> {
         let steps = [
-            &self.diagnose,
-            &self.build,
             &self.review,
             &self.behaviour,
+            &self.diagnose,
+            &self.build,
             &self.questions,
             &self.fix,
             &self.verify,
@@ -649,8 +651,8 @@ impl Models {
             .iter()
             .flat_map(|step| [&step.0.small, &step.0.normal, &step.0.deep])
             .flatten()
-            .find(|entry| entry.recorded() == model)
-            .and_then(|entry| entry.display.as_deref())
+            .filter(|entry| entry.recorded() == model)
+            .find_map(|entry| entry.display.as_deref())
     }
 
     /// The steps whose families wrote the change, and those that must run on
@@ -1964,5 +1966,26 @@ mod tests {
         let config = Config::parse(&with_models(body), Path::new("/")).unwrap();
         assert_eq!(config.models.display("b"), None);
         assert_eq!(config.models.display("c"), None);
+    }
+
+    #[test]
+    fn an_earlier_entry_with_no_display_does_not_hide_a_later_one() {
+        let body = "[models]\ndiagnose = { model = \"a\", family = \"family-a\" }\n\
+                    build = { model = \"a\", family = \"family-a\" }\n\
+                    review = { model = \"b\", family = \"family-b\", display = \"Model B\" }\n\
+                    behaviour = { model = \"b\", family = \"family-b\" }\n\
+                    questions = { model = \"a\", family = \"family-a\" }\n\
+                    fix = { model = \"a\", family = \"family-a\" }\n\
+                    verify = { model = \"b\", family = \"family-b\" }\n";
+        let config = Config::parse(&with_models(body), Path::new("/")).unwrap();
+        assert_eq!(config.models.display("b"), Some("Model B"));
+        // Reading `b` from verify first would find none; the list order
+        // does not matter when one entry names it.
+        let late = body.replace(", display = \"Model B\"", "").replace(
+            "verify = { model = \"b\", family = \"family-b\" }",
+            "verify = { model = \"b\", family = \"family-b\", display = \"Model B\" }",
+        );
+        let config = Config::parse(&with_models(&late), Path::new("/")).unwrap();
+        assert_eq!(config.models.display("b"), Some("Model B"));
     }
 }

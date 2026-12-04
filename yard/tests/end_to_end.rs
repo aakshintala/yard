@@ -510,6 +510,7 @@ fn a_required_check_github_has_not_created_yet_is_pending_until_it_passes() {
         name: "late".to_string(),
         state: CheckState::Passed,
         run: None,
+        queued: false,
     });
     world.github.set_pr(PrNumber(1), snapshot).unwrap();
     assert_eq!(conductor.run(ticket).unwrap(), done());
@@ -2321,6 +2322,7 @@ fn an_optional_check_red_after_its_rerun_leaves_the_owner_no_alert() {
         name: "lint".to_string(),
         state: CheckState::Failed,
         run: Some(RunAttempt { run: 7, attempt: 2 }),
+        queued: false,
     });
     world.github.set_pr(PrNumber(1), snapshot).unwrap();
     world.append(
@@ -2378,6 +2380,105 @@ fn a_ticket_waiting_an_hour_on_checks_alerts_the_owner_once_and_a_note_clears_it
     assert!(notes[0].contains("queued CI job"), "{notes:?}");
     world.run(ticket);
     assert_eq!(owner_notes(&world).len(), 1);
+}
+
+#[test]
+fn a_required_check_not_yet_rerun_leaves_the_owner_no_alert_though_an_optional_one_parks() {
+    use yard::ports::github::{Check, RunAttempt};
+
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    world.github.open_with(CheckState::Pending);
+    conductor_with(&world, &world.github, &["ci"])
+        .run(ticket)
+        .unwrap();
+    // `ci` is required and red on its first attempt: a rerun is still to come.
+    // `lint` is not required and is no Actions job: nothing can rerun it, and
+    // it parks the ticket.
+    let mut snapshot = FakeGitHub::snapshot_at(&sha("c1"), CheckState::Failed, 1);
+    snapshot.checks.push(Check {
+        name: "lint".to_string(),
+        state: CheckState::Failed,
+        run: None,
+        queued: false,
+    });
+    world.github.set_pr(PrNumber(1), snapshot).unwrap();
+    let Outcome::Park(report) = conductor_with(&world, &world.github, &["ci"])
+        .run(ticket)
+        .unwrap()
+        .outcome
+    else {
+        panic!("expected a park");
+    };
+    assert_eq!(report.reason, ParkReason::CiFailed);
+    assert_eq!(owner_alerts(&world), Vec::<String>::new());
+    // Once `ci` was rerun and is red again, the same park alerts.
+    world.append(
+        ticket,
+        &Event::RerunRequested {
+            commit: sha("c1"),
+            tests: Vec::new(),
+            runs: vec![RunAttempt { run: 1, attempt: 2 }],
+        },
+    );
+    let mut snapshot = FakeGitHub::snapshot_at(&sha("c1"), CheckState::Failed, 2);
+    snapshot.checks.push(Check {
+        name: "lint".to_string(),
+        state: CheckState::Failed,
+        run: None,
+        queued: false,
+    });
+    world.github.set_pr(PrNumber(1), snapshot).unwrap();
+    conductor_with(&world, &world.github, &["ci"])
+        .run(ticket)
+        .unwrap();
+    assert_eq!(owner_alerts(&world).len(), 1);
+}
+
+#[test]
+fn a_check_running_for_an_hour_is_not_a_queued_job_and_alerts_no_one() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    world.github.open_with(CheckState::Pending);
+    let pending = Outcome::Wait {
+        step: Step::WaitCi,
+        on: Wait::ChecksPending,
+    };
+    assert_eq!(world.run(ticket).outcome, pending);
+    // The job started: pending, but not queued.
+    let mut snapshot = FakeGitHub::snapshot_at(&sha("c1"), CheckState::Pending, 1);
+    snapshot.checks[0].queued = false;
+    world.github.set_pr(PrNumber(1), snapshot).unwrap();
+    world.clock.advance(Duration::from_secs(90 * 60));
+    assert_eq!(world.run(ticket).outcome, pending);
+    assert_eq!(owner_alerts(&world), Vec::<String>::new());
+}
+
+#[test]
+fn an_unread_pass_keeps_the_queued_condition_open_so_it_alerts_and_clears_once() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    world.github.open_with(CheckState::Pending);
+    world.run(ticket);
+    world.clock.advance(Duration::from_secs(61 * 60));
+    world.run(ticket);
+    assert_eq!(owner_alerts(&world).len(), 1);
+
+    // A pass GitHub rate limits shows nothing of the checks.
+    let limited = Limited {
+        inner: &world.github,
+        on_open: Cell::new(false),
+        on_read: Cell::new(true),
+        refusals: Cell::new(0),
+        after_read: &|| {},
+    };
+    conductor_with(&world, &limited, &[]).run(ticket).unwrap();
+    assert_eq!(owner_notes(&world), Vec::<String>::new());
+
+    // The same pending read after it is the same condition: no second alert.
+    world.run(ticket);
+    assert_eq!(owner_alerts(&world).len(), 1);
+    assert_eq!(owner_notes(&world), Vec::<String>::new());
 }
 
 #[test]

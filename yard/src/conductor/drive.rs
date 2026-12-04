@@ -17,8 +17,8 @@ use crate::dispatcher::UNPARKED;
 use crate::ports::PortError;
 use crate::ports::git::{Git, MergeMain, Resolution, Worktree};
 use crate::ports::github::{
-    BaseCi, CheckState, FailedLog, GitHub, IssueClose, OpenPr, PrRead, PrSnapshot, PrState, PrWait,
-    Rerun, Reruns, ReviewStatus,
+    BaseCi, Check, CheckState, FailedLog, GitHub, IssueClose, OpenPr, PrRead, PrSnapshot, PrState,
+    PrWait, Rerun, Reruns, ReviewStatus,
 };
 use crate::ports::job_runner::live::unusable as no_entry;
 use crate::ports::job_runner::{
@@ -348,12 +348,23 @@ impl Conductor<'_> {
             return None;
         };
         let required = &self.config.required_checks;
-        let red = snapshot.head == *head
-            && snapshot.checks.iter().any(|check| {
+        let red: Vec<Check> = snapshot
+            .checks
+            .iter()
+            .filter(|check| {
                 check.state == CheckState::Failed
                     && (required.is_empty() || required.contains(&check.name))
-            });
-        if !red {
+            })
+            .cloned()
+            .collect();
+        if snapshot.head != *head || red.is_empty() {
+            return None;
+        }
+        // The park may come from an optional check that cannot be rerun while
+        // a required one has its rerun still to come: that is no alert yet.
+        // GitHub's refusal is the end of reruns whatever else is red.
+        let (_, fresh, stale) = failed_checks(facts, &red);
+        if (fresh || stale) && !report.seen.contains(RERUN_REFUSED) {
             return None;
         }
         let key = format!("head {}", head.0);
@@ -411,6 +422,20 @@ impl Conductor<'_> {
                     .condition_release(&outage, ticket.id, cleared("The GitHub outage"))?;
             }
         }
+        // A pass that could not read the checks does not show they cleared.
+        if matches!(
+            outcome,
+            Outcome::Wait {
+                on: Wait::RateLimited(_)
+                    | Wait::HostDown(_)
+                    | Wait::PassRunning
+                    | Wait::PrNotRead
+                    | Wait::Pr(_),
+                ..
+            }
+        ) {
+            return Ok(());
+        }
         let waited = match outcome {
             Outcome::Wait {
                 step: Step::WaitCi,
@@ -418,22 +443,44 @@ impl Conductor<'_> {
             } => self.waited_on_checks(ticket.id)?,
             _ => None,
         };
-        match waited {
+        // Queued is a check that has not started: one that has run for an
+        // hour is not what the owner can act on.
+        let stuck = match waited {
             Some(since) if minutes(since) >= u64::from(waits.ci_minutes) => {
+                self.queued_required(ticket)?.map(|queued| (since, queued))
+            }
+            _ => Some((Timestamp(0), false)),
+        };
+        match stuck {
+            Some((since, true)) => {
                 self.store.condition_hold(&queued, ticket.id)?;
                 let body = format!(
-                    "{} has waited {} minutes on CI for one head; a job may be queued.",
+                    "{} has waited {} minutes on CI for one head; a job is queued.",
                     ticket.id,
                     minutes(since)
                 );
                 self.store.condition_alert(&queued, &body)?;
             }
-            _ => {
+            Some((_, false)) => {
                 self.store
                     .condition_release(&queued, ticket.id, cleared("The queued CI job"))?;
             }
+            None => {}
         }
         Ok(())
+    }
+
+    /// Whether a required check on the ticket's head is still queued, read
+    /// now; `None` when the read does not show it.
+    fn queued_required(&self, ticket: &Ticket) -> Result<Option<bool>, ConductorError> {
+        let facts = Facts::fold(&self.events(ticket.id)?);
+        let required = &self.config.required_checks;
+        Ok(match self.read_pr(ticket, &facts)? {
+            Some(PrRead::Ready(snapshot)) => Some(snapshot.checks.iter().any(|check| {
+                check.queued && (required.is_empty() || required.contains(&check.name))
+            })),
+            _ => None,
+        })
     }
 
     /// When the ticket's pushed head was pushed, or the ticket last unparked
@@ -1010,7 +1057,7 @@ impl Conductor<'_> {
                             step: next_step(ticket.kind, facts),
                             reason: ParkReason::CiFailed,
                             seen: format!(
-                                "CI failed on {}; rerun refused: {reason}",
+                                "CI failed on {}; {RERUN_REFUSED}: {reason}",
                                 failed.join(", ")
                             ),
                             logs: Vec::new(),
@@ -2444,6 +2491,10 @@ struct FirstJob {
 
 /// The retry rule for a job that ended done but whose last message held no
 /// block, or one that did not parse.
+/// What a `ci_failed` park says when GitHub refused to rerun the failed jobs:
+/// the alert to the owner reads it as no rerun left.
+const RERUN_REFUSED: &str = "rerun refused";
+
 const NO_BLOCK: &str = "no_block";
 
 /// What a `no_block` retry that resumes the job's session asks of it.

@@ -223,6 +223,48 @@ fn a_review_counts_its_findings_across_fix_rounds_and_survives_a_new_head() {
     assert_eq!(one["review"]["findings_closed"], 2);
 }
 
+/// A model on a `diagnose` entry with no `display` and on the `review`
+/// entry with one: the page names the reviewer by the review entry's.
+#[test]
+fn a_reviewer_is_named_by_its_review_entry_whatever_an_earlier_entry_says() {
+    let text = crate::config::testing::text("yard.db")
+        .replace(
+            "diagnose = { model = \"model-a\", effort = \"high\", family = \"family-a\" }",
+            "diagnose = { model = \"model-b\", family = \"family-b\" }",
+        )
+        .replace(
+            "[models.review.normal]\nmodel = \"model-b\"\n",
+            "[models.review.normal]\nmodel = \"model-b\"\ndisplay = \"Reviewer B\"\n",
+        );
+    assert!(text.contains("Reviewer B"));
+    let world = world_from("review-display", Duration::from_secs(5), None, None, &text);
+    let id = ticket_n(&world, 1, "example/yard", "Reviewed", "Why.\n", Some(1));
+    to_ci(&world, id, 7);
+    let run = world.store.start_run(id, "box").unwrap();
+    let job = world.store.new_job(run, id, JobKind::Review).unwrap();
+    world
+        .store
+        .set_job_model(
+            job.id,
+            &crate::ports::job_runner::JobModel::of("model-b", "family-b"),
+        )
+        .unwrap();
+    append(
+        &world,
+        id,
+        &[Event::Reviewed {
+            job: job.id,
+            review: ReviewId(1),
+            commit: sha("a"),
+            findings: Vec::new(),
+            kind: ReviewKind::Code,
+            causes: Vec::new(),
+        }],
+    );
+    let one = json_of(&world, &format!("/api/tickets/{id}"));
+    assert_eq!(one["review"]["reviewers"], json!(["Reviewer B"]));
+}
+
 #[test]
 fn ticket_reads_give_each_group_with_the_fixtures_fields() {
     let world = world("tickets", Duration::from_secs(5));

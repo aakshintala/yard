@@ -451,7 +451,7 @@ What the first reader of the console could not use, and what changes. Whether th
 | Decisions run together | One decision a row: its text first, in full; under it one line, "<decided by>, ratified by <role>, <date>", and the id in small type. A decision replaced by a later one is behind "Show replaced" |
 | Topics on a ticket is always blank | Shown only when the ticket has a topic. The section and its heading are absent otherwise |
 
-The CI alerts to `owner` are `yardd`'s, one per condition, beside the roles' alerts of parks.md section 1: an outage after `[waits] alert_after_minutes`, a queued job at one hour, each with a clearing note when it ends.
+The CI alerts to `owner` are `yardd`'s, one per condition, beside the roles' alerts of parks.md section 1: an outage after `[waits] alert_after_minutes`, a queued job at one hour (a required check GitHub lists as not started; one that is running does not count), each with a clearing note when it ends. A pass that could not read the checks leaves an open condition as it is.
 
 `review`, when not `null`:
 

@@ -362,12 +362,14 @@ impl LiveGitHub {
                 name: run.name.clone(),
                 state,
                 run: run_attempt,
+                queued: run.queued(),
             });
         }
         let statuses = statuses.iter().map(|status| Check {
             name: status.context.clone(),
             state: status.state(),
             run: None,
+            queued: false,
         });
         Ok(checks.into_iter().chain(statuses).collect())
     }
@@ -1069,6 +1071,14 @@ struct Status {
 }
 
 impl CheckRun {
+    /// Not started: GitHub's `queued`, `waiting`, `pending` and `requested`.
+    fn queued(&self) -> bool {
+        matches!(
+            self.status.as_str(),
+            "queued" | "waiting" | "pending" | "requested"
+        )
+    }
+
     fn state(&self) -> CheckState {
         if failed_conclusion(&self.status, self.conclusion.as_deref()) {
             CheckState::Failed

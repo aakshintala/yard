@@ -265,6 +265,7 @@ fn a_failed_actions_check_carries_the_run_and_attempt_of_its_job() {
             name: "check".to_string(),
             state: CheckState::Failed,
             run,
+            queued: false,
         }]
     );
     r.done();

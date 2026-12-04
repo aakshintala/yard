@@ -189,6 +189,7 @@ fn check(name: &str, state: CheckState) -> Check {
         name: name.to_string(),
         state,
         run: None,
+        queued: false,
     }
 }
 
