@@ -75,6 +75,23 @@ fn ruling_needed(ticket: TicketId, rows: &[EventRow]) -> Result<(), StoreError> 
     }
 }
 
+/// Refuse a role's unpark of a `denied` park whose one retry is spent: only
+/// `--override --ran` releases it (parks.md, `denied`), or the owner. A park
+/// of the owner's, moved there, is released by the owner.
+fn refuse_spent_retry(ticket: TicketId, by: &str, rows: &[EventRow]) -> Result<(), StoreError> {
+    match super::overrides::spent_retry(rows) {
+        Some(command) if by != super::posts::OWNER => Err(StoreError::Refused {
+            ticket,
+            reason: format!(
+                "{ticket} is parked `denied` and its one retry of `{command}` is spent: the \
+                 role that made or ratified the decision releases it with `yard unpark \
+                 --override --decision <D> --ran`, or the park moves to the owner"
+            ),
+        }),
+        _ => Ok(()),
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Decision {
     /// The ticket it is on; none for a decision whose subject is a topic
@@ -199,6 +216,7 @@ impl Store {
         let tx = self.join()?;
         check().map_err(|reason| StoreError::Refused { ticket, reason })?;
         let rows = self.events(ticket)?;
+        refuse_spent_retry(ticket, by, &rows)?;
         ruling_needed(ticket, &rows)?;
         let acknowledged = round_limit_acknowledgement(&rows, by)?;
         let parked = rows.into_iter().rev().find(|row| row.name == "parked");
@@ -267,6 +285,7 @@ impl Store {
         let tx = self.join()?;
         check().map_err(|reason| StoreError::Refused { ticket, reason })?;
         let rows = self.events(ticket)?;
+        refuse_spent_retry(ticket, by, &rows)?;
         let acknowledged = round_limit_acknowledgement(&rows, by)?;
         let events = rows
             .iter()

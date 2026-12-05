@@ -415,6 +415,16 @@ impl Store {
         };
         let open = self.open_park(ticket)?;
         let events = self.events(ticket)?;
+        // The same command refused again right after an override's retry
+        // (identities.md ticket 18): the one retry is spent.
+        if name == "parked" && reason == "denied" {
+            let seen = payload["seen"].as_str().unwrap_or_default();
+            if super::overrides::refused_twice(&events, seen)
+                && let Value::Object(map) = payload
+            {
+                map.insert("refused_twice".to_string(), Value::Bool(true));
+            }
+        }
         let last = events
             .iter()
             .rev()

@@ -587,7 +587,46 @@ impl Server {
                     false => Ok(()),
                 };
                 let stdin = &mut request.stdin.as_bytes();
-                execute_store_guarded(command, &store, &self.config, stdin, &guard)
+                match command {
+                    // A push a role records as run is checked against the
+                    // commits it pushes, read on the ticket's host before
+                    // the write's transaction.
+                    Command::Unpark {
+                        ticket,
+                        by,
+                        overrides: true,
+                        decision,
+                        ran: true,
+                        ran_as,
+                        ..
+                    } => {
+                        // The park's recorded command names the commits a
+                        // push would send; for any other command there
+                        // are none to read.
+                        let events = store.events(*ticket)?;
+                        let read_for = crate::store::open_denied_park(&events);
+                        let source =
+                            read_for.and_then(|(_, command)| crate::store::pushed_source(command));
+                        let pushed = match source {
+                            Some(source) => self
+                                .lanes
+                                .pushed_paths(*ticket, &source)
+                                .map_err(|error| error.to_string()),
+                            None => Ok(Vec::new()),
+                        };
+                        let who = (*ticket, named(by)?);
+                        crate::cli::unpark_override(
+                            &store,
+                            &self.config,
+                            who,
+                            (decision, ran_as.as_deref(), read_for.map(|(seq, _)| seq)),
+                            true,
+                            &pushed,
+                            &guard,
+                        )
+                    }
+                    _ => execute_store_guarded(command, &store, &self.config, stdin, &guard),
+                }
             }
         }
     }
