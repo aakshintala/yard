@@ -711,7 +711,7 @@ function resetComposer(open) {
 window.addEventListener("hashchange", () => applyRoute(parseRoute(location.hash)));
 
 /* ---------- System, the ticket page and the role sheet (reached by links) ---------- */
-/* Each card or line whose field yardd does not serve yet is left out (launching.since, merging, stuck, waiting: t-131). */
+/* Each card or line whose field yardd does not serve is left out. */
 const PASSKEY_KIND = { built_in: "Built into this kind of device", separate: "Separate key or another device", unknown: "Not recorded" };
 const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
 function pausedBy(l) {

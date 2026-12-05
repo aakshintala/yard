@@ -260,15 +260,15 @@ Fixture: `fixtures/system.json`.
 | `launching.on` | bool | Launching is on | memory (pause state) |
 | `launching.paused_by` | string or null | Who paused: `owner`, a role, `admin` or `red-main`. The console's button is `owner`; `yard pause` is the actor the socket resolves: until tokens are enforced, the `--by` it was given, and `admin` with none | memory |
 | `launching.reason` | string or null | The reason the pause was given (`{"reason"}` on the button, `yard pause --reason`): one line, at most 200 bytes. Cleared by a resume and lost on a restart, as the pause is | memory |
-| `launching.since` | ms or null | When launching was paused; `null` while it is on | not built (t-131) |
-| `merging.now` | integer | Tickets merging now | not built (t-131) |
-| `merging.waiting` | integer | Tickets ready to merge and waiting their turn | not built (t-131) |
-| `stuck` | integer | Tickets whose step has run for over an hour | not built (t-131) |
-| `waiting[].ticket` | string | A ticket waiting on someone | not built (t-131) |
-| `waiting[].title` | string | Its title | not built (t-131) |
-| `waiting[].kind` | `owner`, `role`, `blocker` | Who it waits on: the owner, a role, or open blockers | not built (t-131) |
-| `waiting[].on` | string | The taker's name, or the open blockers' ids joined with ", " | not built (t-131) |
-| `waiting[].since` | ms | Since when it has waited | not built (t-131) |
+| `launching.since` | ms or null | When launching was paused; `null` while it is on. A second pause while paused keeps it. Lost on a restart, as the pause is | memory (pause state) |
+| `merging.now` | integer | Tickets at the merge step | the events: in-flight tickets whose position, with no PR read, runs or waits at `merge` |
+| `merging.waiting` | integer | Tickets whose reviews all approve and that wait on CI before the merge step | the events: in-flight tickets at the CI wait whose position would be `merge` were CI green on their head |
+| `stuck` | integer | Running jobs that started over an hour ago | jobs: no `state` yet, `started_at` over an hour before now |
+| `waiting[].ticket` | string | A ticket that waits on someone: parked, or open with a blocker that is not closed. A ticket parked and blocked appears once, as parked | parks, deps |
+| `waiting[].title` | string | Its title | tickets.title |
+| `waiting[].kind` | `owner`, `role`, `blocker` | `owner` when the park's taker is `owner`, `role` when it is a role, `blocker` for a ticket that is not parked and has an open blocker. Ordered `owner` first, then `role`, then `blocker`, oldest first in each; the page counts the three kinds itself | parks, deps |
+| `waiting[].on` | string | The taker's name, or the open blockers' ids joined with ", " | the park topic's addressee, deps |
+| `waiting[].since` | ms | When the park was written, or when the ticket was filed for a blocker | the park's run of stops, tickets.created_at |
 | `mains[].repo` | string | Configured repo | configuration |
 | `mains[].state` | `green`, `red`, `running` | Main's CI | memory (red-main state) |
 | `mains[].note` | string or null | "main is red, so merges are held" while main is red; `null` while it is green | memory (red-main state) |
@@ -572,7 +572,7 @@ Two levels only: a piece of work holds threads. Rejected: grouping by repo (two 
 | The owner writes anywhere | The owner may reply in any open topic and becomes a member by doing so. Every other name needs membership first |
 | Closing | The root's author closes a topic; in a topic of two names its recipient may too. The owner may close any topic. A topic the owner started is closed only by the owner or by `idle_close_days`: a role says it is done and the owner closes. An answer to a root question closes the topic, so only one who may close it may give it. `idle_close_days` (`[console]`, default 14) closes an owner-started topic, or an alert from `yardd` to the owner, that has had no post for that many days and holds no unanswered question; an `event` does not count as a post. `yard commitment add --when topic:<id>:closed` is refused for a topic the owner started, and no park waits on one, so nothing a role does waits on a close the owner may never press |
 | Alerts | An `alert` addressed to `owner` is a topic root, so trouble arrives as a thread the owner can answer in. `yardd`'s own alerts (a red main, CI that cannot run, a merge only possible past a red check) are roots from `yardd`. Only alerts to the owner posted after migration `202612031900_topic_members` are roots; older ones stay as they were. The alerts for CI that cannot run and for a merge past a red check stay open until the owner archives them or idle close. When `yardd` reads a repo's main green it writes "Main is green again; <n> merges were held" (`<n>` counts the tickets that waited: held merges and heads waiting with `main_red`) into that repo's open red-main thread (first line `Main of <owner/name> is red: merges into it are held`) and closes it; a thread left open at startup closes on the first green read. Writing the red-main root belongs to a later alert ticket. Since ticket 15 an alert root is listed as a topic and left out of `alerts[]` |
-| Events | New kind `event`, written only by `yardd` inside a topic: a placement, a member added, a live session attached or detached. Body is one plain sentence. It makes no one owe and starts nothing |
+| Events | New kind `event`, written only by `yardd` inside a topic: a placement, a member added, a live session attached or detached, an owner answer a role recorded with a topic (`yard answer --owner-said` or `yard decision record --owner-said`: `<role> recorded your answer: "<text>"`), and the owner's retraction of one (`You retracted the answer <role> recorded`). Body is one plain sentence. It makes no one owe and starts nothing |
 | Editing | No post is edited or deleted, by anyone |
 
 ### Headlines
