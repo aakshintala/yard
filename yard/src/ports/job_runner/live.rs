@@ -77,6 +77,46 @@ const RUNNING: &str = "RUNNING";
 /// environment, which may hold secrets, is left out.
 const CHECK_ENV: [&str; 6] = ["PATH", "HOME", "USER", "LANG", "CARGO_HOME", "RUSTUP_HOME"];
 
+/// The prelude of a check run whose rustc wrapper is sccache: start the shared
+/// server with `TMPDIR` set to `$1`, then run the check's own shell from `$3`
+/// on. A server already running makes the start fail, which is ignored.
+const START_SCCACHE: &str =
+    r#"TMPDIR="$1" "$2" --start-server >/dev/null 2>&1 || true; shift 2; exec "$@""#;
+
+/// The rustc wrapper cargo uses in `cwd`, from the environment `env` gives
+/// and then the cargo config files, nearest first: those in `cwd` and its
+/// ancestors, then the one in cargo's home. `None` when none names one, or
+/// the nearest one that names it leaves it empty.
+fn rustc_wrapper(cwd: &Path, env: impl Fn(&str) -> Option<OsString>) -> Option<String> {
+    for name in ["RUSTC_WRAPPER", "CARGO_BUILD_RUSTC_WRAPPER"] {
+        if let Some(value) = env(name) {
+            return Some(value.to_string_lossy().into_owned()).filter(|value| !value.is_empty());
+        }
+    }
+    let home = env("CARGO_HOME")
+        .map(PathBuf::from)
+        .or_else(|| env("HOME").map(|home| Path::new(&home).join(".cargo")));
+    let dirs = cwd.ancestors().map(|dir| dir.join(".cargo")).chain(home);
+    for dir in dirs {
+        for file in ["config.toml", "config"] {
+            let Ok(text) = fs::read_to_string(dir.join(file)) else {
+                continue;
+            };
+            let Ok(config) = text.parse::<toml::Table>() else {
+                continue;
+            };
+            let wrapper = config
+                .get("build")
+                .and_then(|build| build.get("rustc-wrapper"))
+                .and_then(toml::Value::as_str);
+            if let Some(wrapper) = wrapper {
+                return Some(wrapper.to_string()).filter(|wrapper| !wrapper.is_empty());
+            }
+        }
+    }
+    None
+}
+
 /// How long a supervisor may take to lock its job dir once started.
 const LOCK_WAIT: Duration = Duration::from_secs(10);
 const POLL: Duration = Duration::from_millis(20);
@@ -467,21 +507,39 @@ impl LiveJobRunner {
             .arg("--timeout-ms")
             .arg(check.check_timeout_ms.to_string())
             .arg("--merge-stderr");
-        command.args(["--", "/bin/sh"]).args(shell);
         command.env_clear();
         let names = CHECK_ENV
             .into_iter()
             .chain(check.check_env.iter().map(String::as_str));
+        let mut env = HashMap::new();
         for name in names {
             let value = match (name, &self.config.path) {
                 ("PATH", Some(path)) => Some(path.clone()),
                 _ => std::env::var_os(name),
             };
             if let Some(value) = value {
-                command.env(name, value);
+                command.env(name, &value);
+                env.insert(name, value);
             }
         }
         command.env("TMPDIR", &tmp);
+        command.args(["--", "/bin/sh"]);
+        // A cargo that finds no sccache server starts one, and the server
+        // keeps that cargo's `TMPDIR`. The run's own `TMPDIR` is removed when
+        // it ends, which would break every later build on the machine, so the
+        // shared server is started first under the parent of every run's
+        // `TMPDIR`. One already running refuses, and the run's cargo uses it.
+        // The server is shared: it is never stopped here.
+        if let Some(wrapper) = rustc_wrapper(cwd, |name| env.get(name).cloned())
+            .filter(|wrapper| Path::new(wrapper).file_name() == Some("sccache".as_ref()))
+        {
+            command
+                .args(["-c", START_SCCACHE, "sh"])
+                .arg(&self.config.check_tmp)
+                .arg(wrapper)
+                .arg("/bin/sh");
+        }
+        command.args(shell);
         command
     }
 
