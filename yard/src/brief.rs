@@ -8,8 +8,8 @@
 use crate::config::{ASK_MAX_BYTES, PREAMBLE_MAX_BYTES, Role};
 use crate::store::{
     ALWAYS_HEADING, Commitment, CommitmentState, Decision, DecisionKind, EarlierActivation, Lesson,
-    Matched, Post, RepoDecision, Store, StoreError, Subject, SubjectKind, always_part_len,
-    render_always,
+    Matched, OwnerAnswer, Post, RepoDecision, Store, StoreError, Subject, SubjectKind,
+    always_part_len, render_always,
 };
 use crate::types::{TicketId, Timestamp};
 
@@ -769,14 +769,15 @@ fn mark(holds: bool) -> &'static str {
 
 /// One decision row as a line. An owner answer recorded in session is
 /// shown as the owner's, in session, recorded by its role, at the time the
-/// owner said it (identities.md section 4a).
+/// owner said it (identities.md section 4a); it sorts by when it was
+/// recorded, as every other row does.
 fn decision_entry(
     decision: &Decision,
     ticket: TicketId,
     (recorded, row): (Timestamp, i64),
     holds: Option<bool>,
 ) -> Entry {
-    let (at, by) = match decision.kind {
+    let (said, by) = match decision.kind {
         DecisionKind::OwnerSession => (
             decision.said_at.unwrap_or(recorded),
             format!(
@@ -796,21 +797,40 @@ fn decision_entry(
         .unwrap_or_default();
     let held = holds.map(|holds| format!(" ({})", mark(holds)));
     Entry {
-        at,
+        at: recorded,
         rank: (1, row),
         ticket,
         text: format!(
             "- {} by {by}, {}{}: {}{doc}",
             decision.name(),
-            when(at),
+            when(said),
             held.unwrap_or_default(),
             decision.text
         ),
     }
 }
 
-fn decision_post_entry(post: &Post, ticket: TicketId, by: &str, holds: Option<bool>) -> Entry {
-    let held = holds.map(|holds| format!(" ({})", mark(holds)));
+/// ` (holds; signed, phone)`: whether a console answer holds, and how the
+/// console made it.
+fn answer_mark(answer: &OwnerAnswer) -> String {
+    format!(
+        " ({}; {}, {})",
+        mark(answer.holds),
+        answer.how(),
+        answer.passkey.as_deref().unwrap_or("-")
+    )
+}
+
+/// One post as a decision line. For a console answer, `answer` adds whether
+/// it holds and how the console made it: `signed`, `session` or `unsigned`
+/// and the label of the passkey behind it, or `-` (identities.md section 4).
+fn decision_post_entry(
+    post: &Post,
+    ticket: TicketId,
+    by: &str,
+    answer: Option<&OwnerAnswer>,
+) -> Entry {
+    let held = answer.map(answer_mark);
     Entry {
         at: post.at,
         rank: (0, post.id),
@@ -842,8 +862,13 @@ fn ticket_entries(store: &Store, ticket: TicketId, all: bool) -> Result<Vec<Entr
     // ruling (spec 4.8): it is not shown, so it cannot displace one that is.
     if all {
         let (console, session) = store.ticket_owner_answers(ticket)?;
-        entries.extend(console.iter().map(|(post, holds)| {
-            decision_post_entry(post, ticket, "the owner on the console", Some(*holds))
+        entries.extend(console.iter().map(|answer| {
+            decision_post_entry(
+                &answer.post,
+                ticket,
+                "the owner on the console",
+                Some(answer),
+            )
         }));
         entries.extend(session.iter().map(|answer| {
             decision_entry(
@@ -916,6 +941,38 @@ pub fn role_decision_line(role: &str, decision: &crate::store::RoleDecision) -> 
         decision.standing.word(),
         decision.text.trim()
     )
+}
+
+/// Every owner answer on the topic of post `post`, console or in session,
+/// whoever asked and whichever role recorded it, newest recorded first, one
+/// uncut line each, marked as holding or replaced.
+pub fn topic_decision_lines(store: &Store, post: i64) -> Result<Vec<String>, StoreError> {
+    let (console, session) = store.topic_owner_answers(post)?;
+    let none = TicketId(0);
+    let mut entries: Vec<Entry> = console
+        .iter()
+        .map(|answer| {
+            let post = &answer.post;
+            Entry {
+                at: post.at,
+                rank: (0, post.id),
+                ticket: post.ticket.unwrap_or(none),
+                text: format!(
+                    "- P-{} by the owner on the console, {}{}: {}",
+                    post.id,
+                    when(post.at),
+                    answer_mark(answer),
+                    post.body.trim()
+                ),
+            }
+        })
+        .collect();
+    entries.extend(session.iter().map(|(answer, recorded)| {
+        let ticket = answer.decision.ticket.unwrap_or(none);
+        decision_entry(&answer.decision, ticket, *recorded, Some(answer.holds))
+    }));
+    Entry::newest_first(&mut entries);
+    Ok(entries.into_iter().map(|entry| entry.text).collect())
 }
 
 /// Every live `repo` decision of `repo`, newest first, one uncut line each.
@@ -2594,7 +2651,7 @@ mod tests {
             console[0].contains("the owner on the console"),
             "{console:?}"
         );
-        assert!(console[0].contains("(holds)"), "{console:?}");
+        assert!(console[0].contains("(holds; unsigned, -)"), "{console:?}");
         // A session answer said before it, recorded after: replaced, still listed.
         clock.advance(Duration::from_secs(60));
         store
@@ -2605,11 +2662,60 @@ mod tests {
         assert_eq!(session.len(), 1, "{lines:?}");
         assert!(session[0].contains("(replaced)"), "{session:?}");
         let console: Vec<_> = lines.iter().filter(|l| l.contains("CONSOLE")).collect();
-        assert!(console[0].contains("(holds)"), "{console:?}");
+        assert!(console[0].contains("(holds; unsigned, -)"), "{console:?}");
         // A brief carries only what holds.
         let subject = write(&store, PostKind::Note, Some(t1), "What now?");
         let built = brief(&store, &format!("topic:{}", subject.id));
         assert!(!part(&built, "Decisions").contains("SESSION"));
+    }
+
+    /// A topic read and a ticket read print each console answer with how the
+    /// console made it, and mark the later of two that disagree.
+    #[test]
+    fn the_readers_show_how_a_console_answer_was_made_and_mark_the_later_one() {
+        let (store, clock) = store();
+        let t1 = ticket(&store, "subject", &[]).id;
+        let root = owner_question(&store, t1);
+        let nested = write_as(
+            &store,
+            "surveyor",
+            "owner",
+            PostKind::Question,
+            t1,
+            Some(root),
+            &store.post(root).unwrap().body,
+        )
+        .id;
+        let first = write_as(
+            &store,
+            "owner",
+            "surveyor",
+            PostKind::Answer,
+            t1,
+            Some(nested),
+            "A. YES",
+        );
+        store.record_owner_write(first.id, "phone", true).unwrap();
+        clock.advance(Duration::from_secs(60));
+        let second = write_as(
+            &store,
+            "owner",
+            "surveyor",
+            PostKind::Answer,
+            t1,
+            Some(root),
+            "A. NO",
+        );
+        store.record_owner_write(second.id, "mac", false).unwrap();
+        for lines in [
+            topic_decision_lines(&store, root).unwrap(),
+            ticket_decision_lines(&store, t1).unwrap(),
+        ] {
+            let yes = lines.iter().find(|l| l.contains("YES")).unwrap();
+            let no = lines.iter().find(|l| l.contains("NO")).unwrap();
+            assert!(yes.contains("(replaced; signed, phone)"), "{lines:?}");
+            assert!(no.contains("(holds; unsigned, mac)"), "{lines:?}");
+        }
     }
 
     #[test]

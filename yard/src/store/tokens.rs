@@ -86,6 +86,16 @@ fn token_from(row: &Row<'_>) -> rusqlite::Result<Token> {
     })
 }
 
+/// Whether two digests are equal, in time that depends on their length only.
+fn same_digest(stored: &str, presented: &str) -> bool {
+    let (a, b) = (stored.as_bytes(), presented.as_bytes());
+    let mut differ = u8::from(a.len() != b.len());
+    for (x, y) in a.iter().zip(b) {
+        differ |= std::hint::black_box(x ^ y);
+    }
+    differ == 0
+}
+
 fn audit(
     conn: &Connection,
     actor: &str,
@@ -158,6 +168,35 @@ impl Store {
         Ok(token)
     }
 
+    /// Insert a lane token for `new.ticket` under claim generation
+    /// `new.claim_gen`, with its audit row, only if in the same transaction
+    /// that claim is still live and the ticket is not parked `stopped`.
+    /// `None` otherwise, with nothing written. A stop parks the ticket and
+    /// revokes its tokens in one transaction (D-159-1), so an issue either
+    /// sees the park and is refused, or commits first and is revoked by it:
+    /// no token is valid after a stop.
+    pub fn issue_lane_token_unless_stopped(
+        &self,
+        new: &NewToken,
+        actor: &str,
+    ) -> Result<Option<Token>, StoreError> {
+        let (Some(ticket), Some(generation)) = (new.ticket, new.claim_gen) else {
+            return Ok(None);
+        };
+        let tx = self.transaction()?;
+        let stopped = self
+            .parks()?
+            .iter()
+            .any(|park| park.ticket == ticket && park.reason == "stopped");
+        if stopped || self.live_claim_gen(ticket)? != Some(generation) {
+            return Ok(None);
+        }
+        let token = self.insert_token(&tx, new, None)?;
+        audit(&tx, actor, "token.issue", &subject(&token), self.now())?;
+        tx.commit()?;
+        Ok(Some(token))
+    }
+
     /// Insert the token of a running activation: identity `role:<role>`,
     /// bound to the activation by `tokens.activation_id`. It is valid only
     /// while that activation is `running` ([`Store::token_used`]) and is
@@ -208,16 +247,21 @@ impl Store {
         Ok(())
     }
 
-    /// The token whose hash is `hash`, live or not.
+    /// The token whose hash is `hash`, live or not. The index finds the
+    /// row; the stored digest is then compared with `hash` in constant time,
+    /// so the answer does not depend on how much of the digest matched.
     pub fn token_by_hash(&self, hash: &str) -> Result<Option<Token>, StoreError> {
-        Ok(self
+        let found = self
             .conn
             .query_row(
-                &format!("SELECT {COLUMNS} FROM tokens WHERE hash = ?1"),
+                &format!("SELECT {COLUMNS}, hash FROM tokens WHERE hash = ?1"),
                 [hash],
-                token_from,
+                |row| Ok((token_from(row)?, row.get::<_, String>(13)?)),
             )
-            .optional()?)
+            .optional()?;
+        Ok(found
+            .filter(|(_, stored)| same_digest(stored, hash))
+            .map(|(token, _)| token))
     }
 
     /// Record that token `id` was just used, from `from`, if it is still
@@ -484,6 +528,21 @@ mod tests {
             claim_gen: None,
             expires_at: None,
         }
+    }
+
+    #[test]
+    fn a_token_is_found_only_by_its_whole_digest() {
+        let (store, _) = store();
+        let issued = store
+            .issue_token(&new("worker:mac", "abcdef"), "admin")
+            .unwrap();
+        assert_eq!(store.token_by_hash("abcdef").unwrap(), Some(issued));
+        for other in ["abcdeg", "abcde", "abcdef0", "ABCDEF", ""] {
+            assert_eq!(store.token_by_hash(other).unwrap(), None, "{other}");
+        }
+        assert!(same_digest("abcdef", "abcdef"));
+        assert!(!same_digest("abcdef", "abcdeg"));
+        assert!(!same_digest("abcdef", "abcde"));
     }
 
     #[test]
@@ -771,6 +830,48 @@ mod tests {
         // The lane started after the unpark runs with a fresh token.
         let fresh = lane(&store, t, "run@box", "h3");
         assert!(works(&store, fresh));
+    }
+
+    #[test]
+    fn a_lane_token_is_not_issued_to_a_stopped_lane_or_a_claim_that_moved_on() {
+        let (store, _) = store();
+        let t = crate::store::testing::ticket(&store, "a", &[]).id;
+        store.claim(t, "run@box", LEASE).unwrap();
+        let generation = store.live_claim_gen(t).unwrap().unwrap();
+        let mut issue = new("lane:t-1", "h1");
+        issue.ticket = Some(t);
+        issue.claim_gen = Some(generation);
+        assert!(
+            store
+                .issue_lane_token_unless_stopped(&issue, "yardd")
+                .unwrap()
+                .is_some()
+        );
+        crate::dispatcher::park_stopped(&store, t, "flywheel", "stuck".to_string()).unwrap();
+        assert!(!works(&store, 1));
+        // A git call that read the claim before the stop and issues after it:
+        // the claim is kept, the stop is not.
+        issue.hash = "h2".to_string();
+        assert!(
+            store
+                .issue_lane_token_unless_stopped(&issue, "yardd")
+                .unwrap()
+                .is_none()
+        );
+        assert!(store.token_by_hash("h2").unwrap().is_none());
+        assert!(store.live_tokens().unwrap().is_empty());
+        // Another generation of the claim is not the one the token is for.
+        let other = crate::store::testing::ticket(&store, "b", &[]).id;
+        store.claim(other, "run@box", LEASE).unwrap();
+        let mut stale = new("lane:t-2", "h3");
+        stale.ticket = Some(other);
+        stale.claim_gen = Some(generation);
+        assert!(
+            store
+                .issue_lane_token_unless_stopped(&stale, "yardd")
+                .unwrap()
+                .is_none()
+        );
     }
 
     #[test]
