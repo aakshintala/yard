@@ -620,7 +620,10 @@ impl Console {
             .recorded_answers(since, RECORDED_ANSWERS_MAX)?
             .into_iter()
             .map(|(decision, recorded_at)| {
-                json!({
+                // A retracted answer counts for nothing, so it holds nowhere.
+                let holds =
+                    decision.retracted_at.is_none() && store.owner_answer_holds(&decision)?;
+                Ok(json!({
                     "decision": decision.name(),
                     "text": decision.text,
                     "role": decision.recorded_by,
@@ -628,9 +631,10 @@ impl Console {
                     "recorded_at": recorded_at.0,
                     "topic": decision.topic,
                     "retracted": decision.retracted_at.is_some(),
-                })
+                    "holds": holds,
+                }))
             })
-            .collect();
+            .collect::<Result<_, crate::store::StoreError>>()?;
         let conditions: Vec<Value> = store
             .open_conditions()?
             .into_iter()

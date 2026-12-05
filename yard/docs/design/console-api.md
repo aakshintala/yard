@@ -294,6 +294,7 @@ Fixture: `fixtures/system.json`.
 | `recorded_answers[].recorded_at` | ms | When the role recorded it | decisions.at |
 | `recorded_answers[].topic` | integer or null | The topic it answers, as its root post | decisions.topic |
 | `recorded_answers[].retracted` | bool | The owner retracted it | decisions.retracted_at |
+| `recorded_answers[].holds` | bool | It holds on its subject: no later owner answer is there, console or in session, by when the owner said it, and it is not retracted. The same rule `yard read --decisions` marks `holds` or `replaced` by (identities.md section 4a) | decisions, posts |
 | `trouble[].role` | string | A role with `activations` on and no `max_tokens_per_day` that has posts to it which started nothing (ticket 21). A role with none is left out | configuration, posts |
 | `trouble[].count` | integer | Posts to it from anyone but the owner that started no activation and still count: a post stops counting once the role writes any later post in that post's topic | posts |
 | `trouble[].since` | ms | When the first of them was written | posts.at |

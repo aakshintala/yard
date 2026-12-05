@@ -445,7 +445,8 @@ fn api_system_reads_slots_claims_and_memory_with_the_fixtures_fields() {
 
 /// `recorded_answers` lists the owner answers recorded in session in the
 /// last 30 days by when they were recorded, newest first, retracted ones
-/// marked; one recorded 31 days ago is gone.
+/// marked; one recorded 31 days ago is gone, though it still replaces an
+/// answer the owner said before it, and each says whether it holds.
 #[test]
 fn api_system_lists_the_answers_recorded_in_the_last_30_days() {
     let world = world("system-answers", Duration::from_secs(5));
@@ -484,6 +485,7 @@ fn api_system_lists_the_answers_recorded_in_the_last_30_days() {
                 "recorded_at": 130 * day,
                 "topic": null,
                 "retracted": true,
+                "holds": false,
             },
             {
                 "decision": live.name(),
@@ -493,6 +495,9 @@ fn api_system_lists_the_answers_recorded_in_the_last_30_days() {
                 "recorded_at": 102 * day,
                 "topic": null,
                 "retracted": false,
+                // "Too old." was recorded before the window but said later,
+                // on the same ticket, so it holds over this one.
+                "holds": false,
             },
         ])
     );
@@ -578,6 +583,7 @@ fn api_system_lists_a_topic_only_answer_by_its_topic_and_name() {
             "recorded_at": said_at.0,
             "topic": topic,
             "retracted": false,
+            "holds": true,
         }])
     );
 }

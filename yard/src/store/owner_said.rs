@@ -48,6 +48,11 @@ pub struct SessionAnswer {
 /// and the live answers recorded in session.
 pub type TicketOwnerAnswers = (Vec<(Post, bool)>, Vec<SessionAnswer>);
 
+/// The owner answers on a topic: console answers with whether each holds,
+/// and the live answers recorded in session, each with when and in which
+/// row it was recorded.
+pub type TopicOwnerAnswers = (Vec<(Post, bool)>, Vec<(SessionAnswer, (Timestamp, i64))>);
+
 /// What a retraction did.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Retraction {
@@ -530,6 +535,44 @@ impl Store {
                 Ok(SessionAnswer { decision, holds })
             })
             .collect::<Result<_, StoreError>>()?;
+        Ok((console, session))
+    }
+
+    /// Every owner answer on the topic of post `post`, whoever asked and
+    /// whichever role recorded it, each with whether it holds: the console
+    /// answers in the topic, and the live answers recorded in session on
+    /// it, each of those with when and in which row it was recorded. What
+    /// `yard read --decisions --topic` lists.
+    pub fn topic_owner_answers(&self, post: i64) -> Result<TopicOwnerAnswers, StoreError> {
+        let root = self.topic_root(post)?.id;
+        let mut statement = self.conn.prepare(&format!(
+            "SELECT {} FROM posts WHERE sender = 'owner' AND kind = 'answer' AND topic = ?1
+             ORDER BY id",
+            super::posts::COLUMNS
+        ))?;
+        let posts: Vec<Post> = statement
+            .query_map([root], super::posts::row_post)?
+            .collect::<Result<_, _>>()?;
+        let mut console = Vec::new();
+        for post in posts {
+            let holds = self.console_answer_holds(&post)?;
+            console.push((post, holds));
+        }
+        let mut statement = self.conn.prepare(&format!(
+            "SELECT {COLUMNS}, id FROM decisions
+             WHERE kind = 'owner_session' AND retracted_at IS NULL AND topic = ?1
+             ORDER BY id"
+        ))?;
+        let rows: Vec<(Decision, Timestamp, i64)> = statement
+            .query_map([root], |row| {
+                Ok((row_decision(row)?, Timestamp(row.get(12)?), row.get(15)?))
+            })?
+            .collect::<Result<_, _>>()?;
+        let mut session = Vec::new();
+        for (decision, at, id) in rows {
+            let holds = self.owner_answer_holds(&decision)?;
+            session.push((SessionAnswer { decision, holds }, (at, id)));
+        }
         Ok((console, session))
     }
 

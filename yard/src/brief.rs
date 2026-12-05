@@ -769,14 +769,15 @@ fn mark(holds: bool) -> &'static str {
 
 /// One decision row as a line. An owner answer recorded in session is
 /// shown as the owner's, in session, recorded by its role, at the time the
-/// owner said it (identities.md section 4a).
+/// owner said it (identities.md section 4a); it sorts by when it was
+/// recorded, as every other row does.
 fn decision_entry(
     decision: &Decision,
     ticket: TicketId,
     (recorded, row): (Timestamp, i64),
     holds: Option<bool>,
 ) -> Entry {
-    let (at, by) = match decision.kind {
+    let (said, by) = match decision.kind {
         DecisionKind::OwnerSession => (
             decision.said_at.unwrap_or(recorded),
             format!(
@@ -796,13 +797,13 @@ fn decision_entry(
         .unwrap_or_default();
     let held = holds.map(|holds| format!(" ({})", mark(holds)));
     Entry {
-        at,
+        at: recorded,
         rank: (1, row),
         ticket,
         text: format!(
             "- {} by {by}, {}{}: {}{doc}",
             decision.name(),
-            when(at),
+            when(said),
             held.unwrap_or_default(),
             decision.text
         ),
@@ -901,6 +902,37 @@ pub fn ticket_decision_lines(store: &Store, ticket: TicketId) -> Result<Vec<Stri
         .chain(joined)
         .map(|entry| entry.text)
         .collect())
+}
+
+/// Every owner answer on the topic of post `post`, console or in session,
+/// whoever asked and whichever role recorded it, newest recorded first, one
+/// uncut line each, marked as holding or replaced.
+pub fn topic_decision_lines(store: &Store, post: i64) -> Result<Vec<String>, StoreError> {
+    let (console, session) = store.topic_owner_answers(post)?;
+    let none = TicketId(0);
+    let mut entries: Vec<Entry> = console
+        .iter()
+        .map(|(post, holds)| {
+            let held = mark(*holds);
+            Entry {
+                at: post.at,
+                rank: (0, post.id),
+                ticket: post.ticket.unwrap_or(none),
+                text: format!(
+                    "- P-{} by the owner on the console, {} ({held}): {}",
+                    post.id,
+                    when(post.at),
+                    post.body.trim()
+                ),
+            }
+        })
+        .collect();
+    entries.extend(session.iter().map(|(answer, recorded)| {
+        let ticket = answer.decision.ticket.unwrap_or(none);
+        decision_entry(&answer.decision, ticket, *recorded, Some(answer.holds))
+    }));
+    Entry::newest_first(&mut entries);
+    Ok(entries.into_iter().map(|entry| entry.text).collect())
 }
 
 /// Every live `repo` decision of `repo`, newest first, one uncut line each.
