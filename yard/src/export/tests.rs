@@ -1,9 +1,11 @@
 use std::path::Path;
+use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::json;
 
 use super::*;
+use crate::ports::clock::fake::FakeClock;
 use crate::ports::git::fake::FakeGit;
 use crate::ports::github::fake::FakeGitHub;
 use crate::ports::github::{Issue, IssueComment};
@@ -84,6 +86,7 @@ fn issues() -> FakeGitHub {
 }
 
 struct World {
+    clock: Arc<FakeClock>,
     store: Store,
     config: Config,
     git: FakeGit,
@@ -91,7 +94,7 @@ struct World {
 }
 
 fn world() -> World {
-    let (store, _) = store();
+    let (store, clock) = store();
     let config = config();
     let github = issues();
     let parks = vec![(
@@ -100,6 +103,7 @@ fn world() -> World {
     )];
     crate::import::github(&store, &config, &github, REPO, &parks, false, "surveyor").unwrap();
     World {
+        clock,
         store,
         config,
         git: FakeGit::new(),
@@ -635,4 +639,114 @@ fn a_return_closes_the_ticket_before_it_takes_the_trial_label_off() {
     assert!(error.contains("#1"), "{error}");
     assert_eq!(w.store.ticket(one).unwrap().state, TicketState::Closed);
     assert_eq!(w.github.labels(IssueNumber(1)), ["ready-for-agent", "yard"]);
+}
+
+/// A claim that lapses and is taken mid-handoff stops the run before the
+/// next write: nothing more goes to GitHub, the ticket stays open and the
+/// other holder keeps its claim (D-166-2).
+#[test]
+fn a_return_stops_when_its_claim_is_taken_mid_handoff() {
+    use std::rc::Rc;
+
+    let w = world();
+    w.save(1, "c11");
+    let one = w.id(1);
+    let (store, clock) = (Rc::new(w.store), w.clock.clone());
+    {
+        let store = store.clone();
+        w.git.on_push_saved(move |_| {
+            clock.advance(Duration::from_secs(601));
+            store
+                .claim(one, "dispatcher", Duration::from_secs(60))
+                .unwrap();
+        });
+    }
+    let error = return_ticket(&store, &w.config, &w.git, &w.github, one, "why", "flywheel")
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains("stopped before any further write"),
+        "{error}"
+    );
+    assert_eq!(w.github.comments(), []);
+    assert_eq!(store.ticket(one).unwrap().state, TicketState::Open);
+    assert_eq!(
+        store.live_holder(one).unwrap().as_deref(),
+        Some("dispatcher")
+    );
+}
+
+/// An export stops the same way, and writes no comment for the ticket it lost.
+#[test]
+fn an_export_stops_when_a_claim_is_taken_mid_handoff() {
+    use std::rc::Rc;
+
+    let w = world();
+    w.save(1, "c11");
+    let one = w.id(1);
+    let (store, clock) = (Rc::new(w.store), w.clock.clone());
+    {
+        let store = store.clone();
+        w.git.on_push_saved(move |_| {
+            clock.advance(Duration::from_secs(601));
+            let _ = store.claim(one, "dispatcher", Duration::from_secs(60));
+        });
+    }
+    let error = super::github(&store, &w.config, &w.git, &w.github, REPO)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains("stopped before any further write"),
+        "{error}"
+    );
+    assert!(
+        w.github
+            .comments()
+            .iter()
+            .all(|(n, _)| *n != IssueNumber(1))
+    );
+    assert_eq!(
+        store.live_holder(one).unwrap().as_deref(),
+        Some("dispatcher")
+    );
+}
+
+/// Each step renews the claim: a handoff longer than one lease finishes when
+/// no step waits that long.
+#[test]
+fn each_step_renews_the_claim() {
+    let w = world();
+    w.save(1, "c11");
+    w.save(3, "c31");
+    let clock = w.clock.clone();
+    w.git
+        .on_push_saved(move |_| clock.advance(Duration::from_secs(590)));
+    w.export().unwrap();
+    assert_eq!(w.comments(1).len(), 1);
+    assert_eq!(w.comments(3).len(), 1);
+}
+
+/// The close deletes only the return's own claim, matched on holder and
+/// generation, and refuses when another holder has the ticket.
+#[test]
+fn a_close_never_deletes_another_holders_claim() {
+    let w = world();
+    let one = w.id(1);
+    let lease = Duration::from_secs(60);
+    let stale = w.store.claim_for_close(one, "export", lease).unwrap();
+    w.clock.advance(lease);
+    let other = w.store.claim_for_close(one, "export", lease).unwrap();
+    assert_ne!(stale.generation, other.generation);
+    let error = w
+        .store
+        .close_returned(one, &stale, "flywheel", "why", "ready-for-agent")
+        .unwrap_err();
+    assert!(matches!(error, StoreError::ClaimLost { .. }), "{error:?}");
+    assert_eq!(w.store.ticket(one).unwrap().state, TicketState::Open);
+    assert!(w.store.renew_own_claim(&other, lease).unwrap());
+    w.store
+        .close_returned(one, &other, "flywheel", "why", "ready-for-agent")
+        .unwrap();
+    assert_eq!(w.store.ticket(one).unwrap().state, TicketState::Closed);
+    assert_eq!(w.store.live_holder(one).unwrap(), None);
 }

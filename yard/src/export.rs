@@ -17,7 +17,7 @@ use crate::ports::PortError;
 use crate::ports::git::Git;
 use crate::ports::github::{CommentWrite, GitHub};
 use crate::store::{
-    Hold, Store, StoreError, Ticket, TicketState, WIP_FAILED, WIP_SAVED, is_stop_event,
+    Claim, Hold, Store, StoreError, Ticket, TicketState, WIP_FAILED, WIP_SAVED, is_stop_event,
 };
 use crate::types::{CommitSha, IssueNumber, TicketId};
 
@@ -66,7 +66,7 @@ const FENCE_LEASE: Duration = Duration::from_secs(600);
 /// Claims on the tickets being sent back, released when it drops.
 struct Fence<'a> {
     store: &'a Store,
-    held: Vec<TicketId>,
+    held: Vec<Claim>,
 }
 
 impl<'a> Fence<'a> {
@@ -85,20 +85,50 @@ impl<'a> Fence<'a> {
             .store
             .claim_for_close(ticket, FENCE_HOLDER, FENCE_LEASE)
         {
-            Ok(_) => {}
+            Ok(claim) => self.held.push(claim),
             Err(StoreError::AlreadyClaimed { .. }) => return Ok(false),
             Err(error) => return Err(error),
         }
-        self.held.push(ticket);
         Ok(self.store.unfinished_jobs(ticket)?.is_empty())
+    }
+
+    /// The claim this run took on `ticket`.
+    fn claim(&self, ticket: TicketId) -> Result<&Claim, ExportError> {
+        self.held
+            .iter()
+            .find(|claim| claim.ticket == ticket)
+            .ok_or_else(|| refused(format!("{ticket} is not fenced")))
+    }
+
+    /// Call before each git step and each GitHub write: renews the leases and
+    /// checks the claim is still this run's (holder and generation). When it
+    /// lapsed or another claim replaced it, a job may have started: stop
+    /// before any further write.
+    fn check(&self, ticket: TicketId) -> Result<(), ExportError> {
+        let own = self.claim(ticket)?;
+        // Every claim of the run is renewed, so the tickets still waiting for
+        // their turn do not lapse while earlier ones are written.
+        let mut live = false;
+        for claim in &self.held {
+            let renewed = self.store.renew_own_claim(claim, FENCE_LEASE)?;
+            live |= renewed && claim == own;
+        }
+        if live {
+            return Ok(());
+        }
+        Err(refused(format!(
+            "the claim on {ticket} lapsed or was taken while its record went back: \
+             stopped before any further write; run it again"
+        )))
     }
 }
 
 impl Drop for Fence<'_> {
     fn drop(&mut self) {
-        for ticket in &self.held {
-            // A claim that cannot be dropped lapses with its lease.
-            let _ = self.store.release_claim(*ticket, FENCE_HOLDER);
+        for claim in &self.held {
+            // Only this run's own claim, by holder and generation; one that
+            // cannot be dropped lapses with its lease.
+            let _ = self.store.release_own_claim(claim);
         }
     }
 }
@@ -459,6 +489,7 @@ fn process_labels(repo: &Repo) -> BTreeSet<&str> {
 /// issue's labels now, or `None` when unknown: then each other process
 /// label is taken off whether there or not.
 fn write(
+    fence: &Fence,
     git: &dyn Git,
     github: &dyn GitHub,
     repo_name: &str,
@@ -467,18 +498,24 @@ fn write(
     labels: Option<&[String]>,
 ) -> Result<Written, ExportError> {
     let pushed = match &out.saved {
-        Some(saved) => git.push_saved(repo_name, out.ticket, saved, &out.branch)?,
+        Some(saved) => {
+            fence.check(out.ticket)?;
+            git.push_saved(repo_name, out.ticket, saved, &out.branch)?
+        }
         None => false,
     };
+    fence.check(out.ticket)?;
     let comment_write =
         github.upsert_comment(repo_name, out.issue, &marker(out.ticket), &out.comment)?;
     let carries = |label: &str| labels.is_none_or(|labels| labels.iter().any(|l| l == label));
     for label in process_labels(repo) {
         if label != out.label && carries(label) {
+            fence.check(out.ticket)?;
             github.remove_label(repo_name, out.issue, label)?;
         }
     }
     if labels.is_none_or(|labels| !labels.contains(&out.label)) {
+        fence.check(out.ticket)?;
         github.add_label(repo_name, out.issue, &out.label)?;
     }
     Ok(Written {
@@ -569,7 +606,7 @@ pub fn github(
     let mut written = Vec::new();
     for out in todo {
         let carried = labels.get(&out.issue).map(Vec::as_slice);
-        written.push(write(git, github, repo_name, repo, out, carried)?);
+        written.push(write(&fence, git, github, repo_name, repo, out, carried)?);
     }
     let mut text: String = written.iter().map(|w| line(w) + "\n").collect();
     for ticket in &no_issue {
@@ -626,10 +663,11 @@ pub fn return_ticket(
     let issue = out.issue;
     let labels = open_labels(github, &ticket.repo)?;
     let carried = labels.get(&issue).map(Vec::as_slice);
-    let written = write(git, github, &ticket.repo, repo, out, carried)?;
-    // Closed in yard before the trial label comes off: a stop between the
+    let written = write(&fence, git, github, &ticket.repo, repo, out, carried)?;
+    // The close checks the claim once more, in its own transaction, and drops
+    // only that claim. Closed in yard before the trial label comes off: a stop between the
     // two leaves the issue held back from both, never open to both.
-    store.close_returned(id, by, why, &written.outgoing.label)?;
+    store.close_returned(id, fence.claim(id)?, by, why, &written.outgoing.label)?;
     // Unset, there is no trial label to take off (D-166-1, item 5).
     if let Some(label) = &repo.only_label
         && carried.is_none_or(|labels| labels.contains(label))

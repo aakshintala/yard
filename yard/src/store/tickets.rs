@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use serde_json::Value;
 
-use super::{EventRow, Held, OWNER, Store, StoreError, parsed, text};
+use super::{Claim, EventRow, Held, OWNER, Store, StoreError, parsed, text};
 use crate::types::{IssueNumber, Priority, TicketId, Tier, Timestamp};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -1132,12 +1132,15 @@ impl Store {
 
     /// Close an open ticket sent back to the old tools, in one transaction:
     /// a `close.requested` with reason [`RETURNED`], which ends its park, a
-    /// [`TICKET_RETURNED`] naming `why` and `label`, the claim dropped and the
-    /// ticket closed. None of the conductor's close steps run: the issue,
+    /// [`TICKET_RETURNED`] naming `why` and `label`, `claim` dropped and the
+    /// ticket closed. `claim` must still be the ticket's live claim, matched
+    /// on holder and generation, or this fails with [`StoreError::ClaimLost`]
+    /// and writes nothing; another holder's claim is never deleted. None of the conductor's close steps run: the issue,
     /// the PR and the branch stay. Returns the tickets this unblocks.
     pub fn close_returned(
         &self,
         id: TicketId,
+        claim: &Claim,
         by: &str,
         why: &str,
         label: &str,
@@ -1146,11 +1149,26 @@ impl Store {
         if self.ticket(id)?.state == TicketState::Closed {
             return Err(StoreError::Closed(id));
         }
+        let own = tx.query_row(
+            "SELECT EXISTS (SELECT 1 FROM claims
+             WHERE ticket_id = ?1 AND holder = ?2 AND gen = ?3 AND expires_at > ?4)",
+            params![id.0, claim.holder, claim.generation, self.now().0],
+            |row| row.get::<_, bool>(0),
+        )?;
+        if claim.ticket != id || !own {
+            return Err(StoreError::ClaimLost {
+                ticket: id,
+                holder: claim.holder.clone(),
+            });
+        }
         let close = serde_json::json!({ "reason": RETURNED, "by": by });
         self.append_event(id, "close.requested", &close)?;
         let returned = serde_json::json!({ "by": by, "why": why, "label": label });
         self.append_event(id, TICKET_RETURNED, &returned)?;
-        tx.execute("DELETE FROM claims WHERE ticket_id = ?1", [id.0])?;
+        tx.execute(
+            "DELETE FROM claims WHERE ticket_id = ?1 AND holder = ?2 AND gen = ?3",
+            params![id.0, claim.holder, claim.generation],
+        )?;
         let unblocked = self.close(id)?;
         self.fire_on_close(id, false)?;
         tx.commit()?;
