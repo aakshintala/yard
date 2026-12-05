@@ -67,6 +67,11 @@ pub enum BriefError {
          the triage role's subject_max_bytes leaves for them"
     )]
     TriageRoles { size: usize, max: usize },
+    #[error(
+        "the pieces of work and the owner's threads are {size} bytes at one line each, more \
+         than the {max} bytes the triage role's subject_max_bytes leaves for them"
+    )]
+    TriageLists { size: usize, max: usize },
 }
 
 /// One rendered part: its heading and body, within `budget` bytes.
@@ -1281,10 +1286,10 @@ fn triage_note(store: &Store, name: &str, subject: Subject) -> Result<Option<Pos
 /// cannot be tagged or copied in right without its charter and budget, so
 /// the roles' charters shrink to fit their share, and a budget that cannot
 /// hold the instructions or the bare lines is an error. The other lists
-/// show every entry whole while they fit, then the later ones shortened,
-/// taking each list in turn so none is starved by another, and leave out an
-/// entry only when even its short form does not fit, with a line in its
-/// list that says how many and what lists them.
+/// name every entry, whole while the room holds it and else as one line (a
+/// work's name and scope, a thread's id and headline); no entry is left out.
+/// A budget that cannot hold every one-line form is an error naming
+/// `subject_max_bytes` (D-125-5).
 fn triage_subject(
     store: &Store,
     name: &str,
@@ -1312,11 +1317,6 @@ fn triage_subject(
     text += &instructions;
     let roles = role_entries(&triage.roles, rest / 2)?;
     let groups = triage_lines(store, note)?;
-    let total: usize = groups.iter().map(|group| group.entries.len()).sum();
-    let skipped_notice = |group: &TriageGroup, n: usize| match n {
-        0 => String::new(),
-        n => format!("{n} more left out; {}\n", group.more),
-    };
     let shortened_notice = |n: usize| match n {
         0 => String::new(),
         n => format!(
@@ -1324,65 +1324,52 @@ fn triage_subject(
              of work's threads\n"
         ),
     };
-    // Every heading is shown, and each notice is reserved at its longest:
-    // every entry in each.
-    let fixed: usize = groups
-        .iter()
-        .map(|group| group.heading.len() + skipped_notice(group, group.entries.len()).len())
-        .sum();
+    // Every heading is shown, and the notice is reserved at its longest.
+    let total: usize = groups.iter().map(|group| group.entries.len()).sum();
+    let headings: usize = groups.iter().map(|group| group.heading.len()).sum();
     let roles_len: usize = roles.iter().map(String::len).sum();
-    let room =
-        budget.saturating_sub(text.len() + 1 + roles_len + fixed + shortened_notice(total).len());
-    // Every entry in its short form first, one list after another in turn,
-    // so no list is starved by an earlier one; an entry whose short form
-    // does not fit is left out. Then the whole forms, in order, where the
-    // room left holds the difference.
-    let mut used = 0;
-    let mut shown: Vec<Vec<Option<bool>>> = groups
+    let room = budget
+        .saturating_sub(text.len() + 1 + roles_len + headings + shortened_notice(total).len());
+    // Every entry is named: first each in its one line, which must all fit,
+    // then the whole forms in order, where the room left holds the
+    // difference. An entry whose whole form does not fit stays one line.
+    let lines: usize = groups
         .iter()
-        .map(|group| vec![None; group.entries.len()])
-        .collect();
-    let longest = groups
-        .iter()
-        .map(|group| group.entries.len())
-        .max()
-        .unwrap_or(0);
-    for n in 0..longest {
-        for (group, forms) in groups.iter().zip(&mut shown) {
-            if let Some(entry) = group.entries.get(n)
-                && used + entry.short.len() <= room
-            {
-                used += entry.short.len();
-                forms[n] = Some(false);
-            }
-        }
+        .flat_map(|group| &group.entries)
+        .map(|entry| entry.short.len())
+        .sum();
+    if lines > room {
+        return Err(BriefError::TriageLists {
+            size: lines,
+            max: room,
+        });
     }
+    let mut used = lines;
     let mut shortened = 0;
-    for (group, forms) in groups.iter().zip(&mut shown) {
-        for (entry, form) in group.entries.iter().zip(forms) {
+    let mut shown: Vec<Vec<bool>> = Vec::new();
+    for group in &groups {
+        let mut forms = Vec::new();
+        for entry in &group.entries {
             let more = entry.full.len() - entry.short.len();
-            if form.is_none() || more == 0 {
-                continue;
-            }
-            match used + more <= room {
-                true => {
-                    used += more;
-                    *form = Some(true);
+            let whole = more == 0 || used + more <= room;
+            if more > 0 {
+                match whole {
+                    true => used += more,
+                    false => shortened += 1,
                 }
-                false => shortened += 1,
             }
+            forms.push(whole);
         }
+        shown.push(forms);
     }
     for (group, forms) in groups.iter().zip(&shown) {
         text += &group.heading;
-        for (entry, form) in group.entries.iter().zip(forms) {
-            match form {
-                Some(true) => text += &entry.full,
-                Some(false) => text += &entry.short,
-                None => {}
-            }
+        for (entry, whole) in group.entries.iter().zip(forms) {
+            text += match whole {
+                true => &entry.full,
+                false => &entry.short,
+            };
         }
-        text += &skipped_notice(group, forms.iter().filter(|form| form.is_none()).count());
     }
     text += &shortened_notice(shortened);
     roles.iter().for_each(|line| text.push_str(line));
@@ -1415,8 +1402,6 @@ impl TriageEntry {
 struct TriageGroup {
     heading: String,
     entries: Vec<TriageEntry>,
-    /// What lists the entries left out.
-    more: &'static str,
 }
 
 /// The roles' lines, each with its charter cut so that all fit in `room`
@@ -1464,7 +1449,6 @@ fn triage_lines(store: &Store, note: &Post) -> Result<Vec<TriageGroup>, BriefErr
             false => "### Pieces of work\n".to_string(),
         },
         entries: Vec::new(),
-        more: "`yard work list` shows each piece of work's scope and threads",
     };
     for current in &facts.works {
         let work = &current.work;
@@ -1507,7 +1491,6 @@ fn triage_lines(store: &Store, note: &Post) -> Result<Vec<TriageGroup>, BriefErr
                     ))
                 })
                 .collect(),
-            more: "`yard work list` shows every stream",
         });
     }
     if !facts.finished.is_empty() {
@@ -1523,7 +1506,6 @@ fn triage_lines(store: &Store, note: &Post) -> Result<Vec<TriageGroup>, BriefErr
                     ))
                 })
                 .collect(),
-            more: "`yard work list` shows every finished piece of work",
         });
     }
     let mut threads = TriageGroup {
@@ -1532,7 +1514,6 @@ fn triage_lines(store: &Store, note: &Post) -> Result<Vec<TriageGroup>, BriefErr
             false => "\n### The owner's other open threads\n".to_string(),
         },
         entries: Vec::new(),
-        more: "`yard read --for owner --open-topics` lists the owner's open threads",
     };
     for topic in &facts.threads {
         let root = &topic.root;
@@ -1747,7 +1728,7 @@ mod tests {
         assert!(subject.contains(triage.text.trim_end()), "{subject}");
         assert!(subject.contains("- design (no daily budget"), "{subject}");
 
-        // Many long entries are shortened or left out, never the roles.
+        // Many long entries are shortened, never the roles, and none is left out.
         for n in 0..60 {
             store
                 .new_post(&owner_note(&format!(
@@ -1760,6 +1741,7 @@ mod tests {
         let subject = part(&built, "Subject");
         assert!(subject.len() <= crate::config::MIN_TRIAGE_SUBJECT_BYTES);
         assert!(subject.contains("entries shortened to fit"), "{subject}");
+        assert!(!subject.contains("left out"), "{subject}");
         assert!(
             subject.contains("- flywheel: Lands tickets.\n"),
             "{subject}"
@@ -1779,7 +1761,7 @@ mod tests {
             reply_to: None,
             body: body.to_string(),
         };
-        for n in 0..20 {
+        for n in 0..12 {
             store
                 .open_work(&crate::store::NewWork {
                     slug: format!("work-{n}"),
@@ -1826,10 +1808,9 @@ mod tests {
             assert!(text.contains(&line), "{line}\n{text}");
         }
         assert!(text.trim_end().ends_with("[cut]"), "{text}");
-        // The pieces of work and the owner's threads each get room: the
-        // first of each is listed, and each list says what it left out and
-        // what lists it.
-        for n in 0..10 {
+        // Every piece of work and every thread is named, whole or as its one
+        // line, and nothing is counted as left out.
+        for n in 0..12 {
             assert!(
                 text.contains(&format!("`work-{n}`: Piece {n}.")),
                 "{n}\n{text}"
@@ -1839,14 +1820,8 @@ mod tests {
                 "{n}\n{text}"
             );
         }
-        assert!(
-            text.contains("more left out; `yard work list` shows each piece of work"),
-            "{text}"
-        );
-        assert!(
-            text.contains("more left out; `yard read --for owner --open-topics`"),
-            "{text}"
-        );
+        assert!(!text.contains("left out"), "{text}");
+        assert!(text.contains("entries shortened to fit"), "{text}");
         assert!(text.contains(triage.text.trim_end()));
 
         // Bare lines that cannot fit are an error, not a cut.
@@ -1858,10 +1833,27 @@ mod tests {
                     budget: true,
                 })
                 .collect(),
-            ..triage
+            text: triage.text.clone(),
         };
         let error = build(&store, ROLE, &role, subject, PREAMBLE, CHARTER, &many).unwrap_err();
         assert!(matches!(error, BriefError::TriageRoles { .. }), "{error}");
+
+        // One-line forms that cannot fit are an error naming the budget key,
+        // not entries dropped to a count.
+        for n in 12..80 {
+            store
+                .open_work(&crate::store::NewWork {
+                    slug: format!("work-{n}"),
+                    name: format!("Piece {n}"),
+                    scope: "s".repeat(100),
+                    keeper: None,
+                    by: "owner".to_string(),
+                })
+                .unwrap();
+        }
+        let error = build(&store, ROLE, &role, subject, PREAMBLE, CHARTER, &triage).unwrap_err();
+        assert!(matches!(error, BriefError::TriageLists { .. }), "{error}");
+        assert!(error.to_string().contains("subject_max_bytes"), "{error}");
     }
 
     #[test]

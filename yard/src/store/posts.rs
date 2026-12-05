@@ -3085,6 +3085,37 @@ mod thread_tests {
     }
 
     #[test]
+    fn a_copy_in_a_two_member_thread_does_not_make_the_reply_go_to_all_and_a_tag_does() {
+        let (store, clock) = store();
+        let root = store.new_post(&note("owner", "surveyor")).unwrap().id;
+        clock.advance(Duration::from_millis(1));
+        // A copy joins flywheel but is not a name the reply is addressed to:
+        // the reply stays addressed to the owner, and nobody owes.
+        let copied = store
+            .new_post_tagged(&reply("surveyor", root), &[], &names(&["flywheel"]))
+            .unwrap();
+        assert_eq!(copied.addressee, "owner");
+        let topic = store.topic(root).unwrap();
+        assert_eq!(topic.owes, None);
+        assert!(
+            store
+                .members(root)
+                .unwrap()
+                .contains(&"flywheel".to_string())
+        );
+
+        // The same reply with a tag instead goes to all, and the tagged role owes.
+        let other = store.new_post(&note("owner", "surveyor")).unwrap().id;
+        clock.advance(Duration::from_millis(1));
+        let tagged = store
+            .new_post_tagged(&reply("surveyor", other), &names(&["flywheel"]), &[])
+            .unwrap();
+        assert_eq!(tagged.addressee, "all");
+        let topic = store.topic(other).unwrap();
+        assert_eq!(topic.owes.as_deref(), Some("flywheel"));
+    }
+
+    #[test]
     fn a_question_inside_a_topic_is_answered_without_closing_it() {
         let (store, clock) = store();
         let (root, _) = three(&store, &clock);
