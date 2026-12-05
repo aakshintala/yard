@@ -146,7 +146,7 @@ Parks the old tools held. Each ticket parked by the old tools has a file saying 
 
 Rulings and plans are found by pattern, also config: `ruling_pattern` (a regex over a comment whose first group is the ruling's id) and `plan_pattern`. A ruling becomes a decision of kind `role` by the comment's author with `ref` set to the old id, and any command that takes a decision's id takes its `ref` too. A name that would name two decisions is refused, listing each one's own name: a `ref` that is also another decision's `D-<ticket>-<n>`, or the `ref` of decisions on more than one ticket, in one repo or two. The caller then names one as `D-<ticket>-<n>`, which is always unique. The newest comment matching `plan_pattern` becomes one note, kept apart from decisions: no read of decisions, no PR body and no resolution note lists it, and `yard ticket show` prints it. A ruling's text is the comment from the matched id to its end, cut at 2,000 bytes on a character boundary with a last line "(cut; full text: <comment URL>)"; the plan note is the same at 6,000 bytes, from the match. Both record `github:<login>` as author and the comment URL.
 
-The archive. Closed issues, and every comment of every issue, go into one table with SQLite's full-text index. `yard archive search <words> [--repo]` returns issue number, title, a snippet and the URL; `yard archive show <owner>/<name>#<n>` prints the issue and its comments. The archive is read-only and is not a ticket: nothing launches from it. A role's brief does not include archive text; a role searches it as a tool.
+The archive. Closed issues, and every comment of every issue, go into one table with SQLite's full-text index. `yard archive search <words> [--repo] [--skip n]` returns issue number, title, a snippet and the URL, 50 hits a page and a note when more remain; `yard archive show <owner>/<name>#<n>` prints the issue and its comments. The archive is read-only and is not a ticket: nothing launches from it. A role's brief does not include archive text; a role searches it as a tool.
 
 ## 4. Work that exists on a branch
 
@@ -346,6 +346,8 @@ Done when:
 - [ ] Tests on the fake `GitHub`: a second run writes nothing; a run stopped half way and run again ends with the same store as one full run; a blocked issue naming an open issue gets an edge, one naming an open issue outside the fence gets an `issue` hold that ends when that issue closes, one naming both an open issue and a date gets the edge and the hold and is ready only after both, one matching a date rule gets a hold, two matching one gate rule share one gate ticket, and one matching nothing gets a park; an issue with a skip label is not in the store; a dry run writes nothing and prints every ticket.
 
 ### V3. The archive
+
+Depends on: V2.
 
 Done when:
 - [ ] Closed issues and all comments are stored and indexed by the import; `yard archive search` and `show` work; nothing in the archive is offered by the dispatcher.

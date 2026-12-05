@@ -626,7 +626,11 @@ impl Console {
                 "send the body as Content-Type: application/json",
             )),
             true => Store::open_configured(&self.config, self.clock.clone())
-                .map(|store| store.with_held_tokens(self.shared.tokens.clone()))
+                .map(|store| {
+                    store
+                        .with_held_tokens(self.shared.tokens.clone())
+                        .with_branch_heads(super::branch_heads(self.lanes.clone()))
+                })
                 .map_err(writes::Refusal::from)
                 .and_then(|store| {
                     let roles = self.config.role_names();

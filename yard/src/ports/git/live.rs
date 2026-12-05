@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 
 use super::{
     Git, Located, MergeMain, MergeTree, Remerged, Resolution, Undone, WIP_SUBJECT, WIP_TRAILER,
-    Worktree, WorktreeState, closed_ref, wip_ref,
+    WorkflowFile, Worktree, WorktreeState, closed_ref, wip_ref,
 };
 use crate::ports::PortError;
 use crate::types::{CommitSha, TicketId};
@@ -629,6 +629,41 @@ impl LiveGit {
                 .unwrap_or(merge)
                 .to_string(),
         ))
+    }
+
+    /// Each file under `.github/workflows/` at `commit`, by path, with its
+    /// blob id.
+    fn workflow_blobs(
+        &self,
+        dir: &Path,
+        commit: &str,
+    ) -> Result<std::collections::BTreeMap<String, String>, PortError> {
+        let args = ["ls-tree", "-r", "-z", commit, "--", ".github/workflows/"];
+        let output = self.run(dir, &args)?;
+        if !output.success {
+            return Err(output.failure(&args));
+        }
+        // `<mode> <type> <object>\t<path>`, NUL-terminated.
+        Ok(output
+            .stdout
+            .split('\0')
+            .filter_map(|entry| {
+                let (meta, path) = entry.split_once('\t')?;
+                let mut meta = meta.split(' ');
+                let (_, kind, object) = (meta.next()?, meta.next()?, meta.next()?);
+                (kind == "blob").then(|| (path.to_string(), object.to_string()))
+            })
+            .collect())
+    }
+
+    /// The text of blob `object`, as stored.
+    fn blob(&self, dir: &Path, object: &str) -> Result<String, PortError> {
+        let args = ["cat-file", "blob", object];
+        let output = self.run(dir, &args)?;
+        match output.success {
+            true => Ok(output.stdout),
+            false => Err(output.failure(&args)),
+        }
     }
 
     /// Where a re-rooted worktree starts, of the branch's head and the head
@@ -1954,6 +1989,58 @@ impl Git for LiveGit {
         Ok(texts)
     }
 
+    fn workflow_files(&self, worktree: &Worktree) -> Result<Vec<WorkflowFile>, PortError> {
+        let path = &worktree.path;
+        let head = self.head(path)?;
+        let remote = {
+            // The fetch writes the shared `origin/<branch>` ref: queue behind other lanes.
+            let _clone = self.lock_clone_of(worktree)?;
+            let target = self.upstream(path, &worktree.branch)?;
+            let heads = format!("refs/heads/{target}");
+            match self
+                .git(path, &["ls-remote", "--heads", REMOTE, &heads])?
+                .is_empty()
+            {
+                true => None,
+                false => {
+                    self.git(path, &["fetch", "--quiet", REMOTE, &target])?;
+                    let seen = format!("refs/remotes/{REMOTE}/{target}");
+                    Some(self.git(path, &["rev-parse", &seen])?)
+                }
+            }
+        };
+        // The newest commit of main the head descends from. None when they
+        // share no history.
+        let main = format!("refs/remotes/{REMOTE}/{}", self.main);
+        let base = self.run(path, &["merge-base", "HEAD", main.as_str()])?;
+        let base = base.success.then(|| base.stdout.trim().to_string());
+        let blobs = |commit: &Option<String>| match commit {
+            Some(commit) => self.workflow_blobs(path, commit),
+            None => Ok(Default::default()),
+        };
+        let sides = [blobs(&Some(head.0))?, blobs(&remote)?, blobs(&base)?];
+        let mut paths: Vec<&String> = sides.iter().flat_map(|side| side.keys()).collect();
+        paths.sort();
+        paths.dedup();
+        let text = |side: usize, file: &str| {
+            sides[side]
+                .get(file)
+                .map(|object| self.blob(path, object))
+                .transpose()
+        };
+        paths
+            .into_iter()
+            .map(|file| {
+                Ok(WorkflowFile {
+                    path: file.clone(),
+                    head: text(0, file)?,
+                    remote: text(1, file)?,
+                    base: text(2, file)?,
+                })
+            })
+            .collect()
+    }
+
     fn on_main(&self, worktree: &Worktree, paths: &[String]) -> Result<Vec<String>, PortError> {
         let mut found = Vec::new();
         let main = format!("refs/remotes/{REMOTE}/{}", self.main);
@@ -1971,6 +2058,45 @@ impl Git for LiveGit {
             }
         }
         Ok(found)
+    }
+
+    fn exists_on_base(&self, repo: &str, path: &str) -> Result<bool, PortError> {
+        let relative = repo_path(repo)?;
+        let clone = self.clones.join(&relative);
+        {
+            // The fetch writes the shared `origin/<main>` ref: queue behind lanes.
+            let _clone = self.lock_clone(&relative)?;
+            self.git(&clone, &["fetch", "--quiet", REMOTE])?;
+        }
+        let main = format!("refs/remotes/{REMOTE}/{}", self.main);
+        // Git names a file as `a/b`, whatever `./a//b` the caller wrote: ask
+        // for and compare that form.
+        let path = std::path::Path::new(path)
+            .components()
+            .filter_map(|part| match part {
+                std::path::Component::Normal(name) => name.to_str(),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join("/");
+        if path.is_empty() {
+            return Ok(false);
+        }
+        // `-z` leaves names unquoted. A directory, or a path that names
+        // what is inside one, is no file; nor is a symlink (mode 120000),
+        // which holds no text itself and may dangle.
+        let listed = self.git(
+            &clone,
+            &["ls-tree", "-z", main.as_str(), "--", path.as_str()],
+        )?;
+        Ok(listed.split('\0').any(|entry| {
+            entry.split_once('\t').is_some_and(|(meta, name)| {
+                let mut meta = meta.split(' ');
+                name == path
+                    && matches!(meta.next(), Some("100644" | "100755"))
+                    && meta.next() == Some("blob")
+            })
+        }))
     }
 
     fn ahead_of_main(&self, worktree: &Worktree) -> Result<bool, PortError> {
@@ -4400,6 +4526,44 @@ mod tests {
             ["docs/workflow.md"]
         );
         assert!(sandbox.git.on_main(&worktree, &[]).unwrap().is_empty());
+    }
+
+    /// A file pushed to main after the clone last fetched is found: the
+    /// read fetches first. A file only on a lane's branch, a directory and
+    /// a missing path are not.
+    #[test]
+    fn exists_on_base_fetches_and_finds_only_files_on_main() {
+        let sandbox = Sandbox::new();
+        let worktree = sandbox.git.worktree(REPO, TICKET).unwrap();
+        sandbox.write(&worktree.path, "docs/branch.md", "branch only\n");
+        sandbox.git.commit(&worktree, "t-7: add a doc").unwrap();
+        sandbox.git.push(&worktree).unwrap();
+        sandbox.push_to_main("other", "docs/units.md", "seconds\n");
+
+        let on_base = |path: &str| sandbox.git.exists_on_base(REPO, path).unwrap();
+        assert!(on_base("docs/units.md"));
+        assert!(!on_base("docs/branch.md"));
+        assert!(!on_base("docs"));
+        assert!(!on_base("docs/gone.md"));
+    }
+
+    /// Git names `docs/units.md` however the caller spells it, and a symlink
+    /// is no document even though git lists it as a blob.
+    #[test]
+    fn exists_on_base_takes_any_spelling_of_a_path_and_refuses_a_symlink() {
+        let sandbox = Sandbox::new();
+        sandbox.push_to_main("other", "docs/units.md", "seconds\n");
+        let other = sandbox.checkout("linker");
+        std::os::unix::fs::symlink("gone.md", other.join("docs-link.md")).unwrap();
+        sandbox.run(&other, &["add", "docs-link.md"]);
+        sandbox.run(&other, &["commit", "--quiet", "-m", "dangling link"]);
+        sandbox.run(&other, &["push", "--quiet", "origin", "main"]);
+
+        let on_base = |path: &str| sandbox.git.exists_on_base(REPO, path).unwrap();
+        assert!(on_base("./docs/units.md"));
+        assert!(on_base("docs//units.md"));
+        assert!(!on_base("docs-link.md"));
+        assert!(!on_base("./"));
     }
 
     #[test]

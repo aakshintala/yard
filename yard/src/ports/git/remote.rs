@@ -7,7 +7,9 @@ use std::sync::Arc;
 
 use serde::de::DeserializeOwned;
 
-use super::{Git, Located, MergeMain, MergeTree, Resolution, Worktree, WorktreeState};
+use super::{
+    Git, Located, MergeMain, MergeTree, Resolution, WorkflowFile, Worktree, WorktreeState,
+};
 use crate::ports::PortError;
 use crate::ports::job_runner::remote::{LaneToken, Workers};
 use crate::types::{CommitSha, TicketId};
@@ -232,6 +234,10 @@ impl Git for RemoteGit {
         self.in_worktree(worktree, |worktree| GitCall::Workflows { worktree })
     }
 
+    fn workflow_files(&self, worktree: &Worktree) -> Result<Vec<WorkflowFile>, PortError> {
+        self.in_worktree(worktree, |worktree| GitCall::WorkflowFiles { worktree })
+    }
+
     fn diff_stat(&self, worktree: &Worktree) -> Result<String, PortError> {
         self.in_worktree(worktree, |worktree| GitCall::DiffStat { worktree })
     }
@@ -239,6 +245,16 @@ impl Git for RemoteGit {
     fn on_main(&self, worktree: &Worktree, paths: &[String]) -> Result<Vec<String>, PortError> {
         let paths = paths.to_vec();
         self.in_worktree(worktree, |worktree| GitCall::OnMain { worktree, paths })
+    }
+
+    fn exists_on_base(&self, repo: &str, path: &str) -> Result<bool, PortError> {
+        // The base branch is the same on every host: yardd reads it in its
+        // own clone (`Lanes::exists_on_base`), never through a worker.
+        Err(failed(format!(
+            "{repo}: whether {path} is on the base branch is read in yardd's own clone, \
+             not through {}'s worker",
+            self.host
+        )))
     }
 
     fn ahead_of_main(&self, worktree: &Worktree) -> Result<bool, PortError> {

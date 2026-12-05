@@ -4,6 +4,7 @@
 //! block. The schema lives in `migrations/`, applied in name order at open.
 
 mod activations;
+mod archive;
 mod brief_facts;
 mod claims;
 mod commitments;
@@ -32,6 +33,7 @@ mod service;
 mod slots;
 mod tickets;
 mod tokens;
+mod workflow_edits;
 mod works;
 
 use std::path::Path;
@@ -51,6 +53,7 @@ pub use activations::{
     ATTACH_STALE_SECS, Activating, Activation, ActivationState, EndReason, Ended, Exit, Started,
     WAKE_ON_FORMS, WakeOn,
 };
+pub use archive::{ARCHIVE_HITS, ArchiveHit, ArchiveRow};
 pub use brief_facts::EarlierActivation;
 pub use claims::{Claim, Held};
 pub use commitments::{
@@ -60,7 +63,7 @@ pub use commitments::{
 pub use conditions::{OpenCondition, condition_roles};
 pub use decisions::{Decision, DecisionKind, round_limit_acknowledgement};
 pub use events::EventRow;
-pub use experiment::{Miss, MissKind, SessionDay};
+pub use experiment::{Miss, MissKind, SessionDay, SpecGapMiss};
 pub use github_calls::GithubCall;
 pub use import::{GATE_BODY, ImportedText, ImportedTicket, TicketNote};
 pub use lessons::{
@@ -96,6 +99,7 @@ pub use tickets::{
     TicketEdit, TicketKind, TicketState, UNKNOWN_FILER,
 };
 pub use tokens::{NewToken, Revoke, Token};
+pub use workflow_edits::{BranchHeads, PUSH_HELD};
 pub use works::{NewWork, Work, WorkKind};
 
 /// Every migration as `(name, sql)`, in name order: each file in
@@ -312,6 +316,9 @@ pub struct Store {
     /// set where yardd writes a post for a caller that may have asked
     /// for one.
     held: Option<crate::ports::github::live::TokenCache>,
+    /// How yardd reads a remote branch's head with its own token, to
+    /// release a `workflow_edit` park: none in a store opened elsewhere.
+    branch_heads: Option<workflow_edits::BranchHeads>,
 }
 
 impl Store {
@@ -392,6 +399,7 @@ impl Store {
             hints: Default::default(),
             redactor: None,
             held: None,
+            branch_heads: None,
         };
         store.migrate()?;
         Ok(store)
@@ -880,6 +888,7 @@ mod tests {
             hints: Default::default(),
             redactor: None,
             held: None,
+            branch_heads: None,
         };
         store
             .conn
@@ -1201,6 +1210,7 @@ mod tests {
             hints: Default::default(),
             redactor: None,
             held: None,
+            branch_heads: None,
         };
         let list = [
             ("0001_a", "CREATE TABLE a (x INTEGER);"),

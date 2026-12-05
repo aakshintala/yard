@@ -33,8 +33,10 @@ use crate::types::{
     BadTicketId, FindingId, IssueNumber, JobId, Priority, TicketId, Tier, Timestamp,
 };
 
+mod archive;
 pub mod doctor;
 mod lessons;
+pub use archive::ArchiveCommand;
 pub use lessons::{LessonCommand, SessionCommand};
 
 /// Exit codes of `yard run`, one per outcome.
@@ -133,6 +135,12 @@ pub enum Command {
         /// recorded on the ruling's decision. Needs a ruling.
         #[arg(long)]
         doc: Option<String>,
+        /// On a `spec_gap` park: `--doc` already settled the question, so it
+        /// was no gap and the review gave the wrong cause. The findings take
+        /// cause `implementation`, and the miss counts against the review.
+        /// Needs `--doc`, a file on the repo's base branch.
+        #[arg(long, requires = "doc")]
+        not_a_gap: bool,
         /// Override a `denied` park: a guard refused the command and a
         /// ratified team decision, `--decision`, rules the refusal false.
         /// The next job runs the recorded command once, word for word.
@@ -548,6 +556,12 @@ pub enum Command {
         #[command(subcommand)]
         command: ImportCommand,
     },
+    /// Search and read the closed issues and comments the import archived
+    /// (`docs/design/move.md`, section 3). Read-only; never a ticket.
+    Archive {
+        #[command(subcommand)]
+        command: ArchiveCommand,
+    },
     /// A 1-hour token of the agents App for one repo, limited to what the
     /// caller may do. Prints the token; `--json` prints `{token,
     /// expires_at}`. yardd only.
@@ -555,6 +569,12 @@ pub enum Command {
         /// The repo, `owner/name`, as the config names it.
         #[arg(long)]
         repo: String,
+        /// Add `workflows` to the conductor's set, to push a change under
+        /// `.github/workflows/`: only a role holding the `workflows` grant
+        /// gets it; anyone else is refused.
+        #[arg(long)]
+        #[serde(default)]
+        workflows: bool,
     },
     /// git's credential helper: answers `get` for a GitHub repo the config
     /// names with a token from `gh-token`, and nothing else. `store` and
@@ -1444,6 +1464,7 @@ fn credential_helper(
         let request = Request {
             command: Command::GhToken {
                 repo: repo.to_string(),
+                workflows: false,
             },
             stdin: String::new(),
             token: token(config)?,
@@ -1588,12 +1609,7 @@ pub(crate) fn request(command: &Command) -> Result<Request, CliError> {
 fn run_live(cli: &Cli, yard: &Path) -> Result<Output, CliError> {
     let config = Config::load(config_path(cli)?)?;
     let store = Store::open_configured(&config, Arc::new(SystemClock))?;
-    let repo = match &cli.command {
-        Command::Run { ticket, .. } | Command::Adopt { ticket, .. } => {
-            Some(store.ticket(*ticket)?.repo)
-        }
-        _ => None,
-    };
+    let repo = live_repo(&cli.command, &store)?;
     let live = live_ports(&config, yard, repo.as_deref(), &TokenCache::default())?;
     let env = Env {
         store: &store,
@@ -1607,6 +1623,18 @@ fn run_live(cli: &Cli, yard: &Path) -> Result<Output, CliError> {
     let mut command = cli.command.clone();
     set_by(&mut command, &direct_name(), true);
     execute(&command, &env, &mut std::io::stdin())
+}
+
+/// The repo whose base branch and check a `--direct` command reads: the
+/// ticket's, for the commands that run a lane or check a document on the base
+/// branch.
+fn live_repo(command: &Command, store: &Store) -> Result<Option<String>, CliError> {
+    Ok(match command {
+        Command::Run { ticket, .. }
+        | Command::Adopt { ticket, .. }
+        | Command::Unpark { ticket, .. } => Some(store.ticket(*ticket)?.repo),
+        _ => None,
+    })
 }
 
 /// The name records written with `--direct` carry: `direct:<uid>`.
@@ -1751,7 +1779,15 @@ pub fn execute(command: &Command, env: &Env<'_>, stdin: &mut dyn Read) -> Result
         Command::Import { command } => {
             import_command(command, env.store, env.config, env.github, stdin)
         }
-        command => execute_store(command, env.store, env.config, stdin),
+        command => {
+            let on_base = |repo: &str, path: &str| -> Result<bool, CliError> {
+                Ok(env
+                    .git
+                    .exists_on_base(repo, path)
+                    .map_err(ConductorError::from)?)
+            };
+            execute_store_on(command, env.store, env.config, stdin, &|| Ok(()), &on_base)
+        }
     }
 }
 
@@ -1811,10 +1847,34 @@ pub fn execute_store_guarded(
     stdin: &mut dyn Read,
     guard: Guard<'_>,
 ) -> Result<Output, CliError> {
+    let on_base = |_: &str, _: &str| -> Result<bool, CliError> {
+        Err(CliError::Service(
+            "--not-a-gap reads the base branch: run it through yardd or with --direct".to_string(),
+        ))
+    };
+    execute_store_on(command, store, config, stdin, guard, &on_base)
+}
+
+/// Whether a path is a file on a repo's base branch, after a fetch
+/// ([`crate::ports::git::Git::exists_on_base`]): what `yard unpark
+/// --not-a-gap` asks of the document it names.
+pub type OnBase<'a> = &'a dyn Fn(&str, &str) -> Result<bool, CliError>;
+
+/// [`execute_store_guarded`] with `on_base`, the git read `yard unpark
+/// --not-a-gap` needs.
+pub fn execute_store_on(
+    command: &Command,
+    store: &Store,
+    config: &Config,
+    stdin: &mut dyn Read,
+    guard: Guard<'_>,
+    on_base: OnBase<'_>,
+) -> Result<Output, CliError> {
     match command {
         Command::Ticket { command } => ticket_command(command, store, stdin, guard),
         Command::Commitment { command } => commitment_command(command, store, config),
         Command::Lesson { command } => lessons::lesson_command(command, store, config),
+        Command::Archive { command } => archive::archive_command(command, store),
         Command::Miss {
             post,
             kind,
@@ -2225,11 +2285,15 @@ pub fn execute_store_guarded(
             ruling,
             ruling_file,
             doc,
+            not_a_gap,
             ..
         } => {
             let by = named(by)?;
             if let Some(doc) = doc {
                 doc_path(doc)?;
+            }
+            if *not_a_gap && ruling.is_none() && ruling_file.is_none() {
+                return Err(CliError::Usage("--not-a-gap needs --ruling".to_string()));
             }
             let ruling = match (ruling, ruling_file.as_deref()) {
                 (Some(ruling), _) => ruling.clone(),
@@ -2253,6 +2317,18 @@ pub fn execute_store_guarded(
             if ruling.is_empty() {
                 return Err(CliError::Service("the ruling is blank".to_string()));
             }
+            // The document must have settled the question before the
+            // ticket's change: a file on the base branch, not the lane's.
+            if *not_a_gap {
+                let doc = doc.as_deref().unwrap_or_default();
+                let repo = store.ticket(*ticket)?.repo;
+                if !on_base(&repo, doc)? {
+                    return Err(CliError::Service(format!(
+                        "--not-a-gap: {doc} is not a file on {repo}'s base branch, \
+                         so it did not settle the question before this change"
+                    )));
+                }
+            }
             // After a brake or a CI failure, one fix round runs with the
             // ruling; on a `spec_gap` park it answers the open gaps.
             let decision = store.unpark_with_ruling(
@@ -2261,6 +2337,7 @@ pub fn execute_store_guarded(
                 by,
                 ruling,
                 doc.as_deref(),
+                *not_a_gap,
                 guard,
             )?;
             let text = format!("{} recorded; {ticket} may run again", decision.name());
@@ -2528,8 +2605,8 @@ pub fn unpark_override(
     Output::new(row, text)
 }
 
-/// A `yard unpark --doc` path: relative, non-empty, and with no `..`. That
-/// it is on the base branch is not checked yet (review-rounds.md RR5).
+/// A `yard unpark --doc` path: relative, non-empty, and with no `..`. Only
+/// `--not-a-gap` asks that it be on the base branch (review-rounds.md, 1f).
 fn doc_path(doc: &str) -> Result<(), CliError> {
     let path = Path::new(doc);
     let parent = path
@@ -4469,6 +4546,132 @@ mod tests {
         assert!(
             brief.contains(&format!("- D-1-1: {NOTE} (docs/units.md)")),
             "{brief}"
+        );
+    }
+
+    /// `--direct unpark` reads the ticket's repo's base branch, as `run` and
+    /// `adopt` do, not the default `main`.
+    #[test]
+    fn a_direct_unpark_selects_the_tickets_repo() {
+        let world = World::new("unpark-repo");
+        world.new_ticket("Work", &[]);
+        let repo = |args: &[&str]| {
+            let base = ["yard", "--config", "unused.toml"];
+            let cli = Cli::try_parse_from(base.iter().chain(args)).unwrap();
+            live_repo(&cli.command, &world.store).unwrap()
+        };
+        let ruling = ["unpark", "t-1", "--ruling", NOTE, "--doc", "docs/units.md"];
+        assert_eq!(repo(&ruling).as_deref(), Some("example/widgets"));
+        assert_eq!(repo(&["events", "t-1"]), None);
+    }
+
+    /// `--not-a-gap` names a document on the base branch: the finding takes
+    /// cause `implementation`, `unparked` says so, the one miss is against
+    /// the review, and the next fix is sent the finding as `implementation`.
+    /// A document only on the lane's branch, or no `--doc`, is refused,
+    /// writing nothing.
+    #[test]
+    fn a_not_a_gap_ruling_needs_a_document_on_the_base_branch() {
+        let world = World::new("not-a-gap");
+        world.new_ticket("Work", &[]);
+        let review = JobOutput::Review {
+            findings: vec![("which unit?".to_string(), Cause::SpecGap)],
+        };
+        world
+            .jobs
+            .script(JobKind::Review, JobState::Succeeded, review);
+        let park = drive(&world);
+        assert_eq!(park.value["report"]["reason"], "spec_gap");
+        let misses = || -> Vec<(i64, String)> {
+            let misses = world.store.spec_gap_misses(TicketId(1)).unwrap();
+            misses
+                .into_iter()
+                .map(|miss| (miss.finding.0, miss.against))
+                .collect()
+        };
+        let before = world.store.events(TicketId(1)).unwrap().len();
+
+        let no_doc = [
+            "yard",
+            "--config",
+            "unused.toml",
+            "unpark",
+            "t-1",
+            "--ruling",
+            NOTE,
+        ];
+        let no_doc = no_doc.iter().chain(&["--not-a-gap"]);
+        assert!(Cli::try_parse_from(no_doc).is_err());
+        world.git.set_not_on_main(&["docs/new.md"]);
+        let branch_only = [
+            "unpark",
+            "t-1",
+            "--by",
+            "surveyor",
+            "--ruling",
+            NOTE,
+            "--doc",
+            "docs/new.md",
+            "--not-a-gap",
+        ];
+        let error = world.yard(&branch_only).unwrap_err();
+        assert!(error.to_string().contains("base branch"), "{error}");
+        assert_eq!(world.store.events(TicketId(1)).unwrap().len(), before);
+        assert!(world.store.decisions(TicketId(1)).unwrap().is_empty());
+        assert!(misses().is_empty());
+
+        let unpark = [
+            "unpark",
+            "t-1",
+            "--by",
+            "surveyor",
+            "--ruling",
+            NOTE,
+            "--doc",
+            "docs/units.md",
+            "--not-a-gap",
+        ];
+        world.yard(&unpark).unwrap();
+        let record = world.store.events(TicketId(1)).unwrap();
+        let unparked = &record.last().unwrap().payload;
+        assert_eq!(unparked["ruling"], "D-1-1");
+        assert_eq!(unparked["findings"], json!([1]));
+        assert_eq!(unparked["not_a_gap"], true);
+        assert_eq!(unparked["causes"], json!({"1": "implementation"}));
+        assert_eq!(misses(), [(1, "review".to_string())]);
+
+        let verify = JobOutput::Verify {
+            open: Vec::new(),
+            new: Vec::new(),
+            surveyor: Vec::new(),
+            preexisting: Vec::new(),
+            causes: Vec::new(),
+            elsewhere: Vec::new(),
+        };
+        world
+            .jobs
+            .script(JobKind::Verify, JobState::Succeeded, verify);
+        let done = drive(&world);
+        assert_eq!(done.code, EXIT_DONE, "{}", done.text);
+        let fixes: Vec<_> = world
+            .jobs
+            .started()
+            .into_iter()
+            .filter(|spec| spec.kind == JobKind::Fix)
+            .collect();
+        assert_eq!(fixes.len(), 1);
+        let sent: Vec<_> = fixes[0]
+            .findings
+            .iter()
+            .map(|finding| (finding.id.0, finding.cause))
+            .collect();
+        assert_eq!(sent, [(1, Cause::Implementation)]);
+        assert!(
+            fixes[0]
+                .brief
+                .contains(&format!("- D-1-1: {NOTE} (docs/units.md)")),
+            "{}",
+            fixes[0].brief
         );
     }
 
