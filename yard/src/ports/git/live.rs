@@ -1772,6 +1772,12 @@ impl Git for LiveGit {
         })
     }
 
+    fn uncommitted(&self, worktree: &Worktree) -> Result<String, PortError> {
+        let status = self.git(&worktree.path, &["status", "--short"])?;
+        let diff = self.git(&worktree.path, &["diff", "HEAD"])?;
+        Ok(format!("{status}\n\n{diff}").trim().to_string())
+    }
+
     fn changed_paths(&self, worktree: &Worktree) -> Result<Vec<String>, PortError> {
         let main = format!("refs/remotes/{REMOTE}/{}...HEAD", self.main);
         // `-z`: each path is written as stored, with no quoting for non-ASCII,

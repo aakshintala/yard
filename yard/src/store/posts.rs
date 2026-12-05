@@ -1571,7 +1571,7 @@ impl Store {
     /// `text` as the redactor leaves it, with the yard tokens this store
     /// issued and the GitHub tokens yardd holds now; unchanged when the
     /// store has no redactor.
-    fn redacted(&self, text: &str) -> String {
+    pub(super) fn redacted(&self, text: &str) -> String {
         match &self.redactor {
             Some(redactor) => {
                 let held = self

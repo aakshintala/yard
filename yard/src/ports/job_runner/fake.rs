@@ -12,6 +12,10 @@ use crate::types::Tier;
 /// the test gave one.
 type Scripted = (JobState, JobOutput, Option<String>);
 
+/// What a test runs as a job starts, given the job's key: the job's own
+/// `yard job end`, say.
+type OnStart = Box<dyn FnOnce(&str) + Send>;
+
 /// A job runner that runs nothing. Every job succeeds at once with empty
 /// output (a review approves, a verify closes every finding) unless a test
 /// scripted that kind's next job with [`FakeJobRunner::script`].
@@ -31,6 +35,7 @@ pub struct FakeJobRunner {
     usage: RefCell<Usage>,
     tokens: std::cell::Cell<Option<u64>>,
     held: std::cell::Cell<bool>,
+    on_start: RefCell<HashMap<JobKind, VecDeque<OnStart>>>,
 }
 
 impl FakeJobRunner {
@@ -50,6 +55,7 @@ impl FakeJobRunner {
             usage: RefCell::new(Usage::default()),
             tokens: std::cell::Cell::new(Some(100)),
             held: std::cell::Cell::new(false),
+            on_start: RefCell::new(HashMap::new()),
         }
     }
 
@@ -100,6 +106,16 @@ impl FakeJobRunner {
             .entry(kind)
             .or_default()
             .push_back((state, output, Some(text.to_string())));
+    }
+
+    /// Run `hook` with the key of the next job of `kind` as it starts, before
+    /// it ends: what the job itself does while it runs.
+    pub fn on_start(&self, kind: JobKind, hook: impl FnOnce(&str) + Send + 'static) {
+        self.on_start
+            .borrow_mut()
+            .entry(kind)
+            .or_default()
+            .push_back(Box::new(hook));
     }
 
     /// The spec of every job started so far, oldest first.
@@ -158,6 +174,14 @@ impl FakeJobRunner {
             Some(text) => Some(write_text(&text)?),
             None => None,
         };
+        let hook = self
+            .on_start
+            .borrow_mut()
+            .get_mut(&spec.kind)
+            .and_then(VecDeque::pop_front);
+        if let Some(hook) = hook {
+            hook(key);
+        }
         let mut jobs = self.jobs.borrow_mut();
         jobs.push((spec.clone(), (state, output, log)));
         Ok(JobHandle(format!("job-{}", jobs.len())))

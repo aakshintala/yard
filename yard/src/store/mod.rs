@@ -15,6 +15,7 @@ mod events;
 mod experiment;
 mod filings;
 mod github_calls;
+mod handoffs;
 mod import;
 mod lessons;
 #[cfg(test)]
@@ -65,6 +66,7 @@ pub use decisions::{Decision, DecisionKind, Proof, round_limit_acknowledgement};
 pub use events::EventRow;
 pub use experiment::{Miss, MissKind, SessionDay, SpecGapMiss};
 pub use github_calls::GithubCall;
+pub use handoffs::{AUTHOR_NODES, Handoff, JOB_ENDED, form, node_of};
 pub use import::{GATE_BODY, ImportedText, ImportedTicket, TicketNote};
 pub use lessons::{
     ALWAYS_HEADING, Lesson, LessonKind, Matched, NewLesson, SCOPE_FORMS, Scope, Subject,

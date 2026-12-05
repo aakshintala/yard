@@ -1132,11 +1132,15 @@ impl LiveJobRunner {
         }
         // An activation's token is in its order's environment: no lane
         // token to set, and none to remove.
-        let command = if kind == JobKind::Activation {
+        let mut command = if kind == JobKind::Activation {
             command
         } else {
             Self::with_lane_token(command, token.as_ref())
         };
+        // A model job names itself to `yard job end` by its key.
+        if !matches!(kind, JobKind::Activation | JobKind::Check) {
+            command.env("YARD_JOB", key);
+        }
         self.spawn_supervisor(&dir, command)?;
         Ok(JobHandle(key.to_string()))
     }

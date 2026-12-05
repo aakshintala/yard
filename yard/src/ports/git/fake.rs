@@ -569,6 +569,11 @@ impl Git for FakeGit {
         Ok(self.diff_stat.borrow().clone())
     }
 
+    /// The fake keeps no file contents: one line naming what is changed.
+    fn uncommitted(&self, _worktree: &Worktree) -> Result<String, PortError> {
+        Ok(" M src/lib.rs".to_string())
+    }
+
     fn changed_paths(&self, _worktree: &Worktree) -> Result<Vec<String>, PortError> {
         Ok(self.changed_paths.borrow().clone())
     }
