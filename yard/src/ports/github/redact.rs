@@ -495,6 +495,14 @@ impl GitHub for Redacting<'_> {
         self.github.issues_since(repo, since)
     }
 
+    fn polled_issue(
+        &self,
+        repo: &str,
+        issue: IssueNumber,
+    ) -> Result<crate::ports::github::PolledIssue, PortError> {
+        self.github.polled_issue(repo, issue)
+    }
+
     fn create_issue(
         &self,
         issue: &crate::ports::github::NewIssue,

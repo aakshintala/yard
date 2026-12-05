@@ -44,6 +44,8 @@ pub struct FakeGitHub {
     issues: RefCell<Vec<Issue>>,
     issue_comments: RefCell<Vec<(IssueNumber, IssueComment)>>,
     issue_states: RefCell<Vec<(IssueNumber, IssueState)>>,
+    /// Who closed an issue, as GitHub names them.
+    closers: RefCell<Vec<(IssueNumber, String)>>,
     /// When each issue last changed, by a count every change raises.
     updated: RefCell<Vec<(IssueNumber, u64)>>,
     changes: Cell<u64>,
@@ -86,6 +88,7 @@ impl FakeGitHub {
             issues: RefCell::new(Vec::new()),
             issue_comments: RefCell::new(Vec::new()),
             issue_states: RefCell::new(Vec::new()),
+            closers: RefCell::new(Vec::new()),
             updated: RefCell::new(Vec::new()),
             changes: Cell::new(0),
             issue_writes: RefCell::new(Vec::new()),
@@ -149,6 +152,27 @@ impl FakeGitHub {
         self.issue_states.borrow_mut().retain(|(n, _)| *n != issue);
         self.issue_states.borrow_mut().push((issue, state));
         self.touch(issue);
+    }
+
+    fn polled(&self, repo: &str, issue: Issue, at: u64) -> Result<PolledIssue, PortError> {
+        Ok(PolledIssue {
+            state: self.issue_state(repo, issue.number)?,
+            closed_by: self
+                .closers
+                .borrow()
+                .iter()
+                .rev()
+                .find(|(n, _)| *n == issue.number)
+                .map(|(_, login)| login.clone()),
+            issue,
+            updated_at: format!("{at:012}"),
+        })
+    }
+
+    /// `login` closes `issue` on GitHub.
+    pub fn close_by(&self, issue: IssueNumber, login: &str) {
+        self.closers.borrow_mut().push((issue, login.to_string()));
+        self.set_issue_state(issue, IssueState::Closed);
     }
 
     /// An open PR at `head` whose one check, `ci`, is in `state`, on the
@@ -707,14 +731,21 @@ impl GitHub for FakeGitHub {
         changed
             .into_iter()
             .filter_map(|(at, number)| Some((at, self.issue(number)?)))
-            .map(|(at, issue)| {
-                Ok(PolledIssue {
-                    state: self.issue_state(repo, issue.number)?,
-                    issue,
-                    updated_at: format!("{at:012}"),
-                })
-            })
+            .map(|(at, issue)| self.polled(repo, issue, at))
             .collect()
+    }
+
+    fn polled_issue(&self, repo: &str, issue: IssueNumber) -> Result<PolledIssue, PortError> {
+        let at = self
+            .updated
+            .borrow()
+            .iter()
+            .find(|(n, _)| *n == issue)
+            .map(|(_, at)| *at);
+        match (self.issue(issue), at) {
+            (Some(found), Some(at)) => self.polled(repo, found, at),
+            _ => Err(failed(format!("#{issue}: GitHub answered 404"))),
+        }
     }
 
     fn create_issue(&self, new: &NewIssue) -> Result<IssueNumber, PortError> {

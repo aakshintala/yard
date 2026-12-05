@@ -688,7 +688,7 @@ impl Lanes for LiveLanes {
         if poll {
             crate::sync::poll(store, &self.config, &github, repo, &clean)?;
         }
-        crate::sync::publish(store, &self.config, &github, repo)?;
+        crate::sync::publish(store, &self.config, &github, repo, &clean)?;
         Ok(())
     }
 

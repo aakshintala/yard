@@ -28,24 +28,44 @@ pub struct Published {
 
 impl Store {
     /// The `updated_at` the next poll of `repo` reads from; `None` before
-    /// the first poll.
-    pub fn poll_since(&self, repo: &str) -> Result<Option<String>, StoreError> {
+    /// the first poll, and when the last one ran under another `only_label`:
+    /// the issues that fence left out were passed over, so the poll starts
+    /// again.
+    pub fn poll_since(
+        &self,
+        repo: &str,
+        only_label: Option<&str>,
+    ) -> Result<Option<String>, StoreError> {
         Ok(self
             .conn
             .query_row(
-                "SELECT since FROM issue_polls WHERE repo = ?1",
-                [repo],
+                "SELECT since FROM issue_polls WHERE repo = ?1 AND only_label IS ?2",
+                params![repo, only_label],
                 |row| row.get(0),
             )
             .optional()?)
     }
 
-    pub fn set_poll_since(&self, repo: &str, since: &str) -> Result<(), StoreError> {
+    pub fn set_poll_since(
+        &self,
+        repo: &str,
+        since: &str,
+        only_label: Option<&str>,
+    ) -> Result<(), StoreError> {
         self.conn.execute(
-            "INSERT INTO issue_polls (repo, since) VALUES (?1, ?2)
-             ON CONFLICT (repo) DO UPDATE SET since = excluded.since",
-            params![repo, since],
+            "INSERT INTO issue_polls (repo, since, only_label) VALUES (?1, ?2, ?3)
+             ON CONFLICT (repo) DO UPDATE SET since = excluded.since,
+                 only_label = excluded.only_label",
+            params![repo, since, only_label],
         )?;
+        Ok(())
+    }
+
+    /// Mark `ticket` as holding text from outside the team: GitHub's edit
+    /// of its issue was taken in, and the API does not say who made it.
+    pub fn mark_outside(&self, ticket: TicketId) -> Result<(), StoreError> {
+        self.conn
+            .execute("UPDATE tickets SET outside = 1 WHERE id = ?1", [ticket.0])?;
         Ok(())
     }
 

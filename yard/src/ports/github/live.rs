@@ -481,57 +481,17 @@ impl LiveGitHub {
         pairs: &[(&str, &str)],
         what: &str,
     ) -> Result<Vec<PolledIssue>, PortError> {
-        #[derive(Deserialize)]
-        struct Login {
-            login: String,
-        }
-        #[derive(Deserialize)]
-        struct Name {
-            name: String,
-        }
-        #[derive(Deserialize)]
-        struct Milestone {
-            title: String,
-        }
-        #[derive(Deserialize)]
-        struct Listed {
-            number: i64,
-            title: String,
-            body: Option<String>,
-            labels: Vec<Name>,
-            milestone: Option<Milestone>,
-            user: Option<Login>,
-            pull_request: Option<Value>,
-            #[serde(default)]
-            state: String,
-            #[serde(default)]
-            updated_at: String,
-        }
-        let listed: Vec<Listed> = self.every_page(
+        let listed: Vec<ListedIssue> = self.every_page(
             repo,
             "/repos/{owner}/{repo}/issues",
             &format!("/repos/{repo}/issues?{}", query(pairs)),
             what,
-            |page: Vec<Listed>| page,
+            |page: Vec<ListedIssue>| page,
         )?;
         Ok(listed
             .into_iter()
             .filter(|issue| issue.pull_request.is_none())
-            .map(|issue| PolledIssue {
-                issue: Issue {
-                    number: IssueNumber(issue.number),
-                    title: issue.title,
-                    body: issue.body.unwrap_or_default(),
-                    labels: issue.labels.into_iter().map(|label| label.name).collect(),
-                    milestone: issue.milestone.map(|milestone| milestone.title),
-                    author: issue.user.map(|user| user.login).unwrap_or_default(),
-                },
-                state: match issue.state.as_str() {
-                    "closed" => IssueState::Closed,
-                    _ => IssueState::Open,
-                },
-                updated_at: issue.updated_at,
-            })
+            .map(ListedIssue::polled)
             .collect())
     }
 
@@ -1169,6 +1129,59 @@ fn path_part(text: &str) -> String {
         .collect()
 }
 
+/// An issue as GitHub's list and single-issue reads give it.
+#[derive(Deserialize)]
+struct ListedIssue {
+    number: i64,
+    title: String,
+    body: Option<String>,
+    labels: Vec<ListedName>,
+    milestone: Option<ListedMilestone>,
+    user: Option<ListedLogin>,
+    closed_by: Option<ListedLogin>,
+    pull_request: Option<Value>,
+    #[serde(default)]
+    state: String,
+    #[serde(default)]
+    updated_at: String,
+}
+
+#[derive(Deserialize)]
+struct ListedLogin {
+    login: String,
+}
+
+#[derive(Deserialize)]
+struct ListedName {
+    name: String,
+}
+
+#[derive(Deserialize)]
+struct ListedMilestone {
+    title: String,
+}
+
+impl ListedIssue {
+    fn polled(self) -> PolledIssue {
+        PolledIssue {
+            issue: Issue {
+                number: IssueNumber(self.number),
+                title: self.title,
+                body: self.body.unwrap_or_default(),
+                labels: self.labels.into_iter().map(|label| label.name).collect(),
+                milestone: self.milestone.map(|milestone| milestone.title),
+                author: self.user.map(|user| user.login).unwrap_or_default(),
+            },
+            state: match self.state.as_str() {
+                "closed" => IssueState::Closed,
+                _ => IssueState::Open,
+            },
+            closed_by: self.closed_by.map(|user| user.login),
+            updated_at: self.updated_at,
+        }
+    }
+}
+
 fn query(pairs: &[(&str, &str)]) -> String {
     fn encode(text: &str) -> String {
         let mut out = String::new();
@@ -1676,6 +1689,22 @@ impl GitHub for LiveGitHub {
             pairs.push(("since", since));
         }
         self.list_issues(repo, &pairs, "list the issues changed since the last poll")
+    }
+
+    fn polled_issue(&self, repo: &str, issue: IssueNumber) -> Result<PolledIssue, PortError> {
+        let what = format!("read #{issue}");
+        let read: ListedIssue = self
+            .call(
+                App::Agents,
+                repo,
+                "GET",
+                "/repos/{owner}/{repo}/issues/{issue_number}",
+                &format!("/repos/{repo}/issues/{issue}"),
+                None,
+            )?
+            .expect_ok(&what)?
+            .json(&what)?;
+        Ok(read.polled())
     }
 
     fn create_issue(&self, issue: &NewIssue) -> Result<IssueNumber, PortError> {

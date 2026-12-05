@@ -65,8 +65,9 @@ impl Store {
     }
 
     /// [`Store::archive`], returning the rows that were new.
+    /// Joins the caller's transaction when there is one.
     pub fn archive_new(&self, rows: &[ArchiveRow]) -> Result<Vec<ArchiveRow>, StoreError> {
-        let tx = self.transaction()?;
+        let tx = self.join()?;
         let mut added = Vec::new();
         for row in rows {
             let inserted = self.conn.execute(
@@ -86,7 +87,9 @@ impl Store {
                 added.push(row.clone());
             }
         }
-        tx.commit()?;
+        if let Some(tx) = tx {
+            tx.commit()?;
+        }
         Ok(added)
     }
 

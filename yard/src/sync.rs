@@ -13,6 +13,7 @@
 
 use std::collections::BTreeSet;
 
+use crate::conductor::Event;
 use crate::config::{Config, Repo};
 use crate::import::{archive_rows, carried, polled_ticket};
 use crate::ports::PortError;
@@ -67,7 +68,7 @@ pub fn poll(
     let Some(settings) = config.repos.get(repo) else {
         return Ok(polled);
     };
-    let since = store.poll_since(repo)?;
+    let since = store.poll_since(repo, settings.only_label.as_deref())?;
     let issues = github.issues_since(repo, since.as_deref())?;
     let mut cursor = since;
     for found in &issues {
@@ -85,26 +86,31 @@ pub fn poll(
         if skipped {
             continue;
         }
-        let fenced = settings
-            .only_label
-            .as_ref()
-            .is_none_or(|label| issue.labels.contains(label));
+        // Outside the fence an issue is not yard's, whether or not it has a
+        // ticket.
+        if !fenced(settings, &issue.labels) {
+            continue;
+        }
         let id = match store.ticket_for_issue(repo, issue.number)? {
             Some(id) => id,
-            None if !fenced => continue,
             None if found.state == IssueState::Closed => {
                 let comments = github.issue_comments(repo, issue.number)?;
                 store.archive(&archive_rows(repo, issue, true, &comments))?;
                 continue;
             }
             None => {
-                let imported = polled_ticket(settings, repo, issue);
-                let Some(ticket) = store.import_ticket(&imported, &settings.import.triage)? else {
-                    continue;
-                };
-                store.set_published(ticket.id, &published(&ticket))?;
-                polled.made.push(ticket.id);
-                ticket.id
+                if let Some(id) = filed_here(store, repo, issue, clean)? {
+                    id
+                } else {
+                    let imported = polled_ticket(settings, repo, issue);
+                    let Some(ticket) = store.import_ticket(&imported, &settings.import.triage)?
+                    else {
+                        continue;
+                    };
+                    store.set_published(ticket.id, &published(&ticket))?;
+                    polled.made.push(ticket.id);
+                    ticket.id
+                }
             }
         };
         if let Some(topic) = ticketed(store, settings, github, repo, id, found, clean)? {
@@ -118,7 +124,7 @@ pub fn poll(
         Ok(github.issue_state(repo, issue)? == IssueState::Closed)
     })?;
     if let Some(cursor) = cursor {
-        store.set_poll_since(repo, &cursor)?;
+        store.set_poll_since(repo, &cursor, settings.only_label.as_deref())?;
     }
     Ok(polled)
 }
@@ -136,23 +142,28 @@ fn ticketed(
 ) -> Result<Option<i64>, SyncError> {
     let issue = &found.issue;
     let comments = github.issue_comments(repo, issue.number)?;
-    let added: BTreeSet<String> = store
-        .archive_new(&archive_rows(repo, issue, false, &comments))?
-        .into_iter()
-        .map(|row| row.url)
-        .collect();
-    let new: Vec<&IssueComment> = comments
-        .iter()
-        .filter(|comment| added.contains(&comment.url))
-        .collect();
+    // The comments, the end of a sighting hold and the topic are written
+    // together: a stop between them would leave the comments seen and the
+    // other two never done.
+    let topic = store.atomically(|| -> Result<Option<i64>, SyncError> {
+        let added: BTreeSet<String> = store
+            .archive_new(&archive_rows(repo, issue, false, &comments))?
+            .into_iter()
+            .map(|row| row.url)
+            .collect();
+        let new: Vec<&IssueComment> = comments
+            .iter()
+            .filter(|comment| added.contains(&comment.url))
+            .collect();
+        if new
+            .iter()
+            .any(|comment| settings.sighting_logins.contains(&comment.author))
+        {
+            store.clear_hold(id, Some(&Hold::Sighting))?;
+        }
+        outside_topic(store, settings, &store.ticket(id)?, issue, &new)
+    })?;
     let mut ticket = store.ticket(id)?;
-    if new
-        .iter()
-        .any(|comment| settings.sighting_logins.contains(&comment.author))
-    {
-        store.clear_hold(id, Some(&Hold::Sighting))?;
-    }
-    let topic = outside_topic(store, settings, &ticket, issue, &new)?;
     if ticket.state == TicketState::Closed {
         // Reopened on GitHub: the ticket stays closed, so the issue does.
         if found.state == IssueState::Open && closed_issue(store, id)? {
@@ -168,11 +179,18 @@ fn ticketed(
         }
         return Ok(topic);
     }
+    if found.state == IssueState::Closed {
+        close_from_github(store, id, found)?;
+        return Ok(topic);
+    }
     let before = store.published(id)?.unwrap_or_else(|| published(&ticket));
     let edited = issue.title != clean(&before.title) || issue.body != clean(&before.body);
     if edited && store.untriaged(id)? {
         if issue.title != ticket.title || issue.body != ticket.body {
             let by = format!("github:{}", issue.author);
+            // The API does not say who edited, so the text is outside text
+            // even when the issue's author is on the team.
+            store.mark_outside(id)?;
             ticket = store
                 .edit_ticket(
                     id,
@@ -192,6 +210,64 @@ fn ticketed(
     write_back(github, settings, repo, issue, &ticket, clean)?;
     store.set_published(id, &published(&ticket))?;
     Ok(topic)
+}
+
+/// Whether the issue is inside the repo's fence: it carries `only_label`,
+/// or the repo sets none.
+fn fenced(settings: &Repo, labels: &[String]) -> bool {
+    settings
+        .only_label
+        .as_ref()
+        .is_none_or(|label| labels.contains(label))
+}
+
+/// An issue yard filed for a ticket of its own, whose number it did not
+/// record before it stopped: the ticket that wants an issue and has this
+/// one's text. Links them, so the issue is not a new ticket and the ticket
+/// is not given a second issue.
+fn filed_here(
+    store: &Store,
+    repo: &str,
+    issue: &Issue,
+    clean: Clean<'_>,
+) -> Result<Option<TicketId>, SyncError> {
+    for id in store.issues_wanted(repo)? {
+        let ticket = store.ticket(id)?;
+        if clean(&ticket.title) == issue.title && clean(&ticket.body) == issue.body {
+            store.set_issue(id, issue.number, &published(&ticket))?;
+            return Ok(Some(id));
+        }
+    }
+    Ok(None)
+}
+
+/// An open ticket whose issue was closed on GitHub: a close request, made
+/// by the login that closed it (`docs/design/move.md`, section 5), unless
+/// the close is already under way, or the merge that closes the issue is
+/// done and the conductor's own close steps follow.
+fn close_from_github(store: &Store, id: TicketId, found: &PolledIssue) -> Result<(), SyncError> {
+    let under_way = store.events(id)?.iter().any(|event| {
+        matches!(
+            event.name.as_str(),
+            "close.requested" | "merge.done" | "after_merge.issue_closed"
+        )
+    });
+    if under_way {
+        return Ok(());
+    }
+    let login = found.closed_by.as_deref().unwrap_or("unknown");
+    let event = Event::CloseRequested {
+        reason: format!("The issue was closed on GitHub by {login}."),
+        by: format!("github:{login}"),
+    };
+    let (name, payload) = event.to_row().map_err(|error| {
+        SyncError::Port(PortError::Failed {
+            port: "github",
+            message: error.to_string(),
+        })
+    })?;
+    store.request_close(id, &name, &payload)?;
+    Ok(())
 }
 
 /// The ticket's issue was closed by its close steps.
@@ -300,11 +376,16 @@ fn write_back(
     if issue.body != body {
         write.body = Some(body);
     }
-    let on_issue = carried(settings, &issue.labels);
+    // The fence label stays whatever the carried globs match (D-165-1,
+    // item 4): yard neither adds it back nor takes it off.
+    let on_issue: Vec<String> = carried(settings, &issue.labels)
+        .into_iter()
+        .filter(|label| Some(label) != settings.only_label.as_ref())
+        .collect();
     write.add_labels = ticket
         .labels
         .iter()
-        .filter(|label| !on_issue.contains(label))
+        .filter(|label| !on_issue.contains(label) && Some(*label) != settings.only_label.as_ref())
         .cloned()
         .collect();
     write.remove_labels = on_issue
@@ -322,12 +403,15 @@ fn write_back(
 
 /// Write yard's side to GitHub: file an issue for each ticket of `repo`
 /// made in yard that wants one, and write each change to a published
-/// ticket since yard last wrote it.
+/// ticket since yard last wrote it. Before it writes a title or body it
+/// reads the issue: text on GitHub that yard did not write is kept in the
+/// archive first, as the poll keeps it.
 pub fn publish(
     store: &Store,
     config: &Config,
     github: &dyn GitHub,
     repo: &str,
+    clean: Clean<'_>,
 ) -> Result<(), SyncError> {
     let Some(settings) = config.repos.get(repo) else {
         return Ok(());
@@ -335,7 +419,9 @@ pub fn publish(
     for id in store.issues_wanted(repo)? {
         let ticket = store.ticket(id)?;
         let mut labels = ticket.labels.clone();
-        if let Some(label) = &settings.only_label {
+        if let Some(label) = &settings.only_label
+            && !labels.contains(label)
+        {
             labels.push(label.clone());
         }
         let issue = github.create_issue(&NewIssue {
@@ -364,29 +450,49 @@ pub fn publish(
         if before == now {
             continue;
         }
+        let remote = github.polled_issue(repo, issue)?;
+        if !fenced(settings, &remote.issue.labels) {
+            continue;
+        }
         let mut write = IssueWrite::default();
+        let mut replaced_on_github = false;
         if now.title != before.title {
             write.title = Some(now.title.clone());
+            replaced_on_github |= remote.issue.title != clean(&before.title)
+                && remote.issue.title != clean(&now.title);
         }
         if now.body != before.body {
             write.body = Some(now.body.clone());
+            replaced_on_github |=
+                remote.issue.body != clean(&before.body) && remote.issue.body != clean(&now.body);
+        }
+        if replaced_on_github {
+            if store.untriaged(ticket.id)? {
+                // The poll takes an edit in before triage.
+                continue;
+            }
+            store.archive(&[replaced(repo, &remote.issue, &remote.updated_at)])?;
         }
         write.add_labels = now
             .labels
             .iter()
             .filter(|label| !before.labels.contains(label))
+            .filter(|label| Some(*label) != settings.only_label.as_ref())
             .cloned()
             .collect();
         write.remove_labels = before
             .labels
             .iter()
             .filter(|label| !now.labels.contains(label))
+            .filter(|label| Some(*label) != settings.only_label.as_ref())
             .cloned()
             .collect();
         if now.milestone != before.milestone {
             write.milestone = Some(now.milestone.clone());
         }
-        github.write_issue(repo, issue, &write)?;
+        if !write.is_empty() {
+            github.write_issue(repo, issue, &write)?;
+        }
         store.set_published(ticket.id, &now)?;
     }
     Ok(())

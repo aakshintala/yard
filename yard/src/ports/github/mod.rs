@@ -258,6 +258,8 @@ pub enum IssueState {
 pub struct PolledIssue {
     pub issue: Issue,
     pub state: IssueState,
+    /// The login that closed it, when GitHub names one.
+    pub closed_by: Option<String>,
     /// GitHub's `updated_at`. Yard keeps the newest one read as the repo's
     /// cursor and compares it with nothing else.
     pub updated_at: String,
@@ -417,6 +419,11 @@ pub trait GitHub {
         _repo: &str,
         _since: Option<&str>,
     ) -> Result<Vec<PolledIssue>, PortError> {
+        Err(reads_no_issues())
+    }
+
+    /// One issue as the poll reads it, now.
+    fn polled_issue(&self, _repo: &str, _issue: IssueNumber) -> Result<PolledIssue, PortError> {
         Err(reads_no_issues())
     }
 
@@ -596,6 +603,10 @@ impl GitHub for ForTicket<'_> {
 
     fn issues_since(&self, repo: &str, since: Option<&str>) -> Result<Vec<PolledIssue>, PortError> {
         self.scoped(|github| github.issues_since(repo, since))
+    }
+
+    fn polled_issue(&self, repo: &str, issue: IssueNumber) -> Result<PolledIssue, PortError> {
+        self.scoped(|github| github.polled_issue(repo, issue))
     }
 
     fn create_issue(&self, issue: &NewIssue) -> Result<IssueNumber, PortError> {
