@@ -51,7 +51,13 @@ function fixtureThreads(name, text) {
   const keep = t => (st === "any" || t.state === st) && (
     q.get("all") ? true : q.get("needs") ? owed(t) : q.get("work") ? t.work === q.get("work")
       : q.get("general") ? mine(t) && !t.work && !isDirect(t) : mine(t));
-  return JSON.stringify({ topics: all.filter(keep), next_before: null });
+  const kept = all.filter(keep);
+  if (st === "open") return JSON.stringify({ topics: kept, next_before: null });
+  // Closed pages by the closing post, any by the last post: newest first, 20 to a page, as yardd does.
+  const cursor = t => st === "closed" ? t.closed_post : t.last_id, before = Number(q.get("before")) || Infinity;
+  const rows = kept.filter(t => cursor(t) < before).sort((a, b) => cursor(b) - cursor(a));
+  const page = rows.slice(0, 20);
+  return JSON.stringify({ topics: page, next_before: rows.length > 20 ? cursor(page[19]) : null });
 }
 const getJSON = url => fetch(url, { cache: "no-store", headers: { Accept: "application/json" }, signal: AbortSignal.timeout(FETCH_MS) });
 async function load(name) {

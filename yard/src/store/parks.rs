@@ -99,10 +99,15 @@ pub struct ParkRouting {
     pub budgeted: Vec<String>,
     /// Roles `yardd` starts activations for: a `[roles.<name>]` table with
     /// `activations` on. A role with no table is a long session.
-    pub activating: Vec<String>,
+    pub starting: Vec<String>,
     /// `[console] triage`: the role that places threads and opens streams
     /// beside the owner (console-api.md, "Pieces of work and streams").
     pub triage: String,
+    /// The roles with `activations` on, a charter and a model, and what the
+    /// store needs of each (`docs/design/roles.md`, sections 3 and 5).
+    pub activating: BTreeMap<String, super::Activating>,
+    /// Each configured role's `attach_stale_secs` (section 8).
+    pub attach_stale_secs: BTreeMap<String, u64>,
 }
 
 impl Default for ParkRouting {
@@ -115,8 +120,10 @@ impl Default for ParkRouting {
             unknown_filer: "surveyor".to_string(),
             unbudgeted: Vec::new(),
             budgeted: Vec::new(),
-            activating: Vec::new(),
+            starting: Vec::new(),
             triage: crate::config::DEFAULT_TRIAGE.to_string(),
+            activating: BTreeMap::new(),
+            attach_stale_secs: BTreeMap::new(),
         }
     }
 }
@@ -163,14 +170,41 @@ pub struct Park {
     pub topic: i64,
 }
 
+/// Whether `name` is an event that parks a ticket: `parked`, or
+/// `spend.stopped` (parks.md section 2). A park subject's `seq` is one.
+pub fn is_stop_event(name: &str) -> bool {
+    name == "parked" || name == crate::dispatcher::SPEND_STOPPED
+}
+
 /// The reason of a stop event: a `parked` event's `reason`, or the name
 /// `spend.stopped`. None for any other event.
-fn stop_reason(name: &str, payload: &Value) -> Option<String> {
+pub(super) fn stop_reason(name: &str, payload: &Value) -> Option<String> {
     match name {
         "parked" => Some(payload["reason"].as_str().unwrap_or_default().to_string()),
         crate::dispatcher::SPEND_STOPPED => Some(name.to_string()),
         _ => None,
     }
+}
+
+/// When the run of stops with `reason` that `last` ends began: the ticket
+/// has been parked since then, and the same reason again is an update.
+pub(super) fn run_since(events: &[EventRow], last: &EventRow, reason: &str) -> Timestamp {
+    let mut since = last.at;
+    for event in events.iter().rev().filter(|event| event.seq < last.seq) {
+        match stop_reason(&event.name, &event.payload) {
+            Some(earlier) if earlier == reason => since = event.at,
+            None if matches!(
+                event.name.as_str(),
+                crate::dispatcher::UNPARKED | "close.requested"
+            ) =>
+            {
+                break;
+            }
+            Some(_) => break,
+            None => {}
+        }
+    }
+    since
 }
 
 impl Store {
@@ -381,6 +415,16 @@ impl Store {
         };
         let open = self.open_park(ticket)?;
         let events = self.events(ticket)?;
+        // The same command refused again right after an override's retry
+        // (identities.md ticket 18): the one retry is spent.
+        if name == "parked" && reason == "denied" {
+            let seen = payload["seen"].as_str().unwrap_or_default();
+            if super::overrides::refused_twice(&events, seen)
+                && let Value::Object(map) = payload
+            {
+                map.insert("refused_twice".to_string(), Value::Bool(true));
+            }
+        }
         let last = events
             .iter()
             .rev()
@@ -688,23 +732,7 @@ impl Store {
             else {
                 continue;
             };
-            // The ticket has been parked since the first of the run of stops
-            // with this reason: the same reason again is an update.
-            let mut since = last.at;
-            for event in events.iter().rev().filter(|event| event.seq < last.seq) {
-                match stop_reason(&event.name, &event.payload) {
-                    Some(earlier) if earlier == reason => since = event.at,
-                    None if matches!(
-                        event.name.as_str(),
-                        crate::dispatcher::UNPARKED | "close.requested"
-                    ) =>
-                    {
-                        break;
-                    }
-                    Some(_) => break,
-                    None => {}
-                }
-            }
+            let since = run_since(&events, last, &reason);
             parks.push(Park {
                 ticket,
                 reason,

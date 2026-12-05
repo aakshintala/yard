@@ -23,10 +23,11 @@ use super::owner::owner_command;
 use super::tokens::token_command;
 use super::{Lanes, Shared, holder};
 use crate::cli::{
-    CliError, Command, CommitmentCommand, DecisionCommand, HostCommand, ImportCommand, JobCommand,
-    LaneCommand, LessonCommand, Output, Pace, ParkCommand, RestartCommand, SessionCommand,
-    TicketCommand, TopicCommand, WorkCommand, adopted, execute_store_guarded, named, outcome,
-    record_lane_stop, set_by, stop_jobs, stop_why, wait_output,
+    ActivationCommand, CliError, Command, CommitmentCommand, DecisionCommand, HostCommand,
+    ImportCommand, JobCommand, LaneCommand, LessonCommand, Output, Pace, ParkCommand,
+    RestartCommand, SessionCommand, TicketCommand, TopicCommand, WorkCommand, adopted,
+    execute_store_guarded, named, outcome, record_lane_stop, set_by, stop_jobs, stop_why,
+    wait_output,
 };
 use crate::conductor::ParkReason;
 use crate::config::{Config, Enforce};
@@ -586,7 +587,46 @@ impl Server {
                     false => Ok(()),
                 };
                 let stdin = &mut request.stdin.as_bytes();
-                execute_store_guarded(command, &store, &self.config, stdin, &guard)
+                match command {
+                    // A push a role records as run is checked against the
+                    // commits it pushes, read on the ticket's host before
+                    // the write's transaction.
+                    Command::Unpark {
+                        ticket,
+                        by,
+                        overrides: true,
+                        decision,
+                        ran: true,
+                        ran_as,
+                        ..
+                    } => {
+                        // The park's recorded command names the commits a
+                        // push would send; for any other command there
+                        // are none to read.
+                        let events = store.events(*ticket)?;
+                        let read_for = crate::store::open_denied_park(&events);
+                        let source =
+                            read_for.and_then(|(_, command)| crate::store::pushed_source(command));
+                        let pushed = match source {
+                            Some(source) => self
+                                .lanes
+                                .pushed_paths(*ticket, &source)
+                                .map_err(|error| error.to_string()),
+                            None => Ok(Vec::new()),
+                        };
+                        let who = (*ticket, named(by)?);
+                        crate::cli::unpark_override(
+                            &store,
+                            &self.config,
+                            who,
+                            (decision, ran_as.as_deref(), read_for.map(|(seq, _)| seq)),
+                            true,
+                            &pushed,
+                            &guard,
+                        )
+                    }
+                    _ => execute_store_guarded(command, &store, &self.config, stdin, &guard),
+                }
             }
         }
     }
@@ -1090,7 +1130,13 @@ fn claimed_name(command: &Command) -> Option<&str> {
             command: WorkCommand::Open { by, .. },
         }
         | Command::Topic {
-            command: TopicCommand::Place { by, .. },
+            command:
+                TopicCommand::Place { by, .. }
+                | TopicCommand::Attach { by, .. }
+                | TopicCommand::Detach { by, .. },
+        }
+        | Command::Activation {
+            command: ActivationCommand::Start { by, .. },
         } => by.as_deref(),
         Command::Ticket {
             command: TicketCommand::New(new),

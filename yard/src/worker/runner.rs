@@ -229,6 +229,7 @@ impl Runner {
             Message::Launch { id, key, order } => (id, self.launch(peer, &key, &order, arrived)),
             Message::Find { id, key } => (id, self.find(&key)),
             Message::Result { id, key } => (id, self.result(&key)),
+            Message::Tokens { id, key } => (id, self.tokens(&key)),
             Message::Fetch {
                 id,
                 key,
@@ -530,6 +531,16 @@ impl Runner {
         ))
     }
 
+    /// What the job under `key` has reported so far, or null.
+    fn tokens(&self, key: &str) -> Result<Answer, PortError> {
+        let reported = self
+            .live(key)
+            .reported_tokens(&JobHandle(key.to_string()))?;
+        Ok(Answer::Value(
+            reported.map_or(serde_json::Value::Null, Into::into),
+        ))
+    }
+
     fn result(&self, key: &str) -> Result<Answer, PortError> {
         let Some(ended) = self.ended(key)? else {
             return Ok(Answer::Value(serde_json::Value::Null));
@@ -661,6 +672,9 @@ impl Runner {
                 }
                 GitCall::ChangedPaths { worktree } => {
                     json(serde_json::to_value(git.changed_paths(&worktree)?))
+                }
+                GitCall::PushedPaths { worktree, source } => {
+                    json(serde_json::to_value(git.pushed_paths(&worktree, &source)?))
                 }
                 GitCall::Workflows { worktree } => {
                     json(serde_json::to_value(git.workflows(&worktree)?))
