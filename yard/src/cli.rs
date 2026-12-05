@@ -2492,7 +2492,8 @@ fn diagnose_again_refusal(
         .map(Event::from_row)
         .collect::<Result<Vec<_>, _>>()
         .map_err(|error| format!("{ticket}'s record: {error}"))?;
-    let parked = match crate::store::last_record(rows).map(Event::from_row) {
+    // The latest stop nothing released: a tier change after it leaves it open.
+    let parked = match crate::store::open_stop(rows).map(|at| Event::from_row(&rows[at])) {
         Some(Ok(Event::Parked(report))) => report.reason == ParkReason::CauseNotFound,
         _ => false,
     };
@@ -2514,28 +2515,48 @@ fn diagnose_again_refusal(
         Event::Diagnosed { job, .. } => Some(*job),
         _ => None,
     });
-    let used = match first {
+    let first = match first {
         Some(job) => store
             .jobs(ticket)
             .map_err(|error| error.to_string())?
             .into_iter()
-            .find(|row| row.id == job)
-            .and_then(|row| row.tier),
+            .find(|row| row.id == job),
         None => None,
     };
-    // A job recorded before its tier was kept ran on the ticket's tier.
-    let used = match used {
-        Some(tier) => tier,
+    let diagnose = &config.models.diagnose;
+    let deep = diagnose.get(Tier::Deep);
+    // The models the first job ran on are what the second must differ from;
+    // the configured lists may have changed since. A job recorded before its
+    // model was kept falls back to the lists as configured now.
+    let same = match first
+        .as_ref()
+        .and_then(|row| row.model.as_ref().zip(row.provider.as_ref()))
+    {
+        Some((model, provider)) => deep.iter().all(|entry| {
+            // The name a job records: `<model>` or `<model>:<effort>`.
+            let name = match &entry.effort {
+                Some(effort) => format!("{}:{effort}", entry.model),
+                None => entry.model.clone(),
+            };
+            &name == model && &entry.provider() == provider
+        }),
         None => {
-            let set = store
-                .ticket(ticket)
-                .map_err(|error| error.to_string())?
-                .tier;
-            conductor::Facts::fold(&events).tier(set)
+            let used = match first.as_ref().and_then(|row| row.tier) {
+                Some(tier) => tier,
+                None => {
+                    // A job recorded before its tier was kept ran on the
+                    // ticket's tier.
+                    let set = store
+                        .ticket(ticket)
+                        .map_err(|error| error.to_string())?
+                        .tier;
+                    conductor::Facts::fold(&events).tier(set)
+                }
+            };
+            deep == diagnose.get(used)
         }
     };
-    let diagnose = &config.models.diagnose;
-    if diagnose.get(Tier::Deep) == diagnose.get(used) {
+    if same {
         return Err(format!(
             "no deep diagnose list is configured: the `deep` list of `[models.diagnose]` is the \
              one {ticket}'s diagnosis used. Configure `[models.diagnose]` by tier, or use one of \
@@ -4525,6 +4546,101 @@ mod tests {
         assert!(error.contains("[models.diagnose]"), "{error}");
         assert!(error.contains("--ruling"), "{error}");
         assert!(error.contains("ticket close"), "{error}");
+        assert_eq!(world.store.events(TicketId(1)).unwrap().len(), before);
+    }
+
+    /// A diagnose model list with `normal` and `deep` set apart by `deep`'s one
+    /// model.
+    fn diagnose_lists(world: &World, normal: &str, deep: &str) -> crate::config::Step {
+        let mut entry = world.config.models.diagnose.get(Tier::Normal)[0].clone();
+        entry.model = normal.to_string();
+        entry.provider = None;
+        entry.effort = None;
+        let normal = vec![entry.clone()];
+        entry.model = deep.to_string();
+        crate::config::Step(crate::config::Tiers {
+            small: normal.clone(),
+            normal,
+            deep: vec![entry],
+        })
+    }
+
+    /// A tier change after a `cause_not_found` park leaves it open, so
+    /// `yard diagnose again` still runs: the check is on the latest stop no
+    /// release followed, not on the last record.
+    #[test]
+    fn diagnose_again_runs_after_a_tier_change_on_the_park() {
+        let mut world = World::new("diagnose-again-tier");
+        world.config.models.diagnose = diagnose_lists(&world, "model-a", "model-a-large");
+        world
+            .jobs
+            .use_model(JobKind::Diagnose, "model-a", "family-a");
+        world.new_ticket("Drops an item", &["--kind", "bug"]);
+        world.jobs.script(
+            JobKind::Diagnose,
+            JobState::Succeeded,
+            not_found("the parser"),
+        );
+        assert_eq!(drive(&world).value["report"]["reason"], "cause_not_found");
+        world
+            .yard(&["ticket", "tier", "t-1", "deep", "--by", "surveyor"])
+            .unwrap();
+        let again = world
+            .yard(&["diagnose", "again", "t-1", "--by", "surveyor"])
+            .unwrap();
+        assert_eq!(again.code, 0, "{}", again.text);
+    }
+
+    /// The retry compares with the models the first job ran on, not with
+    /// the lists as configured when the role asks.
+    #[test]
+    fn diagnose_again_compares_with_the_model_the_first_job_ran_on() {
+        let mut world = World::new("diagnose-again-config");
+        world.config.models.diagnose = diagnose_lists(&world, "model-a", "model-a");
+        world
+            .jobs
+            .use_model(JobKind::Diagnose, "model-a", "family-a");
+        world.new_ticket("Drops an item", &["--kind", "bug"]);
+        world.jobs.script(
+            JobKind::Diagnose,
+            JobState::Succeeded,
+            not_found("the parser"),
+        );
+        assert_eq!(drive(&world).value["report"]["reason"], "cause_not_found");
+        // Both lists now name another model: the first job's model is not in
+        // them, so a second run differs from the first.
+        world.config.models.diagnose = diagnose_lists(&world, "model-b", "model-b");
+        let again = world
+            .yard(&["diagnose", "again", "t-1", "--by", "surveyor"])
+            .unwrap();
+        assert_eq!(again.code, 0, "{}", again.text);
+    }
+
+    /// The reverse: `normal` changed, `deep` is still the first job's model.
+    #[test]
+    fn diagnose_again_is_refused_when_deep_is_the_model_the_first_job_ran_on() {
+        let mut world = World::new("diagnose-again-config-rev");
+        world.config.models.diagnose = diagnose_lists(&world, "model-a", "model-a");
+        world
+            .jobs
+            .use_model(JobKind::Diagnose, "model-a", "family-a");
+        world.new_ticket("Drops an item", &["--kind", "bug"]);
+        world.jobs.script(
+            JobKind::Diagnose,
+            JobState::Succeeded,
+            not_found("the parser"),
+        );
+        assert_eq!(drive(&world).value["report"]["reason"], "cause_not_found");
+        world.config.models.diagnose = diagnose_lists(&world, "model-b", "model-a");
+        let before = world.store.events(TicketId(1)).unwrap().len();
+        let error = world
+            .yard(&["diagnose", "again", "t-1", "--by", "surveyor"])
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("no deep diagnose list is configured"),
+            "{error}"
+        );
         assert_eq!(world.store.events(TicketId(1)).unwrap().len(), before);
     }
 

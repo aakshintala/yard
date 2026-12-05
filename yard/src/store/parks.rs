@@ -42,8 +42,9 @@ pub struct ParkMoves {
     pub moves: u32,
 }
 
-/// The index of `events`' last stop when nothing released it since.
-fn open_stop(events: &[EventRow]) -> Option<usize> {
+/// The index of `events`' last stop when nothing released it since. Any
+/// other record after it (a tier change, an ack) leaves it open.
+pub fn open_stop(events: &[EventRow]) -> Option<usize> {
     let stop = events
         .iter()
         .rposition(|event| stop_reason(&event.name, &event.payload).is_some())?;

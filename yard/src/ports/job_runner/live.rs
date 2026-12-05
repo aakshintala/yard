@@ -1679,7 +1679,8 @@ enum DiagnosisBlock {
         test: Option<String>,
         #[serde(default)]
         command: Option<String>,
-        /// Absent reads as `true`: the build goes on as usual.
+        /// Absent or null fails the block: the verdict does not assert a
+        /// location the diagnosis did not establish.
         #[serde(default)]
         local: Option<bool>,
         #[serde(default)]
@@ -1694,7 +1695,7 @@ enum DiagnosisBlock {
 
 impl DiagnosisBlock {
     /// The verdict, or why the block cannot stand: a confirmed cause with
-    /// no file, no line or no reproduction, or a cause not found that rules
+    /// no file, no line, no reproduction or no `local`, or a cause not found that rules
     /// nothing out. A blank string counts as none.
     fn verdict(self) -> Result<Diagnosis, String> {
         let given = |field: Option<String>| field.filter(|text| !text.trim().is_empty());
@@ -1714,6 +1715,13 @@ impl DiagnosisBlock {
                 let Some(line) = line else {
                     return Err("a confirmed cause names no `line`".to_string());
                 };
+                let Some(local) = local else {
+                    return Err(
+                        "a confirmed cause does not say whether it fails where the local check \
+                         runs: `local` is absent or null"
+                            .to_string(),
+                    );
+                };
                 if test.is_none() && command.is_none() {
                     return Err(
                         "a confirmed cause gives no reproduction: `test` and `command` are both null"
@@ -1725,7 +1733,7 @@ impl DiagnosisBlock {
                     line,
                     test,
                     command,
-                    local: local.unwrap_or(true),
+                    local,
                     ci_job: given(ci_job),
                 })
             }

@@ -736,6 +736,11 @@ fn a_diagnosis_block_is_read_with_the_checks_of_its_verdict() {
         // No file, or no line.
         "{\"verdict\": \"CAUSE CONFIRMED\", \"line\": 1, \"test\": \"t\", \"local\": true}",
         "{\"verdict\": \"CAUSE CONFIRMED\", \"file\": \"a.rs\", \"test\": \"t\", \"local\": true}",
+        // No answer to whether it fails where the local check runs: absent
+        // or null is not `true`.
+        "{\"verdict\": \"CAUSE CONFIRMED\", \"file\": \"a.rs\", \"line\": 1, \"test\": \"t\"}",
+        "{\"verdict\": \"CAUSE CONFIRMED\", \"file\": \"a.rs\", \"line\": 1, \"test\": \"t\", \
+         \"local\": null}",
         // Nothing ruled out.
         "{\"verdict\": \"CAUSE NOT FOUND\", \"ruled_out\": []}",
         "{\"verdict\": \"CAUSE NOT FOUND\"}",
