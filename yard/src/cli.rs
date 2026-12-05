@@ -1420,6 +1420,8 @@ pub enum CliError {
     Exe(std::io::Error),
     #[error("repo {0} is not in the config")]
     UnknownRepo(String),
+    #[error("repo {0} is not in the config; the config has: {1}")]
+    NewTicketRepo(String, String),
     #[error("host {0} is not in the config")]
     UnknownHost(String),
     #[error("name the host with --host or YARD_HOST; the config has: {0}")]
@@ -2039,7 +2041,7 @@ pub fn execute_store_on(
     on_base: OnBase<'_>,
 ) -> Result<Output, CliError> {
     match command {
-        Command::Ticket { command } => ticket_command(command, store, stdin, guard),
+        Command::Ticket { command } => ticket_command(command, store, config, stdin, guard),
         Command::Commitment { command } => commitment_command(command, store, config),
         Command::Lesson { command } => lessons::lesson_command(command, store, config),
         Command::Archive { command } => archive::archive_command(command, store),
@@ -3502,6 +3504,7 @@ fn commitment_line(commitment: &Commitment) -> String {
 fn ticket_command(
     command: &TicketCommand,
     store: &Store,
+    config: &Config,
     stdin: &mut dyn Read,
     guard: Guard<'_>,
 ) -> Result<Output, CliError> {
@@ -3518,6 +3521,11 @@ fn ticket_command(
     };
     match command {
         TicketCommand::New(new) => {
+            // A ticket for a repo the config does not name could never run.
+            if !config.repos.contains_key(&new.repo) {
+                let names: Vec<&str> = config.repos.keys().map(String::as_str).collect();
+                return Err(CliError::NewTicketRepo(new.repo.clone(), names.join(", ")));
+            }
             let body = read_body(new.body_file.as_deref(), stdin)?.unwrap_or_default();
             let fields = NewTicket {
                 github_issue: new.github_issue.map(IssueNumber),
@@ -6905,7 +6913,7 @@ mod tests {
             "ticket",
             "new",
             "--repo",
-            "r/r",
+            "example/widgets",
             "--title",
             "T",
             "--body-file",
@@ -6917,7 +6925,7 @@ mod tests {
             "ticket",
             "new",
             "--repo",
-            "r/r",
+            "example/widgets",
             "--title",
             "T",
             "--body-file",
@@ -7156,7 +7164,14 @@ mod tests {
         let jobs = During {
             jobs: &world.jobs,
             during: std::cell::RefCell::new(Some(Box::new(|| {
-                ticket_command(&close, &world.store, &mut "".as_bytes(), &|| Ok(())).unwrap();
+                ticket_command(
+                    &close,
+                    &world.store,
+                    &world.config,
+                    &mut "".as_bytes(),
+                    &|| Ok(()),
+                )
+                .unwrap();
             }))),
         };
         let env = Env {
@@ -7248,7 +7263,14 @@ mod tests {
         let jobs = During {
             jobs: &world.jobs,
             during: std::cell::RefCell::new(Some(Box::new(|| {
-                ticket_command(&close, &world.store, &mut "".as_bytes(), &|| Ok(())).unwrap();
+                ticket_command(
+                    &close,
+                    &world.store,
+                    &world.config,
+                    &mut "".as_bytes(),
+                    &|| Ok(()),
+                )
+                .unwrap();
                 *second.borrow_mut() = Some(pass(&world, &world.jobs));
             }))),
         };
@@ -7380,11 +7402,33 @@ mod tests {
     }
 
     #[test]
+    fn ticket_new_refuses_a_repo_the_config_does_not_name_and_names_those_it_does() {
+        let world = World::new("new-refused");
+        let new = ["ticket", "new", "--repo", "example/other", "--title", "X"];
+        let error = world.yard(&new).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "repo example/other is not in the config; the config has: example/widgets"
+        );
+        assert_eq!(world.value(&["ticket", "list"]), json!([]));
+    }
+
+    #[test]
     fn run_refuses_a_host_or_repo_the_config_does_not_name() {
         let world = World::new("run-refused");
         world.new_ticket("Work", &[]);
-        let new = ["ticket", "new", "--repo", "example/other", "--title", "X"];
-        world.yard(&new).unwrap();
+        // Filed before its repo left the config: `ticket new` refuses it now.
+        let other = NewTicket {
+            github_issue: None,
+            repo: "example/other".to_string(),
+            title: "X".to_string(),
+            body: String::new(),
+            kind: TicketKind::Task,
+            internal: false,
+            blocked_by: Vec::new(),
+            tier: Tier::Normal,
+        };
+        world.store.new_ticket(&other).unwrap();
         let error = world
             .yard(&["run", "t-1", "--host", "elsewhere"])
             .unwrap_err();
