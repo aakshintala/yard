@@ -588,12 +588,19 @@ impl crate::service::Lanes for NoLanes {
 /// The whole path, with nothing stood in for but GitHub: a job and the
 /// conductor's git go out through the real remote adapters, each carrying the
 /// lane token yardd issued under the ticket's claim; the worker hands exactly
-/// that token to them, and no config path; the job's git asks `yard
-/// credential` for GitHub, which asks the real network API over HTTP, which
-/// asks the App for a `contents: read` token. With that token the job lists
-/// the repo and its push is refused with 403.
+/// that token to them, and no config path. The job's remote is a plain
+/// `https://github.com/...` URL with no credentials in it, so git must get its
+/// token from `yard credential`, which asks the real network API over HTTP,
+/// which asks the App for a `contents: read` token. With that token the job
+/// lists and clones the repo and its push is refused with 403. A clone made
+/// without the lane token gets no helper answer and fails.
+///
+/// The stand-in GitHub speaks plain http on a loopback port, so the job points
+/// git at it with `url.<stand-in>.insteadOf` and wraps `yard credential` in a
+/// shim that restates git's request (`http`, the loopback host) as GitHub's.
+/// The shim only renames; the token comes from yardd through `yard credential`.
 #[test]
-fn a_job_of_a_remote_worker_reads_through_the_helper_and_its_push_is_refused() {
+fn a_job_of_a_remote_worker_clones_through_the_helper_and_its_push_is_refused() {
     use crate::ports::git::Git;
     use crate::ports::github::live::stub::{Stub, reply};
     use crate::ports::github::live::tests::key_file;
@@ -631,20 +638,43 @@ fn a_job_of_a_remote_worker_reads_through_the_helper_and_its_push_is_refused() {
     };
     let stop = Arc::new(AtomicBool::new(false));
     let git_addr = git_server(TOKEN, granted.clone(), stop.clone());
-    let remote = format!("http://x-access-token:{TOKEN}@{git_addr}/example/widgets.git");
+    // No credentials in the remote: git must ask the helper.
+    let remote = "https://github.com/example/widgets.git";
 
     let api = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}", api.local_addr().unwrap());
-    // The job's git asks for a token as git does, then uses it on the stand-in
-    // GitHub; this job alone allows plain http to it.
+    let shim_dir = temp_dir("helper-shim");
+    let shim = shim_dir.join("helper.sh");
+    fs::write(
+        &shim,
+        format!(
+            "#!/bin/sh\nsed -e 's|^protocol=.*|protocol=https|' -e 's|^host=.*|host=github.com|' \
+             | {:?} credential \"$@\"\n",
+            yard_binary()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&shim, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    // The job's git asks for a token as git does, then uses it on the
+    // stand-in GitHub, which this job alone is allowed to reach over http.
     let check = format!(
         "env > env.txt; \
          printf 'protocol=https\\nhost=github.com\\npath=example/widgets.git\\n\\n' \
          | git credential fill > fill.tmp 2> fill.err; mv fill.tmp fill.txt; \
-         export GIT_ALLOW_PROTOCOL=file:http; \
+         export GIT_ALLOW_PROTOCOL=file:http GIT_TERMINAL_PROMPT=0 GIT_CONFIG_COUNT=3 \
+           GIT_CONFIG_KEY_0='url.http://{git_addr}/.insteadOf' \
+           GIT_CONFIG_VALUE_0='https://github.com/' \
+           GIT_CONFIG_KEY_1='credential.http://{git_addr}.helper' \
+           GIT_CONFIG_VALUE_1='!{shim}' \
+           GIT_CONFIG_KEY_2='credential.http://{git_addr}.useHttpPath' \
+           GIT_CONFIG_VALUE_2=true; \
          git ls-remote '{remote}' > ls.out 2> ls.err; echo $? > ls.rc; \
+         git clone '{remote}' cloned > clone.out 2> clone.err; echo $? > clone.rc; \
+         env -u YARD_TOKEN git clone '{remote}' cloned-without > without.out 2> without.err; \
+           echo $? > without.rc; \
          git push '{remote}' HEAD:refs/heads/yard-lane-test > push.out 2> push.err; \
-         echo $? > push.rc"
+         echo $? > push.rc",
+        shim = shim.display()
     );
     let mut lane = Lane::open_at(
         "lane-token",
@@ -745,8 +775,27 @@ fn a_job_of_a_remote_worker_reads_through_the_helper_and_its_push_is_refused() {
                 && call.outcome.as_deref() == Some("granted")),
         "{asked:?}"
     );
-    // The token reads, and the push is refused by GitHub's answer to it.
+    // The token reads and clones, with no credential in the URL; a clone
+    // whose helper got no lane token fails; and the push is refused by
+    // GitHub's answer to the read token.
     assert_eq!(read("ls.rc").trim(), "0", "{}", read("ls.err"));
+    assert_eq!(read("clone.rc").trim(), "0", "{}", read("clone.err"));
+    assert!(worktree.path.join("cloned/.git").exists());
+    assert_ne!(read("without.rc").trim(), "0", "{}", read("without.err"));
+    assert!(!worktree.path.join("cloned-without").exists());
+    let granted_calls = calls
+        .iter()
+        .filter(|(_, call)| call.method == "gh-token" && call.outcome.as_deref() == Some("granted"))
+        .count();
+    // The helper's own fill, the listing, the clone and the push each asked as
+    // the lane; the clone with no token was never granted one.
+    assert_eq!(granted_calls, 4, "{asked:?}");
+    assert!(
+        asked
+            .iter()
+            .all(|(_, call)| call.actor.as_deref() == Some("lane:t-1")),
+        "{asked:?}"
+    );
     assert_ne!(read("push.rc").trim(), "0", "the push went through");
     let refused = read("push.err").replace(TOKEN, "<token>");
     assert!(refused.contains("403"), "{refused}");
@@ -1606,6 +1655,14 @@ fn a_base_run_started_by_a_waiting_runner_gets_the_token_its_check_was_launched_
             "origin/main",
         ],
     );
+    // A checkout hook shows the environment the base run's `git worktree
+    // add` runs in.
+    let hook = clone.join(".git/hooks/post-checkout");
+    fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    let seen = dir.join("base-hook-env.txt");
+    fs::write(&hook, format!("#!/bin/sh\nenv >> {seen:?}\n")).unwrap();
+    let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+    fs::set_permissions(&hook, mode).unwrap();
     let script = dir.join("check.sh");
     let text = "echo \"token=$YARD_TOKEN\"\necho 'test widgets::a ... FAILED'\nexit 101\n";
     fs::write(&script, text).unwrap();
@@ -1640,6 +1697,14 @@ fn a_base_run_started_by_a_waiting_runner_gets_the_token_its_check_was_launched_
         let order = fs::read_to_string(worker.config.state.join(key).join("order.json")).unwrap();
         assert!(!order.contains("yard_lane_w"), "{order}");
     }
+    // The base checkout's git ran as the lane too, not with no token.
+    let hook_env = fs::read_to_string(&seen).unwrap();
+    assert!(
+        hook_env
+            .lines()
+            .any(|line| line == "YARD_TOKEN=yard_lane_w"),
+        "{hook_env}"
+    );
     let _ = fs::remove_dir_all(&dir);
 }
 

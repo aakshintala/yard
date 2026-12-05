@@ -221,7 +221,8 @@ pub struct LaneTokens(Arc<Mutex<HashMap<TicketId, (i64, String)>>>);
 
 impl LaneTokens {
     /// `ticket`'s lane token: the one already issued under its live claim, or
-    /// a new one. `None` when the ticket has no live claim; an error when the
+    /// a new one. `None` when the ticket has no live claim or its lane is
+    /// stopped, whose tokens a stop revoked; an error when the
     /// store cannot be read or a token cannot be made.
     pub fn for_ticket(&self, store: &Store, ticket: TicketId) -> Result<Option<String>, PortError> {
         let failed = |error: &dyn std::fmt::Display| PortError::Failed {
@@ -254,9 +255,15 @@ impl LaneTokens {
             claim_gen: Some(generation),
             expires_at: None,
         };
-        store
-            .issue_token(&new, "yardd")
+        // Refused, with nothing kept, for a claim that lapsed or a lane
+        // stopped since the read above: a stop keeps the claim.
+        let issued = store
+            .issue_lane_token_unless_stopped(&new, "yardd")
             .map_err(|error| failed(&error))?;
+        if issued.is_none() {
+            held.remove(&ticket);
+            return Ok(None);
+        }
         held.insert(ticket, (generation, token.clone()));
         Ok(Some(token))
     }

@@ -26,6 +26,7 @@ const REMOTE: &str = "origin";
 /// What `commit` says when the job left nothing to commit.
 pub const NOTHING_TO_COMMIT: &str = "nothing to commit";
 
+#[derive(Clone)]
 pub struct LiveGit {
     /// Root of the clones: `<clones>/owner/name`.
     pub clones: PathBuf,
@@ -46,7 +47,8 @@ pub struct LiveGit {
     /// process gets it as `YARD_URL`, with no `YARD_CONFIG`, and the helper
     /// is given no config path.
     pub url: Option<String>,
-    /// The lane's token, as `YARD_TOKEN` beside `url`; never a worker's own.
+    /// The lane's token, as `YARD_TOKEN` (beside `url` when there is one);
+    /// never a worker's own.
     pub token: Option<String>,
 }
 
@@ -129,6 +131,11 @@ impl LiveGit {
         if let Some(url) = &self.url {
             env.push(("YARD_URL", Some(url.into())));
             env.push(("YARD_CONFIG", None));
+        }
+        // The lane's token goes out on either transport: a worker that
+        // reaches `yardd` by socket holds none of its own, so the helper
+        // authenticates only with the one it is given.
+        if self.url.is_some() || self.token.is_some() {
             env.push(("YARD_TOKEN", self.token.as_ref().map(OsString::from)));
         }
         Ok(env)
@@ -2806,6 +2813,20 @@ mod tests {
         sandbox.git.token = None;
         let env: HashMap<_, _> = sandbox.git.env().unwrap().into_iter().collect();
         assert_eq!(env["YARD_TOKEN"], None);
+    }
+
+    #[test]
+    fn on_a_host_reached_by_socket_git_carries_the_lanes_token_too() {
+        let mut sandbox = Sandbox::new();
+        sandbox.git.token = Some("yard_lane_x".to_string());
+        let env: HashMap<_, _> = sandbox.git.env().unwrap().into_iter().collect();
+        assert_eq!(env["YARD_TOKEN"], Some(OsString::from("yard_lane_x")));
+        // No URL: nothing says where yardd is but the config the helper reads.
+        assert!(!env.contains_key("YARD_URL"));
+        // With no token, a socket host's git leaves `YARD_TOKEN` as it is.
+        sandbox.git.token = None;
+        let env: HashMap<_, _> = sandbox.git.env().unwrap().into_iter().collect();
+        assert!(!env.contains_key("YARD_TOKEN"));
     }
 
     #[test]

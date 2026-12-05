@@ -92,71 +92,111 @@ fn same(socket: &Response, http: &Response) -> bool {
     serde_json::to_value(socket).unwrap() == serde_json::to_value(http).unwrap()
 }
 
-/// Rows of the commands-by-identity table that need no network and no
-/// lanes: each once by the socket in one world and once over HTTP in a
-/// twin, in the same order, so their stores move alike.
+/// The example config with `enforce = "on"` and its GitHub App pointed at
+/// `api`, signed with `key`, for the rows that mint a token.
+fn enforced_with_app(api: &str, key: &std::path::Path) -> String {
+    // `local2` is a host in this process, which `run` can use: the example's
+    // own host has a worker that is not connected here.
+    enforced()
+        .replacen(
+            "\n[service]\n",
+            "\n[hosts.local2]\nlanes = 1\nbuilds = 1\n\n[service]\n",
+            1,
+        )
+        .replacen(
+            "api = \"https://api.github.com\"",
+            &format!("api = {api:?}"),
+            1,
+        )
+        .replacen("\"keys/agents.pem\"", &format!("{key:?}"), 1)
+}
+
+/// Rows of the commands-by-identity table that a test can run: each once by
+/// the socket in one world and once over HTTP in a twin, in the same order,
+/// so their stores move alike. Each row says whether a lane token and a
+/// worker token succeed (identities.md, Commands by identity), so a row both
+/// transports refuse by mistake fails, and so does one both allow. The
+/// answers must be the same on both.
 #[test]
 fn the_network_api_answers_each_command_as_the_socket_does() {
-    let rows: &[&[&str]] = &[
-        &["ticket", "new", "--repo", "example/widgets", "--title", "X"],
-        &["ticket", "show", "t-1"],
-        &["ticket", "list"],
-        &["ticket", "ready"],
-        &["events", "t-1"],
-        &["status"],
-        &["ticket", "tier", "t-1", "deep"],
-        &["ticket", "priority", "t-1", "normal"],
-        &["ticket", "block", "t-1", "--by", "t-2"],
-        &["ticket", "close", "t-1", "--note", "done"],
-        &["caps", "--host", "lane-host", "--lanes", "3"],
-        &["claim", "t-1", "--holder", "lane-a", "--lease-secs", "60"],
-        &["ack", "1"],
-        &["unpark", "t-1"],
-        &["settle", "t-1", "3", "--text", "R"],
-        &["commitment", "list"],
-        &["lesson", "list"],
-        &["job", "cancel", "t-1", "--why", "W"],
-        &["pause"],
-        &["read", "--id", "1"],
-        &[
-            "post",
-            "--from",
-            "surveyor",
-            "--kind",
-            "reply",
-            "--reply-to",
-            "1",
-            "--text",
-            "ok",
-        ],
-        &["token", "list"],
+    use crate::ports::github::live::stub::{Stub, reply};
+    use crate::ports::github::live::tests::key_file;
+    let stub = Stub::serve(|line| match line {
+        "GET /repos/example/widgets/installation" => {
+            reply("", 200, r#"{"id": 42, "app_slug": "agents"}"#)
+        }
+        "POST /app/installations/42/access_tokens" => reply(
+            "",
+            201,
+            r#"{"token": "ghs_parity", "expires_at": "2099-01-01T00:00:00Z"}"#,
+        ),
+        _ => reply("", 404, "{}"),
+    });
+    let key = key_file("command-parity");
+    // (arguments, a lane token's answer is `ok`, a worker token's is `ok`)
+    #[rustfmt::skip]
+    let rows: &[(&[&str], bool, bool)] = &[
+        (&["ticket", "new", "--repo", "example/widgets", "--title", "X"], true, false),
+        (&["ticket", "show", "t-1"], true, true),
+        (&["ticket", "list"], true, true),
+        (&["ticket", "ready"], true, true),
+        (&["events", "t-1"], true, true),
+        (&["status"], true, true),
+        (&["ticket", "tier", "t-1", "deep"], false, false),
+        (&["ticket", "priority", "t-1", "normal"], false, false),
+        (&["ticket", "block", "t-1", "--by", "t-2"], false, false),
+        (&["ticket", "unblock", "t-1", "--by", "t-2"], false, false),
+        (&["ticket", "close", "t-1", "--note", "done"], false, false),
+        (&["caps", "--host", "lane-host", "--lanes", "3"], false, false),
+        (&["host", "forget", "lane-host"], false, false),
+        (&["claim", "t-1", "--lease-secs", "60"], false, true),
+        (&["run", "t-1", "--host", "local2"], true, true),
+        (&["ack", "1"], false, false),
+        (&["unpark", "t-1"], false, false),
+        (&["note", "t-1", "--text", "N"], false, false),
+        (&["settle", "t-1", "3", "--text", "R"], false, false),
+        // A list changes nothing and is open to every caller (authz.rs).
+        (&["commitment", "list"], true, true),
+        (&["lesson", "list"], true, true),
+        (&["job", "cancel", "t-1", "--why", "W"], false, false),
+        (&["pause"], false, false),
+        (&["resume"], false, false),
+        (&["read", "--for", "lane-a"], true, false),
+        (&["wait", "--for", "lane-a", "--after", "0", "--timeout", "0"], true, false),
+        (&["post", "--from", "surveyor", "--kind", "reply", "--reply-to", "1", "--text", "ok"], false, false),
+        (&["gh-token", "--repo", "example/widgets"], true, true),
+        (&["token", "list"], false, false),
     ];
-    let socket = world_from(
-        "command-socket",
-        Duration::from_secs(5),
-        None,
-        None,
-        &enforced(),
+    let text = enforced_with_app(&stub.url, &key);
+    let (socket, http) = (
+        world_from("command-socket", Duration::from_secs(5), None, None, &text),
+        world_from("command-http", Duration::from_secs(5), None, None, &text),
     );
-    let http = world_from(
-        "command-http",
-        Duration::from_secs(5),
-        None,
-        None,
-        &enforced(),
-    );
-    tokens(&socket);
-    tokens(&http);
-    let mut refused = 0;
-    for token in [LANE, WORKER] {
-        for argv in rows {
+    for world in [&socket, &http] {
+        tokens(world);
+        // A pass over `run`'s ticket ends, with nothing to wait on.
+        *world.lanes.5.lock().unwrap() = Some(crate::conductor::Report {
+            outcome: crate::conductor::Outcome::Done,
+            alerts: Vec::new(),
+        });
+    }
+    let mut wrong = Vec::new();
+    for (argv, lane, worker) in rows {
+        for (token, expected, name) in [(LANE, *lane, "lane"), (WORKER, *worker, "worker")] {
             let (a, b) = (by_socket(&socket, argv, token), by_http(&http, argv, token));
-            assert!(same(&a, &b), "{argv:?}: socket {a:?}, http {b:?}");
-            refused += usize::from(matches!(a, Response::Error(_)));
+            if !same(&a, &b) {
+                wrong.push(format!("{argv:?} as {name}: socket {a:?}, http {b:?}"));
+            }
+            let ok = matches!(a, Response::Ok(_));
+            if ok != expected {
+                wrong.push(format!(
+                    "{argv:?} as {name}: ok is {ok}, expected {expected}: {a:?}"
+                ));
+            }
         }
     }
-    // The table both allows and refuses among these rows.
-    assert!(refused > 0 && refused < 2 * rows.len(), "{refused}");
+    let _ = std::fs::remove_file(key);
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
 fn post(world: &World, head: &str, body: &str) -> String {
@@ -338,6 +378,52 @@ fn gh_token_and_the_credential_helper_work_over_the_network_with_no_config() {
         assert_eq!(body["permissions"], json!({ "contents": "read" }));
     }
     let _ = std::fs::remove_file(key);
+}
+
+/// A loopback `http` URL is not sent through the proxy an environment names:
+/// the bearer token would cross the network in the clear.
+#[test]
+fn a_loopback_http_url_ignores_the_environments_proxy() {
+    let world = world_from(
+        "command-proxy",
+        Duration::from_secs(5),
+        None,
+        None,
+        &enforced(),
+    );
+    tokens(&world);
+    let proxy = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    proxy.set_nonblocking(true).unwrap();
+    let address = format!("http://{}", proxy.local_addr().unwrap());
+    let mut child = std::process::Command::new(crate::worker::tests::yard_binary())
+        .args(["status"])
+        .env_remove("YARD_CONFIG")
+        .env_remove("NO_PROXY")
+        .env_remove("no_proxy")
+        .env("YARD_URL", url(&world))
+        .env("YARD_TOKEN", LANE)
+        .env("HTTP_PROXY", &address)
+        .env("http_proxy", &address)
+        .env("ALL_PROXY", &address)
+        .env("all_proxy", &address)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    // A client that went to the proxy would wait on it: end it instead.
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    let status = loop {
+        match child.try_wait().unwrap() {
+            Some(status) => break Some(status),
+            None if std::time::Instant::now() > deadline => {
+                let _ = child.kill();
+                break None;
+            }
+            None => std::thread::sleep(Duration::from_millis(20)),
+        }
+    };
+    assert!(proxy.accept().is_err(), "the request went to the proxy");
+    assert!(status.is_some_and(|status| status.success()), "{status:?}");
 }
 
 #[test]

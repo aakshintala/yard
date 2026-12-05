@@ -1333,6 +1333,14 @@ pub fn ask_url(url: &str, request: &Request) -> Result<Output, CliError> {
         .http_status_as_error(false)
         // A redirect could carry the token to another address.
         .max_redirects(0)
+        // `check_url` let a plain http URL through because it is loopback,
+        // which no proxy of the environment may carry on: the request would
+        // cross the network in the clear. An https one is encrypted to its
+        // host, whatever proxy tunnels it.
+        .proxy(match url.starts_with("http://") {
+            true => None,
+            false => ureq::Proxy::try_from_env(),
+        })
         .user_agent("yard")
         .build()
         .into();

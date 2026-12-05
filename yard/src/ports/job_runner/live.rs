@@ -439,6 +439,17 @@ impl LiveJobRunner {
         tokens.remove(key);
     }
 
+    /// The git adapter as lane `key`'s: with the token its check was
+    /// launched with, which this runner keeps for the check's base run. A
+    /// runner rebuilt to wait on the check has none of its own.
+    fn git_for(&self, key: &str) -> LiveGit {
+        let mut git = self.git.clone();
+        if let Some(token) = self.lane_token(key) {
+            git.token = Some(token.0);
+        }
+        git
+    }
+
     fn lane_token(&self, key: &str) -> Option<LaneToken> {
         let tokens = self.tokens.lock().unwrap_or_else(PoisonError::into_inner);
         tokens.get(key).cloned()
@@ -1013,7 +1024,7 @@ impl LiveJobRunner {
         let checkout = dir.join("checkout");
         // Always through the clone's lock, which tests for the checkout: a
         // checkout that exists may be one another start is still writing.
-        self.git
+        self.git_for(key)
             .add_base_worktree(&lane, &checkout, &self.config.base_branch)?;
         // Read after the checkout: a stop that claimed the run before this read
         // has locked it, and one that claims it later removes the checkout.
@@ -1038,7 +1049,7 @@ impl LiveJobRunner {
             return Ok(());
         }
         let lane = self.lane(key)?;
-        self.git
+        self.git_for(key)
             .remove_base_worktree(&lane, &self.dir(base).join("checkout"))
     }
 
@@ -1207,6 +1218,20 @@ impl LiveJobRunner {
         }
         let lock = read(&lock_path)?.ok_or_else(|| failed(format!("no lock under key {key}")))?;
         self.end(key, &lock, "stopped", "the job was stopped")
+    }
+
+    /// Stop a job and, for a check, its base run and the base checkout.
+    fn stop_job_and_base(&self, key: &str) -> Result<(), PortError> {
+        self.stop_run(key)?;
+        if self.kind(key)? == JobKind::Check {
+            // A check's base run goes with it. Claimed before any checkout is
+            // made, so a start that comes later finds it stopped.
+            let base = base_key(key);
+            self.write_base_inputs(&base)?;
+            self.stop_run(&base)?;
+            self.drop_base(key, &base)?;
+        }
+        Ok(())
     }
 
     /// Stop the base run of a check, if one was started, and remove its
@@ -2123,17 +2148,11 @@ impl JobRunner for LiveJobRunner {
         if !self.dir(key).is_dir() {
             return Ok(());
         }
+        // The token is forgotten after the base checkout is removed, which
+        // runs git as the lane.
+        let stopped = self.stop_job_and_base(key);
         self.forget_token(key);
-        self.stop_run(key)?;
-        if self.kind(key)? == JobKind::Check {
-            // A check's base run goes with it. Claimed before any checkout is
-            // made, so a start that comes later finds it stopped.
-            let base = base_key(key);
-            self.write_base_inputs(&base)?;
-            self.stop_run(&base)?;
-            self.drop_base(key, &base)?;
-        }
-        Ok(())
+        stopped
     }
 
     fn wait(&self, job: &JobHandle) -> Result<JobState, PortError> {

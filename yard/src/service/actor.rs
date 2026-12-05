@@ -380,6 +380,43 @@ mod tests {
     }
 
     #[test]
+    fn a_stopped_lane_is_issued_no_token_until_it_is_unparked() {
+        use crate::service::tokens::LaneTokens;
+        use crate::store::testing::{store, ticket};
+        use std::time::Duration;
+
+        let (store, _) = store();
+        let id = ticket(&store, "work", &[]).id;
+        let issued = LaneTokens::default();
+        store
+            .claim(id, "run@host", Duration::from_secs(60))
+            .unwrap();
+        let token = issued.for_ticket(&store, id).unwrap().unwrap();
+
+        // A stop keeps the claim and revokes the token. A git call that reaches
+        // `yardd` after it, as the lane's remote worker does, gets none.
+        crate::dispatcher::park_stopped(&store, id, "flywheel", "stuck".to_string()).unwrap();
+        assert!(store.is_claimed(id).unwrap());
+        assert!(
+            resolve_bearer(&store, &token, "10.0.0.2:1")
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(issued.for_ticket(&store, id).unwrap(), None);
+        assert!(store.live_tokens().unwrap().is_empty());
+
+        // The unpark lifts the stop: the lane's next call gets a fresh token.
+        store.unpark(id, "flywheel", || Ok(())).unwrap();
+        let fresh = issued.for_ticket(&store, id).unwrap().unwrap();
+        assert_ne!(fresh, token);
+        assert!(
+            resolve_bearer(&store, &fresh, "10.0.0.2:1")
+                .unwrap()
+                .is_some()
+        );
+    }
+
+    #[test]
     fn the_socket_refuses_a_lane_token_whose_claim_has_ended() {
         use crate::service::tokens::LaneTokens;
         use crate::store::testing::{store, ticket};
