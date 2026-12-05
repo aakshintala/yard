@@ -25,7 +25,8 @@ use ureq::http::{Request, Response};
 
 use super::{
     BaseCi, Check, CheckState, FailedLog, GitHub, Issue, IssueClose, IssueComment, IssueState,
-    OpenPr, PrSnapshot, PrState, Rerun, Reruns, ReviewStatus, RunAttempt,
+    IssueWrite, NewIssue, OpenPr, PolledIssue, PrSnapshot, PrState, Rerun, Reruns, ReviewStatus,
+    RunAttempt,
 };
 use crate::ports::PortError;
 use crate::ports::clock::Clock;
@@ -462,6 +463,24 @@ impl LiveGitHub {
     /// oldest first; GitHub lists pull requests as issues too, and those are
     /// left out.
     fn issues(&self, repo: &str, state: &str) -> Result<Vec<Issue>, PortError> {
+        let pairs = [("state", state), ("sort", "created"), ("direction", "asc")];
+        let mut issues: Vec<Issue> = self
+            .list_issues(repo, &pairs, &format!("list the {state} issues"))?
+            .into_iter()
+            .map(|polled| polled.issue)
+            .collect();
+        issues.sort_by_key(|issue| issue.number);
+        Ok(issues)
+    }
+
+    /// Every page of the repo's issues the query `pairs` lists, in the order
+    /// GitHub gives them, pull requests left out.
+    fn list_issues(
+        &self,
+        repo: &str,
+        pairs: &[(&str, &str)],
+        what: &str,
+    ) -> Result<Vec<PolledIssue>, PortError> {
         #[derive(Deserialize)]
         struct Login {
             login: String,
@@ -483,31 +502,70 @@ impl LiveGitHub {
             milestone: Option<Milestone>,
             user: Option<Login>,
             pull_request: Option<Value>,
+            #[serde(default)]
+            state: String,
+            #[serde(default)]
+            updated_at: String,
         }
         let listed: Vec<Listed> = self.every_page(
             repo,
             "/repos/{owner}/{repo}/issues",
-            &format!(
-                "/repos/{repo}/issues?{}",
-                query(&[("state", state), ("sort", "created"), ("direction", "asc")])
-            ),
-            &format!("list the {state} issues"),
+            &format!("/repos/{repo}/issues?{}", query(pairs)),
+            what,
             |page: Vec<Listed>| page,
         )?;
-        let mut issues: Vec<Issue> = listed
+        Ok(listed
             .into_iter()
             .filter(|issue| issue.pull_request.is_none())
-            .map(|issue| Issue {
-                number: IssueNumber(issue.number),
-                title: issue.title,
-                body: issue.body.unwrap_or_default(),
-                labels: issue.labels.into_iter().map(|label| label.name).collect(),
-                milestone: issue.milestone.map(|milestone| milestone.title),
-                author: issue.user.map(|user| user.login).unwrap_or_default(),
+            .map(|issue| PolledIssue {
+                issue: Issue {
+                    number: IssueNumber(issue.number),
+                    title: issue.title,
+                    body: issue.body.unwrap_or_default(),
+                    labels: issue.labels.into_iter().map(|label| label.name).collect(),
+                    milestone: issue.milestone.map(|milestone| milestone.title),
+                    author: issue.user.map(|user| user.login).unwrap_or_default(),
+                },
+                state: match issue.state.as_str() {
+                    "closed" => IssueState::Closed,
+                    _ => IssueState::Open,
+                },
+                updated_at: issue.updated_at,
             })
-            .collect();
-        issues.sort_by_key(|issue| issue.number);
-        Ok(issues)
+            .collect())
+    }
+
+    /// The number of the repo's milestone titled `title`, open or closed;
+    /// made when there is none.
+    fn milestone_number(&self, repo: &str, title: &str) -> Result<i64, PortError> {
+        #[derive(Deserialize)]
+        struct Listed {
+            number: i64,
+            title: String,
+        }
+        let listed: Vec<Listed> = self.every_page(
+            repo,
+            "/repos/{owner}/{repo}/milestones",
+            &format!("/repos/{repo}/milestones?{}", query(&[("state", "all")])),
+            "list the milestones",
+            |page: Vec<Listed>| page,
+        )?;
+        if let Some(found) = listed.into_iter().find(|listed| listed.title == title) {
+            return Ok(found.number);
+        }
+        let what = format!("make the milestone {title:?}");
+        let made: Listed = self
+            .call(
+                App::Agents,
+                repo,
+                "POST",
+                "/repos/{owner}/{repo}/milestones",
+                &format!("/repos/{repo}/milestones"),
+                Some(&json!({ "title": title })),
+            )?
+            .expect_ok(&what)?
+            .json(&what)?;
+        Ok(made.number)
     }
 
     /// The head of `branch` on the remote, read with the agents App's own
@@ -1098,6 +1156,19 @@ impl LiveGitHub {
 
 /// A query string with every name and value percent-encoded, so a branch
 /// named `fix/a&b` is searched as that and not as `fix/a`.
+/// `text` as one segment of a URL path: every byte but an unreserved one
+/// percent-encoded.
+fn path_part(text: &str) -> String {
+    text.bytes()
+        .map(|byte| match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                (byte as char).to_string()
+            }
+            _ => format!("%{byte:02X}"),
+        })
+        .collect()
+}
+
 fn query(pairs: &[(&str, &str)]) -> String {
     fn encode(text: &str) -> String {
         let mut out = String::new();
@@ -1597,6 +1668,100 @@ impl GitHub for LiveGitHub {
 
     fn closed_issues(&self, repo: &str) -> Result<Vec<Issue>, PortError> {
         self.issues(repo, "closed")
+    }
+
+    fn issues_since(&self, repo: &str, since: Option<&str>) -> Result<Vec<PolledIssue>, PortError> {
+        let mut pairs = vec![("state", "all"), ("sort", "updated"), ("direction", "asc")];
+        if let Some(since) = since {
+            pairs.push(("since", since));
+        }
+        self.list_issues(repo, &pairs, "list the issues changed since the last poll")
+    }
+
+    fn create_issue(&self, issue: &NewIssue) -> Result<IssueNumber, PortError> {
+        #[derive(Deserialize)]
+        struct Created {
+            number: i64,
+        }
+        let repo = &issue.repo;
+        let mut body = json!({ "title": issue.title, "body": issue.body, "labels": issue.labels });
+        if let Some(title) = &issue.milestone {
+            body["milestone"] = json!(self.milestone_number(repo, title)?);
+        }
+        let what = format!("file an issue titled {:?}", issue.title);
+        let created: Created = self
+            .call(
+                App::Agents,
+                repo,
+                "POST",
+                "/repos/{owner}/{repo}/issues",
+                &format!("/repos/{repo}/issues"),
+                Some(&body),
+            )?
+            .expect_ok(&what)?
+            .json(&what)?;
+        Ok(IssueNumber(created.number))
+    }
+
+    /// One PATCH for the title, body and milestone, one POST for the labels
+    /// added, and one DELETE per label removed; a 404 on a DELETE is a label
+    /// the issue lacks.
+    fn write_issue(
+        &self,
+        repo: &str,
+        issue: IssueNumber,
+        write: &IssueWrite,
+    ) -> Result<(), PortError> {
+        let mut patch = serde_json::Map::new();
+        if let Some(title) = &write.title {
+            patch.insert("title".into(), json!(title));
+        }
+        if let Some(body) = &write.body {
+            patch.insert("body".into(), json!(body));
+        }
+        if let Some(milestone) = &write.milestone {
+            let number = match milestone {
+                Some(title) => json!(self.milestone_number(repo, title)?),
+                None => Value::Null,
+            };
+            patch.insert("milestone".into(), number);
+        }
+        if !patch.is_empty() {
+            self.call(
+                App::Agents,
+                repo,
+                "PATCH",
+                "/repos/{owner}/{repo}/issues/{issue_number}",
+                &format!("/repos/{repo}/issues/{issue}"),
+                Some(&Value::Object(patch)),
+            )?
+            .expect_ok(&format!("write #{issue}"))?;
+        }
+        if !write.add_labels.is_empty() {
+            self.call(
+                App::Agents,
+                repo,
+                "POST",
+                "/repos/{owner}/{repo}/issues/{issue_number}/labels",
+                &format!("/repos/{repo}/issues/{issue}/labels"),
+                Some(&json!({ "labels": write.add_labels })),
+            )?
+            .expect_ok(&format!("add labels to #{issue}"))?;
+        }
+        for label in &write.remove_labels {
+            let answer = self.call(
+                App::Agents,
+                repo,
+                "DELETE",
+                "/repos/{owner}/{repo}/issues/{issue_number}/labels/{name}",
+                &format!("/repos/{repo}/issues/{issue}/labels/{}", path_part(label)),
+                None,
+            )?;
+            if answer.status != 404 {
+                answer.expect_ok(&format!("remove the label {label:?} from #{issue}"))?;
+            }
+        }
+        Ok(())
     }
 
     fn issue_comments(

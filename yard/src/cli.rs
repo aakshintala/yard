@@ -1650,6 +1650,7 @@ pub fn live_ports(
         ci_labels: Vec::new(),
         only_label: None,
         team_logins: Vec::new(),
+        sighting_logins: Vec::new(),
         import: crate::config::Import::default(),
     });
     let mut git = LiveGit::new(&config.clones, &config.worktrees);
@@ -3125,6 +3126,11 @@ fn ticket_command(
             };
             let ticket = store.atomically(|| {
                 let ticket = store.new_ticket_moved_by(new.by.as_deref(), &fields, &moved)?;
+                // Not internal and no issue yet: yardd files its issue
+                // (`docs/design/move.md`, section 5).
+                if !ticket.internal && ticket.github_issue.is_none() {
+                    store.want_issue(ticket.id)?;
+                }
                 let by = new.by.as_deref().unwrap_or(UNKNOWN_FILER);
                 if let Some(level) = new.priority {
                     store.set_priority(ticket.id, level, by, new.why.as_deref())?;
@@ -5623,6 +5629,11 @@ mod tests {
         assert_eq!(second["kind"], "sweep");
         assert_eq!(second["internal"], true);
         assert_eq!(second["github_issue"], 12);
+        // The first wants an issue; the second is internal and has one.
+        assert_eq!(
+            world.store.issues_wanted("example/widgets").unwrap(),
+            vec![TicketId(1)]
+        );
 
         let shown = world.yard(&["ticket", "show", "t-2"]).unwrap();
         assert_eq!(shown.value["body"], "Sweep the lot.");

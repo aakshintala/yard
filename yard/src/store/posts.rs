@@ -371,6 +371,40 @@ pub(super) fn check_sender(name: &str) -> Result<(), StoreError> {
 /// The most bytes a headline holds.
 pub const HEADLINE_MAX: usize = 140;
 
+/// The start of the headline of a topic holding comments from outside the
+/// team (`docs/design/move.md`, section 5).
+const OUTSIDE_COMMENTS: &str = "Outside comments on #";
+
+/// The headline, and the body's first words, of the topic the issue poll
+/// opens with new comments on `issue` from outside the team.
+pub fn outside_comments_headline(issue: crate::types::IssueNumber) -> String {
+    format!("{OUTSIDE_COMMENTS}{}", issue.0)
+}
+
+impl Post {
+    /// The body a brief shows. A topic of outside comments is text from
+    /// outside the team, which never enters a brief: its headline and where
+    /// to read it stand in for it.
+    pub fn brief_body(&self) -> std::borrow::Cow<'_, str> {
+        let outside = self.sender == super::commitments::YARDD
+            && self.kind == PostKind::Note
+            && self
+                .headline
+                .as_deref()
+                .is_some_and(|headline| headline.starts_with(OUTSIDE_COMMENTS));
+        match outside {
+            true => format!(
+                "{}: text from outside the team, left out of briefs; read it with \
+                 `yard read --topic {}`.",
+                self.headline.as_deref().unwrap_or_default(),
+                self.topic.unwrap_or(self.id)
+            )
+            .into(),
+            false => self.body.as_str().into(),
+        }
+    }
+}
+
 /// A headline `yardd` writes from a template: newlines become spaces, and
 /// one over 140 bytes is cut at a character boundary to at most 137 bytes
 /// with "…" appended. A template is never refused.

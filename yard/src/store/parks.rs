@@ -43,7 +43,7 @@ pub struct ParkMoves {
 }
 
 /// The index of `events`' last stop when nothing released it since.
-fn open_stop(events: &[EventRow]) -> Option<usize> {
+pub(super) fn open_stop(events: &[EventRow]) -> Option<usize> {
     let stop = events
         .iter()
         .rposition(|event| stop_reason(&event.name, &event.payload).is_some())?;
