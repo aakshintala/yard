@@ -238,6 +238,7 @@ fn found(world: &World) {
                     commit: commit.clone(),
                     findings: ids.to_vec(),
                     kind: ReviewKind::Code,
+                    node: None,
                     causes: Vec::new(),
                 }
                 .to_row()
