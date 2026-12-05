@@ -780,6 +780,7 @@ impl World {
                 run,
                 queued: false,
                 platform: None,
+                conclusion: state.conclusion(),
             });
         }
         Some(PrRead::Ready(PrSnapshot {
@@ -803,6 +804,8 @@ impl World {
                     findings: Vec::new(),
                     not_a_gap: false,
                     causes: Default::default(),
+                    ci_job: None,
+                    waive_proof: false,
                 });
             }
         };
@@ -845,6 +848,8 @@ impl World {
                 findings: Vec::new(),
                 not_a_gap: false,
                 causes: Default::default(),
+                ci_job: None,
+                waive_proof: false,
             }),
             8 if self.rng.chance(10) => self.push(Event::CloseRequested {
                 reason: "won't do".to_string(),
@@ -1316,6 +1321,8 @@ fn any_event(rng: &mut Rng) -> Event {
             findings: Vec::new(),
             not_a_gap: false,
             causes: Default::default(),
+            ci_job: None,
+            waive_proof: false,
         },
         35 => Event::MergeRepairStarted {
             main: commit,
@@ -1470,6 +1477,7 @@ fn green(head: &str) -> PrRead {
             run: None,
             queued: false,
             platform: None,
+            conclusion: CheckState::Passed.conclusion(),
         }],
         conflicting: false,
         behind: false,
@@ -1635,6 +1643,8 @@ fn a_job_failure_park_is_held_by_the_dispatcher_not_the_fold() {
         findings: Vec::new(),
         not_a_gap: false,
         causes: Default::default(),
+        ci_job: None,
+        waive_proof: false,
     });
     assert!(holds(
         &THE_DISPATCHER_HOLDS_EVERY_PARK,
@@ -1694,6 +1704,8 @@ fn the_owned_park_check_fails_on_a_fold_that_resets_the_count_at_the_park() {
         findings: Vec::new(),
         not_a_gap: false,
         causes: Default::default(),
+        ci_job: None,
+        waive_proof: false,
     });
     assert!(holds(
         &AN_OWNED_PARK_HOLDS,
@@ -1768,6 +1780,8 @@ fn a_conflict_park_holds_until_its_unpark() {
         findings: Vec::new(),
         not_a_gap: false,
         causes: Default::default(),
+        ci_job: None,
+        waive_proof: false,
     });
     assert_eq!(
         position(TicketKind::Task.into(), &events, Some(&pr)).position,
@@ -1791,6 +1805,8 @@ fn the_terminal_check_fails_on_a_fold_that_moves_after_the_close() {
         findings: Vec::new(),
         not_a_gap: false,
         causes: Default::default(),
+        ci_job: None,
+        waive_proof: false,
     });
     assert!(holds(&AFTER_MERGE_IS_TERMINAL, the_fold, &events, None));
     assert!(!holds(
