@@ -993,9 +993,9 @@ fn a_restart_lets_the_call_in_flight_write_and_answer_before_the_worker_goes() {
     // connection closes, then `run` returns for `cli` to re-exec.
     lock.unlock().unwrap();
     let reply = loop {
-        // The worker states its capacity when it connects.
+        // The worker states its capacity and heartbeats when it connects.
         match read(&mut yardd.reader).unwrap().unwrap() {
-            Message::Capacity { .. } => continue,
+            Message::Capacity { .. } | Message::Heartbeat { .. } => continue,
             other => break other,
         }
     };
@@ -2747,6 +2747,10 @@ fn a_worker_with_no_builds_that_connects_as_a_build_starts_launches_nothing() {
                     .get("lane-host")
                     .is_some_and(|c| c.capacity().is_some())
             });
+            // Its first heartbeat's reading: nothing is guarded.
+            shared
+                .slots("lane-host")
+                .set_gauges(Some(crate::gauges::Gauges::default()));
             worker
         });
         let worker: std::cell::RefCell<Option<ScriptedWorker>> = Default::default();
@@ -4779,4 +4783,22 @@ fn the_worker_reads_its_lanes_disk_and_memory() {
     assert!(gauges.disks[0].lanes);
     assert_eq!(gauges.disks[0].min_free_gb, 20);
     assert!(gauges.memory.is_some());
+}
+
+/// repos.md section 5: the first heartbeat, with the host's reading of its
+/// disks and memory, goes as the connection opens, not a heartbeat interval
+/// later, so yardd does not place a ticket on a host it has not read.
+#[test]
+fn the_first_heartbeat_with_its_reading_goes_as_the_worker_connects() {
+    let dir = temp_dir("first-heartbeat");
+    let (_worker, _listener, mut yardd, _thread) = connected_with(&dir, 600, |worker| {
+        worker.heartbeat = Duration::from_secs(3600);
+    });
+    let gauges = yardd.until("a heartbeat", |line| match line {
+        Message::Heartbeat { seq: 1, gauges, .. } => Some(gauges),
+        _ => None,
+    });
+    assert!(gauges.is_some_and(|gauges| !gauges.disks.is_empty()));
+    yardd.drop_connection();
+    let _ = fs::remove_dir_all(&dir);
 }

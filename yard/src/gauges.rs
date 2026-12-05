@@ -39,14 +39,15 @@ pub struct Guards {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Gauges {
     /// Each guarded disk's free space; the first is the lanes disk. A disk
-    /// that could not be read is left out.
+    /// that could not be read is kept, marked `unreadable`, and counts as
+    /// past its floor.
     pub disks: Vec<DiskGauge>,
     /// The host's memory and what a new process can have, in MB; `None`
     /// when it could not be read.
     #[serde(default)]
     pub memory: Option<Memory>,
-    /// The 60-second `some` average of `/proc/pressure/memory`, rounded;
-    /// Linux only.
+    /// The 60-second `some` average of `/proc/pressure/memory`, rounded up
+    /// so a ceiling the average is over is never read as met; Linux only.
     #[serde(default)]
     pub mem_pressure: Option<u32>,
     pub min_avail_mem_pct: u32,
@@ -62,6 +63,10 @@ pub struct DiskGauge {
     /// Whether this is the lanes disk, the one a build's directory is on.
     #[serde(default)]
     pub lanes: bool,
+    /// The disk could not be read, so its `free_gb` is not known: it is past
+    /// its floor until it reads again.
+    #[serde(default)]
+    pub unreadable: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -126,12 +131,13 @@ impl Gauges {
                 let low: Vec<String> = self
                     .disks
                     .iter()
-                    .filter(|disk| disk.free_gb < disk.min_free_gb)
-                    .map(|disk| {
-                        format!(
+                    .filter(|disk| disk.unreadable || disk.free_gb < disk.min_free_gb)
+                    .map(|disk| match disk.unreadable {
+                        true => format!("{} could not be read", disk.path),
+                        false => format!(
                             "{} has {} GB free, under its {} GB floor",
                             disk.path, disk.free_gb, disk.min_free_gb
-                        )
+                        ),
                     })
                     .collect();
                 (!low.is_empty()).then(|| low.join("; "))
@@ -187,13 +193,15 @@ impl Guards {
             .disks(lanes)
             .into_iter()
             .enumerate()
-            .filter_map(|(at, disk)| {
-                Some(DiskGauge {
+            .map(|(at, disk)| {
+                let free = free_gb(&disk.path);
+                DiskGauge {
                     path: disk.path.display().to_string(),
-                    free_gb: free_gb(&disk.path)?,
+                    free_gb: free.unwrap_or(0),
                     min_free_gb: disk.min_free_gb,
                     lanes: at == 0,
-                })
+                    unreadable: free.is_none(),
+                }
             })
             .collect();
         Gauges {
@@ -207,16 +215,26 @@ impl Guards {
 }
 
 /// Free space on the disk holding `path`, in whole GB, as an unprivileged
-/// process can use it.
+/// process can use it. A path not made yet is read at its nearest parent
+/// that exists, the disk it will be made on; any other failure is `None`.
 fn free_gb(path: &Path) -> Option<u64> {
     use std::os::unix::ffi::OsStrExt;
-    let path = std::ffi::CString::new(path.as_os_str().as_bytes()).ok()?;
-    let mut stat: libc::statvfs = unsafe { std::mem::zeroed() };
-    // SAFETY: `path` is a NUL-terminated string and `stat` a writable
-    // statvfs the call fills.
-    if unsafe { libc::statvfs(path.as_ptr(), &mut stat) } != 0 {
-        return None;
-    }
+    let mut probe = path;
+    let stat = loop {
+        let c_path = std::ffi::CString::new(probe.as_os_str().as_bytes()).ok()?;
+        let mut stat: libc::statvfs = unsafe { std::mem::zeroed() };
+        // SAFETY: `c_path` is a NUL-terminated string and `stat` a writable
+        // statvfs the call fills.
+        if unsafe { libc::statvfs(c_path.as_ptr(), &mut stat) } == 0 {
+            break stat;
+        }
+        if std::io::Error::last_os_error().kind() != std::io::ErrorKind::NotFound {
+            return None;
+        }
+        probe = probe
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())?;
+    };
     let bytes = (stat.f_bavail as u64).saturating_mul(stat.f_frsize as u64);
     Some(bytes / 1_000_000_000)
 }
@@ -304,14 +322,15 @@ pub fn parse_vm_stat(text: &str) -> Option<u64> {
     Some((free + inactive + speculative).saturating_mul(page))
 }
 
-/// The `some` line's `avg60` from `/proc/pressure/memory`, rounded.
+/// The `some` line's `avg60` from `/proc/pressure/memory`, rounded up: the
+/// ceiling is a whole number, and an average over it is over it.
 pub fn parse_pressure(text: &str) -> Option<u32> {
     let line = text.lines().find(|line| line.starts_with("some "))?;
     let avg = line
         .split_whitespace()
         .find_map(|field| field.strip_prefix("avg60="))?;
     let avg: f64 = avg.parse().ok()?;
-    Some(avg.round() as u32)
+    Some(avg.ceil() as u32)
 }
 
 #[cfg(test)]
@@ -380,6 +399,41 @@ mod tests {
         assert!(pressed.passed(Limit::Memory).is_some());
     }
 
+    /// 40.4 is over a ceiling of 40, and 40.00 is not.
+    #[test]
+    fn pressure_just_over_the_ceiling_is_past_the_limit() {
+        let text = |avg: &str| format!("some avg10=0.00 avg60={avg} avg300=0.00 total=1\n");
+        let mut read = gauges(20_000);
+        read.max_mem_pressure = Some(40);
+        read.mem_pressure = parse_pressure(&text("40.40"));
+        assert!(read.passed(Limit::Memory).is_some());
+        read.mem_pressure = parse_pressure(&text("40.00"));
+        assert!(read.passed(Limit::Memory).is_none());
+    }
+
+    /// A disk statvfs cannot read is kept in the reading and is past its
+    /// floor; a path not made yet reads at its parent.
+    #[test]
+    fn a_disk_that_cannot_be_read_is_past_the_disk_limit() {
+        let guards = Guards {
+            disks: vec![DiskFloor {
+                path: PathBuf::from("/proc/self/no-such-entry/\0bad"),
+                min_free_gb: 1,
+            }],
+            min_avail_mem_pct: 10,
+            max_mem_pressure: None,
+        };
+        let lanes = std::env::temp_dir()
+            .join("yard-gauges-not-made-yet")
+            .join("worktrees");
+        let read = guards.read(&lanes);
+        assert_eq!(read.disks.len(), 2);
+        assert!(!read.disks[0].unreadable, "{:?}", read.disks[0]);
+        assert!(read.disks[1].unreadable);
+        let why = read.passed(Limit::Disk).unwrap();
+        assert!(why.contains("could not be read"), "{why}");
+    }
+
     #[test]
     fn the_lanes_disk_is_first_at_its_default_floor_unless_an_entry_names_it() {
         let lanes = Path::new("/w");
@@ -419,6 +473,7 @@ mod tests {
             free_gb: 19,
             min_free_gb: 20,
             lanes: true,
+            unreadable: false,
         }];
         assert!(read.passed(Limit::Disk).unwrap().contains("19 GB free"));
         read.disks[0].free_gb = 20;

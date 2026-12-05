@@ -489,6 +489,7 @@ pub fn run_pass(
 /// is found when it is listed and not `pending`, without a call per job.
 pub fn reserve_unfinished(
     store: &Store,
+    config: &Config,
     host: &str,
     shared: &Shared,
     jobs: &dyn JobRunner,
@@ -502,13 +503,19 @@ pub fn reserve_unfinished(
             .then(|| JobHandle(key.to_string()))),
         None => jobs.find(key),
     };
+    // What the build was promised when it started, so it counts against its
+    // repo's build ceiling and the host's memory and disk as it did.
+    let need = |job: &UnfinishedJob| -> Result<gate::Need, StoreError> {
+        let repo = store.ticket(job.ticket)?.repo;
+        Ok(gate::Need::of(config, &repo, job.ticket))
+    };
     let restarted = format!("{NOT_STARTED}yardd restarted before the job began");
     for job in store.unfinished_jobs_on(host)? {
         let ended = if dispatcher::stopped(&store.events(job.ticket)?).is_some() {
             STOPPED
         } else if let Some(handle) = find(&job.key)? {
             if gate::takes_a_slot(job.kind) {
-                slots.reserve(&job.key, Some(&handle));
+                slots.reserve_with(&job.key, Some(&handle), need(&job)?);
             }
             continue;
         } else {
@@ -525,7 +532,7 @@ pub fn reserve_unfinished(
             Err(error) => {
                 eprintln!("yardd: stopping {}'s job {}: {error}", job.ticket, job.key);
                 if gate::takes_a_slot(job.kind) {
-                    slots.reserve(&job.key, None);
+                    slots.reserve_with(&job.key, None, need(&job)?);
                 }
                 shared.lock().unstopped.insert(job.key, job.ticket);
             }
@@ -553,7 +560,7 @@ where
             true => {
                 shared.lock().awaiting.insert(host.clone());
             }
-            false => reserve_unfinished(store, host, shared, &*local_jobs()?, None)?,
+            false => reserve_unfinished(store, config, host, shared, &*local_jobs()?, None)?,
         }
     }
     Ok(())

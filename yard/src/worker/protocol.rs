@@ -723,6 +723,7 @@ mod tests {
                 free_gb: 40,
                 min_free_gb: 20,
                 lanes: true,
+                unreadable: false,
             }],
             memory: Some(crate::gauges::Memory {
                 total_mb: 30_000,

@@ -264,7 +264,8 @@ pub struct LiveConfig {
     /// The root of the per-lane temp directories the check runs with.
     pub check_tmp: PathBuf,
     /// Environment names the check inherits besides the built-in list
-    /// (`PATH`, `HOME`, `USER`, `LANG`, `CARGO_HOME`, `RUSTUP_HOME`).
+    /// (`PATH`, `HOME`, `USER`, `LANG`, `CARGO_HOME`, `RUSTUP_HOME`), and
+    /// `NAME=value` entries it is given.
     pub check_env: Vec<String>,
     /// How long a check may run before it is killed and fails.
     pub check_timeout: Duration,
@@ -401,6 +402,31 @@ fn read(path: &Path) -> Result<Option<String>, PortError> {
 struct Watched {
     record: Option<Value>,
     raw: String,
+}
+
+/// The environment a check gets from its `check_env` entries, after the
+/// built-in names: an entry `NAME` passes on the worker's own `NAME`, when it
+/// has one, and `NAME=value` sets it, so a host's entry, which comes later,
+/// overrides the repo's. `path` stands for `PATH`.
+fn check_env_values<'a>(
+    entries: impl Iterator<Item = &'a str>,
+    path: Option<&OsString>,
+) -> Vec<(&'a str, std::ffi::OsString)> {
+    let mut values: Vec<(&str, std::ffi::OsString)> = Vec::new();
+    for entry in entries {
+        let (name, value) = match entry.split_once('=') {
+            Some((name, value)) => (name, Some(value.into())),
+            None => match (entry, path) {
+                ("PATH", Some(path)) => (entry, Some(path.into())),
+                _ => (entry, std::env::var_os(entry)),
+            },
+        };
+        if let Some(value) = value {
+            values.retain(|(known, _)| *known != name);
+            values.push((name, value));
+        }
+    }
+    values
 }
 
 impl LiveJobRunner {
@@ -645,15 +671,9 @@ impl LiveJobRunner {
             .into_iter()
             .chain(check.check_env.iter().map(String::as_str));
         let mut env = HashMap::new();
-        for name in names {
-            let value = match (name, &self.config.path) {
-                ("PATH", Some(path)) => Some(path.clone()),
-                _ => std::env::var_os(name),
-            };
-            if let Some(value) = value {
-                command.env(name, &value);
-                env.insert(name, value);
-            }
+        for (name, value) in check_env_values(names, self.config.path.as_ref()) {
+            command.env(name, &value);
+            env.insert(name, value);
         }
         command.env("TMPDIR", &tmp);
         self.git_env(&mut command)?;

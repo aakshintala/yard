@@ -2563,7 +2563,15 @@ fn a_restart_reserves_a_slot_for_each_unfinished_build_or_check_on_its_host_the_
     let far = world.store.new_job(there, a, JobKind::Check).unwrap();
 
     let shared = Shared::new(1);
-    yard::service::reserve_unfinished(&world.store, "lane-host", &shared, &*jobs, None).unwrap();
+    yard::service::reserve_unfinished(
+        &world.store,
+        world.config(),
+        "lane-host",
+        &shared,
+        &*jobs,
+        None,
+    )
+    .unwrap();
     assert_eq!(shared.slots("lane-host").in_use(), 1);
     let rows = world.store.jobs(a).unwrap();
     assert_eq!(rows.iter().find(|j| j.id == far.id).unwrap().state, None);
@@ -2601,7 +2609,15 @@ fn a_restart_keeps_the_usage_of_a_stopped_tickets_build() {
     let shared = Shared::new(1);
     let jobs = world.lanes.jobs.lock().unwrap();
     jobs.use_usage(full_usage());
-    yard::service::reserve_unfinished(&world.store, "lane-host", &shared, &*jobs, None).unwrap();
+    yard::service::reserve_unfinished(
+        &world.store,
+        world.config(),
+        "lane-host",
+        &shared,
+        &*jobs,
+        None,
+    )
+    .unwrap();
     assert!(jobs.stopped().contains(&key));
     let ended = world.store.jobs(a).unwrap().pop().unwrap();
     assert_eq!(ended.usage, full_usage());
@@ -2656,7 +2672,15 @@ fn a_record_that_cannot_be_read_after_a_stop_leaves_the_job_to_be_read_again() {
     let shared = Shared::new(1);
     let jobs = world.lanes.jobs.lock().unwrap();
     jobs.fail_next_result();
-    yard::service::reserve_unfinished(&world.store, "lane-host", &shared, &*jobs, None).unwrap();
+    yard::service::reserve_unfinished(
+        &world.store,
+        world.config(),
+        "lane-host",
+        &shared,
+        &*jobs,
+        None,
+    )
+    .unwrap();
     assert!(jobs.stopped().contains(&key));
     assert_eq!(world.store.unfinished_jobs(b).unwrap().len(), 1);
     assert!(shared.lock().unstopped.values().any(|t| *t == b));
@@ -2671,7 +2695,15 @@ fn a_restart_stops_and_ends_an_unfinished_row_the_runner_cannot_find() {
     let jobs = world.lanes.jobs.lock().unwrap();
 
     let shared = Shared::new(1);
-    yard::service::reserve_unfinished(&world.store, "lane-host", &shared, &*jobs, None).unwrap();
+    yard::service::reserve_unfinished(
+        &world.store,
+        world.config(),
+        "lane-host",
+        &shared,
+        &*jobs,
+        None,
+    )
+    .unwrap();
 
     // The supervisor may yet arrive, so the runner is told to stop the key
     // before anything is admitted; the row is ended and holds no slot.
@@ -2843,7 +2875,15 @@ fn a_restart_stops_and_ends_a_parked_ticket_s_build_instead_of_reserving_it() {
     let shared = Shared::new(1);
     let jobs = world.lanes.jobs.lock().unwrap();
     assert!(jobs.find(&key).unwrap().is_some());
-    yard::service::reserve_unfinished(&world.store, "lane-host", &shared, &*jobs, None).unwrap();
+    yard::service::reserve_unfinished(
+        &world.store,
+        world.config(),
+        "lane-host",
+        &shared,
+        &*jobs,
+        None,
+    )
+    .unwrap();
     assert_eq!(shared.slots("lane-host").in_use(), 0);
     assert!(jobs.stopped().contains(&key));
     assert_eq!(world.store.unfinished_jobs(a).unwrap(), []);
@@ -2857,8 +2897,15 @@ fn a_failed_stop_at_restart_is_tried_again_on_the_next_tick(mut world: World, ti
     let build = world.store.new_job(run, ticket, JobKind::Build).unwrap();
     let jobs = world.lanes.jobs.lock().unwrap();
     jobs.fail_next_stop();
-    yard::service::reserve_unfinished(&world.store, "lane-host", &world.shared, &*jobs, None)
-        .unwrap();
+    yard::service::reserve_unfinished(
+        &world.store,
+        world.config(),
+        "lane-host",
+        &world.shared,
+        &*jobs,
+        None,
+    )
+    .unwrap();
     assert!(jobs.stopped().is_empty());
     drop(jobs);
     assert_eq!(world.shared.slots("lane-host").in_use(), 1);
@@ -2902,12 +2949,26 @@ fn a_retried_reservation_frees_the_slot_a_failed_stop_kept() {
     let build = world.store.new_job(run, a, JobKind::Build).unwrap();
     let jobs = world.lanes.jobs.lock().unwrap();
     jobs.fail_next_stop();
-    yard::service::reserve_unfinished(&world.store, "lane-host", &world.shared, &*jobs, None)
-        .unwrap();
+    yard::service::reserve_unfinished(
+        &world.store,
+        world.config(),
+        "lane-host",
+        &world.shared,
+        &*jobs,
+        None,
+    )
+    .unwrap();
     assert_eq!(world.shared.slots("lane-host").in_use(), 1);
 
-    yard::service::reserve_unfinished(&world.store, "lane-host", &world.shared, &*jobs, None)
-        .unwrap();
+    yard::service::reserve_unfinished(
+        &world.store,
+        world.config(),
+        "lane-host",
+        &world.shared,
+        &*jobs,
+        None,
+    )
+    .unwrap();
     assert!(jobs.stopped().contains(&build.key));
     assert_eq!(world.shared.slots("lane-host").in_use(), 0);
     assert!(world.shared.lock().unstopped.is_empty());
@@ -2930,8 +2991,15 @@ fn a_tick_stops_again_only_the_job_whose_stop_failed() {
     {
         let jobs = world.lanes.jobs.lock().unwrap();
         jobs.fail_next_stop();
-        yard::service::reserve_unfinished(&world.store, "lane-host", &world.shared, &*jobs, None)
-            .unwrap();
+        yard::service::reserve_unfinished(
+            &world.store,
+            world.config(),
+            "lane-host",
+            &world.shared,
+            &*jobs,
+            None,
+        )
+        .unwrap();
     }
     assert_eq!(world.shared.slots("lane-host").in_use(), 2);
     world.shared.lock().paused = true;
@@ -6742,6 +6810,7 @@ fn a_host_below_its_disk_floor_gets_no_placement_and_one_alert_until_space_retur
             free_gb,
             min_free_gb: 20,
             lanes: true,
+            unreadable: false,
         }],
         memory: Some(Memory {
             total_mb: 30_000,
@@ -6818,4 +6887,136 @@ fn a_host_past_its_floor_with_no_work_waiting_opens_no_condition() {
     let status = world.ask(&["status"]).value;
     assert_eq!(status["conditions"], json!([]));
     assert_eq!(status["hosts"][0]["guards"]["past"], json!(["memory"]));
+}
+
+/// `World::with`'s edit: the large repo's ceiling is one lane on a host of two.
+fn ceiling_of_one(text: String) -> String {
+    text.replacen(
+        "merge_uncounted = [\"Cargo.lock\"]\n",
+        "merge_uncounted = [\"Cargo.lock\"]\nlanes = 1\n",
+        1,
+    )
+}
+
+/// repos.md section 5, order.md section 4: the fix for a red main passes the
+/// host's cap, never its repo's ceiling, so the host's other lane stays for
+/// another repo.
+#[test]
+fn a_marked_fix_does_not_pass_its_repos_lane_ceiling() {
+    let mut world = World::with("fix-repo-ceiling", ceiling_of_one);
+    world.pending_ci();
+    let first = world.ticket("first", TicketKind::Task);
+    assert_eq!(world.tick(), [first]);
+    world.lanes.green.store(false, Ordering::SeqCst);
+    let fix = world.ticket("fix", TicketKind::Task);
+    mark_fixes_main(&world, fix, "test x fails on main");
+    world.clock.advance(WAIT);
+    let launched = world.tick();
+    assert!(!launched.contains(&fix), "{launched:?}");
+    assert_eq!(placed_on(&world, fix), None);
+}
+
+/// A placed ticket whose claim expired is held by a host below its disk
+/// floor, and the condition counts it (D-180-1).
+#[test]
+fn a_placed_ticket_held_by_a_host_below_its_floor_is_one_of_the_conditions_tickets() {
+    use yard::gauges::{DiskGauge, Gauges};
+
+    let mut world = World::new("placed-guard");
+    let a = world.ticket("a", TicketKind::Task);
+    world
+        .store
+        .append_event(a, "placed", &json!({"host": "lane-host"}))
+        .unwrap();
+    world.shared.slots("lane-host").set_gauges(Some(Gauges {
+        disks: vec![DiskGauge {
+            path: "/w".to_string(),
+            free_gb: 5,
+            min_free_gb: 20,
+            lanes: true,
+            unreadable: false,
+        }],
+        memory: None,
+        mem_pressure: None,
+        min_avail_mem_pct: 10,
+        max_mem_pressure: None,
+    }));
+    assert_eq!(world.tick(), []);
+    let status = world.ask(&["status"]);
+    let conditions = status.value["conditions"].as_array().unwrap();
+    assert_eq!(conditions.len(), 1, "{conditions:?}");
+    assert_eq!(conditions[0]["name"], "host:lane-host:disk");
+    assert_eq!(conditions[0]["tickets"], json!([a.to_string()]));
+}
+
+/// A worker host that registered and has sent no reading is offered no
+/// ticket until its first one arrives, whatever the reading then shows.
+#[test]
+fn a_worker_host_with_no_reading_yet_takes_no_ticket_until_one_arrives() {
+    use yard::gauges::{Gauges, Memory};
+
+    let mut world = two_hosts("no-reading", |text| text);
+    let _far = fake_worker(&world.shared, "far-host", &["example/widgets"]);
+    world.shared.slots("far-host").await_gauges();
+    let a = world.ticket("a", TicketKind::Task);
+    // `lane-host` has its single lane free, so `a` goes there; fill it first.
+    let b = world.ticket("b", TicketKind::Task);
+    assert_eq!(world.tick(), [a]);
+    assert_eq!(placed_on(&world, a).as_deref(), Some("lane-host"));
+    assert_eq!(world.tick(), []);
+    assert_eq!(placed_on(&world, b), None);
+    world.shared.slots("far-host").set_gauges(Some(Gauges {
+        disks: Vec::new(),
+        memory: Some(Memory {
+            total_mb: 30_000,
+            avail_mb: 20_000,
+        }),
+        mem_pressure: None,
+        min_avail_mem_pct: 10,
+        max_mem_pressure: None,
+    }));
+    assert_eq!(world.tick(), [b]);
+    assert_eq!(placed_on(&world, b).as_deref(), Some("far-host"));
+}
+
+/// repos.md section 5: after a restart a build still running keeps its
+/// repo, so its repo's ceiling on builds counts it.
+#[test]
+fn a_build_found_after_a_restart_counts_against_its_repos_build_ceiling() {
+    use yard::service::gate::Need;
+
+    let world = World::with("recover-ceiling", |text| {
+        text.replacen(
+            "merge_uncounted = [\"Cargo.lock\"]\n",
+            "merge_uncounted = [\"Cargo.lock\"]\nbuilds = 1\n",
+            1,
+        )
+    });
+    let a = world.ticket("a", TicketKind::Task);
+    world
+        .store
+        .claim(a, "run@lane-host", Duration::from_secs(3600))
+        .unwrap();
+    world.running_build(a);
+    // A restarted yardd: new slots, the runner still has the build.
+    let shared = Shared::new(2);
+    let jobs = world.lanes.jobs.lock().unwrap();
+    yard::service::reserve_unfinished(
+        &world.store,
+        world.config(),
+        "lane-host",
+        &shared,
+        &*jobs,
+        None,
+    )
+    .unwrap();
+    let slots = shared.slots("lane-host");
+    assert_eq!(slots.in_use(), 1);
+    let need = Need::of(world.config(), "example/widgets", a);
+    assert_eq!(need.builds, Some(1));
+    let held = slots.take("second", Duration::ZERO, &need);
+    assert!(
+        matches!(held, Err(yard::service::gate::HeldBack::RepoFull { .. })),
+        "{held:?}"
+    );
 }

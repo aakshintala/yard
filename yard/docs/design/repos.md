@@ -155,6 +155,8 @@ Guards stop a full host from taking more work. The worker reports the numbers in
 
 Each is a wait condition, `host:<name>:disk` or `host:<name>:memory` (parks.md section 1), so one alert goes to switchyard and nothing parks. A condition opens when the first pass waits on it: a ready ticket would have been placed on the host, or a placed ticket's start or build is held. It counts the tickets placed on the host that it holds, as `host:<name>` does, and closes when the host is back within the limit. A host past a limit with nothing waiting opens no record; its state shows on System and in `yard status` from its reading (D-180-1).
 
+A worker sends its first reading as it connects, and yardd forgets the last one each time it registers. Until the first one arrives the host is offered no ticket and starts no build, and no condition opens (D-180-1).
+
 A host that runs in process has no worker: yardd reads its disks and memory itself each tick, with the same defaults (the lanes disk, `worktrees`, at 20 GB; 10% available memory). Such a host takes the same keys from `[hosts.<name>]`: `[[hosts.<name>.disks]]`, `min_avail_mem_pct` and `max_mem_pressure` (D-180-1).
 
 A floor read when a ticket is placed does not stop three link steps peaking together. So a build is admitted by what it needs, each time one starts:
@@ -165,7 +167,7 @@ A floor read when a ticket is placed does not stop three link steps peaking toge
 | Disk | The same, with `build_free_gb` on the lanes disk, promised only to a build whose slot directory is empty or was just removed by the cap: a warm directory already holds its space |
 | Setting them | Section 6 reports each repo's peak memory per build and its build directory's size; the role that owns the host sets the two keys from those. Until they are set, `builds` alone bounds the host, as today |
 
-A build's own thread count is the repo's business: it sets `CARGO_BUILD_JOBS` or its test runner's thread variable in `check_env`. Builds at once times threads per build should not pass the host's cores; `yard doctor` warns when a host's `builds` times a `*_JOBS` value in `check_env` does. `worker.toml` gains `check_env`, appended after the repo's, so a small host can lower them for itself.
+A build's own thread count is the repo's business: it sets `CARGO_BUILD_JOBS` or its test runner's thread variable in `check_env`. Builds at once times threads per build should not pass the host's cores; `yard doctor` warns when a host's `builds` times a `*_JOBS` value in `check_env` does. `worker.toml` gains `check_env`, appended after the repo's, so a small host can lower them for itself: an entry `NAME=value` sets the variable, and as it comes later it overrides the repo's.
 
 ## 6. What to measure
 
@@ -197,7 +199,7 @@ Choosing a model by quota. Lanes on the large repo are paced by quota across sev
 | contracts.md Conductor | CI is green by section 4's rule; the merge step judges the checks again |
 | contracts.md Service | Main is red by `main_checks`; the two host guards as wait conditions; `yard caps`; `yard cache clear` |
 | contracts.md Events, `check.started` | Adds `slot` |
-| worker.md section 2, `heartbeat` | Adds `gauges`: `disks[]` (`path`, `free_gb`, `min_free_gb`, `lanes`), `memory` (`total_mb`, `avail_mb`), `mem_pressure`, and the floors `min_avail_mem_pct` and `max_mem_pressure` |
+| worker.md section 2, `heartbeat` | Adds `gauges`: `disks[]` (`path`, `free_gb`, `min_free_gb`, `lanes`, `unreadable`), `memory` (`total_mb`, `avail_mb`), `mem_pressure`, and the floors `min_avail_mem_pct` and `max_mem_pressure` |
 | spec.md 4.4 | "Builds and checks take a slot ..." gains: a build's directory belongs to its slot, and the conductor's check runs in the slot's own checkout |
 
 ## Tickets

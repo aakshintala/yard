@@ -108,8 +108,9 @@ pub struct WorkerConfig {
     /// Optional: the ceiling on memory pressure, Linux only. Default none.
     #[serde(default)]
     pub max_mem_pressure: Option<u32>,
-    /// Optional: environment names a check on this host inherits, appended
-    /// after the ones the repo's order brings.
+    /// Optional: environment entries a check on this host gets, appended
+    /// after the ones the repo's order brings: a name the check inherits, or
+    /// `NAME=value`, which sets it and so overrides the repo's.
     #[serde(default)]
     pub check_env: Vec<String>,
     /// Optional: `yardd`'s network API, as `https://<host>` or `http://` to
@@ -770,14 +771,19 @@ impl Worker {
         })
     }
 
-    /// A heartbeat every [`HEARTBEAT`] while connection `number` is live,
-    /// each with the time it went, for its ack to renew the lease from.
+    /// A heartbeat as the connection opens, then one every [`HEARTBEAT`]
+    /// while connection `number` is live, each with the time it went, for
+    /// its ack to renew the lease from. The first goes at once so yardd has
+    /// the host's reading of its disks and memory before it places a ticket
+    /// there (`docs/design/repos.md`, section 5).
     fn heartbeats(self: &Arc<Worker>, number: u64, link: Arc<Link>) {
         let worker = self.clone();
         std::thread::spawn(move || {
             let mut seq = 0;
             loop {
-                std::thread::sleep(worker.heartbeat);
+                if seq > 0 {
+                    std::thread::sleep(worker.heartbeat);
+                }
                 if worker.live.load(Ordering::SeqCst) != number {
                     return;
                 }

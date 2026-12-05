@@ -969,9 +969,14 @@ pub fn place_ready(
     let repo = ticket.repo.as_str();
     let in_flight = in_flight(store, config, shared, Some(ticket.id))?;
     let awaiting = shared.lock().awaiting.clone();
+    // Where the ticket is placed already: a guard that holds it there holds
+    // this ticket, which the condition counts.
+    let placed_on = pinned(&store.events(ticket.id)?, config);
     let mut best: Option<(i64, String)> = None;
     // The best of the hosts past a guard, which are offered no ticket.
     let mut guarded: Option<(i64, String, Limit, String)> = None;
+    // A connected worker that has sent no reading of its host yet.
+    let mut unread: Option<&String> = None;
     for host in config.host_order() {
         if !connected(config, shared, host)
             || awaiting.contains(host)
@@ -979,16 +984,25 @@ pub fn place_ready(
         {
             continue;
         }
+        if shared.slots(host).unread() {
+            unread.get_or_insert(host);
+            continue;
+        }
         let used = in_flight.iter().filter(|(on, _)| on == host).count();
         let lanes = caps(store, config, shared, host)?.lanes;
         let mut free = i64::from(lanes) - used as i64;
-        // The repo's own ceiling on the host, under the host's cap.
+        // The repo's own ceiling on the host, under the host's cap: not one
+        // the marked fix passes.
+        let mut repo_full = false;
         if let Some(most) = config.repos.get(repo).and_then(|settings| settings.lanes) {
-            free = free.min(i64::from(most) - repo_lanes(&in_flight, host, repo) as i64);
+            let room = i64::from(most) - repo_lanes(&in_flight, host, repo) as i64;
+            repo_full = room <= 0;
+            free = free.min(room);
         }
         // A host the marked fix may start on over its cap beats one at its
         // cap that it may not, but not one with a lane free.
         let score = match free <= 0
+            && !repo_full
             && may_pass_cap(config, shared, ticket, &in_flight, host, used, lanes)
         {
             true => 1,
@@ -1005,13 +1019,16 @@ pub fn place_ready(
         }
     }
     // A host past a guard that would have taken the ticket, where no other
-    // host can, holds it: the guard's wait condition opens. The ticket is not
-    // placed there, so it is not one of the condition's tickets.
+    // host can, holds it: the guard's wait condition opens. A ticket not yet
+    // placed there is not one of the condition's tickets.
     if let Some((score, host, limit, why)) = guarded
         && score > 0
         && best.as_ref().is_none_or(|(most, _)| *most <= 0)
     {
-        shared.slots(&host).note_guarded(limit, None);
+        shared.slots(&host).note_guarded(
+            limit,
+            (placed_on.as_deref() == Some(host.as_str())).then_some(ticket.id),
+        );
         if best.is_none() {
             return Ok(Err(format!(
                 "{host} is past its {} floor: {why}",
@@ -1019,9 +1036,10 @@ pub fn place_ready(
             )));
         }
     }
-    Ok(best
-        .map(|(_, host)| host)
-        .ok_or_else(|| format!("no connected host lists {repo}")))
+    Ok(best.map(|(_, host)| host).ok_or_else(|| match unread {
+        Some(host) => format!("{host} has sent no reading of its disks and memory yet"),
+        None => format!("no connected host lists {repo}"),
+    }))
 }
 
 /// How many of `in_flight` on `host` are of `repo`.
@@ -1148,11 +1166,15 @@ pub fn admit(
         if let Some(most) = ceiling
             && repo_lanes(&in_flight, &host, &ticket.repo) >= most as usize
             && !closing
-            && !over_cap
         {
             return Ok(Err(format!(
                 "{} has its {most} lanes on {host}",
                 ticket.repo
+            )));
+        }
+        if !closing && shared.slots(&host).unread() {
+            return Ok(Err(format!(
+                "{host} has sent no reading of its disks and memory yet"
             )));
         }
         // A host past a guard takes no new ticket; its running work goes on.

@@ -51,5 +51,7 @@ worktrees = "worktrees"
 # min_avail_mem_pct = 10
 # Linux only: memory pressure (some avg60) over this. Default none.
 # max_mem_pressure = 40
-# Optional: env names this host adds to each check's, after the order's own.
-# check_env = ["CARGO_BUILD_JOBS"]
+# Optional: entries this host adds to each check's environment, after the
+# order's own. A name passes on the worker's own value; NAME=value sets it,
+# so a small host can lower a build's threads for itself.
+# check_env = ["CARGO_BUILD_JOBS=2"]
