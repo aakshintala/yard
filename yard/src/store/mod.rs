@@ -35,6 +35,7 @@ mod tickets;
 mod tokens;
 mod tools;
 pub use tools::{JobOnTools, ToolsWanted};
+mod triage;
 mod workflow_edits;
 mod works;
 
@@ -103,6 +104,7 @@ pub use tickets::{
     TICKET_FIXES_MAIN, Ticket, TicketEdit, TicketKind, TicketState, UNKNOWN_FILER,
 };
 pub use tokens::{NewToken, Revoke, Token};
+pub use triage::{TriageFacts, Untriaged, WorkFacts};
 pub use workflow_edits::{BranchHeads, PUSH_HELD};
 pub use works::{NewWork, Work, WorkKind};
 

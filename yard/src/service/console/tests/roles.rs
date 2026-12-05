@@ -537,7 +537,7 @@ fn trouble_names_a_role_with_no_budget_whose_posts_started_nothing_until_it_writ
     board_post(&world, "owner", Some("flywheel"), None);
     assert_eq!(
         json_of(&world, "/api/system")["trouble"],
-        json!([{ "role": "flywheel", "count": 2, "since": at }])
+        json!([{ "kind": "unstarted", "role": "flywheel", "count": 2, "since": at, "topic": null }])
     );
     board_post(&world, "flywheel", None, Some(first));
     board_post(&world, "flywheel", None, Some(second));

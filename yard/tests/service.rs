@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
 use clap::Parser;
@@ -26,6 +26,8 @@ use yard::types::{TicketId, Tier, Timestamp};
 
 /// Passes over the fakes. One pass at a time: each holds the fakes.
 struct FakeLanes {
+    /// The order a tick's passes run in, as `World::tick` launched them.
+    turns: Turns,
     config: Config,
     clock: Arc<FakeClock>,
     github: Mutex<FakeGitHub>,
@@ -40,6 +42,7 @@ struct FakeLanes {
 
 impl Lanes for FakeLanes {
     fn pass(&self, ticket: TicketId, shared: &Shared) -> Result<Report, ConductorError> {
+        let _turn = self.turns.wait(ticket);
         if self.errors.load(Ordering::SeqCst) > 0 {
             self.errors.fetch_sub(1, Ordering::SeqCst);
             return Err(ConductorError::Port(yard::ports::PortError::Failed {
@@ -118,6 +121,59 @@ impl Lanes for FakeLanes {
     }
 }
 
+/// Passes of one tick run in the order the tick launched them. Each pass
+/// holds the fakes, so they run one at a time anyway, but left to the
+/// threads their order varies, and `FakeGit` has one branch head for every
+/// ticket: a pass that runs second sees the first one's commit as its own.
+#[derive(Default)]
+struct Turns {
+    /// `None` outside a tick. In a tick, the launched tickets still to run,
+    /// or `None` until the tick has said which they are.
+    order: Mutex<Option<Option<std::collections::VecDeque<TicketId>>>>,
+    turn: Condvar,
+}
+
+impl Turns {
+    /// Hold passes until `run` gives their order.
+    fn hold(&self) {
+        *self.order.lock().unwrap() = Some(None);
+    }
+
+    fn run(&self, launched: &[TicketId]) {
+        *self.order.lock().unwrap() = Some(Some(launched.iter().copied().collect()));
+        self.turn.notify_all();
+    }
+
+    fn end(&self) {
+        *self.order.lock().unwrap() = None;
+        self.turn.notify_all();
+    }
+
+    /// Wait for `ticket`'s turn. The turn passes on when the guard drops.
+    fn wait(&self, ticket: TicketId) -> Turn<'_> {
+        let order = self.order.lock().unwrap();
+        let ours = |order: &Option<Option<std::collections::VecDeque<TicketId>>>| match order {
+            None => true,
+            Some(None) => false,
+            Some(Some(queue)) => queue.front().is_none_or(|first| *first == ticket),
+        };
+        drop(self.turn.wait_while(order, |order| !ours(order)).unwrap());
+        Turn(self)
+    }
+}
+
+struct Turn<'a>(&'a Turns);
+
+impl Drop for Turn<'_> {
+    fn drop(&mut self) {
+        let mut order = self.0.order.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(Some(queue)) = &mut *order {
+            queue.pop_front();
+        }
+        self.0.turn.notify_all();
+    }
+}
+
 /// A new, empty, owner-only directory under `/tmp`, named for this process,
 /// the clock and `name`.
 fn private_dir(name: &str) -> PathBuf {
@@ -173,6 +229,7 @@ impl World {
         let clock = Arc::new(FakeClock::new(Timestamp(1_000_000)));
         let store = Store::open(&config.database, clock.clone()).unwrap();
         let lanes = Arc::new(FakeLanes {
+            turns: Turns::default(),
             config: config.clone(),
             clock: clock.clone(),
             github: Mutex::new(FakeGitHub::new()),
@@ -216,9 +273,14 @@ impl World {
 
     /// One tick, then wait for the passes it launched.
     fn tick(&mut self) -> Vec<TicketId> {
-        let launched = self.dispatcher.tick().unwrap();
+        self.lanes.turns.hold();
+        let launched = self.dispatcher.tick();
+        self.lanes
+            .turns
+            .run(launched.as_deref().unwrap_or_default());
         self.dispatcher.settle();
-        launched
+        self.lanes.turns.end();
+        launched.unwrap()
     }
 
     fn server(&self) -> Server {

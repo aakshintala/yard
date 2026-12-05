@@ -761,7 +761,7 @@ impl Store {
                         self.check_quiet_in(&root, id, &new.sender)?;
                         "all".to_string()
                     }
-                    false => self.addressee_in(&root, &new.sender)?,
+                    false => self.addressee_in(&root, &new.sender, tags)?,
                 };
                 check_given(new.addressee.as_deref(), &derived, root.id)?;
                 (derived, Some(root.id))
@@ -909,7 +909,7 @@ impl Store {
             self.check_may_close(&root, &new.sender)?;
         }
         let derived = match new.sender == question.sender {
-            true => self.addressee_in(&root, &new.sender)?,
+            true => self.addressee_in(&root, &new.sender, &[])?,
             false => question.sender.clone(),
         };
         check_given(new.addressee.as_deref(), &derived, root.id)?;
@@ -979,12 +979,22 @@ impl Store {
     }
 
     /// Who a reply by `sender` in the topic of `root` goes to: `all` once
-    /// the topic has more than two members, counting the sender, else the
-    /// other party.
-    fn addressee_in(&self, root: &Post, sender: &str) -> Result<String, StoreError> {
-        let members = self.members(root.id)?;
-        let count = members.len() + usize::from(!members.iter().any(|member| member == sender));
-        match count > 2 {
+    /// the topic has more than two members, counting the sender and the
+    /// names the reply tags in (`joining`; a copy changes no one's owing), else the
+    /// other party. So a line that tags a role into a thread of two goes to
+    /// `all`, and only the tagged role owes (console-api.md ticket 16).
+    fn addressee_in(
+        &self,
+        root: &Post,
+        sender: &str,
+        joining: &[String],
+    ) -> Result<String, StoreError> {
+        let mut names = self.members(root.id)?;
+        names.push(sender.to_string());
+        names.extend(joining.iter().cloned());
+        names.sort();
+        names.dedup();
+        match names.len() > 2 {
             true => Ok("all".to_string()),
             false => other_party(root, sender),
         }
@@ -1226,7 +1236,7 @@ impl Store {
         }
         self.check_may_close(&root, by)?;
         let addressee = self
-            .addressee_in(&root, by)
+            .addressee_in(&root, by, &[])
             .unwrap_or_else(|_| root.sender.clone());
         let post = self.insert_post(Post {
             id: 0,
@@ -3055,9 +3065,11 @@ mod thread_tests {
     fn with_three_members_a_reply_goes_to_all_and_a_copy_changes_no_owing() {
         let (store, clock) = store();
         let (root, tagged) = three(&store, &clock);
-        assert_eq!(tagged.addressee, "owner");
+        // The tag brings in a third member, so the line that carries it goes
+        // to `all` and only the tagged role owes (console-api.md ticket 16).
+        assert_eq!(tagged.addressee, "all");
         let topic = store.topic(root).unwrap();
-        // Surveyor's reply only addresses the owner, which owes nothing for it.
+        // The tagged reply goes to `all`; only the tagged role owes.
         assert_eq!(topic.owes.as_deref(), Some("flywheel"));
         let from_flywheel = store
             .new_post_tagged(&reply("flywheel", root), &names(&["owner"]), &[])
@@ -3072,6 +3084,37 @@ mod thread_tests {
         // A reply to `all` in a topic of three or more makes no one owe.
         assert_eq!(store.topic(root).unwrap().owes, None);
         assert!(store.topic(root).unwrap().open);
+    }
+
+    #[test]
+    fn a_copy_in_a_two_member_thread_does_not_make_the_reply_go_to_all_and_a_tag_does() {
+        let (store, clock) = store();
+        let root = store.new_post(&note("owner", "surveyor")).unwrap().id;
+        clock.advance(Duration::from_millis(1));
+        // A copy joins flywheel but is not a name the reply is addressed to:
+        // the reply stays addressed to the owner, and nobody owes.
+        let copied = store
+            .new_post_tagged(&reply("surveyor", root), &[], &names(&["flywheel"]))
+            .unwrap();
+        assert_eq!(copied.addressee, "owner");
+        let topic = store.topic(root).unwrap();
+        assert_eq!(topic.owes, None);
+        assert!(
+            store
+                .members(root)
+                .unwrap()
+                .contains(&"flywheel".to_string())
+        );
+
+        // The same reply with a tag instead goes to all, and the tagged role owes.
+        let other = store.new_post(&note("owner", "surveyor")).unwrap().id;
+        clock.advance(Duration::from_millis(1));
+        let tagged = store
+            .new_post_tagged(&reply("surveyor", other), &names(&["flywheel"]), &[])
+            .unwrap();
+        assert_eq!(tagged.addressee, "all");
+        let topic = store.topic(other).unwrap();
+        assert_eq!(topic.owes.as_deref(), Some("flywheel"));
     }
 
     #[test]
