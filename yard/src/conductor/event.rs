@@ -278,6 +278,12 @@ pub enum Event {
         /// Absent otherwise.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reading: Option<String>,
+        /// Of `open`, the findings the verify kept open with no line quoted
+        /// from `commit` that still shows them (D-203-1). The first verify of
+        /// a fix that has one is not counted toward `finding_stuck`: the
+        /// verify runs again. Absent when none.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        unquoted: Vec<FindingId>,
     },
     /// A role settled open findings, held for surveyor or not; they are
     /// closed.

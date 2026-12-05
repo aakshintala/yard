@@ -629,6 +629,7 @@ fn a_verify_job_lists_the_findings_in_its_prompt_and_returns_the_open_ids() {
     assert_eq!(
         without_reading(runner.result(&job).unwrap().output),
         JobOutput::Verify {
+            quotes: Vec::new(),
             reading: None,
             open,
             new: vec![],
@@ -1304,6 +1305,7 @@ fn every_block_kind_reads_a_status_line_with_no_trailing_newline() {
             JobKind::Verify,
             "```yard-verify\n{\"open\": [7]}\n```",
             JobOutput::Verify {
+                quotes: Vec::new(),
                 reading: None,
                 open: vec![FindingId(7)],
                 new: vec![],
@@ -1829,6 +1831,7 @@ fn an_existing_job_dirs_inputs_are_never_rewritten() {
     assert_eq!(
         without_reading(runner.result(&job).unwrap().output),
         JobOutput::Verify {
+            quotes: Vec::new(),
             reading: None,
             open,
             new: vec![],
@@ -2007,6 +2010,7 @@ fn only_a_single_block_at_the_end_of_the_output_is_accepted() {
     let verify = |text: &str| parse_output(JobKind::Verify, text, &sent);
     let approve = Some(JobOutput::Review { findings: vec![] });
     let closed = Some(JobOutput::Verify {
+        quotes: Vec::new(),
         reading: None,
         open: vec![],
         new: vec![],
@@ -2112,6 +2116,7 @@ fn a_verify_adds_findings_and_holds_undecided_ones_for_surveyor() {
     assert_eq!(
         verify(block),
         Some(JobOutput::Verify {
+            quotes: Vec::new(),
             reading: None,
             open: vec![FindingId(7)],
             new: vec!["a.rs:3: leaks".to_string()],
@@ -2274,6 +2279,7 @@ fn a_verify_names_preexisting_findings_it_was_sent_and_closes() {
     assert_eq!(
         verify("```yard-verify\n{\"open\": [8], \"preexisting\": [7]}\n```"),
         Some(JobOutput::Verify {
+            quotes: Vec::new(),
             reading: None,
             open: vec![FindingId(8)],
             new: vec![],
@@ -2307,6 +2313,7 @@ fn a_verify_changes_causes_of_findings_it_was_sent_and_names_defects_elsewhere()
              \"environment\"}, \"elsewhere\": [\"src/a.rs:3: leaks\"]}\n```"
         ),
         Some(JobOutput::Verify {
+            quotes: Vec::new(),
             reading: None,
             open: vec![FindingId(7), FindingId(8)],
             new: vec![],
@@ -2326,6 +2333,44 @@ fn a_verify_changes_causes_of_findings_it_was_sent_and_names_defects_elsewhere()
         "{\"open\": [], \"causes\": {\"7\": \"disputed\"}}",
         "{\"open\": [], \"causes\": {\"7\": \"mixed\"}}",
         "{\"open\": [8], \"preexisting\": [7], \"causes\": {\"7\": \"test_gap\"}}",
+    ];
+    for block in refused {
+        assert_eq!(
+            verify(&format!("```yard-verify\n{block}\n```")),
+            None,
+            "{block}"
+        );
+    }
+}
+
+/// A verify quotes, per finding it keeps open, the line that still shows it
+/// and why the fix's test does not cover it (D-203-1). A quote for a finding
+/// it was not sent, or one with no line, fails the parse.
+#[test]
+fn a_verify_quotes_the_line_that_still_shows_a_finding_it_keeps_open() {
+    let sent = [FindingId(7)];
+    let verify = |text: &str| parse_output(JobKind::Verify, text, &sent);
+    let JobOutput::Verify { quotes, .. } = verify(
+        "```yard-verify\n{\"open\": [7], \"quotes\": {\"7\": {\"file\": \"src/a.rs\", \
+         \"line\": \"  let n = s.split(',');\", \"why\": \"split_test passes one field\"}}}\n```",
+    )
+    .unwrap() else {
+        panic!("not a verify");
+    };
+    assert_eq!(
+        quotes,
+        [(
+            FindingId(7),
+            Quote {
+                file: "src/a.rs".to_string(),
+                line: "  let n = s.split(',');".to_string(),
+                why: "split_test passes one field".to_string(),
+            }
+        )]
+    );
+    let refused = [
+        "{\"open\": [], \"quotes\": {\"9\": {\"file\": \"a\", \"line\": \"b\"}}}",
+        "{\"open\": [7], \"quotes\": {\"7\": {\"file\": \"a\"}}}",
     ];
     for block in refused {
         assert_eq!(

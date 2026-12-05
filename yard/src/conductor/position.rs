@@ -111,6 +111,11 @@ pub struct Facts {
     /// row have left it open, counted from the verify that added it. An
     /// `unparked` after a `finding_stuck` park starts the counts again.
     pub left_open: Vec<(FindingId, u32)>,
+    /// The findings the last verify of the fix kept open with no quoted
+    /// line (D-203-1): that verify was not counted, and the next verify of
+    /// the same fix is its retry, which counts as any verify does. Cleared
+    /// by that retry and by a fix.
+    pub unquoted: Vec<FindingId>,
     pub fixes: u32,
     /// The reason of the last park when it was one that ends a count (a
     /// merge refusal or a stuck finding), until an unpark releases it.
@@ -632,6 +637,7 @@ impl Facts {
                     facts.repaired = false;
                     facts.check_failed = None;
                     facts.fix_unverified = true;
+                    facts.unquoted.clear();
                     facts.fixes += 1;
                 }
                 Event::FindingEvidence { job, finding, text } => {
@@ -646,6 +652,7 @@ impl Facts {
                     surveyor,
                     causes,
                     reading,
+                    unquoted,
                     ..
                 } => {
                     facts.verify_job = Some(*job);
@@ -662,19 +669,32 @@ impl Facts {
                     };
                     facts.open_findings = live(open);
                     facts.surveyor = live(surveyor);
-                    facts.left_open = facts
-                        .open_findings
-                        .iter()
-                        .map(|id| {
-                            let before = facts
-                                .left_open
-                                .iter()
-                                .find(|(known, _)| known == id)
-                                .map_or(0, |(_, count)| *count);
-                            (*id, before + 1)
-                        })
+                    // A verify that kept a finding open with no quoted line
+                    // is unverified: the fix is verified once more, and this
+                    // verify does not count toward `finding_stuck`. That
+                    // retry counts as any verify does (D-203-1).
+                    let retry = !std::mem::take(&mut facts.unquoted).is_empty();
+                    let unquoted: Vec<FindingId> = live(unquoted)
+                        .into_iter()
+                        .filter(|id| facts.open_findings.contains(id))
                         .collect();
-                    facts.fix_unverified = false;
+                    if !retry && !unquoted.is_empty() {
+                        facts.unquoted = unquoted;
+                    } else {
+                        facts.left_open = facts
+                            .open_findings
+                            .iter()
+                            .map(|id| {
+                                let before = facts
+                                    .left_open
+                                    .iter()
+                                    .find(|(known, _)| known == id)
+                                    .map_or(0, |(_, count)| *count);
+                                (*id, before + 1)
+                            })
+                            .collect();
+                        facts.fix_unverified = false;
+                    }
                 }
                 Event::FindingsSettled { findings, .. } => {
                     facts.settled.extend(findings.iter().copied());
@@ -1455,6 +1475,7 @@ mod tests {
         }];
         events.extend(shipped(&commit));
         events.push(Event::Verified {
+            unquoted: Vec::new(),
             reading: None,
             job: JobId(5),
             commit: sha(&commit),
@@ -1910,6 +1931,7 @@ mod tests {
         assert_eq!(at(&events, None), Position::Run(Step::Verify));
 
         events.push(Event::Verified {
+            unquoted: Vec::new(),
             reading: None,
             job: JobId(5),
             commit: sha("c2"),
@@ -2147,6 +2169,7 @@ mod tests {
     /// the unpark of an `environment` park runs.
     fn verified_again(round: u32, open: &[i64], causes: &[(i64, Cause)]) -> Event {
         Event::Verified {
+            unquoted: Vec::new(),
             reading: None,
             job: JobId(6),
             commit: sha(&format!("f{round}")),
@@ -2280,6 +2303,74 @@ mod tests {
         assert_eq!(at(&events, None), Position::Run(Step::Fix));
         events.extend(round_open(4, &[1], &[]));
         stuck_on(&events);
+    }
+
+    /// A verify of the fix of round `round`, keeping `open` open with no
+    /// quoted line for `unquoted` (D-203-1).
+    fn verified_unquoted(round: u32, open: &[i64], unquoted: &[i64]) -> Event {
+        let ids = |ids: &[i64]| ids.iter().copied().map(FindingId).collect();
+        Event::Verified {
+            unquoted: ids(unquoted),
+            reading: None,
+            job: JobId(5),
+            commit: sha(&format!("f{round}")),
+            open: ids(open),
+            surveyor: Vec::new(),
+            causes: Default::default(),
+        }
+    }
+
+    #[test]
+    fn a_verify_that_repeats_a_finding_with_no_quote_does_not_park() {
+        let mut events = up_to_review(&[1]);
+        events.extend(round_open(1, &[1], &[]));
+        // Round 2's verify repeats finding 1 with no quote from its commit:
+        // not counted, and the fix is verified once more.
+        let mut second = round_open(2, &[1], &[]);
+        *second.last_mut().unwrap() = verified_unquoted(2, &[1], &[1]);
+        events.extend(second);
+        let facts = Facts::fold(&events);
+        assert_eq!(facts.unquoted, [FindingId(1)]);
+        assert!(facts.stuck().is_empty());
+        assert_eq!(at(&events, None), Position::Run(Step::Verify));
+        // The retry quotes the line: counted as any verify, it parks.
+        let mut quoted = events.clone();
+        quoted.push(verified_unquoted(2, &[1], &[]));
+        assert!(Facts::fold(&quoted).unquoted.is_empty());
+        stuck_on(&quoted);
+        // The retry closes it: nothing is stuck.
+        let mut closed = events.clone();
+        closed.push(verified_unquoted(2, &[], &[]));
+        assert!(!matches!(at(&closed, None), Position::Park(_)));
+    }
+
+    #[test]
+    fn a_retry_verify_that_again_has_no_quote_counts_toward_finding_stuck() {
+        let mut events = up_to_review(&[1]);
+        events.extend(round_open(1, &[1], &[]));
+        let mut second = round_open(2, &[1], &[]);
+        *second.last_mut().unwrap() = verified_unquoted(2, &[1], &[1]);
+        events.extend(second);
+        // The retry is an ordinary verify (D-203-1, option A).
+        events.push(verified_unquoted(2, &[1], &[1]));
+        assert!(Facts::fold(&events).unquoted.is_empty());
+        stuck_on(&events);
+    }
+
+    #[test]
+    fn the_first_unquoted_verify_of_each_fix_gets_its_retry() {
+        let mut events = up_to_review(&[1]);
+        let mut first = round_open(1, &[1], &[]);
+        *first.last_mut().unwrap() = verified_unquoted(1, &[1], &[1]);
+        events.extend(first);
+        assert_eq!(at(&events, None), Position::Run(Step::Verify));
+        events.push(verified_unquoted(1, &[1], &[1]));
+        assert_eq!(at(&events, None), Position::Run(Step::Fix));
+        // A new fix starts afresh: its first unquoted verify is retried too.
+        let mut second = round_open(2, &[1], &[]);
+        *second.last_mut().unwrap() = verified_unquoted(2, &[1], &[1]);
+        events.extend(second);
+        assert_eq!(at(&events, None), Position::Run(Step::Verify));
     }
 
     #[test]
@@ -2988,6 +3079,7 @@ mod tests {
         let mut events = up_to_review(&[1]);
         events.extend(round(1));
         events.push(Event::Verified {
+            unquoted: Vec::new(),
             reading: None,
             job: JobId(6),
             commit: sha("f1"),
@@ -3136,6 +3228,7 @@ mod tests {
         assert_eq!(Facts::fold(&events).fix_base, Some(sha("c1")));
         // 1 is fixed; 2 proposed a user-visible doc line.
         events.push(Event::Verified {
+            unquoted: Vec::new(),
             reading: None,
             job: JobId(5),
             commit: sha("c2"),
@@ -3190,6 +3283,7 @@ mod tests {
             cause: Some(Cause::Disputed),
         });
         events.push(Event::Verified {
+            unquoted: Vec::new(),
             reading: None,
             job: JobId(5),
             commit: sha("c2"),

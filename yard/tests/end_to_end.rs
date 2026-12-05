@@ -36,6 +36,21 @@ const LEASE: Duration = Duration::from_secs(600);
 /// The default window: `ci_start_minutes` of 15.
 const CI_START: Duration = Duration::from_secs(15 * 60);
 
+/// A quote of a line that still shows each of `open`, as a Verifier that
+/// keeps them open gives (D-203-1).
+fn quoted(open: &[FindingId]) -> Vec<(FindingId, yard::ports::job_runner::Quote)> {
+    open.iter()
+        .map(|id| {
+            let quote = yard::ports::job_runner::Quote {
+                file: "src/lib.rs".to_string(),
+                line: format!("still broken {}", id.0),
+                why: "the fix's test does not reach it".to_string(),
+            };
+            (*id, quote)
+        })
+        .collect()
+}
+
 /// A fresh dir for one world's pass locks.
 fn passes_dir(name: &str) -> std::path::PathBuf {
     static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
@@ -1210,6 +1225,7 @@ fn rounds_alert_from_round_4_and_round_6_waits_for_an_acknowledgement() {
     // adds a new one, as a finding left open twice parks `finding_stuck`.
     for _ in 0..5 {
         let still_open = JobOutput::Verify {
+            quotes: Vec::new(),
             reading: None,
             open: Vec::new(),
             new: vec!["The widget drops its fifth item.".to_string()],
@@ -1279,6 +1295,7 @@ fn a_settle_landing_before_a_round_limit_park_is_not_parked_over() {
     // twice.
     for _ in 0..5 {
         let still_open = JobOutput::Verify {
+            quotes: Vec::new(),
             reading: None,
             open: Vec::new(),
             new: vec!["Still off by one.".to_string()],
@@ -1371,6 +1388,7 @@ fn a_settle_landing_before_a_stuck_park_leaves_the_settled_finding_out_of_seen()
         .script(JobKind::Review, JobState::Succeeded, review);
     for _ in 0..2 {
         let still_open = JobOutput::Verify {
+            quotes: quoted(&[FindingId(1), FindingId(2)]),
             reading: None,
             open: vec![FindingId(1), FindingId(2)],
             new: Vec::new(),
@@ -1438,6 +1456,94 @@ fn a_settle_landing_before_a_stuck_park_leaves_the_settled_finding_out_of_seen()
     let lines: Vec<&str> = report.seen.lines().collect();
     assert_eq!(lines.len(), 2, "{}", report.seen);
     assert!(lines[1].starts_with("2 "), "{}", report.seen);
+}
+
+/// A Verifier repeats a finding the fix changed, quoting a line the verified
+/// commit no longer holds: that verify is unverified for the finding, the fix
+/// is verified once more with a note in the brief, and the ticket does not
+/// park `finding_stuck` (D-203-1).
+#[test]
+fn a_verify_that_repeats_a_finding_with_no_current_quote_does_not_park() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let review = JobOutput::Review {
+        findings: vec![(
+            "The parser splits on every comma.".to_string(),
+            Cause::Implementation,
+        )],
+    };
+    world
+        .jobs
+        .script(JobKind::Review, JobState::Succeeded, review);
+    let open = |line: &str| JobOutput::Verify {
+        quotes: vec![(
+            FindingId(1),
+            yard::ports::job_runner::Quote {
+                file: "src/parse.rs".to_string(),
+                line: line.to_string(),
+                why: "split_test passes a single field".to_string(),
+            },
+        )],
+        reading: None,
+        open: vec![FindingId(1)],
+        new: Vec::new(),
+        surveyor: Vec::new(),
+        preexisting: Vec::new(),
+        causes: Vec::new(),
+        elsewhere: Vec::new(),
+    };
+    // Round 1's verify quotes a line its commit holds; round 2's repeats a
+    // line the fix replaced; the retry closes the finding.
+    world.git.set_absent_lines(&["let fields = s.split(',');"]);
+    world.jobs.script(
+        JobKind::Verify,
+        JobState::Succeeded,
+        open("let fields = s.splitn(2, ',');"),
+    );
+    world.jobs.script(
+        JobKind::Verify,
+        JobState::Succeeded,
+        open("  let fields = s.split(',');"),
+    );
+    let closed = JobOutput::Verify {
+        quotes: Vec::new(),
+        reading: None,
+        open: Vec::new(),
+        new: Vec::new(),
+        surveyor: Vec::new(),
+        preexisting: Vec::new(),
+        causes: Vec::new(),
+        elsewhere: Vec::new(),
+    };
+    world
+        .jobs
+        .script(JobKind::Verify, JobState::Succeeded, closed);
+
+    assert_eq!(drive(&world, ticket), Outcome::Done);
+    assert!(!world.record(ticket).contains(&"parked".to_string()));
+    let kinds = world.job_kinds();
+    assert_eq!(kinds.iter().filter(|k| **k == JobKind::Fix).count(), 2);
+    let verifies: Vec<_> = world
+        .jobs
+        .started()
+        .into_iter()
+        .filter(|spec| spec.kind == JobKind::Verify)
+        .collect();
+    assert_eq!(verifies.len(), 3);
+    assert!(!verifies[1].brief.contains("Kept open with no quote"));
+    assert!(verifies[2].brief.contains("## Kept open with no quote"));
+    assert!(verifies[2].brief.contains("## Fix report"));
+    let unquoted: Vec<Vec<FindingId>> = world
+        .store
+        .events(ticket)
+        .unwrap()
+        .into_iter()
+        .filter_map(|row| match Event::from_row(&row).unwrap() {
+            Event::Verified { unquoted, .. } => Some(unquoted),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(unquoted, [vec![], vec![FindingId(1)], vec![]]);
 }
 
 /// The fake job runner with something a test makes happen while a job runs:
@@ -5037,6 +5143,7 @@ fn a_behaviour_finding_blocks_and_the_scoped_verify_may_add_one_from_the_fix_dif
     // The first verify closes the finding and adds one the fix introduced;
     // the second closes that.
     let first = JobOutput::Verify {
+        quotes: Vec::new(),
         reading: None,
         open: Vec::new(),
         new: vec!["src/widget.rs:12: the fix leaks the handle".to_string()],
@@ -5083,6 +5190,7 @@ fn an_undecided_user_visible_finding_holds_the_merge_until_surveyor_settles_it()
         .script(JobKind::Review, JobState::Succeeded, review);
     // The fix proposed a doc line; it changes what a user sees.
     let held = JobOutput::Verify {
+        quotes: quoted(&[FindingId(1)]),
         reading: None,
         open: vec![FindingId(1)],
         new: Vec::new(),
@@ -5142,6 +5250,7 @@ fn a_finding_held_for_surveyor_is_not_sent_to_the_next_fix() {
         .jobs
         .script(JobKind::Review, JobState::Succeeded, review);
     let held = JobOutput::Verify {
+        quotes: quoted(&[FindingId(1), FindingId(2)]),
         reading: None,
         open: vec![FindingId(1), FindingId(2)],
         new: Vec::new(),
@@ -5195,6 +5304,7 @@ fn a_verify_already_running_cannot_undo_a_settlement() {
     let job = world.store.new_job(run, ticket, JobKind::Verify).unwrap();
     world.store.set_job_commit(job.id, &sha("c2")).unwrap();
     let stale = JobOutput::Verify {
+        quotes: quoted(&[a]),
         reading: None,
         open: vec![a],
         new: Vec::new(),
@@ -5593,6 +5703,7 @@ fn a_preexisting_behaviour_finding_closes_with_a_ticket_of_its_own() {
         .jobs
         .script(JobKind::Behaviour, JobState::Succeeded, review);
     let older = JobOutput::Verify {
+        quotes: Vec::new(),
         reading: None,
         open: Vec::new(),
         new: Vec::new(),
@@ -7124,6 +7235,7 @@ fn a_refusal_retried_on_one_commit_is_retried_again_on_a_later_commit() {
     // The first verify adds a finding, so a second fix runs on the first
     // fix's commit.
     let first = JobOutput::Verify {
+        quotes: Vec::new(),
         reading: None,
         open: Vec::new(),
         new: vec!["src/widget.rs:12: the fix leaks the handle".to_string()],
