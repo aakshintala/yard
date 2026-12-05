@@ -6223,47 +6223,53 @@ fn a_pass_that_died_while_the_merge_repair_ran_waits_on_that_job_and_starts_no_s
     );
 }
 
-/// A job runner on which jobs of `kind` wait for a build slot and the pass
-/// dies there: the job is recorded and the runner never started it.
-struct WaitsForASlot<'a> {
-    inner: &'a FakeJobRunner,
-    kind: JobKind,
+/// A yardd whose one build slot is taken by another job, so a build or check
+/// starts only by queueing in the real gate.
+struct FullHost {
+    shared: yard::service::Shared,
+    starts: yard::service::gate::Starts,
 }
 
-impl JobRunner for WaitsForASlot<'_> {
-    fn pick(&self, spec: &JobSpec) -> Option<yard::ports::job_runner::Pick> {
-        self.inner.pick(spec)
-    }
-
-    fn start(&self, key: &str, spec: &JobSpec) -> Result<JobHandle, PortError> {
-        if spec.kind == self.kind {
-            return Err(died());
+impl FullHost {
+    fn new() -> FullHost {
+        let shared = yard::service::Shared::new(1);
+        shared.slots("test-host").reserve("other-ticket-job", None);
+        FullHost {
+            shared,
+            starts: Default::default(),
         }
-        self.inner.start(key, spec)
     }
 
-    fn find(&self, key: &str) -> Result<Option<JobHandle>, PortError> {
-        self.inner.find(key)
-    }
-    fn stop(&self, key: &str) -> Result<(), PortError> {
-        self.inner.stop(key)
-    }
-
-    fn wait(&self, job: &JobHandle) -> Result<JobState, PortError> {
-        self.inner.wait(job)
-    }
-
-    fn result(&self, job: &JobHandle) -> Result<JobResult, PortError> {
-        self.inner.result(job)
+    /// A pass over `ticket` through the gate on this host's slots. The queue
+    /// bound is short, so a start that finds the slot taken ends the pass as
+    /// a wait.
+    fn run(&self, world: &World, ticket: TicketId) -> Result<Report, ConductorError> {
+        let slots = self.shared.slots("test-host");
+        let gate = yard::service::gate::Gated {
+            jobs: &world.jobs,
+            slots: &slots,
+            starts: &self.starts,
+            apply_caps: &|| Ok(()),
+            store: &world.store,
+            holder: "lane-a",
+            lease: LEASE,
+            queue: Duration::from_millis(1),
+            retry: Duration::from_secs(30),
+        };
+        world.conductor_over("lane-a", &gate).run(ticket)
     }
 }
 
 /// yardd starts again: the unfinished jobs the runner has no job for are
-/// ended as not started, as at a real start.
-fn restart_yardd(world: &World) {
+/// ended as not started, as at a real start, and the slots begin empty.
+fn restart_yardd(world: &World) -> FullHost {
     let shared = yard::service::Shared::new(1);
     yard::service::reserve_unfinished(&world.store, "test-host", &shared, &world.jobs, None)
         .unwrap();
+    FullHost {
+        shared,
+        starts: Default::default(),
+    }
 }
 
 /// The jobs of `kind` on `ticket`, oldest first.
@@ -6277,22 +6283,30 @@ fn a_merge_repair_that_never_started_before_a_restart_runs_again_and_does_not_pa
     let world = World::new();
     let ticket = conflicting_at_ci_wait(&world);
     conflict_in_widget(&world);
-    let jobs = WaitsForASlot {
-        inner: &world.jobs,
-        kind: JobKind::Fix,
-    };
-    assert!(world.conductor_over("lane-a", &jobs).run(ticket).is_err());
+
+    // The repair is queued in the gate behind a full slot; the runner never
+    // starts it.
+    let full = FullHost::new();
+    let report = full.run(&world, ticket).unwrap();
+    assert!(
+        matches!(report.outcome, Outcome::Wait { .. }),
+        "{:?}",
+        report.outcome
+    );
+    assert_eq!(count(&world, JobKind::Fix), 0);
     assert_eq!(from_repair(&world, ticket), ["merge.repair_started"]);
     assert!(world.git.merging());
+    assert_eq!(rows_of(&world, ticket, JobKind::Fix).len(), 1);
 
-    restart_yardd(&world);
+    let restarted = restart_yardd(&world);
     let ended = rows_of(&world, ticket, JobKind::Fix);
     assert_eq!(ended.len(), 1);
     assert_eq!(ended[0].state, Some(JobState::Failed));
     assert!(ended[0].never_started(), "{:?}", ended[0].log);
 
     // The next pass runs the repair, and judges the job that ran.
-    world.run(ticket);
+    restarted.run(&world, ticket).unwrap();
+    assert_eq!(count(&world, JobKind::Fix), 1);
     let fixes = rows_of(&world, ticket, JobKind::Fix);
     assert_eq!(fixes.len(), 2);
     let record = from_repair(&world, ticket);
@@ -6306,18 +6320,22 @@ fn a_merge_repair_that_never_started_before_a_restart_runs_again_and_does_not_pa
 fn a_build_that_never_started_before_a_restart_runs_again_and_does_not_park() {
     let world = World::new();
     let ticket = world.ticket(TicketKind::Task, &[]);
-    let jobs = WaitsForASlot {
-        inner: &world.jobs,
-        kind: JobKind::Build,
-    };
-    assert!(world.conductor_over("lane-a", &jobs).run(ticket).is_err());
 
-    restart_yardd(&world);
+    let full = FullHost::new();
+    let report = full.run(&world, ticket).unwrap();
+    assert!(
+        matches!(report.outcome, Outcome::Wait { .. }),
+        "{:?}",
+        report.outcome
+    );
+    assert_eq!(count(&world, JobKind::Build), 0);
+
+    let restarted = restart_yardd(&world);
     let ended = rows_of(&world, ticket, JobKind::Build);
     assert_eq!(ended.len(), 1);
     assert!(ended[0].never_started(), "{:?}", ended[0].log);
 
-    assert_eq!(world.run(ticket), done());
+    assert_eq!(restarted.run(&world, ticket).unwrap(), done());
     assert_eq!(rows_of(&world, ticket, JobKind::Build).len(), 2);
     assert!(!world.record(ticket).contains(&"parked".to_string()));
 }
