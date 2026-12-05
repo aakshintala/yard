@@ -114,6 +114,7 @@ fn to_fix(world: &World, id: TicketId, fixes: u32) {
             Event::Checked {
                 job: JobId(2),
                 commit: sha(commit),
+                receipt: None,
             },
             Event::Pushed {
                 commit: sha(commit),

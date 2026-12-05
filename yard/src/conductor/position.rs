@@ -1407,6 +1407,7 @@ mod tests {
             Event::Checked {
                 job: JobId(2),
                 commit: sha(commit),
+                receipt: None,
             },
             Event::Pushed {
                 commit: sha(commit),
@@ -1540,6 +1541,7 @@ mod tests {
                 Event::Checked {
                     job: JobId(2),
                     commit: sha("c1"),
+                    receipt: None,
                 },
                 Step::Push,
             ),
@@ -1584,6 +1586,7 @@ mod tests {
         events.push(Event::Checked {
             job: JobId(9),
             commit: sha("c1"),
+            receipt: None,
         });
         assert_eq!(at(&events, Some(&green)), Position::Run(Step::WaitCi));
     }
@@ -1822,6 +1825,7 @@ mod tests {
             Event::Checked {
                 job: JobId(2),
                 commit: sha("c1abcdef99"),
+                receipt: None,
             },
             Event::Pushed {
                 commit: sha("c1abcdef99"),
@@ -3384,6 +3388,7 @@ mod tests {
             Event::Checked {
                 job: JobId(2),
                 commit: sha("c1"),
+                receipt: None,
             },
         ]
     }

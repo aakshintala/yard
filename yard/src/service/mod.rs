@@ -457,6 +457,7 @@ pub fn run_pass(
             environment_hints,
             docs,
             merge,
+            receipt_days: config.repos.get(&repo).map_or(0, |repo| repo.receipt_days),
         },
     };
     conductor.run(ticket)

@@ -540,6 +540,9 @@ fn step_text(event: &Event) -> Option<String> {
         Event::Diagnosed { .. } => "Diagnosed".to_string(),
         Event::DiagnoseAgain { by } => format!("Diagnosis run again on the deep list by {by}"),
         Event::Built { .. } => "Built".to_string(),
+        Event::Checked {
+            receipt: Some(job), ..
+        } => format!("Checked locally: passed before on the same files (check job {job})"),
         Event::Checked { .. } => "Checked locally".to_string(),
         Event::CheckFailed { tests, .. } => match tests.len() {
             0 => "Local check failed".to_string(),

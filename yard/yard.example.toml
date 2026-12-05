@@ -65,6 +65,10 @@ merge_uncounted = ["Cargo.lock"]
 # when both fit; else it waits for its slot. Default 0.
 # build_mem_gb = 8
 # build_free_gb = 10
+# Optional: how many days a passed local check answers the next check of
+# the same tree, command and tools on the same host, which then does not
+# run. 0 turns receipts off. Default 3.
+# receipt_days = 3
 
 # Optional: the repo docs every model job's brief names, by file name, never
 # their text, in this order: `always`, the job kind's `by_step` list, the

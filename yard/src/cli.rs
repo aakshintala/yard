@@ -634,6 +634,22 @@ pub enum Command {
         #[command(subcommand)]
         command: PipelineCommand,
     },
+    /// The local check's receipts (`docs/design/pipeline.md`, section 5).
+    Check {
+        #[command(subcommand)]
+        command: CheckCommand,
+    },
+}
+
+#[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CheckCommand {
+    /// Delete the receipts a ticket's passed checks left, so no later check
+    /// of the same tree is taken as passed without running. A role's.
+    Forget {
+        #[arg(value_parser = parse_ticket)]
+        ticket: TicketId,
+    },
 }
 
 #[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
@@ -1884,6 +1900,7 @@ pub fn live_ports(
         builds: None,
         build_mem_gb: 0,
         build_free_gb: 0,
+        receipt_days: 3,
     });
     let mut git = LiveGit::new(&config.clones, &config.worktrees);
     git.main = repo.base_branch.clone();
@@ -2134,6 +2151,16 @@ pub fn execute_store_on(
             "credential is git's helper and runs in the client".to_string(),
         )),
         Command::Pipeline { command } => pipeline_command(command),
+        Command::Check {
+            command: CheckCommand::Forget { ticket },
+        } => {
+            let forgotten = store.forget_receipts(*ticket)?;
+            let text = format!("{ticket}: {forgotten} check receipts deleted");
+            Output::new(
+                serde_json::json!({"ticket": ticket, "forgotten": forgotten}),
+                text,
+            )
+        }
         Command::Post {
             from,
             to,
@@ -3795,6 +3822,11 @@ fn run_pass(
             environment_hints,
             docs,
             merge,
+            receipt_days: env
+                .config
+                .repos
+                .get(&repo)
+                .map_or(0, |repo| repo.receipt_days),
         },
     };
     outcome(&conductor.run(ticket)?)
@@ -7374,6 +7406,32 @@ mod tests {
         let done = pass(&world, &world.jobs).unwrap();
         assert_eq!(done.code, EXIT_DONE);
         assert_eq!(world.git.removed().len(), 1);
+    }
+
+    #[test]
+    fn check_forget_deletes_the_ticket_s_receipts() {
+        let world = World::new("check-forget");
+        world.new_ticket("Work", &[]);
+        let ticket = TicketId(1);
+        let run = world.store.start_run(ticket, "a").unwrap();
+        let job = world
+            .store
+            .new_job(run, ticket, crate::ports::job_runner::JobKind::Check)
+            .unwrap()
+            .id;
+        let key = crate::store::ReceiptKey {
+            repo: "example/widgets".to_string(),
+            tree: "t1".to_string(),
+            command_hash: crate::store::command_hash(&["cargo test".to_string()]),
+            tools: String::new(),
+            host: "a".to_string(),
+        };
+        world.store.write_receipt(&key, job).unwrap();
+        let forgot = world.yard(&["check", "forget", "t-1"]).unwrap();
+        assert_eq!(forgot.value, json!({"ticket": "t-1", "forgotten": 1}));
+        assert_eq!(forgot.text, "t-1: 1 check receipts deleted");
+        let day = std::time::Duration::from_secs(24 * 60 * 60);
+        assert_eq!(world.store.receipt(&key, day).unwrap(), None);
     }
 
     #[test]

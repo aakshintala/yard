@@ -2418,6 +2418,7 @@ fn a_worker_never_gets_a_file_it_names_read_back_in_a_prompt() {
         lanes: None,
         builds: None,
         repos: Vec::new(),
+        check_env: Vec::new(),
     });
     let workers = Arc::new(Workers::default());
     assert!(workers.insert(connection));
@@ -2668,6 +2669,7 @@ impl ScriptedWorker {
             lanes: None,
             builds,
             repos: Vec::new(),
+            check_env: Vec::new(),
         };
         self.stream.write_all(capacity.line().as_bytes()).unwrap();
     }

@@ -26,8 +26,8 @@ use yard::ports::job_runner::{
     MergeConflict,
 };
 use yard::store::{
-    Cause, Moved, NewTicket, ParkRouting, PostFilter, PostKind, Store, StoreError, TicketKind,
-    TicketState,
+    Cause, Moved, NewTicket, ParkRouting, PostFilter, PostKind, ReceiptKey, Store, StoreError,
+    TicketKind, TicketState, command_hash,
 };
 use yard::types::{CommitSha, FindingId, IssueNumber, JobId, PrNumber, TicketId, Tier, Timestamp};
 
@@ -119,6 +119,7 @@ impl World {
                 environment_hints: Vec::new(),
                 docs: Default::default(),
                 merge: Default::default(),
+                receipt_days: 3,
             },
         }
     }
@@ -527,6 +528,7 @@ fn a_pr_read_with_a_stale_head_or_no_checks_is_a_wait() {
         Event::Checked {
             job,
             commit: commit.clone(),
+            receipt: None,
         },
         Event::Pushed {
             commit: commit.clone(),
@@ -979,6 +981,7 @@ fn waiting_on_a_stale_head(world: &World) -> (TicketId, Worktree) {
         Event::Checked {
             job,
             commit: commit.clone(),
+            receipt: None,
         },
         Event::Pushed { commit },
         Event::PrOpened { pr },
@@ -1558,6 +1561,10 @@ struct Hooked<'a> {
 impl JobRunner for Hooked<'_> {
     fn pick(&self, spec: &JobSpec) -> Option<yard::ports::job_runner::Pick> {
         self.inner.pick(spec)
+    }
+
+    fn check_command(&self) -> Option<Vec<String>> {
+        self.inner.check_command()
     }
 
     fn start(&self, key: &str, spec: &JobSpec) -> Result<JobHandle, PortError> {
@@ -4523,8 +4530,8 @@ fn a_check_that_timed_out_parks_naming_the_timeout_and_starts_no_repair() {
 }
 
 #[test]
-fn a_check_that_never_ran_or_was_killed_parks_naming_its_exit_and_starts_no_repair() {
-    for exit in ["exit 127", "exit 126", "signal", "stopped", "cleanup"] {
+fn a_check_that_never_ran_or_was_stopped_parks_naming_its_exit_and_starts_no_repair() {
+    for exit in ["exit 127", "exit 126", "stopped", "cleanup"] {
         let world = World::new();
         let ticket = world.ticket(TicketKind::Task, &[]);
         world
@@ -4584,6 +4591,7 @@ fn a_check_lost_a_third_time_on_one_head_parks_and_an_unpark_allows_two_more() {
         panic!("expected a park");
     };
     assert_eq!(report.step, Step::Check);
+    assert_eq!(report.reason, ParkReason::Environment);
     assert!(report.seen.contains("lost 3 times"), "{}", report.seen);
     assert_eq!(jobs_of(&world, JobKind::Check).len(), 3);
     assert_eq!(jobs_of(&world, JobKind::Build).len(), 1);
@@ -4597,6 +4605,219 @@ fn a_check_lost_a_third_time_on_one_head_parks_and_an_unpark_allows_two_more() {
         .script(JobKind::Check, JobState::Failed, check_ended("lost"));
     assert_eq!(world.run(ticket), done());
     assert_eq!(jobs_of(&world, JobKind::Check).len(), 5);
+}
+
+#[test]
+fn a_check_that_exited_75_or_a_signal_killed_is_lost_and_runs_again_with_no_repair() {
+    for exit in ["exit 75", "signal"] {
+        let world = World::new();
+        let ticket = world.ticket(TicketKind::Task, &[]);
+        world
+            .jobs
+            .script(JobKind::Check, JobState::Failed, check_ended(exit));
+        assert_eq!(world.run(ticket), done(), "{exit}");
+        let record = world.record(ticket);
+        assert_eq!(record[2..5], ["build.done", "check.lost", "check.done"]);
+        assert!(!record.contains(&"check.failed".to_string()), "{exit}");
+        assert_eq!(jobs_of(&world, JobKind::Check).len(), 2, "{exit}");
+        assert_eq!(jobs_of(&world, JobKind::Build).len(), 1, "{exit}");
+    }
+}
+
+#[test]
+fn three_lost_checks_in_a_row_of_any_kind_park_environment() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    for exit in ["exit 75", "signal", "lost"] {
+        world
+            .jobs
+            .script(JobKind::Check, JobState::Failed, check_ended(exit));
+    }
+    let Outcome::Park(report) = world.run(ticket).outcome else {
+        panic!("expected a park");
+    };
+    assert_eq!(report.reason, ParkReason::Environment);
+    assert!(
+        report.seen.contains("lost 3 times in a row"),
+        "{}",
+        report.seen
+    );
+    assert_eq!(jobs_of(&world, JobKind::Check).len(), 3);
+    assert_eq!(jobs_of(&world, JobKind::Build).len(), 1);
+    assert!(!world.record(ticket).contains(&"check.failed".to_string()));
+}
+
+/// The check command the receipt tests' runner reports.
+const CHECK: [&str; 2] = ["cargo test", "CI=1"];
+
+const RECEIPT_DAYS: Duration = Duration::from_secs(3 * 24 * 60 * 60);
+
+/// Drive `ticket` with receipts on: `CHECK` as the check command, the
+/// worktree tracked, each build or fix job changing a file its commit takes,
+/// and `at_start` called as each job starts.
+fn drive_receipts(world: &World, ticket: TicketId, at_start: &dyn Fn(JobKind)) -> Outcome {
+    world.git.track_changes();
+    world.jobs.use_check_command(Some(&CHECK));
+    let started = |kind| {
+        if matches!(kind, JobKind::Build | JobKind::Fix) {
+            world.git.touch();
+        }
+        at_start(kind);
+        Ok(())
+    };
+    let jobs = Hooked {
+        inner: &world.jobs,
+        started: &started,
+        wait: &|| Ok(()),
+    };
+    let conductor = Conductor {
+        jobs: &jobs,
+        ..world.conductor("lane-a")
+    };
+    drive_with(world, &conductor, ticket)
+}
+
+/// The payload of each `check.done`, oldest first.
+fn checks_done(world: &World, ticket: TicketId) -> Vec<serde_json::Value> {
+    let events = world.store.events(ticket).unwrap();
+    events
+        .into_iter()
+        .filter(|event| event.name == "check.done")
+        .map(|event| event.payload)
+        .collect()
+}
+
+#[test]
+fn a_fix_that_changes_no_file_is_checked_by_the_receipt_and_runs_no_second_check() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    one_finding(&world);
+    // The fix's commit holds the build's files.
+    world.git.set_tree("c2", "tree-c1");
+    assert_eq!(drive_receipts(&world, ticket, &|_| {}), Outcome::Done);
+    assert_eq!(jobs_of(&world, JobKind::Fix).len(), 1);
+    assert_eq!(jobs_of(&world, JobKind::Check).len(), 1);
+    let checked = checks_done(&world, ticket);
+    assert_eq!(checked.len(), 2);
+    assert_eq!(checked[0]["commit"], "c1");
+    assert!(checked[0].get("receipt").is_none(), "{}", checked[0]);
+    assert_eq!(checked[1]["commit"], "c2");
+    assert_eq!(checked[1]["receipt"], checked[0]["job"]);
+    assert_eq!(checked[1]["job"], checked[0]["job"]);
+}
+
+#[test]
+fn a_fix_that_changes_a_file_runs_the_check_again() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    one_finding(&world);
+    assert_eq!(drive_receipts(&world, ticket, &|_| {}), Outcome::Done);
+    assert_eq!(jobs_of(&world, JobKind::Check).len(), 2);
+}
+
+#[test]
+fn a_changed_check_env_value_runs_the_check_again_on_the_same_tree() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    one_finding(&world);
+    world.git.set_tree("c2", "tree-c1");
+    let at_start = |kind| {
+        if kind == JobKind::Fix {
+            world.jobs.use_check_command(Some(&["cargo test", "CI=2"]));
+        }
+    };
+    assert_eq!(drive_receipts(&world, ticket, &at_start), Outcome::Done);
+    assert_eq!(jobs_of(&world, JobKind::Check).len(), 2);
+    let checked = checks_done(&world, ticket);
+    assert!(checked.iter().all(|done| done.get("receipt").is_none()));
+}
+
+#[test]
+fn a_failed_check_writes_no_receipt_and_its_repair_on_the_same_tree_is_checked() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    world
+        .jobs
+        .script(JobKind::Check, JobState::Failed, check_ended("exit 1"));
+    world.git.set_tree("c2", "tree-c1");
+    assert_eq!(drive_receipts(&world, ticket, &|_| {}), Outcome::Done);
+    let record = world.record(ticket);
+    assert!(record.contains(&"check.failed".to_string()));
+    assert!(record.contains(&"check.repaired".to_string()));
+    assert_eq!(jobs_of(&world, JobKind::Check).len(), 2);
+    assert!(checks_done(&world, ticket)[0].get("receipt").is_none());
+}
+
+#[test]
+fn a_check_that_leaves_the_worktree_dirty_writes_no_receipt() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    one_finding(&world);
+    world.git.set_tree("c2", "tree-c1");
+    let first = Cell::new(true);
+    // The first check rewrites a file, as a lock file a build updates.
+    let at_start = |kind| {
+        if kind == JobKind::Check && first.replace(false) {
+            world.git.touch();
+        }
+    };
+    assert_eq!(drive_receipts(&world, ticket, &at_start), Outcome::Done);
+    assert_eq!(jobs_of(&world, JobKind::Check).len(), 2);
+}
+
+/// A receipt for the tree the build makes, as a check of `other`, another
+/// ticket, on `host` left it, and its key.
+fn earlier_receipt(world: &World, host: &str) -> (JobId, impl Fn(&str) -> ReceiptKey) {
+    let other = world.ticket(TicketKind::Task, &[]);
+    let run = world.store.start_run(other, host).unwrap();
+    let job = world.store.new_job(run, other, JobKind::Check).unwrap().id;
+    let command: Vec<String> = CHECK.iter().map(|part| part.to_string()).collect();
+    let key = move |host: &str| ReceiptKey {
+        repo: REPO.to_string(),
+        tree: "tree-c1".to_string(),
+        command_hash: command_hash(&command),
+        tools: String::new(),
+        host: host.to_string(),
+    };
+    world.store.write_receipt(&key(host), job).unwrap();
+    (job, key)
+}
+
+#[test]
+fn a_receipt_on_this_host_answers_another_ticket_s_check_of_the_same_tree() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let (job, _) = earlier_receipt(&world, "test-host");
+    assert_eq!(drive_receipts(&world, ticket, &|_| {}), Outcome::Done);
+    assert_eq!(jobs_of(&world, JobKind::Check).len(), 0);
+    assert_eq!(checks_done(&world, ticket)[0]["receipt"], job.0);
+}
+
+#[test]
+fn a_receipt_older_than_receipt_days_is_not_used() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let _ = earlier_receipt(&world, "test-host");
+    world.clock.advance(RECEIPT_DAYS + Duration::from_secs(1));
+    assert_eq!(drive_receipts(&world, ticket, &|_| {}), Outcome::Done);
+    assert_eq!(jobs_of(&world, JobKind::Check).len(), 1);
+    assert!(checks_done(&world, ticket)[0].get("receipt").is_none());
+}
+
+#[test]
+fn a_receipt_from_another_host_is_not_used() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let (job, key) = earlier_receipt(&world, "other-host");
+    assert_eq!(drive_receipts(&world, ticket, &|_| {}), Outcome::Done);
+    assert_eq!(jobs_of(&world, JobKind::Check).len(), 1);
+    assert!(checks_done(&world, ticket)[0].get("receipt").is_none());
+    // The check that ran left this host's own.
+    let own = world
+        .store
+        .receipt(&key("test-host"), RECEIPT_DAYS)
+        .unwrap();
+    assert!(own.is_some_and(|own| own != job), "{own:?}");
 }
 
 /// The specs of the jobs of `kind` started so far, oldest first.
@@ -6831,6 +7052,7 @@ fn run_with_deep_paths(world: &World, ticket: TicketId, deep_paths: &[&str]) -> 
             environment_hints: Vec::new(),
             docs: Default::default(),
             merge: Default::default(),
+            receipt_days: 0,
         },
     };
     conductor.run(ticket).unwrap()
@@ -7132,6 +7354,7 @@ fn the_push_loop_from_the_incident_parks_and_after_an_unpark_reaches_the_ci_wait
         Event::Checked {
             job: JobId(3),
             commit: sha("c0"),
+            receipt: None,
         },
         Event::Pushed { commit: sha("c0") },
         Event::PrOpened { pr },
@@ -7148,6 +7371,7 @@ fn the_push_loop_from_the_incident_parks_and_after_an_unpark_reaches_the_ci_wait
         Event::Checked {
             job: JobId(5),
             commit: sha("A"),
+            receipt: None,
         },
     ];
     events.extend((0..5).map(|_| Event::Pushed { commit: sha("B") }));

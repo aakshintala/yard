@@ -2636,6 +2636,7 @@ fn a_questions_job_ending_needing_context_parks_by_what_it_wrote() {
                 environment_hints: Vec::new(),
                 docs: Default::default(),
                 merge: Default::default(),
+                receipt_days: 0,
             },
         };
         let Outcome::Park(report) = conductor.run(ticket).unwrap().outcome else {

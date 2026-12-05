@@ -1670,6 +1670,12 @@ impl Git for LiveGit {
         Ok(())
     }
 
+    fn tree(&self, worktree: &Worktree, commit: &CommitSha) -> Result<String, PortError> {
+        let tree = format!("{}^{{tree}}", commit.0);
+        let line = self.git(&worktree.path, &["rev-parse", "--verify", &tree])?;
+        Ok(line.trim().to_string())
+    }
+
     fn parents(
         &self,
         worktree: &Worktree,

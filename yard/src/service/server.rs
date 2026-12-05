@@ -1118,7 +1118,8 @@ fn names_a_path(command: &Command) -> Option<&'static str> {
         | Command::Lane { .. }
         | Command::GhToken { .. }
         | Command::Credential { .. }
-        | Command::Pipeline { .. } => None,
+        | Command::Pipeline { .. }
+        | Command::Check { .. } => None,
     }
 }
 
