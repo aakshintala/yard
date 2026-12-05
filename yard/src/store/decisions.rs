@@ -271,8 +271,12 @@ impl Store {
     /// the park is a `round_limit` one, `ruling` recorded as a decision of
     /// `kind` by `by` with `doc`, then `unparked` naming it and, as
     /// `findings`, the open `spec_gap` findings no ruling has answered yet
-    /// (review-rounds.md, section 1d). `check` runs first, inside the
-    /// transaction; when it refuses, nothing is written.
+    /// (review-rounds.md, section 1d). With `body`, the ruling changes what
+    /// the ticket asks: the ticket's body becomes `body`, its revision is
+    /// raised, and `ticket.body_changed` keeps the old body, before
+    /// `unparked` (section 1g). `check` runs first, inside the transaction;
+    /// when it refuses, nothing is written.
+    #[allow(clippy::too_many_arguments)]
     pub fn unpark_with_ruling(
         &self,
         ticket: TicketId,
@@ -280,6 +284,7 @@ impl Store {
         by: &str,
         ruling: &str,
         doc: Option<&str>,
+        body: Option<&str>,
         check: impl FnOnce() -> Result<(), String>,
     ) -> Result<Decision, StoreError> {
         let tx = self.join()?;
@@ -293,6 +298,9 @@ impl Store {
             .collect::<Result<Vec<_>, _>>()?;
         let findings = crate::conductor::Facts::fold(&events).spec_gaps();
         let decision = self.insert_decision(ticket, kind, ruling, doc, Some(by), None)?;
+        if let Some(body) = body {
+            self.change_body(ticket, body, &decision.name(), by)?;
+        }
         for (name, payload) in &acknowledged {
             self.append_event(ticket, name, payload)?;
         }
@@ -307,6 +315,39 @@ impl Store {
             tx.commit()?;
         }
         Ok(decision)
+    }
+
+    /// Replace `ticket`'s body with `body`, raise its revision and append
+    /// [`super::TICKET_BODY_CHANGED`] naming `ruling`, inside the caller's
+    /// transaction. A closed ticket is refused.
+    fn change_body(
+        &self,
+        ticket: TicketId,
+        body: &str,
+        ruling: &str,
+        by: &str,
+    ) -> Result<(), StoreError> {
+        let before = self.ticket(ticket)?;
+        if before.state == super::TicketState::Closed {
+            return Err(StoreError::Closed(ticket));
+        }
+        let revision = before.revision + 1;
+        self.conn.execute(
+            "UPDATE tickets SET body = ?1, revision = ?2 WHERE id = ?3",
+            params![body, revision, ticket.0],
+        )?;
+        self.append_event(
+            ticket,
+            super::TICKET_BODY_CHANGED,
+            &serde_json::json!({
+                "ticket": ticket,
+                "old": before.body,
+                "ruling": ruling,
+                "by": by,
+                "revision": revision,
+            }),
+        )?;
+        Ok(())
     }
 
     /// Insert a decision, inside the caller's transaction.

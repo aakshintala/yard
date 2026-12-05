@@ -132,6 +132,13 @@ pub enum Command {
         /// recorded on the ruling's decision. Needs a ruling.
         #[arg(long)]
         doc: Option<String>,
+        /// A file holding the ticket's new body, or `-` for stdin: the
+        /// ruling changes what the ticket asks. The old body is kept in
+        /// `ticket.body_changed`, and every later brief is built from the
+        /// new one. Needs a ruling.
+        #[arg(long)]
+        #[serde(default)]
+        body: Option<PathBuf>,
         /// Override a `denied` park: a guard refused the command and a
         /// ratified team decision, `--decision`, rules the refusal false.
         /// The next job runs the recorded command once, word for word.
@@ -139,7 +146,7 @@ pub enum Command {
             long = "override",
             id = "override",
             requires = "decision",
-            conflicts_with_all = ["ruling", "ruling_file", "doc"]
+            conflicts_with_all = ["ruling", "ruling_file", "doc", "body"]
         )]
         #[serde(default)]
         overrides: bool,
@@ -1519,7 +1526,25 @@ fn request(command: &Command) -> Result<Request, CliError> {
             command: TicketCommand::Edit { body_file, .. },
         } => Some(body_file),
         Command::Answer { text_file, .. } | Command::Post { text_file, .. } => Some(text_file),
-        Command::Unpark { ruling_file, .. } => Some(ruling_file),
+        Command::Unpark {
+            ruling,
+            ruling_file,
+            body,
+            ..
+        } => {
+            // Only one file goes as stdin: with a new body, that is the
+            // body, and a ruling file is read here into the ruling.
+            if body.is_some()
+                && let Some(path) = ruling_file.take()
+            {
+                both_stdin(Some(&path), body.as_deref())?;
+                *ruling = Some(read_text(&path, &mut std::io::stdin())?);
+            }
+            match body.is_some() {
+                true => Some(body),
+                false => Some(ruling_file),
+            }
+        }
         _ => None,
     };
     // Only a file given becomes stdin: an unpark with no note reads none.
@@ -2193,17 +2218,24 @@ pub fn execute_store_guarded(
             ruling,
             ruling_file,
             doc,
+            body,
             ..
         } => {
             let by = named(by)?;
             if let Some(doc) = doc {
                 doc_path(doc)?;
             }
+            both_stdin(ruling_file.as_deref(), body.as_deref())?;
             let ruling = match (ruling, ruling_file.as_deref()) {
                 (Some(ruling), _) => ruling.clone(),
                 (None, Some(path)) => read_text(path, stdin)?,
                 (None, None) if doc.is_some() => {
                     return Err(CliError::Usage("--doc needs --ruling".to_string()));
+                }
+                // The body of a ticket in flight changes only with a
+                // recorded reason (review-rounds.md, section 1g).
+                (None, None) if body.is_some() => {
+                    return Err(CliError::Usage("--body needs --ruling".to_string()));
                 }
                 (None, None) => {
                     let row = store.unpark(*ticket, by, guard)?;
@@ -2221,6 +2253,16 @@ pub fn execute_store_guarded(
             if ruling.is_empty() {
                 return Err(CliError::Service("the ruling is blank".to_string()));
             }
+            let body = match body {
+                Some(path) => {
+                    let body = read_text(path, stdin)?;
+                    if body.trim().is_empty() {
+                        return Err(CliError::Service("the new body is blank".to_string()));
+                    }
+                    Some(body)
+                }
+                None => None,
+            };
             // After a brake or a CI failure, one fix round runs with the
             // ruling; on a `spec_gap` park it answers the open gaps.
             let decision = store.unpark_with_ruling(
@@ -2229,6 +2271,7 @@ pub fn execute_store_guarded(
                 by,
                 ruling,
                 doc.as_deref(),
+                body.as_deref(),
                 guard,
             )?;
             let text = format!("{} recorded; {ticket} may run again", decision.name());
@@ -2944,6 +2987,18 @@ fn escape(body: &str) -> String {
 }
 
 /// A file's text, or stdin's when the path is `-`.
+/// `yard unpark` reads one of its ruling file and its new body from stdin
+/// at most.
+fn both_stdin(ruling: Option<&Path>, body: Option<&Path>) -> Result<(), CliError> {
+    let stdin = Some(Path::new("-"));
+    match ruling == stdin && body == stdin {
+        true => Err(CliError::Usage(
+            "--ruling-file and --body cannot both read stdin".to_string(),
+        )),
+        false => Ok(()),
+    }
+}
+
 fn read_text(path: &Path, stdin: &mut dyn Read) -> Result<String, CliError> {
     if path.as_os_str() == "-" {
         let mut text = String::new();
@@ -3764,6 +3819,7 @@ mod tests {
             .script(JobKind::Review, JobState::Succeeded, review);
         for _ in 0..5 {
             let verify = JobOutput::Verify {
+                reading: None,
                 open: Vec::new(),
                 new: findings.clone(),
                 surveyor: Vec::new(),
@@ -3797,6 +3853,7 @@ mod tests {
             .script(JobKind::Review, JobState::Succeeded, review);
         for _ in 0..2 {
             let verify = JobOutput::Verify {
+                reading: None,
                 open: vec![FindingId(1)],
                 new: Vec::new(),
                 surveyor: Vec::new(),
@@ -4040,6 +4097,7 @@ mod tests {
             .script(JobKind::Review, JobState::Succeeded, review);
         for _ in 0..2 {
             let verify = JobOutput::Verify {
+                reading: None,
                 open: vec![FindingId(1), FindingId(2)],
                 new: Vec::new(),
                 surveyor: Vec::new(),
@@ -4089,6 +4147,7 @@ mod tests {
             .script(JobKind::Review, JobState::Succeeded, review);
         for _ in 0..2 {
             let verify = JobOutput::Verify {
+                reading: None,
                 open: vec![FindingId(1)],
                 new: Vec::new(),
                 surveyor: Vec::new(),
@@ -4148,6 +4207,7 @@ mod tests {
         ];
         for (open, new) in verifies {
             let verify = JobOutput::Verify {
+                reading: None,
                 open,
                 new,
                 surveyor: Vec::new(),
@@ -4212,6 +4272,7 @@ mod tests {
         let record = world.store.events(TicketId(1)).unwrap();
         assert_eq!(record.last().unwrap().payload["ruling"], "D-1-1");
         let verify = JobOutput::Verify {
+            reading: None,
             open: Vec::new(),
             new: Vec::new(),
             surveyor: Vec::new(),
@@ -4347,6 +4408,7 @@ mod tests {
         assert_eq!(decision.doc.as_deref(), Some("docs/units.md"));
 
         let verify = JobOutput::Verify {
+            reading: None,
             open: Vec::new(),
             new: Vec::new(),
             surveyor: Vec::new(),
@@ -4366,6 +4428,169 @@ mod tests {
             brief.contains(&format!("- D-1-1: {NOTE} (docs/units.md)")),
             "{brief}"
         );
+    }
+
+    /// A verify that gives a finding the cause `environment` parks the
+    /// ticket at `fix` for switchyard before any second fix, with the
+    /// finding and what yard knows of the verify. A bare unpark runs the
+    /// verify again, and no fix job is sent the finding.
+    #[test]
+    fn an_environment_finding_parks_for_switchyard_and_its_unpark_runs_the_verify_again() {
+        let world = World::new("environment-finding");
+        world.new_ticket("Work", &[]);
+        let review = JobOutput::Review {
+            findings: vec![(
+                "the widget test fails\nmore".to_string(),
+                Cause::Implementation,
+            )],
+        };
+        world
+            .jobs
+            .script(JobKind::Review, JobState::Succeeded, review);
+        let verify = |open: Vec<FindingId>, causes, reading| JobOutput::Verify {
+            reading,
+            open,
+            new: Vec::new(),
+            surveyor: Vec::new(),
+            preexisting: Vec::new(),
+            causes,
+            elsewhere: Vec::new(),
+        };
+        world.jobs.script(
+            JobKind::Verify,
+            JobState::Succeeded,
+            verify(
+                vec![FindingId(1)],
+                vec![(FindingId(1), Cause::Environment)],
+                Some("memory: 1 GB available".to_string()),
+            ),
+        );
+        let park = drive(&world);
+        assert_eq!(park.code, EXIT_PARK, "{}", park.text);
+        assert_eq!(park.value["report"]["reason"], "environment");
+        assert_eq!(park.value["report"]["step"], "fix");
+        let seen = park.value["report"]["seen"].as_str().unwrap();
+        assert!(
+            seen.starts_with("environment for switchyard: [1] the widget test fails\n"),
+            "{seen}"
+        );
+        for part in [
+            "\nhost: ",
+            "\njob: ",
+            "\nmodel: ",
+            "\nhead: ",
+            "\nworktree: ",
+            "\nlog: ",
+            "\nhost reading: memory: 1 GB available",
+        ] {
+            assert!(seen.contains(part), "{part} in {seen}");
+        }
+        let started = |kind| {
+            world
+                .jobs
+                .started()
+                .into_iter()
+                .filter(|spec| spec.kind == kind)
+                .count()
+        };
+        assert_eq!((started(JobKind::Fix), started(JobKind::Verify)), (1, 1));
+
+        world
+            .yard(&["unpark", "t-1", "--by", "switchyard"])
+            .unwrap();
+        world.jobs.script(
+            JobKind::Verify,
+            JobState::Succeeded,
+            verify(Vec::new(), Vec::new(), None),
+        );
+        let done = drive(&world);
+        assert_eq!(done.code, EXIT_DONE, "{}", done.text);
+        assert_eq!((started(JobKind::Fix), started(JobKind::Verify)), (1, 2));
+    }
+
+    /// `yard unpark --ruling <text> --body <file>` replaces the ticket's
+    /// body in the ruling's transaction, keeping the old one in
+    /// `ticket.body_changed`, and the next review brief is built from the
+    /// new body. `--body` without a ruling is refused, writing nothing.
+    #[test]
+    fn a_ruling_with_a_body_replaces_the_body_every_later_brief_is_built_from() {
+        let world = World::new("ruling-body");
+        let old = "## Done when\n- [ ] the widget holds three items\n";
+        let new = "## Done when\n- [ ] the widget holds four items\n";
+        world
+            .yard_with_stdin(
+                &[
+                    "ticket",
+                    "new",
+                    "--repo",
+                    "example/widgets",
+                    "--title",
+                    "Work",
+                    "--body-file",
+                    "-",
+                ],
+                old,
+            )
+            .unwrap();
+        // The first review fails and parks; the ruling changes the ticket.
+        world
+            .jobs
+            .script(JobKind::Review, JobState::Failed, JobOutput::None);
+        let park = drive(&world);
+        assert_eq!(park.code, EXIT_PARK, "{}", park.text);
+        let reviews = || {
+            let started = world.jobs.started().into_iter();
+            started
+                .filter(|spec| spec.kind == JobKind::Review)
+                .collect::<Vec<_>>()
+        };
+        assert!(reviews()[0].brief.contains("three items"));
+
+        let path = world.dir.join("body.md");
+        std::fs::write(&path, new).unwrap();
+        let path = path.to_str().unwrap();
+        let before = world.store.events(TicketId(1)).unwrap().len();
+        let error = world
+            .yard(&["unpark", "t-1", "--by", "surveyor", "--body", path])
+            .unwrap_err();
+        assert!(
+            error.to_string().contains("--body needs --ruling"),
+            "{error}"
+        );
+        assert_eq!(world.store.events(TicketId(1)).unwrap().len(), before);
+        assert_eq!(world.store.ticket(TicketId(1)).unwrap().body, old);
+
+        let unpark = [
+            "unpark", "t-1", "--by", "surveyor", "--ruling", NOTE, "--body", path,
+        ];
+        world.yard(&unpark).unwrap();
+        let ticket = world.store.ticket(TicketId(1)).unwrap();
+        assert_eq!(ticket.body, new);
+        let record = world.store.events(TicketId(1)).unwrap();
+        let changed = &record[record.len() - 2];
+        assert_eq!(changed.name, "ticket.body_changed");
+        assert_eq!(changed.payload["old"], old);
+        assert_eq!(changed.payload["ruling"], "D-1-1");
+        assert_eq!(changed.payload["by"], "surveyor");
+        assert_eq!(record.last().unwrap().payload["ruling"], "D-1-1");
+        // The old text stays readable at its revision.
+        let (_, kept) = world
+            .store
+            .ticket_text_at(TicketId(1), ticket.revision - 1)
+            .unwrap()
+            .unwrap();
+        assert_eq!(kept, old);
+
+        let done = drive(&world);
+        assert_eq!(done.code, EXIT_DONE, "{}", done.text);
+        let reviews = reviews();
+        let brief = &reviews.last().unwrap().brief;
+        assert!(
+            brief.contains("- [ ] the widget holds four items"),
+            "{brief}"
+        );
+        assert!(!brief.contains("three items"), "{brief}");
+        assert!(brief.contains(&format!("- D-1-1: {NOTE}")), "{brief}");
     }
 
     /// The filer settling the last unanswered `spec_gap` finding as disputed
@@ -4413,6 +4638,7 @@ mod tests {
             .unwrap();
         for _ in 0..3 {
             let verify = JobOutput::Verify {
+                reading: None,
                 open: Vec::new(),
                 new: vec!["off by one".to_string()],
                 surveyor: Vec::new(),
@@ -4425,6 +4651,7 @@ mod tests {
                 .script(JobKind::Verify, JobState::Succeeded, verify);
         }
         let clean = JobOutput::Verify {
+            reading: None,
             open: Vec::new(),
             new: Vec::new(),
             surveyor: Vec::new(),

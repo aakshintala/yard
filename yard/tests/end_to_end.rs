@@ -1204,6 +1204,7 @@ fn rounds_alert_from_round_4_and_round_6_waits_for_an_acknowledgement() {
     // adds a new one, as a finding left open twice parks `finding_stuck`.
     for _ in 0..5 {
         let still_open = JobOutput::Verify {
+            reading: None,
             open: Vec::new(),
             new: vec!["The widget drops its fifth item.".to_string()],
             surveyor: Vec::new(),
@@ -1272,6 +1273,7 @@ fn a_settle_landing_before_a_round_limit_park_is_not_parked_over() {
     // twice.
     for _ in 0..5 {
         let still_open = JobOutput::Verify {
+            reading: None,
             open: Vec::new(),
             new: vec!["Still off by one.".to_string()],
             surveyor: Vec::new(),
@@ -1363,6 +1365,7 @@ fn a_settle_landing_before_a_stuck_park_leaves_the_settled_finding_out_of_seen()
         .script(JobKind::Review, JobState::Succeeded, review);
     for _ in 0..2 {
         let still_open = JobOutput::Verify {
+            reading: None,
             open: vec![FindingId(1), FindingId(2)],
             new: Vec::new(),
             surveyor: Vec::new(),
@@ -5011,6 +5014,7 @@ fn a_behaviour_finding_blocks_and_the_scoped_verify_may_add_one_from_the_fix_dif
     // The first verify closes the finding and adds one the fix introduced;
     // the second closes that.
     let first = JobOutput::Verify {
+        reading: None,
         open: Vec::new(),
         new: vec!["src/widget.rs:12: the fix leaks the handle".to_string()],
         surveyor: Vec::new(),
@@ -5056,6 +5060,7 @@ fn an_undecided_user_visible_finding_holds_the_merge_until_surveyor_settles_it()
         .script(JobKind::Review, JobState::Succeeded, review);
     // The fix proposed a doc line; it changes what a user sees.
     let held = JobOutput::Verify {
+        reading: None,
         open: vec![FindingId(1)],
         new: Vec::new(),
         surveyor: vec![FindingId(1)],
@@ -5114,6 +5119,7 @@ fn a_finding_held_for_surveyor_is_not_sent_to_the_next_fix() {
         .jobs
         .script(JobKind::Review, JobState::Succeeded, review);
     let held = JobOutput::Verify {
+        reading: None,
         open: vec![FindingId(1), FindingId(2)],
         new: Vec::new(),
         surveyor: vec![FindingId(1)],
@@ -5166,6 +5172,7 @@ fn a_verify_already_running_cannot_undo_a_settlement() {
     let job = world.store.new_job(run, ticket, JobKind::Verify).unwrap();
     world.store.set_job_commit(job.id, &sha("c2")).unwrap();
     let stale = JobOutput::Verify {
+        reading: None,
         open: vec![a],
         new: Vec::new(),
         surveyor: vec![a],
@@ -5562,6 +5569,7 @@ fn a_preexisting_behaviour_finding_closes_with_a_ticket_of_its_own() {
         .jobs
         .script(JobKind::Behaviour, JobState::Succeeded, review);
     let older = JobOutput::Verify {
+        reading: None,
         open: Vec::new(),
         new: Vec::new(),
         surveyor: Vec::new(),
@@ -7086,6 +7094,7 @@ fn a_refusal_retried_on_one_commit_is_retried_again_on_a_later_commit() {
     // The first verify adds a finding, so a second fix runs on the first
     // fix's commit.
     let first = JobOutput::Verify {
+        reading: None,
         open: Vec::new(),
         new: vec!["src/widget.rs:12: the fix leaks the handle".to_string()],
         surveyor: Vec::new(),

@@ -970,6 +970,7 @@ mod tests {
             "flywheel",
             "run it again",
             None,
+            None,
             || Ok(()),
         );
         match ruling {
