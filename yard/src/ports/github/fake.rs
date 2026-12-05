@@ -84,7 +84,8 @@ impl FakeGitHub {
         }
     }
 
-    /// An open issue `open_issues` lists, in the order added.
+    /// An issue `open_issues` lists, in the order added; once set closed,
+    /// `closed_issues` lists it instead.
     pub fn add_issue(&self, issue: Issue) {
         self.issues.borrow_mut().push(issue);
     }
@@ -612,6 +613,18 @@ impl GitHub for FakeGitHub {
             .collect();
         open.sort_by_key(|issue| issue.number);
         Ok(open)
+    }
+
+    fn closed_issues(&self, _repo: &str) -> Result<Vec<Issue>, PortError> {
+        let mut closed: Vec<Issue> = self
+            .issues
+            .borrow()
+            .iter()
+            .filter(|issue| self.issue_state(_repo, issue.number).ok() == Some(IssueState::Closed))
+            .cloned()
+            .collect();
+        closed.sort_by_key(|issue| issue.number);
+        Ok(closed)
     }
 
     fn issue_comments(

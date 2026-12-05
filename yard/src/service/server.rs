@@ -1053,6 +1053,7 @@ fn names_a_path(command: &Command) -> Option<&'static str> {
         | Command::Owner { .. }
         | Command::Commitment { .. }
         | Command::Lesson { .. }
+        | Command::Archive { .. }
         | Command::Miss { .. }
         | Command::Session { .. }
         | Command::Activation { .. }
