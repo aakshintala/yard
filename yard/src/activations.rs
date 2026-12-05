@@ -549,6 +549,28 @@ mod tests {
     }
 
     #[test]
+    fn a_reply_to_the_owners_note_ends_waiting_though_the_owner_owes_nothing() {
+        let h = harness("");
+        let root = h.post("owner", ROLE, PostKind::Note, None);
+        h.jobs.hold(true);
+        h.tick();
+        h.post(ROLE, "", PostKind::Reply, Some(root));
+        h.jobs.hold(false);
+        h.tick();
+        // The owner's reply starts the role on the topic.
+        h.post("owner", "", PostKind::Reply, Some(root));
+        h.jobs.hold(true);
+        let [id] = h.tick().try_into().unwrap();
+        assert_eq!(h.row(id).subject, format!("topic:{root}"));
+        h.post(ROLE, "", PostKind::Reply, Some(root));
+        assert!(!h.store.topic(root).unwrap().owed_by("owner"));
+        h.jobs.hold(false);
+        assert!(h.tick().is_empty());
+        assert_eq!(h.row(id).end_reason, Some(EndReason::Waiting));
+        assert!(h.alerts().is_empty());
+    }
+
+    #[test]
     fn activation_max_minutes_stops_the_job_as_timeout() {
         let h = harness("activation_max_minutes = 10");
         h.jobs.hold(true);
