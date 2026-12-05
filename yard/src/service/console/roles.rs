@@ -1,5 +1,6 @@
-//! The role reads of the console API: `GET /api/roles` and
-//! `GET /api/roles/{name}` (`docs/design/console-api.md`). A role's open
+//! The role reads of the console API: `GET /api/roles`,
+//! `GET /api/roles/{name}` and `GET /api/roles/{name}/activations`
+//! (`docs/design/console-api.md`). A role's open
 //! topics with the owner are `GET /api/topics?state=open&role=<name>`, so
 //! the sheet does not repeat them.
 
@@ -57,6 +58,71 @@ pub fn one(store: &Store, roles: &[&str], name: &str) -> Result<Option<Value>, S
 }
 
 const WEEK_MS: i64 = 7 * 24 * 60 * 60 * 1000;
+const DAY_MS: i64 = 24 * 60 * 60 * 1000;
+
+/// `GET /api/roles/{name}/activations?days=<n>` (`docs/design/roles.md`,
+/// section 6): per UTC day, newest first, the role's activations and their
+/// usage beside the long session's recorded day, then each activation
+/// queued in those days, newest first. `None` for a name not in `roles`.
+pub fn activations(
+    store: &Store,
+    roles: &[&str],
+    name: &str,
+    days: i64,
+) -> Result<Option<Value>, StoreError> {
+    if !roles.contains(&name) {
+        return Ok(None);
+    }
+    let days = u32::try_from(days).unwrap_or(1);
+    let per_day: Vec<Value> = store
+        .cost_days(&[name], days)?
+        .iter()
+        .map(|day| {
+            json!({
+                "day": day.day,
+                "activations": day.activations,
+                "tokens_in": day.tokens_in,
+                "cache_read": day.cache_read,
+                "cache_write": day.cache_write,
+                "tokens_out": day.tokens_out,
+                "wall_ms": day.wall_ms,
+                "misses_by_role": day.misses_by_role,
+                "misses_by_others": day.misses_by_others,
+                "session": day.session.as_ref().map(|session| json!({
+                    "tokens_in": session.tokens_in,
+                    "cache_read": session.cache_read,
+                    "cache_write": session.cache_write,
+                    "tokens_out": session.tokens_out,
+                    "wall_ms": session.wall_ms,
+                    "turns": session.turns,
+                })),
+            })
+        })
+        .collect();
+    let now = store.now().0;
+    let since = Timestamp(now - now.rem_euclid(DAY_MS) - (i64::from(days) - 1) * DAY_MS);
+    let rows: Vec<Value> = store
+        .activations(Some(name), Some(since))?
+        .iter()
+        .map(|row| {
+            json!({
+                "id": format!("A-{}", row.id),
+                "subject": row.subject,
+                "ticket": row.ticket.map(|ticket| ticket.to_string()),
+                "end_reason": row.end_reason,
+                "resumed": row.resumed,
+                "started_at": row.started_at.map(|at| at.0),
+                "tokens_in": row.tokens_in,
+                "cache_read": row.cache_read,
+                "cache_write": row.cache_write,
+                "tokens_out": row.tokens_out,
+                "wall_ms": row.wall_ms,
+                "stable_hash": row.stable_hash.as_deref().map(|hash| &hash[..hash.len().min(8)]),
+            })
+        })
+        .collect();
+    Ok(Some(json!({ "days": per_day, "rows": rows })))
+}
 
 /// The role's live lessons, by id.
 fn lessons(store: &Store, name: &str) -> Result<Value, StoreError> {

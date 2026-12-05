@@ -2517,6 +2517,7 @@ fn full_usage() -> Usage {
         cache_write_tokens: Some(173_988),
         cost_usd: Some(4.23),
         cost_estimated: Some(false),
+        ..Usage::default()
     }
 }
 
@@ -6437,4 +6438,69 @@ fn a_lane_token_is_refused_placing_a_thread_and_a_non_keeper_role_places_it() {
         panic!("a role places")
     };
     assert_eq!(placed.text, "Moved from Flakes to Console by switchyard");
+}
+
+/// Roles ticket R6, D-170-1: a post written with a running activation's
+/// token is stamped with that activation, and `yard activation cost`
+/// counts the role's stamped notes that reply to nothing.
+#[test]
+fn a_post_with_an_activation_token_is_stamped_and_counted_as_an_unprompted_note() {
+    let charter =
+        std::env::temp_dir().join(format!("yard-stamp-charter-{}.md", std::process::id()));
+    std::fs::write(&charter, "# Coordinator\n\nCoordinate.\n").unwrap();
+    let world = enforcing_with(
+        "stamp",
+        &format!(
+            "\n[roles.coordinator]\ncharter = {:?}\nmax_tokens_per_day = 1000000\n\
+             model = {{ model = \"model-a\", effort = \"medium\", family = \"family-a\" }}\n",
+            charter.display().to_string()
+        ),
+    );
+    let store = Store::open(&world.config().database, world.clock.clone())
+        .unwrap()
+        .with_routing(world.config().park_routing());
+    let subject = yard::store::Subject::parse("improve").unwrap();
+    let id = store
+        .start_activation("coordinator", subject, "admin")
+        .unwrap()
+        .id;
+    let started = yard::store::Started {
+        key: "act-1".to_string(),
+        model: None,
+        family: None,
+        brief_bytes: 0,
+        stable_bytes: 0,
+        stable_hash: "0".repeat(16),
+        lessons_applied: vec![],
+        lessons_left_out: vec![],
+    };
+    store.mark_running(id, &started).unwrap();
+    let hash = yard::service::actor::hash("yard_activation_1");
+    store
+        .issue_activation_token(id, "coordinator", &hash, Timestamp(i64::MAX))
+        .unwrap();
+    let role = role_token(&world, "coordinator");
+    let post = |token: &str, reply_to: Option<&str>| {
+        let mut args = vec!["post", "--from", "coordinator", "--text", "status"];
+        match reply_to {
+            Some(root) => args.extend(["--kind", "reply", "--reply-to", root]),
+            None => args.extend(["--kind", "note", "--to", "surveyor"]),
+        }
+        match ask_as(&world, &args, role_uid(), Some(token)) {
+            Response::Ok(output) => output.text,
+            refused => panic!("{refused:?}"),
+        }
+    };
+    let stamped = post("yard_activation_1", None);
+    post("yard_activation_1", Some(&stamped));
+    post(&role, None);
+
+    let output = world.ask(&["activation", "cost", "--role", "coordinator", "--days", "1"]);
+    assert_eq!(output.value[0]["unprompted_notes"], 1, "{}", output.value);
+    assert!(
+        output.text.contains("unprompted notes 1"),
+        "{}",
+        output.text
+    );
+    let _ = std::fs::remove_file(&charter);
 }

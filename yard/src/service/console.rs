@@ -463,6 +463,17 @@ impl Console {
                         }
                         Err(_) => Answer::error(404, true),
                     }
+                } else if let Some(name) = path
+                    .strip_prefix("/api/roles/")
+                    .and_then(|rest| rest.strip_suffix("/activations"))
+                {
+                    let names = self.config.role_names();
+                    match rounds::days(query_of(target)) {
+                        Some(days) => self.read("/api/roles/{name}/activations", |store| {
+                            roles::activations(store, &names, name, days)
+                        }),
+                        None => Answer::error(400, true),
+                    }
                 } else if let Some(name) = path.strip_prefix("/api/roles/") {
                     let names = self.config.role_names();
                     self.read("/api/roles/{name}", |store| roles::one(store, &names, name))

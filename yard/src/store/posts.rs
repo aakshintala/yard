@@ -1568,6 +1568,15 @@ impl Store {
         self
     }
 
+    /// The store with the posts `role` writes stamped with activation `id`:
+    /// set where yardd writes for a caller whose token is an activation's
+    /// (D-170-1, 1). A post another writer makes in the same call, such as
+    /// a `due` post from `yardd`, is not stamped.
+    pub fn with_activation(mut self, id: i64, role: &str) -> Store {
+        self.activation = Some((id, role.to_string()));
+        self
+    }
+
     /// `text` as the redactor leaves it, with the yard tokens this store
     /// issued and the GitHub tokens yardd holds now; unchanged when the
     /// store has no redactor.
@@ -1644,8 +1653,9 @@ impl Store {
         let decision = post.decision.as_ref();
         let id: i64 = self.conn.query_row(
             "INSERT INTO posts (at, sender, addressee, kind, ticket, reply_to, body, topic, tags, cc,
-                                headline, reach, repo, doc, doc_ticket, replaces, quiet)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17) RETURNING id",
+                                headline, reach, repo, doc, doc_ticket, replaces, quiet, activation)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)
+             RETURNING id",
             params![
                 post.at.0,
                 post.sender,
@@ -1663,7 +1673,11 @@ impl Store {
                 decision.and_then(|reach| reach.doc.as_deref()),
                 decision.and_then(|reach| reach.doc_ticket.map(|ticket| ticket.0)),
                 decision.and_then(|reach| reach.replaces),
-                post.quiet
+                post.quiet,
+                self.activation
+                    .as_ref()
+                    .filter(|(_, role)| *role == post.sender)
+                    .map(|(id, _)| *id)
             ],
             |row| row.get(0),
         )?;
@@ -2686,6 +2700,7 @@ mod tests {
             redactor: None,
             held: None,
             branch_heads: None,
+            activation: None,
         };
         let all = super::super::MIGRATIONS;
         let upto = all
@@ -2733,6 +2748,7 @@ mod tests {
             redactor: None,
             held: None,
             branch_heads: None,
+            activation: None,
         };
         let upto = super::super::MIGRATIONS
             .iter()
@@ -3228,6 +3244,7 @@ mod thread_tests {
             redactor: None,
             held: None,
             branch_heads: None,
+            activation: None,
         };
         let all = super::super::MIGRATIONS;
         let upto = all
@@ -3268,6 +3285,7 @@ mod thread_tests {
             redactor: None,
             held: None,
             branch_heads: None,
+            activation: None,
         };
         let all = super::super::MIGRATIONS;
         let upto = all

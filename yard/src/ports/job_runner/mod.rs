@@ -245,6 +245,15 @@ pub struct Usage {
     pub cost_usd: Option<f64>,
     /// Whether `cost_usd` is the runner's estimate rather than a billed figure.
     pub cost_estimated: Option<bool>,
+    /// Whether `cost_usd` is the harness session's total rather than this
+    /// run's own: a resumed job on Claude Code reports the session's cost
+    /// so far (`docs/design/roles.md`, section 10; P-467). `None` when the
+    /// record names no harness.
+    #[serde(default)]
+    pub cost_per_session: Option<bool>,
+    /// The job's wall time as its record gives it.
+    #[serde(default)]
+    pub duration_ms: Option<u64>,
 }
 
 // A cost is read from JSON, which has no NaN.

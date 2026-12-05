@@ -190,6 +190,9 @@ fn job_from(row: &Row<'_>) -> rusqlite::Result<Job> {
             cache_write_tokens: count(row, 17)?,
             cost_usd: row.get(18)?,
             cost_estimated: row.get(19)?,
+            // The jobs table keeps neither: a ticket's spend sums its jobs.
+            cost_per_session: None,
+            duration_ms: None,
         },
         tier: match row.get::<_, Option<String>>(20)? {
             Some(_) => Some(parsed(row, 20)?),
@@ -717,6 +720,7 @@ mod tests {
             cache_write_tokens: Some(173_988),
             cost_usd: Some(4.23),
             cost_estimated: Some(false),
+            ..Usage::default()
         };
         let some = Usage {
             input_tokens: Some(3),
@@ -752,6 +756,7 @@ mod tests {
             cache_write_tokens: Some(173_988),
             cost_usd: Some(4.0),
             cost_estimated: Some(true),
+            ..Usage::default()
         };
         let bare = Usage {
             input_tokens: Some(6),

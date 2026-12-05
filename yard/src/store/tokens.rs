@@ -28,6 +28,9 @@ pub struct Token {
     /// The token this one replaces: set by a rotate, and live until this one
     /// is first used.
     pub replaces: Option<i64>,
+    /// The activation the token was issued for, while it runs (section 7
+    /// of `docs/design/roles.md`); `None` for every other token.
+    pub activation_id: Option<i64>,
 }
 
 impl Token {
@@ -59,7 +62,7 @@ pub enum Revoke<'a> {
 }
 
 const COLUMNS: &str = "id, identity, scope, bind_uid, ticket_id, claim_gen, created_at, \
-     expires_at, revoked_at, revoked_by, last_used_at, last_used_from, replaces";
+     expires_at, revoked_at, revoked_by, last_used_at, last_used_from, replaces, activation_id";
 
 fn token_from(row: &Row<'_>) -> rusqlite::Result<Token> {
     let scope: String = row.get(2)?;
@@ -83,6 +86,7 @@ fn token_from(row: &Row<'_>) -> rusqlite::Result<Token> {
         last_used_at: time(10)?,
         last_used_from: row.get(11)?,
         replaces: row.get(12)?,
+        activation_id: row.get(13)?,
     })
 }
 
