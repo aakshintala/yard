@@ -573,6 +573,9 @@ mod tests {
             resume: None,
             env: Vec::new(),
             start_within_secs: Some(60),
+            token: Some(crate::ports::job_runner::LaneToken(
+                "yard_lane_x".to_string(),
+            )),
         };
         let key = "t-1-check-1-1".to_string();
         let token = Some("yard_lane_x".to_string());

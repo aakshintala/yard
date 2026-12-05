@@ -256,10 +256,13 @@ impl Server {
                     // `warn` a busy store must not stop a command that does
                     // not need it, so run it as it would run with no token. A
                     // role token is the exception: the store says whether its
-                    // role has left the config, so it is not run unchecked.
+                    // role has left the config, so it is not run unchecked. A
+                    // lane token is too: the store says whether it was
+                    // revoked.
                     Err(error)
                         if !matches!(request.command, Command::Token { .. })
                             && !token.starts_with("yard_role_")
+                            && !token.starts_with("yard_lane_")
                             && self.config.identity.enforce != Enforce::On =>
                     {
                         eprintln!("yardd: the token was not checked: {error}");
@@ -705,10 +708,10 @@ impl Server {
             ))
         })?;
         record_lane_stop(&store, id, by, why, state.as_ref())?;
-        dispatcher::park_here(
+        dispatcher::park_stopped(
             &store,
             id,
-            ParkReason::Stopped,
+            by,
             format!("{by} stopped the lane with `yard lane stop`: {why}"),
         )?;
         let stopped = self.lanes.stop_jobs(id, None, &self.shared);
