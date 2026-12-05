@@ -671,6 +671,8 @@ The left column. Fixture: `fixtures/nav.json`.
 | `general.open`, `general.needs_you` | integer | The same for threads with no piece of work that are not Direct | topics |
 | `direct[].role`, `direct[].needs_you` | | One row per role | config, topics |
 | `direct[].reading` | bool | An activation or live session of the role is running on one of its Direct threads. Always `false` until the tickets that build `reading[]` land | as `reading[]` below |
+| `works[].unseen[].topic`, `general.unseen[].topic`, `direct[].unseen[].topic` | integer | An open thread of that row that the owner is a member of and has not muted, and whose newest post, `event` posts aside, is not the owner's; every such thread, newest first, uncapped (amendment 2026-12-05, "Unread on a channel") | topics, topic_members |
+| `works[].unseen[].last_id`, `general.unseen[].last_id`, `direct[].unseen[].last_id` | integer | Its newest post's id, `event` posts aside; the page marks the row while any entry's is above the id it last saw in that thread, or it saw none | posts.id |
 | `system.state` | `running`, `paused`, `trouble` | The dot beside System: `trouble` while `yardd` has an open alert topic or any open `conditions[]` entry (an alert that is not a root is history and does not count), else `paused` while paused, else `running` | memory, open `yardd` alert roots, conditions |
 
 ### GET /api/topics (threads)
@@ -725,6 +727,7 @@ Fixture: `fixtures/direct/*.json`.
 | Field | Type | Meaning | Source |
 |---|---|---|---|
 | `role` | string | The role | the path |
+| `standing` | integer or null | The role's standing topic with the owner (roles.md section 10), which the composer always replies in; `null` while the role has none, as every role has until roles.md R17 | posts |
 | `posts[].id`, `posts[].at`, `posts[].sender`, `posts[].kind`, `posts[].text`, `posts[].tags`, `posts[].cc` | | As in a thread | posts |
 | `posts[].headline`, `posts[].reply_to` | each or null | As in a thread | posts |
 | `posts[].question`, `posts[].answered`, `posts[].to` | each or null | As in a thread | posts |

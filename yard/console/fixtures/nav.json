@@ -10,7 +10,13 @@
       "keeper": null,
       "open": 1,
       "needs_you": 1,
-      "waiting": true
+      "waiting": true,
+      "unseen": [
+        {
+          "topic": 1,
+          "last_id": 1
+        }
+      ]
     },
     {
       "slug": "identities",
@@ -20,7 +26,13 @@
       "keeper": null,
       "open": 2,
       "needs_you": 1,
-      "waiting": false
+      "waiting": false,
+      "unseen": [
+        {
+          "topic": 10,
+          "last_id": 18
+        }
+      ]
     },
     {
       "slug": "fiber-cutover",
@@ -30,7 +42,8 @@
       "keeper": null,
       "open": 1,
       "needs_you": 0,
-      "waiting": false
+      "waiting": false,
+      "unseen": []
     },
     {
       "slug": "release-notes",
@@ -40,7 +53,8 @@
       "keeper": null,
       "open": 0,
       "needs_you": 0,
-      "waiting": false
+      "waiting": false,
+      "unseen": []
     },
     {
       "slug": "flaky-tests",
@@ -50,38 +64,55 @@
       "keeper": "switchyard",
       "open": 3,
       "needs_you": 0,
-      "waiting": true
+      "waiting": true,
+      "unseen": []
     }
   ],
   "general": {
     "open": 2,
-    "needs_you": 1
+    "needs_you": 1,
+    "unseen": [
+      {
+        "topic": 70,
+        "last_id": 71
+      }
+    ]
   },
   "direct": [
     {
       "role": "surveyor",
       "needs_you": 0,
-      "reading": false
+      "reading": false,
+      "unseen": []
     },
     {
       "role": "flywheel",
       "needs_you": 0,
-      "reading": false
+      "reading": false,
+      "unseen": []
     },
     {
       "role": "switchyard",
       "needs_you": 0,
-      "reading": false
+      "reading": false,
+      "unseen": []
     },
     {
       "role": "coordinator",
       "needs_you": 1,
-      "reading": false
+      "reading": false,
+      "unseen": [
+        {
+          "topic": 90,
+          "last_id": 91
+        }
+      ]
     },
     {
       "role": "design",
       "needs_you": 0,
-      "reading": false
+      "reading": false,
+      "unseen": []
     }
   ],
   "system": {

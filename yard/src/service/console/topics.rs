@@ -381,6 +381,24 @@ impl Thread {
     fn last(&self) -> &Post {
         self.topic.replies.last().unwrap_or(&self.topic.root)
     }
+
+    /// In a `nav` row's `unseen[]`: an open thread the owner is a member of
+    /// and has not muted, whose newest post, `event` posts aside, is not the
+    /// owner's. Whether the owner has read it is the page's to say.
+    fn unseen(&self) -> bool {
+        self.topic.open && self.member(OWNER) && !self.muted && self.last().sender != OWNER
+    }
+}
+
+/// A `nav` row's `unseen[]`: `topic` and `last_id` of each of `held` that
+/// [`Thread::unseen`] keeps, newest first and uncapped, so the page can mark
+/// the row while any of them is unread on its device.
+fn unseen<'a>(held: impl IntoIterator<Item = &'a Thread>) -> Vec<Value> {
+    let mut kept: Vec<&Thread> = held.into_iter().filter(|thread| thread.unseen()).collect();
+    kept.sort_by_key(|thread| Reverse(thread.last().id));
+    kept.iter()
+        .map(|thread| json!({ "topic": thread.topic.root.id, "last_id": thread.last().id }))
+        .collect()
 }
 
 fn threads(store: &Store) -> Result<Vec<Thread>, StoreError> {
@@ -675,9 +693,14 @@ pub fn direct(
         false => None,
     };
     let posts: Vec<Value> = page.into_iter().map(|(_, post)| post).collect();
-    Ok(Some(
-        json!({ "role": role, "posts": posts, "next_before": next_before }),
-    ))
+    // roles.md R17 opens each role's standing topic with the owner; until
+    // it lands no role has one, and the page keeps the old composer rule.
+    Ok(Some(json!({
+        "role": role,
+        "standing": null,
+        "posts": posts,
+        "next_before": next_before,
+    })))
 }
 
 /// Whether `works` holds the piece of work or stream of `thread`.
@@ -721,6 +744,7 @@ pub fn nav(store: &Store, roles: &[&str], paused: bool) -> Result<Value, StoreEr
                 "open": held.iter().filter(|thread| thread.counted()).count(),
                 "needs_you": held.iter().filter(|thread| thread.owed()).count(),
                 "waiting": waiting,
+                "unseen": unseen(held.iter().map(|thread| **thread)),
             })
         })
         .collect();
@@ -731,12 +755,19 @@ pub fn nav(store: &Store, roles: &[&str], paused: bool) -> Result<Value, StoreEr
     let direct: Vec<Value> = roles
         .iter()
         .map(|role| {
-            let owed = open
+            let held: Vec<&Thread> = open
                 .iter()
-                .filter(|thread| thread.direct_with(role) && thread.owed())
-                .count();
+                .copied()
+                .filter(|thread| thread.direct_with(role))
+                .collect();
+            let owed = held.iter().filter(|thread| thread.owed()).count();
             // Until activations and live sessions are recorded, nobody reads.
-            json!({ "role": role, "needs_you": owed, "reading": false })
+            json!({
+                "role": role,
+                "needs_you": owed,
+                "reading": false,
+                "unseen": unseen(held),
+            })
         })
         .collect();
     let alert = open.iter().any(|thread| {
@@ -756,6 +787,7 @@ pub fn nav(store: &Store, roles: &[&str], paused: bool) -> Result<Value, StoreEr
         "general": {
             "open": general.iter().filter(|thread| thread.counted()).count(),
             "needs_you": general.iter().filter(|thread| thread.owed()).count(),
+            "unseen": unseen(general.iter().map(|thread| **thread)),
         },
         "direct": direct,
         "system": { "state": state },

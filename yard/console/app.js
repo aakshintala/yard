@@ -1,6 +1,6 @@
 "use strict";
 /* Yard console: the board, with the owner on it. Reads the API in docs/design/console-api.md.
-   Three columns from 900px (pieces of work, threads, the open thread); under it a row of chips,
+   Three columns from 900px (channels, threads, the open thread); under it a row of chips,
    the list, and a thread that covers the list. ?fixtures=1 reads fixtures/ instead and sends nothing. */
 
 const FIXTURES = new URLSearchParams(location.search).get("fixtures") === "1";
@@ -14,7 +14,8 @@ const state = {
   tags: [], cc: [],            // names the next post tags and copies
   picker: null,                // "tag", "work" or "role": the open menu
   nt: { work: null, role: null }, continues: null,
-  shown: new Set()             // topics whose summary is shown
+  shown: new Set(),            // topics whose summary is shown
+  everyone: new Set()          // topics whose header lists every member, not only the active ones
 };
 const data = {};   // endpoint name -> parsed JSON
 const raw = {};    // endpoint name -> response text, to skip redraws when nothing changed
@@ -131,7 +132,7 @@ document.addEventListener("visibilitychange", () => { if (!document.hidden) refr
 
 /* ---------- writes ---------- */
 /* Writes come in two tiers (identities.md section 4). A reply, a close, a note and an answer to a question without
-   keep_list go out on the session cookie alone. A keep-list answer, a new stream, every action button and a park's unpark and move are one-use: yardd issues a
+   keep_list go out on the session cookie alone. A keep-list answer, a new standing channel, every action button and a park's unpark and move are one-use: yardd issues a
    challenge for the method, path and body to this session, and runs the write once. Its answer says whether it wants
    the passkey ("assertion": true, with [console] signed_writes on): then the device signs the challenge and the write
    carries the assertion; else the write carries the challenge's id. The page keeps no copy of the setting.
@@ -226,6 +227,9 @@ function unread(t) {
   const s = seen.get(t.id);   // never opened on this device: every post is newer than what was seen
   return !t.muted && t.last_from !== "owner" && t.last_id > (s === null ? 0 : s);
 }
+/* A left-column row is unread while any thread nav lists in its unseen[] is: yardd lists every open thread of the row
+   the owner is in, has not muted and did not write last, and this device says which of them it has read. */
+const rowUnread = row => !!row && (row.unseen || []).some(u => { const s = seen.get(u.topic); return s === null || u.last_id > s; });
 const httpsOnly = u => typeof u === "string" && u.startsWith("https://") ? u : null;
 const failed = name => `<div class="empty">${errors[name] ? `Could not load: ${esc(errors[name])}` : "Loading…"}</div>`;
 const works = () => (data.nav ? data.nav.works : []);
@@ -248,29 +252,47 @@ function renderFoot() {
     ? `Could not reach yardd (${errs[0][1]}).${updatedAt ? ` Showing data from ${hm(updatedAt)}.` : ""}`
     : FIXTURES ? "Fixtures: fake data. Nothing is sent." : updatedAt ? `Updated ${hm(updatedAt)}` : "";
 }
-/* A post's text as text: a URL becomes a link that opens in a new tab with no referrer, and #<post id> a link to that post.
-   Nothing else is markup, so a body holding <img> or <script> shows those characters and loads nothing. */
-function bodyHtml(text, inThread) {
+/* A post's text as text: a URL becomes a link that opens in a new tab with no referrer, #<post id> a link to that post, and
+   t-<n> a link to that ticket's page once yardd says it holds the ticket. Nothing else is markup, so a body holding <img> or
+   <script> shows those characters and loads nothing. */
+function inlineHtml(text, inThread) {
   // Matched on the raw text and escaped piece by piece, so a quote or bracket ends a link and never leaks into its href.
-  return String(text || "").split(/\n{2,}/).map(par => {
-    let out = "", at = 0;
-    for (const m of par.matchAll(/(https:\/\/[^\s<>"'`]+[^\s<>"'`.,;:!?)])|(^|[\s(])#(\d+)\b/g)) {
-      const [all, url, pre, id] = m;
-      out += esc(par.slice(at, m.index)) + (url
-        ? `<a href="${esc(url)}" target="_blank" rel="noopener noreferrer">${esc(url)}</a>`
-        : `${esc(pre)}<a href="${inThread && inThread.has(Number(id)) ? `#post-${id}` : `#${esc(state.view)}/topic/${id}`}" data-post="${id}">#${id}</a>`);
-      at = m.index + all.length;
-    }
-    return `<p>${out + esc(par.slice(at))}</p>`;
-  }).join("");
+  const par = String(text || "");
+  let out = "", at = 0;
+  for (const m of par.matchAll(/(https:\/\/[^\s<>"'`]+[^\s<>"'`.,;:!?)])|(^|[\s(])(?:#(\d+)|(t-\d+))\b/g)) {
+    const [all, url, pre, id, ticket] = m;
+    out += esc(par.slice(at, m.index)) + (url
+      ? `<a href="${esc(url)}" target="_blank" rel="noopener noreferrer">${esc(url)}</a>`
+      : ticket ? esc(pre) + ticketLink(ticket)
+      : `${esc(pre)}<a href="${inThread && inThread.has(Number(id)) ? `#post-${id}` : `#${esc(state.view)}/topic/${id}`}" data-post="${id}">#${id}</a>`);
+    at = m.index + all.length;
+  }
+  return out + esc(par.slice(at));
+}
+const bodyHtml = (text, inThread) => String(text || "").split(/\n{2,}/).map(par => `<p>${inlineHtml(par, inThread)}</p>`).join("");
+/* Which ticket ids yardd holds: true or false once it answered, null while asking. An id stays text until it is known. */
+const ticketIds = new Map();
+function ticketLink(id) {
+  const known = ticketIds.get(id);
+  if (known === undefined) askTicket(id);
+  return known ? `<a href="#${esc(state.view)}/t/${esc(id)}">${esc(id)}</a>` : esc(id);
+}
+async function askTicket(id) {
+  ticketIds.set(id, null);
+  try {
+    const r = await getJSON(source(`tickets/${encodeURIComponent(id)}`));
+    if (!r.ok && r.status !== 404) throw new Error(`HTTP ${r.status}`);
+    ticketIds.set(id, r.ok);
+    if (r.ok) { render(); renderOpen(false); }
+  } catch { ticketIds.delete(id); }   // not answered: asked again at the next draw
 }
 
 /* ---------- the left column ---------- */
 const SR = s => `<span class="sr">${s}</span>`;
-function navButton(go, label, n, { cls = "", needs = 0, extra = "" } = {}) {
+function navButton(go, label, n, { cls = "", needs = 0, extra = "", unseen = false } = {}) {
   const cur = state.view === go || (go === "new-work" && state.open && state.open.kind === "new" && state.open.id === "work");
-  return `<button type="button" class="${cls}${needs ? " needs" : ""}" data-go="${esc(go)}" ${cur ? 'aria-current="true"' : ""}>
-    <span>${extra}${esc(label)}</span>${needs ? `<span class="n ask">${needs}${SR(" need you")}</span>` : n !== "" ? `<span class="n">${n}</span>` : ""}</button>`;
+  return `<button type="button" class="${cls}${needs ? " needs" : ""}${unseen ? " unread" : ""}" data-go="${esc(go)}" ${cur ? 'aria-current="true"' : ""}>
+    <span>${extra}${esc(label)}${unseen ? SR(", unread") : ""}</span>${needs ? `<span class="n ask">${needs}${SR(" need you")}</span>` : n !== "" ? `<span class="n">${n}</span>` : ""}</button>`;
 }
 function renderNav() {
   const d = data.nav;
@@ -279,13 +301,13 @@ function renderNav() {
   const ws = d.works.filter(w => w.kind === "work"), ss = d.works.filter(w => w.kind === "stream");
   $("#nav").innerHTML = `<h1>Yard</h1><p class="status">${d.merged_today} merged today.</p>
     ${navButton("needs", "Needs you", d.needs_you, { cls: "needs-you", needs: d.needs_you })}
-    <h2>Work</h2>
-    ${ws.map(w => navButton(`w/${w.slug}`, w.name, w.waiting ? "waiting" : w.open, { needs: w.needs_you, cls: w.waiting ? "waiting" : "" })).join("")}
-    ${navButton("general", "General", d.general.open, { needs: d.general.needs_you })}
-    <button type="button" class="add" data-go="new-work" ${state.open && state.open.kind === "new" && state.open.id === "work" ? 'aria-current="true"' : ""}>New piece of work</button>
-    ${ss.length ? `<h2>Streams</h2>${ss.map(w => navButton(`w/${w.slug}`, w.name, w.open, { cls: "stream", needs: w.needs_you })).join("")}` : ""}
+    <h2>Channels</h2>
+    ${ws.map(w => navButton(`w/${w.slug}`, w.name, w.waiting ? "waiting" : w.open, { needs: w.needs_you, cls: w.waiting ? "waiting" : "", unseen: rowUnread(w) })).join("")}
+    ${navButton("general", "General", d.general.open, { needs: d.general.needs_you, unseen: rowUnread(d.general) })}
+    <button type="button" class="add" data-go="new-work" ${state.open && state.open.kind === "new" && state.open.id === "work" ? 'aria-current="true"' : ""}>New channel</button>
+    ${ss.length ? `<h2>Standing</h2>${ss.map(w => navButton(`w/${w.slug}`, w.name, w.open, { cls: "stream", needs: w.needs_you, unseen: rowUnread(w) })).join("")}` : ""}
     <h2>Direct</h2>
-    ${d.direct.map(r => navButton(`dm/${r.role}`, nameOf(r.role), r.reading ? "reading" : "", { cls: "dm", needs: r.needs_you, extra: `<i class="dot" data-role="${esc(r.role)}" aria-hidden="true"></i>` })).join("")}
+    ${d.direct.map(r => navButton(`dm/${r.role}`, nameOf(r.role), r.reading ? "reading" : "", { cls: "dm", needs: r.needs_you, unseen: rowUnread(r), extra: `<i class="dot" data-role="${esc(r.role)}" aria-hidden="true"></i>` })).join("")}
     <div class="foot">${navButton("system", "System", sys[1], { cls: "sys", extra: `<i class="dot ${sys[0]}" aria-hidden="true"></i>` })}
       <p><a href="#all">All threads</a></p></div>`;
 }
@@ -336,7 +358,7 @@ function listHtml() {
   let h = `<header><h2 id="list-title">${esc(title)}</h2>${newBtn}</header>`;
   if (w && w.kind === "stream") h += `<p class="scope">${w.open} open, kept by ${esc(w.keeper)}. Roles handle these without you. A thread shows under Needs you only when one asks you something.</p>`;
   else if (w) h += `<p class="scope">${esc(w.scope)}</p>`;
-  if (v === "all") h += `<p class="scope">Every thread, yours or not, finished pieces of work included. A thread you're not in is read-only until you write in it.</p>`;
+  if (v === "all") h += `<p class="scope">Every thread, yours or not, finished channels included. A thread you're not in is read-only until you write in it.</p>`;
   if (!d) return h + failed(name);
   const g = sortRows(d.topics), inWork = !!w;
   if (v !== "needs" && g.needs.length) h += subhead("Needs you");
@@ -358,7 +380,7 @@ function directPostsHtml(d) {
 }
 function directHtml(d) {
   const role = state.view.slice(3);
-  return `<header><h2>${esc(nameOf(role))}</h2><p class="where">Just you and this role. For anything about a piece of work, a thread there keeps the others in. <a href="#${esc(state.view)}/r/${esc(role)}">Status sheet</a></p></header>
+  return `<header><h2>${esc(nameOf(role))}</h2><p class="where">Just you and this role. For anything about a channel, a thread there keeps the others in. <a href="#${esc(state.view)}/r/${esc(role)}">Status sheet</a></p></header>
     <div class="posts" id="dm-posts">${directPostsHtml(d)}</div>
     ${composerHtml({ id: `dm.${role}`, direct: role })}`;
 }
@@ -446,7 +468,7 @@ function questionHtml(p, t, ctx) {
       ${o.for.map(x => `<p class="pro">For: ${esc(x)}</p>`).join("")}${o.against.map(x => `<p class="con">Against: ${esc(x)}</p>`).join("")}
       ${o.recommended ? `<p class="rec">${esc(nameOf(p.sender))} recommends this.</p>` : ""}</div></div>`).join("");
   return `<section class="question ${toOwner && !ans ? "yours" : "quiet"}" id="post-${esc(p.id)}" aria-label="Question for ${toOwner ? "you" : esc(addressee)}">
-    <div class="who">${asked}</div><p class="head">${esc(headOf(p))}</p>
+    <div class="who">${asked}</div><p class="head">${inlineHtml(headOf(p), ctx.ids)}</p>
     ${q.context.length ? `<ul class="ctx">${q.context.map(c => `<li>${esc(c)}</li>`).join("")}</ul>` : ""}${opts}
     <p class="recw">${esc(q.recommendation)}</p>${replyButton(p)}</section>`;
 }
@@ -468,7 +490,7 @@ function postHtml(p, ctx) {
   const detail = p.headline ? (p.text && p.text !== p.headline ? p.text : "") : String(p.text || "").slice(firstLine(p.text).length).trim();
   return `<article class="post" id="post-${esc(p.id)}">${mark(p.sender)}<div>
     <div class="who"><b>${esc(nameOf(p.sender))}</b>${p.kind === "answer" ? " answered" : ""} ${hm(p.at)}${tagged ? `, ${tagged}` : ""}</div>${quote}
-    <p class="head">${esc(headOf(p))}</p>
+    <p class="head">${inlineHtml(headOf(p), ctx.ids)}</p>
     ${detail ? `<details><summary><span class="more">Show the detail</span><span class="less">Hide the detail</span></summary><div class="body">${bodyHtml(detail, ctx.ids)}</div></details>` : ""}
     ${replyButton(p)}</div></article>`;
 }
@@ -488,14 +510,29 @@ function summaryHtml(t) {
   const n = t.posts.filter(p => p.id <= s.upto).length;
   return `<div class="summary on"><p><b>Where this stands.</b> ${esc(s.text)}</p><p class="by">Written for you from ${n} posts, up to ${hm(s.at)}.${s.pending ? " A newer one is being written." : ""}</p></div>`;
 }
+/* A thread's active members: who owes, who is reading, and who wrote a post that is not an event in the last 7 days. */
+const WEEK_MS = 7 * 24 * 60 * 60 * 1000;
+function activeMembers(t) {
+  const since = Date.now() - WEEK_MS, reading = t.reading.map(r => r.role);
+  const wrote = new Set(t.posts.filter(p => p.kind !== "event" && p.at >= since).map(p => p.sender));
+  return t.members.filter(m => t.owes.includes(m) || reading.includes(m) || wrote.has(m));
+}
+/* "You, design and 2 more": the active members by name, the rest behind a control that names them all. */
+function membersHtml(t) {
+  const mine = t.members.includes("owner"), others = t.members.filter(m => m !== "owner"), active = activeMembers(t);
+  const named = state.everyone.has(t.id) ? others : others.filter(m => active.includes(m)), more = others.length - named.length;
+  const names = (mine ? ["You"] : []).concat(named).map(esc);
+  if (!mine && names.length) names[0] = cap(names[0]);
+  const rest = more ? `<button type="button" class="linkish" data-everyone="${esc(t.id)}" aria-label="Show the ${more} other members">${names.length ? "and " : ""}${more} more</button>` : "";
+  const list = more ? (names.length ? `${names.join(", ")} ${rest}` : rest) : andList(names);
+  return `${list}${mine ? "" : ". You're not in this thread"}`;
+}
 function whereHtml(t) {
-  const others = t.members.filter(m => m !== "owner");
-  const who = t.members.includes("owner") ? `You${others.length ? `, ${andList(others)}` : ""}` : `${cap(andList(others))}. You're not in this thread`;
   const next = t.state === "open" && t.owes.length ? ` ${cap(andList(t.owes.map(o => o === "owner" ? "you" : o)))} ${t.owes.length > 1 ? "are" : "is"} next.` : "";
   const ticket = t.ticket ? ` About <a href="#${esc(state.view)}/t/${esc(t.ticket)}">${esc(t.ticket)}</a>.` : "";
   const links = (t.continues ? `<p class="where">Continues <a href="#${esc(state.view)}/topic/${esc(t.continues.id)}">${esc(t.continues.title)}</a>.</p>` : "")
     + t.continued_in.map(c => `<p class="where">Continued in <a href="#${esc(state.view)}/topic/${esc(c.id)}">${esc(c.title)}</a>.</p>`).join("");
-  return `<p class="where">${esc(placeOf(t))}. ${esc(who)}.${next}${ticket}</p>${links}`;
+  return `<p class="where">${esc(placeOf(t))}. ${membersHtml(t)}.${next}${ticket}</p>${links}`;
 }
 function sumButton(t) {
   const s = t.summary, pending = s && s.pending && !s.text, on = state.shown.has(t.id);
@@ -505,7 +542,7 @@ function sumButton(t) {
 function threadHead(t, back) {
   const open = t.state === "open";
   return `<header><div><h2>${back}<span id="thread-title">${esc(t.title)}</span></h2>${whereHtml(t)}</div>
-    <span class="tools">${open ? `<button type="button" class="sum" data-move="${esc(t.id)}" aria-label="Move to a piece of work">Move</button>` : ""}${sumButton(t)}${open ? muteButton(t) + archiveButton(t) : ""}</span></header>`;
+    <span class="tools">${open ? `<button type="button" class="sum" data-move="${esc(t.id)}" aria-label="Move to a channel">Move</button>` : ""}${sumButton(t)}${open ? muteButton(t) + archiveButton(t) : ""}</span></header>`;
 }
 /* Who the next post would start, and who is reading now. */
 function startsLine(reading, tags, cc) {
@@ -518,7 +555,7 @@ function startsLine(reading, tags, cc) {
 }
 function newLine() {
   const nt = state.nt, tl = startsLine([], state.tags, state.cc);
-  if (nt.role) return `Sending starts a session for ${nameOf(nt.role)}. A thread to one role has no piece of work.${state.tags.length ? " " + tl : ""}`;
+  if (nt.role) return `Sending starts a session for ${nameOf(nt.role)}. A thread to one role has no channel.${state.tags.length ? " " + tl : ""}`;
   if (nt.work && state.tags.length) return tl;
   return `${nameOf(TRIAGE)} will place this and bring in who should answer.${tl ? " " + tl : ""}`;
 }
@@ -530,7 +567,7 @@ function composerTop(c) {
   if (q) h += `<div class="picks" role="group" aria-label="Your answer"><span>Answer</span>${q.question.options.map(o =>
     `<button type="button" class="pick" data-pick="${esc(o.key)}" data-q="${esc(q.id)}" aria-pressed="${!!state.pick && state.pick.key === o.key}">${esc(o.key)}, ${esc(o.label)}</button>`).join("")}</div>`;
   if (c.isNew) h += `<div class="picks" role="group" aria-label="Where it goes, both optional">
-      <button type="button" class="pick${state.nt.work ? " set" : ""}" data-menu="work" aria-haspopup="true" aria-expanded="${state.picker === "work"}" ${state.nt.role ? "disabled" : ""}>${state.nt.work ? `Piece of work: ${esc(workOf(state.nt.work) ? workOf(state.nt.work).name : state.nt.work)}` : "Piece of work"}</button>
+      <button type="button" class="pick${state.nt.work ? " set" : ""}" data-menu="work" aria-haspopup="true" aria-expanded="${state.picker === "work"}" ${state.nt.role ? "disabled" : ""}>${state.nt.work ? `Channel: ${esc(workOf(state.nt.work) ? workOf(state.nt.work).name : state.nt.work)}` : "Channel"}</button>
       <button type="button" class="pick${state.nt.role ? " set" : ""}" data-menu="role" aria-haspopup="true" aria-expanded="${state.picker === "role"}">${state.nt.role ? `Role: ${esc(nameOf(state.nt.role))}` : "Role"}</button></div>`;
   const sel = state.sel != null && (t ? t.posts : c.direct ? dmPosts(data[listSource()]) : []).find(p => p.id === state.sel);
   if (sel) h += `<div class="quote quoting"><span>Replying to ${esc(quoteLine(sel))}</span><button type="button" class="x" data-unsel aria-label="Stop quoting">×</button></div>`;
@@ -540,7 +577,7 @@ function composerTop(c) {
 function pickerHtml() {
   if (state.picker === "tag") return `<ul class="picker" aria-label="Bring a role in"><li class="ph">Tag a role to ask it to answer. Copy one in to let it read.</li>${roles().map(r =>
     `<li><button type="button" class="tagit" data-tag="${esc(r)}">${mark(r, true)}${esc(nameOf(r))}</button><button type="button" class="ccit" data-cc="${esc(r)}" aria-label="Copy in ${esc(nameOf(r))}">Copy in</button></li>`).join("")}</ul>`;
-  if (state.picker === "work") return `<ul class="picker" aria-label="Piece of work"><li class="ph">Optional. Without one, ${TRIAGE} places it.</li>
+  if (state.picker === "work") return `<ul class="picker" aria-label="Channel"><li class="ph">Optional. Without one, ${TRIAGE} places it.</li>
     <li><button type="button" class="tagit" data-ntwork="">Let ${TRIAGE} choose</button></li>${works().filter(w => w.kind === "work").map(w => `<li><button type="button" class="tagit" data-ntwork="${esc(w.slug)}">${esc(w.name)}</button></li>`).join("")}</ul>`;
   if (state.picker === "role") return `<ul class="picker" aria-label="Role"><li class="ph">Optional. Pick one to write to it directly.</li>
     <li><button type="button" class="tagit" data-ntrole="">Nobody yet</button></li>${roles().map(r => `<li><button type="button" class="tagit" data-ntrole="${esc(r)}">${mark(r, true)}${esc(nameOf(r))}</button></li>`).join("")}</ul>`;
@@ -608,11 +645,11 @@ function fillKeepers() {
 const keeperOptions = k => `<option value="">Pick a role</option>${k.map(r => `<option value="${esc(r)}">${esc(nameOf(r))}</option>`).join("")}`;
 function newWorkView() {
   const k = roles();
-  return `<header><div><h2>${BACK}New piece of work</h2><p class="where">Something that ends, such as a design being built. It holds threads.</p></div></header>
+  return `<header><div><h2>${BACK}<span id="nw-title">New channel</span></h2><p class="where">Something that ends, such as a design being built. It holds threads.</p></div></header>
     <form class="formbody" id="form-work" onsubmit="return false">
       <div class="field"><label for="nw-name">Name</label><input type="text" id="nw-name" maxlength="140" required></div>
       <div class="field"><label for="nw-scope">Scope <span class="note">One line saying what belongs in it.</span></label><input type="text" id="nw-scope" maxlength="140" required></div>
-      <div class="field"><label class="toggle"><input type="checkbox" role="switch" class="switch" id="nw-stream" data-stream>Standing stream</label>
+      <div class="field"><label class="toggle"><input type="checkbox" role="switch" class="switch" id="nw-stream" data-stream>Standing channel</label>
         <span class="note">A flow of like threads that never ends, such as flaky tests. Its threads stay out of your lists unless one needs you.</span></div>
       <div class="field" id="nw-keeper-field" hidden><label for="nw-keeper">Keeper <span class="note">The role that looks after its threads, and moves one out when it stops being routine.</span></label>
         <select id="nw-keeper" data-n="${k.length}" disabled>${keeperOptions(k)}</select></div>
@@ -628,7 +665,7 @@ function renderOpen(full) {
   if (o.kind === "new") {   // only a navigation redraws it; a poll fills in the keeper list and leaves the fields as typed
     if (full) col.innerHTML = o.id === "work" ? newWorkView() : newThreadView();
     else if (o.id === "work") fillKeepers();
-    else { col.querySelector("header .where").innerHTML = newWhere(); syncComposer(); }   // nav may have just named the piece of work
+    else { col.querySelector("header .where").innerHTML = newWhere(); syncComposer(); }   // nav may have just named the channel
     return;
   }
   const [name, ...more] = openSources(), v = data[name];
@@ -875,7 +912,7 @@ function moveSheet(id) {
   if (!t) return;
   const from = t.work ? placeOf(t) : "General";
   const choices = works().filter(w => w.kind === "work" && w.slug !== t.work).map(w => [w.slug, w.name]).concat(t.work ? [["", "General"]] : []);
-  openSheet(`<h3 id="sheet-title">Move to a piece of work</h3><p class="q">It leaves ${esc(from)} and shows in the lists of the piece of work you pick.</p>
+  openSheet(`<h3 id="sheet-title">Move to a channel</h3><p class="q">It leaves ${esc(from)} and shows in the list of the channel you pick.</p>
     <fieldset class="pick"><legend class="q">Move it to</legend>${choices.map(([v, l], i) => `<label class="choice"><input type="radio" name="pick" value="${esc(v)}" ${i === 0 ? "checked" : ""}>${esc(l)}</label>`).join("")}</fieldset>`,
     v => send(`topics/${t.id}/place`, v ? { work: v } : { general: true }, "Moved"), "Move", true);
 }
@@ -931,6 +968,30 @@ function archiveSheet(id) {
   }, "Archive", true);
 }
 
+/* g then t: a box that takes a ticket number and opens its page, or says in one line that there is no such ticket. */
+function ticketBox() {
+  $("#sheet-body").innerHTML = `<h3 id="sheet-title">Open a ticket</h3>
+    <div class="field"><label for="gt-num">Ticket number <span class="note">Such as 49 or t-49.</span></label><input type="text" id="gt-num" inputmode="numeric" autocomplete="off"></div>
+    <p class="formline q" id="gt-line" role="status"></p>
+    <div class="acts"><button type="button" class="new" data-sheet="cancel">Cancel</button><button type="button" class="send" data-goticket>Open</button></div>`;
+  $("#sheet").showModal();
+  $("#gt-num").focus();
+}
+async function goTicket() {
+  const box = $("#gt-num"), m = String(box.value).trim().match(/^(?:t-)?(\d+)$/i);
+  const say = text => { $("#gt-line").textContent = text; box.focus(); };
+  if (!m) { say("Type a ticket number, such as 49."); return; }
+  const id = `t-${Number(m[1])}`;
+  try {
+    const r = await getJSON(source(`tickets/${id}`));
+    if (r.status === 404) { ticketIds.set(id, false); say(`There is no ticket ${id}.`); return; }
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+  } catch (e) { say(`Could not look up ${id}: ${e.message}`); return; }
+  ticketIds.set(id, true);
+  $("#sheet").close();
+  navigate(state.view, { kind: "t", id });
+}
+
 /* ---------- writes from the composer ---------- */
 const slugOf = name => name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
 const oneLine = s => s.trim() && !/\n/.test(s) && new TextEncoder().encode(s).length <= 140;
@@ -948,10 +1009,12 @@ async function sendComposer(b) {
       path = "topics"; done = "Thread started";
       body = { text, work: state.nt.role ? null : state.nt.work, to: state.nt.role, tags: state.tags, cc: state.cc, continues: state.continues ? state.continues.id : null };
     } else if (c.direct) {
-      // The reply goes to the thread of the post it quotes, else to the newest open one; reply_to is only sent into its own thread.
-      const all = dmPosts(data[listSource()]), quoted = state.sel != null ? all.find(p => p.id === state.sel && p.state === "open") : null;
-      const open = quoted || all.filter(p => p.state === "open").pop();
-      if (open) { path = `topics/${open.topic}/reply`; body = { text, reply_to: quoted ? quoted.id : null, tags: state.tags, cc: state.cc }; }
+      // The reply goes to the thread of the post it quotes, else to the role's standing topic, which never closes (roles.md
+      // section 10). Until the role has one, it goes to the newest open thread, or starts a note when none is open.
+      // reply_to is only sent into its own thread.
+      const d = data[listSource()], all = dmPosts(d), quoted = state.sel != null ? all.find(p => p.id === state.sel && p.state === "open") : null;
+      const into = quoted ? quoted.topic : d && d.standing != null ? d.standing : (all.filter(p => p.state === "open").pop() || {}).topic;
+      if (into != null) { path = `topics/${into}/reply`; body = { text, reply_to: quoted ? quoted.id : null, tags: state.tags, cc: state.cc }; }
       else { path = "topics"; body = { text, work: null, to: c.direct, tags: state.tags, cc: state.cc, continues: null }; }
       done = "Sent";
     } else if (c.thread) {
@@ -981,8 +1044,8 @@ async function openWork() {
   if (stream && !keeper) { $("#nw-keeper").focus(); toast("Pick a keeper"); return; }
   const go = j => { if (j) navigate(`w/${j.slug || slugOf(name)}`, null); return j; };
   if (!stream) { go(await send("works", { name, scope, stream: false }, "Opened")); return; }
-  openSheet(`<h3 id="sheet-title">Open the stream ${esc(name)}?</h3><p>A stream takes its threads out of your lists unless one needs you, and is never removed. ${esc(nameOf(keeper))} keeps it.</p>`,
-    async () => go(await send("works", { name, scope, stream: true, keeper }, "Stream opened", true)), "Open stream");
+  openSheet(`<h3 id="sheet-title">Open the standing channel ${esc(name)}?</h3><p>A standing channel takes its threads out of your lists unless one needs you, and is never removed. ${esc(nameOf(keeper))} keeps it.</p>`,
+    async () => go(await send("works", { name, scope, stream: true, keeper }, "Standing channel opened", true)), "Open standing channel");
 }
 
 /* ---------- events ---------- */
@@ -996,8 +1059,9 @@ document.addEventListener("change", e => {
   if (e.target.dataset && e.target.dataset.stream !== undefined) {
     const s = e.target.checked;
     $("#nw-keeper-field").hidden = !s; $("#nw-keeper").disabled = !s;
-    $("#nw-send").textContent = s ? "Open stream" : "Open";
-    const l = $("#nw-line"); l.hidden = !s; l.textContent = s ? "Opening it asks you to confirm. A stream is never removed." : "";
+    $("#nw-send").textContent = s ? "Open standing channel" : "Open";
+    $("#nw-title").textContent = s ? "New standing channel" : "New channel";
+    const l = $("#nw-line"); l.hidden = !s; l.textContent = s ? "Opening it asks you to confirm. A standing channel is never removed." : "";
   }
 });
 function addName(list, other, n) {
@@ -1030,6 +1094,7 @@ document.addEventListener("click", async e => {
   if (d.mute) { const m = d.muted === "true"; await send(`topics/${d.mute}/mute`, { muted: !m }, m ? "Unmuted" : "Muted"); return; }
   if (d.archive) { archiveSheet(d.archive); return; }
   if (d.move) { moveSheet(d.move); return; }
+  if (d.everyone) { state.everyone.add(Number(d.everyone)); renderOpen(false); return; }
   if (d.sum) {
     const t = data[`topics/${d.sum}`], id = Number(d.sum);
     if (state.shown.has(id)) state.shown.delete(id);
@@ -1055,6 +1120,7 @@ document.addEventListener("click", async e => {
   if (d.ntrole !== undefined) { state.nt = { work: null, role: d.ntrole || null }; state.picker = null; renderOpen(true); return; }
   if (d.send) { await sendComposer(b); return; }
   if (d.openWork !== undefined) { await openWork(); return; }
+  if (d.goticket !== undefined) { await goTicket(); return; }
   if (d.action === "pause") { if (!b.disabled) pauseSheet(); return; }
   if (d.action === "resume") {   // one press: a 409 confirm, not a sheet, asks when it matters
     if (!b.disabled) await send("actions/resume", {}, "Yard resumed", true);
@@ -1136,9 +1202,10 @@ document.addEventListener("click", async e => {
    dictation reach the field unchanged. Enter sends and Shift+Enter makes a new line; Enter while an input method composes
    does neither; on a touch keyboard Enter makes a new line and the Send button sends. */
 const KEYS = [["j or ↓", "Next thread"], ["k or ↑", "Previous thread"], ["Enter", "Open the thread; in a composer, send"], ["Shift + Enter", "New line"],
-  ["Esc", "Close a menu or sheet, or the open thread"], ["g then n, g, s", "Needs you, General, System"], ["r", "Write in the open thread"], ["?", "This list"]];
+  ["Esc", "Close a menu or sheet, or the open thread"], ["g then n, g, s", "Needs you, General, System"], ["g then t", "Open a ticket by its number"], ["r", "Write in the open thread"], ["?", "This list"]];
 const G_VIEWS = { n: "needs", g: "general", s: "system" };
-function keyAction(e, { typing, composer, sheet, g, touch: coarse }) {
+function keyAction(e, { typing, composer, sheet, g, touch: coarse, ticketBox }) {
+  if (e.key === "Enter" && ticketBox) return e.isComposing || e.keyCode === 229 ? null : "goticket";
   if (e.key === "Enter") {
     if (!typing || !composer || e.shiftKey || e.isComposing || e.keyCode === 229 || coarse) return null;
     return "send";
@@ -1146,17 +1213,20 @@ function keyAction(e, { typing, composer, sheet, g, touch: coarse }) {
   if (e.key === "Escape") return sheet ? null : "clear";   // the dialog closes itself on Esc
   if (typing || sheet || e.metaKey || e.ctrlKey || e.altKey) return null;
   if (g && G_VIEWS[e.key]) return `view:${G_VIEWS[e.key]}`;
+  if (g && e.key === "t") return "ticket";
   return { j: "next", ArrowDown: "next", k: "prev", ArrowUp: "prev", g: "g", r: "reply", "?": "help" }[e.key] || null;
 }
 const isField = el => !!el && (el.tagName === "TEXTAREA" || el.tagName === "SELECT" || (el.tagName === "INPUT" && !["radio", "checkbox", "button"].includes(el.type)) || el.isContentEditable);
 let gAt = 0;
 document.addEventListener("keydown", e => {
   const a = document.activeElement;
-  const act = keyAction(e, { typing: isField(a), composer: !!a && a.id === "reply-text", sheet: $("#sheet").open || $("#signin").open, g: Date.now() - gAt < 1500, touch: touch() });
+  const act = keyAction(e, { typing: isField(a), composer: !!a && a.id === "reply-text", sheet: $("#sheet").open || $("#signin").open, g: Date.now() - gAt < 1500, touch: touch(), ticketBox: !!a && a.id === "gt-num" });
   gAt = 0;
   if (!act) return;
   if (act === "g") { gAt = Date.now(); return; }
   if (act === "send") { e.preventDefault(); const b = $("#thread [data-send]"); if (b) b.click(); return; }
+  if (act === "goticket") { e.preventDefault(); goTicket(); return; }
+  if (act === "ticket") { e.preventDefault(); ticketBox(); return; }
   if (act === "clear") {
     if (state.picker) { state.picker = null; syncComposer(); return; }
     if (state.open) navigate(state.view, null);

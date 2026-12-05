@@ -1,5 +1,6 @@
 {
   "role": "coordinator",
+  "standing": 90,
   "posts": [
     {
       "id": 90,
