@@ -236,7 +236,7 @@ Depends on nothing. Done when:
 - [ ] `yard card check <file>` gives the same verdict and prints the text form.
 - [ ] `yard read` prints the text form; the reads above carry `card`, `card_text` and `card_answer`, and the fixtures hold them.
 - [ ] `POST /api/questions/{id}/answer` with `source` and `values` writes the answer and `card_answer` by the four steps, `changed` and `signed` included; each 400 has a test, the 24 KB bound included; `action` and `context` come from the stored card when the request sends others.
-- [ ] A `keep_list` question with a card takes the same tier as one without. A 24 KB answer made mostly of quote marks and backslashes gets its challenge and is written (test).
+- [ ] A `keep_list` question with a card takes the same tier as one without. An answer whose request body is 24 KB as sent, its text mostly quote marks and backslashes, gets its challenge and is written; one whose body is over 24 KB is refused with 400 (tests).
 - [ ] A question with a card that a role answers with `yard answer --owner-said` or `yard decision record --owner-said` is answered as now, with `card_answer` null; closing its thread works as for any question.
 
 ### 2. Markdown in the page
