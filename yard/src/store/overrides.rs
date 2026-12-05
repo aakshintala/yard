@@ -33,10 +33,13 @@ fn open_park(rows: &[EventRow]) -> Option<&EventRow> {
     open.iter().rev().find(|row| row.name == "parked")
 }
 
-/// The refused command of the `denied` park the record ends in.
-pub fn open_denied_command(rows: &[EventRow]) -> Option<&str> {
+/// The `denied` park the record ends in, as its `seq` and refused command.
+/// The `seq` is the park's identity: a released park followed by a new
+/// denial of the same command is another park.
+pub fn open_denied_park(rows: &[EventRow]) -> Option<(i64, &str)> {
     let park = open_park(rows).filter(|park| park.payload["reason"] == json!("denied"))?;
-    denied_command(park.payload["seen"].as_str().unwrap_or_default())
+    let command = denied_command(park.payload["seen"].as_str().unwrap_or_default())?;
+    Some((park.seq, command))
 }
 
 /// Whether a `denied` park about to be appended to `rows` with `seen` is
@@ -134,10 +137,11 @@ pub struct OverrideRequest<'a> {
     /// command (a push from its own clone names a commit by its hash). Kept
     /// as given: yardd checks the recorded command, never this.
     pub ran_as: Option<&'a str>,
-    /// The park command the pushed paths were read for, before the
-    /// transaction. `--ran` is refused when the park's command is another by
-    /// the time it commits: a release and a new denial in between.
-    pub read_for: Option<&'a str>,
+    /// The `seq` of the `parked` event whose command and pushed paths were
+    /// read, before the transaction. `--ran` is refused unless the ticket's
+    /// open park is still that event: a release and a new denial of the same
+    /// command in between is another park.
+    pub read_park: Option<i64>,
     /// The configured roles: a ratifier must be one.
     pub roles: &'a [&'a str],
 }
@@ -198,10 +202,10 @@ impl Store {
                         request.by
                     )));
                 }
-                // The commits were read for the command the park held then; a
+                // The commits were read for the park that was open then; a
                 // park that changed since is checked against paths read for
-                // another command.
-                if pushed.is_ok() && request.read_for != Some(command) {
+                // another one.
+                if pushed.is_ok() && request.read_park != Some(park.seq) {
                     return Err(refuse(format!(
                         "{ticket}'s park changed while its commits were read: run \
                          `--override --ran` again"
@@ -691,9 +695,22 @@ mod tests {
             decision,
             ran,
             ran_as: None,
-            read_for: Some(PUSH),
+            read_park: None,
             roles: &ROLES,
         }
+    }
+
+    /// A `--ran` request read for the park the ticket's record ends in.
+    fn ran_request<'a>(
+        store: &Store,
+        id: TicketId,
+        by: &'a str,
+        decision: &'a str,
+    ) -> OverrideRequest<'a> {
+        let mut request = request(by, decision, true);
+        let rows = store.events(id).unwrap();
+        request.read_park = open_denied_park(&rows).map(|(seq, _)| seq);
+        request
     }
 
     fn clean() -> Result<Vec<String>, String> {
@@ -812,16 +829,16 @@ mod tests {
         // A third role may not record it as run; the decider may.
         let reason = refusal(store.unpark_override(
             id,
-            &request("switchyard", &name, true),
+            &ran_request(&store, id, "switchyard", &name),
             &clean(),
             || Ok(()),
         ));
         assert!(reason.contains("neither made nor ratified"), "{reason}");
-        let mut ran_request = request("surveyor", &name, true);
+        let mut ran_req = ran_request(&store, id, "surveyor", &name);
         let own_clone = "git push origin 0123abc:yard/t-1";
-        ran_request.ran_as = Some(own_clone);
+        ran_req.ran_as = Some(own_clone);
         let row = store
-            .unpark_override(id, &ran_request, &clean(), || Ok(()))
+            .unpark_override(id, &ran_req, &clean(), || Ok(()))
             .unwrap();
         assert_eq!(row.payload["ruling"], json!(name));
         assert_eq!(row.payload["by"], json!("surveyor"));
@@ -850,7 +867,12 @@ mod tests {
         park(&store, id, PUSH);
         let name = decide(&store, id, &ruled(PUSH), "surveyor", Some("flywheel"));
         store
-            .unpark_override(id, &request("surveyor", &name, true), &clean(), || Ok(()))
+            .unpark_override(
+                id,
+                &ran_request(&store, id, "surveyor", &name),
+                &clean(),
+                || Ok(()),
+            )
             .unwrap();
         store
             .append_event(id, "job.model_picked", &json!({"job": 4, "model": "m"}))
@@ -920,8 +942,7 @@ mod tests {
         let merge = "gh pr merge 7 --squash";
         park(&store, id, merge);
         let name = decide(&store, id, &ruled(merge), "surveyor", Some("flywheel"));
-        let mut ran = request("surveyor", &name, true);
-        ran.read_for = Some(merge);
+        let ran = ran_request(&store, id, "surveyor", &name);
         let reason = refusal(store.unpark_override(id, &ran, &clean(), || Ok(())));
         assert!(reason.contains("Move the park to the owner"), "{reason}");
     }
@@ -970,30 +991,33 @@ mod tests {
         store.unpark(id, crate::store::OWNER, || Ok(())).unwrap();
     }
 
-    /// The commits were read for the command the park held before the
-    /// transaction: a park that changed since is not checked against them.
+    /// The commits were read for one park. A release and a new denial of the
+    /// same command in between makes another park: the read is stale.
     #[test]
-    fn a_ran_is_refused_when_the_park_changed_since_its_commits_were_read() {
+    fn a_ran_is_refused_when_the_park_was_released_and_denied_again_since_its_commits_were_read() {
         let (store, _) = store();
         let id = ticket(&store, "one", &[]).id;
-        let gh = "gh pr ready 7 -R example/widgets";
-        park(&store, id, PUSH);
-        let name = decide(
-            &store,
-            id,
-            &ruled(&format!("{PUSH} and {gh}")),
-            "surveyor",
-            Some("flywheel"),
-        );
+        let a = park(&store, id, PUSH);
+        let name = decide(&store, id, &ruled(PUSH), "surveyor", Some("flywheel"));
         let mut ran = request("surveyor", &name, true);
-        // Read for a `gh` park, which has no commits: no paths.
-        ran.read_for = Some(gh);
-        let reason = refusal(store.unpark_override(id, &ran, &Ok(Vec::new()), || Ok(())));
+        ran.read_park = Some(a.seq);
+        // Another role releases A, and the same command is refused again.
+        store.unpark(id, "flywheel", || Ok(())).unwrap();
+        let b = park(&store, id, PUSH);
+        assert_ne!(a.seq, b.seq);
+        let reason = refusal(store.unpark_override(id, &ran, &clean(), || Ok(())));
         assert!(
             reason.contains("park changed while its commits were read"),
             "{reason}"
         );
-        ran.read_for = Some(PUSH);
+        assert!(
+            store
+                .events(id)
+                .unwrap()
+                .iter()
+                .all(|row| row.name != OVERRIDE_RAN)
+        );
+        ran.read_park = Some(b.seq);
         store
             .unpark_override(id, &ran, &clean(), || Ok(()))
             .unwrap();

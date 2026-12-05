@@ -603,8 +603,9 @@ impl Server {
                         // push would send; for any other command there
                         // are none to read.
                         let events = store.events(*ticket)?;
-                        let read_for = crate::store::open_denied_command(&events);
-                        let source = read_for.and_then(crate::store::pushed_source);
+                        let read_for = crate::store::open_denied_park(&events);
+                        let source =
+                            read_for.and_then(|(_, command)| crate::store::pushed_source(command));
                         let pushed = match source {
                             Some(source) => self
                                 .lanes
@@ -617,7 +618,7 @@ impl Server {
                             &store,
                             &self.config,
                             who,
-                            (decision, ran_as.as_deref(), read_for),
+                            (decision, ran_as.as_deref(), read_for.map(|(seq, _)| seq)),
                             true,
                             &pushed,
                             &guard,

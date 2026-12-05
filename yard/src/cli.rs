@@ -2283,13 +2283,13 @@ fn owner_said_at(
 
 /// `yard unpark --override --decision <D> [--ran]`: see
 /// [`Store::unpark_override`]. `pushed` is the paths the commits a `--ran`
-/// push would push change, or why they could not be read; `read_for` is the
-/// park command they were read for.
+/// push would push change, or why they could not be read; `read_park` is the
+/// `seq` of the park they were read for.
 pub fn unpark_override(
     store: &Store,
     config: &Config,
     (ticket, by): (TicketId, &str),
-    (decision, ran_as, read_for): (&Option<String>, Option<&str>, Option<&str>),
+    (decision, ran_as, read_park): (&Option<String>, Option<&str>, Option<i64>),
     ran: bool,
     pushed: &Result<Vec<String>, String>,
     guard: Guard<'_>,
@@ -2303,7 +2303,7 @@ pub fn unpark_override(
         decision,
         ran,
         ran_as,
-        read_for,
+        read_park,
         roles: &roles,
     };
     let row = store.unpark_override(ticket, &request, pushed, guard)?;
