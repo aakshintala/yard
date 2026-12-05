@@ -16,6 +16,14 @@ use crate::types::{TicketId, Timestamp};
 /// Part 1's file, in the briefs dir.
 pub const PREAMBLE_FILE: &str = "activation.md";
 
+/// What a triage brief says to do (console-api.md ticket 16), in the briefs
+/// dir; shown in its subject part.
+pub const TRIAGE_FILE: &str = "triage.md";
+/// A charter's line in a triage brief is cut at this many bytes.
+const CHARTER_LINE_MAX: usize = 200;
+/// A thread's title in a triage brief is cut at this many bytes.
+const TITLE_LINE_MAX: usize = 140;
+
 /// Same-ticket decisions shown at most, then those on joined tickets.
 const SAME_TICKET_CAP: usize = 10;
 const JOINED_CAP: usize = 5;
@@ -85,6 +93,53 @@ impl Brief {
     }
 }
 
+/// A configured role as a triage brief lists it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RoleLine {
+    pub name: String,
+    /// The first line of its charter that is not a heading; empty with none.
+    pub charter: String,
+    /// False for a role with `activations` on and no `max_tokens_per_day`,
+    /// which a role cannot tag.
+    pub budget: bool,
+}
+
+/// What a triage brief needs beyond the store: `briefs/triage.md` and the
+/// configured roles.
+#[derive(Debug, Clone, Default)]
+pub struct Triage {
+    pub text: String,
+    pub roles: Vec<RoleLine>,
+}
+
+/// Each configured role, in config order, with its charter's one line. A
+/// charter that cannot be read gives an empty line.
+pub fn role_lines(config: &crate::config::Config) -> Vec<RoleLine> {
+    let unbudgeted = config.unbudgeted_roles();
+    config
+        .role_names()
+        .into_iter()
+        .map(|name| {
+            let charter = config
+                .role(name)
+                .charter
+                .and_then(|path| std::fs::read_to_string(path).ok())
+                .and_then(|text| {
+                    text.lines()
+                        .map(str::trim)
+                        .find(|line| !line.is_empty() && !line.starts_with('#'))
+                        .map(|line| cut(line, CHARTER_LINE_MAX))
+                })
+                .unwrap_or_default();
+            RoleLine {
+                name: name.to_string(),
+                charter,
+                budget: !unbudgeted.iter().any(|role| role == name),
+            }
+        })
+        .collect()
+}
+
 /// What the subject is about, read once.
 struct About {
     ticket: Option<TicketId>,
@@ -94,7 +149,8 @@ struct About {
 }
 
 /// Build the brief `role` would get for `subject`. `preamble` is
-/// `briefs/activation.md` and `charter` the role's charter. Reads only.
+/// `briefs/activation.md` and `charter` the role's charter; `triage` is what
+/// a triage brief adds. Reads only.
 pub fn build(
     store: &Store,
     name: &str,
@@ -102,11 +158,13 @@ pub fn build(
     subject: Subject,
     preamble: &str,
     charter: &str,
+    triage: &Triage,
 ) -> Result<Brief, BriefError> {
     if subject.kind == SubjectKind::Improve {
         return Err(BriefError::Improve);
     }
     let about = about(store, subject)?;
+    let note = triage_note(store, name, subject)?;
     let preamble_part = whole("How an activation works", preamble, PREAMBLE_MAX_BYTES);
     if preamble_part.text.len() > PREAMBLE_MAX_BYTES {
         return Err(BriefError::Preamble(preamble_part.text.len()));
@@ -123,7 +181,10 @@ pub fn build(
     let stable_bytes = parts.iter().map(|part| part.text.len()).sum();
     parts.push(hold(commitments(store, name, role, &about)?));
     // The subject first: a `tool:` lesson matches the subject as rendered.
-    let subject_part = hold(subject_part(store, name, role, subject, &about)?);
+    let subject_part = hold(match &note {
+        Some(note) => triage_subject(store, name, role, subject, note, triage)?,
+        None => subject_part(store, name, role, subject, &about)?,
+    });
     let (lessons, cut) = matched(store, name, role, subject, &subject_part.text)?;
     let ids = |lessons: &[Lesson]| lessons.iter().map(|lesson| lesson.id).collect();
     let (applied, left_out) = (ids(&cut.kept), ids(&cut.left_out));
@@ -131,7 +192,10 @@ pub fn build(
     parts.push(subject_part);
     parts.push(hold(decisions(store, role, &about)?));
     parts.push(hold(factory(store, name, role, &about)?));
-    parts.push(ask(subject, &about));
+    parts.push(match note {
+        Some(_) => triage_ask(subject),
+        None => ask(subject, &about),
+    });
     Ok(Brief {
         parts,
         stable_bytes,
@@ -1083,6 +1147,167 @@ fn factory(store: &Store, name: &str, role: &Role, about: &About) -> Result<Part
     .0)
 }
 
+/// The note a `post` subject names, when it is one the owner started for
+/// triage and `name` is the role it went to (console-api.md ticket 16).
+fn triage_note(store: &Store, name: &str, subject: Subject) -> Result<Option<Post>, BriefError> {
+    if subject.kind != SubjectKind::Post {
+        return Ok(None);
+    }
+    let id = subject.id.unwrap_or_default();
+    let post = store.post(id)?;
+    Ok(
+        (post.addressee == name && post.ticket.is_none() && store.is_triage_note(id)?)
+            .then_some(post),
+    )
+}
+
+/// The subject of a triage brief: the note, the returning block, what
+/// `briefs/triage.md` says, then the lists to triage against, whole lines
+/// to the budget and a left-out line for the rest.
+fn triage_subject(
+    store: &Store,
+    name: &str,
+    role: &Role,
+    subject: Subject,
+    note: &Post,
+    triage: &Triage,
+) -> Result<Part, BriefError> {
+    let budget = role.subject_max_bytes;
+    let earlier = store.earlier_activations(name, Some(&subject.to_string()), None)?;
+    let since = earlier.first().map(|activation| activation.ended_at);
+    let mut text = heading("Subject");
+    text += &cut_entry(&post_entry(note, since), budget / 4);
+    text += &cut_entry(&returning(&earlier), budget / 4);
+    text += &cut_entry(
+        &format!("### Triage\n\n{}\n\n", triage.text.trim_end()),
+        budget / 4,
+    );
+    let lines = triage_lines(store, note, &triage.roles)?;
+    let left_out = |n: usize| match n {
+        0 => String::new(),
+        n => {
+            format!("{n} lines left out; `yard work list`, `yard read --for owner --open-topics`\n")
+        }
+    };
+    let room = budget.saturating_sub(text.len() + 1);
+    let mut used = 0;
+    let mut kept = 0;
+    for line in &lines {
+        if used + line.len() + left_out(lines.len() - kept - 1).len() > room {
+            break;
+        }
+        used += line.len();
+        kept += 1;
+    }
+    lines[..kept].iter().for_each(|line| text.push_str(line));
+    text += &left_out(lines.len() - kept);
+    text.push('\n');
+    Ok(Part {
+        name: "Subject",
+        text,
+        budget,
+    })
+}
+
+/// The lists a triage brief places the note against: current pieces of
+/// work in full, streams with keeper and key rule, pieces finished in the
+/// last 30 days by name and scope, the owner's other open threads, and the
+/// roles with their charters' lines (D-125-1).
+fn triage_lines(store: &Store, note: &Post, roles: &[RoleLine]) -> Result<Vec<String>, BriefError> {
+    let facts = store.triage_facts(note.id)?;
+    let mut lines = vec!["### Pieces of work\n".to_string()];
+    if facts.works.is_empty() {
+        lines.push("None open.\n".to_string());
+    }
+    for current in &facts.works {
+        let work = &current.work;
+        let tickets = match current.tickets.is_empty() {
+            true => "none".to_string(),
+            false => current
+                .tickets
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join(", "),
+        };
+        let mut entry = format!(
+            "- `{}`: {}. Scope: {}. Tickets: {tickets}.\n",
+            work.slug, work.name, work.scope
+        );
+        for headline in &current.headlines {
+            entry += &format!("  - {headline}\n");
+        }
+        lines.push(entry);
+    }
+    if !facts.streams.is_empty() {
+        lines.push(
+            "\n### Streams\n\nOne open thread per key: a root posted with `--work <slug> --key <text>` \
+             is refused while the stream holds one with that key.\n"
+                .to_string(),
+        );
+    }
+    for stream in &facts.streams {
+        lines.push(format!(
+            "- `{}`: {}. Scope: {}. Keeper: {}.\n",
+            stream.slug,
+            stream.name,
+            stream.scope,
+            stream.keeper.as_deref().unwrap_or("-")
+        ));
+    }
+    if !facts.finished.is_empty() {
+        lines.push("\n### Finished in the last 30 days\n".to_string());
+    }
+    for work in &facts.finished {
+        lines.push(format!(
+            "- `{}`: {}. Scope: {}.\n",
+            work.slug, work.name, work.scope
+        ));
+    }
+    lines.push("\n### The owner's other open threads\n".to_string());
+    if facts.threads.is_empty() {
+        lines.push("None.\n".to_string());
+    }
+    for topic in &facts.threads {
+        let root = &topic.root;
+        let title = root
+            .headline
+            .clone()
+            .unwrap_or_else(|| root.body.lines().next().unwrap_or_default().to_string());
+        let place = match store.work_of(root.id)? {
+            Some(work) => format!("in `{}`", work.slug),
+            None if store.is_placed(root.id)? => "in General".to_string(),
+            None => "not placed".to_string(),
+        };
+        lines.push(format!(
+            "- P-{} ({place}): {}\n",
+            root.id,
+            cut(&title, TITLE_LINE_MAX)
+        ));
+    }
+    lines.push("\n### Roles\n".to_string());
+    for role in roles {
+        let budget = match role.budget {
+            true => "",
+            false => " (no daily budget: copy it in, do not tag it)",
+        };
+        lines.push(format!("- {}{budget}: {}\n", role.name, role.charter));
+    }
+    Ok(lines)
+}
+
+/// The ask of a triage brief.
+fn triage_ask(subject: Subject) -> Part {
+    let id = subject.id.unwrap_or_default();
+    let body = format!(
+        "Triage the owner's new thread P-{id}: place it, or reply into the thread it repeats; \
+         tag who should answer in one line; do not answer for them. Stop once you have posted."
+    );
+    let mut part = whole("The ask", &body, ASK_MAX_BYTES);
+    part.text = format!("{}\n", part.text.trim_end());
+    part
+}
+
 fn ask(subject: Subject, about: &About) -> Part {
     let id = subject.id.unwrap_or_default();
     let ticket = about
@@ -1136,7 +1361,116 @@ mod tests {
 
     fn brief_with(store: &Store, role: &Role, subject: &str) -> Brief {
         let subject = Subject::parse(subject).unwrap();
-        build(store, ROLE, role, subject, PREAMBLE, CHARTER).unwrap()
+        build(
+            store,
+            ROLE,
+            role,
+            subject,
+            PREAMBLE,
+            CHARTER,
+            &Triage::default(),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn a_note_the_owner_started_for_triage_gets_the_triage_brief_and_a_direct_note_does_not() {
+        let (store, _) = store();
+        let owner_note = |body: &str| NewPost {
+            sender: "owner".to_string(),
+            addressee: Some(ROLE.to_string()),
+            kind: PostKind::Note,
+            ticket: None,
+            reply_to: None,
+            body: body.to_string(),
+        };
+        store
+            .open_work(&crate::store::NewWork {
+                slug: "design".to_string(),
+                name: "The design".to_string(),
+                scope: "Building the console".to_string(),
+                keeper: None,
+                by: "owner".to_string(),
+            })
+            .unwrap();
+        let other = store
+            .new_post_placed(
+                &owner_note("An older thread"),
+                &[],
+                &[],
+                Some("design"),
+                None,
+            )
+            .unwrap();
+        headed(
+            &store,
+            &NewPost {
+                sender: ROLE.to_string(),
+                addressee: None,
+                kind: PostKind::Reply,
+                ticket: None,
+                reply_to: Some(other.id),
+                body: "Looked at it.\nMore.".to_string(),
+            },
+        );
+        let note = store.new_post(&owner_note("Why is CI slow?")).unwrap();
+        store.mark_triage(note.id).unwrap();
+        let direct = store.new_post(&owner_note("A direct note")).unwrap();
+        let triage = Triage {
+            text: include_str!("../briefs/triage.md").to_string(),
+            roles: vec![
+                RoleLine {
+                    name: "flywheel".to_string(),
+                    charter: "Lands tickets.".to_string(),
+                    budget: true,
+                },
+                RoleLine {
+                    name: "design".to_string(),
+                    charter: "Designs.".to_string(),
+                    budget: false,
+                },
+            ],
+        };
+        let on = |role: &Role, post: &Post| {
+            let subject = Subject::parse(&format!("post:{}", post.id)).unwrap();
+            build(&store, ROLE, role, subject, PREAMBLE, CHARTER, &triage).unwrap()
+        };
+        let built = on(&Role::default(), &note);
+        let subject = part(&built, "Subject");
+        for said in [
+            "Why is CI slow?",
+            "Place it, bring in who should answer, say so in one line",
+            "Do not answer for them.",
+            "goes to `all` and only the tagged roles owe",
+            "alone it goes to the owner, who would owe for nothing",
+            "will take more than one thread and fits no scope listed",
+            "tag yourself",
+            "Copy it in with `--cc <role>`",
+            "which is not quiet, ask the owner to tag it",
+            "- `design`: The design. Scope: Building the console. Tickets: none.\n  - Settle the subject\n",
+            &format!("- P-{} (in `design`): An older thread\n", other.id),
+            "- flywheel: Lands tickets.\n",
+            "- design (no daily budget: copy it in, do not tag it): Designs.\n",
+        ] {
+            assert!(subject.contains(said), "{said}\n{subject}");
+        }
+        // The note itself is not among the owner's other threads.
+        assert!(!subject.contains(&format!("- P-{} (", note.id)));
+        assert!(part(&built, "The ask").contains("Triage the owner's new thread"));
+        fits(&built);
+
+        // A Direct note to the same role is not triaged.
+        let plain = on(&Role::default(), &direct);
+        assert!(!part(&plain, "Subject").contains("### Triage"));
+        assert!(part(&plain, "The ask").contains("Act on post"));
+
+        // The smallest subject budget still holds the part.
+        let small = Role {
+            subject_max_bytes: crate::config::MIN_PART_BYTES,
+            ..Role::default()
+        };
+        let built = on(&small, &note);
+        assert!(part(&built, "Subject").len() <= crate::config::MIN_PART_BYTES);
     }
 
     fn brief(store: &Store, subject: &str) -> Brief {
@@ -1768,11 +2102,29 @@ mod tests {
         let wrap = crate::config::CHARTER_WRAP_BYTES;
         assert_eq!(wrap, heading("Charter").len() + 2);
         let at_cap = "c".repeat(role.charter_max_bytes - wrap);
-        let built = build(&store, ROLE, &role, subject, PREAMBLE, &at_cap).unwrap();
+        let built = build(
+            &store,
+            ROLE,
+            &role,
+            subject,
+            PREAMBLE,
+            &at_cap,
+            &Triage::default(),
+        )
+        .unwrap();
         assert_eq!(part(&built, "Charter").len(), role.charter_max_bytes);
         fits(&built);
         let over = "c".repeat(role.charter_max_bytes - wrap + 1);
-        let error = build(&store, ROLE, &role, subject, PREAMBLE, &over).unwrap_err();
+        let error = build(
+            &store,
+            ROLE,
+            &role,
+            subject,
+            PREAMBLE,
+            &over,
+            &Triage::default(),
+        )
+        .unwrap_err();
         assert!(matches!(error, BriefError::Charter { .. }), "{error}");
     }
 
@@ -2898,7 +3250,16 @@ mod tests {
             ..Role::default()
         };
         let subject = Subject::parse(&format!("topic:{}", evidence.id)).unwrap();
-        let built = build(&store, &role_name, &role, subject, PREAMBLE, CHARTER).unwrap();
+        let built = build(
+            &store,
+            &role_name,
+            &role,
+            subject,
+            PREAMBLE,
+            CHARTER,
+            &Triage::default(),
+        )
+        .unwrap();
         for (name, line) in [
             ("Commitments", format!("--role {role_name}`")),
             (

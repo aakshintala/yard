@@ -1073,7 +1073,8 @@ pub enum TopicCommand {
         /// The piece of work or stream, by slug.
         #[arg(long, required_unless_present = "general", conflicts_with = "general")]
         work: Option<String>,
-        /// Take it out of any piece of work, into General.
+        /// Put it in General: out of any piece of work, or a thread not
+        /// yet placed.
         #[arg(long)]
         general: bool,
         /// The role placing it. Checked against the caller's token: it must be the caller's own name.
@@ -1334,12 +1335,17 @@ fn activation_command(
     let preamble = read(&config.jobs.briefs.join(crate::brief::PREAMBLE_FILE))?;
     let charter = read(charter_path)?;
     let subject = crate::store::Subject::parse(subject)?;
-    let brief = crate::brief::build(store, role, &settings, subject, &preamble, &charter).map_err(
-        |error| match error {
-            crate::brief::BriefError::Store(error) => CliError::from(error),
-            other => CliError::Usage(other.to_string()),
-        },
-    )?;
+    let triage = crate::brief::Triage {
+        text: read(&config.jobs.briefs.join(crate::brief::TRIAGE_FILE))?,
+        roles: crate::brief::role_lines(config),
+    };
+    let brief = crate::brief::build(
+        store, role, &settings, subject, &preamble, &charter, &triage,
+    )
+    .map_err(|error| match error {
+        crate::brief::BriefError::Store(error) => CliError::from(error),
+        other => CliError::Usage(other.to_string()),
+    })?;
     let text = brief.text();
     let value = json!({
         "brief": text,

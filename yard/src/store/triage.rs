@@ -1,0 +1,351 @@
+//! Triage of the owner's new threads (console-api.md, ticket 16; D-125-1).
+//! A note the owner starts from `POST /api/topics` with no role named goes
+//! to the triage role, and `yardd` records that origin, so only such a note
+//! gets the triage brief. A thread is placed once its root has a piece of
+//! work or a placement `event` is in it, so `--general` counts. One still
+//! unplaced and untagged an hour after it opened is trouble on System.
+
+use rusqlite::{OptionalExtension, params};
+
+use super::posts::{CLOSES, OWNER, Topic};
+use super::works::{Work, WorkKind};
+use super::{Store, StoreError};
+use crate::types::{TicketId, Timestamp};
+
+/// How long a triage note may stay unplaced and untagged before System
+/// shows it.
+pub const UNTRIAGED_AFTER_MS: i64 = 60 * 60 * 1000;
+
+/// How far back a finished piece of work is listed in the triage brief.
+pub const FINISHED_LISTED_MS: i64 = 30 * 24 * 60 * 60 * 1000;
+
+/// Headlines listed per piece of work in the triage brief.
+const HEADLINES: i64 = 3;
+
+/// The two bodies [`Store::place_topic`] writes on its `event`.
+pub(super) const PLACED_PREFIX: &str = "Placed in ";
+pub(super) const MOVED_PREFIX: &str = "Moved from ";
+
+/// SQL: a placement `event` in the topic of root `r`.
+fn placement_sql() -> String {
+    format!(
+        "EXISTS (SELECT 1 FROM posts e WHERE e.topic = r.id AND e.kind = 'event'
+                   AND e.sender = 'yardd'
+                   AND (substr(e.body, 1, {placed}) = '{PLACED_PREFIX}'
+                        OR substr(e.body, 1, {moved}) = '{MOVED_PREFIX}'))",
+        placed = PLACED_PREFIX.len(),
+        moved = MOVED_PREFIX.len(),
+    )
+}
+
+/// A triage note's thread still unplaced and untagged an hour after it
+/// opened: one `trouble[]` entry on `GET /api/system`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Untriaged {
+    pub topic: i64,
+    /// When the note was written.
+    pub since: Timestamp,
+}
+
+/// A current piece of work, as the triage brief lists it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkFacts {
+    pub work: Work,
+    /// The newest headlines in its threads, newest first, events left out.
+    pub headlines: Vec<String>,
+    /// The tickets its threads name, by number.
+    pub tickets: Vec<TicketId>,
+}
+
+/// What the triage brief lists beside the note.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TriageFacts {
+    /// Current pieces of work, in the order opened.
+    pub works: Vec<WorkFacts>,
+    /// Streams, in the order opened.
+    pub streams: Vec<Work>,
+    /// Pieces of work finished within the last 30 days, by last use.
+    pub finished: Vec<Work>,
+    /// The owner's other open threads, oldest first.
+    pub threads: Vec<Topic>,
+}
+
+impl Store {
+    /// Record that the note `post` came from the console with no role named,
+    /// so its activation triages it. For the note's transaction.
+    pub fn mark_triage(&self, post: i64) -> Result<(), StoreError> {
+        self.conn
+            .execute("INSERT INTO triage_notes (post) VALUES (?1)", [post])?;
+        Ok(())
+    }
+
+    /// Whether `post` is a note the owner started with no role named.
+    pub fn is_triage_note(&self, post: i64) -> Result<bool, StoreError> {
+        Ok(self
+            .conn
+            .query_row("SELECT 1 FROM triage_notes WHERE post = ?1", [post], |_| {
+                Ok(())
+            })
+            .optional()?
+            .is_some())
+    }
+
+    /// Whether the topic of root `root` is placed: it has a piece of work,
+    /// or a placement `event` says it was put in General.
+    pub fn is_placed(&self, root: i64) -> Result<bool, StoreError> {
+        Ok(self.conn.query_row(
+            &format!(
+                "SELECT r.work IS NOT NULL OR {} FROM posts r WHERE r.id = ?1",
+                placement_sql()
+            ),
+            [root],
+            |row| row.get(0),
+        )?)
+    }
+
+    /// Each open triage note's thread that is unplaced, in which no post tags
+    /// a role, and that opened an hour or more ago, oldest first.
+    pub fn untriaged(&self) -> Result<Vec<Untriaged>, StoreError> {
+        let before = self.now().0 - UNTRIAGED_AFTER_MS;
+        let mut statement = self.conn.prepare(&format!(
+            "SELECT r.id, r.at FROM triage_notes t JOIN posts r ON r.id = t.post
+             WHERE r.at <= ?1 AND r.work IS NULL AND NOT {placed}
+               AND NOT EXISTS (SELECT 1 FROM posts c WHERE c.topic = r.id AND {CLOSES})
+               AND NOT EXISTS (SELECT 1 FROM posts p, json_each(p.tags) j
+                               WHERE (p.id = r.id OR p.topic = r.id) AND j.value <> ?2)
+             ORDER BY r.id",
+            placed = placement_sql()
+        ))?;
+        let rows = statement.query_map(params![before, OWNER], |row| {
+            Ok(Untriaged {
+                topic: row.get(0)?,
+                since: Timestamp(row.get(1)?),
+            })
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// What the triage brief for the note `root` lists: the pieces of work,
+    /// streams and recently finished work, and the owner's other open
+    /// threads.
+    pub fn triage_facts(&self, root: i64) -> Result<TriageFacts, StoreError> {
+        let now = self.now().0;
+        let mut facts = TriageFacts {
+            works: Vec::new(),
+            streams: Vec::new(),
+            finished: Vec::new(),
+            threads: Vec::new(),
+        };
+        for work in self.works()? {
+            match (work.kind, work.current) {
+                (WorkKind::Stream, _) => facts.streams.push(work),
+                (WorkKind::Work, true) => {
+                    let headlines = self
+                        .conn
+                        .prepare(
+                            "SELECT p.headline FROM posts p JOIN posts r
+                               ON r.id = coalesce(p.topic, p.id) AND r.topic IS NULL
+                             WHERE r.work = ?1 AND p.headline IS NOT NULL AND p.kind <> 'event'
+                             ORDER BY p.id DESC LIMIT ?2",
+                        )?
+                        .query_map(params![work.id, HEADLINES], |row| row.get(0))?
+                        .collect::<Result<_, _>>()?;
+                    let tickets = self
+                        .conn
+                        .prepare(
+                            "SELECT DISTINCT p.ticket FROM posts p JOIN posts r
+                               ON r.id = coalesce(p.topic, p.id) AND r.topic IS NULL
+                             WHERE r.work = ?1 AND p.ticket IS NOT NULL
+                             ORDER BY p.ticket",
+                        )?
+                        .query_map([work.id], |row| Ok(TicketId(row.get(0)?)))?
+                        .collect::<Result<_, _>>()?;
+                    facts.works.push(WorkFacts {
+                        work,
+                        headlines,
+                        tickets,
+                    });
+                }
+                (WorkKind::Work, false) if now - work.last_at.0 <= FINISHED_LISTED_MS => {
+                    facts.finished.push(work);
+                }
+                (WorkKind::Work, false) => {}
+            }
+        }
+        facts
+            .finished
+            .sort_by_key(|work| std::cmp::Reverse(work.last_at.0));
+        facts.threads = self
+            .open_topics(OWNER)?
+            .into_iter()
+            .filter(|topic| topic.root.id != root)
+            .collect();
+        Ok(facts)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::*;
+    use crate::store::testing::store;
+    use crate::store::{NewPost, NewWork, PostKind};
+
+    const MINUTE: Duration = Duration::from_secs(60);
+
+    fn note(body: &str) -> NewPost {
+        NewPost {
+            sender: OWNER.to_string(),
+            addressee: Some("surveyor".to_string()),
+            kind: PostKind::Note,
+            ticket: None,
+            reply_to: None,
+            body: body.to_string(),
+        }
+    }
+
+    fn reply(sender: &str, root: i64) -> NewPost {
+        NewPost {
+            sender: sender.to_string(),
+            addressee: None,
+            kind: PostKind::Reply,
+            ticket: None,
+            reply_to: Some(root),
+            body: "Brought in flywheel".to_string(),
+        }
+    }
+
+    fn work(store: &Store, slug: &str) {
+        store
+            .open_work(&NewWork {
+                slug: slug.to_string(),
+                name: format!("The {slug}"),
+                scope: format!("What belongs in {slug}"),
+                keeper: None,
+                by: OWNER.to_string(),
+            })
+            .unwrap();
+    }
+
+    fn triaged(store: &Store, body: &str) -> i64 {
+        let id = store.new_post(&note(body)).unwrap().id;
+        store.mark_triage(id).unwrap();
+        id
+    }
+
+    fn untriaged(store: &Store) -> Vec<i64> {
+        store
+            .untriaged()
+            .unwrap()
+            .into_iter()
+            .map(|entry| entry.topic)
+            .collect()
+    }
+
+    #[test]
+    fn a_triage_note_is_trouble_after_an_hour_until_placed_or_a_role_is_tagged() {
+        let (store, clock) = store();
+        work(&store, "design");
+        let placed = triaged(&store, "placed in a piece of work");
+        let general = triaged(&store, "placed in general");
+        let tagged = triaged(&store, "a role tagged");
+        let owner_tagged = triaged(&store, "only the owner tagged");
+        let closed = triaged(&store, "closed");
+        let waiting = triaged(&store, "nothing done");
+        // A Direct note is never triaged.
+        let direct = store.new_post(&note("direct")).unwrap().id;
+        assert!(!store.is_triage_note(direct).unwrap());
+        assert!(store.is_triage_note(waiting).unwrap());
+
+        clock.advance(59 * MINUTE);
+        assert!(untriaged(&store).is_empty());
+        clock.advance(MINUTE);
+        assert_eq!(
+            untriaged(&store),
+            [placed, general, tagged, owner_tagged, closed, waiting]
+        );
+        let first = store.untriaged().unwrap()[0].clone();
+        assert_eq!(first.since, store.post(placed).unwrap().at);
+
+        store
+            .place_topic(placed, Some("design"), "surveyor")
+            .unwrap();
+        assert!(store.is_placed(placed).unwrap());
+        // `--general` on a thread never placed is a placement.
+        assert!(!store.is_placed(general).unwrap());
+        store.place_topic(general, None, "surveyor").unwrap();
+        assert!(store.is_placed(general).unwrap());
+        store
+            .new_post_tagged(&reply("surveyor", tagged), &["flywheel".to_string()], &[])
+            .unwrap();
+        // A tag of the owner brings in no role.
+        store
+            .new_post_tagged(&reply("surveyor", owner_tagged), &[OWNER.to_string()], &[])
+            .unwrap();
+        store.close_topic(closed, OWNER, None).unwrap();
+        assert_eq!(untriaged(&store), [owner_tagged, waiting]);
+    }
+
+    #[test]
+    fn general_twice_is_refused_and_a_move_out_of_general_says_so() {
+        let (store, _) = store();
+        work(&store, "design");
+        let root = triaged(&store, "n");
+        store.place_topic(root, None, "surveyor").unwrap();
+        let again = store.place_topic(root, None, "surveyor").unwrap_err();
+        assert!(again.to_string().contains("in General already"), "{again}");
+        let moved = store.place_topic(root, Some("design"), "surveyor").unwrap();
+        assert_eq!(moved.body, "Moved from General to The design by surveyor");
+    }
+
+    #[test]
+    fn the_facts_list_current_work_with_headlines_and_tickets_streams_finished_and_other_threads() {
+        let (store, clock) = store();
+        let ticket = crate::store::testing::ticket(&store, "A ticket", &[]).id;
+        work(&store, "old");
+        work(&store, "gone");
+        work(&store, "design");
+        store
+            .open_work(&NewWork {
+                slug: "flakes".to_string(),
+                name: "Flaky tests".to_string(),
+                scope: "One thread per flaky test".to_string(),
+                keeper: Some("flywheel".to_string()),
+                by: OWNER.to_string(),
+            })
+            .unwrap();
+        // `gone` finished over 30 days ago, `old` within them.
+        clock.advance(Duration::from_secs(31 * 24 * 60 * 60));
+        let old = store
+            .new_post_placed(&note("old work"), &[], &[], Some("old"), None)
+            .unwrap();
+        store.close_topic(old.id, OWNER, None).unwrap();
+        clock.advance(Duration::from_secs(8 * 24 * 60 * 60));
+        let mut first = note("design thread");
+        first.ticket = Some(ticket);
+        let root = store
+            .new_post_placed(&first, &[], &[], Some("design"), None)
+            .unwrap()
+            .id;
+        for n in 1..=4 {
+            let mut post = reply("surveyor", root);
+            post.body = format!("Headline {n}");
+            store.new_post(&post).unwrap();
+        }
+        let note = triaged(&store, "the new one");
+        let facts = store.triage_facts(note).unwrap();
+        assert_eq!(facts.works.len(), 1);
+        assert_eq!(facts.works[0].work.slug, "design");
+        assert_eq!(
+            facts.works[0].headlines,
+            ["Headline 4", "Headline 3", "Headline 2"]
+        );
+        assert_eq!(facts.works[0].tickets, [ticket]);
+        assert_eq!(facts.streams[0].slug, "flakes");
+        let finished: Vec<&str> = facts.finished.iter().map(|w| w.slug.as_str()).collect();
+        assert_eq!(finished, ["old"]);
+        let threads: Vec<i64> = facts.threads.iter().map(|t| t.root.id).collect();
+        assert_eq!(threads, [root]);
+    }
+}
