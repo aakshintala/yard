@@ -2729,7 +2729,7 @@ fn a_failed_check_that_names_no_test_reports_none_and_runs_no_base() {
 }
 
 #[test]
-fn a_base_run_is_killed_at_the_check_timeout_and_names_nothing_failing_there() {
+fn a_base_run_is_killed_at_the_base_timeout_and_names_nothing_failing_there() {
     let setup = Setup::new("check-base-timeout");
     let lane = setup.repo();
     let mut config = setup.config();
@@ -2739,7 +2739,7 @@ fn a_base_run_is_killed_at_the_check_timeout_and_names_nothing_failing_there() {
          echo 'test widgets::a ... FAILED'\n\
          exit 101\n",
     );
-    config.check_timeout = Duration::from_secs(1);
+    config.base_timeout = Duration::from_secs(1);
     config.check_tests = Some(config.check.clone());
     let runner = LiveJobRunner::new(config);
     let key = "t-3-check-1-1";
@@ -2764,6 +2764,65 @@ fn a_base_run_is_killed_at_the_check_timeout_and_names_nothing_failing_there() {
         }
     );
     assert!(!base.join("checkout").exists());
+}
+
+#[test]
+fn a_base_run_gets_the_base_timeout_not_the_check_timeout() {
+    let setup = Setup::new("check-base-longer");
+    let lane = setup.repo();
+    let mut config = setup.config();
+    config.check = setup.script(
+        "check.sh",
+        "if [ \"$(git rev-parse --abbrev-ref HEAD)\" = HEAD ]; then sleep 3; fi\n\
+         echo 'test widgets::a ... FAILED'\n\
+         exit 101\n",
+    );
+    config.check_timeout = Duration::from_secs(1);
+    config.base_timeout = Duration::from_secs(30);
+    config.check_tests = Some(config.check.clone());
+    let runner = LiveJobRunner::new(config);
+    let key = "t-3-check-1-1";
+    let spec = JobSpec {
+        token: None,
+        worktree: lane,
+        ..setup.spec(JobKind::Check)
+    };
+    let job = runner.start(key, &spec).unwrap();
+    assert_eq!(
+        runner.wait_for(&job, MINUTE).unwrap(),
+        Some(JobState::Failed)
+    );
+    assert_eq!(
+        runner.result(&job).unwrap().output,
+        JobOutput::Check {
+            failed: vec!["widgets::a".to_string()],
+            failed_on_base: vec!["widgets::a".to_string()],
+            exit: "exit 101".to_string(),
+        }
+    );
+}
+
+#[test]
+fn an_order_carries_its_repos_timeouts_to_the_runner() {
+    let setup = Setup::new("order-timeouts");
+    let order = CheckOrder {
+        check: "true".to_string(),
+        check_tests: None,
+        base_branch: "develop".to_string(),
+        check_timeout_ms: 5_400_000,
+        check_env: Vec::new(),
+        base_timeout_ms: Some(600_000),
+        failed_test_pattern: None,
+    };
+    let runner = LiveJobRunner::new(setup.config().with_check(&order));
+    assert_eq!(runner.check_order(), order);
+    // An older order without a base timeout takes the check's.
+    let older = CheckOrder {
+        base_timeout_ms: None,
+        ..order
+    };
+    let runner = LiveJobRunner::new(setup.config().with_check(&older));
+    assert_eq!(runner.check_order().base_timeout_ms, Some(5_400_000));
 }
 
 #[test]

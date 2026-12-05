@@ -551,14 +551,17 @@ pub fn failed_tests(log: &str) -> Vec<String> {
         let Some(name) = line[start + 5..].trim_end().strip_suffix(" ... FAILED") else {
             continue;
         };
-        push_name(&mut names, name);
+        // libtest names have no space; a line that has one is not a test.
+        if !name.trim().contains(' ') {
+            push_name(&mut names, name);
+        }
     }
     names
 }
 
 fn push_name(names: &mut Vec<String>, name: &str) {
     let name = name.trim();
-    if !name.is_empty() && !name.contains(' ') && !names.iter().any(|known| known == name) {
+    if !name.is_empty() && !names.iter().any(|known| known == name) {
         names.push(name.to_string());
     }
 }
@@ -635,6 +638,19 @@ mod tests {
                    \x20       FAIL [   0.004s] widgets store::b\n\
                    test store::c ... FAILED\n";
         assert_eq!(pattern.failed_tests(log), ["store::b"]);
+    }
+
+    #[test]
+    fn a_pattern_keeps_a_test_name_with_spaces() {
+        let pattern = FailedTestPattern::new(r"^FAIL (.+)$").unwrap();
+        let log = "FAIL tests/test_widget.py::test_label[hello world]\nFAIL adds two numbers\n";
+        assert_eq!(
+            pattern.failed_tests(log),
+            [
+                "tests/test_widget.py::test_label[hello world]",
+                "adds two numbers"
+            ]
+        );
     }
 
     #[test]
