@@ -22,10 +22,15 @@ pub const TICK: Duration = Duration::from_secs(2);
 /// The note lists this many old-version jobs, then counts the rest.
 const LISTED: usize = 30;
 
+/// Reads the title and body of the merged PR that made a commit: the repo,
+/// the PR's number when known, and the commit.
+pub type PrText = Box<dyn Fn(&str, Option<i64>, &str) -> Option<(String, String)> + Send>;
+
 pub struct Deployer {
     pub config: Config,
     pub workers: Arc<Workers>,
     round: Option<Round>,
+    pr_text: PrText,
 }
 
 /// The newest deploy, as this `yardd` has seen it go out.
@@ -44,7 +49,14 @@ impl Deployer {
             config,
             workers,
             round: None,
+            pr_text: Box::new(|_, _, _| None),
         }
+    }
+
+    /// Read each deploy's PR title and body with `pr_text`.
+    pub fn with_pr_text(mut self, pr_text: PrText) -> Deployer {
+        self.pr_text = pr_text;
+        self
     }
 
     /// Run until `yardd` is killed.
@@ -62,19 +74,17 @@ impl Deployer {
 
     /// One look: send, read answers, and post the note when it is due.
     pub fn pass(&mut self, store: &Store, now: Instant) -> Result<(), StoreError> {
-        let Some(tools) = &self.config.tools else {
+        let Some(tools) = self.config.tools.clone() else {
             return Ok(());
         };
         let Some(newest) = store.newest_tools()? else {
             return Ok(());
         };
         if self.round.as_ref().is_none_or(|round| round.n != newest.n) {
-            self.round = Some(Round {
-                n: newest.n,
-                since: now,
-                answered: BTreeMap::new(),
-                before: BTreeMap::new(),
-            });
+            // A deploy a newer one replaced, here or before a restart of
+            // `yardd`, still gets its record and its note.
+            self.settle_older(store, newest.n, now)?;
+            self.round = Some(Round::new(newest.n, now));
         }
         let Some(round) = self.round.as_mut() else {
             return Ok(());
@@ -148,13 +158,62 @@ impl Deployer {
         if !waiting.is_empty() && now.duration_since(round.since) < NOTE_AFTER {
             return Ok(());
         }
-        let body = note(store, &newest, round, &waiting)?;
+        let body = note(store, &self.pr_text, &newest, round, &waiting, None)?;
         store.atomically(|| {
             for role in &notify {
                 post(store, PostKind::Note, role, newest.ticket, &body)?;
             }
             store.note_tools(newest.n, &waiting)
         })
+    }
+}
+
+impl Round {
+    fn new(n: i64, since: Instant) -> Round {
+        Round {
+            n,
+            since,
+            answered: BTreeMap::new(),
+            before: BTreeMap::new(),
+        }
+    }
+}
+
+impl Deployer {
+    /// Post the note of each deploy older than `newest` that has none,
+    /// naming the hosts that had not answered it when deploy `newest`
+    /// replaced it.
+    fn settle_older(&mut self, store: &Store, newest: i64, now: Instant) -> Result<(), StoreError> {
+        let unpinned: BTreeSet<String> = self
+            .workers
+            .connections()
+            .into_iter()
+            .filter(|connection| !connection.tools().pinned)
+            .map(|connection| connection.host.clone())
+            .collect();
+        let notify = self.config.tools_notify();
+        for old in store.tools_unnoted_before(newest)? {
+            let round = match self.round.take() {
+                Some(round) if round.n == old.n => round,
+                _ => Round::new(old.n, now),
+            };
+            let waiting: Vec<String> = self
+                .config
+                .hosts
+                .keys()
+                .filter(|host| self.config.remote(host))
+                .filter(|host| !unpinned.contains(*host) && !round.answered.contains_key(*host))
+                .cloned()
+                .collect();
+            let body = note(store, &self.pr_text, &old, &round, &waiting, Some(newest))?;
+            store.atomically(|| {
+                for role in &notify {
+                    post(store, PostKind::Note, role, old.ticket, &body)?;
+                }
+                store.note_tools(old.n, &waiting)
+            })?;
+        }
+        Ok(())
     }
 }
 
@@ -189,25 +248,37 @@ pub fn for_running_work(body: &str) -> Option<String> {
 
 /// The deploy's note: what it is, what running work should do, whether
 /// `delegate` changed, who did not answer, and which jobs run older tools.
+/// `superseded` is the deploy that replaced this one before the note was due.
 fn note(
     store: &Store,
+    pr_text: &PrText,
     wanted: &ToolsWanted,
     round: &Round,
     waiting: &[String],
+    superseded: Option<i64>,
 ) -> Result<String, StoreError> {
     let short = &wanted.sha[..wanted.sha.len().min(12)];
-    let (title, running) = match wanted.ticket {
-        Some(ticket) => {
-            let ticket = store.ticket(ticket)?;
-            (ticket.title, for_running_work(&ticket.body))
-        }
-        None => (format!("deployed by {}", wanted.by), None),
+    // The merged pull request's own title and body; when it cannot be read,
+    // the title of the ticket that made it, and no claim about its section.
+    let pr = pr_text(&wanted.repo, wanted.pr, &wanted.sha);
+    let title = match (&pr, wanted.ticket) {
+        (Some((title, _)), _) => title.clone(),
+        (None, Some(ticket)) => store.ticket(ticket)?.title,
+        (None, None) => format!("deployed by {}", wanted.by),
     };
-    let pr = wanted.pr.map(|pr| format!(" (#{pr})")).unwrap_or_default();
-    let mut lines = vec![format!("Tools deploy {} at {short}: {title}{pr}", wanted.n)];
-    lines.push(match running {
-        Some(text) => format!("For running work:\n{text}"),
-        None => "For running work: no `## For running work` section.".to_string(),
+    let number = wanted.pr.map(|pr| format!(" (#{pr})")).unwrap_or_default();
+    let mut lines = vec![format!(
+        "Tools deploy {} at {short}: {title}{number}",
+        wanted.n
+    )];
+    lines.push(match &pr {
+        Some((_, body)) => match for_running_work(body) {
+            Some(text) => format!("For running work:\n{text}"),
+            None => "For running work: no `## For running work` section.".to_string(),
+        },
+        None => "For running work: the pull request could not be read, so its \
+                 `## For running work` section is not quoted here."
+            .to_string(),
     });
     let suffix = |version: &str| version.rsplit('-').next().unwrap_or("").to_string();
     let new: BTreeSet<String> = round
@@ -227,18 +298,28 @@ fn note(
         _ if new == old => "delegate: unchanged.".to_string(),
         _ => "delegate: changed.".to_string(),
     });
-    lines.push(match waiting {
-        [] => "Every host answered.".to_string(),
-        hosts => format!(
+    lines.push(match (waiting, superseded) {
+        ([], _) => "Every host answered.".to_string(),
+        (hosts, None) => format!(
             "Not answered after {} min: {}",
             NOTE_AFTER.as_secs() / 60,
             hosts.join(", ")
         ),
+        (hosts, Some(by)) => format!(
+            "Not answered before deploy {by} replaced it: {}",
+            hosts.join(", ")
+        ),
     });
+    // A job is on an older version when its version is not the one its host
+    // installed for this deploy; on a host that has not answered, when it
+    // was not made from this commit.
     let older: Vec<_> = store
         .unfinished_pinned_jobs()?
         .into_iter()
-        .filter(|job| !job.version.starts_with(short))
+        .filter(|job| match round.answered.get(&job.host) {
+            Some(Ok(version)) => &job.version != version,
+            _ => !job.version.starts_with(short),
+        })
         .collect();
     if older.is_empty() {
         lines.push("No running job is on an older version.".to_string());
@@ -424,6 +505,7 @@ fn output(value: serde_json::Value, text: String) -> crate::cli::Output {
 mod tests {
     use std::io::{BufRead, BufReader};
     use std::net::{TcpListener, TcpStream};
+    use std::sync::Mutex;
 
     use super::*;
     use crate::ports::job_runner::remote::Connection;
@@ -473,8 +555,7 @@ mod tests {
             .with_tools_repo(Some("example/widgets".to_string()));
         let ticket = store
             .new_ticket(&NewTicket {
-                body: "## Problem\nx\n\n## For running work\nRestart your lane.\n\n## Done when\ny"
-                    .to_string(),
+                body: "## Problem\nx\n\n## Done when\ny".to_string(),
                 ..testing::new_ticket("tools: faster delegate", &[])
             })
             .unwrap();
@@ -486,6 +567,19 @@ mod tests {
             )
             .unwrap();
         store
+    }
+
+    /// What GitHub says of the merged PR: its title, and a body with the
+    /// section the ticket's own text lacks.
+    fn github() -> PrText {
+        Box::new(|repo, pr, sha| {
+            assert_eq!(repo, "example/widgets");
+            assert_eq!((pr, sha), (Some(7), SHA));
+            Some((
+                "PR: faster delegate".to_string(),
+                "Why.\n\n## For running work\nRestart your lane.\n\n## Notes\nz".to_string(),
+            ))
+        })
     }
 
     fn host(config: &Config) -> String {
@@ -550,7 +644,7 @@ mod tests {
         let workers = Arc::new(Workers::default());
         let (connection, mut worker) = connect(&workers, &host(&config));
         connection.set_tools(true, None);
-        let mut deployer = Deployer::new(config.clone(), workers);
+        let mut deployer = Deployer::new(config.clone(), workers).with_pr_text(github());
         let start = Instant::now();
         deployer.pass(&store, start).unwrap();
         assert!(matches!(read(&mut worker), Message::Tools { .. }));
@@ -573,7 +667,8 @@ mod tests {
             (PostKind::Note, "switchyard")
         );
         let body = &note.body;
-        assert!(body.contains("tools: faster delegate (#7)"), "{body}");
+        assert!(body.contains("PR: faster delegate (#7)"), "{body}");
+        assert!(!body.contains("tools: faster delegate"), "{body}");
         assert!(body.contains("Restart your lane."), "{body}");
         assert!(
             body.contains(&format!("job {} on ticket {}", job.id.0, ticket.id.0)),
@@ -589,6 +684,128 @@ mod tests {
         // Posted once.
         deployer.pass(&store, start + NOTE_AFTER).unwrap();
         assert_eq!(store.posts_since(since).unwrap().len(), 1);
+    }
+
+    /// A deploy of a commit already deployed, with a new `delegate`, makes a
+    /// version with the same commit and another hash: the jobs still on the
+    /// old one are on an older version.
+    #[test]
+    fn a_job_on_the_old_delegate_of_the_same_commit_is_on_an_older_version() {
+        let (config, store) = (config(), merged());
+        let ticket = store.new_ticket(&testing::new_ticket("lane", &[])).unwrap();
+        let run = store.start_run(ticket.id, &host(&config)).unwrap();
+        let job = store
+            .new_job(run, ticket.id, crate::ports::job_runner::JobKind::Build)
+            .unwrap();
+        let old = format!("{}-11111111", &SHA[..12]);
+        store.set_job_tools(job.id, &old, &[]).unwrap();
+        let workers = Arc::new(Workers::default());
+        let (connection, mut worker) = connect(&workers, &host(&config));
+        connection.set_tools(true, None);
+        let mut deployer = Deployer::new(config.clone(), workers).with_pr_text(github());
+        let start = Instant::now();
+        deployer.pass(&store, start).unwrap();
+        assert!(matches!(read(&mut worker), Message::Tools { .. }));
+        connection.receive(Message::ToolsOk {
+            n: 1,
+            version: format!("{}-22222222", &SHA[..12]),
+        });
+        deployer.pass(&store, start + NOTE_AFTER).unwrap();
+        let body = &store.posts_since(Timestamp(0)).unwrap()[0].body;
+        assert!(
+            body.contains(&format!("job {} on ticket", job.id.0)),
+            "{body}"
+        );
+        assert!(body.contains(&old), "{body}");
+        assert!(
+            !body.contains("No running job is on an older version"),
+            "{body}"
+        );
+    }
+
+    /// A deploy asked for while the one before it waits for answers is
+    /// settled, with its record and its note, when the newer one takes over.
+    #[test]
+    fn a_deploy_replaced_before_it_finished_still_gets_its_record_and_note() {
+        let (config, store) = (config(), merged());
+        let workers = Arc::new(Workers::default());
+        let mut deployer = Deployer::new(config.clone(), workers.clone()).with_pr_text(github());
+        let start = Instant::now();
+        deployer.pass(&store, start).unwrap();
+        assert!(!store.tools_noted(1).unwrap());
+        let second = "b".repeat(40);
+        let n = store
+            .want_tools("example/widgets", &second, None, None, "surveyor")
+            .unwrap();
+        assert_eq!(n, 2);
+        deployer.pass(&store, start).unwrap();
+        assert!(store.tools_noted(1).unwrap(), "deploy 1 has its record");
+        assert!(!store.tools_noted(2).unwrap());
+        let posts = store.posts_since(Timestamp(0)).unwrap();
+        assert_eq!(posts.len(), 1, "{posts:?}");
+        assert!(
+            posts[0].body.contains("Tools deploy 1 at"),
+            "{}",
+            posts[0].body
+        );
+        assert!(
+            posts[0].body.contains("deploy 2 replaced it"),
+            "{}",
+            posts[0].body
+        );
+        // A `yardd` that started after the replacement settles it too.
+        let store = merged();
+        store
+            .want_tools("example/widgets", &second, None, None, "surveyor")
+            .unwrap();
+        Deployer::new(config, workers).pass(&store, start).unwrap();
+        assert!(store.tools_noted(1).unwrap());
+    }
+
+    /// A deploy by hand has no ticket: its note quotes the merged PR GitHub
+    /// lists for the commit, or says it could not read one.
+    #[test]
+    fn a_deploy_by_hand_quotes_the_pr_github_lists_for_its_commit() {
+        let (config, store) = (config(), testing::store().0);
+        store
+            .want_tools("example/widgets", SHA, None, None, "surveyor")
+            .unwrap();
+        let asked = std::sync::Arc::new(Mutex::new(Vec::new()));
+        let seen = asked.clone();
+        let reads: PrText = Box::new(move |repo, pr, sha| {
+            seen.lock()
+                .unwrap()
+                .push((repo.to_string(), pr, sha.to_string()));
+            Some((
+                "Faster delegate".to_string(),
+                "## For running work\nRe-run your gate.".to_string(),
+            ))
+        });
+        let workers = Arc::new(Workers::default());
+        let mut deployer = Deployer::new(config.clone(), workers.clone()).with_pr_text(reads);
+        let start = Instant::now();
+        deployer.pass(&store, start).unwrap();
+        deployer.pass(&store, start + NOTE_AFTER).unwrap();
+        let body = &store.posts_since(Timestamp(0)).unwrap()[0].body;
+        assert!(body.contains("Faster delegate"), "{body}");
+        assert!(body.contains("Re-run your gate."), "{body}");
+        assert!(!body.contains("deployed by"), "{body}");
+        assert_eq!(
+            *asked.lock().unwrap(),
+            [("example/widgets".to_string(), None, SHA.to_string())]
+        );
+        // With no PR to read, it says so rather than that there is no section.
+        let store = testing::store().0;
+        store
+            .want_tools("example/widgets", SHA, None, None, "surveyor")
+            .unwrap();
+        let mut deployer = Deployer::new(config, workers);
+        deployer.pass(&store, start).unwrap();
+        deployer.pass(&store, start + NOTE_AFTER).unwrap();
+        let body = &store.posts_since(Timestamp(0)).unwrap()[0].body;
+        assert!(body.contains("deployed by surveyor"), "{body}");
+        assert!(body.contains("could not be read"), "{body}");
+        assert!(!body.contains("no `## For running work` section"), "{body}");
     }
 
     #[test]

@@ -1126,7 +1126,21 @@ pub fn main() -> Result<(), ServiceError> {
     let workers = shared.workers.clone();
     if config.tools.is_some() {
         workers.set_pinning(true);
-        let deployer = tools::Deployer::new(config.clone(), workers.clone());
+        let (read_config, read_yard, read_tokens) =
+            (config.clone(), yard.clone(), shared.tokens.clone());
+        let deployer = tools::Deployer::new(config.clone(), workers.clone()).with_pr_text(
+            Box::new(move |repo, pr, sha| {
+                let live = live_ports(&read_config, &read_yard, Some(repo), &read_tokens).ok()?;
+                let text = crate::ports::github::GitHub::merged_pr(
+                    &live.github,
+                    repo,
+                    &crate::types::CommitSha(sha.to_string()),
+                    pr.map(crate::types::PrNumber),
+                )
+                .ok()??;
+                Some((text.title, text.body))
+            }),
+        );
         std::thread::spawn(move || deployer.run());
     }
     let lanes: Arc<dyn Lanes> = Arc::new(LiveLanes {

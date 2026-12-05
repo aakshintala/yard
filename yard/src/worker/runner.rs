@@ -243,6 +243,12 @@ impl Runner {
                 token,
             } => (id, self.launch(peer, &key, &order, token, arrived)),
             Message::Find { id, key } => (id, self.find(&key)),
+            Message::ToolsOf { id, key } => (
+                id,
+                serde_json::to_value(self.job_tools(&key))
+                    .map(Answer::Value)
+                    .map_err(|e| failed(e.to_string())),
+            ),
             Message::Result { id, key } => (id, self.result(&key)),
             Message::Tokens { id, key } => (id, self.tokens(&key)),
             Message::Fetch {
@@ -436,9 +442,7 @@ impl Runner {
                 None => config,
             };
             let mut order = order.clone();
-            if !self.config.state.join(key).exists() {
-                order.tools = self.pick_tools(key, order.resume.as_deref())?;
-            }
+            order.tools = self.pick_tools(key, &order)?;
             LiveJobRunner::new(config)
                 .with_tokens(self.tokens.clone())
                 .launch(key, &order)
@@ -447,25 +451,33 @@ impl Runner {
         Ok(Answer::Started(started.0))
     }
 
-    /// The tools a new job under `key` runs with: a resume's, the version of
-    /// the job it resumes; any other's, the version `current` names. None
-    /// on a host that keeps no tools, or that has none installed yet, or
-    /// for the resume of an unpinned job. A resume whose version is gone
-    /// fails with [`TOOLS_GONE`].
-    fn pick_tools(&self, key: &str, resume: Option<&str>) -> Result<Option<OrderTools>, PortError> {
-        let Some(root) = &self.config.tools else {
+    /// The tools a job under `key` runs with, whose version must be on the
+    /// host: a job dir that exists keeps the version its link names; a new
+    /// resume takes the version of the job it resumes; any other new job the
+    /// version `current` names. None when `yardd` has no `[tools]` (the
+    /// order's `pin_tools`), when the host keeps no tools or holds no version
+    /// yet, or for the resume of an unpinned job. A version that is not on
+    /// the host fails with [`TOOLS_GONE`], so the worker installs it again or
+    /// the job fails naming it.
+    fn pick_tools(&self, key: &str, order: &Order) -> Result<Option<OrderTools>, PortError> {
+        let dir = self.config.state.join(key);
+        let Some(root) = self.config.tools.as_ref().filter(|_| order.pin_tools) else {
             return Ok(None);
         };
         let tools = Tools::new(root);
-        let version = match resume {
-            Some(from) => match link_version(&self.config.state.join(from)) {
-                Some(version) if !tools.has(&version) => {
-                    return Err(failed(format!("launch {key}: {TOOLS_GONE}{version}")));
-                }
-                version => version,
-            },
-            None => tools.current().map(|at| at.version),
+        let version = if dir.exists() {
+            link_version(&dir)
+        } else {
+            match order.resume.as_deref() {
+                Some(from) => link_version(&self.config.state.join(from)),
+                None => tools.current().map(|at| at.version),
+            }
         };
+        if let Some(version) = &version
+            && !tools.has(version)
+        {
+            return Err(failed(format!("launch {key}: {TOOLS_GONE}{version}")));
+        }
         Ok(version.map(|version| OrderTools {
             dir: tools.dir(&version),
             skills: self
@@ -501,7 +513,8 @@ impl Runner {
                 "tools tree: {repo}@{sha} is not a repo and commit"
             )));
         }
-        let tree = tools::tree(&self.config.clones.join(repo), sha).map_err(failed)?;
+        let tree = tools::tree_of(&self.config.host_git(), &self.config.clones, repo, sha)
+            .map_err(failed)?;
         serde_json::to_value(tree)
             .map(Answer::Value)
             .map_err(|e| failed(e.to_string()))

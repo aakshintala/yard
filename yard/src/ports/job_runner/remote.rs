@@ -538,7 +538,8 @@ impl JobRunner for RemoteJobRunner {
         if let Some(handle) = self.find(key)? {
             return Ok(handle);
         }
-        let order = self.policy.prepare(spec)?;
+        let mut order = self.policy.prepare(spec)?;
+        order.pin_tools = self.workers.pinning();
         let key = key.to_string();
         let token = (self.lane_token)(spec.ticket)?;
         self.started(connection.call(|id| Message::Launch {
@@ -549,13 +550,28 @@ impl JobRunner for RemoteJobRunner {
         })?)
     }
 
+    /// The tools a started job runs with: what its `started` said, or, for a
+    /// job found after `yardd` stopped before it recorded them, what the
+    /// worker reads from the job's link.
+    fn tools(&self, job: &JobHandle) -> Option<JobTools> {
+        if let Some(tools) = self.workers.lock_job_tools().remove(&job.0) {
+            return Some(tools);
+        }
+        let key = job.0.clone();
+        match self
+            .connection()
+            .ok()?
+            .call(|id| Message::ToolsOf { id, key })
+            .ok()?
+        {
+            Message::Reply { ok, .. } => serde_json::from_value(ok).ok().flatten(),
+            _ => None,
+        }
+    }
+
     /// A model job's session lives on its worker, which says at launch
     /// whether it can be resumed: a resume it cannot start is an error, and
     /// the caller starts the job fresh.
-    fn tools(&self, job: &JobHandle) -> Option<JobTools> {
-        self.workers.lock_job_tools().remove(&job.0)
-    }
-
     fn can_resume(&self, job: &JobHandle) -> bool {
         key_kind(&job.0).is_some_and(|kind| kind != JobKind::Check)
     }
@@ -572,6 +588,7 @@ impl JobRunner for RemoteJobRunner {
             return Ok(handle);
         }
         let mut order = self.policy.prepare(spec)?;
+        order.pin_tools = self.workers.pinning();
         order.prompt = Some(prompt.to_string());
         order.resume = Some(from.0.clone());
         let key = key.to_string();

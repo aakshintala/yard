@@ -391,6 +391,14 @@ pub enum Message {
         id: u64,
         key: String,
     },
+    /// yardd: the tools the job under `key` runs with, as its link names
+    /// them. The reply carries a [`JobTools`], or null for an unpinned job
+    /// or none. What `yardd` asks for a job it finds but never recorded the
+    /// version of, since it stopped between the start and the record.
+    ToolsOf {
+        id: u64,
+        key: String,
+    },
     /// yardd: the result of the job under `key`; null while it runs.
     Result {
         id: u64,
@@ -532,6 +540,7 @@ impl Message {
             | Message::Started { id, .. }
             | Message::Find { id, .. }
             | Message::Result { id, .. }
+            | Message::ToolsOf { id, .. }
             | Message::Tokens { id, .. }
             | Message::Fetch { id, .. }
             | Message::Cancel { id, .. }
@@ -553,6 +562,7 @@ impl Message {
             | Message::Started { id, .. }
             | Message::Find { id, .. }
             | Message::Result { id, .. }
+            | Message::ToolsOf { id, .. }
             | Message::Tokens { id, .. }
             | Message::Fetch { id, .. }
             | Message::Cancel { id, .. }
@@ -715,6 +725,7 @@ mod tests {
                 dir: PathBuf::from("/tools/abc-def"),
                 skills: vec!["SKILLS".to_string()],
             }),
+            pin_tools: true,
         };
         let key = "t-1-check-1-1".to_string();
         let token = Some("yard_lane_x".to_string());

@@ -3634,6 +3634,20 @@ impl Conductor<'_> {
         Ok(started)
     }
 
+    /// Record the tools version `job` runs with, unless it is recorded or
+    /// the job is unpinned. A job found again after `yardd` stopped between
+    /// its start and this record has its version read from its host.
+    fn record_tools(&self, job: JobId, handle: &JobHandle) -> Result<(), StoreError> {
+        if self.store.job_tools(job)?.is_some() {
+            return Ok(());
+        }
+        if let Some(tools) = self.jobs.tools(handle) {
+            self.store
+                .set_job_tools(job, &tools.version, &tools.unpinned)?;
+        }
+        Ok(())
+    }
+
     fn run_job(
         &self,
         step: Step,
@@ -3672,7 +3686,11 @@ impl Conductor<'_> {
                 }
             };
             if let Some(handle) = job.handle.clone() {
-                break (job, JobHandle(handle));
+                // A pass that died after the handle was recorded and before
+                // the tools were: its job still runs with some.
+                let handle = JobHandle(handle);
+                self.record_tools(job.id, &handle)?;
+                break (job, handle);
             }
             let started = match left_behind {
                 true => self.jobs.find(&job.key)?,
@@ -3697,10 +3715,7 @@ impl Conductor<'_> {
                 }
             };
             self.store.set_job_handle(job.id, &handle.0)?;
-            if let Some(tools) = self.jobs.tools(&handle) {
-                self.store
-                    .set_job_tools(job.id, &tools.version, &tools.unpinned)?;
-            }
+            self.record_tools(job.id, &handle)?;
             break (job, handle);
         };
         let job = job.id;

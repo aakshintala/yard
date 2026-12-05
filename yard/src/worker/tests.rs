@@ -261,6 +261,7 @@ fn check_order(lane: &Path) -> Order {
         start_within_secs: Some(60),
         token: None,
         tools: None,
+        pin_tools: false,
     }
 }
 
@@ -4840,12 +4841,26 @@ fn deploy(yardd: &mut FakeYardd, sha: &str, n: u64) -> Message {
 /// `<name>.after`.
 fn pinned_check(lane: &Path, name: &str) -> Order {
     let mut order = check_order(lane);
+    order.pin_tools = true;
     order.check.as_mut().unwrap().check = format!(
         "{{ hello; cat \"$YARD_TOOLS/skills/s.md\"; }} > {name}.before; \
          while [ ! -f {name}.go ]; do sleep 0.05; done; \
          {{ hello; cat \"$YARD_TOOLS/skills/s.md\"; }} > {name}.after"
     );
     order
+}
+
+/// Read until the worker has said each of `keys` finished: the job's files
+/// are written whole by then, which a file's being there is not.
+fn finished(yardd: &mut FakeYardd, keys: &[&str]) {
+    let mut left: std::collections::BTreeSet<&str> = keys.iter().copied().collect();
+    while !left.is_empty() {
+        let key = yardd.until("a job to finish", |line| match line {
+            Message::Finished { key, .. } => Some(key),
+            _ => None,
+        });
+        left.remove(key.as_str());
+    }
 }
 
 fn launched(yardd: &mut FakeYardd, id: u64, key: &str, order: Order) -> Message {
@@ -4889,12 +4904,7 @@ fn a_job_keeps_the_tools_it_started_with_across_a_deploy() {
     assert_eq!(version_of(&after), v2);
     fs::write(lane.join("a.go"), "").unwrap();
     fs::write(lane.join("b.go"), "").unwrap();
-    wait_until("both jobs to finish", || {
-        lane.join("a.after").exists() && lane.join("b.after").exists()
-    });
-    wait_until("both outputs", || {
-        !fs::read_to_string(lane.join("b.after")).unwrap().is_empty()
-    });
+    finished(&mut yardd, &["t-1-check-1000-1", "t-1-check-1000-2"]);
     let read = |name: &str| fs::read_to_string(lane.join(name)).unwrap();
     assert_eq!(
         read("a.after"),
@@ -4930,9 +4940,7 @@ fn retool_moves_a_running_job_to_the_current_version() {
         other => panic!("{other:?}"),
     }
     fs::write(lane.join("a.go"), "").unwrap();
-    wait_until("the job to finish", || {
-        fs::read_to_string(lane.join("a.after")).is_ok_and(|text| !text.is_empty())
-    });
+    finished(&mut yardd, &[key]);
     assert_eq!(
         fs::read_to_string(lane.join("a.after")).unwrap(),
         "two\nskill two"
@@ -4962,6 +4970,7 @@ fn a_resume_whose_version_is_gone_gets_it_again_or_fails_naming_it() {
     fs::create_dir_all(&from_dir).unwrap();
     std::os::unix::fs::symlink(tools.dir(&v1), from_dir.join("tools")).unwrap();
     let resume = |worktree: &Path| Order {
+        pin_tools: true,
         kind: JobKind::Build,
         model: Some("m".to_string()),
         prompt: Some("go on".to_string()),
@@ -5050,7 +5059,408 @@ fn a_tools_dir_the_runner_can_write_fails_a_split_workers_start() {
     worker.pretend_split.store(true, Ordering::SeqCst);
     let worker = Arc::new(worker);
     match worker.run() {
-        Err(WorkerError::ToolsWritable(path)) => assert_eq!(path, tools),
+        Err(WorkerError::ToolsWritable(path)) => {
+            assert_eq!(path, fs::canonicalize(&tools).unwrap());
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+/// A worker with a tools repo as `o/tools` whose origin has a commit its
+/// clone has not fetched: the deploy takes it, through the host's own git
+/// (which writes the config every yard git command runs with), not a bare
+/// `git fetch`.
+#[test]
+fn a_commit_the_clone_lacks_is_fetched_through_the_hosts_authenticated_git() {
+    let dir = temp_dir("tools-fetch");
+    let shas = tools_repo(&dir, &[("one", "skill one")]);
+    let clone = dir.join("worker/clones/o/tools");
+    let origin = dir.join("origin.git");
+    git(
+        &dir,
+        &[
+            "clone",
+            "--quiet",
+            "--bare",
+            clone.to_str().unwrap(),
+            origin.to_str().unwrap(),
+        ],
+    );
+    git(
+        &clone,
+        &["remote", "add", "origin", origin.to_str().unwrap()],
+    );
+    // A merge to the tools repo after the worker's last fetch.
+    let other = dir.join("other");
+    git(
+        &dir,
+        &[
+            "clone",
+            "--quiet",
+            origin.to_str().unwrap(),
+            other.to_str().unwrap(),
+        ],
+    );
+    fs::write(other.join("bin/hello"), "#!/bin/sh\necho two\n").unwrap();
+    for (key, value) in [("user.name", "t"), ("user.email", "t@example.invalid")] {
+        git(&other, &["config", key, value]);
+    }
+    git(&other, &["commit", "--quiet", "-am", "two"]);
+    git(&other, &["push", "--quiet", "origin", "HEAD:main"]);
+    let new = String::from_utf8(
+        std::process::Command::new("git")
+            .arg("-C")
+            .arg(&other)
+            .args(["rev-parse", "HEAD"])
+            .output()
+            .unwrap()
+            .stdout,
+    )
+    .unwrap()
+    .trim()
+    .to_string();
+    assert_ne!(new, shas[0]);
+    let (worker, _listener, mut yardd, _thread) = connected_pinned(&dir);
+    let config = worker
+        .config
+        .clones
+        .join(crate::ports::git::live::GLOBAL_CONFIG);
+    assert!(!config.exists());
+
+    match deploy(&mut yardd, &new, 1) {
+        Message::ToolsOk { .. } => {}
+        other => panic!("{other:?}"),
+    }
+    assert!(
+        config.exists(),
+        "the fetch did not run through the host's git"
+    );
+    yardd.drop_connection();
+}
+
+/// With no `[tools]` in yard.toml (the order's `pin_tools` is false) a job
+/// starts unpinned, however the host's worker.toml keeps tools.
+#[test]
+fn a_job_of_a_yardd_with_no_tools_starts_unpinned_whatever_the_host_keeps() {
+    let dir = temp_dir("tools-unpinned");
+    let shas = tools_repo(&dir, &[("one", "skill one")]);
+    let lane = dir.join("lane");
+    fs::create_dir_all(&lane).unwrap();
+    let (worker, _listener, mut yardd, _thread) = connected_pinned(&dir);
+    version_of(&deploy(&mut yardd, &shas[0], 1));
+
+    let mut order = pinned_check(&lane, "a");
+    order.pin_tools = false;
+    match launched(&mut yardd, 1, "t-1-check-1000-1", order) {
+        Message::Started { tools, .. } => assert_eq!(tools, None),
+        other => panic!("{other:?}"),
+    }
+    assert!(
+        fs::symlink_metadata(worker.config.state.join("t-1-check-1000-1/tools")).is_err(),
+        "an unpinned job has no tools link"
+    );
+    let on = launched(&mut yardd, 2, "t-1-check-1000-2", pinned_check(&lane, "b"));
+    assert!(
+        matches!(on, Message::Started { tools: Some(_), .. }),
+        "{on:?}"
+    );
+    fs::write(lane.join("a.go"), "").unwrap();
+    fs::write(lane.join("b.go"), "").unwrap();
+    finished(&mut yardd, &["t-1-check-1000-1", "t-1-check-1000-2"]);
+    yardd.drop_connection();
+}
+
+/// A new job whose `current` version directory has gone gets it installed
+/// again, or fails naming the version; it never starts on a dangling link.
+#[test]
+fn a_new_job_whose_current_version_is_gone_gets_it_again_or_fails_naming_it() {
+    let dir = temp_dir("tools-current-gone");
+    let shas = tools_repo(&dir, &[("one", "skill one")]);
+    let lane = dir.join("lane");
+    fs::create_dir_all(&lane).unwrap();
+    let (worker, _listener, mut yardd, _thread) = connected_pinned(&dir);
+    let v1 = version_of(&deploy(&mut yardd, &shas[0], 1));
+    let tools = tools::Tools::new(worker.config.tools.as_ref().unwrap());
+
+    fs::remove_dir_all(tools.dir(&v1)).unwrap();
+    let again = launched(&mut yardd, 1, "t-1-check-1000-1", pinned_check(&lane, "a"));
+    assert_eq!(version_of(&again), v1);
+    assert!(tools.has(&v1), "the version was not installed again");
+    fs::write(lane.join("a.go"), "").unwrap();
+    finished(&mut yardd, &["t-1-check-1000-1"]);
+
+    fs::remove_dir_all(tools.dir(&v1)).unwrap();
+    fs::write(dir.join("bin/delegate"), "#!/bin/sh\n# newer\n").unwrap();
+    match launched(&mut yardd, 2, "t-1-check-1000-2", pinned_check(&lane, "b")) {
+        Message::Error { error, .. } => {
+            assert!(error.message.contains(&v1), "{error:?}");
+            assert!(error.message.contains(TOOLS_GONE_AGAIN), "{error:?}");
+        }
+        other => panic!("{other:?}"),
+    }
+    assert!(
+        !worker.config.state.join("t-1-check-1000-2").exists(),
+        "no job dir with a dangling link"
+    );
+    yardd.drop_connection();
+}
+
+/// A job dir that exists (a launch made again) and a job that runs both
+/// name a version: when it is gone it is installed again.
+#[test]
+fn a_version_a_job_dir_names_is_installed_again_when_it_is_gone() {
+    let dir = temp_dir("tools-dir-gone");
+    let shas = tools_repo(&dir, &[("one", "s"), ("two", "s"), ("three", "s")]);
+    let lane = dir.join("lane");
+    fs::create_dir_all(&lane).unwrap();
+    let (worker, _listener, mut yardd, _thread) = connected_pinned(&dir);
+    let v1 = version_of(&deploy(&mut yardd, &shas[0], 1));
+    let tools = tools::Tools::new(worker.config.tools.as_ref().unwrap());
+    let key = "t-1-check-1000-1";
+    launched(&mut yardd, 1, key, pinned_check(&lane, "a"));
+    wait_until("the job to start", || lane.join("a.before").exists());
+    // `current` has moved on, so it cannot stand in for the job's version.
+    let v2 = version_of(&deploy(&mut yardd, &shas[1], 2));
+    assert_ne!(v1, v2);
+
+    // The launch comes again, as after a reconnect, with the version gone.
+    fs::remove_dir_all(tools.dir(&v1)).unwrap();
+    let again = launched(&mut yardd, 2, key, pinned_check(&lane, "a"));
+    assert!(matches!(again, Message::Started { .. }), "{again:?}");
+    assert!(
+        tools.has(&v1),
+        "a job dir's version was not installed again"
+    );
+
+    // A deploy's GC does the same for a running job.
+    fs::remove_dir_all(tools.dir(&v1)).unwrap();
+    version_of(&deploy(&mut yardd, &shas[2], 3));
+    assert!(
+        tools.has(&v1),
+        "a running job's version was not installed again"
+    );
+    fs::write(lane.join("a.go"), "").unwrap();
+    finished(&mut yardd, &[key]);
+    yardd.drop_connection();
+}
+
+/// When the last job on an old version ends, with no deploy after it, the
+/// version goes.
+#[test]
+fn a_version_goes_when_the_last_job_on_it_ends() {
+    let dir = temp_dir("tools-gc-at-end");
+    let shas = tools_repo(
+        &dir,
+        &[("1", "s"), ("2", "s"), ("3", "s"), ("4", "s"), ("5", "s")],
+    );
+    let lane = dir.join("lane");
+    fs::create_dir_all(&lane).unwrap();
+    let (worker, _listener, mut yardd, _thread) = connected_pinned(&dir);
+    let tools = tools::Tools::new(worker.config.tools.as_ref().unwrap());
+    let v1 = version_of(&deploy(&mut yardd, &shas[0], 1));
+    let key = "t-1-check-1000-1";
+    launched(&mut yardd, 1, key, pinned_check(&lane, "a"));
+    wait_until("the job to start", || lane.join("a.before").exists());
+    for (n, sha) in shas.iter().enumerate().skip(1) {
+        version_of(&deploy(&mut yardd, sha, n as u64 + 1));
+    }
+    assert!(tools.has(&v1), "a version a job runs is kept");
+
+    fs::write(lane.join("a.go"), "").unwrap();
+    finished(&mut yardd, &[key]);
+    wait_until("the version to go with its last job", || !tools.has(&v1));
+    assert_eq!(tools.versions().len(), 3);
+    yardd.drop_connection();
+}
+
+/// A launch picking a version holds the gate the GC takes exclusively from
+/// its list of jobs to its removals, so a version found unused is not taken
+/// by a job started meanwhile.
+#[test]
+fn a_launch_in_flight_holds_the_gate_the_gc_needs() {
+    let dir = temp_dir("tools-gate");
+    let shas = tools_repo(&dir, &[("one", "s")]);
+    let lane = dir.join("lane");
+    fs::create_dir_all(&lane).unwrap();
+    let (worker, _listener, mut yardd, _thread) = connected_pinned(&dir);
+    version_of(&deploy(&mut yardd, &shas[0], 1));
+    // The ticket's lock is held, so the launch waits in the runner.
+    let held = ticket_lock(&worker.config.state, "t-1").unwrap();
+    held.lock().unwrap();
+    yardd.send(&Message::Launch {
+        id: 1,
+        key: "t-1-check-1000-1".to_string(),
+        order: pinned_check(&lane, "a"),
+        token: None,
+    });
+    wait_until("the launch to hold the gate", || {
+        worker.tools_gate.try_write().is_err()
+    });
+    held.unlock().unwrap();
+    yardd.until("the launch's reply", |line| match line {
+        Message::Started { id: 1, .. } | Message::Error { id: 1, .. } => Some(()),
+        _ => None,
+    });
+    assert!(worker.tools_gate.try_write().is_ok(), "the gate is let go");
+    fs::write(lane.join("a.go"), "").unwrap();
+    finished(&mut yardd, &["t-1-check-1000-1"]);
+    yardd.drop_connection();
+}
+
+/// The tools a job runs with are what its link names, which `yardd` asks
+/// for when it found a job it never recorded them of.
+#[test]
+fn tools_of_names_the_version_a_job_runs_with() {
+    let dir = temp_dir("tools-of");
+    let shas = tools_repo(&dir, &[("one", "s")]);
+    let lane = dir.join("lane");
+    fs::create_dir_all(&lane).unwrap();
+    let (_worker, _listener, mut yardd, _thread) = connected_pinned(&dir);
+    let v1 = version_of(&deploy(&mut yardd, &shas[0], 1));
+    launched(&mut yardd, 1, "t-1-check-1000-1", pinned_check(&lane, "a"));
+    let mut plain = pinned_check(&lane, "b");
+    plain.pin_tools = false;
+    launched(&mut yardd, 2, "t-1-check-1000-2", plain);
+    let ask = |yardd: &mut FakeYardd, id: u64, key: &str| {
+        let call = Message::ToolsOf {
+            id,
+            key: key.to_string(),
+        };
+        match yardd.call(call, id) {
+            Message::Reply { ok, .. } => ok,
+            other => panic!("{other:?}"),
+        }
+    };
+    assert_eq!(
+        ask(&mut yardd, 3, "t-1-check-1000-1"),
+        serde_json::json!({"version": v1})
+    );
+    assert_eq!(
+        ask(&mut yardd, 4, "t-1-check-1000-2"),
+        serde_json::Value::Null
+    );
+    fs::write(lane.join("a.go"), "").unwrap();
+    fs::write(lane.join("b.go"), "").unwrap();
+    finished(&mut yardd, &["t-1-check-1000-1", "t-1-check-1000-2"]);
+    yardd.drop_connection();
+}
+
+/// A launch tells the worker whether `yardd` has `[tools]`, and a job found
+/// again has its tools version asked of the worker that holds it.
+#[test]
+fn a_launch_says_whether_yardd_has_tools_and_tools_of_asks_the_worker() {
+    use crate::ports::job_runner::JobSpec;
+    use crate::ports::job_runner::remote::Connection;
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    let (server, _) = listener.accept().unwrap();
+    let connection = Arc::new(Connection::new("lane-host", client.try_clone().unwrap()));
+    let receiving = connection.clone();
+    std::thread::spawn(move || {
+        let mut reader = BufReader::new(client);
+        while let Ok(Some(message)) = read(&mut reader) {
+            receiving.receive(message);
+        }
+    });
+    connection.receive(Message::Capacity {
+        lanes: None,
+        builds: None,
+        repos: Vec::new(),
+    });
+    let (pinned, orders) = mpsc::channel();
+    let mut replies = server.try_clone().unwrap();
+    std::thread::spawn(move || {
+        let mut reader = BufReader::new(server);
+        while let Ok(Some(message)) = read(&mut reader) {
+            let reply = match message {
+                Message::Find { id, .. } => Message::Reply {
+                    id,
+                    ok: serde_json::Value::Null,
+                },
+                Message::Launch { id, key, order, .. } => {
+                    pinned.send(order.pin_tools).unwrap();
+                    Message::Started {
+                        id,
+                        handle: key.clone(),
+                        key,
+                        tools: None,
+                    }
+                }
+                Message::ToolsOf { id, .. } => Message::Reply {
+                    id,
+                    ok: serde_json::json!({"version": "0123456789ab-89abcdef", "unpinned": ["h"]}),
+                },
+                other => panic!("{other:?}"),
+            };
+            replies.write_all(reply.line().as_bytes()).unwrap();
+        }
+    });
+    let workers = Arc::new(Workers::default());
+    assert!(workers.insert(connection));
+    let dir = temp_dir("remote-pin");
+    let runner = RemoteJobRunner {
+        workers: workers.clone(),
+        host: "lane-host".to_string(),
+        lane_token: crate::ports::job_runner::remote::no_lane_token(),
+        policy: LiveJobRunner::new(worker_config(&dir, "127.0.0.1:1", RIGHT).live()),
+    };
+    let spec = JobSpec {
+        token: None,
+        ticket: TicketId(1),
+        ticket_kind: crate::store::TicketKind::Task,
+        kind: JobKind::Check,
+        worktree: dir.to_path_buf(),
+        brief: String::new(),
+        revision: 1,
+        findings: Vec::new(),
+        authors: Vec::new(),
+        builder: None,
+        tier: crate::types::Tier::Normal,
+        repair: None,
+        conflict: None,
+        merge_review: None,
+        activation: None,
+        docs: String::new(),
+    };
+    runner.start("t-1-check-1000-1", &spec).unwrap();
+    assert!(
+        !orders.recv().unwrap(),
+        "no [tools]: the order pins nothing"
+    );
+    workers.set_pinning(true);
+    runner.start("t-1-check-1000-2", &spec).unwrap();
+    assert!(orders.recv().unwrap(), "[tools] set: the order pins");
+    let tools = runner.tools(&JobHandle("t-1-check-1000-2".to_string()));
+    assert_eq!(
+        tools,
+        Some(protocol::JobTools {
+            version: "0123456789ab-89abcdef".to_string(),
+            unpinned: vec!["h".to_string()],
+        })
+    );
+}
+
+/// A tools root that is a link, to a dir the runner's user can write, fails
+/// a split worker's start too.
+#[test]
+fn a_tools_root_that_is_a_link_to_a_writable_dir_fails_a_split_workers_start() {
+    let dir = temp_dir("tools-writable-link");
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap().to_string();
+    let mut config = worker_config(&dir, &addr, RIGHT);
+    let real = dir.join("real-tools");
+    fs::create_dir_all(&real).unwrap();
+    let link = dir.join("tools");
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    config.tools = Some(link);
+    let worker = Worker::new(config).unwrap();
+    worker.pretend_split.store(true, Ordering::SeqCst);
+    let worker = Arc::new(worker);
+    match worker.run() {
+        Err(WorkerError::ToolsWritable(path)) => {
+            assert_eq!(path, fs::canonicalize(&real).unwrap());
+        }
         other => panic!("{other:?}"),
     }
 }

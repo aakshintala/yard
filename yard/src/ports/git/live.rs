@@ -89,6 +89,30 @@ impl LiveGit {
         }
     }
 
+    /// Make sure `repo`'s clone holds `commit`, fetching `origin` with this
+    /// adapter's credentials when it does not: the helper and the lane
+    /// token every other git command of a host runs with, so a clone that
+    /// keeps no credential of its own can still take a commit merged since
+    /// its last fetch. What a tools deploy reads before it lists the tree
+    /// (`docs/design/worker.md`, section 9).
+    pub fn have_commit(&self, repo: &str, commit: &str) -> Result<(), PortError> {
+        if commit.is_empty() || !commit.chars().all(|c| c.is_ascii_hexdigit()) {
+            return Err(failed(format!("{commit:?} is not a commit")));
+        }
+        let relative = repo_path(repo)?;
+        let clone = self.clones.join(&relative);
+        let object = format!("{commit}^{{commit}}");
+        if self
+            .git(&clone, &["cat-file", "-e", object.as_str()])
+            .is_ok()
+        {
+            return Ok(());
+        }
+        let _clone = self.lock_clone(&relative)?;
+        self.git(&clone, &["fetch", "--quiet", REMOTE])?;
+        Ok(())
+    }
+
     /// The git credential helper for GitHub in a lane's worktree. On a host
     /// that reaches `yardd` by URL it takes no config: `YARD_URL` names it.
     fn credential_helper(&self) -> String {

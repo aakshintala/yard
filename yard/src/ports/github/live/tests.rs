@@ -466,6 +466,51 @@ fn open_pr_returns_the_branch_s_open_pr_and_sets_its_body() {
 }
 
 #[test]
+fn merged_pr_reads_the_title_and_body_of_the_pr_by_number_or_by_commit() {
+    let sha = "0123456789abcdef0123456789abcdef01234567";
+    let stub = Stub::start(vec![
+        installation(),
+        token(1),
+        reply(
+            "GET /repos/example/widgets/pulls/7",
+            200,
+            r#"{"title": "Faster delegate", "body": "Why.\n\n## For running work\nRestart."}"#,
+        ),
+        reply(
+            &format!("GET /repos/example/widgets/commits/{sha}/pulls"),
+            200,
+            r#"[{"title": "Closed, not merged", "body": null, "merged_at": null},
+                {"title": "Merged", "body": null, "merged_at": "2026-12-01T00:00:00Z"}]"#,
+        ),
+        reply(
+            &format!("GET /repos/example/widgets/commits/{sha}/pulls"),
+            200,
+            "[]",
+        ),
+    ]);
+    let h = harness(&stub, "merged-pr");
+    let commit = CommitSha(sha.to_string());
+
+    let by_number = h
+        .github
+        .merged_pr(REPO, &commit, Some(PrNumber(7)))
+        .unwrap();
+    assert_eq!(
+        by_number.map(|text| (text.title, text.body)),
+        Some((
+            "Faster delegate".to_string(),
+            "Why.\n\n## For running work\nRestart.".to_string()
+        ))
+    );
+    let by_commit = h.github.merged_pr(REPO, &commit, None).unwrap().unwrap();
+    assert_eq!(
+        (by_commit.title.as_str(), by_commit.body.as_str()),
+        ("Merged", "")
+    );
+    assert_eq!(h.github.merged_pr(REPO, &commit, None).unwrap(), None);
+}
+
+#[test]
 fn set_pr_title_patches_the_pull_with_the_title() {
     let stub = Stub::start(vec![
         installation(),

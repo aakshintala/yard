@@ -31,6 +31,7 @@ pub struct FakeJobRunner {
     usage: RefCell<Usage>,
     tokens: std::cell::Cell<Option<u64>>,
     held: std::cell::Cell<bool>,
+    tools: RefCell<HashMap<String, crate::worker::protocol::JobTools>>,
 }
 
 impl FakeJobRunner {
@@ -50,6 +51,7 @@ impl FakeJobRunner {
             usage: RefCell::new(Usage::default()),
             tokens: std::cell::Cell::new(Some(100)),
             held: std::cell::Cell::new(false),
+            tools: RefCell::new(HashMap::new()),
         }
     }
 
@@ -57,6 +59,11 @@ impl FakeJobRunner {
     /// for a job that reports no usage. 100 until set.
     pub fn use_tokens(&self, tokens: Option<u64>) {
         self.tokens.set(tokens);
+    }
+
+    /// Say what the job `handle` runs with, as its host would read it.
+    pub fn set_tools(&self, handle: &str, tools: crate::worker::protocol::JobTools) {
+        self.tools.borrow_mut().insert(handle.to_string(), tools);
     }
 
     /// Hold every job running: [`JobRunner::wait_for`] says it still runs
@@ -254,6 +261,10 @@ impl JobRunner for FakeJobRunner {
                 })
             }
         }
+    }
+
+    fn tools(&self, job: &JobHandle) -> Option<crate::worker::protocol::JobTools> {
+        self.tools.borrow().get(&job.0).cloned()
     }
 
     fn can_resume(&self, job: &JobHandle) -> bool {

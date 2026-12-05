@@ -111,6 +111,19 @@ impl Store {
             .optional()?)
     }
 
+    /// Every deploy before `n` whose note is not posted, oldest first: one a
+    /// newer deploy replaced before every host answered.
+    pub fn tools_unnoted_before(&self, n: i64) -> Result<Vec<ToolsWanted>, StoreError> {
+        let mut statement = self.conn.prepare(&format!(
+            "SELECT {WANTED_COLUMNS} FROM tools_wanted
+             WHERE n < ?1 AND n NOT IN (SELECT n FROM tools_deployed) ORDER BY n"
+        ))?;
+        let wanted = statement
+            .query_map([n], wanted_from)?
+            .collect::<Result<_, _>>()?;
+        Ok(wanted)
+    }
+
     /// Whether deploy `n`'s note is posted.
     pub fn tools_noted(&self, n: i64) -> Result<bool, StoreError> {
         Ok(self.conn.query_row(

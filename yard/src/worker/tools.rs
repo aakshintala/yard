@@ -13,7 +13,7 @@
 use std::collections::HashSet;
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
-use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -23,6 +23,7 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 
 use super::protocol::{ToolsAt, TreeEntry};
+use crate::ports::git::live::LiveGit;
 
 /// The link to the newest deploy's version.
 pub const CURRENT: &str = "current";
@@ -69,8 +70,9 @@ pub fn delegate_path(configured: &Path) -> Option<PathBuf> {
 }
 
 /// The tree of the clone `clone` at `sha`: every blob and link, with its
-/// mode. A commit the clone lacks is fetched from `origin` first.
-/// Submodules are skipped.
+/// mode. The clone must hold the commit already: it is fetched through the
+/// host's authenticated git, [`LiveGit::have_commit`], never by a bare `git`
+/// here. Submodules are skipped.
 pub fn tree(clone: &Path, sha: &str) -> Result<Vec<TreeEntry>, String> {
     let git = |args: &[&str]| -> Result<Vec<u8>, String> {
         let out = Command::new("git")
@@ -91,9 +93,6 @@ pub fn tree(clone: &Path, sha: &str) -> Result<Vec<TreeEntry>, String> {
         Ok(out.stdout)
     };
     let commit = format!("{sha}^{{commit}}");
-    if git(&["cat-file", "-e", &commit]).is_err() {
-        git(&["fetch", "--quiet", "origin"])?;
-    }
     let full = git(&["rev-parse", "--verify", &commit])?;
     let full = String::from_utf8_lossy(&full).trim().to_string();
     let listed = git(&["ls-tree", "-r", "-z", "--full-tree", &full])?;
@@ -149,6 +148,18 @@ pub fn tree(clone: &Path, sha: &str) -> Result<Vec<TreeEntry>, String> {
     let _ = writer.join();
     let _ = batch.wait();
     Ok(entries)
+}
+
+/// [`tree`] of `repo` under `clones` at `sha`, after `git` made sure the
+/// clone holds the commit.
+pub fn tree_of(
+    git: &LiveGit,
+    clones: &Path,
+    repo: &str,
+    sha: &str,
+) -> Result<Vec<TreeEntry>, String> {
+    git.have_commit(repo, sha).map_err(|e| e.to_string())?;
+    tree(&clones.join(repo), sha)
 }
 
 /// The worker's `tools` root.
@@ -245,16 +256,22 @@ impl Tools {
             {
                 return Err(format!("{}: not a path inside the tree", entry.path));
             }
-            if entry.path.starts_with("bin/")
-                && let Some(found) = forbid.iter().find(|text| contains(&data, text.as_bytes()))
-            {
-                return Err(format!(
-                    "{} holds {found:?}, which no file under bin/ may",
-                    entry.path
-                ));
+            if entry.mode == "120000" {
+                let target = String::from_utf8_lossy(&data);
+                if !stays_inside(path, Path::new(target.as_ref())) {
+                    return Err(format!(
+                        "{} links to {target}, which leaves the tree",
+                        entry.path
+                    ));
+                }
+            }
+            if entry.path.starts_with("bin/") {
+                refuse_forbidden(&entry.path, &data, forbid)?;
             }
             decoded.push((entry, data));
         }
+        // The program copied in is under `bin/` too.
+        refuse_forbidden("bin/delegate", delegate, forbid)?;
         let n = COUNT.fetch_add(1, Ordering::Relaxed);
         let staging = self
             .root
@@ -264,23 +281,38 @@ impl Tools {
             for (entry, data) in &decoded {
                 let path = staging.join(&entry.path);
                 if let Some(parent) = path.parent() {
-                    fs::create_dir_all(parent)?;
+                    make_dirs(&staging, parent)?;
                 }
                 if entry.mode == "120000" {
                     std::os::unix::fs::symlink(String::from_utf8_lossy(data).as_ref(), &path)?;
                     continue;
                 }
-                fs::write(&path, data)?;
                 let mode = if entry.mode == "100755" { 0o755 } else { 0o644 };
+                let mut file = fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .mode(mode)
+                    .open(&path)?;
+                file.write_all(data)?;
+                // The umask does not narrow what git says the mode is.
                 fs::set_permissions(&path, fs::Permissions::from_mode(mode))?;
             }
+            // `bin/` is the tree's own dir: a link there would send the
+            // copy of `delegate` through it.
             let bin = staging.join("bin");
-            fs::create_dir_all(&bin)?;
+            make_dirs(&staging, &bin)?;
             let copied = bin.join("delegate");
             let _ = fs::remove_file(&copied);
-            fs::write(&copied, delegate)?;
+            let mut file = fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o755)
+                .open(&copied)?;
+            file.write_all(delegate)?;
             fs::set_permissions(&copied, fs::Permissions::from_mode(0o755))?;
             fs::File::open(&staging)?.sync_all()?;
+            #[cfg(test)]
+            tests::mid_install(&staging);
             fs::rename(&staging, self.dir(version))
         })();
         if let Err(error) = written {
@@ -369,34 +401,94 @@ impl Tools {
         removed
     }
 
-    /// What under the root a user `uid` in group `gid` can write, if
-    /// anything: the root, a version or a dir in one.
-    pub fn writable_by(&self, uid: u32, gid: u32) -> Option<PathBuf> {
+    /// What under the root a user `uid`, whose groups are `groups` (the
+    /// primary one and each other it belongs to), can write, if anything:
+    /// the root, a version or a dir in one. The root is resolved first and
+    /// a link under it is followed once, so a root that is itself a link, or
+    /// a link out to a dir the user can write, is found. A root that cannot
+    /// be resolved is an error: it is not known to be unwritable.
+    pub fn writable_by(&self, uid: u32, groups: &[u32]) -> Result<Option<PathBuf>, String> {
         let writable = |meta: &fs::Metadata| {
             let mode = meta.mode();
             (meta.uid() == uid && mode & 0o200 != 0)
-                || (meta.gid() == gid && mode & 0o020 != 0)
+                || (groups.contains(&meta.gid()) && mode & 0o020 != 0)
                 || mode & 0o002 != 0
         };
-        let mut stack = vec![self.root.clone()];
+        let root = fs::canonicalize(&self.root)
+            .map_err(|e| format!("{}: cannot be resolved: {e}", self.root.display()))?;
+        let mut stack = vec![root];
         while let Some(path) = stack.pop() {
-            let Ok(meta) = fs::symlink_metadata(&path) else {
-                continue;
-            };
+            let meta =
+                fs::symlink_metadata(&path).map_err(|e| format!("{}: {e}", path.display()))?;
             if meta.file_type().is_symlink() {
+                // Where it goes is judged as it stands; a dangling link has
+                // nothing to write.
+                if let Ok(target) = fs::metadata(&path)
+                    && writable(&target)
+                {
+                    return Ok(Some(path));
+                }
                 continue;
             }
             if writable(&meta) {
-                return Some(path);
+                return Ok(Some(path));
             }
-            if meta.is_dir()
-                && let Ok(entries) = fs::read_dir(&path)
-            {
+            if meta.is_dir() {
+                let entries =
+                    fs::read_dir(&path).map_err(|e| format!("{}: {e}", path.display()))?;
                 stack.extend(entries.flatten().map(|entry| entry.path()));
             }
         }
-        None
+        Ok(None)
     }
+}
+
+/// The groups the user `uid`, whose primary group is `gid`, belongs to.
+pub fn groups_of(uid: u32, gid: u32) -> Vec<u32> {
+    let mut groups = vec![gid];
+    // SAFETY: `getpwuid_r` fills `passwd` and `buffer`, which outlive the
+    // reads of `name` below; `getgrouplist` reads the NUL-terminated name
+    // and writes at most `count` entries into `found`, `count` being updated
+    // to how many there are when the buffer is too small.
+    unsafe {
+        let mut passwd: libc::passwd = std::mem::zeroed();
+        let mut buffer = vec![0 as libc::c_char; 4096];
+        let mut found_user: *mut libc::passwd = std::ptr::null_mut();
+        if libc::getpwuid_r(
+            uid,
+            &mut passwd,
+            buffer.as_mut_ptr(),
+            buffer.len(),
+            &mut found_user,
+        ) != 0
+            || found_user.is_null()
+        {
+            return groups;
+        }
+        let mut count: libc::c_int = 64;
+        let mut found: Vec<libc::gid_t> = vec![0; count as usize];
+        let mut result = libc::getgrouplist(
+            passwd.pw_name,
+            gid as _,
+            found.as_mut_ptr().cast(),
+            &mut count,
+        );
+        if result < 0 && count > 0 {
+            found = vec![0; count as usize];
+            result = libc::getgrouplist(
+                passwd.pw_name,
+                gid as _,
+                found.as_mut_ptr().cast(),
+                &mut count,
+            );
+        }
+        if result >= 0 {
+            groups.extend(found.into_iter().take(count.max(0) as usize));
+        }
+    }
+    groups.sort_unstable();
+    groups.dedup();
+    groups
 }
 
 /// Whether `name` can name a version: no separator, and not a dot name.
@@ -417,6 +509,58 @@ fn read_link(path: &Path) -> Option<PathBuf> {
         }
     }
     None
+}
+
+/// Whether the link at `path` (relative to the tree's root) to `target`
+/// names a place inside the tree: a relative target that never climbs
+/// above the root.
+fn stays_inside(path: &Path, target: &Path) -> bool {
+    use std::path::Component;
+    let mut depth = path.components().count().saturating_sub(1) as i64;
+    for part in target.components() {
+        match part {
+            Component::Normal(_) => depth += 1,
+            Component::CurDir => {}
+            Component::ParentDir => depth -= 1,
+            _ => return false,
+        }
+        if depth < 0 {
+            return false;
+        }
+    }
+    true
+}
+
+/// Make `dir` under `root`, refusing a part of it that is a link: a write
+/// under it would land wherever the link goes.
+fn make_dirs(root: &Path, dir: &Path) -> std::io::Result<()> {
+    let relative = dir.strip_prefix(root).unwrap_or(dir);
+    let mut at = root.to_path_buf();
+    for part in relative.components() {
+        at.push(part);
+        match fs::symlink_metadata(&at) {
+            Ok(meta) if meta.is_dir() => {}
+            Ok(_) => {
+                return Err(std::io::Error::other(format!(
+                    "{} is a link or file in the tree, not a dir",
+                    at.display()
+                )));
+            }
+            Err(_) => fs::create_dir(&at)?,
+        }
+    }
+    Ok(())
+}
+
+/// Refuse `data`, the bytes of `name` under `bin/`, when it holds a `forbid`
+/// string.
+fn refuse_forbidden(name: &str, data: &[u8], forbid: &[String]) -> Result<(), String> {
+    match forbid.iter().find(|text| contains(data, text.as_bytes())) {
+        Some(found) => Err(format!(
+            "{name} holds {found:?}, which no file under bin/ may"
+        )),
+        None => Ok(()),
+    }
 }
 
 fn contains(data: &[u8], text: &[u8]) -> bool {
@@ -522,22 +666,161 @@ mod tests {
         );
     }
 
+    type Hook = Box<dyn Fn(&Path)>;
+
+    thread_local! {
+        static MID_INSTALL: std::cell::RefCell<Option<Hook>> =
+            const { std::cell::RefCell::new(None) };
+    }
+
+    /// Called by [`Tools::stage`] once it has written the whole tree and
+    /// before it renames it into place: what a test interrupts.
+    pub(super) fn mid_install(staging: &Path) {
+        MID_INSTALL.with(|hook| {
+            if let Some(hook) = hook.borrow().as_ref() {
+                hook(staging);
+            }
+        });
+    }
+
+    /// The installer itself is stopped where a kill would stop it: after the
+    /// tree is written and before it is renamed into place.
     #[test]
     fn a_killed_install_leaves_no_version_dir() {
         let tools = Tools::new(&temp("killed"));
-        // What a worker killed mid-install leaves: a staging dir, half full.
-        let staging = tools.root().join(format!("{STAGING}999-0"));
-        fs::create_dir_all(staging.join("bin")).unwrap();
-        fs::write(staging.join("bin/x"), "half").unwrap();
+        let entries = [entry("bin/x", "100755", "whole")];
+        let seen = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let at = seen.clone();
+        let root = tools.root().to_path_buf();
+        MID_INSTALL.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(move |staging| {
+                // The staged tree is whole and is not a version: no version
+                // dir exists to be read, and `current` names none.
+                let versions = Tools::new(&root).versions();
+                *at.borrow_mut() = Some((staging.join("bin/x").exists(), versions));
+                panic!("killed");
+            }));
+        });
+        let killed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            tools.install("o/t", &"d".repeat(40), Some(1), &entries, b"d", &[])
+        }));
+        MID_INSTALL.with(|hook| *hook.borrow_mut() = None);
+        assert!(killed.is_err(), "the install was interrupted");
+        let (written, versions) = seen.take().expect("the installer reached the hook");
+        assert!(written && versions.is_empty());
+        // After the kill: still no version, no `current`, and the leftover
+        // staging dir is cleared at the next start.
         assert!(tools.versions().is_empty());
         assert!(tools.current().is_none());
+        let staging = |tools: &Tools| {
+            fs::read_dir(tools.root())
+                .unwrap()
+                .flatten()
+                .filter(|e| e.file_name().to_string_lossy().starts_with(STAGING))
+                .count()
+        };
+        assert_eq!(staging(&tools), 1);
         tools.clean_staging();
-        assert!(!staging.exists());
-        let entries = [entry("bin/x", "100755", "whole")];
+        assert_eq!(staging(&tools), 0);
         let version = tools
             .install("o/t", &"d".repeat(40), Some(1), &entries, b"d", &[])
             .unwrap();
         assert_eq!(tools.versions(), vec![version]);
+    }
+
+    /// A link in the tree to a version already installed, named as `bin`,
+    /// would send the copy of `delegate` into that version.
+    #[test]
+    fn a_tree_cannot_reach_an_installed_version_through_a_link() {
+        let tools = Tools::new(&temp("links"));
+        let first = [entry("bin/x", "100755", "first")];
+        let installed = tools
+            .install(
+                "o/t",
+                &"1".repeat(40),
+                Some(1),
+                &first,
+                b"delegate one",
+                &[],
+            )
+            .unwrap();
+        let before = fs::read(tools.dir(&installed).join("bin/delegate")).unwrap();
+        let sneaky = [entry("bin", "120000", &format!("../{installed}/bin"))];
+        let refused = tools
+            .install(
+                "o/t",
+                &"2".repeat(40),
+                Some(2),
+                &sneaky,
+                b"delegate two",
+                &[],
+            )
+            .unwrap_err();
+        assert!(refused.contains("leaves the tree"), "{refused}");
+        assert_eq!(
+            fs::read(tools.dir(&installed).join("bin/delegate")).unwrap(),
+            before,
+            "an installed version was written through the link"
+        );
+        // A link inside the tree is fine, but not as `bin` itself.
+        let inside = [
+            entry("lib/real", "100644", "x"),
+            entry("bin", "120000", "lib"),
+        ];
+        let refused = tools
+            .install(
+                "o/t",
+                &"3".repeat(40),
+                Some(3),
+                &inside,
+                b"delegate three",
+                &[],
+            )
+            .unwrap_err();
+        assert!(refused.contains("not a dir"), "{refused}");
+        assert!(!tools.dir(&installed).join("bin/delegate").is_symlink());
+        assert_eq!(tools.versions(), vec![installed]);
+        // An absolute link, and a file under a link the tree names, are refused.
+        for bad in [
+            vec![entry("a", "120000", "/etc")],
+            vec![entry("a", "120000", "."), entry("a/b", "100644", "x")],
+        ] {
+            let sha = "4".repeat(40);
+            assert!(
+                tools
+                    .install("o/t", &sha, Some(4), &bad, b"d", &[])
+                    .is_err()
+            );
+        }
+        // One that stays inside is kept.
+        let fine = [entry("bin/x", "100755", "x"), entry("bin/y", "120000", "x")];
+        let version = tools
+            .install("o/t", &"5".repeat(40), Some(5), &fine, b"d", &[])
+            .unwrap();
+        assert_eq!(
+            fs::read_link(tools.dir(&version).join("bin/y")).unwrap(),
+            Path::new("x")
+        );
+    }
+
+    /// The program copied in is under `bin/` too.
+    #[test]
+    fn a_forbidden_string_in_the_delegate_refuses_the_tree() {
+        let tools = Tools::new(&temp("forbid-delegate"));
+        let forbid = vec!["/home/".to_string()];
+        let entries = [entry("bin/x", "100755", "fine")];
+        let refused = tools
+            .install(
+                "o/t",
+                &"6".repeat(40),
+                Some(1),
+                &entries,
+                b"#!/bin/sh\ncd /home/someone\n",
+                &forbid,
+            )
+            .unwrap_err();
+        assert!(refused.contains("bin/delegate"), "{refused}");
+        assert!(tools.versions().is_empty() && tools.current().is_none());
     }
 
     #[test]
@@ -624,12 +907,16 @@ mod tests {
         for n in 1..=6u64 {
             let entries = [entry("bin/x", "100755", &n.to_string())];
             let sha = format!("{n}").repeat(40);
-            versions.push(
-                tools
-                    .install("o/t", &sha, Some(n), &entries, b"d", &[])
-                    .unwrap(),
-            );
-            std::thread::sleep(std::time::Duration::from_millis(20));
+            let version = tools
+                .install("o/t", &sha, Some(n), &entries, b"d", &[])
+                .unwrap();
+            // Installed in order, whatever the clock says.
+            let at = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000 * n);
+            fs::File::open(tools.dir(&version))
+                .unwrap()
+                .set_modified(at)
+                .unwrap();
+            versions.push(version);
         }
         let in_use: HashSet<String> = [versions[0].clone()].into();
         let removed = tools.gc(&in_use);
@@ -650,8 +937,78 @@ mod tests {
             .unwrap();
         // SAFETY: neither call can fail.
         let (uid, gid) = unsafe { (libc::geteuid(), libc::getegid()) };
-        assert!(tools.writable_by(uid, gid).is_some());
-        assert_eq!(tools.writable_by(uid.wrapping_add(1), u32::MAX), None);
+        assert!(tools.writable_by(uid, &[gid]).unwrap().is_some());
+        assert_eq!(
+            tools.writable_by(uid.wrapping_add(1), &[u32::MAX]).unwrap(),
+            None
+        );
+    }
+
+    /// A user whose primary group cannot write the tools may belong to
+    /// another that can.
+    #[test]
+    fn writable_by_counts_a_supplementary_group() {
+        let tools = Tools::new(&temp("groups"));
+        let entries = [entry("bin/x", "100755", "x")];
+        tools
+            .install("o/t", &"e".repeat(40), Some(1), &entries, b"d", &[])
+            .unwrap();
+        // Group-writable and not owner- or world-writable, but for the root
+        // itself.
+        for dir in [
+            tools.root().to_path_buf(),
+            tools.dir(&tools.current().unwrap().version),
+        ] {
+            fs::set_permissions(&dir, fs::Permissions::from_mode(0o575)).unwrap();
+        }
+        // SAFETY: neither call can fail.
+        let (uid, gid) = unsafe { (libc::geteuid(), libc::getegid()) };
+        let other = uid.wrapping_add(1);
+        let found = tools.writable_by(other, &[u32::MAX, gid]).unwrap();
+        assert!(found.is_some(), "a group the user is in can write");
+        assert_eq!(tools.writable_by(other, &[u32::MAX]).unwrap(), None);
+        // Restore, so the temp dir can be removed.
+        for dir in [
+            tools.root().to_path_buf(),
+            tools.dir(&tools.current().unwrap().version),
+        ] {
+            fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+    }
+
+    /// A tools root that is a link, to a dir the user can write, is not
+    /// passed over as a link.
+    #[test]
+    fn writable_by_resolves_a_root_that_is_a_link() {
+        let real = temp("root-real");
+        let link = temp("root-link").join("tools");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let tools = Tools::new(&link);
+        // SAFETY: neither call can fail.
+        let (uid, gid) = unsafe { (libc::geteuid(), libc::getegid()) };
+        let found = tools.writable_by(uid, &[gid]).unwrap();
+        assert_eq!(found, Some(fs::canonicalize(&real).unwrap()));
+        // A link under the root to a dir the user can write is found too.
+        let tools = Tools::new(&temp("root-inner"));
+        let outside = temp("root-outside");
+        std::os::unix::fs::symlink(&outside, tools.root().join("x")).unwrap();
+        fs::set_permissions(tools.root(), fs::Permissions::from_mode(0o555)).unwrap();
+        let found = tools.writable_by(uid, &[gid]).unwrap();
+        fs::set_permissions(tools.root(), fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(
+            found,
+            Some(fs::canonicalize(tools.root()).unwrap().join("x"))
+        );
+        // A root that is not there is an error, not a clean bill.
+        let gone = Tools::new(&real.join("missing"));
+        assert!(gone.writable_by(uid, &[gid]).is_err());
+    }
+
+    #[test]
+    fn groups_of_includes_the_primary_group() {
+        // SAFETY: neither call can fail.
+        let (uid, gid) = unsafe { (libc::geteuid(), libc::getegid()) };
+        assert!(groups_of(uid, gid).contains(&gid));
     }
 
     #[test]

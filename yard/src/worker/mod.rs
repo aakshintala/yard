@@ -183,6 +183,11 @@ pub enum WorkerError {
          every job runs (worker.md section 9)"
     )]
     ToolsWritable(PathBuf),
+    #[error(
+        "cannot tell whether the runner's user can write the tools dir {0}: {1} (worker.md \
+         section 9)"
+    )]
+    ToolsUnchecked(PathBuf, String),
 }
 
 impl WorkerConfig {
@@ -260,6 +265,15 @@ impl WorkerConfig {
             url: self.url.clone(),
             token: None,
         }
+    }
+
+    /// The host's own git, as a `git` call runs it but with no lane token:
+    /// its credential helper and `yardd`'s address.
+    pub(crate) fn host_git(&self) -> crate::ports::git::live::LiveGit {
+        let mut git = crate::ports::git::live::LiveGit::new(&self.clones, &self.worktrees);
+        git.yard = Some(self.yard.clone());
+        git.url = self.url.clone();
+        git
     }
 
     /// The host's lease: the time, in ms since the epoch, after which no
@@ -386,6 +400,11 @@ pub struct Worker {
     /// Whether this one-user host has said, once, that its jobs can change
     /// their tools.
     warned: AtomicBool,
+    /// Held shared by each call that picks a tools version for a job (a
+    /// `launch`, a `retool`), and exclusively by the GC from the moment it
+    /// lists the jobs until it has removed what none names, so a version
+    /// the GC found unused is not taken by a job started meanwhile.
+    tools_gate: std::sync::RwLock<()>,
     /// Tests: treat the runner as another user, as on the box.
     #[cfg(test)]
     pub(crate) pretend_split: AtomicBool,
@@ -409,7 +428,7 @@ impl Link {
     /// `ended`; each reply to the call waiting on it.
     fn connect(
         path: &Path,
-        ended: impl Fn(String, Ended) + Send + 'static,
+        ended: impl Fn(&Arc<Link>, String, Ended) + Send + 'static,
     ) -> std::io::Result<Arc<Link>> {
         let stream = UnixStream::connect(path)?;
         use std::os::fd::AsRawFd;
@@ -428,7 +447,7 @@ impl Link {
             let mut reader = BufReader::new(stream);
             while let Ok(Some(message)) = read(&mut reader) {
                 match message {
-                    Message::Ended { key, ended: how } => ended(key, how),
+                    Message::Ended { key, ended: how } => ended(&reading, key, how),
                     reply => {
                         let waiting = reply.id().and_then(|id| reading.lock_pending().remove(&id));
                         if let Some(sent) = waiting {
@@ -525,6 +544,7 @@ impl Worker {
             heartbeat: HEARTBEAT,
             silence: SILENCE,
             warned: AtomicBool::new(false),
+            tools_gate: std::sync::RwLock::new(()),
             #[cfg(test)]
             pretend_split: AtomicBool::new(false),
         })
@@ -576,9 +596,16 @@ impl Worker {
         #[cfg(test)]
         tests::runner_for(&self.config);
         let worker = Arc::downgrade(self);
-        let link = Link::connect(&self.config.runner, move |key, ended| {
+        let link = Link::connect(&self.config.runner, move |link, key, ended| {
             if let Some(worker) = worker.upgrade() {
-                worker.send(&Message::Finished { key, ended });
+                worker.send(&Message::Finished {
+                    key: key.clone(),
+                    ended,
+                });
+                // The version this job held may be free now. Its own thread:
+                // the reader of this link is what answers the GC's calls.
+                let link = link.clone();
+                std::thread::spawn(move || worker.gc_tools(&link, Some(&key)));
             }
         })
         .map_err(|source| WorkerError::Runner {
@@ -609,9 +636,10 @@ impl Worker {
         let tools = Tools::new(root);
         tools.clean_staging();
         match self.split(link) {
-            Some((uid, gid)) => match tools.writable_by(uid, gid) {
-                Some(path) => Err(WorkerError::ToolsWritable(path)),
-                None => Ok(()),
+            Some((uid, gid)) => match tools.writable_by(uid, &tools::groups_of(uid, gid)) {
+                Ok(Some(path)) => Err(WorkerError::ToolsWritable(path)),
+                Ok(None) => Ok(()),
+                Err(reason) => Err(WorkerError::ToolsUnchecked(root.clone(), reason)),
             },
             None => {
                 if !self.warned.swap(true, Ordering::SeqCst) {
@@ -705,7 +733,7 @@ impl Worker {
             self.reload();
         }
         self.send_capacity(link);
-        self.gc_tools(link);
+        self.gc_tools(link, None);
         self.heartbeats(number, link.clone());
         let reloads = self.reloads(number, link.clone());
         // A read that times out, after `silence` with no line, ends it.
@@ -936,7 +964,7 @@ impl Worker {
                 forbid,
             } => {
                 let installed = self.install(link, &repo, &sha, Some(n), &forbid);
-                self.gc_tools(link);
+                self.gc_tools(link, None);
                 match installed {
                     Ok(version) => Message::ToolsOk { n, version },
                     Err(reason) => {
@@ -946,6 +974,10 @@ impl Worker {
                 }
             }
             Message::Retool { id, key, to } => {
+                let _picking = self
+                    .tools_gate
+                    .read()
+                    .unwrap_or_else(PoisonError::into_inner);
                 if let Some(to) = &to
                     && let Err(reason) = self.ensure(link, to)
                 {
@@ -959,6 +991,7 @@ impl Worker {
                 }
             }
             call @ (Message::Find { .. }
+            | Message::ToolsOf { .. }
             | Message::Result { .. }
             | Message::Tokens { .. }
             | Message::Fetch { .. }
@@ -996,6 +1029,10 @@ impl Worker {
             order: order.clone(),
             token: token.clone(),
         };
+        let _picking = self
+            .tools_gate
+            .read()
+            .unwrap_or_else(PoisonError::into_inner);
         let reply = self.forward(link, call());
         let gone = match &reply {
             Message::Error { error, .. } => error
@@ -1074,7 +1111,7 @@ impl Worker {
                 let value = link.value(call).map_err(|e| e.to_string())?;
                 serde_json::from_value(value).map_err(|e| format!("the runner's tree: {e}"))?
             }
-            None => tools::tree(&self.config.clones.join(repo), sha)?,
+            None => tools::tree_of(&self.config.host_git(), &self.config.clones, repo, sha)?,
         };
         let delegate = tools::delegate_path(&self.config.delegate)
             .ok_or_else(|| format!("no delegate at {}", self.config.delegate.display()))?;
@@ -1083,12 +1120,18 @@ impl Worker {
     }
 
     /// Remove each version no pending or running job names, keeping
-    /// `current` and the newest few. Skipped when the runner cannot say
-    /// which jobs are which.
-    fn gc_tools(&self, link: &Link) {
+    /// `current` and the newest few, and install again each version such a
+    /// job names that is gone. `ended` is a job that just ended, which no
+    /// longer counts whatever its dir says yet. Holds [`Worker::tools_gate`]
+    /// throughout. Skipped when the runner cannot say which jobs are which.
+    fn gc_tools(&self, link: &Link, ended: Option<&str>) {
         let Some(root) = &self.config.tools else {
             return;
         };
+        let _alone = self
+            .tools_gate
+            .write()
+            .unwrap_or_else(PoisonError::into_inner);
         let jobs = match self.jobs(link) {
             Ok(jobs) => jobs,
             Err(error) => {
@@ -1096,12 +1139,24 @@ impl Worker {
                 return;
             }
         };
-        let in_use = jobs
+        let in_use: std::collections::HashSet<String> = jobs
             .into_iter()
             .filter(|job| matches!(job.state, JobDirState::Pending | JobDirState::Running))
+            .filter(|job| Some(job.key.as_str()) != ended)
             .filter_map(|job| job.tools)
             .collect();
-        for version in Tools::new(root).gc(&in_use) {
+        let tools = Tools::new(root);
+        for version in &in_use {
+            if !tools.has(version)
+                && let Err(reason) = self.ensure(link, version)
+            {
+                eprintln!(
+                    "yard worker: tools version {version}, which a job runs, is gone and \
+                     {TOOLS_GONE_AGAIN}: {reason}"
+                );
+            }
+        }
+        for version in tools.gc(&in_use) {
             eprintln!("yard worker: removed tools version {version}, which no job runs");
         }
     }

@@ -336,6 +336,11 @@ pub struct Order {
     /// (`docs/design/worker.md`, section 9). `None`: the job is unpinned.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tools: Option<OrderTools>,
+    /// Whether `yardd` has `[tools]` set: the host's runner pins a new job
+    /// to a tools version only then. Absent: no, the job starts unpinned
+    /// whatever the host keeps (`docs/design/worker.md`, section 9).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pin_tools: bool,
 }
 
 /// The tools a job is pinned to: the version's dir, and the variables each
@@ -1164,6 +1169,7 @@ impl LiveJobRunner {
             start_within_secs: Some(START_WITHIN_SECS),
             token: spec.token.clone(),
             tools: None,
+            pin_tools: false,
         };
         if spec.kind == JobKind::Check {
             order.check = Some(self.check_order());
