@@ -1,0 +1,26 @@
+# The worker: holds this host's worker token, talks to yardd and forwards
+# every job, check and git call to yard-runner.service. It starts nothing
+# itself. Install steps: deploy/INSTALL.md. See docs/design/worker.md section 7.
+[Unit]
+Description=yard worker
+Wants=network-online.target
+After=network-online.target yardd.service yard-runner.service
+# Starting the worker starts the runner; stopping the runner stops it.
+Requires=yard-runner.service
+
+[Service]
+Type=simple
+User=yard-worker
+Group=yard-worker
+Environment=YARD_WORKER_CONFIG=/etc/yard/worker.toml
+ExecStart=/usr/local/bin/yard worker
+Restart=always
+RestartSec=5
+# Jobs belong to the runner and outlive the worker anyway; only the worker
+# process is stopped.
+KillMode=process
+# A process killed for memory does not stop the worker.
+OOMPolicy=continue
+
+[Install]
+WantedBy=multi-user.target

@@ -105,6 +105,31 @@ pub struct WorktreeState {
     pub uncommitted: Vec<String>,
 }
 
+/// Where a ticket's work is on this host, against the worktree its record
+/// names (worker.md section 7: a runner uses no path outside its roots).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", tag = "located")]
+pub enum Located {
+    /// The recorded path is a worktree of the repo's clone under this host's
+    /// worktree root: use it.
+    Here,
+    /// It is not, so a worktree for the ticket's branch was made under the
+    /// root, from the newer of the branch's head on the remote and the head
+    /// saved under [`wip_ref`]. `commit` is its head.
+    Rerooted {
+        worktree: Worktree,
+        commit: CommitSha,
+    },
+    /// It is not, and the remote has neither to start from.
+    Missing,
+}
+
+/// The ref a branch's unpushed head is saved under on the remote (parks.md
+/// section 3).
+pub fn wip_ref(branch: &str) -> String {
+    format!("refs/yard/wip/{branch}")
+}
+
 /// The ref a closed ticket's work is kept under on the remote.
 pub fn closed_ref(ticket: TicketId) -> String {
     format!("refs/yard/closed/{ticket}")
@@ -123,6 +148,16 @@ impl Resolution {
     }
 }
 
+/// The subject of a commit that saves uncommitted work over the head. A
+/// worktree made from it checks out its parent and lays its files over that
+/// as uncommitted changes.
+pub const WIP_SUBJECT: &str = "yard: uncommitted work at the end of a job";
+
+/// A trailer line of that commit's message. The subject alone does not tell
+/// a saved commit from an ordinary one that happens to carry it: a commit is
+/// a save only with this line too, and exactly one parent.
+pub const WIP_TRAILER: &str = "Yard-Wip: saved";
+
 pub trait Git {
     /// Create the ticket's worktree and branch, or return the ones that exist.
     fn worktree(&self, repo: &str, ticket: TicketId) -> Result<Worktree, PortError>;
@@ -137,6 +172,19 @@ pub trait Git {
         ticket: TicketId,
         branch: &str,
     ) -> Result<Option<Worktree>, PortError>;
+
+    /// Whether `recorded`, the worktree the ticket's record names, can be
+    /// used here, and if not, a worktree made for it under this host's root
+    /// from what the remote holds: the ticket's remote branch (`branch`, the
+    /// one a moved ticket's work is on, else its own) or its [`wip_ref`].
+    /// Never starts from main. A worktree a call before made is found again.
+    fn locate(
+        &self,
+        repo: &str,
+        ticket: TicketId,
+        recorded: &Worktree,
+        branch: Option<&str>,
+    ) -> Result<Located, PortError>;
 
     /// Whether the worktree has any change to commit: a changed, new or
     /// deleted file.
@@ -156,6 +204,16 @@ pub trait Git {
     /// branch is there: one deleted since fails with
     /// [`PortError::BranchMissing`], and is not made again.
     fn push(&self, worktree: &Worktree) -> Result<CommitSha, PortError>;
+
+    /// Save the worktree's work to [`wip_ref`] of its branch on the remote,
+    /// and return the commit pushed: the head when nothing is uncommitted,
+    /// else one commit on top of the head holding the worktree's files,
+    /// untracked ones included and ignored ones left out, written through a
+    /// temporary index. The worktree, its index and the branch do not move,
+    /// and the branch itself is not pushed (`docs/design/parks.md`, section
+    /// 3). The ref is outside `refs/heads/`, so it moves no PR and starts
+    /// no workflow.
+    fn save_wip(&self, worktree: &Worktree) -> Result<CommitSha, PortError>;
 
     /// Merge main into the branch.
     fn merge_main(&self, worktree: &Worktree) -> Result<MergeMain, PortError>;
@@ -223,6 +281,10 @@ pub trait Git {
     /// The paths the ticket's branch changes against main: the files its pull
     /// request's diff holds, whichever commits made them.
     fn changed_paths(&self, worktree: &Worktree) -> Result<Vec<String>, PortError>;
+
+    /// The text of each file under `.github/workflows/` at the worktree's
+    /// head, in path order: what tells why GitHub started no check.
+    fn workflows(&self, worktree: &Worktree) -> Result<Vec<String>, PortError>;
 
     /// The paths of `paths` that exist at main as the clone last fetched it
     /// (`origin/<main>`), in their order. No fetch.

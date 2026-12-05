@@ -138,8 +138,32 @@ impl GitHub for HoldMerges<'_> {
         self.github.base_ci(repo)
     }
 
+    fn open_issues(&self, repo: &str) -> Result<Vec<crate::ports::github::Issue>, PortError> {
+        self.github.open_issues(repo)
+    }
+
+    fn issue_comments(
+        &self,
+        repo: &str,
+        issue: IssueNumber,
+    ) -> Result<Vec<crate::ports::github::IssueComment>, PortError> {
+        self.github.issue_comments(repo, issue)
+    }
+
+    fn issue_state(
+        &self,
+        repo: &str,
+        issue: IssueNumber,
+    ) -> Result<crate::ports::github::IssueState, PortError> {
+        self.github.issue_state(repo, issue)
+    }
+
     fn base_failed(&self, repo: &str) -> Result<Vec<Check>, PortError> {
         self.github.base_failed(repo)
+    }
+
+    fn base_head(&self, repo: &str) -> Result<Option<CommitSha>, PortError> {
+        self.github.base_head(repo)
     }
 
     fn pending_runs(&self, repo: &str, reference: &str) -> Result<Vec<Check>, PortError> {

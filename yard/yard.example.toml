@@ -39,6 +39,11 @@ ci_start_minutes = 15
 # such as those the base branch's ruleset requires. CI is green only once
 # each has passed: one GitHub has not created yet is pending. Default none.
 required_checks = ["ci"]
+# Optional: the checks that decide whether main is red. While main is red, a
+# pushed head whose failed checks all fail on main among these waits for main
+# to be green, with no fix round. Default none: every failed check on main
+# counts.
+main_checks = ["ci"]
 # Optional: a conflict with main is repaired by a job, and the code and
 # behaviour reviews run again when its resolution adds, or drops, more lines
 # than this, conflict markers left out (at least 1). Under it, one `merge`
@@ -304,3 +309,10 @@ worker_token_days = 30
 [waits]
 alert_after_minutes = 30
 ci_minutes = 60
+
+# When a park nobody acts on reaches the owner (docs/design/parks.md,
+# section 4). While the park's taker has no running activation and no
+# `yard wait --for <taker>` open (or returned in the last 60 seconds), the
+# owner hears after absent_minutes. At least 1.
+[parks]
+absent_minutes = 30

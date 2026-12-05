@@ -127,6 +127,7 @@ impl World {
                 deep_paths: Vec::new(),
                 ci_start: Duration::from_secs(15 * 60),
                 required_checks: Vec::new(),
+                main_checks: Vec::new(),
                 waits: Default::default(),
                 environment_hints: Vec::new(),
                 docs: Default::default(),
@@ -189,6 +190,7 @@ fn a_wait_whose_claim_lapsed_and_was_taken_ends_the_pass_with_claim_lost() {
             "placed",
             "claim.done",
             "job.started",
+            "wip.saved",
             "questions.done",
             "job.started"
         ]

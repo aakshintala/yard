@@ -2,7 +2,8 @@
 //! `tickets`, `per_ticket[]` and `by_cause[]` over the tickets that merged in
 //! the window, and `description_notes`, the missing-part notes sent over the
 //! window, counted per filer as the ticket stores it
-//! (`docs/design/descriptions.md`, section 3).
+//! (`docs/design/descriptions.md`, section 3), and `park_moves[]`
+//! (`docs/design/parks.md`, section 5).
 
 use serde_json::{Value, json};
 
@@ -30,13 +31,19 @@ pub fn days(query: &str) -> Option<i64> {
 /// `GET /api/rounds` over the last `days` days: `tickets`, `per_ticket[]`
 /// (`{rounds, tickets}`, buckets `0` to `4+`), `by_cause[]` (`{cause, rounds,
 /// share}`, most rounds first) and `description_notes[]`, each `{filer,
-/// notes}`, most notes first.
+/// notes}`, most notes first, and `park_moves[]`, each `{reason, from, to,
+/// moves}`, most moves first.
 pub fn report(store: &Store, days: i64) -> Result<Value, StoreError> {
     let since = Timestamp(store.now().0.saturating_sub(days * DAY_MS));
     let notes: Vec<Value> = store
         .description_notes(since)?
         .into_iter()
         .map(|(filer, notes)| json!({ "filer": filer, "notes": notes }))
+        .collect();
+    let park_moves: Vec<Value> = store
+        .park_moves(since)?
+        .into_iter()
+        .map(|m| json!({"reason": m.reason, "from": m.from, "to": m.to, "moves": m.moves}))
         .collect();
     let rounds = store.rounds_report(since)?;
     let per_ticket: Vec<Value> = ["0", "1", "2", "3", "4+"]
@@ -66,5 +73,6 @@ pub fn report(store: &Store, days: i64) -> Result<Value, StoreError> {
         "per_ticket": per_ticket,
         "by_cause": by_cause,
         "description_notes": notes,
+        "park_moves": park_moves,
     }))
 }
