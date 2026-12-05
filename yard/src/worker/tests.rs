@@ -78,6 +78,7 @@ pub(crate) fn worker_config(dir: &Path, yardd: &str, token: &str) -> WorkerConfi
         worktrees: dir.join("worker/worktrees"),
         lanes: None,
         builds: None,
+        only_marked: false,
         runner: runner_socket_for(dir),
         lease: None,
     }
@@ -332,6 +333,13 @@ fn worker_toml_requires_every_key_refuses_unknown_ones_and_reads_paths_against_t
     let ceilings = format!("{example}\nlanes = 2\nbuilds = 1\n");
     let config = WorkerConfig::parse(&ceilings, Path::new("")).unwrap();
     assert_eq!((config.lanes, config.builds), (Some(2), Some(1)));
+    assert!(!config.only_marked);
+    let marked = format!("{example}\nonly_marked = true\n");
+    assert!(
+        WorkerConfig::parse(&marked, Path::new(""))
+            .unwrap()
+            .only_marked
+    );
     let unknown = format!("{example}\nlane_cap = 2\n");
     let error = WorkerConfig::parse(&unknown, Path::new("")).unwrap_err();
     assert!(error.to_string().contains("unknown field"), "{error}");
@@ -1877,6 +1885,7 @@ fn a_worker_never_gets_a_file_it_names_read_back_in_a_prompt() {
         lanes: None,
         builds: None,
         repos: Vec::new(),
+        only_marked: false,
     });
     let workers = Arc::new(Workers::default());
     assert!(workers.insert(connection));
@@ -2123,6 +2132,7 @@ impl ScriptedWorker {
             lanes: None,
             builds,
             repos: Vec::new(),
+            only_marked: false,
         };
         self.stream.write_all(capacity.line().as_bytes()).unwrap();
     }

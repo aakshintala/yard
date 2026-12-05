@@ -921,6 +921,25 @@ pub enum TicketCommand {
         #[arg(long)]
         by: Option<String>,
     },
+    /// Mark a ticket for the one host it runs on, `host:<name>`, replacing
+    /// any host mark it had; `host --clear` removes it. A marked ticket runs
+    /// on no other host, and a host whose worker sets `only_marked` takes
+    /// only tickets marked for it whose text came from inside the team. A
+    /// host not in [hosts], one that does not list the ticket's repo, and an
+    /// `outside` ticket for an `only_marked` host are refused.
+    Mark {
+        #[arg(value_parser = parse_ticket)]
+        ticket: TicketId,
+        /// `host:<name>`, or `host` with --clear.
+        mark: String,
+        /// Remove the ticket's host mark.
+        #[arg(long)]
+        clear: bool,
+        /// The role setting it. Checked against the caller's token: it must be the caller's own name.
+        /// Default: the caller.
+        #[arg(long)]
+        by: Option<String>,
+    },
     /// Make a ticket wait on another. Refuses a cycle.
     Block {
         #[arg(value_parser = parse_ticket)]
@@ -2563,7 +2582,8 @@ pub fn by_of(command: &mut Command) -> Option<&mut Option<String>> {
                 | TicketCommand::Tier { by, .. }
                 | TicketCommand::Edit { by, .. }
                 | TicketCommand::Priority { by, .. }
-                | TicketCommand::FixesMain { by, .. },
+                | TicketCommand::FixesMain { by, .. }
+                | TicketCommand::Mark { by, .. },
         }
         | Command::Park {
             command: ParkCommand::Move { by, .. },
@@ -3159,6 +3179,9 @@ fn ticket_command(
             };
             Output::new(row, text)
         }
+        // Whether the host lists the repo and takes outside text is known
+        // to yardd only.
+        TicketCommand::Mark { .. } => Err(CliError::NeedsService("ticket mark")),
         TicketCommand::Block { ticket, by } => {
             store.block(*ticket, *by)?;
             show(store, *ticket)
@@ -3176,7 +3199,8 @@ fn run_pass(
     holder: Option<&str>,
     env: &Env<'_>,
 ) -> Result<Output, CliError> {
-    let repo = env.store.ticket(ticket)?.repo;
+    let marked = env.store.ticket(ticket)?;
+    let (repo, marked) = (marked.repo, marked.host_mark);
     if !env.config.repos.contains_key(&repo) {
         return Err(CliError::UnknownRepo(repo));
     }
@@ -3191,6 +3215,12 @@ fn run_pass(
     };
     if !hosts.contains_key(host) {
         return Err(CliError::UnknownHost(host.to_string()));
+    }
+    // A ticket marked for a host runs on no other (identities.md section 3).
+    if let Some(marked) = marked.filter(|marked| marked != host) {
+        return Err(CliError::Service(format!(
+            "{ticket} not run: it is marked for host {marked}, not {host}"
+        )));
     }
     let main_checks = env
         .config
@@ -3426,6 +3456,9 @@ fn show(store: &Store, id: TicketId) -> Result<Output, CliError> {
     }
     if ticket.outside {
         text += "\noutside: its text came from a login not on the repo's team_logins";
+    }
+    if let Some(host) = &ticket.host_mark {
+        text += &format!("\nmarked: host:{host}");
     }
     let holds = store.holds(id)?;
     for hold in &holds {
@@ -5399,6 +5432,7 @@ mod tests {
                 "diagnose_first": false,
                 "imported_label": null,
                 "outside": false,
+                "host_mark": null,
             })
         );
         let body = world.dir.join("body.md");

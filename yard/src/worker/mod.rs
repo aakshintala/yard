@@ -58,7 +58,7 @@ fn epoch_ms(at: SystemTime) -> u128 {
         .map_or(0, |since| since.as_millis())
 }
 
-/// `worker.toml`. Every key but `lanes` and `builds` is required and an
+/// `worker.toml`. Every key but `lanes`, `builds` and `only_marked` is required and an
 /// unknown key is an error. A relative path is read against the file's
 /// directory.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -88,6 +88,11 @@ pub struct WorkerConfig {
     pub lanes: Option<u32>,
     #[serde(default)]
     pub builds: Option<u32>,
+    /// Optional: this host takes only tickets marked `host:<host>` whose
+    /// text came from inside the team (identities.md section 3). Default
+    /// false.
+    #[serde(default)]
+    pub only_marked: bool,
     /// Optional: the runner's socket, [`RUNNER_SOCKET`] when absent.
     #[serde(default = "runner_socket")]
     pub runner: PathBuf,
@@ -283,8 +288,9 @@ pub struct Worker {
     config: WorkerConfig,
     /// The file the config came from, reread on `SIGHUP`; none in tests.
     path: Option<PathBuf>,
-    /// The ceilings `capacity` sends: the config's, as last read.
-    ceiling: Mutex<(Option<u32>, Option<u32>)>,
+    /// The ceilings and `only_marked` that `capacity` sends: the config's,
+    /// as last read.
+    ceiling: Mutex<(Option<u32>, Option<u32>, bool)>,
     /// Raised by `SIGHUP`: the worker rereads its config's ceilings and sends
     /// a fresh `capacity`, at once or as its next connection's first.
     hup: Arc<AtomicBool>,
@@ -426,7 +432,7 @@ impl Worker {
         Ok(Worker {
             token: token.trim().to_string(),
             path: None,
-            ceiling: Mutex::new((config.lanes, config.builds)),
+            ceiling: Mutex::new((config.lanes, config.builds, config.only_marked)),
             hup: Arc::new(AtomicBool::new(false)),
             config,
             live: AtomicU64::new(0),
@@ -676,7 +682,8 @@ impl Worker {
     /// Send this host's ceiling and the repos it has clones of. The clones
     /// are the runner's user's: the runner lists them.
     fn send_capacity(&self, link: &Link) {
-        let (lanes, builds) = *self.ceiling.lock().unwrap_or_else(PoisonError::into_inner);
+        let (lanes, builds, only_marked) =
+            *self.ceiling.lock().unwrap_or_else(PoisonError::into_inner);
         let repos = link
             .value(Message::Repos { id: 0 })
             .and_then(|listed| {
@@ -691,11 +698,12 @@ impl Worker {
             lanes,
             builds,
             repos,
+            only_marked,
         });
     }
 
-    /// Reread the config's ceilings: on a `SIGHUP`, from the file it came
-    /// from. Other keys take a restart. A config that no longer loads keeps
+    /// Reread the config's ceilings and `only_marked`: on a `SIGHUP`, from
+    /// the file it came from. Other keys take a restart. A config that no longer loads keeps
     /// the ceilings it had.
     fn reload(&self) {
         let Some(path) = &self.path else {
@@ -704,7 +712,7 @@ impl Worker {
         match WorkerConfig::load(path) {
             Ok(config) => {
                 *self.ceiling.lock().unwrap_or_else(PoisonError::into_inner) =
-                    (config.lanes, config.builds);
+                    (config.lanes, config.builds, config.only_marked);
             }
             Err(error) => eprintln!("yard worker: rereading the config: {error}"),
         }

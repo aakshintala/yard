@@ -165,9 +165,10 @@ pub struct State {
     /// a ticket in `running` is read.
     #[serde(skip)]
     pub on_host: HashMap<TicketId, String>,
-    /// Ready tickets whose repo no connected host lists, and tickets placed
-    /// on a host not in `[hosts]`, as the last tick found them, with the
-    /// repo and why.
+    /// Ready tickets whose repo no connected host lists, ready tickets held
+    /// for the host they are marked for ("held for host <name>: <why>"),
+    /// and tickets placed on a host not in `[hosts]`, as the last tick found
+    /// them, with the repo and why.
     #[serde(skip)]
     pub unplaced: std::collections::BTreeMap<TicketId, (String, String)>,
     /// Tickets logged as unplaced in this run of yardd: each is logged once.
