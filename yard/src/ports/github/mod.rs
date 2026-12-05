@@ -422,6 +422,12 @@ pub trait GitHub {
         Err(reads_no_issues())
     }
 
+    /// The login the agents App's own issues and comments carry
+    /// (`<slug>[bot]`) on `repo`.
+    fn own_login(&self, _repo: &str) -> Result<String, PortError> {
+        Err(reads_no_issues())
+    }
+
     /// One issue as the poll reads it, now.
     fn polled_issue(&self, _repo: &str, _issue: IssueNumber) -> Result<PolledIssue, PortError> {
         Err(reads_no_issues())

@@ -8,6 +8,9 @@ use super::{
 use crate::ports::PortError;
 use crate::types::{CommitSha, IssueNumber, PrNumber};
 
+/// The login the fake's own issues carry.
+pub const OWN_LOGIN: &str = "yard-agents[bot]";
+
 /// GitHub held in memory. A PR opens with one check, `ci`, passing unless a
 /// test says otherwise with [`FakeGitHub::open_with`], unless the
 /// branch already has an open PR, which is returned instead; a test
@@ -743,6 +746,10 @@ impl GitHub for FakeGitHub {
             .collect()
     }
 
+    fn own_login(&self, _repo: &str) -> Result<String, PortError> {
+        Ok(OWN_LOGIN.to_string())
+    }
+
     fn polled_issue(&self, repo: &str, issue: IssueNumber) -> Result<PolledIssue, PortError> {
         let at = self
             .updated
@@ -772,7 +779,7 @@ impl GitHub for FakeGitHub {
             body: new.body.clone(),
             labels: new.labels.clone(),
             milestone: new.milestone.clone(),
-            author: "yard-agents[bot]".to_string(),
+            author: OWN_LOGIN.to_string(),
         });
         if self.die_after_create.replace(false) {
             return Err(failed("the pass died after filing the issue".to_string()));

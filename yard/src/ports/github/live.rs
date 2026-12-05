@@ -1691,6 +1691,10 @@ impl GitHub for LiveGitHub {
         self.list_issues(repo, &pairs, "list the issues changed since the last poll")
     }
 
+    fn own_login(&self, repo: &str) -> Result<String, PortError> {
+        self.login(App::Agents, repo)
+    }
+
     fn polled_issue(&self, repo: &str, issue: IssueNumber) -> Result<PolledIssue, PortError> {
         let what = format!("read #{issue}");
         let read: ListedIssue = self

@@ -604,6 +604,36 @@ fn an_issue_with_a_tickets_title_and_body_is_not_linked_to_it() {
 }
 
 #[test]
+fn a_copied_filing_line_by_another_author_is_outside_and_not_linked() {
+    let (store, _clock) = store();
+    let github = FakeGitHub::new();
+    let id = made_in_yard(&store, "Public");
+    // The word is public once yard has filed: a stranger copies it.
+    let word = "00ff00ff";
+    store.set_filing(id, word).unwrap();
+    github.add_issue(Issue {
+        number: IssueNumber(9),
+        title: "Copied".into(),
+        body: format!("Hello\n\n{MARK}{word} -->"),
+        labels: vec!["yard".into()],
+        milestone: None,
+        author: "stranger".into(),
+    });
+    let polled = run_poll(&store, &github);
+    assert_eq!(polled.made.len(), 1);
+    assert_ne!(polled.made[0], id);
+    assert_eq!(store.ticket(id).unwrap().github_issue, None);
+    let made = store.ticket(polled.made[0]).unwrap();
+    assert_eq!(made.github_issue, Some(IssueNumber(9)));
+    assert!(made.outside);
+    // The retry does not take the copy for its issue either: it files its own.
+    publish(&store, &config(), &github, REPO, &same).unwrap();
+    let filed = store.ticket(id).unwrap().github_issue.unwrap();
+    assert_ne!(filed, IssueNumber(9));
+    assert_eq!(github.issue(filed).unwrap().author, "yard-agents[bot]");
+}
+
+#[test]
 fn a_ticket_closed_before_its_issue_was_filed_gets_it_filed_and_closed() {
     let (store, _clock) = store();
     let github = FakeGitHub::new();

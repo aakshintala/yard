@@ -95,7 +95,7 @@ pub fn poll(
         }
         let id = match store.ticket_for_issue(repo, issue.number)? {
             Some(id) => id,
-            None => match filed_here(store, repo, issue, filing.as_deref())? {
+            None => match filed_here(store, github, repo, issue, filing.as_deref())? {
                 Some(id) => id,
                 None if found.state == IssueState::Closed => {
                     let comments = github.issue_comments(repo, issue.number)?;
@@ -216,15 +216,20 @@ fn fenced(settings: &Repo, labels: &[String]) -> bool {
 
 /// An issue yard filed for a ticket of its own, whose number it did not
 /// record before it stopped: the issue carries the filing word of a ticket
-/// that wants an issue. Links them, so the issue is not a new ticket and
-/// the ticket is not given a second issue. Text alone never links: an
-/// outsider can copy a title and a body, not the word.
+/// that wants an issue, filed by yard's own login. Links them, so the issue
+/// is not a new ticket and the ticket is not given a second issue. Neither
+/// text nor the word alone links: the word is public, so anyone can copy it
+/// into an issue; only yard's own login filed the real one.
 fn filed_here(
     store: &Store,
+    github: &dyn GitHub,
     repo: &str,
     issue: &Issue,
     filing: Option<&str>,
 ) -> Result<Option<TicketId>, SyncError> {
+    if filing.is_none() || issue.author != github.own_login(repo)? {
+        return Ok(None);
+    }
     let Some(id) = filing
         .map(|word| store.wanted_by_filing(repo, word))
         .transpose()?
@@ -497,10 +502,11 @@ pub fn publish(
             Some(word) => {
                 // An earlier filing may have reached GitHub without its
                 // number reaching the store: look for it before filing again.
-                let earlier = github
-                    .issues_since(repo, None)?
-                    .into_iter()
-                    .find(|polled| split_mark(&polled.issue.body).1 == Some(word.as_str()));
+                let own = github.own_login(repo)?;
+                let earlier = github.issues_since(repo, None)?.into_iter().find(|polled| {
+                    polled.issue.author == own
+                        && split_mark(&polled.issue.body).1 == Some(word.as_str())
+                });
                 if let Some(earlier) = earlier {
                     store.set_issue(id, earlier.issue.number, &published(&ticket))?;
                     close_filed(store, github, repo, &ticket, earlier.issue.number)?;
