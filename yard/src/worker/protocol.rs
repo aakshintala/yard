@@ -156,6 +156,10 @@ pub enum GitCall {
     ChangedPaths {
         worktree: Worktree,
     },
+    PushedPaths {
+        worktree: Worktree,
+        source: String,
+    },
     Workflows {
         worktree: Worktree,
     },
@@ -212,6 +216,7 @@ impl GitCall {
             | GitCall::MergeTree { worktree, .. }
             | GitCall::Resolution { worktree, .. }
             | GitCall::ChangedPaths { worktree }
+            | GitCall::PushedPaths { worktree, .. }
             | GitCall::Workflows { worktree }
             | GitCall::DiffStat { worktree }
             | GitCall::OnMain { worktree, .. }

@@ -1880,6 +1880,44 @@ impl Git for LiveGit {
             .collect())
     }
 
+    fn pushed_paths(&self, worktree: &Worktree, source: &str) -> Result<Vec<String>, PortError> {
+        if source.starts_with('-') {
+            return Err(PortError::Failed {
+                port: "git",
+                message: format!("`{source}` is not a commit"),
+            });
+        }
+        let commit = format!("{source}^{{commit}}");
+        let head = self.git(
+            &worktree.path,
+            &["rev-parse", "--verify", "--end-of-options", commit.as_str()],
+        )?;
+        let range = format!("refs/remotes/{REMOTE}/{}..{head}", self.main);
+        // `-m`: a merge is shown against each parent, so what an evil merge
+        // changed is seen. Each commit on its own: an edit a later commit
+        // reverts is in the push, though not in the net diff.
+        let args = [
+            "log",
+            "-m",
+            "--no-renames",
+            "--name-only",
+            "--format=",
+            "-z",
+            range.as_str(),
+        ];
+        let output = self.run(&worktree.path, &args)?;
+        if !output.success {
+            return Err(output.failure(&args));
+        }
+        let mut paths: Vec<String> = Vec::new();
+        for path in output.stdout.split('\0').filter(|path| !path.is_empty()) {
+            if !paths.iter().any(|seen| seen == path) {
+                paths.push(path.to_string());
+            }
+        }
+        Ok(paths)
+    }
+
     fn workflows(&self, worktree: &Worktree) -> Result<Vec<String>, PortError> {
         let args = ["ls-tree", "-z", "--name-only", "HEAD", ".github/workflows/"];
         let output = self.run(&worktree.path, &args)?;
@@ -4214,6 +4252,54 @@ mod tests {
                 paths.contains(&expected.to_string()),
                 "{expected} not in {paths:?}"
             );
+        }
+    }
+
+    /// `pushed_paths` reads the commits of the source it is given, one by
+    /// one: an edit a later commit reverts is still in the push, a commit
+    /// that is not the worktree's head is read as itself, and a source git
+    /// cannot read is an error, not an empty list.
+    #[test]
+    fn pushed_paths_reads_the_commits_of_the_source() {
+        let sandbox = Sandbox::new();
+        let worktree = sandbox.git.worktree(REPO, TICKET).unwrap();
+        let path = worktree.path.clone();
+        sandbox.write(&path, "src/lib.rs", "one\n");
+        sandbox.git.commit(&worktree, "t-7: code").unwrap();
+        let code = sandbox.git.current_head(&worktree).unwrap();
+        sandbox.write(&path, ".github/workflows/ci.yml", "on: push\n");
+        sandbox.git.commit(&worktree, "t-7: ci").unwrap();
+        let workflow = sandbox.git.current_head(&worktree).unwrap();
+        sandbox.run(&path, &["rm", "--quiet", ".github/workflows/ci.yml"]);
+        sandbox.git.commit(&worktree, "t-7: revert ci").unwrap();
+
+        // At the head the net diff holds no workflow; the commits do.
+        let net = sandbox.git.changed_paths(&worktree).unwrap();
+        assert!(
+            !net.iter().any(|path| path.starts_with(".github")),
+            "{net:?}"
+        );
+        let head = sandbox.git.pushed_paths(&worktree, "HEAD").unwrap();
+        assert!(
+            head.contains(&".github/workflows/ci.yml".to_string()),
+            "{head:?}"
+        );
+        // A source that is not the head is read as itself.
+        let earlier = sandbox.git.pushed_paths(&worktree, &code.0).unwrap();
+        assert_eq!(earlier, vec!["src/lib.rs".to_string()]);
+        let named = sandbox.git.pushed_paths(&worktree, &workflow.0).unwrap();
+        assert!(
+            named.contains(&".github/workflows/ci.yml".to_string()),
+            "{named:?}"
+        );
+        // One git cannot read is an error.
+        for bad in [
+            "0123456789abcdef0123456789abcdef01234567",
+            "no-such-ref",
+            "--all",
+            "",
+        ] {
+            assert!(sandbox.git.pushed_paths(&worktree, bad).is_err(), "{bad}");
         }
     }
 

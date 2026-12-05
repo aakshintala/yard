@@ -220,6 +220,14 @@ impl Git for RemoteGit {
         self.in_worktree(worktree, |worktree| GitCall::ChangedPaths { worktree })
     }
 
+    fn pushed_paths(&self, worktree: &Worktree, source: &str) -> Result<Vec<String>, PortError> {
+        let source = source.to_string();
+        self.in_worktree(worktree, |worktree| GitCall::PushedPaths {
+            worktree,
+            source,
+        })
+    }
+
     fn workflows(&self, worktree: &Worktree) -> Result<Vec<String>, PortError> {
         self.in_worktree(worktree, |worktree| GitCall::Workflows { worktree })
     }

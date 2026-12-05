@@ -87,6 +87,14 @@ impl Setup {
         let delegate = root.join("bin/delegate");
         fs::write(&delegate, FAKE_DELEGATE).unwrap();
         fs::set_permissions(&delegate, fs::Permissions::from_mode(0o755)).unwrap();
+        // Every check here runs under `root`, so this config is nearer than the
+        // machine's own and keeps checks from starting a real sccache server.
+        fs::create_dir_all(root.join(".cargo")).unwrap();
+        fs::write(
+            root.join(".cargo/config.toml"),
+            "[build]\nrustc-wrapper = \"\"\n",
+        )
+        .unwrap();
         Setup { root }
     }
 
@@ -191,6 +199,47 @@ impl Setup {
         let path = self.root.join(name);
         fs::write(&path, body).unwrap();
         format!("sh {}", p(&path))
+    }
+
+    /// Name `wrapper` as the worktree's rustc wrapper, and put a stub
+    /// `sccache` on the path that records its arguments and `TMPDIR` to
+    /// `sccache.log`.
+    fn rustc_wrapper(&self, wrapper: &str) {
+        self.cargo_config("worktree", "config.toml", wrapper);
+        self.stub(&self.bin("sccache"));
+    }
+
+    /// Write `<dir>/.cargo/<file>` under the root, naming `wrapper`.
+    fn cargo_config(&self, dir: &str, file: &str, wrapper: &str) {
+        let cargo = self.root.join(dir).join(".cargo");
+        fs::create_dir_all(&cargo).unwrap();
+        let config = format!("[build]\nrustc-wrapper = \"{wrapper}\"\n");
+        fs::write(cargo.join(file), config).unwrap();
+    }
+
+    /// An executable at `path` that records its arguments and `TMPDIR` to
+    /// `sccache.log`.
+    fn stub(&self, path: &Path) {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let log = self.root.join("sccache.log");
+        let body = format!(
+            "#!/bin/sh\nprintf '%s %s\\n' \"$*\" \"$TMPDIR\" >>{}\n",
+            p(&log)
+        );
+        fs::write(path, body).unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    /// Run `check` as a check job and return what the stub `sccache` logged.
+    fn check_log(&self, check: &str) -> Option<String> {
+        let mut config = self.config();
+        config.check = check.to_string();
+        let runner = LiveJobRunner::new(config);
+        let job = runner
+            .start("t-3-check-1-1", &self.spec(JobKind::Check))
+            .unwrap();
+        assert_eq!(runner.wait(&job).unwrap(), JobState::Succeeded);
+        fs::read_to_string(self.root.join("sccache.log")).ok()
     }
 
     fn runner(&self) -> LiveJobRunner {
@@ -776,6 +825,81 @@ fn the_check_runs_in_the_worktree_with_its_own_temp_dir_which_is_removed_after()
         runner.wait_for(&job, MINUTE).unwrap(),
         Some(JobState::Succeeded)
     );
+}
+
+/// A check whose rustc wrapper is sccache starts the shared server first,
+/// under the parent of every run's `TMPDIR`, so the server's temp dir is still
+/// there once the run's own is removed.
+#[test]
+fn a_check_starts_sccache_with_a_temp_dir_that_outlives_the_run() {
+    let setup = Setup::new("check-sccache");
+    setup.rustc_wrapper("sccache");
+    let mut config = setup.config();
+    config.check = "echo \"$TMPDIR\"".to_string();
+    let runner = LiveJobRunner::new(config);
+    let key = "t-3-check-1-1";
+
+    let job = runner.start(key, &setup.spec(JobKind::Check)).unwrap();
+    assert_eq!(runner.wait(&job).unwrap(), JobState::Succeeded);
+    let tmp = setup.root.join("tmp");
+    let log = fs::read_to_string(runner.result(&job).unwrap().log).unwrap();
+    assert_eq!(log.trim(), tmp.join(key).display().to_string());
+    let started = fs::read_to_string(setup.root.join("sccache.log")).unwrap();
+    assert_eq!(started, format!("--start-server {}\n", tmp.display()));
+    assert!(!tmp.join(key).exists());
+    assert!(tmp.is_dir());
+}
+
+/// The nearest cargo config decides: a worktree naming another wrapper starts
+/// no sccache server.
+#[test]
+fn a_check_whose_rustc_wrapper_is_not_sccache_starts_no_server() {
+    let setup = Setup::new("check-no-sccache");
+    setup.rustc_wrapper("ccache");
+    let runner = setup.runner();
+    let job = runner
+        .start("t-3-check-1-1", &setup.spec(JobKind::Check))
+        .unwrap();
+    assert_eq!(runner.wait(&job).unwrap(), JobState::Succeeded);
+    assert!(!setup.root.join("sccache.log").exists());
+}
+
+/// The check's shell may `cd` before it runs cargo, so a `.cargo` below the
+/// worktree root counts too.
+#[test]
+fn a_check_that_changes_directory_to_an_sccache_config_starts_the_server() {
+    let setup = Setup::new("check-sccache-subdir");
+    setup.cargo_config("worktree/yard", "config.toml", "sccache");
+    setup.stub(&setup.bin("sccache"));
+    let started = setup.check_log("cd yard && true").unwrap();
+    assert!(started.starts_with("--start-server "));
+}
+
+/// Cargo reads `.cargo/config` and ignores `config.toml` beside it.
+#[test]
+fn a_check_follows_the_cargo_config_file_cargo_reads() {
+    let setup = Setup::new("check-sccache-config-file");
+    setup.cargo_config("worktree", "config", "sccache");
+    setup.cargo_config("worktree", "config.toml", "");
+    setup.stub(&setup.bin("sccache"));
+    assert!(setup.check_log("true").is_some());
+
+    let setup = Setup::new("check-sccache-config-toml-ignored");
+    setup.cargo_config("worktree", "config", "");
+    setup.cargo_config("worktree", "config.toml", "sccache");
+    setup.stub(&setup.bin("sccache"));
+    assert!(setup.check_log("true").is_none());
+}
+
+/// A relative wrapper path in a config file is relative to the directory above
+/// that config's `.cargo`, not to the check's directory.
+#[test]
+fn a_check_resolves_a_relative_wrapper_against_its_config() {
+    let setup = Setup::new("check-sccache-relative");
+    setup.cargo_config(".", "config.toml", "tools/sccache");
+    setup.stub(&setup.root.join("tools/sccache"));
+    let started = setup.check_log("true").unwrap();
+    assert!(started.starts_with("--start-server "));
 }
 
 #[test]
