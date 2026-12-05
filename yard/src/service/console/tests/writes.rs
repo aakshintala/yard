@@ -559,6 +559,7 @@ fn a_note_goes_only_to_a_role_the_config_names() {
         run(
             &store,
             &roles,
+            "coordinator",
             &Target::Note(name.to_string()),
             br#"{"text": "hi"}"#,
         )
@@ -1571,6 +1572,7 @@ fn a_build_that_waited_for_its_slot_starts_before_a_stop_parks_it_or_not_at_all(
         repair: None,
         conflict: None,
         merge_review: None,
+        activation: None,
         docs: String::new(),
     };
 

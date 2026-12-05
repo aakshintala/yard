@@ -1,0 +1,51 @@
+{
+  "at": 1796219700000,
+  "closed_at": null,
+  "closed_by": null,
+  "continued_in": [],
+  "continues": null,
+  "from": "flywheel",
+  "headline": "t-38 parked twice on the same step: merge conflict after updating from main.",
+  "id": 215,
+  "keep_list": false,
+  "kind": "alert",
+  "label": "fiber",
+  "last": "t-38 parked twice on the same step: merge conflict after updating from main.",
+  "last_at": 1796219700000,
+  "last_from": "flywheel",
+  "last_id": 215,
+  "members": [
+    "flywheel",
+    "owner"
+  ],
+  "muted": false,
+  "owes": [
+    "owner"
+  ],
+  "posts": [
+    {
+      "answered": null,
+      "at": 1796219700000,
+      "cc": [],
+      "headline": "t-38 parked twice on the same step: merge conflict after updating from main.",
+      "id": 215,
+      "kind": "alert",
+      "question": null,
+      "reply_to": null,
+      "sender": "flywheel",
+      "tags": [],
+      "text": "t-38 parked twice on the same step: merge conflict after updating from main.",
+      "to": null
+    }
+  ],
+  "question": null,
+  "reading": [],
+  "replies": 0,
+  "sightings_7d": null,
+  "state": "open",
+  "summary": null,
+  "ticket": "t-38",
+  "title": "t-38 parked twice on the same step: merge conflict after updating from main.",
+  "to": "owner",
+  "work": null
+}

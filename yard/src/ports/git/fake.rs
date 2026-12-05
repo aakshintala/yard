@@ -572,6 +572,10 @@ impl Git for FakeGit {
         Ok(self.changed_paths.borrow().clone())
     }
 
+    fn pushed_paths(&self, _worktree: &Worktree, _source: &str) -> Result<Vec<String>, PortError> {
+        Ok(self.changed_paths.borrow().clone())
+    }
+
     fn workflows(&self, _worktree: &Worktree) -> Result<Vec<String>, PortError> {
         Ok(self.workflows.borrow().clone())
     }

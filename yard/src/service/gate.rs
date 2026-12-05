@@ -623,6 +623,7 @@ mod tests {
             repair: None,
             conflict: None,
             merge_review: None,
+            activation: None,
             docs: String::new(),
         }
     }

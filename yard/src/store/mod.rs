@@ -3,6 +3,7 @@
 //! Each table group has its own file with its row types and its `impl Store`
 //! block. The schema lives in `migrations/`, applied in name order at open.
 
+mod activations;
 mod brief_facts;
 mod claims;
 mod commitments;
@@ -17,6 +18,7 @@ mod import;
 mod lessons;
 #[cfg(test)]
 mod migration_checks;
+mod overrides;
 mod owner;
 mod owner_said;
 mod parks;
@@ -46,6 +48,10 @@ use serde_json::Value;
 use crate::ports::clock::Clock;
 use crate::types::{TicketId, Timestamp};
 
+pub use activations::{
+    ATTACH_STALE_SECS, Activating, Activation, ActivationState, EndReason, Ended, Exit, Started,
+    WAKE_ON_FORMS, WakeOn,
+};
 pub use brief_facts::EarlierActivation;
 pub use claims::{Claim, Held};
 pub use commitments::{
@@ -60,20 +66,24 @@ pub use github_calls::GithubCall;
 pub use import::{GATE_BODY, ImportedText, ImportedTicket, TicketNote};
 pub use lessons::{
     ALWAYS_HEADING, Lesson, LessonKind, Matched, NewLesson, SCOPE_FORMS, Scope, Subject,
-    SubjectKind, always_part_len, render_always,
+    SubjectKind, Wake, always_part_len, render_always,
+};
+pub use overrides::{
+    OVERRIDE_RAN, OverrideRequest, RanScope, denied_command, open_denied_park, pending_override,
+    pushed_source, ran_allowed, refused_twice,
 };
 pub use owner::{Challenge, Consumed, MAX_CHALLENGES, OwnerAnswer, OwnerCredential, Session};
 pub use owner_said::{
     DECISION_RETRACTED, OwnerSaid, Retraction, SAID_AT_SLACK_MS, SessionAnswer, parse_said_at,
 };
 pub use parks::{
-    PARK_MOVED, Park, ParkMoves, ParkRouting, WIP_FAILED, WIP_SAVED, is_annotation, is_wip,
-    last_record,
+    PARK_MOVED, Park, ParkMoves, ParkRouting, WIP_FAILED, WIP_SAVED, is_annotation, is_stop_event,
+    is_wip, last_record,
 };
 pub use posts::{
-    Activation, HEADLINE_MAX, MAIN_GREEN_HEADLINE, MAIN_RED_HEADLINE, NewPost, OWNER, Post,
-    PostFilter, PostKind, QuestionBody, QuestionOption, Topic, Unstarted, activations,
-    check_headline, closed_headline, fit_headline, post_headline, red_main_title,
+    HEADLINE_MAX, MAIN_GREEN_HEADLINE, MAIN_RED_HEADLINE, NewPost, OWNER, Post, PostActivation,
+    PostFilter, PostKind, QuestionBody, QuestionOption, Topic, Unstarted, check_headline,
+    closed_headline, fit_headline, post_activations, post_headline, red_main_title,
 };
 pub use reach::{NewReach, Reach, ReachKind, RepoDecision, RepoDecisionState};
 pub use reviews::{Cause, Causes, Finding, FindingState, ReviewKind, Verdict};
@@ -261,6 +271,11 @@ pub enum StoreError {
     BadSubject(String),
     #[error("event E-{0} is not a parked event")]
     NoParkEvent(i64),
+    #[error("no activation A-{0}")]
+    NoActivation(i64),
+    /// An activation or topic attach rule refused the call.
+    #[error("{0}")]
+    Activation(String),
     #[error("\"{0}\" is not a kind of miss: context or commitment")]
     BadMissKind(String),
     #[error("say why, with --why")]

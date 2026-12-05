@@ -22,11 +22,15 @@ pub struct FakeJobRunner {
     stopped: RefCell<Vec<String>>,
     fail_stop: std::cell::Cell<bool>,
     fail_result: std::cell::Cell<bool>,
+    /// Whether the next `start` fails, and whether its job launched first.
+    fail_start: std::cell::Cell<Option<bool>>,
     models: RefCell<HashMap<JobKind, JobModel>>,
     lists: RefCell<HashMap<(JobKind, Tier), Vec<live::Model>>>,
     resumable: std::cell::Cell<bool>,
     resumed: RefCell<Vec<(JobHandle, String)>>,
     usage: RefCell<Usage>,
+    tokens: std::cell::Cell<Option<u64>>,
+    held: std::cell::Cell<bool>,
 }
 
 impl FakeJobRunner {
@@ -38,12 +42,27 @@ impl FakeJobRunner {
             stopped: RefCell::new(Vec::new()),
             fail_stop: std::cell::Cell::new(false),
             fail_result: std::cell::Cell::new(false),
+            fail_start: std::cell::Cell::new(None),
             models: RefCell::new(HashMap::new()),
             lists: RefCell::new(HashMap::new()),
             resumable: std::cell::Cell::new(false),
             resumed: RefCell::new(Vec::new()),
             usage: RefCell::new(Usage::default()),
+            tokens: std::cell::Cell::new(Some(100)),
+            held: std::cell::Cell::new(false),
         }
+    }
+
+    /// Say what every job reports as its token total from now on; `None`
+    /// for a job that reports no usage. 100 until set.
+    pub fn use_tokens(&self, tokens: Option<u64>) {
+        self.tokens.set(tokens);
+    }
+
+    /// Hold every job running: [`JobRunner::wait_for`] says it still runs
+    /// until `hold(false)`.
+    pub fn hold(&self, held: bool) {
+        self.held.set(held);
     }
 
     /// Say what every job's record gives for its usage from now on.
@@ -115,6 +134,12 @@ impl FakeJobRunner {
     /// Make the next `result` fail, as a worker that dropped would.
     pub fn fail_next_result(&self) {
         self.fail_result.set(true);
+    }
+
+    /// Make the next `start` fail. With `launched` the job runs anyway, as
+    /// one does whose worker dropped before its reply came.
+    pub fn fail_next_start(&self, launched: bool) {
+        self.fail_start.set(Some(launched));
     }
 
     fn begin(&self, key: &str, spec: &JobSpec) -> Result<JobHandle, PortError> {
@@ -206,7 +231,18 @@ impl JobRunner for FakeJobRunner {
     }
 
     fn start(&self, key: &str, spec: &JobSpec) -> Result<JobHandle, PortError> {
-        self.begin(key, spec)
+        match self.fail_start.take() {
+            None => self.begin(key, spec),
+            Some(launched) => {
+                if launched {
+                    self.begin(key, spec)?;
+                }
+                Err(PortError::Failed {
+                    port: "job_runner",
+                    message: "the worker dropped".to_string(),
+                })
+            }
+        }
     }
 
     fn can_resume(&self, job: &JobHandle) -> bool {
@@ -254,6 +290,24 @@ impl JobRunner for FakeJobRunner {
         Ok(self.job(job)?.0)
     }
 
+    fn wait_for(
+        &self,
+        job: &JobHandle,
+        _: std::time::Duration,
+    ) -> Result<Option<JobState>, PortError> {
+        match self.held.get() {
+            true => Ok(None),
+            false => self.wait(job).map(Some),
+        }
+    }
+
+    /// What every job is told to report ([`FakeJobRunner::use_tokens`]),
+    /// while it runs as well as when it ended.
+    fn reported_tokens(&self, job: &JobHandle) -> Result<Option<u64>, PortError> {
+        let _ = job;
+        Ok(self.tokens.get())
+    }
+
     fn result(&self, job: &JobHandle) -> Result<JobResult, PortError> {
         if self.fail_result.replace(false) {
             return Err(PortError::Failed {
@@ -264,7 +318,7 @@ impl JobRunner for FakeJobRunner {
         let (_, output, log) = self.job(job)?;
         Ok(JobResult {
             log: log.unwrap_or_else(|| format!("logs/{}.log", job.0)),
-            tokens: Some(100),
+            tokens: self.tokens.get(),
             usage: *self.usage.borrow(),
             output,
         })

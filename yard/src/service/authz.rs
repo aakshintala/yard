@@ -3,7 +3,8 @@
 
 use super::actor::{Actor, role_of};
 use crate::cli::{
-    Command, CommitmentCommand, LessonCommand, TicketCommand, TokenCommand, WorkCommand,
+    ActivationCommand, Command, CommitmentCommand, LessonCommand, TicketCommand, TokenCommand,
+    WorkCommand,
 };
 use crate::conductor::{Event, ParkReason};
 use crate::config::Config;
@@ -226,6 +227,15 @@ pub fn authorize(
             _ if role => Ok(()),
             _ => refuse("acknowledge a round alert"),
         },
+        // An override acts under a team decision two roles made: only a
+        // role records one, never a lane, a worker or the owner's console.
+        Command::Unpark {
+            overrides: true, ..
+        } => match who {
+            Admin => Ok(()),
+            _ if role => Ok(()),
+            _ => refuse("override a refusal: only a role may"),
+        },
         // A ruling is a role decision, which every later brief carries: only
         // what may `answer` may record one, so a lane's unpark takes none.
         Command::Unpark {
@@ -372,7 +382,7 @@ pub fn authorize(
         Command::Activation { .. } => match who {
             Owner | Admin => Ok(()),
             _ if role => Ok(()),
-            _ => refuse("print an activation brief"),
+            _ => refuse("print, list, start or stop activations"),
         },
         Command::Session { .. } => match who {
             Admin => Ok(()),
@@ -524,6 +534,9 @@ pub fn always_applied(command: &Command) -> bool {
             | Command::Work {
                 command: WorkCommand::Open { .. }
             }
+            | Command::Activation {
+                command: ActivationCommand::Start { .. } | ActivationCommand::Stop { .. }
+            }
     )
 }
 
@@ -646,6 +659,27 @@ mod tests {
         assert!(always_applied(&command(&[
             "ticket", "edit", "t-1", "--at", "1", "--title", "x"
         ])));
+    }
+
+    /// A lane or worker may not queue or stop a role's activation, and the
+    /// row holds under every `enforce` value: it has no warn period.
+    #[test]
+    fn activation_start_and_stop_are_refused_to_a_lane_and_hold_under_every_enforce() {
+        let facts = holding();
+        let start = [
+            "activation",
+            "start",
+            "--role",
+            "flywheel",
+            "--subject",
+            "post:1",
+        ];
+        let stop = ["activation", "stop", "A-1"];
+        row(&start, &facts, "yyyyy----");
+        row(&stop, &facts, "yyyyy----");
+        assert!(always_applied(&command(&start)));
+        assert!(always_applied(&command(&stop)));
+        assert!(!always_applied(&command(&["activation", "list"])));
     }
 
     /// The import is admin or a role, under every `enforce` value.
@@ -1009,6 +1043,28 @@ mod tests {
         row(&["unpark", "t-1"], &facts, "yyyyyy---");
         row(&["unpark", "t-1", "--note", "go on"], &facts, "-yyyy----");
         row(&["unpark", "t-1", "--note-file", "-"], &facts, "-yyyy----");
+    }
+
+    /// Identities 18: an override is a role's, never a lane's, a worker's
+    /// or the console owner's, whatever the park.
+    #[test]
+    fn only_a_role_or_admin_overrides_a_refusal() {
+        let facts = Fixed {
+            park: Some(ParkReason::Denied),
+            holder: Some("run@mac"),
+            ..Fixed::default()
+        };
+        let retry = ["unpark", "t-1", "--override", "--decision", "D-1-1"];
+        row(&retry, &facts, "-yyyy----");
+        let ran = [
+            "unpark",
+            "t-1",
+            "--override",
+            "--decision",
+            "D-1-1",
+            "--ran",
+        ];
+        row(&ran, &facts, "-yyyy----");
     }
 
     #[test]

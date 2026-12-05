@@ -67,6 +67,9 @@ const CACHE_READ_TOKENS: &str = "/result/usage/cacheReadTokens";
 const CACHE_WRITE_TOKENS: &str = "/result/usage/cacheWriteTokens";
 const COST_USD: &str = "/result/costUsd";
 const COST_ESTIMATED: &str = "/result/costEstimated";
+/// The total a job still running has used so far: `delegate watch` prints
+/// the record with this field on its timeout exit.
+const PROGRESS_TOKENS: &str = "/progress/tokensSoFar";
 
 /// `delegate watch` exits 0 when every job has ended and 1 when `--timeout`
 /// ran out with a job still `RUNNING`. Any other code is an error.
@@ -76,6 +79,89 @@ const RUNNING: &str = "RUNNING";
 /// The environment names a check inherits. Everything else in this process's
 /// environment, which may hold secrets, is left out.
 const CHECK_ENV: [&str; 6] = ["PATH", "HOME", "USER", "LANG", "CARGO_HOME", "RUSTUP_HOME"];
+
+/// The prelude of a check run whose rustc wrapper is sccache: start the shared
+/// server with `TMPDIR` set to `$1`, then run the check's own shell from `$3`
+/// on. A server already running makes the start fail, which is ignored.
+const START_SCCACHE: &str =
+    r#"TMPDIR="$1" "$2" --start-server >/dev/null 2>&1 || true; shift 2; exec "$@""#;
+
+/// The rustc wrapper cargo uses in `cwd`, from the environment `env` gives
+/// and then the cargo config files, nearest first: those in `cwd` and its
+/// ancestors, then the one in cargo's home. In each `.cargo` directory cargo
+/// reads `config` when it exists and `config.toml` only otherwise. A wrapper
+/// from a config file that has a path separator and is relative is made
+/// absolute against the directory above that `.cargo`, as cargo does. `None`
+/// when none names one, or the nearest one that names it leaves it empty.
+fn rustc_wrapper(cwd: &Path, env: &impl Fn(&str) -> Option<OsString>) -> Option<String> {
+    for name in ["RUSTC_WRAPPER", "CARGO_BUILD_RUSTC_WRAPPER"] {
+        if let Some(value) = env(name) {
+            return Some(value.to_string_lossy().into_owned()).filter(|value| !value.is_empty());
+        }
+    }
+    let home = env("CARGO_HOME")
+        .map(PathBuf::from)
+        .or_else(|| env("HOME").map(|home| Path::new(&home).join(".cargo")));
+    let dirs = cwd.ancestors().map(|dir| dir.join(".cargo")).chain(home);
+    for dir in dirs {
+        let file = dir.join("config");
+        let file = if file.exists() {
+            file
+        } else {
+            dir.join("config.toml")
+        };
+        let Ok(text) = fs::read_to_string(&file) else {
+            continue;
+        };
+        let Ok(config) = text.parse::<toml::Table>() else {
+            continue;
+        };
+        let wrapper = config
+            .get("build")
+            .and_then(|build| build.get("rustc-wrapper"))
+            .and_then(toml::Value::as_str);
+        if let Some(wrapper) = wrapper {
+            let path = Path::new(wrapper);
+            let from = dir.parent().filter(|_| {
+                path.is_relative() && path.components().count() > 1 && !wrapper.is_empty()
+            });
+            return Some(match from {
+                Some(from) => from.join(path).to_string_lossy().into_owned(),
+                None => wrapper.to_string(),
+            })
+            .filter(|wrapper| !wrapper.is_empty());
+        }
+    }
+    None
+}
+
+/// The sccache a check run in `cwd` may use: the one `rustc_wrapper` names for
+/// `cwd`, or for any directory under it with a `.cargo` of its own, since the
+/// check's shell may `cd` there before it runs cargo. Hidden directories are
+/// not searched.
+fn sccache_wrapper(cwd: &Path, env: &impl Fn(&str) -> Option<OsString>) -> Option<String> {
+    let is_sccache = |wrapper: &String| Path::new(wrapper).file_name() == Some("sccache".as_ref());
+    let mut dirs = vec![cwd.to_path_buf()];
+    while let Some(dir) = dirs.pop() {
+        if (dir == cwd || dir.join(".cargo").is_dir())
+            && let Some(wrapper) = rustc_wrapper(&dir, env).filter(is_sccache)
+        {
+            return Some(wrapper);
+        }
+        let Ok(entries) = fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            let is_dir = entry.file_type().is_ok_and(|kind| kind.is_dir());
+            if is_dir && !name.starts_with('.') && name != "target" {
+                dirs.push(entry.path());
+            }
+        }
+    }
+    None
+}
 
 /// How long a supervisor may take to lock its job dir once started.
 const LOCK_WAIT: Duration = Duration::from_secs(10);
@@ -90,7 +176,7 @@ const STOP_WAIT: Duration = Duration::from_secs(2);
 /// first, which says whether a job that did not end is still running.
 /// Of these, the cache counts and the cost are optional: a record without
 /// them, or with one that is malformed, leaves that field unknown.
-pub const RECORD_FIELDS: [&str; 8] = [
+pub const RECORD_FIELDS: [&str; 9] = [
     STATUS,
     TEXT,
     INPUT_TOKENS,
@@ -99,6 +185,7 @@ pub const RECORD_FIELDS: [&str; 8] = [
     CACHE_WRITE_TOKENS,
     COST_USD,
     COST_ESTIMATED,
+    PROGRESS_TOKENS,
 ];
 
 /// The fenced block a review job ends with:
@@ -215,6 +302,10 @@ pub struct Order {
     /// this job resumes with `prompt`, instead of starting a new session.
     #[serde(default)]
     pub resume: Option<String>,
+    /// Variables set in a model job's environment: `YARD_ACTIVATION` for
+    /// an activation.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub env: Vec<(String, String)>,
     /// How long the order stays valid, in seconds, counted by the worker
     /// from the moment its `launch` arrived: one not started by then starts
     /// nothing (`docs/design/worker.md` section 5). `None`, in older orders:
@@ -439,6 +530,9 @@ impl LiveJobRunner {
         if let Some(path) = &self.config.path {
             command.env("PATH", path);
         }
+        for (name, value) in &order.env {
+            command.env(name, value);
+        }
         Ok(command)
     }
 
@@ -467,21 +561,37 @@ impl LiveJobRunner {
             .arg("--timeout-ms")
             .arg(check.check_timeout_ms.to_string())
             .arg("--merge-stderr");
-        command.args(["--", "/bin/sh"]).args(shell);
         command.env_clear();
         let names = CHECK_ENV
             .into_iter()
             .chain(check.check_env.iter().map(String::as_str));
+        let mut env = HashMap::new();
         for name in names {
             let value = match (name, &self.config.path) {
                 ("PATH", Some(path)) => Some(path.clone()),
                 _ => std::env::var_os(name),
             };
             if let Some(value) = value {
-                command.env(name, value);
+                command.env(name, &value);
+                env.insert(name, value);
             }
         }
         command.env("TMPDIR", &tmp);
+        command.args(["--", "/bin/sh"]);
+        // A cargo that finds no sccache server starts one, and the server
+        // keeps that cargo's `TMPDIR`. The run's own `TMPDIR` is removed when
+        // it ends, which would break every later build on the machine, so the
+        // shared server is started first under the parent of every run's
+        // `TMPDIR`. One already running refuses, and the run's cargo uses it.
+        // The server is shared: it is never stopped here.
+        if let Some(wrapper) = sccache_wrapper(cwd, &|name| env.get(name).cloned()) {
+            command
+                .args(["-c", START_SCCACHE, "sh"])
+                .arg(&self.config.check_tmp)
+                .arg(wrapper)
+                .arg("/bin/sh");
+        }
+        command.args(shell);
         command
     }
 
@@ -870,10 +980,27 @@ impl LiveJobRunner {
             check: None,
             job_timeout_ms: None,
             resume: None,
+            env: Vec::new(),
             start_within_secs: Some(START_WITHIN_SECS),
         };
         if spec.kind == JobKind::Check {
             order.check = Some(self.check_order());
+            return Ok(order);
+        }
+        // An activation's model is its role's, and its prompt the brief
+        // `yardd` built: no list, no template.
+        if spec.kind == JobKind::Activation {
+            let job = spec
+                .activation
+                .as_ref()
+                .ok_or_else(|| failed("an activation job names no activation".to_string()))?;
+            order.model = Some(job.model.clone());
+            order.prompt = Some(spec.brief.clone());
+            order.job_timeout_ms = Some(job.timeout_ms);
+            order.env = vec![
+                ("YARD_ACTIVATION".to_string(), job.id.to_string()),
+                ("YARD_TOKEN".to_string(), job.token.clone()),
+            ];
             return Ok(order);
         }
         order.model = Some(self.model(spec)?);
@@ -1931,6 +2058,31 @@ impl JobRunner for LiveJobRunner {
         }
         let sent = self.sent_for(kind, key)?;
         Ok(Some(record_state(kind, watched.record.as_ref(), &sent)))
+    }
+
+    /// A model job's total so far, from the record `delegate watch` prints
+    /// on its timeout exit while the job runs, or the final one when it has
+    /// ended. `None` for a check, a job with no `delegate` id yet and a
+    /// record that gives none.
+    fn reported_tokens(&self, job: &JobHandle) -> Result<Option<u64>, PortError> {
+        let key = job.0.as_str();
+        check_key(key)?;
+        if self.kind(key)? == JobKind::Check {
+            return Ok(None);
+        }
+        let Some(id) = self.delegate_id(key)? else {
+            return Ok(None);
+        };
+        let out = self.watch_once(&id, "1")?;
+        let record = watched(&out.stdout).record;
+        match (out.status.code(), record) {
+            (Some(0), Some(record)) => Ok(tokens(&record).ok().flatten()),
+            (Some(WATCH_TIMED_OUT), Some(record)) => {
+                Ok(record.pointer(PROGRESS_TOKENS).and_then(Value::as_u64))
+            }
+            (Some(0 | WATCH_TIMED_OUT), None) => Ok(None),
+            _ => Err(watch_error(&id, &out)),
+        }
     }
 
     fn result(&self, job: &JobHandle) -> Result<JobResult, PortError> {

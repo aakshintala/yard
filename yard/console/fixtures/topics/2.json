@@ -2,22 +2,75 @@
   "at": 1796190000000,
   "closed_at": null,
   "closed_by": null,
+  "continued_in": [],
+  "continues": null,
   "from": "switchyard",
+  "headline": "May I install yardd as a systemd service on the box, so it starts at boot with no login?",
   "id": 2,
   "keep_list": true,
   "kind": "question",
   "label": "Install yardd as a boot service on the box",
   "last": "May I install yardd as a systemd service on the box, so it starts at boot with no login?",
   "last_at": 1796190000000,
-  "live_session": false,
-  "owes": "owner",
+  "last_from": "switchyard",
+  "last_id": 2,
+  "members": [
+    "owner",
+    "switchyard"
+  ],
+  "muted": false,
+  "owes": [
+    "owner"
+  ],
   "posts": [
     {
+      "answered": null,
       "at": 1796190000000,
+      "cc": [],
+      "headline": "May I install yardd as a systemd service on the box, so it starts at boot with no login?",
       "id": 2,
       "kind": "question",
+      "question": {
+        "context": [
+          "Keep list: anything that keeps running after a session ends is yours to approve.",
+          "The unit starts yardd at boot under its own user, restarts it on crash, and puts lanes in a slice with a memory ceiling.",
+          "Without it, a reboot stops every lane until someone logs in and starts yardd by hand. Spec 4.9 requirement 2."
+        ],
+        "options": [
+          {
+            "against": [
+              "A unit with a wrong memory ceiling could starve lanes until it is tuned."
+            ],
+            "for": [
+              "Meets the boot requirement today; the next reboot will not stop lanes.",
+              "Removal is one command and leaves no data behind.",
+              "Lets the first slice test the open item: do the roles come back with nobody logged in."
+            ],
+            "key": "A",
+            "label": "Install it now",
+            "recommended": true
+          },
+          {
+            "against": [
+              "Takes about a day longer, and a reboot meanwhile stops all lanes.",
+              "The spare user does not have the real lane permissions, so the test proves less."
+            ],
+            "for": [
+              "Tests the unit file without touching the live service.",
+              "No change to the box until the result is known."
+            ],
+            "key": "B",
+            "label": "Wait until the slice test passes on a spare user",
+            "recommended": false
+          }
+        ],
+        "recommendation": "A. The unit is reversible in one step, and the risk it removes (a reboot stopping the factory) is the larger one."
+      },
+      "reply_to": null,
       "sender": "switchyard",
-      "text": "May I install yardd as a systemd service on the box, so it starts at boot with no login?"
+      "tags": [],
+      "text": "May I install yardd as a systemd service on the box, so it starts at boot with no login?",
+      "to": "owner"
     }
   ],
   "question": {
@@ -56,9 +109,13 @@
     ],
     "recommendation": "A. The unit is reversible in one step, and the risk it removes (a reboot stopping the factory) is the larger one."
   },
+  "reading": [],
   "replies": 0,
+  "sightings_7d": null,
   "state": "open",
+  "summary": null,
   "ticket": null,
   "title": "May I install yardd as a systemd service on the box, so it starts at boot with no login?",
-  "to": "owner"
+  "to": "owner",
+  "work": null
 }

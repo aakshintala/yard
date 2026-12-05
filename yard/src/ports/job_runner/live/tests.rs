@@ -37,6 +37,8 @@ run|resume)
     echo "$1" > "$dir/run-$n.cmd"
     shift
     echo "$@" > "$dir/run-$n.args"
+    echo "$YARD_ACTIVATION" > "$dir/run-$n.activation"
+    echo "$YARD_TOKEN" > "$dir/run-$n.token"
     hold() {
         echo $$ > "$dir/run-started.tmp" && mv "$dir/run-started.tmp" "$dir/run-started"
         while [ ! -f "$dir/release" ] && [ -d "$dir" ]; do sleep 0.01; done
@@ -51,7 +53,10 @@ cancel)
     ;;
 watch)
     echo "$@" > "$dir/watch.args"
-    if [ -f "$dir/$2.running" ]; then echo '{"status":"RUNNING"}'; exit 1; fi
+    if [ -f "$dir/$2.running" ]; then
+        echo "{\"status\":\"RUNNING\",\"progress\":{\"tokensSoFar\":$(cat "$dir/$2.tokens" 2>/dev/null || echo null)}}"
+        exit 1
+    fi
     if [ -f "$dir/$2.exit2" ]; then echo "delegate: unknown job" >&2; exit 2; fi
     if [ -f "$dir/$2.exit1" ]; then cat "$dir/record.json"; exit 1; fi
     if [ -f "$dir/$2.flaky" ]; then rm "$dir/$2.flaky"; cat "$dir/record.json"; exit 1; fi
@@ -82,6 +87,14 @@ impl Setup {
         let delegate = root.join("bin/delegate");
         fs::write(&delegate, FAKE_DELEGATE).unwrap();
         fs::set_permissions(&delegate, fs::Permissions::from_mode(0o755)).unwrap();
+        // Every check here runs under `root`, so this config is nearer than the
+        // machine's own and keeps checks from starting a real sccache server.
+        fs::create_dir_all(root.join(".cargo")).unwrap();
+        fs::write(
+            root.join(".cargo/config.toml"),
+            "[build]\nrustc-wrapper = \"\"\n",
+        )
+        .unwrap();
         Setup { root }
     }
 
@@ -185,6 +198,47 @@ impl Setup {
         format!("sh {}", p(&path))
     }
 
+    /// Name `wrapper` as the worktree's rustc wrapper, and put a stub
+    /// `sccache` on the path that records its arguments and `TMPDIR` to
+    /// `sccache.log`.
+    fn rustc_wrapper(&self, wrapper: &str) {
+        self.cargo_config("worktree", "config.toml", wrapper);
+        self.stub(&self.bin("sccache"));
+    }
+
+    /// Write `<dir>/.cargo/<file>` under the root, naming `wrapper`.
+    fn cargo_config(&self, dir: &str, file: &str, wrapper: &str) {
+        let cargo = self.root.join(dir).join(".cargo");
+        fs::create_dir_all(&cargo).unwrap();
+        let config = format!("[build]\nrustc-wrapper = \"{wrapper}\"\n");
+        fs::write(cargo.join(file), config).unwrap();
+    }
+
+    /// An executable at `path` that records its arguments and `TMPDIR` to
+    /// `sccache.log`.
+    fn stub(&self, path: &Path) {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let log = self.root.join("sccache.log");
+        let body = format!(
+            "#!/bin/sh\nprintf '%s %s\\n' \"$*\" \"$TMPDIR\" >>{}\n",
+            p(&log)
+        );
+        fs::write(path, body).unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    /// Run `check` as a check job and return what the stub `sccache` logged.
+    fn check_log(&self, check: &str) -> Option<String> {
+        let mut config = self.config();
+        config.check = check.to_string();
+        let runner = LiveJobRunner::new(config);
+        let job = runner
+            .start("t-3-check-1-1", &self.spec(JobKind::Check))
+            .unwrap();
+        assert_eq!(runner.wait(&job).unwrap(), JobState::Succeeded);
+        fs::read_to_string(self.root.join("sccache.log")).ok()
+    }
+
     fn runner(&self) -> LiveJobRunner {
         LiveJobRunner::new(self.config())
     }
@@ -236,6 +290,7 @@ impl Setup {
             repair: None,
             conflict: None,
             merge_review: None,
+            activation: None,
             docs: String::new(),
         }
     }
@@ -458,6 +513,44 @@ fn run_git(dir: &Path, args: &[&str]) -> String {
 }
 
 #[test]
+fn an_activation_job_runs_its_brief_on_the_roles_model_with_yard_activation_set() {
+    let setup = Setup::new("activation");
+    let runner = setup.runner();
+    let text = setup.record("DONE", "Closed the topic.");
+    let spec = JobSpec {
+        kind: JobKind::Activation,
+        brief: "## How an activation works\n\nThe brief.\n".to_string(),
+        activation: Some(super::super::ActivationJob {
+            id: 9,
+            model: "example/role:high".to_string(),
+            timeout_ms: 60_000,
+            token: "role-token-for-9".to_string(),
+        }),
+        ..setup.spec(JobKind::Activation)
+    };
+    let key = "t-0-activation-1000-9";
+    let job = runner.start(key, &spec).unwrap();
+    wait_for_file(&setup.root.join(format!("state/{key}/exit")));
+    assert_eq!(
+        runner.wait_for(&job, MINUTE).unwrap(),
+        Some(JobState::Succeeded)
+    );
+    let result = runner.result(&job).unwrap();
+    assert_eq!(fs::read_to_string(&result.log).unwrap(), text);
+    let prompt = setup.root.join(format!("state/{key}/prompt.md"));
+    assert_eq!(fs::read_to_string(&prompt).unwrap(), spec.brief);
+    let args = fs::read_to_string(setup.bin("run-1.args")).unwrap();
+    assert!(
+        args.starts_with("--model example/role:high --cwd "),
+        "{args}"
+    );
+    let activation = fs::read_to_string(setup.bin("run-1.activation")).unwrap();
+    assert_eq!(activation, "9\n");
+    let token = fs::read_to_string(setup.bin("run-1.token")).unwrap();
+    assert_eq!(token, "role-token-for-9\n");
+}
+
+#[test]
 fn a_review_job_runs_through_delegate_and_its_findings_block_is_parsed() {
     let setup = Setup::new("review");
     let runner = setup.runner();
@@ -627,6 +720,29 @@ fn a_job_still_running_when_the_wait_times_out_is_none() {
     );
 }
 
+/// An activation's cap counts the tokens a running job has used so far
+/// (roles.md section 3): the live runner reads them from `delegate watch`.
+#[test]
+fn a_running_job_reports_its_tokens_so_far_and_an_ended_one_its_total() {
+    let setup = Setup::new("running-tokens");
+    let runner = setup.runner();
+    setup.record("DONE", "Done.");
+    let job = runner
+        .start("t-3-build-1-1", &setup.spec(JobKind::Build))
+        .unwrap();
+    fs::write(setup.bin("job-1.running"), "").unwrap();
+    wait_for_file(&setup.root.join("state/t-3-build-1-1/exit"));
+
+    // No figure yet: none, not zero.
+    assert_eq!(runner.reported_tokens(&job).unwrap(), None);
+    fs::write(setup.bin("job-1.tokens"), "30584").unwrap();
+    assert_eq!(runner.reported_tokens(&job).unwrap(), Some(30_584));
+
+    // Ended: the record's input plus output.
+    fs::remove_file(setup.bin("job-1.running")).unwrap();
+    assert_eq!(runner.reported_tokens(&job).unwrap(), Some(1_200));
+}
+
 #[test]
 fn a_job_started_before_a_crash_is_found_by_its_key_and_not_started_twice() {
     let setup = Setup::new("crash");
@@ -708,6 +824,81 @@ fn the_check_runs_in_the_worktree_with_its_own_temp_dir_which_is_removed_after()
     );
 }
 
+/// A check whose rustc wrapper is sccache starts the shared server first,
+/// under the parent of every run's `TMPDIR`, so the server's temp dir is still
+/// there once the run's own is removed.
+#[test]
+fn a_check_starts_sccache_with_a_temp_dir_that_outlives_the_run() {
+    let setup = Setup::new("check-sccache");
+    setup.rustc_wrapper("sccache");
+    let mut config = setup.config();
+    config.check = "echo \"$TMPDIR\"".to_string();
+    let runner = LiveJobRunner::new(config);
+    let key = "t-3-check-1-1";
+
+    let job = runner.start(key, &setup.spec(JobKind::Check)).unwrap();
+    assert_eq!(runner.wait(&job).unwrap(), JobState::Succeeded);
+    let tmp = setup.root.join("tmp");
+    let log = fs::read_to_string(runner.result(&job).unwrap().log).unwrap();
+    assert_eq!(log.trim(), tmp.join(key).display().to_string());
+    let started = fs::read_to_string(setup.root.join("sccache.log")).unwrap();
+    assert_eq!(started, format!("--start-server {}\n", tmp.display()));
+    assert!(!tmp.join(key).exists());
+    assert!(tmp.is_dir());
+}
+
+/// The nearest cargo config decides: a worktree naming another wrapper starts
+/// no sccache server.
+#[test]
+fn a_check_whose_rustc_wrapper_is_not_sccache_starts_no_server() {
+    let setup = Setup::new("check-no-sccache");
+    setup.rustc_wrapper("ccache");
+    let runner = setup.runner();
+    let job = runner
+        .start("t-3-check-1-1", &setup.spec(JobKind::Check))
+        .unwrap();
+    assert_eq!(runner.wait(&job).unwrap(), JobState::Succeeded);
+    assert!(!setup.root.join("sccache.log").exists());
+}
+
+/// The check's shell may `cd` before it runs cargo, so a `.cargo` below the
+/// worktree root counts too.
+#[test]
+fn a_check_that_changes_directory_to_an_sccache_config_starts_the_server() {
+    let setup = Setup::new("check-sccache-subdir");
+    setup.cargo_config("worktree/yard", "config.toml", "sccache");
+    setup.stub(&setup.bin("sccache"));
+    let started = setup.check_log("cd yard && true").unwrap();
+    assert!(started.starts_with("--start-server "));
+}
+
+/// Cargo reads `.cargo/config` and ignores `config.toml` beside it.
+#[test]
+fn a_check_follows_the_cargo_config_file_cargo_reads() {
+    let setup = Setup::new("check-sccache-config-file");
+    setup.cargo_config("worktree", "config", "sccache");
+    setup.cargo_config("worktree", "config.toml", "");
+    setup.stub(&setup.bin("sccache"));
+    assert!(setup.check_log("true").is_some());
+
+    let setup = Setup::new("check-sccache-config-toml-ignored");
+    setup.cargo_config("worktree", "config", "");
+    setup.cargo_config("worktree", "config.toml", "sccache");
+    setup.stub(&setup.bin("sccache"));
+    assert!(setup.check_log("true").is_none());
+}
+
+/// A relative wrapper path in a config file is relative to the directory above
+/// that config's `.cargo`, not to the check's directory.
+#[test]
+fn a_check_resolves_a_relative_wrapper_against_its_config() {
+    let setup = Setup::new("check-sccache-relative");
+    setup.cargo_config(".", "config.toml", "tools/sccache");
+    setup.stub(&setup.root.join("tools/sccache"));
+    let started = setup.check_log("true").unwrap();
+    assert!(started.starts_with("--start-server "));
+}
+
 #[test]
 fn a_failing_check_fails() {
     let setup = Setup::new("check-fails");
@@ -763,13 +954,22 @@ fn the_record_fields_read_are_these_and_the_documented_record_has_them() {
             "/result/usage/cacheReadTokens",
             "/result/usage/cacheWriteTokens",
             "/result/costUsd",
-            "/result/costEstimated"
+            "/result/costEstimated",
+            "/progress/tokensSoFar"
         ]
     );
     let documented = r#"{"status":"DONE","result":{"status":"DONE","text":"Renamed the helper in 4 files.\n\nSTATUS: DONE","sessionId":"7c1e0a52-3b9f-4e0c-9a55-0d6f1b2c8e41","backend":"cursor","model":"model-id","usage":{"inputTokens":18234,"outputTokens":1207,"cacheReadTokens":9100,"cacheWriteTokens":0},"costUsd":0.0148,"costEstimated":true,"durationMs":84213,"jobId":"d2f4a8e6-51c7-4b3a-8f90-6e1a7c3b5d02"},"supervisorPid":48213}"#;
+    // A job still running has the `progress` part, an ended one the `result`.
+    let running = r#"{"status":"RUNNING","progress":{"lastTool":"bash","tokensSoFar":30584,"elapsedMs":60185,"phase":"running_tool"}}"#;
     let record: Value = serde_json::from_str(documented).unwrap();
+    let progress: Value = serde_json::from_str(running).unwrap();
     for field in RECORD_FIELDS {
-        assert!(record.pointer(field).is_some(), "{field} is missing");
+        let part = if field == PROGRESS_TOKENS {
+            &progress
+        } else {
+            &record
+        };
+        assert!(part.pointer(field).is_some(), "{field} is missing");
     }
 
     // Those fields alone are enough for a whole result.

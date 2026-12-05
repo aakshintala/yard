@@ -273,6 +273,16 @@ pub trait Lanes: Send + Sync {
         }))
     }
 
+    /// The job runner activations start on: `[service] host`'s
+    /// (`docs/design/roles.md`, section 3). Lanes that start no job have
+    /// none.
+    fn activation_jobs(&self) -> Result<Box<dyn JobRunner>, PortError> {
+        Err(PortError::Failed {
+            port: "job_runner",
+            message: "this yardd runs no jobs, so starts no activation".to_string(),
+        })
+    }
+
     /// The ticket's worktree's head and uncommitted paths on its host, read
     /// before `yard job stop` stops its jobs. `None` when it has none, or
     /// for lanes with no worktrees.
@@ -282,6 +292,18 @@ pub trait Lanes: Send + Sync {
     ) -> Result<Option<crate::ports::git::WorktreeState>, ConductorError> {
         let _ = ticket;
         Ok(None)
+    }
+
+    /// The paths a push of `source` from the ticket's worktree sends: those
+    /// every commit of `source` that main lacks changes. Uncommitted files
+    /// are not in it: a push sends commits. An error where they cannot be
+    /// read.
+    fn pushed_paths(&self, ticket: TicketId, source: &str) -> Result<Vec<String>, ConductorError> {
+        let _ = source;
+        Err(ConductorError::Port(PortError::Failed {
+            port: "git",
+            message: format!("this yardd has no git, so cannot read {ticket}'s commits"),
+        }))
     }
 
     /// Delete the ref a close saved the ticket's work to, through the git of
@@ -674,6 +696,16 @@ impl Lanes for LiveLanes {
         Ok(github.branch_head(repo, branch)?)
     }
 
+    fn activation_jobs(&self) -> Result<Box<dyn JobRunner>, PortError> {
+        let live = live_ports(&self.config, &self.yard, None, &self.tokens).map_err(|error| {
+            PortError::Failed {
+                port: "job_runner",
+                message: error.to_string(),
+            }
+        })?;
+        self.jobs(&self.config.service.host, live.jobs)
+    }
+
     fn worktree_state(
         &self,
         ticket: TicketId,
@@ -683,6 +715,21 @@ impl Lanes for LiveLanes {
         let live = live_ports(&self.config, &self.yard, Some(&repo), &self.tokens)?;
         let host = ticket_host(&store, &self.config, ticket)?;
         Ok(self.git(&host, live.git)?.state(&repo, ticket)?)
+    }
+
+    fn pushed_paths(&self, ticket: TicketId, source: &str) -> Result<Vec<String>, ConductorError> {
+        let store = Store::open_configured(&self.config, Arc::new(SystemClock))?;
+        let repo = store.ticket(ticket)?.repo;
+        let live = live_ports(&self.config, &self.yard, Some(&repo), &self.tokens)?;
+        let host = ticket_host(&store, &self.config, ticket)?;
+        let git = self.git(&host, live.git)?;
+        if git.state(&repo, ticket)?.is_none() {
+            return Err(ConductorError::Port(PortError::Failed {
+                port: "git",
+                message: format!("{ticket} has no worktree"),
+            }));
+        }
+        Ok(git.pushed_paths(&git.worktree(&repo, ticket)?, source)?)
     }
 
     fn delete_closed(&self, ticket: TicketId) -> Result<(), ConductorError> {

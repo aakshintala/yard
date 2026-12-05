@@ -1239,6 +1239,7 @@ impl Conductor<'_> {
                 repair: None,
                 conflict: None,
                 merge_review: None,
+                activation: None,
                 docs: String::new(),
             };
             self.job(step, run, &spec, on)
@@ -1461,6 +1462,7 @@ impl Conductor<'_> {
                     repair: None,
                     conflict: None,
                     merge_review: None,
+                    activation: None,
                     docs: String::new(),
                 };
                 let (job, state, result, _) =
@@ -1801,6 +1803,7 @@ impl Conductor<'_> {
                             repair: None,
                             conflict: None,
                             merge_review: Some(sections.join("\n\n")),
+                            activation: None,
                             docs: String::new(),
                         };
                         self.job(step, run, &spec, Some(&commit))?
@@ -2050,6 +2053,19 @@ impl Conductor<'_> {
         }
         brief.push_str("\n\n## Amendments\n\n");
         brief.push_str(&amendments(self.store, ticket.id)?);
+        // A job whose start is recorded but whose process never ran (the
+        // conductor died between) is started again with this brief.
+        let handed: Vec<i64> = self
+            .store
+            .jobs(ticket.id)?
+            .iter()
+            .filter(|job| job.handle.is_some())
+            .map(|job| job.id.0)
+            .collect();
+        if let Some(found) = crate::store::pending_override(&self.store.events(ticket.id)?, &handed)
+        {
+            brief.push_str(&override_section(found));
+        }
         Ok(brief)
     }
 
@@ -2525,6 +2541,7 @@ impl Conductor<'_> {
             }),
             conflict: None,
             merge_review: None,
+            activation: None,
             docs: String::new(),
         };
         let (job, log, spent) = match recovered {
@@ -2649,6 +2666,7 @@ impl Conductor<'_> {
                         files: pending.files.clone(),
                     }),
                     merge_review: None,
+                    activation: None,
                     docs: String::new(),
                 };
                 let (job, state, result) = loop {
@@ -4272,6 +4290,47 @@ fn ci_missing_report(
     })
 }
 
+/// What the job after an override's unpark is told: the refused command,
+/// the decision and its ratification, and to run the command once, word for
+/// word (identities.md ticket 18); or, after `--ran`, that a role ran it.
+fn override_section(found: &serde_json::Value) -> String {
+    let part = |key: &str| found[key].as_str().unwrap_or("not recorded").to_string();
+    if found["ran"] == true {
+        let ran_as = found["ran_as"]
+            .as_str()
+            .map(|actual| format!(" It ran:\n\n    {actual}\n"))
+            .unwrap_or_default();
+        return format!(
+            "\n## A refused command, run for you\n\n\
+             A guard refused this command in an earlier job on this ticket:\n\n    {command}\n\n\
+             {decision}, made by {decided_by} and ratified by {ratified_by}, rules that refusal \
+             false: {text}\n\n\
+             {ran_by} ran it for you, from outside the worktree.{ran_as}\n\
+             Do not run that command. Go on with the work after it.\n",
+            command = part("command"),
+            decision = part("decision"),
+            decided_by = part("decided_by"),
+            ratified_by = part("ratified_by"),
+            text = part("text"),
+            ran_by = part("ran_by"),
+        );
+    }
+    format!(
+        "\n## A refused command, overridden\n\n\
+         A guard refused this command in an earlier job on this ticket:\n\n    {command}\n\n\
+         {decision}, made by {decided_by} and ratified by {ratified_by}, rules that refusal \
+         false: {text}\n\n\
+         Run that command once, word for word, as part of this job. Do not reword, split or \
+         wrap it. If it is refused again, do not try another way: end with the \
+         `STATUS: BLOCKED denied:` line.\n",
+        command = part("command"),
+        decision = part("decision"),
+        decided_by = part("decided_by"),
+        ratified_by = part("ratified_by"),
+        text = part("text"),
+    )
+}
+
 /// The ticket's settled decisions and its live `ticket` decision posts,
 /// one line each, or "None.": a post a later decision replaced is left out,
 /// so a lane never reads both the ruling and its correction.
@@ -4320,6 +4379,29 @@ fn amendments(store: &Store, ticket: TicketId) -> Result<String, StoreError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// After `--ran` the next job is told a role ran the command, and what
+    /// it ran, and is told not to run it.
+    #[test]
+    fn the_brief_after_a_ran_override_says_a_role_ran_the_command() {
+        let found = serde_json::json!({
+            "decision": "D-1-1", "command": "git push origin HEAD:yard/t-1",
+            "text": "the guard is wrong", "decided_by": "surveyor", "ratified_by": "flywheel",
+            "ran": true, "ran_by": "flywheel", "ran_as": "git push origin abc:yard/t-1",
+        });
+        let brief = override_section(&found);
+        assert!(
+            brief.contains("    git push origin HEAD:yard/t-1\n"),
+            "{brief}"
+        );
+        assert!(brief.contains("flywheel ran it for you"), "{brief}");
+        assert!(
+            brief.contains("    git push origin abc:yard/t-1\n"),
+            "{brief}"
+        );
+        assert!(brief.contains("Do not run that command"), "{brief}");
+        assert!(!brief.contains("Run that command once"), "{brief}");
+    }
 
     /// parks.md P2: the checks-wait clock starts at the step that began the
     /// wait. Reviews that took 61 minutes after the push do not make the
