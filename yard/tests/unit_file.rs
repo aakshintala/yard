@@ -99,3 +99,101 @@ fn the_upgrade_fixes_the_briefs_path_before_it_starts_yardd() {
     );
     assert!(upgrade.contains("sudo -u yard YARD_CONFIG=/etc/yard/yard.toml yard doctor"));
 }
+
+/// The `[section]` of the shipped unit `name`, trimmed lines.
+fn section_of(name: &str, section: &str) -> Vec<String> {
+    let text = std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("deploy/systemd")
+            .join(name),
+    )
+    .unwrap();
+    text.lines()
+        .skip_while(|line| line.trim() != format!("[{section}]"))
+        .skip(1)
+        .take_while(|line| !line.starts_with('['))
+        .map(|line| line.trim().to_string())
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+        .collect()
+}
+
+/// Starting the worker starts the runner, and the worker starts after it
+/// (worker.md W6).
+#[test]
+fn the_worker_unit_requires_the_runner_and_starts_after_it() {
+    let unit = section_of("yard-worker.service", "Unit");
+    assert!(
+        unit.contains(&"Requires=yard-runner.service".to_string()),
+        "{unit:?}"
+    );
+    let after = unit.iter().find(|line| line.starts_with("After=")).unwrap();
+    assert!(
+        after
+            .split(['=', ' '])
+            .any(|name| name == "yard-runner.service")
+    );
+    let service = section_of("yard-worker.service", "Service");
+    assert!(
+        service.contains(&"User=yard-worker".to_string()),
+        "{service:?}"
+    );
+    assert!(service.contains(&"ExecStart=/usr/local/bin/yard worker".to_string()));
+}
+
+/// The runner runs as the lane user in the lanes slice, and checks at start
+/// that it cannot read the worker's token or write its lease.
+#[test]
+fn the_runner_unit_runs_confined_as_the_lane_user_in_the_lanes_slice() {
+    let service = section_of("yard-runner.service", "Service");
+    for line in [
+        "User=yard-lane",
+        "Group=yard-worker",
+        "Slice=yard-lanes.slice",
+        "RuntimeDirectory=yard-runner",
+        "ExecStart=/usr/local/bin/yard runner --confined",
+        "KillMode=process",
+        "OOMPolicy=continue",
+    ] {
+        assert!(
+            service.contains(&line.to_string()),
+            "no {line}: {service:?}"
+        );
+    }
+    // Jobs inherit the runner's PATH, and the toolchain installed as the
+    // lane user (INSTALL.md section 9) is on it.
+    let path = service
+        .iter()
+        .find_map(|line| line.strip_prefix("Environment=PATH="))
+        .unwrap_or_else(|| panic!("no Environment=PATH=: {service:?}"));
+    assert!(
+        path.split(':')
+            .any(|dir| dir == "/var/lib/yard-lane/.cargo/bin"),
+        "{path}"
+    );
+    // yardd.service owns /run/yard; a second unit there would remove it.
+    assert!(!service.contains(&"RuntimeDirectory=yard".to_string()));
+    let slice = section_of("yard-lanes.slice", "Slice");
+    assert_eq!(slice, ["MemoryHigh=70%", "MemoryMax=80%", "CPUWeight=50"]);
+}
+
+/// The install text sets the socket the runner unit makes, and enables both
+/// units; the token file is the worker user's alone.
+#[test]
+fn the_install_steps_set_up_the_worker_and_the_runner() {
+    let text =
+        std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("deploy/INSTALL.md"))
+            .unwrap();
+    for needed in [
+        "useradd --system",
+        "yard-worker",
+        "yard-lane",
+        "/etc/yard/worker.toml",
+        "runner = \"/run/yard-runner/runner.sock\"",
+        "lease = \"/var/lib/yard-worker/lease\"",
+        "install -m 400 -o yard-worker -g yard-worker",
+        "systemctl enable --now yard-runner yard-worker",
+        "loginctl enable-linger yard-lane",
+    ] {
+        assert!(text.contains(needed), "INSTALL.md lacks {needed:?}");
+    }
+}

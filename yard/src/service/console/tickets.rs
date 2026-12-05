@@ -542,6 +542,9 @@ fn step_text(event: &Event) -> Option<String> {
             "Local check fails as main does: waiting for main".to_string()
         }
         Event::WorktreeMoved { .. } => "A commit by hand found in the worktree".to_string(),
+        Event::WorktreeRerooted { .. } => {
+            "Worktree made again on this host from the pushed branch".to_string()
+        }
         Event::Pushed { .. } => "Pushed".to_string(),
         Event::HeadAdopted { by, .. } => format!("Head pushed by hand adopted by {by}"),
         Event::PrOpened { pr } => format!("PR #{} opened", pr.0),

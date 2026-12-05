@@ -298,7 +298,9 @@ impl Facts {
                 },
             }
             match event {
-                Event::Claimed { worktree, .. } => facts.worktree = Some(worktree.clone()),
+                Event::Claimed { worktree, .. } | Event::WorktreeRerooted { worktree, .. } => {
+                    facts.worktree = Some(worktree.clone())
+                }
                 Event::QuestionsAsked { questions, .. } => {
                     facts.questions_asked = true;
                     facts.questions = questions.clone();

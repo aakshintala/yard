@@ -1,0 +1,38 @@
+# The runner: starts every job, check and git command the worker asks for,
+# as yard-lane, with no yard token of its own. Install steps:
+# deploy/INSTALL.md. See docs/design/worker.md section 7.
+[Unit]
+Description=yard runner
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=yard-lane
+# The socket is 0660, owner yard-lane, group yard-worker: the worker reaches
+# it and nobody else does.
+Group=yard-worker
+# Every job is the runner's child, so it lands in this slice.
+Slice=yard-lanes.slice
+Environment=YARD_WORKER_CONFIG=/etc/yard/worker.toml
+# The PATH every job, check and git command inherits: systemd's default has
+# neither rustup's cargo (installed as yard-lane, INSTALL.md section 9) nor
+# anything in /usr/local/bin. The worker config names no PATH of its own.
+Environment=PATH=/var/lib/yard-lane/.cargo/bin:/usr/local/bin:/usr/bin:/bin
+# /run/yard-runner holds runner.sock. Not /run/yard: yardd.service owns that
+# directory, and two units sharing a RuntimeDirectory remove it under each
+# other when either stops.
+RuntimeDirectory=yard-runner
+RuntimeDirectoryMode=0750
+# --confined: the runner refuses to start while it can read the worker's
+# token file or write the worker's lease.
+ExecStart=/usr/local/bin/yard runner --confined
+Restart=always
+RestartSec=5
+# Jobs outlive a runner restart; only the runner process is stopped.
+KillMode=process
+# A cargo or model job killed for memory does not stop the runner.
+OOMPolicy=continue
+
+[Install]
+WantedBy=multi-user.target
