@@ -1114,6 +1114,14 @@ impl Facts for StoreFacts<'_> {
     fn repo(&self, ticket: TicketId) -> Result<String, StoreError> {
         Facts::repo(&self.store()?, ticket)
     }
+
+    fn commitment_role(&self, id: i64) -> Result<String, StoreError> {
+        self.store()?.commitment_role(id)
+    }
+
+    fn lesson_role(&self, id: i64) -> Result<String, StoreError> {
+        self.store()?.lesson_role(id)
+    }
 }
 
 /// Counts a `yard wait` in progress, for as long as it is held.
