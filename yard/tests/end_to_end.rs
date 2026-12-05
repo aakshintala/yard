@@ -6253,6 +6253,7 @@ impl FullHost {
             slots: &slots,
             starts: &self.starts,
             apply_caps: &|| Ok(()),
+            need: &|_| yard::service::gate::Need::default(),
             store: &world.store,
             holder: "lane-a",
             lease: LEASE,
