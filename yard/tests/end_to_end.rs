@@ -10220,6 +10220,112 @@ mod workflow_edit {
         assert_eq!(record[record.len() - 2..], ["push.done", "unparked"]);
     }
 
+    /// A branch that put a workflow back to the base branch's content passes
+    /// the blob compare; GitHub may still refuse the push for want of
+    /// `workflows`. That parks `workflow_edit` with no question, and the
+    /// role's push is recorded at the unpark like any other.
+    #[test]
+    fn a_push_github_refuses_for_the_workflows_permission_parks_without_a_question() {
+        let remote = Arc::new(Mutex::new(None));
+        let world = world(remote.clone());
+        let ticket = world.ticket(TicketKind::Task, &[]);
+        world.git.refuse_next_push_for_workflows();
+
+        let Outcome::Park(report) = world.run(ticket).outcome else {
+            panic!("expected a park");
+        };
+        assert_eq!(report.step, Step::Push);
+        assert_eq!(report.reason, ParkReason::WorkflowEdit);
+        assert!(report.seen.contains(PATH), "{}", report.seen);
+        let payload = held(&world, ticket);
+        assert_eq!(payload["commit"], "c1");
+        assert_eq!(payload["paths"], serde_json::json!([PATH]));
+        assert_eq!(payload["question"], serde_json::Value::Null);
+
+        assert!(refused(&world, ticket).contains("not on the remote"));
+        *remote.lock().unwrap() = Some(sha("c1"));
+        world.store.unpark(ticket, "switchyard", || Ok(())).unwrap();
+        assert_eq!(world.run(ticket), done());
+        assert_eq!(world.github.opened()[0].head, sha("c1"));
+    }
+
+    /// `yard unpark --ruling` releases the park like a bare unpark: through
+    /// the remote branch check.
+    #[test]
+    fn an_unpark_with_a_ruling_checks_the_remote_head_too() {
+        let remote = Arc::new(Mutex::new(None));
+        let world = world(remote.clone());
+        let ticket = world.ticket(TicketKind::Task, &[]);
+        let edited = CI.replace("cargo test", "cargo test --all");
+        world.git.set_workflow_files(&[file(&edited, None)]);
+        world.run(ticket);
+
+        let unpark = || {
+            world.store.unpark_with_ruling(
+                ticket,
+                DecisionKind::Role,
+                "switchyard",
+                "pushed it",
+                None,
+                || Ok(()),
+            )
+        };
+        assert!(matches!(unpark(), Err(StoreError::Refused { .. })));
+        *remote.lock().unwrap() = Some(sha("c1"));
+        unpark().unwrap();
+        let record = world.record(ticket);
+        assert_eq!(record[record.len() - 2..], ["push.done", "unparked"]);
+    }
+
+    /// A holding owner answer recorded in a role's session on the question
+    /// counts as the owner's approval (identities.md, section 4a); a role's
+    /// or team's decision does not, and a "B" answer does not.
+    #[test]
+    fn an_owner_answer_recorded_in_session_lifts_the_permissions_hold() {
+        let remote = Arc::new(Mutex::new(Some(sha("c1"))));
+        let world = world(remote);
+        let ticket = world.ticket(TicketKind::Task, &[]);
+        let job = CI.replace(
+            "    runs-on: ubuntu-latest\n",
+            "    runs-on: ubuntu-latest\n    permissions:\n      issues: write\n",
+        );
+        world.git.set_workflow_files(&[file(&job, None)]);
+        world.run(ticket);
+        let question = held(&world, ticket)["question"].as_i64().unwrap();
+        let said = |text: &'static str| yard::store::OwnerSaid {
+            ticket: None,
+            topic: Some(question),
+            text,
+            recorded_by: "switchyard",
+            said_at: world.store.now(),
+        };
+
+        world
+            .store
+            .record_owner_said(&said("B. Do not approve"))
+            .unwrap();
+        assert!(refused(&world, ticket).contains("owner's approving answer"));
+        world.clock.advance(std::time::Duration::from_millis(5));
+        let approval = world
+            .store
+            .record_owner_said(&said("A. Approve the push"))
+            .unwrap();
+        // The owner takes it back: it no longer counts.
+        world
+            .store
+            .retract_decision(&approval.name(), "owner")
+            .unwrap();
+        assert!(refused(&world, ticket).contains("owner's approving answer"));
+        world.clock.advance(std::time::Duration::from_millis(5));
+        world
+            .store
+            .record_owner_said(&said("A. Approve the push"))
+            .unwrap();
+        world.store.unpark(ticket, "switchyard", || Ok(())).unwrap();
+        let record = world.record(ticket);
+        assert_eq!(record[record.len() - 2..], ["push.done", "unparked"]);
+    }
+
     #[test]
     fn a_new_workflow_with_no_permissions_key_asks_the_owner() {
         let world = world(Arc::new(Mutex::new(None)));

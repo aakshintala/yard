@@ -24,4 +24,4 @@ pub use measure::{Full, Measured, measure};
 pub use position::{Derived, Facts, MergeRepair, Position, Shape, place, position};
 pub use rounds::{ALERT_AT, Rounds, STOP_AT};
 pub use step::{Outcome, ParkReason, ParkReport, Step, Wait};
-pub use workflow_edit::{WorkflowEdits, workflow_edits};
+pub use workflow_edit::{WorkflowEdits, refused_for_workflows, workflow_edits};

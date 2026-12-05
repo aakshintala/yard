@@ -8,6 +8,8 @@
 //! resolution changes a workflow. A path absent on one side differs from one
 //! present.
 
+use yaml_rust2::{Yaml, YamlLoader};
+
 use crate::ports::git::WorkflowFile;
 
 /// The workflow paths a push changes, and of those the ones whose
@@ -19,9 +21,10 @@ pub struct WorkflowEdits {
 }
 
 /// What `files` say a push of their head changes. A `permissions:` change is
-/// the key added, changed or removed at any level, against both sides, or a
-/// new file (absent on both), which takes the repo's default token
-/// permissions when it names none. A file deleted whole changes none.
+/// the key added, changed or removed at any level, against the remote
+/// branch's file (the base branch's when the remote has none), or a new file
+/// (absent on both), which takes the repo's default token permissions when
+/// it names none. A file deleted whole changes none.
 pub fn workflow_edits(files: &[WorkflowFile]) -> WorkflowEdits {
     let mut edits = WorkflowEdits::default();
     for file in files {
@@ -32,125 +35,87 @@ pub fn workflow_edits(files: &[WorkflowFile]) -> WorkflowEdits {
         let Some(head) = &file.head else {
             continue;
         };
-        let ours = Some(permissions(head));
-        let side = |text: &Option<String>| text.as_deref().map(permissions);
-        if ours != side(&file.remote) && ours != side(&file.base) {
+        // Against what the push changes: the remote branch's file, or, with
+        // none there, the base branch's. A file the branch pushed with its
+        // permissions approved is not asked again by a fix round, and one
+        // that puts the base's permissions back over a changed remote is.
+        let reference = file.remote.as_ref().or(file.base.as_ref());
+        if Some(permissions(head)) != reference.map(|text| permissions(text)) {
             edits.permissions.push(file.path.clone());
         }
     }
     edits
 }
 
-/// Every `permissions:` key in a workflow's text, as the keys above it
-/// joined by `.` and its value, each line trimmed: `permissions` for the
-/// top level, `jobs.build.permissions` for a job's. Read line by line, by
-/// indent: a block scalar's lines (`run: |`) are text, not keys, and a
-/// comment is not part of a value.
-fn permissions(text: &str) -> Vec<(String, String)> {
-    let mut found = Vec::new();
-    let mut keys: Vec<(usize, String)> = Vec::new();
-    // The `permissions:` being read: its indent, path and value lines.
-    let mut open: Option<(usize, String, Vec<String>)> = None;
-    let mut scalar: Option<usize> = None;
-    for line in text.lines() {
-        let line = line.strip_suffix('\r').unwrap_or(line);
-        let indent = line.len() - line.trim_start_matches(' ').len();
-        let content = uncomment(line).trim_end();
-        if content.trim().is_empty() {
-            continue;
-        }
-        if let Some(at) = scalar {
-            if indent > at {
-                continue;
-            }
-            scalar = None;
-        }
-        // A list item's mapping starts past its `- `.
-        let (mut at, mut rest) = (indent, content.trim_start());
-        while let Some(item) = rest.strip_prefix("- ") {
-            let trimmed = item.trim_start();
-            at += rest.len() - trimmed.len();
-            rest = trimmed;
-        }
-        if let Some((key_at, path, mut value)) = open.take() {
-            if at > key_at {
-                value.push(rest.to_string());
-                open = Some((key_at, path, value));
-                continue;
-            }
-            found.push((path, value.join("\n")));
-        }
-        while keys.last().is_some_and(|(key_at, _)| *key_at >= at) {
-            keys.pop();
-        }
-        let Some((key, value)) = key_value(rest) else {
-            continue;
-        };
-        if key == "permissions" {
-            let path = keys
-                .iter()
-                .map(|(_, key)| key.as_str())
-                .chain(["permissions"])
-                .collect::<Vec<_>>()
-                .join(".");
-            let first = match value.is_empty() {
-                true => Vec::new(),
-                false => vec![value.to_string()],
-            };
-            open = Some((at, path, first));
-            continue;
-        }
-        if value.starts_with('|') || value.starts_with('>') {
-            scalar = Some(at);
-        }
-        keys.push((at, key));
+/// The workflow paths GitHub names when it refuses a push for want of the
+/// `workflows` permission (`refusing to allow a GitHub App to create or update
+/// workflow `.github/workflows/ci.yml` without `workflows` permission`), or
+/// `None` when `message` is another failure. The case the blob compare lets
+/// through: a branch that put a workflow back to the base branch's content
+/// is not held, and its push can still be refused.
+pub fn refused_for_workflows(message: &str) -> Option<Vec<String>> {
+    if !message.contains("refusing to allow") || !message.contains("create or update workflow") {
+        return None;
     }
-    if let Some((_, path, value)) = open {
-        found.push((path, value.join("\n")));
+    let mut paths = Vec::new();
+    let mut rest = message;
+    while let Some(at) = rest.find("`.github/workflows/") {
+        let from = &rest[at + 1..];
+        let end = from.find('`')?;
+        paths.push(from[..end].to_string());
+        rest = &from[end + 1..];
+    }
+    Some(paths)
+}
+
+/// Every `permissions:` key in a workflow's text, as the mapping keys above
+/// it joined by `.` and its value: `permissions` for the top level,
+/// `jobs.build.permissions` for a job's. The text is read as YAML, so a key
+/// in a flow mapping (`build: {permissions: {contents: read}}`) counts and a
+/// block scalar's text or a comment does not. Text that is not YAML comes
+/// back whole, so any change to it asks.
+fn permissions(text: &str) -> Vec<(String, String)> {
+    let Ok(documents) = YamlLoader::load_from_str(text) else {
+        return vec![("<unparsed>".to_string(), text.to_string())];
+    };
+    let mut found = Vec::new();
+    for document in &documents {
+        collect(document, &mut Vec::new(), &mut found);
     }
     found.sort();
     found
 }
 
-/// `line` up to a comment: a `#` at its start or after a space, outside
-/// quotes.
-fn uncomment(line: &str) -> &str {
-    let (mut single, mut double) = (false, false);
-    let mut before = ' ';
-    for (at, c) in line.char_indices() {
-        match c {
-            '\'' if !double => single = !single,
-            '"' if !single => double = !double,
-            '#' if !single && !double && before.is_whitespace() => return &line[..at],
-            _ => {}
-        }
-        before = c;
-    }
-    line
-}
-
-/// A mapping line's key, unquoted, and its value: the key ends at the first
-/// `:` followed by a space or the line's end, outside quotes.
-fn key_value(line: &str) -> Option<(String, &str)> {
-    let (mut single, mut double) = (false, false);
-    let bytes = line.as_bytes();
-    for (at, c) in line.char_indices() {
-        match c {
-            '\'' if !double => single = !single,
-            '"' if !single => double = !double,
-            ':' if !single
-                && !double
-                && bytes
-                    .get(at + 1)
-                    .is_none_or(|next| next.is_ascii_whitespace()) =>
-            {
-                let key = line[..at].trim().trim_matches(['"', '\'']).to_string();
-                return Some((key, line[at + 1..].trim()));
+fn collect(node: &Yaml, keys: &mut Vec<String>, found: &mut Vec<(String, String)>) {
+    match node {
+        Yaml::Hash(map) => {
+            for (key, value) in map {
+                let key = match key {
+                    Yaml::String(key) => key.clone(),
+                    other => format!("{other:?}"),
+                };
+                if key == "permissions" {
+                    let path = keys
+                        .iter()
+                        .map(String::as_str)
+                        .chain(["permissions"])
+                        .collect::<Vec<_>>()
+                        .join(".");
+                    found.push((path, format!("{value:?}")));
+                } else {
+                    keys.push(key);
+                    collect(value, keys, found);
+                    keys.pop();
+                }
             }
-            _ => {}
         }
+        Yaml::Array(items) => {
+            for item in items {
+                collect(item, keys, found);
+            }
+        }
+        _ => {}
     }
-    None
 }
 
 #[cfg(test)]
@@ -237,18 +202,67 @@ mod tests {
     }
 
     #[test]
-    fn keys_are_read_with_their_path() {
-        let job = "jobs:\n  build:\n    permissions:\n      contents: write\n  test:\n    steps:\n      - name: x\n        run: y\n";
+    fn a_push_refused_for_the_workflows_permission_is_known_and_names_its_paths() {
+        let message = "git push failed: remote: refusing to allow a GitHub App to create or \
+             update workflow `.github/workflows/ci.yml` without `workflows` permission";
         assert_eq!(
-            permissions(job),
-            [(
-                "jobs.build.permissions".to_string(),
-                "contents: write".to_string()
-            )]
+            refused_for_workflows(message),
+            Some(vec![".github/workflows/ci.yml".to_string()])
         );
         assert_eq!(
-            permissions(CI),
-            [("permissions".to_string(), "contents: read".to_string())]
+            refused_for_workflows("git push failed: non-fast-forward"),
+            None
+        );
+    }
+
+    #[test]
+    fn keys_are_read_with_their_path() {
+        let job = "jobs:\n  build:\n    permissions:\n      contents: write\n  test:\n    steps:\n      - name: x\n        run: y\n";
+        let found = permissions(job);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].0, "jobs.build.permissions");
+        let top = permissions(CI);
+        assert_eq!(top.len(), 1);
+        assert_eq!(top[0].0, "permissions");
+    }
+
+    #[test]
+    fn a_permissions_change_inside_a_flow_mapping_asks() {
+        let flow = "on: push\njobs:\n  build: {runs-on: ubuntu-latest, permissions: {contents: read}, steps: [{run: echo ok}]}\n";
+        let wider = flow.replace("contents: read", "contents: write");
+        assert_eq!(
+            edits(Some(&wider), Some(flow), Some(flow))
+                .permissions
+                .len(),
+            1
+        );
+        let nested = "jobs: {build: {permissions: {contents: read}}}\n";
+        let wider = nested.replace("read", "write");
+        let edit = edits(Some(&wider), Some(nested), Some(nested));
+        assert_eq!(edit.paths.len(), 1);
+        assert_eq!(edit.permissions.len(), 1);
+        // The same mapping written in block style is no change.
+        let block = "jobs:\n  build:\n    permissions:\n      contents: read\n";
+        assert!(
+            edits(Some(block), Some(nested), Some(nested))
+                .permissions
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn a_fix_round_that_puts_the_bases_permissions_back_over_a_changed_remote_asks() {
+        let remote = CI.replace("contents: read", "contents: write");
+        let head = CI.replace("cargo test", "cargo test --all");
+        let edit = edits(Some(&head), Some(&remote), Some(CI));
+        assert_eq!(edit.paths.len(), 1);
+        assert_eq!(edit.permissions.len(), 1);
+        // The remote's own permissions, kept through another edit, ask nothing.
+        let kept = remote.replace("cargo test", "cargo test --all");
+        assert!(
+            edits(Some(&kept), Some(&remote), Some(CI))
+                .permissions
+                .is_empty()
         );
     }
 }

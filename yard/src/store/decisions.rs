@@ -277,6 +277,9 @@ impl Store {
         let tx = self.join()?;
         check().map_err(|reason| StoreError::Refused { ticket, reason })?;
         let rows = self.events(ticket)?;
+        let pushed = self
+            .release_workflow_edit(ticket, &rows)
+            .map_err(|reason| StoreError::Refused { ticket, reason })?;
         let acknowledged = round_limit_acknowledgement(&rows, by)?;
         let events = rows
             .iter()
@@ -284,7 +287,7 @@ impl Store {
             .collect::<Result<Vec<_>, _>>()?;
         let findings = crate::conductor::Facts::fold(&events).spec_gaps();
         let decision = self.insert_decision(ticket, kind, ruling, doc, Some(by), None)?;
-        for (name, payload) in &acknowledged {
+        for (name, payload) in pushed.iter().chain(&acknowledged) {
             self.append_event(ticket, name, payload)?;
         }
         let unparked = Event::Unparked {

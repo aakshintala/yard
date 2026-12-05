@@ -26,6 +26,8 @@ pub struct FakeGit {
     /// refuses.
     fail_wip: Cell<u32>,
     fail_commit: Cell<bool>,
+    /// The next `push` fails as GitHub refuses a workflow push.
+    refuse_workflow_push: Cell<bool>,
     merge_main: RefCell<MergeMain>,
     /// Each merge of main, with the commit it merged onto.
     main_merges: RefCell<HashMap<CommitSha, CommitSha>>,
@@ -124,6 +126,7 @@ impl FakeGit {
             pushed: RefCell::new(Vec::new()),
             saved: RefCell::new(Vec::new()),
             fail_wip: Cell::new(0),
+            refuse_workflow_push: Cell::new(false),
             fail_commit: Cell::new(false),
             merge_main: RefCell::new(MergeMain::UpToDate),
             main_merges: RefCell::new(HashMap::new()),
@@ -177,6 +180,12 @@ impl FakeGit {
     /// Make the next `count` calls of `save_wip` fail.
     pub fn fail_next_wip_saves(&self, count: u32) {
         self.fail_wip.set(count);
+    }
+
+    /// Make the next `push` fail as GitHub refuses a push that updates the
+    /// workflow from a token without `workflows`.
+    pub fn refuse_next_push_for_workflows(&self) {
+        self.refuse_workflow_push.set(true);
     }
 
     /// Make the next `commit` fail, as a hook that refuses it.
@@ -636,6 +645,14 @@ impl Git for FakeGit {
             return Err(PortError::BranchMissing {
                 port: "git",
                 message: format!("the branch `{branch}` is not on the remote"),
+            });
+        }
+        if self.refuse_workflow_push.replace(false) {
+            return Err(PortError::Failed {
+                port: "git",
+                message: "git push failed: remote: refusing to allow a GitHub App to create or \
+                          update workflow `.github/workflows/ci.yml` without `workflows` permission"
+                    .to_string(),
             });
         }
         let head = self.head.borrow().clone().ok_or(PortError::Failed {

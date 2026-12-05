@@ -181,16 +181,30 @@ impl Store {
 
     /// Whether the owner's answer that holds on `question` picks the option
     /// that approves, made where it counts as approval of a keep-list item
-    /// (`docs/design/identities.md`, section 4). A role's decision, ratified
-    /// or not, is no owner answer and never counts.
+    /// (`docs/design/identities.md`, sections 4 and 4a): on the console, or
+    /// recorded in a role's session as `owner_session` on the question. A
+    /// role's or team's decision, ratified or not, is no owner answer and
+    /// never counts.
     fn owner_approved(&self, question: i64) -> Result<bool, StoreError> {
         let approve = format!("{APPROVE}. ");
-        Ok(self.owner_answers(YARDD)?.iter().any(|answer| {
+        let console = self.owner_answers(YARDD)?.iter().any(|answer| {
             answer.post.reply_to == Some(question)
                 && answer.approves
                 && answer.holds
                 && answer.post.body.starts_with(&approve)
-        }))
+        });
+        if console {
+            return Ok(true);
+        }
+        for decision in self.select_decisions(
+            "WHERE kind = 'owner_session' AND retracted_at IS NULL AND topic = ?1",
+            [question],
+        )? {
+            if decision.text.starts_with(&approve) && self.owner_answer_holds(&decision)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 }
 

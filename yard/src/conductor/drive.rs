@@ -1500,7 +1500,24 @@ impl Conductor<'_> {
                 self.set_pr_body(ticket, facts)?;
                 // The branch was on the remote when the worktree was made. The
                 // push itself refuses to make it again if it was deleted since.
-                let commit = match (self.git.push(worktree), &ticket.branch) {
+                let pushed = self.git.push(worktree);
+                // A branch that put a workflow back to the base branch's
+                // content passes the blob compare and may still be refused
+                // for want of `workflows`: it parks all the same, with no
+                // question, since the content is the base branch's.
+                if let Err(PortError::Failed { message, .. }) = &pushed
+                    && let Some(paths) = super::refused_for_workflows(message)
+                {
+                    let edits = super::WorkflowEdits {
+                        paths,
+                        permissions: Vec::new(),
+                    };
+                    let branch = pr_branch(ticket, worktree);
+                    self.store
+                        .hold_push(self.held(ticket.id), head, &branch, &edits)?;
+                    return Err(Halt::Park(workflow_edit(step, head, &edits, None)));
+                }
+                let commit = match (pushed, &ticket.branch) {
                     (Err(PortError::BranchMissing { .. }), Some(branch)) => {
                         return Err(branch_missing(step, branch));
                     }
@@ -4110,12 +4127,14 @@ fn workflow_edit(
     edits: &super::WorkflowEdits,
     question: Option<i64>,
 ) -> ParkReport {
+    let paths = match edits.paths.is_empty() {
+        true => "a workflow".to_string(),
+        false => edits.paths.join(", "),
+    };
     let mut seen = format!(
-        "The push of {} edits {}. Push {} to the branch with `yard gh-token --workflows`, \
+        "The push of {} edits {paths}. Push {} to the branch with `yard gh-token --workflows`, \
          then `yard unpark`; yardd checks the remote branch is at it.",
-        head.0,
-        edits.paths.join(", "),
-        head.0
+        head.0, head.0
     );
     if let Some(question) = question {
         seen.push_str(&format!(
