@@ -963,7 +963,11 @@ impl Conductor<'_> {
     /// request is taken even while it has open blockers.
     fn hold_claim(&self, ticket: TicketId, closing: bool) -> Result<(), StoreError> {
         let Config { holder, lease, .. } = &self.config;
-        if !self.store.renew_claim(ticket, holder, *lease)? {
+        let renewed = match closing {
+            true => self.store.renew_claim(ticket, holder, *lease)?,
+            false => self.store.renew_claim_for_work(ticket, holder, *lease)?,
+        };
+        if !renewed {
             match closing {
                 true => self.store.claim_for_close(ticket, holder, *lease)?,
                 false => self.store.claim(ticket, holder, *lease)?,

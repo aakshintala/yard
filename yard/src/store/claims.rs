@@ -124,20 +124,7 @@ impl Store {
             // The host marks, read in this transaction: a mark set or
             // cleared after admission is seen here, and one set after this
             // commits waits for it (identities.md section 3).
-            let bar = match holder.strip_prefix("run@") {
-                Some(host) => super::mark_bar(&row, host, self.only_marked.contains(host)),
-                None => row.host_mark.as_ref().map(|marked| {
-                    format!(
-                        "{ticket} is marked for host {marked}: it is claimed only as run@{marked}"
-                    )
-                }),
-            };
-            if let Some(bar) = bar {
-                return Err(StoreError::Refused {
-                    ticket,
-                    reason: format!("{ticket} not claimed: {bar}"),
-                });
-            }
+            self.refuse_marked(&row, holder)?;
             let by = self.open_blockers(ticket)?;
             if !by.is_empty() {
                 return Err(StoreError::Blocked { ticket, by });
@@ -249,6 +236,48 @@ impl Store {
         Ok(renew(&self.conn, held, self.now())?)
     }
 
+    /// Refuse work for `holder` on a ticket the host marks bar it from: the
+    /// check of [`Store::claim`] and [`Store::renew_claim_for_work`].
+    fn refuse_marked(&self, row: &super::Ticket, holder: &str) -> Result<(), StoreError> {
+        let ticket = row.id;
+        let bar = match holder.strip_prefix("run@") {
+            Some(host) => super::mark_bar(row, host, self.only_marked.contains(host)),
+            None => row.host_mark.as_ref().map(|marked| {
+                format!("{ticket} is marked for host {marked}: it is claimed only as run@{marked}")
+            }),
+        };
+        match bar {
+            Some(bar) => Err(StoreError::Refused {
+                ticket,
+                reason: format!("{ticket} not claimed: {bar}"),
+            }),
+            None => Ok(()),
+        }
+    }
+
+    /// [`Store::renew_claim`] for work: the host marks are read in the
+    /// renewal's own transaction, so a mark set between admission and the
+    /// pass's first renewal keeps a held ticket from running on a host it
+    /// bars (identities.md section 3). A close renews with
+    /// [`Store::renew_claim`], which they do not hold.
+    pub fn renew_claim_for_work(
+        &self,
+        ticket: TicketId,
+        holder: &str,
+        lease: Duration,
+    ) -> Result<bool, StoreError> {
+        let tx = self.transaction()?;
+        self.refuse_marked(&self.ticket(ticket)?, holder)?;
+        let held = Held {
+            ticket,
+            holder,
+            lease,
+        };
+        let renewed = renew(&self.conn, held, self.now())?;
+        tx.commit()?;
+        Ok(renewed)
+    }
+
     /// Give up `holder`'s claim. Does nothing when `holder` has none.
     pub fn release_claim(&self, ticket: TicketId, holder: &str) -> Result<(), StoreError> {
         self.conn.execute(
@@ -308,6 +337,25 @@ mod tests {
         assert!(refused("run@mac").contains("came from outside the team"));
         // A close starts no work: it claims whatever the marks say.
         store.claim_for_close(id, "run@mac", LEASE).unwrap();
+    }
+
+    /// identities.md section 3: a held ticket marked for another host after
+    /// admission is not renewed for work there; a close renews regardless.
+    #[test]
+    fn a_renewal_for_work_is_refused_a_mark_set_after_admission() {
+        let (store, _) = store();
+        let id = ticket(&store, "work", &[]).id;
+        store.claim(id, "run@box", LEASE).unwrap();
+        assert!(store.renew_claim_for_work(id, "run@box", LEASE).unwrap());
+
+        store.set_host_mark(id, Some("mac"), "surveyor").unwrap();
+        match store.renew_claim_for_work(id, "run@box", LEASE) {
+            Err(StoreError::Refused { reason, .. }) => {
+                assert!(reason.contains("marked for host mac, not box"), "{reason}")
+            }
+            other => panic!("expected a refusal, got {other:?}"),
+        }
+        assert!(store.renew_claim(id, "run@box", LEASE).unwrap());
     }
 
     #[test]
