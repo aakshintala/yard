@@ -2440,6 +2440,37 @@ fn an_unpark_naming_a_body_path_is_refused_and_the_file_is_not_read() {
     }
 }
 
+/// A socket request skips clap, so the server refuses what clap would: an
+/// `--override` that carries a body, ruling or doc, and a body with no
+/// ruling, before the override releases the park or the body is read.
+#[test]
+fn an_override_unpark_naming_a_body_is_refused_before_it_runs() {
+    let world = World::new("override-body");
+    for (ruling, ran) in [(json!(null), true), (json!("Host repaired."), false)] {
+        let raw = json!({
+            "command": {"unpark": {
+                "ticket": "t-1",
+                "by": "surveyor",
+                "ruling": ruling,
+                "ruling_file": null,
+                "doc": null,
+                "body": "-",
+                "not_a_gap": false,
+                "overrides": true,
+                "decision": "D-1-1",
+                "ran": ran,
+                "ran_as": null,
+            }},
+            "stdin": "new body",
+        });
+        let request: Request = serde_json::from_value(raw).unwrap();
+        match world.server().answer(&request) {
+            Response::Error(error) => assert!(error.contains("--override takes no"), "{error}"),
+            Response::Ok(output) => panic!("answered: {}", output.value),
+        }
+    }
+}
+
 /// `yard run` through yardd, as the server answers it.
 fn run_through(world: &World, ticket: &str) -> Result<Output, String> {
     let cli = Cli::try_parse_from(["yard", "--config", "c", "run", ticket]).unwrap();

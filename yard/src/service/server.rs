@@ -610,6 +610,7 @@ impl Server {
                         ran_as,
                         ..
                     } => {
+                        crate::cli::check_unpark_flags(command)?;
                         // The park's recorded command names the commits a
                         // push would send; for any other command there
                         // are none to read.

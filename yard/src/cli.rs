@@ -2259,6 +2259,7 @@ pub fn execute_store_on(
             ran_as,
             ..
         } => {
+            check_unpark_flags(command)?;
             // yardd reads the pushed commits before it calls here; a store
             // run alone cannot, and so refuses a push recorded as run.
             let pushed = Err("only yardd reads a worktree's commits".to_string());
@@ -2283,6 +2284,7 @@ pub fn execute_store_on(
             ..
         } => {
             let by = named(by)?;
+            check_unpark_flags(command)?;
             if let Some(doc) = doc {
                 doc_path(doc)?;
             }
@@ -2295,11 +2297,6 @@ pub fn execute_store_on(
                 (None, Some(path)) => read_text(path, stdin)?,
                 (None, None) if doc.is_some() => {
                     return Err(CliError::Usage("--doc needs --ruling".to_string()));
-                }
-                // The body of a ticket in flight changes only with a
-                // recorded reason (review-rounds.md, section 1g).
-                (None, None) if body.is_some() => {
-                    return Err(CliError::Usage("--body needs --ruling".to_string()));
                 }
                 (None, None) => {
                     let row = store.unpark(*ticket, by, guard)?;
@@ -3066,6 +3063,36 @@ fn escape(body: &str) -> String {
 /// A file's text, or stdin's when the path is `-`.
 /// `yard unpark` reads one of its ruling file and its new body from stdin
 /// at most.
+/// The flag combinations of `yard unpark` that clap refuses. A socket
+/// request skips clap, so the server and the store run this too, before any
+/// dispatch: `--override` takes no ruling, doc, body or `--not-a-gap`, and
+/// a body changes the ticket only with a ruling to record why
+/// (review-rounds.md, section 1g).
+pub fn check_unpark_flags(command: &Command) -> Result<(), CliError> {
+    let Command::Unpark {
+        overrides,
+        ruling,
+        ruling_file,
+        doc,
+        body,
+        not_a_gap,
+        ..
+    } = command
+    else {
+        return Ok(());
+    };
+    let ruled = ruling.is_some() || ruling_file.is_some();
+    if *overrides && (ruled || doc.is_some() || body.is_some() || *not_a_gap) {
+        return Err(CliError::Usage(
+            "--override takes no --ruling, --ruling-file, --doc, --body or --not-a-gap".to_string(),
+        ));
+    }
+    if body.is_some() && !ruled {
+        return Err(CliError::Usage("--body needs --ruling".to_string()));
+    }
+    Ok(())
+}
+
 fn both_stdin(ruling: Option<&Path>, body: Option<&Path>) -> Result<(), CliError> {
     let stdin = Some(Path::new("-"));
     match ruling == stdin && body == stdin {
