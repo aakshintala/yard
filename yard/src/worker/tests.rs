@@ -126,9 +126,14 @@ fn stop_runner(socket: &Path) {
 /// `yard.toml` for `dir`: lane-host runs through a worker with token
 /// [`RIGHT`], and the console is off.
 pub(crate) fn yard_config(dir: &Path, listen: &str) -> Config {
+    Config::parse(&yard_text(dir, listen), dir).unwrap()
+}
+
+/// The text of [`yard_config`], for a test that changes a line of it.
+fn yard_text(dir: &Path, listen: &str) -> String {
     let token = dir.join("yardd.token");
     fs::write(&token, format!("{RIGHT}\n")).unwrap();
-    let text = testing::text("yard.db")
+    testing::text("yard.db")
         .replacen(
             "builds = 1\n",
             &format!("builds = 1\nworker_token = {:?}\n", token),
@@ -138,8 +143,7 @@ pub(crate) fn yard_config(dir: &Path, listen: &str) -> Config {
             "backup_keep = 24\n",
             &format!("backup_keep = 24\nworker_listen = \"{listen}\"\n"),
             1,
-        );
-    Config::parse(&text, dir).unwrap()
+        )
 }
 
 /// How long a fake yardd waits for a connection, a line or a reply before
@@ -551,23 +555,123 @@ fn a_job_on_a_host_reached_by_url_asks_yardd_with_the_lanes_token_and_no_config(
     let _ = fs::remove_dir_all(&dir);
 }
 
-/// The launch and the conductor's git call that the real remote adapters
-/// send carry the lane token yardd issued under the ticket's claim, and the
-/// worker hands exactly that token to the job's git and to its own git.
-#[test]
-fn the_real_remote_adapters_send_the_lane_token_the_job_and_the_conductors_git_use() {
-    use crate::ports::git::Git;
-    use crate::service::lane_token_from;
-    use crate::service::tokens::LaneTokens;
+/// yardd's network API with no lanes behind it: only commands that need none.
+struct NoLanes;
 
-    let (url, api) = fake_api("ghs_fromyardd");
-    let check = "env > env.txt; printf 'protocol=https\\nhost=github.com\\npath=example/widgets.git\\n\\n' \
-                 | git credential fill > fill.tmp 2> fill.err; mv fill.tmp fill.txt";
-    let mut lane = Lane::open_at("lane-token", check, FAKE_DELEGATE, false, Some(url.clone()));
+impl crate::service::Lanes for NoLanes {
+    fn pass(
+        &self,
+        _: TicketId,
+        _: &Shared,
+    ) -> Result<crate::conductor::Report, crate::conductor::ConductorError> {
+        unreachable!("the network API runs no pass")
+    }
+
+    fn main_ci(
+        &self,
+        _: &str,
+    ) -> Result<crate::ports::github::BaseCi, crate::conductor::ConductorError> {
+        unreachable!("the network API reads no main")
+    }
+
+    fn adopt(
+        &self,
+        _: TicketId,
+        _: &str,
+        _: &str,
+    ) -> Result<Vec<crate::store::EventRow>, crate::conductor::ConductorError> {
+        unreachable!("the network API adopts nothing")
+    }
+}
+
+/// The whole path, with nothing stood in for but GitHub: a job and the
+/// conductor's git go out through the real remote adapters, each carrying the
+/// lane token yardd issued under the ticket's claim; the worker hands exactly
+/// that token to them, and no config path; the job's git asks `yard
+/// credential` for GitHub, which asks the real network API over HTTP, which
+/// asks the App for a `contents: read` token. With that token the job lists
+/// the repo and its push is refused with 403.
+#[test]
+fn a_job_of_a_remote_worker_reads_through_the_helper_and_its_push_is_refused() {
+    use crate::ports::git::Git;
+    use crate::ports::github::live::stub::{Stub, reply};
+    use crate::ports::github::live::tests::key_file;
+    use crate::service::console::Console;
+    use crate::service::lane_token_from;
+    use crate::service::server::tests::git_server;
+    use crate::service::tokens::LaneTokens;
+    use serde_json::{Value, json};
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    const TOKEN: &str = "ghs_laneTokenForTheEndToEndTest0123456789";
+    let app = Arc::new(Stub::serve(|line| match line {
+        "GET /repos/example/widgets/installation" => {
+            reply("", 200, r#"{"id": 42, "app_slug": "agents"}"#)
+        }
+        "POST /app/installations/42/access_tokens" => {
+            let body = json!({"token": TOKEN, "expires_at": "2099-01-01T00:00:00Z"});
+            reply("", 201, &body.to_string())
+        }
+        _ => reply("", 404, "{}"),
+    }));
+    // What the App was asked for decides what the git server lets the token do.
+    let granted = {
+        let app = app.clone();
+        move || -> Value {
+            app.sent()
+                .iter()
+                .find(|sent| {
+                    sent.line
+                        .starts_with("POST /app/installations/42/access_tokens")
+                })
+                .and_then(|sent| serde_json::from_str::<Value>(&sent.body).ok())
+                .map_or(Value::Null, |body| body["permissions"].clone())
+        }
+    };
+    let stop = Arc::new(AtomicBool::new(false));
+    let git_addr = git_server(TOKEN, granted.clone(), stop.clone());
+    let remote = format!("http://x-access-token:{TOKEN}@{git_addr}/example/widgets.git");
+
+    let api = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", api.local_addr().unwrap());
+    // The job's git asks for a token as git does, then uses it on the stand-in
+    // GitHub; this job alone allows plain http to it.
+    let check = format!(
+        "env > env.txt; \
+         printf 'protocol=https\\nhost=github.com\\npath=example/widgets.git\\n\\n' \
+         | git credential fill > fill.tmp 2> fill.err; mv fill.tmp fill.txt; \
+         export GIT_ALLOW_PROTOCOL=file:http; \
+         git ls-remote '{remote}' > ls.out 2> ls.err; echo $? > ls.rc; \
+         git push '{remote}' HEAD:refs/heads/yard-lane-test > push.out 2> push.err; \
+         echo $? > push.rc"
+    );
+    let mut lane = Lane::open_at(
+        "lane-token",
+        &check,
+        FAKE_DELEGATE,
+        false,
+        Some(url.clone()),
+    );
     let held = lane
         .store
         .claim(lane.ticket, "run@lane-host", Duration::from_secs(3600))
         .unwrap();
+    let key = key_file("worker-e2e");
+    let text = yard_text(&lane.dir, "127.0.0.1:0")
+        .replacen(
+            "api = \"https://api.github.com\"",
+            &format!("api = {:?}", app.url),
+            1,
+        )
+        .replacen("\"keys/agents.pem\"", &format!("{key:?}"), 1);
+    let console = Console {
+        config: Config::parse(&text, &lane.dir).unwrap(),
+        clock: Arc::new(SystemClock),
+        shared: lane.shared.clone(),
+        lanes: Arc::new(NoLanes),
+        timeout: Duration::from_secs(30),
+    };
+    std::thread::spawn(move || console.serve(api));
     let issued = LaneTokens::default();
     lane.jobs.lane_token = lane_token_from(&lane.config, &issued);
     lane.git.lane_token = lane_token_from(&lane.config, &issued);
@@ -603,9 +707,11 @@ fn the_real_remote_adapters_send_the_lane_token_the_job_and_the_conductors_git_u
         activation: None,
     };
     lane.jobs.start("t-1-check-1000-1", &spec).unwrap();
-    let fill = worktree.path.join("fill.txt");
-    wait_until("the job's git to finish", || fill.exists());
+    let rc = |name: &str| worktree.path.join(name);
+    wait_until("the job's push to end", || rc("push.rc").exists());
+    stop.store(true, Ordering::SeqCst);
 
+    let read = |name: &str| fs::read_to_string(rc(name)).unwrap_or_default();
     let rows = lane.store.live_tokens().unwrap();
     let lane_rows: Vec<_> = rows
         .iter()
@@ -618,19 +724,41 @@ fn the_real_remote_adapters_send_the_lane_token_the_job_and_the_conductors_git_u
         .unwrap()
         .expect("the claim is live");
 
-    let err = fs::read_to_string(worktree.path.join("fill.err")).unwrap_or_default();
-    assert!(api.is_finished(), "the job never reached the API: {err}");
-    let request = api.join().unwrap();
-    assert!(request.contains(&format!("Bearer {token}")), "{request}");
-    assert!(!request.contains(RIGHT), "the worker's own token was sent");
-    let fill = fs::read_to_string(&fill).unwrap();
-    assert!(fill.contains("password=ghs_fromyardd"), "{fill}");
-    let env = fs::read_to_string(worktree.path.join("env.txt")).unwrap();
+    // The helper reached yardd over HTTP, as the lane, and got a read token.
+    assert!(
+        read("fill.txt").contains(&format!("password={TOKEN}")),
+        "{}",
+        read("fill.err")
+    );
+    assert_eq!(granted(), json!({"contents": "read"}));
+    let calls = lane.store.github_calls(crate::types::Timestamp(0)).unwrap();
+    let asked: Vec<_> = calls
+        .iter()
+        .filter(|(_, call)| call.method == "gh-token")
+        .collect();
+    assert!(
+        asked
+            .iter()
+            .any(|(_, call)| call.actor.as_deref() == Some("lane:t-1")
+                && call.outcome.as_deref() == Some("granted")),
+        "{asked:?}"
+    );
+    // The token reads, and the push is refused by GitHub's answer to it.
+    assert_eq!(read("ls.rc").trim(), "0", "{}", read("ls.err"));
+    assert_ne!(read("push.rc").trim(), "0", "the push went through");
+    let refused = read("push.err").replace(TOKEN, "<token>");
+    assert!(refused.contains("403"), "{refused}");
+    // The job's environment: the API, the lane's token, no config, and never
+    // the worker's own token.
+    let env = read("env.txt");
     assert!(
         env.lines().any(|l| l == format!("YARD_TOKEN={token}")),
         "{env}"
     );
     assert!(env.lines().any(|l| l == format!("YARD_URL={url}")), "{env}");
+    assert!(!env.contains("YARD_CONFIG="), "{env}");
+    assert!(!env.contains(RIGHT), "{env}");
+    // The conductor's git: the same URL and token.
     let hook_env = fs::read_to_string(&seen).unwrap();
     assert!(
         hook_env.lines().any(|l| l == format!("YARD_TOKEN={token}")),
@@ -641,6 +769,60 @@ fn the_real_remote_adapters_send_the_lane_token_the_job_and_the_conductors_git_u
         "{hook_env}"
     );
     assert!(!hook_env.contains(RIGHT), "{hook_env}");
+}
+
+/// A launch is not sent without its token: when yardd cannot issue one, the
+/// store's error stops the launch, and the worker starts nothing.
+#[test]
+fn a_launch_whose_lane_token_cannot_be_issued_is_not_sent() {
+    use crate::ports::git::Git;
+    use crate::service::lane_token_from;
+    use crate::service::tokens::LaneTokens;
+
+    let mut lane = Lane::open_at(
+        "lane-token-error",
+        "touch ran",
+        FAKE_DELEGATE,
+        false,
+        Some("http://127.0.0.1:1".to_string()),
+    );
+    lane.store
+        .claim(lane.ticket, "run@lane-host", Duration::from_secs(3600))
+        .unwrap();
+    // A store that cannot be opened: its file is a directory.
+    let mut broken = lane.config.clone();
+    broken.database = lane.dir.join("not-a-database");
+    fs::create_dir_all(&broken.database).unwrap();
+    lane.jobs.lane_token = lane_token_from(&broken, &LaneTokens::default());
+    lane.git.lane_token = lane_token_from(&broken, &LaneTokens::default());
+
+    let worktree = lane.git.worktree("example/widgets", lane.ticket);
+    let error = worktree.unwrap_err().to_string();
+    assert!(error.contains("no token for t-1"), "{error}");
+    let spec = JobSpec {
+        ticket: lane.ticket,
+        ticket_kind: crate::store::TicketKind::Task,
+        kind: JobKind::Check,
+        worktree: lane.dir.join("worker/worktrees/none"),
+        brief: String::new(),
+        revision: 1,
+        findings: Vec::new(),
+        authors: Vec::new(),
+        builder: None,
+        tier: Tier::Normal,
+        repair: None,
+        conflict: None,
+        merge_review: None,
+        docs: String::new(),
+        activation: None,
+    };
+    let error = lane.jobs.start("t-1-check-1000-1", &spec).unwrap_err();
+    assert!(error.to_string().contains("no token for t-1"), "{error}");
+    // Nothing reached the worker: it has no job directory.
+    assert!(
+        !lane.state.join("t-1-check-1000-1").exists(),
+        "the worker started a job with no token"
+    );
 }
 
 #[test]

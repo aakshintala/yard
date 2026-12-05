@@ -37,6 +37,10 @@ use crate::types::{TicketId, Timestamp};
 
 /// Connections served at once.
 pub const MAX_CONNECTIONS: usize = 16;
+/// Of those, the `wait` commands of `POST /v1/command` served at once. A wait
+/// holds its connection for minutes, so the rest stay free for the console
+/// and for every other command; a wait over this cap is told to retry.
+pub const MAX_WAITS: usize = MAX_CONNECTIONS / 2;
 /// The request line and headers together.
 pub const MAX_HEAD: usize = 8 * 1024;
 /// A request body.
@@ -214,6 +218,7 @@ impl Console {
         let names = Arc::new(Names::new(listen, origin.as_deref()));
         let console = Arc::new(self);
         let open = Arc::new(AtomicUsize::new(0));
+        let waits = Arc::new(AtomicUsize::new(0));
         for stream in listener.incoming() {
             let stream = match stream {
                 Ok(stream) => stream,
@@ -227,9 +232,10 @@ impl Console {
                 continue;
             }
             let (console, ours, names) = (console.clone(), open.clone(), names.clone());
+            let waits = waits.clone();
             // No thread for it: the connection drops, the loop goes on.
             let spawned = std::thread::Builder::new().spawn(move || {
-                console.connection(&stream, &names);
+                console.connection(&stream, &names, &waits);
                 ours.fetch_sub(1, Ordering::SeqCst);
             });
             if let Err(error) = spawned {
@@ -239,7 +245,7 @@ impl Console {
         }
     }
 
-    fn connection(&self, stream: &TcpStream, names: &Names) {
+    fn connection(&self, stream: &TcpStream, names: &Names, waits: &AtomicUsize) {
         let mut request = Timed::new(stream, self.timeout);
         let (
             method,
@@ -318,6 +324,7 @@ impl Console {
                 authorization.as_deref(),
                 &body,
                 &from,
+                waits,
                 &mut || peer_closed(stream),
             );
             let mut out = Timed::new(stream, self.timeout);
@@ -521,6 +528,7 @@ impl Console {
     /// socket's `Response`: 200 once the token is accepted, whatever the
     /// command came to, and 401 when it is not. A request with a session
     /// cookie and no bearer is refused like any other with no bearer.
+    #[allow(clippy::too_many_arguments)]
     fn command(
         &self,
         method: &str,
@@ -528,6 +536,7 @@ impl Console {
         authorization: Option<&str>,
         body: &[u8],
         from: &str,
+        waits: &AtomicUsize,
         gone: &mut dyn FnMut() -> bool,
     ) -> Answer {
         use super::server::{Request as Command, Response};
@@ -577,7 +586,17 @@ impl Console {
             request_timeout: self.timeout,
             response_timeout: self.timeout,
         };
+        // A wait holds its connection and a thread for as long as it lasts, so
+        // only so many at once: the rest of the slots stay for everything else.
+        let waiting = matches!(request.command, crate::cli::Command::Wait { .. });
+        if waiting && waits.fetch_add(1, Ordering::SeqCst) >= MAX_WAITS {
+            waits.fetch_sub(1, Ordering::SeqCst);
+            return error(503, "busy: too many waits at once, retry");
+        }
         let (accepted, response) = server.answer_bearer(&request, bearer, from, gone);
+        if waiting {
+            waits.fetch_sub(1, Ordering::SeqCst);
+        }
         let status = match accepted {
             true => 200,
             false => 401,

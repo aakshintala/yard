@@ -399,3 +399,55 @@ fn a_wait_whose_http_client_leaves_stops_and_frees_its_connection() {
         std::thread::sleep(Duration::from_millis(20));
     }
 }
+
+/// Waits cannot take every connection: past `MAX_WAITS` the next wait is
+/// told to retry, and the console and other commands still answer.
+#[test]
+fn waits_leave_connections_for_the_console_and_other_commands() {
+    use std::io::Write as _;
+    use std::sync::atomic::Ordering;
+    let world = world_from(
+        "command-wait-cap",
+        Duration::from_secs(30),
+        None,
+        None,
+        &enforced(),
+    );
+    tokens(&world);
+    let wait_body =
+        serde_json::to_string(&command(&["wait", "--for", "owner", "--after", "0"])).unwrap();
+    let wait = format!(
+        "POST {COMMAND} HTTP/1.1\r\nHost: {}\r\nAuthorization: Bearer {LANE}\r\n\
+         Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{wait_body}",
+        world.addr,
+        wait_body.len()
+    );
+    let mut clients = Vec::new();
+    for _ in 0..crate::service::console::MAX_WAITS {
+        let mut client = TcpStream::connect(world.addr).unwrap();
+        client.write_all(wait.as_bytes()).unwrap();
+        clients.push(client);
+    }
+    let until = std::time::Instant::now() + Duration::from_secs(10);
+    while world.shared.waits.load(Ordering::SeqCst) != crate::service::console::MAX_WAITS {
+        assert!(std::time::Instant::now() < until, "the waits never began");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    // One more command is refused at once, not queued behind the others.
+    let over = send(world.addr, wait.as_bytes());
+    assert_eq!(status(&over), "503", "{over}");
+    assert!(body(&over).contains("retry"), "{over}");
+    // The console, and a command that does not wait, still answer.
+    assert_eq!(status(&get(world.addr, "/api/system")), "200");
+    let status_cmd = serde_json::to_string(&command(&["ticket", "list"])).unwrap();
+    let quick = post(
+        &world,
+        &format!(
+            "Host: {}\r\nAuthorization: Bearer {LANE}\r\nContent-Type: application/json\r\n",
+            world.addr
+        ),
+        &status_cmd,
+    );
+    assert_eq!(status(&quick), "200", "{quick}");
+    drop(clients);
+}

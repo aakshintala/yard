@@ -1394,14 +1394,11 @@ pub fn run(cli: &Cli) -> Result<Output, CliError> {
     send(config.as_ref(), &request)
 }
 
-/// Send `request` to `yardd`: to the network API at `YARD_URL`, else at the
-/// config's `[client] url`, else on the config's socket.
+/// Send `request` to `yardd`: to the network API at [`api_url`], else on the
+/// config's socket.
 fn send(config: Option<&Config>, request: &Request) -> Result<Output, CliError> {
-    let url = std::env::var("YARD_URL")
-        .ok()
-        .filter(|url| !url.is_empty())
-        .or_else(|| config.and_then(|config| config.client.url.clone()));
-    match (url, config) {
+    let env = std::env::var("YARD_URL").ok();
+    match (api_url(config, &request.command, env), config) {
         (Some(url), _) => server::ask_url(&url, request),
         (None, Some(config)) => server::ask(&config.service.socket, request),
         (None, None) => Err(CliError::Usage(
@@ -1409,6 +1406,18 @@ fn send(config: Option<&Config>, request: &Request) -> Result<Output, CliError> 
                 .to_string(),
         )),
     }
+}
+
+/// The network API address a command is sent to, or `None` for the socket.
+/// `YARD_URL` (`env`) applies to the whole CLI when there is no config. With
+/// one, the config's `[client] url` decides, and `YARD_URL` still comes first
+/// for `gh-token`, which is what `yard credential` asks and which a host
+/// reached by URL runs under a config of its own (identities.md, ticket 7).
+fn api_url(config: Option<&Config>, command: &Command, env: Option<String>) -> Option<String> {
+    let env = env.filter(|url| !url.is_empty());
+    let env_first = config.is_none() || matches!(command, Command::GhToken { .. });
+    env.filter(|_| env_first)
+        .or_else(|| config.and_then(|config| config.client.url.clone()))
 }
 
 /// The config file `--config` or `YARD_CONFIG` names, for a command that
@@ -3713,6 +3722,48 @@ mod tests {
 
     /// `yard settle` refuses a finding of another ticket and one already
     /// closed, writing nothing; it takes an open finding no verify held.
+    #[test]
+    fn yard_url_decides_without_a_config_and_for_gh_token_only_with_one() {
+        let text = testing::text("yard.db").replacen(
+            "[client]\n",
+            "[client]\nurl = \"https://config.example.ts.net\"\n",
+            1,
+        );
+        let with = Config::parse(&text, Path::new("/nonexistent")).unwrap();
+        let without = Config::parse(&testing::text("yard.db"), Path::new("/nonexistent")).unwrap();
+        let env = || Some("https://env.example.ts.net".to_string());
+        let status = Command::Status {
+            role: None,
+            doing: None,
+            waiting: Vec::new(),
+        };
+        let gh_token = Command::GhToken {
+            repo: "example/widgets".to_string(),
+        };
+        let url = |config: Option<&Config>, command: &Command, env: Option<String>| {
+            api_url(config, command, env)
+        };
+        // No config: the environment's address, for every command.
+        assert_eq!(url(None, &status, env()).as_deref(), env().as_deref());
+        // A config named: an ordinary command goes where the config says, or
+        // to the socket, never to YARD_URL.
+        assert_eq!(
+            url(Some(&with), &status, env()).as_deref(),
+            Some("https://config.example.ts.net")
+        );
+        assert_eq!(url(Some(&without), &status, env()), None);
+        // gh-token, which the credential helper asks, takes YARD_URL first.
+        assert_eq!(
+            url(Some(&with), &gh_token, env()).as_deref(),
+            env().as_deref()
+        );
+        assert_eq!(
+            url(Some(&with), &gh_token, None).as_deref(),
+            Some("https://config.example.ts.net")
+        );
+        assert_eq!(url(Some(&without), &gh_token, Some(String::new())), None);
+    }
+
     #[test]
     fn the_cli_asks_the_client_url_when_the_config_sets_one() {
         let (url, api) = crate::worker::tests::fake_api("from the network API");

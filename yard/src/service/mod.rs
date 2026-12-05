@@ -740,13 +740,19 @@ fn known(config: &Config, host: &str) -> Result<(), PortError> {
     }
 }
 
-/// A ticket's lane token, issued under its live claim; none while it has
-/// none, or when the store cannot be read.
+/// A ticket's lane token, issued under its live claim; `None` while it has
+/// none. A store that cannot be opened, or a token that cannot be issued, is
+/// an error, so the launch it was for does not start without one.
 pub fn lane_token_from(config: &Config, tokens: &LaneTokens) -> LaneToken {
     let (config, tokens) = (config.clone(), tokens.clone());
     Arc::new(move |ticket| {
-        let store = Store::open_configured(&config, Arc::new(SystemClock)).ok()?;
-        tokens.for_ticket(&store, ticket).ok().flatten()
+        let store = Store::open_configured(&config, Arc::new(SystemClock)).map_err(|error| {
+            PortError::Failed {
+                port: "lane token",
+                message: format!("no token for {ticket}: {error}"),
+            }
+        })?;
+        tokens.for_ticket(&store, ticket)
     })
 }
 

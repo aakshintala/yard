@@ -42,7 +42,7 @@ impl RemoteGit {
                 host: self.host.clone(),
             })?;
         let base_branch = self.main.clone();
-        let token = (self.lane_token)(ticket);
+        let token = (self.lane_token)(ticket)?;
         let reply = connection.call_for(PORT, |id| Message::Git {
             id,
             ticket,

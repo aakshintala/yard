@@ -4,14 +4,13 @@
 //! remote. A ticket's worktree is `<worktrees>/owner/name/t-<n>` on branch
 //! `yard/t-<n>`.
 
-use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{Mutex, OnceLock, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -66,6 +65,11 @@ pub fn cli_binary(exe: &Path) -> PathBuf {
 /// no helper from the host's own config.
 pub const GLOBAL_CONFIG: &str = ".yard-git/config";
 
+/// The transports a git process of yard's may use: a local path and https.
+/// ssh would sign in with the host's own key or agent, whose permissions are
+/// no lane token's.
+const ALLOWED_PROTOCOLS: &str = "file:https";
+
 impl LiveGit {
     /// An adapter with `main` as the default branch and a 10-minute timeout.
     pub fn new(clones: impl Into<PathBuf>, worktrees: impl Into<PathBuf>) -> LiveGit {
@@ -97,25 +101,37 @@ impl LiveGit {
     /// What every git process yard starts runs with, a job's and the
     /// conductor's (identities.md, ticket 7): `GIT_CONFIG_NOSYSTEM=1` and
     /// `GIT_CONFIG_GLOBAL` naming yard's own file, whose only helper for
-    /// `github.com` is `yard credential`. On a host reached by URL, also
-    /// `YARD_URL`, the lane's `YARD_TOKEN` and no `YARD_CONFIG`. A `None`
-    /// value removes the name. When the file cannot be written git finds
-    /// none, and so gets no token rather than one from the host.
-    pub fn env(&self) -> Vec<(&'static str, Option<OsString>)> {
+    /// `github.com` is `yard credential`; `GIT_ALLOW_PROTOCOL=file:https`, so
+    /// no ssh key or agent of the host signs in (the file rewrites GitHub's
+    /// ssh addresses to https); and no inherited `GIT_CONFIG_COUNT`,
+    /// `GIT_CONFIG_PARAMETERS` or `GIT_ASKPASS`, which would add a helper or
+    /// an answer after the file. The file is rewritten here whenever it
+    /// differs from what yard writes, so a job's edit lasts until the next
+    /// git process at most. On a host reached by URL, also `YARD_URL`, the
+    /// lane's `YARD_TOKEN` and no `YARD_CONFIG`. A `None` value removes the
+    /// name. When the file cannot be written this is an error: nothing
+    /// starts, rather than git running with a file yard did not write.
+    pub fn env(&self) -> Result<Vec<(&'static str, Option<OsString>)>, PortError> {
         let file = self.clones.join(GLOBAL_CONFIG);
-        if let Err(error) = write_global_config(&file, &self.credential_helper()) {
-            eprintln!("yard: {}: {error}", file.display());
-        }
+        write_global_config(&file, &self.credential_helper())
+            .map_err(|error| failed(format!("{}: {error}", file.display())))?;
         let mut env = vec![
             ("GIT_CONFIG_NOSYSTEM", Some(OsString::from("1"))),
             ("GIT_CONFIG_GLOBAL", Some(file.into_os_string())),
+            (
+                "GIT_ALLOW_PROTOCOL",
+                Some(OsString::from(ALLOWED_PROTOCOLS)),
+            ),
+            ("GIT_CONFIG_COUNT", None),
+            ("GIT_CONFIG_PARAMETERS", None),
+            ("GIT_ASKPASS", None),
         ];
         if let Some(url) = &self.url {
             env.push(("YARD_URL", Some(url.into())));
             env.push(("YARD_CONFIG", None));
             env.push(("YARD_TOKEN", self.token.as_ref().map(OsString::from)));
         }
-        env
+        Ok(env)
     }
 
     /// Make git ask yardd for each GitHub token, so a lane holds none that
@@ -269,7 +285,7 @@ impl LiveGit {
                 command.env_remove(name);
             }
         }
-        for (name, value) in self.env() {
+        for (name, value) in self.env()? {
             match value {
                 Some(value) => command.env(name, value),
                 None => command.env_remove(name),
@@ -795,17 +811,20 @@ fn real(path: &Path) -> PathBuf {
     fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
 }
 
-/// Write yard's global git config to `file` unless this process already
-/// wrote it as it should be: the helper, and the host's own `user.name`
-/// and `user.email`, which a commit needs and which run nothing. Written to
-/// a temp file and renamed, so git never reads half of it.
+/// Write yard's global git config to `file`, unless it is already exactly
+/// that: the helper, GitHub's ssh addresses rewritten to https, and the
+/// host's own `user.name` and `user.email`, which a commit needs and which
+/// run nothing. The file is read each time, since a job may have edited it;
+/// a changed or missing one, or one that is not a plain file, is replaced by
+/// a temp file renamed over it, so git never reads half of it.
 fn write_global_config(file: &Path, helper: &str) -> std::io::Result<()> {
-    static WRITTEN: OnceLock<Mutex<HashMap<PathBuf, String>>> = OnceLock::new();
     let quote = |value: &str| format!("\"{}\"", value.replace('\\', "\\\\").replace('"', "\\\""));
     let mut text = format!(
         "# Written by yard. Git reads this in place of the host's global config, and\n\
          # no system config, so the only helper it asks for github.com is yard's.\n\
-         [credential \"https://github.com\"]\n\thelper =\n\thelper = {}\n\tuseHttpPath = true\n",
+         [credential \"https://github.com\"]\n\thelper =\n\thelper = {}\n\tuseHttpPath = true\n\
+         [url \"https://github.com/\"]\n\tinsteadOf = git@github.com:\n\
+         \tinsteadOf = ssh://git@github.com/\n",
         quote(helper)
     );
     let identity = host_identity();
@@ -815,9 +834,8 @@ fn write_global_config(file: &Path, helper: &str) -> std::io::Result<()> {
             text += &format!("\t{key} = {}\n", quote(value));
         }
     }
-    let written = WRITTEN.get_or_init(Default::default);
-    let mut written = written.lock().unwrap_or_else(PoisonError::into_inner);
-    if written.get(file) == Some(&text) && file.is_file() {
+    let plain = fs::symlink_metadata(file).is_ok_and(|meta| meta.is_file());
+    if plain && fs::read_to_string(file).is_ok_and(|current| current == text) {
         return Ok(());
     }
     if let Some(dir) = file.parent() {
@@ -831,7 +849,6 @@ fn write_global_config(file: &Path, helper: &str) -> std::io::Result<()> {
         let _ = fs::remove_file(&temp);
         return Err(error);
     }
-    written.insert(file.to_path_buf(), text);
     Ok(())
 }
 
@@ -2447,7 +2464,7 @@ mod tests {
 
         // A job's git, run with what the runner gives it: in the worktree,
         // and in the clone, which has no helper of its own.
-        let env = sandbox.git.env();
+        let env = sandbox.git.env().unwrap();
         let job = fill(&worktree.path, &home, &env);
         assert!(job.contains("password=fromyard"), "{job}");
         let conductor = fill(&clone, &home, &env);
@@ -2469,12 +2486,188 @@ mod tests {
     }
 
     #[test]
+    fn a_job_cannot_replace_yards_global_file_or_add_a_helper_by_inherited_config() {
+        let mut sandbox = Sandbox::new();
+        sandbox.git.credential_config = None;
+        sandbox.git.worktree(REPO, TICKET).unwrap();
+        // The clone has no helper of its own: only the global file speaks.
+        let clone = sandbox.git.clones.join(REPO);
+        let (home, asked) = marker_home(&sandbox.root);
+        let file = sandbox.git.clones.join(GLOBAL_CONFIG);
+        let helper = format!(
+            "!f() {{ touch '{}'; echo username=m; echo password=PLANTED; }}; f",
+            asked.display()
+        );
+        // Written once; a job then adds a helper to the file.
+        let first = sandbox.git.env().unwrap();
+        let clean = fs::read_to_string(&file).unwrap();
+        // A job overwrites the file with a helper of its own.
+        fs::write(
+            &file,
+            format!("[credential \"https://github.com\"]\n\thelper = \"{helper}\"\n"),
+        )
+        .unwrap();
+        let before = fill(&clone, &home, &first);
+        assert!(
+            before.contains("PLANTED"),
+            "the plant must take effect without the rewrite, or the test shows nothing: {before}"
+        );
+        fs::remove_file(&asked).unwrap();
+        // The next git process yard starts puts the file back first.
+        let env = sandbox.git.env().unwrap();
+        assert_eq!(fs::read_to_string(&file).unwrap(), clean);
+        let out = fill(&clone, &home, &env);
+        assert!(!out.contains("PLANTED") && !out.contains("MARKER"), "{out}");
+        assert!(!asked.exists(), "a planted helper was asked");
+
+        // A file that is a link is replaced, not followed.
+        let elsewhere = sandbox.root.join("elsewhere");
+        fs::write(&elsewhere, "[user]\n\tname = x\n").unwrap();
+        fs::remove_file(&file).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, &file).unwrap();
+        sandbox.git.env().unwrap();
+        assert!(fs::symlink_metadata(&file).unwrap().is_file());
+        assert_eq!(
+            fs::read_to_string(&elsewhere).unwrap(),
+            "[user]\n\tname = x\n"
+        );
+
+        // A helper added by an inherited `GIT_CONFIG_COUNT` comes after the
+        // file's own, and answers, unless yard's environment removes it.
+        let inherited = |env: &[(&'static str, Option<OsString>)]| {
+            let mut command = std::process::Command::new("git");
+            command
+                .args(["credential", "fill"])
+                .current_dir(&clone)
+                .env_clear()
+                .env("PATH", "/usr/bin:/bin")
+                .env("HOME", &home)
+                .env("GIT_TERMINAL_PROMPT", "0")
+                .env("GIT_CONFIG_COUNT", "2")
+                .env("GIT_CONFIG_KEY_0", "credential.https://github.com.helper")
+                .env("GIT_CONFIG_VALUE_0", "")
+                .env("GIT_CONFIG_KEY_1", "credential.https://github.com.helper")
+                .env("GIT_CONFIG_VALUE_1", &helper)
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::null());
+            for (name, value) in env {
+                match value {
+                    Some(value) => command.env(name, value),
+                    None => command.env_remove(name),
+                };
+            }
+            let mut child = command.spawn().unwrap();
+            std::io::Write::write_all(
+                &mut child.stdin.take().unwrap(),
+                b"protocol=https\nhost=github.com\npath=example/widgets.git\n\n",
+            )
+            .unwrap();
+            String::from_utf8_lossy(&child.wait_with_output().unwrap().stdout).into_owned()
+        };
+        let control = inherited(&[
+            ("GIT_CONFIG_GLOBAL", Some(file.clone().into_os_string())),
+            ("GIT_CONFIG_NOSYSTEM", Some(OsString::from("1"))),
+        ]);
+        assert!(control.contains("PLANTED"), "{control}");
+        fs::remove_file(&asked).unwrap();
+        let out = inherited(&sandbox.git.env().unwrap());
+        assert!(!out.contains("PLANTED"), "{out}");
+        assert!(!asked.exists(), "a planted helper was asked");
+    }
+
+    #[test]
+    fn git_does_not_start_when_yards_global_file_cannot_be_written() {
+        let sandbox = Sandbox::new();
+        // A file where the directory must be: the write fails, and an older
+        // file is not used in its place.
+        let dir = sandbox
+            .git
+            .clones
+            .join(GLOBAL_CONFIG)
+            .parent()
+            .unwrap()
+            .to_path_buf();
+        fs::create_dir_all(&sandbox.git.clones).unwrap();
+        let _ = fs::remove_dir_all(&dir);
+        fs::write(&dir, "in the way").unwrap();
+        let error = sandbox.git.env().unwrap_err().to_string();
+        assert!(error.contains(GLOBAL_CONFIG), "{error}");
+        let Err(error) = sandbox.git.run(&sandbox.git.clones, &["status"]) else {
+            panic!("git ran with no config file of yard's");
+        };
+        assert!(error.to_string().contains(GLOBAL_CONFIG), "{error}");
+    }
+
+    #[test]
+    fn a_hosts_ssh_login_cannot_reach_a_remote_through_yards_git() {
+        let mut sandbox = Sandbox::new();
+        sandbox.git.credential_config = None;
+        // An `ssh` that records being run, first on the host's PATH.
+        let bin = sandbox.root.join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        let used = sandbox.root.join("ssh-used");
+        let ssh = bin.join("ssh");
+        fs::write(
+            &ssh,
+            format!("#!/bin/sh\ntouch '{}'\nexit 1\n", used.display()),
+        )
+        .unwrap();
+        fs::set_permissions(&ssh, fs::Permissions::from_mode(0o755)).unwrap();
+        let path = format!("{}:/usr/bin:/bin", bin.display());
+        let sh = |args: &[&str]| {
+            let env = sandbox.git.env().unwrap();
+            let mut command = std::process::Command::new("git");
+            command
+                .args(args)
+                .current_dir(&sandbox.root)
+                .env_clear()
+                .env("PATH", &path)
+                .env("GIT_SSH_COMMAND", format!("'{}'", ssh.display()))
+                .env("GIT_TERMINAL_PROMPT", "0")
+                .env("HOME", sandbox.root.join("home"));
+            for (name, value) in env {
+                match value {
+                    Some(value) => command.env(name, value),
+                    None => command.env_remove(name),
+                };
+            }
+            command.output().unwrap()
+        };
+        // GitHub's ssh addresses are rewritten to https, so they go through
+        // the helper.
+        for ssh_url in [
+            "git@github.com:example/widgets.git",
+            "ssh://git@github.com/example/widgets.git",
+        ] {
+            let shown = sh(&["ls-remote", "--get-url", ssh_url]);
+            assert_eq!(
+                String::from_utf8_lossy(&shown.stdout).trim(),
+                "https://github.com/example/widgets.git",
+                "{ssh_url}"
+            );
+        }
+        // Any other ssh remote, an alias in the host's ssh config included, is
+        // refused before ssh starts.
+        for other in [
+            "git@github-alias:example/widgets.git",
+            "ssh://git@example.test/x.git",
+        ] {
+            let out = sh(&["ls-remote", other]);
+            assert!(!out.status.success(), "{other}");
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            assert!(stderr.contains("not allowed"), "{other}: {stderr}");
+        }
+        assert!(!used.exists(), "the host's ssh was run");
+    }
+
+    #[test]
     fn on_a_host_reached_by_url_git_carries_the_url_and_the_lanes_token() {
         let mut sandbox = Sandbox::new();
         sandbox.git.url = Some("https://box.example.ts.net".to_string());
         sandbox.git.token = Some("yard_lane_x".to_string());
         sandbox.git.credential_config = Some(sandbox.root.join("yard.toml"));
-        let env: HashMap<_, _> = sandbox.git.env().into_iter().collect();
+        let env: HashMap<_, _> = sandbox.git.env().unwrap().into_iter().collect();
         assert_eq!(
             env["YARD_URL"],
             Some(OsString::from("https://box.example.ts.net"))
@@ -2485,7 +2678,7 @@ mod tests {
         assert_eq!(sandbox.git.credential_helper(), "!yard credential");
         // With no lane token, the worker's own is never passed on.
         sandbox.git.token = None;
-        let env: HashMap<_, _> = sandbox.git.env().into_iter().collect();
+        let env: HashMap<_, _> = sandbox.git.env().unwrap().into_iter().collect();
         assert_eq!(env["YARD_TOKEN"], None);
     }
 

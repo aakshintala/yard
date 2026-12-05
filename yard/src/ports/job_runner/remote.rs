@@ -358,12 +358,14 @@ impl Workers {
     }
 }
 
-/// A ticket's lane token, if it has a live claim to issue one under.
-pub type LaneToken = Arc<dyn Fn(TicketId) -> Option<String> + Send + Sync>;
+/// A ticket's lane token: `None` when it has no live claim to issue one
+/// under, and an error when the store cannot be read or the token cannot be
+/// issued, which stops the launch or git call it was for.
+pub type LaneToken = Arc<dyn Fn(TicketId) -> Result<Option<String>, PortError> + Send + Sync>;
 
 /// A [`LaneToken`] that issues none.
 pub fn no_lane_token() -> LaneToken {
-    Arc::new(|_| None)
+    Arc::new(|_| Ok(None))
 }
 
 /// [`JobRunner`] over a host's worker connection.
@@ -415,7 +417,7 @@ impl JobRunner for RemoteJobRunner {
         }
         let order = self.policy.prepare(spec)?;
         let key = key.to_string();
-        let token = (self.lane_token)(spec.ticket);
+        let token = (self.lane_token)(spec.ticket)?;
         match connection.call(|id| Message::Launch {
             id,
             key,
@@ -449,7 +451,7 @@ impl JobRunner for RemoteJobRunner {
         order.prompt = Some(prompt.to_string());
         order.resume = Some(from.0.clone());
         let key = key.to_string();
-        let token = (self.lane_token)(spec.ticket);
+        let token = (self.lane_token)(spec.ticket)?;
         match connection.call(|id| Message::Launch {
             id,
             key,

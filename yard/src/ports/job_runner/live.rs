@@ -546,7 +546,7 @@ impl LiveJobRunner {
         if let Some(path) = &self.config.path {
             command.env("PATH", path);
         }
-        self.git_env(&mut command);
+        self.git_env(&mut command)?;
         for (name, value) in &order.env {
             command.env(name, value);
         }
@@ -556,7 +556,13 @@ impl LiveJobRunner {
     /// The supervisor command for a check run in `cwd`: `/bin/sh` with `shell`
     /// as its arguments, a clean environment and a per-job `TMPDIR` the
     /// supervisor makes and removes.
-    fn check_command(&self, key: &str, dir: &Path, cwd: &Path, shell: &[String]) -> Command {
+    fn check_command(
+        &self,
+        key: &str,
+        dir: &Path,
+        cwd: &Path,
+        shell: &[String],
+    ) -> Result<Command, PortError> {
         self.check_command_for(key, dir, cwd, shell, &self.check_order())
     }
 
@@ -567,7 +573,7 @@ impl LiveJobRunner {
         cwd: &Path,
         shell: &[String],
         check: &CheckOrder,
-    ) -> Command {
+    ) -> Result<Command, PortError> {
         let tmp = self.config.check_tmp.join(key);
         let mut command = self.supervisor(dir);
         command
@@ -594,7 +600,7 @@ impl LiveJobRunner {
             }
         }
         command.env("TMPDIR", &tmp);
-        self.git_env(&mut command);
+        self.git_env(&mut command)?;
         command.args(["--", "/bin/sh"]);
         // A cargo that finds no sccache server starts one, and the server
         // keeps that cargo's `TMPDIR`. The run's own `TMPDIR` is removed when
@@ -610,19 +616,20 @@ impl LiveJobRunner {
                 .arg("/bin/sh");
         }
         command.args(shell);
-        command
+        Ok(command)
     }
 
     /// Give a job what every git process yard starts gets: yard's own git
     /// config in place of the host's, and on another host the network API
     /// and the lane's token in place of a config path.
-    fn git_env(&self, command: &mut Command) {
-        for (name, value) in self.git.env() {
+    fn git_env(&self, command: &mut Command) -> Result<(), PortError> {
+        for (name, value) in self.git.env()? {
             match value {
                 Some(value) => command.env(name, value),
                 None => command.env_remove(name),
             };
         }
+        Ok(())
     }
 
     /// Start the supervisor and return once it holds the job's lock, or
@@ -967,7 +974,7 @@ impl LiveJobRunner {
             let script = format!("{tests} \"$@\"");
             let mut shell = vec!["-c".to_string(), script, "sh".to_string()];
             shell.extend(names.iter().cloned());
-            let command = self.check_command(base, &dir, &checkout, &shell);
+            let command = self.check_command(base, &dir, &checkout, &shell)?;
             self.spawn_supervisor(&dir, command)?;
         }
         Ok(())
@@ -1089,7 +1096,7 @@ impl LiveJobRunner {
         let command = match (kind, &order.check) {
             (JobKind::Check, Some(check)) => {
                 let shell = ["-c".to_string(), check.check.clone()];
-                self.check_command_for(key, &dir, &order.worktree, &shell, check)
+                self.check_command_for(key, &dir, &order.worktree, &shell, check)?
             }
             (JobKind::Check, None) => {
                 return Err(failed(format!("the order for check {key} has no check")));

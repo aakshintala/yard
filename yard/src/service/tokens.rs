@@ -11,7 +11,7 @@ use serde_json::json;
 use super::actor::{self, Actor, Caller, Kind, Presented};
 use crate::cli::{CliError, Output, TokenCommand};
 use crate::config::{Config, Identity};
-use crate::store::StoreError;
+use crate::ports::PortError;
 use crate::store::{NewToken, Revoke, Store, Token};
 use crate::types::{TicketId, Timestamp};
 
@@ -219,27 +219,30 @@ pub struct LaneTokens(Arc<Mutex<HashMap<TicketId, (i64, String)>>>);
 
 impl LaneTokens {
     /// `ticket`'s lane token: the one already issued under its live claim, or
-    /// a new one. `None` when the ticket has no live claim.
-    pub fn for_ticket(
-        &self,
-        store: &Store,
-        ticket: TicketId,
-    ) -> Result<Option<String>, StoreError> {
-        let Some(generation) = store.live_claim_gen(ticket)? else {
+    /// a new one. `None` when the ticket has no live claim; an error when the
+    /// store cannot be read or a token cannot be made.
+    pub fn for_ticket(&self, store: &Store, ticket: TicketId) -> Result<Option<String>, PortError> {
+        let failed = |error: &dyn std::fmt::Display| PortError::Failed {
+            port: "lane token",
+            message: format!("no token for {ticket}: {error}"),
+        };
+        let Some(generation) = store
+            .live_claim_gen(ticket)
+            .map_err(|error| failed(&error))?
+        else {
             return Ok(None);
         };
         let mut held = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some((held_gen, token)) = held.get(&ticket)
             && *held_gen == generation
             && store
-                .token_by_hash(&actor::hash(token))?
+                .token_by_hash(&actor::hash(token))
+                .map_err(|error| failed(&error))?
                 .is_some_and(|row| row.live(store.now()))
         {
             return Ok(Some(token.clone()));
         }
-        let Ok(token) = actor::generate(Kind::Lane) else {
-            return Ok(None);
-        };
+        let token = actor::generate(Kind::Lane).map_err(|_| failed(&"no random bytes"))?;
         let new = NewToken {
             identity: format!("lane:{ticket}"),
             hash: actor::hash(&token),
@@ -249,7 +252,9 @@ impl LaneTokens {
             claim_gen: Some(generation),
             expires_at: None,
         };
-        store.issue_token(&new, "yardd")?;
+        store
+            .issue_token(&new, "yardd")
+            .map_err(|error| failed(&error))?;
         held.insert(ticket, (generation, token.clone()));
         Ok(Some(token))
     }

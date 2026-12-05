@@ -1345,7 +1345,7 @@ pub fn ask_url(url: &str, request: &Request) -> Result<Output, CliError> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use clap::Parser;
 
@@ -1414,16 +1414,18 @@ mod tests {
     /// `contents` permission the App API granted it: a read lists refs, and
     /// a push is refused with 403 unless it was granted `write`. Serves until
     /// `stop` is set. Returns its address.
-    fn git_server(
+    ///
+    /// `permissions` is read at each request, since a job may ask the App for
+    /// its token after the stand-in is up.
+    pub(crate) fn git_server(
         token: &'static str,
-        permissions: Value,
+        permissions: impl Fn() -> Value + Send + 'static,
         stop: Arc<std::sync::atomic::AtomicBool>,
     ) -> String {
         use base64::Engine;
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap().to_string();
         listener.set_nonblocking(true).unwrap();
-        let write = permissions["contents"] == "write";
         let pkt = |text: &str| format!("{:04x}{text}", text.len() + 4);
         std::thread::spawn(move || {
             while !stop.load(Ordering::SeqCst) {
@@ -1451,6 +1453,7 @@ mod tests {
                     let bytes = base64::engine::general_purpose::STANDARD.decode(encoded);
                     String::from_utf8_lossy(&bytes.unwrap_or_default()).to_string()
                 });
+                let write = permissions()["contents"] == "write";
                 let (status, content_type, body) = match given {
                     None => ("401 Unauthorized", "text/plain", String::new()),
                     Some(given) if given != format!("x-access-token:{token}") => {
@@ -1540,7 +1543,8 @@ mod tests {
         assert_eq!(asked["permissions"], json!({ "contents": "read" }));
 
         let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let addr = git_server(TOKEN, asked["permissions"].clone(), stop.clone());
+        let granted = asked["permissions"].clone();
+        let addr = git_server(TOKEN, move || granted.clone(), stop.clone());
         let url = format!("http://x-access-token:{TOKEN}@{addr}/example/widgets.git");
         let git = |args: &[&str]| {
             Command::new("git")
