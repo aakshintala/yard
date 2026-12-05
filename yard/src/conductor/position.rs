@@ -1823,7 +1823,11 @@ mod tests {
         // Two check runs of the name: one `success` proves it, in either order.
         for order in [["skipped", "success"], ["success", "skipped"]] {
             let read = read_with(&[("check-macos", order[0]), ("check-macos", order[1])]);
-            assert_eq!(bug(&events, &read), Position::Run(Step::WaitCi), "{order:?}");
+            assert_eq!(
+                bug(&events, &read),
+                Position::Run(Step::WaitCi),
+                "{order:?}"
+            );
         }
         // A status of the name has no conclusion and proves nothing.
         let mut status = read_with(&[]);
