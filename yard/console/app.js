@@ -488,7 +488,7 @@ function summaryHtml(t) {
   const failed = s.error ? `<p class="by">The last summary failed: ${esc(s.error)}.</p>` : "";
   if (!s.text) return failed ? `<div class="summary on">${failed}</div>` : "";
   const n = t.posts.filter(p => p.id <= s.upto).length;
-  return `<div class="summary on"><p><b>Where this stands.</b> ${esc(s.text)}</p><p class="by">Written for you from ${n} posts, up to ${hm(s.at)}.${s.pending ? " A newer one is being written." : ""}</p>${failed}</div>`;
+  return `<div class="summary on"><p><b>Where this stands.</b> ${esc(s.text)}</p><p class="by">Written for you from ${n} posts, up to ${hm(s.at)}.${s.pending ? " A newer one is being written." : s.upto !== t.last_id ? " There are newer posts it does not cover; hide the summary and show it again for a new one." : ""}</p>${failed}</div>`;
 }
 function whereHtml(t) {
   const others = t.members.filter(m => m !== "owner");

@@ -7,7 +7,7 @@
 
 use rusqlite::{OptionalExtension, params};
 
-use super::{PostKind, Store, StoreError};
+use super::{Store, StoreError};
 use crate::types::Timestamp;
 
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
@@ -115,27 +115,26 @@ pub fn cut(text: &str, max: usize) -> String {
 }
 
 impl Store {
-    /// The newest post of `root`'s topic that is not an `event`: what a
-    /// summary covers, and the thread reads' `last_id`.
+    /// The newest post of `root`'s topic, an `event` too: what a summary
+    /// covers, and the thread reads' `last_id`. The brief leaves events out,
+    /// but one makes the stored summary stale all the same.
     fn summary_upto(&self, root: i64) -> Result<i64, StoreError> {
         let topic = self.topic(root)?;
-        Ok(topic
-            .replies
-            .iter()
-            .rev()
-            .find(|post| post.kind != PostKind::Event)
-            .map_or(topic.root.id, |post| post.id))
+        Ok(topic.replies.last().unwrap_or(&topic.root).id)
     }
 
-    /// The tokens summary jobs started this UTC day are charged: a job
-    /// queued or running its reserve, an ended one what it used.
+    /// The tokens summary jobs are charged this UTC day: a job queued or
+    /// running its reserve, an ended one what it used. A queued job is
+    /// charged to the day it is in, as it starts then or later; any other to
+    /// the day it started (or, if it never did, ended).
     pub fn summary_tokens_today(&self) -> Result<u64, StoreError> {
         let now = self.now().0;
         let day = now - now.rem_euclid(DAY_MS);
         let used: i64 = self.conn.query_row(
             "SELECT COALESCE(SUM(CASE WHEN state IN ('queued', 'running') THEN reserve
                                       ELSE COALESCE(tokens, reserve) END), 0)
-             FROM summary_jobs WHERE at >= ?1",
+             FROM summary_jobs
+             WHERE state = 'queued' OR COALESCE(started_at, ended_at, at) >= ?1",
             params![day],
             |row| row.get(0),
         )?;
@@ -243,9 +242,9 @@ impl Store {
     /// Mark a queued summary job running under `key`, before its job starts.
     pub fn mark_summary_running(&self, id: i64, key: &str) -> Result<(), StoreError> {
         let changed = self.conn.execute(
-            "UPDATE summary_jobs SET state = 'running', key = ?2
+            "UPDATE summary_jobs SET state = 'running', key = ?2, started_at = ?3
              WHERE id = ?1 AND state = 'queued'",
-            params![id, key],
+            params![id, key, self.now().0],
         )?;
         match changed {
             0 => Err(StoreError::Board(format!("summary job {id} is not queued"))),
@@ -262,8 +261,8 @@ impl Store {
     }
 
     /// End a queued or running summary job: what it used replaces its
-    /// reserve, never more, and a job that reported nothing keeps its whole
-    /// reserve. A job that wrote a summary stores it as the topic's, in the
+    /// reserve, all of it even when that passes the reserve, and a job that
+    /// reported nothing keeps its whole reserve. A job that wrote a summary stores it as the topic's, in the
     /// same transaction; a failed one leaves the stored summary as it was.
     pub fn end_summary_job(
         &self,
@@ -284,7 +283,7 @@ impl Store {
             )
             .optional()?
             .ok_or_else(|| StoreError::Board(format!("summary job {id} has already ended")))?;
-        let charged = tokens.map_or(job.reserve, |used| used.min(job.reserve));
+        let charged = tokens.unwrap_or(job.reserve);
         let now = self.now().0;
         let (state, error) = match end {
             SummaryEnd::Wrote(_) => ("succeeded", None),
@@ -322,7 +321,7 @@ mod tests {
 
     use super::*;
     use crate::ports::clock::fake::FakeClock;
-    use crate::store::NewPost;
+    use crate::store::{NewPost, PostKind};
 
     const LIMITS: SummaryLimits = SummaryLimits {
         reserve: 100,
@@ -420,13 +419,13 @@ mod tests {
         let view = store.topic_summary(topic).unwrap();
         assert_eq!(view.text.as_deref(), Some("old"));
         assert_eq!(view.error.as_deref(), Some("it broke"));
-        // Charged no more than its reserve.
-        assert_eq!(store.summary_tokens_today().unwrap(), 200);
+        // Charged what it used, though that passed its reserve.
+        assert_eq!(store.summary_tokens_today().unwrap(), 600);
 
-        // Over the cap: 200 used, 100 more would pass 250.
+        // Over the cap: 600 used, 100 more would pass 250.
         assert!(matches!(
             store.press_summary(topic, LIMITS).unwrap(),
-            Pressed::Capped { used: 200, .. }
+            Pressed::Capped { used: 600, .. }
         ));
         let roomy = SummaryLimits {
             per_day: 1000,
@@ -437,5 +436,69 @@ mod tests {
         };
         assert_eq!(view.error, None);
         assert_eq!(view.text.as_deref(), Some("old"));
+    }
+
+    #[test]
+    fn an_event_makes_the_stored_summary_stale() {
+        let store = store();
+        let topic = note(&store);
+        let Pressed::Started(view) = store.press_summary(topic, LIMITS).unwrap() else {
+            panic!("starts");
+        };
+        store
+            .end_summary_job(
+                view.pending.unwrap(),
+                &SummaryEnd::Wrote("s".into()),
+                Some(1),
+            )
+            .unwrap();
+        assert!(matches!(
+            store.press_summary(topic, LIMITS).unwrap(),
+            Pressed::Current(_)
+        ));
+        // A tag writes an event after the reply.
+        let tagging = NewPost {
+            sender: "flywheel".to_string(),
+            addressee: None,
+            kind: PostKind::Reply,
+            ticket: None,
+            reply_to: Some(topic),
+            body: "Ask them.".to_string(),
+        };
+        store
+            .new_post_tagged(&tagging, &["surveyor".to_string()], &[])
+            .unwrap();
+        let replies = store.topic(topic).unwrap().replies;
+        let event = replies.last().unwrap();
+        assert_eq!(event.kind, PostKind::Event);
+        let event = event.id;
+        let Pressed::Started(view) = store.press_summary(topic, LIMITS).unwrap() else {
+            panic!("an event is a newer post");
+        };
+        let job = store.live_summary_jobs().unwrap().remove(0);
+        assert_eq!((view.pending, job.upto), (Some(job.id), event));
+    }
+
+    #[test]
+    fn a_job_is_charged_to_the_day_it_started_not_the_day_it_was_queued() {
+        let clock = Arc::new(FakeClock::new(Timestamp(DAY_MS - 1_000)));
+        let store = Store::in_memory(clock.clone()).unwrap();
+        let topic = note(&store);
+        let Pressed::Started(view) = store.press_summary(topic, LIMITS).unwrap() else {
+            panic!("starts");
+        };
+        let job = view.pending.unwrap();
+        // Queued just before midnight, it starts after: it counts on day two.
+        clock.step(Timestamp(DAY_MS + 5_000));
+        assert_eq!(store.summary_tokens_today().unwrap(), 100);
+        store.mark_summary_running(job, "k").unwrap();
+        assert_eq!(store.summary_tokens_today().unwrap(), 100);
+        store
+            .end_summary_job(job, &SummaryEnd::Failed("x".into()), Some(40))
+            .unwrap();
+        assert_eq!(store.summary_tokens_today().unwrap(), 40);
+        // Day three: it started on day two.
+        clock.step(Timestamp(2 * DAY_MS + 5_000));
+        assert_eq!(store.summary_tokens_today().unwrap(), 0);
     }
 }

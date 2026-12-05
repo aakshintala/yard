@@ -39,7 +39,7 @@ pub fn brief(store: &Store, topic: i64, upto: i64) -> Result<String, StoreError>
     let entry = |post: &crate::store::Post| {
         let text = match post.kind {
             PostKind::Question => QuestionBody::parse(&post.body)
-                .map(|question| question.title)
+                .map(|question| question_text(&question))
                 .unwrap_or_else(|_| post.body.clone()),
             _ => post.body.clone(),
         };
@@ -78,6 +78,38 @@ pub fn brief(store: &Store, topic: i64, upto: i64) -> Result<String, StoreError>
     }
     text.extend(newest.into_iter().rev());
     Ok(text)
+}
+
+/// A question as the model reads it: its title, context, each option with
+/// its arguments, and the recommendation.
+fn question_text(question: &QuestionBody) -> String {
+    let mut text = question.title.clone();
+    if !question.context.is_empty() {
+        text.push_str("\n\nContext:");
+        for fact in &question.context {
+            text.push_str(&format!("\n- {fact}"));
+        }
+    }
+    for option in &question.options {
+        let mark = if option.recommended {
+            " (recommended)"
+        } else {
+            ""
+        };
+        text.push_str(&format!(
+            "\n\nOption {}: {}{mark}",
+            option.key, option.label
+        ));
+        for (label, points) in [("For", &option.for_), ("Against", &option.against)] {
+            for point in points {
+                text.push_str(&format!("\n- {label}: {point}"));
+            }
+        }
+    }
+    if !question.recommendation.is_empty() {
+        text.push_str(&format!("\n\nRecommendation: {}", question.recommendation));
+    }
+    text
 }
 
 /// Mark `job` running and start its model job on the `summarise` step.
@@ -125,10 +157,12 @@ fn start(
             .set_summary_handle(job.id, &handle.0)
             .map_err(|error| error.to_string()),
         Err(error) => {
-            // A launch on its way starts nothing once its key is stopped.
-            if let Err(stop) = jobs.stop(&key) {
-                eprintln!("yardd: stopping summary job {}: {stop}", job.id);
-            }
+            // A launch on its way starts nothing once its key is stopped. Until
+            // the stop is confirmed the row stays running: `watch` retries it
+            // each tick, and the topic's one-job fence holds.
+            jobs.stop(&key).map_err(|stop| {
+                format!("stopping the job that failed to start ({error}): {stop}")
+            })?;
             failed(format!("the job could not start: {error}"))
         }
     }
@@ -171,9 +205,15 @@ fn watch(store: &Store, jobs: &dyn JobRunner, job: &SummaryJob) -> Result<(), St
     };
     let result = jobs.result(&handle).map_err(|error| error.to_string())?;
     let summary = match state {
-        JobState::Succeeded => match written(&result.log) {
-            Some(text) => SummaryEnd::Wrote(text),
-            None => SummaryEnd::Failed("the job wrote no summary".into()),
+        // The job ended between polls past its reserve: it overspent, so its
+        // text is not stored, and it is charged what it used.
+        JobState::Succeeded => match (result.tokens, written(&result.log)) {
+            (Some(used), _) if used >= job.reserve => SummaryEnd::Failed(format!(
+                "it used {used} tokens, reaching its reserve of {}",
+                job.reserve
+            )),
+            (_, Some(text)) => SummaryEnd::Wrote(text),
+            (_, None) => SummaryEnd::Failed("the job wrote no summary".into()),
         },
         _ => SummaryEnd::Failed("the job failed".into()),
     };

@@ -160,8 +160,8 @@ fn a_job_that_reaches_its_reserve_is_stopped_and_two_spend_at_most_two_reserves(
     h.tick();
     assert!(h.jobs.stopped().is_empty());
     assert_eq!(h.store.live_summary_jobs().unwrap().len(), 2);
-    // Each reports far past its reserve.
-    h.jobs.use_tokens(Some(LIMITS.reserve * 5));
+    // Each reaches its reserve.
+    h.jobs.use_tokens(Some(LIMITS.reserve));
     h.tick();
     assert_eq!(h.jobs.stopped().len(), 2);
     assert!(h.store.live_summary_jobs().unwrap().is_empty());
@@ -171,6 +171,91 @@ fn a_job_that_reaches_its_reserve_is_stopped_and_two_spend_at_most_two_reserves(
         assert!(view.error.unwrap().contains("reserve of 1000"));
     }
     assert_eq!(h.store.summary_tokens_today().unwrap(), 2 * LIMITS.reserve);
+}
+
+#[test]
+fn a_job_that_overran_its_reserve_between_polls_is_charged_what_it_used() {
+    let h = Harness::new();
+    let topic = h.note("One thread");
+    h.press(topic);
+    h.jobs.hold(true);
+    h.tick();
+    h.jobs.use_tokens(Some(LIMITS.reserve * 5));
+    h.tick();
+    assert_eq!(h.store.summary_tokens_today().unwrap(), 5 * LIMITS.reserve);
+}
+
+#[test]
+fn a_job_that_ends_at_or_past_its_reserve_fails_and_keeps_the_old_summary() {
+    let h = Harness::new();
+    let topic = h.note("A thread");
+    h.press(topic);
+    h.jobs.script_text(
+        JobKind::Summarise,
+        JobState::Succeeded,
+        JobOutput::None,
+        "Old summary.\nSTATUS: DONE",
+    );
+    h.jobs.use_tokens(Some(10));
+    h.tick();
+    h.tick();
+    h.reply(topic, "Something new");
+    h.press(topic);
+    h.jobs.script_text(
+        JobKind::Summarise,
+        JobState::Succeeded,
+        JobOutput::None,
+        "Overspent summary.\nSTATUS: DONE",
+    );
+    // It finished between two polls, having used 5 reserves.
+    h.jobs.use_tokens(Some(LIMITS.reserve * 5));
+    h.tick();
+    h.tick();
+    let view = h.store.topic_summary(topic).unwrap();
+    assert_eq!(view.text.as_deref(), Some("Old summary."));
+    assert!(view.error.unwrap().contains("reserve of 1000"));
+    assert_eq!(
+        h.store.summary_tokens_today().unwrap(),
+        10 + 5 * LIMITS.reserve
+    );
+}
+
+#[test]
+fn a_launch_whose_stop_fails_stays_pending_until_the_stop_is_confirmed() {
+    let h = Harness::new();
+    let topic = h.note("A thread");
+    h.press(topic);
+    h.jobs.fail_next_start(true);
+    h.jobs.fail_next_stop();
+    h.tick();
+    // The launch error and the failed stop leave the job fenced: a press
+    // joins it, and no second job starts.
+    let view = h.store.topic_summary(topic).unwrap();
+    assert!(view.pending.is_some() && view.error.is_none());
+    assert!(matches!(
+        h.store.press_summary(topic, LIMITS).unwrap(),
+        Pressed::Joined(_)
+    ));
+    assert_eq!(h.store.live_summary_jobs().unwrap().len(), 1);
+    assert!(h.jobs.stopped().is_empty());
+}
+
+#[test]
+fn a_launch_that_never_started_is_stopped_on_a_later_tick_and_then_fails() {
+    let h = Harness::new();
+    let topic = h.note("A thread");
+    h.press(topic);
+    h.jobs.fail_next_start(false);
+    h.jobs.fail_next_stop();
+    h.tick();
+    assert!(h.store.topic_summary(topic).unwrap().pending.is_some());
+    h.tick();
+    assert_eq!(h.jobs.stopped().len(), 1);
+    let view = h.store.topic_summary(topic).unwrap();
+    assert_eq!(
+        (view.pending, view.error.as_deref()),
+        (None, Some("the job never started"))
+    );
 }
 
 #[test]
@@ -184,6 +269,46 @@ fn a_job_that_cannot_start_fails_and_keeps_its_reserve() {
     assert!(view.error.unwrap().starts_with("the job could not start"));
     assert_eq!(view.pending, None);
     assert_eq!(h.store.summary_tokens_today().unwrap(), LIMITS.reserve);
+}
+
+#[test]
+fn the_brief_gives_a_question_its_context_options_arguments_and_recommendation() {
+    let h = Harness::new();
+    let topic = h.note("The root");
+    let question = serde_json::json!({
+        "topic": "yard", "keep_list": false,
+        "title": "Which approach should we take?",
+        "context": ["Two weeks left"],
+        "options": [
+            {"key": "A", "label": "Ship now", "recommended": true,
+             "for": ["Fast"], "against": ["Rough"]},
+            {"key": "B", "label": "Wait", "recommended": false,
+             "for": ["Polished"], "against": ["Late"]}
+        ],
+        "recommendation": "A, because time is short"
+    });
+    let new = NewPost {
+        sender: "flywheel".to_string(),
+        addressee: Some("owner".to_string()),
+        kind: PostKind::Question,
+        ticket: None,
+        reply_to: Some(topic),
+        body: question.to_string(),
+    };
+    let asked = h.store.new_post(&new).unwrap().id;
+    let text = brief(&h.store, topic, asked).unwrap();
+    for part in [
+        "Which approach should we take?",
+        "- Two weeks left",
+        "Option A: Ship now (recommended)",
+        "- For: Fast",
+        "- Against: Rough",
+        "Option B: Wait",
+        "- For: Polished",
+        "Recommendation: A, because time is short",
+    ] {
+        assert!(text.contains(part), "{part} missing from {text}");
+    }
 }
 
 #[test]
