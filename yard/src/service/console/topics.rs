@@ -446,18 +446,13 @@ fn thread_summary(store: &Store, roles: &[&str], thread: &Thread) -> Result<Valu
         .as_deref()
         .map_or_else(Vec::new, |owes| owes.split(',').collect());
     let since = store.now().0 - SIGHTINGS_MS;
-    // A sighting is the keyed root, or a reply from a configured role, in
-    // the last 7 days. A reply carries no key; the owner's posts and
-    // yardd's events are not sightings.
+    // A sighting is the root or a reply from a configured role, in the last
+    // 7 days. A reply carries no key; the owner's posts and yardd's events
+    // are not sightings, the root's included.
     let sightings = (thread.in_stream() && thread.key.is_some()).then(|| {
         std::iter::once(&topic.root)
-            .chain(
-                topic
-                    .replies
-                    .iter()
-                    .filter(|post| roles.contains(&post.sender.as_str())),
-            )
-            .filter(|post| post.at.0 >= since)
+            .chain(&topic.replies)
+            .filter(|post| roles.contains(&post.sender.as_str()) && post.at.0 >= since)
             .count()
     });
     let fields = json!({

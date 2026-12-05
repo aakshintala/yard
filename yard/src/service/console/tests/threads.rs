@@ -1180,6 +1180,19 @@ fn a_summary_counts_no_event_and_sightings_count_a_keyed_thread_s_role_posts_in_
     assert_eq!((seen(keyed), in_list(keyed)), (json!(2), json!(2)));
     // A stream's thread without a key counts none.
     assert_eq!(seen(unkeyed), Value::Null);
+    // The owner's keyed root is no sighting: with no role post it counts
+    // none, and with one role reply it counts that reply alone.
+    let owned = placed(
+        &world,
+        "owner",
+        "switchyard",
+        "flaky-tests",
+        Some("t2"),
+        "Check t2.",
+    );
+    assert_eq!((seen(owned), in_list(owned)), (json!(0), json!(0)));
+    reply(&world, "switchyard", owned, "t2 failed.");
+    assert_eq!((seen(owned), in_list(owned)), (json!(1), json!(1)));
 
     let note = ok(
         &world,
