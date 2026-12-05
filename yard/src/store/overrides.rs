@@ -971,6 +971,7 @@ mod tests {
             "run it again",
             None,
             None,
+            false,
             || Ok(()),
         );
         match ruling {

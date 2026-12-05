@@ -378,6 +378,13 @@ pub fn authorize(
             _ if role => Ok(()),
             _ => refuse("mark a miss"),
         },
+        // move.md section 3: a role searches the archive as a tool; its
+        // text holds outsiders' words, so no lane or stranger reads it.
+        Command::Archive { .. } => match who {
+            Owner | Admin => Ok(()),
+            _ if role => Ok(()),
+            _ => refuse("read the archive: only a role, the owner or admin may"),
+        },
         // A read of what a role's activation would be told.
         Command::Activation { .. } => match who {
             Owner | Admin => Ok(()),
@@ -531,6 +538,9 @@ pub fn always_applied(command: &Command) -> bool {
             // move.md section 3: the import files tickets and holds as its
             // role; a lane or a stranger never runs it, whatever `enforce`.
             | Command::Import { .. }
+            // The archive holds outsiders' words (move.md section 3) and is
+            // new: no warn period lets a lane or a stranger read it.
+            | Command::Archive { .. }
             | Command::Work {
                 command: WorkCommand::Open { .. }
             }
@@ -690,6 +700,20 @@ mod tests {
         //                          oasfslwru
         row(&import, &facts, "-yyyy----");
         assert!(always_applied(&command(&import)));
+    }
+
+    /// The archive is for a role, the owner or admin, under every `enforce`
+    /// value: it has no warn period.
+    #[test]
+    fn the_archive_is_for_a_role_the_owner_or_admin_and_always_applied() {
+        let facts = holding();
+        let search = ["archive", "search", "D-1-2"];
+        let show = ["archive", "show", "example/widgets#1"];
+        //                         oasfslwru
+        row(&search, &facts, "yyyyy----");
+        row(&show, &facts, "yyyyy----");
+        assert!(always_applied(&command(&search)));
+        assert!(always_applied(&command(&show)));
     }
 
     #[test]

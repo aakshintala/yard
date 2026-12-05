@@ -3,6 +3,8 @@
 //! every ticket; [`apply`] writes them, one issue per transaction, blockers
 //! before the tickets they block, so a run stopped part way and run again
 //! ends where one full run would. An issue that has a ticket is left alone.
+//! Then the archive: closed issues and every comment, one issue per
+//! transaction, a text archived once.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -14,7 +16,7 @@ use crate::config::{BlockerThen, Config, HoldWord, ImportState, Repo, StateWord}
 use crate::ports::PortError;
 use crate::ports::github::{GitHub, Issue, IssueComment, IssueState};
 use crate::store::{
-    Hold, ImportedText, ImportedTicket, Moved, NewTicket, Store, StoreError, TicketKind,
+    ArchiveRow, Hold, ImportedText, ImportedTicket, Moved, NewTicket, Store, StoreError, TicketKind,
 };
 use crate::types::{IssueNumber, TicketId, Tier};
 
@@ -159,6 +161,11 @@ pub struct Plan {
     pub warnings: Vec<String>,
     #[serde(skip)]
     pub triage: String,
+    /// What the archive keeps, one issue's texts each: the comments of the
+    /// open issues taken, then the closed issues of the fence, skip labels
+    /// left out, each with its body and comments.
+    #[serde(skip)]
+    pub archive: Vec<Vec<ArchiveRow>>,
 }
 
 /// A rule's regex, compiled.
@@ -382,6 +389,33 @@ fn author(login: &str) -> String {
     format!("github:{login}")
 }
 
+/// The archive's rows for `issue`: its body when `body`, then its comments.
+fn archive_rows(
+    repo: &str,
+    issue: &Issue,
+    body: bool,
+    comments: &[IssueComment],
+) -> Vec<ArchiveRow> {
+    let row = |comment: bool, login: &str, text: &str, url: String| ArchiveRow {
+        repo: repo.to_string(),
+        issue: issue.number,
+        comment,
+        title: issue.title.clone(),
+        author: author(login),
+        body: text.to_string(),
+        url,
+    };
+    let url = format!("https://github.com/{repo}/issues/{}", issue.number);
+    body.then(|| row(false, &issue.author, &issue.body, url))
+        .into_iter()
+        .chain(
+            comments
+                .iter()
+                .map(|c| row(true, &c.author, &c.body, c.url.clone())),
+        )
+        .collect()
+}
+
 /// The park candidates of one issue, most binding first.
 #[derive(Default)]
 struct Parks {
@@ -456,9 +490,12 @@ pub fn plan(
         }
     }
     let mut planned = Vec::new();
+    let mut archive = Vec::new();
     // An open issue outside the set: asked once each.
     let mut open_elsewhere: BTreeMap<IssueNumber, bool> = BTreeMap::new();
     for issue in &issues {
+        let comments = github.issue_comments(repo, issue.number)?;
+        archive.push(archive_rows(repo, issue, false, &comments));
         if let Some(existing) = store.ticket_for_issue(repo, issue.number)? {
             planned.push(Planned {
                 issue: issue.number,
@@ -481,7 +518,6 @@ pub fn plan(
                 issue.number
             )));
         }
-        let comments = github.issue_comments(repo, issue.number)?;
         let mut parks = Parks::default();
         // Kind.
         let mut kinds: Vec<TicketKind> = Vec::new();
@@ -748,6 +784,15 @@ pub fn plan(
             ticket: Some(ticket),
         });
     }
+    for issue in github
+        .closed_issues(repo)?
+        .iter()
+        .filter(|issue| fenced(issue) && !skipped(issue))
+    {
+        let comments = github.issue_comments(repo, issue.number)?;
+        archive.push(archive_rows(repo, issue, true, &comments));
+    }
+    archive.retain(|rows| !rows.is_empty());
     let planned = blockers_first(planned, &import.triage);
     let mut new_gates: Vec<String> = Vec::new();
     for title in planned
@@ -765,6 +810,7 @@ pub fn plan(
         new_gates,
         warnings,
         triage: import.triage.clone(),
+        archive,
     })
 }
 
@@ -928,6 +974,12 @@ pub fn render(plan: &Plan) -> String {
             text += &format!("  note (not a decision): the plan in {}\n", note.url);
         }
     }
+    let rows = plan.archive.iter().flatten();
+    text += &format!(
+        "archive: {} closed issue(s), {} comment(s)\n",
+        rows.clone().filter(|row| !row.comment).count(),
+        rows.filter(|row| row.comment).count()
+    );
     text
 }
 
@@ -971,6 +1023,10 @@ pub fn github(
         });
     }
     let made = apply(store, &plan, None)?;
+    let mut archived = 0;
+    for rows in &plan.archive {
+        archived += store.archive(rows)?;
+    }
     let mut text = String::new();
     for warning in &plan.warnings {
         text += &format!("warning: {warning}\n");
@@ -988,6 +1044,7 @@ pub fn github(
         "imported {} issue(s) of {repo}; {existing} had a ticket already\n",
         made.len()
     );
+    text += &format!("archived {archived} new text(s)\n");
     Ok(Report {
         dry_run,
         plan,
@@ -1149,6 +1206,25 @@ then = { park = "owner" }
             labels: vec!["blocked".to_string()],
             ..issue(50, "Not yard's", &[], "Elsewhere.")
         });
+        github.add_comment(IssueNumber(9), comment(91, "member", "The hole's details."));
+        // Closed: the archive's.
+        github.add_issue(issue(20, "Old parser", &["bug"], "The parser drops tabs."));
+        github.add_comment(
+            IssueNumber(20),
+            comment(201, "owner-login", "D-20-1 Keep the old parser for tabs."),
+        );
+        github.set_issue_state(IssueNumber(20), IssueState::Closed);
+        github.add_issue(issue(21, "Old secret", &["security"], "A closed hole."));
+        github.add_comment(
+            IssueNumber(21),
+            comment(211, "member", "The closed hole's details."),
+        );
+        github.set_issue_state(IssueNumber(21), IssueState::Closed);
+        github.add_issue(Issue {
+            labels: Vec::new(),
+            ..issue(22, "Not yard's, closed", &[], "Closed elsewhere.")
+        });
+        github.set_issue_state(IssueNumber(22), IssueState::Closed);
         github
     }
 
@@ -1340,7 +1416,7 @@ then = { park = "owner" }
     }
 
     #[test]
-    fn an_issue_with_a_skip_label_is_not_in_the_store() {
+    fn an_issue_with_a_skip_label_is_in_neither_the_store_nor_the_archive() {
         let (store, _) = store();
         let report = run(&store, &github(), &[], false);
         assert!(
@@ -1350,7 +1426,85 @@ then = { park = "owner" }
                 .is_none()
         );
         assert!(!report.text.contains("Secret"));
-        assert!(!dump(&store).contains("A hole."));
+        let dump = dump(&store);
+        for text in ["A hole.", "hole's details", "A closed hole.", "Old secret"] {
+            assert!(!dump.contains(text), "{text}");
+        }
+        for issue in [9, 21] {
+            assert!(
+                store
+                    .archived_issue(REPO, IssueNumber(issue))
+                    .unwrap()
+                    .is_empty()
+            );
+        }
+        assert!(
+            store
+                .archive_search("hole", None, 0)
+                .unwrap()
+                .hits
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn a_ruling_id_in_a_closed_issues_comment_is_found_by_search() {
+        let (store, _) = store();
+        run(&store, &github(), &[], false);
+        let hits = store.archive_search("D-20-1", None, 0).unwrap().hits;
+        assert_eq!(hits.len(), 1, "{hits:?}");
+        assert_eq!(hits[0].issue, IssueNumber(20));
+        assert_eq!(hits[0].title, "Old parser");
+        assert!(hits[0].url.ends_with("issuecomment-201"));
+        assert!(
+            hits[0].snippet.contains("Keep the old parser"),
+            "{}",
+            hits[0].snippet
+        );
+        let shown = store.archived_issue(REPO, IssueNumber(20)).unwrap();
+        assert_eq!(shown.len(), 2);
+        assert_eq!(shown[0].body, "The parser drops tabs.");
+        assert_eq!(shown[0].url, "https://github.com/example/widgets/issues/20");
+        assert_eq!(shown[1].author, "github:owner-login");
+        // An open issue's comments are archived; outside the fence nothing is.
+        assert_eq!(store.archived_issue(REPO, IssueNumber(1)).unwrap().len(), 4);
+        assert!(
+            store
+                .archived_issue(REPO, IssueNumber(22))
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn nothing_in_the_archive_is_a_ticket_or_offered_to_launch() {
+        let (store, _) = store();
+        let report = run(&store, &github(), &[], false);
+        assert!(
+            report.text.contains("archived 6 new text(s)"),
+            "{}",
+            report.text
+        );
+        assert!(
+            store
+                .ticket_for_issue(REPO, IssueNumber(20))
+                .unwrap()
+                .is_none()
+        );
+        let ready = store.ready_list().unwrap();
+        assert!(ready.iter().all(|t| t.title != "Old parser"));
+        assert!(
+            ready
+                .iter()
+                .all(|t| t.github_issue != Some(IssueNumber(20)))
+        );
+        // A second run archives nothing again.
+        let again = run(&store, &github(), &[], false);
+        assert!(
+            again.text.contains("archived 0 new text(s)"),
+            "{}",
+            again.text
+        );
     }
 
     #[test]
@@ -1381,6 +1535,13 @@ then = { park = "owner" }
         );
         assert!(report.text.contains("  holds: issue #50\n"));
         assert!(report.text.contains("  decisions: D-1-1\n"));
+        assert!(
+            report
+                .text
+                .contains("archive: 1 closed issue(s), 5 comment(s)\n"),
+            "{}",
+            report.text
+        );
     }
 
     #[test]

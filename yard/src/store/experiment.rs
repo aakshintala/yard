@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use super::posts::check_sender;
 use super::{Store, StoreError, TEXT_MAX_BYTES, parsed, text};
-use crate::types::Timestamp;
+use crate::types::{FindingId, TicketId, Timestamp};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -35,6 +35,22 @@ impl Miss {
     pub fn name(&self) -> String {
         format!("M-{}", self.id)
     }
+}
+
+/// A miss a ruling on a `spec_gap` park wrote (`docs/design/review-rounds.md`,
+/// section 1f): it names a ticket and finding, not a post.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SpecGapMiss {
+    pub id: i64,
+    pub ticket: TicketId,
+    pub finding: FindingId,
+    /// A role, `questions` for the question pass, or `review`.
+    pub against: String,
+    /// The role that ruled.
+    pub by: String,
+    /// The ruling's decision name.
+    pub why: String,
+    pub at: Timestamp,
 }
 
 /// One role's long-session usage for one day.
@@ -114,6 +130,28 @@ impl Store {
         )?;
         tx.commit()?;
         Ok(miss)
+    }
+
+    /// The `spec_gap` misses written on `ticket`, oldest first.
+    pub fn spec_gap_misses(&self, ticket: TicketId) -> Result<Vec<SpecGapMiss>, StoreError> {
+        let mut statement = self.conn.prepare(
+            "SELECT id, ticket, finding, against, by, why, at FROM misses
+             WHERE kind = 'spec_gap' AND ticket = ?1 ORDER BY id",
+        )?;
+        let misses = statement
+            .query_map([ticket.0], |row| {
+                Ok(SpecGapMiss {
+                    id: row.get(0)?,
+                    ticket: TicketId(row.get(1)?),
+                    finding: FindingId(row.get(2)?),
+                    against: row.get(3)?,
+                    by: row.get(4)?,
+                    why: row.get(5)?,
+                    at: Timestamp(row.get(6)?),
+                })
+            })?
+            .collect::<Result<_, _>>()?;
+        Ok(misses)
     }
 
     /// Record a role's long-session usage for a day, replacing any row

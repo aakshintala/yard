@@ -640,9 +640,16 @@ pub fn run(
             // The owner's note is the owner's decision, in the owner's words
             // (D-114-2), and the ruling the unpark runs with, as a role's is.
             let decision = store
-                .unpark_with_ruling(ticket, DecisionKind::Owner, OWNER, note, None, None, || {
-                    Ok(())
-                })
+                .unpark_with_ruling(
+                    ticket,
+                    DecisionKind::Owner,
+                    OWNER,
+                    note,
+                    None,
+                    None,
+                    false,
+                    || Ok(()),
+                )
                 .map_err(not_parked)?;
             let text = format!("{} recorded; {ticket} may run again", decision.name());
             Ok((json!({ "ok": true, "text": text }), None))

@@ -1920,6 +1920,45 @@ impl Git for LiveGit {
         Ok(found)
     }
 
+    fn exists_on_base(&self, repo: &str, path: &str) -> Result<bool, PortError> {
+        let relative = repo_path(repo)?;
+        let clone = self.clones.join(&relative);
+        {
+            // The fetch writes the shared `origin/<main>` ref: queue behind lanes.
+            let _clone = self.lock_clone(&relative)?;
+            self.git(&clone, &["fetch", "--quiet", REMOTE])?;
+        }
+        let main = format!("refs/remotes/{REMOTE}/{}", self.main);
+        // Git names a file as `a/b`, whatever `./a//b` the caller wrote: ask
+        // for and compare that form.
+        let path = std::path::Path::new(path)
+            .components()
+            .filter_map(|part| match part {
+                std::path::Component::Normal(name) => name.to_str(),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join("/");
+        if path.is_empty() {
+            return Ok(false);
+        }
+        // `-z` leaves names unquoted. A directory, or a path that names
+        // what is inside one, is no file; nor is a symlink (mode 120000),
+        // which holds no text itself and may dangle.
+        let listed = self.git(
+            &clone,
+            &["ls-tree", "-z", main.as_str(), "--", path.as_str()],
+        )?;
+        Ok(listed.split('\0').any(|entry| {
+            entry.split_once('\t').is_some_and(|(meta, name)| {
+                let mut meta = meta.split(' ');
+                name == path
+                    && matches!(meta.next(), Some("100644" | "100755"))
+                    && meta.next() == Some("blob")
+            })
+        }))
+    }
+
     fn ahead_of_main(&self, worktree: &Worktree) -> Result<bool, PortError> {
         let main = format!("refs/remotes/{REMOTE}/{}", self.main);
         Ok(!self.contains(&worktree.path, "HEAD", &main)?)
@@ -4047,6 +4086,44 @@ mod tests {
             ["docs/workflow.md"]
         );
         assert!(sandbox.git.on_main(&worktree, &[]).unwrap().is_empty());
+    }
+
+    /// A file pushed to main after the clone last fetched is found: the
+    /// read fetches first. A file only on a lane's branch, a directory and
+    /// a missing path are not.
+    #[test]
+    fn exists_on_base_fetches_and_finds_only_files_on_main() {
+        let sandbox = Sandbox::new();
+        let worktree = sandbox.git.worktree(REPO, TICKET).unwrap();
+        sandbox.write(&worktree.path, "docs/branch.md", "branch only\n");
+        sandbox.git.commit(&worktree, "t-7: add a doc").unwrap();
+        sandbox.git.push(&worktree).unwrap();
+        sandbox.push_to_main("other", "docs/units.md", "seconds\n");
+
+        let on_base = |path: &str| sandbox.git.exists_on_base(REPO, path).unwrap();
+        assert!(on_base("docs/units.md"));
+        assert!(!on_base("docs/branch.md"));
+        assert!(!on_base("docs"));
+        assert!(!on_base("docs/gone.md"));
+    }
+
+    /// Git names `docs/units.md` however the caller spells it, and a symlink
+    /// is no document even though git lists it as a blob.
+    #[test]
+    fn exists_on_base_takes_any_spelling_of_a_path_and_refuses_a_symlink() {
+        let sandbox = Sandbox::new();
+        sandbox.push_to_main("other", "docs/units.md", "seconds\n");
+        let other = sandbox.checkout("linker");
+        std::os::unix::fs::symlink("gone.md", other.join("docs-link.md")).unwrap();
+        sandbox.run(&other, &["add", "docs-link.md"]);
+        sandbox.run(&other, &["commit", "--quiet", "-m", "dangling link"]);
+        sandbox.run(&other, &["push", "--quiet", "origin", "main"]);
+
+        let on_base = |path: &str| sandbox.git.exists_on_base(REPO, path).unwrap();
+        assert!(on_base("./docs/units.md"));
+        assert!(on_base("docs//units.md"));
+        assert!(!on_base("docs-link.md"));
+        assert!(!on_base("./"));
     }
 
     #[test]

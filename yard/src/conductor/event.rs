@@ -389,7 +389,10 @@ pub enum Event {
     /// `ruling` names the role decision that came with it: the unpark's own
     /// ruling, or a decision recorded since the park it releases.
     /// `findings` are the open `spec_gap` findings a ruling answers: none
-    /// parks the ticket again.
+    /// parks the ticket again. `not_a_gap` says the ruling pointed at a
+    /// document that already settled them (`yard unpark --not-a-gap`), and
+    /// `causes` holds the cause it gave each: `implementation`
+    /// (review-rounds.md, section 1f).
     #[serde(rename = "unparked")]
     Unparked {
         #[serde(default)]
@@ -398,6 +401,10 @@ pub enum Event {
         ruling: Option<String>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         findings: Vec<FindingId>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        not_a_gap: bool,
+        #[serde(default, skip_serializing_if = "Causes::is_empty")]
+        causes: Causes,
     },
     /// A name this build does not know, with its stored payload.
     #[serde(skip)]
@@ -524,6 +531,8 @@ mod tests {
                 by: "flywheel".to_string(),
                 ruling: None,
                 findings: Vec::new(),
+                not_a_gap: false,
+                causes: Causes::new(),
             }
         );
         let bare = Event::from_row(&row("unparked", json!({}))).unwrap();
@@ -533,6 +542,8 @@ mod tests {
                 by: String::new(),
                 ruling: None,
                 findings: Vec::new(),
+                not_a_gap: false,
+                causes: Causes::new(),
             }
         );
     }
