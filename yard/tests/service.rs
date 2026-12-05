@@ -383,7 +383,7 @@ fn status_lists_parks_with_taker_and_a_park_move_changes_the_taker() {
         "ticket",
         "new",
         "--repo",
-        "acme/widget",
+        "example/widgets",
         "--title",
         "asks",
         "--by",
@@ -5586,6 +5586,42 @@ fn a_ticket_pinned_to_a_full_host_waits_while_another_host_has_a_lane() {
         refused.contains("placed on far-host, not lane-host"),
         "{refused}"
     );
+}
+
+#[test]
+fn a_ticket_whose_repo_is_not_configured_is_logged_once_and_listed_as_unplaced() {
+    let mut world = World::new("unconfigured");
+    // Filed before its repo left the config; `yard ticket new` refuses it now.
+    let new = NewTicket {
+        github_issue: None,
+        repo: "example/gone".to_string(),
+        title: "Orphan".to_string(),
+        body: String::new(),
+        kind: TicketKind::Task,
+        internal: false,
+        blocked_by: Vec::new(),
+        tier: Tier::Normal,
+    };
+    let orphan = world.store.new_ticket(&new).unwrap().id;
+
+    assert_eq!(world.tick(), []);
+    assert_eq!(world.tick(), []);
+    let status = world.ask(&["status"]);
+    let why = "repo example/gone is not in the config";
+    assert_eq!(
+        status.value["unplaced"],
+        json!([{"ticket": "t-1", "repo": "example/gone", "why": why}])
+    );
+    assert!(
+        status
+            .text
+            .contains(&format!("unplaced: t-1 (example/gone): {why}")),
+        "{}",
+        status.text
+    );
+    // Logged on the first tick only.
+    let logged = world.shared.lock().unplaced_logged.clone();
+    assert_eq!(logged.into_iter().collect::<Vec<_>>(), [orphan]);
 }
 
 #[test]

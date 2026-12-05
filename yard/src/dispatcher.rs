@@ -477,9 +477,15 @@ impl Dispatcher {
         let mut launched = Vec::new();
         let mut unplaced = std::collections::BTreeMap::new();
         // A ticket placed on a host that left `[hosts]` waits, whether it
-        // holds a claim, is blocked or is a candidate below.
+        // holds a claim, is blocked or is a candidate below. One whose repo
+        // the config does not name can never run (repos.md, S2).
         for ticket in self.store.list_tickets()? {
             if ticket.state != TicketState::Open {
+                continue;
+            }
+            if !self.config.repos.contains_key(&ticket.repo) {
+                let why = format!("repo {} is not in the config", ticket.repo);
+                unplaced.insert(ticket.id, (ticket.repo.clone(), why));
                 continue;
             }
             if let Some(on) = placed(&self.store.events(ticket.id)?)
