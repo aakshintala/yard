@@ -464,6 +464,15 @@ impl Store {
         Ok(jobs)
     }
 
+    /// How many jobs that have not ended started before `before`.
+    pub fn jobs_running_since(&self, before: Timestamp) -> Result<i64, StoreError> {
+        Ok(self.conn.query_row(
+            "SELECT COUNT(*) FROM jobs WHERE state IS NULL AND started_at < ?1",
+            [before.0],
+            |row| row.get(0),
+        )?)
+    }
+
     /// Append the event `event` makes for `job` of `ticket` unless the job
     /// ended before `since`: a job still running, or one that ended at or
     /// after `since`, gets it. The read and the write are one transaction, so

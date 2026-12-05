@@ -273,14 +273,10 @@ impl Console {
         let (mut stop, mut restart) = (None, None);
         match (&done, effect) {
             (Ok(_), Some(Effect::Pause(reason))) => {
-                state.paused = true;
-                state.pause_reason = reason;
-                state.paused_by = Some(OWNER.to_string());
+                state.pause(OWNER.to_string(), reason, self.clock.now());
             }
             (Ok(_), Some(Effect::Resume)) => {
-                state.paused = false;
-                state.pause_reason = None;
-                state.paused_by = None;
+                state.resume();
             }
             (Ok(_), Some(Effect::Stop(id))) => stop = Some(id),
             (Ok(_), Some(Effect::Restart(up, down))) => restart = Some((up, down)),
