@@ -55,6 +55,11 @@ pub enum BriefError {
     Preamble(usize),
     #[error("the charter is {size} bytes with its heading, more than charter_max_bytes {max}")]
     Charter { size: usize, max: usize },
+    #[error(
+        "briefs/triage.md is {size} bytes, more than half of the triage role's \
+         subject_max_bytes {max}"
+    )]
+    TriageText { size: usize, max: usize },
 }
 
 /// One rendered part: its heading and body, within `budget` bytes.
@@ -110,6 +115,30 @@ pub struct RoleLine {
 pub struct Triage {
     pub text: String,
     pub roles: Vec<RoleLine>,
+}
+
+/// What a triage brief needs for `subject` of role `name`: read from the
+/// briefs dir only when the subject is a note started for triage, so a
+/// briefs dir without `triage.md` still serves every other activation.
+pub fn triage_for(
+    store: &Store,
+    config: &crate::config::Config,
+    name: &str,
+    subject: Subject,
+) -> Result<Triage, String> {
+    if triage_note(store, name, subject)
+        .map_err(|error| error.to_string())?
+        .is_none()
+    {
+        return Ok(Triage::default());
+    }
+    let path = config.jobs.briefs.join(TRIAGE_FILE);
+    let text =
+        std::fs::read_to_string(&path).map_err(|error| format!("{}: {error}", path.display()))?;
+    Ok(Triage {
+        text,
+        roles: role_lines(config),
+    })
 }
 
 /// Each configured role, in config order, with its charter's one line. A
@@ -1162,8 +1191,11 @@ fn triage_note(store: &Store, name: &str, subject: Subject) -> Result<Option<Pos
 }
 
 /// The subject of a triage brief: the note, the returning block, what
-/// `briefs/triage.md` says, then the lists to triage against, whole lines
-/// to the budget and a left-out line for the rest.
+/// `briefs/triage.md` says, then the lists to triage against. The
+/// instructions and the roles' lines are never cut: a role cannot be
+/// tagged or copied in right without its charter and budget. The other
+/// lists keep whole entries to the budget, skipping one that does not fit,
+/// with a left-out line for the rest.
 fn triage_subject(
     store: &Store,
     name: &str,
@@ -1175,32 +1207,61 @@ fn triage_subject(
     let budget = role.subject_max_bytes;
     let earlier = store.earlier_activations(name, Some(&subject.to_string()), None)?;
     let since = earlier.first().map(|activation| activation.ended_at);
-    let mut text = heading("Subject");
-    text += &cut_entry(&post_entry(note, since), budget / 4);
-    text += &cut_entry(&returning(&earlier), budget / 4);
-    text += &cut_entry(
-        &format!("### Triage\n\n{}\n\n", triage.text.trim_end()),
-        budget / 4,
-    );
-    let lines = triage_lines(store, note, &triage.roles)?;
+    let head = heading("Subject");
+    let instructions = format!("### Triage\n\n{}\n\n", triage.text.trim_end());
+    if head.len() + instructions.len() > budget / 2 {
+        return Err(BriefError::TriageText {
+            size: instructions.len(),
+            max: budget,
+        });
+    }
+    let each = (budget - head.len() - instructions.len()) / 4;
+    let mut text = head;
+    text += &cut_entry(&post_entry(note, since), each);
+    text += &cut_entry(&returning(&earlier), each);
+    text += &instructions;
+    let (groups, roles) = triage_lines(store, note, &triage.roles)?;
     let left_out = |n: usize| match n {
         0 => String::new(),
         n => {
             format!("{n} lines left out; `yard work list`, `yard read --for owner --open-topics`\n")
         }
     };
-    let room = budget.saturating_sub(text.len() + 1);
+    let total: usize = groups.iter().map(Vec::len).sum();
+    let roles_len: usize = roles.iter().map(String::len).sum();
+    let room = budget.saturating_sub(text.len() + 1 + roles_len + left_out(total).len());
     let mut used = 0;
-    let mut kept = 0;
-    for line in &lines {
-        if used + line.len() + left_out(lines.len() - kept - 1).len() > room {
-            break;
+    let mut skipped = 0;
+    for group in &groups {
+        let Some((heading, entries)) = group.split_first() else {
+            continue;
+        };
+        let mut kept = String::new();
+        for entry in entries {
+            let cost = entry.len() + if kept.is_empty() { heading.len() } else { 0 };
+            if used + cost > room {
+                skipped += 1;
+                continue;
+            }
+            used += cost;
+            if kept.is_empty() {
+                kept.push_str(heading);
+            }
+            kept.push_str(entry);
         }
-        used += line.len();
-        kept += 1;
+        if entries.is_empty() {
+            match used + heading.len() <= room {
+                true => {
+                    used += heading.len();
+                    kept.push_str(heading);
+                }
+                false => skipped += 1,
+            }
+        }
+        text += &kept;
     }
-    lines[..kept].iter().for_each(|line| text.push_str(line));
-    text += &left_out(lines.len() - kept);
+    text += &left_out(skipped);
+    roles.iter().for_each(|line| text.push_str(line));
     text.push('\n');
     Ok(Part {
         name: "Subject",
@@ -1211,14 +1272,20 @@ fn triage_subject(
 
 /// The lists a triage brief places the note against: current pieces of
 /// work in full, streams with keeper and key rule, pieces finished in the
-/// last 30 days by name and scope, the owner's other open threads, and the
-/// roles with their charters' lines (D-125-1).
-fn triage_lines(store: &Store, note: &Post, roles: &[RoleLine]) -> Result<Vec<String>, BriefError> {
+/// last 30 days by name and scope, the owner's other open threads (D-125-1),
+/// each a group of its heading then its entries; and apart the roles with
+/// their charters' lines, which the brief always keeps.
+fn triage_lines(
+    store: &Store,
+    note: &Post,
+    roles: &[RoleLine],
+) -> Result<(Vec<Vec<String>>, Vec<String>), BriefError> {
     let facts = store.triage_facts(note.id)?;
-    let mut lines = vec!["### Pieces of work\n".to_string()];
-    if facts.works.is_empty() {
-        lines.push("None open.\n".to_string());
-    }
+    let mut groups = Vec::new();
+    let mut works = vec![match facts.works.is_empty() {
+        true => "### Pieces of work\n\nNone open.\n".to_string(),
+        false => "### Pieces of work\n".to_string(),
+    }];
     for current in &facts.works {
         let work = &current.work;
         let tickets = match current.tickets.is_empty() {
@@ -1237,37 +1304,40 @@ fn triage_lines(store: &Store, note: &Post, roles: &[RoleLine]) -> Result<Vec<St
         for headline in &current.headlines {
             entry += &format!("  - {headline}\n");
         }
-        lines.push(entry);
+        works.push(entry);
     }
+    groups.push(works);
     if !facts.streams.is_empty() {
-        lines.push(
+        let mut streams = vec![
             "\n### Streams\n\nOne open thread per key: a root posted with `--work <slug> --key <text>` \
              is refused while the stream holds one with that key.\n"
                 .to_string(),
-        );
-    }
-    for stream in &facts.streams {
-        lines.push(format!(
-            "- `{}`: {}. Scope: {}. Keeper: {}.\n",
-            stream.slug,
-            stream.name,
-            stream.scope,
-            stream.keeper.as_deref().unwrap_or("-")
-        ));
+        ];
+        for stream in &facts.streams {
+            streams.push(format!(
+                "- `{}`: {}. Scope: {}. Keeper: {}.\n",
+                stream.slug,
+                stream.name,
+                stream.scope,
+                stream.keeper.as_deref().unwrap_or("-")
+            ));
+        }
+        groups.push(streams);
     }
     if !facts.finished.is_empty() {
-        lines.push("\n### Finished in the last 30 days\n".to_string());
+        let mut finished = vec!["\n### Finished in the last 30 days\n".to_string()];
+        for work in &facts.finished {
+            finished.push(format!(
+                "- `{}`: {}. Scope: {}.\n",
+                work.slug, work.name, work.scope
+            ));
+        }
+        groups.push(finished);
     }
-    for work in &facts.finished {
-        lines.push(format!(
-            "- `{}`: {}. Scope: {}.\n",
-            work.slug, work.name, work.scope
-        ));
-    }
-    lines.push("\n### The owner's other open threads\n".to_string());
-    if facts.threads.is_empty() {
-        lines.push("None.\n".to_string());
-    }
+    let mut threads = vec![match facts.threads.is_empty() {
+        true => "\n### The owner's other open threads\n\nNone.\n".to_string(),
+        false => "\n### The owner's other open threads\n".to_string(),
+    }];
     for topic in &facts.threads {
         let root = &topic.root;
         let title = root
@@ -1279,13 +1349,14 @@ fn triage_lines(store: &Store, note: &Post, roles: &[RoleLine]) -> Result<Vec<St
             None if store.is_placed(root.id)? => "in General".to_string(),
             None => "not placed".to_string(),
         };
-        lines.push(format!(
+        threads.push(format!(
             "- P-{} ({place}): {}\n",
             root.id,
             cut(&title, TITLE_LINE_MAX)
         ));
     }
-    lines.push("\n### Roles\n".to_string());
+    groups.push(threads);
+    let mut lines = vec!["\n### Roles\n".to_string()];
     for role in roles {
         let budget = match role.budget {
             true => "",
@@ -1293,7 +1364,7 @@ fn triage_lines(store: &Store, note: &Post, roles: &[RoleLine]) -> Result<Vec<St
         };
         lines.push(format!("- {}{budget}: {}\n", role.name, role.charter));
     }
-    Ok(lines)
+    Ok((groups, lines))
 }
 
 /// The ask of a triage brief.
@@ -1464,13 +1535,72 @@ mod tests {
         assert!(!part(&plain, "Subject").contains("### Triage"));
         assert!(part(&plain, "The ask").contains("Act on post"));
 
-        // The smallest subject budget still holds the part.
+        // A budget too small for the instructions is an error, not a cut.
         let small = Role {
             subject_max_bytes: crate::config::MIN_PART_BYTES,
             ..Role::default()
         };
-        let built = on(&small, &note);
-        assert!(part(&built, "Subject").len() <= crate::config::MIN_PART_BYTES);
+        let subject = Subject::parse(&format!("post:{}", note.id)).unwrap();
+        let error = build(&store, ROLE, &small, subject, PREAMBLE, CHARTER, &triage).unwrap_err();
+        assert!(matches!(error, BriefError::TriageText { .. }), "{error}");
+
+        // The least budget the triage role may have keeps every instruction.
+        let least = Role {
+            subject_max_bytes: crate::config::MIN_TRIAGE_SUBJECT_BYTES,
+            ..Role::default()
+        };
+        let built = on(&least, &note);
+        let subject = part(&built, "Subject");
+        assert!(subject.len() <= crate::config::MIN_TRIAGE_SUBJECT_BYTES);
+        assert!(subject.contains(triage.text.trim_end()), "{subject}");
+        assert!(subject.contains("- design (no daily budget"), "{subject}");
+
+        // Many long entries leave out entries, never the roles.
+        for n in 0..60 {
+            store
+                .new_post(&owner_note(&format!(
+                    "Another thread number {n} {}",
+                    "x".repeat(130)
+                )))
+                .unwrap();
+        }
+        let built = on(&least, &note);
+        let subject = part(&built, "Subject");
+        assert!(subject.len() <= crate::config::MIN_TRIAGE_SUBJECT_BYTES);
+        assert!(subject.contains("lines left out"), "{subject}");
+        assert!(
+            subject.contains("- flywheel: Lands tickets.\n"),
+            "{subject}"
+        );
+        assert!(subject.contains("- design (no daily budget"), "{subject}");
+        assert!(subject.contains(triage.text.trim_end()), "{subject}");
+    }
+
+    #[test]
+    fn a_briefs_dir_without_triage_md_serves_every_other_activation() {
+        let (store, _) = store();
+        let config = crate::config::Config::parse(
+            &crate::config::testing::text("yard.db"),
+            std::path::Path::new("etc"),
+        )
+        .unwrap();
+        let note = store
+            .new_post(&NewPost {
+                sender: "owner".to_string(),
+                addressee: Some(ROLE.to_string()),
+                kind: PostKind::Note,
+                ticket: None,
+                reply_to: None,
+                body: "A direct note".to_string(),
+            })
+            .unwrap();
+        let subject = Subject::parse(&format!("post:{}", note.id)).unwrap();
+        let triage = triage_for(&store, &config, ROLE, subject).unwrap();
+        assert!(triage.text.is_empty());
+        // A triage note needs the file.
+        store.mark_triage(note.id).unwrap();
+        let error = triage_for(&store, &config, ROLE, subject).unwrap_err();
+        assert!(error.contains("triage.md"), "{error}");
     }
 
     fn brief(store: &Store, subject: &str) -> Brief {

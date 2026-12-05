@@ -1335,10 +1335,7 @@ fn activation_command(
     let preamble = read(&config.jobs.briefs.join(crate::brief::PREAMBLE_FILE))?;
     let charter = read(charter_path)?;
     let subject = crate::store::Subject::parse(subject)?;
-    let triage = crate::brief::Triage {
-        text: read(&config.jobs.briefs.join(crate::brief::TRIAGE_FILE))?,
-        roles: crate::brief::role_lines(config),
-    };
+    let triage = crate::brief::triage_for(store, config, role, subject).map_err(CliError::Usage)?;
     let brief = crate::brief::build(
         store, role, &settings, subject, &preamble, &charter, &triage,
     )

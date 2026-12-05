@@ -294,7 +294,7 @@ Fixture: `fixtures/system.json`.
 | `recorded_answers[].recorded_at` | ms | When the role recorded it | decisions.at |
 | `recorded_answers[].topic` | integer or null | The topic it answers, as its root post | decisions.topic |
 | `recorded_answers[].retracted` | bool | The owner retracted it | decisions.retracted_at |
-| `trouble[].kind` | `unstarted`, `untriaged` | `unstarted`: a role's posts started nothing (ticket 21). `untriaged`: a thread the owner started with no `to` is still unplaced and no role is tagged in it an hour after it opened (ticket 16) | configuration, posts, triage_notes |
+| `trouble[].kind` | `unstarted`, `untriaged` | `unstarted`: a role's posts started nothing (ticket 21). `untriaged`: a thread the owner started with no `to` is still unplaced, no role is tagged in it and the triage role has not replied in it, an hour after it opened (ticket 16) | configuration, posts, triage_notes |
 | `trouble[].role` | string | `unstarted`: a role with `activations` on and no `max_tokens_per_day` that has posts to it which started nothing; a role with none is left out. `untriaged`: the triage role | configuration, posts |
 | `trouble[].count` | integer | `unstarted`: posts to it from anyone but the owner that started no activation and still count: a post stops counting once the role writes any later post in that post's topic. `untriaged`: 1 | posts |
 | `trouble[].since` | ms | `unstarted`: when the first of them was written. `untriaged`: when the thread opened | posts.at |
@@ -302,7 +302,7 @@ Fixture: `fixtures/system.json`.
 
 Until quota is stored, `quota` is `[]` and the app shows "Not known". System lists each open condition with its age, its role and how many tickets wait on it, and says "None" when there is none.
 
-System states each `unstarted` entry at the top as "<Role> has no daily budget: <count> posts to it since <time> started nothing." It leaves the list when its count reaches zero or the role gets a `max_tokens_per_day`. System states each `untriaged` entry at the top as "<Role> has not placed a thread you started at <time> or brought anyone in.", linking to the thread. It leaves the list once the thread is placed (its `work` is set or a placement `event` exists, so `--general` counts), a role is tagged in it, or it closes; it opens no thread and does not repeat (D-125-1). `system.state` does not change for either.
+System states each `unstarted` entry at the top as "<Role> has no daily budget: <count> posts to it since <time> started nothing." It leaves the list when its count reaches zero or the role gets a `max_tokens_per_day`. System states each `untriaged` entry at the top as "<Role> has not placed a thread you started at <time> or brought anyone in.", linking to the thread. It leaves the list once the thread is placed (its `work` is set or a placement `event` exists, so `--general` counts), a role is tagged in it, the triage role replies in it (a duplicate is answered there with the id of the thread it repeats, and is not placed: the triage role is not a party to the owner's thread with another role), or it closes; it opens no thread and does not repeat (D-125-1). `system.state` does not change for either.
 
 System shows each passkey with its kind in words: "Built into this kind of device", "Separate key or another device" or "Not recorded". Whenever one is live it offers "Add another passkey", which opens `/enrol`. Enrolling stays an act on the host: no endpoint issues an enrolment code to a session, at any tier, so a stolen session cookie cannot become a passkey (D-104-1).
 
@@ -836,7 +836,7 @@ Depends on 12, 13, 14. Done when:
 Depends on 14. Done when:
 - [ ] A `note` from `owner` to the triage role with no ticket starts an activation whose brief says: place it, tag who should answer, say so in one line, do not answer for them. The line and its tags are one post, so it is addressed to `all` and only the tagged roles owe; a line posted alone would be addressed to the owner, who would owe for nothing.
 - [ ] The brief says what to do for a role with no `max_tokens_per_day`, which a role cannot tag: copy it in with `--cc` and ask the owner, in a post that is not quiet, to tag it.
-- [ ] The brief lists: each open piece of work with its name, scope, last three headlines and the tickets its threads name; the owner's other open threads, so a duplicate is replied into and not placed; each role's one-line charter.
+- [ ] The brief lists: each open piece of work with its name, scope, last three headlines and the tickets its threads name; the owner's other open threads, so a duplicate is told in its own thread which one it repeats, and is not placed; each role's one-line charter.
 - [ ] The brief says when to open a new piece of work (the thread starts something that will take more than one thread and fits no scope listed) and that the triage role may tag itself when the answer is its own to give.
 - [ ] A thread still unplaced and untagged an hour after it opened is an alert on System.
 

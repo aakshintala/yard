@@ -168,12 +168,9 @@ fn start(
         std::fs::read_to_string(path).map_err(|error| format!("{}: {error}", path.display()))
     };
     let preamble = read(&config.jobs.briefs.join(crate::brief::PREAMBLE_FILE))?;
-    let triage = crate::brief::Triage {
-        text: read(&config.jobs.briefs.join(crate::brief::TRIAGE_FILE))?,
-        roles: crate::brief::role_lines(config),
-    };
     let charter = read(charter_path)?;
     let subject = Subject::parse(&row.subject).map_err(|error| error.to_string())?;
+    let triage = crate::brief::triage_for(store, config, &row.role, subject)?;
     let brief = crate::brief::build(
         store, &row.role, &role, subject, &preamble, &charter, &triage,
     )
