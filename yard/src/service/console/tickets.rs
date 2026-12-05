@@ -390,6 +390,7 @@ pub(super) fn park_reason(reason: ParkReason) -> &'static str {
         ParkReason::Denied => "a guard refused a command",
         ParkReason::HostLost => "its host was forgotten",
         ParkReason::SpecGap => "waiting on a ruling the ticket does not settle",
+        ParkReason::CauseNotFound => "the diagnosis found no cause",
     }
 }
 
@@ -397,7 +398,10 @@ pub(super) fn park_reason(reason: ParkReason) -> &'static str {
 fn edge(reason: ParkReason) -> bool {
     matches!(
         reason,
-        ParkReason::Questions | ParkReason::Surveyor | ParkReason::SpecGap
+        ParkReason::Questions
+            | ParkReason::Surveyor
+            | ParkReason::SpecGap
+            | ParkReason::CauseNotFound
     )
 }
 
@@ -530,6 +534,7 @@ fn step_text(event: &Event) -> Option<String> {
         },
         Event::QuestionsAnswered { by } => format!("Questions settled by {by}"),
         Event::Diagnosed { .. } => "Diagnosed".to_string(),
+        Event::DiagnoseAgain { by } => format!("Diagnosis run again on the deep list by {by}"),
         Event::Built { .. } => "Built".to_string(),
         Event::Checked { .. } => "Checked locally".to_string(),
         Event::CheckFailed { tests, .. } => match tests.len() {

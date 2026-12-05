@@ -145,7 +145,9 @@ impl ParkRouting {
             "questions" | "spec_gap" => filed_by
                 .filter(|filer| self.roles.iter().any(|role| role == filer))
                 .unwrap_or("surveyor"),
-            "surveyor" | "no_ci_job" | "pr_closed" | "nothing_built" => "surveyor",
+            "surveyor" | "no_ci_job" | "cause_not_found" | "pr_closed" | "nothing_built" => {
+                "surveyor"
+            }
             "ci_missing" | "environment" | "denied" | "pass_failed" | "host_lost" => "switchyard",
             "workflow_edit" => self.workflows.first().map_or("owner", String::as_str),
             // job_failed, finding_stuck, ci_failed, merge_conflict,

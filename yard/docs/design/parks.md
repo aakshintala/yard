@@ -59,6 +59,7 @@ The `parked` event gains `for`: who takes it, a role in every case but the one t
 | `spec_gap` (review-rounds.md) | The role that filed the ticket; surveyor when no role did | The same |
 | `surveyor` (records from before review-rounds.md) | surveyor | |
 | `no_ci_job` (review-rounds.md) | surveyor | Waiving a proof is a judgement about the ticket |
+| `cause_not_found` (review-rounds.md) | surveyor | Whether to rule on the cause, diagnose again or close is a judgement about the ticket |
 | `pr_closed` | surveyor | Whether the ticket still stands |
 | `nothing_built` (#124) | surveyor | The ticket is done already, or says too little to build |
 | `job_failed` | flywheel | A lane that cannot go on |

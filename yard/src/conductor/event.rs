@@ -9,7 +9,7 @@ use super::measure::Full;
 use super::step::ParkReport;
 use crate::ports::git::Worktree;
 use crate::ports::github::RunAttempt;
-use crate::ports::job_runner::{Description, JobKind};
+use crate::ports::job_runner::{Description, Diagnosis, JobKind};
 use crate::store::{Cause, Causes, EventRow, ReviewKind};
 use crate::types::{CommitSha, FindingId, IssueNumber, JobId, PrNumber, ReviewId, TicketId, Tier};
 
@@ -39,8 +39,21 @@ pub enum Event {
     /// Surveyor settled the question pass's questions.
     #[serde(rename = "questions.answered")]
     QuestionsAnswered { by: String },
+    /// The diagnosis ran; `report` is where its text is. `verdict` and its
+    /// fields are absent on a record from before verdicts, which reads as
+    /// a confirmed cause (`docs/design/review-rounds.md`, section 2a).
     #[serde(rename = "diagnose.done")]
-    Diagnosed { job: JobId, report: String },
+    Diagnosed {
+        job: JobId,
+        report: String,
+        #[serde(flatten)]
+        verdict: Option<Diagnosis>,
+    },
+    /// A role ran the diagnosis once more on the `diagnose` step's `deep`
+    /// list, after a cause not found (`yard diagnose again`). Once per
+    /// ticket.
+    #[serde(rename = "diagnose.again")]
+    DiagnoseAgain { by: String },
     #[serde(rename = "build.done")]
     Built { job: JobId, commit: CommitSha },
     /// The local check passed on `commit`, the worktree's head when the

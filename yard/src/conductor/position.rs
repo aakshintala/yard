@@ -8,7 +8,7 @@ use super::rounds::Rounds;
 use super::step::{ParkReason, ParkReport, Step, Wait};
 use crate::ports::git::Worktree;
 use crate::ports::github::{Check, CheckState, PrRead, PrSnapshot, PrState, RunAttempt};
-use crate::ports::job_runner::JobKind;
+use crate::ports::job_runner::{Diagnosis, JobKind};
 use crate::store::{Cause, ReviewKind, Ticket, TicketKind};
 use crate::types::{CommitSha, FindingId, JobId, PrNumber, Tier};
 
@@ -24,6 +24,15 @@ pub struct Facts {
     pub questions_answered: bool,
     /// Where the diagnosis report is.
     pub diagnosis: Option<String>,
+    /// The last diagnosis's verdict; `None` for a record from before
+    /// verdicts, which reads as a confirmed cause.
+    pub verdict: Option<Diagnosis>,
+    /// An `unparked` with a ruling came after the last diagnosis: a role
+    /// gave the cause, and the build goes on with it.
+    pub cause_ruled: bool,
+    /// The record holds a `diagnose.again`: the diagnosis that follows it
+    /// runs on the `diagnose` step's `deep` list, and no role may ask again.
+    pub diagnosed_again: bool,
     /// The newest commit on the branch: the build's, then each fix's or
     /// main merge's.
     pub head: Option<CommitSha>,
@@ -223,6 +232,16 @@ impl Facts {
         self.raised.map_or(set, |raised| raised.max(set))
     }
 
+    /// What the last diagnosis ruled out, when it found no cause and no
+    /// role has ruled on it or run it again since: the ticket parks with
+    /// `cause_not_found` (review-rounds.md, section 2b).
+    pub fn cause_not_found(&self) -> Option<&[String]> {
+        match &self.verdict {
+            Some(Diagnosis::NotFound { ruled_out }) if !self.cause_ruled => Some(ruled_out),
+            _ => None,
+        }
+    }
+
     /// The open findings whose cause is `spec_gap` that no ruling has
     /// answered: the fix waits on a ruling (review-rounds.md, section 1d).
     pub fn spec_gaps(&self) -> Vec<FindingId> {
@@ -307,7 +326,20 @@ impl Facts {
                 }
                 Event::QuestionsAnswered { .. } => facts.questions_answered = true,
                 Event::TierRaised { to, .. } => facts.raised = Some(*to),
-                Event::Diagnosed { report, .. } => facts.diagnosis = Some(report.clone()),
+                Event::Diagnosed {
+                    report, verdict, ..
+                } => {
+                    facts.diagnosis = Some(report.clone());
+                    facts.verdict = verdict.clone();
+                    facts.cause_ruled = false;
+                }
+                // The diagnosis runs again: the one before it stands no more.
+                Event::DiagnoseAgain { .. } => {
+                    facts.diagnosis = None;
+                    facts.verdict = None;
+                    facts.cause_ruled = false;
+                    facts.diagnosed_again = true;
+                }
                 Event::Built { commit, .. } => {
                     facts.rerun_unchanged = false;
                     facts.head = Some(commit.clone());
@@ -662,6 +694,7 @@ impl Facts {
                     facts.lost.clear();
                     if ruling.is_some() {
                         facts.ruled.extend(findings.iter().copied());
+                        facts.cause_ruled = true;
                     }
                     // The close's job stays stopped and the next pass runs
                     // the ticket's step again; a later `ticket close` asks
@@ -871,6 +904,13 @@ pub fn place(shape: Shape, facts: &Facts, pr: Option<&PrRead>) -> Derived {
                     facts.questions.join(" | ")
                 ),
             ),
+            // A bug builds only on a confirmed cause: a role gives one, runs
+            // the diagnosis again, or closes the ticket.
+            Step::Diagnose if let Some(ruled_out) = facts.cause_not_found() => park(
+                Step::Diagnose,
+                ParkReason::CauseNotFound,
+                format!("no cause found; ruled out: {}", ruled_out.join(" | ")),
+            ),
             // An unsettled question is no fix: it waits on a ruling before
             // any fix job starts, and is no round.
             Step::Fix if !facts.spec_gaps().is_empty() => park(
@@ -935,7 +975,7 @@ pub(super) fn next_step(shape: Shape, facts: &Facts) -> Step {
     } else if !facts.questions_asked || (!facts.questions.is_empty() && !facts.questions_answered) {
         Step::Questions
     } else if facts.head.is_none() {
-        if shape.diagnoses() && facts.diagnosis.is_none() {
+        if shape.diagnoses() && (facts.diagnosis.is_none() || facts.cause_not_found().is_some()) {
             Step::Diagnose
         } else {
             Step::Build
@@ -1359,8 +1399,115 @@ mod tests {
         events.push(Event::Diagnosed {
             job: JobId(1),
             report: "logs/job-1.log".to_string(),
+            verdict: None,
         });
         assert_eq!(bug(&events), Position::Run(Step::Build));
+    }
+
+    fn diagnosed(job: i64, verdict: Diagnosis) -> Event {
+        Event::Diagnosed {
+            job: JobId(job),
+            report: format!("logs/job-{job}.log"),
+            verdict: Some(verdict),
+        }
+    }
+
+    fn not_found(why: &str) -> Diagnosis {
+        Diagnosis::NotFound {
+            ruled_out: vec![why.to_string(), "the cache".to_string()],
+        }
+    }
+
+    /// review-rounds.md section 2a: a `diagnose.done` with no `verdict`, as
+    /// recorded before verdicts, reads as a confirmed cause; one with a
+    /// verdict reads it back with every field.
+    #[test]
+    fn a_diagnosis_record_without_a_verdict_reads_as_confirmed() {
+        let old = serde_json::json!({"job": 1, "report": "logs/job-1.log"});
+        let row = |payload: serde_json::Value| crate::store::EventRow {
+            seq: 1,
+            ticket: crate::types::TicketId(1),
+            name: "diagnose.done".to_string(),
+            payload,
+            at: crate::types::Timestamp(0),
+        };
+        let event = Event::from_row(&row(old)).unwrap();
+        assert!(
+            matches!(&event, Event::Diagnosed { verdict: None, .. }),
+            "{event:?}"
+        );
+        let events = vec![claimed(), asked(&[]), event];
+        let at = position(TicketKind::Bug.into(), &events, None).position;
+        assert_eq!(at, Position::Run(Step::Build));
+
+        let confirmed = diagnosed(
+            1,
+            Diagnosis::Confirmed {
+                file: "src/a.rs".to_string(),
+                line: 4,
+                test: None,
+                command: Some("cargo test a".to_string()),
+                local: false,
+                ci_job: Some("check-macos".to_string()),
+            },
+        );
+        let (_, payload) = confirmed.to_row().unwrap();
+        assert_eq!(
+            payload,
+            serde_json::json!({
+                "job": 1, "report": "logs/job-1.log", "verdict": "confirmed",
+                "file": "src/a.rs", "line": 4, "command": "cargo test a",
+                "local": false, "ci_job": "check-macos"
+            })
+        );
+        assert_eq!(Event::from_row(&row(payload)).unwrap(), confirmed);
+        let missing = not_found("the parser");
+        let (_, payload) = diagnosed(1, missing).to_row().unwrap();
+        assert_eq!(
+            payload,
+            serde_json::json!({
+                "job": 1, "report": "logs/job-1.log", "verdict": "not_found",
+                "ruled_out": ["the parser", "the cache"]
+            })
+        );
+    }
+
+    /// review-rounds.md section 2b: a cause not found parks at `diagnose`;
+    /// a ruling sends the ticket to build. A diagnosis run again after
+    /// `diagnose.again` that finds none parks again.
+    #[test]
+    fn a_cause_not_found_parks_until_a_ruling_or_a_second_diagnosis() {
+        let bug = |events: &[Event]| position(TicketKind::Bug.into(), events, None).position;
+        let stop = park(
+            Step::Diagnose,
+            ParkReason::CauseNotFound,
+            "no cause found; ruled out: the parser | the cache".to_string(),
+        );
+        let mut events = vec![claimed(), asked(&[]), diagnosed(1, not_found("the parser"))];
+        assert_eq!(bug(&events), stop);
+        events.push(parked(Step::Diagnose, ParkReason::CauseNotFound));
+        // The ruling gives the cause: the build goes on.
+        let mut ruled = events.clone();
+        ruled.push(Event::Unparked {
+            by: "surveyor".to_string(),
+            ruling: Some("D-1-1".to_string()),
+            findings: Vec::new(),
+        });
+        assert_eq!(bug(&ruled), Position::Run(Step::Build));
+
+        // Run again: the diagnosis runs, and a second not found parks.
+        events.push(Event::DiagnoseAgain {
+            by: "surveyor".to_string(),
+        });
+        events.push(Event::Unparked {
+            by: "surveyor".to_string(),
+            ruling: None,
+            findings: Vec::new(),
+        });
+        assert_eq!(bug(&events), Position::Run(Step::Diagnose));
+        assert!(Facts::fold(&events).diagnosed_again);
+        events.push(diagnosed(2, not_found("the parser")));
+        assert_eq!(bug(&events), stop);
     }
 
     #[test]

@@ -299,6 +299,9 @@ pub enum JobOutput {
         #[serde(default)]
         exit: String,
     },
+    /// A diagnosis: the cause confirmed, or what was ruled out
+    /// (`docs/design/review-rounds.md`, section 2a).
+    Diagnosis(Diagnosis),
     /// A job whose kind answers with a block, that ended done but whose last
     /// message holds no block, or one that does not parse: `error` says
     /// which. Its work may be done and only its delivery failed, so the
@@ -318,6 +321,30 @@ pub enum JobOutput {
     /// briefs give: the host or a tool stopped it, or a guard refused a
     /// command it needs (`docs/design/parks.md`, section 2). It parks.
     Blocked(Blocked),
+}
+
+/// A diagnosis's verdict, as `diagnose.done` records it: `verdict` is
+/// `confirmed` or `not_found`, and each field the verdict has none of is
+/// absent (`docs/design/review-rounds.md`, section 2a).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "verdict", rename_all = "snake_case")]
+pub enum Diagnosis {
+    /// The cause, where it is, and a reproduction that fails now: a test,
+    /// a command, or both. `local` says whether it fails where the repo's
+    /// local check runs; `ci_job` names the CI job that runs where it does.
+    Confirmed {
+        file: String,
+        line: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        test: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        command: Option<String>,
+        local: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ci_job: Option<String>,
+    },
+    /// No cause found: what was ruled out, and how. Never empty.
+    NotFound { ruled_out: Vec<String> },
 }
 
 /// What stopped a job that says it was blocked.
