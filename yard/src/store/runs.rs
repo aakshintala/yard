@@ -380,6 +380,22 @@ impl Store {
         Ok(family)
     }
 
+    /// The model recorded on the ticket's latest build job: the spend brake
+    /// compares the ticket with merged tickets built on the same model.
+    pub fn build_model(&self, ticket: TicketId) -> Result<Option<String>, StoreError> {
+        let model = self
+            .conn
+            .query_row(
+                "SELECT model FROM jobs JOIN runs ON runs.id = jobs.run_id
+                 WHERE runs.ticket_id = ?1 AND kind = ?2 AND model IS NOT NULL
+                 ORDER BY jobs.id DESC LIMIT 1",
+                params![ticket.0, text(&JobKind::Build)?],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(model)
+    }
+
     /// The families recorded on the ticket's build and fix jobs: the models
     /// that wrote its change. Sorted, each once.
     pub fn author_families(&self, ticket: TicketId) -> Result<Vec<String>, StoreError> {
