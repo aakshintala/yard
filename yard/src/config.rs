@@ -532,6 +532,21 @@ pub struct Console {
     /// streams and places threads beside the owner. Default `surveyor`.
     #[serde(default = "triage")]
     pub triage: String,
+    /// The tokens a Summarise press takes from the day's cap, and the most
+    /// its job may use before `yardd` stops it (console-api.md, Summarise).
+    #[serde(default = "summary_reserve_tokens")]
+    pub summary_reserve_tokens: u64,
+    /// The tokens summary jobs started in one UTC day may be charged.
+    #[serde(default = "max_summary_tokens_per_day")]
+    pub max_summary_tokens_per_day: u64,
+}
+
+fn summary_reserve_tokens() -> u64 {
+    20_000
+}
+
+fn max_summary_tokens_per_day() -> u64 {
+    200_000
 }
 
 /// `[console] triage` when none is given.
@@ -1277,9 +1292,18 @@ pub struct Models {
     pub questions: Step,
     pub fix: Step,
     pub verify: Step,
+    /// A thread's summary for the console. Absent, the `fix` list
+    /// (`docs/design/models.md`, section 1).
+    #[serde(default)]
+    pub summarise: Option<Step>,
 }
 
 impl Models {
+    /// The `summarise` step, or the `fix` step when none is set.
+    pub fn summarise(&self) -> &Step {
+        self.summarise.as_ref().unwrap_or(&self.fix)
+    }
+
     /// The `display` of the entry a `kind` job's recorded `model` came from:
     /// the entry on that step's list for the `tier` the job ran under whose
     /// recorded identity is `model` (`<model>:<effort>` for an entry with an
@@ -1641,6 +1665,21 @@ impl Config {
         self.console
             .as_ref()
             .map_or(DEFAULT_TRIAGE, |console| console.triage.as_str())
+    }
+
+    /// `[console] summary_reserve_tokens` and `max_summary_tokens_per_day`,
+    /// or their defaults with no console.
+    pub fn summary_limits(&self) -> crate::store::SummaryLimits {
+        match &self.console {
+            Some(console) => crate::store::SummaryLimits {
+                reserve: console.summary_reserve_tokens,
+                per_day: console.max_summary_tokens_per_day,
+            },
+            None => crate::store::SummaryLimits {
+                reserve: summary_reserve_tokens(),
+                per_day: max_summary_tokens_per_day(),
+            },
+        }
     }
 
     /// `[console] idle_close_days`, or its default with no console.

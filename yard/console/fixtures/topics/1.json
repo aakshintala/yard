@@ -141,7 +141,13 @@
   "replies": 2,
   "sightings_7d": null,
   "state": "open",
-  "summary": null,
+  "summary": {
+    "text": null,
+    "upto": null,
+    "at": null,
+    "pending": false,
+    "error": null
+  },
   "ticket": "t-49",
   "title": "When a pane is renamed, should its tab show the new name only, or the name plus the running command?",
   "to": "owner",

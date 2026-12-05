@@ -143,6 +143,7 @@ impl Dispatcher {
             eprintln!("yardd: closing idle topics: {error}");
         }
         self.activate();
+        self.summarise();
         if let Err(error) = self.release_idle_holders() {
             eprintln!("yardd: releasing idle condition holders: {error}");
         }
@@ -181,6 +182,35 @@ impl Dispatcher {
             });
         if let Err(error) = result {
             eprintln!("yardd: activations: {error}");
+        }
+    }
+
+    /// Start, stop and end the console's summary jobs (`docs/design/
+    /// console-api.md`, Summarise) on `[service] host`'s job runner, while
+    /// that host is connected and a job is queued or running.
+    fn summarise(&self) {
+        let host = &self.config.service.host;
+        match self.store.live_summary_jobs() {
+            Ok(live) if live.is_empty() => return,
+            Ok(_) => {}
+            Err(error) => {
+                eprintln!("yardd: summaries: {error}");
+                return;
+            }
+        }
+        if !connected(&self.config, &self.shared, host) {
+            return;
+        }
+        let result = self
+            .lanes
+            .activation_jobs()
+            .map_err(|error| error.to_string())
+            .and_then(|jobs| {
+                crate::summaries::tick(&self.store, &self.config, &*jobs)
+                    .map_err(|error| error.to_string())
+            });
+        if let Err(error) = result {
+            eprintln!("yardd: summaries: {error}");
         }
     }
 

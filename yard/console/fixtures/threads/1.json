@@ -104,7 +104,13 @@
       "to": "owner"
     }
   ],
-  "summary": null,
+  "summary": {
+    "text": null,
+    "upto": null,
+    "at": null,
+    "pending": false,
+    "error": null
+  },
   "continues": null,
   "continued_in": [],
   "reading": []

@@ -157,6 +157,7 @@ fn reason(status: u16) -> &'static str {
         405 => "Method Not Allowed",
         403 => "Forbidden",
         409 => "Conflict",
+        429 => "Too Many Requests",
         413 => "Content Too Large",
         415 => "Unsupported Media Type",
         421 => "Misdirected Request",
@@ -517,7 +518,10 @@ impl Console {
                 .and_then(|store| {
                     let roles = self.config.role_names();
                     let triage = self.config.triage();
-                    by.run(&store, || writes::run(&store, &roles, triage, target, body))
+                    let limits = self.config.summary_limits();
+                    by.run(&store, || {
+                        writes::run(&store, &roles, triage, target, body, limits)
+                    })
                 }),
         };
         match done {

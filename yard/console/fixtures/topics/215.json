@@ -43,7 +43,13 @@
   "replies": 0,
   "sightings_7d": null,
   "state": "open",
-  "summary": null,
+  "summary": {
+    "text": null,
+    "upto": null,
+    "at": null,
+    "pending": false,
+    "error": null
+  },
   "ticket": "t-38",
   "title": "t-38 parked twice on the same step: merge conflict after updating from main.",
   "to": "owner",

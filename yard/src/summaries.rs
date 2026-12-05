@@ -1,0 +1,200 @@
+//! `yardd`'s summary engine (`docs/design/console-api.md`, Summarise; ticket
+//! 17). On each tick it starts the summary jobs the owner's presses queued,
+//! stops a running one whose reported use reaches its reserve, and ends each
+//! one whose job ended: a job that succeeded stores its text as the thread's
+//! summary, and any other end leaves the stored summary as it was. What a
+//! press starts and what a job is charged are the store's rules
+//! ([`Store::press_summary`], [`Store::end_summary_job`]).
+
+use std::time::Duration;
+
+use crate::config::Config;
+use crate::ports::job_runner::{JobHandle, JobKind, JobRunner, JobSpec, JobState};
+use crate::store::{PostKind, QuestionBody, Store, StoreError, SummaryEnd, SummaryJob, TicketKind};
+use crate::types::{TicketId, Tier};
+
+/// The most bytes of posts a summary job is sent: the root and the newest
+/// posts that fit.
+const BRIEF_MAX_BYTES: usize = 48 * 1024;
+
+/// One pass over the queued and running summary jobs. A job that cannot be
+/// read is logged and left for the next tick.
+pub fn tick(store: &Store, config: &Config, jobs: &dyn JobRunner) -> Result<(), StoreError> {
+    for job in store.live_summary_jobs()? {
+        let done = match job.running {
+            true => watch(store, jobs, &job),
+            false => start(store, config, jobs, &job),
+        };
+        if let Err(error) = done {
+            eprintln!("yardd: summary job {}: {error}", job.id);
+        }
+    }
+    Ok(())
+}
+
+/// The job's prompt: the thread's posts, oldest first, the root always and
+/// as many of the newest replies as fit in [`BRIEF_MAX_BYTES`].
+pub fn brief(store: &Store, topic: i64, upto: i64) -> Result<String, StoreError> {
+    let topic = store.topic(topic)?;
+    let entry = |post: &crate::store::Post| {
+        let text = match post.kind {
+            PostKind::Question => QuestionBody::parse(&post.body)
+                .map(|question| question.title)
+                .unwrap_or_else(|_| post.body.clone()),
+            _ => post.body.clone(),
+        };
+        let text = crate::store::cut(&text, 8 * 1024);
+        let kind = serde_json::to_value(post.kind)
+            .ok()
+            .and_then(|kind| kind.as_str().map(str::to_string))
+            .unwrap_or_default();
+        format!("### {} ({kind})\n\n{text}\n\n", post.sender)
+    };
+    let root = entry(&topic.root);
+    let mut budget = BRIEF_MAX_BYTES.saturating_sub(root.len());
+    let mut newest = Vec::new();
+    for post in topic
+        .replies
+        .iter()
+        .rev()
+        .filter(|post| post.kind != PostKind::Event && post.id <= upto)
+    {
+        let entry = entry(post);
+        if entry.len() > budget {
+            break;
+        }
+        budget -= entry.len();
+        newest.push(entry);
+    }
+    let left_out = topic
+        .replies
+        .iter()
+        .filter(|post| post.kind != PostKind::Event && post.id <= upto)
+        .count()
+        - newest.len();
+    let mut text = root;
+    if left_out > 0 {
+        text.push_str(&format!("({left_out} earlier posts are left out.)\n\n"));
+    }
+    text.extend(newest.into_iter().rev());
+    Ok(text)
+}
+
+/// Mark `job` running and start its model job on the `summarise` step.
+fn start(
+    store: &Store,
+    config: &Config,
+    jobs: &dyn JobRunner,
+    job: &SummaryJob,
+) -> Result<(), String> {
+    let failed = |why: String| {
+        store
+            .end_summary_job(job.id, &SummaryEnd::Failed(why), None)
+            .map_err(|error| error.to_string())
+    };
+    let text = match brief(store, job.topic, job.upto) {
+        Ok(text) => text,
+        Err(error) => return failed(format!("its brief could not be built: {error}")),
+    };
+    let key = job.job_key();
+    store
+        .mark_summary_running(job.id, &key)
+        .map_err(|error| error.to_string())?;
+    let spec = JobSpec {
+        // No ticket: the key and order name ticket 0 (`SummaryJob::job_key`).
+        ticket: TicketId(0),
+        ticket_kind: TicketKind::Task,
+        kind: JobKind::Summarise,
+        worktree: config.jobs.state.clone(),
+        brief: text,
+        revision: 0,
+        findings: Vec::new(),
+        authors: Vec::new(),
+        builder: None,
+        // The step's small list: a summary is a small job.
+        tier: Tier::Small,
+        repair: None,
+        conflict: None,
+        merge_review: None,
+        activation: None,
+        docs: String::new(),
+        token: None,
+    };
+    match jobs.start(&key, &spec) {
+        Ok(handle) => store
+            .set_summary_handle(job.id, &handle.0)
+            .map_err(|error| error.to_string()),
+        Err(error) => {
+            // A launch on its way starts nothing once its key is stopped.
+            if let Err(stop) = jobs.stop(&key) {
+                eprintln!("yardd: stopping summary job {}: {stop}", job.id);
+            }
+            failed(format!("the job could not start: {error}"))
+        }
+    }
+}
+
+/// End `job` when its job ended; stop it and end it failed when its
+/// reported use reached its reserve.
+fn watch(store: &Store, jobs: &dyn JobRunner, job: &SummaryJob) -> Result<(), String> {
+    let key = job.job_key();
+    let handle = match &job.handle {
+        Some(handle) => Some(JobHandle(handle.clone())),
+        None => jobs.find(&key).map_err(|error| error.to_string())?,
+    };
+    let end = |end: SummaryEnd, tokens: Option<u64>| {
+        store
+            .end_summary_job(job.id, &end, tokens)
+            .map_err(|error| error.to_string())
+    };
+    // Marked running but never started: the start crashed.
+    let Some(handle) = handle else {
+        jobs.stop(&key).map_err(|error| error.to_string())?;
+        return end(SummaryEnd::Failed("the job never started".into()), None);
+    };
+    let state = jobs
+        .wait_for(&handle, Duration::ZERO)
+        .map_err(|error| error.to_string())?;
+    let Some(state) = state else {
+        let used = jobs
+            .reported_tokens(&handle)
+            .map_err(|error| error.to_string())?;
+        if let Some(used) = used.filter(|used| *used >= job.reserve) {
+            jobs.stop(&key).map_err(|error| error.to_string())?;
+            let why = format!(
+                "stopped: it used {used} tokens, reaching its reserve of {}",
+                job.reserve
+            );
+            return end(SummaryEnd::Failed(why), Some(used));
+        }
+        return Ok(());
+    };
+    let result = jobs.result(&handle).map_err(|error| error.to_string())?;
+    let summary = match state {
+        JobState::Succeeded => match written(&result.log) {
+            Some(text) => SummaryEnd::Wrote(text),
+            None => SummaryEnd::Failed("the job wrote no summary".into()),
+        },
+        _ => SummaryEnd::Failed("the job failed".into()),
+    };
+    end(summary, result.tokens)
+}
+
+/// The summary in the job's final text at `log`: its lines but a closing
+/// `STATUS:` line, trimmed; `None` when that leaves nothing.
+fn written(log: &str) -> Option<String> {
+    let text = std::fs::read_to_string(log).ok()?;
+    let mut text = text.trim_end();
+    if let Some((before, last)) = text.rsplit_once('\n')
+        && last.trim_start().starts_with("STATUS:")
+    {
+        text = before;
+    } else if text.trim_start().starts_with("STATUS:") {
+        text = "";
+    }
+    let text = text.trim();
+    (!text.is_empty()).then(|| text.to_string())
+}
+
+#[cfg(test)]
+mod tests;

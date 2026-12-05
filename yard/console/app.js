@@ -485,8 +485,10 @@ function summaryHtml(t) {
   const s = t.summary;
   if (!s || !state.shown.has(t.id)) return "";
   if (s.pending && !s.text) return `<div class="summary on"><p>Summarising… This takes about a minute. You can keep reading.</p></div>`;
+  const failed = s.error ? `<p class="by">The last summary failed: ${esc(s.error)}.</p>` : "";
+  if (!s.text) return failed ? `<div class="summary on">${failed}</div>` : "";
   const n = t.posts.filter(p => p.id <= s.upto).length;
-  return `<div class="summary on"><p><b>Where this stands.</b> ${esc(s.text)}</p><p class="by">Written for you from ${n} posts, up to ${hm(s.at)}.${s.pending ? " A newer one is being written." : ""}</p></div>`;
+  return `<div class="summary on"><p><b>Where this stands.</b> ${esc(s.text)}</p><p class="by">Written for you from ${n} posts, up to ${hm(s.at)}.${s.pending ? " A newer one is being written." : ""}</p>${failed}</div>`;
 }
 function whereHtml(t) {
   const others = t.members.filter(m => m !== "owner");
