@@ -491,6 +491,23 @@ impl JobRunner for RemoteJobRunner {
             .map(|ended| ended.state))
     }
 
+    /// What the job has reported so far, asked of its worker: a job that
+    /// ended is read from its `finished`. `None` while no worker is
+    /// connected or the job has reported none.
+    fn reported_tokens(&self, job: &JobHandle) -> Result<Option<u64>, PortError> {
+        let key = job.0.as_str();
+        check_key(key)?;
+        let connection = self.connection()?;
+        if let Some(ended) = connection.lock_finished().get(key) {
+            return Ok(ended.tokens);
+        }
+        let key = key.to_string();
+        match connection.call(|id| Message::Tokens { id, key })? {
+            Message::Reply { ok, .. } => Ok(ok.as_u64()),
+            other => Err(failed(format!("unexpected reply to tokens: {other:?}"))),
+        }
+    }
+
     /// Copies the job's files from the worker into this side's job dir,
     /// `<jobs.state>/<key>/`, and returns the copy of its log.
     fn result(&self, job: &JobHandle) -> Result<JobResult, PortError> {

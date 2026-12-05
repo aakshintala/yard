@@ -91,12 +91,24 @@ fn lease_note() -> &'static str {
     "\nyard: the host's lease with yardd ended, so the job was stopped\n"
 }
 
+/// What a timed-out model job's last log line begins with.
+pub const TIMEOUT_NOTE_START: &str = "yard: the job ran past its timeout of ";
+
 /// The note a timed-out model job's log ends with.
 pub(super) fn timeout_note(limit: Duration) -> String {
     format!(
-        "yard: the job ran past its timeout of {} s and was cancelled\n",
+        "{TIMEOUT_NOTE_START}{} s and was cancelled\n",
         limit.as_secs()
     )
+}
+
+/// Whether `log` ends with the note of a job the supervisor cancelled at its
+/// timeout.
+pub fn ends_timed_out(log: &str) -> bool {
+    log.trim_end()
+        .lines()
+        .next_back()
+        .is_some_and(|line| line.starts_with(TIMEOUT_NOTE_START))
 }
 
 struct Args {

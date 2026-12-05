@@ -782,6 +782,7 @@ impl Worker {
             }
             call @ (Message::Find { .. }
             | Message::Result { .. }
+            | Message::Tokens { .. }
             | Message::Fetch { .. }
             | Message::Cancel { .. }
             | Message::Git { .. }) => self.forward(link, call),

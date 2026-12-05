@@ -25,9 +25,9 @@ use crate::ports::job_runner::live::{self as live_jobs, LiveJobRunner};
 use crate::ports::job_runner::{JobKind, JobRunner, JobState};
 use crate::service::server::{self, Request};
 use crate::store::{
-    Activation, Commitment, CommitmentState, Effective, EventRow, Hold, Moved, NewPost, NewReach,
-    NewTicket, NewWork, OwnerSaid, Post, PostFilter, PostKind, QuestionBody, ReachKind, Spent,
-    Store, StoreError, Ticket, TicketEdit, TicketKind, Topic, UNKNOWN_FILER, WorkKind, format_at,
+    Commitment, CommitmentState, Effective, EventRow, Hold, Moved, NewPost, NewReach, NewTicket,
+    NewWork, OwnerSaid, Post, PostFilter, PostKind, QuestionBody, ReachKind, Spent, Store,
+    StoreError, Ticket, TicketEdit, TicketKind, Topic, UNKNOWN_FILER, WorkKind, format_at,
 };
 use crate::types::{
     BadTicketId, FindingId, IssueNumber, JobId, Priority, TicketId, Tier, Timestamp,
@@ -1008,6 +1008,40 @@ pub enum TopicCommand {
         #[arg(long)]
         by: Option<String>,
     },
+    /// Attach a live session to a topic: no activation starts for it while
+    /// the session's heartbeat is fresh. Run it again as the heartbeat.
+    /// With `--new`, open the topic first.
+    Attach {
+        /// The topic's root, or any post in it.
+        #[arg(required_unless_present = "new", conflicts_with = "new")]
+        topic: Option<i64>,
+        /// Open a topic with `--to`, `--kind` and `--text`, and attach to it.
+        #[arg(long, requires_all = ["to", "text"])]
+        new: bool,
+        /// The new topic's addressee.
+        #[arg(long)]
+        to: Option<String>,
+        /// The new topic's kind: question or note.
+        #[arg(long, value_parser = parse_post_kind, default_value = "note")]
+        kind: PostKind,
+        /// The new topic's text.
+        #[arg(long)]
+        text: Option<String>,
+        /// The role whose session attaches. Checked against the caller's token: it must be the
+        /// caller's own name. Default: the caller.
+        #[arg(long)]
+        by: Option<String>,
+    },
+    /// Detach a live session from a topic: a later reply starts an
+    /// activation again.
+    Detach {
+        /// The topic's root, or any post in it.
+        topic: i64,
+        /// The role whose session detaches. Checked against the caller's token: it must be the
+        /// caller's own name. Default: the caller.
+        #[arg(long)]
+        by: Option<String>,
+    },
 }
 
 #[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
@@ -1067,6 +1101,68 @@ pub enum ActivationCommand {
         #[arg(long)]
         subject: String,
     },
+    /// List activations, newest first.
+    List {
+        #[arg(long)]
+        role: Option<String>,
+        /// Only those queued in the last this many days.
+        #[arg(long)]
+        days: Option<u32>,
+    },
+    /// One activation, with its log path.
+    Show {
+        #[arg(value_parser = parse_activation)]
+        id: i64,
+    },
+    /// Queue an activation by hand. Not held by `max_tokens_per_day`.
+    Start {
+        #[arg(long)]
+        role: String,
+        /// topic:<root>, post:<id>, park:<event seq> or due:<commitment>.
+        #[arg(long)]
+        subject: String,
+        /// Who starts it. Checked against the caller's token: it must be the caller's own name.
+        /// Default: the caller.
+        #[arg(long)]
+        by: Option<String>,
+    },
+    /// End an activation: a queued one now, a running one once yardd stops
+    /// its job. End reason `stopped`; nothing starts again for it.
+    Stop {
+        #[arg(value_parser = parse_activation)]
+        id: i64,
+    },
+}
+
+/// An activation id: `A-<n>` or `<n>`.
+fn parse_activation(text: &str) -> Result<i64, String> {
+    text.strip_prefix("A-")
+        .unwrap_or(text)
+        .parse::<i64>()
+        .ok()
+        .filter(|id| *id > 0)
+        .ok_or_else(|| format!("`{text}` is not an activation: write A-<n>"))
+}
+
+/// One line of `yard activation list`.
+fn activation_line(row: &crate::store::Activation) -> String {
+    let state = match row.end_reason {
+        Some(reason) => format!("ended {}", word(&reason).unwrap_or_default()),
+        None => word(&row.state).unwrap_or_default(),
+    };
+    let tokens = match (&row.usage, row.tokens) {
+        (Some(_), _) => " tokens unknown".to_string(),
+        (None, Some(tokens)) => format!(" {tokens} tokens"),
+        (None, None) => String::new(),
+    };
+    format!(
+        "A-{} {} {} {}{tokens} queued {}",
+        row.id,
+        row.role,
+        row.subject,
+        state,
+        crate::store::format_at(row.queued_at)
+    )
 }
 
 fn activation_command(
@@ -1074,7 +1170,44 @@ fn activation_command(
     store: &Store,
     config: &Config,
 ) -> Result<Output, CliError> {
-    let ActivationCommand::Brief { role, subject } = command;
+    let (role, subject) = match command {
+        ActivationCommand::Brief { role, subject } => (role, subject),
+        ActivationCommand::List { role, days } => {
+            let since = days.map(|days| {
+                crate::types::Timestamp(store.now().0 - i64::from(days) * 24 * 60 * 60 * 1000)
+            });
+            let rows = store.activations(role.as_deref(), since)?;
+            let text = rows
+                .iter()
+                .map(activation_line)
+                .collect::<Vec<_>>()
+                .join("\n");
+            return Output::new(rows, text);
+        }
+        ActivationCommand::Show { id } => {
+            let row = store.activation(*id)?;
+            let text = format!(
+                "{}\nlog: {}",
+                activation_line(&row),
+                row.log.as_deref().unwrap_or("-")
+            );
+            return Output::new(row, text);
+        }
+        ActivationCommand::Start { role, subject, by } => {
+            let subject = crate::store::Subject::parse(subject)?;
+            let row = store.start_activation(role, subject, named(by)?)?;
+            let text = activation_line(&row);
+            return Output::new(row, text);
+        }
+        ActivationCommand::Stop { id } => {
+            let row = store.stop_activation(*id)?;
+            let text = match row.state {
+                crate::store::ActivationState::Ended => format!("A-{id} stopped"),
+                _ => format!("A-{id} stops once yardd stops its job"),
+            };
+            return Output::new(row, text);
+        }
+    };
     if !config.role_names().contains(&role.as_str()) {
         return Err(CliError::Usage(format!(
             "{role} is not a role in the config"
@@ -1740,15 +1873,15 @@ pub fn execute_store_guarded(
                 *quiet,
             )?;
             let notes = store
-                .activations(&post)
+                .post_activations(&post)
                 .into_iter()
                 .filter_map(|activation| match activation {
-                    Activation::Unbudgeted(role) => Some(format!(
+                    crate::store::PostActivation::Unbudgeted(role) => Some(format!(
                         "{role} was not started: it has activations on and no \
                          max_tokens_per_day in [roles.{role}]; it reads this post when \
                          something else starts it"
                     )),
-                    Activation::Starts(_) => None,
+                    crate::store::PostActivation::Starts(_) => None,
                 })
                 .collect();
             let text = post.id.to_string();
@@ -1920,6 +2053,53 @@ pub fn execute_store_guarded(
             let event = store.place_topic(*topic, work.as_deref(), named(by)?)?;
             let text = event.body.clone();
             Output::new(event, text)
+        }
+        Command::Topic {
+            command:
+                TopicCommand::Attach {
+                    topic,
+                    new,
+                    to,
+                    kind,
+                    text,
+                    by,
+                },
+        } => {
+            let by = named(by)?;
+            let root = match (topic, new, to, text) {
+                (None, true, Some(to), Some(text)) => {
+                    let new = NewPost {
+                        sender: by.to_string(),
+                        addressee: Some(to.clone()),
+                        kind: *kind,
+                        ticket: None,
+                        reply_to: None,
+                        body: text.clone(),
+                    };
+                    store.open_attached(&new)?.id
+                }
+                (Some(topic), false, _, _) => store.attach_topic(*topic, by)?,
+                // The socket skips clap's checks.
+                _ => {
+                    return Err(CliError::Usage(
+                        "attach needs a topic, or --new with --to and --text".to_string(),
+                    ));
+                }
+            };
+            Output::new(
+                json!({ "topic": root, "role": by }),
+                format!("topic {root} attached to {by}"),
+            )
+        }
+        Command::Topic {
+            command: TopicCommand::Detach { topic, by },
+        } => {
+            let by = named(by)?;
+            let root = store.detach_topic(*topic, by)?;
+            Output::new(
+                json!({ "topic": root, "role": by }),
+                format!("topic {root} detached"),
+            )
         }
         Command::Wait {
             for_name,
@@ -2306,7 +2486,13 @@ pub fn by_of(command: &mut Command) -> Option<&mut Option<String>> {
             command: WorkCommand::Open { by, .. },
         }
         | Command::Topic {
-            command: TopicCommand::Place { by, .. },
+            command:
+                TopicCommand::Place { by, .. }
+                | TopicCommand::Attach { by, .. }
+                | TopicCommand::Detach { by, .. },
+        }
+        | Command::Activation {
+            command: ActivationCommand::Start { by, .. },
         } => Some(by),
         Command::Ticket {
             command: TicketCommand::New(new),
@@ -6088,6 +6274,77 @@ esac
                 .unwrap_err();
             assert!(refused.to_string().contains(error), "{refused}");
         }
+    }
+
+    #[test]
+    fn activation_and_topic_attach_commands_act_on_the_store() {
+        let mut world = World::new("activation-commands");
+        let charter = world.dir.join("charter.md");
+        std::fs::write(&charter, "Land tickets.\n").unwrap();
+        let role: crate::config::Role = toml::from_str(&format!(
+            "charter = {:?}\nmodel = {{ model = \"m\", family = \"f\" }}\n\
+             max_tokens_per_day = 1000000\n",
+            charter.display().to_string()
+        ))
+        .unwrap();
+        world.config.roles = Some([("flywheel".to_string(), role)].into());
+        let clock = Arc::new(FakeClock::new(Timestamp(1_000)));
+        world.store = Store::open(&world.config.database, clock)
+            .unwrap()
+            .with_routing(world.config.park_routing());
+        let note = world.value(&[
+            "post", "--from", "surveyor", "--to", "flywheel", "--kind", "note", "--text", "n",
+        ]);
+        let subject = format!("topic:{}", note["id"]);
+        let listed = world.value(&["activation", "list", "--role", "flywheel"]);
+        assert_eq!(listed[0]["subject"], subject.as_str());
+        assert_eq!(listed[0]["state"], "queued");
+        let start = |role: &str| {
+            world.yard(&[
+                "activation",
+                "start",
+                "--role",
+                role,
+                "--subject",
+                &subject,
+                "--by",
+                "owner",
+            ])
+        };
+        let twice = start("flywheel").unwrap_err().to_string();
+        assert!(twice.contains("already has an activation"), "{twice}");
+        let off = start("surveyor").unwrap_err().to_string();
+        assert!(off.contains("has no activations"), "{off}");
+        let stopped = world.value(&["activation", "stop", "A-1"]);
+        assert_eq!(stopped["end_reason"], "stopped");
+        let shown = world.yard(&["activation", "show", "1"]).unwrap();
+        assert!(shown.text.contains("ended stopped") && shown.text.ends_with("log: -"));
+        let started = start("flywheel").unwrap().value;
+        assert_eq!(started["started_by"], "owner");
+        // A topic is not an owner's note: the day's cap holds it.
+        assert_eq!(started["uncapped"], false);
+        let topic = note["id"].to_string();
+        let attach = |by: &str| world.yard(&["topic", "attach", &topic, "--by", by]);
+        attach("flywheel").unwrap();
+        let held = attach("switchyard").unwrap_err().to_string();
+        assert!(held.contains("flywheel"), "{held}");
+        world
+            .yard(&["topic", "detach", &topic, "--by", "flywheel"])
+            .unwrap();
+        attach("switchyard").unwrap();
+        let opened = world.value(&[
+            "topic",
+            "attach",
+            "--new",
+            "--to",
+            "owner",
+            "--text",
+            "Live chat.",
+            "--by",
+            "flywheel",
+        ]);
+        assert_eq!(opened["role"], "flywheel");
+        assert!(opened["topic"].as_i64().unwrap() > note["id"].as_i64().unwrap());
     }
 
     #[test]

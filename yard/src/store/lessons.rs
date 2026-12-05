@@ -44,8 +44,45 @@ pub enum SubjectKind {
 pub struct Subject {
     pub kind: SubjectKind,
     /// The root post, the post, the `parked` event's seq or the commitment;
-    /// None for `improve`.
+    /// None for `improve`. For a `due` subject a `wake_on` trigger started,
+    /// the record it matched, which `wake` names.
     pub id: Option<i64>,
+    /// For a `due` subject: the record a `wake_on` trigger matched, written
+    /// `due:E-<seq>` or `due:P-<id>`. None for a commitment's fire and for
+    /// every other kind.
+    pub wake: Option<Wake>,
+}
+
+/// The kind of record a `wake_on` trigger matched (section 3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Wake {
+    Event,
+    Post,
+    /// A new ticket, for `ticket:*:new`.
+    Ticket,
+}
+
+impl Subject {
+    /// A subject of `kind` on `id`, with no `wake_on` record.
+    pub fn of(kind: SubjectKind, id: Option<i64>) -> Subject {
+        Subject {
+            kind,
+            id,
+            wake: None,
+        }
+    }
+
+    /// The id as written after the kind: `4`, `E-9` or `P-4`; None for
+    /// `improve`.
+    pub fn written_id(&self) -> Option<String> {
+        let id = self.id?;
+        Some(match self.wake {
+            Some(Wake::Event) => format!("E-{id}"),
+            Some(Wake::Post) => format!("P-{id}"),
+            Some(Wake::Ticket) => format!("t-{id}"),
+            None => id.to_string(),
+        })
+    }
 }
 
 impl Subject {
@@ -57,14 +94,23 @@ impl Subject {
         };
         let kind: SubjectKind =
             serde_json::from_value(serde_json::Value::String(kind.into())).map_err(|_| bad())?;
+        let mut wake = None;
         let id = match (kind, id) {
             (SubjectKind::Improve, None) => None,
             (SubjectKind::Improve, Some(_)) | (_, None) => return Err(bad()),
             (_, Some(id)) => {
-                let digits = ["P-", "E-", "C-"]
+                let (prefix, digits) = ["P-", "E-", "C-", "t-"]
                     .iter()
-                    .find_map(|prefix| id.strip_prefix(prefix))
-                    .unwrap_or(id);
+                    .find_map(|prefix| id.strip_prefix(prefix).map(|digits| (*prefix, digits)))
+                    .unwrap_or(("", id));
+                if kind == SubjectKind::Due {
+                    wake = match prefix {
+                        "E-" => Some(Wake::Event),
+                        "P-" => Some(Wake::Post),
+                        "t-" => Some(Wake::Ticket),
+                        _ => None,
+                    };
+                }
                 Some(
                     digits
                         .parse::<i64>()
@@ -74,14 +120,14 @@ impl Subject {
                 )
             }
         };
-        Ok(Subject { kind, id })
+        Ok(Subject { kind, id, wake })
     }
 }
 
 impl fmt::Display for Subject {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let kind = text(&self.kind).map_err(|_| fmt::Error)?;
-        match self.id {
+        match self.written_id() {
             Some(id) => write!(f, "{kind}:{id}"),
             None => write!(f, "{kind}"),
         }
@@ -712,12 +758,16 @@ impl Store {
                 let Some((ticket, name, payload)) = event else {
                     return Err(StoreError::NoParkEvent(seq));
                 };
-                if name != "parked" {
+                if !super::parks::is_stop_event(&name) {
                     return Err(StoreError::NoParkEvent(seq));
                 }
                 let ticket = self.ticket(TicketId(ticket))?;
                 let text = format!("{}\n{}\n{payload}", ticket.title, ticket.body);
                 (Some(ticket.id), text)
+            }
+            (SubjectKind::Due, Some(_)) if subject.wake.is_some() => {
+                let (ticket, text) = self.woken_by(subject)?;
+                (ticket, text)
             }
             (SubjectKind::Due, Some(id)) => {
                 let commitment = self.commitment(id)?;
@@ -836,7 +886,7 @@ mod tests {
             ("due:C-2", SubjectKind::Due, Some(2)),
             ("improve", SubjectKind::Improve, None),
         ] {
-            assert_eq!(Subject::parse(written).unwrap(), Subject { kind, id });
+            assert_eq!(Subject::parse(written).unwrap(), Subject::of(kind, id));
         }
         for bad in ["topic", "topic:x", "topic:0", "improve:1", "lane:3", ""] {
             assert!(Subject::parse(bad).is_err(), "{bad}");
@@ -976,10 +1026,7 @@ mod tests {
             .conn
             .execute("UPDATE lessons SET last_applied_at = 500", [])
             .unwrap();
-        let subject = Subject {
-            kind: SubjectKind::Post,
-            id: Some(post),
-        };
+        let subject = Subject::of(SubjectKind::Post, Some(post));
         let matched = store.matched_lessons("flywheel", subject, BUDGET).unwrap();
         let ids: Vec<i64> = matched.kept.iter().map(|lesson| lesson.id).collect();
         assert_eq!(ids, [first.id, second.id]);
@@ -1136,10 +1183,7 @@ mod tests {
         applied(by_ticket, 50);
         applied(by_tool, 90);
 
-        let subject = Subject {
-            kind: SubjectKind::Post,
-            id: Some(post),
-        };
+        let subject = Subject::of(SubjectKind::Post, Some(post));
         let matched = store.matched_lessons("flywheel", subject, BUDGET).unwrap();
         let ids: Vec<i64> = matched.kept.iter().map(|lesson| lesson.id).collect();
         assert_eq!(ids, [by_tool, by_ticket, by_kind, by_repo]);
@@ -1156,21 +1200,11 @@ mod tests {
         assert_eq!(cut.bytes, two);
 
         // Another subject kind with no ticket matches only by kind or tool.
-        let improve = Subject {
-            kind: SubjectKind::Improve,
-            id: None,
-        };
+        let improve = Subject::of(SubjectKind::Improve, None);
         let none = store.matched_lessons("flywheel", improve, BUDGET).unwrap();
         assert!(none.kept.is_empty());
         assert!(matches!(
-            store.matched_lessons(
-                "flywheel",
-                Subject {
-                    kind: SubjectKind::Park,
-                    id: Some(1)
-                },
-                BUDGET
-            ),
+            store.matched_lessons("flywheel", Subject::of(SubjectKind::Park, Some(1)), BUDGET),
             Err(StoreError::NoParkEvent(1))
         ));
     }
