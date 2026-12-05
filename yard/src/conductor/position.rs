@@ -9,7 +9,7 @@ use super::step::{ParkReason, ParkReport, Step, Wait};
 use crate::ports::git::Worktree;
 use crate::ports::github::{Check, CheckState, PrRead, PrSnapshot, PrState, RunAttempt};
 use crate::ports::job_runner::JobKind;
-use crate::store::{ReviewKind, Ticket, TicketKind};
+use crate::store::{Cause, ReviewKind, Ticket, TicketKind};
 use crate::types::{CommitSha, FindingId, JobId, PrNumber, Tier};
 
 /// What the event record says, folded into one value.
@@ -76,6 +76,12 @@ pub struct Facts {
     /// Each finding's latest evidence, with the fix job that gave it, in
     /// the order the findings first got one.
     pub evidence: Vec<(FindingId, JobId, String)>,
+    /// Each finding's cause, from the last `review.done` or `verify.done`
+    /// that set it. A finding with none reads as `implementation`.
+    pub causes: Vec<(FindingId, Cause)>,
+    /// The findings an `unparked` ruling answered as `spec_gap`: they park
+    /// the ticket no more.
+    pub ruled: Vec<FindingId>,
     /// The findings surveyor settled. Settlement is final: a verify that
     /// names one, before or after, does not open it again.
     pub settled: Vec<FindingId>,
@@ -215,6 +221,29 @@ impl Facts {
     /// that is higher. A raise never lowers the tier.
     pub fn tier(&self, set: Tier) -> Tier {
         self.raised.map_or(set, |raised| raised.max(set))
+    }
+
+    /// The open findings whose cause is `spec_gap` that no ruling has
+    /// answered: the fix waits on a ruling (review-rounds.md, section 1d).
+    pub fn spec_gaps(&self) -> Vec<FindingId> {
+        self.open_findings
+            .iter()
+            .copied()
+            .filter(|id| !self.ruled.contains(id))
+            .filter(|id| {
+                self.causes
+                    .iter()
+                    .any(|(known, cause)| known == id && *cause == Cause::SpecGap)
+            })
+            .collect()
+    }
+
+    /// Record `cause` as `finding`'s current cause.
+    fn set_cause(&mut self, finding: FindingId, cause: Cause) {
+        match self.causes.iter_mut().find(|(known, _)| *known == finding) {
+            Some(entry) => entry.1 = cause,
+            None => self.causes.push((finding, cause)),
+        }
     }
 
     /// The open findings [`STUCK`] verifies in a row have left open.
@@ -479,9 +508,17 @@ impl Facts {
                         facts.rerun_runs.push(*run);
                     }
                 }
-                Event::Reviewed { findings, kind, .. } => {
+                Event::Reviewed {
+                    findings,
+                    kind,
+                    causes,
+                    ..
+                } => {
                     if *kind == ReviewKind::Merge {
                         facts.resolution.clear();
+                    }
+                    for (id, cause) in findings.iter().zip(causes) {
+                        facts.set_cause(*id, *cause);
                     }
                     facts.reviewed.push(*kind);
                     facts.open_findings.extend(findings.iter().copied());
@@ -521,7 +558,15 @@ impl Facts {
                         None => facts.evidence.push((*finding, *job, text.clone())),
                     }
                 }
-                Event::Verified { open, surveyor, .. } => {
+                Event::Verified {
+                    open,
+                    surveyor,
+                    causes,
+                    ..
+                } => {
+                    for (id, cause) in causes {
+                        facts.set_cause(*id, *cause);
+                    }
                     let live = |ids: &[FindingId]| -> Vec<FindingId> {
                         let settled = &facts.settled;
                         ids.iter()
@@ -609,8 +654,13 @@ impl Facts {
                         facts.merge_repair = None;
                     }
                 }
-                Event::Unparked { ruling, .. } => {
+                Event::Unparked {
+                    ruling, findings, ..
+                } => {
                     facts.lost.clear();
+                    if ruling.is_some() {
+                        facts.ruled.extend(findings.iter().copied());
+                    }
                     // The close's job stays stopped and the next pass runs
                     // the ticket's step again; a later `ticket close` asks
                     // for the close anew.
@@ -818,6 +868,13 @@ pub fn place(shape: Shape, facts: &Facts, pr: Option<&PrRead>) -> Derived {
                     "questions no doc answers, for surveyor: {}",
                     facts.questions.join(" | ")
                 ),
+            ),
+            // An unsettled question is no fix: it waits on a ruling before
+            // any fix job starts, and is no round.
+            Step::Fix if !facts.spec_gaps().is_empty() => park(
+                Step::Fix,
+                ParkReason::SpecGap,
+                spec_gap_seen(facts, None, |_| None),
             ),
             // A stuck finding wins over a surveyor hold and the round limit.
             // The round alert is the one the fix would have raised. A ruling
@@ -1033,6 +1090,32 @@ pub fn stuck_seen(
         ));
     }
     seen
+}
+
+/// The `seen` of a `spec_gap` park: `spec gap for <role>: [<id>] <first
+/// line of text>`, one line per unanswered `spec_gap` finding. The position
+/// knows neither the asked role nor the text; the conductor adds both from
+/// the store, and compares the bare form to tell the park still holds.
+pub fn spec_gap_seen(
+    facts: &Facts,
+    role: Option<&str>,
+    first_line: impl Fn(FindingId) -> Option<String>,
+) -> String {
+    let lines: Vec<String> = facts
+        .spec_gaps()
+        .into_iter()
+        .map(|id| {
+            let mut line = match role {
+                Some(role) => format!("spec gap for {role}: [{id}]"),
+                None => format!("spec gap: [{id}]"),
+            };
+            if let Some(text) = first_line(id) {
+                line.push_str(&format!(" {text}"));
+            }
+            line
+        })
+        .collect();
+    lines.join("\n")
 }
 
 fn ids(findings: &[FindingId]) -> String {
@@ -1455,6 +1538,76 @@ mod tests {
         assert_eq!(Facts::fold(&events).stuck(), [FindingId(1)]);
     }
 
+    /// A record up to a first review whose code review gave each finding
+    /// its cause.
+    fn up_to_review_with(findings: &[(i64, Cause)]) -> Vec<Event> {
+        let mut events = up_to_review(&[]);
+        let code = events.len() - 2;
+        events[code] = Event::Reviewed {
+            job: JobId(3),
+            review: ReviewId(1),
+            commit: sha("c1"),
+            findings: findings.iter().map(|(id, _)| FindingId(*id)).collect(),
+            kind: ReviewKind::Code,
+            causes: findings.iter().map(|(_, cause)| *cause).collect(),
+        };
+        events
+    }
+
+    fn ruled(findings: &[i64]) -> Event {
+        Event::Unparked {
+            by: "surveyor".to_string(),
+            ruling: Some("D-1-1".to_string()),
+            findings: findings.iter().copied().map(FindingId).collect(),
+        }
+    }
+
+    #[test]
+    fn a_spec_gap_finding_parks_at_fix_before_any_round_until_a_ruling_names_it() {
+        let mut events = up_to_review_with(&[(1, Cause::Implementation), (2, Cause::SpecGap)]);
+        let derived = position(TicketKind::Task.into(), &events, None);
+        assert_eq!(
+            derived.position,
+            park(Step::Fix, ParkReason::SpecGap, "spec gap: [2]".to_string())
+        );
+        assert_eq!(derived.rounds.round, 0);
+        events.push(parked(Step::Fix, ParkReason::SpecGap));
+        // A bare unpark names no finding: the park holds.
+        events.push(unparked(None));
+        assert!(matches!(
+            at(&events, None),
+            Position::Park(ParkReport {
+                reason: ParkReason::SpecGap,
+                ..
+            })
+        ));
+        events.push(parked(Step::Fix, ParkReason::SpecGap));
+        events.push(ruled(&[2]));
+        assert_eq!(at(&events, None), Position::Run(Step::Fix));
+        // The finding stays open with its cause; the ruling answered it.
+        let facts = Facts::fold(&events);
+        assert_eq!(facts.open_findings, [FindingId(1), FindingId(2)]);
+        assert!(facts.spec_gaps().is_empty());
+    }
+
+    #[test]
+    fn a_verify_that_makes_another_finding_a_spec_gap_parks_again_naming_only_it() {
+        let mut events = up_to_review_with(&[(1, Cause::Implementation), (2, Cause::SpecGap)]);
+        events.push(parked(Step::Fix, ParkReason::SpecGap));
+        events.push(ruled(&[2]));
+        let mut round = round_open(1, &[1, 2], &[]);
+        if let Some(Event::Verified { causes, .. }) = round.last_mut() {
+            causes.insert(FindingId(1), Cause::SpecGap);
+        }
+        events.extend(round);
+        let derived = position(TicketKind::Task.into(), &events, None);
+        assert_eq!(
+            derived.position,
+            park(Step::Fix, ParkReason::SpecGap, "spec gap: [1]".to_string())
+        );
+        assert_eq!(derived.rounds.round, 1);
+    }
+
     #[test]
     fn a_finding_a_verify_added_counts_from_that_verify() {
         let mut events = up_to_review(&[1]);
@@ -1478,6 +1631,7 @@ mod tests {
         events.push(Event::Unparked {
             by: "flywheel".to_string(),
             ruling: None,
+            findings: Vec::new(),
         });
         assert_eq!(at(&events, None), Position::Run(Step::Fix));
         events.extend(round_open(3, &[1], &[]));
@@ -1545,6 +1699,7 @@ mod tests {
         Event::Unparked {
             by: "flywheel".to_string(),
             ruling: ruling.map(str::to_string),
+            findings: Vec::new(),
         }
     }
 
@@ -1932,6 +2087,7 @@ mod tests {
         events.push(Event::Unparked {
             by: "flywheel".to_string(),
             ruling: None,
+            findings: Vec::new(),
         });
         assert_eq!(at(&events, Some(&green)), Position::Run(Step::Merge));
     }
@@ -2165,6 +2321,7 @@ mod tests {
         events.push(Event::Unparked {
             by: "flywheel".to_string(),
             ruling: None,
+            findings: Vec::new(),
         });
         assert_eq!(
             at(&events, Some(&conflicting())),
@@ -2505,6 +2662,7 @@ mod tests {
         events.push(Event::Unparked {
             by: "admin".to_string(),
             ruling: None,
+            findings: Vec::new(),
         });
         assert_eq!(at(&events, None), Position::Run(Step::OpenPr));
     }
@@ -2531,6 +2689,7 @@ mod tests {
         events.push(Event::Unparked {
             by: "lane".to_string(),
             ruling: None,
+            findings: Vec::new(),
         });
         assert_eq!(at(&events, None), Position::Run(Step::Push));
         // A fourth push after the unpark starts a new run of one.

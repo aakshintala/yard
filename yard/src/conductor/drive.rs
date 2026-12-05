@@ -12,7 +12,7 @@ use super::evidence;
 use super::measure::measure;
 use super::position::{
     CheckFailed, Facts, LOST_CHECKS, MergeRepair, MergeResolved, Position, REVIEWS, Repaired,
-    Shape, failed_checks, next_step, place, stuck_seen,
+    Shape, failed_checks, next_step, place, spec_gap_seen, stuck_seen,
 };
 use super::step::{Outcome, ParkReason, ParkReport, Step, Wait};
 use crate::config::{Docs, EnvironmentHint, MergeMeasure, touches_deep};
@@ -357,6 +357,12 @@ impl Conductor<'_> {
                 Position::Park(report) if report.reason == ParkReason::FindingStuck => {
                     Outcome::Park(ParkReport {
                         seen: self.stuck_seen(ticket, &facts)?,
+                        ..report
+                    })
+                }
+                Position::Park(report) if report.reason == ParkReason::SpecGap => {
+                    Outcome::Park(ParkReport {
+                        seen: self.spec_gap_seen(ticket, &facts)?,
                         ..report
                     })
                 }
@@ -750,7 +756,41 @@ impl Conductor<'_> {
         }))
     }
 
-    /// Append the park. A `round_limit`, `surveyor` or `finding_stuck` park comes from the
+    /// The `seen` of a `spec_gap` park: the role asked, and each unanswered
+    /// `spec_gap` finding's id and first stored line.
+    fn spec_gap_seen(&self, ticket: &Ticket, facts: &Facts) -> Result<String, ConductorError> {
+        let role = self.store.park_taker("spec_gap", ticket.id)?;
+        let findings = self.store.findings_named(ticket.id, &facts.spec_gaps())?;
+        Ok(spec_gap_seen(facts, Some(&role), |id| {
+            findings
+                .iter()
+                .find(|finding| finding.id == id)
+                .map(|finding| finding.body.lines().next().unwrap_or("").to_string())
+        }))
+    }
+
+    /// Until activations exist (roles.md R5), a `spec_gap` park reaches the
+    /// role asked to rule as an alert from `yardd`: the ticket and `seen`.
+    fn spec_gap_alert(&self, ticket: &Ticket, report: &ParkReport) -> Result<(), StoreError> {
+        if report.reason != ParkReason::SpecGap {
+            return Ok(());
+        }
+        let role = self.store.park_taker("spec_gap", ticket.id)?;
+        self.store.new_post(&NewPost {
+            sender: "yardd".to_string(),
+            addressee: Some(role),
+            kind: PostKind::Alert,
+            ticket: Some(ticket.id),
+            reply_to: None,
+            body: format!(
+                "{} waits on your ruling before any fix: `yard unpark {} --ruling <text>`\n{}",
+                ticket.id, ticket.id, report.seen
+            ),
+        })?;
+        Ok(())
+    }
+
+    /// Append the park. A `round_limit`, `surveyor`, `finding_stuck` or `spec_gap` park comes from the
     /// open findings, which a role settles without the claim: the record is
     /// read again inside the write transaction, and the park is written only
     /// when it is still what the record places. Returns whether it was
@@ -768,7 +808,10 @@ impl Conductor<'_> {
         let (name, payload) = self.parked_row(report)?;
         let from_findings = matches!(
             report.reason,
-            ParkReason::RoundLimit | ParkReason::Surveyor | ParkReason::FindingStuck
+            ParkReason::RoundLimit
+                | ParkReason::Surveyor
+                | ParkReason::FindingStuck
+                | ParkReason::SpecGap
         );
         let alert = self.red_check_alert(ticket, report, facts, pr);
         let mut written = true;
@@ -792,11 +835,17 @@ impl Conductor<'_> {
                 let placed = place(Shape::from(ticket), &Facts::fold(&events), pr).position;
                 // A stuck park also names its findings: one settled since the
                 // read makes the `seen` stale, so the pass places again.
+                // So does a spec gap park.
                 let still = matches!(
                     placed,
                     Position::Park(ref now) if now.reason == report.reason
-                        && (report.reason != ParkReason::FindingStuck
-                            || now.seen == stuck_seen(Shape::from(ticket), facts, |_| None))
+                        && match report.reason {
+                            ParkReason::FindingStuck => {
+                                now.seen == stuck_seen(Shape::from(ticket), facts, |_| None)
+                            }
+                            ParkReason::SpecGap => now.seen == spec_gap_seen(facts, None, |_| None),
+                            _ => true,
+                        }
                 );
                 if !still {
                     written = false;
@@ -806,6 +855,7 @@ impl Conductor<'_> {
             if let Some((key, body)) = &alert {
                 self.store.alert_owner_once(Some(ticket.id), key, body)?;
             }
+            self.spec_gap_alert(ticket, report)?;
             Ok(Some((name, payload)))
         })?;
         failure.map_or(Ok(written), Err)

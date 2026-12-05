@@ -34,20 +34,45 @@ pub fn round_limit_acknowledgement(
     rows: &[EventRow],
     by: &str,
 ) -> Result<Vec<(String, Value)>, serde_json::Error> {
-    let open = rows
-        .iter()
-        .rposition(|row| crate::dispatcher::RELEASES.contains(&row.name.as_str()))
-        .map_or(rows, |at| &rows[at + 1..]);
-    let round_limit = matches!(
-        open.iter().rev().find(|row| row.name == "parked").map(Event::from_row),
-        Some(Ok(Event::Parked(report))) if report.reason == ParkReason::RoundLimit
-    );
-    if !round_limit {
+    if open_park(rows) != Some(ParkReason::RoundLimit) {
         return Ok(Vec::new());
     }
     Ok(vec![
         Event::RoundsAcknowledged { by: by.to_string() }.to_row()?,
     ])
+}
+
+/// The reason of the park an unpark would release: the last `parked` after
+/// the last release.
+fn open_park(rows: &[EventRow]) -> Option<ParkReason> {
+    let open = rows
+        .iter()
+        .rposition(|row| crate::dispatcher::RELEASES.contains(&row.name.as_str()))
+        .map_or(rows, |at| &rows[at + 1..]);
+    // A park this build cannot read is none it knows the rules of.
+    match open
+        .iter()
+        .rev()
+        .find(|row| row.name == "parked")
+        .map(Event::from_row)
+    {
+        Some(Ok(Event::Parked(report))) => Some(report.reason),
+        _ => None,
+    }
+}
+
+/// Refuse a bare unpark of a park that only a ruling releases.
+fn ruling_needed(ticket: TicketId, rows: &[EventRow]) -> Result<(), StoreError> {
+    match open_park(rows) {
+        Some(reason) if reason.needs_ruling() => Err(StoreError::Refused {
+            ticket,
+            reason: format!(
+                "{ticket} is parked {}: a role rules to release it, with `yard unpark --ruling`",
+                text(&reason)?
+            ),
+        }),
+        _ => Ok(()),
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -130,12 +155,10 @@ impl Store {
 
     /// Record `by`'s decision on `ticket` and append events, in one
     /// transaction: `yard answer` records the answer with
-    /// `questions.answered` and `unparked`, and `yard unpark --note` the
-    /// note with `unparked` naming it, both of kind `role`; the console's
-    /// unpark with a note records it as `owner`. `before` reads the ticket's record
-    /// inside the transaction and returns the events to append first (a
-    /// round-limit unpark's acknowledgement); when it refuses, nothing is
-    /// written. `events` makes the events that follow of the decision.
+    /// `questions.answered` and `unparked`. `before` reads the ticket's
+    /// record inside the transaction and returns the events to append first;
+    /// when it refuses, nothing is written. `events` makes the events that
+    /// follow of the decision.
     pub fn record_answer(
         &self,
         ticket: TicketId,
@@ -176,6 +199,7 @@ impl Store {
         let tx = self.join()?;
         check().map_err(|reason| StoreError::Refused { ticket, reason })?;
         let rows = self.events(ticket)?;
+        ruling_needed(ticket, &rows)?;
         let acknowledged = round_limit_acknowledgement(&rows, by)?;
         let parked = rows.into_iter().rev().find(|row| row.name == "parked");
         let ruling = match parked {
@@ -222,6 +246,48 @@ impl Store {
             tx.commit()?;
         }
         Ok(row)
+    }
+
+    /// An unpark with a ruling (`yard unpark --ruling`, the console's unpark
+    /// with a note), in one transaction: `rounds.acknowledged` by `by` when
+    /// the park is a `round_limit` one, `ruling` recorded as a decision of
+    /// `kind` by `by` with `doc`, then `unparked` naming it and, as
+    /// `findings`, the open `spec_gap` findings no ruling has answered yet
+    /// (review-rounds.md, section 1d). `check` runs first, inside the
+    /// transaction; when it refuses, nothing is written.
+    pub fn unpark_with_ruling(
+        &self,
+        ticket: TicketId,
+        kind: DecisionKind,
+        by: &str,
+        ruling: &str,
+        doc: Option<&str>,
+        check: impl FnOnce() -> Result<(), String>,
+    ) -> Result<Decision, StoreError> {
+        let tx = self.join()?;
+        check().map_err(|reason| StoreError::Refused { ticket, reason })?;
+        let rows = self.events(ticket)?;
+        let acknowledged = round_limit_acknowledgement(&rows, by)?;
+        let events = rows
+            .iter()
+            .map(Event::from_row)
+            .collect::<Result<Vec<_>, _>>()?;
+        let findings = crate::conductor::Facts::fold(&events).spec_gaps();
+        let decision = self.insert_decision(ticket, kind, ruling, doc, Some(by), None)?;
+        for (name, payload) in &acknowledged {
+            self.append_event(ticket, name, payload)?;
+        }
+        let unparked = Event::Unparked {
+            by: by.to_string(),
+            ruling: Some(decision.name()),
+            findings,
+        };
+        let (name, payload) = unparked.to_row()?;
+        self.append_event(ticket, &name, &payload)?;
+        if let Some(tx) = tx {
+            tx.commit()?;
+        }
+        Ok(decision)
     }
 
     /// Insert a decision, inside the caller's transaction.

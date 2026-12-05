@@ -2244,6 +2244,7 @@ fn a_close_whose_save_fails_parks_for_the_closer_and_an_unpark_ends_the_request(
         &Event::Unparked {
             by: "flywheel".to_string(),
             ruling: None,
+            findings: Vec::new(),
         },
     );
     assert!(world.store.close_requested().unwrap().is_empty());
@@ -2299,6 +2300,7 @@ fn an_unpark_after_a_close_whose_save_failed_runs_the_ticket_not_the_close() {
         &Event::Unparked {
             by: "flywheel".to_string(),
             ruling: None,
+            findings: Vec::new(),
         },
     );
 
@@ -3640,6 +3642,7 @@ fn a_ruling_on_a_ci_failed_park_sends_a_fix_with_the_ci_log() {
         &Event::Unparked {
             by: "flywheel".to_string(),
             ruling: Some("D-1-1".to_string()),
+            findings: Vec::new(),
         },
     );
     world.run(ticket);
@@ -6496,7 +6499,15 @@ fn a_tier_set_while_the_build_runs_is_the_tier_of_the_reviews_after_it() {
 
 fn unpark(world: &World, ticket: TicketId) {
     let by = "lane".to_string();
-    append(world, ticket, &Event::Unparked { by, ruling: None });
+    append(
+        world,
+        ticket,
+        &Event::Unparked {
+            by,
+            ruling: None,
+            findings: Vec::new(),
+        },
+    );
 }
 
 /// The commits the ticket's `check.done` records name, oldest first.
@@ -9340,6 +9351,7 @@ fn a_blocked_merge_repair_gets_a_new_job_after_the_unpark() {
             &Event::Unparked {
                 by: "switchyard".to_string(),
                 ruling: None,
+                findings: Vec::new(),
             },
         );
         conflict_against(&world, 1);

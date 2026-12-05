@@ -346,16 +346,8 @@ pub fn run(
             }
             // The owner's note is the owner's decision, in the owner's words
             // (D-114-2), and the ruling the unpark runs with, as a role's is.
-            let unparked = |decision: &crate::store::Decision| {
-                let payload = json!({ "by": OWNER, "ruling": decision.name() });
-                vec![(crate::dispatcher::UNPARKED.to_string(), payload)]
-            };
-            let before = |rows: &[crate::store::EventRow]| {
-                crate::store::round_limit_acknowledgement(rows, OWNER)
-                    .map_err(|error| error.to_string())
-            };
             let decision = store
-                .record_answer(ticket, DecisionKind::Owner, OWNER, note, before, unparked)
+                .unpark_with_ruling(ticket, DecisionKind::Owner, OWNER, note, None, || Ok(()))
                 .map_err(not_parked)?;
             let text = format!("{} recorded; {ticket} may run again", decision.name());
             Ok((json!({ "ok": true, "text": text }), None))
