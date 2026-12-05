@@ -218,13 +218,15 @@ A node's `session` setting is one of two values:
 A `continue` node starts a new session, which then becomes the lane's author session, only when the old one cannot be resumed:
 
 - The model picked for the node is not the session's model, or its harness is not the session's harness. A session is one model's.
-- The lane's host changed (`worktree.rerooted`), since the session's file is on the host that ran it.
+- The lane's host or the worktree's path changed (`worktree.rerooted`). The session's file is on the host that ran it, and a harness finds a session by the directory it ran in.
 - The harness refuses the resume.
 - A role ran `yard session reset` on it (roles.md section 10).
 
 The new session's prompt is the node's brief in full, with the newest handoff of each earlier author node. `job.model_picked` gains `session` (`resumed`, `new`, `fresh`) and, when a `continue` node started new, `why`.
 
 Model picking changes in one way. For a `continue` node whose list holds the session's model, that model is picked while it has quota, ahead of the list's order. A session is given up for a better-placed model only when its own cannot run.
+
+Session files. A lane's session file must outlast the waits between its jobs, so the harness layer sets each harness's own retention to no less than `[jobs] session_keep_days` (default 60) where the harness has such a setting; a file gone sooner is the third cause above. After-merge deletes the ticket's session files on its host with the worktree. The session log (harness.md section 3) is the record that is kept.
 
 ### What a resumed node is sent
 
@@ -259,9 +261,9 @@ Rejected: the job calls a `yard check` command and its turn goes on. The job the
 
 ### Receipts
 
-A passed `check` or `command` node writes a receipt (a `command` node changes no file, so skipping one loses nothing): `check_receipts` (`repo`, `tree`, `command_hash`, `tools`, `job`, `at`). `tree` is the git tree of the head commit, `command_hash` is a hash of the command line and the names and values of `check_env`, and `tools` is the worker's tools version (worker.md section 9).
+A passed `check` or `command` node writes a receipt (a `command` node changes no file, so skipping one loses nothing): `check_receipts` (`repo`, `tree`, `command_hash`, `tools`, `host`, `job`, `at`). `tree` is the git tree of the head commit, `command_hash` is a hash of the command line and the names and values of `check_env`, `tools` is the worker's tools version (worker.md section 9), and `host` is the host that ran it. A receipt is written only when the worktree was clean when the run started and when it ended, so a check that rewrites a lock file leaves none.
 
-Before a `check` or `command` node runs, yard looks for a receipt with the same four values. When one exists, the node is done with `pass` and `check.done` records `receipt: <job>` in place of a run. So a fix that changed no file, a merge commit git reproduces with the same tree, or a head that returns to an earlier tree does not run the check again.
+Before a `check` or `command` node runs, yard looks for a receipt with the same five values, written in the last `[repos.<name>] receipt_days` (default 3). A receipt is good only on the host that wrote it: tests differ by operating system, and what a host has installed beyond yard's tools is not pinned and changes under it, which is what the age limit is for. When one exists, the node is done with `pass` and `check.done` records `receipt: <job>` in place of a run. So a fix that changed no file, a merge commit git reproduces with the same tree, or a head that returns to an earlier tree does not run the check again.
 
 A receipt is never written for a failure, and never read across repos. `yard check forget <ticket>` deletes a ticket's receipts, for a role that has reason to distrust one.
 
@@ -271,7 +273,7 @@ A receipt is never written for a failure, and never read across repos. `yard che
 
 ### A check that could not run
 
-A `check` or `command` that exits 75 did not run: the build slot's wait ran out (`CARGO_SLOT_MAX_WAIT`). It is recorded as `check.lost`, the node runs again, and no repair starts. Three in a row on one head park the ticket `environment`.
+A `check` or `command` that exits 75 did not run: the build slot's wait ran out (`CARGO_SLOT_MAX_WAIT`). One that a signal killed, other than yard's own timeout, did not finish: the host ran out of memory or something stopped it. Either is recorded as `check.lost`, the node runs again, and no repair starts. Three in a row on one head park the ticket `environment`.
 
 ### Narrow locally, full in CI
 
@@ -321,7 +323,7 @@ The trial of this design needs these numbers, each from the store:
 4. The handoff form is written at every job end. Reviewers read the fields a PR description would hold and no others.
 5. One author session per lane, resumed by every author node. A new one starts only when the old cannot be resumed. Reviewers and verifiers are always fresh.
 6. After a compaction the brief is put back, not a handoff.
-7. The local check is yard's step. A pass leaves a receipt keyed by tree, command and tools; a failure resumes the author; exit 75 is a rerun.
+7. The local check is yard's step. A pass leaves a receipt keyed by tree, command, tools and host, good for a few days; a failure resumes the author; exit 75 is a rerun.
 
 ## Tickets
 
@@ -356,7 +358,7 @@ Each ticket's "Done when" is the list under it.
 
 ### P5. A lane's session continues (after P2 and harness.md H1)
 
-- [ ] `sessions` kind `lane`. A `continue` node resumes it with the prompt of section 4; a new session starts only for the four causes given, with the earlier handoffs in its brief. `job.model_picked` records `session` and `why`.
+- [ ] `sessions` kind `lane`. A `continue` node resumes it with the prompt of section 4; a new session starts only for the four causes given, with the earlier handoffs in its brief; a worktree at a new path is one of them. After-merge deletes the ticket's session files. `job.model_picked` records `session` and `why`.
 - [ ] The session's model is preferred for a `continue` node while it has quota.
 - [ ] A failed check resumes the author's session; `briefs/check-repair.md` is removed.
 - [ ] After `compacted`, the brief is put back. `compact_window_tokens` and `enter_window_tokens` are honoured; the test for `enter_window_tokens` is run per harness and its result written in section 4.
@@ -364,8 +366,8 @@ Each ticket's "Done when" is the list under it.
 
 ### P6. Check receipts
 
-- [ ] `check_receipts`; a `check` with a matching receipt is done without a run and `check.done` names the receipt. Tests: a fix that changes no file runs no second check; a changed `check_env` value runs it; a failure writes no receipt.
-- [ ] Exit 75 is `check.lost` with no repair, and three in a row park `environment`.
+- [ ] `check_receipts`; a `check` with a matching receipt is done without a run and `check.done` names the receipt. Tests: a fix that changes no file runs no second check; a changed `check_env` value runs it; a failure writes no receipt; a run that left the worktree dirty writes none; a receipt from another host or older than `receipt_days` is not used.
+- [ ] Exit 75, or a death by a signal that is not yard's timeout, is `check.lost` with no repair, and three in a row park `environment`.
 - [ ] `yard check forget <ticket>`.
 
 ### P7. Pipelines load from config (after P1 and P3)
