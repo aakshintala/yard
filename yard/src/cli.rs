@@ -2146,7 +2146,7 @@ pub fn execute_store_guarded(
                     ParkReason::RoundLimit | ParkReason::Surveyor => {
                         left.then_some("an open finding is left")
                     }
-                    ParkReason::FindingStuck => {
+                    ParkReason::FindingStuck | ParkReason::SpecGap => {
                         let mut events: Vec<Event> = rows
                             .iter()
                             .map(|row| {
@@ -2157,8 +2157,12 @@ pub fn execute_store_guarded(
                             })
                             .collect();
                         events.push(settle.clone());
-                        let stuck = conductor::Facts::fold(&events).stuck().is_empty();
-                        (!stuck).then_some("a stuck finding is left")
+                        let facts = conductor::Facts::fold(&events);
+                        if report.reason == ParkReason::SpecGap {
+                            (!facts.spec_gaps().is_empty()).then_some("a spec gap is left")
+                        } else {
+                            (!facts.stuck().is_empty()).then_some("a stuck finding is left")
+                        }
                     }
                     _ => Some("a settle does not release this park"),
                 };
@@ -4080,6 +4084,39 @@ mod tests {
             brief.contains(&format!("- D-1-1: {NOTE} (docs/units.md)")),
             "{brief}"
         );
+    }
+
+    /// The filer settling the last unanswered `spec_gap` finding as disputed
+    /// lifts the park: no gap remains, so a bare unpark is not needed.
+    #[test]
+    fn settling_the_last_spec_gap_finding_lifts_the_spec_gap_park() {
+        let world = World::new("settle-spec-gap");
+        world.new_ticket("Work", &[]);
+        let review = JobOutput::Review {
+            findings: vec![("which unit?".to_string(), Cause::SpecGap)],
+        };
+        world
+            .jobs
+            .script(JobKind::Review, JobState::Succeeded, review);
+        let park = drive(&world);
+        assert_eq!(park.value["report"]["reason"], "spec_gap");
+        let settle = [
+            "settle",
+            "t-1",
+            "1",
+            "--by",
+            "surveyor",
+            "--text",
+            "The ticket says seconds.",
+        ];
+        let output = world.yard(&settle).unwrap();
+        assert_eq!(
+            output.text,
+            "D-1-1 recorded; findings settled on t-1; t-1 may run again"
+        );
+        let record = world.store.events(TicketId(1)).unwrap();
+        assert_eq!(record.last().unwrap().name, "unparked");
+        assert_eq!(crate::dispatcher::stopped(&record), None);
     }
 
     /// t-89's record: a ticket parked `round_limit` at round 6 with a
