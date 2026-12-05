@@ -77,7 +77,7 @@ limit = { alert = 4, park = 6, reason = "round_limit" }
 done = "check"
 ```
 
-`limit` counts rounds: the node's jobs that ended `done`, plus one for the run about to start. A run that ended `question` or `blocked`, was retried, or was refused before a model ran is not a round, and neither is a verify. Load refuses a `limit` whose `park` is not above its `alert`. Starting round `alert` or any later one sets the ticket's alert. Starting round `park` or later parks with `reason` before the node runs, unless acknowledged (`yard ack`, as today). The values above are today's round rule (contracts.md). A ticket's `rounds_before` counts toward the limit of the node named in `[pipeline.<name>] rounds_node`.
+`limit` counts rounds: the node's jobs that ended `done`, plus one for the run about to start. A run that ended `question` or `blocked`, was retried, or was refused before a model ran is not a round, and neither is a verify. The run that follows an answered question is the same round as the run that asked: a round is one fix and its verify (contracts.md), counted by fixes that finished, and the alert is set again at that run's start when the round is `alert` or later. Load refuses a `limit` whose `park` is not above its `alert`. Starting round `alert` or any later one sets the ticket's alert. Starting round `park` or later parks with `reason` before the node runs, unless acknowledged (`yard ack`, as today). The values above are today's round rule (contracts.md). A ticket's `rounds_before` counts toward the limit of the node named in `[pipeline.<name>] rounds_node`.
 
 There are no expressions and no variables. An edge depends on one thing, the outcome.
 
@@ -261,9 +261,9 @@ Rejected: the job calls a `yard check` command and its turn goes on. The job the
 
 ### Receipts
 
-A passed `check` or `command` node writes a receipt (a `command` node changes no file, so skipping one loses nothing): `check_receipts` (`repo`, `tree`, `command_hash`, `tools`, `host`, `job`, `at`). `tree` is the git tree of the head commit, `command_hash` is a hash of the command line and the names and values of `check_env`, `tools` is the worker's tools version (worker.md section 9), and `host` is the host that ran it. A receipt is written only when the worktree was clean when the run started and when it ended, so a check that rewrites a lock file leaves none.
+A passed `check` node writes a receipt, and so does a passed `command` node that sets `receipt = true` (default false). A receipt says the command's only result is its exit status for this tree. A command that acts outside the worktree, one that uploads or notifies, must run every time and does not set it: `check_receipts` (`repo`, `tree`, `command_hash`, `tools`, `host`, `job`, `at`). `tree` is the git tree of the head commit, `command_hash` is a hash of the command line and the names and values of `check_env`, `tools` is the worker's tools version (worker.md section 9), and `host` is the host that ran it. A receipt is written only when the worktree was clean when the run started and when it ended, so a check that rewrites a lock file leaves none.
 
-Before a `check` or `command` node runs, yard looks for a receipt with the same five values, written in the last `[repos.<name>] receipt_days` (default 3). A receipt is good only on the host that wrote it: tests differ by operating system, and what a host has installed beyond yard's tools is not pinned and changes under it, which is what the age limit is for. When one exists, the node is done with `pass` and `check.done` records `receipt: <job>` in place of a run. So a fix that changed no file, a merge commit git reproduces with the same tree, or a head that returns to an earlier tree does not run the check again.
+Before a `check` node or a `command` node with `receipt = true` runs, yard looks for a receipt with the same five values, written in the last `[repos.<name>] receipt_days` (default 3). A receipt is good only on the host that wrote it: tests differ by operating system, and what a host has installed beyond yard's tools is not pinned and changes under it, which is what the age limit is for. When one exists, the node is done with `pass` and `check.done` records `receipt: <job>` in place of a run. So a fix that changed no file, a merge commit git reproduces with the same tree, or a head that returns to an earlier tree does not run the check again.
 
 A receipt is never written for a failure, and never read across repos. `yard check forget <ticket>` deletes a ticket's receipts, for a role that has reason to distrust one.
 
@@ -373,7 +373,7 @@ Each ticket's "Done when" is the list under it.
 ### P7. Pipelines load from config (after P1 and P3)
 
 - [ ] `[pipeline.<name>]` and `[forms.<name>]` load, with every refusal of section 1; `[repos.<name>] pipeline`. `yard pipeline check <file>` and `--against-open`.
-- [ ] The `command` node type, with `command.done` and `command.failed`, receipts included.
+- [ ] The `command` node type, with `command.done` and `command.failed`, and `receipt = true` on one. Test: a `command` without it runs again on a tree it has passed.
 - [ ] `when` on a `job` node.
 - [ ] A ticket whose last done node is gone parks `pipeline_changed`; `yardd` refuses to start on a config that would park one, without `--accept-pipeline-parks`. `yard ticket place` puts a ticket at a node, for a role with a decision. Test: a ticket placed at `merge` with an open finding does not merge.
 - [ ] Tests: a pipeline with a formatter's check as a `command` before the check runs it and loops to a repair on `fail`; a pipeline with an unbounded cycle is refused; one with no review is refused without `unreviewed`; one whose `review` `findings` edge leads to `merge` is refused; a formatter that rewrites a file is `fail`.
