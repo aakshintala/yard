@@ -452,7 +452,7 @@ An `unsettled`, `timeout` or `failed` activation is started once more, fresh, wi
 
 ### Rules for starts and stops
 
-- The daily cap. `max_tokens_per_day` counts a UTC day. It sums the tokens each ended activation's job reported, the last figure each running one reported, and the tokens of the jobs they delegated (below). A job that reports no usage counts 0 and its end event carries `usage: "unknown"`.
+- The daily cap. `max_tokens_per_day` counts a UTC day. It sums the tokens each ended activation's job reported, the last figure each running one reported, and the tokens of the jobs they delegated (below). A job that reports no usage counts 0 in the cap, and the activation's end record, the `activations` row that `yard activation show` prints, carries `usage: "unknown"` with `tokens` null, never 0; the end writes no ticket event, since an activation may have no ticket.
 - A start the cap blocks stays `queued` and starts when the day turns, in the order queued. `owner` gets one alert per role per day, at the first blocked start, with the tokens used and the cap. A start from a `note` the owner wrote is never blocked by the cap.
 - `yard activation stop` ends an activation with reason `stopped`. It starts no restart and posts no alert; the next event on the subject starts an activation as usual. `timeout` means only that `activation_max_minutes` passed.
 - A park starts one activation, kind `park`. The park topic that parks.md opens in the same transaction starts nothing: it belongs to that activation's session, and a later post in it while the ticket is parked is an event on the park subject, never a `topic` activation.
@@ -503,7 +503,7 @@ Table `activations`:
 | `resumes` | The session's earlier activation that this one follows, or NULL. Set whether the harness session was resumed or, with a job that cannot be resumed, a fresh one was started; `resumed` (0 or 1) says which |
 | `state` | `queued`, `running`, `ended` |
 | `end_reason` | As above |
-| `key`, `handle` | The job runner's key (`activation:<role>:<id>`) and handle |
+| `key`, `handle` | The job runner's key (`t-0-activation-<queued_at ms>-<id>`: a worker takes a launch only under a `t-<ticket>-<kind>-<ms>-<id>` key, and an activation belongs to no ticket) and handle |
 | `model`, `family` | As recorded on jobs |
 | `brief_bytes`, `stable_bytes`, `stable_hash` | Brief size, size of the stable part, SHA-256 of the stable part |
 | `lessons_applied`, `lessons_left_out` | Ids of the lessons rendered into its brief, and of the matched lessons cut by the budget (section 2c) |
@@ -710,7 +710,7 @@ A topic is one thing whether it takes two replies or a design session of hours. 
 | Rule | Detail |
 |---|---|
 | Attach | `yard topic attach <id> --by <role>` from the live session; `yard topic attach --new --to owner --kind note --text ...` opens one first. Stores `topics_attached` (`topic_id`, `role`, `since`, `heartbeat_at`) |
-| While attached | `yardd` starts no activation for that topic. The console shows it as in progress, with the role |
+| While attached | `yardd` starts no activation for that topic, and `yard activation start` on it is refused. The console shows it as in progress, with the role |
 | Posts | The session posts each decision into the topic as it is made (`yard post --kind reply --reply-to <id>`), and open items as new topics |
 | Detach | `yard topic detach <id> --by <role>`, or no heartbeat for `attach_stale_secs` (default 900; `yard topic attach` repeats as the heartbeat). The topic is then an ordinary open topic and a later reply starts an activation |
 | Close | Closing the topic detaches it |

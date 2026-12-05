@@ -58,7 +58,7 @@ impl PostKind {
     }
 
     /// A question, a note or a park: the kinds that open a topic.
-    fn opens_topic(self) -> bool {
+    pub(super) fn opens_topic(self) -> bool {
         matches!(self, PostKind::Question | PostKind::Note | PostKind::Park)
     }
 }
@@ -1202,6 +1202,7 @@ impl Store {
             headline: Some(closed_headline(by, text)),
             quiet: false,
         })?;
+        self.detach_closed(root.id)?;
         self.fire_on_post(&post)?;
         if let Some(tx) = tx {
             tx.commit()?;
@@ -1315,7 +1316,7 @@ fn unanswered(topic: &Topic) -> impl Iterator<Item = &Post> {
 
 /// What a post means for one role's activations (roles.md section 3).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Activation {
+pub enum PostActivation {
     /// The post starts an activation of the role.
     Starts(String),
     /// The post would start the role, but the role has `activations` on and
@@ -1333,9 +1334,9 @@ pub enum Activation {
 /// post). A role with no daily budget is started only by the owner's post.
 ///
 /// roles.md ticket R5 wires this to the runner: until then no post starts
-/// anything, and only [`Activation::Unbudgeted`] is read, by `yard post`'s
+/// anything, and only [`PostActivation::Unbudgeted`] is read, by `yard post`'s
 /// line on stderr and `trouble[]` on `GET /api/system`.
-pub fn activations(post: &Post, routing: &super::ParkRouting) -> Vec<Activation> {
+pub fn post_activations(post: &Post, routing: &super::ParkRouting) -> Vec<PostActivation> {
     let starts = matches!(
         post.kind,
         PostKind::Question
@@ -1350,7 +1351,7 @@ pub fn activations(post: &Post, routing: &super::ParkRouting) -> Vec<Activation>
     }
     let mut names: Vec<&String> = Vec::new();
     for name in std::iter::once(&post.addressee).chain(&post.tags) {
-        if *name != post.sender && routing.activating.contains(name) && !names.contains(&name) {
+        if *name != post.sender && routing.starting.contains(name) && !names.contains(&name) {
             names.push(name);
         }
     }
@@ -1359,8 +1360,8 @@ pub fn activations(post: &Post, routing: &super::ParkRouting) -> Vec<Activation>
         .map(|name| {
             let unbudgeted = routing.unbudgeted.contains(name);
             match unbudgeted && post.sender != OWNER {
-                true => Activation::Unbudgeted(name.clone()),
-                false => Activation::Starts(name.clone()),
+                true => PostActivation::Unbudgeted(name.clone()),
+                false => PostActivation::Starts(name.clone()),
             }
         })
         .collect()
@@ -1669,8 +1670,8 @@ impl Store {
         // The suppression is decided now, under today's routing, and kept:
         // a later change of budget does not rewrite what happened to it.
         let post = Post { id, ..post };
-        for withheld in activations(&post, &self.routing) {
-            if let Activation::Unbudgeted(role) = withheld {
+        for withheld in post_activations(&post, &self.routing) {
+            if let PostActivation::Unbudgeted(role) = withheld {
                 self.conn.execute(
                     "INSERT OR IGNORE INTO unstarted_posts (post, role) VALUES (?1, ?2)",
                     params![id, role],
@@ -1749,15 +1750,15 @@ impl Store {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
-    /// The activations `post` starts: [`activations`] under this store's
+    /// The activations `post` starts: [`post_activations`] under this store's
     /// routing.
-    pub fn activations(&self, post: &Post) -> Vec<Activation> {
-        activations(post, &self.routing)
+    pub fn post_activations(&self, post: &Post) -> Vec<PostActivation> {
+        post_activations(post, &self.routing)
     }
 
     /// For each role with `activations` on and no `max_tokens_per_day`, the
     /// posts to it that started nothing for want of a budget when they were
-    /// written ([`Activation::Unbudgeted`], kept in `unstarted_posts`) and
+    /// written ([`PostActivation::Unbudgeted`], kept in `unstarted_posts`) and
     /// that it has not written after in the same topic: `trouble[]` on
     /// `GET /api/system`. A role with none is left out.
     pub fn unstarted(&self) -> Result<Vec<Unstarted>, StoreError> {
@@ -3678,7 +3679,7 @@ mod quiet_tests {
     /// no daily budget.
     fn routing() -> ParkRouting {
         ParkRouting {
-            activating: names(&["surveyor", "flywheel", "switchyard"]),
+            starting: names(&["surveyor", "flywheel", "switchyard"]),
             unbudgeted: names(&["flywheel"]),
             budgeted: names(&["surveyor", "switchyard"]),
             ..Default::default()
@@ -3707,7 +3708,7 @@ mod quiet_tests {
             store.members(two).unwrap(),
             names(&["surveyor", "switchyard"])
         );
-        assert!(store.activations(&line).is_empty());
+        assert!(store.post_activations(&line).is_empty());
         // `--to all` is the derived addressee, so it is accepted; another is not.
         let to_all = NewPost {
             addressee: Some("all".into()),
@@ -3741,7 +3742,7 @@ mod quiet_tests {
         let line = quiet(&store, &reply("surveyor", three)).unwrap();
         assert_eq!(line.addressee, "all");
         assert_eq!(store.topic(three).unwrap().owes, before);
-        assert!(store.activations(&line).is_empty());
+        assert!(store.post_activations(&line).is_empty());
     }
 
     #[test]
@@ -3841,8 +3842,8 @@ mod quiet_tests {
             .new_post(&question("surveyor", "flywheel", Some(root)))
             .unwrap();
         assert_eq!(
-            store.activations(&asked),
-            [Activation::Unbudgeted("flywheel".into())]
+            store.post_activations(&asked),
+            [PostActivation::Unbudgeted("flywheel".into())]
         );
         assert!(
             store
@@ -3855,8 +3856,8 @@ mod quiet_tests {
             .new_post(&question("switchyard", "flywheel", Some(root)))
             .unwrap();
         assert_eq!(
-            store.activations(&again),
-            [Activation::Unbudgeted("flywheel".into())]
+            store.post_activations(&again),
+            [PostActivation::Unbudgeted("flywheel".into())]
         );
         assert_eq!(store.unstarted().unwrap()[0].count, 2);
     }
@@ -3900,8 +3901,8 @@ mod quiet_tests {
         let store = store.with_routing(routing());
         let roles = store.new_post(&note("surveyor", "flywheel")).unwrap();
         assert_eq!(
-            store.activations(&roles),
-            [Activation::Unbudgeted("flywheel".into())]
+            store.post_activations(&roles),
+            [PostActivation::Unbudgeted("flywheel".into())]
         );
         let owners = NewPost {
             body: "the same".into(),
@@ -3909,18 +3910,18 @@ mod quiet_tests {
         };
         let owners = store.new_post(&owners).unwrap();
         assert_eq!(
-            store.activations(&owners),
-            [Activation::Starts("flywheel".into())]
+            store.post_activations(&owners),
+            [PostActivation::Starts("flywheel".into())]
         );
         // A role with a budget starts; a long session (no table) is never
         // started by yardd; a post to oneself starts nothing.
         let budgeted = store.new_post(&note("surveyor", "switchyard")).unwrap();
         assert_eq!(
-            store.activations(&budgeted),
-            [Activation::Starts("switchyard".into())]
+            store.post_activations(&budgeted),
+            [PostActivation::Starts("switchyard".into())]
         );
         let long = store.new_post(&note("surveyor", "design")).unwrap();
-        assert!(store.activations(&long).is_empty());
+        assert!(store.post_activations(&long).is_empty());
         // The owner's tag starts each tagged role once; a copy starts none.
         let tagged = store
             .new_post_tagged(
@@ -3930,10 +3931,10 @@ mod quiet_tests {
             )
             .unwrap();
         assert_eq!(
-            store.activations(&tagged),
+            store.post_activations(&tagged),
             [
-                Activation::Starts("flywheel".into()),
-                Activation::Starts("switchyard".into())
+                PostActivation::Starts("flywheel".into()),
+                PostActivation::Starts("switchyard".into())
             ]
         );
     }
@@ -4007,7 +4008,7 @@ mod quiet_tests {
         // flywheel's activations go off: no budget was given, so nothing is
         // forgotten, and it is left out while it does not activate.
         let off = ParkRouting {
-            activating: names(&["surveyor", "switchyard"]),
+            starting: names(&["surveyor", "switchyard"]),
             unbudgeted: Vec::new(),
             ..routing()
         };
@@ -4027,7 +4028,7 @@ mod quiet_tests {
         // flywheel's activations go off and it gets a budget in the same
         // config: the history is forgotten though it does not activate.
         let off_with_budget = ParkRouting {
-            activating: names(&["surveyor", "switchyard"]),
+            starting: names(&["surveyor", "switchyard"]),
             unbudgeted: Vec::new(),
             budgeted: names(&["surveyor", "flywheel", "switchyard"]),
             ..routing()

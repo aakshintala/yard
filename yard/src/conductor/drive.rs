@@ -1239,6 +1239,7 @@ impl Conductor<'_> {
                 repair: None,
                 conflict: None,
                 merge_review: None,
+                activation: None,
                 docs: String::new(),
             };
             self.job(step, run, &spec, on)
@@ -1461,6 +1462,7 @@ impl Conductor<'_> {
                     repair: None,
                     conflict: None,
                     merge_review: None,
+                    activation: None,
                     docs: String::new(),
                 };
                 let (job, state, result, _) =
@@ -1772,6 +1774,7 @@ impl Conductor<'_> {
                             repair: None,
                             conflict: None,
                             merge_review: Some(sections.join("\n\n")),
+                            activation: None,
                             docs: String::new(),
                         };
                         self.job(step, run, &spec, Some(&commit))?
@@ -2496,6 +2499,7 @@ impl Conductor<'_> {
             }),
             conflict: None,
             merge_review: None,
+            activation: None,
             docs: String::new(),
         };
         let (job, log, spent) = match recovered {
@@ -2620,6 +2624,7 @@ impl Conductor<'_> {
                         files: pending.files.clone(),
                     }),
                     merge_review: None,
+                    activation: None,
                     docs: String::new(),
                 };
                 let (job, state, result) = loop {

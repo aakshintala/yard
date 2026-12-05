@@ -23,10 +23,11 @@ use super::owner::owner_command;
 use super::tokens::token_command;
 use super::{Lanes, Shared, holder};
 use crate::cli::{
-    CliError, Command, CommitmentCommand, DecisionCommand, HostCommand, ImportCommand, JobCommand,
-    LaneCommand, LessonCommand, Output, Pace, ParkCommand, RestartCommand, SessionCommand,
-    TicketCommand, TopicCommand, WorkCommand, adopted, execute_store_guarded, named, outcome,
-    record_lane_stop, set_by, stop_jobs, stop_why, wait_output,
+    ActivationCommand, CliError, Command, CommitmentCommand, DecisionCommand, HostCommand,
+    ImportCommand, JobCommand, LaneCommand, LessonCommand, Output, Pace, ParkCommand,
+    RestartCommand, SessionCommand, TicketCommand, TopicCommand, WorkCommand, adopted,
+    execute_store_guarded, named, outcome, record_lane_stop, set_by, stop_jobs, stop_why,
+    wait_output,
 };
 use crate::conductor::ParkReason;
 use crate::config::{Config, Enforce};
@@ -1091,7 +1092,13 @@ fn claimed_name(command: &Command) -> Option<&str> {
             command: WorkCommand::Open { by, .. },
         }
         | Command::Topic {
-            command: TopicCommand::Place { by, .. },
+            command:
+                TopicCommand::Place { by, .. }
+                | TopicCommand::Attach { by, .. }
+                | TopicCommand::Detach { by, .. },
+        }
+        | Command::Activation {
+            command: ActivationCommand::Start { by, .. },
         } => by.as_deref(),
         Command::Ticket {
             command: TicketCommand::New(new),
