@@ -614,6 +614,22 @@ pub enum Command {
         /// What git asks: `get`, `store` or `erase`.
         action: String,
     },
+    /// The pipelines a ticket's steps follow (`docs/design/pipeline.md`).
+    Pipeline {
+        #[command(subcommand)]
+        command: PipelineCommand,
+    },
+}
+
+#[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PipelineCommand {
+    /// Print a pipeline as a table of node, type and edges. Only the
+    /// built-in `default`, today's order, exists yet.
+    Show {
+        /// The pipeline. Default: `default`.
+        name: Option<String>,
+    },
 }
 
 #[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
@@ -1470,6 +1486,10 @@ pub fn run(cli: &Cli) -> Result<Output, CliError> {
         let config = cli.config.as_deref().map(Config::load).transpose()?;
         return credential_helper(action, config.as_ref(), &env_token, &mut std::io::stdin());
     }
+    // Built into this binary: no store or yardd is needed to print it.
+    if let Command::Pipeline { command } = &cli.command {
+        return pipeline_command(command);
+    }
     if cli.direct {
         let yard = std::env::current_exe().map_err(CliError::Exe)?;
         return run_live(cli, &yard);
@@ -1512,6 +1532,59 @@ fn config_path(cli: &Cli) -> Result<&Path, CliError> {
     cli.config
         .as_deref()
         .ok_or_else(|| CliError::Usage("name the config with --config or YARD_CONFIG".to_string()))
+}
+
+/// `yard pipeline show`: the named pipeline as a table, and as JSON its
+/// nodes with their type, edges, `when` and `limit`.
+fn pipeline_command(command: &PipelineCommand) -> Result<Output, CliError> {
+    use conductor::pipeline::{NodeType, When};
+    let PipelineCommand::Show { name } = command;
+    let pipeline = conductor::Pipeline::default_pipeline();
+    let name = name.as_deref().unwrap_or("default");
+    if name != pipeline.name {
+        return Err(CliError::Usage(format!(
+            "no pipeline {name}: only the built-in {} exists",
+            pipeline.name
+        )));
+    }
+    let nodes: Vec<Value> = pipeline
+        .nodes
+        .iter()
+        .map(|node| {
+            let edges: serde_json::Map<String, Value> = node
+                .edges
+                .iter()
+                .map(|(outcome, to)| (outcome.clone(), json!(to)))
+                .collect();
+            let mut value = json!({
+                "node": node.name,
+                "type": node.kind.name(),
+                "edges": edges,
+            });
+            match node.kind {
+                NodeType::Job(brief) => value["brief"] = json!(brief.name()),
+                NodeType::Review(kind) => value["kind"] = json!(kind),
+                _ => {}
+            }
+            if let Some(When::Diagnoses) = node.when {
+                value["when"] = json!("diagnoses");
+            }
+            if let Some(limit) = node.limit {
+                value["limit"] = json!({
+                    "alert": limit.alert,
+                    "park": limit.park,
+                    "reason": limit.reason,
+                });
+            }
+            value
+        })
+        .collect();
+    let value = json!({
+        "name": pipeline.name,
+        "nodes": nodes,
+        "rounds_node": pipeline.rounds_node,
+    });
+    Output::new(value, pipeline.table().trim_end().to_string())
 }
 
 /// `yard credential`: read git's request from `input` and answer it through
@@ -2020,6 +2093,7 @@ pub fn execute_store_on(
         Command::Credential { .. } => Err(CliError::Usage(
             "credential is git's helper and runs in the client".to_string(),
         )),
+        Command::Pipeline { command } => pipeline_command(command),
         Command::Post {
             from,
             to,
@@ -4083,6 +4157,7 @@ mod tests {
                 &bodies,
                 |review, ids| {
                     Event::Reviewed {
+                        node: None,
                         job,
                         review,
                         commit: commit.clone(),
