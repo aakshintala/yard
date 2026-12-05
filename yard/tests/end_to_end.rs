@@ -10798,6 +10798,34 @@ fn a_repair_blocked_on_main_waits_through_a_pending_main_and_goes_on_only_when_i
     );
 }
 
+/// repos.md section 4: a check that is still running is not red, nor is one
+/// that failed outside `main_checks`. A wait on a red main ends once the
+/// counted failure is gone, though an unrelated check still runs.
+#[test]
+fn a_repair_blocked_on_main_goes_on_when_only_an_outside_check_failed_and_others_still_run() {
+    let world = World::new();
+    let ticket = repair_due_on_red_main(&world);
+    world
+        .jobs
+        .script(JobKind::Fix, JobState::Failed, blocked_on_main());
+    let mut conductor = world.conductor("lane-a");
+    conductor.config.main_checks = vec!["ci".to_string()];
+    let outcome = drive_with(&world, &conductor, ticket);
+    assert!(waits_main_red(&outcome, "ci"), "{outcome:?}");
+
+    // `nightly` failed on main's new head and another check still runs: GitHub
+    // reads it as pending, and no check of `main_checks` failed.
+    world.github.set_main_red("m-new", &["nightly"]);
+    world.github.set_base(BaseCi::Pending);
+    world.git.set_merge_main(MergeMain::Merged(sha("m1")));
+    drive_with(&world, &conductor, ticket);
+    assert!(
+        world
+            .record(ticket)
+            .contains(&"wait_ci.merged_main_before_rerun".to_string())
+    );
+}
+
 #[test]
 fn a_head_failing_what_failed_on_a_main_still_running_other_checks_waits_for_it() {
     let world = World::new();

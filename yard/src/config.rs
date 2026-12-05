@@ -153,8 +153,10 @@ pub struct Role {
     /// Config load fails when the charter is larger.
     #[serde(default = "default_charter_max_bytes")]
     pub charter_max_bytes: usize,
-    #[serde(default)]
-    pub effort: Option<String>,
+    /// Whether the table sets `effort`, a key it no longer has: the effort
+    /// is the picked entry's, on the `model` step. Set, config load fails.
+    #[serde(default, rename = "effort", deserialize_with = "present")]
+    pub effort_set: bool,
     /// Open commitments the role may have at most.
     #[serde(default = "default_commitments_cap")]
     pub commitments_cap: u32,
@@ -226,6 +228,11 @@ pub struct Role {
     pub attach_stale_secs: u64,
 }
 
+/// Any value: the key is there.
+fn present<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<bool, D::Error> {
+    serde::de::IgnoredAny::deserialize(deserializer).map(|_| true)
+}
+
 fn default_activations() -> bool {
     true
 }
@@ -247,7 +254,7 @@ impl Default for Role {
         Role {
             charter: None,
             charter_max_bytes: default_charter_max_bytes(),
-            effort: None,
+            effort_set: false,
             commitments_cap: default_commitments_cap(),
             lessons_always_max_bytes: default_part_max_bytes(),
             lessons_matched_max_bytes: default_part_max_bytes(),
@@ -359,6 +366,13 @@ impl Role {
 
     /// Why the role's budgets or charter do not hold, if they do not.
     fn check(&self, name: &str) -> Result<(), String> {
+        if self.effort_set {
+            return Err(format!(
+                "[roles.{name}] effort is no longer a role key: put it on the entries of \
+                 the role's model step, [roles.{name}] model = {{ model = ..., effort = ..., \
+                 family = ... }} (docs/design/models.md, section 1)"
+            ));
+        }
         let variable = [
             ("lessons_always_max_bytes", self.lessons_always_max_bytes),
             ("commitments_max_bytes", self.commitments_max_bytes),
@@ -2633,6 +2647,15 @@ mod tests {
         // A tier table missing a tier fails, as it does under `[models]`.
         let missing = tiers.replacen("deep = ", "other = ", 1);
         assert!(Config::parse(&missing, Path::new("")).is_err());
+        // A role `effort` key fails, naming the model step to put it on.
+        let effort = one.clone() + "effort = \"high\"\n";
+        let error = Config::parse(&effort, Path::new(""))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("[roles.flywheel] effort") && error.contains("model step"),
+            "{error}"
+        );
         // No `model`: none.
         let none = full + "\n[roles.flywheel]\ncommitments_cap = 5\n";
         assert!(
