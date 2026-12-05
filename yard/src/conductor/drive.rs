@@ -1165,6 +1165,31 @@ impl Conductor<'_> {
         self.append_merge_resolved(ticket, event, resolved, None)
     }
 
+    /// Merge main into the worktree before a check runs again: a clean
+    /// merge is recorded as [`Event::MainMergedBeforeRerun`], and a conflict
+    /// goes to the merge repair, the merge left in progress for its job.
+    /// `false` when the branch already holds main's head.
+    fn merge_main_before_rerun(
+        &self,
+        ticket: TicketId,
+        worktree: &Worktree,
+    ) -> Result<bool, ConductorError> {
+        match self.git.merge_main(worktree)? {
+            MergeMain::Merged(commit) => {
+                let event = Event::MainMergedBeforeRerun {
+                    commit: commit.clone(),
+                };
+                self.append_merge(ticket, worktree, event, &commit)?;
+                Ok(true)
+            }
+            MergeMain::Conflict { main, paths } => {
+                self.start_merge_repair(ticket, main, paths)?;
+                Ok(true)
+            }
+            MergeMain::UpToDate => Ok(false),
+        }
+    }
+
     /// Record that merging `main` conflicted in `files`, with the ticket's
     /// newest job, so the repair adopts only a job started after it.
     fn start_merge_repair(
@@ -1517,22 +1542,13 @@ impl Conductor<'_> {
                         );
                         return Err(Halt::Wait(step, Wait::MainRed(what)));
                     }
-                    match self.git.merge_main(worktree)? {
-                        MergeMain::Merged(merged) => {
-                            let event = Event::MainMergedBeforeRerun {
-                                commit: merged.clone(),
-                            };
-                            self.append_merge(ticket.id, worktree, event, &merged)?;
-                            return Ok(());
-                        }
-                        MergeMain::Conflict { main, paths } => {
-                            self.start_merge_repair(ticket.id, main, paths)?;
-                            return Ok(());
-                        }
-                        MergeMain::UpToDate => {}
+                    if self.merge_main_before_rerun(ticket.id, worktree)? {
+                        return Ok(());
                     }
                 }
-                if self.worktree_moved(ticket.id, worktree, commit)? {
+                // A merge of main a pass made and died before recording is
+                // recorded as such, so it keeps its repair grant.
+                if self.unrecorded_head(ticket.id, worktree, commit)? {
                     return Ok(());
                 }
                 let commit = commit.clone();
@@ -1748,21 +1764,8 @@ impl Conductor<'_> {
                         return Err(Halt::Wait(step, Wait::MainRed(red.what())));
                     }
                 }
-                match self.git.merge_main(worktree)? {
-                    MergeMain::Merged(commit) => {
-                        let event = Event::MainMergedBeforeRerun {
-                            commit: commit.clone(),
-                        };
-                        self.append_merge(ticket.id, worktree, event, &commit)?;
-                        return Ok(());
-                    }
-                    // A conflict goes to the merge repair, as at the CI wait:
-                    // the merge stays in progress for its job.
-                    MergeMain::Conflict { main, paths } => {
-                        self.start_merge_repair(ticket.id, main, paths)?;
-                        return Ok(());
-                    }
-                    MergeMain::UpToDate => {}
+                if self.merge_main_before_rerun(ticket.id, worktree)? {
+                    return Ok(());
                 }
                 // Main is in the branch: a check no rerun can help parks now.
                 if let Some(PrRead::Ready(snapshot)) = pr
@@ -2453,7 +2456,8 @@ impl Conductor<'_> {
     }
 
     /// Whether the worktree's head is a commit other than `head`, the one the
-    /// record gives, made while CI was failing or waiting. A merge of main
+    /// record gives, made while CI was failing or waiting, or before the
+    /// local check. A merge of main
     /// onto `head` is the merge a pass made and died before recording: it is
     /// recorded as
     /// [`Event::MainMergedBeforeRerun`]. Any other commit, a merge of another
@@ -2611,11 +2615,13 @@ impl Conductor<'_> {
         }))
     }
 
-    /// The local check on `commit` failed. When the lane can repair it (a
-    /// failed test the base does not share, or no test named), the head was
-    /// made by a build or fix job, and that round has not used its repair,
-    /// record `check.failed`: the next position sends the job back. Otherwise
-    /// as [`Conductor::host_failure`].
+    /// The local check on `commit` failed. A branch that lacks main's head
+    /// is stale: whatever failed, main is merged in and the check runs again
+    /// before any repair or base verdict (D-241-1). When the lane can repair
+    /// it (a failed test the base does not share, or no test named), the head
+    /// was made by a build or fix job, and that round has not used its
+    /// repair, record `check.failed`: the next position sends the job back.
+    /// Otherwise as [`Conductor::host_failure`].
     fn check_failed(
         &self,
         ticket: &Ticket,
@@ -2624,9 +2630,28 @@ impl Conductor<'_> {
         commit: CommitSha,
         result: JobResult,
     ) -> Result<(), Halt> {
-        // A merge a fix job finished that fails the check is the repair
-        // failing, whatever the failed tests do on the base: it gets no second
-        // repair and no host ticket.
+        let worktree = need(&facts.worktree, "a worktree")?;
+        if self.merge_main_before_rerun(ticket.id, worktree)? {
+            return Ok(());
+        }
+        // A merge of main (clean or repaired) that fails the check sends the
+        // lane's last build or fix back once, whatever the failed tests do on the
+        // base: the merge's own grant (D-241-1). With that spent it is the
+        // repair failing: no second repair and no host ticket.
+        if facts.merge_grant && facts.head_job.is_some() && !facts.repaired {
+            let tests = match &result.output {
+                JobOutput::Check { failed, .. } => failed.clone(),
+                _ => Vec::new(),
+            };
+            let log = result.log;
+            let event = Event::CheckFailed {
+                job,
+                commit,
+                tests,
+                log,
+            };
+            return Ok(self.append(ticket.id, &event)?);
+        }
         // A check a ruling asked for (`answering`) is the one failure that
         // goes to the repair, on a repaired merge or a rerun too (D-239-2).
         let ruled = facts.answering.is_some();

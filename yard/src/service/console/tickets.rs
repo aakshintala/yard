@@ -578,7 +578,7 @@ fn step_text(event: &Event) -> Option<String> {
         Event::MergeResolved { full: Some(_), .. } => {
             "Merge of main resolved: the code and behaviour reviews run again".to_string()
         }
-        Event::MainMergedBeforeRerun { .. } => "CI failed: merged main before a rerun".to_string(),
+        Event::MainMergedBeforeRerun { .. } => "Merged main before a rerun".to_string(),
         Event::FlakeSeen { test, .. } => format!("Flaky test: {test}"),
         Event::FlakeFiled { test, ticket } => format!("Filed {ticket} for flaky {test}"),
         Event::HostFiled { test, ticket } => format!("Filed {ticket} for host failure {test}"),

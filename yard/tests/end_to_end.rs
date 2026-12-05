@@ -4988,6 +4988,8 @@ fn a_check_failed_on_the_branch_alone_or_by_a_compile_error_sends_the_build_back
             from_failure(&record, 4),
             ["check.failed", "check.repaired", "check.done", "push.done"]
         );
+        // The branch holds main's head: no merge of main.
+        assert!(!record.contains(&"wait_ci.merged_main_before_rerun".to_string()));
         let builds = jobs_of(&world, JobKind::Build);
         assert_eq!(builds.len(), 2);
         assert_eq!(builds[0].repair, None);
@@ -5000,6 +5002,205 @@ fn a_check_failed_on_the_branch_alone_or_by_a_compile_error_sends_the_build_back
         assert_eq!(checked(&world, ticket), ["c2"]);
         assert_eq!(world.git.pushed(), [sha("c2")]);
     }
+}
+
+/// Main moves on once the claim, which merges main itself, is done: from
+/// then on merging main gives `merge`.
+fn main_moves_after_the_claim(world: &World, merge: MergeMain) {
+    world.git.set_merge_main_after(1, merge);
+}
+
+/// A branch behind main fails a test main has fixed: main is merged in and
+/// the check runs again, once, before the failure is the branch's
+/// (D-241-1).
+#[test]
+fn repro_stale_branch_check_failure_merges_main_first() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    main_moves_after_the_claim(&world, MergeMain::Merged(sha("m1")));
+    let output = local_failure(&["widgets::holds_three"], &[]);
+    world.jobs.script(JobKind::Check, JobState::Failed, output);
+
+    assert_eq!(world.run(ticket), done());
+
+    let record = world.record(ticket);
+    assert!(!record.contains(&"check.failed".to_string()), "{record:?}");
+    assert_eq!(
+        from_ci_merge(&record, 3),
+        [
+            "wait_ci.merged_main_before_rerun",
+            "check.done",
+            "push.done"
+        ]
+    );
+    assert_eq!(checked(&world, ticket), ["m1"]);
+    assert_eq!(jobs_of(&world, JobKind::Build).len(), 1);
+    assert_eq!(world.git.pushed(), [sha("m1")]);
+}
+
+/// Whatever failed, a compile error or format included, a stale branch
+/// merges main first; a conflict goes to the merge repair, and the check
+/// runs once more on the repaired merge.
+#[test]
+fn a_stale_branch_whose_merge_of_main_conflicts_is_repaired_and_checked_again() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let conflict = MergeMain::Conflict {
+        main: sha("main1"),
+        paths: vec!["src/widget.rs".to_string()],
+    };
+    main_moves_after_the_claim(&world, conflict);
+    world
+        .jobs
+        .script(JobKind::Check, JobState::Failed, local_failure(&[], &[]));
+
+    assert_eq!(world.run(ticket), done());
+
+    let record = world.record(ticket);
+    assert!(!record.contains(&"check.failed".to_string()), "{record:?}");
+    assert_eq!(
+        from_repair(&world, ticket)[..4],
+        [
+            "merge.repair_started",
+            "merge.repaired",
+            "merge.resolved",
+            "check.done"
+        ]
+    );
+    assert_eq!(times(&world, ticket, "merge.repair_started"), 1);
+    assert_eq!(jobs_of(&world, JobKind::Build).len(), 1);
+    assert_eq!(jobs_of(&world, JobKind::Fix).len(), 1);
+}
+
+/// A check that fails again on the merged tree is the branch's own: the
+/// build is sent back once, as for any failed check, and main is not merged
+/// a second time.
+#[test]
+fn a_check_that_fails_after_main_is_merged_in_goes_to_the_check_repair() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    main_moves_after_the_claim(&world, MergeMain::Merged(sha("m1")));
+    for _ in 0..2 {
+        let output = local_failure(&["widgets::holds_three"], &[]);
+        world.jobs.script(JobKind::Check, JobState::Failed, output);
+    }
+
+    assert_eq!(world.run(ticket), done());
+
+    let record = world.record(ticket);
+    assert_eq!(
+        from_ci_merge(&record, 5),
+        [
+            "wait_ci.merged_main_before_rerun",
+            "check.failed",
+            "check.repaired",
+            "check.done",
+            "push.done"
+        ]
+    );
+    assert_eq!(times(&world, ticket, "wait_ci.merged_main_before_rerun"), 1);
+    let builds = jobs_of(&world, JobKind::Build);
+    assert_eq!(builds.len(), 2);
+    assert_eq!(
+        builds[1].repair.as_ref().unwrap().tests,
+        ["widgets::holds_three"]
+    );
+}
+
+/// The merge's grant holds whatever the base shows: a failure on the merged
+/// tree that main shows too still sends the build back, once.
+#[test]
+fn a_clean_merge_of_main_whose_check_fails_a_test_main_fails_too_sends_the_build_back() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    main_moves_after_the_claim(&world, MergeMain::Merged(sha("m1")));
+    for _ in 0..2 {
+        let output = local_failure(&["widgets::holds_three"], &["widgets::holds_three"]);
+        world.jobs.script(JobKind::Check, JobState::Failed, output);
+    }
+
+    assert_eq!(world.run(ticket), done());
+
+    let record = world.record(ticket);
+    assert_eq!(
+        from_ci_merge(&record, 4),
+        [
+            "wait_ci.merged_main_before_rerun",
+            "check.failed",
+            "check.repaired",
+            "check.done"
+        ]
+    );
+    assert_eq!(jobs_of(&world, JobKind::Build).len(), 2);
+    let tickets = world.store.list_tickets().unwrap();
+    assert!(!tickets.iter().any(|t| t.title.starts_with("Host fails")));
+}
+
+/// A pass that merged main before the local check and died before recording
+/// it leaves the merge in the worktree: it is recorded as a merge of main,
+/// not as moved by hand, so its failed check still has the merge's repair.
+#[test]
+fn a_merge_of_main_the_pass_died_before_recording_keeps_its_repair_at_the_local_check() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    for event in [
+        Event::Claimed {
+            holder: "lane-a".to_string(),
+            worktree: world.worktree(ticket),
+        },
+        Event::QuestionsAsked {
+            job: JobId(1),
+            questions: Vec::new(),
+            description: Default::default(),
+            warning: None,
+        },
+        Event::Built {
+            job: JobId(2),
+            commit: sha("A"),
+        },
+    ] {
+        append(&world, ticket, &event);
+    }
+    world.git.set_head(sha("A"));
+    world.git.merge_main_by_hand(sha("m1"));
+    let output = local_failure(&["widgets::holds_three"], &[]);
+    world.jobs.script(JobKind::Check, JobState::Failed, output);
+
+    assert_eq!(world.run(ticket), done());
+
+    let record = world.record(ticket);
+    assert!(
+        !record.contains(&"worktree.moved".to_string()),
+        "{record:?}"
+    );
+    assert_eq!(
+        from_ci_merge(&record, 4),
+        [
+            "wait_ci.merged_main_before_rerun",
+            "check.failed",
+            "check.repaired",
+            "check.done"
+        ]
+    );
+    assert_eq!(jobs_of(&world, JobKind::Build).len(), 1);
+}
+
+/// A branch that holds main's head fails a test main fails too: a base
+/// failure, as before, with no merge of main.
+#[test]
+fn a_check_that_fails_on_main_too_on_a_branch_holding_main_is_a_base_failure() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let output = local_failure(&["widgets::tmpdir"], &["widgets::tmpdir"]);
+    world.jobs.script(JobKind::Check, JobState::Failed, output);
+
+    assert_eq!(world.run(ticket), done());
+
+    let record = world.record(ticket);
+    assert!(!record.contains(&"check.failed".to_string()), "{record:?}");
+    assert!(!record.contains(&"wait_ci.merged_main_before_rerun".to_string()));
+    let tickets = world.store.list_tickets().unwrap();
+    assert!(tickets.iter().any(|t| t.title.starts_with("Host fails")));
 }
 
 #[test]
@@ -6624,13 +6825,18 @@ fn a_repair_that_commits_no_merge_parks_with_the_worktree_as_it_was() {
     assert_eq!(world.git.pushed(), [sha("c1")]);
 }
 
+/// A repaired merge that fails the local check sends the lane's last build
+/// back once, its own grant; a failure after that parks as the merge's
+/// (D-241-1).
 #[test]
-fn a_repaired_merge_that_fails_the_local_check_parks_as_a_merge_conflict() {
+fn a_repaired_merge_that_fails_the_local_check_twice_parks_as_a_merge_conflict() {
     let world = World::new();
     let ticket = conflicting_at_ci_wait(&world);
     conflict_in_widget(&world);
-    let output = local_failure(&["widgets::holds_three"], &[]);
-    world.jobs.script(JobKind::Check, JobState::Failed, output);
+    for _ in 0..2 {
+        let output = local_failure(&["widgets::holds_three"], &[]);
+        world.jobs.script(JobKind::Check, JobState::Failed, output);
+    }
 
     let Outcome::Park(report) = world.run(ticket).outcome else {
         panic!("expected a park");
@@ -6650,11 +6856,14 @@ fn a_repaired_merge_that_fails_the_local_check_parks_as_a_merge_conflict() {
             "merge.repair_started",
             "merge.repaired",
             "merge.resolved",
+            "check.failed",
+            "check.repaired",
             "parked"
         ]
     );
-    // No repair of the check: the fix job is the merge's one.
+    // The fix job is the merge's; the build answers for the merged tree.
     assert_eq!(jobs_of(&world, JobKind::Fix).len(), 1);
+    assert_eq!(jobs_of(&world, JobKind::Build).len(), 2);
     assert_eq!(world.git.pushed(), [sha("c1")]);
 }
 
@@ -6666,8 +6875,11 @@ fn a_ruling_on_a_repaired_merge_that_fails_the_check_repairs_a_merge_of_current_
     let world = World::new();
     let ticket = conflicting_at_ci_wait(&world);
     conflict_in_widget(&world);
-    let output = local_failure(&["widgets::holds_three"], &[]);
-    world.jobs.script(JobKind::Check, JobState::Failed, output);
+    // The merge's own grant sends the build back once; the second failure parks.
+    for _ in 0..2 {
+        let output = local_failure(&["widgets::holds_three"], &[]);
+        world.jobs.script(JobKind::Check, JobState::Failed, output);
+    }
     let Outcome::Park(report) = world.run(ticket).outcome else {
         panic!("expected a park");
     };
@@ -6739,8 +6951,11 @@ fn a_ruling_on_a_repaired_merge_with_main_already_merged_starts_the_check_repair
     let world = World::new();
     let ticket = conflicting_at_ci_wait(&world);
     conflict_in_widget(&world);
-    let output = local_failure(&["widgets::holds_three"], &[]);
-    world.jobs.script(JobKind::Check, JobState::Failed, output);
+    // The merge's own grant sends the build back once; the second failure parks.
+    for _ in 0..2 {
+        let output = local_failure(&["widgets::holds_three"], &[]);
+        world.jobs.script(JobKind::Check, JobState::Failed, output);
+    }
     let Outcome::Park(_) = world.run(ticket).outcome else {
         panic!("expected a park");
     };
@@ -6753,9 +6968,16 @@ fn a_ruling_on_a_repaired_merge_with_main_already_merged_starts_the_check_repair
     let record = world.record(ticket);
     let unparked = record.iter().position(|name| name == "unparked").unwrap();
     assert_eq!(record[unparked + 1], "check.repaired", "{record:?}");
-    let fixes = jobs_of(&world, JobKind::Fix);
-    assert_eq!(fixes.len(), 2, "the merge repair, then the check repair");
-    let repair = &fixes[1];
+    // The merge's fix job is the only fix; the grant and the repair go to the
+    // build that answers for the merged tree.
+    assert_eq!(jobs_of(&world, JobKind::Fix).len(), 1);
+    let builds = jobs_of(&world, JobKind::Build);
+    assert_eq!(
+        builds.len(),
+        3,
+        "the build, the grant, then the check repair"
+    );
+    let repair = &builds[2];
     assert!(repair.repair.is_some(), "the job repairs the failed check");
     assert!(
         repair.brief.contains("merge current main"),
@@ -6770,9 +6992,10 @@ fn a_ruling_on_a_repaired_merge_with_main_already_merged_starts_the_check_repair
         repair.brief
     );
     assert!(repair.brief.contains(&name), "{}", repair.brief);
-    // The repair came before any further check: the two earlier checks, and
-    // the one that follows the repair.
-    assert_eq!(jobs_of(&world, JobKind::Check).len(), 3);
+    // The repair came before any further check: the three earlier checks (the
+    // two failures and the one on the grant's rebuilt head), and the one that
+    // follows the repair.
+    assert_eq!(jobs_of(&world, JobKind::Check).len(), 4);
 }
 
 /// A `merge_conflict` park on a head no check has run on: the park of a merge
@@ -6912,8 +7135,11 @@ fn a_plain_unpark_of_a_repaired_merge_that_fails_the_check_reruns_the_check() {
     let world = World::new();
     let ticket = conflicting_at_ci_wait(&world);
     conflict_in_widget(&world);
-    let output = local_failure(&["widgets::holds_three"], &[]);
-    world.jobs.script(JobKind::Check, JobState::Failed, output);
+    // The merge's own grant sends the build back once; the second failure parks.
+    for _ in 0..2 {
+        let output = local_failure(&["widgets::holds_three"], &[]);
+        world.jobs.script(JobKind::Check, JobState::Failed, output);
+    }
     let Outcome::Park(_) = world.run(ticket).outcome else {
         panic!("expected a park");
     };
@@ -6934,8 +7160,10 @@ fn a_repaired_merge_whose_failed_tests_the_base_shares_parks_whatever_base_ci_sh
         world.github.set_base(base);
         let ticket = conflicting_at_ci_wait(&world);
         conflict_in_widget(&world);
-        let output = local_failure(&["widgets::holds_three"], &["widgets::holds_three"]);
-        world.jobs.script(JobKind::Check, JobState::Failed, output);
+        for _ in 0..2 {
+            let output = local_failure(&["widgets::holds_three"], &["widgets::holds_three"]);
+            world.jobs.script(JobKind::Check, JobState::Failed, output);
+        }
 
         let Outcome::Park(report) = world.run(ticket).outcome else {
             panic!("expected a park");
@@ -6955,6 +7183,8 @@ fn a_repaired_merge_whose_failed_tests_the_base_shares_parks_whatever_base_ci_sh
                 "merge.repair_started",
                 "merge.repaired",
                 "merge.resolved",
+                "check.failed",
+                "check.repaired",
                 "parked"
             ]
         );
@@ -9888,8 +10118,11 @@ fn a_repair_that_fails_in_each_way_parks_naming_it_and_the_next_conflict_is_repa
             |world| world.git.set_repair(FakeRepair::Markers),
         ),
         ("the repaired merge fails the local check", |world| {
-            let output = local_failure(&["widgets::holds_three"], &[]);
-            world.jobs.script(JobKind::Check, JobState::Failed, output);
+            // The first failure spends the merge's grant to the build.
+            for _ in 0..2 {
+                let output = local_failure(&["widgets::holds_three"], &[]);
+                world.jobs.script(JobKind::Check, JobState::Failed, output);
+            }
         }),
     ];
     for (way, setup) in ways {
@@ -9915,8 +10148,9 @@ fn a_repair_that_fails_in_each_way_parks_naming_it_and_the_next_conflict_is_repa
         world.git.set_repair(FakeRepair::Merged);
         unpark(&world, ticket);
         conflict_against(&world, 2);
+        let repaired = times(&world, ticket, "merge.repaired");
         for _ in 0..3 {
-            if times(&world, ticket, "merge.repaired") == 2 {
+            if times(&world, ticket, "merge.repaired") == repaired + 1 {
                 break;
             }
             // GitHub shows the last head pushed, conflicting.

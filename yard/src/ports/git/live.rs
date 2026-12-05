@@ -392,6 +392,14 @@ impl LiveGit {
         Ok(())
     }
 
+    /// Whether the lane at `lane` lacks the head of `base` as last fetched: the
+    /// branch is behind it, so a failed check may be main's fix not yet merged
+    /// in. Nothing is fetched, as for [`LiveGit::add_base_worktree`].
+    pub fn lacks_base(&self, lane: &Path, base: &str) -> Result<bool, PortError> {
+        let rev = format!("refs/remotes/{REMOTE}/{base}");
+        self.contains(lane, &rev, "HEAD").map(|held| !held)
+    }
+
     /// Remove the worktree at `checkout`, made by [`LiveGit::add_base_worktree`]
     /// from the lane at `lane`, and prune the clone's list of worktrees. A
     /// `checkout` already gone is no error. Holds the clone's lock.
