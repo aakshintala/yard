@@ -295,13 +295,15 @@ Fixture: `fixtures/system.json`.
 | `recorded_answers[].topic` | integer or null | The topic it answers, as its root post | decisions.topic |
 | `recorded_answers[].retracted` | bool | The owner retracted it | decisions.retracted_at |
 | `recorded_answers[].holds` | bool | It holds on its subject: no later owner answer is there, console or in session, by when the owner said it, and it is not retracted. The same rule `yard read --decisions` marks `holds` or `replaced` by (identities.md section 4a) | decisions, posts |
-| `trouble[].role` | string | A role with `activations` on and no `max_tokens_per_day` that has posts to it which started nothing (ticket 21). A role with none is left out | configuration, posts |
-| `trouble[].count` | integer | Posts to it from anyone but the owner that started no activation and still count: a post stops counting once the role writes any later post in that post's topic | posts |
-| `trouble[].since` | ms | When the first of them was written | posts.at |
+| `trouble[].kind` | `unstarted`, `untriaged` | `unstarted`: a role's posts started nothing (ticket 21). `untriaged`: a thread the owner started with no `to` is still unplaced and no role is tagged in it an hour after it opened (ticket 16) | configuration, posts, triage_notes |
+| `trouble[].role` | string | `unstarted`: a role with `activations` on and no `max_tokens_per_day` that has posts to it which started nothing; a role with none is left out. `untriaged`: the triage role | configuration, posts |
+| `trouble[].count` | integer | `unstarted`: posts to it from anyone but the owner that started no activation and still count: a post stops counting once the role writes any later post in that post's topic. `untriaged`: 1 | posts |
+| `trouble[].since` | ms | `unstarted`: when the first of them was written. `untriaged`: when the thread opened | posts.at |
+| `trouble[].topic` | integer or null | `untriaged`: the thread, as its root post. `unstarted`: `null` | posts |
 
 Until quota is stored, `quota` is `[]` and the app shows "Not known". System lists each open condition with its age, its role and how many tickets wait on it, and says "None" when there is none.
 
-System states each `trouble` entry at the top as "<Role> has no daily budget: <count> posts to it since <time> started nothing." An entry leaves the list when its count reaches zero or the role gets a `max_tokens_per_day`; `system.state` does not change for it.
+System states each `unstarted` entry at the top as "<Role> has no daily budget: <count> posts to it since <time> started nothing." It leaves the list when its count reaches zero or the role gets a `max_tokens_per_day`. System states each `untriaged` entry at the top as "<Role> has not placed a thread you started at <time> or brought anyone in.", linking to the thread. It leaves the list once the thread is placed (its `work` is set or a placement `event` exists, so `--general` counts), a role is tagged in it, or it closes (a reply from the triage role alone does not clear it, and a duplicate, which is not placed, stays until the owner closes it); it opens no thread and does not repeat (D-125-1). `system.state` does not change for either.
 
 System shows each passkey with its kind in words: "Built into this kind of device", "Separate key or another device" or "Not recorded". Whenever one is live it offers "Add another passkey", which opens `/enrol`. Enrolling stays an act on the host: no endpoint issues an enrolment code to a session, at any tier, so a stolen session cookie cannot become a passkey (D-104-1).
 
@@ -645,7 +647,7 @@ A design document's ticket list is one piece of work, opened by the role that fi
 
 | The owner does | What happens |
 |---|---|
-| Starts a thread with no role named | A `note` from `owner` to the triage role, with the piece of work when the owner picked one. One exception: when the owner picked a piece of work and the first message tags a role, nothing is left to triage, so the note goes to the first role tagged and the triage role is not started. The triage role's activation places it, tags the roles that should answer, and writes one line saying so. It does not answer on their behalf |
+| Starts a thread with no role named | A `note` from `owner` to the triage role, with the piece of work when the owner picked one. One exception: when the owner picked a piece of work and the first message tags a role, nothing is left to triage, so the note goes to the first role tagged and the triage role is not started. The triage role's activation places it, tags the roles that should answer, and writes one line saying so. It does not answer on their behalf. A duplicate of another of the owner's open threads is not placed: the triage role replies in the duplicate itself, `--reply-to` the note, saying which thread it repeats. It writes nothing in the other thread, where it may not be a party, and a reply there would not settle the note's activation |
 | Starts a thread to a role, or writes in Direct | A `note` from `owner` to that role, with no piece of work |
 | Replies | A `reply`. With a post selected, `reply_to` is that post and the screen shows it quoted above the reply |
 | Tags a role | Typing `@` in the composer picks a role from a list; the page sends the picked names as `tags` beside the text (and `cc` for a copy), not as text for `yardd` to parse. The role becomes a member and an activation starts. Before sending, the composer shows which roles the post will start |

@@ -731,7 +731,10 @@ impl Store {
                         self.check_quiet_in(&root, id, &new.sender)?;
                         "all".to_string()
                     }
-                    false => self.addressee_in(&root, &new.sender)?,
+                    false => {
+                        let joining: Vec<String> = tags.iter().chain(cc).cloned().collect();
+                        self.addressee_in(&root, &new.sender, &joining)?
+                    }
                 };
                 check_given(new.addressee.as_deref(), &derived, root.id)?;
                 (derived, Some(root.id))
@@ -879,7 +882,7 @@ impl Store {
             self.check_may_close(&root, &new.sender)?;
         }
         let derived = match new.sender == question.sender {
-            true => self.addressee_in(&root, &new.sender)?,
+            true => self.addressee_in(&root, &new.sender, &[])?,
             false => question.sender.clone(),
         };
         check_given(new.addressee.as_deref(), &derived, root.id)?;
@@ -949,12 +952,22 @@ impl Store {
     }
 
     /// Who a reply by `sender` in the topic of `root` goes to: `all` once
-    /// the topic has more than two members, counting the sender, else the
-    /// other party.
-    fn addressee_in(&self, root: &Post, sender: &str) -> Result<String, StoreError> {
-        let members = self.members(root.id)?;
-        let count = members.len() + usize::from(!members.iter().any(|member| member == sender));
-        match count > 2 {
+    /// the topic has more than two members, counting the sender and the
+    /// names the reply brings in (`joining`: its tags and copies), else the
+    /// other party. So a line that tags a role into a thread of two goes to
+    /// `all`, and only the tagged role owes (console-api.md ticket 16).
+    fn addressee_in(
+        &self,
+        root: &Post,
+        sender: &str,
+        joining: &[String],
+    ) -> Result<String, StoreError> {
+        let mut names = self.members(root.id)?;
+        names.push(sender.to_string());
+        names.extend(joining.iter().cloned());
+        names.sort();
+        names.dedup();
+        match names.len() > 2 {
             true => Ok("all".to_string()),
             false => other_party(root, sender),
         }
@@ -1196,7 +1209,7 @@ impl Store {
         }
         self.check_may_close(&root, by)?;
         let addressee = self
-            .addressee_in(&root, by)
+            .addressee_in(&root, by, &[])
             .unwrap_or_else(|_| root.sender.clone());
         let post = self.insert_post(Post {
             id: 0,
@@ -3022,16 +3035,17 @@ mod thread_tests {
     fn with_three_members_a_reply_goes_to_all_and_a_copy_changes_no_owing() {
         let (store, clock) = store();
         let (root, tagged) = three(&store, &clock);
-        assert_eq!(tagged.addressee, "owner");
+        // The tag brings in a third member, so the line that carries it goes
+        // to `all` and only the tagged role owes (console-api.md ticket 16).
+        assert_eq!(tagged.addressee, "all");
         let topic = store.topic(root).unwrap();
-        assert_eq!(topic.owes.as_deref(), Some("owner,flywheel"));
-        let from_flywheel = store.new_post(&reply("flywheel", root)).unwrap();
-        assert_eq!(from_flywheel.addressee, "all");
-        assert_eq!(store.topic(root).unwrap().owes.as_deref(), Some("owner"));
+        assert_eq!(topic.owes.as_deref(), Some("flywheel"));
         store
             .new_post_tagged(&reply("surveyor", root), &[], &names(&["switchyard"]))
             .unwrap();
-        assert_eq!(store.topic(root).unwrap().owes.as_deref(), Some("owner"));
+        assert_eq!(store.topic(root).unwrap().owes.as_deref(), Some("flywheel"));
+        let from_flywheel = store.new_post(&reply("flywheel", root)).unwrap();
+        assert_eq!(from_flywheel.addressee, "all");
         store.new_post(&reply("owner", root)).unwrap();
         // A reply to `all` in a topic of three or more makes no one owe.
         assert_eq!(store.topic(root).unwrap().owes, None);
@@ -3754,7 +3768,7 @@ mod quiet_tests {
             .new_post_tagged(&reply("surveyor", three), &names(&["switchyard"]), &[])
             .unwrap();
         let before = store.topic(three).unwrap().owes;
-        assert_eq!(before.as_deref(), Some("owner,switchyard"));
+        assert_eq!(before.as_deref(), Some("switchyard"));
         let line = quiet(&store, &reply("surveyor", three)).unwrap();
         assert_eq!(line.addressee, "all");
         assert_eq!(store.topic(three).unwrap().owes, before);

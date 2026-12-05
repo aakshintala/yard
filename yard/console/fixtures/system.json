@@ -118,9 +118,18 @@
   ],
   "trouble": [
     {
+      "kind": "unstarted",
       "role": "design",
       "count": 3,
-      "since": 1796205000000
+      "since": 1796205000000,
+      "topic": null
+    },
+    {
+      "kind": "untriaged",
+      "role": "surveyor",
+      "count": 1,
+      "since": 1796206000000,
+      "topic": 430
     }
   ]
 }

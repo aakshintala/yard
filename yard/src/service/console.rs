@@ -770,17 +770,31 @@ impl Console {
                 })
             })
             .collect();
-        let trouble: Vec<Value> = store
+        let mut trouble: Vec<Value> = store
             .unstarted()?
             .into_iter()
             .map(|unstarted| {
                 json!({
+                    "kind": "unstarted",
                     "role": unstarted.role,
                     "count": unstarted.count,
                     "since": unstarted.since.0,
+                    "topic": null,
                 })
             })
             .collect();
+        // A thread the owner started for triage, still unplaced and untagged
+        // an hour on: one entry per thread, derived, so it opens nothing and
+        // leaves once the thread is placed or a role is tagged (D-125-1).
+        trouble.extend(store.untriaged()?.into_iter().map(|untriaged| {
+            json!({
+                "kind": "untriaged",
+                "role": self.config.triage(),
+                "count": 1,
+                "since": untriaged.since.0,
+                "topic": untriaged.topic,
+            })
+        }));
         Ok(json!({
             "hosts": hosts,
             "launching": {
