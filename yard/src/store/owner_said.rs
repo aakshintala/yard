@@ -203,8 +203,10 @@ impl Store {
     /// command never acts on the wrong decision.
     pub fn decision_named(&self, name: &str) -> Result<Decision, StoreError> {
         match self.decision_by_name(name) {
-            Ok(decision) => return Ok(decision),
-            Err(StoreError::OwnerSaid(_)) => {}
+            // Only the canonical spelling is a native name: `D-02-1` parses
+            // as ticket 2 but is not the text `D-2-1`.
+            Ok(decision) if decision.name() == name => return Ok(decision),
+            Ok(_) | Err(StoreError::OwnerSaid(_)) => {}
             Err(other) => return Err(other),
         }
         let mut found =

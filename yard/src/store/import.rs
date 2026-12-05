@@ -331,6 +331,22 @@ mod tests {
     }
 
     #[test]
+    fn a_non_canonical_spelling_of_a_native_name_is_not_a_native_name() {
+        let (store, _) = store();
+        // t-1's decision has the ref D-02-1; t-2 has the native name D-2-1.
+        let one = store
+            .import_ticket(&imported(1, "D-02-1"), "surveyor")
+            .unwrap()
+            .unwrap();
+        store
+            .import_ticket(&imported(2, "D-9-9"), "surveyor")
+            .unwrap()
+            .unwrap();
+        // D-02-1 is not the text D-2-1, so it finds its own ref.
+        assert_eq!(store.decision_named("D-02-1").unwrap().ticket, Some(one.id));
+    }
+
+    #[test]
     fn an_imported_plan_is_a_note_and_no_decision() {
         let (store, _) = store();
         let mut ticket = imported(1, "D-7-1");
