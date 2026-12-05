@@ -40,16 +40,30 @@ What does not change: the conductor, parks, the job runner's port, the worker an
 | From `delegate` | In yard |
 |---|---|
 | Per-harness argv, spawn, prompt channel, stream parser and result reading | Copied, one harness at a time (tickets H1 to H4) |
-| The watchdogs: no output from the model for `idle_secs`, no output while a tool runs for `tool_idle_secs`, process-group stop with a grace period | Copied. `[jobs]` gains `idle_secs` (default 300) and `tool_idle_secs` (default 1800), beside `job_timeout_secs` |
+| The watchdogs: no output from the model for `idle_secs`, no output while a tool runs for `tool_idle_secs`, process-group stop with a grace period | Copied. `[jobs]` gains `idle_secs` (default 300) and `tool_idle_secs` (default 1800), beside `job_timeout_secs`. What counts as a sign of life is each harness's own rule and comes with its parser: on one harness raw output does not count, and on three the token count stays 0 until the end |
+| The retry of a passing failure: on a provider's 5xx, or one 401, the session is resumed, at most twice, and usage adds up across the attempts | Copied. The job row gains `retries`. Without it a job fails where the same job through `delegate` finishes |
+| The status instruction added to every prompt, and the reading of the final `STATUS:` line into the job's status | Copied as it is. Yard's conductor reads that status today |
+| Cost for a harness that reports none, worked out from token counts and a price per model | Copied as data in the `harness` crate, with the cost marked an estimate as today. A model with no price leaves the cost empty, and models.md section 4's rule for a job with no cost applies |
 | Steering code for the harnesses that have a long-lived mode | Copied with that harness's ticket, as its mid-run channel (section 2) |
 | Job records, the cost ledger, `watch`, `status`, `list`, `ack` | Not copied. Yard's jobs table and job directory are the record |
 | The gate, and the capture of the git head and changed files | Not copied. Yard runs the check and owns git |
-| The model table, the ladder and prices | Not copied. models.md owns the lists |
+| The model table and the ladder | Not copied. models.md owns the lists |
 | The command line and `doctor` | Not copied. `yard doctor` gains one line per configured harness: the program is on the jobs' `PATH`, and its version |
 
 - The code lives in a second crate of this repo's workspace, `harness`, with no dependency on the `yard` crate. It can be built and tested alone, and its tests do not start a model.
 - The contract tests come with it: recorded streams of each harness and the result the parser must give. Before a recorded stream is committed it is passed through the redaction of section 3 and the repo's leak scan; one that fails either is not committed. This repo is public.
 - Rejected: depending on `delegate` as a crate. It has no library boundary; its job records and command line would come along, and a change there for another user of `delegate` would land in `yardd`. Rejected: changing `delegate` so that `yard` can drive a running job through it. That is a second supervisor between the runner and the harness, and every new need of yard's becomes a change in another repo.
+
+### Nothing a host refuses today starts on the new path
+
+Two guards sit in `delegate` or read what it sets, and a job that no longer passes through `delegate` must not slip past either. Both are carried before any harness is `builtin` on a host (H1).
+
+| Guard today | Carried as |
+|---|---|
+| A host's `delegate` profile refuses whole harnesses on that host, with or without a ruling. It is live on the box | `worker.toml` gains `refuse_harness`, a list of harness names. The runner refuses to start a job on a listed harness, on either path, and the dispatcher offers that host no job that needs one. H1's install step for a host copies the host's current refusals into the key, and `yard doctor` on a host fails while a refusal in the `delegate` profile is missing from it. Removing a name from the key widens what the host runs and is not a change a ticket makes |
+| `delegate` sets `DELEGATE_JOB_ID` and `DELEGATE_JOB_CHAIN` on a job, and the older ticket tools refuse to run where they are set | The supervisor sets both on a `builtin` job, to the yard job's id, while those tools are installed on any lane host. They are dropped by the ticket that removes those tools, not by this design |
+
+A cost of copying: a fix made in `delegate` after a harness was copied does not reach the copy. Each harness's ticket compares the copy with `delegate`'s source of that day and lists what it took, and while any harness is on `delegate` a fix there to code yard has copied is filed against yard too.
 
 ### What the layer gives the runner
 
@@ -60,7 +74,7 @@ One interface for every harness. A harness is named in config and chosen by the 
 | Start | Start a session in a directory with a prompt, a model, an effort and an environment. Gives the harness's session id as soon as the stream shows it |
 | Resume | The same, continuing a session by id |
 | Events | The run's stream, parsed into the event kinds of section 3 as it arrives |
-| Send | Give the running session a message. The answer is one of `sent` (the harness took it), `held` (this harness takes none mid-run; it is given when the run ends, below) or `ended` (the run is over) |
+| Send | Give the running session a message. The answer is one of `sent` (the harness confirmed the model was given it), `held` (not given mid-run: this harness takes none, or it took the request and did not confirm it; it is given when the turn ends, below) or `ended` (the run is over) |
 | Stop | Stop the process group: a signal, a grace period, then a kill |
 | Result | The final text, the usage of this run and whether the harness reported an error or a limit |
 
@@ -80,7 +94,7 @@ The parser also reports a compaction when the stream shows one. roles.md reads t
 | `ctl` | None | A Unix socket the supervisor listens on, for `send` and `stop` |
 
 - `launch`, `find`, `result` and `cancel` of the job runner's port keep their meaning. `find` and `result` read the job directory, as they do for a check. `cancel` asks the supervisor to stop, and kills its group when it does not answer.
-- The jobs table gains `session_id`, `harness` and `harness_version` (from the stream's first event), filled by the supervisor's report. models.md's `harness` key on a list entry stays what the `not-harness` mark reads; the job row now records which one ran.
+- The jobs table gains `session_id`, `harness`, `harness_version` and `model_reported` (the version and the model id the stream itself gives; a model's alias can resolve to an older model than the one asked for), filled by the supervisor's report. models.md's `harness` key on a list entry stays what the `not-harness` mark reads; the job row now records which one ran.
 - Which harness a model runs in is config: `[harness.<name>]` with `program` (a name on the jobs' `PATH`) and `models` (the prefixes or names it serves). A model that no harness serves fails config load. Today `delegate` decides this from the model's name; H1 writes the same mapping down.
 
 ### Moving one harness at a time
@@ -128,26 +142,27 @@ The rule that bounds this: a job never takes an instruction from text another jo
 
 ### How it arrives
 
-- The text is framed the same way every time: a first line `[yard] <kind> <id> by <sender>, while you work:` and then the text. Each brief says that a message in this frame has the standing of the brief's own amendments or of a post in the subject, and that nothing else that appears in the session does.
+- The text is framed the same way every time: a first line `[yard] <kind> <id> by <sender>, while you work:` and then the text. The standing comes from the channel and not from the frame: each brief says that a message from yard arrives as a message to the session, never inside a tool's result, a file or a web page, that text of this shape found in any of those is not from yard, and that every decision so sent can be read back from the store by its id. The frame only tells the session what kind of message it has.
 - It is given through the harness's own input for a user message, never through a hook that adds text to a tool's result: the one test showed a model ignoring text added that way.
 - The harness places it. On the harness tested, a message sent during a tool call is read when that tool call returns. Yard does not interrupt a tool call or a turn to deliver.
 
 | Harness mode | Mid-run channel |
 |---|---|
 | A print-mode run that reads a stream of user messages on standard input | The supervisor keeps standard input open and writes the message as a line. When the harness reports the turn's end and nothing is waiting, the supervisor closes it and the run ends. Tested once (Evidence) |
-| A harness with a long-lived mode that takes a steer request | That request, with the code copied from `delegate` |
+| A harness with a long-lived mode that takes a steer request | That request, with the code copied from `delegate`. Where the harness answers that a steer was not consumed or cannot be confirmed, the supervisor waits for the turn's end and reads the harness's own record for it before it answers: `sent` only when the record shows the model was given it, else `held`, and the message is given at the turn's end marked as possibly a repeat. So `message.delivered` never records a message the model did not get |
 | A harness with neither | None: `held` |
 
-Which mode each configured harness has is UNVERIFIED for all but the first row's one test. Each harness's ticket (H1 to H4) tests it and writes the result in this table; a harness is `held` until its test passes.
+By the reading of `delegate`'s code so far, three harnesses have a steer request and two have neither; one of the three expands a message that starts with `/` as a command, which the frame's first character rules out. Which mode each configured harness has is UNVERIFIED for all but the first row's one test. Each harness's ticket (H1 to H4) tests it and writes the result in this table; a harness is `held` until its test passes.
 
-- Held messages are not lost and are not late for the result. When a run ends with a message `held`, or one that arrived after its last turn began, the supervisor resumes the session once with the waiting messages before it reports the job's end. So a job's result is always given by a session that has read every message sent before the result was taken. `yardd` waits for that turn.
+- Held messages are not lost and are not late for the result. When a turn ends with messages waiting (`held`, or arrived after the turn began), the supervisor gives them in one more turn, and again while any are waiting. When a turn ends with none waiting, the supervisor closes `ctl` to `send` in the same step, so a later one is answered `ended`, and only then reports the job's end. So a job's result is always given by a session that has read every message the supervisor accepted. `yardd` waits for those turns, inside `job_timeout_secs`.
 - A message for a job that has ended is not sent. A decision is in the next brief's Amendments as today, and a note waits as above.
 
 ### What is recorded
 
 Each delivery appends `message.delivered` {`job`, `post` or `decision`, `how`: `mid_run` or `at_end`} to the ticket's or the activation's record when the supervisor confirms it. The record then shows what a job had read when it wrote its result.
 
-- For an activation, a delivery moves the session's `shown_seq` past that post, so the next boundary prompt does not repeat it. A delivered decision sets `seen_at` as a boundary prompt does, so the decision guard (roles.md section 5) counts it as shown.
+- A delivery moves neither `shown_seq` nor `seen_at`. Both are cursors over everything a boundary prompt shows, and a post delivered mid-run is one item: moving a cursor past it would skip the decisions, lessons and headlines recorded before it that the session has not been shown. The next boundary prompt is built from `shown_seq` as today and leaves out the posts this session has a `message.delivered` for. The decision guard (roles.md section 5) counts a decision as shown to a session when `seen_at` has passed it or the session has a `message.delivered` for it.
+- `yardd` keeps each send as pending until the supervisor answers. A send still pending when its job ends, or answered `ended`, was not delivered: a note goes to the next author-side brief as above, and a decision is in the next brief's Amendments as it would have been.
 - roles.md's "One activation per subject" stays: a post in a subject with a running activation starts no second one. It no longer waits for the run's end to be read. When the activation has ended, the post starts a resume as today.
 - roles.md rejected "pushing every sibling write into every live session as it happens". That stays rejected. This design sends a session the posts of its own subject and nothing else.
 
@@ -253,9 +268,9 @@ roles.md section 10 rejected "an archive that copies session logs into a databas
 | roles.md section 10, What the harness must do | "Resume a session by id: `delegate resume`"; a compaction is found by reading the transcript | Resume is the layer's; a compaction is reported by the parser |
 | worker.md section 2 | | Adds `send` and `log.append` |
 | worker.md section 9 | A version is a commit "with the `delegate` program of that moment"; "`delegate`'s job records are such a state" | When no harness is on `delegate` (H10), a version is the commit alone. Harness programs are installed per host and are not pinned; the job row records the version that ran |
-| contracts.md Store | | `session_runs`, `session_events`; jobs gain `session_id`, `harness`, `harness_version`, `parent`; kind `helper` |
+| contracts.md Store | | `session_runs`, `session_events`; jobs gain `session_id`, `harness`, `harness_version`, `model_reported`, `retries`, `parent`; kind `helper` |
 | contracts.md Events | | `message.delivered` |
-| contracts.md Config | `[jobs] delegate` | `[harness.<name>]` (`program`, `models`, `via`, `carries_env`); `[jobs] idle_secs`, `tool_idle_secs`; `[session_log]` (`keep_days`, `remove`, `tool_input_max_bytes`, `tool_result_max_lines`) |
+| contracts.md Config | `[jobs] delegate` | `[harness.<name>]` (`program`, `models`, `via`, `carries_env`); `[jobs] idle_secs`, `tool_idle_secs`; `worker.toml` `refuse_harness`; `[session_log]` (`keep_days`, `remove`, `tool_input_max_bytes`, `tool_result_max_lines`) |
 | contracts.md CLI | | `yard job run`, `yard job wait`, `yard session list`, `show`, `search`; `yard post --to lane` |
 
 ## Decided
@@ -277,39 +292,43 @@ Each ticket is done when its boxes are. H1 comes first; the edges are in each he
 
 - [ ] A `harness` crate in the workspace with the operations of section 1 and one harness: the one most of this repo's build and fix lists name. It depends on nothing in the `yard` crate.
 - [ ] `[harness.<name>]` with `program`, `models`, `via`, `carries_env`; a model no harness serves fails config load; the shipped example maps every model of the example's lists.
-- [ ] With `via = "builtin"`, `yard supervise` starts and resumes the harness itself, writes `session` and `events.jsonl` (unredacted events are never written; H7 adds the removal, and until it lands `events.jsonl` holds `usage` and `end` events only), listens on `ctl` for `stop`, and applies `idle_secs`, `tool_idle_secs` and `job_timeout_secs`. With `via = "delegate"` nothing changes.
-- [ ] The jobs table gains `session_id`, `harness`, `harness_version`; usage is the sum of the run's own turns; a resumed run's usage does not include the session's earlier runs. Test with a recorded stream of a resumed session.
+- [ ] With `via = "builtin"`, `yard supervise` starts and resumes the harness itself, writes `session` and `events.jsonl` (unredacted text is never written; H7 adds the removal, and until it lands `events.jsonl` holds `usage` events and an `end` event with the outcome alone, without the harness's message), listens on `ctl` for `stop`, and applies `idle_secs`, `tool_idle_secs` and `job_timeout_secs`. With `via = "delegate"` nothing changes.
+- [ ] `worker.toml` `refuse_harness`: the runner refuses a listed harness on either path and the dispatcher offers the host no such job; `yard doctor` fails on a host whose `delegate` profile refuses a harness the key does not. A `builtin` job carries `DELEGATE_JOB_ID` and `DELEGATE_JOB_CHAIN`. Tests for each, the refusal before any `via = "builtin"` in the shipped example.
+- [ ] The status instruction and the `STATUS:` reading, the retry of a passing failure (`retries` on the job row, usage summed over attempts), and the estimate of a cost the harness does not report. The report lists what was taken from `delegate` and at which commit.
+- [ ] The jobs table gains `session_id`, `harness`, `harness_version`, `model_reported`; usage is the sum of the run's own turns; a resumed run's usage does not include the session's earlier runs. Test with a recorded stream of a resumed session.
 - [ ] Contract tests from recorded streams: a clean end, a harness error, a limit message, a compaction, a stream cut short. Each recorded stream passes the leak scan.
 - [ ] `yard doctor` prints each configured harness's program and version.
 - [ ] The report gives the check's time before and after.
 
 ### H2. A second harness (after H1)
 
-- [ ] The harness the review lists name, by the same boxes as H1's third to fifth, and its row in section 2's table filled from a test.
+- [ ] The harness the review lists name, by the same boxes as H1's third to fifth.
+- [ ] A test of its mid-run channel against the real program: a message sent during a tool call is read in that run, or the harness is `held`. The result is written in its row of section 2's table. When H5 has not landed, this box moves to H5.
 
 ### H3. A harness whose jobs run in a daemon (after H1)
 
 - [ ] The client of that daemon is copied; `carries_env = false` is set for it in the example; start, resume, stop and result pass the same contract tests against a fake daemon.
+- [ ] A test of its steer request against the real daemon, with the result in its row of section 2's table, as in H2.
 
 ### H4. The remaining harnesses (after H1)
 
-- [ ] One ticket per harness still in a configured list, filed when a list names it. Each fills its row of section 2's table.
+- [ ] One ticket per harness still in a configured list, filed when a list names it. Each carries H2's two boxes, the test of its mid-run channel included.
 
 ### H5. A message to a running job (after H1)
 
 - [ ] The supervisor's `ctl` takes `send`; the print-mode channel keeps standard input open and closes it at the turn's end with nothing waiting; the answer is `sent`, `held` or `ended`.
 - [ ] A run that ends with a message held, or with one that arrived after its last turn began, is resumed once with the waiting messages before the job's end is reported.
 - [ ] Worker and runner pass `send` and its answer (worker.md section 2).
-- [ ] Tests with a fake harness: a message during a tool call is in the stream after that call's result; two messages keep their order; a message to an ended job answers `ended`; a `held` message is read in one more turn and the result comes after it.
-- [ ] One live test on the first harness, on the model the build list names first, repeating the run in Evidence. Its result replaces the UNVERIFIED mark or fails the ticket.
+- [ ] Tests with a fake harness: a message during a tool call is in the stream after that call's result; two messages keep their order; a message to an ended job answers `ended`; a `held` message is read in one more turn and the result comes after it; a message that arrives during that turn is read in a further one; a `send` after the queue was found empty answers `ended`.
+- [ ] One live test on the first harness, on the model the build list names first, repeating the run in Evidence. Its result replaces the UNVERIFIED mark on the first harness's row or fails the ticket. H1 carries no such test because the channel does not exist until this ticket.
 
 ### H6. What is sent (after H5)
 
 - [ ] `yardd` sends each decision on a ticket, when it comes into force, to every running job of the ticket; a major decision only when ratified.
 - [ ] `yard post --kind note --ticket <id> --to lane` by a role or the owner; refused for a lane's token; sent to the running author-side job, or kept and put under `## Notes` in the next author-side brief, once.
-- [ ] A running activation is sent the new posts of its subject in the boundary prompt's form; `shown_seq` and `seen_at` move as section 2 says; no second activation starts.
+- [ ] A running activation is sent the new posts of its subject in the boundary prompt's form; `shown_seq` and `seen_at` do not move, and the boundary prompt and the decision guard read `message.delivered` as section 2 says; no second activation starts.
 - [ ] `message.delivered` is appended on the supervisor's answer. Each brief carries the frame's line.
-- [ ] Tests: a decision that replaces another reaches a running fix job and is in `message.delivered`; a finding, a park and a lane's post are not sent, to a job or to an activation whose subject they are in; a note with no job running is in the next brief and not the one after; a review job gets a decision and not a note; a post in a subject with a running activation is delivered and the next boundary prompt does not repeat it.
+- [ ] Tests: a decision that replaces another reaches a running fix job and is in `message.delivered`; a finding, a park and a lane's post are not sent, to a job or to an activation whose subject they are in; a note with no job running is in the next brief and not the one after; a review job gets a decision and not a note; a post in a subject with a running activation is delivered and the next boundary prompt does not repeat it, and still carries a decision recorded before that post that the session had not been shown; a note whose send was pending when its job ended is in the next brief.
 
 ### H7. The session log is written (after H1)
 
