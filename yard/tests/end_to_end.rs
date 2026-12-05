@@ -36,6 +36,21 @@ const LEASE: Duration = Duration::from_secs(600);
 /// The default window: `ci_start_minutes` of 15.
 const CI_START: Duration = Duration::from_secs(15 * 60);
 
+/// A quote of a line that still shows each of `open`, as a Verifier that
+/// keeps them open gives (D-203-1).
+fn quoted(open: &[FindingId]) -> Vec<(FindingId, yard::ports::job_runner::Quote)> {
+    open.iter()
+        .map(|id| {
+            let quote = yard::ports::job_runner::Quote {
+                file: "src/lib.rs".to_string(),
+                line: format!("still broken {}", id.0),
+                why: "the fix's test does not reach it".to_string(),
+            };
+            (*id, quote)
+        })
+        .collect()
+}
+
 /// A fresh dir for one world's pass locks.
 fn passes_dir(name: &str) -> std::path::PathBuf {
     static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
@@ -1213,6 +1228,7 @@ fn rounds_alert_from_round_4_and_round_6_waits_for_an_acknowledgement() {
     // adds a new one, as a finding left open twice parks `finding_stuck`.
     for _ in 0..5 {
         let still_open = JobOutput::Verify {
+            quotes: Vec::new(),
             reading: None,
             open: Vec::new(),
             new: vec!["The widget drops its fifth item.".to_string()],
@@ -1282,6 +1298,7 @@ fn a_settle_landing_before_a_round_limit_park_is_not_parked_over() {
     // twice.
     for _ in 0..5 {
         let still_open = JobOutput::Verify {
+            quotes: Vec::new(),
             reading: None,
             open: Vec::new(),
             new: vec!["Still off by one.".to_string()],
@@ -1374,6 +1391,7 @@ fn a_settle_landing_before_a_stuck_park_leaves_the_settled_finding_out_of_seen()
         .script(JobKind::Review, JobState::Succeeded, review);
     for _ in 0..2 {
         let still_open = JobOutput::Verify {
+            quotes: quoted(&[FindingId(1), FindingId(2)]),
             reading: None,
             open: vec![FindingId(1), FindingId(2)],
             new: Vec::new(),
@@ -1441,6 +1459,94 @@ fn a_settle_landing_before_a_stuck_park_leaves_the_settled_finding_out_of_seen()
     let lines: Vec<&str> = report.seen.lines().collect();
     assert_eq!(lines.len(), 2, "{}", report.seen);
     assert!(lines[1].starts_with("2 "), "{}", report.seen);
+}
+
+/// A Verifier repeats a finding the fix changed, quoting a line the verified
+/// commit no longer holds: that verify is unverified for the finding, the fix
+/// is verified once more with a note in the brief, and the ticket does not
+/// park `finding_stuck` (D-203-1).
+#[test]
+fn a_verify_that_repeats_a_finding_with_no_current_quote_does_not_park() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let review = JobOutput::Review {
+        findings: vec![(
+            "The parser splits on every comma.".to_string(),
+            Cause::Implementation,
+        )],
+    };
+    world
+        .jobs
+        .script(JobKind::Review, JobState::Succeeded, review);
+    let open = |line: &str| JobOutput::Verify {
+        quotes: vec![(
+            FindingId(1),
+            yard::ports::job_runner::Quote {
+                file: "src/parse.rs".to_string(),
+                line: line.to_string(),
+                why: "split_test passes a single field".to_string(),
+            },
+        )],
+        reading: None,
+        open: vec![FindingId(1)],
+        new: Vec::new(),
+        surveyor: Vec::new(),
+        preexisting: Vec::new(),
+        causes: Vec::new(),
+        elsewhere: Vec::new(),
+    };
+    // Round 1's verify quotes a line its commit holds; round 2's repeats a
+    // line the fix replaced; the retry closes the finding.
+    world.git.set_absent_lines(&["let fields = s.split(',');"]);
+    world.jobs.script(
+        JobKind::Verify,
+        JobState::Succeeded,
+        open("let fields = s.splitn(2, ',');"),
+    );
+    world.jobs.script(
+        JobKind::Verify,
+        JobState::Succeeded,
+        open("  let fields = s.split(',');"),
+    );
+    let closed = JobOutput::Verify {
+        quotes: Vec::new(),
+        reading: None,
+        open: Vec::new(),
+        new: Vec::new(),
+        surveyor: Vec::new(),
+        preexisting: Vec::new(),
+        causes: Vec::new(),
+        elsewhere: Vec::new(),
+    };
+    world
+        .jobs
+        .script(JobKind::Verify, JobState::Succeeded, closed);
+
+    assert_eq!(drive(&world, ticket), Outcome::Done);
+    assert!(!world.record(ticket).contains(&"parked".to_string()));
+    let kinds = world.job_kinds();
+    assert_eq!(kinds.iter().filter(|k| **k == JobKind::Fix).count(), 2);
+    let verifies: Vec<_> = world
+        .jobs
+        .started()
+        .into_iter()
+        .filter(|spec| spec.kind == JobKind::Verify)
+        .collect();
+    assert_eq!(verifies.len(), 3);
+    assert!(!verifies[1].brief.contains("Kept open with no quote"));
+    assert!(verifies[2].brief.contains("## Kept open with no quote"));
+    assert!(verifies[2].brief.contains("## Fix report"));
+    let unquoted: Vec<Vec<FindingId>> = world
+        .store
+        .events(ticket)
+        .unwrap()
+        .into_iter()
+        .filter_map(|row| match Event::from_row(&row).unwrap() {
+            Event::Verified { unquoted, .. } => Some(unquoted),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(unquoted, [vec![], vec![FindingId(1)], vec![]]);
 }
 
 /// The fake job runner with something a test makes happen while a job runs:
@@ -1662,7 +1768,10 @@ fn a_pass_that_dies_after_opening_the_pr_finds_that_pr_again() {
     assert_eq!(world.github.opened().len(), 1);
     let events = world.store.events(ticket).unwrap();
     let opened = events.iter().find(|event| event.name == "open_pr.done");
-    assert_eq!(opened.unwrap().payload, serde_json::json!({ "pr": pr }));
+    assert_eq!(
+        opened.unwrap().payload,
+        serde_json::json!({ "pr": pr, "node": "publish", "outcome": "done" })
+    );
 
     // Once that PR is no longer open, the branch gets a new one.
     let again = world.github.open_pr(&open_pr(&worktree, "c1")).unwrap();
@@ -5040,6 +5149,7 @@ fn a_behaviour_finding_blocks_and_the_scoped_verify_may_add_one_from_the_fix_dif
     // The first verify closes the finding and adds one the fix introduced;
     // the second closes that.
     let first = JobOutput::Verify {
+        quotes: Vec::new(),
         reading: None,
         open: Vec::new(),
         new: vec!["src/widget.rs:12: the fix leaks the handle".to_string()],
@@ -5086,6 +5196,7 @@ fn an_undecided_user_visible_finding_holds_the_merge_until_surveyor_settles_it()
         .script(JobKind::Review, JobState::Succeeded, review);
     // The fix proposed a doc line; it changes what a user sees.
     let held = JobOutput::Verify {
+        quotes: quoted(&[FindingId(1)]),
         reading: None,
         open: vec![FindingId(1)],
         new: Vec::new(),
@@ -5145,6 +5256,7 @@ fn a_finding_held_for_surveyor_is_not_sent_to_the_next_fix() {
         .jobs
         .script(JobKind::Review, JobState::Succeeded, review);
     let held = JobOutput::Verify {
+        quotes: quoted(&[FindingId(1), FindingId(2)]),
         reading: None,
         open: vec![FindingId(1), FindingId(2)],
         new: Vec::new(),
@@ -5198,6 +5310,7 @@ fn a_verify_already_running_cannot_undo_a_settlement() {
     let job = world.store.new_job(run, ticket, JobKind::Verify).unwrap();
     world.store.set_job_commit(job.id, &sha("c2")).unwrap();
     let stale = JobOutput::Verify {
+        quotes: quoted(&[a]),
         reading: None,
         open: vec![a],
         new: Vec::new(),
@@ -5599,6 +5712,7 @@ fn a_preexisting_behaviour_finding_closes_with_a_ticket_of_its_own() {
         .jobs
         .script(JobKind::Behaviour, JobState::Succeeded, review);
     let older = JobOutput::Verify {
+        quotes: Vec::new(),
         reading: None,
         open: Vec::new(),
         new: Vec::new(),
@@ -6227,6 +6341,127 @@ fn a_pass_that_died_while_the_merge_repair_ran_waits_on_that_job_and_starts_no_s
             "push.done"
         ]
     );
+}
+
+/// A yardd whose one build slot is taken by another job, so a build or check
+/// starts only by queueing in the real gate.
+struct FullHost {
+    shared: yard::service::Shared,
+    starts: yard::service::gate::Starts,
+}
+
+impl FullHost {
+    fn new() -> FullHost {
+        let shared = yard::service::Shared::new(1);
+        shared.slots("test-host").reserve("other-ticket-job", None);
+        FullHost {
+            shared,
+            starts: Default::default(),
+        }
+    }
+
+    /// A pass over `ticket` through the gate on this host's slots. The queue
+    /// bound is short, so a start that finds the slot taken ends the pass as
+    /// a wait.
+    fn run(&self, world: &World, ticket: TicketId) -> Result<Report, ConductorError> {
+        let slots = self.shared.slots("test-host");
+        let gate = yard::service::gate::Gated {
+            jobs: &world.jobs,
+            slots: &slots,
+            starts: &self.starts,
+            apply_caps: &|| Ok(()),
+            need: &|_| yard::service::gate::Need::default(),
+            store: &world.store,
+            holder: "lane-a",
+            lease: LEASE,
+            queue: Duration::from_millis(1),
+            retry: Duration::from_secs(30),
+        };
+        world.conductor_over("lane-a", &gate).run(ticket)
+    }
+}
+
+/// yardd starts again, through the step its `main` runs: the unfinished jobs
+/// the runner has no job for are ended as not started, and the slots begin
+/// empty. The config names the one local host the passes run on.
+fn restart_yardd(world: &World) -> FullHost {
+    let text = include_str!("../yard.example.toml").replace("lane-host", "test-host");
+    let config = yard::config::Config::parse(&text, &world.passes).unwrap();
+    assert!(!config.remote("test-host"));
+    let shared = yard::service::Shared::new(1);
+    yard::service::reserve_at_start(&config, &world.store, &shared, &|| Ok(&world.jobs)).unwrap();
+    FullHost {
+        shared,
+        starts: Default::default(),
+    }
+}
+
+/// The jobs of `kind` on `ticket`, oldest first.
+fn rows_of(world: &World, ticket: TicketId, kind: JobKind) -> Vec<yard::store::Job> {
+    let rows = world.store.jobs(ticket).unwrap();
+    rows.into_iter().filter(|job| job.kind == kind).collect()
+}
+
+#[test]
+fn a_merge_repair_that_never_started_before_a_restart_runs_again_and_does_not_park() {
+    let world = World::new();
+    let ticket = conflicting_at_ci_wait(&world);
+    conflict_in_widget(&world);
+
+    // The repair is queued in the gate behind a full slot; the runner never
+    // starts it.
+    let full = FullHost::new();
+    let report = full.run(&world, ticket).unwrap();
+    assert!(
+        matches!(report.outcome, Outcome::Wait { .. }),
+        "{:?}",
+        report.outcome
+    );
+    assert_eq!(count(&world, JobKind::Fix), 0);
+    assert_eq!(from_repair(&world, ticket), ["merge.repair_started"]);
+    assert!(world.git.merging());
+    assert_eq!(rows_of(&world, ticket, JobKind::Fix).len(), 1);
+
+    let restarted = restart_yardd(&world);
+    let ended = rows_of(&world, ticket, JobKind::Fix);
+    assert_eq!(ended.len(), 1);
+    assert_eq!(ended[0].state, Some(JobState::Failed));
+    assert!(ended[0].never_started(), "{:?}", ended[0].log);
+
+    // The next pass runs the repair, and judges the job that ran.
+    restarted.run(&world, ticket).unwrap();
+    assert_eq!(count(&world, JobKind::Fix), 1);
+    let fixes = rows_of(&world, ticket, JobKind::Fix);
+    assert_eq!(fixes.len(), 2);
+    let record = from_repair(&world, ticket);
+    assert!(!record.contains(&"parked".to_string()), "{record:?}");
+    let events = world.store.events(ticket).unwrap();
+    let repaired = events.iter().find(|e| e.name == "merge.repaired").unwrap();
+    assert_eq!(repaired.payload["job"], fixes[1].id.0);
+}
+
+#[test]
+fn a_build_that_never_started_before_a_restart_runs_again_and_does_not_park() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+
+    let full = FullHost::new();
+    let report = full.run(&world, ticket).unwrap();
+    assert!(
+        matches!(report.outcome, Outcome::Wait { .. }),
+        "{:?}",
+        report.outcome
+    );
+    assert_eq!(count(&world, JobKind::Build), 0);
+
+    let restarted = restart_yardd(&world);
+    let ended = rows_of(&world, ticket, JobKind::Build);
+    assert_eq!(ended.len(), 1);
+    assert!(ended[0].never_started(), "{:?}", ended[0].log);
+
+    assert_eq!(restarted.run(&world, ticket).unwrap(), done());
+    assert_eq!(rows_of(&world, ticket, JobKind::Build).len(), 2);
+    assert!(!world.record(ticket).contains(&"parked".to_string()));
 }
 
 #[test]
@@ -7130,6 +7365,7 @@ fn a_refusal_retried_on_one_commit_is_retried_again_on_a_later_commit() {
     // The first verify adds a finding, so a second fix runs on the first
     // fix's commit.
     let first = JobOutput::Verify {
+        quotes: Vec::new(),
         reading: None,
         open: Vec::new(),
         new: vec!["src/widget.rs:12: the fix leaks the handle".to_string()],
@@ -10129,6 +10365,7 @@ fn each_job_starts_with_its_own_lane_token_and_every_one_dies_at_after_merge() {
         lease: LEASE,
         queue: LEASE / 2,
         retry: LEASE,
+        need: &|_| yard::service::gate::Need::default(),
     };
     let conductor = world.conductor_over("lane-a", &gate);
     assert_eq!(conductor.run(ticket).unwrap(), done());
@@ -10245,6 +10482,16 @@ mod workflow_edit {
             world.record(ticket)[5..],
             ["parked", "push.done", "unparked"]
         );
+        // The release writes the publish node's result as the conductor does.
+        let released = world
+            .store
+            .events(ticket)
+            .unwrap()
+            .into_iter()
+            .rfind(|row| row.name == "push.done")
+            .unwrap();
+        assert_eq!(released.payload["node"], "publish");
+        assert_eq!(released.payload["outcome"], "done");
 
         // The next pass opens the PR for the role's push. Its fix rounds
         // find the workflow already on the remote and do not park again.
@@ -10788,6 +11035,34 @@ fn a_repair_blocked_on_main_waits_through_a_pending_main_and_goes_on_only_when_i
 
     world.github.set_base(BaseCi::Green);
     assert_eq!(drive(&world, ticket), Outcome::Done);
+    assert!(
+        world
+            .record(ticket)
+            .contains(&"wait_ci.merged_main_before_rerun".to_string())
+    );
+}
+
+/// repos.md section 4: a check that is still running is not red, nor is one
+/// that failed outside `main_checks`. A wait on a red main ends once the
+/// counted failure is gone, though an unrelated check still runs.
+#[test]
+fn a_repair_blocked_on_main_goes_on_when_only_an_outside_check_failed_and_others_still_run() {
+    let world = World::new();
+    let ticket = repair_due_on_red_main(&world);
+    world
+        .jobs
+        .script(JobKind::Fix, JobState::Failed, blocked_on_main());
+    let mut conductor = world.conductor("lane-a");
+    conductor.config.main_checks = vec!["ci".to_string()];
+    let outcome = drive_with(&world, &conductor, ticket);
+    assert!(waits_main_red(&outcome, "ci"), "{outcome:?}");
+
+    // `nightly` failed on main's new head and another check still runs: GitHub
+    // reads it as pending, and no check of `main_checks` failed.
+    world.github.set_main_red("m-new", &["nightly"]);
+    world.github.set_base(BaseCi::Pending);
+    world.git.set_merge_main(MergeMain::Merged(sha("m1")));
+    drive_with(&world, &conductor, ticket);
     assert!(
         world
             .record(ticket)

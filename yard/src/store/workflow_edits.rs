@@ -165,7 +165,11 @@ impl Store {
         let repo = self.ticket(ticket).map_err(|e| e.to_string())?.repo;
         match heads(&repo, branch)? {
             Some(remote) if remote.0 == commit => {
-                Ok(vec![("push.done".to_string(), json!({ "commit": commit }))])
+                // As `Event::Pushed` is recorded: the publish node's result.
+                Ok(vec![(
+                    "push.done".to_string(),
+                    json!({ "commit": commit, "node": "publish", "outcome": "done" }),
+                )])
             }
             Some(remote) => Err(format!(
                 "{ticket}'s branch {branch} is at {} on the remote, not at the held head {commit}: \

@@ -31,6 +31,16 @@ pub enum BaseCi {
     Pending,
 }
 
+/// The checks that decide whether main is red (`docs/design/repos.md`,
+/// section 4): the repo's `main_checks`, or its `required_checks` when that
+/// is empty. Empty: every check counts.
+pub fn main_counted<'a>(main_checks: &'a [String], required_checks: &'a [String]) -> &'a [String] {
+    match main_checks.is_empty() {
+        true => required_checks,
+        false => main_checks,
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CheckState {
     Pending,

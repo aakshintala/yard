@@ -173,11 +173,7 @@ fn start(
     let brief = crate::brief::build(store, &row.role, &role, subject, &preamble, &charter)
         .map_err(|error| error.to_string())?;
     let text = brief.text();
-    let effort = model.effort.as_ref().or(role.effort.as_ref());
-    let name = match effort {
-        Some(effort) => format!("{}:{effort}", model.model),
-        None => model.model.clone(),
-    };
+    let name = model.recorded();
     let key = row.job_key();
     let token = crate::service::actor::generate(Kind::Role)
         .map_err(|_| "no random bytes for a token".to_string())?;
@@ -545,6 +541,64 @@ mod tests {
         h.post(ROLE, "", PostKind::Reply, Some(root));
         h.tick();
         assert_eq!(h.row(second).end_reason, Some(EndReason::Waiting));
+        assert!(h.alerts().is_empty());
+    }
+
+    #[test]
+    fn a_reply_to_the_owners_note_ends_waiting_though_the_owner_owes_nothing() {
+        let h = harness("");
+        let root = h.post("owner", ROLE, PostKind::Note, None);
+        h.jobs.hold(true);
+        h.tick();
+        h.post(ROLE, "", PostKind::Reply, Some(root));
+        h.jobs.hold(false);
+        h.tick();
+        // The owner's reply starts the role on the topic.
+        h.post("owner", "", PostKind::Reply, Some(root));
+        h.jobs.hold(true);
+        let [id] = h.tick().try_into().unwrap();
+        assert_eq!(h.row(id).subject, format!("topic:{root}"));
+        h.post(ROLE, "", PostKind::Reply, Some(root));
+        assert!(!h.store.topic(root).unwrap().owed_by("owner"));
+        h.jobs.hold(false);
+        assert!(h.tick().is_empty());
+        assert_eq!(h.row(id).end_reason, Some(EndReason::Waiting));
+        assert!(h.alerts().is_empty());
+    }
+
+    #[test]
+    fn a_reply_to_the_owner_still_ends_waiting_after_another_role_posts_to_all() {
+        let h = harness("");
+        let root = h.post("owner", ROLE, PostKind::Note, None);
+        h.jobs.hold(true);
+        h.tick();
+        h.post(ROLE, "", PostKind::Reply, Some(root));
+        h.jobs.hold(false);
+        h.tick();
+        // The owner's reply starts the role on the topic.
+        h.post("owner", "", PostKind::Reply, Some(root));
+        h.jobs.hold(true);
+        let [id] = h.tick().try_into().unwrap();
+        assert_eq!(h.row(id).subject, format!("topic:{root}"));
+        // The role replies to the owner and copies a second role in.
+        let reply = NewPost {
+            sender: ROLE.to_string(),
+            addressee: None,
+            kind: PostKind::Reply,
+            ticket: None,
+            reply_to: Some(root),
+            body: "hello".to_string(),
+        };
+        h.store
+            .new_post_tagged(&reply, &[], &["surveyor".to_string()])
+            .unwrap();
+        // The second role answers all before the first activation exits.
+        h.post("surveyor", "", PostKind::Reply, Some(root));
+        let topic = h.store.topic(root).unwrap();
+        assert_eq!(topic.owes, None);
+        h.jobs.hold(false);
+        h.tick();
+        assert_eq!(h.row(id).end_reason, Some(EndReason::Waiting));
         assert!(h.alerts().is_empty());
     }
 

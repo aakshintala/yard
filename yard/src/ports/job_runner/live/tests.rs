@@ -145,6 +145,9 @@ impl Setup {
             check_timeout: Duration::from_secs(30),
             job_timeout: None,
             lease: None,
+            credential_config: None,
+            url: None,
+            token: None,
         }
     }
 
@@ -629,6 +632,7 @@ fn a_verify_job_lists_the_findings_in_its_prompt_and_returns_the_open_ids() {
     assert_eq!(
         without_reading(runner.result(&job).unwrap().output),
         JobOutput::Verify {
+            quotes: Vec::new(),
             reading: None,
             open,
             new: vec![],
@@ -1304,6 +1308,7 @@ fn every_block_kind_reads_a_status_line_with_no_trailing_newline() {
             JobKind::Verify,
             "```yard-verify\n{\"open\": [7]}\n```",
             JobOutput::Verify {
+                quotes: Vec::new(),
                 reading: None,
                 open: vec![FindingId(7)],
                 new: vec![],
@@ -1446,9 +1451,18 @@ fn the_check_does_not_inherit_the_runners_environment() {
     assert!(names.contains(&"TMPDIR"), "{names:?}");
     assert!(names.contains(&"PATH"), "{names:?}");
     let listed = ["PATH", "HOME", "USER", "LANG", "CARGO_HOME", "RUSTUP_HOME"];
+    // What every git process yard starts gets (identities.md, ticket 7).
+    let git = [
+        "GIT_CONFIG_NOSYSTEM",
+        "GIT_CONFIG_GLOBAL",
+        "GIT_ALLOW_PROTOCOL",
+    ];
     let shell = ["PWD", "OLDPWD", "SHLVL", "_", "CARGO_PKG_NAME", "TMPDIR"];
     for name in names {
-        assert!(listed.contains(&name) || shell.contains(&name), "{name}");
+        assert!(
+            listed.contains(&name) || shell.contains(&name) || git.contains(&name),
+            "{name}"
+        );
     }
 }
 
@@ -1829,6 +1843,7 @@ fn an_existing_job_dirs_inputs_are_never_rewritten() {
     assert_eq!(
         without_reading(runner.result(&job).unwrap().output),
         JobOutput::Verify {
+            quotes: Vec::new(),
             reading: None,
             open,
             new: vec![],
@@ -2007,6 +2022,7 @@ fn only_a_single_block_at_the_end_of_the_output_is_accepted() {
     let verify = |text: &str| parse_output(JobKind::Verify, text, &sent);
     let approve = Some(JobOutput::Review { findings: vec![] });
     let closed = Some(JobOutput::Verify {
+        quotes: Vec::new(),
         reading: None,
         open: vec![],
         new: vec![],
@@ -2112,6 +2128,7 @@ fn a_verify_adds_findings_and_holds_undecided_ones_for_surveyor() {
     assert_eq!(
         verify(block),
         Some(JobOutput::Verify {
+            quotes: Vec::new(),
             reading: None,
             open: vec![FindingId(7)],
             new: vec!["a.rs:3: leaks".to_string()],
@@ -2274,6 +2291,7 @@ fn a_verify_names_preexisting_findings_it_was_sent_and_closes() {
     assert_eq!(
         verify("```yard-verify\n{\"open\": [8], \"preexisting\": [7]}\n```"),
         Some(JobOutput::Verify {
+            quotes: Vec::new(),
             reading: None,
             open: vec![FindingId(8)],
             new: vec![],
@@ -2307,6 +2325,7 @@ fn a_verify_changes_causes_of_findings_it_was_sent_and_names_defects_elsewhere()
              \"environment\"}, \"elsewhere\": [\"src/a.rs:3: leaks\"]}\n```"
         ),
         Some(JobOutput::Verify {
+            quotes: Vec::new(),
             reading: None,
             open: vec![FindingId(7), FindingId(8)],
             new: vec![],
@@ -2326,6 +2345,44 @@ fn a_verify_changes_causes_of_findings_it_was_sent_and_names_defects_elsewhere()
         "{\"open\": [], \"causes\": {\"7\": \"disputed\"}}",
         "{\"open\": [], \"causes\": {\"7\": \"mixed\"}}",
         "{\"open\": [8], \"preexisting\": [7], \"causes\": {\"7\": \"test_gap\"}}",
+    ];
+    for block in refused {
+        assert_eq!(
+            verify(&format!("```yard-verify\n{block}\n```")),
+            None,
+            "{block}"
+        );
+    }
+}
+
+/// A verify quotes, per finding it keeps open, the line that still shows it
+/// and why the fix's test does not cover it (D-203-1). A quote for a finding
+/// it was not sent, or one with no line, fails the parse.
+#[test]
+fn a_verify_quotes_the_line_that_still_shows_a_finding_it_keeps_open() {
+    let sent = [FindingId(7)];
+    let verify = |text: &str| parse_output(JobKind::Verify, text, &sent);
+    let JobOutput::Verify { quotes, .. } = verify(
+        "```yard-verify\n{\"open\": [7], \"quotes\": {\"7\": {\"file\": \"src/a.rs\", \
+         \"line\": \"  let n = s.split(',');\", \"why\": \"split_test passes one field\"}}}\n```",
+    )
+    .unwrap() else {
+        panic!("not a verify");
+    };
+    assert_eq!(
+        quotes,
+        [(
+            FindingId(7),
+            Quote {
+                file: "src/a.rs".to_string(),
+                line: "  let n = s.split(',');".to_string(),
+                why: "split_test passes one field".to_string(),
+            }
+        )]
+    );
+    let refused = [
+        "{\"open\": [], \"quotes\": {\"9\": {\"file\": \"a\", \"line\": \"b\"}}}",
+        "{\"open\": [7], \"quotes\": {\"7\": {\"file\": \"a\"}}}",
     ];
     for block in refused {
         assert_eq!(
@@ -3050,7 +3107,9 @@ fn a_late_supervisor_for_a_base_run_stopped_after_its_checkout_is_made_runs_noth
 
     runner.stop(key).unwrap();
     let shell = ["-c".to_string(), "true".to_string()];
-    let late = runner.check_command(&base, &dir, &checkout, &shell);
+    let late = runner
+        .check_command(&base, &dir, &checkout, &shell)
+        .unwrap();
     runner.spawn_supervisor(&dir, late).unwrap();
 
     assert_eq!(fs::read_to_string(dir.join("lock")).unwrap(), STOPPED);
@@ -3877,4 +3936,26 @@ fn a_check_gets_its_lane_token_in_its_environment_only() {
     assert!(log.contains("token=yard_lane_check"), "{log}");
     let order = fs::read_to_string(setup.root.join("state/t-3-check-1-1").join(ORDER)).unwrap();
     assert!(!order.contains("yard_lane_check"), "{order}");
+}
+
+/// repos.md section 5: a host's `check_env` entry `NAME=value` sets the
+/// variable, and as it comes after the repo's it wins; a bare name passes
+/// on the worker's own.
+#[test]
+fn a_check_env_assignment_sets_the_variable_and_a_later_one_overrides_it() {
+    let entries = [
+        "CARGO_BUILD_JOBS=8",
+        "YARD_TEST_UNSET_BY_NO_ONE",
+        "PATH",
+        "CARGO_BUILD_JOBS=2",
+    ];
+    let path = OsString::from("/pinned");
+    let values = super::check_env_values(entries.into_iter(), Some(&path));
+    assert_eq!(
+        values,
+        [
+            ("PATH", OsString::from("/pinned")),
+            ("CARGO_BUILD_JOBS", OsString::from("2"))
+        ]
+    );
 }
