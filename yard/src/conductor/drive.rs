@@ -1503,13 +1503,8 @@ impl Conductor<'_> {
                     // running its checks has not shown the failure gone, and
                     // one whose failed checks are all outside `main_checks`
                     // is not red (repos.md section 4).
-                    let github = self.github.for_ticket(ticket.id);
-                    let ci = github.base_ci(&ticket.repo)?;
-                    let red = match ci {
-                        BaseCi::Green => None,
-                        _ => self.red_main(ticket)?,
-                    };
-                    if ci == BaseCi::Pending || red.is_some() {
+                    let (red, running) = self.main_read(ticket)?;
+                    if running || red.is_some() {
                         let what = red.map_or_else(
                             || "the checks still running on main".to_string(),
                             |red| red.what(),
@@ -2914,13 +2909,23 @@ impl Conductor<'_> {
     /// its `required_checks` (all checks when both are empty;
     /// `docs/design/repos.md`, section 4), each once. `None` while main is
     /// green. While GitHub reports it pending, a counted check that has
-    /// failed already makes it red here, as it does for the dispatcher,
-    /// which keeps its red through a pending read; with none, `None`.
+    /// failed already makes it red here, as it does for the dispatcher;
+    /// with none, `None`.
     fn red_main(&self, ticket: &Ticket) -> Result<Option<RedMain>, PortError> {
+        Ok(self.main_read(ticket)?.0)
+    }
+
+    /// [`Self::red_main`], and whether main is still running checks with no
+    /// failed check read on it: only then has a pending main not shown the
+    /// failure gone. With a failed check read and none counted, a running
+    /// check outside or not yet failed does not hold a wait (repos.md
+    /// section 4: a check still running is not red, and nor is one outside
+    /// the list).
+    fn main_read(&self, ticket: &Ticket) -> Result<(Option<RedMain>, bool), PortError> {
         let github = self.github.for_ticket(ticket.id);
         let ci = github.base_ci(&ticket.repo)?;
         if ci == BaseCi::Green {
-            return Ok(None);
+            return Ok((None, false));
         }
         let named = crate::ports::github::main_counted(
             &self.config.main_checks,
@@ -2936,13 +2941,14 @@ impl Conductor<'_> {
         }
         // Red only by a counted check: one failed outside the list does not
         // make main red. An adapter that lists no failed check cannot say,
-        // so a red read stands.
+        // so a red read stands, unless GitHub says checks are still running.
         let outside_only = !named.is_empty() && !all.is_empty();
         if failed.is_empty() && (ci == BaseCi::Pending || outside_only) {
-            return Ok(None);
+            let running = ci == BaseCi::Pending && all.is_empty();
+            return Ok((None, running));
         }
         let commit = github.base_head(&ticket.repo)?;
-        Ok(Some(RedMain { commit, failed }))
+        Ok((Some(RedMain { commit, failed }), false))
     }
 
     /// The local check failed. When every test it names fails on the base

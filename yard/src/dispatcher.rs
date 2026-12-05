@@ -228,12 +228,19 @@ impl Dispatcher {
     fn read_main(&self) {
         for repo in self.config.repos.keys() {
             let red = match self.lanes.main_ci(repo) {
-                Ok(BaseCi::Red) => match self.counted_red(repo) {
+                Ok(BaseCi::Red) => match self.counted_red(repo, false) {
                     Some(red) => red,
                     None => continue,
                 },
                 Ok(BaseCi::Green) => false,
-                Ok(BaseCi::Pending) => continue,
+                // A check still running is not red (#164), but one that has
+                // failed already is read: a counted failure makes main red,
+                // and an outside one alerts. With no failed check read, main
+                // keeps what it had.
+                Ok(BaseCi::Pending) => match self.counted_red(repo, true) {
+                    Some(red) => red,
+                    None => continue,
+                },
                 Err(error) => {
                     eprintln!("yardd: reading main of {repo}: {error}");
                     continue;
@@ -291,13 +298,18 @@ impl Dispatcher {
     /// both empty every check counts. Each failed check outside the list
     /// alerts flywheel once per check name a day, naming its run. `None`
     /// when the failed checks cannot be read: main keeps what it had.
-    fn counted_red(&self, repo: &str) -> Option<bool> {
+    ///
+    /// With `pending`, GitHub reads main as still running checks: a repo
+    /// that names none keeps what it had, as before, and one that does reads
+    /// the checks that have failed, so an outside failure still alerts. With
+    /// none failed `None` keeps what main had.
+    fn counted_red(&self, repo: &str, pending: bool) -> Option<bool> {
         let Some(settings) = self.config.repos.get(repo) else {
-            return Some(true);
+            return (!pending).then_some(true);
         };
         let named = main_counted(&settings.main_checks, &settings.required_checks);
         if named.is_empty() {
-            return Some(true);
+            return (!pending).then_some(true);
         }
         let failed = match self.lanes.main_failed(repo) {
             Ok(failed) => failed,
@@ -309,7 +321,7 @@ impl Dispatcher {
         // An adapter that lists no failed check cannot say which failed: the
         // red read stands.
         if failed.is_empty() {
-            return Some(true);
+            return (!pending).then_some(true);
         }
         let (inside, outside): (Vec<_>, Vec<_>) =
             failed.iter().partition(|check| named.contains(&check.name));
@@ -319,8 +331,8 @@ impl Dispatcher {
         for check in outside {
             let key = format!("main of {repo}: check `{}` on {day}", check.name);
             let body = format!(
-                "{key} (UTC) failed: {}. It is not in the repo's main_checks, so main is \
-                 not red and no merge is held.",
+                "{key} (UTC) failed: {}. It is not in the repo's main_checks, so this check \
+                 does not make main red.",
                 check.named()
             );
             if let Err(error) = self.store.alert_once(FLYWHEEL, None, &key, &body) {
@@ -2652,9 +2664,20 @@ mod tests {
         assert!(store.open_conditions().unwrap().is_empty());
     }
 
-    /// A red main whose failed checks are `failed`, each in run 9.
+    /// A main that reads as `ci` says, whose failed checks are `failed`,
+    /// each in run 9.
     struct MainFailing {
-        failed: Vec<&'static str>,
+        ci: Mutex<BaseCi>,
+        failed: Mutex<Vec<&'static str>>,
+    }
+
+    impl MainFailing {
+        fn red(failed: Vec<&'static str>) -> MainFailing {
+            MainFailing {
+                ci: Mutex::new(BaseCi::Red),
+                failed: Mutex::new(failed),
+            }
+        }
     }
 
     impl Lanes for MainFailing {
@@ -2663,12 +2686,14 @@ mod tests {
         }
 
         fn main_ci(&self, _: &str) -> Result<BaseCi, ConductorError> {
-            Ok(BaseCi::Red)
+            Ok(*self.ci.lock().unwrap())
         }
 
         fn main_failed(&self, _: &str) -> Result<Vec<crate::ports::github::Check>, ConductorError> {
             Ok(self
                 .failed
+                .lock()
+                .unwrap()
                 .iter()
                 .map(|name| crate::ports::github::Check {
                     name: name.to_string(),
@@ -2696,16 +2721,32 @@ mod tests {
     fn main_failing(config: &Config, failed: Vec<&'static str>) -> (Vec<bool>, Vec<String>) {
         let repo = config.repos.keys().next().unwrap().clone();
         let fake = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
-        let clock: Arc<dyn Clock> = fake.clone();
         let shared = Arc::new(Shared::new(1));
-        let lanes = Arc::new(MainFailing { failed });
+        let lanes = Arc::new(MainFailing::red(failed));
+        main_reading(config, &fake, lanes, shared, &repo, |_, _| {})
+    }
+
+    /// Tick a dispatcher over `config` and `lanes` three times, a minute and
+    /// then a day apart, calling `between` with the lanes and the tick's
+    /// number before each: whether main is red after each tick, and the
+    /// alerts flywheel got.
+    fn main_reading(
+        config: &Config,
+        fake: &Arc<crate::ports::clock::fake::FakeClock>,
+        lanes: Arc<MainFailing>,
+        shared: Arc<Shared>,
+        repo: &str,
+        between: impl Fn(&MainFailing, usize),
+    ) -> (Vec<bool>, Vec<String>) {
+        let clock: Arc<dyn Clock> = fake.clone();
         let mut dispatcher =
-            Dispatcher::new(config.clone(), clock.clone(), lanes, shared.clone()).unwrap();
+            Dispatcher::new(config.clone(), clock.clone(), lanes.clone(), shared.clone()).unwrap();
         let mut red = Vec::new();
-        for wait in [0, 60, 24 * 60 * 60] {
+        for (index, wait) in [0, 60, 24 * 60 * 60].into_iter().enumerate() {
             fake.advance(Duration::from_secs(wait));
+            between(&lanes, index);
             dispatcher.tick().unwrap();
-            red.push(shared.lock().red.contains(&repo));
+            red.push(shared.lock().red.contains(repo));
         }
         let store = Store::open(&config.database, clock).unwrap();
         let alerts = store
@@ -2754,6 +2795,86 @@ mod tests {
             alerts.iter().all(|alert| alert.contains("`nightly`")),
             "{alerts:?}"
         );
+        // Main is held here, so the alert does not say it is not.
+        assert!(
+            alerts
+                .iter()
+                .all(|alert| !alert.contains("no merge is held")),
+            "{alerts:?}"
+        );
+    }
+
+    /// Tick over `config` while main reads as each of `reads` says, in
+    /// order (the last again past the end), for three ticks: whether main is
+    /// red after each, and the alerts.
+    fn main_over(
+        config: &Config,
+        reads: Vec<(BaseCi, Vec<&'static str>)>,
+    ) -> (Vec<bool>, Vec<String>) {
+        let repo = config.repos.keys().next().unwrap().clone();
+        let fake = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
+        let lanes = Arc::new(MainFailing::red(Vec::new()));
+        let shared = Arc::new(Shared::new(1));
+        let reads = &reads;
+        main_reading(config, &fake, lanes, shared, &repo, |lanes, index| {
+            let (ci, failed) = reads[index.min(reads.len() - 1)].clone();
+            *lanes.ci.lock().unwrap() = ci;
+            *lanes.failed.lock().unwrap() = failed;
+        })
+    }
+
+    /// repos.md section 4: while other checks still run, a failed check
+    /// outside `main_checks` alerts and main is not red, and one inside it
+    /// is red already (a check that is running is not, #164).
+    #[test]
+    fn an_outside_failure_on_a_main_whose_checks_still_run_alerts() {
+        let config = with_main_checks(config("main-pending-outside"), &["test"]);
+        let (red, alerts) = main_over(&config, vec![(BaseCi::Pending, vec!["nightly"])]);
+        assert_eq!(red, [false, false, false]);
+        assert_eq!(alerts.len(), 2, "one a day: {alerts:?}");
+        assert!(alerts[0].contains("`nightly`"), "{alerts:?}");
+    }
+
+    #[test]
+    fn a_counted_failure_on_a_main_whose_checks_still_run_is_red() {
+        let config = with_main_checks(config("main-pending-inside"), &["test"]);
+        let (red, alerts) = main_over(&config, vec![(BaseCi::Pending, vec!["test", "nightly"])]);
+        assert_eq!(red, [true, true, true]);
+        assert_eq!(alerts.len(), 2, "{alerts:?}");
+    }
+
+    /// A main that is red by a counted check and turns to a head whose
+    /// counted failure is gone, with an outside check failed and others
+    /// still running, is no longer red. With no failed check read it keeps
+    /// what it had.
+    #[test]
+    fn a_red_main_whose_only_failure_is_now_outside_is_released_while_checks_run() {
+        let config = with_main_checks(config("main-pending-release"), &["test"]);
+        let (red, _) = main_over(
+            &config,
+            vec![
+                (BaseCi::Red, vec!["test"]),
+                (BaseCi::Pending, Vec::new()),
+                (BaseCi::Pending, vec!["nightly"]),
+            ],
+        );
+        assert_eq!(red, [true, true, false]);
+    }
+
+    /// With neither list set a pending main keeps what it had, as before.
+    #[test]
+    fn with_no_repo_settings_a_pending_main_keeps_what_it_had() {
+        let config = config("main-pending-unset");
+        let (red, alerts) = main_over(
+            &config,
+            vec![
+                (BaseCi::Red, vec!["nightly"]),
+                (BaseCi::Pending, vec!["nightly"]),
+                (BaseCi::Pending, Vec::new()),
+            ],
+        );
+        assert_eq!(red, [true, true, true]);
+        assert_eq!(alerts, Vec::<String>::new());
     }
 
     /// `main_checks` falls back to `required_checks`.
