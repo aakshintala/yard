@@ -567,6 +567,42 @@ mod tests {
     }
 
     #[test]
+    fn a_reply_to_the_owner_still_ends_waiting_after_another_role_posts_to_all() {
+        let h = harness("");
+        let root = h.post("owner", ROLE, PostKind::Note, None);
+        h.jobs.hold(true);
+        h.tick();
+        h.post(ROLE, "", PostKind::Reply, Some(root));
+        h.jobs.hold(false);
+        h.tick();
+        // The owner's reply starts the role on the topic.
+        h.post("owner", "", PostKind::Reply, Some(root));
+        h.jobs.hold(true);
+        let [id] = h.tick().try_into().unwrap();
+        assert_eq!(h.row(id).subject, format!("topic:{root}"));
+        // The role replies to the owner and copies a second role in.
+        let reply = NewPost {
+            sender: ROLE.to_string(),
+            addressee: None,
+            kind: PostKind::Reply,
+            ticket: None,
+            reply_to: Some(root),
+            body: "hello".to_string(),
+        };
+        h.store
+            .new_post_tagged(&reply, &[], &["surveyor".to_string()])
+            .unwrap();
+        // The second role answers all before the first activation exits.
+        h.post("surveyor", "", PostKind::Reply, Some(root));
+        let topic = h.store.topic(root).unwrap();
+        assert_eq!(topic.owes, None);
+        h.jobs.hold(false);
+        h.tick();
+        assert_eq!(h.row(id).end_reason, Some(EndReason::Waiting));
+        assert!(h.alerts().is_empty());
+    }
+
+    #[test]
     fn activation_max_minutes_stops_the_job_as_timeout() {
         let h = harness("activation_max_minutes = 10");
         h.jobs.hold(true);

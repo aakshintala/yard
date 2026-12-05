@@ -249,17 +249,24 @@ impl Topic {
     }
 
     /// Whether `name` waits on another in this open topic: someone else owes,
-    /// or `name`'s newest post went to the owner, who owes nothing for it but
-    /// is still the one who writes next (roles.md section 3, `waiting`).
+    /// or `name`'s newest post went to the owner and the owner has not written
+    /// since. The owner owes nothing for it but is still the one who writes
+    /// next, whatever a third role posts in between (roles.md section 3,
+    /// `waiting`).
     pub fn waits_on_other(&self, name: &str) -> bool {
         if !self.open || self.owed_by(name) {
             return false;
         }
-        let newest = std::iter::once(&self.root)
+        let posts: Vec<&Post> = std::iter::once(&self.root)
             .chain(&self.replies)
-            .rfind(|post| post.kind != PostKind::Event && !post.quiet);
+            .filter(|post| post.kind != PostKind::Event && !post.quiet)
+            .collect();
+        let mine = posts.iter().rposition(|post| post.sender == name);
         self.owes.is_some()
-            || newest.is_some_and(|post| post.sender == name && post.addressee == OWNER)
+            || mine.is_some_and(|i| {
+                posts[i].addressee == OWNER
+                    && posts[i + 1..].iter().all(|post| post.sender != OWNER)
+            })
     }
 }
 
