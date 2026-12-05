@@ -860,7 +860,12 @@ impl Facts {
                     facts.parked_failure = facts.parked_failure_of(report);
                     last_park = Some(report.reason);
                     park_step = Some(report.step);
-                    facts.answering = None;
+                    // A fix a surveyor ruling started that parks before
+                    // `fix.done` is still that ruling's fix: the retry keeps
+                    // the section naming the park and the ruling.
+                    if facts.fix_owed != Some(ParkReason::Surveyor) {
+                        facts.answering = None;
+                    }
                     facts.settle_owed();
                     close_parked = facts.close_reason.is_some();
                     // So is one a blocked job ended: the repair's worktree
@@ -933,6 +938,9 @@ impl Facts {
                         && last_park == Some(ParkReason::JobFailed)
                         && failure.is_some();
                     facts.settle_owed();
+                    let surveyor_fix = (facts.fix_owed == Some(ParkReason::Surveyor))
+                        .then(|| facts.answering.take())
+                        .flatten();
                     facts.answering = None;
                     match (ruling, check_park) {
                         (None, true) => {
@@ -978,6 +986,12 @@ impl Facts {
                         && brakes.contains(&reason)
                     {
                         facts.fix_owed = Some(reason);
+                    }
+                    // The surveyor ruling's fix, parked and unparked before
+                    // it finished: still answering, unless a new ruling on
+                    // another park took its place.
+                    if facts.fix_owed == Some(ParkReason::Surveyor) && facts.answering.is_none() {
+                        facts.answering = ruling.clone().or(surveyor_fix);
                     }
                     match facts.held_park.take() {
                         Some(ParkReason::MergeRefused) => facts.merge_refusals = 0,
@@ -3702,6 +3716,19 @@ mod tests {
         assert_eq!(at(&events, None), Position::Run(Step::Fix));
         let facts = Facts::fold(&events);
         assert!(facts.surveyor.is_empty());
+        assert_eq!(facts.fix_owed, Some(ParkReason::Surveyor));
+        assert_eq!(facts.answering.as_deref(), Some("D-1-1"));
+
+        // The fix parks before `fix.done` and is unparked bare: the retry is
+        // still the ruling's fix.
+        events.push(parked(Step::Fix, ParkReason::JobFailed));
+        assert_eq!(
+            Facts::fold(&events).answering.as_deref(),
+            Some("D-1-1"),
+            "a park before fix.done keeps the ruling"
+        );
+        events.push(unparked(None));
+        let facts = Facts::fold(&events);
         assert_eq!(facts.fix_owed, Some(ParkReason::Surveyor));
         assert_eq!(facts.answering.as_deref(), Some("D-1-1"));
     }
