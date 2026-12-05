@@ -961,8 +961,11 @@ mod tests {
         ] {
             fs::set_permissions(&dir, fs::Permissions::from_mode(0o575)).unwrap();
         }
-        // SAFETY: neither call can fail.
-        let (uid, gid) = unsafe { (libc::geteuid(), libc::getegid()) };
+        // The group a dir gets is its parent's on some systems, not the
+        // process's: use the one the root has.
+        // SAFETY: the call cannot fail.
+        let uid = unsafe { libc::geteuid() };
+        let gid = fs::metadata(tools.root()).unwrap().gid();
         let other = uid.wrapping_add(1);
         let found = tools.writable_by(other, &[u32::MAX, gid]).unwrap();
         assert!(found.is_some(), "a group the user is in can write");
