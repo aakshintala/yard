@@ -12,7 +12,7 @@ use crate::{Driver, Ended, Event, Handle, Outcome, Spec};
 use std::io::{BufRead, BufReader, Read};
 use std::os::unix::process::CommandExt;
 use std::process::{Command, Stdio};
-use std::sync::mpsc;
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 /// Only a tail of stderr is kept.
@@ -71,26 +71,34 @@ pub(crate) fn attempt(spec: &Spec, handle: &Handle, on: &mut dyn FnMut(&Event)) 
             }
         }
     });
+    // Shared rather than returned: a pipe can stay open after the harness
+    // exits (another process may hold a copy of its write end), so the
+    // readers are not joined once the harness is gone.
+    let kept = Arc::new(Mutex::new(Vec::<u8>::new()));
+    let err_kept = Arc::clone(&kept);
     let err_reader = std::thread::spawn(move || {
         let mut stderr = stderr;
-        let mut kept: Vec<u8> = Vec::new();
         let mut buf = [0u8; 4096];
         while let Ok(n) = stderr.read(&mut buf) {
             if n == 0 {
                 break;
             }
+            let mut kept = err_kept.lock().unwrap_or_else(|e| e.into_inner());
             kept.extend_from_slice(&buf[..n]);
             if kept.len() > STDERR_KEEP {
-                kept.drain(..kept.len() - STDERR_KEEP);
+                let cut = kept.len() - STDERR_KEEP;
+                kept.drain(..cut);
             }
+            drop(kept);
             let _ = tx.send(Pipe::Stderr);
         }
-        String::from_utf8_lossy(&kept).into_owned()
     });
 
     let mut last = Instant::now();
     let mut ended = Ended::Exited;
     let mut killed: Option<Instant> = None;
+    let mut exited = false;
+    let mut drained = true;
     loop {
         match rx.recv_timeout(TICK) {
             Ok(Pipe::Line(line)) => {
@@ -100,10 +108,31 @@ pub(crate) fn attempt(spec: &Spec, handle: &Handle, on: &mut dyn FnMut(&Event)) 
                 }
             }
             Ok(Pipe::Stderr) => last = Instant::now(),
-            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                // The harness has exited and a whole tick passed with
+                // nothing left in its pipes: the run is over even if a pipe
+                // has not closed.
+                if exited && drained {
+                    break;
+                }
+            }
             Err(mpsc::RecvTimeoutError::Disconnected) => break,
         }
+        if !exited {
+            if has_exited(pid) {
+                exited = true;
+                // One more quiet tick after the exit is seen, so output
+                // written just before it is still read.
+                drained = false;
+                continue;
+            }
+        } else {
+            drained = true;
+        }
         let now = Instant::now();
+        if exited {
+            continue;
+        }
         match killed {
             None => {
                 let window = if parser.in_tool() {
@@ -133,17 +162,38 @@ pub(crate) fn attempt(spec: &Spec, handle: &Handle, on: &mut dyn FnMut(&Event)) 
             Some(_) => {}
         }
     }
-    let _ = reader.join();
+    if !exited {
+        let _ = reader.join();
+        let _ = err_reader.join();
+    }
     // The group may outlive its leader: anything it started goes too. The
     // leader is not reaped yet, so its id still names this group.
     if killed.is_some() {
         signal(pid, libc::SIGKILL);
     }
     let clean = child.wait().map(|s| s.success()).unwrap_or(false);
-    let stderr = err_reader.join().unwrap_or_default();
+    let stderr = {
+        let kept = kept.lock().unwrap_or_else(|e| e.into_inner());
+        String::from_utf8_lossy(&kept).into_owned()
+    };
     let mut out = parser.finish(clean, stderr, Some(&launched));
     out.ended = ended;
     out
+}
+
+/// Whether the leader has exited, leaving it unreaped so its id still names
+/// its group.
+fn has_exited(pid: libc::pid_t) -> bool {
+    let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+    let r = unsafe {
+        libc::waitid(
+            libc::P_PID,
+            pid as libc::id_t,
+            &mut info,
+            libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
+        )
+    };
+    r == 0 && unsafe { info.si_pid() } != 0
 }
 
 /// A signal to the whole group. Callers send it before the leader is
