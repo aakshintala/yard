@@ -235,6 +235,7 @@ impl JobRunner for FakeJobRunner {
         Some(Pick {
             chosen: Some(chosen),
             skipped: Vec::new(),
+            list: Vec::new(),
         })
     }
 

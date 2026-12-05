@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use super::claims;
 use super::describe;
-use super::event::{Event, Skipped};
+use super::event::{Event, Listed, Skipped};
 use super::evidence;
 use super::measure::measure;
 use super::position::{
@@ -3307,6 +3307,7 @@ impl Conductor<'_> {
             Some(crate::ports::job_runner::Pick {
                 chosen: None,
                 skipped,
+                ..
             }) => {
                 let why = no_entry(spec.kind, spec.tier, &skipped);
                 let log = format!("not started: {why}");
@@ -3317,9 +3318,10 @@ impl Conductor<'_> {
             Some(crate::ports::job_runner::Pick {
                 chosen: Some(model),
                 skipped,
+                list,
             }) => {
                 self.store.set_job_model(job.id, &model, spec.tier)?;
-                Some((model, skipped))
+                Some((model, skipped, list))
             }
             None => None,
         };
@@ -3331,7 +3333,7 @@ impl Conductor<'_> {
                     return Ok((None, None));
                 }
                 let event = match model {
-                    Some((model, skipped)) => Event::JobModelPicked {
+                    Some((model, skipped, list)) => Event::JobModelPicked {
                         job: job.id,
                         model: model.model,
                         provider: model.provider,
@@ -3340,6 +3342,10 @@ impl Conductor<'_> {
                             .map(|(model, why)| Skipped { model, why })
                             .collect(),
                         revision: Some(started.revision),
+                        list: list
+                            .into_iter()
+                            .map(|(model, provider)| Listed { model, provider })
+                            .collect(),
                     },
                     None => Event::JobStarted {
                         job: job.id,

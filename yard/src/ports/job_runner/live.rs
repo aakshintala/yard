@@ -2075,6 +2075,10 @@ pub fn pick_from(list: &[Model], spec: &JobSpec) -> Pick {
         _ => None,
     };
     let mut skipped = Vec::new();
+    let listed: Vec<(String, String)> = list
+        .iter()
+        .map(|entry| (entry.model.clone(), entry.provider.clone()))
+        .collect();
     for entry in list {
         let why = match builder {
             _ if reviews && spec.authors.contains(&entry.family) => {
@@ -2090,6 +2094,7 @@ pub fn pick_from(list: &[Model], spec: &JobSpec) -> Pick {
                 return Pick {
                     chosen: Some(chosen),
                     skipped,
+                    list: listed,
                 };
             }
         };
@@ -2098,6 +2103,7 @@ pub fn pick_from(list: &[Model], spec: &JobSpec) -> Pick {
     Pick {
         chosen: None,
         skipped,
+        list: listed,
     }
 }
 

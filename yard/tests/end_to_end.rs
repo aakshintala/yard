@@ -5697,7 +5697,8 @@ fn a_small_ticket_builds_on_the_small_list_and_a_deep_one_on_the_deep_list() {
         picked[0].payload,
         serde_json::json!({
             "job": build.id.0, "model": "a-large", "provider": "p-a", "skipped": [],
-            "revision": 1
+            "revision": 1,
+            "list": [{ "model": "a-large", "provider": "p-a" }]
         })
     );
 }

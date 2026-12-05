@@ -357,6 +357,11 @@ pub enum Event {
         skipped: Vec<Skipped>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         revision: Option<i64>,
+        /// Every entry of the list the pick walked, effort left out: what
+        /// `yard diagnose again` compares the `deep` list with. Absent from
+        /// a record from before it was kept.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        list: Vec<Listed>,
     },
     /// `yard job stop` stopped the job `job`, which had not ended: when it
     /// ends, failed or not, the conductor parks with `stopped` and no retry
@@ -421,6 +426,14 @@ pub enum Event {
     #[doc(hidden)]
     #[serde(other)]
     Unknown,
+}
+
+/// An entry of the list a pick walked: its model, effort left out, and the
+/// provider it draws on.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Listed {
+    pub model: String,
+    pub provider: String,
 }
 
 /// An entry a pick passed over, and why.

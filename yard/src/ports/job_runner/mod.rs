@@ -181,6 +181,10 @@ impl JobModel {
 pub struct Pick {
     pub chosen: Option<JobModel>,
     pub skipped: Vec<(String, String)>,
+    /// The `(model, provider)` of every entry of the list the pick walked,
+    /// effort left out, so a later reader knows which list the job used.
+    /// Empty from a runner that keeps no list.
+    pub list: Vec<(String, String)>,
 }
 
 /// The runner's own name for a job it started.
