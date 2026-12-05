@@ -594,10 +594,7 @@ mod tests {
         // Unknown is not zero in the row, and so not in the JSON that
         // `yard activation list` and `show` print from it; the cap counts it
         // as zero.
-        assert_eq!(
-            (row.tokens, row.usage.as_deref()),
-            (None, Some("unknown"))
-        );
+        assert_eq!((row.tokens, row.usage.as_deref()), (None, Some("unknown")));
         let json = serde_json::to_value(&row).unwrap();
         assert_eq!(json["usage"], "unknown");
         assert!(json["tokens"].is_null(), "{json}");
