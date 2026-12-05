@@ -591,13 +591,17 @@ mod tests {
         h.store.stop_activation(first).unwrap();
         h.tick();
         let row = h.row(first);
+        // Unknown is not zero in the row, and so not in the JSON that
+        // `yard activation list` and `show` print from it; the cap counts it
+        // as zero.
         assert_eq!(
             (row.tokens, row.usage.as_deref()),
-            (Some(0), Some("unknown"))
+            (None, Some("unknown"))
         );
-        // What `yard activation show` prints says so, and a job that did
-        // report usage has no such field.
-        assert_eq!(serde_json::to_value(&row).unwrap()["usage"], "unknown");
+        let json = serde_json::to_value(&row).unwrap();
+        assert_eq!(json["usage"], "unknown");
+        assert!(json["tokens"].is_null(), "{json}");
+        assert_eq!(h.store.activation_tokens_today(ROLE).unwrap(), 0);
         h.jobs.use_tokens(Some(100));
         h.post("switchyard", ROLE, PostKind::Note, None);
         let [second] = h.tick().try_into().unwrap();
@@ -1123,6 +1127,65 @@ mod tests {
         h.store.stop_activation(fresh.id).unwrap();
         h.tick();
         assert_eq!(h.rows().len(), 2);
+    }
+
+    #[test]
+    fn a_repeated_park_of_one_reason_finds_the_topic_the_first_opened() {
+        let h = harness("");
+        let t1 = ticket(&h.store, "one", &[]).id;
+        h.park(t1);
+        let topic = h.store.parks().unwrap()[0].topic;
+        h.clock.advance(Duration::from_secs(60));
+        let second = h.park(t1);
+        assert_eq!(h.store.parks().unwrap().len(), 1, "the topic is kept");
+        let event = h
+            .store
+            .events(t1)
+            .unwrap()
+            .into_iter()
+            .find(|event| event.seq == second)
+            .unwrap();
+        assert_eq!(h.store.park_topic(&event).unwrap(), Some(topic));
+        // A reason that differs opens a new topic, and the first's event
+        // still finds the first.
+        h.clock.advance(Duration::from_secs(60));
+        let payload = json!({"step": "build", "reason": "ci_failed"});
+        let third = h.store.append_event(t1, "parked", &payload).unwrap();
+        let newest = h.store.parks().unwrap()[0].topic;
+        assert_ne!(newest, topic);
+        assert_eq!(h.store.park_topic(&third).unwrap(), Some(newest));
+    }
+
+    #[test]
+    fn a_manual_start_on_an_attached_topic_is_refused_until_the_heartbeat_goes_stale() {
+        let h = harness("attach_stale_secs = 60");
+        let root = h.post("surveyor", ROLE, PostKind::Note, None);
+        h.store.attach_topic(root, ROLE).unwrap();
+        assert!(h.rows().is_empty());
+        let subject = Subject::of(SubjectKind::Topic, Some(root));
+        let error = h
+            .store
+            .start_activation(ROLE, subject, "owner")
+            .unwrap_err();
+        assert!(error.to_string().contains("attached"), "{error}");
+        assert!(h.rows().is_empty() && h.tick().is_empty());
+        h.clock.advance(Duration::from_secs(61));
+        h.store.start_activation(ROLE, subject, "owner").unwrap();
+        assert_eq!(h.tick().len(), 1);
+    }
+
+    #[test]
+    fn a_reply_to_an_owners_ticketless_note_while_it_runs_starts_no_second_on_the_topic() {
+        let h = harness("");
+        h.jobs.hold(true);
+        let note = h.post("owner", ROLE, PostKind::Note, None);
+        let [id] = h.tick().try_into().unwrap();
+        assert_eq!(h.row(id).subject, format!("post:{note}"));
+        h.post("owner", "", PostKind::Reply, Some(note));
+        let [row] = h.rows().try_into().unwrap();
+        assert!(row.again, "the reply is an event on the running subject");
+        assert_eq!(h.tick().len(), 0);
+        assert_eq!(h.rows().len(), 1);
     }
 
     #[test]

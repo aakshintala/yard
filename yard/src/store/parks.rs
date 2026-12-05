@@ -178,12 +178,33 @@ pub fn is_stop_event(name: &str) -> bool {
 
 /// The reason of a stop event: a `parked` event's `reason`, or the name
 /// `spend.stopped`. None for any other event.
-fn stop_reason(name: &str, payload: &Value) -> Option<String> {
+pub(super) fn stop_reason(name: &str, payload: &Value) -> Option<String> {
     match name {
         "parked" => Some(payload["reason"].as_str().unwrap_or_default().to_string()),
         crate::dispatcher::SPEND_STOPPED => Some(name.to_string()),
         _ => None,
     }
+}
+
+/// When the run of stops with `reason` that `last` ends began: the ticket
+/// has been parked since then, and the same reason again is an update.
+pub(super) fn run_since(events: &[EventRow], last: &EventRow, reason: &str) -> Timestamp {
+    let mut since = last.at;
+    for event in events.iter().rev().filter(|event| event.seq < last.seq) {
+        match stop_reason(&event.name, &event.payload) {
+            Some(earlier) if earlier == reason => since = event.at,
+            None if matches!(
+                event.name.as_str(),
+                crate::dispatcher::UNPARKED | "close.requested"
+            ) =>
+            {
+                break;
+            }
+            Some(_) => break,
+            None => {}
+        }
+    }
+    since
 }
 
 impl Store {
@@ -701,23 +722,7 @@ impl Store {
             else {
                 continue;
             };
-            // The ticket has been parked since the first of the run of stops
-            // with this reason: the same reason again is an update.
-            let mut since = last.at;
-            for event in events.iter().rev().filter(|event| event.seq < last.seq) {
-                match stop_reason(&event.name, &event.payload) {
-                    Some(earlier) if earlier == reason => since = event.at,
-                    None if matches!(
-                        event.name.as_str(),
-                        crate::dispatcher::UNPARKED | "close.requested"
-                    ) =>
-                    {
-                        break;
-                    }
-                    Some(_) => break,
-                    None => {}
-                }
-            }
+            let since = run_since(&events, last, &reason);
             parks.push(Park {
                 ticket,
                 reason,

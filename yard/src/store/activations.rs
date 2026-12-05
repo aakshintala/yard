@@ -274,7 +274,8 @@ impl Store {
     /// Queue an activation of `role` on `subject` unless one of the role's is
     /// queued or running on it: that one is marked `again` instead, so a new
     /// event that came while it ran is not lost (section 5). Returns the new
-    /// row's id. For the caller's transaction.
+    /// row's id. A `post` and a `topic` subject with one id are one subject:
+    /// a topic's root is both. For the caller's transaction.
     fn queue_activation(
         &self,
         role: &str,
@@ -288,7 +289,9 @@ impl Store {
             .conn
             .query_row(
                 "SELECT id, state FROM activations
-                 WHERE role = ?1 AND subject_kind = ?2 AND subject_id IS ?3
+                 WHERE role = ?1 AND subject_id IS ?3
+                   AND (subject_kind = ?2
+                        OR (subject_kind IN ('post', 'topic') AND ?2 IN ('post', 'topic')))
                    AND state IN ('queued', 'running')
                  ORDER BY id LIMIT 1",
                 params![role, kind, id],
@@ -542,15 +545,24 @@ impl Store {
         Ok(())
     }
 
-    /// The park topic `event` opened: the first `park` post on its ticket
-    /// at or after it, which parks.md opens in the event's transaction.
+    /// The park topic of the park `event` belongs to: the first `park` post
+    /// on its ticket at or after the run of stops with its reason began.
+    /// The same reason again keeps the topic it opened (parks.md), so the
+    /// topic may be older than `event`.
     pub fn park_topic(&self, event: &EventRow) -> Result<Option<i64>, StoreError> {
+        let since = match super::parks::stop_reason(&event.name, &event.payload) {
+            Some(reason) => {
+                let events = self.events(event.ticket)?;
+                super::parks::run_since(&events, event, &reason)
+            }
+            None => event.at,
+        };
         Ok(self
             .conn
             .query_row(
                 "SELECT id FROM posts WHERE kind = 'park' AND ticket = ?1 AND at >= ?2
                  ORDER BY id LIMIT 1",
-                params![event.ticket.0, event.at.0],
+                params![event.ticket.0, since.0],
                 |row| row.get(0),
             )
             .optional()?)
@@ -633,6 +645,14 @@ impl Store {
         }
         let tx = self.transaction()?;
         let ticket = self.subject_ticket(subject)?;
+        // While a live session is attached to its thread, nothing starts
+        // for it, by hand included (section 8).
+        if self.subject_attached(role, subject, ticket)? {
+            return Err(StoreError::Activation(format!(
+                "{subject} is in a topic a live session is attached to; \
+                 detach it first (`yard topic detach`)"
+            )));
+        }
         let owner_note = match (subject.kind, subject.id) {
             (SubjectKind::Post, Some(id)) => {
                 let post = self.post(id)?;
@@ -926,7 +946,7 @@ impl Store {
                 text(&reason)?,
                 now.0,
                 ended.log,
-                figure(ended.tokens).unwrap_or(0),
+                figure(ended.tokens),
                 ended.tokens.is_none(),
                 figure(ended.tokens_in),
                 figure(ended.tokens_out),
@@ -1086,20 +1106,30 @@ impl Store {
     /// Whether a live session is attached to the thread `row` is about: its
     /// topic, the topic of its post, or a park topic of its ticket.
     fn thread_attached(&self, row: &Activation) -> Result<bool, StoreError> {
-        let subject = row.subject()?;
+        self.subject_attached(&row.role, row.subject()?, row.ticket)
+    }
+
+    /// Whether a live session is attached to the thread `subject` of `role`
+    /// is about.
+    fn subject_attached(
+        &self,
+        role: &str,
+        subject: Subject,
+        ticket: Option<TicketId>,
+    ) -> Result<bool, StoreError> {
         let roots: Vec<i64> = match (subject.kind, subject.id) {
             (SubjectKind::Topic, Some(id)) => vec![id],
             (SubjectKind::Post, Some(id)) => {
                 let post = self.post(id)?;
                 vec![post.topic.unwrap_or(post.id)]
             }
-            (SubjectKind::Park, Some(_)) => match row.ticket {
+            (SubjectKind::Park, Some(_)) => match ticket {
                 Some(ticket) => {
                     let mut statement = self.conn.prepare(
                         "SELECT id FROM posts WHERE kind = 'park' AND ticket = ?1 AND addressee = ?2",
                     )?;
                     statement
-                        .query_map(params![ticket.0, row.role], |row| row.get(0))?
+                        .query_map(params![ticket.0, role], |row| row.get(0))?
                         .collect::<Result<_, _>>()?
                 }
                 None => Vec::new(),
