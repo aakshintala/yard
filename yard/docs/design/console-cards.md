@@ -61,7 +61,7 @@ Not every reader draws cards: `yard read`, a role's session, the summary job, a 
 1. Refuses as it does today: the question is closed or answered (409), not the owner's to answer (403), or carries `keep_list` without what its tier needs (401).
 2. Finds the button in the stored card. An unknown `source`, or one that is not a button, is 400.
 3. Checks `values`: only paths an input binds; each of its input's type; a `ChoicePicker`'s among its options; a `Slider`'s and a `DateTimeInput`'s inside their bounds; a `TextField`'s at most 8 KB, and `values` as a whole at most 48 KB, so a filled card always fits the 64 KiB request limit. Anything else is 400 and writes nothing. The card's own checks (`required`, `regex`) run in the renderer only; a role treats the values as the owner's input, not as validated data.
-4. Writes one `answer` from `owner` to the asker. Its text is the button's `userMessage`, then one line per input that differs from its starting value: the input's label and the value. `posts.card_answer` holds `{"source": "<the button's id>", "action": "<event name>", "context": {...}, "values": {...}}`, with `action` and `context` copied from the stored card, never from the request.
+4. Writes one `answer` from `owner` to the asker. Its text is the button's `userMessage`, then one line per input that differs from its starting value: the input's label and the value. `posts.card_answer` holds `{"source": "<the button's id>", "action": "<event name>", "context": {...}, "values": {...}, "changed": ["<path>", ...], "signed": <bool>}`. `action` and `context` are copied from the stored card, never from the request. `changed` lists the paths whose value differs from the card's starting value, so a role can tell a default the owner left from one the owner chose. `signed` is true when the answer met the signed tier (identities.md section 4). A role cites the answer by its post id.
 
 Everything after that is the board as it stands. The answer closes the question (and the thread, when the question is its root), the asker owes, and an activation starts for it. `yard read --topic <id> --json` gives the role `card_answer`. A second answer is refused. A `keep_list` question's challenge already covers the request body, so the passkey signs which button and which values.
 
@@ -102,7 +102,7 @@ Machines to restart: The box
 Anything to keep running: the review lane on t-231
 ```
 
-and its `card_answer` is `{"source": "go", "action": "schedule", "context": {}, "values": {"day": "2026-12-10", "hosts": ["box"], "note": "the review lane on t-231"}}`.
+and its `card_answer` is `{"source": "go", "action": "schedule", "context": {}, "values": {"day": "2026-12-10", "hosts": ["box"], "note": "the review lane on t-231"}, "changed": ["/hosts", "/note"], "signed": false}`.
 
 ### Reads
 
@@ -112,7 +112,7 @@ and its `card_answer` is `{"source": "go", "action": "schedule", "context": {}, 
 |---|---|---|---|
 | `posts[].card` | object or null | The stored `createSurface` message; `null` for a post with none | posts.card |
 | `posts[].card_text` | string or null | Its text form | derived when written |
-| `posts[].card_answer` | object or null | On an `answer` to a card: `source`, `action`, `context`, `values` | posts.card_answer |
+| `posts[].card_answer` | object or null | On an `answer` to a card: `source`, `action`, `context`, `values`, `changed`, `signed` | posts.card_answer |
 
 ### What roles are told
 
@@ -120,7 +120,9 @@ The activation preamble gains a short section, and `briefs/` one file of three w
 
 - Use a card when the answer is more than one of a few options: several values, a pick plus a reason, a date or a number, an order.
 - Use the question's options when a few labelled choices with their arguments are the whole answer. Use plain text when the owner should think aloud.
+- One decision per card. Its inputs are the parts of that one decision (which day, which machines); a second decision is a second question. The context, the options argued and the recommendation stay in the question's text, above the card.
 - A card asks for what the role will act on, and nothing else. Every button says what pressing it does.
+- An answer names the button pressed. What the owner turned down is the other buttons in the stored card; read them before acting.
 - Run `yard card check` before posting.
 
 ## The page moves to React
@@ -134,7 +136,7 @@ The page is one hand-written script with no framework and no build step. That wa
 | Text entry | Every place the owner writes stays a plain `<textarea>` with the one key handler it has now, so dictation works. No rich-text editor |
 | Dependencies | `react`, `react-dom` and the A2UI React renderer at run time. Anything further is named with its reason in the ticket that adds it. No router, state or styling library: the hash routes and polling stay hand-written, and `app.css` carries over |
 | Outside requests | None, as now. The bundle, the fonts and the renderer are served by `yardd` |
-| Build | `npm ci --ignore-scripts` and `npm run build`, from a committed lockfile. CI's `check` builds and tests the page. The install steps build it beside `yardd`, so a host that serves the console needs Node; a host that only runs lanes needs it only for console tickets |
+| Build | `npm ci --ignore-scripts` and `npm run build`, from a committed lockfile; every documented command keeps `--ignore-scripts`. Node is pinned to major 24: `engines` in `package.json` and a `.node-version` file, which CI reads; CI on 24 is the reference when two hosts' builds differ. CI's `check` builds and tests the page. The install steps build it beside `yardd`, into a temporary directory renamed into place, so a half-written build is never served; when the build fails the step fails, says so, and the previous build stays served. A host that serves the console needs Node; a host that only runs lanes needs it only for console tickets. This design adds no allow rule for `npm` to any guard |
 | New toolchain | React and a Node build are a new kind of dependency for yard. Taking them on is decided by this page, before ticket 3, and not in a ticket's review |
 | Parity | The new page is built against the fixtures until it matches the old one at 1440, 900 and 390: the tests of tickets 18, 19 and 22 carried over, and `shots.sh` screenshots of both pages, which the design role compares for layout (same columns, order, labels and controls at each width; pixel equality is not asked) |
 | Cutover | In three steps. The new page is finished while the old one is served. Then `yardd` serves the new page at `/` and the old one at `/old/`, and the owner checks the new page on the phone. After 7 days with no regression filed against the new page, the old page and its tests are deleted. Until then the way back is one config line, not a revert |
@@ -171,6 +173,7 @@ If the renderer fails one of these, the format stays and the page draws the subs
 
 1. A web page first, or a native app first. This page keeps the order `console-api.md` set: the web page first, a native client later over the same API. For the page: it runs on every device with no install, a Linux host can build and test it, and A2UI's React renderer is the most used. For SwiftUI first: scrolling, the keyboard and notifications are better on Apple devices, and A2UI has an official SwiftUI renderer. Against it: only a Mac can build or test it, it needs a paid developer account to stay installed and to send notifications, and it serves no other platform. Because cards are A2UI, they carry to a SwiftUI client unchanged, so this choice can be made again later at the cost of the shell only.
 2. A2UI, or a schema of our own. Argued under "The format".
+3. One decision per card, or several. This page says one: a card's inputs are the parts of a single decision, and each decision keeps its own question with its context, options and recommendation. For several: a batch of like decisions (ten pull requests to approve or hold) is one screen and one press, where one per card is ten. Against several: decisions bundled in a form lose their separate arguments, and one press signs all of them. A batch could come later as a list component with an answer per row.
 
 ## Later
 
@@ -199,14 +202,14 @@ Depends on nothing. Done when:
 - [ ] `yard post --kind question --to owner --card <file>` stores the wrapped message; each refusal in "What yard takes from A2UI" and "Who may post one" has a test, and the error names the component or key.
 - [ ] `yard card check <file>` gives the same verdict and prints the text form.
 - [ ] `yard read` prints the text form; the reads above carry `card`, `card_text` and `card_answer`, and the fixtures hold them.
-- [ ] `POST /api/questions/{id}/answer` with `source` and `values` writes the answer and `card_answer` by the four steps; each 400 has a test, the 48 KB bound included; `action` and `context` come from the stored card when the request sends others.
+- [ ] `POST /api/questions/{id}/answer` with `source` and `values` writes the answer and `card_answer` by the four steps, `changed` and `signed` included; each 400 has a test, the 48 KB bound included; `action` and `context` come from the stored card when the request sends others.
 - [ ] A `keep_list` question with a card takes the same tier as one without.
 - [ ] A question with a card answered by a path that exists today is answered and closed as now, with `card_answer` null.
 
 ### 3. The page in React: the toolchain and one column
 
 Depends on 1. Done when:
-- [ ] The build, the lockfile, and CI's `check` building and testing the page.
+- [ ] The build, the lockfile, the Node pin, and CI's `check` building and testing the page on the pinned version.
 - [ ] The left column is drawn from the fixtures, at each width.
 - [ ] No request leaves the origin (test).
 
@@ -226,7 +229,7 @@ Depends on 4. The old page is still what `yardd` serves. Done when:
 ### 6. Cutover
 
 Depends on 5. Done when:
-- [ ] `yardd` serves `dist` at `/` and the old page at `/old/`; one `[console]` key puts the old page back at `/`; the install steps build the page.
+- [ ] `yardd` serves `dist` at `/` and the old page at `/old/`; one `[console]` key puts the old page back at `/`; the install steps build the page by the Build row, and a failed build leaves the previous one served (test).
 - [ ] The pull request names the owner's step, and the merge is logged as a known change in any measured stretch it lands in.
 
 ### 7. The old page is deleted
