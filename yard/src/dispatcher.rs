@@ -38,13 +38,20 @@ use crate::conductor::{
     Wait, place,
 };
 use crate::config::Config;
+use crate::gauges::Limit;
 use crate::ports::clock::Clock;
-use crate::ports::github::BaseCi;
+use crate::ports::github::{BaseCi, main_counted};
 use crate::service::{Lanes, ServiceError, Shared, State, holder};
 use crate::store::{
     BrakeSpend, Caps, EventRow, RepoSpends, Store, StoreError, Ticket, TicketKind, TicketState,
 };
 use crate::types::{TicketId, Timestamp};
+
+/// A day, in ms.
+const DAY_MS: i64 = 24 * 60 * 60 * 1000;
+
+/// The role a red check outside `main_checks` alerts.
+const FLYWHEEL: &str = "flywheel";
 
 /// Event names that stop a ticket until one of [`RELEASES`] follows.
 pub const STOPS: [&str; 2] = ["parked", SPEND_STOPPED];
@@ -78,6 +85,9 @@ pub struct Dispatcher {
     passes: Vec<JoinHandle<()>>,
     /// When the last backup was made, on the clock's monotonic reading.
     last_backup: Option<Duration>,
+    /// Where the once-per-ticket "placed nowhere" line goes; stderr unless a
+    /// test takes it.
+    unplaced_log: Box<dyn Fn(&str) + Send>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -107,7 +117,13 @@ impl Dispatcher {
             shared,
             passes: Vec::new(),
             last_backup: None,
+            unplaced_log: Box::new(|line| eprintln!("{line}")),
         })
+    }
+
+    /// Send the "placed nowhere" lines to `sink` instead of stderr.
+    pub fn log_unplaced_to(&mut self, sink: impl Fn(&str) + Send + 'static) {
+        self.unplaced_log = Box::new(sink);
     }
 
     /// Tick forever, `tick_secs` apart. A tick that panics is logged and
@@ -158,7 +174,9 @@ impl Dispatcher {
         crate::service::hosts::alert_down(&self.store, &self.config, &self.shared, down_now);
         self.delete_old_saves(now);
         self.stop_again();
+        self.read_local_gauges();
         let launched = self.launch();
+        self.read_guards();
         backup?;
         Ok(launched?)
     }
@@ -222,9 +240,19 @@ impl Dispatcher {
     fn read_main(&self) {
         for repo in self.config.repos.keys() {
             let red = match self.lanes.main_ci(repo) {
-                Ok(BaseCi::Red) => true,
+                Ok(BaseCi::Red) => match self.counted_red(repo, false) {
+                    Some(red) => red,
+                    None => continue,
+                },
                 Ok(BaseCi::Green) => false,
-                Ok(BaseCi::Pending) => continue,
+                // A check still running is not red (#164), but one that has
+                // failed already is read: a counted failure makes main red,
+                // and an outside one alerts. With no failed check read, main
+                // keeps what it had.
+                Ok(BaseCi::Pending) => match self.counted_red(repo, true) {
+                    Some(red) => red,
+                    None => continue,
+                },
                 Err(error) => {
                     eprintln!("yardd: reading main of {repo}: {error}");
                     continue;
@@ -276,6 +304,56 @@ impl Dispatcher {
         }
     }
 
+    /// Whether main of `repo`, which GitHub reads as red, is red by the
+    /// checks that count (`docs/design/repos.md`, section 4): a failed check
+    /// among `main_checks`, or `required_checks` when that is empty. With
+    /// both empty every check counts. Each failed check outside the list
+    /// alerts flywheel once per check name a day, naming its run. `None`
+    /// when the failed checks cannot be read: main keeps what it had.
+    ///
+    /// With `pending`, GitHub reads main as still running checks: a repo
+    /// that names none keeps what it had, as before, and one that does reads
+    /// the checks that have failed, so an outside failure still alerts. With
+    /// none failed `None` keeps what main had.
+    fn counted_red(&self, repo: &str, pending: bool) -> Option<bool> {
+        let Some(settings) = self.config.repos.get(repo) else {
+            return (!pending).then_some(true);
+        };
+        let named = main_counted(&settings.main_checks, &settings.required_checks);
+        if named.is_empty() {
+            return (!pending).then_some(true);
+        }
+        let failed = match self.lanes.main_failed(repo) {
+            Ok(failed) => failed,
+            Err(error) => {
+                eprintln!("yardd: reading main's failed checks of {repo}: {error}");
+                return None;
+            }
+        };
+        // An adapter that lists no failed check cannot say which failed: the
+        // red read stands.
+        if failed.is_empty() {
+            return (!pending).then_some(true);
+        }
+        let (inside, outside): (Vec<_>, Vec<_>) =
+            failed.iter().partition(|check| named.contains(&check.name));
+        let now = self.clock.now().0;
+        let day = crate::store::format_at(Timestamp(now - now.rem_euclid(DAY_MS)));
+        let day = &day[..10];
+        for check in outside {
+            let key = format!("main of {repo}: check `{}` on {day}", check.name);
+            let body = format!(
+                "{key} (UTC) failed: {}. It is not in the repo's main_checks, so this check \
+                 does not make main red.",
+                check.named()
+            );
+            if let Err(error) = self.store.alert_once(FLYWHEEL, None, &key, &body) {
+                eprintln!("yardd: alerting {key}: {error}");
+            }
+        }
+        Some(!inside.is_empty())
+    }
+
     /// Keep `main:<repo>` (`docs/design/parks.md`, section 1). It opens when
     /// a pass waits on the red main: a held merge (`HoldMerges`), or a head
     /// that waits on what fails on main (`main_red`), each holding it for
@@ -296,7 +374,14 @@ impl Dispatcher {
         let known = self.store.main_failed(repo)?;
         if known.is_none() || open {
             match self.lanes.main_failed(repo) {
-                Ok(failed) => {
+                Ok(mut failed) => {
+                    // Only the checks that make main red.
+                    if let Some(settings) = self.config.repos.get(repo) {
+                        let named = main_counted(&settings.main_checks, &settings.required_checks);
+                        if !named.is_empty() {
+                            failed.retain(|check| named.contains(&check.name));
+                        }
+                    }
                     let detail = match failed.is_empty() {
                         true => "No failed check is listed.".to_string(),
                         false => format!(
@@ -401,6 +486,70 @@ impl Dispatcher {
         }
     }
 
+    /// Read the disks and memory of each host that runs in this process,
+    /// as a worker reads its own for its heartbeat. Off in tests, which set
+    /// a host's reading themselves.
+    fn read_local_gauges(&self) {
+        if !self.shared.reads_local_gauges() {
+            return;
+        }
+        for (name, host) in &self.config.hosts {
+            if !self.config.remote(name) {
+                let gauges = host.guards().read(&self.config.worktrees);
+                self.shared.slots(name).set_gauges(Some(gauges));
+            }
+        }
+    }
+
+    /// Keep `host:<name>:disk` and `host:<name>:memory` (repos.md section
+    /// 5; D-180-1): open once work waited on a limit the host is past, with
+    /// the tickets placed on the host that it held; closed once the host is
+    /// back within the limit. A host past a limit that nothing waited on
+    /// opens no record.
+    fn read_guards(&self) {
+        for name in self.config.hosts.keys() {
+            let slots = self.shared.slots(name);
+            for limit in Limit::ALL {
+                let condition = limit.condition(name);
+                let kept = match slots.passed(limit) {
+                    None => {
+                        slots.clear_guarded(limit);
+                        self.store.condition_close(&condition).map(drop)
+                    }
+                    Some(why) => match slots.guarded(limit) {
+                        None => Ok(()),
+                        Some(held) => self.waiting_on(name, &held).and_then(|tickets| {
+                            self.store.condition_set(&condition, &tickets, Some(&why))
+                        }),
+                    },
+                };
+                if let Err(error) = kept {
+                    eprintln!("yardd: the {condition} condition: {error}");
+                }
+            }
+        }
+    }
+
+    /// Of `held`, the tickets still open, not stopped and placed on `host`.
+    fn waiting_on(
+        &self,
+        host: &str,
+        held: &BTreeSet<TicketId>,
+    ) -> Result<Vec<TicketId>, StoreError> {
+        let mut waiting = Vec::new();
+        for id in held {
+            if self.store.ticket(*id)?.state != TicketState::Open {
+                continue;
+            }
+            let events = self.store.events(*id)?;
+            if stopped(&events).is_none() && pinned(&events, &self.config).as_deref() == Some(host)
+            {
+                waiting.push(*id);
+            }
+        }
+        Ok(waiting)
+    }
+
     fn is_open(&self, name: &str) -> Result<bool, StoreError> {
         Ok(self
             .store
@@ -469,7 +618,7 @@ impl Dispatcher {
             }
         }
         // In start order (`docs/design/order.md`, section 3).
-        let ready = self.store.ready_ordered()?;
+        let ready = self.store.ready_ordered(&self.config.milestones())?;
         candidates.extend(ready.iter().map(|(ticket, _)| (ticket.id, None)));
         let closing = self.store.close_requested()?;
         candidates.extend(closing.iter().map(|id| (*id, None)));
@@ -477,9 +626,15 @@ impl Dispatcher {
         let mut launched = Vec::new();
         let mut unplaced = std::collections::BTreeMap::new();
         // A ticket placed on a host that left `[hosts]` waits, whether it
-        // holds a claim, is blocked or is a candidate below.
+        // holds a claim, is blocked or is a candidate below. One whose repo
+        // the config does not name can never run (repos.md, S2).
         for ticket in self.store.list_tickets()? {
             if ticket.state != TicketState::Open {
+                continue;
+            }
+            if !self.config.repos.contains_key(&ticket.repo) {
+                let why = format!("repo {} is not in the config", ticket.repo);
+                unplaced.insert(ticket.id, (ticket.repo.clone(), why));
                 continue;
             }
             if let Some(on) = placed(&self.store.events(ticket.id)?)
@@ -556,7 +711,7 @@ impl Dispatcher {
         let mut state = self.shared.lock();
         for (id, (repo, why)) in &unplaced {
             if state.unplaced_logged.insert(*id) {
-                eprintln!("yardd: {id} ({repo}) is placed nowhere: {why}");
+                (self.unplaced_log)(&format!("yardd: {id} ({repo}) is placed nowhere: {why}"));
             }
         }
         state.unplaced = unplaced;
@@ -814,7 +969,14 @@ pub fn place_ready(
     let repo = ticket.repo.as_str();
     let in_flight = in_flight(store, config, shared, Some(ticket.id))?;
     let awaiting = shared.lock().awaiting.clone();
+    // Where the ticket is placed already: a guard that holds it there holds
+    // this ticket, which the condition counts.
+    let placed_on = pinned(&store.events(ticket.id)?, config);
     let mut best: Option<(i64, String)> = None;
+    // The best of the hosts past a guard, which are offered no ticket.
+    let mut guarded: Option<(i64, String, Limit, String)> = None;
+    // A connected worker that has sent no reading of its host yet.
+    let mut unread: Option<&String> = None;
     for host in config.host_order() {
         if !connected(config, shared, host)
             || awaiting.contains(host)
@@ -822,24 +984,70 @@ pub fn place_ready(
         {
             continue;
         }
+        if shared.slots(host).unread() {
+            unread.get_or_insert(host);
+            continue;
+        }
         let used = in_flight.iter().filter(|(on, _)| on == host).count();
         let lanes = caps(store, config, shared, host)?.lanes;
-        let free = i64::from(lanes) - used as i64;
+        let mut free = i64::from(lanes) - used as i64;
+        // The repo's own ceiling on the host, under the host's cap: not one
+        // the marked fix passes.
+        let mut repo_full = false;
+        if let Some(most) = config.repos.get(repo).and_then(|settings| settings.lanes) {
+            let room = i64::from(most) - repo_lanes(&in_flight, host, repo) as i64;
+            repo_full = room <= 0;
+            free = free.min(room);
+        }
         // A host the marked fix may start on over its cap beats one at its
         // cap that it may not, but not one with a lane free.
         let score = match free <= 0
+            && !repo_full
             && may_pass_cap(config, shared, ticket, &in_flight, host, used, lanes)
         {
             true => 1,
             false => free * 2,
         };
+        if let Some((limit, why)) = shared.slots(host).past_a_limit() {
+            if guarded.as_ref().is_none_or(|(most, ..)| score > *most) {
+                guarded = Some((score, host.clone(), limit, why));
+            }
+            continue;
+        }
         if best.as_ref().is_none_or(|(most, _)| score > *most) {
             best = Some((score, host.clone()));
         }
     }
-    Ok(best
-        .map(|(_, host)| host)
-        .ok_or_else(|| format!("no connected host lists {repo}")))
+    // A host past a guard that would have taken the ticket, where no other
+    // host can, holds it: the guard's wait condition opens. A ticket not yet
+    // placed there is not one of the condition's tickets.
+    if let Some((score, host, limit, why)) = guarded
+        && score > 0
+        && best.as_ref().is_none_or(|(most, _)| *most <= 0)
+    {
+        shared.slots(&host).note_guarded(
+            limit,
+            (placed_on.as_deref() == Some(host.as_str())).then_some(ticket.id),
+        );
+        if best.is_none() {
+            return Ok(Err(format!(
+                "{host} is past its {} floor: {why}",
+                limit.name()
+            )));
+        }
+    }
+    Ok(best.map(|(_, host)| host).ok_or_else(|| match unread {
+        Some(host) => format!("{host} has sent no reading of its disks and memory yet"),
+        None => format!("no connected host lists {repo}"),
+    }))
+}
+
+/// How many of `in_flight` on `host` are of `repo`.
+fn repo_lanes(in_flight: &[(String, Ticket)], host: &str, repo: &str) -> usize {
+    in_flight
+        .iter()
+        .filter(|(on, other)| on == host && other.repo == repo)
+        .count()
 }
 
 /// Admission: whether a pass over `id` may start now, and on which host,
@@ -951,6 +1159,35 @@ pub fn admit(
         let over_cap = may_pass_cap(config, shared, &ticket, &in_flight, &host, used, lanes);
         if used >= lanes as usize && !closing && !over_cap {
             return Ok(Err(format!("all {lanes} lanes on {host} are taken")));
+        }
+        // The repo's own ceiling on any one host (repos.md section 5), which
+        // keeps a lane for the other repos sharing the host.
+        let ceiling = config.repos.get(&ticket.repo).and_then(|repo| repo.lanes);
+        if let Some(most) = ceiling
+            && repo_lanes(&in_flight, &host, &ticket.repo) >= most as usize
+            && !closing
+        {
+            return Ok(Err(format!(
+                "{} has its {most} lanes on {host}",
+                ticket.repo
+            )));
+        }
+        if !closing && shared.slots(&host).unread() {
+            return Ok(Err(format!(
+                "{host} has sent no reading of its disks and memory yet"
+            )));
+        }
+        // A host past a guard takes no new ticket; its running work goes on.
+        // A ticket placed there is held by the guard's wait condition.
+        if !closing && let Some((limit, why)) = shared.slots(&host).past_a_limit() {
+            let placed_here = pinned(&events, config).as_deref() == Some(host.as_str());
+            shared
+                .slots(&host)
+                .note_guarded(limit, placed_here.then_some(id));
+            return Ok(Err(format!(
+                "{host} is past its {} floor: {why}",
+                limit.name()
+            )));
         }
         if sweep_conflict(&ticket, in_flight.iter().map(|(_, other)| other)) {
             return Ok(Err(format!("a sweep keeps {} to itself", ticket.repo)));
@@ -1492,8 +1729,15 @@ pub fn park_stopped(store: &Store, id: TicketId, by: &str, seen: String) -> Resu
 pub type Medians = HashMap<String, RepoSpends>;
 
 /// The spend brake: stop the ticket when its cost passes [`SPEND_FACTOR`]
-/// times the upper median cost of its repo's merged tickets, by appending
-/// [`SPEND_STOPPED`]. Cost is each model job's recorded cost, and a started
+/// times the upper median cost of its repo's merged tickets whose latest
+/// build job ran on the model of the ticket's latest build job, by appending
+/// [`SPEND_STOPPED`]. Entries with the same model name are one group across
+/// providers and at any effort (`<model>:<effort>` is recorded). With fewer than [`MIN_MERGED`] such tickets, the median of all
+/// the repo's merged tickets is used (DECISION-t243-1). The ticket's cost
+/// still sums every job across entries, so one that spent on a cheap model
+/// and then fell back to a dearer one is compared with the dearer model's
+/// median while carrying the cheap spend too: that errs toward braking and is
+/// accepted (D-243-1). Cost is each model job's recorded cost, and a started
 /// job with none at the median of its step and tier, else of its step, else
 /// $0 ([`BrakeSpend`]), on both sides. Checked at launch and before each job
 /// starts. Wall time is not spend and is not braked on. Once a role unparks
@@ -1511,8 +1755,21 @@ pub fn brake(store: &Store, ticket: TicketId, medians: &mut Medians) -> Result<b
         medians.insert(repo.clone(), store.repo_spends(&repo)?);
     }
     let spends = &medians[&repo];
-    let Some(median) = median(&spends.merged) else {
-        return Ok(false);
+    let recorded = store.build_model(ticket)?;
+    let model = recorded.as_deref().map(model_name);
+    let same_model: Vec<BrakeSpend> = spends
+        .merged
+        .iter()
+        .filter(|merged| model.is_some() && merged.build_model.as_deref().map(model_name) == model)
+        .map(|merged| merged.spend)
+        .collect();
+    let all: Vec<BrakeSpend> = spends.merged.iter().map(|merged| merged.spend).collect();
+    let (median_of, sample, median) = match median(&same_model) {
+        Some(median) => ("model", same_model.len(), median),
+        None => match median(&all) {
+            Some(median) => ("all", all.len(), median),
+            None => return Ok(false),
+        },
     };
     let spend = store.brake_spend(ticket, &spends.medians)?;
     // A cost of zero is a cost, so a median of $0 stops a ticket that spent
@@ -1526,12 +1783,22 @@ pub fn brake(store: &Store, ticket: TicketId, medians: &mut Medians) -> Result<b
         "median_tokens": median.tokens,
         "cost_usd": spend.cost_usd,
         "median_cost_usd": median.cost_usd,
+        "median_of": median_of,
+        "median_model": if median_of == "model" { model } else { None },
+        "median_sample": sample,
         "estimated_share": spend.runner_estimated_usd / spend.cost_usd,
         "estimated_jobs": spend.estimated_jobs,
         "jobs_at_zero": spend.zero_jobs,
     });
     store.append_event(ticket, SPEND_STOPPED, &payload)?;
     Ok(true)
+}
+
+/// The model name of a recorded model, `<model>:<effort>` or the model alone:
+/// the brake groups entries by name, whatever their effort (D-243-1). A name
+/// that itself holds a colon is cut at its last one.
+fn model_name(recorded: &str) -> &str {
+    recorded.rsplit_once(':').map_or(recorded, |(name, _)| name)
 }
 
 /// A sweep keeps its repo to itself: it does not start beside another lane
@@ -1614,7 +1881,14 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("yard-disp-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        Config::parse(&crate::config::testing::text("yard.db"), Path::new(&dir)).unwrap()
+        let mut config =
+            Config::parse(&crate::config::testing::text("yard.db"), Path::new(&dir)).unwrap();
+        // No repo names its checks: any failed check on main makes it red.
+        for repo in config.repos.values_mut() {
+            repo.required_checks.clear();
+            repo.main_checks.clear();
+        }
+        config
     }
 
     /// With a cap of one, ticket A finishing and ticket B starting never
@@ -2445,6 +2719,7 @@ mod tests {
                 run: Some(crate::ports::github::RunAttempt { run: 7, attempt: 1 }),
                 queued: false,
                 platform: Some("macos-14".to_string()),
+                conclusion: crate::ports::github::CheckState::Failed.conclusion(),
             }])
         }
 
@@ -2582,6 +2857,243 @@ mod tests {
         let notes = posts(PostKind::Note);
         assert_eq!(notes.len(), 1, "{notes:?}");
         assert!(store.open_conditions().unwrap().is_empty());
+    }
+
+    /// A main that reads as `ci` says, whose failed checks are `failed`,
+    /// each in run 9.
+    struct MainFailing {
+        ci: Mutex<BaseCi>,
+        failed: Mutex<Vec<&'static str>>,
+    }
+
+    impl MainFailing {
+        fn red(failed: Vec<&'static str>) -> MainFailing {
+            MainFailing {
+                ci: Mutex::new(BaseCi::Red),
+                failed: Mutex::new(failed),
+            }
+        }
+    }
+
+    impl Lanes for MainFailing {
+        fn pass(&self, _: TicketId, _: &Shared) -> Result<Report, ConductorError> {
+            unreachable!("no ticket to launch")
+        }
+
+        fn main_ci(&self, _: &str) -> Result<BaseCi, ConductorError> {
+            Ok(*self.ci.lock().unwrap())
+        }
+
+        fn main_failed(&self, _: &str) -> Result<Vec<crate::ports::github::Check>, ConductorError> {
+            Ok(self
+                .failed
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|name| crate::ports::github::Check {
+                    name: name.to_string(),
+                    state: crate::ports::github::CheckState::Failed,
+                    run: Some(crate::ports::github::RunAttempt { run: 9, attempt: 1 }),
+                    queued: false,
+                    platform: None,
+                    conclusion: Some("failure".to_string()),
+                })
+                .collect())
+        }
+
+        fn adopt(
+            &self,
+            _: TicketId,
+            _: &str,
+            _: &str,
+        ) -> Result<Vec<crate::store::EventRow>, ConductorError> {
+            unreachable!("no adoption in this test")
+        }
+    }
+
+    /// Tick a dispatcher over `config` with main's `failed` checks twice, a
+    /// minute apart, then a day later: whether main is red after each tick,
+    /// and the alerts flywheel got.
+    fn main_failing(config: &Config, failed: Vec<&'static str>) -> (Vec<bool>, Vec<String>) {
+        let repo = config.repos.keys().next().unwrap().clone();
+        let fake = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
+        let shared = Arc::new(Shared::new(1));
+        let lanes = Arc::new(MainFailing::red(failed));
+        main_reading(config, &fake, lanes, shared, &repo, |_, _| {})
+    }
+
+    /// Tick a dispatcher over `config` and `lanes` three times, a minute and
+    /// then a day apart, calling `between` with the lanes and the tick's
+    /// number before each: whether main is red after each tick, and the
+    /// alerts flywheel got.
+    fn main_reading(
+        config: &Config,
+        fake: &Arc<crate::ports::clock::fake::FakeClock>,
+        lanes: Arc<MainFailing>,
+        shared: Arc<Shared>,
+        repo: &str,
+        between: impl Fn(&MainFailing, usize),
+    ) -> (Vec<bool>, Vec<String>) {
+        let clock: Arc<dyn Clock> = fake.clone();
+        let mut dispatcher =
+            Dispatcher::new(config.clone(), clock.clone(), lanes.clone(), shared.clone()).unwrap();
+        let mut red = Vec::new();
+        for (index, wait) in [0, 60, 24 * 60 * 60].into_iter().enumerate() {
+            fake.advance(Duration::from_secs(wait));
+            between(&lanes, index);
+            dispatcher.tick().unwrap();
+            red.push(shared.lock().red.contains(repo));
+        }
+        let store = Store::open(&config.database, clock).unwrap();
+        let alerts = store
+            .read_posts(&crate::store::PostFilter {
+                addressee: "flywheel",
+                after: 0,
+                kind: Some(crate::store::PostKind::Alert),
+                open_questions: false,
+            })
+            .unwrap();
+        (red, alerts.into_iter().map(|post| post.body).collect())
+    }
+
+    /// `config` with its repo's `main_checks` set to `names`.
+    fn with_main_checks(mut config: Config, names: &[&str]) -> Config {
+        for repo in config.repos.values_mut() {
+            repo.main_checks = names.iter().map(|name| name.to_string()).collect();
+        }
+        config
+    }
+
+    /// repos.md section 4: a failed check outside `main_checks` does not
+    /// make main red; it alerts flywheel once per check name a day, naming
+    /// its run.
+    #[test]
+    fn a_failed_check_outside_main_checks_is_not_red_and_alerts_once_a_day() {
+        let config = with_main_checks(config("main-outside"), &["test"]);
+        let (red, alerts) = main_failing(&config, vec!["nightly", "nightly"]);
+        assert_eq!(red, [false, false, false]);
+        assert_eq!(alerts.len(), 2, "one a day: {alerts:?}");
+        assert!(alerts[0].contains("`nightly`"), "{alerts:?}");
+        assert!(alerts[0].contains("run 9"), "{alerts:?}");
+        assert!(alerts[0].contains("1970-01-01"), "{alerts:?}");
+        assert!(alerts[1].contains("1970-01-02"), "{alerts:?}");
+    }
+
+    /// repos.md section 4: a failed check named in `main_checks` makes main
+    /// red, and one outside the list beside it still alerts.
+    #[test]
+    fn a_failed_check_inside_main_checks_is_red() {
+        let config = with_main_checks(config("main-inside"), &["test"]);
+        let (red, alerts) = main_failing(&config, vec!["test", "nightly"]);
+        assert_eq!(red, [true, true, true]);
+        assert_eq!(alerts.len(), 2, "{alerts:?}");
+        assert!(
+            alerts.iter().all(|alert| alert.contains("`nightly`")),
+            "{alerts:?}"
+        );
+        // Main is held here, so the alert does not say it is not.
+        assert!(
+            alerts
+                .iter()
+                .all(|alert| !alert.contains("no merge is held")),
+            "{alerts:?}"
+        );
+    }
+
+    /// Tick over `config` while main reads as each of `reads` says, in
+    /// order (the last again past the end), for three ticks: whether main is
+    /// red after each, and the alerts.
+    fn main_over(
+        config: &Config,
+        reads: Vec<(BaseCi, Vec<&'static str>)>,
+    ) -> (Vec<bool>, Vec<String>) {
+        let repo = config.repos.keys().next().unwrap().clone();
+        let fake = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
+        let lanes = Arc::new(MainFailing::red(Vec::new()));
+        let shared = Arc::new(Shared::new(1));
+        let reads = &reads;
+        main_reading(config, &fake, lanes, shared, &repo, |lanes, index| {
+            let (ci, failed) = reads[index.min(reads.len() - 1)].clone();
+            *lanes.ci.lock().unwrap() = ci;
+            *lanes.failed.lock().unwrap() = failed;
+        })
+    }
+
+    /// repos.md section 4: while other checks still run, a failed check
+    /// outside `main_checks` alerts and main is not red, and one inside it
+    /// is red already (a check that is running is not, #164).
+    #[test]
+    fn an_outside_failure_on_a_main_whose_checks_still_run_alerts() {
+        let config = with_main_checks(config("main-pending-outside"), &["test"]);
+        let (red, alerts) = main_over(&config, vec![(BaseCi::Pending, vec!["nightly"])]);
+        assert_eq!(red, [false, false, false]);
+        assert_eq!(alerts.len(), 2, "one a day: {alerts:?}");
+        assert!(alerts[0].contains("`nightly`"), "{alerts:?}");
+    }
+
+    #[test]
+    fn a_counted_failure_on_a_main_whose_checks_still_run_is_red() {
+        let config = with_main_checks(config("main-pending-inside"), &["test"]);
+        let (red, alerts) = main_over(&config, vec![(BaseCi::Pending, vec!["test", "nightly"])]);
+        assert_eq!(red, [true, true, true]);
+        assert_eq!(alerts.len(), 2, "{alerts:?}");
+    }
+
+    /// A main that is red by a counted check and turns to a head whose
+    /// counted failure is gone, with an outside check failed and others
+    /// still running, is no longer red. With no failed check read it keeps
+    /// what it had.
+    #[test]
+    fn a_red_main_whose_only_failure_is_now_outside_is_released_while_checks_run() {
+        let config = with_main_checks(config("main-pending-release"), &["test"]);
+        let (red, _) = main_over(
+            &config,
+            vec![
+                (BaseCi::Red, vec!["test"]),
+                (BaseCi::Pending, Vec::new()),
+                (BaseCi::Pending, vec!["nightly"]),
+            ],
+        );
+        assert_eq!(red, [true, true, false]);
+    }
+
+    /// With neither list set a pending main keeps what it had, as before.
+    #[test]
+    fn with_no_repo_settings_a_pending_main_keeps_what_it_had() {
+        let config = config("main-pending-unset");
+        let (red, alerts) = main_over(
+            &config,
+            vec![
+                (BaseCi::Red, vec!["nightly"]),
+                (BaseCi::Pending, vec!["nightly"]),
+                (BaseCi::Pending, Vec::new()),
+            ],
+        );
+        assert_eq!(red, [true, true, true]);
+        assert_eq!(alerts, Vec::<String>::new());
+    }
+
+    /// `main_checks` falls back to `required_checks`.
+    #[test]
+    fn main_checks_default_to_the_required_checks() {
+        let mut config = config("main-required");
+        for repo in config.repos.values_mut() {
+            repo.required_checks = vec!["test".to_string()];
+        }
+        let (red, _) = main_failing(&config, vec!["nightly"]);
+        assert_eq!(red, [false, false, false]);
+        let (red, _) = main_failing(&config, vec!["test"]);
+        assert_eq!(red, [true, true, true]);
+    }
+
+    /// With neither list set, any failed check on main is red, as before,
+    /// and none alerts as outside the list.
+    #[test]
+    fn with_no_repo_settings_a_failed_check_on_main_is_red() {
+        let config = config("main-unset");
+        let (red, alerts) = main_failing(&config, vec!["nightly"]);
+        assert_eq!(red, [true, true, true]);
+        assert_eq!(alerts, Vec::<String>::new());
     }
 
     /// parks.md P2: only a ticket the red main holds counts as waiting on it.

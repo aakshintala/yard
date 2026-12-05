@@ -22,8 +22,9 @@ pub enum LessonCommand {
         /// command, quirk or fact. A command lesson holds a code span.
         #[arg(long, value_parser = parse_lesson_kind)]
         kind: LessonKind,
-        /// always, repo:<owner/name>, tool:<name>, kind:<subject kind> or
-        /// ticket:<id>; repeat for each. always stands alone.
+        /// always, repo:<owner/name>, tool:<name>, kind:<subject kind>,
+        /// park:<reason> or ticket:<id>; repeat for each. always stands
+        /// alone.
         #[arg(long, required = true)]
         scope: Vec<String>,
         /// What it was learned from: P-<post>, E-<event seq> or M-<miss>.
