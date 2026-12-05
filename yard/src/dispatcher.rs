@@ -1732,7 +1732,7 @@ pub type Medians = HashMap<String, RepoSpends>;
 /// times the upper median cost of its repo's merged tickets whose latest
 /// build job ran on the model of the ticket's latest build job, by appending
 /// [`SPEND_STOPPED`]. Entries with the same model name are one group across
-/// providers. With fewer than [`MIN_MERGED`] such tickets, the median of all
+/// providers and at any effort (`<model>:<effort>` is recorded). With fewer than [`MIN_MERGED`] such tickets, the median of all
 /// the repo's merged tickets is used (DECISION-t243-1). The ticket's cost
 /// still sums every job across entries, so one that spent on a cheap model
 /// and then fell back to a dearer one is compared with the dearer model's
@@ -1755,11 +1755,12 @@ pub fn brake(store: &Store, ticket: TicketId, medians: &mut Medians) -> Result<b
         medians.insert(repo.clone(), store.repo_spends(&repo)?);
     }
     let spends = &medians[&repo];
-    let model = store.build_model(ticket)?;
+    let recorded = store.build_model(ticket)?;
+    let model = recorded.as_deref().map(model_name);
     let same_model: Vec<BrakeSpend> = spends
         .merged
         .iter()
-        .filter(|merged| model.is_some() && merged.build_model == model)
+        .filter(|merged| model.is_some() && merged.build_model.as_deref().map(model_name) == model)
         .map(|merged| merged.spend)
         .collect();
     let all: Vec<BrakeSpend> = spends.merged.iter().map(|merged| merged.spend).collect();
@@ -1791,6 +1792,13 @@ pub fn brake(store: &Store, ticket: TicketId, medians: &mut Medians) -> Result<b
     });
     store.append_event(ticket, SPEND_STOPPED, &payload)?;
     Ok(true)
+}
+
+/// The model name of a recorded model, `<model>:<effort>` or the model alone:
+/// the brake groups entries by name, whatever their effort (D-243-1). A name
+/// that itself holds a colon is cut at its last one.
+fn model_name(recorded: &str) -> &str {
+    recorded.rsplit_once(':').map_or(recorded, |(name, _)| name)
 }
 
 /// A sweep keeps its repo to itself: it does not start beside another lane

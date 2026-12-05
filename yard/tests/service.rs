@@ -1830,6 +1830,73 @@ fn a_ticket_past_three_times_its_models_median_still_stops() {
     assert_eq!(stop["median_cost_usd"], 12.0);
 }
 
+fn merged(world: &World, id: TicketId) {
+    let payload = json!({"pr": 1, "commit": "m"});
+    world
+        .store
+        .append_event(id, "merge.done", &payload)
+        .unwrap();
+}
+
+/// D-243-1: the model is that of the ticket's latest build job, not its
+/// first, for the ticket braked.
+#[test]
+fn the_brake_groups_the_ticket_by_the_model_of_its_latest_build() {
+    let world = World::new("brake-latest-own");
+    merged_cheap_and_dear(&world, &[12.0, 12.0, 12.0]);
+    // Built first on the dear model, then fell back to the cheap one: the
+    // cost sums both builds, and the median is the cheap model's.
+    let ticket = world.ticket("fell-back", TicketKind::Task);
+    built_on(&world.store, ticket, "example/dear", "dear-host", 0.1);
+    built_on(&world.store, ticket, "example/cheap", "cheap-host", 12.5);
+    let stop = braked(&world, ticket).unwrap();
+    assert_eq!(stop["median_of"], "model");
+    assert_eq!(stop["median_model"], "example/cheap");
+    assert_eq!(stop["median_sample"], 6);
+    assert_eq!(stop["median_cost_usd"], 3.7);
+}
+
+/// D-243-1: the same for each merged ticket in the sample.
+#[test]
+fn the_brake_groups_merged_tickets_by_the_model_of_their_latest_build() {
+    let world = World::new("brake-latest-merged");
+    for n in 0..3 {
+        let id = world.ticket(&format!("m{n}"), TicketKind::Task);
+        built_on(&world.store, id, "example/old", "old-host", 0.1);
+        built_on(&world.store, id, "example/new", "new-host", 1.0);
+        merged(&world, id);
+    }
+    let ticket = world.ticket("t", TicketKind::Task);
+    built_on(&world.store, ticket, "example/new", "new-host", 3.5);
+    let stop = braked(&world, ticket).unwrap();
+    assert_eq!(stop["median_of"], "model");
+    assert_eq!(stop["median_model"], "example/new");
+    assert_eq!(stop["median_sample"], 3);
+    assert_eq!(stop["median_cost_usd"], 1.1);
+}
+
+/// D-243-1: entries with one model name are one group at any effort.
+#[test]
+fn the_brake_groups_by_model_name_whatever_the_effort() {
+    let world = World::new("brake-effort");
+    for (n, effort) in ["high", "high", "low"].into_iter().enumerate() {
+        let id = world.ticket(&format!("m{n}"), TicketKind::Task);
+        let model = format!("example/model:{effort}");
+        built_on(&world.store, id, &model, "host", 1.0);
+        merged(&world, id);
+    }
+    let other = world.ticket("other", TicketKind::Task);
+    built_on(&world.store, other, "example/else:high", "host", 9.0);
+    merged(&world, other);
+    let ticket = world.ticket("t", TicketKind::Task);
+    built_on(&world.store, ticket, "example/model:medium", "host", 3.5);
+    let stop = braked(&world, ticket).unwrap();
+    assert_eq!(stop["median_of"], "model");
+    assert_eq!(stop["median_model"], "example/model");
+    assert_eq!(stop["median_sample"], 3);
+    assert_eq!(stop["median_cost_usd"], 1.0);
+}
+
 /// A job with no cost counts at the median cost of the repo's jobs of its
 /// step and the tier recorded on its row.
 #[test]
