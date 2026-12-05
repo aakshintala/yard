@@ -1,14 +1,6 @@
 {
   "alerts": [
     {
-      "at": 1796219700000,
-      "kind": "alert",
-      "state": "open",
-      "text": "t-38 parked twice on the same step: merge conflict after updating from main.",
-      "ticket": "t-38",
-      "topic": null
-    },
-    {
       "at": 1796216000000,
       "kind": "alert",
       "state": "open",
@@ -86,6 +78,24 @@
       "state": "open",
       "ticket": "t-49",
       "title": "When a pane is renamed, should its tab show the new name only, or the name plus the running command?",
+      "to": "owner"
+    },
+    {
+      "at": 1796219700000,
+      "closed_at": null,
+      "closed_by": null,
+      "from": "flywheel",
+      "id": 215,
+      "keep_list": false,
+      "kind": "alert",
+      "label": "fiber",
+      "last": "t-38 parked twice on the same step: merge conflict after updating from main.",
+      "last_at": 1796219700000,
+      "owes": "owner",
+      "replies": 0,
+      "state": "open",
+      "ticket": "t-38",
+      "title": "t-38 parked twice on the same step: merge conflict after updating from main.",
       "to": "owner"
     }
   ]

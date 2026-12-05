@@ -71,6 +71,22 @@ test("fixture paging follows closing-post ids, even with one closed_at", async (
   assert.deepEqual(seen, [...seen].sort((a, b) => b - a));
 });
 
+test("fixture threads under state=any page by the last post id, newest first, open and closed together", async () => {
+  const page = boot({ fixtures: true, fetch: down });
+  const all = JSON.stringify({ topics: closedTopics(45, { members: ["owner"], work: null }).map((t, i) => ({ ...t, state: i % 2 ? "open" : "closed", last_id: 5000 + ((i * 7) % 45) })) });
+  const seen = [];
+  let before = "";
+  for (let i = 0; i < 5; i++) {
+    const r = JSON.parse(page.run(`fixtureThreads(${JSON.stringify("topics?all=1&state=any" + before)}, ${JSON.stringify(all)})`));
+    assert.ok(r.topics.length <= 20);
+    seen.push(...r.topics.map(t => t.last_id));
+    if (r.next_before == null) break;
+    before = `&before=${r.next_before}`;
+  }
+  assert.equal(new Set(seen).size, 45);
+  assert.deepEqual(seen, [...seen].sort((a, b) => b - a));
+});
+
 test("Show older reports an HTTP error and a malformed body, and does not throw", async () => {
   for (const reply of [{ ok: false, status: 500, text: async () => "{}" }, { ok: true, status: 200, text: async () => "not json" }]) {
     const page = boot({ fixtures: true, fetch: async url => /topics\.json/.test(url) ? reply : down() });

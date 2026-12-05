@@ -2,35 +2,64 @@
   "at": 1796195000000,
   "closed_at": null,
   "closed_by": null,
+  "continued_in": [],
+  "continues": null,
   "from": "owner",
+  "headline": "Yes. t-55 takes the next free lane; t-56 still waits on t-38. Say if you want t-56 first instead.",
   "id": 100,
   "keep_list": false,
   "kind": "note",
   "label": "note",
   "last": "Yes. t-55 takes the next free lane; t-56 still waits on t-38. Say if you want t-56 first instead.",
   "last_at": 1796210000000,
-  "live_session": false,
-  "owes": "owner",
+  "last_from": "flywheel",
+  "last_id": 211,
+  "members": [
+    "flywheel",
+    "owner"
+  ],
+  "muted": false,
+  "owes": [
+    "owner"
+  ],
   "posts": [
     {
+      "answered": null,
       "at": 1796195000000,
+      "cc": [],
+      "headline": null,
       "id": 100,
       "kind": "note",
+      "question": null,
+      "reply_to": null,
       "sender": "owner",
-      "text": "Can t-55 go before t-56? It is the smaller change."
+      "tags": [],
+      "text": "Can t-55 go before t-56? It is the smaller change.",
+      "to": null
     },
     {
+      "answered": null,
       "at": 1796210000000,
+      "cc": [],
+      "headline": "Yes. t-55 takes the next free lane; t-56 still waits on t-38. Say if you want t-56 first instead.",
       "id": 211,
       "kind": "reply",
+      "question": null,
+      "reply_to": 100,
       "sender": "flywheel",
-      "text": "Yes. t-55 takes the next free lane; t-56 still waits on t-38. Say if you want t-56 first instead."
+      "tags": [],
+      "text": "Yes. t-55 takes the next free lane; t-56 still waits on t-38. Say if you want t-56 first instead.",
+      "to": null
     }
   ],
   "question": null,
+  "reading": [],
   "replies": 1,
+  "sightings_7d": null,
   "state": "open",
+  "summary": null,
   "ticket": null,
   "title": "Can t-55 go before t-56? It is the smaller change.",
-  "to": "flywheel"
+  "to": "flywheel",
+  "work": null
 }
