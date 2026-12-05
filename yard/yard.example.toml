@@ -27,6 +27,16 @@ check = "cargo test"
 # Yard's own repo, whose crate is under yard/:
 #   check_tests = "cd yard && cargo test -- --exact"
 check_tests = "cargo test -- --exact"
+# Optional: this repo's own check settings, each falling back to [jobs].
+# check_timeout_secs = 5400
+# The base run's timeout; unset, this repo's check_timeout_secs.
+# base_timeout_secs = 1800
+# Environment names this repo's check inherits; unset, [jobs] check_env.
+# check_env = ["CI"]
+# A regex with one group, the failed test's name, matched against each line
+# of a failed check's log; unset, the libtest line `test <name> ... FAILED`.
+# A pattern that does not compile or has no group fails config load.
+# failed_test_pattern = '^\s*FAIL \[[^\]]*\] (?:\S+ )?(\S+)$'
 # Optional: path prefixes relative to the repo root. A change to any file
 # under one, tests and fakes included, raises a ticket's review tier to
 # deep. Default none. Yard's own repo lists its core directories.
