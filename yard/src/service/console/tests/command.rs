@@ -141,6 +141,10 @@ struct Row {
     argv: &'static [&'static str],
     /// Run in both worlds before each caller: a park the row needs.
     prep: Option<fn(&World)>,
+    /// What a permitted caller's write must leave in each world: what the
+    /// function reads there, and the text it must be. A write both transports
+    /// drop alike changes the store the same way, so only this catches it.
+    after: Option<(fn(&World) -> String, &'static str)>,
     lane: Out,
     worker: Out,
     role: Out,
@@ -150,6 +154,7 @@ fn row(argv: &'static [&'static str], lane: Out, worker: Out, role: Out) -> Row 
     Row {
         argv,
         prep: None,
+        after: None,
         lane,
         worker,
         role,
@@ -164,6 +169,28 @@ fn parked(world: &World) {
         logs: Vec::new(),
     });
     super::tickets::append(world, TicketId(1), &[event]);
+}
+
+/// The body of t-1, for `unpark --body`.
+fn body_of_t1(world: &World) -> String {
+    world.store.ticket(TicketId(1)).unwrap().body
+}
+
+/// A field of t-1's last record, for `unpark --ci-job` and `--waive-proof`:
+/// the record must be the `unparked` the command wrote.
+fn unparked_field(world: &World, field: &str) -> String {
+    let record = world.store.events(TicketId(1)).unwrap();
+    let last = record.last().unwrap();
+    assert_eq!(last.name, "unparked");
+    last.payload[field].to_string()
+}
+
+fn ci_job_of_t1(world: &World) -> String {
+    unparked_field(world, "ci_job")
+}
+
+fn waiver_of_t1(world: &World) -> String {
+    unparked_field(world, "waive_proof")
 }
 
 /// t-1 parked `no_ci_job`: its fix has no CI job to prove it, for
@@ -344,6 +371,10 @@ fn the_network_api_answers_each_command_as_the_socket_does() {
         prep: Some(prep),
         ..row
     };
+    let after = |seen: fn(&World) -> String, want: &'static str, row: Row| Row {
+        after: Some((seen, want)),
+        ..row
+    };
     #[rustfmt::skip]
     let rows = vec![
         row(&["ticket", "show", "t-1"], Reads("Lane's own"), Reads("Lane's own"), Reads("Lane's own")),
@@ -367,9 +398,9 @@ fn the_network_api_answers_each_command_as_the_socket_does() {
         prep(parked, row(&["park", "move", "t-1", "--to", "flywheel", "--why", "W"], No, No, Writes("park.moved"))),
         prep(parked, row(&["unpark", "t-1"], Writes("unparked"), No, Writes("unparked"))),
         prep(parked, row(&["unpark", "t-1", "--ruling", "R"], No, No, Writes("recorded"))),
-        prep(parked, row(with_body, No, No, Writes("recorded"))),
-        prep(unproven, row(&["unpark", "t-1", "--ruling", "R", "--ci-job", "check-macos"], No, No, Writes("recorded"))),
-        prep(unproven, row(&["unpark", "t-1", "--ruling", "R", "--waive-proof"], No, No, Writes("recorded"))),
+        prep(parked, after(body_of_t1, "The new body\n", row(with_body, No, No, Writes("recorded")))),
+        prep(unproven, after(ci_job_of_t1, "\"check-macos\"", row(&["unpark", "t-1", "--ruling", "R", "--ci-job", "check-macos"], No, No, Writes("recorded")))),
+        prep(unproven, after(waiver_of_t1, "true", row(&["unpark", "t-1", "--ruling", "R", "--waive-proof"], No, No, Writes("recorded")))),
         prep(running, row(&["job", "cancel", "t-1", "--why", "W"], No, No, Writes("stopped build job"))),
         row(&["caps", "--host", "lane-host", "--lanes", "3"], No, No, Writes("lanes 3")),
         row(&["commitment", "add", "--role", "surveyor", "--when", "in:1h", "--then", "T"], No, No, Writes("C-1")),
@@ -439,6 +470,7 @@ fn the_network_api_answers_each_command_as_the_socket_does() {
     for Row {
         argv,
         prep,
+        after: wanted,
         lane,
         worker,
         role,
@@ -509,6 +541,14 @@ fn the_network_api_answers_each_command_as_the_socket_does() {
                         ""
                     }
                 )),
+            }
+            if let (Some((seen, want)), Writes(_)) = (wanted, expected) {
+                for (side, world) in [("socket", &socket), ("http", &http)] {
+                    let got = seen(world);
+                    if got != *want {
+                        wrong.push(format!("{at}: {side} world holds {got:?}, not {want:?}"));
+                    }
+                }
             }
         }
     }
