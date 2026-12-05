@@ -6477,12 +6477,23 @@ fn a_ruling_on_a_conflict_park_with_no_failed_check_goes_on_when_the_check_passe
     let (ticket, _) = conflict_park_on_an_unchecked_head(&world);
     unpark_ruling(&world, ticket, "merge current main");
 
-    world.run(ticket);
+    let report = world.run(ticket);
 
     let record = world.record(ticket);
     let unparked = record.iter().position(|name| name == "unparked").unwrap();
     assert_eq!(record[unparked + 1], "check.done", "{record:?}");
     assert!(jobs_of(&world, JobKind::Fix).is_empty());
+    assert!(
+        matches!(
+            report.outcome,
+            Outcome::Wait {
+                on: Wait::StaleConflict,
+                ..
+            }
+        ),
+        "{:?}",
+        report.outcome
+    );
 }
 
 /// A `merge_conflict` park on a head the local check passed on, with main
@@ -6513,13 +6524,18 @@ fn a_ruling_on_a_conflict_park_whose_head_passed_the_check_reruns_the_check() {
     assert_eq!(record[unparked + 1], "check.done", "{record:?}");
     assert_eq!(jobs_of(&world, JobKind::Check).len(), 2);
     assert!(jobs_of(&world, JobKind::Fix).is_empty());
-    if let Outcome::Park(park) = &report.outcome {
-        assert!(
-            !park.seen.contains("the ruling asked"),
-            "the ruling parked again: {}",
-            park.seen
-        );
-    }
+    // GitHub still reads the PR as conflicting: waited on, not parked on.
+    assert!(
+        matches!(
+            report.outcome,
+            Outcome::Wait {
+                on: Wait::StaleConflict,
+                ..
+            }
+        ),
+        "{:?}",
+        report.outcome
+    );
 }
 
 /// The same park, and the rerun check fails: the check repair starts with the

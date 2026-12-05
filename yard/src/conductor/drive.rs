@@ -1842,6 +1842,15 @@ impl Conductor<'_> {
                     MergeMain::UpToDate if behind => {
                         return self.step(Step::Merge, ticket, run, facts, pr);
                     }
+                    // The ruling's check passed on this head: its answer is
+                    // given, and GitHub's conflict read is waited on, not
+                    // parked on a second time (D-244-1).
+                    MergeMain::UpToDate if facts.ruled_check.as_ref() == Some(recorded) => {
+                        return Err(Halt::Wait(
+                            next_step(Shape::from(ticket), facts),
+                            Wait::StaleConflict,
+                        ));
+                    }
                     MergeMain::UpToDate => {
                         // GitHub's view of main is ahead of the fetch, or its
                         // answer is stale: merging again would loop in this pass.

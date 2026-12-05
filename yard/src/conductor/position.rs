@@ -210,6 +210,10 @@ pub struct Facts {
     /// With `merge_owed`: the failed check on the head the ruled park
     /// reported. Main already in the branch sends it to the check repair.
     pub owed_failure: Option<CheckFailed>,
+    /// The head a ruling's merge of main left as it was (main already in the
+    /// branch) and whose check then passed, until the next unpark. GitHub's
+    /// conflict read of that head is waited on, not parked on (D-244-1).
+    pub ruled_check: Option<CommitSha>,
 }
 
 /// The end of the `seen` of the `merge_conflict` park of a repaired merge
@@ -496,6 +500,9 @@ impl Facts {
                 }
                 Event::Checked { commit, .. } => {
                     facts.answering = None;
+                    if facts.merge_owed {
+                        facts.ruled_check = Some(commit.clone());
+                    }
                     facts.settle_owed();
                     facts.rerun_unchanged = false;
                     facts.checked = Some(commit.clone());
@@ -938,6 +945,7 @@ impl Facts {
                         && last_park == Some(ParkReason::JobFailed)
                         && failure.is_some();
                     facts.settle_owed();
+                    facts.ruled_check = None;
                     facts.answering = None;
                     match (ruling, check_park) {
                         (None, true) => {
