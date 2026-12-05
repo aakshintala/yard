@@ -111,6 +111,10 @@ impl Setup {
                 vec![model("example/builder", None)],
             ),
             (
+                (JobKind::Diagnose, Tier::Normal),
+                vec![model("example/builder", None)],
+            ),
+            (
                 (JobKind::Review, Tier::Normal),
                 vec![model("example/reviewer", Some("medium"))],
             ),
@@ -707,6 +711,98 @@ fn a_review_whose_output_does_not_parse_fails_with_the_raw_text_kept() {
     }
 }
 
+/// review-rounds.md section 2a: a diagnosis ends with one `yard-diagnosis`
+/// block. A confirmed cause needs a file, a line and a reproduction; a cause
+/// not found needs what it ruled out. Anything else is no output.
+#[test]
+fn a_diagnosis_block_is_read_with_the_checks_of_its_verdict() {
+    let diagnose = |block: &str| {
+        let text = format!("Found it.\n```yard-diagnosis\n{block}\n```\nSTATUS: DONE\n");
+        parse(JobKind::Diagnose, &text, &[])
+    };
+    assert_eq!(
+        diagnose(
+            "{\"verdict\": \"CAUSE CONFIRMED\", \"file\": \"src/widget.rs\", \"line\": 42, \
+             \"test\": \"widget::drops_fourth_item\", \"command\": null, \"local\": true, \
+             \"ci_job\": null}"
+        ),
+        Ok(JobOutput::Diagnosis(Diagnosis::Confirmed {
+            file: "src/widget.rs".to_string(),
+            line: 42,
+            test: Some("widget::drops_fourth_item".to_string()),
+            command: None,
+            local: true,
+            ci_job: None,
+        }))
+    );
+    assert_eq!(
+        diagnose("{\"verdict\": \"CAUSE NOT FOUND\", \"ruled_out\": [\"the parser: passes\"]}"),
+        Ok(JobOutput::Diagnosis(Diagnosis::NotFound {
+            ruled_out: vec!["the parser: passes".to_string()],
+        }))
+    );
+    for block in [
+        // No reproduction: both null, or both absent.
+        "{\"verdict\": \"CAUSE CONFIRMED\", \"file\": \"a.rs\", \"line\": 1, \"test\": null, \
+         \"command\": null, \"local\": true, \"ci_job\": null}",
+        "{\"verdict\": \"CAUSE CONFIRMED\", \"file\": \"a.rs\", \"line\": 1, \"local\": true}",
+        // No file, or no line.
+        "{\"verdict\": \"CAUSE CONFIRMED\", \"line\": 1, \"test\": \"t\", \"local\": true}",
+        "{\"verdict\": \"CAUSE CONFIRMED\", \"file\": \"a.rs\", \"test\": \"t\", \"local\": true}",
+        // No answer to whether it fails where the local check runs: absent
+        // or null is not `true`.
+        "{\"verdict\": \"CAUSE CONFIRMED\", \"file\": \"a.rs\", \"line\": 1, \"test\": \"t\"}",
+        "{\"verdict\": \"CAUSE CONFIRMED\", \"file\": \"a.rs\", \"line\": 1, \"test\": \"t\", \
+         \"local\": null}",
+        // Nothing ruled out.
+        "{\"verdict\": \"CAUSE NOT FOUND\", \"ruled_out\": []}",
+        "{\"verdict\": \"CAUSE NOT FOUND\"}",
+        // A verdict of another form.
+        "{\"verdict\": \"confirmed\", \"file\": \"a.rs\", \"line\": 1, \"test\": \"t\"}",
+    ] {
+        assert!(
+            matches!(diagnose(block), Err(Unparsed::NoBlock(_))),
+            "{block}: {:?}",
+            diagnose(block)
+        );
+    }
+    // A worker sends the output to yardd as JSON: it reads back the same.
+    let Ok(output) = diagnose("{\"verdict\": \"CAUSE NOT FOUND\", \"ruled_out\": [\"x\"]}") else {
+        panic!("parses");
+    };
+    let json = serde_json::to_string(&output).unwrap();
+    assert_eq!(serde_json::from_str::<JobOutput>(&json).unwrap(), output);
+    // A diagnosis with no block at all is no output either.
+    assert!(parse_output(JobKind::Diagnose, "The cause is in a.rs.", &[]).is_none());
+}
+
+/// A diagnosis job that ends done with a confirmed block with no
+/// reproduction fails: the conductor parks it `job_failed` after its one
+/// `no_block` retry.
+#[test]
+fn a_diagnosis_with_no_reproduction_fails_the_job() {
+    let setup = Setup::new("diagnosis-no-repro");
+    let runner = setup.runner();
+    setup.record(
+        "DONE",
+        "```yard-diagnosis\n{\"verdict\": \"CAUSE CONFIRMED\", \"file\": \"a.rs\", \
+         \"line\": 1, \"test\": null, \"command\": null, \"local\": true, \"ci_job\": null}\n```",
+    );
+    let job = runner
+        .start("t-3-diagnose-1-1", &setup.spec(JobKind::Diagnose))
+        .unwrap();
+    assert_eq!(
+        runner.wait_for(&job, MINUTE).unwrap(),
+        Some(JobState::Failed)
+    );
+    let result = runner.result(&job).unwrap();
+    assert!(
+        matches!(&result.output, JobOutput::NoBlock { error } if error.contains("reproduction")),
+        "{:?}",
+        result.output
+    );
+}
+
 #[test]
 fn a_job_still_running_when_the_wait_times_out_is_none() {
     let setup = Setup::new("running");
@@ -1044,7 +1140,23 @@ fn each_model_job_kind_has_a_brief_and_the_examples_in_them_parse() {
         assert!(brief.contains("{{brief}}"), "{kind}");
         assert!(brief.contains("Do not delegate further."), "{kind}");
         let sent = [FindingId(12), FindingId(14)];
+        if kind == JobKind::Diagnose {
+            continue;
+        }
         assert!(parse_output(kind, &brief, &sent).is_some(), "{kind}");
+    }
+    // The diagnosis brief shows both verdicts: each example parses alone.
+    let brief = fs::read_to_string(briefs.join("diagnose.md")).unwrap();
+    let open = format!("```{DIAGNOSIS_BLOCK}\n");
+    let examples: Vec<&str> = brief
+        .match_indices(&open)
+        .map(|(at, _)| &brief[at..])
+        .collect();
+    assert_eq!(examples.len(), 2);
+    for example in examples {
+        let end = open.len() + example[open.len()..].find("```").unwrap() + 3;
+        let output = parse_output(JobKind::Diagnose, &example[..end], &[]);
+        assert!(matches!(output, Some(JobOutput::Diagnosis(_))), "{example}");
     }
 }
 

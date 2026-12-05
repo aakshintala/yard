@@ -50,8 +50,8 @@ use serde_json::Value;
 use super::reading::host_reading;
 use super::supervise::{self, LOCKED, STOPPED, TIMED_OUT};
 use super::{
-    Blocked, BlockedKind, CheckEnd, CheckFailure, Description, JobHandle, JobKind, JobModel,
-    JobOutput, JobResult, JobRunner, JobSpec, JobState, LaneToken, Pick, Usage,
+    Blocked, BlockedKind, CheckEnd, CheckFailure, Description, Diagnosis, JobHandle, JobKind,
+    JobModel, JobOutput, JobResult, JobRunner, JobSpec, JobState, LaneToken, Pick, Usage,
 };
 use crate::ports::PortError;
 use crate::ports::git::live::LiveGit;
@@ -198,6 +198,10 @@ pub const REVIEW_BLOCK: &str = "yard-review";
 pub const VERIFY_BLOCK: &str = "yard-verify";
 /// The fenced block a question pass ends with: `{"questions": ["...", ...]}`.
 pub const QUESTIONS_BLOCK: &str = "yard-questions";
+/// The fenced block a diagnosis ends with: `{"verdict": "CAUSE CONFIRMED",
+/// "file": "...", "line": 42, "test": "...", "command": null, "local": true,
+/// "ci_job": null}` or `{"verdict": "CAUSE NOT FOUND", "ruled_out": ["..."]}`.
+pub const DIAGNOSIS_BLOCK: &str = "yard-diagnosis";
 
 /// The line a question pass gives before its block: which of the ticket's
 /// opening parts are missing.
@@ -1740,6 +1744,92 @@ struct QuestionsBlock {
     questions: Vec<String>,
 }
 
+/// A diagnosis's block, before the checks of review-rounds.md section 2a.
+#[derive(Deserialize)]
+#[serde(tag = "verdict", deny_unknown_fields)]
+enum DiagnosisBlock {
+    #[serde(rename = "CAUSE CONFIRMED")]
+    Confirmed {
+        file: Option<String>,
+        line: Option<u64>,
+        #[serde(default)]
+        test: Option<String>,
+        #[serde(default)]
+        command: Option<String>,
+        /// Absent or null fails the block: the verdict does not assert a
+        /// location the diagnosis did not establish.
+        #[serde(default)]
+        local: Option<bool>,
+        #[serde(default)]
+        ci_job: Option<String>,
+    },
+    #[serde(rename = "CAUSE NOT FOUND")]
+    NotFound {
+        #[serde(default)]
+        ruled_out: Vec<String>,
+    },
+}
+
+impl DiagnosisBlock {
+    /// The verdict, or why the block cannot stand: a confirmed cause with
+    /// no file, no line, no reproduction or no `local`, or a cause not found that rules
+    /// nothing out. A blank string counts as none.
+    fn verdict(self) -> Result<Diagnosis, String> {
+        let given = |field: Option<String>| field.filter(|text| !text.trim().is_empty());
+        match self {
+            DiagnosisBlock::Confirmed {
+                file,
+                line,
+                test,
+                command,
+                local,
+                ci_job,
+            } => {
+                let (test, command) = (given(test), given(command));
+                let Some(file) = given(file) else {
+                    return Err("a confirmed cause names no `file`".to_string());
+                };
+                let Some(line) = line else {
+                    return Err("a confirmed cause names no `line`".to_string());
+                };
+                let Some(local) = local else {
+                    return Err(
+                        "a confirmed cause does not say whether it fails where the local check \
+                         runs: `local` is absent or null"
+                            .to_string(),
+                    );
+                };
+                if test.is_none() && command.is_none() {
+                    return Err(
+                        "a confirmed cause gives no reproduction: `test` and `command` are both null"
+                            .to_string(),
+                    );
+                }
+                Ok(Diagnosis::Confirmed {
+                    file,
+                    line,
+                    test,
+                    command,
+                    local,
+                    ci_job: given(ci_job),
+                })
+            }
+            DiagnosisBlock::NotFound { ruled_out } => {
+                let ruled_out: Vec<String> = ruled_out
+                    .into_iter()
+                    .filter(|entry| !entry.trim().is_empty())
+                    .collect();
+                match ruled_out.is_empty() {
+                    true => {
+                        Err("a cause not found rules nothing out: `ruled_out` is empty".to_string())
+                    }
+                    false => Ok(Diagnosis::NotFound { ruled_out }),
+                }
+            }
+        }
+    }
+}
+
 /// Why a job's text gave no output.
 #[derive(Debug, PartialEq, Eq)]
 enum Unparsed {
@@ -1838,6 +1928,14 @@ fn parse(kind: JobKind, text: &str, sent: &[FindingId]) -> Result<JobOutput, Unp
                 false => Err(Unparsed::Invalid),
             }
         }
+        JobKind::Diagnose => {
+            let parsed: DiagnosisBlock = decode(text, DIAGNOSIS_BLOCK)?;
+            parsed.verdict().map(JobOutput::Diagnosis).map_err(|error| {
+                Unparsed::NoBlock(format!(
+                    "the `{DIAGNOSIS_BLOCK}` block does not stand: {error}"
+                ))
+            })
+        }
         JobKind::Questions => {
             let parsed: QuestionsBlock = decode(text, QUESTIONS_BLOCK)?;
             let (description, warning) = match description_line(text) {
@@ -1858,7 +1956,11 @@ fn parse(kind: JobKind, text: &str, sent: &[FindingId]) -> Result<JobOutput, Unp
 fn answers_with_block(kind: JobKind) -> bool {
     matches!(
         kind,
-        JobKind::Review | JobKind::Behaviour | JobKind::Verify | JobKind::Questions
+        JobKind::Review
+            | JobKind::Behaviour
+            | JobKind::Verify
+            | JobKind::Questions
+            | JobKind::Diagnose
     )
 }
 
@@ -1974,6 +2076,10 @@ pub fn pick_from(list: &[Model], spec: &JobSpec) -> Pick {
         _ => None,
     };
     let mut skipped = Vec::new();
+    let listed: Vec<(String, String)> = list
+        .iter()
+        .map(|entry| (entry.model.clone(), entry.provider.clone()))
+        .collect();
     for entry in list {
         let why = match builder {
             _ if reviews && spec.authors.contains(&entry.family) => {
@@ -1989,6 +2095,7 @@ pub fn pick_from(list: &[Model], spec: &JobSpec) -> Pick {
                 return Pick {
                     chosen: Some(chosen),
                     skipped,
+                    list: listed,
                 };
             }
         };
@@ -1997,6 +2104,7 @@ pub fn pick_from(list: &[Model], spec: &JobSpec) -> Pick {
     Pick {
         chosen: None,
         skipped,
+        list: listed,
     }
 }
 

@@ -593,6 +593,7 @@ mod tests {
             Some(Pick {
                 chosen,
                 skipped: Vec::new(),
+                list: Vec::new(),
             })
         }
         fn start(&self, key: &str, _: &JobSpec) -> Result<JobHandle, PortError> {

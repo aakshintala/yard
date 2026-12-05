@@ -904,6 +904,7 @@ impl World {
             Step::Diagnose => Event::Diagnosed {
                 job: self.job(),
                 report: "logs/diagnose.log".to_string(),
+                verdict: None,
             },
             Step::Build => {
                 let commit = self.commit("c");
@@ -1195,6 +1196,7 @@ fn any_event(rng: &mut Rng) -> Event {
         3 => Event::Diagnosed {
             job,
             report: "logs/d.log".to_string(),
+            verdict: None,
         },
         4 => Event::Built { job, commit },
         5 => Event::Checked { job, commit },

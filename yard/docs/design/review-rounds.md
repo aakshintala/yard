@@ -246,7 +246,7 @@ A ruling that changes what the ticket asks changes the ticket. Rulings left besi
 
 The brief grows by about 120 words, to about 210. No test caps it.
 
-How the conductor reads it: `JobOutput::Diagnosis` parses the block as `review` and `verify` output is parsed (one fenced block, then at most one `STATUS:` line). A confirmed verdict with no `file`, no `line`, or both `test` and `command` NULL fails the parse; so does a not-found verdict with an empty `ruled_out`. A failed parse fails the job, which parks with `job_failed` as today.
+How the conductor reads it: `JobOutput::Diagnosis` parses the block as `review` and `verify` output is parsed (one fenced block, then at most one `STATUS:` line). A confirmed verdict with no `file`, no `line`, no `local` (absent or null: the verdict does not assert a location the diagnosis did not establish), or both `test` and `command` NULL fails the parse; so does a not-found verdict with an empty `ruled_out`. A failed parse fails the job, which parks with `job_failed` as today.
 
 How it is recorded: `diagnose.done` gains `verdict` (`confirmed` or `not_found`), `file`, `line`, `test`, `command`, `local`, `ci_job` and `ruled_out`, each absent where the verdict has none. A `diagnose.done` with no `verdict` (records from before this design) is read as `confirmed`, so nothing in flight parks. The build brief's diagnosis section (`with_diagnosis` in `drive.rs`) quotes the file, line and reproduction ahead of the report path, and the build brief adds: "The reproduction above must pass when you are done; keep it as a test."
 

@@ -42,8 +42,9 @@ pub struct ParkMoves {
     pub moves: u32,
 }
 
-/// The index of `events`' last stop when nothing released it since.
-fn open_stop(events: &[EventRow]) -> Option<usize> {
+/// The index of `events`' last stop when nothing released it since. Any
+/// other record after it (a tier change, an ack) leaves it open.
+pub fn open_stop(events: &[EventRow]) -> Option<usize> {
     let stop = events
         .iter()
         .rposition(|event| stop_reason(&event.name, &event.payload).is_some())?;
@@ -146,7 +147,9 @@ impl ParkRouting {
             "questions" | "spec_gap" => filed_by
                 .filter(|filer| self.roles.iter().any(|role| role == filer))
                 .unwrap_or("surveyor"),
-            "surveyor" | "no_ci_job" | "pr_closed" | "nothing_built" => "surveyor",
+            "surveyor" | "no_ci_job" | "cause_not_found" | "pr_closed" | "nothing_built" => {
+                "surveyor"
+            }
             "ci_missing" | "environment" | "denied" | "pass_failed" | "host_lost" => "switchyard",
             "workflow_edit" => self.workflows.first().map_or("owner", String::as_str),
             // job_failed, finding_stuck, ci_failed, merge_conflict,

@@ -215,6 +215,14 @@ fn default_output(kind: JobKind) -> JobOutput {
             description: Default::default(),
             warning: None,
         },
+        JobKind::Diagnose => JobOutput::Diagnosis(super::Diagnosis::Confirmed {
+            file: "src/lib.rs".to_string(),
+            line: 1,
+            test: Some("lib::reproduces".to_string()),
+            command: None,
+            local: true,
+            ci_job: None,
+        }),
         _ => JobOutput::None,
     }
 }
@@ -228,6 +236,7 @@ impl JobRunner for FakeJobRunner {
         Some(Pick {
             chosen: Some(chosen),
             skipped: Vec::new(),
+            list: Vec::new(),
         })
     }
 

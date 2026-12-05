@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use super::claims;
 use super::describe;
-use super::event::{Event, Skipped};
+use super::event::{Event, Listed, Skipped};
 use super::evidence;
 use super::measure::measure;
 use super::position::{
@@ -25,8 +25,8 @@ use crate::ports::github::{
 };
 use crate::ports::job_runner::live::unusable as no_entry;
 use crate::ports::job_runner::{
-    Blocked, BlockedKind, CheckEnd, CheckFailure, Description, JobHandle, JobKind, JobOutput,
-    JobResult, JobRunner, JobSpec, JobState, MergeConflict, Usage,
+    Blocked, BlockedKind, CheckEnd, CheckFailure, Description, Diagnosis, JobHandle, JobKind,
+    JobOutput, JobResult, JobRunner, JobSpec, JobState, MergeConflict, Usage,
 };
 use crate::store::{
     Causes, DecisionKind, EventRow, Finding, Held, Job, NewPost, NewTicket, PostKind, ReviewKind,
@@ -1306,7 +1306,12 @@ impl Conductor<'_> {
                 findings,
                 authors: authors.clone(),
                 builder: None,
-                tier: self.tier(ticket.id, step)?,
+                // A diagnosis a role ran again walks the `deep` list
+                // (review-rounds.md, section 2b; D-155-1).
+                tier: match (kind, facts.diagnosed_again) {
+                    (JobKind::Diagnose, true) => Tier::Deep,
+                    _ => self.tier(ticket.id, step)?,
+                },
                 repair: None,
                 conflict: None,
                 merge_review: None,
@@ -1414,9 +1419,13 @@ impl Conductor<'_> {
             Step::Diagnose => {
                 let worktree = need(&facts.worktree, "a worktree")?;
                 let (job, result) = job(JobKind::Diagnose, worktree, brief, Vec::new())?;
+                let JobOutput::Diagnosis(verdict) = result.output else {
+                    return Err(unusable(step, JobKind::Diagnose, result));
+                };
                 Event::Diagnosed {
                     job,
                     report: result.log,
+                    verdict: Some(verdict),
                 }
             }
             Step::Build => {
@@ -3370,6 +3379,7 @@ impl Conductor<'_> {
             Some(crate::ports::job_runner::Pick {
                 chosen: None,
                 skipped,
+                ..
             }) => {
                 let why = no_entry(spec.kind, spec.tier, &skipped);
                 let log = format!("not started: {why}");
@@ -3380,9 +3390,10 @@ impl Conductor<'_> {
             Some(crate::ports::job_runner::Pick {
                 chosen: Some(model),
                 skipped,
+                list,
             }) => {
                 self.store.set_job_model(job.id, &model, spec.tier)?;
-                Some((model, skipped))
+                Some((model, skipped, list))
             }
             None => None,
         };
@@ -3394,7 +3405,7 @@ impl Conductor<'_> {
                     return Ok((None, None));
                 }
                 let event = match model {
-                    Some((model, skipped)) => Event::JobModelPicked {
+                    Some((model, skipped, list)) => Event::JobModelPicked {
                         job: job.id,
                         model: model.model,
                         provider: model.provider,
@@ -3403,6 +3414,10 @@ impl Conductor<'_> {
                             .map(|(model, why)| Skipped { model, why })
                             .collect(),
                         revision: Some(started.revision),
+                        list: list
+                            .into_iter()
+                            .map(|(model, provider)| Listed { model, provider })
+                            .collect(),
                     },
                     None => Event::JobStarted {
                         job: job.id,
@@ -3988,8 +4003,6 @@ fn first_line(text: &str) -> &str {
         .unwrap_or_default()
 }
 
-/// A build's brief: the ticket's, and the diagnosis report's text, read
-/// here, so a build on another host does not need this host's files.
 /// The note a ticket's filer gets when the question pass finds its body
 /// missing a part it opens with (`docs/design/descriptions.md`, section 3):
 /// which part, and that the build goes on. `None` when nothing is missing.
@@ -4011,11 +4024,41 @@ fn missing_parts_note(ticket: &Ticket, description: Description) -> Option<Strin
     ))
 }
 
+/// A build's brief: the ticket's, then the confirmed cause's file, line and
+/// reproduction, which the build must make pass, then the diagnosis report's
+/// text, read here, so a build on another host does not need this host's
+/// files (review-rounds.md, section 2a).
 fn with_diagnosis(brief: String, facts: &Facts) -> String {
-    match &facts.diagnosis {
-        Some(path) => format!("{brief}\n\n## Diagnosis report\n\n{}", read_report(path)),
-        None => brief,
-    }
+    let Some(path) = &facts.diagnosis else {
+        return brief;
+    };
+    let cause = match &facts.verdict {
+        Some(Diagnosis::Confirmed {
+            file,
+            line,
+            test,
+            command,
+            ..
+        }) => {
+            let mut lines = vec![format!("Cause: `{file}:{line}`")];
+            if let Some(test) = test {
+                lines.push(format!("Reproduction, a test: `{test}`"));
+            }
+            if let Some(command) = command {
+                lines.push(format!("Reproduction, a command: `{command}`"));
+            }
+            lines.push(
+                "The reproduction above must pass when you are done; keep it as a test."
+                    .to_string(),
+            );
+            format!("\n\n## Diagnosis\n\n{}", lines.join("\n"))
+        }
+        _ => String::new(),
+    };
+    format!(
+        "{brief}{cause}\n\n## Diagnosis report\n\n{}",
+        read_report(path)
+    )
 }
 
 /// The open findings for a verify, each with the last fix's claim beside it,
