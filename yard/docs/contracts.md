@@ -28,6 +28,7 @@ What the stage 1 modules promise each other. `spec.md` says why; this page says 
 | `src/ports/<port>/live.rs`, `fake.rs`, `remote.rs` | The real adapter; the fake; the adapter over a worker's connection | The ticket that builds that adapter |
 | `src/cli.rs`, `src/main.rs` | The `yard` command; one JSON value per command | A new subcommand |
 | `src/cli/doctor.rs` | `yard doctor` and the checks `yardd` will not start without | What an install must have before a ticket runs |
+| `src/cli/check_perms.rs`, `src/accounts.rs` | `yard check-perms`: each path's owner and mode against `deploy/INSTALL.md` section 10; users and groups by name and id | A path `yardd` relies on to keep lanes out |
 | `src/worker/` | `yard worker` and its messages with `yardd` (`protocol.rs`) | The worker protocol; `docs/design/worker.md` |
 | `src/service/`, `src/dispatcher.rs`, `src/bin/yardd.rs` | `yardd`: the socket server, the dispatcher, the build cap and merge hold around a pass, backups | Scheduling, caps, brakes, the CLI's socket |
 | `src/service/actor.rs`, `src/service/tokens.rs` | The actor per request (peer uid, token), token format and hash; `yard token` | Who is asking (design: `docs/design/identities.md`) |

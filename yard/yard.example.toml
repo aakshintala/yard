@@ -78,7 +78,8 @@ builds = 1
 # Optional: the file holding the token this host's worker (`yard worker`,
 # configured as in worker.example.toml) registers with. Set, the host's jobs
 # run through its worker, and [service] worker_listen is required. Absent,
-# they run inside yardd.
+# they run inside yardd, which only a single-host install does: the box sets
+# it, so no job runs as yardd's user (deploy/INSTALL.md, section 9).
 # worker_token = "keys/lane-host.token"
 
 [github]
@@ -214,6 +215,10 @@ worker_lease_secs = 7200
 # Optional: how long a host's worker may be gone before yard status shows
 # it down and yardd logs an alert, in seconds. Default 3600.
 host_alert_secs = 3600
+# Optional: the group the socket is given (mode 0660), so its members reach
+# it. Absent, the socket keeps yardd's own group. The box sets yard-clients
+# (deploy/INSTALL.md).
+# socket_group = "yard-clients"
 
 # Optional: who is asking. yardd resolves an actor for each request: a peer
 # on yardd's own uid is admin; otherwise the token the request carries.

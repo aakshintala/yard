@@ -663,6 +663,11 @@ pub struct Service {
     /// host as down and yardd logs an alert, in seconds.
     #[serde(default = "default_host_alert_secs")]
     pub host_alert_secs: u64,
+    /// Optional: the group the socket is given, mode 0660, so its members
+    /// reach it (identities.md section 3). Absent, the socket keeps
+    /// `yardd`'s own group.
+    #[serde(default)]
+    pub socket_group: Option<String>,
 }
 
 fn default_worker_lease_secs() -> u64 {

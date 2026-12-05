@@ -12,6 +12,7 @@
     )
 )]
 
+pub mod accounts;
 pub mod activations;
 pub mod brief;
 pub mod cli;

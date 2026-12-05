@@ -15,13 +15,19 @@ yardd reads the briefs at run time and will not start without all of them.
 
 ## 2. Users and the socket group
 
+Each kind of process has its own user (`docs/design/identities.md`, section 3): `yardd` runs as `yard`, the worker as `yard-worker`, and every job, check and git command in a worktree as `yard-lane`, in the runner (section 9). No job runs as `yard`, so none can read the store or act as admin. Each role's session runs as its own `yard-role-<name>`, which the owner makes.
+
 ```sh
+sudo groupadd --system yard-clients
 sudo useradd --system --create-home --home-dir /var/lib/yard --shell /usr/sbin/nologin yard
-sudo chmod 700 /var/lib/yard
-sudo usermod -aG yard <lane-user>     # once per lane user
+sudo useradd --system --create-home --home-dir /var/lib/yard-worker --shell /usr/sbin/nologin yard-worker
+sudo useradd --system --create-home --home-dir /var/lib/yard-lane --shell /usr/sbin/nologin yard-lane
+sudo chmod 700 /var/lib/yard /var/lib/yard-lane
+sudo chmod 750 /var/lib/yard-worker
+sudo usermod -aG yard-clients yard-role-<name>     # once per role user
 ```
 
-The socket's group is `yard`, yardd's primary group, and its mode is 0660. The unit makes `/run/yard` (mode 0750) for it, so a lane user in the group reaches the socket and nothing else of yardd's. The database stays in `/var/lib/yard`, which only `yard` can enter. A lane user picks up the group at their next login.
+The socket's group is `yard-clients` (`[service] socket_group`, section 7) and its mode is 0660. The units of `yardd`, the worker and the runner add the group themselves (`SupplementaryGroups=`); a role user picks it up at its next login. The token a caller sends decides what it may do. `yardd.service` makes `/run/yard` mode 0711 and nothing but the socket is in it: a member of the group passes through to the socket, and nobody lists the directory. The database stays in `/var/lib/yard`, which only `yard` can enter. Section 10 lists every path's owner and mode.
 
 ## 3. Directories
 
@@ -35,7 +41,7 @@ sudo install -d -o yard -g yard -m 0700 /srv/backup/yard   # on the second disk
 
 ## 4. Toolchain and delegate
 
-Jobs and the check run with `[jobs] path` as their `PATH`. systemd's default `PATH` has neither of the programs below.
+On the box, jobs run as `yard-lane` and get its toolchain and logins (section 9); this section is for a single-host install, whose jobs run in `yardd`. Jobs and the check run with `[jobs] path` as their `PATH`. systemd's default `PATH` has neither of the programs below.
 
 - The check: `yard/rust-toolchain.toml` pins a toolchain, so `cargo` must be rustup's. Install rustup as `yard`, without its shell profile edits:
 
@@ -80,7 +86,7 @@ A deploy key serves one repo. For a second repo, give it its own key and a `Host
 ## 7. Config
 
 ```sh
-sudo install -o root -g yard -m 0640 yard.example.toml /etc/yard/yard.toml
+sudo install -o root -g yard-clients -m 0640 yard.example.toml /etc/yard/yard.toml
 ```
 
 Edit it. Set at least:
@@ -100,8 +106,20 @@ Edit it. Set at least:
 | `[service] socket` | `/run/yard/yardd.sock` |
 | `[service] backup_dir` | `/srv/backup/yard` |
 | `[service] host` | The `[hosts]` entry yardd runs passes on |
+| `[service] socket_group` | `yard-clients` |
+| `[service] worker_listen` | The box's tailnet address and a port, for its worker |
+| `[hosts.<name>] worker_token` | `/etc/yard/yardd-worker.token`, in the table of the host `[service] host` names |
 
-Lane users read the same file (group `yard`), so their `yard` command finds the socket.
+The `worker_token` is what keeps jobs off `yardd`'s user: with it, the host's jobs, checks and git commands run through the worker and its runner (section 9); without it they run inside `yardd`, as `yard`, which only a single-host install does. `[identity] enforce = "on"` is refused while the host has none.
+
+Every user in `yard-clients` reads the same file, so its `yard` command finds the socket.
+
+The worker token is an owner step. Make one (`openssl rand -hex 32`) and put it in two files, then remove the one you made it in: `yardd`'s copy, which only `yard` reads, and the worker's, which only `yard-worker` reads, not its group, which the runner shares:
+
+```sh
+sudo install -m 600 -o yard -g yard <token-file> /etc/yard/yardd-worker.token
+sudo install -m 400 -o yard-worker -g yard-worker <token-file> /etc/yard/worker.token
+```
 
 ## 8. Start and check
 
@@ -116,18 +134,14 @@ yardd will not start while a path it writes is not writable by `yard` or a brief
 
 ## 9. The worker and its runner
 
-The box runs its lanes through a worker (`docs/design/worker.md`, section 7). It is two processes, each with its own user, so the code a job runs cannot read the worker's token:
+The box runs its lanes through a worker (`docs/design/worker.md`, section 7), never in `yardd`. It is two processes, each with its own user (section 2), so the code a job runs cannot read the worker's token:
 
 - `yard-worker.service` runs `yard worker` as `yard-worker`. It holds this host's worker token, talks to yardd and starts nothing itself.
 - `yard-runner.service` runs `yard runner` as `yard-lane`, in `yard-lanes.slice`. It starts every job, check and git command the worker asks for, and listens on `/run/yard-runner/runner.sock` (mode 0660, owner `yard-lane`, group `yard-worker`). The worker cannot enter `yard-lane`'s directories: the runner lists the clones for the worker's `capacity`, and refuses a connection from `yard-lane` itself, so a job cannot use the socket.
 
-Users and directories. The runner's group is `yard-worker`, so it can reach what the worker shares with it and nothing that is the worker's alone. The worker keeps its lease in `/var/lib/yard-worker`, which the runner and its jobs can read and not write, so a lane cannot extend its own lease.
+Directories. The runner's group is `yard-worker`, so it can reach what the worker shares with it and nothing that is the worker's alone. The worker keeps its lease in `/var/lib/yard-worker`, which the runner and its jobs can read and not write, so a lane cannot extend its own lease.
 
 ```sh
-sudo useradd --system --create-home --home-dir /var/lib/yard-worker --shell /usr/sbin/nologin yard-worker
-sudo useradd --system --create-home --home-dir /var/lib/yard-lane --shell /usr/sbin/nologin yard-lane
-sudo chmod 750 /var/lib/yard-worker
-sudo chmod 700 /var/lib/yard-lane
 sudo install -d -o yard-lane -g yard-lane -m 0700 \
   /var/lib/yard-lane/clones /var/lib/yard-lane/worktrees /var/lib/yard-lane/jobs /var/lib/yard-lane/tmp
 ```
@@ -138,13 +152,7 @@ Then, as `yard-lane` with its home in place of `/var/lib/yard`, set up the toolc
 sudo loginctl enable-linger yard-lane
 ```
 
-The token file is an owner step. Make a token (`openssl rand -hex 32`). The worker's copy must be readable by `yard-worker` alone, not by its group, which the runner shares:
-
-```sh
-sudo install -m 400 -o yard-worker -g yard-worker <token-file> /etc/yard/worker.token
-```
-
-yardd's copy goes in a file `yard` can read, named by `worker_token` in the host's `[hosts.<name>]` table in `/etc/yard/yard.toml`. Set `[service] worker_listen` there too, and restart yardd.
+The worker's token file is `/etc/yard/worker.token`, made in section 7.
 
 The worker and the runner share one config. The runner ignores `token_file`:
 
@@ -188,6 +196,33 @@ sudo -u yard-lane cat /etc/yard/worker.token    # Permission denied
 yard status                                     # the host's worker is connected
 ```
 
+Then check every path's owner and mode (section 10).
+
+## 10. Paths, owners and modes
+
+This table is what the steps above make, and what `yard check-perms` checks. A path with no line here is not one `yardd` relies on to keep a lane out.
+
+| Path | Named by | Owner | Mode |
+| --- | --- | --- | --- |
+| `/var/lib/yard`: the store's directory | the directory of `database` | `yard` | 0700 |
+| `/var/lib/yard/yard.db`: the store | `database` | `yard` | 0600 |
+| `/srv/backup/yard`: backups | `[service] backup_dir` | `yard` | 0700 |
+| `/run/yard/yardd.sock`: the socket | `[service] socket` | `yard`, group `yard-clients` | 0660 |
+| `/etc/yard/credentials`: the App keys' source | `LoadCredential=` in `yardd.service` | root | 0700 |
+| `/var/lib/yard/worktrees`: `yardd`'s worktrees root | `worktrees` | `yard` | 0750 |
+| `/var/lib/yard-lane/worktrees`: the runner's worktrees root | `worktrees` in `worker.toml` | `yard-lane` | 0700 |
+| `/etc/yard/yardd-worker.token`: `yardd`'s copy of the worker token | `[hosts.<name>] worker_token` | `yard` | 0600 |
+| `/etc/yard/worker.token`: the worker's token | `token_file` in `worker.toml` | `yard-worker` | 0400 |
+| A role's token file | the role's `[client] token_file` | `yard-role-<name>` | 0600 |
+
+`yardd` makes the store 0600, and the socket and `/run/yard` (0711) at each start. `/etc/yard/credentials` is checked when an App has `key_credential`.
+
+```sh
+sudo yard check-perms --config /etc/yard/yard.toml --worker-config /etc/yard/worker.toml
+```
+
+Run it as root, while `yardd` runs: the socket exists only then. It prints one line per path: `ok`, `FAIL` with the owner and mode the path has and those it should have, `cannot check:` with the reason (no such path, no access, no such user), or `skip` for a path that is not configured, such as a role token file in a config that names none, or one the caller cannot see. It reads `worker.toml` only when given `--worker-config`; without it the worker's lines are skipped, as on a single-host install or a Mac. It exits 1 on any `FAIL`, else 2 on any `cannot check:`, else 0.
+
 ## Logs
 
 - yardd: `journalctl -u yardd`.
@@ -213,6 +248,8 @@ If your config still has the old example's relative `briefs = "briefs"`, yardd w
 sudo systemctl start yardd
 sudo -u yard YARD_CONFIG=/etc/yard/yard.toml yard doctor
 ```
+
+An install from before lanes left `yardd`'s user has no `yard-clients` group, a config readable by group `yard`, and a store `yardd` made 0644. Make the group and users (section 2), set `[service] socket_group`, the worker token and `worker_token` (section 7), give the config group `yard-clients` (`sudo chgrp yard-clients /etc/yard/yard.toml`), `sudo chmod 600 /var/lib/yard/yard.db`, install all three units, then set up the worker (section 9) and run `yard check-perms` (section 10).
 
 An install from before the keys moved has them in `/etc/yard/keys`: move them to `/etc/yard/credentials` as in section 5, and set `key_credential` in place of `key_path`, before installing the new unit, which will not start without them.
 
@@ -245,6 +282,7 @@ sudo userdel --remove yard    # removes /var/lib/yard: the database, clones and 
 sudo loginctl disable-linger yard-lane
 sudo userdel --remove yard-lane     # the runner's clones, worktrees and job dirs
 sudo userdel --remove yard-worker   # the lease
+sudo groupdel yard-clients
 ```
 
 The backups on the second disk stay until you remove them.

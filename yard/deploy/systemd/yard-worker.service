@@ -12,6 +12,10 @@ Requires=yard-runner.service
 Type=simple
 User=yard-worker
 Group=yard-worker
+# yardd's socket is 0660, group yard-clients: the worker reaches it. Its
+# token file, worker.toml's token_file, is owner yard-worker and mode 0400,
+# so the runner, which shares the group yard-worker, cannot read it.
+SupplementaryGroups=yard-clients
 Environment=YARD_WORKER_CONFIG=/etc/yard/worker.toml
 ExecStart=/usr/local/bin/yard worker
 Restart=always

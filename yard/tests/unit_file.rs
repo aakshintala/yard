@@ -197,3 +197,55 @@ fn the_install_steps_set_up_the_worker_and_the_runner() {
         assert!(text.contains(needed), "INSTALL.md lacks {needed:?}");
     }
 }
+
+/// On the box the socket is 0660 in `yard-clients`, in a `/run/yard` a
+/// member passes through and nobody lists; yardd, the worker and the runner
+/// are each in the group (identities.md ticket 5, D-62-1 5).
+#[test]
+fn yardd_the_worker_and_the_runner_are_in_the_socket_group() {
+    let yardd = section_of("yardd.service", "Service");
+    assert!(
+        yardd.contains(&"RuntimeDirectoryMode=0711".to_string()),
+        "{yardd:?}"
+    );
+    for unit in [
+        "yardd.service",
+        "yard-worker.service",
+        "yard-runner.service",
+    ] {
+        let service = section_of(unit, "Service");
+        assert!(
+            service.contains(&"SupplementaryGroups=yard-clients".to_string()),
+            "{unit}: {service:?}"
+        );
+    }
+    // The runner holds no token: nothing in its unit names one.
+    let runner = section_of("yard-runner.service", "Service");
+    assert!(
+        !runner
+            .iter()
+            .any(|line| line.contains("TOKEN") || line.contains("token")),
+        "{runner:?}"
+    );
+}
+
+/// The install gives the box's host a worker token, so no job runs in
+/// yardd, sets the socket group, and lists and checks every path's owner
+/// and mode (D-62-1 2 and 4).
+#[test]
+fn the_install_keeps_jobs_off_yardds_user_and_checks_the_paths() {
+    let text =
+        std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("deploy/INSTALL.md"))
+            .unwrap();
+    for needed in [
+        "groupadd --system yard-clients",
+        "| `[service] socket_group` | `yard-clients` |",
+        "| `[hosts.<name>] worker_token` | `/etc/yard/yardd-worker.token`",
+        "install -m 600 -o yard -g yard <token-file> /etc/yard/yardd-worker.token",
+        "## 10. Paths, owners and modes",
+        "| `/etc/yard/worker.token`: the worker's token | `token_file` in `worker.toml` | `yard-worker` | 0400 |",
+        "sudo yard check-perms --config /etc/yard/yard.toml --worker-config /etc/yard/worker.toml",
+    ] {
+        assert!(text.contains(needed), "INSTALL.md lacks {needed:?}");
+    }
+}

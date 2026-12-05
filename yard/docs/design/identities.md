@@ -157,13 +157,15 @@ Settled by D-55-1:
 
 | User | Runs | Owns |
 |---|---|---|
-| `yard` | `yardd` | The store and its directory (0700), backups, the socket (0660, group `yard-clients`) |
+| `yard` | `yardd` | The store and its directory (0700), backups, the socket (0660, group `yard-clients`), its copy of each worker token (0600) |
 | `yard-role-<name>`, one per role | That role | Its token file (0600) |
-| `yard-worker` | The box's worker and its conductors | The worker token file (0600) |
+| `yard-worker` | The box's worker and its conductors | The worker token file (0400: its group, which the runner shares, cannot read it) |
 | `yard-lane` | The runner: every job, check and git command in a worktree | Worktrees, per-lane temp, the lanes disk paths (0700) |
 | `yard-review` | The review worker (ticket 6) | Its worker token file (0600) |
 | `yard-review-run` | The review runner: every review and verify job | Review checkouts (0700) |
 | root | systemd | The App key files (section 5) |
+
+`deploy/INSTALL.md` section 10 has the table of paths, with each one's owner and mode, since the install makes them; `yard check-perms` checks it (D-62-1).
 
 - `yard-clients` holds the role users, `yard-worker`, `yard-lane` and `yard-review`, so they can reach the socket; the token still decides what each may do. `yard-review-run` is not in it.
 - Today `yardd` runs checks and jobs as its own children, so they are admin. On the box they move to spec 4.9's worker, split in two units. The worker runs as `yard-worker`, holds the worker token, talks to `yardd` and drives the conductors. The runner runs as `yard-lane`, holds no token of its own, and on the worker's request starts jobs, checks and every git command in a worktree, with that lane's token in the environment. The worker never opens a worktree file; it reads results from the runner's replies. A lane on `yard-lane` can reach the runner, which only runs things as `yard-lane`, but not the worker's process or token file. `yardd` then starts no process that runs repo code.
@@ -396,7 +398,7 @@ Depends on: 2.
 ### 5. Lanes off yardd's uid on the box
 
 Done when:
-- `deploy/systemd/yard-worker.service` runs the worker as `yard-worker` with the socket and its worker token file (0600). `deploy/systemd/yard-runner.service` runs the runner as `yard-lane` with no token. Checks, jobs (review and verify included) and git commands in worktrees on the box run in the runner, not as children of `yardd` or the worker; `yardd`'s in-process job path is removed from the box configuration.
+- `deploy/systemd/yard-worker.service` runs the worker as `yard-worker` with the socket and its worker token file (0400, D-62-1). `deploy/systemd/yard-runner.service` runs the runner as `yard-lane` with no token. Checks, jobs (review and verify included) and git commands in worktrees on the box run in the runner, not as children of `yardd` or the worker; `yardd`'s in-process job path is removed from the box configuration.
 - The socket is created mode 0660 with group from `[service] socket_group`.
 - `yard check-perms` prints every path `yardd` relies on (store and its directory, backups, socket, credentials source directory, worktrees root, token files named in config) with owner and mode against the expected value, and exits 1 on any mismatch.
 - Tests on Linux CI: a process as the lane uid cannot open the store, read the credentials directory, read the worker token file or `/proc/<worker pid>/environ`.
