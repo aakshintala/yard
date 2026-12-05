@@ -322,6 +322,17 @@ fn role_reads_rebuild_the_fixtures() {
         .store
         .close_commitment(done.id, CommitmentState::Done, None)
         .unwrap();
+    // A repeating one, which the park below fires and leaves open.
+    world
+        .store
+        .add_repeating_commitment(
+            "flywheel",
+            "ticket:*:parked:questions",
+            "read the questions and rule",
+            30,
+            Some(1_000_000),
+        )
+        .unwrap();
     at(&world, 1_796_220_600_000);
     world
         .store
@@ -411,7 +422,14 @@ fn role_reads_rebuild_the_fixtures() {
         json!(["repo:example/fiber", "ticket:t-38"])
     );
     assert_eq!(flywheel["lessons_changed_7d"], 4);
-    assert_eq!(ids(&flywheel["commitments"]), ["C-1", "C-2"]);
+    assert_eq!(ids(&flywheel["commitments"]), ["C-1", "C-2", "C-5"]);
+    let repeating = &flywheel["commitments"][2];
+    assert_eq!(repeating["state"], "open");
+    assert_eq!(repeating["repeat"], true);
+    assert_eq!(repeating["fires"], 1);
+    assert_eq!(repeating["tokens"], 0);
+    assert_eq!(flywheel["commitments"][1]["repeat"], false);
+    assert_eq!(flywheel["commitments"][1]["fires"], 1);
     let repo = &flywheel["repo_decisions"];
     assert_eq!(repo.as_array().unwrap().len(), 2, "{repo}");
     assert_eq!(repo[0]["state"], "lapsed");

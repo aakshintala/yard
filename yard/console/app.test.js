@@ -1435,3 +1435,11 @@ test("the role sheet lists the role's live repo decisions and marks a lapsed one
   assert.match(html, /<span class="tag amber">pending<\/span>/);
   assert.match(html, /docs\/design\/worker\.md · t-59/);
 });
+
+test("the role sheet lists commitments, a repeating one with its fires and tokens", async () => {
+  const page = boot({ fixtures: true, fetch: down });
+  const role = JSON.parse(fs.readFileSync(path.join(__dirname, "fixtures/roles/flywheel.json"), "utf8"));
+  const html = page.run(`roleView(${JSON.stringify(role)}, { topics: [] })`);
+  assert.match(html, /<span class="id">C-2<\/span><span class="tag amber">fired<\/span><span class="meta">ticket:t-58:parked<\/span>/);
+  assert.match(html, /<span class="id">C-5<\/span><span class="tag ">open<\/span><span class="meta">ticket:\*:parked:questions · repeats · fired 1 time · 0 tokens<\/span>/);
+});

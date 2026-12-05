@@ -53,6 +53,18 @@ pub struct SpecGapMiss {
     pub at: Timestamp,
 }
 
+/// The misses marked on one UTC day against a role's posts (section 9),
+/// split by who marked them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct MissDay {
+    /// `YYYY-MM-DD`.
+    pub day: String,
+    /// Marked by the role itself.
+    pub misses_by_role: i64,
+    /// Marked by anyone else.
+    pub misses_by_others: i64,
+}
+
 /// One role's long-session usage for one day.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionDay {
@@ -130,6 +142,40 @@ impl Store {
         )?;
         tx.commit()?;
         Ok(miss)
+    }
+
+    /// Per UTC day from `since`, oldest first, the misses marked against
+    /// `role`'s posts, by the role and by others. Only a miss that names a
+    /// post counts: a `spec_gap` miss names a ticket and finding, and the
+    /// System tab shows those already. A day with none is left out.
+    pub fn miss_days(&self, role: &str, since: Timestamp) -> Result<Vec<MissDay>, StoreError> {
+        let mut statement = self.conn.prepare(
+            "SELECT misses.at, misses.by = ?1 FROM misses JOIN posts ON posts.id = misses.post_id
+             WHERE posts.sender = ?1 AND misses.at >= ?2 ORDER BY misses.at, misses.id",
+        )?;
+        let rows = statement
+            .query_map(params![role, since.0], |row| {
+                Ok((Timestamp(row.get(0)?), row.get::<_, bool>(1)?))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut days: Vec<MissDay> = Vec::new();
+        for (at, own) in rows {
+            let day = super::commitments::format_at(at)[..10].to_string();
+            if days.last().is_none_or(|last| last.day != day) {
+                days.push(MissDay {
+                    day,
+                    misses_by_role: 0,
+                    misses_by_others: 0,
+                });
+            }
+            if let Some(last) = days.last_mut() {
+                match own {
+                    true => last.misses_by_role += 1,
+                    false => last.misses_by_others += 1,
+                }
+            }
+        }
+        Ok(days)
     }
 
     /// The `spec_gap` misses written on `ticket`, oldest first.
@@ -278,6 +324,39 @@ mod tests {
             store.add_miss(post.id, "context", "owner", " "),
             Err(StoreError::BlankWhy)
         ));
+    }
+
+    #[test]
+    fn misses_per_day_count_those_on_the_roles_posts_split_by_who_marked_them() {
+        let (store, clock) = store();
+        let post = |sender: &str| {
+            store
+                .new_post(&NewPost {
+                    sender: sender.to_string(),
+                    addressee: Some("owner".to_string()),
+                    kind: PostKind::Note,
+                    ticket: None,
+                    reply_to: None,
+                    body: "x".to_string(),
+                })
+                .unwrap()
+                .id
+        };
+        let (own, other) = (post("flywheel"), post("surveyor"));
+        store.add_miss(own, "context", "flywheel", "a").unwrap();
+        store.add_miss(own, "context", "owner", "b").unwrap();
+        store.add_miss(own, "commitment", "surveyor", "c").unwrap();
+        store.add_miss(other, "context", "flywheel", "d").unwrap();
+        clock.advance(Duration::from_secs(24 * 60 * 60));
+        store.add_miss(own, "context", "flywheel", "e").unwrap();
+        let days = store.miss_days("flywheel", Timestamp(0)).unwrap();
+        let rows: Vec<(&str, i64, i64)> = days
+            .iter()
+            .map(|day| (day.day.as_str(), day.misses_by_role, day.misses_by_others))
+            .collect();
+        assert_eq!(rows, [("1970-01-01", 1, 2), ("1970-01-02", 1, 0)]);
+        let since = Timestamp(24 * 60 * 60 * 1000);
+        assert_eq!(store.miss_days("flywheel", since).unwrap().len(), 1);
     }
 
     #[test]

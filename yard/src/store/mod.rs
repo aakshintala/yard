@@ -63,7 +63,7 @@ pub use commitments::{
 pub use conditions::{OpenCondition, condition_roles};
 pub use decisions::{Decision, DecisionKind, round_limit_acknowledgement};
 pub use events::EventRow;
-pub use experiment::{Miss, MissKind, SessionDay, SpecGapMiss};
+pub use experiment::{Miss, MissDay, MissKind, SessionDay, SpecGapMiss};
 pub use github_calls::GithubCall;
 pub use import::{GATE_BODY, ImportedText, ImportedTicket, TicketNote};
 pub use lessons::{
@@ -220,6 +220,9 @@ pub enum StoreError {
     PastTime(String),
     #[error("{role} has {cap} open commitments, the cap: mark one done or drop it first")]
     CommitmentCap { role: String, cap: u32 },
+    /// A limit on repeating commitments (roles.md section 2a) refused it.
+    #[error("{0}")]
+    Repeat(String),
     #[error("the text is blank")]
     BlankCommitmentText,
     #[error("the text is {0} bytes; at most {max} are allowed", max = commitments::TEXT_MAX_BYTES)]

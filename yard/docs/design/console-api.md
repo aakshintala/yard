@@ -209,7 +209,10 @@ A role's status sheet. Fixture: `fixtures/roles/*.json`. Unknown role: 404.
 | `commitments[].trigger` | string | The trigger as written | commitments.trigger |
 | `commitments[].text` | string | What to do | commitments.text |
 | `commitments[].state` | `open`, `fired` | State | commitments.state |
-| `commitments[].fired_at` | ms or null | When it fired | commitments.fired_at |
+| `commitments[].fired_at` | ms or null | When it last fired | commitments.fired_at |
+| `commitments[].repeat` | boolean | Added with `--repeat`: it fires on every match and stays `open` (`docs/design/roles.md`, section 2a) | commitments.repeat |
+| `commitments[].fires` | integer | How many times it has fired | commitments.fires |
+| `commitments[].tokens` | integer | The sum of `tokens_in`, `cache_read`, `cache_write` and `tokens_out` over the activations its fires started | activations |
 | `repo_decisions[].id` | string | `P-<id>`; the role's live `repo` decisions (`docs/design/roles.md`, section 2b), oldest first | posts.id |
 | `repo_decisions[].repo` | string | `owner/name` | posts.repo |
 | `repo_decisions[].doc` | string | The document the rule belongs in | posts.doc |

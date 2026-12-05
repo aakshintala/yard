@@ -66,7 +66,12 @@ impl WakeOn {
         }
     }
 
-    fn matches(&self, role: &str, event: Option<&EventRow>, post: Option<&Post>) -> bool {
+    pub(super) fn matches(
+        &self,
+        role: &str,
+        event: Option<&EventRow>,
+        post: Option<&Post>,
+    ) -> bool {
         match (self, event, post) {
             (WakeOn::AnyTicket(trigger), Some(event), _) => {
                 let event = EventRow {
@@ -1017,6 +1022,11 @@ impl Store {
             return Ok(EndReason::Failed);
         }
         let id = subject.id.unwrap_or_default();
+        // A repeating commitment stays open through its fires: a clean exit
+        // settles the fire (section 3).
+        if subject.kind == SubjectKind::Due && self.commitment(id)?.repeat {
+            return Ok(EndReason::Settled);
+        }
         let settled = match subject.kind {
             SubjectKind::Topic => {
                 let topic = self.topic(id)?;

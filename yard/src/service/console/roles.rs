@@ -79,22 +79,26 @@ fn lessons(store: &Store, name: &str) -> Result<Value, StoreError> {
     Ok(json!(lessons))
 }
 
-/// The role's open and fired commitments, oldest first.
+/// The role's open and fired commitments, oldest first, each with its
+/// fire count and the tokens of the activations its fires started.
 fn commitments(store: &Store, name: &str) -> Result<Value, StoreError> {
     let live = [CommitmentState::Open, CommitmentState::Fired];
     let commitments: Vec<Value> = store
         .commitments(Some(name), &live)?
         .iter()
         .map(|commitment| {
-            json!({
+            Ok(json!({
                 "id": commitment.name(),
                 "trigger": commitment.trigger,
                 "text": commitment.text,
                 "state": commitment.state,
                 "fired_at": commitment.fired_at.map(|at| at.0),
-            })
+                "repeat": commitment.repeat,
+                "fires": commitment.fires,
+                "tokens": store.commitment_tokens(commitment)?,
+            }))
         })
-        .collect();
+        .collect::<Result<_, StoreError>>()?;
     Ok(json!(commitments))
 }
 

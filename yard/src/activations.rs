@@ -747,6 +747,43 @@ mod tests {
         assert_eq!(h.row(row.id).end_reason, Some(EndReason::Settled));
     }
 
+    /// A fire of a repeating commitment settles on a clean exit, fails on a
+    /// failed job, leaves the commitment open, and its tokens add up.
+    #[test]
+    fn a_repeating_fire_settles_on_a_clean_exit_and_counts_its_tokens() {
+        let h = harness("");
+        h.jobs.use_usage(crate::ports::job_runner::Usage {
+            input_tokens: Some(10),
+            output_tokens: Some(2),
+            cache_read_tokens: Some(100),
+            cache_write_tokens: Some(20),
+            ..Default::default()
+        });
+        let commitment = h
+            .store
+            .add_repeating_commitment(ROLE, "ticket:*:merged", "read the diff", 30, Some(1))
+            .unwrap();
+        let t1 = ticket(&h.store, "one", &[]).id;
+        h.store.append_event(t1, "merge.done", &json!({})).unwrap();
+        let [first] = h.tick().try_into().unwrap();
+        h.tick();
+        assert_eq!(h.row(first).end_reason, Some(EndReason::Settled));
+        assert_eq!(h.row(first).subject, format!("due:{}", commitment.id));
+
+        let t2 = ticket(&h.store, "two", &[]).id;
+        h.store.append_event(t2, "merge.done", &json!({})).unwrap();
+        h.jobs
+            .script(JobKind::Activation, JobState::Failed, JobOutput::None);
+        let [second] = h.tick().try_into().unwrap();
+        h.tick();
+        assert_eq!(h.row(second).end_reason, Some(EndReason::Failed));
+
+        let open = h.store.commitment(commitment.id).unwrap();
+        assert_eq!(open.state, crate::store::CommitmentState::Open);
+        assert_eq!(open.fires, 2);
+        assert_eq!(h.store.commitment_tokens(&open).unwrap(), 2 * 132);
+    }
+
     #[test]
     fn a_reply_in_an_attached_topic_starts_nothing_until_the_heartbeat_is_stale() {
         let h = harness("attach_stale_secs = 60");
