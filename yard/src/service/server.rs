@@ -299,14 +299,6 @@ impl Server {
             )));
         }
         let host = &self.config.service.host;
-        if let Command::Claim {
-            ticket,
-            holder: Some(claimant),
-            ..
-        } = &request.command
-        {
-            self.claim_marks(*ticket, claimant)?;
-        }
         match &request.command {
             Command::Token { command } => {
                 let store = Store::open_configured(&self.config, self.clock.clone())?;
@@ -610,8 +602,12 @@ impl Server {
                 wait_output(&store, &pace, for_name, *after, *timeout, gone)
             }
             command => {
+                // A claim is held to the host marks inside its own
+                // transaction, as the workers say now which hosts take only
+                // marked tickets.
                 let store = Store::open_configured(&self.config, self.clock.clone())?
-                    .with_held_tokens(self.shared.tokens.clone());
+                    .with_held_tokens(self.shared.tokens.clone())
+                    .with_only_marked(dispatcher::only_marked_hosts(&self.config, &self.shared));
                 // The table's answer can depend on the ticket's record and
                 // claim. The write asks again inside its own transaction, so
                 // a record that changed since `admit` refuses it.
@@ -735,29 +731,6 @@ impl Server {
             raw: false,
             notes: Vec::new(),
         })
-    }
-
-    /// Refuse a `yard claim` the host marks bar (identities.md section 3):
-    /// a claim as `run@<host>` is judged as a pass on that host, and a
-    /// marked ticket is claimed only as its host's.
-    fn claim_marks(&self, id: TicketId, claimant: &str) -> Result<(), CliError> {
-        let store = Store::open_configured(&self.config, self.clock.clone())?;
-        let ticket = store.ticket(id)?;
-        let on = claimant
-            .strip_prefix("run@")
-            .filter(|host| self.config.hosts.contains_key(*host));
-        let bar = match (on, &ticket.host_mark) {
-            (Some(host), _) => dispatcher::mark_bars(&self.config, &self.shared, &ticket, host),
-            (None, Some(marked)) => Some(format!(
-                "{id} is marked for host {marked}: it is claimed only as {}",
-                holder(marked)
-            )),
-            (None, None) => None,
-        };
-        match bar {
-            Some(bar) => Err(CliError::Service(format!("{id} not claimed: {bar}"))),
-            None => Ok(()),
-        }
     }
 
     /// `yard lane stop`: the console's stop-lane press for a caller that

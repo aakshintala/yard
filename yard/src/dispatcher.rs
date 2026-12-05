@@ -532,6 +532,26 @@ impl Dispatcher {
                 }
                 _ => {}
             }
+            // A marked ticket that holds a claim is no ready ticket, so
+            // placement says nothing of it: its host is down, or the mark
+            // now bars the host it is held on.
+            if !is_ready
+                && !closing.contains(&id)
+                && let Some(marked) = &ticket.host_mark
+            {
+                let on = host.as_deref().unwrap_or(&self.config.service.host);
+                let down = on == marked
+                    && (!connected(&self.config, &self.shared, on) || state.awaiting.contains(on));
+                let why = match mark_bars(&self.config, &self.shared, &ticket, on) {
+                    Some(bar) => Some(bar),
+                    None if down => Some("down".to_string()),
+                    None => None,
+                };
+                if let Some(why) = why {
+                    let why = format!("held for host {marked}: {why}");
+                    unplaced.insert(id, (ticket.repo.clone(), why));
+                }
+            }
             // In backoff or paused, nothing starts; the unplaced list above
             // stays current.
             if state.paused || state.not_before.get(&id).is_some_and(|at| *at > now) {
@@ -764,17 +784,18 @@ pub fn only_marked(config: &Config, shared: &Shared, host: &str) -> bool {
 /// host runs on no other, and a host that takes only marked tickets takes
 /// only those marked for it whose text came from inside the team.
 pub fn mark_bars(config: &Config, shared: &Shared, ticket: &Ticket, host: &str) -> Option<String> {
-    let id = ticket.id;
-    match ticket.host_mark.as_deref() {
-        Some(marked) if marked != host => {
-            Some(format!("{id} is marked for host {marked}, not {host}"))
-        }
-        _ if !only_marked(config, shared, host) => None,
-        None => Some(format!("{host} takes only tickets marked host:{host}")),
-        Some(_) => ticket.outside.then(|| {
-            format!("{host} takes only marked tickets, and {id}'s text came from outside the team")
-        }),
-    }
+    crate::store::mark_bar(ticket, host, only_marked(config, shared, host))
+}
+
+/// The hosts that take only marked tickets ([`only_marked`]), for a store
+/// that claims for them ([`Store::with_only_marked`]).
+pub fn only_marked_hosts(config: &Config, shared: &Shared) -> BTreeSet<String> {
+    config
+        .hosts
+        .keys()
+        .filter(|host| only_marked(config, shared, host))
+        .cloned()
+        .collect()
 }
 
 /// Why a ticket marked for `marked` is not placed there, as `yard status`
@@ -983,12 +1004,10 @@ pub fn admit(
     let closing = store.close_requested()?.contains(&id);
     // The host marks bind every pass that does the ticket's work, the
     // dispatcher's, an explicit `yard run` and an asked host's alike
-    // (identities.md section 3). A close starts no work, and a ticket
-    // `yard host forget` took from its host runs on the box's own clone.
-    if !local
-        && !closing
-        && let Some(bar) = mark_bars(config, shared, &ticket, &host)
-    {
+    // (identities.md section 3). A close starts no work. A ticket `yard host
+    // forget` took from its host is judged where it would run now: marked
+    // for the host it was taken from, it runs on no other.
+    if !closing && let Some(bar) = mark_bars(config, shared, &ticket, &host) {
         return Ok(Err(bar));
     }
     if let Some(stop) = stopped(&events) {

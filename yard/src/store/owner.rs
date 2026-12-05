@@ -660,6 +660,7 @@ mod tests {
             hints: Default::default(),
             redactor: None,
             held: None,
+            only_marked: Default::default(),
         };
         old.migrate_with(&before).unwrap();
         old.conn

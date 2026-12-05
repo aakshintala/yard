@@ -5724,6 +5724,95 @@ fn a_ticket_marked_for_a_host_runs_on_no_other_and_says_why_it_waits() {
     assert_eq!(placed_on(&world, a).as_deref(), Some("far-host"));
 }
 
+/// identities.md section 3, D-162-1: a ticket marked for a host that
+/// `yard host forget` took it from, and unparked, runs on no other host; and
+/// a marked ticket that holds a claim says why it waits as a ready one does.
+#[test]
+fn a_forgotten_marked_ticket_runs_on_no_other_host_and_a_held_one_says_why_it_waits() {
+    let mut world = two_hosts("mark-forgotten", |text| text);
+    let far = fake_worker(&world.shared, "far-host", &["example/widgets"]);
+    let a = world.ticket("a", TicketKind::Task);
+    world.ask(&["ticket", "mark", "t-1", "host:far-host"]);
+    assert_eq!(world.tick(), [a]);
+    assert_eq!(world.store.held_by("run@far-host").unwrap(), [a]);
+
+    // Its host drops: the ticket holds a claim, so it is no ready ticket,
+    // and still says why it does not run.
+    let connection = world.shared.workers.get("far-host").unwrap();
+    world.shared.workers.remove(&connection);
+    world.tick();
+    let status = world.ask(&["status"]);
+    assert_eq!(
+        status.value["unplaced"],
+        json!([{"ticket": "t-1", "repo": "example/widgets", "why": "held for host far-host: down"}])
+    );
+    drop(far);
+
+    // `host forget` parks it host_lost and drops the claim; unparked, it is
+    // judged where it would run now, the service host, and refused there.
+    park(&world, a, "host_lost");
+    world.store.release_claim(a, "run@far-host").unwrap();
+    world.ask(&["unpark", "t-1", "--by", "flywheel"]);
+    let mut medians = yard::dispatcher::Medians::new();
+    let admitted = yard::dispatcher::admit(
+        &world.store,
+        world.config(),
+        &*world.lanes,
+        &world.shared,
+        a,
+        None,
+        &mut medians,
+    )
+    .unwrap();
+    let why = admitted.unwrap_err();
+    assert!(
+        why.contains("t-1 is marked for host far-host, not lane-host"),
+        "{why}"
+    );
+}
+
+/// identities.md section 3, D-162-1: the mark is read when the claim is
+/// written. A mark cleared after admission lets nothing through to a host
+/// that takes only marked tickets.
+#[test]
+fn a_mark_cleared_after_admission_is_seen_at_the_claim() {
+    let world = two_hosts("mark-cleared", |text| text);
+    let _far = fake_worker_with(&world.shared, "far-host", &["example/widgets"], None, true);
+    let a = world.ticket("a", TicketKind::Task);
+    world.ask(&["ticket", "mark", "t-1", "host:far-host"]);
+    let mut medians = yard::dispatcher::Medians::new();
+    let admitted = yard::dispatcher::admit(
+        &world.store,
+        world.config(),
+        &*world.lanes,
+        &world.shared,
+        a,
+        Some("far-host"),
+        &mut medians,
+    )
+    .unwrap();
+    assert_eq!(admitted, Ok("far-host".to_string()));
+
+    world.ask(&["ticket", "mark", "t-1", "host", "--clear"]);
+
+    // The conductor's store, as `LiveLanes::pass` opens it.
+    let conductor = Store::open_configured(world.config(), world.clock.clone())
+        .unwrap()
+        .with_only_marked(yard::dispatcher::only_marked_hosts(
+            world.config(),
+            &world.shared,
+        ));
+    let error = conductor
+        .claim(a, "run@far-host", std::time::Duration::from_secs(60))
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains("t-1 not claimed: far-host takes only tickets marked"),
+        "{error}"
+    );
+    assert!(world.store.held_by("run@far-host").unwrap().is_empty());
+}
+
 /// identities.md section 3, D-162-1: `yard ticket mark` refuses a mark that
 /// could never be placed, replaces a mark, and `host --clear` removes it.
 #[test]

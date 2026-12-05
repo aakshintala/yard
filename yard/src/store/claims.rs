@@ -41,6 +41,13 @@ fn renew(conn: &Connection, held: Held<'_>, now: Timestamp) -> rusqlite::Result<
 }
 
 impl Store {
+    /// The store with the hosts whose claims take only marked tickets: the
+    /// ones [`Store::claim`] holds to identities.md section 3.
+    pub fn with_only_marked(mut self, hosts: std::collections::BTreeSet<String>) -> Store {
+        self.only_marked = hosts;
+        self
+    }
+
     /// Run `write` under the claim, as one transaction: renew `held`, then
     /// write. When the holder has no live claim the transaction fails with
     /// [`StoreError::ClaimLost`] before `write` runs, and nothing is written.
@@ -109,10 +116,28 @@ impl Store {
     ) -> Result<Claim, StoreError> {
         let now = self.now();
         let tx = self.transaction()?;
-        if self.ticket(ticket)?.state == TicketState::Closed {
+        let row = self.ticket(ticket)?;
+        if row.state == TicketState::Closed {
             return Err(StoreError::Closed(ticket));
         }
         if unblocked {
+            // The host marks, read in this transaction: a mark set or
+            // cleared after admission is seen here, and one set after this
+            // commits waits for it (identities.md section 3).
+            let bar = match holder.strip_prefix("run@") {
+                Some(host) => super::mark_bar(&row, host, self.only_marked.contains(host)),
+                None => row.host_mark.as_ref().map(|marked| {
+                    format!(
+                        "{ticket} is marked for host {marked}: it is claimed only as run@{marked}"
+                    )
+                }),
+            };
+            if let Some(bar) = bar {
+                return Err(StoreError::Refused {
+                    ticket,
+                    reason: format!("{ticket} not claimed: {bar}"),
+                });
+            }
             let by = self.open_blockers(ticket)?;
             if !by.is_empty() {
                 return Err(StoreError::Blocked { ticket, by });
@@ -240,6 +265,50 @@ mod tests {
     use crate::store::testing::{store, ticket};
 
     const LEASE: Duration = Duration::from_secs(60);
+
+    /// identities.md section 3, D-162-1: the claim itself holds the host
+    /// marks, in its own transaction, so a mark cleared or changed after
+    /// admission is seen at the claim, and a close is not held to them.
+    #[test]
+    fn a_claim_is_refused_the_host_marks_as_they_stand_when_it_is_written() {
+        let (store, _) = store();
+        let store = store.with_only_marked(["mac".to_string()].into());
+        let id = ticket(&store, "work", &[]).id;
+        let refused = |holder: &str| match store.claim(id, holder, LEASE) {
+            Err(StoreError::Refused { reason, .. }) => reason,
+            other => panic!("{holder}: expected a refusal, got {other:?}"),
+        };
+
+        // Unmarked: the host that takes only marked tickets is refused, one
+        // that takes any ticket is not.
+        assert!(refused("run@mac").contains("mac takes only tickets marked host:mac"));
+        store.claim(id, "run@box", LEASE).unwrap();
+        store.release_claim(id, "run@box").unwrap();
+
+        // Marked for mac: only mac's holder claims it.
+        store.set_host_mark(id, Some("mac"), "surveyor").unwrap();
+        assert!(refused("run@box").contains("marked for host mac, not box"));
+        assert!(refused("someone").contains("claimed only as run@mac"));
+
+        // Cleared between admission and the claim: refused.
+        store.set_host_mark(id, None, "surveyor").unwrap();
+        assert!(refused("run@mac").contains("takes only tickets marked"));
+        // Moved to another host: refused.
+        store.set_host_mark(id, Some("box"), "surveyor").unwrap();
+        assert!(refused("run@mac").contains("marked for host box, not mac"));
+
+        // Marked for mac and from inside the team: claimed. Outside: not.
+        store.set_host_mark(id, Some("mac"), "surveyor").unwrap();
+        store.claim(id, "run@mac", LEASE).unwrap();
+        store.release_claim(id, "run@mac").unwrap();
+        store
+            .conn
+            .execute("UPDATE tickets SET outside = 1", [])
+            .unwrap();
+        assert!(refused("run@mac").contains("came from outside the team"));
+        // A close starts no work: it claims whatever the marks say.
+        store.claim_for_close(id, "run@mac", LEASE).unwrap();
+    }
 
     #[test]
     fn a_ticket_is_claimed_only_while_the_lease_runs() {

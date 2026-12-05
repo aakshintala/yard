@@ -579,8 +579,11 @@ pub struct LiveLanes {
 
 impl Lanes for LiveLanes {
     fn pass(&self, ticket: TicketId, shared: &Shared) -> Result<Report, ConductorError> {
+        // The conductor's claims are held to the host marks as the workers
+        // say now which hosts take only marked tickets.
         let store = Store::open_configured(&self.config, Arc::new(SystemClock))?
-            .with_held_tokens(self.tokens.clone());
+            .with_held_tokens(self.tokens.clone())
+            .with_only_marked(dispatcher::only_marked_hosts(&self.config, shared));
         let repo = store.ticket(ticket)?.repo;
         let live = live_ports(&self.config, &self.yard, Some(&repo), &self.tokens)?;
         let host = &shared.host_of(ticket, &self.config);

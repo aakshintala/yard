@@ -93,7 +93,7 @@ pub use service::{BrakeSpend, JobCostMedians, MainChange, RepoSpends, Spend, Unf
 pub use slots::Caps;
 pub use tickets::{
     Effective, Hold, Moved, NewTicket, PRIORITY_WHY_MAX, TICKET_EDITED, TICKET_FIXES_MAIN,
-    TICKET_MARKED, Ticket, TicketEdit, TicketKind, TicketState, UNKNOWN_FILER,
+    TICKET_MARKED, Ticket, TicketEdit, TicketKind, TicketState, UNKNOWN_FILER, mark_bar,
 };
 pub use tokens::{NewToken, Revoke, Token};
 pub use works::{NewWork, Work, WorkKind};
@@ -312,6 +312,11 @@ pub struct Store {
     /// set where yardd writes a post for a caller that may have asked
     /// for one.
     held: Option<crate::ports::github::live::TokenCache>,
+    /// The hosts whose claims (`run@<host>`) take only tickets marked for
+    /// them whose text came from inside the team (identities.md section 3).
+    /// [`Store::claim`] holds a claim to it inside its transaction. Empty
+    /// for a store that claims for no host.
+    only_marked: std::collections::BTreeSet<String>,
 }
 
 impl Store {
@@ -361,7 +366,18 @@ impl Store {
         let store = Store::open_backed_up(&config.database, clock, &config.service.backup_dir)?
             .try_with_routing(config.park_routing())?
             .with_environment_hints(config)
-            .with_redactor(crate::ports::github::redact::Known::from_config(config));
+            .with_redactor(crate::ports::github::redact::Known::from_config(config))
+            // Until a caller that hears the workers says otherwise, a host
+            // that runs through a worker is taken to take only marked
+            // tickets, as `dispatcher::only_marked` takes one not heard from.
+            .with_only_marked(
+                config
+                    .hosts
+                    .keys()
+                    .filter(|host| config.remote(host))
+                    .cloned()
+                    .collect(),
+            );
         store.route_backfilled()?;
         Ok(store)
     }
@@ -392,6 +408,7 @@ impl Store {
             hints: Default::default(),
             redactor: None,
             held: None,
+            only_marked: Default::default(),
         };
         store.migrate()?;
         Ok(store)
@@ -880,6 +897,7 @@ mod tests {
             hints: Default::default(),
             redactor: None,
             held: None,
+            only_marked: Default::default(),
         };
         store
             .conn
@@ -1201,6 +1219,7 @@ mod tests {
             hints: Default::default(),
             redactor: None,
             held: None,
+            only_marked: Default::default(),
         };
         let list = [
             ("0001_a", "CREATE TABLE a (x INTEGER);"),

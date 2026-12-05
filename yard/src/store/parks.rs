@@ -1244,6 +1244,7 @@ mod tests {
             hints: Default::default(),
             redactor: None,
             held: None,
+            only_marked: Default::default(),
         };
         let all = super::super::MIGRATIONS;
         let upto = all
@@ -1342,6 +1343,7 @@ mod tests {
             hints: Default::default(),
             redactor: None,
             held: None,
+            only_marked: Default::default(),
         };
         let all = super::super::MIGRATIONS;
         let upto = all

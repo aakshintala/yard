@@ -146,6 +146,25 @@ pub const TICKET_FIXES_MAIN: &str = "ticket.fixes_main";
 /// Appended by `yard ticket mark`: `{by, host}`, `host` null when cleared.
 pub const TICKET_MARKED: &str = "ticket.marked";
 
+/// Why `ticket` may not be claimed as host `host`'s pass under the host marks
+/// (identities.md section 3), or `None` when it may: a ticket marked for a
+/// host runs on no other, and a host that takes only marked tickets
+/// (`only_marked`) takes only those marked for it whose text came from inside
+/// the team.
+pub fn mark_bar(ticket: &Ticket, host: &str, only_marked: bool) -> Option<String> {
+    let id = ticket.id;
+    match ticket.host_mark.as_deref() {
+        Some(marked) if marked != host => {
+            Some(format!("{id} is marked for host {marked}, not {host}"))
+        }
+        _ if !only_marked => None,
+        None => Some(format!("{host} takes only tickets marked host:{host}")),
+        Some(_) => ticket.outside.then(|| {
+            format!("{host} takes only marked tickets, and {id}'s text came from outside the team")
+        }),
+    }
+}
+
 /// What `yard ticket edit` changes, and the revision its caller read.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TicketEdit<'a> {
