@@ -559,13 +559,25 @@ impl Store {
         key: &str,
         body: &str,
     ) -> Result<bool, StoreError> {
+        self.alert_once("owner", ticket, key, body)
+    }
+
+    /// Write `body` as an alert from `yardd` to `addressee` unless an
+    /// earlier one to it holds `key` in its body. Returns whether it wrote.
+    pub fn alert_once(
+        &self,
+        addressee: &str,
+        ticket: Option<TicketId>,
+        key: &str,
+        body: &str,
+    ) -> Result<bool, StoreError> {
         // The check and the write are one transaction: two passes at the
         // same key cannot both see no alert.
         let tx = self.join()?;
         let sent: bool = self.conn.query_row(
             "SELECT EXISTS (SELECT 1 FROM posts WHERE sender = 'yardd'
-             AND addressee = 'owner' AND kind = 'alert' AND instr(body, ?1) > 0)",
-            [key],
+             AND addressee = ?2 AND kind = 'alert' AND instr(body, ?1) > 0)",
+            params![key, addressee],
             |row| row.get(0),
         )?;
         if sent {
@@ -573,7 +585,7 @@ impl Store {
         }
         self.new_post(&NewPost {
             sender: "yardd".to_string(),
-            addressee: Some("owner".to_string()),
+            addressee: Some(addressee.to_string()),
             kind: PostKind::Alert,
             ticket,
             reply_to: None,

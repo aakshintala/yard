@@ -275,6 +275,15 @@ pub struct LiveConfig {
     /// (`yard supervise --lease`): a worker's `<state>/lease`. `None` in
     /// `yardd`, whose own jobs hold no lease.
     pub lease: Option<PathBuf>,
+    /// The yard config the git credential helper reads on `yardd`'s own
+    /// host; `$YARD_CONFIG` when `None`.
+    pub credential_config: Option<PathBuf>,
+    /// On another host: the network API's address, which every job and git
+    /// process gets as `YARD_URL` in place of a config path.
+    pub url: Option<String>,
+    /// The lane's token, which jobs and git get as `YARD_TOKEN` beside
+    /// `url`. Never written to disk.
+    pub token: Option<String>,
 }
 
 /// Everything policy decides about one job, resolved where the job is asked
@@ -396,7 +405,14 @@ struct Watched {
 
 impl LiveJobRunner {
     pub fn new(config: LiveConfig) -> LiveJobRunner {
-        let git = LiveGit::new(config.clones.clone(), config.worktrees.clone());
+        let mut git = LiveGit::new(config.clones.clone(), config.worktrees.clone());
+        git.yard = Some(crate::ports::git::live::cli_binary(&config.yard));
+        git.credential_config = config
+            .credential_config
+            .clone()
+            .or(git.credential_config.take());
+        git.url = config.url.clone();
+        git.token = config.token.clone();
         LiveJobRunner {
             config,
             git,
@@ -425,6 +441,17 @@ impl LiveJobRunner {
     fn forget_token(&self, key: &str) {
         let mut tokens = self.tokens.lock().unwrap_or_else(PoisonError::into_inner);
         tokens.remove(key);
+    }
+
+    /// The git adapter as lane `key`'s: with the token its check was
+    /// launched with, which this runner keeps for the check's base run. A
+    /// runner rebuilt to wait on the check has none of its own.
+    fn git_for(&self, key: &str) -> LiveGit {
+        let mut git = self.git.clone();
+        if let Some(token) = self.lane_token(key) {
+            git.token = Some(token.0);
+        }
+        git
     }
 
     fn lane_token(&self, key: &str) -> Option<LaneToken> {
@@ -575,6 +602,7 @@ impl LiveJobRunner {
         if let Some(path) = &self.config.path {
             command.env("PATH", path);
         }
+        self.git_env(&mut command)?;
         for (name, value) in &order.env {
             command.env(name, value);
         }
@@ -584,7 +612,13 @@ impl LiveJobRunner {
     /// The supervisor command for a check run in `cwd`: `/bin/sh` with `shell`
     /// as its arguments, a clean environment and a per-job `TMPDIR` the
     /// supervisor makes and removes.
-    fn check_command(&self, key: &str, dir: &Path, cwd: &Path, shell: &[String]) -> Command {
+    fn check_command(
+        &self,
+        key: &str,
+        dir: &Path,
+        cwd: &Path,
+        shell: &[String],
+    ) -> Result<Command, PortError> {
         self.check_command_for(key, dir, cwd, shell, &self.check_order())
     }
 
@@ -595,7 +629,7 @@ impl LiveJobRunner {
         cwd: &Path,
         shell: &[String],
         check: &CheckOrder,
-    ) -> Command {
+    ) -> Result<Command, PortError> {
         let tmp = self.config.check_tmp.join(key);
         let mut command = self.supervisor(dir);
         command
@@ -622,6 +656,7 @@ impl LiveJobRunner {
             }
         }
         command.env("TMPDIR", &tmp);
+        self.git_env(&mut command)?;
         command.args(["--", "/bin/sh"]);
         // A cargo that finds no sccache server starts one, and the server
         // keeps that cargo's `TMPDIR`. The run's own `TMPDIR` is removed when
@@ -637,7 +672,20 @@ impl LiveJobRunner {
                 .arg("/bin/sh");
         }
         command.args(shell);
-        command
+        Ok(command)
+    }
+
+    /// Give a job what every git process yard starts gets: yard's own git
+    /// config in place of the host's, and on another host the network API
+    /// and the lane's token in place of a config path.
+    fn git_env(&self, command: &mut Command) -> Result<(), PortError> {
+        for (name, value) in self.git.env()? {
+            match value {
+                Some(value) => command.env(name, value),
+                None => command.env_remove(name),
+            };
+        }
+        Ok(())
     }
 
     /// Start the supervisor and return once it holds the job's lock, or
@@ -980,7 +1028,7 @@ impl LiveJobRunner {
         let checkout = dir.join("checkout");
         // Always through the clone's lock, which tests for the checkout: a
         // checkout that exists may be one another start is still writing.
-        self.git
+        self.git_for(key)
             .add_base_worktree(&lane, &checkout, &self.config.base_branch)?;
         // Read after the checkout: a stop that claimed the run before this read
         // has locked it, and one that claims it later removes the checkout.
@@ -991,7 +1039,7 @@ impl LiveJobRunner {
             let script = format!("{tests} \"$@\"");
             let mut shell = vec!["-c".to_string(), script, "sh".to_string()];
             shell.extend(names.iter().cloned());
-            let command = self.check_command(base, &dir, &checkout, &shell);
+            let command = self.check_command(base, &dir, &checkout, &shell)?;
             let command = Self::with_lane_token(command, self.lane_token(key).as_ref());
             self.spawn_supervisor(&dir, command)?;
         }
@@ -1005,7 +1053,7 @@ impl LiveJobRunner {
             return Ok(());
         }
         let lane = self.lane(key)?;
-        self.git
+        self.git_for(key)
             .remove_base_worktree(&lane, &self.dir(base).join("checkout"))
     }
 
@@ -1110,14 +1158,18 @@ impl LiveJobRunner {
         // from it to process the result are the ones the job ran with.
         let recorded = read(&dir.join(ORDER))?;
         let recorded: Option<Order> = recorded.and_then(|text| serde_json::from_str(&text).ok());
-        // The token is not on disk: it comes with this launch.
-        let token = order.token.clone();
+        // The token is not on disk: it comes with this launch, in the order
+        // or, on another host, beside the API's address.
+        let token = order
+            .token
+            .clone()
+            .or_else(|| self.config.token.clone().map(LaneToken));
         let order = recorded.as_ref().unwrap_or(order);
         let kind = self.kind(key)?;
         let command = match (kind, &order.check) {
             (JobKind::Check, Some(check)) => {
                 let shell = ["-c".to_string(), check.check.clone()];
-                self.check_command_for(key, &dir, &order.worktree, &shell, check)
+                self.check_command_for(key, &dir, &order.worktree, &shell, check)?
             }
             (JobKind::Check, None) => {
                 return Err(failed(format!("the order for check {key} has no check")));
@@ -1170,6 +1222,20 @@ impl LiveJobRunner {
         }
         let lock = read(&lock_path)?.ok_or_else(|| failed(format!("no lock under key {key}")))?;
         self.end(key, &lock, "stopped", "the job was stopped")
+    }
+
+    /// Stop a job and, for a check, its base run and the base checkout.
+    fn stop_job_and_base(&self, key: &str) -> Result<(), PortError> {
+        self.stop_run(key)?;
+        if self.kind(key)? == JobKind::Check {
+            // A check's base run goes with it. Claimed before any checkout is
+            // made, so a start that comes later finds it stopped.
+            let base = base_key(key);
+            self.write_base_inputs(&base)?;
+            self.stop_run(&base)?;
+            self.drop_base(key, &base)?;
+        }
+        Ok(())
     }
 
     /// Stop the base run of a check, if one was started, and remove its
@@ -2191,17 +2257,11 @@ impl JobRunner for LiveJobRunner {
         if !self.dir(key).is_dir() {
             return Ok(());
         }
+        // The token is forgotten after the base checkout is removed, which
+        // runs git as the lane.
+        let stopped = self.stop_job_and_base(key);
         self.forget_token(key);
-        self.stop_run(key)?;
-        if self.kind(key)? == JobKind::Check {
-            // A check's base run goes with it. Claimed before any checkout is
-            // made, so a start that comes later finds it stopped.
-            let base = base_key(key);
-            self.write_base_inputs(&base)?;
-            self.stop_run(&base)?;
-            self.drop_base(key, &base)?;
-        }
-        Ok(())
+        stopped
     }
 
     fn wait(&self, job: &JobHandle) -> Result<JobState, PortError> {

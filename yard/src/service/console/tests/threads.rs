@@ -1154,21 +1154,54 @@ fn work_and_all_combine_and_a_non_stream_work_lists_only_the_owners_threads_with
 }
 
 #[test]
-fn a_summary_counts_no_event_and_sightings_count_the_posts_written_with_the_key() {
+fn a_summary_counts_no_event_and_sightings_count_a_keyed_thread_s_role_posts_in_7_days() {
     let (world, phone) = enrolled_with("threads-events", false);
     open_work(&world, "flaky-tests", Some("switchyard"));
     let keyed = placed(
         &world,
-        "owner",
         "switchyard",
+        "flywheel",
         "flaky-tests",
         Some("t1"),
         "t1 failed.",
     );
-    reply(&world, "switchyard", keyed, "Seen it.");
+    let unkeyed = placed(
+        &world,
+        "switchyard",
+        "flywheel",
+        "flaky-tests",
+        None,
+        "Something failed.",
+    );
+    reply(&world, "switchyard", keyed, "Seen again.");
+    // The owner's reply is no sighting.
     reply(&world, "owner", keyed, "Look again.");
     let seen = |id: i64| json_of(&world, &format!("/api/topics/{id}"))["sightings_7d"].clone();
-    assert_eq!(seen(keyed), 1);
+    let in_list = |id: i64| {
+        json_of(&world, "/api/topics?work=flaky-tests")["topics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|topic| topic["id"] == json!(id))
+            .unwrap()["sightings_7d"]
+            .clone()
+    };
+    assert_eq!((seen(keyed), in_list(keyed)), (json!(2), json!(2)));
+    // A stream's thread without a key counts none.
+    assert_eq!(seen(unkeyed), Value::Null);
+    // The owner's keyed root is no sighting: with no role post it counts
+    // none, and with one role reply it counts that reply alone.
+    let owned = placed(
+        &world,
+        "owner",
+        "switchyard",
+        "flaky-tests",
+        Some("t2"),
+        "Check t2.",
+    );
+    assert_eq!((seen(owned), in_list(owned)), (json!(0), json!(0)));
+    reply(&world, "switchyard", owned, "t2 failed.");
+    assert_eq!((seen(owned), in_list(owned)), (json!(1), json!(1)));
 
     let note = ok(
         &world,
@@ -1195,6 +1228,8 @@ fn a_summary_counts_no_event_and_sightings_count_the_posts_written_with_the_key(
         read["posts"].as_array().unwrap().last().unwrap()["kind"],
         "event"
     );
+    // A thread outside a stream counts none.
+    assert_eq!(read["sightings_7d"], Value::Null);
     assert_eq!(
         (&read["replies"], &read["last_from"]),
         (&json!(2), &json!("flywheel"))
@@ -1211,6 +1246,13 @@ fn a_summary_counts_no_event_and_sightings_count_the_posts_written_with_the_key(
         (&row["replies"], &row["last_from"]),
         (&json!(2), &json!("flywheel"))
     );
+
+    // 8 days on, the root and the first reply are out of the window.
+    world
+        .clock
+        .advance(std::time::Duration::from_secs(8 * 24 * 3600));
+    reply(&world, "flywheel", keyed, "Seen a third time.");
+    assert_eq!((seen(keyed), in_list(keyed)), (json!(1), json!(1)));
 }
 
 #[test]

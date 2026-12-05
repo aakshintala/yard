@@ -124,6 +124,7 @@ fn to_fix(world: &World, id: TicketId, fixes: u32) {
         ]
     };
     let review = |kind, findings: &[i64]| Event::Reviewed {
+        node: None,
         job: JobId(3),
         review: ReviewId(1),
         commit: sha("c"),
@@ -167,6 +168,7 @@ fn to_fix(world: &World, id: TicketId, fixes: u32) {
         });
         events.extend(checked(&commit));
         events.push(Event::Verified {
+            node: None,
             reading: None,
             job: JobId(5),
             commit: sha(&commit),
