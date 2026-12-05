@@ -6503,6 +6503,35 @@ fn a_stopped_lanes_token_is_refused_before_its_lease_ends_and_the_next_lane_gets
     assert_eq!(refusal(write(&world, &old)), "unauthorized");
 }
 
+/// D-159-1 under the migration modes: a revoked lane token is refused as
+/// `unauthorized` under `off` and `warn` too, not run as an unknown caller.
+#[test]
+fn a_stopped_lanes_token_is_refused_under_off_and_warn() {
+    for mode in ["off", "warn"] {
+        let world = enforcing(&format!("{mode}-stop-token"), mode);
+        let a = world.ticket("a", TicketKind::Task);
+        let holder = "run@lane-host";
+        world
+            .store
+            .claim(a, holder, Duration::from_secs(3600))
+            .unwrap();
+        let lane = claimed_lane_token(&world, a, holder, "yard_lane_stopmode");
+        let new = ["ticket", "new", "--repo", "example/widgets", "--title", "T"];
+        let write = || ask_as(&world, &new, own() + 3, Some(&lane));
+        assert!(matches!(write(), Response::Ok(_)), "{mode}");
+
+        let stopped = ask_as(
+            &world,
+            &["lane", "stop", "t-1", "--why", "misbehaving"],
+            own(),
+            None,
+        );
+        assert!(matches!(stopped, Response::Ok(_)), "{mode}: {stopped:?}");
+        assert!(world.store.is_claimed(a).unwrap());
+        assert_eq!(refusal(write()), "unauthorized", "{mode}");
+    }
+}
+
 /// `yard ticket close` drops the claim, and the lane's token with it; `yard
 /// token list` shows a live lane token with its ticket.
 #[test]
