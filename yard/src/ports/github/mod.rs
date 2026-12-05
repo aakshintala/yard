@@ -76,9 +76,9 @@ pub struct Check {
     /// platform an alert names beside the run. Filled with `run`.
     pub platform: Option<String>,
     /// How a completed check ended, as GitHub gives it: a check run's
-    /// `conclusion` (`success`, `neutral`, `skipped`, `failure`...), or a
-    /// status's state. `None` while it is pending. Only `success` proves a
-    /// fix (`docs/design/review-rounds.md`, section 2c).
+    /// `conclusion` (`success`, `neutral`, `skipped`, `failure`...). `None`
+    /// while it is pending, and for a commit status, which never proves a
+    /// fix. Only a check run's `success` proves a fix (`docs/design/review-rounds.md`, section 2c).
     pub conclusion: Option<String>,
 }
 

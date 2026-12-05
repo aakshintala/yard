@@ -420,7 +420,8 @@ impl LiveGitHub {
             run: None,
             queued: false,
             platform: None,
-            conclusion: (status.state != "pending").then(|| status.state.clone()),
+            // A status is no check run: it never proves a fix.
+            conclusion: None,
         });
         Ok(checks.into_iter().chain(statuses).collect())
     }

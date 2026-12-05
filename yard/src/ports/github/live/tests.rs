@@ -552,7 +552,11 @@ fn fetch_pr_reads_the_head_the_state_and_both_kinds_of_check() {
                     conclusion: Some("skipped".to_string()),
                     ..check("docs", CheckState::Passed)
                 },
-                check("lint", CheckState::Failed),
+                // A status has no conclusion: it never proves a fix.
+                Check {
+                    conclusion: None,
+                    ..check("lint", CheckState::Failed)
+                },
                 check("deploy", CheckState::Pending),
             ],
             conflicting: false,
@@ -1601,7 +1605,10 @@ fn a_failed_actions_check_carries_its_run_and_attempt() {
             },
             check("lint", CheckState::Passed),
             check("other", CheckState::Failed),
-            check("legacy", CheckState::Failed),
+            Check {
+                conclusion: None,
+                ..check("legacy", CheckState::Failed)
+            },
         ]
     );
 }

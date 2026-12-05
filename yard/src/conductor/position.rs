@@ -1154,11 +1154,16 @@ fn proven(facts: &Facts, snapshot: &PrSnapshot) -> Position {
     let Some(job) = facts.proof_job() else {
         return Position::Run(Step::WaitCi);
     };
-    let conclusion = snapshot
-        .checks
-        .iter()
-        .find(|check| check.name == job)
-        .map(|check| check.conclusion.as_deref().unwrap_or("pending"));
+    // Check runs only: a status has no conclusion. Several may carry the name,
+    // and one `success` among them proves the fix whatever order GitHub gives.
+    let named = || {
+        snapshot
+            .checks
+            .iter()
+            .filter(|check| check.name == job)
+            .filter_map(|check| check.conclusion.as_deref())
+    };
+    let conclusion = named().find(|&c| c == "success").or_else(|| named().next());
     if conclusion == Some("success") {
         return Position::Run(Step::WaitCi);
     }
@@ -1815,6 +1820,24 @@ mod tests {
         }
         let proven = read_with(&[("check-macos", "success")]);
         assert_eq!(bug(&events, &proven), Position::Run(Step::WaitCi));
+        // Two check runs of the name: one `success` proves it, in either order.
+        for order in [["skipped", "success"], ["success", "skipped"]] {
+            let read = read_with(&[("check-macos", order[0]), ("check-macos", order[1])]);
+            assert_eq!(bug(&events, &read), Position::Run(Step::WaitCi), "{order:?}");
+        }
+        // A status of the name has no conclusion and proves nothing.
+        let mut status = read_with(&[]);
+        if let PrRead::Ready(snapshot) = &mut status {
+            snapshot.checks.push(Check {
+                name: "check-macos".to_string(),
+                state: CheckState::Passed,
+                run: None,
+                queued: false,
+                platform: None,
+                conclusion: None,
+            });
+        }
+        assert_eq!(bug(&events, &status), stop("absent"));
         // A failed check is a CI failure as before, not a missing proof.
         let mut failed = read_with(&[]);
         if let PrRead::Ready(snapshot) = &mut failed {
