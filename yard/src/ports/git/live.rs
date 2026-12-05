@@ -1929,13 +1929,33 @@ impl Git for LiveGit {
             self.git(&clone, &["fetch", "--quiet", REMOTE])?;
         }
         let main = format!("refs/remotes/{REMOTE}/{}", self.main);
+        // Git names a file as `a/b`, whatever `./a//b` the caller wrote: ask
+        // for and compare that form.
+        let path = std::path::Path::new(path)
+            .components()
+            .filter_map(|part| match part {
+                std::path::Component::Normal(name) => name.to_str(),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join("/");
+        if path.is_empty() {
+            return Ok(false);
+        }
         // `-z` leaves names unquoted. A directory, or a path that names
-        // what is inside one, is no file.
-        let listed = self.git(&clone, &["ls-tree", "-z", main.as_str(), "--", path])?;
+        // what is inside one, is no file; nor is a symlink (mode 120000),
+        // which holds no text itself and may dangle.
+        let listed = self.git(
+            &clone,
+            &["ls-tree", "-z", main.as_str(), "--", path.as_str()],
+        )?;
         Ok(listed.split('\0').any(|entry| {
-            entry
-                .split_once('\t')
-                .is_some_and(|(meta, name)| name == path && meta.split(' ').nth(1) == Some("blob"))
+            entry.split_once('\t').is_some_and(|(meta, name)| {
+                let mut meta = meta.split(' ');
+                name == path
+                    && matches!(meta.next(), Some("100644" | "100755"))
+                    && meta.next() == Some("blob")
+            })
         }))
     }
 
@@ -4085,6 +4105,25 @@ mod tests {
         assert!(!on_base("docs/branch.md"));
         assert!(!on_base("docs"));
         assert!(!on_base("docs/gone.md"));
+    }
+
+    /// Git names `docs/units.md` however the caller spells it, and a symlink
+    /// is no document even though git lists it as a blob.
+    #[test]
+    fn exists_on_base_takes_any_spelling_of_a_path_and_refuses_a_symlink() {
+        let sandbox = Sandbox::new();
+        sandbox.push_to_main("other", "docs/units.md", "seconds\n");
+        let other = sandbox.checkout("linker");
+        std::os::unix::fs::symlink("gone.md", other.join("docs-link.md")).unwrap();
+        sandbox.run(&other, &["add", "docs-link.md"]);
+        sandbox.run(&other, &["commit", "--quiet", "-m", "dangling link"]);
+        sandbox.run(&other, &["push", "--quiet", "origin", "main"]);
+
+        let on_base = |path: &str| sandbox.git.exists_on_base(REPO, path).unwrap();
+        assert!(on_base("./docs/units.md"));
+        assert!(on_base("docs//units.md"));
+        assert!(!on_base("docs-link.md"));
+        assert!(!on_base("./"));
     }
 
     #[test]

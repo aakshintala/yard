@@ -1562,12 +1562,7 @@ fn request(command: &Command) -> Result<Request, CliError> {
 fn run_live(cli: &Cli, yard: &Path) -> Result<Output, CliError> {
     let config = Config::load(&cli.config)?;
     let store = Store::open_configured(&config, Arc::new(SystemClock))?;
-    let repo = match &cli.command {
-        Command::Run { ticket, .. } | Command::Adopt { ticket, .. } => {
-            Some(store.ticket(*ticket)?.repo)
-        }
-        _ => None,
-    };
+    let repo = live_repo(&cli.command, &store)?;
     let live = live_ports(&config, yard, repo.as_deref(), &TokenCache::default())?;
     let env = Env {
         store: &store,
@@ -1581,6 +1576,18 @@ fn run_live(cli: &Cli, yard: &Path) -> Result<Output, CliError> {
     let mut command = cli.command.clone();
     set_by(&mut command, &direct_name(), true);
     execute(&command, &env, &mut std::io::stdin())
+}
+
+/// The repo whose base branch and check a `--direct` command reads: the
+/// ticket's, for the commands that run a lane or check a document on the base
+/// branch.
+fn live_repo(command: &Command, store: &Store) -> Result<Option<String>, CliError> {
+    Ok(match command {
+        Command::Run { ticket, .. }
+        | Command::Adopt { ticket, .. }
+        | Command::Unpark { ticket, .. } => Some(store.ticket(*ticket)?.repo),
+        _ => None,
+    })
 }
 
 /// The name records written with `--direct` carry: `direct:<uid>`.
@@ -4427,6 +4434,22 @@ mod tests {
             brief.contains(&format!("- D-1-1: {NOTE} (docs/units.md)")),
             "{brief}"
         );
+    }
+
+    /// `--direct unpark` reads the ticket's repo's base branch, as `run` and
+    /// `adopt` do, not the default `main`.
+    #[test]
+    fn a_direct_unpark_selects_the_tickets_repo() {
+        let world = World::new("unpark-repo");
+        world.new_ticket("Work", &[]);
+        let repo = |args: &[&str]| {
+            let base = ["yard", "--config", "unused.toml"];
+            let cli = Cli::try_parse_from(base.iter().chain(args)).unwrap();
+            live_repo(&cli.command, &world.store).unwrap()
+        };
+        let ruling = ["unpark", "t-1", "--ruling", NOTE, "--doc", "docs/units.md"];
+        assert_eq!(repo(&ruling).as_deref(), Some("example/widgets"));
+        assert_eq!(repo(&["events", "t-1"]), None);
     }
 
     /// `--not-a-gap` names a document on the base branch: the finding takes
