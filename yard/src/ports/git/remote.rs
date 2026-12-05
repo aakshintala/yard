@@ -11,7 +11,7 @@ use super::{
     Git, Located, MergeMain, MergeTree, Resolution, WorkflowFile, Worktree, WorktreeState,
 };
 use crate::ports::PortError;
-use crate::ports::job_runner::remote::Workers;
+use crate::ports::job_runner::remote::{LaneToken, Workers};
 use crate::types::{CommitSha, TicketId};
 use crate::worker::protocol::{GitCall, Message};
 
@@ -30,6 +30,8 @@ pub struct RemoteGit {
     pub host: String,
     /// The repo's default branch, merged into every lane.
     pub main: String,
+    /// The token each call carries, for the git command's `YARD_TOKEN`.
+    pub lane_token: LaneToken,
 }
 
 impl RemoteGit {
@@ -42,11 +44,13 @@ impl RemoteGit {
                 host: self.host.clone(),
             })?;
         let base_branch = self.main.clone();
+        let token = (self.lane_token)(ticket)?;
         let reply = connection.call_for(PORT, |id| Message::Git {
             id,
             ticket,
             base_branch,
             call,
+            token,
         })?;
         let Message::Reply { ok, .. } = reply else {
             return Err(failed(format!("unexpected reply to git: {reply:?}")));
