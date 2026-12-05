@@ -670,7 +670,7 @@ Recorded per activation, from the job record: `tokens_in` (input not from the ca
 
 UNVERIFIED: that `delegate`'s job record carries cache read and write counts. If it does not, ticket R6 needs a `delegate` change first; until then those columns are NULL.
 
-A long session's usage, for the comparison of section 9, is kept in table `session_days` (`role`, `day`, `tokens_in`, `cache_read`, `cache_write`, `tokens_out`, `wall_ms`, `turns`, `recorded_by`, `recorded_at`), one row per role and day. It is measured from the session's transcript as in Evidence and recorded by admin or any role with `yard session record --role <r> --day <YYYY-MM-DD> --in <n> --cache-read <n> --cache-write <n> --out <n> --wall-ms <n> --turns <n>`. Recording a day again replaces its row. It needs no activation, so it lands with R2 and the baseline week can be recorded before activations exist.
+A long session's usage, for the comparison of section 9, is kept in table `session_days` (`role`, `day`, `tokens_in`, `cache_read`, `cache_write`, `tokens_out`, `wall_ms`, `turns`, `cost_usd`, `recorded_by`, `recorded_at`), one row per role and day. `cost_usd` is NULL unless `yard session record` is given `--cost <usd>`, the figure the harness reported for that day's session; a row without one shows no cost and is left out of the cost comparison. It is measured from the session's transcript as in Evidence and recorded by admin or any role with `yard session record --role <r> --day <YYYY-MM-DD> --in <n> --cache-read <n> --cache-write <n> --out <n> --wall-ms <n> --turns <n>`. Recording a day again replaces its row. It needs no activation, so it lands with R2 and the baseline week can be recorded before activations exist.
 
 `GET /api/roles/{name}/activations?days=<n>` (default 7):
 
@@ -1040,7 +1040,7 @@ Done when:
 - [ ] `tokens_in`, `cache_read`, `cache_write`, `tokens_out` and `wall_ms` are filled from the job record at end; NULL when the record lacks a field. If `delegate` does not record cache counts, the `delegate` change lands first.
 - [ ] `yard activation cost` exists and shows each day's `session_days` row beside the activations.
 - [ ] `GET /api/roles/{name}/activations` returns section 6's table, with a fixture and the role sheet showing it.
-- [ ] `yard activation cost` shows the cost column of section 6, one figure per session, with the count of runs that recorded no cost. A test on a job resumed once, with the fake runner reporting both shapes, settles whether a resumed run's `cost_usd` is cumulative or per run, and the ticket's report states the result.
+- [ ] `yard activation cost` shows the cost column of section 6, one figure per session, with the count of runs that recorded no cost. The ticket runs one real job, resumed once, on each harness a role's `model` names, and writes into section 10 whether that harness's resumed `cost_usd` is cumulative or per run. Tests with the fake runner cover the handling of each shape observed.
 - [ ] `posts.activation` is stamped from the token's `activation_id`, and contracts.md lists it. `yard activation cost` counts, per day, the role's stamped `note` posts with no `reply_to`. Only `yard activation cost` shows this count here; the API field, the fixture and the role sheet for it wait for a console ticket (D-170-1).
 
 Depends on: R5, R2.
