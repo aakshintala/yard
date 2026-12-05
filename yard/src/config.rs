@@ -341,6 +341,11 @@ pub const CHARTER_WRAP_BYTES: usize = "## Charter\n\n".len() + "\n\n".len();
 /// and its "left out" lines fit in it, so rendering can hold any budget
 /// config load accepts.
 pub const MIN_PART_BYTES: usize = 512;
+
+/// The least `subject_max_bytes` of the triage role: its subject holds
+/// `briefs/triage.md` whole, the owner's note and every role's charter line
+/// (console-api.md ticket 16).
+pub const MIN_TRIAGE_SUBJECT_BYTES: usize = 8192;
 /// The longest a role name or a repo's `owner/name` may be. A left-out line
 /// names its role, or its repo, and must fit `MIN_PART_BYTES` with its
 /// heading and the other lines of its part, so a longer name is refused at
@@ -836,6 +841,12 @@ pub struct Repo {
     /// outside.
     #[serde(default)]
     pub team_logins: Vec<String>,
+    /// The repo's milestones in release order (order.md section 3). Within
+    /// a priority level a ready ticket in an earlier one starts first; one
+    /// with no milestone, or one not listed, starts after every listed one.
+    /// A name listed twice fails the load.
+    #[serde(default)]
+    pub milestones: Vec<String>,
     /// `[repos.<repo>.import]`: how `yard import github` maps an issue.
     #[serde(default)]
     pub import: Import,
@@ -1800,11 +1811,25 @@ impl Config {
         Ok(config)
     }
 
+    /// Each repo's `milestones`, for the ready list's order.
+    pub fn milestones(&self) -> crate::store::Milestones {
+        self.repos
+            .iter()
+            .map(|(name, repo)| (name.clone(), repo.milestones.clone()))
+            .collect()
+    }
+
     /// Parse config text, reading relative paths against `base`.
     pub fn parse(text: &str, base: &Path) -> Result<Config, toml::de::Error> {
         let mut config: Config = toml::from_str(text)?;
         config.host_order = table_order(text, "hosts")?;
         for (name, repo) in &config.repos {
+            let mut listed = BTreeSet::new();
+            if let Some(twice) = repo.milestones.iter().find(|m| !listed.insert(*m)) {
+                return Err(serde::de::Error::custom(format!(
+                    "[repos.{name:?}] milestones lists {twice:?} twice"
+                )));
+            }
             repo.import.check().map_err(|error| {
                 serde::de::Error::custom(format!("[repos.{name:?}.import] {error}"))
             })?;
@@ -1935,6 +1960,15 @@ impl Config {
         if !config.role_names().contains(&config.triage()) {
             return Err(serde::de::Error::custom(format!(
                 "[console] triage {:?} is not a configured role",
+                config.triage()
+            )));
+        }
+        let bytes = config.role(config.triage()).subject_max_bytes;
+        if bytes < MIN_TRIAGE_SUBJECT_BYTES {
+            return Err(serde::de::Error::custom(format!(
+                "[roles.{}] subject_max_bytes is {bytes}, less than the \
+                 {MIN_TRIAGE_SUBJECT_BYTES} bytes the triage role's subject needs for its \
+                 instructions and the roles' charters",
                 config.triage()
             )));
         }
@@ -2186,6 +2220,34 @@ mod tests {
     }
 
     #[test]
+    fn milestones_are_read_and_a_name_listed_twice_fails_the_load() {
+        let text = testing::text("yard.db");
+        let config = Config::parse(&text, Path::new("")).unwrap();
+        assert!(config.repos["example/widgets"].milestones.is_empty());
+
+        let line = "ci_start_minutes = 15\n";
+        let listed = text.replacen(
+            line,
+            "ci_start_minutes = 15\nmilestones = [\"v1\", \"v2\"]\n",
+            1,
+        );
+        let config = Config::parse(&listed, Path::new("")).unwrap();
+        assert_eq!(config.repos["example/widgets"].milestones, ["v1", "v2"]);
+        assert_eq!(config.milestones()["example/widgets"], ["v1", "v2"]);
+
+        let twice = text.replacen(
+            line,
+            "ci_start_minutes = 15\nmilestones = [\"v1\", \"v2\", \"v1\"]\n",
+            1,
+        );
+        let error = Config::parse(&twice, Path::new("")).unwrap_err();
+        assert!(
+            error.to_string().contains("milestones lists \"v1\" twice"),
+            "{error}"
+        );
+    }
+
+    #[test]
     fn ci_start_minutes_is_read_defaults_to_fifteen_and_rejects_zero() {
         let text = testing::text("yard.db");
         let config = Config::parse(&text, Path::new("")).unwrap();
@@ -2421,6 +2483,7 @@ mod tests {
             ci_labels: Vec::new(),
             only_label: None,
             team_logins: Vec::new(),
+            milestones: Vec::new(),
             import: Import::default(),
             lanes: None,
             builds: None,
@@ -3045,6 +3108,22 @@ mod tests {
             let want = Some((origin.to_string(), host.to_string()));
             assert_eq!(canonical_origin(text), want, "{text}");
         }
+    }
+
+    #[test]
+    fn the_triage_role_needs_room_for_its_instructions() {
+        let text = testing::text("yard.db");
+        let small = format!("{text}\n[roles.surveyor]\nsubject_max_bytes = 4000\n");
+        let error = Config::parse(&small, Path::new(""))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("[roles.surveyor] subject_max_bytes is 4000"),
+            "{error}"
+        );
+        // Another role keeps the general least.
+        let other = format!("{text}\n[roles.flywheel]\nsubject_max_bytes = 4000\n");
+        Config::parse(&other, Path::new("")).unwrap();
     }
 
     #[test]

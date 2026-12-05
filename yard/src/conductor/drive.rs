@@ -12,8 +12,9 @@ use super::evidence;
 use super::measure::measure;
 use super::pipeline::Pipeline;
 use super::position::{
-    CheckFailed, Facts, LOST_CHECKS, MergeRepair, MergeResolved, Position, REVIEWS, Repaired,
-    Shape, environment_seen, failed_checks, next_step, place, spec_gap_seen, stuck_seen,
+    CheckFailed, Facts, LOST_CHECKS, MergeRepair, MergeResolved, Position, REPAIRED_MERGE_FAILED,
+    REVIEWS, Repaired, Shape, environment_seen, failed_checks, next_step, place, spec_gap_seen,
+    stuck_seen,
 };
 use super::step::{Outcome, ParkReason, ParkReport, Step, Wait};
 use crate::config::{Docs, EnvironmentHint, MergeMeasure, touches_deep};
@@ -1863,6 +1864,26 @@ impl Conductor<'_> {
                         self.start_merge_repair(ticket.id, main, paths)?;
                         return Ok(());
                     }
+                    // The ruling's merge of main found main already in the
+                    // branch: nothing to merge or repair there. A check that
+                    // failed on this head goes to its repair, with the ruling
+                    // in its brief; a head no check has failed on runs the
+                    // check first, and a failure then goes to the repair
+                    // (D-239-2, P-600).
+                    MergeMain::UpToDate if facts.merge_owed => {
+                        if let Some(failure) = &facts.owed_failure {
+                            let authors = authors.clone();
+                            return self
+                                .repair(ticket, run, facts, worktree, failure, brief, authors);
+                        }
+                        // A head the check passed on has no failure to repair.
+                        if facts.checked.as_ref() != Some(recorded) {
+                            return self.step(Step::Check, ticket, run, facts, pr);
+                        }
+                        "the ruling asked for a merge of current main, and main is already merged \
+                         into the branch, where the local check passed"
+                            .to_string()
+                    }
                     MergeMain::UpToDate if behind => {
                         return self.step(Step::Merge, ticket, run, facts, pr);
                     }
@@ -1976,6 +1997,8 @@ impl Conductor<'_> {
                     }
                     _ => brief,
                 };
+                // A ruling on a `surveyor` park: the fix acts on it.
+                let brief = self.with_answered_park(ticket.id, facts, brief)?;
                 let round = facts.fixes + 1;
                 let sent: Vec<FindingId> = findings.iter().map(|finding| finding.id).collect();
                 let (job, result) = job(JobKind::Fix, worktree, brief, findings)?;
@@ -2604,12 +2627,15 @@ impl Conductor<'_> {
         // A merge a fix job finished that fails the check is the repair
         // failing, whatever the failed tests do on the base: it gets no second
         // repair and no host ticket.
-        if let Some(repair) = &facts.repaired_merge {
+        // A check a ruling asked for (`answering`) is the one failure that
+        // goes to the repair, on a repaired merge or a rerun too (D-239-2).
+        let ruled = facts.answering.is_some();
+        if let Some(repair) = facts.repaired_merge.as_ref().filter(|_| !ruled) {
             return Err(Halt::Park(ParkReport {
                 step: Step::Check,
                 reason: ParkReason::MergeConflict,
                 seen: format!(
-                    "merging main {} conflicts in {}, and the repaired merge fails the local check",
+                    "merging main {} conflicts in {}, and {REPAIRED_MERGE_FAILED}",
                     repair.main,
                     repair.files.join(", ")
                 ),
@@ -2617,13 +2643,18 @@ impl Conductor<'_> {
             }));
         }
         // The rerun after an unpark of a repair that changed nothing parks
-        // when it fails: no second repair, and no host ticket.
-        if facts.rerun_unchanged {
+        // when it fails: no second repair, and no host ticket. The park
+        // names the failure it reran, so a ruling can start the repair.
+        if facts.rerun_unchanged && !ruled {
+            let earlier = facts
+                .rerun_failure
+                .iter()
+                .map(|failure| failure.log.clone());
             return Err(Halt::Park(ParkReport {
                 step: Step::Check,
                 reason: ParkReason::JobFailed,
                 seen: format!("the {} job failed", JobKind::Check),
-                logs: vec![result.log],
+                logs: std::iter::once(result.log).chain(earlier).collect(),
             }));
         }
         let tests = match &result.output {
@@ -2656,7 +2687,7 @@ impl Conductor<'_> {
             return Ok(self.append(ticket.id, &event)?);
         }
         match tests {
-            Some(tests) if facts.head_job.is_some() && !facts.repaired => {
+            Some(tests) if ruled || (facts.head_job.is_some() && !facts.repaired) => {
                 let log = result.log;
                 let event = Event::CheckFailed {
                     job,
@@ -2688,17 +2719,28 @@ impl Conductor<'_> {
         brief: String,
         authors: Vec<String>,
     ) -> Result<(), Halt> {
-        let kind = *need(&facts.head_job, "a build or fix that made the head")?;
+        // A head no build or fix made (a merge) goes back to a fix job, when
+        // a ruling asked for the repair.
+        let kind = match (facts.head_job, &facts.answering) {
+            (Some(kind), _) => kind,
+            (None, Some(_)) => JobKind::Fix,
+            (None, None) => *need(&facts.head_job, "a build or fix that made the head")?,
+        };
         // A repair job of an earlier pass: still running, or finished with its
         // event not yet recorded. Either way it is this failure's one repair,
         // and the head may already be its commit. Only a fresh repair needs the
-        // head to be the one the record gives.
-        let recovered = self
-            .store
-            .jobs(ticket.id)?
+        // head to be the one the record gives. The failure's check is the
+        // newest check job: one a park named by its log has no id of its own.
+        let jobs = self.store.jobs(ticket.id)?;
+        let checked = jobs
+            .iter()
+            .filter(|job| job.kind == JobKind::Check)
+            .map(|job| job.id);
+        let after = checked.fold(failure.job, JobId::max);
+        let recovered = jobs
             .into_iter()
             .rev()
-            .find(|job| job.kind == kind && job.id > failure.job);
+            .find(|job| job.kind == kind && job.id > after);
         let running = recovered.as_ref().is_some_and(|job| job.state.is_none());
         let recovered = recovered.filter(|job| job.state == Some(JobState::Succeeded));
         if !running
@@ -2732,6 +2774,7 @@ impl Conductor<'_> {
             Some(red) => format!("{brief}{}", main_red_note(&ticket.repo, red)),
             None => brief,
         };
+        let brief = self.with_answered_park(ticket.id, facts, brief)?;
         let spec = JobSpec {
             token: None,
             ticket: ticket.id,
@@ -2860,6 +2903,7 @@ impl Conductor<'_> {
         let (job, state, log) = match finished {
             Some(done) => (done.id, done.state, done.log.unwrap_or_default()),
             None => {
+                let brief = self.with_answered_park(ticket.id, facts, brief)?;
                 let spec = JobSpec {
                     token: None,
                     ticket: ticket.id,
@@ -2975,6 +3019,43 @@ impl Conductor<'_> {
             ),
             logs: vec![log],
         }))
+    }
+
+    /// `brief` with, for a repair a ruling started (`facts.answering`), the
+    /// park that ruling released, by its `seq`, and the ruling's text.
+    fn with_answered_park(
+        &self,
+        ticket: TicketId,
+        facts: &Facts,
+        brief: String,
+    ) -> Result<String, StoreError> {
+        let Some(ruling) = &facts.answering else {
+            return Ok(brief);
+        };
+        let rows = self.store.events(ticket)?;
+        let unparked = rows
+            .iter()
+            .rposition(|row| row.name == "unparked" && row.payload["ruling"] == **ruling);
+        let park = unparked.and_then(|at| rows[..at].iter().rev().find(|row| row.name == "parked"));
+        let Some(park) = park else {
+            return Ok(brief);
+        };
+        let field = |name: &str| park.payload[name].as_str().unwrap_or_default().to_string();
+        let text = self
+            .store
+            .decisions(ticket)?
+            .into_iter()
+            .find(|decision| &decision.name() == ruling)
+            .map_or_else(String::new, |decision| decision.text);
+        Ok(format!(
+            "{brief}\n\n## The park this job answers\n\nPark {seq}: the ticket parked `{reason}` at \
+             the {step} step: {seen}\n\nIt was released with ruling {ruling}: {text}\n\nThis job \
+             answers that park: act on the ruling.\n",
+            seq = park.seq,
+            reason = field("reason"),
+            step = field("step"),
+            seen = field("seen"),
+        ))
     }
 
     /// Put the worktree back at `head`, but only once what the job left in it

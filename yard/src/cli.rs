@@ -1128,7 +1128,8 @@ pub enum TopicCommand {
         /// The piece of work or stream, by slug.
         #[arg(long, required_unless_present = "general", conflicts_with = "general")]
         work: Option<String>,
-        /// Take it out of any piece of work, into General.
+        /// Put it in General: out of any piece of work, or a thread not
+        /// yet placed.
         #[arg(long)]
         general: bool,
         /// The role placing it. Checked against the caller's token: it must be the caller's own name.
@@ -1389,12 +1390,14 @@ fn activation_command(
     let preamble = read(&config.jobs.briefs.join(crate::brief::PREAMBLE_FILE))?;
     let charter = read(charter_path)?;
     let subject = crate::store::Subject::parse(subject)?;
-    let brief = crate::brief::build(store, role, &settings, subject, &preamble, &charter).map_err(
-        |error| match error {
-            crate::brief::BriefError::Store(error) => CliError::from(error),
-            other => CliError::Usage(other.to_string()),
-        },
-    )?;
+    let triage = crate::brief::triage_for(store, config, role, subject).map_err(CliError::Usage)?;
+    let brief = crate::brief::build(
+        store, role, &settings, subject, &preamble, &charter, &triage,
+    )
+    .map_err(|error| match error {
+        crate::brief::BriefError::Store(error) => CliError::from(error),
+        other => CliError::Usage(other.to_string()),
+    })?;
     let text = brief.text();
     let value = json!({
         "brief": text,
@@ -1895,6 +1898,7 @@ pub fn live_ports(
         ci_labels: Vec::new(),
         only_label: None,
         team_logins: Vec::new(),
+        milestones: Vec::new(),
         import: crate::config::Import::default(),
         lanes: None,
         builds: None,
@@ -3666,7 +3670,7 @@ fn ticket_command(
             hold(store, *ticket, until.as_deref(), *sighting, issue, *clear)?;
             show(store, *ticket)
         }
-        TicketCommand::Ready => ready(store.ready_ordered()?),
+        TicketCommand::Ready => ready(store.ready_ordered(&config.milestones())?),
         TicketCommand::Close { ticket, note, by } => {
             let event = Event::CloseRequested {
                 reason: note.clone(),
@@ -4494,6 +4498,105 @@ mod tests {
         );
         let record = world.store.events(TicketId(1)).unwrap();
         assert_eq!(record.last().unwrap().payload["seen"], report["seen"]);
+    }
+
+    /// A ticket whose verify held its one finding for surveyor, driven to the
+    /// `surveyor` park.
+    fn parked_on_surveyor(name: &str) -> World {
+        let world = World::new(name);
+        world.new_ticket("Work", &[]);
+        let review = JobOutput::Review {
+            findings: vec![("doc line a user sees".to_string(), Cause::Implementation)],
+        };
+        world
+            .jobs
+            .script(JobKind::Review, JobState::Succeeded, review);
+        let verify = JobOutput::Verify {
+            quotes: quoted(&[FindingId(1)]),
+            reading: None,
+            open: vec![FindingId(1)],
+            new: Vec::new(),
+            surveyor: vec![FindingId(1)],
+            preexisting: Vec::new(),
+            causes: Vec::new(),
+            elsewhere: Vec::new(),
+        };
+        world
+            .jobs
+            .script(JobKind::Verify, JobState::Succeeded, verify);
+        let park = drive(&world);
+        assert_eq!(park.code, EXIT_PARK, "{}", park.text);
+        assert_eq!(park.value["report"]["reason"], "surveyor");
+        world
+    }
+
+    fn fix_briefs(world: &World) -> Vec<String> {
+        let started = world.jobs.started().into_iter();
+        started
+            .filter(|spec| spec.kind == JobKind::Fix)
+            .map(|spec| spec.brief)
+            .collect()
+    }
+
+    /// A ruling on a `surveyor` park takes the held finding out of the hold
+    /// and buys one fix round, whose brief names the park and the ruling
+    /// (D-239-4).
+    #[test]
+    fn a_ruling_on_a_surveyor_park_runs_a_fix_with_the_ruling() {
+        let world = parked_on_surveyor("surveyor-ruling");
+        assert_eq!(fix_briefs(&world).len(), 1);
+        let unpark = ["unpark", "t-1", "--by", "surveyor", "--ruling", NOTE];
+        world.yard(&unpark).unwrap();
+        let record = world.store.events(TicketId(1)).unwrap();
+        let unparked = &record.last().unwrap().payload;
+        assert_eq!(unparked["ruling"], "D-1-1");
+        assert_eq!(unparked["findings"], json!([1]));
+
+        let done = drive(&world);
+        assert_eq!(done.code, EXIT_DONE, "{}", done.text);
+        let briefs = fix_briefs(&world);
+        assert_eq!(briefs.len(), 2);
+        let brief = &briefs[1];
+        assert!(brief.contains("parked `surveyor`"), "{brief}");
+        assert!(
+            brief.contains(&format!("released with ruling D-1-1: {NOTE}")),
+            "{brief}"
+        );
+        let mut sent = world
+            .jobs
+            .started()
+            .into_iter()
+            .filter(|spec| spec.kind == JobKind::Fix);
+        let sent: Vec<FindingId> = sent
+            .next_back()
+            .unwrap()
+            .findings
+            .iter()
+            .map(|f| f.id)
+            .collect();
+        assert_eq!(sent, [FindingId(1)]);
+        assert!(world.store.open_findings(TicketId(1)).unwrap().is_empty());
+    }
+
+    /// `yard settle` on a `surveyor` park still closes the held finding with
+    /// no fix: it stays the path for a finding that is wrong.
+    #[test]
+    fn settling_a_finding_held_for_surveyor_closes_it_with_no_fix() {
+        let world = parked_on_surveyor("surveyor-settle");
+        let settle = [
+            "settle",
+            "t-1",
+            "--by",
+            "surveyor",
+            "1",
+            "--text",
+            "Not a defect.",
+        ];
+        world.yard(&settle).unwrap();
+        assert!(world.store.open_findings(TicketId(1)).unwrap().is_empty());
+        let done = drive(&world);
+        assert_eq!(done.code, EXIT_DONE, "{}", done.text);
+        assert_eq!(fix_briefs(&world).len(), 1);
     }
 
     /// Settling the one open finding of a ticket parked `round_limit` appends
