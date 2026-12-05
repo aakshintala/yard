@@ -61,7 +61,7 @@ pub use commitments::{
     parse_day,
 };
 pub use conditions::{OpenCondition, condition_roles};
-pub use decisions::{Decision, DecisionKind, round_limit_acknowledgement};
+pub use decisions::{Decision, DecisionKind, Proof, round_limit_acknowledgement};
 pub use events::EventRow;
 pub use experiment::{Miss, MissKind, SessionDay, SpecGapMiss};
 pub use github_calls::GithubCall;
@@ -80,7 +80,7 @@ pub use owner_said::{
 };
 pub use parks::{
     PARK_MOVED, Park, ParkMoves, ParkRouting, WIP_FAILED, WIP_SAVED, is_annotation, is_stop_event,
-    is_wip, last_record,
+    is_wip, last_record, open_stop,
 };
 pub use posts::{
     HEADLINE_MAX, MAIN_GREEN_HEADLINE, MAIN_RED_HEADLINE, NewPost, OWNER, Post, PostActivation,
@@ -95,8 +95,8 @@ pub use runs::{Job, Run, Spent, TokenSum};
 pub use service::{BrakeSpend, JobCostMedians, MainChange, RepoSpends, Spend, UnfinishedJob};
 pub use slots::Caps;
 pub use tickets::{
-    Effective, Hold, Moved, NewTicket, PRIORITY_WHY_MAX, TICKET_EDITED, TICKET_FIXES_MAIN, Ticket,
-    TicketEdit, TicketKind, TicketState, UNKNOWN_FILER,
+    Effective, Hold, Moved, NewTicket, PRIORITY_WHY_MAX, TICKET_BODY_CHANGED, TICKET_EDITED,
+    TICKET_FIXES_MAIN, Ticket, TicketEdit, TicketKind, TicketState, UNKNOWN_FILER,
 };
 pub use tokens::{NewToken, Revoke, Token};
 pub use workflow_edits::{BranchHeads, PUSH_HELD};

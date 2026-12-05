@@ -4428,6 +4428,40 @@ fn a_supervisor_whose_lease_is_past_starts_nothing_and_exits_lost() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+/// A passing check with a lease ends without the hold step meant for model
+/// jobs: that step would run `<command[0]> watch <first output line>`, here
+/// `sh watch job-1`, which runs a `watch` file in the supervisor's folder.
+#[test]
+fn a_passing_check_with_a_lease_is_not_held_like_a_model_job() {
+    let dir = temp_dir("supervise-check-hold");
+    let job = dir.join("job");
+    let cwd = dir.join("cwd");
+    fs::create_dir_all(&job).unwrap();
+    fs::create_dir_all(&cwd).unwrap();
+    fs::write(job.join("kind"), "check").unwrap();
+    fs::write(job.join("findings"), "[]").unwrap();
+    let lease = dir.join("lease");
+    // A lease that never ends: this test does not exercise expiry.
+    fs::write(&lease, u128::MAX.to_string()).unwrap();
+    let ran = dir.join("watch-ran");
+    fs::write(cwd.join("watch"), format!("touch {ran:?}\n")).unwrap();
+    let status = std::process::Command::new(yard_binary())
+        .current_dir(&cwd)
+        .arg("supervise")
+        .arg("--dir")
+        .arg(&job)
+        .arg("--lease")
+        .arg(&lease)
+        .arg("--merge-stderr")
+        .args(["--", "/bin/sh", "-c", "echo job-1"])
+        .status()
+        .unwrap();
+    assert!(status.success());
+    assert_eq!(fs::read_to_string(job.join("exit")).unwrap().trim(), "0");
+    assert!(!ran.exists(), "the hold step ran the watch file");
+    let _ = fs::remove_dir_all(&dir);
+}
+
 /// The worker restarts while a job runs: the job and the runner live on,
 /// and the new worker's `find` gets the running job's handle from the
 /// runner, which the worker no longer holds anything of.

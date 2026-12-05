@@ -153,14 +153,29 @@ pub enum ParkReason {
     /// document does not settle what is right, so no fix runs until the
     /// filer rules with `yard unpark --ruling`.
     SpecGap,
+    /// The diagnosis found no cause: a bug builds only on a confirmed one,
+    /// so a role gives it with `yard unpark --ruling`, runs the diagnosis
+    /// once more on a larger model with `yard diagnose again`, or closes
+    /// the ticket (`docs/design/review-rounds.md`, section 2b).
+    CauseNotFound,
+    /// The bug reproduces only where the local check does not run, and no
+    /// CI job on the pull request proves the fix there: the diagnosis named
+    /// none, or the named one did not succeed on the head. A role names
+    /// one with `yard unpark --ci-job`, waives the proof with
+    /// `--waive-proof`, or closes the ticket
+    /// (`docs/design/review-rounds.md`, section 2c).
+    NoCiJob,
 }
 
 impl ParkReason {
     /// Unparking it means a role ruled: `yard unpark` refuses to release it
-    /// without `--ruling`. `cause_not_found` and `no_ci_job` join it when
-    /// they exist (review-rounds.md, section 1g).
+    /// without `--ruling` (review-rounds.md, section 1g). `yard diagnose
+    /// again` releases a `cause_not_found` park with no ruling, once.
     pub fn needs_ruling(self) -> bool {
-        matches!(self, ParkReason::SpecGap)
+        matches!(
+            self,
+            ParkReason::SpecGap | ParkReason::CauseNotFound | ParkReason::NoCiJob
+        )
     }
 }
 

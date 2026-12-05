@@ -135,12 +135,31 @@ pub enum Command {
         /// recorded on the ruling's decision. Needs a ruling.
         #[arg(long)]
         doc: Option<String>,
+        /// A file holding the ticket's new body, or `-` for stdin: the
+        /// ruling changes what the ticket asks. The old body is kept in
+        /// `ticket.body_changed`, and every later brief is built from the
+        /// new one. Needs a ruling.
+        #[arg(long)]
+        #[serde(default)]
+        body: Option<PathBuf>,
         /// On a `spec_gap` park: `--doc` already settled the question, so it
         /// was no gap and the review gave the wrong cause. The findings take
         /// cause `implementation`, and the miss counts against the review.
         /// Needs `--doc`, a file on the repo's base branch.
         #[arg(long, requires = "doc")]
         not_a_gap: bool,
+        /// On a `no_ci_job` park: the CI job whose `success` on the head
+        /// proves the fix, by the name GitHub shows for its check run. It
+        /// must run on the pull request. Letters, digits, `.`, `_`, ` ` and
+        /// `-`, at most 100 bytes. Needs a ruling.
+        #[arg(long, value_parser = parse_ci_job, conflicts_with = "waive_proof")]
+        #[serde(default)]
+        ci_job: Option<String>,
+        /// On a `no_ci_job` park: the fix may merge with no CI job proving
+        /// it; the ruling says why. Needs a ruling.
+        #[arg(long)]
+        #[serde(default)]
+        waive_proof: bool,
         /// Override a `denied` park: a guard refused the command and a
         /// ratified team decision, `--decision`, rules the refusal false.
         /// The next job runs the recorded command once, word for word.
@@ -148,7 +167,7 @@ pub enum Command {
             long = "override",
             id = "override",
             requires = "decision",
-            conflicts_with_all = ["ruling", "ruling_file", "doc"]
+            conflicts_with_all = ["ruling", "ruling_file", "doc", "body", "ci_job", "waive_proof"]
         )]
         #[serde(default)]
         overrides: bool,
@@ -193,6 +212,11 @@ pub enum Command {
     Park {
         #[command(subcommand)]
         command: ParkCommand,
+    },
+    /// Run a bug's diagnosis once more after it found no cause.
+    Diagnose {
+        #[command(subcommand)]
+        command: DiagnoseCommand,
     },
     /// Adopt a head pushed by hand to a ticket parked `head_moved`: the
     /// worktree must be clean and its head the PR's head on GitHub,
@@ -1115,7 +1139,42 @@ pub enum ParkCommand {
     },
 }
 
+#[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DiagnoseCommand {
+    /// Release a `cause_not_found` park by running the diagnosis once more,
+    /// on the `deep` list of `[models.diagnose]`: appends `diagnose.again`
+    /// and `unparked`. Once per ticket; refused when no deep list other than
+    /// the one the first diagnosis used is configured.
+    Again {
+        #[arg(value_parser = parse_ticket)]
+        ticket: TicketId,
+        /// The role asking. Checked against the caller's token: it must be the caller's own name.
+        /// Default: the caller.
+        #[arg(long)]
+        by: Option<String>,
+    },
+}
+
 /// A note's text: refused when blank.
+/// The longest CI job name `yard unpark --ci-job` takes, in bytes.
+const CI_JOB_MAX: usize = 100;
+
+/// A `yard unpark --ci-job` name: letters, digits, `.`, `_`, ` ` and `-`,
+/// at most [`CI_JOB_MAX`] bytes (review-rounds.md, section 2c).
+fn parse_ci_job(name: &str) -> Result<String, String> {
+    let allowed = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | ' ' | '-');
+    if name.is_empty() || !name.chars().all(allowed) {
+        return Err(format!(
+            "the CI job name {name:?} may hold only letters, digits, `.`, `_`, ` ` and `-`"
+        ));
+    }
+    if name.len() > CI_JOB_MAX {
+        return Err(format!("the CI job name is over {CI_JOB_MAX} bytes"));
+    }
+    Ok(name.to_string())
+}
+
 fn parse_text(text: &str) -> Result<String, String> {
     match text.trim().is_empty() {
         true => Err("the text is blank".to_string()),
@@ -1402,7 +1461,7 @@ pub fn run(cli: &Cli) -> Result<Output, CliError> {
     // git runs the helper; it reads git's request and asks yardd itself.
     if let Command::Credential { action } = &cli.command {
         let config = cli.config.as_deref().map(Config::load).transpose()?;
-        return credential_helper(action, config.as_ref(), env_token(), &mut std::io::stdin());
+        return credential_helper(action, config.as_ref(), &env_token, &mut std::io::stdin());
     }
     if cli.direct {
         let yard = std::env::current_exe().map_err(CliError::Exe)?;
@@ -1410,7 +1469,7 @@ pub fn run(cli: &Cli) -> Result<Output, CliError> {
     }
     let config = cli.config.as_deref().map(Config::load).transpose()?;
     let mut request = request(&cli.command)?;
-    request.token = token(config.as_ref())?;
+    request.token = token(config.as_ref(), &env_token)?;
     send(config.as_ref(), &request)
 }
 
@@ -1454,7 +1513,7 @@ fn config_path(cli: &Cli) -> Result<&Path, CliError> {
 fn credential_helper(
     action: &str,
     config: Option<&Config>,
-    env_token: Option<String>,
+    env_token: &dyn Fn() -> Option<String>,
     input: &mut dyn std::io::Read,
 ) -> Result<Output, CliError> {
     let mut text = String::new();
@@ -1468,27 +1527,26 @@ fn credential_helper(
                 workflows: false,
             },
             stdin: String::new(),
-            token: token_from(env_token.clone(), config)?,
+            token: token(config, env_token)?,
         };
         Ok(send(config, &request)?.text)
     };
     credential(action, &text, config.map(|config| &config.repos), &gh_token)
 }
 
-/// The caller's token: `YARD_TOKEN`, else the config's `[client]
-/// token_file`, else none.
-fn token(config: Option<&Config>) -> Result<Option<String>, CliError> {
-    token_from(env_token(), config)
-}
-
+/// `YARD_TOKEN` from the environment, if set. Passed as a function so the
+/// environment is read only when a token is needed.
 fn env_token() -> Option<String> {
-    std::env::var("YARD_TOKEN")
-        .ok()
-        .filter(|token| !token.is_empty())
+    std::env::var("YARD_TOKEN").ok()
 }
 
-fn token_from(env: Option<String>, config: Option<&Config>) -> Result<Option<String>, CliError> {
-    if let Some(token) = env {
+/// The caller's token: `env_token()` (`YARD_TOKEN`) if non-empty, else the
+/// config's `[client] token_file`, else none.
+fn token(
+    config: Option<&Config>,
+    env_token: &dyn Fn() -> Option<String>,
+) -> Result<Option<String>, CliError> {
+    if let Some(token) = env_token().filter(|token| !token.is_empty()) {
         return Ok(Some(token));
     }
     let Some(path) = config.and_then(|config| config.client.token_file.as_ref()) else {
@@ -1587,7 +1645,25 @@ pub(crate) fn request(command: &Command) -> Result<Request, CliError> {
             command: TicketCommand::Edit { body_file, .. },
         } => Some(body_file),
         Command::Answer { text_file, .. } | Command::Post { text_file, .. } => Some(text_file),
-        Command::Unpark { ruling_file, .. } => Some(ruling_file),
+        Command::Unpark {
+            ruling,
+            ruling_file,
+            body,
+            ..
+        } => {
+            // Only one file goes as stdin: with a new body, that is the
+            // body, and a ruling file is read here into the ruling.
+            if body.is_some()
+                && let Some(path) = ruling_file.take()
+            {
+                both_stdin(Some(&path), body.as_deref())?;
+                *ruling = Some(read_text(&path, &mut std::io::stdin())?);
+            }
+            match body.is_some() {
+                true => Some(body),
+                false => Some(ruling_file),
+            }
+        }
         _ => None,
     };
     // Only a file given becomes stdin: an unpark with no note reads none.
@@ -2274,6 +2350,7 @@ pub fn execute_store_on(
             ran_as,
             ..
         } => {
+            check_unpark_flags(command)?;
             // yardd reads the pushed commits before it calls here; a store
             // run alone cannot, and so refuses a push recorded as run.
             let pushed = Err("only yardd reads a worktree's commits".to_string());
@@ -2293,13 +2370,18 @@ pub fn execute_store_on(
             ruling,
             ruling_file,
             doc,
+            body,
             not_a_gap,
+            ci_job,
+            waive_proof,
             ..
         } => {
             let by = named(by)?;
+            check_unpark_flags(command)?;
             if let Some(doc) = doc {
                 doc_path(doc)?;
             }
+            both_stdin(ruling_file.as_deref(), body.as_deref())?;
             if *not_a_gap && ruling.is_none() && ruling_file.is_none() {
                 return Err(CliError::Usage("--not-a-gap needs --ruling".to_string()));
             }
@@ -2325,6 +2407,16 @@ pub fn execute_store_on(
             if ruling.is_empty() {
                 return Err(CliError::Service("the ruling is blank".to_string()));
             }
+            let body = match body {
+                Some(path) => {
+                    let body = read_text(path, stdin)?;
+                    if body.trim().is_empty() {
+                        return Err(CliError::Service("the new body is blank".to_string()));
+                    }
+                    Some(body)
+                }
+                None => None,
+            };
             // The document must have settled the question before the
             // ticket's change: a file on the base branch, not the lane's.
             if *not_a_gap {
@@ -2345,11 +2437,34 @@ pub fn execute_store_on(
                 by,
                 ruling,
                 doc.as_deref(),
+                body.as_deref(),
                 *not_a_gap,
+                match (ci_job, waive_proof) {
+                    (Some(job), _) => Some(crate::store::Proof::CiJob(job)),
+                    (None, true) => Some(crate::store::Proof::Waived),
+                    (None, false) => None,
+                },
                 guard,
             )?;
             let text = format!("{} recorded; {ticket} may run again", decision.name());
             Output::new(decision, text)
+        }
+        Command::Diagnose {
+            command: DiagnoseCommand::Again { ticket, by },
+        } => {
+            let by = named(by)?;
+            let again = Event::DiagnoseAgain { by: by.to_string() }.to_row()?;
+            let unparked = (crate::dispatcher::UNPARKED.to_string(), json!({ "by": by }));
+            let check = |rows: &[EventRow]| {
+                guard()?;
+                diagnose_again_refusal(store, config, *ticket, rows)
+            };
+            let rows = store.append_events_if(*ticket, check, &[again, unparked])?;
+            let text = format!(
+                "{ticket} diagnoses again on the deep list; {}",
+                rows.iter().map(event_line).collect::<Vec<_>>().join("; ")
+            );
+            Output::new(rows, text)
         }
         Command::Events { ticket } => {
             let events = store.events(*ticket)?;
@@ -2547,6 +2662,106 @@ pub fn execute_store_on(
     }
 }
 
+/// Why `yard diagnose again` may not run on `ticket`, whose record is
+/// `rows`: its last record is not a `cause_not_found` park, the record holds a
+/// `diagnose.again` already, or the `diagnose` step's `deep` list is the list
+/// the first diagnosis used, so a second run would take the same models
+/// (review-rounds.md, section 2b; D-155-1).
+fn diagnose_again_refusal(
+    store: &Store,
+    config: &Config,
+    ticket: TicketId,
+    rows: &[EventRow],
+) -> Result<(), String> {
+    let events = rows
+        .iter()
+        .map(Event::from_row)
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|error| format!("{ticket}'s record: {error}"))?;
+    // The latest stop nothing released: a tier change after it leaves it open.
+    let parked = match crate::store::open_stop(rows).map(|at| Event::from_row(&rows[at])) {
+        Some(Ok(Event::Parked(report))) => report.reason == ParkReason::CauseNotFound,
+        _ => false,
+    };
+    if !parked {
+        return Err(format!(
+            "{ticket} is not parked `cause_not_found`: only a diagnosis that found no cause runs again"
+        ));
+    }
+    if events
+        .iter()
+        .any(|event| matches!(event, Event::DiagnoseAgain { .. }))
+    {
+        return Err(format!(
+            "{ticket}'s diagnosis already ran again once: rule with `yard unpark {ticket} \
+             --ruling <cause>`, or close it with `yard ticket close {ticket} --reason <why>`"
+        ));
+    }
+    let first = events.iter().find_map(|event| match event {
+        Event::Diagnosed { job, .. } => Some(*job),
+        _ => None,
+    });
+    let diagnose = &config.models.diagnose;
+    // The list the first job walked, as its pick recorded it: the configured
+    // lists may have changed since. Effort is left out, since a bigger model
+    // is what a second run is for, not a higher effort on the same one.
+    let walked: Option<Vec<(String, String)>> = first.and_then(|job| {
+        events.iter().rev().find_map(|event| match event {
+            Event::JobModelPicked { job: id, list, .. } if *id == job && !list.is_empty() => Some(
+                list.iter()
+                    .map(|entry| (entry.model.clone(), entry.provider.clone()))
+                    .collect(),
+            ),
+            _ => None,
+        })
+    });
+    let walked = match walked {
+        Some(list) => list,
+        None => {
+            // A job recorded before its list was kept used the list of the
+            // tier it recorded, as configured now; before its tier was kept,
+            // the ticket's tier.
+            let recorded = match first {
+                Some(job) => store
+                    .jobs(ticket)
+                    .map_err(|error| error.to_string())?
+                    .into_iter()
+                    .find(|row| row.id == job)
+                    .and_then(|row| row.tier),
+                None => None,
+            };
+            let used = match recorded {
+                Some(tier) => tier,
+                None => {
+                    let set = store
+                        .ticket(ticket)
+                        .map_err(|error| error.to_string())?
+                        .tier;
+                    conductor::Facts::fold(&events).tier(set)
+                }
+            };
+            models_of(diagnose.get(used))
+        }
+    };
+    let same = models_of(diagnose.get(Tier::Deep)) == walked;
+    if same {
+        return Err(format!(
+            "no deep diagnose list is configured: the `deep` list of `[models.diagnose]` is the \
+             one {ticket}'s diagnosis used. Configure `[models.diagnose]` by tier, or use one of \
+             the park's other two moves: `yard unpark {ticket} --ruling <cause>` or `yard ticket \
+             close {ticket} --reason <why>`"
+        ));
+    }
+    Ok(())
+}
+
+/// The `(model, provider)` of each entry of a model list, effort left out.
+fn models_of(list: &[crate::config::Model]) -> Vec<(String, String)> {
+    list.iter()
+        .map(|entry| (entry.model.clone(), entry.provider()))
+        .collect()
+}
+
 /// When the owner said an answer `by` records with `--owner-said`: the
 /// `--said-at` given, or now. Refused unless `by` is a configured role: a
 /// lane, a worker, admin and `--direct` record no owner answer
@@ -2684,6 +2899,9 @@ pub fn by_of(command: &mut Command) -> Option<&mut Option<String>> {
         }
         | Command::Park {
             command: ParkCommand::Move { by, .. },
+        }
+        | Command::Diagnose {
+            command: DiagnoseCommand::Again { by, .. },
         }
         | Command::Note { by, .. }
         | Command::Work {
@@ -3061,6 +3279,68 @@ fn escape(body: &str) -> String {
 }
 
 /// A file's text, or stdin's when the path is `-`.
+/// `yard unpark` reads one of its ruling file and its new body from stdin
+/// at most.
+/// The flag combinations of `yard unpark` that clap refuses. A socket
+/// request skips clap, so the server and the store run this too, before any
+/// dispatch: `--override` takes no ruling, doc, body or `--not-a-gap`, and
+/// a body changes the ticket only with a ruling to record why
+/// (review-rounds.md, section 1g). `--ci-job` and `--waive-proof` each need
+/// a ruling, never come together, and a CI job's name is checked
+/// (section 2c).
+pub fn check_unpark_flags(command: &Command) -> Result<(), CliError> {
+    let Command::Unpark {
+        overrides,
+        ruling,
+        ruling_file,
+        doc,
+        body,
+        not_a_gap,
+        ci_job,
+        waive_proof,
+        ..
+    } = command
+    else {
+        return Ok(());
+    };
+    let ruled = ruling.is_some() || ruling_file.is_some();
+    let proof = ci_job.is_some() || *waive_proof;
+    if *overrides && (ruled || doc.is_some() || body.is_some() || *not_a_gap || proof) {
+        return Err(CliError::Usage(
+            "--override takes no --ruling, --ruling-file, --doc, --body, --not-a-gap, --ci-job \
+             or --waive-proof"
+                .to_string(),
+        ));
+    }
+    if body.is_some() && !ruled {
+        return Err(CliError::Usage("--body needs --ruling".to_string()));
+    }
+    if ci_job.is_some() && *waive_proof {
+        return Err(CliError::Usage(
+            "give one of --ci-job and --waive-proof, not both".to_string(),
+        ));
+    }
+    if proof && !ruled {
+        return Err(CliError::Usage(
+            "--ci-job and --waive-proof need --ruling".to_string(),
+        ));
+    }
+    if let Some(name) = ci_job {
+        parse_ci_job(name).map_err(CliError::Usage)?;
+    }
+    Ok(())
+}
+
+fn both_stdin(ruling: Option<&Path>, body: Option<&Path>) -> Result<(), CliError> {
+    let stdin = Some(Path::new("-"));
+    match ruling == stdin && body == stdin {
+        true => Err(CliError::Usage(
+            "--ruling-file and --body cannot both read stdin".to_string(),
+        )),
+        false => Ok(()),
+    }
+}
+
 fn read_text(path: &Path, stdin: &mut dyn Read) -> Result<String, CliError> {
     if path.as_os_str() == "-" {
         let mut text = String::new();
@@ -3954,6 +4234,7 @@ mod tests {
             .script(JobKind::Review, JobState::Succeeded, review);
         for _ in 0..5 {
             let verify = JobOutput::Verify {
+                reading: None,
                 open: Vec::new(),
                 new: findings.clone(),
                 surveyor: Vec::new(),
@@ -3987,6 +4268,7 @@ mod tests {
             .script(JobKind::Review, JobState::Succeeded, review);
         for _ in 0..2 {
             let verify = JobOutput::Verify {
+                reading: None,
                 open: vec![FindingId(1)],
                 new: Vec::new(),
                 surveyor: Vec::new(),
@@ -4230,6 +4512,7 @@ mod tests {
             .script(JobKind::Review, JobState::Succeeded, review);
         for _ in 0..2 {
             let verify = JobOutput::Verify {
+                reading: None,
                 open: vec![FindingId(1), FindingId(2)],
                 new: Vec::new(),
                 surveyor: Vec::new(),
@@ -4279,6 +4562,7 @@ mod tests {
             .script(JobKind::Review, JobState::Succeeded, review);
         for _ in 0..2 {
             let verify = JobOutput::Verify {
+                reading: None,
                 open: vec![FindingId(1)],
                 new: Vec::new(),
                 surveyor: Vec::new(),
@@ -4338,6 +4622,7 @@ mod tests {
         ];
         for (open, new) in verifies {
             let verify = JobOutput::Verify {
+                reading: None,
                 open,
                 new,
                 surveyor: Vec::new(),
@@ -4402,6 +4687,7 @@ mod tests {
         let record = world.store.events(TicketId(1)).unwrap();
         assert_eq!(record.last().unwrap().payload["ruling"], "D-1-1");
         let verify = JobOutput::Verify {
+            reading: None,
             open: Vec::new(),
             new: Vec::new(),
             surveyor: Vec::new(),
@@ -4418,6 +4704,537 @@ mod tests {
         assert_eq!(fixes.len(), 6);
         let brief = &fixes[5].brief;
         assert!(brief.contains(&format!("- D-1-1: {NOTE}")), "{brief}");
+    }
+
+    fn not_found(why: &str) -> JobOutput {
+        JobOutput::Diagnosis(crate::ports::job_runner::Diagnosis::NotFound {
+            ruled_out: vec![why.to_string()],
+        })
+    }
+
+    /// review-rounds.md section 2a: a confirmed cause goes to build, and the
+    /// build brief quotes its file, line and reproduction and asks that the
+    /// reproduction pass.
+    #[test]
+    fn a_confirmed_cause_builds_with_its_reproduction_in_the_brief() {
+        let world = World::new("cause-confirmed");
+        world.new_ticket("Drops an item", &["--kind", "bug"]);
+        let confirmed = crate::ports::job_runner::Diagnosis::Confirmed {
+            file: "src/widget.rs".to_string(),
+            line: 42,
+            test: Some("widget::drops_fourth_item".to_string()),
+            command: None,
+            local: true,
+            ci_job: None,
+        };
+        world.jobs.script(
+            JobKind::Diagnose,
+            JobState::Succeeded,
+            JobOutput::Diagnosis(confirmed),
+        );
+        drive(&world);
+        let record = world.store.events(TicketId(1)).unwrap();
+        let done = record.iter().find(|e| e.name == "diagnose.done").unwrap();
+        assert_eq!(done.payload["verdict"], "confirmed");
+        assert_eq!(done.payload["line"], 42);
+        let builds: Vec<JobSpec> = world
+            .jobs
+            .started()
+            .into_iter()
+            .filter(|spec| spec.kind == JobKind::Build)
+            .collect();
+        assert_eq!(builds.len(), 1);
+        let brief = &builds[0].brief;
+        assert!(brief.contains("Cause: `src/widget.rs:42`"), "{brief}");
+        assert!(
+            brief.contains("Reproduction, a test: `widget::drops_fourth_item`"),
+            "{brief}"
+        );
+        assert!(
+            brief
+                .contains("The reproduction above must pass when you are done; keep it as a test."),
+            "{brief}"
+        );
+    }
+
+    /// A world whose bug ticket t-1 parked `no_ci_job` at `diagnose`: its
+    /// diagnosis confirmed a cause that fails only where the local check
+    /// does not run, and named no CI job that runs there.
+    fn parked_on_no_ci_job(name: &str) -> World {
+        let world = World::new(name);
+        world.new_ticket("Drops an item on macOS", &["--kind", "bug"]);
+        let confirmed = crate::ports::job_runner::Diagnosis::Confirmed {
+            file: "src/widget.rs".to_string(),
+            line: 42,
+            test: Some("widget::drops_on_macos".to_string()),
+            command: None,
+            local: false,
+            ci_job: None,
+        };
+        world.jobs.script(
+            JobKind::Diagnose,
+            JobState::Succeeded,
+            JobOutput::Diagnosis(confirmed),
+        );
+        let park = drive(&world);
+        assert_eq!(park.code, EXIT_PARK, "{}", park.text);
+        assert_eq!(park.value["report"]["reason"], "no_ci_job");
+        assert_eq!(park.value["report"]["step"], "diagnose");
+        world
+    }
+
+    /// review-rounds.md section 2c: a `no_ci_job` park is surveyor's; a
+    /// ruling alone, `--ci-job` without a ruling, or both moves at once is
+    /// refused, writing nothing. `--ci-job` with a ruling records the job
+    /// on `unparked`, and the build runs.
+    #[test]
+    fn a_no_ci_job_park_takes_exactly_one_of_a_ci_job_and_a_waiver() {
+        let world = parked_on_no_ci_job("no-ci-job");
+        let record = world.store.events(TicketId(1)).unwrap();
+        assert_eq!(record.last().unwrap().payload["for"], "surveyor");
+        // A ruling alone and a CI job with no ruling reach the command and
+        // are refused there; both moves at once clap refuses.
+        let refused: [&[&str]; 3] = [
+            &["--ruling", "fine"],
+            &["--ci-job", "check-macos"],
+            &[
+                "--ruling",
+                "fine",
+                "--waive-proof",
+                "--ci-job",
+                "check-macos",
+            ],
+        ];
+        for flags in refused {
+            let base = [
+                "yard",
+                "--config",
+                "unused.toml",
+                "unpark",
+                "t-1",
+                "--by",
+                "surveyor",
+            ];
+            let parsed = Cli::try_parse_from(base.iter().chain(flags));
+            if let Ok(cli) = parsed {
+                let env = Env {
+                    store: &world.store,
+                    config: &world.config,
+                    github: &world.github,
+                    jobs: &world.jobs,
+                    git: &world.git,
+                };
+                let error = execute(&cli.command, &env, &mut "".as_bytes()).unwrap_err();
+                assert!(error.to_string().contains("--ci-job"), "{error}");
+            }
+            assert_eq!(
+                world.store.events(TicketId(1)).unwrap(),
+                record,
+                "{flags:?}"
+            );
+            assert!(world.store.decisions(TicketId(1)).unwrap().is_empty());
+        }
+        world
+            .yard(&[
+                "unpark",
+                "t-1",
+                "--by",
+                "surveyor",
+                "--ruling",
+                "add it",
+                "--ci-job",
+                "check-macos",
+            ])
+            .unwrap();
+        let record = world.store.events(TicketId(1)).unwrap();
+        let unparked = record.last().unwrap();
+        assert_eq!(unparked.name, "unparked");
+        assert_eq!(unparked.payload["ci_job"], "check-macos");
+        assert!(unparked.payload.get("waive_proof").is_none());
+        drive(&world);
+        let builds = world
+            .jobs
+            .started()
+            .into_iter()
+            .filter(|spec| spec.kind == JobKind::Build)
+            .count();
+        assert_eq!(builds, 1);
+    }
+
+    /// `--waive-proof` with a ruling releases a `no_ci_job` park, and
+    /// `unparked` says so; on any other park both moves are refused.
+    #[test]
+    fn a_waiver_answers_only_a_no_ci_job_park() {
+        let world = parked_on_no_ci_job("waive-proof");
+        world
+            .yard(&[
+                "unpark",
+                "t-1",
+                "--by",
+                "surveyor",
+                "--ruling",
+                "linux-only users",
+                "--waive-proof",
+            ])
+            .unwrap();
+        let record = world.store.events(TicketId(1)).unwrap();
+        assert_eq!(record.last().unwrap().payload["waive_proof"], true);
+        assert!(record.last().unwrap().payload.get("ci_job").is_none());
+
+        let world = World::new("proof-on-another-park");
+        world.new_ticket("Drops an item", &["--kind", "bug"]);
+        world.jobs.script(
+            JobKind::Diagnose,
+            JobState::Succeeded,
+            not_found("the parser"),
+        );
+        drive(&world);
+        let record = world.store.events(TicketId(1)).unwrap();
+        for flag in [&["--waive-proof"][..], &["--ci-job", "check-macos"]] {
+            let args: Vec<&str> = ["unpark", "t-1", "--by", "surveyor", "--ruling", "x"]
+                .iter()
+                .chain(flag)
+                .copied()
+                .collect();
+            let error = world.yard(&args).unwrap_err();
+            assert!(error.to_string().contains("no_ci_job"), "{error}");
+            assert_eq!(world.store.events(TicketId(1)).unwrap(), record);
+        }
+    }
+
+    /// A CI job's name is letters, digits, `.`, `_`, ` ` and `-`, at most
+    /// 100 bytes: clap refuses another, and so does the check a socket
+    /// request runs, which skips clap.
+    #[test]
+    fn a_ci_job_name_with_a_semicolon_is_refused() {
+        let args = |name: &str| {
+            [
+                "yard",
+                "--config",
+                "unused.toml",
+                "unpark",
+                "t-1",
+                "--ruling",
+                "x",
+                "--ci-job",
+            ]
+            .into_iter()
+            .chain([name])
+            .map(str::to_string)
+            .collect::<Vec<_>>()
+        };
+        assert!(Cli::try_parse_from(args("check;rm -rf")).is_err());
+        assert!(Cli::try_parse_from(args(&"a".repeat(101))).is_err());
+        let cli = Cli::try_parse_from(args("check-macos 14.x_arm")).unwrap();
+        check_unpark_flags(&cli.command).unwrap();
+        let Command::Unpark {
+            ticket, by, ruling, ..
+        } = cli.command
+        else {
+            panic!("an unpark");
+        };
+        let sent = Command::Unpark {
+            ticket,
+            by,
+            ruling,
+            ruling_file: None,
+            doc: None,
+            body: None,
+            not_a_gap: false,
+            ci_job: Some("check;rm".to_string()),
+            waive_proof: false,
+            overrides: false,
+            decision: None,
+            ran: false,
+            ran_as: None,
+        };
+        let error = check_unpark_flags(&sent).unwrap_err();
+        assert!(error.to_string().contains("CI job name"), "{error}");
+    }
+
+    /// review-rounds.md section 2b: a cause not found parks at `diagnose`
+    /// for surveyor; a bare unpark is refused, and a ruling sends the ticket
+    /// to build.
+    #[test]
+    fn a_cause_not_found_parks_until_a_ruling_sends_it_to_build() {
+        let world = World::new("cause-not-found");
+        world.new_ticket("Drops an item", &["--kind", "bug"]);
+        world.jobs.script(
+            JobKind::Diagnose,
+            JobState::Succeeded,
+            not_found("the parser"),
+        );
+        let park = drive(&world);
+        assert_eq!(park.code, EXIT_PARK, "{}", park.text);
+        assert_eq!(park.value["report"]["reason"], "cause_not_found");
+        assert_eq!(park.value["report"]["step"], "diagnose");
+        assert_eq!(
+            park.value["report"]["seen"],
+            "no cause found; ruled out: the parser"
+        );
+        let record = world.store.events(TicketId(1)).unwrap();
+        assert_eq!(record.last().unwrap().payload["for"], "surveyor");
+        let error = world
+            .yard(&["unpark", "t-1", "--by", "surveyor"])
+            .unwrap_err();
+        assert!(error.to_string().contains("--ruling"), "{error}");
+        let ruling = "src/widget.rs:42: the loop stops one short; reproduce with widget::drops";
+        world
+            .yard(&["unpark", "t-1", "--by", "surveyor", "--ruling", ruling])
+            .unwrap();
+        drive(&world);
+        let builds: Vec<JobSpec> = world
+            .jobs
+            .started()
+            .into_iter()
+            .filter(|spec| spec.kind == JobKind::Build)
+            .collect();
+        assert_eq!(builds.len(), 1);
+        assert!(builds[0].brief.contains(ruling), "{}", builds[0].brief);
+    }
+
+    /// `yard diagnose again` runs the diagnosis once more on the `deep`
+    /// list: a second cause not found parks again, and a second `diagnose
+    /// again` is refused, writing nothing.
+    #[test]
+    fn a_diagnosis_runs_again_once_on_the_deep_list() {
+        let mut world = World::new("diagnose-again");
+        let mut large = world.config.models.diagnose.get(Tier::Normal)[0].clone();
+        large.model = "model-a-large".to_string();
+        let normal = world.config.models.diagnose.get(Tier::Normal).to_vec();
+        world.config.models.diagnose = crate::config::Step(crate::config::Tiers {
+            small: normal.clone(),
+            normal,
+            deep: vec![large],
+        });
+        world.new_ticket("Drops an item", &["--kind", "bug"]);
+        world.jobs.script(
+            JobKind::Diagnose,
+            JobState::Succeeded,
+            not_found("the parser"),
+        );
+        world.jobs.script(
+            JobKind::Diagnose,
+            JobState::Succeeded,
+            not_found("the cache"),
+        );
+        assert_eq!(drive(&world).value["report"]["reason"], "cause_not_found");
+
+        let again = world
+            .yard(&["diagnose", "again", "t-1", "--by", "surveyor"])
+            .unwrap();
+        assert_eq!(again.code, 0, "{}", again.text);
+        let record = world.store.events(TicketId(1)).unwrap();
+        let names: Vec<&str> = record.iter().map(|e| e.name.as_str()).collect();
+        assert_eq!(names[names.len() - 2..], ["diagnose.again", "unparked"]);
+        assert_eq!(record[record.len() - 2].payload["by"], "surveyor");
+
+        let park = drive(&world);
+        assert_eq!(park.value["report"]["reason"], "cause_not_found");
+        assert_eq!(
+            park.value["report"]["seen"],
+            "no cause found; ruled out: the cache"
+        );
+        let tiers: Vec<Tier> = world
+            .jobs
+            .started()
+            .into_iter()
+            .filter(|spec| spec.kind == JobKind::Diagnose)
+            .map(|spec| spec.tier)
+            .collect();
+        assert_eq!(tiers, [Tier::Normal, Tier::Deep]);
+
+        let before = world.store.events(TicketId(1)).unwrap().len();
+        let error = world
+            .yard(&["diagnose", "again", "t-1", "--by", "surveyor"])
+            .unwrap_err();
+        assert!(error.to_string().contains("already ran again"), "{error}");
+        assert_eq!(world.store.events(TicketId(1)).unwrap().len(), before);
+    }
+
+    /// D-155-1: with one `diagnose` list for every tier, `yard diagnose
+    /// again` would run the same models: it is refused, writing nothing, and
+    /// names the ways on.
+    #[test]
+    fn diagnose_again_is_refused_when_no_deep_list_is_configured() {
+        let world = World::new("diagnose-again-flat");
+        world.new_ticket("Drops an item", &["--kind", "bug"]);
+        world.jobs.script(
+            JobKind::Diagnose,
+            JobState::Succeeded,
+            not_found("the parser"),
+        );
+        assert_eq!(drive(&world).value["report"]["reason"], "cause_not_found");
+        let before = world.store.events(TicketId(1)).unwrap().len();
+        let error = world
+            .yard(&["diagnose", "again", "t-1", "--by", "surveyor"])
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("no deep diagnose list is configured"),
+            "{error}"
+        );
+        assert!(error.contains("[models.diagnose]"), "{error}");
+        assert!(error.contains("--ruling"), "{error}");
+        assert!(error.contains("ticket close"), "{error}");
+        assert_eq!(world.store.events(TicketId(1)).unwrap().len(), before);
+    }
+
+    /// A diagnose step whose `normal` and `deep` lists are `normal` and
+    /// `deep`: each entry a model and its effort. Providers are the default
+    /// `model:<model>`.
+    fn diagnose_step(
+        world: &World,
+        normal: &[(&str, Option<&str>)],
+        deep: &[(&str, Option<&str>)],
+    ) -> crate::config::Step {
+        let entries = |list: &[(&str, Option<&str>)]| -> Vec<crate::config::Model> {
+            list.iter()
+                .map(|(model, effort)| {
+                    let mut entry = world.config.models.diagnose.get(Tier::Normal)[0].clone();
+                    entry.model = model.to_string();
+                    entry.provider = None;
+                    entry.effort = effort.map(str::to_string);
+                    entry
+                })
+                .collect()
+        };
+        let normal = entries(normal);
+        crate::config::Step(crate::config::Tiers {
+            small: normal.clone(),
+            normal,
+            deep: entries(deep),
+        })
+    }
+
+    /// A diagnose model list with `normal` and `deep` set apart by `deep`'s one
+    /// model.
+    fn diagnose_lists(world: &World, normal: &str, deep: &str) -> crate::config::Step {
+        diagnose_step(world, &[(normal, None)], &[(deep, None)])
+    }
+
+    /// Run the first diagnosis of a new bug on the `normal` list `first`, as
+    /// configured now, to a `cause_not_found` park. The runner picks from the
+    /// same list, so the job records it.
+    fn first_diagnosis_on(world: &mut World, first: &[(&str, Option<&str>)]) {
+        let list = diagnose_step(world, first, first)
+            .get(Tier::Normal)
+            .to_vec();
+        let list = list
+            .iter()
+            .map(|entry| crate::ports::job_runner::live::Model {
+                model: entry.model.clone(),
+                effort: entry.effort.clone(),
+                family: "family-a".to_string(),
+                provider: entry.provider(),
+            })
+            .collect();
+        world.jobs.use_list(JobKind::Diagnose, Tier::Normal, list);
+        world.new_ticket("Drops an item", &["--kind", "bug"]);
+        world.jobs.script(
+            JobKind::Diagnose,
+            JobState::Succeeded,
+            not_found("the parser"),
+        );
+        assert_eq!(drive(world).value["report"]["reason"], "cause_not_found");
+    }
+
+    /// `yard diagnose again` on t-1: refused with the no-deep-list text and
+    /// no record written, or its output.
+    fn diagnose_again(world: &World) -> Result<Output, String> {
+        let before = world.store.events(TicketId(1)).unwrap().len();
+        let refused = world.yard(&["diagnose", "again", "t-1", "--by", "surveyor"]);
+        if let Err(error) = &refused {
+            let error = error.to_string();
+            assert!(
+                error.contains("no deep diagnose list is configured"),
+                "{error}"
+            );
+            assert_eq!(world.store.events(TicketId(1)).unwrap().len(), before);
+        }
+        refused.map_err(|error| error.to_string())
+    }
+
+    /// A tier change after a `cause_not_found` park leaves it open, so
+    /// `yard diagnose again` still runs: the check is on the latest stop no
+    /// release followed, not on the last record.
+    #[test]
+    fn diagnose_again_runs_after_a_tier_change_on_the_park() {
+        let mut world = World::new("diagnose-again-tier");
+        world.config.models.diagnose = diagnose_lists(&world, "model-a", "model-a-large");
+        world
+            .jobs
+            .use_model(JobKind::Diagnose, "model-a", "family-a");
+        world.new_ticket("Drops an item", &["--kind", "bug"]);
+        world.jobs.script(
+            JobKind::Diagnose,
+            JobState::Succeeded,
+            not_found("the parser"),
+        );
+        assert_eq!(drive(&world).value["report"]["reason"], "cause_not_found");
+        world
+            .yard(&["ticket", "tier", "t-1", "deep", "--by", "surveyor"])
+            .unwrap();
+        let again = world
+            .yard(&["diagnose", "again", "t-1", "--by", "surveyor"])
+            .unwrap();
+        assert_eq!(again.code, 0, "{}", again.text);
+    }
+
+    /// The retry compares with the list the first job walked, not with the
+    /// lists as configured when the role asks: `normal` and `deep` both
+    /// change to `[B]`, which is not the `[A]` the first job used.
+    #[test]
+    fn diagnose_again_compares_with_the_list_the_first_job_used() {
+        let mut world = World::new("diagnose-again-config");
+        first_diagnosis_on(&mut world, &[("model-a", None)]);
+        world.config.models.diagnose = diagnose_lists(&world, "model-b", "model-b");
+        assert_eq!(diagnose_again(&world).unwrap().code, 0);
+    }
+
+    /// The reverse: `normal` changed, `deep` is still the first job's list.
+    #[test]
+    fn diagnose_again_is_refused_when_deep_is_the_list_the_first_job_used() {
+        let mut world = World::new("diagnose-again-config-rev");
+        first_diagnosis_on(&mut world, &[("model-a", None)]);
+        world.config.models.diagnose = diagnose_lists(&world, "model-b", "model-a");
+        assert!(diagnose_again(&world).is_err());
+    }
+
+    /// One shared list of two entries is refused, whichever entry the first
+    /// job picked.
+    #[test]
+    fn diagnose_again_is_refused_for_a_shared_list_of_two() {
+        let mut world = World::new("diagnose-again-shared-two");
+        let both = [("model-small", None), ("model-large", None)];
+        world.config.models.diagnose = diagnose_step(&world, &both, &both);
+        first_diagnosis_on(&mut world, &both);
+        assert!(diagnose_again(&world).is_err());
+    }
+
+    /// A deep list that is a part of the first list is a different list: it
+    /// is accepted.
+    #[test]
+    fn diagnose_again_runs_when_deep_is_a_shorter_list() {
+        let mut world = World::new("diagnose-again-shorter");
+        let both = [("model-small", None), ("model-large", None)];
+        world.config.models.diagnose = diagnose_step(&world, &both, &[("model-small", None)]);
+        first_diagnosis_on(&mut world, &both);
+        assert_eq!(diagnose_again(&world).unwrap().code, 0);
+    }
+
+    /// The same model at a higher effort is not a bigger model (D-155-1): it
+    /// is refused.
+    #[test]
+    fn diagnose_again_is_refused_for_the_same_model_at_a_higher_effort() {
+        let mut world = World::new("diagnose-again-effort");
+        world.config.models.diagnose = diagnose_step(
+            &world,
+            &[("model-a", Some("low"))],
+            &[("model-a", Some("high"))],
+        );
+        first_diagnosis_on(&mut world, &[("model-a", Some("low"))]);
+        assert!(diagnose_again(&world).is_err());
     }
 
     /// A review's `spec_gap` finding parks the ticket at `fix` before any
@@ -4537,6 +5354,7 @@ mod tests {
         assert_eq!(decision.doc.as_deref(), Some("docs/units.md"));
 
         let verify = JobOutput::Verify {
+            reading: None,
             open: Vec::new(),
             new: Vec::new(),
             surveyor: Vec::new(),
@@ -4556,6 +5374,234 @@ mod tests {
             brief.contains(&format!("- D-1-1: {NOTE} (docs/units.md)")),
             "{brief}"
         );
+    }
+
+    /// A verify that gives a finding the cause `environment` parks the
+    /// ticket at `fix` for switchyard before any second fix, with the
+    /// finding and what yard knows of the verify. A bare unpark runs the
+    /// verify again, and no fix job is sent the finding.
+    #[test]
+    fn an_environment_finding_parks_for_switchyard_and_its_unpark_runs_the_verify_again() {
+        let world = World::new("environment-finding");
+        world.new_ticket("Work", &[]);
+        let review = JobOutput::Review {
+            findings: vec![(
+                "the widget test fails\nmore".to_string(),
+                Cause::Implementation,
+            )],
+        };
+        world
+            .jobs
+            .script(JobKind::Review, JobState::Succeeded, review);
+        let verify = |open: Vec<FindingId>, causes, reading| JobOutput::Verify {
+            reading,
+            open,
+            new: Vec::new(),
+            surveyor: Vec::new(),
+            preexisting: Vec::new(),
+            causes,
+            elsewhere: Vec::new(),
+        };
+        world.jobs.script(
+            JobKind::Verify,
+            JobState::Succeeded,
+            verify(
+                vec![FindingId(1)],
+                vec![(FindingId(1), Cause::Environment)],
+                Some("memory: 1 GB available".to_string()),
+            ),
+        );
+        let park = drive(&world);
+        assert_eq!(park.code, EXIT_PARK, "{}", park.text);
+        assert_eq!(park.value["report"]["reason"], "environment");
+        assert_eq!(park.value["report"]["step"], "fix");
+        let seen = park.value["report"]["seen"].as_str().unwrap();
+        assert!(
+            seen.starts_with("environment for switchyard: [1] the widget test fails\n"),
+            "{seen}"
+        );
+        for part in [
+            "\nhost: ",
+            "\njob: ",
+            "\nmodel: ",
+            "\nhead: ",
+            "\nworktree: ",
+            "\nlog: ",
+            "\nhost reading: memory: 1 GB available",
+        ] {
+            assert!(seen.contains(part), "{part} in {seen}");
+        }
+        let started = |kind| {
+            world
+                .jobs
+                .started()
+                .into_iter()
+                .filter(|spec| spec.kind == kind)
+                .count()
+        };
+        assert_eq!((started(JobKind::Fix), started(JobKind::Verify)), (1, 1));
+
+        world
+            .yard(&["unpark", "t-1", "--by", "switchyard"])
+            .unwrap();
+        world.jobs.script(
+            JobKind::Verify,
+            JobState::Succeeded,
+            verify(Vec::new(), Vec::new(), None),
+        );
+        let done = drive(&world);
+        assert_eq!(done.code, EXIT_DONE, "{}", done.text);
+        assert_eq!((started(JobKind::Fix), started(JobKind::Verify)), (1, 2));
+    }
+
+    /// A ruling on an `environment` park answers the host's repair, not a
+    /// spec gap the same verify left open: the verify that runs after it
+    /// decides whether the gap stands, and a gap that does parks for its
+    /// taker instead of starting a fix.
+    #[test]
+    fn a_ruling_on_an_environment_park_does_not_answer_a_spec_gap() {
+        let world = World::new("environment-ruling");
+        world.new_ticket("Work", &[]);
+        let review = JobOutput::Review {
+            findings: vec![
+                ("the widget test fails".to_string(), Cause::Implementation),
+                ("the unit is unsettled".to_string(), Cause::Implementation),
+            ],
+        };
+        world
+            .jobs
+            .script(JobKind::Review, JobState::Succeeded, review);
+        let verify = |open: Vec<FindingId>, causes| JobOutput::Verify {
+            reading: None,
+            open,
+            new: Vec::new(),
+            surveyor: Vec::new(),
+            preexisting: Vec::new(),
+            causes,
+            elsewhere: Vec::new(),
+        };
+        world.jobs.script(
+            JobKind::Verify,
+            JobState::Succeeded,
+            verify(
+                vec![FindingId(1), FindingId(2)],
+                vec![
+                    (FindingId(1), Cause::Environment),
+                    (FindingId(2), Cause::SpecGap),
+                ],
+            ),
+        );
+        let park = drive(&world);
+        assert_eq!(park.value["report"]["reason"], "environment");
+
+        world
+            .yard(&[
+                "unpark",
+                "t-1",
+                "--by",
+                "switchyard",
+                "--ruling",
+                "The host is repaired.",
+            ])
+            .unwrap();
+        let record = world.store.events(TicketId(1)).unwrap();
+        // An empty list is left out of the payload.
+        let named = &record.last().unwrap().payload["findings"];
+        assert!(named.as_array().is_none_or(Vec::is_empty), "{named}");
+
+        world.jobs.script(
+            JobKind::Verify,
+            JobState::Succeeded,
+            verify(vec![FindingId(2)], Vec::new()),
+        );
+        let again = drive(&world);
+        assert_eq!(again.code, EXIT_PARK, "{}", again.text);
+        assert_eq!(again.value["report"]["reason"], "spec_gap");
+    }
+
+    /// `yard unpark --ruling <text> --body <file>` replaces the ticket's
+    /// body in the ruling's transaction, keeping the old one in
+    /// `ticket.body_changed`, and the next review brief is built from the
+    /// new body. `--body` without a ruling is refused, writing nothing.
+    #[test]
+    fn a_ruling_with_a_body_replaces_the_body_every_later_brief_is_built_from() {
+        let world = World::new("ruling-body");
+        let old = "## Done when\n- [ ] the widget holds three items\n";
+        let new = "## Done when\n- [ ] the widget holds four items\n";
+        world
+            .yard_with_stdin(
+                &[
+                    "ticket",
+                    "new",
+                    "--repo",
+                    "example/widgets",
+                    "--title",
+                    "Work",
+                    "--body-file",
+                    "-",
+                ],
+                old,
+            )
+            .unwrap();
+        // The first review fails and parks; the ruling changes the ticket.
+        world
+            .jobs
+            .script(JobKind::Review, JobState::Failed, JobOutput::None);
+        let park = drive(&world);
+        assert_eq!(park.code, EXIT_PARK, "{}", park.text);
+        let reviews = || {
+            let started = world.jobs.started().into_iter();
+            started
+                .filter(|spec| spec.kind == JobKind::Review)
+                .collect::<Vec<_>>()
+        };
+        assert!(reviews()[0].brief.contains("three items"));
+
+        let path = world.dir.join("body.md");
+        std::fs::write(&path, new).unwrap();
+        let path = path.to_str().unwrap();
+        let before = world.store.events(TicketId(1)).unwrap().len();
+        let error = world
+            .yard(&["unpark", "t-1", "--by", "surveyor", "--body", path])
+            .unwrap_err();
+        assert!(
+            error.to_string().contains("--body needs --ruling"),
+            "{error}"
+        );
+        assert_eq!(world.store.events(TicketId(1)).unwrap().len(), before);
+        assert_eq!(world.store.ticket(TicketId(1)).unwrap().body, old);
+
+        let unpark = [
+            "unpark", "t-1", "--by", "surveyor", "--ruling", NOTE, "--body", path,
+        ];
+        world.yard(&unpark).unwrap();
+        let ticket = world.store.ticket(TicketId(1)).unwrap();
+        assert_eq!(ticket.body, new);
+        let record = world.store.events(TicketId(1)).unwrap();
+        let changed = &record[record.len() - 2];
+        assert_eq!(changed.name, "ticket.body_changed");
+        assert_eq!(changed.payload["old"], old);
+        assert_eq!(changed.payload["ruling"], "D-1-1");
+        assert_eq!(changed.payload["by"], "surveyor");
+        assert_eq!(record.last().unwrap().payload["ruling"], "D-1-1");
+        // The old text stays readable at its revision.
+        let (_, kept) = world
+            .store
+            .ticket_text_at(TicketId(1), ticket.revision - 1)
+            .unwrap()
+            .unwrap();
+        assert_eq!(kept, old);
+
+        let done = drive(&world);
+        assert_eq!(done.code, EXIT_DONE, "{}", done.text);
+        let reviews = reviews();
+        let brief = &reviews.last().unwrap().brief;
+        assert!(
+            brief.contains("- [ ] the widget holds four items"),
+            "{brief}"
+        );
+        assert!(!brief.contains("three items"), "{brief}");
+        assert!(brief.contains(&format!("- D-1-1: {NOTE}")), "{brief}");
     }
 
     /// `--direct unpark` reads the ticket's repo's base branch, as `run` and
@@ -4650,6 +5696,7 @@ mod tests {
         assert_eq!(misses(), [(1, "review".to_string())]);
 
         let verify = JobOutput::Verify {
+            reading: None,
             open: Vec::new(),
             new: Vec::new(),
             surveyor: Vec::new(),
@@ -4729,6 +5776,7 @@ mod tests {
             .unwrap();
         for _ in 0..3 {
             let verify = JobOutput::Verify {
+                reading: None,
                 open: Vec::new(),
                 new: vec!["off by one".to_string()],
                 surveyor: Vec::new(),
@@ -4741,6 +5789,7 @@ mod tests {
                 .script(JobKind::Verify, JobState::Succeeded, verify);
         }
         let clean = JobOutput::Verify {
+            reading: None,
             open: Vec::new(),
             new: Vec::new(),
             surveyor: Vec::new(),
@@ -6393,6 +7442,13 @@ esac
             1,
         );
         let config = Config::parse(&text, Path::new("etc")).unwrap();
+        // The host's own `YARD_TOKEN` must not decide the outcome, and the
+        // lookup must not run for an ignored request.
+        let lookups = std::cell::Cell::new(0);
+        let env_token = || {
+            lookups.set(lookups.get() + 1);
+            None
+        };
         for (action, request) in [
             (
                 "store",
@@ -6409,13 +7465,16 @@ esac
             ("get", "protocol=https\nhost=github.com\n"),
         ] {
             let output =
-                credential_helper(action, Some(&config), None, &mut request.as_bytes()).unwrap();
+                credential_helper(action, Some(&config), &env_token, &mut request.as_bytes())
+                    .unwrap();
             assert_eq!(output.text, "", "{action} {request}");
         }
+        assert_eq!(lookups.get(), 0, "an ignored request read the environment");
         let request = "protocol=https\nhost=github.com\npath=example/widgets\n";
-        let error =
-            credential_helper("get", Some(&config), None, &mut request.as_bytes()).unwrap_err();
+        let error = credential_helper("get", Some(&config), &env_token, &mut request.as_bytes())
+            .unwrap_err();
         assert!(error.to_string().contains("missing.token"), "{error}");
+        assert_eq!(lookups.get(), 1);
     }
 
     #[test]

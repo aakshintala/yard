@@ -238,15 +238,20 @@ pub fn authorize(
         },
         // A ruling is a role decision, which every later brief carries: only
         // what may `answer` may record one, so a lane's unpark takes none.
+        // So is the CI job that proves a fix, or a waiver of that proof.
         Command::Unpark {
             ruling,
             ruling_file,
+            ci_job,
+            waive_proof,
             ..
-        } if ruling.is_some() || ruling_file.is_some() => match who {
-            Admin => Ok(()),
-            _ if role => Ok(()),
-            _ => refuse("record a note with an unpark: only a role or admin may"),
-        },
+        } if ruling.is_some() || ruling_file.is_some() || ci_job.is_some() || *waive_proof => {
+            match who {
+                Admin => Ok(()),
+                _ if role => Ok(()),
+                _ => refuse("record a note with an unpark: only a role or admin may"),
+            }
+        }
         Command::Unpark { ticket, .. } | Command::Adopt { ticket, .. } => match who {
             Owner | Admin => Ok(()),
             _ if role => Ok(()),
@@ -264,6 +269,12 @@ pub fn authorize(
             Admin => Ok(()),
             _ if role => Ok(()),
             _ => refuse("import issues: only a role or admin may"),
+        },
+        // Running the diagnosis again is a role's move on its park, once.
+        Command::Diagnose { .. } => match who {
+            Admin => Ok(()),
+            _ if role => Ok(()),
+            _ => refuse("run a diagnosis again: only a role may"),
         },
         Command::Park { .. } => match who {
             Owner | Admin => Ok(()),
@@ -1067,6 +1078,23 @@ mod tests {
         row(&["unpark", "t-1"], &facts, "yyyyyy---");
         row(&["unpark", "t-1", "--note", "go on"], &facts, "-yyyy----");
         row(&["unpark", "t-1", "--note-file", "-"], &facts, "-yyyy----");
+        // The CI job that proves a fix, or its waiver, is a role's call too,
+        // with a ruling or without one.
+        let ci_job = [
+            "unpark",
+            "t-1",
+            "--ruling",
+            "add it",
+            "--ci-job",
+            "check-macos",
+        ];
+        row(&ci_job, &facts, "-yyyy----");
+        row(
+            &["unpark", "t-1", "--ci-job", "check-macos"],
+            &facts,
+            "-yyyy----",
+        );
+        row(&["unpark", "t-1", "--waive-proof"], &facts, "-yyyy----");
     }
 
     /// Identities 18: an override is a role's, never a lane's, a worker's

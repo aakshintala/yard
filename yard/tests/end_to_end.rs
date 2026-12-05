@@ -700,6 +700,7 @@ fn a_required_check_github_has_not_created_yet_is_pending_until_it_passes() {
         run: None,
         queued: false,
         platform: None,
+        conclusion: CheckState::Passed.conclusion(),
     });
     world.github.set_pr(PrNumber(1), snapshot).unwrap();
     assert_eq!(conductor.run(ticket).unwrap(), done());
@@ -1209,6 +1210,7 @@ fn rounds_alert_from_round_4_and_round_6_waits_for_an_acknowledgement() {
     // adds a new one, as a finding left open twice parks `finding_stuck`.
     for _ in 0..5 {
         let still_open = JobOutput::Verify {
+            reading: None,
             open: Vec::new(),
             new: vec!["The widget drops its fifth item.".to_string()],
             surveyor: Vec::new(),
@@ -1277,6 +1279,7 @@ fn a_settle_landing_before_a_round_limit_park_is_not_parked_over() {
     // twice.
     for _ in 0..5 {
         let still_open = JobOutput::Verify {
+            reading: None,
             open: Vec::new(),
             new: vec!["Still off by one.".to_string()],
             surveyor: Vec::new(),
@@ -1368,6 +1371,7 @@ fn a_settle_landing_before_a_stuck_park_leaves_the_settled_finding_out_of_seen()
         .script(JobKind::Review, JobState::Succeeded, review);
     for _ in 0..2 {
         let still_open = JobOutput::Verify {
+            reading: None,
             open: vec![FindingId(1), FindingId(2)],
             new: Vec::new(),
             surveyor: Vec::new(),
@@ -2434,6 +2438,8 @@ fn a_close_whose_save_fails_parks_for_the_closer_and_an_unpark_ends_the_request(
             findings: Vec::new(),
             not_a_gap: false,
             causes: Default::default(),
+            ci_job: None,
+            waive_proof: false,
         },
     );
     assert!(world.store.close_requested().unwrap().is_empty());
@@ -2492,6 +2498,8 @@ fn an_unpark_after_a_close_whose_save_failed_runs_the_ticket_not_the_close() {
             findings: Vec::new(),
             not_a_gap: false,
             causes: Default::default(),
+            ci_job: None,
+            waive_proof: false,
         },
     );
 
@@ -3013,6 +3021,7 @@ fn an_optional_check_red_after_its_rerun_leaves_the_owner_no_alert() {
         run: Some(RunAttempt { run: 7, attempt: 2 }),
         queued: false,
         platform: None,
+        conclusion: CheckState::Failed.conclusion(),
     });
     world.github.set_pr(PrNumber(1), snapshot).unwrap();
     world.append(
@@ -3092,6 +3101,7 @@ fn a_required_check_not_yet_rerun_leaves_the_owner_no_alert_though_an_optional_o
         run: None,
         queued: false,
         platform: None,
+        conclusion: CheckState::Failed.conclusion(),
     });
     world.github.set_pr(PrNumber(1), snapshot).unwrap();
     let Outcome::Park(report) = conductor_with(&world, &world.github, &["ci"])
@@ -3119,6 +3129,7 @@ fn a_required_check_not_yet_rerun_leaves_the_owner_no_alert_though_an_optional_o
         run: None,
         queued: false,
         platform: None,
+        conclusion: CheckState::Failed.conclusion(),
     });
     world.github.set_pr(PrNumber(1), snapshot).unwrap();
     conductor_with(&world, &world.github, &["ci"])
@@ -3838,6 +3849,8 @@ fn a_ruling_on_a_ci_failed_park_sends_a_fix_with_the_ci_log() {
             findings: Vec::new(),
             not_a_gap: false,
             causes: Default::default(),
+            ci_job: None,
+            waive_proof: false,
         },
     );
     world.run(ticket);
@@ -5024,6 +5037,7 @@ fn a_behaviour_finding_blocks_and_the_scoped_verify_may_add_one_from_the_fix_dif
     // The first verify closes the finding and adds one the fix introduced;
     // the second closes that.
     let first = JobOutput::Verify {
+        reading: None,
         open: Vec::new(),
         new: vec!["src/widget.rs:12: the fix leaks the handle".to_string()],
         surveyor: Vec::new(),
@@ -5069,6 +5083,7 @@ fn an_undecided_user_visible_finding_holds_the_merge_until_surveyor_settles_it()
         .script(JobKind::Review, JobState::Succeeded, review);
     // The fix proposed a doc line; it changes what a user sees.
     let held = JobOutput::Verify {
+        reading: None,
         open: vec![FindingId(1)],
         new: Vec::new(),
         surveyor: vec![FindingId(1)],
@@ -5127,6 +5142,7 @@ fn a_finding_held_for_surveyor_is_not_sent_to_the_next_fix() {
         .jobs
         .script(JobKind::Review, JobState::Succeeded, review);
     let held = JobOutput::Verify {
+        reading: None,
         open: vec![FindingId(1), FindingId(2)],
         new: Vec::new(),
         surveyor: vec![FindingId(1)],
@@ -5179,6 +5195,7 @@ fn a_verify_already_running_cannot_undo_a_settlement() {
     let job = world.store.new_job(run, ticket, JobKind::Verify).unwrap();
     world.store.set_job_commit(job.id, &sha("c2")).unwrap();
     let stale = JobOutput::Verify {
+        reading: None,
         open: vec![a],
         new: Vec::new(),
         surveyor: vec![a],
@@ -5576,6 +5593,7 @@ fn a_preexisting_behaviour_finding_closes_with_a_ticket_of_its_own() {
         .jobs
         .script(JobKind::Behaviour, JobState::Succeeded, review);
     let older = JobOutput::Verify {
+        reading: None,
         open: Vec::new(),
         new: Vec::new(),
         surveyor: Vec::new(),
@@ -5697,7 +5715,8 @@ fn a_small_ticket_builds_on_the_small_list_and_a_deep_one_on_the_deep_list() {
         picked[0].payload,
         serde_json::json!({
             "job": build.id.0, "model": "a-large", "provider": "p-a", "skipped": [],
-            "revision": 1
+            "revision": 1,
+            "list": [{ "model": "a-large", "provider": "p-a" }]
         })
     );
 }
@@ -6707,6 +6726,8 @@ fn unpark(world: &World, ticket: TicketId) {
             findings: Vec::new(),
             not_a_gap: false,
             causes: Default::default(),
+            ci_job: None,
+            waive_proof: false,
         },
     );
 }
@@ -7103,6 +7124,7 @@ fn a_refusal_retried_on_one_commit_is_retried_again_on_a_later_commit() {
     // The first verify adds a finding, so a second fix runs on the first
     // fix's commit.
     let first = JobOutput::Verify {
+        reading: None,
         open: Vec::new(),
         new: vec!["src/widget.rs:12: the fix leaks the handle".to_string()],
         surveyor: Vec::new(),
@@ -9559,6 +9581,8 @@ fn a_blocked_merge_repair_gets_a_new_job_after_the_unpark() {
                 findings: Vec::new(),
                 not_a_gap: false,
                 causes: Default::default(),
+                ci_job: None,
+                waive_proof: false,
             },
         );
         conflict_against(&world, 1);
@@ -10340,7 +10364,9 @@ mod workflow_edit {
                 "switchyard",
                 "pushed it",
                 None,
+                None,
                 false,
+                None,
                 || Ok(()),
             )
         };
@@ -10752,6 +10778,34 @@ fn a_repair_blocked_on_main_waits_through_a_pending_main_and_goes_on_only_when_i
 
     world.github.set_base(BaseCi::Green);
     assert_eq!(drive(&world, ticket), Outcome::Done);
+    assert!(
+        world
+            .record(ticket)
+            .contains(&"wait_ci.merged_main_before_rerun".to_string())
+    );
+}
+
+/// repos.md section 4: a check that is still running is not red, nor is one
+/// that failed outside `main_checks`. A wait on a red main ends once the
+/// counted failure is gone, though an unrelated check still runs.
+#[test]
+fn a_repair_blocked_on_main_goes_on_when_only_an_outside_check_failed_and_others_still_run() {
+    let world = World::new();
+    let ticket = repair_due_on_red_main(&world);
+    world
+        .jobs
+        .script(JobKind::Fix, JobState::Failed, blocked_on_main());
+    let mut conductor = world.conductor("lane-a");
+    conductor.config.main_checks = vec!["ci".to_string()];
+    let outcome = drive_with(&world, &conductor, ticket);
+    assert!(waits_main_red(&outcome, "ci"), "{outcome:?}");
+
+    // `nightly` failed on main's new head and another check still runs: GitHub
+    // reads it as pending, and no check of `main_checks` failed.
+    world.github.set_main_red("m-new", &["nightly"]);
+    world.github.set_base(BaseCi::Pending);
+    world.git.set_merge_main(MergeMain::Merged(sha("m1")));
+    drive_with(&world, &conductor, ticket);
     assert!(
         world
             .record(ticket)

@@ -177,6 +177,8 @@ fn activity_merges_todays_events_and_posts_newest_first() {
                 findings: Vec::new(),
                 not_a_gap: false,
                 causes: Default::default(),
+                ci_job: None,
+                waive_proof: false,
             },
         ],
     );

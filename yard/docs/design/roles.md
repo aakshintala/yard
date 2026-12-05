@@ -118,8 +118,7 @@ One table per moved role. A role with no `[roles.<name>]` table, or with `activa
 | `activations` | `true` | `yardd` starts activations for this role |
 | `charter` | required | Path of the charter file, relative to `yard.toml` |
 | `charter_max_bytes` | `12000` | Config load fails when the charter, with the 14 bytes of its heading and blank lines, is larger |
-| `model` | required | The models the role runs on: a `[models]` step, one table, a list, or a table of tiers (models.md section 1). The entry picked is passed to `delegate` as `<model>:<effort>`; the model picks the harness |
-| `effort` | required | Passed to `delegate` |
+| `model` | required | A step in the `[models]` form (models.md section 1): one table, a list, or a table of tiers. The entry picked from it gives the model and its effort, which go to `delegate`; the model picks the harness |
 | `lessons_always_max_bytes` | `8000` | Budget for the rendered `always` lessons, the brief's part 3. Adding an `always` lesson past it is refused |
 | `lessons_matched_max_bytes` | `8000` | Budget for the rendered matched lessons, part 5 |
 | `commitments_cap` | `30` | Open commitments at most |
@@ -171,7 +170,7 @@ Trigger forms. Each names something `yardd` already records.
 | `every:<n>h`, `every:<n>d` | Each `n` hours or days from add time (repeating commitments only); at least 1 hour |
 
 Rules:
-- A commitment fires once, unless it was added with `--repeat`. A repeating commitment is a standing wake the role sets for itself: it takes a trigger with `*` for the ticket (`ticket:*:new`, `ticket:*:parked:<reason>`), `post:<kind>` or `every:`, fires each time the trigger matches, and stays open until the role runs `drop`. `post:due` is refused as a repeating trigger, and no post `yardd` writes when a commitment fires is matched against commitments, so a fire cannot fire another. A fire leaves the commitment `open`, not `fired`, so the 24-hour missed rule below does not apply to it. Four limits hold a role's wake rate:
+- A commitment fires once, unless it was added with `--repeat`. A repeating commitment is a standing wake the role sets for itself: it takes a trigger with `*` for the ticket (`ticket:*:new`, `ticket:*:parked:<reason>`), `post:<kind>` or `every:`, fires each time the trigger matches, and stays open until the role runs `drop`. `yard commitment add --repeat` refuses any other trigger, and its error lists the allowed forms: a trigger that can match once would leave a commitment open for ever. `yard commitment done` on a repeating commitment is refused, and its error says to end it with `yard commitment drop` and a reason (D-171-1). `post:due` is refused as a repeating trigger, and no post `yardd` writes when a commitment fires is matched against commitments, so a fire cannot fire another. A fire leaves the commitment `open`, not `fired`, so the 24-hour missed rule below does not apply to it. Four limits hold a role's wake rate:
   - `yard commitment add --repeat` is refused for a role with no `max_tokens_per_day`. The owner sets that number; it caps what the role's wakes can spend.
   - `every:` is at least one hour, so a role cannot rebuild a polling loop (Evidence: 34% of the scheduling role's calls were polls).
   - A role holds at most 10 repeating commitments. The eleventh `add` is refused, naming them.
@@ -207,7 +206,7 @@ Commands:
 |---|---|
 | `yard commitment add --role <r> --when <trigger> --then <text> [--repeat]` | Adds an open commitment. Refused at `commitments_cap`. With `--repeat` it fires on every match and is stored with `repeat` 1, under the limits above |
 | `yard commitment list [--role <r>] [--state open\|fired\|all]` | Lists them, oldest first |
-| `yard commitment done <id> [--text <s>]` | Marks it done |
+| `yard commitment done <id> [--text <s>]` | Marks it done. Refused on a repeating commitment, whose end is `drop` |
 | `yard commitment drop <id> --why <s>` | Marks it dropped |
 
 `--role` is trusted text until identities enforcement is on, as `--by` is today. From then the role is the actor. Inside an activation the CLI sends `YARD_ACTIVATION`, and `yardd` takes the role from the activation.
@@ -460,7 +459,7 @@ An `unsettled`, `timeout` or `failed` activation is started once more, fresh, wi
 
 ### An activation delegates
 
-An activation starts with no file read, and a ruling can need the PR's diff, two copies of a document and a test run at the base. It hands that work to jobs of its own: readers and workers started with `delegate run`, or subagents of its own harness.
+An activation starts with no file read, and a ruling can need the PR's diff, two copies of a document and a test run at the base. It hands that work to jobs of its own: readers and workers started with `yard job run` (harness.md section 1), or subagents of its own harness.
 
 - A job an activation starts does not delegate further. Its brief says so, as a sub-orchestrator's lane brief does today. How deep delegation may go is the roles' to decide as a team: it is a line of `briefs/activation.md`, changed by a pull request, and `yardd` enforces no depth. Whatever the depth, every job in the tree carries the activation's id, counts against the role's day and is stopped when the activation ends.
 - It reads and computes, and the activation makes every write to the store itself. The job runs with the activation's `YARD_ACTIVATION` and with `YARD_DELEGATED=1`, and without `YARD_TOKEN`. With `YARD_DELEGATED` set, the `yard` CLI refuses every write before it looks for a token, so it does not fall back to the role user's token file (identities.md section 2); reads still work.
@@ -470,7 +469,7 @@ An activation starts with no file read, and a ruling can need the PR's diff, two
 - When the activation ends, `yardd` stops any of its jobs still running. Their time is inside `activation_max_minutes`.
 - Their tokens count against the role's `max_tokens_per_day`. `activations` gains `delegated_jobs` (a count) and `delegated_tokens`, filled at the end from the `delegate` job records that carry the activation's id. A harness subagent's tokens are already in the activation's own usage.
 
-Two things in `delegate` come first, in its own repo:
+Superseded by harness.md section 1: a helper job is a yard job with the activation as its parent, so neither change below is made. As first written, two things in `delegate` came first, in its own repo:
 
 - A job record keeps no environment and no parent today. `delegate` gains a tag: `DELEGATE_TAG` in the caller's environment is stored on the job record, copied to a resumed job, and `delegate list --tag <tag>` prints the ids that carry it. The activation's job runs with `DELEGATE_TAG=activation:<id>`; `yardd` lists by that tag to sum tokens and to cancel, one id at a time.
 - The environment reaches a job on every route but `fiber/*`, whose jobs run in a hub that does not get it. There `YARD_DELEGATED` would not arrive and the write refusal would not hold. `delegate` knows nothing of yard, so the switch is its own: with `DELEGATE_NO_FIBER=1` in the environment, `delegate run` and `delegate resume` refuse a `fiber/*` route with exit 2, naming the reason. `yardd` sets it beside `DELEGATE_TAG` on every activation, until Fiber carries an environment per turn.
@@ -670,7 +669,7 @@ Recorded per activation, from the job record: `tokens_in` (input not from the ca
 
 UNVERIFIED: that `delegate`'s job record carries cache read and write counts. If it does not, ticket R6 needs a `delegate` change first; until then those columns are NULL.
 
-A long session's usage, for the comparison of section 9, is kept in table `session_days` (`role`, `day`, `tokens_in`, `cache_read`, `cache_write`, `tokens_out`, `wall_ms`, `turns`, `recorded_by`, `recorded_at`), one row per role and day. It is measured from the session's transcript as in Evidence and recorded by admin or any role with `yard session record --role <r> --day <YYYY-MM-DD> --in <n> --cache-read <n> --cache-write <n> --out <n> --wall-ms <n> --turns <n>`. Recording a day again replaces its row. It needs no activation, so it lands with R2 and the baseline week can be recorded before activations exist.
+A long session's usage, for the comparison of section 9, is kept in table `session_days` (`role`, `day`, `tokens_in`, `cache_read`, `cache_write`, `tokens_out`, `wall_ms`, `turns`, `cost_usd`, `recorded_by`, `recorded_at`), one row per role and day. `cost_usd` is NULL unless `yard session record` is given `--cost <usd>`, the figure the harness reported for that day's session; a row without one shows no cost and is left out of the cost comparison. It is measured from the session's transcript as in Evidence and recorded by admin or any role with `yard session record --role <r> --day <YYYY-MM-DD> --in <n> --cache-read <n> --cache-write <n> --out <n> --wall-ms <n> --turns <n>`. Recording a day again replaces its row. It needs no activation, so it lands with R2 and the baseline week can be recorded before activations exist.
 
 `GET /api/roles/{name}/activations?days=<n>` (default 7):
 
@@ -680,18 +679,22 @@ A long session's usage, for the comparison of section 9, is kept in table `sessi
 | `days[].activations` | Count |
 | `days[].tokens_in`, `cache_read`, `cache_write`, `tokens_out` | Sums |
 | `days[].wall_ms` | Sum |
-| `days[].misses_by_role`, `days[].misses_by_others` | Misses (section 9) marked that day against the role's posts, by the role itself and by anyone else |
+| `days[].misses_by_role`, `days[].misses_by_others` | Misses (section 9) marked that day against the role's posts, by the role itself and by anyone else. Only misses that carry a `post_id` count; the question-pass misses are shown on the System tab already and are not counted here (D-171-1) |
 | `days[].session` | The `session_days` row for that day, same fields plus `turns`, or `null` |
 | `rows[]` | Each activation: `id`, `subject`, `ticket`, `end_reason`, `resumed` (bool), `started_at`, the five usage fields, `stable_hash` (first 8 hex) |
 
+Price-weighted usage is a cost column in `yard activation cost`, not a sum of weighted tokens: the `cost_usd` the jobs table records for the activation's own run and the jobs it started, and the same sum on the `session_days` row. No price table is added. The column sums one figure per session, not per run, since a resumed session's earlier runs would otherwise count again (section 10): the `cost_usd` of the session's latest run when a resumed run's figure is cumulative, and the sum of its runs' figures when it is per run. Beside the sum it shows how many of those runs recorded no cost, so a missing figure is not read as zero (D-170-1).
+
+A post is tied to its activation by the column `posts.activation`, stamped from the token's `activation_id`; contracts.md owns it. The count of unprompted notes (section 9) counts stamped notes only. A note from a live session has no activation and is not in the count. Rejected: matching a post to an activation by its start and end times, which guesses (D-170-1).
+
 ## 7. How an activation runs
 
-- A new job kind `activation`, through the job runner and worker of `worker.md`. `prepare` builds the `Order`: `prompt` is the brief, `model` and `effort` from `[roles.<name>]`. `launch`, `find`, `result` and `cancel` are unchanged.
+- A new job kind `activation`, through the job runner and worker of `worker.md`. `prepare` builds the `Order`: `prompt` is the brief, and it takes the model and effort of the entry picked from the role's `[models]` step. `launch`, `find`, `result` and `cancel` are unchanged.
 - It runs on the control host: the order goes to the worker of `[service] host`. It never runs on a lane host.
 - It runs under the role's identity. At start, `yardd` issues a token with identity `<role>` and `activation_id` set; it is valid only while that activation is `running`, as a lane token is valid only while its claim lives. The job gets it as `YARD_TOKEN`, with `YARD_ACTIVATION=<id>`. `tokens` gains the column `activation_id`.
 - It runs as the role's Unix user, in a runner unit for roles (`deploy/systemd/yard-role-runner.service`), beside the lane and review runners of the identities design. Until that unit exists, it runs where jobs run today.
 - Jobs outlive a `yardd` restart (worker.md section 5), so an activation that rebuilds and restarts `yardd` is found again by key and its end is recorded.
-- Which harness runs it is set by `model`, through `delegate`. Harness internals are out of scope.
+- Which harness runs it is set by `model`, through `[harness.<name>]` (harness.md section 1).
 - An activation holds no build slot. It counts against `max_parallel` and `max_tokens_per_day` only. A job it delegates (section 3) holds no lane slot; one that builds or runs tests takes a build slot on the control host like any other job.
 
 ## 8. What stays a long session
@@ -737,12 +740,12 @@ Measures:
 | Measure | Baseline | Source in the activation days | Keeps the model when |
 |---|---|---|---|
 | Cache-read tokens per day | 124M in 23 hours, about 129M a day | `yard activation cost` | Reported; not a pass mark, since a resumed session reads its context from the cache by design (section 10) |
-| Price-weighted tokens per day, and quota share | Step 1's day, from `session_days` | `yard activation cost`; quota reading | At most the baseline |
+| Price-weighted tokens per day, and quota share | Step 1's day, from `session_days` | The cost column of `yard activation cost` (section 6); quota reading | At most the baseline |
 | Model turns per day | 829 in 23 hours | Turns summed over the activation logs | At most half the baseline |
 | Context read per turn | ~150k tokens | Input plus cache-read tokens over turns, per activation | Reported; not a pass mark |
 | Compactions | 5 in 23 hours | Activation logs | Reported per session; not a pass mark. Each is checked by hand for a ruling made soon after it that the restored state should have prevented |
 | Tool calls a service could make with no model | 57% of 715 | The same classifier over the activation logs | Under 15% |
-| Unprompted status messages | 171 in 23 hours; ~40% only restated console state | `note` posts from activations with no `reply_to`, per day | Under 10 a day |
+| Unprompted status messages | 171 in 23 hours; ~40% only restated console state | `note` posts stamped with an activation (`posts.activation`, section 6) and with no `reply_to`, per day | Under 10 a day |
 | Questions answered wrongly for lack of context | Step 1's day | `misses` with kind `context` | At most the baseline |
 | Commitments missed | Step 1's day | `misses` with kind `commitment`, plus commitments `fired` more than 24 hours without `done` or `drop` | At most the baseline |
 | Review rounds after a ruling | Step 1's day | For each `answer` or `unpark` by the role on a parked ticket, the review rounds the ticket ran afterwards, leaving out the first, which the answer itself starts; the median | At most the baseline |
@@ -806,7 +809,7 @@ When the fixed part changed since the session last saw it (`sessions.fixed_hash`
 
 ### Boundaries
 
-State reaches a live session only at a boundary. Nothing is pushed while an activation runs.
+State reaches a live session at a boundary, with one exception: the posts of an activation's own subject are sent to it while it runs (harness.md section 2).
 
 | Boundary | What the session gets |
 |---|---|
@@ -902,7 +905,7 @@ Whatever is not in a session's context can be looked up, and the brief says wher
 
 Reason: text stored word for word and searched by the session at the time of the question keeps what a summary written beforehand loses. The store already is such a log. What a role lacked was a free way to query it.
 
-Rejected, for now: an archive that copies session logs into a database of its own, with secrets removed on the way in. The role that wrote a log has already seen what is in it, so removal protects nothing from that role, and a copy widens who can read a transcript. The tokens a role's session sees expire with the activation or within the hour. It comes back if the trial shows roles searching logs often and slowly.
+Superseded by harness.md section 3, which keeps a session log in the store and gives its commands; `yard session show` there replaces the row above. As first written: Rejected, for now: an archive that copies session logs into a database of its own, with secrets removed on the way in. The role that wrote a log has already seen what is in it, so removal protects nothing from that role, and a copy widens who can read a transcript. The tokens a role's session sees expire with the activation or within the hour. It comes back if the trial shows roles searching logs often and slowly.
 
 ### What the harness must do
 
@@ -911,7 +914,7 @@ Rejected, for now: an archive that copies session logs into a database of its ow
 | Compact at the role's window | `yardd` sets `CLAUDE_CODE_AUTO_COMPACT_WINDOW` to `compact_window_tokens` on the job |
 | Take an instruction for the summary | A `PreCompact` hook runs `yard activation compact-note` |
 | Add text after a compaction | A `SessionStart` hook with matcher `compact` runs `yard activation restore` |
-| Resume a session by id | `delegate resume` |
+| Resume a session by id | The harness layer's resume (harness.md section 1) |
 
 `yardd` writes the hook settings into the directory an activation runs in, a directory it owns for the role. It changes no setting of the role's account.
 
@@ -922,7 +925,7 @@ Tested on Claude Code 2.1.336, in sessions `delegate` started and resumed: an au
 What the test also showed:
 - A resume after the cache lifetime of one hour writes the session's whole context to the cache again: about 25,000 tokens for a session just compacted, and up to the window for one that is not.
 - The job record's usage leaves out the compaction's own call. `restore` records the context size before and after from the hook's input, and the cost table reports compactions beside usage.
-- A resumed job's reported cost looks cumulative over the session. Every sum in this design is of token usage, never of a reported cost.
+- A resumed job's reported cost looks cumulative over the session. Every sum in this design is of token usage, except the cost column of `yard activation cost`, which takes one reported cost per session, never one per run (section 6, D-170-1).
 - The harness deletes a session's log after a number of days set in the role's account, 30 unless raised at install. A session idle for longer cannot be resumed and starts fresh, as any failed resume does.
 
 ## Decided
@@ -1036,7 +1039,8 @@ Done when:
 - [ ] `tokens_in`, `cache_read`, `cache_write`, `tokens_out` and `wall_ms` are filled from the job record at end; NULL when the record lacks a field. If `delegate` does not record cache counts, the `delegate` change lands first.
 - [ ] `yard activation cost` exists and shows each day's `session_days` row beside the activations.
 - [ ] `GET /api/roles/{name}/activations` returns section 6's table, with a fixture and the role sheet showing it.
-- [ ] `yard activation cost` also counts, per day, `note` posts from the role's activations with no `reply_to`.
+- [ ] `yard activation cost` shows the cost column of section 6, one figure per session, with the count of runs that recorded no cost. The ticket runs one real job, resumed once, on each harness a role's `model` names, and writes into section 10 whether that harness's resumed `cost_usd` is cumulative or per run. Tests with the fake runner cover the handling of each shape observed.
+- [ ] `posts.activation` is stamped from the token's `activation_id`, and contracts.md lists it. `yard activation cost` counts, per day, the role's stamped `note` posts with no `reply_to`. Only `yard activation cost` shows this count here; the API field, the fixture and the role sheet for it wait for a console ticket (D-170-1).
 
 Depends on: R5, R2.
 
@@ -1072,10 +1076,10 @@ Depends on: R5, R2, R9, issue #66 (topics).
 ### R9. Repeating commitments
 
 Done when:
-- [ ] `yard commitment add --repeat` takes the triggers of section 2a, `every:<n>h|d` included, and is refused for a role with no `max_tokens_per_day`, for `every:` under one hour, and past 10 repeating commitments per role, each error naming the limit.
-- [ ] A repeating commitment fires on every match, writes a `due` post each time and stays `open` until `drop`; `post:due` is refused as its trigger and a `due` post matches no commitment; an activation started by a fire ends `settled` unless it timed out or failed; `every:` fires on the dispatcher's tick and survives a restart of `yardd` without a double fire.
+- [ ] `yard commitment add --repeat` takes only the repeating triggers of section 2a (`*` for the ticket, `post:<kind>` other than `post:due`, `every:<n>h|d`), refuses any other with an error listing the allowed forms, and is refused for a role with no `max_tokens_per_day`, for `every:` under one hour, and past 10 repeating commitments per role, each error naming the limit.
+- [ ] A repeating commitment fires on every match, writes a `due` post each time and stays `open` until `drop`; `yard commitment done` on it is refused, naming `drop`; `post:due` is refused as its trigger and a `due` post matches no commitment; an activation started by a fire ends `settled` unless it timed out or failed; `every:` fires on the dispatcher's tick and survives a restart of `yardd` without a double fire.
 - [ ] The role sheet and `GET /api/roles/{name}` list repeating commitments with fire count and tokens of the activations they started.
-- [ ] `yard miss` accepts the role's own token on its own posts; `GET /api/roles/{name}/activations` returns `misses_by_role` and `misses_by_others` per day, and the System tab and `yard activation cost` show both columns.
+- [ ] `yard miss` accepts the role's own token on its own posts; `GET /api/roles/{name}/activations` returns `misses_by_role` and `misses_by_others` per day, counting only misses with a `post_id`, and the System tab and `yard activation cost` show both columns.
 - [ ] `commitments` has `repeat` and `fires`; `GET /api/roles/{name}` returns `repeat`, `fires` and `tokens` for each commitment and the role sheet shows them.
 - [ ] Tests on the fake clock: an `every:1h` commitment fires three times in three hours and once after a restart that spans a tick; the eleventh `add --repeat` is refused; a role with no budget is refused.
 
