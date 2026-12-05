@@ -2663,6 +2663,8 @@ fn a_failed_check_reruns_its_failing_tests_on_the_base_tip_and_names_those_faili
     let setup = Setup::new("check-base");
     let lane = setup.repo();
     let tip = setup.advance_main();
+    // The branch holds main's head: only then is the base run made.
+    run_git(&lane, &["merge", "--quiet", "--no-edit", "origin/main"]);
     let mut config = setup.config();
     config.check = setup.script(
         "check.sh",
@@ -2708,6 +2710,48 @@ fn a_failed_check_reruns_its_failing_tests_on_the_base_tip_and_names_those_faili
     assert!(log.contains(&format!("base at {tip}")), "{log}");
     // Its worktree is gone, and so is its entry in the clone.
     assert!(!base.join("checkout").exists());
+    let clone = setup.root.join("clones/example/widgets");
+    let worktrees = run_git(&clone, &["worktree", "list"]);
+    assert!(!worktrees.contains("checkout"), "{worktrees}");
+}
+
+/// A branch behind main's head is stale (D-241-1): the conductor merges main
+/// in and checks again before any base verdict, so the failed check makes no
+/// base run and no checkout, and `check_tests` never runs.
+#[test]
+fn a_failed_check_on_a_branch_behind_main_makes_no_base_run() {
+    let setup = Setup::new("check-base-stale");
+    let lane = setup.repo();
+    setup.advance_main();
+    let mut config = setup.config();
+    config.check = setup.script(
+        "check.sh",
+        "echo \"ran in $(git rev-parse --abbrev-ref HEAD)\"\n\
+         echo 'test widgets::a ... FAILED'\n\
+         exit 101\n",
+    );
+    config.check_tests = Some(format!("{} -- --exact", config.check));
+    let runner = LiveJobRunner::new(config);
+    let key = "t-3-check-1-1";
+    let spec = JobSpec {
+        token: None,
+        worktree: lane,
+        ..setup.spec(JobKind::Check)
+    };
+    let job = runner.start(key, &spec).unwrap();
+    assert_eq!(
+        runner.wait_for(&job, MINUTE).unwrap(),
+        Some(JobState::Failed)
+    );
+    assert_eq!(
+        runner.result(&job).unwrap().output,
+        JobOutput::Check {
+            failed: vec!["widgets::a".to_string()],
+            failed_on_base: Vec::new(),
+            exit: "exit 101".to_string(),
+        }
+    );
+    assert!(!setup.root.join(format!("state/{key}-base")).exists());
     let clone = setup.root.join("clones/example/widgets");
     let worktrees = run_git(&clone, &["worktree", "list"]);
     assert!(!worktrees.contains("checkout"), "{worktrees}");
@@ -2827,6 +2871,7 @@ fn a_check_with_a_separator_in_an_earlier_command_reruns_its_failing_tests_on_th
     let setup = Setup::new("check-base-chained");
     let lane = setup.repo();
     let tip = setup.advance_main();
+    run_git(&lane, &["merge", "--quiet", "--no-edit", "origin/main"]);
     let mut config = setup.config();
     let script = setup.script(
         "check.sh",

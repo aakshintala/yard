@@ -1542,7 +1542,9 @@ impl Conductor<'_> {
                         return Ok(());
                     }
                 }
-                if self.worktree_moved(ticket.id, worktree, commit)? {
+                // A merge of main a pass made and died before recording is
+                // recorded as such, so it keeps its repair grant.
+                if self.unrecorded_head(ticket.id, worktree, commit)? {
                     return Ok(());
                 }
                 let commit = commit.clone();
@@ -2412,7 +2414,8 @@ impl Conductor<'_> {
     }
 
     /// Whether the worktree's head is a commit other than `head`, the one the
-    /// record gives, made while CI was failing or waiting. A merge of main
+    /// record gives, made while CI was failing or waiting, or before the
+    /// local check. A merge of main
     /// onto `head` is the merge a pass made and died before recording: it is
     /// recorded as
     /// [`Event::MainMergedBeforeRerun`]. Any other commit, a merge of another
@@ -2543,11 +2546,11 @@ impl Conductor<'_> {
         if self.merge_main_before_rerun(ticket.id, worktree)? {
             return Ok(());
         }
-        // A merge a fix job finished that fails the check sends the lane's
-        // last build or fix back once, whatever the failed tests do on the
+        // A merge of main (clean or repaired) that fails the check sends the
+        // lane's last build or fix back once, whatever the failed tests do on the
         // base: the merge's own grant (D-241-1). With that spent it is the
         // repair failing: no second repair and no host ticket.
-        if facts.repaired_merge.is_some() && facts.head_job.is_some() && !facts.repaired {
+        if facts.merge_grant && facts.head_job.is_some() && !facts.repaired {
             let tests = match &result.output {
                 JobOutput::Check { failed, .. } => failed.clone(),
                 _ => Vec::new(),
