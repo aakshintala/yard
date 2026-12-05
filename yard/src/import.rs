@@ -1047,6 +1047,22 @@ fn list(items: &[String]) -> String {
     }
 }
 
+/// The issue poll's making of tickets (move.md section 5): one ticket for
+/// each open issue of the repo that has none, made as the import makes it,
+/// so `low_labels` and `fixes_main_labels` are applied once, at creation
+/// (D-137-1). An issue that has a ticket is not read again for labels. Returns
+/// the tickets made, by issue.
+pub fn poll(
+    store: &Store,
+    config: &Config,
+    github: &dyn GitHub,
+    repo: &str,
+    by: &str,
+) -> Result<Vec<(IssueNumber, TicketId)>, ImportError> {
+    let plan = plan(store, config, github, repo, &BTreeMap::new(), by)?;
+    apply(store, &plan, None)
+}
+
 /// What a run did, or would do with `dry_run`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Report {
@@ -2069,6 +2085,87 @@ then = { park = "owner" }
         assert_eq!(old.priority, Priority::Normal);
         assert!(!old.fixes_main);
         assert_eq!(store.events(old.id).unwrap().len(), events_before);
+    }
+
+    #[test]
+    fn the_poll_makes_a_low_ticket_from_an_issue_that_arrives_after_the_import() {
+        use crate::types::Priority;
+        let (store, _) = store();
+        run(&store, &priority_github(), &[], false);
+        let github = priority_github();
+        github.add_issue(issue(
+            34,
+            "Arrived",
+            &["ready-for-agent", "future-candidate", "red-main"],
+            "Arrived.",
+        ));
+        let made = poll(&store, &config(), &github, REPO, "surveyor").unwrap();
+        assert_eq!(made.len(), 1);
+        assert_eq!(made[0].0, IssueNumber(34));
+        let new = ticket(&store, 34);
+        assert_eq!(new.priority, Priority::Low);
+        assert_eq!(
+            named(&store, new.id, "ticket.priority"),
+            vec![serde_json::json!({
+                "level": "low", "by": "import", "why": "label future-candidate"
+            })]
+        );
+        assert!(new.fixes_main);
+        assert_eq!(
+            named(&store, new.id, "ticket.fixes_main"),
+            vec![serde_json::json!({"by": "import", "set": true, "why": "label red-main"})]
+        );
+    }
+
+    #[test]
+    fn the_poll_reads_labels_once_a_later_label_or_role_change_stands() {
+        use crate::types::Priority;
+        let (store, _) = store();
+        run(&store, &priority_github(), &[], false);
+        let plain = ticket(&store, 32);
+        let github = FakeGitHub::new();
+        github.add_issue(issue(
+            30,
+            "Later",
+            &["ready-for-agent", "future-candidate", "after-0.1.0"],
+            "Later.",
+        ));
+        github.add_issue(issue(
+            31,
+            "Fix main",
+            &["ready-for-agent", "red-main", "bug"],
+            "Main is red.",
+        ));
+        // #32 gained both labels, and #30 lost its own, since the import.
+        github.add_issue(issue(
+            32,
+            "Plain",
+            &["ready-for-agent", "bug", "after-0.1.0", "red-main"],
+            "Plain.",
+        ));
+        let before = store.events(plain.id).unwrap().len();
+        assert!(
+            poll(&store, &config(), &github, REPO, "surveyor")
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(store.events(plain.id).unwrap().len(), before);
+        let plain = ticket(&store, 32);
+        assert_eq!(plain.priority, Priority::Normal);
+        assert!(!plain.fixes_main);
+        // A role set #30 to normal; a poll that reads it again does not undo it.
+        let later = ticket(&store, 30);
+        store
+            .set_priority(later.id, Priority::Normal, "surveyor", None)
+            .unwrap();
+        assert!(
+            poll(&store, &config(), &github, REPO, "surveyor")
+                .unwrap()
+                .is_empty()
+        );
+        let later = ticket(&store, 30);
+        assert_eq!(later.priority, Priority::Normal);
+        assert_eq!(later.priority_by.as_deref(), Some("surveyor"));
     }
 
     #[test]

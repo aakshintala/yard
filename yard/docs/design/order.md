@@ -168,7 +168,7 @@ Blocked by O1, O3 and move.md ticket V2.
 - [ ] A second run does not change a priority a role or the owner has set since.
 - [ ] Priority is not written to the issue.
 - [ ] A priority or mark set from a label is written by `ticket.priority` or `ticket.fixes_main` with `by` = `import` and `why` = `label <name>` (D-137-1).
-- [ ] The issue poll applies `low_labels` and `fixes_main_labels` the same way when it makes a ticket, reading them once; a test covers it. The poll is move.md ticket V5, not built when O4 landed, so the poll and its test land with V5 (move.md V5 lists both), calling `import::from_labels` and `Store::set_from_labels`. O4's test covers the shared path: an issue that arrives after the first import is made `low` at creation, and a label added to an existing ticket's issue changes nothing.
+- [ ] The issue poll applies `low_labels` and `fixes_main_labels` the same way when it makes a ticket, reading them once. `import::poll` makes a ticket for each open issue that has none, through the import's own planning and writing, so the mapping is applied at creation and never to a ticket that exists; move.md V5 adds to it its archive, topics and publishing. Tests: an issue that arrives after the import is made `low` and marked by `import` with `ticket.priority` and `ticket.fixes_main` events naming the label; a label added or removed on an existing ticket's issue, or a priority a role set since, is not touched by a later poll.
 
 ### O5. The console shows and sets priority
 
