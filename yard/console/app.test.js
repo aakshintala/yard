@@ -593,6 +593,7 @@ test("a thread draws each kind of post: headline and detail, events, a quote, ta
   const page = await at("#w/fiber-cutover/topic/30");
   const html = page.el("#thread").innerHTML;
   assert.match(html, /<p class="event" id="post-31">Surveyor put this in Fiber cutover and added flywheel\.<\/p>/);
+  assert.match(html, /<p class="event" id="post-33">Flywheel recorded your answer: &quot;Install it on the box\.\nThen restart[^<]*within the hour, stop it\.&quot;<\/p>/, "an event shows its whole text, not its cut headline");
   assert.match(html, /<p class="head">The box can take the queue/);
   assert.match(html, /<summary><span class="more">Show the detail<\/span>/);
   assert.match(html, /<div class="quote">Flywheel: The box can take the queue/);
@@ -959,7 +960,7 @@ test("System shows the cards, today's merges from nav, and held workers at the t
   const page = await liveAt("#system", []);
   const html = page.el("#thread").innerHTML;
   for (const h of ["Today", "Main branch", "Workers", "Subscriptions", "Store", "Answers recorded for you", "Controls"]) assert.match(html, new RegExp(`<h3>${h}</h3>`));
-  assert.match(html, /<p class="big">31<\/p><p>merged\. 1 is merging now, 2 are waiting their turn\.<\/p>/, "merged_today from nav, merging from system");
+  assert.match(html, /<p class="big">31<\/p><p>merged\. 1 is merging now, 2 are waiting on CI\.<\/p>/, "merged_today from nav, merging from system");
   assert.match(html, /<dt>Stuck over an hour<\/dt><dd class="bad">1<\/dd>/);
   assert.match(html, /<dt>On you<\/dt><dd>1<\/dd><dt>On a role<\/dt><dd>1<\/dd><dt>On a blocker<\/dt><dd>1<\/dd>/);
   assert.match(html, /2 tickets are waiting on someone and still holding a worker\./);
@@ -1010,7 +1011,7 @@ test("System reads merging, stuck and waiting when served, and counts waiting by
       { ticket: "t-10", title: "Keys", kind: "blocker", on: "t-3", since: 1796210000000 }];
   });
   const html = page.el("#thread").innerHTML;
-  assert.match(html, /merged\. 4 are merging now, 9 are waiting their turn\./);
+  assert.match(html, /merged\. 4 are merging now, 9 are waiting on CI\./);
   assert.match(html, /<dt>Stuck over an hour<\/dt><dd class="bad">1<\/dd>/);
   assert.match(html, /<dt>On you<\/dt><dd>1<\/dd><dt>On a role<\/dt><dd>1<\/dd><dt>On a blocker<\/dt><dd>2<\/dd>/);
   assert.match(html, /Lane cap<\/a>: on flywheel/);

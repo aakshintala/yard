@@ -13,22 +13,13 @@ fn ticket(world: &World, title: &str, blocked_by: &[TicketId]) -> TicketId {
     crate::store::testing::ticket(&world.store, title, blocked_by).id
 }
 
-/// Claimed, built, checked, pushed with a PR, CI green on `a` and both
-/// reviews approving `a`: the next step is the merge.
-fn reviewed(world: &World, id: TicketId) {
+/// Claimed, built, checked and pushed with a PR, CI not yet green: the next
+/// step is the CI wait, and no review has run.
+fn pushed(world: &World, id: TicketId) {
     world.store.claim(id, &holder("lane-host"), LEASE).unwrap();
     let worktree = Worktree {
         path: "wt".into(),
         branch: "lane".to_string(),
-    };
-    let review = |n, kind| Event::Reviewed {
-        node: None,
-        job: JobId(n),
-        review: ReviewId(n),
-        commit: sha("a"),
-        findings: Vec::new(),
-        kind,
-        causes: Vec::new(),
     };
     append(
         world,
@@ -54,6 +45,27 @@ fn reviewed(world: &World, id: TicketId) {
             },
             Event::Pushed { commit: sha("a") },
             Event::PrOpened { pr: PrNumber(7) },
+        ],
+    );
+}
+
+/// `pushed`, then CI green on `a` and both reviews approving `a`: the next
+/// step is the merge.
+fn reviewed(world: &World, id: TicketId) {
+    pushed(world, id);
+    let review = |n, kind| Event::Reviewed {
+        node: None,
+        job: JobId(n),
+        review: ReviewId(n),
+        commit: sha("a"),
+        findings: Vec::new(),
+        kind,
+        causes: Vec::new(),
+    };
+    append(
+        world,
+        id,
+        &[
             Event::CiPassed { commit: sha("a") },
             review(4, ReviewKind::Code),
             review(5, ReviewKind::Behaviour),
@@ -98,8 +110,7 @@ fn api_system_serves_merging_stuck_and_each_kind_of_waiting() {
     );
     // At the first CI wait, with no review yet: neither.
     let fresh = ticket(&world, "Fresh", &[]);
-    reviewed(&world, fresh);
-    append(&world, fresh, &[Event::Pushed { commit: sha("c") }]);
+    pushed(&world, fresh);
 
     // Waiting: a blocked ticket filed first, then a role's park, then the
     // owner's, then one parked for a role and also blocked.
