@@ -63,7 +63,7 @@ pub use commitments::{
 pub use conditions::{OpenCondition, condition_roles};
 pub use decisions::{Decision, DecisionKind, round_limit_acknowledgement};
 pub use events::EventRow;
-pub use experiment::{Miss, MissKind, SessionDay};
+pub use experiment::{Miss, MissKind, SessionDay, SpecGapMiss};
 pub use github_calls::GithubCall;
 pub use import::{GATE_BODY, ImportedText, ImportedTicket, TicketNote};
 pub use lessons::{

@@ -243,6 +243,16 @@ impl Git for RemoteGit {
         self.in_worktree(worktree, |worktree| GitCall::OnMain { worktree, paths })
     }
 
+    fn exists_on_base(&self, repo: &str, path: &str) -> Result<bool, PortError> {
+        // The base branch is the same on every host: yardd reads it in its
+        // own clone (`Lanes::exists_on_base`), never through a worker.
+        Err(failed(format!(
+            "{repo}: whether {path} is on the base branch is read in yardd's own clone, \
+             not through {}'s worker",
+            self.host
+        )))
+    }
+
     fn ahead_of_main(&self, worktree: &Worktree) -> Result<bool, PortError> {
         self.in_worktree(worktree, |worktree| GitCall::AheadOfMain { worktree })
     }

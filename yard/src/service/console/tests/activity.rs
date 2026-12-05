@@ -175,6 +175,8 @@ fn activity_merges_todays_events_and_posts_newest_first() {
                 by: "flywheel".to_string(),
                 ruling: None,
                 findings: Vec::new(),
+                not_a_gap: false,
+                causes: Default::default(),
             },
         ],
     );
