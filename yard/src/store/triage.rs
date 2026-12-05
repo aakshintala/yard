@@ -3,8 +3,7 @@
 //! to the triage role, and `yardd` records that origin, so only such a note
 //! gets the triage brief. A thread is placed once its root has a piece of
 //! work or a placement `event` is in it, so `--general` counts. One still
-//! unplaced and untagged, with no reply from the triage role, an hour after
-//! it opened is trouble on System.
+//! unplaced and untagged an hour after it opened is trouble on System.
 
 use rusqlite::{OptionalExtension, params};
 
@@ -106,7 +105,7 @@ impl Store {
     }
 
     /// Each open triage note's thread that is unplaced, in which no post tags
-    /// a role and the triage role has not replied, and that opened an hour or more ago, oldest first.
+    /// a role, and that opened an hour or more ago, oldest first.
     pub fn untriaged(&self) -> Result<Vec<Untriaged>, StoreError> {
         let before = self.now().0 - UNTRIAGED_AFTER_MS;
         let mut statement = self.conn.prepare(&format!(
@@ -115,11 +114,10 @@ impl Store {
                AND NOT EXISTS (SELECT 1 FROM posts c WHERE c.topic = r.id AND {CLOSES})
                AND NOT EXISTS (SELECT 1 FROM posts p, json_each(p.tags) j
                                WHERE (p.id = r.id OR p.topic = r.id) AND j.value <> ?2)
-               AND NOT EXISTS (SELECT 1 FROM posts p WHERE p.topic = r.id AND p.sender = ?3)
              ORDER BY r.id",
             placed = placement_sql()
         ))?;
-        let rows = statement.query_map(params![before, OWNER, self.routing.triage], |row| {
+        let rows = statement.query_map(params![before, OWNER], |row| {
             Ok(Untriaged {
                 topic: row.get(0)?,
                 since: Timestamp(row.get(1)?),
@@ -129,8 +127,8 @@ impl Store {
     }
 
     /// When the piece of work `work`, which is not current, became finished:
-    /// the later of its current period running out, 7 days after `last_at`,
-    /// and its last thread closing.
+    /// the latest of its current period running out, 7 days after `last_at`,
+    /// the closing of a thread in it, and a thread moved out of it.
     fn finished_at(&self, work: &Work) -> Result<Timestamp, StoreError> {
         let closed: Option<i64> = self.conn.query_row(
             &format!(
@@ -140,8 +138,20 @@ impl Store {
             [work.id],
             |row| row.get(0),
         )?;
+        // The move's `event` names the work it left, not its slug.
+        let left = format!("{MOVED_PREFIX}{} to ", work.name);
+        let moved: Option<i64> = self.conn.query_row(
+            "SELECT max(e.at) FROM posts e
+             WHERE e.kind = 'event' AND e.sender = 'yardd'
+               AND substr(e.body, 1, length(?1)) = ?1",
+            [left],
+            |row| row.get(0),
+        )?;
         Ok(Timestamp(
-            closed.unwrap_or_default().max(work.last_at.0 + CURRENT_MS),
+            closed
+                .unwrap_or_default()
+                .max(moved.unwrap_or_default())
+                .max(work.last_at.0 + CURRENT_MS),
         ))
     }
 
@@ -301,14 +311,12 @@ mod tests {
         store
             .new_post_tagged(&reply("surveyor", tagged), &["flywheel".to_string()], &[])
             .unwrap();
-        // A tag of the owner brings in no role, but the triage role's reply
-        // is its answer for the thread.
+        // A tag of the owner brings in no role.
         store
             .new_post_tagged(&reply("surveyor", owner_tagged), &[OWNER.to_string()], &[])
             .unwrap();
         store.close_topic(closed, OWNER, None).unwrap();
-        assert_eq!(untriaged(&store), [waiting]);
-        assert!(!untriaged(&store).contains(&owner_tagged));
+        assert_eq!(untriaged(&store), [owner_tagged, waiting]);
     }
 
     #[test]
@@ -403,13 +411,36 @@ mod tests {
     }
 
     #[test]
-    fn a_reply_from_the_triage_role_takes_a_duplicate_off_the_list() {
+    fn a_reply_from_the_triage_role_alone_leaves_a_thread_on_the_list() {
         let (store, clock) = store();
-        let duplicate = triaged(&store, "a duplicate");
-        let silent = triaged(&store, "nothing done");
+        let acknowledged = triaged(&store, "acknowledged");
+        let tagged = triaged(&store, "tagged");
         clock.advance(60 * MINUTE);
-        assert_eq!(untriaged(&store), [duplicate, silent]);
-        store.new_post(&reply("surveyor", duplicate)).unwrap();
-        assert_eq!(untriaged(&store), [silent]);
+        store.new_post(&reply("surveyor", acknowledged)).unwrap();
+        store
+            .new_post_tagged(&reply("surveyor", tagged), &["flywheel".to_string()], &[])
+            .unwrap();
+        assert_eq!(untriaged(&store), [acknowledged]);
+    }
+
+    #[test]
+    fn work_whose_last_thread_moved_out_is_finished_at_the_move() {
+        let (store, clock) = store();
+        work(&store, "long");
+        work(&store, "other");
+        let day = Duration::from_secs(24 * 60 * 60);
+        let thread = store
+            .new_post_placed(&note("a long thread"), &[], &[], Some("long"), None)
+            .unwrap();
+        clock.advance(60 * day);
+        store
+            .place_topic(thread.id, Some("other"), "owner")
+            .unwrap();
+        let root = triaged(&store, "the new one");
+        let facts = store.triage_facts(root).unwrap();
+        let finished: Vec<&str> = facts.finished.iter().map(|w| w.slug.as_str()).collect();
+        assert_eq!(finished, ["long"]);
+        clock.advance(31 * day);
+        assert!(store.triage_facts(root).unwrap().finished.is_empty());
     }
 }
