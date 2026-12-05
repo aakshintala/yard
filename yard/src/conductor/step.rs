@@ -144,6 +144,11 @@ pub enum ParkReason {
     /// `yard host forget` gave up the host the ticket was placed on: its
     /// worktree went with the host, not with the change.
     HostLost,
+    /// The push would change a file under `.github/workflows/`, which no
+    /// lane or conductor token may push: a role holding the `workflows`
+    /// grant pushes it with its own token (`docs/design/identities.md`,
+    /// section 5).
+    WorkflowEdit,
     /// An open finding's cause is `spec_gap`: the ticket or a design
     /// document does not settle what is right, so no fix runs until the
     /// filer rules with `yard unpark --ruling`.

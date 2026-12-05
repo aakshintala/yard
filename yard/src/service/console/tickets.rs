@@ -389,6 +389,7 @@ pub(super) fn park_reason(reason: ParkReason) -> &'static str {
         ParkReason::Environment => "the machine or a tool failed",
         ParkReason::Denied => "a guard refused a command",
         ParkReason::HostLost => "its host was forgotten",
+        ParkReason::WorkflowEdit => "the change edits a workflow file",
         ParkReason::SpecGap => "waiting on a ruling the ticket does not settle",
         ParkReason::CauseNotFound => "the diagnosis found no cause",
     }
@@ -400,6 +401,7 @@ fn edge(reason: ParkReason) -> bool {
         reason,
         ParkReason::Questions
             | ParkReason::Surveyor
+            | ParkReason::WorkflowEdit
             | ParkReason::SpecGap
             | ParkReason::CauseNotFound
     )

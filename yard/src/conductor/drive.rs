@@ -1487,8 +1487,20 @@ impl Conductor<'_> {
             }
             Step::Push => {
                 let worktree = need(&facts.worktree, "a worktree")?;
-                if self.worktree_moved(ticket.id, worktree, need(&facts.head, "a commit")?)? {
+                let head = need(&facts.head, "a commit")?;
+                if self.worktree_moved(ticket.id, worktree, head)? {
                     return Ok(());
+                }
+                // No lane or conductor token may push a workflow edit: the
+                // push is held for a role with the `workflows` grant, and a
+                // `permissions:` change asks the owner too.
+                let edits = super::workflow_edits(&self.git.workflow_files(worktree)?);
+                if !edits.paths.is_empty() {
+                    let branch = pr_branch(ticket, worktree);
+                    let question =
+                        self.store
+                            .hold_push(self.held(ticket.id), head, &branch, &edits)?;
+                    return Err(Halt::Park(workflow_edit(step, head, &edits, question)));
                 }
                 // An open PR's body is written again at every push: the
                 // latest fix's blocks and the role decisions recorded since
@@ -1499,7 +1511,24 @@ impl Conductor<'_> {
                 self.set_pr_body(ticket, facts)?;
                 // The branch was on the remote when the worktree was made. The
                 // push itself refuses to make it again if it was deleted since.
-                let commit = match (self.git.push(worktree), &ticket.branch) {
+                let pushed = self.git.push(worktree);
+                // A branch that put a workflow back to the base branch's
+                // content passes the blob compare and may still be refused
+                // for want of `workflows`: it parks all the same, with no
+                // question, since the content is the base branch's.
+                if let Err(PortError::Failed { message, .. }) = &pushed
+                    && let Some(paths) = super::refused_for_workflows(message)
+                {
+                    let edits = super::WorkflowEdits {
+                        paths,
+                        permissions: Vec::new(),
+                    };
+                    let branch = pr_branch(ticket, worktree);
+                    self.store
+                        .hold_push(self.held(ticket.id), head, &branch, &edits)?;
+                    return Err(Halt::Park(workflow_edit(step, head, &edits, None)));
+                }
+                let commit = match (pushed, &ticket.branch) {
                     (Err(PortError::BranchMissing { .. }), Some(branch)) => {
                         return Err(branch_missing(step, branch));
                     }
@@ -4145,6 +4174,38 @@ fn undone_section(ticket: &Ticket, resolution: &Resolution) -> String {
 }
 
 /// The remote branch the ticket's PR is from: its `branch`, else the lane's.
+/// The park of a push held because it edits a workflow: what the taker
+/// pushes and how it releases it.
+fn workflow_edit(
+    step: Step,
+    head: &CommitSha,
+    edits: &super::WorkflowEdits,
+    question: Option<i64>,
+) -> ParkReport {
+    let paths = match edits.paths.is_empty() {
+        true => "a workflow".to_string(),
+        false => edits.paths.join(", "),
+    };
+    let mut seen = format!(
+        "The push of {} edits {paths}. Push {} to the branch with `yard gh-token --workflows`, \
+         then `yard unpark`; yardd checks the remote branch is at it.",
+        head.0, head.0
+    );
+    if let Some(question) = question {
+        seen.push_str(&format!(
+            "\nIt changes the `permissions:` of {}: push only after the owner approves \
+             question {question}; the unpark waits for that answer.",
+            edits.permissions.join(", ")
+        ));
+    }
+    ParkReport {
+        step,
+        reason: ParkReason::WorkflowEdit,
+        seen,
+        logs: Vec::new(),
+    }
+}
+
 fn pr_branch(ticket: &Ticket, lane: &Worktree) -> String {
     ticket.branch.clone().unwrap_or_else(|| lane.branch.clone())
 }
