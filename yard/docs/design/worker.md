@@ -249,7 +249,7 @@ The rule: pin the tools a job runs, and never pin what a role or `yardd` uses to
 
 Config: `yard.toml` gains `[tools] repo` (`owner/name`, a configured repo), `notify` (roles, default all) and `forbid` (strings, default none); `worker.toml` gains `tools`, a directory the worker's user owns and the lane's user can read and not write.
 
-A version is a commit of the tools' repo with the `delegate` program of that moment: its name is `<12-hex sha>-<8 hex of the program's hash>`.
+A version is a commit of the tools' repo with the `delegate` program of that moment: its name is `<12-hex sha>-<8 hex of the program's hash>`. Once no harness runs through `delegate` (harness.md, H10) a version is the commit alone, named by its sha.
 
 | Step | What happens |
 |---|---|

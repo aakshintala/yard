@@ -9,7 +9,7 @@ use super::measure::Full;
 use super::step::ParkReport;
 use crate::ports::git::Worktree;
 use crate::ports::github::RunAttempt;
-use crate::ports::job_runner::{Description, JobKind};
+use crate::ports::job_runner::{Description, Diagnosis, JobKind};
 use crate::store::{Cause, Causes, EventRow, ReviewKind};
 use crate::types::{CommitSha, FindingId, IssueNumber, JobId, PrNumber, ReviewId, TicketId, Tier};
 
@@ -39,8 +39,21 @@ pub enum Event {
     /// Surveyor settled the question pass's questions.
     #[serde(rename = "questions.answered")]
     QuestionsAnswered { by: String },
+    /// The diagnosis ran; `report` is where its text is. `verdict` and its
+    /// fields are absent on a record from before verdicts, which reads as
+    /// a confirmed cause (`docs/design/review-rounds.md`, section 2a).
     #[serde(rename = "diagnose.done")]
-    Diagnosed { job: JobId, report: String },
+    Diagnosed {
+        job: JobId,
+        report: String,
+        #[serde(flatten)]
+        verdict: Option<Diagnosis>,
+    },
+    /// A role ran the diagnosis once more on the `diagnose` step's `deep`
+    /// list, after a cause not found (`yard diagnose again`). Once per
+    /// ticket.
+    #[serde(rename = "diagnose.again")]
+    DiagnoseAgain { by: String },
     #[serde(rename = "build.done")]
     Built { job: JobId, commit: CommitSha },
     /// The local check passed on `commit`, the worktree's head when the
@@ -260,6 +273,11 @@ pub enum Event {
         /// when it set none.
         #[serde(default, skip_serializing_if = "Causes::is_empty")]
         causes: Causes,
+        /// The host reading the verify's runner took when the verify gave a
+        /// finding the cause `environment`; the `environment` park shows it.
+        /// Absent otherwise.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reading: Option<String>,
     },
     /// A role settled open findings, held for surveyor or not; they are
     /// closed.
@@ -344,6 +362,11 @@ pub enum Event {
         skipped: Vec<Skipped>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         revision: Option<i64>,
+        /// Every entry of the list the pick walked, effort left out: what
+        /// `yard diagnose again` compares the `deep` list with. Absent from
+        /// a record from before it was kept.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        list: Vec<Listed>,
     },
     /// `yard job stop` stopped the job `job`, which had not ended: when it
     /// ends, failed or not, the conductor parks with `stopped` and no retry
@@ -408,6 +431,14 @@ pub enum Event {
     #[doc(hidden)]
     #[serde(other)]
     Unknown,
+}
+
+/// An entry of the list a pick walked: its model, effort left out, and the
+/// provider it draws on.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Listed {
+    pub model: String,
+    pub provider: String,
 }
 
 /// An entry a pick passed over, and why.

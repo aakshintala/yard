@@ -850,6 +850,7 @@ fn settle_closes_findings_held_for_surveyor_with_a_ruling() {
         };
         jobs.script(JobKind::Review, JobState::Succeeded, review);
         let verify = JobOutput::Verify {
+            reading: None,
             open: vec![yard::types::FindingId(1)],
             new: Vec::new(),
             surveyor: vec![yard::types::FindingId(1)],
@@ -2411,6 +2412,65 @@ fn a_request_naming_a_path_is_refused_and_the_file_is_not_read() {
     assert!(world.store.list_tickets().unwrap().is_empty());
 }
 
+#[test]
+fn an_unpark_naming_a_body_path_is_refused_and_the_file_is_not_read() {
+    let world = World::new("unpark-body-path");
+    let secret = world.dir.join("secret.pem");
+    std::fs::write(&secret, "not for the socket").unwrap();
+    let raw = json!({
+        "command": {"unpark": {
+            "ticket": "t-1",
+            "by": null,
+            "ruling": "Host repaired.",
+            "ruling_file": null,
+            "doc": null,
+            "body": secret,
+            "not_a_gap": false,
+            "overrides": false,
+            "decision": null,
+            "ran": false,
+            "ran_as": null,
+        }},
+        "stdin": "",
+    });
+    let request: Request = serde_json::from_value(raw).unwrap();
+    match world.server().answer(&request) {
+        Response::Error(error) => assert!(error.contains("body names a path"), "{error}"),
+        Response::Ok(output) => panic!("answered: {}", output.value),
+    }
+}
+
+/// A socket request skips clap, so the server refuses what clap would: an
+/// `--override` that carries a body, ruling or doc, and a body with no
+/// ruling, before the override releases the park or the body is read.
+#[test]
+fn an_override_unpark_naming_a_body_is_refused_before_it_runs() {
+    let world = World::new("override-body");
+    for (ruling, ran) in [(json!(null), true), (json!("Host repaired."), false)] {
+        let raw = json!({
+            "command": {"unpark": {
+                "ticket": "t-1",
+                "by": "surveyor",
+                "ruling": ruling,
+                "ruling_file": null,
+                "doc": null,
+                "body": "-",
+                "not_a_gap": false,
+                "overrides": true,
+                "decision": "D-1-1",
+                "ran": ran,
+                "ran_as": null,
+            }},
+            "stdin": "new body",
+        });
+        let request: Request = serde_json::from_value(raw).unwrap();
+        match world.server().answer(&request) {
+            Response::Error(error) => assert!(error.contains("--override takes no"), "{error}"),
+            Response::Ok(output) => panic!("answered: {}", output.value),
+        }
+    }
+}
+
 /// `yard run` through yardd, as the server answers it.
 fn run_through(world: &World, ticket: &str) -> Result<Output, String> {
     let cli = Cli::try_parse_from(["yard", "--config", "c", "run", ticket]).unwrap();
@@ -3942,6 +4002,7 @@ fn under_on_settle_is_any_roles_and_carries_its_name() {
         };
         jobs.script(JobKind::Review, JobState::Succeeded, review);
         let verify = JobOutput::Verify {
+            reading: None,
             open: vec![yard::types::FindingId(1)],
             new: Vec::new(),
             surveyor: vec![yard::types::FindingId(1)],
@@ -4014,6 +4075,7 @@ fn a_role_named_only_in_the_config_holds_every_role_command() {
         };
         jobs.script(JobKind::Review, JobState::Succeeded, review);
         let verify = JobOutput::Verify {
+            reading: None,
             open: vec![yard::types::FindingId(1)],
             new: Vec::new(),
             surveyor: vec![yard::types::FindingId(1)],

@@ -7,12 +7,12 @@ use std::time::Duration;
 
 use super::claims;
 use super::describe;
-use super::event::{Event, Skipped};
+use super::event::{Event, Listed, Skipped};
 use super::evidence;
 use super::measure::measure;
 use super::position::{
     CheckFailed, Facts, LOST_CHECKS, MergeRepair, MergeResolved, Position, REVIEWS, Repaired,
-    Shape, failed_checks, next_step, place, spec_gap_seen, stuck_seen,
+    Shape, environment_seen, failed_checks, next_step, place, spec_gap_seen, stuck_seen,
 };
 use super::step::{Outcome, ParkReason, ParkReport, Step, Wait};
 use crate::config::{Docs, EnvironmentHint, MergeMeasure, touches_deep};
@@ -25,8 +25,8 @@ use crate::ports::github::{
 };
 use crate::ports::job_runner::live::unusable as no_entry;
 use crate::ports::job_runner::{
-    Blocked, BlockedKind, CheckEnd, CheckFailure, Description, JobHandle, JobKind, JobOutput,
-    JobResult, JobRunner, JobSpec, JobState, MergeConflict, Usage,
+    Blocked, BlockedKind, CheckEnd, CheckFailure, Description, Diagnosis, JobHandle, JobKind,
+    JobOutput, JobResult, JobRunner, JobSpec, JobState, MergeConflict, Usage,
 };
 use crate::store::{
     Causes, DecisionKind, EventRow, Finding, Held, Job, NewPost, NewTicket, PostKind, ReviewKind,
@@ -403,6 +403,16 @@ impl Conductor<'_> {
                 Position::Park(report) if report.reason == ParkReason::SpecGap => {
                     Outcome::Park(ParkReport {
                         seen: self.spec_gap_seen(ticket, &facts)?,
+                        ..report
+                    })
+                }
+                // The position parks `environment` only on a verify's
+                // findings; a blocked job's park comes from its step.
+                Position::Park(report) if report.reason == ParkReason::Environment => {
+                    let (seen, log) = self.environment_seen(ticket, &facts)?;
+                    Outcome::Park(ParkReport {
+                        seen,
+                        logs: log.into_iter().collect(),
                         ..report
                     })
                 }
@@ -814,6 +824,58 @@ impl Conductor<'_> {
         }))
     }
 
+    /// The `seen` of an `environment` park a verify's findings raise, and
+    /// the verify's log: each finding's line, then what yard knows of the
+    /// verify, as a blocked job's park gives it (parks.md, section 2), so
+    /// the taker need not search the store for the machine or the log.
+    fn environment_seen(
+        &self,
+        ticket: &Ticket,
+        facts: &Facts,
+    ) -> Result<(String, Option<String>), ConductorError> {
+        let role = self.store.park_taker("environment", ticket.id)?;
+        let findings = self
+            .store
+            .findings_named(ticket.id, &facts.environment_findings())?;
+        let mut seen = environment_seen(facts, Some(&role), |id| {
+            findings
+                .iter()
+                .find(|finding| finding.id == id)
+                .map(|finding| finding.body.lines().next().unwrap_or("").to_string())
+        });
+        let row = match facts.verify_job {
+            Some(job) => self
+                .store
+                .jobs(ticket.id)?
+                .into_iter()
+                .find(|row| row.id == job),
+            None => None,
+        };
+        let log = row.as_ref().and_then(|row| row.log.clone());
+        let about = Evidence {
+            host: &self.config.host,
+            job: facts.verify_job,
+            model: job_model(row.as_ref()),
+            head: facts
+                .head
+                .as_ref()
+                .map_or_else(|| "unknown".to_string(), |head| head.0.clone()),
+        };
+        let worktree = facts
+            .worktree
+            .as_ref()
+            .map_or_else(|| "unknown".to_string(), |w| w.path.display().to_string());
+        let reading = facts
+            .verify_reading
+            .as_deref()
+            .unwrap_or("not read: the host that ran the verify gave none");
+        seen.push_str(&format!(
+            "\nthe verify job says the host or a tool failed, not the change\n{}\nhost reading: {reading}",
+            about.lines(&worktree, log.as_deref().unwrap_or("not recorded"))
+        ));
+        Ok((seen, log))
+    }
+
     /// Until activations exist (roles.md R5), a `spec_gap` park reaches the
     /// role asked to rule as an alert from `yardd`: the ticket and `seen`.
     fn spec_gap_alert(&self, ticket: &Ticket, report: &ParkReport) -> Result<(), StoreError> {
@@ -851,13 +913,18 @@ impl Conductor<'_> {
         pr: Option<&PrRead>,
     ) -> Result<bool, ConductorError> {
         let (name, payload) = self.parked_row(report)?;
+        // An `environment` park comes from the findings only when it is
+        // not a blocked job's: a fix waits on no job while such a finding is
+        // open, and a blocked verify parks at `verify`.
         let from_findings = matches!(
             report.reason,
             ParkReason::RoundLimit
                 | ParkReason::Surveyor
                 | ParkReason::FindingStuck
                 | ParkReason::SpecGap
-        );
+        ) || (report.reason == ParkReason::Environment
+            && report.step == Step::Fix
+            && !facts.environment_findings().is_empty());
         let alert = self.red_check_alert(ticket, report, facts, pr);
         let mut written = true;
         let mut failure = None;
@@ -889,6 +956,9 @@ impl Conductor<'_> {
                                 now.seen == stuck_seen(Shape::from(ticket), facts, |_| None)
                             }
                             ParkReason::SpecGap => now.seen == spec_gap_seen(facts, None, |_| None),
+                            ParkReason::Environment => {
+                                now.seen == environment_seen(facts, None, |_| None)
+                            }
                             _ => true,
                         }
                 );
@@ -1240,7 +1310,12 @@ impl Conductor<'_> {
                 findings,
                 authors: authors.clone(),
                 builder: None,
-                tier: self.tier(ticket.id, step)?,
+                // A diagnosis a role ran again walks the `deep` list
+                // (review-rounds.md, section 2b; D-155-1).
+                tier: match (kind, facts.diagnosed_again) {
+                    (JobKind::Diagnose, true) => Tier::Deep,
+                    _ => self.tier(ticket.id, step)?,
+                },
                 repair: None,
                 conflict: None,
                 merge_review: None,
@@ -1348,9 +1423,13 @@ impl Conductor<'_> {
             Step::Diagnose => {
                 let worktree = need(&facts.worktree, "a worktree")?;
                 let (job, result) = job(JobKind::Diagnose, worktree, brief, Vec::new())?;
+                let JobOutput::Diagnosis(verdict) = result.output else {
+                    return Err(unusable(step, JobKind::Diagnose, result));
+                };
                 Event::Diagnosed {
                     job,
                     report: result.log,
+                    verdict: Some(verdict),
                 }
             }
             Step::Build => {
@@ -1946,6 +2025,7 @@ impl Conductor<'_> {
                     preexisting,
                     causes,
                     elsewhere,
+                    reading,
                 } = result.output
                 else {
                     return Err(unusable(step, JobKind::Verify, result));
@@ -1970,6 +2050,7 @@ impl Conductor<'_> {
                     let (open, surveyor) = (open.to_vec(), surveyor.to_vec());
                     let commit = commit.clone();
                     Event::Verified {
+                        reading: reading.clone(),
                         job,
                         commit,
                         open,
@@ -3302,6 +3383,7 @@ impl Conductor<'_> {
             Some(crate::ports::job_runner::Pick {
                 chosen: None,
                 skipped,
+                ..
             }) => {
                 let why = no_entry(spec.kind, spec.tier, &skipped);
                 let log = format!("not started: {why}");
@@ -3312,9 +3394,10 @@ impl Conductor<'_> {
             Some(crate::ports::job_runner::Pick {
                 chosen: Some(model),
                 skipped,
+                list,
             }) => {
                 self.store.set_job_model(job.id, &model, spec.tier)?;
-                Some((model, skipped))
+                Some((model, skipped, list))
             }
             None => None,
         };
@@ -3326,7 +3409,7 @@ impl Conductor<'_> {
                     return Ok((None, None));
                 }
                 let event = match model {
-                    Some((model, skipped)) => Event::JobModelPicked {
+                    Some((model, skipped, list)) => Event::JobModelPicked {
                         job: job.id,
                         model: model.model,
                         provider: model.provider,
@@ -3335,6 +3418,10 @@ impl Conductor<'_> {
                             .map(|(model, why)| Skipped { model, why })
                             .collect(),
                         revision: Some(started.revision),
+                        list: list
+                            .into_iter()
+                            .map(|(model, provider)| Listed { model, provider })
+                            .collect(),
                     },
                     None => Event::JobStarted {
                         job: job.id,
@@ -3530,24 +3617,14 @@ impl Conductor<'_> {
                 .jobs(spec.ticket)?
                 .into_iter()
                 .find(|row| row.id == job);
-            let model = row.map_or_else(
-                || "not recorded".to_string(),
-                |row| match row.model {
-                    Some(model) => format!(
-                        "{model} (family {}, provider {})",
-                        row.family.as_deref().unwrap_or("unknown"),
-                        row.provider.as_deref().unwrap_or("unknown")
-                    ),
-                    None => "none (no model ran)".to_string(),
-                },
-            );
+            let model = job_model(row.as_ref());
             let head = Facts::fold(&self.events(spec.ticket)?)
                 .worktree
                 .and_then(|worktree| self.git.current_head(&worktree).ok())
                 .map_or_else(|| "unknown".to_string(), |head| head.0);
             let about = Evidence {
                 host: &self.config.host,
-                job,
+                job: Some(job),
                 model,
                 head,
             };
@@ -3782,11 +3859,7 @@ fn blocked_seen(
             )
         }
     };
-    let worktree = spec.worktree.display();
-    seen.push_str(&format!(
-        "host: {}\njob: {}\nmodel: {}\nhead: {}\nworktree: {worktree}\nlog: {log}",
-        about.host, about.job.0, about.model, about.head
-    ));
+    seen.push_str(&about.lines(&spec.worktree.display().to_string(), log));
     if blocked.kind == BlockedKind::Environment {
         // Taken by the host that ran the job: yardd's own is another machine
         // when a worker ran it.
@@ -3799,14 +3872,44 @@ fn blocked_seen(
     seen
 }
 
-/// What yard knows of a job that parks blocked, beside what the job said.
+/// What yard knows of a job that parks blocked, or of a verify whose
+/// findings park `environment`, beside what the job said.
 struct Evidence<'a> {
     host: &'a str,
-    job: JobId,
+    /// `None` when the record names no job.
+    job: Option<JobId>,
     /// The model the job's row records, with its family and provider.
     model: String,
     /// The worktree's head when the job ended.
     head: String,
+}
+
+impl Evidence<'_> {
+    /// The host, job, model, head, worktree and log, one per line.
+    fn lines(&self, worktree: &str, log: &str) -> String {
+        let job = self
+            .job
+            .map_or_else(|| "not recorded".to_string(), |job| job.0.to_string());
+        format!(
+            "host: {}\njob: {job}\nmodel: {}\nhead: {}\nworktree: {worktree}\nlog: {log}",
+            self.host, self.model, self.head
+        )
+    }
+}
+
+/// The model a job's row records, with its family and provider.
+fn job_model(row: Option<&crate::store::Job>) -> String {
+    row.map_or_else(
+        || "not recorded".to_string(),
+        |row| match &row.model {
+            Some(model) => format!(
+                "{model} (family {}, provider {})",
+                row.family.as_deref().unwrap_or("unknown"),
+                row.provider.as_deref().unwrap_or("unknown")
+            ),
+            None => "none (no model ran)".to_string(),
+        },
+    )
 }
 
 /// The last `bytes` bytes of `text` at most, starting on a char boundary.
@@ -3904,8 +4007,6 @@ fn first_line(text: &str) -> &str {
         .unwrap_or_default()
 }
 
-/// A build's brief: the ticket's, and the diagnosis report's text, read
-/// here, so a build on another host does not need this host's files.
 /// The note a ticket's filer gets when the question pass finds its body
 /// missing a part it opens with (`docs/design/descriptions.md`, section 3):
 /// which part, and that the build goes on. `None` when nothing is missing.
@@ -3927,11 +4028,41 @@ fn missing_parts_note(ticket: &Ticket, description: Description) -> Option<Strin
     ))
 }
 
+/// A build's brief: the ticket's, then the confirmed cause's file, line and
+/// reproduction, which the build must make pass, then the diagnosis report's
+/// text, read here, so a build on another host does not need this host's
+/// files (review-rounds.md, section 2a).
 fn with_diagnosis(brief: String, facts: &Facts) -> String {
-    match &facts.diagnosis {
-        Some(path) => format!("{brief}\n\n## Diagnosis report\n\n{}", read_report(path)),
-        None => brief,
-    }
+    let Some(path) = &facts.diagnosis else {
+        return brief;
+    };
+    let cause = match &facts.verdict {
+        Some(Diagnosis::Confirmed {
+            file,
+            line,
+            test,
+            command,
+            ..
+        }) => {
+            let mut lines = vec![format!("Cause: `{file}:{line}`")];
+            if let Some(test) = test {
+                lines.push(format!("Reproduction, a test: `{test}`"));
+            }
+            if let Some(command) = command {
+                lines.push(format!("Reproduction, a command: `{command}`"));
+            }
+            lines.push(
+                "The reproduction above must pass when you are done; keep it as a test."
+                    .to_string(),
+            );
+            format!("\n\n## Diagnosis\n\n{}", lines.join("\n"))
+        }
+        _ => String::new(),
+    };
+    format!(
+        "{brief}{cause}\n\n## Diagnosis report\n\n{}",
+        read_report(path)
+    )
 }
 
 /// The open findings for a verify, each with the last fix's claim beside it,

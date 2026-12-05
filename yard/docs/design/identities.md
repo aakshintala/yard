@@ -157,13 +157,15 @@ Settled by D-55-1:
 
 | User | Runs | Owns |
 |---|---|---|
-| `yard` | `yardd` | The store and its directory (0700), backups, the socket (0660, group `yard-clients`) |
+| `yard` | `yardd` | The store and its directory (0700), backups, the socket (0660, group `yard-clients`), its copy of each worker token (`hosts.<name>.worker_token`, 0600) |
 | `yard-role-<name>`, one per role | That role | Its token file (0600) |
-| `yard-worker` | The box's worker and its conductors | The worker token file (0600) |
+| `yard-worker` | The box's worker and its conductors | The worker token file (0400) |
 | `yard-lane` | The runner: every job, check and git command in a worktree | Worktrees, per-lane temp, the lanes disk paths (0700) |
 | `yard-review` | The review worker (ticket 6) | Its worker token file (0600) |
 | `yard-review-run` | The review runner: every review and verify job | Review checkouts (0700) |
 | root | systemd | The App key files (section 5) |
+
+`deploy/INSTALL.md` owns the table of paths, owners and modes, since it creates them; this table says who runs what, and where the two differ INSTALL.md holds (D-62-1).
 
 - `yard-clients` holds the role users, `yard-worker`, `yard-lane` and `yard-review`, so they can reach the socket; the token still decides what each may do. `yard-review-run` is not in it.
 - Today `yardd` runs checks and jobs as its own children, so they are admin. On the box they move to spec 4.9's worker, split in two units. The worker runs as `yard-worker`, holds the worker token, talks to `yardd` and drives the conductors. The runner runs as `yard-lane`, holds no token of its own, and on the worker's request starts jobs, checks and every git command in a worktree, with that lane's token in the environment. The worker never opens a worktree file; it reads results from the runner's replies. A lane on `yard-lane` can reach the runner, which only runs things as `yard-lane`, but not the worker's process or token file. `yardd` then starts no process that runs repo code.
@@ -192,6 +194,12 @@ Mac lanes stay on the owner's account, narrowed by three rules that `yardd` enfo
 - A host takes a ticket only when its worker config says so. The Mac's `worker.toml` sets `only_marked = true`, and such a host is offered only tickets carrying the mark `host:<name>` (`yard ticket mark <id> host:<name>`, role or admin). The Mac is for work that needs a Mac: a Mac-only bug, a Mac compatibility check.
 - A host with `only_marked = true` is never offered a ticket whose text came from outside the team. A ticket records `outside: true` when its GitHub issue's author is not the owner, a yard App or a configured role, or when any comment a role did not write is folded into its brief. Outside text is how a lane is talked into misusing the account it runs under.
 - Git on the Mac uses tokens from `yardd` (worker.md section 3), so a lane's push comes from the agents App and needs nothing from the owner's GitHub login.
+
+The `host:` mark (D-162-1):
+- A ticket carries at most one `host:` mark. Marking again replaces it. `yard ticket mark <id> host --clear` removes it, as `not-harness` clears. Rejected: several hosts in one mark, which no document asks for.
+- `ticket mark` refuses, and writes nothing, what it can know when the mark is set: a `<name>` that is not a configured host, a host that does not serve the ticket's repo, and an `outside` ticket marked for an `only_marked` host. Rejected: accepting an unknown name, which leaves a ticket that no host is ever offered.
+- What can only be known later is recorded when the ticket is passed over at placement: the host is down, its caps are full, or the ticket became `outside` after it was marked. `yard ticket show` and `yard status` print that reason, for example "held for host <name>: down". A marked ticket that cannot be placed is never silent.
+- The three rules bind every path that claims, an explicit `yard run` and an asked host included. A claim that breaks one is refused with the reason and writes nothing. Rejected: letting an explicit host through, which lets one command put a ticket with outside text on the owner's account.
 
 The Mac worker is started by hand; no launchd unit is installed (worker.md section 7).
 
@@ -396,10 +404,11 @@ Depends on: 2.
 ### 5. Lanes off yardd's uid on the box
 
 Done when:
-- `deploy/systemd/yard-worker.service` runs the worker as `yard-worker` with the socket and its worker token file (0600). `deploy/systemd/yard-runner.service` runs the runner as `yard-lane` with no token. Checks, jobs (review and verify included) and git commands in worktrees on the box run in the runner, not as children of `yardd` or the worker; `yardd`'s in-process job path is removed from the box configuration.
-- The socket is created mode 0660 with group from `[service] socket_group`.
-- `yard check-perms` prints every path `yardd` relies on (store and its directory, backups, socket, credentials source directory, worktrees root, token files named in config) with owner and mode against the expected value, and exits 1 on any mismatch.
-- Tests on Linux CI: a process as the lane uid cannot open the store, read the credentials directory, read the worker token file or `/proc/<worker pid>/environ`.
+- `deploy/systemd/yard-worker.service` runs the worker as `yard-worker` with the socket and its worker token file (0400, owned by `yard-worker`, as INSTALL.md sets it). `yardd`'s copy (`hosts.<name>.worker_token`) is 0600 owned by `yard`; a role's token file is 0600 owned by `yard-role-<name>`. `deploy/systemd/yard-runner.service` runs the runner as `yard-lane` with no token. Checks, jobs (review and verify included) and git commands in worktrees on the box run in the runner, not as children of `yardd` or the worker.
+- `yardd`'s in-process job path is removed from the box configuration, which means the box's files only: INSTALL.md, `yard.example.toml` and the install steps give the box host a `worker_token`. The in-process code stays for a single-host install and for rollback (worker.md section 8); the existing refusal of `enforce = "on"` with in-process jobs is the guard. The ticket changes files in the repo; it does not run the box install (D-62-1).
+- `[service] socket_group` is optional. Unset, the socket keeps today's group and the runtime directory today's mode. Set, the socket is created mode 0660 with that group, and `yardd.service` sets `RuntimeDirectoryMode=0711`, not 0755: a member of the group needs to pass through `/run/yard` to a path it knows, and nobody needs to list it. Nothing but the socket is created in `/run/yard` (D-62-1).
+- `yard check-perms` prints every path `yardd` relies on (store and its directory, backups, socket, credentials source directory, token files named in config, and the worktrees root as two labelled lines: `yardd`'s `worktrees` key and the runner's root) with owner and mode against the value in INSTALL.md's table. It uses the user names INSTALL.md uses (`yard`, `yard-lane`, `yard-worker`, root) and does not read unit files. Each path has one of three outcomes: a mismatch; "cannot check: <reason>" (no socket, no access, no `yard` user); or "skipped" for an optional path that is not configured. A mismatch exits 1, with or without a cannot-check beside it; a cannot-check alone exits 2; a skip does not change the exit code. A role token file is checked only when the caller can read its owner and mode, and printed as skipped otherwise. It is meant to run as root on the box; on a Mac or a single-host install the box-only lines print as skipped (D-62-1).
+- Tests on Linux CI: a process as the lane uid cannot open the store, read the credentials directory, read the worker token file or `/proc/<worker pid>/environ`. With `socket_group` set, a user only in that group connects to the socket and a user in neither group is refused; nothing but the socket is in `/run/yard`.
 
 Depends on: 3, 4, and the worker ticket (spec 4.9).
 
@@ -465,7 +474,8 @@ Depends on: worker.md W1. worker.md W7 depends on this ticket: no ticket runs on
 Done when:
 - `worker.toml` `only_marked`; `yard ticket mark <id> host:<name>`; a ticket's `outside` flag, set as in section 3.
 - The dispatcher offers an `only_marked` host only tickets marked for it with `outside` false, and offers a marked ticket to no other host.
-- Tests: an unmarked ticket and a marked `outside` ticket are not offered to the host; a marked one is.
+- A ticket holds at most one `host:` mark; marking again replaces it and `host --clear` removes it. `ticket mark` refuses, writing nothing, an unknown host, a host that does not serve the ticket's repo, and an `outside` ticket for an `only_marked` host. A marked ticket passed over at placement records why, and `yard ticket show` and `yard status` print it. A claim that breaks one of section 3's rules is refused with the reason and writes nothing, an explicit `yard run` and an asked host included (D-162-1).
+- Tests: an unmarked ticket and a marked `outside` ticket are not offered to the host; a marked one is. Each `ticket mark` refusal writes nothing; a ticket passed over because its host is down shows "held for host <name>: down"; an explicit `yard run` of an `outside` ticket on an `only_marked` host is refused (D-162-1).
 
 ### 13. Rows for the commands the later designs added
 

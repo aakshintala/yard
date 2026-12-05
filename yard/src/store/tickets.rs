@@ -141,6 +141,11 @@ pub struct Effective {
 /// one the edit made) and the `title` and `body` it replaced.
 pub const TICKET_EDITED: &str = "ticket.edited";
 
+/// The event `yard unpark --ruling <text> --body <file>` appends: `ticket`,
+/// `old` (the body it replaced), `ruling` (the decision's name), `by` and
+/// `revision` (the one the change made).
+pub const TICKET_BODY_CHANGED: &str = "ticket.body_changed";
+
 /// The event that sets or clears the `fixes_main` mark.
 pub const TICKET_FIXES_MAIN: &str = "ticket.fixes_main";
 /// Appended by `yard ticket mark`: `{by, host}`, `host` null when cleared.
@@ -632,11 +637,22 @@ impl Store {
             return Ok(Some((ticket.title, ticket.body)));
         }
         let text = |value: &Value| value.as_str().unwrap_or_default().to_string();
+        let Some(row) = self.events(id)?.into_iter().find(|row| {
+            [TICKET_EDITED, TICKET_BODY_CHANGED].contains(&row.name.as_str())
+                && row.payload["revision"] == revision + 1
+        }) else {
+            return Ok(None);
+        };
+        if row.name == TICKET_EDITED {
+            return Ok(Some((
+                text(&row.payload["title"]),
+                text(&row.payload["body"]),
+            )));
+        }
+        // A ruling changes the body only: the title is the next revision's.
         Ok(self
-            .events(id)?
-            .into_iter()
-            .find(|row| row.name == TICKET_EDITED && row.payload["revision"] == revision + 1)
-            .map(|row| (text(&row.payload["title"]), text(&row.payload["body"]))))
+            .ticket_text_at(id, revision + 1)?
+            .map(|(title, _)| (title, text(&row.payload["old"]))))
     }
 
     /// Set a ticket's priority and append `ticket.priority` {`level`, `by`,

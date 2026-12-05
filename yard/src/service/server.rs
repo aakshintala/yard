@@ -23,8 +23,8 @@ use super::owner::owner_command;
 use super::tokens::token_command;
 use super::{Lanes, Shared, holder};
 use crate::cli::{
-    ActivationCommand, CliError, Command, CommitmentCommand, DecisionCommand, HostCommand,
-    ImportCommand, JobCommand, LaneCommand, LessonCommand, Output, Pace, ParkCommand,
+    ActivationCommand, CliError, Command, CommitmentCommand, DecisionCommand, DiagnoseCommand,
+    HostCommand, ImportCommand, JobCommand, LaneCommand, LessonCommand, Output, Pace, ParkCommand,
     RestartCommand, SessionCommand, TicketCommand, TopicCommand, WorkCommand, adopted,
     execute_store_on, named, outcome, record_lane_stop, set_by, stop_jobs, stop_why, wait_output,
 };
@@ -641,6 +641,7 @@ impl Server {
                         ran_as,
                         ..
                     } => {
+                        crate::cli::check_unpark_flags(command)?;
                         // The park's recorded command names the commits a
                         // push would send; for any other command there
                         // are none to read.
@@ -1126,10 +1127,12 @@ fn names_a_path(command: &Command) -> Option<&'static str> {
             .as_ref()
             .filter(|path| path.as_os_str() != "-")
             .map(|_| "text_file"),
-        Command::Unpark { ruling_file, .. } => ruling_file
-            .as_ref()
-            .filter(|path| path.as_os_str() != "-")
-            .map(|_| "ruling_file"),
+        Command::Unpark {
+            ruling_file, body, ..
+        } => [(ruling_file, "ruling_file"), (body, "body")]
+            .into_iter()
+            .find(|(path, _)| path.as_ref().is_some_and(|path| path.as_os_str() != "-"))
+            .map(|(_, field)| field),
         Command::Import {
             command: ImportCommand::Github { parks, .. },
         } => parks
@@ -1144,6 +1147,7 @@ fn names_a_path(command: &Command) -> Option<&'static str> {
         | Command::Ack { .. }
         | Command::Adopt { .. }
         | Command::Park { .. }
+        | Command::Diagnose { .. }
         | Command::Note { .. }
         | Command::Pause { .. }
         | Command::Resume { .. }
@@ -1242,6 +1246,9 @@ fn claimed_name(command: &Command) -> Option<&str> {
         }
         | Command::Park {
             command: ParkCommand::Move { by, .. },
+        }
+        | Command::Diagnose {
+            command: DiagnoseCommand::Again { by, .. },
         }
         | Command::Note { by, .. }
         | Command::Work {
