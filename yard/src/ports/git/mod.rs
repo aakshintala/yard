@@ -282,6 +282,12 @@ pub trait Git {
     /// request's diff holds, whichever commits made them.
     fn changed_paths(&self, worktree: &Worktree) -> Result<Vec<String>, PortError>;
 
+    /// The paths each commit a push of `source` would send changes: those
+    /// of `source` that `origin/<main>` (as last fetched) lacks, each
+    /// against every parent, so an edit a later commit reverts is seen. An
+    /// error when `source` is not a commit the worktree can read.
+    fn pushed_paths(&self, worktree: &Worktree, source: &str) -> Result<Vec<String>, PortError>;
+
     /// The text of each file under `.github/workflows/` at the worktree's
     /// head, in path order: what tells why GitHub started no check.
     fn workflows(&self, worktree: &Worktree) -> Result<Vec<String>, PortError>;

@@ -18,6 +18,7 @@ mod import;
 mod lessons;
 #[cfg(test)]
 mod migration_checks;
+mod overrides;
 mod owner;
 mod owner_said;
 mod parks;
@@ -65,6 +66,10 @@ pub use import::{GATE_BODY, ImportedText, ImportedTicket, TicketNote};
 pub use lessons::{
     ALWAYS_HEADING, Lesson, LessonKind, Matched, NewLesson, SCOPE_FORMS, Scope, Subject,
     SubjectKind, Wake, always_part_len, render_always,
+};
+pub use overrides::{
+    OVERRIDE_RAN, OverrideRequest, RanScope, denied_command, open_denied_park, pending_override,
+    pushed_source, ran_allowed, refused_twice,
 };
 pub use owner::{Challenge, Consumed, MAX_CHALLENGES, OwnerAnswer, OwnerCredential, Session};
 pub use owner_said::{
