@@ -1553,6 +1553,17 @@ fn credential_helper(
     config: &Config,
     input: &mut dyn std::io::Read,
 ) -> Result<Output, CliError> {
+    credential_helper_with(action, config, input, std::env::var("YARD_TOKEN").ok())
+}
+
+/// `credential_helper` with `YARD_TOKEN`'s value given, so a test does
+/// not read the caller's environment.
+fn credential_helper_with(
+    action: &str,
+    config: &Config,
+    input: &mut dyn std::io::Read,
+    env_token: Option<String>,
+) -> Result<Output, CliError> {
     let mut text = String::new();
     input
         .read_to_string(&mut text)
@@ -1564,7 +1575,7 @@ fn credential_helper(
                 workflows: false,
             },
             stdin: String::new(),
-            token: token(config)?,
+            token: token_from(env_token.clone(), config)?,
         };
         Ok(server::ask(&config.service.socket, &request)?.text)
     };
@@ -1574,10 +1585,11 @@ fn credential_helper(
 /// The caller's token: `YARD_TOKEN`, else the config's `[client]
 /// token_file`, else none.
 fn token(config: &Config) -> Result<Option<String>, CliError> {
-    if let Some(token) = std::env::var("YARD_TOKEN")
-        .ok()
-        .filter(|token| !token.is_empty())
-    {
+    token_from(std::env::var("YARD_TOKEN").ok(), config)
+}
+
+fn token_from(env_token: Option<String>, config: &Config) -> Result<Option<String>, CliError> {
+    if let Some(token) = env_token.filter(|token| !token.is_empty()) {
         return Ok(Some(token));
     }
     let Some(path) = &config.client.token_file else {
@@ -7420,11 +7432,13 @@ esac
             ),
             ("get", "protocol=https\nhost=github.com\n"),
         ] {
-            let output = credential_helper(action, &config, &mut request.as_bytes()).unwrap();
+            let output =
+                credential_helper_with(action, &config, &mut request.as_bytes(), None).unwrap();
             assert_eq!(output.text, "", "{action} {request}");
         }
         let request = "protocol=https\nhost=github.com\npath=example/widgets\n";
-        let error = credential_helper("get", &config, &mut request.as_bytes()).unwrap_err();
+        let error =
+            credential_helper_with("get", &config, &mut request.as_bytes(), None).unwrap_err();
         assert!(error.to_string().contains("missing.token"), "{error}");
     }
 
