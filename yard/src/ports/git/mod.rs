@@ -117,6 +117,31 @@ pub struct WorktreeState {
     pub uncommitted: Vec<String>,
 }
 
+/// Where a ticket's work is on this host, against the worktree its record
+/// names (worker.md section 7: a runner uses no path outside its roots).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", tag = "located")]
+pub enum Located {
+    /// The recorded path is a worktree of the repo's clone under this host's
+    /// worktree root: use it.
+    Here,
+    /// It is not, so a worktree for the ticket's branch was made under the
+    /// root, from the newer of the branch's head on the remote and the head
+    /// saved under [`wip_ref`]. `commit` is its head.
+    Rerooted {
+        worktree: Worktree,
+        commit: CommitSha,
+    },
+    /// It is not, and the remote has neither to start from.
+    Missing,
+}
+
+/// The ref a branch's unpushed head is saved under on the remote (parks.md
+/// section 3).
+pub fn wip_ref(branch: &str) -> String {
+    format!("refs/yard/wip/{branch}")
+}
+
 /// The ref a closed ticket's work is kept under on the remote.
 pub fn closed_ref(ticket: TicketId) -> String {
     format!("refs/yard/closed/{ticket}")
@@ -133,11 +158,6 @@ impl Resolution {
         }
         files
     }
-}
-
-/// Where a ticket's work is saved after every job: `refs/yard/wip/<branch>`.
-pub fn wip_ref(branch: &str) -> String {
-    format!("refs/yard/wip/{branch}")
 }
 
 /// The subject of a commit that saves uncommitted work over the head. A
@@ -164,6 +184,19 @@ pub trait Git {
         ticket: TicketId,
         branch: &str,
     ) -> Result<Option<Worktree>, PortError>;
+
+    /// Whether `recorded`, the worktree the ticket's record names, can be
+    /// used here, and if not, a worktree made for it under this host's root
+    /// from what the remote holds: the ticket's remote branch (`branch`, the
+    /// one a moved ticket's work is on, else its own) or its [`wip_ref`].
+    /// Never starts from main. A worktree a call before made is found again.
+    fn locate(
+        &self,
+        repo: &str,
+        ticket: TicketId,
+        recorded: &Worktree,
+        branch: Option<&str>,
+    ) -> Result<Located, PortError>;
 
     /// Whether the worktree has any change to commit: a changed, new or
     /// deleted file.

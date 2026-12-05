@@ -226,11 +226,13 @@ pub fn authorize(
             _ if role => Ok(()),
             _ => refuse("acknowledge a round alert"),
         },
-        // A note is a role decision, which every later brief carries: only
+        // A ruling is a role decision, which every later brief carries: only
         // what may `answer` may record one, so a lane's unpark takes none.
         Command::Unpark {
-            note, note_file, ..
-        } if note.is_some() || note_file.is_some() => match who {
+            ruling,
+            ruling_file,
+            ..
+        } if ruling.is_some() || ruling_file.is_some() => match who {
             Admin => Ok(()),
             _ if role => Ok(()),
             _ => refuse("record a note with an unpark: only a role or admin may"),
@@ -246,6 +248,12 @@ pub fn authorize(
             ),
             Lane(_) => refuse("unpark a ticket other than its own"),
             _ => refuse("unpark a ticket"),
+        },
+        // move.md section 3: the import files tickets as its role.
+        Command::Import { .. } => match who {
+            Admin => Ok(()),
+            _ if role => Ok(()),
+            _ => refuse("import issues: only a role or admin may"),
         },
         Command::Park { .. } => match who {
             Owner | Admin => Ok(()),
@@ -510,6 +518,9 @@ pub fn always_applied(command: &Command) -> bool {
                 command: TicketCommand::Edit { .. }
             }
             | Command::Topic { .. }
+            // move.md section 3: the import files tickets and holds as its
+            // role; a lane or a stranger never runs it, whatever `enforce`.
+            | Command::Import { .. }
             | Command::Work {
                 command: WorkCommand::Open { .. }
             }
@@ -635,6 +646,16 @@ mod tests {
         assert!(always_applied(&command(&[
             "ticket", "edit", "t-1", "--at", "1", "--title", "x"
         ])));
+    }
+
+    /// The import is admin or a role, under every `enforce` value.
+    #[test]
+    fn the_import_is_for_a_role_or_admin_and_always_applied() {
+        let facts = holding();
+        let import = ["import", "github", "example/widgets", "--dry-run"];
+        //                          oasfslwru
+        row(&import, &facts, "-yyyy----");
+        assert!(always_applied(&command(&import)));
     }
 
     #[test]
@@ -1012,6 +1033,7 @@ mod tests {
             ParkReason::CiMissing,
             ParkReason::PrClosed,
             ParkReason::NoProgress,
+            ParkReason::SpecGap,
         ] {
             let refused = authorize(&lane, &unpark, &with(Some(reason)), &config());
             assert!(refused.is_err(), "{reason:?}");

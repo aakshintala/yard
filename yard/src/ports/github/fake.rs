@@ -1,8 +1,8 @@
 use std::cell::{Cell, RefCell};
 
 use super::{
-    BaseCi, Check, CheckState, FailedLog, GitHub, IssueClose, OpenPr, PrSnapshot, PrState, Rerun,
-    Reruns, ReviewStatus, RunAttempt,
+    BaseCi, Check, CheckState, FailedLog, GitHub, Issue, IssueClose, IssueComment, IssueState,
+    OpenPr, PrSnapshot, PrState, Rerun, Reruns, ReviewStatus, RunAttempt,
 };
 use crate::ports::PortError;
 use crate::types::{CommitSha, IssueNumber, PrNumber};
@@ -36,8 +36,13 @@ pub struct FakeGitHub {
     extra_runs: RefCell<Vec<(CommitSha, RunAttempt, bool)>>,
     next_rerun: RefCell<Option<Rerun>>,
     base: Cell<BaseCi>,
+    /// What [`GitHub::base_failed`] and [`GitHub::base_head`] answer.
+    base_failed: RefCell<(Option<CommitSha>, Vec<Check>)>,
     opens_with: Cell<CheckState>,
     required: RefCell<Vec<String>>,
+    issues: RefCell<Vec<Issue>>,
+    issue_comments: RefCell<Vec<(IssueNumber, IssueComment)>>,
+    issue_states: RefCell<Vec<(IssueNumber, IssueState)>>,
 }
 
 fn failed(message: String) -> PortError {
@@ -70,9 +75,30 @@ impl FakeGitHub {
             extra_runs: RefCell::new(Vec::new()),
             next_rerun: RefCell::new(None),
             base: Cell::new(BaseCi::Green),
+            base_failed: RefCell::new((None, Vec::new())),
             opens_with: Cell::new(CheckState::Passed),
             required: RefCell::new(Vec::new()),
+            issues: RefCell::new(Vec::new()),
+            issue_comments: RefCell::new(Vec::new()),
+            issue_states: RefCell::new(Vec::new()),
         }
+    }
+
+    /// An open issue `open_issues` lists, in the order added.
+    pub fn add_issue(&self, issue: Issue) {
+        self.issues.borrow_mut().push(issue);
+    }
+
+    /// A comment on `issue`, after those added before.
+    pub fn add_comment(&self, issue: IssueNumber, comment: IssueComment) {
+        self.issue_comments.borrow_mut().push((issue, comment));
+    }
+
+    /// The state `issue_state` reads for `issue`. An issue set closed leaves
+    /// `open_issues`. An issue never added or set reads as closed.
+    pub fn set_issue_state(&self, issue: IssueNumber, state: IssueState) {
+        self.issue_states.borrow_mut().retain(|(n, _)| *n != issue);
+        self.issue_states.borrow_mut().push((issue, state));
     }
 
     /// An open PR at `head` whose one check, `ci`, is in `state`, on the
@@ -266,6 +292,20 @@ impl FakeGitHub {
     /// Set what [`GitHub::base_ci`] answers. Green at first.
     pub fn set_base(&self, ci: BaseCi) {
         self.base.set(ci);
+    }
+
+    /// Make main red at `head`, with the checks named failed on it, each on
+    /// Actions run 9. [`FakeGitHub::set_base`] turns it green again.
+    pub fn set_main_red(&self, head: &str, failed: &[&str]) {
+        self.base.set(BaseCi::Red);
+        let failed = failed.iter().map(|name| Check {
+            name: name.to_string(),
+            state: CheckState::Failed,
+            run: Some(RunAttempt { run: 9, attempt: 1 }),
+            queued: false,
+            platform: None,
+        });
+        *self.base_failed.borrow_mut() = (Some(CommitSha(head.to_string())), failed.collect());
     }
 
     /// Make `name` a required check, as the ruleset's list does: `merge`
@@ -550,6 +590,64 @@ impl GitHub for FakeGitHub {
 
     fn base_ci(&self, _repo: &str) -> Result<BaseCi, PortError> {
         Ok(self.base.get())
+    }
+
+    /// The failed checks [`FakeGitHub::set_main_red`] gave.
+    fn base_failed(&self, _repo: &str) -> Result<Vec<Check>, PortError> {
+        Ok(self.base_failed.borrow().1.clone())
+    }
+
+    /// The head [`FakeGitHub::set_main_red`] gave.
+    fn base_head(&self, _repo: &str) -> Result<Option<CommitSha>, PortError> {
+        Ok(self.base_failed.borrow().0.clone())
+    }
+
+    fn open_issues(&self, _repo: &str) -> Result<Vec<Issue>, PortError> {
+        let mut open: Vec<Issue> = self
+            .issues
+            .borrow()
+            .iter()
+            .filter(|issue| self.issue_state(_repo, issue.number).ok() == Some(IssueState::Open))
+            .cloned()
+            .collect();
+        open.sort_by_key(|issue| issue.number);
+        Ok(open)
+    }
+
+    fn issue_comments(
+        &self,
+        _repo: &str,
+        issue: IssueNumber,
+    ) -> Result<Vec<IssueComment>, PortError> {
+        Ok(self
+            .issue_comments
+            .borrow()
+            .iter()
+            .filter(|(n, _)| *n == issue)
+            .map(|(_, comment)| comment.clone())
+            .collect())
+    }
+
+    fn issue_state(&self, _repo: &str, issue: IssueNumber) -> Result<IssueState, PortError> {
+        if self.closed.borrow().iter().any(|(n, _)| *n == issue) {
+            return Ok(IssueState::Closed);
+        }
+        if let Some((_, state)) = self.issue_states.borrow().iter().find(|(n, _)| *n == issue) {
+            return Ok(*state);
+        }
+        match self
+            .issues
+            .borrow()
+            .iter()
+            .any(|known| known.number == issue)
+        {
+            true => Ok(IssueState::Open),
+            // As the live adapter answers a 404: not proof of a close.
+            false => Err(PortError::Failed {
+                port: "github",
+                message: format!("#{issue}: GitHub answered 404"),
+            }),
+        }
     }
 
     /// The unfinished checks of the PR at `reference`, each with run 1 on

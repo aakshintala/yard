@@ -126,8 +126,10 @@ impl ParkRouting {
     /// role whose `parks` list holds the reason, else section 2's table.
     pub fn taker(&self, reason: &str, filed_by: Option<&str>) -> String {
         // A stop by hand is flywheel's whatever a config routes: the report
-        // that comes with it goes there too (identities.md ticket 17).
-        if reason != "stopped"
+        // that comes with it goes there too (identities.md ticket 17). A
+        // `spec_gap` park goes to the filer whatever a `parks` list holds
+        // (review-rounds.md, section 1d): the filer is the role that can rule.
+        if !matches!(reason, "stopped" | "spec_gap")
             && let Some(role) = self.parks.get(reason)
         {
             return role.clone();
@@ -233,7 +235,6 @@ impl Store {
         report.with_hints(self.hints.get(repo).map_or(&[], Vec::as_slice))
     }
 
-    /// The ticket's filer, when one was recorded.
     /// Who takes a park with `reason` on `ticket`, as a park would be
     /// routed now.
     pub fn park_taker(&self, reason: &str, ticket: TicketId) -> Result<String, StoreError> {
@@ -242,6 +243,7 @@ impl Store {
             .taker(reason, self.filed_by(ticket)?.as_deref()))
     }
 
+    /// The ticket's filer, when one was recorded.
     pub(super) fn filed_by(&self, ticket: TicketId) -> Result<Option<String>, StoreError> {
         Ok(self.conn.query_row(
             "SELECT filed_by FROM tickets WHERE id = ?1",
@@ -762,6 +764,7 @@ pub fn park_headline(reason: &str) -> &'static str {
         "pass_failed" => "Yard itself failed three times on this",
         "host_lost" => "A host failed, not the change",
         "workflow_edit" => "The change edits a workflow file",
+        "imported" => "Imported: say what this ticket waits on, or unpark it",
         _ => "Work stopped and needs a decision",
     }
 }
@@ -865,6 +868,22 @@ mod tests {
             "touches .github/workflows/ci.yml",
         );
         assert_eq!(taker(&none, id, &row), "owner");
+    }
+
+    /// Review-rounds section 1d: the filer is asked whatever a `parks` list
+    /// holds, and surveyor when the filer is no role.
+    #[test]
+    fn a_spec_gap_park_goes_to_the_filer_whatever_a_parks_list_holds() {
+        let (store, _) = store();
+        let roles = ["surveyor", "flywheel", "switchyard"];
+        let store = store.with_routing(routing(&roles, &[], &[("spec_gap", "switchyard")]));
+        let new = crate::store::testing::new_ticket("one", &[]);
+        let filed = store.new_ticket_by(Some("flywheel"), &new).unwrap().id;
+        assert_eq!(store.park_taker("spec_gap", filed).unwrap(), "flywheel");
+        let row = park(&store, filed, "spec_gap", "spec gap");
+        assert_eq!(taker(&store, filed, &row), "flywheel");
+        let unknown = store.new_ticket_by(Some("owner"), &new).unwrap().id;
+        assert_eq!(store.park_taker("spec_gap", unknown).unwrap(), "surveyor");
     }
 
     #[test]

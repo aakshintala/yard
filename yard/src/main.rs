@@ -35,6 +35,16 @@ fn main() -> ExitCode {
             }
         };
     }
+    // The worker's runner: every job, check and git command on a lane host.
+    if args.first().is_some_and(|arg| arg == "runner") {
+        return match yard::worker::runner::cli(std::env::args_os().skip(1)) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                let _ = writeln!(std::io::stderr(), "yard runner: {error}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     // The install check, run as the user yardd runs as.
     if args.first().is_some_and(|arg| arg == "doctor") {
         return ExitCode::from(yard::cli::doctor::cli(std::env::args_os().skip(1)));

@@ -3,7 +3,8 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 
 use super::{
-    Git, MergeMain, MergeTree, Remerged, Resolution, Undone, WorkflowFile, Worktree, WorktreeState,
+    Git, Located, MergeMain, MergeTree, Remerged, Resolution, Undone, WorkflowFile, Worktree,
+    WorktreeState,
 };
 use crate::ports::PortError;
 use crate::types::{CommitSha, TicketId};
@@ -89,6 +90,8 @@ pub struct FakeGit {
     remerge: RefCell<Option<Remerge>>,
     /// The diff of the branch against main, as `diff_stat` gives it.
     diff_stat: RefCell<String>,
+    /// What the next `locate` answers; `Here` when unset.
+    locate: RefCell<Option<Located>>,
 }
 
 /// A resolution's shape: its remerged files, its binary conflicted files and
@@ -157,6 +160,7 @@ impl FakeGit {
             diff_stat: RefCell::new(
                 "3 files changed, 40 insertions(+), 2 deletions(-)".to_string(),
             ),
+            locate: RefCell::new(None),
         }
     }
 
@@ -346,6 +350,12 @@ impl FakeGit {
         self.fail_diff_stat.set(true);
     }
 
+    /// Make the next `locate` answer `located`, as a runner that cannot use
+    /// the recorded worktree. A `Rerooted` worktree's head is its commit.
+    pub fn locate_next(&self, located: Located) {
+        *self.locate.borrow_mut() = Some(located);
+    }
+
     /// How many times `worktree` was called: each returns the ticket's one
     /// worktree, made or found.
     pub fn worktree_calls(&self) -> u32 {
@@ -430,6 +440,20 @@ impl Default for FakeGit {
 }
 
 impl Git for FakeGit {
+    fn locate(
+        &self,
+        _repo: &str,
+        _ticket: TicketId,
+        _recorded: &Worktree,
+        _branch: Option<&str>,
+    ) -> Result<Located, PortError> {
+        let located = self.locate.borrow_mut().take().unwrap_or(Located::Here);
+        if let Located::Rerooted { commit, .. } = &located {
+            *self.head.borrow_mut() = Some(commit.clone());
+        }
+        Ok(located)
+    }
+
     fn worktree(&self, _repo: &str, ticket: TicketId) -> Result<Worktree, PortError> {
         self.worktrees.set(self.worktrees.get() + 1);
         let mut existing = self.existing.borrow_mut();
@@ -721,6 +745,17 @@ impl Git for FakeGit {
         ancestor: &CommitSha,
         descendant: &CommitSha,
     ) -> Result<bool, PortError> {
+        // A `locate_next` that is not `Here` says the recorded worktree is
+        // not on this host: git cannot run in it.
+        if matches!(
+            *self.locate.borrow(),
+            Some(Located::Rerooted { .. } | Located::Missing)
+        ) {
+            return Err(PortError::Failed {
+                port: "git",
+                message: "is_ancestor: the recorded worktree is not on this host".to_string(),
+            });
+        }
         let mut moves = self.moves_on_ancestor.borrow_mut();
         if let Some((call, head)) = moves.take() {
             match call {

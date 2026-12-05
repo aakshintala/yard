@@ -385,10 +385,12 @@ pub(super) fn park_reason(reason: ParkReason) -> &'static str {
         ParkReason::MergeRefused => "GitHub kept refusing the merge",
         ParkReason::FindingStuck => "a finding two verifies left open",
         ParkReason::Stopped => "its job was stopped by hand",
+        ParkReason::Imported => "imported: a role says what it waits on",
         ParkReason::Environment => "the machine or a tool failed",
         ParkReason::Denied => "a guard refused a command",
         ParkReason::HostLost => "its host was forgotten",
         ParkReason::WorkflowEdit => "the change edits a workflow file",
+        ParkReason::SpecGap => "waiting on a ruling the ticket does not settle",
     }
 }
 
@@ -396,7 +398,10 @@ pub(super) fn park_reason(reason: ParkReason) -> &'static str {
 fn edge(reason: ParkReason) -> bool {
     matches!(
         reason,
-        ParkReason::Questions | ParkReason::Surveyor | ParkReason::WorkflowEdit
+        ParkReason::Questions
+            | ParkReason::Surveyor
+            | ParkReason::WorkflowEdit
+            | ParkReason::SpecGap
     )
 }
 
@@ -537,7 +542,13 @@ fn step_text(event: &Event) -> Option<String> {
         },
         Event::CheckLost { .. } => "Local check lost: running it again".to_string(),
         Event::CheckRepaired { .. } => "Check repaired".to_string(),
+        Event::CheckMainRed { .. } => {
+            "Local check fails as main does: waiting for main".to_string()
+        }
         Event::WorktreeMoved { .. } => "A commit by hand found in the worktree".to_string(),
+        Event::WorktreeRerooted { .. } => {
+            "Worktree made again on this host from the pushed branch".to_string()
+        }
         Event::Pushed { .. } => "Pushed".to_string(),
         Event::HeadAdopted { by, .. } => format!("Head pushed by hand adopted by {by}"),
         Event::PrOpened { pr } => format!("PR #{} opened", pr.0),
