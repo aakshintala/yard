@@ -24,6 +24,7 @@ mod owner;
 mod owner_said;
 mod parks;
 mod posts;
+mod quota;
 mod reach;
 mod reviews;
 mod roles;
@@ -87,6 +88,7 @@ pub use posts::{
     PostFilter, PostKind, QuestionBody, QuestionOption, Topic, Unstarted, check_headline,
     closed_headline, fit_headline, post_activations, post_headline, red_main_title,
 };
+pub use quota::QuotaReading;
 pub use reach::{NewReach, Reach, ReachKind, RepoDecision, RepoDecisionState};
 pub use reviews::{Cause, Causes, Finding, FindingState, ReviewKind, Verdict};
 pub use roles::RoleStatus;

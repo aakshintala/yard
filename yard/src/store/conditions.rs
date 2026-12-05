@@ -12,6 +12,7 @@
 //! | `main:<repo>` | the repo's main red | flywheel |
 //! | `ci:<repo>` | a ticket's head checks past `[waits] ci_minutes` | switchyard |
 //! | `ci-queued:<repo>` | a required check queued past `ci_minutes` | owner |
+//! | `quota:<step>` | no entry of the step's model list may run on quota | flywheel |
 //!
 //! A row from before roles were stored has none; its `ci:<repo>` key is the
 //! GitHub outage, read as `github:<repo>`. No migration rewrites it.
@@ -44,7 +45,7 @@ pub fn condition_roles(name: &str) -> (&'static str, &'static [&'static str]) {
     match name.split_once(':').map_or(name, |(kind, _)| kind) {
         "github" if name == "github" => ("switchyard", &["flywheel"]),
         "host" | "ci" => ("switchyard", &[]),
-        "main" => ("flywheel", &[]),
+        "main" | "quota" => ("flywheel", &[]),
         _ => ("owner", &[]),
     }
 }
@@ -73,6 +74,10 @@ fn alert_body(name: &str, minutes: i64, tickets: usize, detail: Option<&str>) ->
             "Main of {what} has been red for {minutes} minutes; {tickets} tickets wait on it."
         ),
         "ci" => format!("{tickets} tickets of {what} wait past the limit on one head's checks."),
+        "quota" => format!(
+            "No entry of the {what} model list has quota to run, for {minutes} minutes; \
+             {tickets} tickets wait."
+        ),
         _ => String::new(),
     };
     let detail = detail.filter(|detail| !detail.is_empty());
@@ -95,6 +100,7 @@ fn clearing_note(name: &str, minutes: i64) -> String {
         "main" => format!("Main of {what} is green again: the red main"),
         "ci" => format!("The CI wait on {what}"),
         "ci-queued" => format!("The queued CI job on {what}"),
+        "quota" => format!("The quota wait on the {what} list"),
         _ => name.to_string(),
     };
     format!("Wait {name}: {what} cleared after {minutes} minutes.")

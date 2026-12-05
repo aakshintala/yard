@@ -92,6 +92,7 @@ impl World {
             jobs,
             git: &self.git,
             config: Config {
+                quota: Default::default(),
                 holder: holder.to_string(),
                 host: "test-host".to_string(),
                 lease: LEASE,
@@ -2809,6 +2810,7 @@ fn abandoned_mid_build(world: &World) -> (TicketId, String) {
     let run = world.store.start_run(ticket, "test-host").unwrap();
     let job = world.store.new_job(run, ticket, JobKind::Build).unwrap();
     let spec = JobSpec {
+        quota: Default::default(),
         token: None,
         ticket,
         ticket_kind: yard::store::TicketKind::Task,
@@ -4814,6 +4816,7 @@ fn a_pass_that_died_while_the_repair_ran_waits_on_that_job_and_starts_no_second(
     let run = world.store.start_run(ticket, "test-host").unwrap();
     let left = world.store.new_job(run, ticket, JobKind::Build).unwrap();
     let spec = JobSpec {
+        quota: Default::default(),
         token: None,
         ticket,
         ticket_kind: yard::store::TicketKind::Task,
@@ -5197,6 +5200,7 @@ fn a_verify_already_running_cannot_undo_a_settlement() {
         .jobs
         .script(JobKind::Verify, JobState::Succeeded, stale);
     let spec = JobSpec {
+        quota: Default::default(),
         token: None,
         ticket,
         ticket_kind: yard::store::TicketKind::Task,
@@ -6574,6 +6578,7 @@ fn run_with_deep_paths(world: &World, ticket: TicketId, deep_paths: &[&str]) -> 
         jobs: &world.jobs,
         git: &world.git,
         config: Config {
+            quota: Default::default(),
             holder: "lane-a".to_string(),
             host: "test-host".to_string(),
             lease: LEASE,
@@ -6817,6 +6822,7 @@ fn a_check_left_behind_on_an_earlier_commit_is_discarded_and_the_new_head_checke
     let stale = world.store.new_job(run, ticket, JobKind::Check).unwrap();
     world.store.set_job_commit(stale.id, &sha("A")).unwrap();
     let spec = JobSpec {
+        quota: Default::default(),
         token: None,
         ticket,
         ticket_kind: yard::store::TicketKind::Task,
@@ -7716,6 +7722,7 @@ fn a_verify_left_behind_before_an_adoption_does_not_close_the_adopted_heads_find
     let left = world.store.new_job(run, ticket, JobKind::Verify).unwrap();
     world.store.set_job_commit(left.id, &sha("c2")).unwrap();
     let spec = JobSpec {
+        quota: Default::default(),
         token: None,
         ticket,
         ticket_kind: yard::store::TicketKind::Task,
@@ -10805,4 +10812,228 @@ fn a_ticket_that_stops_waiting_on_main_while_main_stays_red_stops_holding_its_co
     };
     assert_eq!(world.run(ticket).outcome, rerun);
     assert_eq!(holders(&world), None);
+}
+
+/// The limit message the quota tests' jobs print, with the reset they
+/// capture.
+const LIMIT: &str = r"usage limit reached(?: until (?P<reset>\d+))?";
+
+/// `world`'s conductor, with [`LIMIT`] as the one limit pattern.
+fn with_limits(world: &World) -> Conductor<'_> {
+    let mut conductor = world.conductor("lane-a");
+    conductor.config.quota.limit_patterns = vec![LIMIT.to_string()];
+    conductor
+}
+
+/// A `kind` job that fails on its provider's limit, with `text` its output.
+fn hits_limit(world: &World, kind: JobKind, text: &str) {
+    world
+        .jobs
+        .script_text(kind, JobState::Failed, JobOutput::None, text);
+}
+
+/// The models of the ticket's `kind` jobs, oldest first.
+fn models_of(world: &World, ticket: TicketId, kind: JobKind) -> Vec<String> {
+    let jobs = world.store.jobs(ticket).unwrap();
+    jobs.into_iter()
+        .filter(|job| job.kind == kind)
+        .filter_map(|job| job.model)
+        .collect()
+}
+
+/// The `rule` of each of the ticket's `job.retried`, oldest first.
+fn retry_rules(world: &World, ticket: TicketId) -> Vec<String> {
+    retries(world, ticket)
+        .iter()
+        .map(|retry| retry["rule"].as_str().unwrap().to_string())
+        .collect()
+}
+
+fn holders_of(world: &World, name: &str) -> Option<Vec<TicketId>> {
+    let open = world.store.open_conditions().unwrap();
+    open.into_iter()
+        .find(|open| open.name == name)
+        .map(|open| open.tickets)
+}
+
+/// M2 (moved from M1, D-56-1): with every entry of the ticket's tier
+/// depleted, the ticket waits on `quota:build` and no other tier's entry is
+/// used.
+#[test]
+fn with_every_entry_of_its_tier_depleted_a_ticket_waits_and_takes_no_other_tier() {
+    let world = World::new();
+    world
+        .jobs
+        .use_list(JobKind::Build, Tier::Normal, vec![entry("a-medium", "a")]);
+    let deep = vec![entry("d-large", "d"), entry("e-large", "e")];
+    world.jobs.use_list(JobKind::Build, Tier::Deep, deep);
+    let later = Timestamp(10_000_000);
+    world.store.quota_depleted("p-d", later).unwrap();
+    world.store.quota_depleted("p-e", later).unwrap();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    world
+        .store
+        .set_tier(ticket, Tier::Deep, "surveyor")
+        .unwrap();
+
+    let outcome = with_limits(&world).run(ticket).unwrap().outcome;
+
+    let Outcome::Wait {
+        step: Step::Build,
+        on: Wait::Quota(JobKind::Build, out),
+    } = &outcome
+    else {
+        panic!("expected a quota wait at the build: {outcome:?}");
+    };
+    assert_eq!(out.len(), 2, "{out:?}");
+    assert!(models_of(&world, ticket, JobKind::Build).is_empty());
+    assert!(!world.job_kinds().contains(&JobKind::Build));
+    assert!(!world.record(ticket).contains(&"parked".to_string()));
+    assert_eq!(holders_of(&world, "quota:build"), Some(vec![ticket]));
+    let open = world.store.open_conditions().unwrap();
+    let detail = open[0].detail.as_deref().unwrap();
+    assert!(detail.contains("p-d depleted until"), "{detail}");
+}
+
+/// A job that fails on its provider's limit marks the provider depleted
+/// until the reset its message gives, and starts again on the next entry as
+/// `job.retried` with `rule` `quota`.
+#[test]
+fn a_limit_failure_moves_the_next_job_to_the_second_entry() {
+    let world = World::new();
+    let list = vec![entry("a-1", "a"), entry("b-1", "b")];
+    world.jobs.use_list(JobKind::Build, Tier::Normal, list);
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    hits_limit(&world, JobKind::Build, "usage limit reached until 7200\n");
+
+    let outcome = with_limits(&world).run(ticket).unwrap().outcome;
+
+    assert_eq!(outcome, Outcome::Done);
+    assert_eq!(models_of(&world, ticket, JobKind::Build), ["a-1", "b-1"]);
+    assert_eq!(retry_rules(&world, ticket), ["quota"]);
+    let reading = world.store.quota_readings().unwrap();
+    assert_eq!(reading.len(), 1);
+    assert_eq!(reading[0].provider, "p-a");
+    assert_eq!(reading[0].status, "depleted");
+    assert_eq!(reading[0].resets_at, Some(Timestamp(7_200_000)));
+    // A later ticket's build skips the depleted entry from the start.
+    let next = world.ticket(TicketKind::Task, &[]);
+    assert_eq!(
+        with_limits(&world).run(next).unwrap().outcome,
+        Outcome::Done
+    );
+    assert_eq!(models_of(&world, next, JobKind::Build), ["b-1"]);
+}
+
+/// A provider with no reading is tried after one known to have room, and a
+/// limit on the known one retries on the unknown one, earlier in the list.
+#[test]
+fn a_limit_on_the_healthy_entry_retries_on_the_unknown_one_before_it() {
+    let world = World::new();
+    let list = vec![entry("u-1", "u"), entry("h-1", "h")];
+    world.jobs.use_list(JobKind::Build, Tier::Normal, list);
+    world
+        .store
+        .set_quota_reading(&yard::store::QuotaReading {
+            provider: "p-h".to_string(),
+            status: "healthy".to_string(),
+            left: Some(80),
+            resets_at: None,
+            at: Timestamp(1_000),
+            source: "feed".to_string(),
+        })
+        .unwrap();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    hits_limit(&world, JobKind::Build, "usage limit reached\n");
+
+    assert_eq!(
+        with_limits(&world).run(ticket).unwrap().outcome,
+        Outcome::Done
+    );
+
+    assert_eq!(models_of(&world, ticket, JobKind::Build), ["h-1", "u-1"]);
+    assert_eq!(retry_rules(&world, ticket), ["quota"]);
+    // No reset in the message: out for `backoff_minutes` from now.
+    let reading = world.store.quota_readings().unwrap();
+    let healthy = reading.iter().find(|r| r.provider == "p-h").unwrap();
+    assert_eq!(healthy.status, "depleted");
+    assert_eq!(healthy.resets_at, Some(Timestamp(1_000 + 30 * 60_000)));
+}
+
+/// A single-table config with no `provider`: the entry draws on
+/// `model:<model>`. Its limit makes the ticket wait, and a second ticket
+/// waits too, with no job started to fail.
+#[test]
+fn a_single_entry_with_no_provider_that_hits_a_limit_waits_and_fails_no_second_job() {
+    let world = World::new();
+    let only = yard::ports::job_runner::live::Model {
+        model: "m-1".to_string(),
+        effort: None,
+        family: "a".to_string(),
+        provider: "model:m-1".to_string(),
+    };
+    world
+        .jobs
+        .use_list(JobKind::Build, Tier::Normal, vec![only]);
+    let first = world.ticket(TicketKind::Task, &[]);
+    let second = world.ticket(TicketKind::Task, &[]);
+    hits_limit(&world, JobKind::Build, "usage limit reached\n");
+
+    let conductor = with_limits(&world);
+    let waits = |outcome: Outcome| {
+        matches!(
+            outcome,
+            Outcome::Wait {
+                step: Step::Build,
+                on: Wait::Quota(JobKind::Build, _),
+            }
+        )
+    };
+    assert!(waits(conductor.run(first).unwrap().outcome));
+    assert!(waits(conductor.run(second).unwrap().outcome));
+
+    assert_eq!(models_of(&world, first, JobKind::Build), ["m-1"]);
+    assert!(models_of(&world, second, JobKind::Build).is_empty());
+    assert_eq!(count(&world, JobKind::Build), 1);
+    assert_eq!(retry_rules(&world, first), ["quota"]);
+    let reading = world.store.quota_readings().unwrap();
+    assert_eq!(reading[0].provider, "model:m-1");
+    assert_eq!(holders_of(&world, "quota:build"), Some(vec![first, second]));
+    for ticket in [first, second] {
+        assert!(!world.record(ticket).contains(&"parked".to_string()));
+    }
+
+    // After the backoff both build, and the condition closes.
+    world.clock.advance(Duration::from_secs(31 * 60));
+    assert_eq!(conductor.run(first).unwrap().outcome, Outcome::Done);
+    assert_eq!(conductor.run(second).unwrap().outcome, Outcome::Done);
+    assert_eq!(holders_of(&world, "quota:build"), None);
+}
+
+/// A hub refusal never reached a model: it is retried once on the same
+/// entry, marks no provider, and a limit retry does not spend it.
+#[test]
+fn a_hub_refusal_is_retried_once_on_the_same_model() {
+    let world = World::new();
+    let list = vec![entry("a-1", "a"), entry("b-1", "b")];
+    world.jobs.use_list(JobKind::Build, Tier::Normal, list);
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    hits_limit(&world, JobKind::Build, "usage limit reached\n");
+    refused(&world, JobKind::Build);
+
+    assert_eq!(
+        with_limits(&world).run(ticket).unwrap().outcome,
+        Outcome::Done
+    );
+
+    assert_eq!(
+        models_of(&world, ticket, JobKind::Build),
+        ["a-1", "b-1", "b-1"]
+    );
+    assert_eq!(
+        retry_rules(&world, ticket),
+        ["quota", "hub_rejected_prompt"]
+    );
+    let reading = world.store.quota_readings().unwrap();
+    assert_eq!(reading.len(), 1, "{reading:?}");
 }

@@ -310,6 +310,19 @@ worker_token_days = 30
 alert_after_minutes = 30
 ci_minutes = 60
 
+# How a job that fails on a provider's limit is seen (docs/design/models.md,
+# sections 2 to 4). A failed job whose output matches one of limit_patterns,
+# or of its provider's under [quota.providers.<name>], marks the provider
+# depleted until the epoch seconds a named group `reset` captured, else for
+# backoff_minutes, and starts again on the next entry of its list. With no
+# entry left, tickets wait on quota:<step> and flywheel hears once. A
+# pattern that does not compile fails the load.
+# [quota]
+# limit_patterns = ["usage limit reached(?: until (?P<reset>\\d+))?"]
+# backoff_minutes = 30
+# [quota.providers.p1]
+# limit_patterns = ["rate_limit_error"]
+
 # When a park nobody acts on reaches the owner (docs/design/parks.md,
 # section 4). While the park's taker has no running activation and no
 # `yard wait --for <taker>` open (or returned in the last 60 seconds), the

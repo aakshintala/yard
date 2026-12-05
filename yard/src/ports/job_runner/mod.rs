@@ -123,6 +123,21 @@ pub struct JobSpec {
     /// Minted by yardd as the job starts, under the ticket's live claim;
     /// `None` until then.
     pub token: Option<LaneToken>,
+    /// What the quota readings say as the job starts
+    /// (`docs/design/models.md`, section 3). Empty when no reading is
+    /// stored.
+    pub quota: QuotaView,
+}
+
+/// The quota readings as a pick reads them.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct QuotaView {
+    /// The providers that may not run, each with why: `<provider>
+    /// depleted until <time>`.
+    pub out: std::collections::BTreeMap<String, String>,
+    /// The providers known to have room (`healthy` or `warning`): their
+    /// entries are tried before those of providers with no reading.
+    pub known: std::collections::BTreeSet<String>,
 }
 
 /// A lane token, on its way to a job's environment. Its `Debug` never

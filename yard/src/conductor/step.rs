@@ -77,6 +77,10 @@ pub enum Wait {
     FailedRunNotDone,
     /// No entry of the step's model list may run, for the reasons given.
     NoModel(String),
+    /// No entry of the `kind` list may run, and quota keeps at least one
+    /// out: each provider out, with when it resets. The ticket holds
+    /// `quota:<kind>` (`docs/design/models.md`, section 4).
+    Quota(crate::ports::job_runner::JobKind, Vec<String>),
     /// Main of the ticket's repo is red and what failed is main's: the
     /// head's failed checks all fail on main, or a check repair ended
     /// `BLOCKED main_red`. Holds the checks that fail on main. The ticket

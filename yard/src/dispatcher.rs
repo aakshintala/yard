@@ -40,6 +40,7 @@ use crate::conductor::{
 use crate::config::Config;
 use crate::ports::clock::Clock;
 use crate::ports::github::BaseCi;
+use crate::ports::job_runner::JobKind;
 use crate::service::{Lanes, ServiceError, Shared, State, holder};
 use crate::store::{
     BrakeSpend, Caps, EventRow, RepoSpends, Store, StoreError, Ticket, TicketKind, TicketState,
@@ -401,6 +402,53 @@ impl Dispatcher {
         }
     }
 
+    /// Keep each `quota:<step>` condition (`docs/design/models.md`, section
+    /// 4) from this tick's launch: its holders are the ready tickets it kept
+    /// from launching, `skipped`, and those in flight that a pass left
+    /// waiting on it. Opened by the first ticket skipped; closed, with the
+    /// clearing note when it alerted, on the tick where none is.
+    fn keep_quota(
+        &self,
+        skipped: &BTreeMap<String, (Vec<TicketId>, Vec<String>)>,
+        in_flight: &BTreeSet<TicketId>,
+    ) -> Result<(), StoreError> {
+        let open = self.store.open_conditions()?;
+        let mut names: BTreeSet<String> = open
+            .iter()
+            .filter(|open| open.name.starts_with("quota:"))
+            .map(|open| open.name.clone())
+            .collect();
+        names.extend(skipped.keys().map(|kind| format!("quota:{kind}")));
+        for name in names {
+            let kind = name.trim_start_matches("quota:");
+            let (ready, out) = skipped
+                .iter()
+                .find(|(skipped, _)| skipped.as_str() == kind)
+                .map_or((&[][..], &[][..]), |(_, (ids, out))| {
+                    (ids.as_slice(), out.as_slice())
+                });
+            let waiting = open.iter().find(|open| open.name == name);
+            let mut holders: Vec<TicketId> = waiting
+                .map(|open| open.tickets.clone())
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|id| in_flight.contains(id))
+                .collect();
+            holders.extend(ready.iter().copied());
+            if holders.is_empty() {
+                self.store.condition_close(&name)?;
+                continue;
+            }
+            let detail = match out.is_empty() {
+                true => waiting.and_then(|open| open.detail.clone()),
+                false => Some(format!("Out: {}.", out.join("; "))),
+            };
+            self.store
+                .condition_set(&name, &holders, detail.as_deref())?;
+        }
+        Ok(())
+    }
+
     fn is_open(&self, name: &str) -> Result<bool, StoreError> {
         Ok(self
             .store
@@ -492,6 +540,14 @@ impl Dispatcher {
             }
         }
         let now = self.clock.monotonic();
+        let quota = self.store.quota_view()?;
+        let mut out_of_quota_skipped: BTreeMap<String, (Vec<TicketId>, Vec<String>)> =
+            BTreeMap::new();
+        let in_flight: BTreeSet<TicketId> = candidates
+            .iter()
+            .filter(|(_, host)| host.is_some())
+            .map(|(id, _)| *id)
+            .collect();
         let mut seen = BTreeSet::new();
         for (id, mut host) in candidates {
             if !seen.insert(id) {
@@ -537,6 +593,22 @@ impl Dispatcher {
             if state.paused || state.not_before.get(&id).is_some_and(|at| *at > now) {
                 continue;
             }
+            // A ready ticket none of whose next steps' lists has quota to run
+            // is not launched: no pass, no lane (`docs/design/models.md`,
+            // section 4).
+            if is_ready && !closing.contains(&id) {
+                let events = self.store.events(id)?;
+                if let Some((kind, out)) = out_of_quota(&self.config, &quota, &ticket, &events) {
+                    let skipped = out_of_quota_skipped.entry(kind.to_string()).or_default();
+                    skipped.0.push(id);
+                    for why in out {
+                        if !skipped.1.contains(&why) {
+                            skipped.1.push(why);
+                        }
+                    }
+                    continue;
+                }
+            }
             let admitted = admit(
                 &self.store,
                 &self.config,
@@ -553,6 +625,7 @@ impl Dispatcher {
                 launched.push(id);
             }
         }
+        self.keep_quota(&out_of_quota_skipped, &in_flight)?;
         let mut state = self.shared.lock();
         for (id, (repo, why)) in &unplaced {
             if state.unplaced_logged.insert(*id) {
@@ -1332,6 +1405,54 @@ pub fn pass(
     result
 }
 
+/// The first of a ready ticket's next model steps whose list, at the
+/// ticket's tier, has no entry quota lets run, with why each provider is
+/// out: from where its record puts it up to its build, so a ticket that
+/// could ask its questions but not build holds no lane. `None` when every
+/// one of them has an entry that may run.
+fn out_of_quota(
+    config: &Config,
+    quota: &crate::ports::job_runner::QuotaView,
+    ticket: &Ticket,
+    events: &[EventRow],
+) -> Option<(JobKind, Vec<String>)> {
+    if quota.out.is_empty() {
+        return None;
+    }
+    let events: Vec<Event> = events
+        .iter()
+        .filter_map(|row| Event::from_row(row).ok())
+        .collect();
+    let facts = Facts::fold(&events);
+    let step = match place(Shape::from(ticket), &facts, None).position {
+        Position::Run(step) | Position::Wait { step, .. } => step,
+        _ => return None,
+    };
+    let diagnoses = ticket.kind == TicketKind::Bug || ticket.diagnose_first;
+    let kinds: &[JobKind] = match step {
+        Step::Claim | Step::Questions if diagnoses => {
+            &[JobKind::Questions, JobKind::Diagnose, JobKind::Build]
+        }
+        Step::Claim | Step::Questions => &[JobKind::Questions, JobKind::Build],
+        Step::Diagnose => &[JobKind::Diagnose, JobKind::Build],
+        Step::Build => &[JobKind::Build],
+        _ => &[],
+    };
+    let tier = facts.tier(ticket.tier);
+    kinds.iter().find_map(|kind| {
+        let list = config.models.of(*kind)?.get(tier);
+        let mut out: Vec<String> = Vec::new();
+        for entry in list {
+            match quota.out.get(&entry.provider()) {
+                Some(why) if !out.contains(why) => out.push(why.clone()),
+                Some(_) => {}
+                None => return None,
+            }
+        }
+        Some((*kind, out))
+    })
+}
+
 /// What to tell the operator when a pass ended in [`Wait::NoModel`]: the
 /// step and that no entry is usable, once per distinct reason. `told` holds
 /// the last reason told per ticket and clears when the ticket's pass ends any
@@ -1931,6 +2052,129 @@ mod tests {
         fake.advance(asked - wait);
         assert_eq!(dispatcher.tick().unwrap(), [id]);
         dispatcher.settle();
+    }
+
+    /// `config` with one build entry, on provider `p-build`, at every tier,
+    /// and `lanes` lanes on its host.
+    fn one_build_entry(mut config: Config, lanes: u32) -> Config {
+        let entry = crate::config::Model {
+            model: "builder".to_string(),
+            effort: None,
+            family: "family-a".to_string(),
+            provider: Some("p-build".to_string()),
+            quota_key: None,
+            display: None,
+            harness: None,
+        };
+        config.models.build = crate::config::Step(crate::config::Tiers {
+            small: vec![entry.clone()],
+            normal: vec![entry.clone()],
+            deep: vec![entry],
+        });
+        let host = config.service.host.clone();
+        config.hosts.get_mut(&host).unwrap().lanes = lanes;
+        config
+    }
+
+    /// The `quota:` alerts and clearing notes `yardd` has posted.
+    fn quota_posts(store: &Store) -> Vec<crate::store::Post> {
+        let posts = store.posts_since(Timestamp(0)).unwrap();
+        posts
+            .into_iter()
+            .filter(|post| post.body.starts_with("Wait quota:"))
+            .collect()
+    }
+
+    /// models.md M2: twenty ready tickets and no build entry with quota give
+    /// one alert to flywheel, and no pass runs.
+    #[test]
+    fn twenty_ready_tickets_and_no_passing_build_entry_give_one_alert_and_no_pass() {
+        let config = one_build_entry(config("quota-twenty"), 20);
+        let fake = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
+        let clock: Arc<dyn Clock> = fake.clone();
+        let store = Store::open(&config.database, clock.clone()).unwrap();
+        let ids: Vec<TicketId> = (0..20)
+            .map(|n| ticket(&store, &format!("t{n}"), &[]).id)
+            .collect();
+        store
+            .quota_depleted("p-build", Timestamp(1_000 + 3 * 60 * 60_000))
+            .unwrap();
+        let shared = Arc::new(Shared::new(20));
+        let mut dispatcher =
+            Dispatcher::new(config.clone(), clock, Arc::new(Failing), shared).unwrap();
+
+        assert_eq!(dispatcher.tick().unwrap(), []);
+        let open = store.open_conditions().unwrap();
+        assert_eq!(open.len(), 1, "{open:?}");
+        assert_eq!(open[0].name, "quota:build");
+        assert_eq!(open[0].role, "flywheel");
+        assert_eq!(open[0].tickets, ids);
+        for minutes in [10, 20, 30, 40] {
+            fake.step(Timestamp(1_000 + minutes * 60_000));
+            assert_eq!(dispatcher.tick().unwrap(), []);
+        }
+
+        let posts = quota_posts(&store);
+        assert_eq!(posts.len(), 1, "{posts:?}");
+        assert_eq!(posts[0].addressee, "flywheel");
+        assert_eq!(posts[0].kind, crate::store::PostKind::Alert);
+        let body = &posts[0].body;
+        assert!(body.contains("20 tickets wait"), "{body}");
+        assert!(body.contains("p-build depleted until"), "{body}");
+        for id in &ids {
+            assert!(
+                store
+                    .events(*id)
+                    .unwrap()
+                    .iter()
+                    .all(|e| e.name != "parked")
+            );
+            assert!(store.jobs(*id).unwrap().is_empty());
+        }
+    }
+
+    /// models.md M2: with one entry, twenty tickets out of quota give one
+    /// alert and no park, and run again once the backoff has passed; the
+    /// condition closes with a note.
+    #[test]
+    fn with_one_entry_twenty_tickets_wait_without_parking_and_run_after_the_backoff() {
+        let config = one_build_entry(config("quota-backoff"), 20);
+        let fake = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
+        let clock: Arc<dyn Clock> = fake.clone();
+        let store = Store::open(&config.database, clock.clone()).unwrap();
+        let ids: Vec<TicketId> = (0..20)
+            .map(|n| ticket(&store, &format!("t{n}"), &[]).id)
+            .collect();
+        let backoff = u64::from(config.quota.backoff_minutes) * 60;
+        let reset = Timestamp(1_000).plus(Duration::from_secs(backoff + 15 * 60));
+        store.quota_depleted("p-build", reset).unwrap();
+        let shared = Arc::new(Shared::new(20));
+        let mut dispatcher =
+            Dispatcher::new(config.clone(), clock, Arc::new(Failing), shared).unwrap();
+
+        assert_eq!(dispatcher.tick().unwrap(), []);
+        fake.advance(Duration::from_secs(backoff));
+        assert_eq!(dispatcher.tick().unwrap(), []);
+        assert_eq!(quota_posts(&store).len(), 1);
+        for id in &ids {
+            assert!(
+                store
+                    .events(*id)
+                    .unwrap()
+                    .iter()
+                    .all(|e| e.name != "parked")
+            );
+        }
+
+        fake.step(reset);
+        let launched = dispatcher.tick().unwrap();
+        dispatcher.settle();
+        assert_eq!(launched, ids);
+        assert!(store.open_conditions().unwrap().is_empty());
+        let posts = quota_posts(&store);
+        assert_eq!(posts.len(), 2, "{posts:?}");
+        assert_eq!(posts[1].kind, crate::store::PostKind::Note);
+        assert_eq!(posts[1].reply_to, Some(posts[0].id));
     }
 
     /// Every pass ends in a `NoModel` wait for the same reason.

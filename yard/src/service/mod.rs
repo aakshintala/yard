@@ -435,6 +435,7 @@ pub fn run_pass(
             required_checks,
             main_checks,
             waits: config.waits,
+            quota: config.quota.clone(),
             environment_hints,
             docs,
             merge,

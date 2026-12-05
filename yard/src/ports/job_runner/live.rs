@@ -2059,10 +2059,15 @@ fn record_state(kind: JobKind, record: Option<&Value>, sent: &[FindingId]) -> Jo
     }
 }
 
-/// Walk `list` in order and take the first entry the family rules allow
-/// (`docs/design/models.md`, section 3): a review, behaviour or verify job
-/// never runs on a family recorded on the ticket's build and fix jobs; a fix
-/// job takes the build's family when the list has an entry of it.
+/// Walk `list` and take the first entry the rules of `docs/design/models.md`
+/// section 3 allow. The family rules: a review, behaviour or verify job never
+/// runs on a family recorded on the ticket's build and fix jobs; a fix job
+/// takes the build's family when the list has an entry of it. The quota
+/// rules: an entry whose provider is out is skipped (a job that fails on a
+/// limit marks its provider out, so its retry takes another entry); of
+/// those left, an entry whose provider is
+/// known to have room is taken before one with no reading, each in list
+/// order.
 pub fn pick_from(list: &[Model], spec: &JobSpec) -> Pick {
     let reviews = matches!(
         spec.kind,
@@ -2075,34 +2080,50 @@ pub fn pick_from(list: &[Model], spec: &JobSpec) -> Pick {
             .filter(|family| list.iter().any(|entry| &entry.family == *family)),
         _ => None,
     };
-    let mut skipped = Vec::new();
+    let quota = &spec.quota;
     let listed: Vec<(String, String)> = list
         .iter()
         .map(|entry| (entry.model.clone(), entry.provider.clone()))
         .collect();
-    for entry in list {
-        let why = match builder {
+    // Each entry and why it may not run; `None` for one that may.
+    let barred: Vec<Option<String>> = list
+        .iter()
+        .map(|entry| match builder {
             _ if reviews && spec.authors.contains(&entry.family) => {
-                format!("family {} wrote the change", entry.family)
+                Some(format!("family {} wrote the change", entry.family))
             }
-            Some(family) if *family != entry.family => format!("not the build's family {family}"),
-            _ => {
-                let chosen = JobModel {
-                    model: entry.name(),
-                    family: entry.family.clone(),
-                    provider: entry.provider.clone(),
-                };
-                return Pick {
-                    chosen: Some(chosen),
-                    skipped,
-                    list: listed,
-                };
+            Some(family) if *family != entry.family => {
+                Some(format!("not the build's family {family}"))
             }
-        };
-        skipped.push((entry.name(), why));
-    }
+            _ => quota.out.get(&entry.provider).cloned(),
+        })
+        .collect();
+    let may = |i: &usize| barred[*i].is_none();
+    let known = |i: &usize| quota.known.contains(&list[*i].provider);
+    let chosen = (0..list.len())
+        .filter(may)
+        .find(known)
+        .or_else(|| (0..list.len()).find(may));
+    let skipped = list
+        .iter()
+        .zip(&barred)
+        .take(chosen.unwrap_or(list.len()))
+        .map(|(entry, why)| {
+            let why = why.clone().unwrap_or_else(|| {
+                format!(
+                    "no reading of {}: tried after an entry known to have room",
+                    entry.provider
+                )
+            });
+            (entry.name(), why)
+        })
+        .collect();
     Pick {
-        chosen: None,
+        chosen: chosen.map(|i| JobModel {
+            model: list[i].name(),
+            family: list[i].family.clone(),
+            provider: list[i].provider.clone(),
+        }),
         skipped,
         list: listed,
     }
