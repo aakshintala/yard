@@ -1535,7 +1535,20 @@ impl Conductor<'_> {
                     return Ok(());
                 }
                 let commit = commit.clone();
-                let receipt = self.receipt_key(ticket, worktree, &commit)?;
+                // A check job a dead pass left running is reattached to, not
+                // answered by a receipt: it may be running yet. Its command
+                // and `check_env` are the ones it started under, which this
+                // pass cannot read back, so its pass is never receipted. A
+                // worktree with uncommitted changes is not the tree the
+                // receipt names: it is checked as it is, and receipts nothing.
+                let receipt = match self.store.unfinished_job(ticket.id, JobKind::Check)? {
+                    Some(_) => None,
+                    None => self.receipt_key(ticket, worktree, &commit)?,
+                };
+                let receipt = match receipt {
+                    Some(_) if self.git.changed(worktree)? => None,
+                    receipt => receipt,
+                };
                 if let Some(key) = &receipt
                     && let Some(job) = self.store.receipt(key, self.receipt_window())?
                 {
@@ -1547,9 +1560,6 @@ impl Conductor<'_> {
                     };
                     return Ok(self.append(ticket.id, &event)?);
                 }
-                // A check that changes a file, as one that rewrites a lock
-                // file, leaves no receipt: what it passed is not the tree.
-                let clean = receipt.is_some() && !self.git.changed(worktree)?;
                 let spec = JobSpec {
                     token: None,
                     ticket: ticket.id,
@@ -1577,7 +1587,9 @@ impl Conductor<'_> {
                 if state == JobState::Failed {
                     return self.check_ended(ticket, facts, job, commit, result);
                 }
-                if let Some(key) = receipt.filter(|_| clean)
+                // A check that changes a file, as one that rewrites a lock
+                // file, leaves no receipt: what it passed is not the tree.
+                if let Some(key) = receipt
                     && !self.git.changed(worktree)?
                 {
                     self.store.write_receipt(&key, job)?;
@@ -2544,6 +2556,12 @@ impl Conductor<'_> {
                 return Ok(self.append(ticket.id, &Event::CheckLost { job, commit })?);
             }
             CheckEnd::Lost => {
+                // Every lost check is on the record, the one that parks too.
+                let event = Event::CheckLost {
+                    job,
+                    commit: commit.clone(),
+                };
+                self.append(ticket.id, &event)?;
                 reason = ParkReason::Environment;
                 format!(
                     "the local check on {short} was lost {} times in a row, the last as \

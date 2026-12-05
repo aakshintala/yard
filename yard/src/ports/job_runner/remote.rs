@@ -420,7 +420,13 @@ impl JobRunner for RemoteJobRunner {
     fn check_command(&self) -> Option<Vec<String>> {
         let host = self.connection().ok()?.capacity()?.check_env;
         let mut command = self.policy.check_command()?;
-        command.extend(host);
+        // The worker appends only the entries the repo's list lacks
+        // (`Runner::with_host_env`), so a repeat is not part of what runs.
+        for entry in host {
+            if !command[1..].contains(&entry) {
+                command.push(entry);
+            }
+        }
         Some(command)
     }
 

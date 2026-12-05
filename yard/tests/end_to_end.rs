@@ -4594,6 +4594,9 @@ fn a_check_lost_a_third_time_on_one_head_parks_and_an_unpark_allows_two_more() {
     assert_eq!(report.reason, ParkReason::Environment);
     assert!(report.seen.contains("lost 3 times"), "{}", report.seen);
     assert_eq!(jobs_of(&world, JobKind::Check).len(), 3);
+    // Each of the three is on the record, the one that parks too.
+    let record = world.record(ticket);
+    assert_eq!(record.iter().filter(|n| *n == "check.lost").count(), 3);
     assert_eq!(jobs_of(&world, JobKind::Build).len(), 1);
 
     world
@@ -4763,6 +4766,137 @@ fn a_check_that_leaves_the_worktree_dirty_writes_no_receipt() {
     };
     assert_eq!(drive_receipts(&world, ticket, &at_start), Outcome::Done);
     assert_eq!(jobs_of(&world, JobKind::Check).len(), 2);
+}
+
+/// `ticket` as a pass left it: built at `c1`, with a check job on `c1`
+/// unfinished in the store and started on the runner.
+fn with_check_left_running(world: &World, ticket: TicketId) -> yard::store::Job {
+    for event in [
+        Event::Claimed {
+            holder: "lane-a".to_string(),
+            worktree: world.worktree(ticket),
+        },
+        Event::QuestionsAsked {
+            job: JobId(1),
+            questions: Vec::new(),
+            description: Default::default(),
+            warning: None,
+        },
+        Event::Built {
+            job: JobId(2),
+            commit: sha("c1"),
+        },
+    ] {
+        append(world, ticket, &event);
+    }
+    world.git.set_head(sha("c1"));
+    let run = world.store.start_run(ticket, "test-host").unwrap();
+    let left = world.store.new_job(run, ticket, JobKind::Check).unwrap();
+    world.store.set_job_commit(left.id, &sha("c1")).unwrap();
+    let spec = JobSpec {
+        token: None,
+        ticket,
+        ticket_kind: yard::store::TicketKind::Task,
+        kind: JobKind::Check,
+        worktree: world.worktree(ticket).path,
+        brief: String::new(),
+        revision: 1,
+        findings: Vec::new(),
+        authors: Vec::new(),
+        builder: None,
+        tier: Tier::Normal,
+        repair: None,
+        conflict: None,
+        merge_review: None,
+        activation: None,
+        docs: String::new(),
+    };
+    let handle = world.jobs.start(&left.key, &spec).unwrap();
+    world.store.set_job_handle(left.id, &handle.0).unwrap();
+    left
+}
+
+#[test]
+fn a_receipt_does_not_answer_a_check_of_a_worktree_with_uncommitted_changes() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let (job, key) = earlier_receipt(&world, "test-host");
+    for event in [
+        Event::Claimed {
+            holder: "lane-a".to_string(),
+            worktree: world.worktree(ticket),
+        },
+        Event::QuestionsAsked {
+            job: JobId(1),
+            questions: Vec::new(),
+            description: Default::default(),
+            warning: None,
+        },
+        Event::Built {
+            job: JobId(2),
+            commit: sha("c1"),
+        },
+    ] {
+        append(&world, ticket, &event);
+    }
+    world.git.set_head(sha("c1"));
+    world.git.track_changes();
+    world.git.touch();
+    world.jobs.use_check_command(Some(&CHECK));
+    assert_eq!(world.run(ticket), done());
+    // HEAD names the receipted tree, but the files are not it: the check ran.
+    assert_eq!(jobs_of(&world, JobKind::Check).len(), 1);
+    assert!(checks_done(&world, ticket)[0].get("receipt").is_none());
+    // And, the worktree dirty, it left no receipt.
+    let own = world
+        .store
+        .receipt(&key("test-host"), RECEIPT_DAYS)
+        .unwrap();
+    assert_eq!(own, Some(job));
+}
+
+#[test]
+fn a_check_left_running_is_reattached_to_though_a_receipt_has_since_been_written() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let (earlier, key) = earlier_receipt(&world, "test-host");
+    let left = with_check_left_running(&world, ticket);
+    world.git.track_changes();
+    world.jobs.use_check_command(Some(&CHECK));
+    assert_eq!(world.run(ticket), done());
+    // The running job's result is the one processed; it is not left to run on.
+    assert_eq!(jobs_of(&world, JobKind::Check).len(), 1);
+    let checked = checks_done(&world, ticket);
+    assert_eq!(checked[0]["job"], left.id.0);
+    assert!(checked[0].get("receipt").is_none(), "{}", checked[0]);
+    // Its command is not known to be this pass's: it wrote no receipt.
+    let own = world
+        .store
+        .receipt(&key("test-host"), RECEIPT_DAYS)
+        .unwrap();
+    assert_eq!(own, Some(earlier));
+}
+
+#[test]
+fn a_check_recovered_after_a_restart_writes_no_receipt_for_the_command_now_configured() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let left = with_check_left_running(&world, ticket);
+    world.git.track_changes();
+    // `check_env` changed while yardd was down.
+    world.jobs.use_check_command(Some(&CHECK));
+    assert_eq!(world.run(ticket), done());
+    let checked = checks_done(&world, ticket);
+    assert_eq!(checked[0]["job"], left.id.0);
+    let command: Vec<String> = CHECK.iter().map(|part| part.to_string()).collect();
+    let key = ReceiptKey {
+        repo: REPO.to_string(),
+        tree: "tree-c1".to_string(),
+        command_hash: command_hash(&command),
+        tools: String::new(),
+        host: "test-host".to_string(),
+    };
+    assert_eq!(world.store.receipt(&key, RECEIPT_DAYS).unwrap(), None);
 }
 
 /// A receipt for the tree the build makes, as a check of `other`, another
