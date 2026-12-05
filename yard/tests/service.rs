@@ -1672,7 +1672,8 @@ fn the_spend_brake_stops_a_ticket_at_three_times_the_median() {
         stop.payload,
         json!({
             "measure": "cost", "tokens": 100, "median_tokens": 100, "cost_usd": 3.5,
-            "median_cost_usd": 1.0, "estimated_share": 0.0, "estimated_jobs": 0,
+            "median_cost_usd": 1.0, "median_of": "all", "median_model": null,
+            "median_sample": 3, "estimated_share": 0.0, "estimated_jobs": 0,
             "jobs_at_zero": 0, "for": "flywheel"
         })
     );
@@ -1728,6 +1729,105 @@ fn braked(world: &World, ticket: TicketId) -> Option<serde_json::Value> {
         .find(|event| event.name == "spend.stopped");
     assert_eq!(stopped, stop.is_some());
     stop.map(|stop| stop.payload)
+}
+
+/// A build job on `id` run on `model` through `provider` that cost
+/// `cost_usd`.
+fn built_on(store: &Store, id: TicketId, model: &str, provider: &str, cost_usd: f64) {
+    let run = store.start_run(id, "lane-host").unwrap();
+    let job = store.new_job(run, id, JobKind::Build).unwrap();
+    let entry = JobModel {
+        model: model.to_string(),
+        family: "example".to_string(),
+        provider: provider.to_string(),
+    };
+    store.set_job_model(job.id, &entry, Tier::Normal).unwrap();
+    store.set_job_handle(job.id, "job").unwrap();
+    store
+        .finish_job_using(
+            job.id,
+            JobState::Succeeded,
+            "log",
+            Some(100),
+            &paid(cost_usd),
+        )
+        .unwrap();
+    store.end_run(run, "done").unwrap();
+}
+
+/// Six merged tickets built on a cheap model at $3.70, and one merged
+/// ticket on the dear model for each cost in `dear`, the first through
+/// another provider: entries with one model name are one group.
+fn merged_cheap_and_dear(world: &World, dear: &[f64]) {
+    let merge = |id: TicketId| {
+        let payload = json!({"pr": 1, "commit": "m"});
+        world
+            .store
+            .append_event(id, "merge.done", &payload)
+            .unwrap();
+    };
+    for n in 0..6 {
+        let id = world.ticket(&format!("cheap{n}"), TicketKind::Task);
+        built_on(&world.store, id, "example/cheap", "cheap-host", 3.7);
+        merge(id);
+    }
+    for (n, cost) in dear.iter().enumerate() {
+        let id = world.ticket(&format!("dear{n}"), TicketKind::Task);
+        let provider = if n == 0 { "other-host" } else { "dear-host" };
+        built_on(&world.store, id, "example/dear", provider, *cost);
+        merge(id);
+    }
+}
+
+/// DECISION-t243-1: a ticket is compared with merged tickets built on its
+/// own model, not with the all-tickets median.
+#[test]
+fn the_spend_brake_compares_a_ticket_with_tickets_built_on_its_model() {
+    let world = World::new("brake-model");
+    merged_cheap_and_dear(&world, &[11.5, 12.0, 12.5]);
+    // The all-tickets median is $3.70, three times which is $11.10.
+    let dear = world.ticket("dear", TicketKind::Task);
+    built_on(&world.store, dear, "example/dear", "dear-host", 12.5);
+    assert_eq!(braked(&world, dear), None);
+    // The same cost on the cheap model is past its own median.
+    let cheap = world.ticket("cheap", TicketKind::Task);
+    built_on(&world.store, cheap, "example/cheap", "cheap-host", 12.5);
+    let stop = braked(&world, cheap).unwrap();
+    assert_eq!(stop["median_of"], "model");
+    assert_eq!(stop["median_model"], "example/cheap");
+    assert_eq!(stop["median_sample"], 6);
+    assert_eq!(stop["median_cost_usd"], 3.7);
+}
+
+#[test]
+fn with_fewer_than_three_tickets_on_its_model_the_brake_uses_all_tickets() {
+    let world = World::new("brake-model-few");
+    merged_cheap_and_dear(&world, &[12.0, 12.0]);
+    let dear = world.ticket("dear", TicketKind::Task);
+    built_on(&world.store, dear, "example/dear", "dear-host", 12.5);
+    let stop = braked(&world, dear).unwrap();
+    assert_eq!(stop["median_of"], "all");
+    assert_eq!(stop["median_model"], serde_json::Value::Null);
+    assert_eq!(stop["median_sample"], 8);
+    assert_eq!(stop["median_cost_usd"], 3.7);
+}
+
+#[test]
+fn a_ticket_past_three_times_its_models_median_still_stops() {
+    let world = World::new("brake-model-past");
+    merged_cheap_and_dear(&world, &[11.5, 12.0, 12.5]);
+    let boundary = world.ticket("boundary", TicketKind::Task);
+    built_on(&world.store, boundary, "example/dear", "dear-host", 36.0);
+    assert_eq!(braked(&world, boundary), None);
+    let dear = world.ticket("dear", TicketKind::Task);
+    built_on(&world.store, dear, "example/dear", "dear-host", 36.5);
+    let stop = braked(&world, dear).unwrap();
+    assert_eq!(stop["measure"], "cost");
+    assert_eq!(stop["cost_usd"], 36.5);
+    assert_eq!(stop["median_of"], "model");
+    assert_eq!(stop["median_model"], "example/dear");
+    assert_eq!(stop["median_sample"], 3);
+    assert_eq!(stop["median_cost_usd"], 12.0);
 }
 
 /// A job with no cost counts at the median cost of the repo's jobs of its

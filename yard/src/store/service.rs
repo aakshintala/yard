@@ -91,7 +91,15 @@ impl JobCostMedians {
 #[derive(Debug, Clone, Default)]
 pub struct RepoSpends {
     pub medians: JobCostMedians,
-    pub merged: Vec<BrakeSpend>,
+    pub merged: Vec<MergedSpend>,
+}
+
+/// What one merged ticket spent, and the model its latest build job ran on
+/// (`None` when no build job recorded one).
+#[derive(Debug, Clone, Default)]
+pub struct MergedSpend {
+    pub build_model: Option<String>,
+    pub spend: BrakeSpend,
 }
 
 /// One model job as the brake reads it.
@@ -242,21 +250,30 @@ impl Store {
     }
 
     /// The upper median cost of `repo`'s jobs by step and tier, and what
-    /// each of its merged tickets spent by [`BrakeSpend`].
+    /// each of its merged tickets spent by [`BrakeSpend`], with the model of
+    /// its latest build job ([`Store::build_model`]).
     pub fn repo_spends(&self, repo: &str) -> Result<RepoSpends, StoreError> {
         let rows = self.cost_rows("tickets.repo = ?1", &repo)?;
         let medians = JobCostMedians::from_rows(&rows);
         let mut merged = self.conn.prepare(
-            "SELECT id FROM tickets WHERE repo = ?1 AND EXISTS (
+            "SELECT id, (SELECT jobs.model FROM jobs JOIN runs ON runs.id = jobs.run_id
+                         WHERE runs.ticket_id = tickets.id AND jobs.kind = ?2
+                           AND jobs.model IS NOT NULL
+                         ORDER BY jobs.id DESC LIMIT 1)
+             FROM tickets WHERE repo = ?1 AND EXISTS (
                  SELECT 1 FROM events
                  WHERE events.ticket_id = tickets.id AND events.name = 'merge.done')",
         )?;
-        let merged: Vec<i64> = merged
-            .query_map([repo], |row| row.get(0))?
+        let build = super::text(&JobKind::Build)?;
+        let merged: Vec<(i64, Option<String>)> = merged
+            .query_map(params![repo, build], |row| Ok((row.get(0)?, row.get(1)?)))?
             .collect::<Result<_, _>>()?;
         let merged = merged
             .into_iter()
-            .map(|id| brake_spend(rows.iter().filter(|row| row.ticket == id), &medians))
+            .map(|(id, build_model)| MergedSpend {
+                build_model,
+                spend: brake_spend(rows.iter().filter(|row| row.ticket == id), &medians),
+            })
             .collect();
         Ok(RepoSpends { medians, merged })
     }
