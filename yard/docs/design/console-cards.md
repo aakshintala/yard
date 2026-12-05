@@ -60,7 +60,7 @@ Not every reader draws cards: `yard read`, a role's session, the summary job, a 
 `yardd`:
 1. Refuses as it does today: the question is closed or answered (409), not the owner's to answer (403), or carries `keep_list` without what its tier needs (401).
 2. Finds the button in the stored card. An unknown `source`, or one that is not a button, is 400.
-3. Checks `values`: only paths an input binds; each of its input's type; a `ChoicePicker`'s among its options; a `Slider`'s and a `DateTimeInput`'s inside their bounds; a `TextField`'s at most 8 KB, and `values` as a whole at most 48 KB, so a filled card always fits the 64 KiB request limit. Anything else is 400 and writes nothing. The card's own checks (`required`, `regex`) run in the renderer only; a role treats the values as the owner's input, not as validated data.
+3. Checks `values`: only paths an input binds; each of its input's type; a `ChoicePicker`'s among its options; a `Slider`'s and a `DateTimeInput`'s inside their bounds; a `TextField`'s at most 8 KB. The request body as sent is at most 24 KB. A `keep_list` answer sends that body again as a JSON string inside the challenge request (console-api.md, Sign-in), where escaping can at most double it, so the challenge request stays under the 64 KiB limit. The page counts the body before a press and says when the answers are too long. Anything else is 400 and writes nothing. The card's own checks (`required`, `regex`) run in the renderer only; a role treats the values as the owner's input, not as validated data.
 4. Writes one `answer` from `owner` to the asker. Its text is the button's `userMessage`, then one line per input that differs from its starting value: the input's label and the value. `posts.card_answer` holds `{"source": "<the button's id>", "action": "<event name>", "context": {...}, "values": {...}, "changed": ["<path>", ...], "signed": <bool>}`. `action` and `context` are copied from the stored card, never from the request. `changed` lists the paths whose value differs from the card's starting value, so a role can tell a default the owner left from one the owner chose. `signed` is true when the answer met the signed tier (identities.md section 4). A role cites the answer by its post id.
 
 Everything after that is the board as it stands. The answer closes the question (and the thread, when the question is its root), the asker owes, and an activation starts for it. `yard read --topic <id> --json` gives the role `card_answer`. A second answer is refused. A `keep_list` question's challenge already covers the request body, so the passkey signs which button and which values.
@@ -235,8 +235,8 @@ Depends on nothing. Done when:
 - [ ] `yard post --kind question --to owner --card <file>` stores the wrapped message; each refusal in "What yard takes from A2UI" and "Who may post one" has a test, and the error names the component or key.
 - [ ] `yard card check <file>` gives the same verdict and prints the text form.
 - [ ] `yard read` prints the text form; the reads above carry `card`, `card_text` and `card_answer`, and the fixtures hold them.
-- [ ] `POST /api/questions/{id}/answer` with `source` and `values` writes the answer and `card_answer` by the four steps, `changed` and `signed` included; each 400 has a test, the 48 KB bound included; `action` and `context` come from the stored card when the request sends others.
-- [ ] A `keep_list` question with a card takes the same tier as one without.
+- [ ] `POST /api/questions/{id}/answer` with `source` and `values` writes the answer and `card_answer` by the four steps, `changed` and `signed` included; each 400 has a test, the 24 KB bound included; `action` and `context` come from the stored card when the request sends others.
+- [ ] A `keep_list` question with a card takes the same tier as one without. A 24 KB answer made mostly of quote marks and backslashes gets its challenge and is written (test).
 - [ ] A question with a card that a role answers with `yard answer --owner-said` or `yard decision record --owner-said` is answered as now, with `card_answer` null; closing its thread works as for any question.
 
 ### 2. Markdown in the page
@@ -255,7 +255,7 @@ Depends on 1. Done when:
 - [ ] Each of the thirteen components and thirteen functions has a test over a fixture card.
 - [ ] An answered card is read-only with the submitted values and the button in `source` marked; one answered without `card_answer` shows its starting values and no mark.
 - [ ] A card of another version shows its text form and the reply box.
-- [ ] A `keep_list` card takes the challenge on the press.
+- [ ] A `keep_list` card takes the challenge on the press. A press whose body is over 24 KB is not sent and says why.
 - [ ] A `Text` holding `<img>`, `<script>` and a Markdown link causes no request and draws no link (test).
 - [ ] Each input has an accessible name; the card works by keyboard and at 390px, with screenshots at 1440, 900 and 390 from `shots.sh`.
 
