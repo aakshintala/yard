@@ -1499,11 +1499,18 @@ impl Conductor<'_> {
                 // The repair ended blocked on a red main: wait for main, then
                 // merge it in, which the check runs on.
                 if facts.check_main_red.as_ref() == Some(commit) {
-                    // Only a green main ends the wait: one still running its
-                    // checks has not shown the failure gone.
+                    // Only a main that is not red ends the wait: one still
+                    // running its checks has not shown the failure gone, and
+                    // one whose failed checks are all outside `main_checks`
+                    // is not red (repos.md section 4).
                     let github = self.github.for_ticket(ticket.id);
-                    if github.base_ci(&ticket.repo)? != BaseCi::Green {
-                        let what = self.red_main(ticket)?.map_or_else(
+                    let ci = github.base_ci(&ticket.repo)?;
+                    let red = match ci {
+                        BaseCi::Green => None,
+                        _ => self.red_main(ticket)?,
+                    };
+                    if ci == BaseCi::Pending || red.is_some() {
+                        let what = red.map_or_else(
                             || "the checks still running on main".to_string(),
                             |red| red.what(),
                         );
@@ -2915,18 +2922,23 @@ impl Conductor<'_> {
         if ci == BaseCi::Green {
             return Ok(None);
         }
-        let named = match self.config.main_checks.is_empty() {
-            true => &self.config.required_checks,
-            false => &self.config.main_checks,
-        };
+        let named = crate::ports::github::main_counted(
+            &self.config.main_checks,
+            &self.config.required_checks,
+        );
+        let all = github.base_failed(&ticket.repo)?;
         let mut failed: Vec<String> = Vec::new();
-        for check in github.base_failed(&ticket.repo)? {
+        for check in &all {
             let counted = named.is_empty() || named.contains(&check.name);
             if counted && !failed.contains(&check.name) {
-                failed.push(check.name);
+                failed.push(check.name.clone());
             }
         }
-        if ci == BaseCi::Pending && failed.is_empty() {
+        // Red only by a counted check: one failed outside the list does not
+        // make main red. An adapter that lists no failed check cannot say,
+        // so a red read stands.
+        let outside_only = !named.is_empty() && !all.is_empty();
+        if failed.is_empty() && (ci == BaseCi::Pending || outside_only) {
             return Ok(None);
         }
         let commit = github.base_head(&ticket.repo)?;
