@@ -270,6 +270,28 @@ impl Store {
             };
             let mut kept = live(verdict.open);
             let surveyor = live(verdict.surveyor);
+            // A verify that leaves an `environment` finding open ran on a
+            // broken host, and the verify the unpark runs again takes its
+            // place (review-rounds.md, section 1d). It then closes nothing
+            // and files nothing: the replacement is sent every finding this
+            // one was, so none is accepted on the broken host's word.
+            let cause_of = |id: &FindingId| {
+                let set = verdict.causes.iter().find(|(known, _)| known == id);
+                let stored = still.iter().find(|finding| finding.id == *id);
+                set.map(|(_, cause)| *cause)
+                    .or(stored.map(|finding| finding.cause))
+            };
+            if kept
+                .iter()
+                .any(|id| cause_of(id) == Some(Cause::Environment))
+            {
+                let deferred: Vec<FindingId> = sent
+                    .iter()
+                    .copied()
+                    .filter(|id| is_open(id) && !kept.contains(id))
+                    .collect();
+                kept.extend(deferred);
+            }
             for finding in sent.iter().filter(|id| !kept.contains(id)) {
                 self.conn.execute(
                     "UPDATE findings SET state = ?2 WHERE id = ?1",
@@ -746,6 +768,66 @@ mod tests {
         store.record_verify(held(id), verdict, verified).unwrap();
         let done = store.events(id).unwrap().pop().unwrap();
         assert_eq!(done.payload.get("causes"), None);
+    }
+
+    /// A verify that leaves a finding open as `environment` ran on a broken
+    /// host: it closes none of the findings it was sent and files none, so
+    /// the verify the unpark runs again is sent them all.
+    #[test]
+    fn a_verify_that_leaves_an_environment_finding_open_closes_nothing() {
+        let (store, _) = store();
+        let id = ticket(&store, "work", &[]).id;
+        let run = store.start_run(id, "test-host").unwrap();
+        let job = store.new_job(run, id, JobKind::Review).unwrap().id;
+        let commit = CommitSha("c1".to_string());
+        let bodies = causeless(&["host", "fixed", "older"]);
+        store.claim(id, "lane-a", LEASE).unwrap();
+        let (_, findings) = store
+            .record_review(held(id), ReviewKind::Code, &commit, job, &bodies, reviewed)
+            .unwrap();
+        let [host, fixed, older] = findings[..] else {
+            panic!("three findings")
+        };
+        let filed = [(older, new_ticket("Pre-existing: older", &[]))];
+        let verdict = Verdict {
+            commit: &commit,
+            job,
+            sent: &findings,
+            open: &[host],
+            surveyor: &[],
+            new: &[],
+            preexisting: &filed,
+            causes: &[(host, Cause::Environment)],
+            elsewhere: &[],
+        };
+        store.record_verify(held(id), verdict, verified).unwrap();
+
+        let open: Vec<FindingId> = store
+            .open_findings(id)
+            .unwrap()
+            .iter()
+            .map(|finding| finding.id)
+            .collect();
+        assert_eq!(open, [host, fixed, older]);
+        let events = store.events(id).unwrap();
+        assert!(!events.iter().any(|e| e.name == "finding.filed"));
+        let done = events.last().unwrap();
+        assert_eq!(done.payload["open"], json!([host, fixed, older]));
+
+        // Once the host's cause is gone the verify closes what it did not keep.
+        let verdict = Verdict {
+            commit: &commit,
+            job,
+            sent: &findings,
+            open: &[],
+            surveyor: &[],
+            new: &[],
+            preexisting: &[],
+            causes: &[(host, Cause::Implementation)],
+            elsewhere: &[],
+        };
+        store.record_verify(held(id), verdict, verified).unwrap();
+        assert_eq!(store.open_findings(id).unwrap(), Vec::new());
     }
 
     /// A defect a verify saw elsewhere is filed as a ticket with

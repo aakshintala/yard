@@ -81,10 +81,15 @@ impl World {
     }
 
     fn conductor(&self, holder: &str) -> Conductor<'_> {
+        self.conductor_over(holder, &self.jobs)
+    }
+
+    /// A conductor whose jobs start through `jobs`.
+    fn conductor_over<'a>(&'a self, holder: &str, jobs: &'a dyn JobRunner) -> Conductor<'a> {
         Conductor {
             store: &self.store,
             github: &self.github,
-            jobs: &self.jobs,
+            jobs,
             git: &self.git,
             config: Config {
                 holder: holder.to_string(),
@@ -1204,6 +1209,7 @@ fn rounds_alert_from_round_4_and_round_6_waits_for_an_acknowledgement() {
     // adds a new one, as a finding left open twice parks `finding_stuck`.
     for _ in 0..5 {
         let still_open = JobOutput::Verify {
+            reading: None,
             open: Vec::new(),
             new: vec!["The widget drops its fifth item.".to_string()],
             surveyor: Vec::new(),
@@ -1272,6 +1278,7 @@ fn a_settle_landing_before_a_round_limit_park_is_not_parked_over() {
     // twice.
     for _ in 0..5 {
         let still_open = JobOutput::Verify {
+            reading: None,
             open: Vec::new(),
             new: vec!["Still off by one.".to_string()],
             surveyor: Vec::new(),
@@ -1363,6 +1370,7 @@ fn a_settle_landing_before_a_stuck_park_leaves_the_settled_finding_out_of_seen()
         .script(JobKind::Review, JobState::Succeeded, review);
     for _ in 0..2 {
         let still_open = JobOutput::Verify {
+            reading: None,
             open: vec![FindingId(1), FindingId(2)],
             new: Vec::new(),
             surveyor: Vec::new(),
@@ -2801,6 +2809,7 @@ fn abandoned_mid_build(world: &World) -> (TicketId, String) {
     let run = world.store.start_run(ticket, "test-host").unwrap();
     let job = world.store.new_job(run, ticket, JobKind::Build).unwrap();
     let spec = JobSpec {
+        token: None,
         ticket,
         ticket_kind: yard::store::TicketKind::Task,
         kind: JobKind::Build,
@@ -4805,6 +4814,7 @@ fn a_pass_that_died_while_the_repair_ran_waits_on_that_job_and_starts_no_second(
     let run = world.store.start_run(ticket, "test-host").unwrap();
     let left = world.store.new_job(run, ticket, JobKind::Build).unwrap();
     let spec = JobSpec {
+        token: None,
         ticket,
         ticket_kind: yard::store::TicketKind::Task,
         kind: JobKind::Build,
@@ -5017,6 +5027,7 @@ fn a_behaviour_finding_blocks_and_the_scoped_verify_may_add_one_from_the_fix_dif
     // The first verify closes the finding and adds one the fix introduced;
     // the second closes that.
     let first = JobOutput::Verify {
+        reading: None,
         open: Vec::new(),
         new: vec!["src/widget.rs:12: the fix leaks the handle".to_string()],
         surveyor: Vec::new(),
@@ -5062,6 +5073,7 @@ fn an_undecided_user_visible_finding_holds_the_merge_until_surveyor_settles_it()
         .script(JobKind::Review, JobState::Succeeded, review);
     // The fix proposed a doc line; it changes what a user sees.
     let held = JobOutput::Verify {
+        reading: None,
         open: vec![FindingId(1)],
         new: Vec::new(),
         surveyor: vec![FindingId(1)],
@@ -5120,6 +5132,7 @@ fn a_finding_held_for_surveyor_is_not_sent_to_the_next_fix() {
         .jobs
         .script(JobKind::Review, JobState::Succeeded, review);
     let held = JobOutput::Verify {
+        reading: None,
         open: vec![FindingId(1), FindingId(2)],
         new: Vec::new(),
         surveyor: vec![FindingId(1)],
@@ -5172,6 +5185,7 @@ fn a_verify_already_running_cannot_undo_a_settlement() {
     let job = world.store.new_job(run, ticket, JobKind::Verify).unwrap();
     world.store.set_job_commit(job.id, &sha("c2")).unwrap();
     let stale = JobOutput::Verify {
+        reading: None,
         open: vec![a],
         new: Vec::new(),
         surveyor: vec![a],
@@ -5183,6 +5197,7 @@ fn a_verify_already_running_cannot_undo_a_settlement() {
         .jobs
         .script(JobKind::Verify, JobState::Succeeded, stale);
     let spec = JobSpec {
+        token: None,
         ticket,
         ticket_kind: yard::store::TicketKind::Task,
         kind: JobKind::Verify,
@@ -5568,6 +5583,7 @@ fn a_preexisting_behaviour_finding_closes_with_a_ticket_of_its_own() {
         .jobs
         .script(JobKind::Behaviour, JobState::Succeeded, review);
     let older = JobOutput::Verify {
+        reading: None,
         open: Vec::new(),
         new: Vec::new(),
         surveyor: Vec::new(),
@@ -5689,7 +5705,8 @@ fn a_small_ticket_builds_on_the_small_list_and_a_deep_one_on_the_deep_list() {
         picked[0].payload,
         serde_json::json!({
             "job": build.id.0, "model": "a-large", "provider": "p-a", "skipped": [],
-            "revision": 1
+            "revision": 1,
+            "list": [{ "model": "a-large", "provider": "p-a" }]
         })
     );
 }
@@ -6800,6 +6817,7 @@ fn a_check_left_behind_on_an_earlier_commit_is_discarded_and_the_new_head_checke
     let stale = world.store.new_job(run, ticket, JobKind::Check).unwrap();
     world.store.set_job_commit(stale.id, &sha("A")).unwrap();
     let spec = JobSpec {
+        token: None,
         ticket,
         ticket_kind: yard::store::TicketKind::Task,
         kind: JobKind::Check,
@@ -7094,6 +7112,7 @@ fn a_refusal_retried_on_one_commit_is_retried_again_on_a_later_commit() {
     // The first verify adds a finding, so a second fix runs on the first
     // fix's commit.
     let first = JobOutput::Verify {
+        reading: None,
         open: Vec::new(),
         new: vec!["src/widget.rs:12: the fix leaks the handle".to_string()],
         surveyor: Vec::new(),
@@ -7697,6 +7716,7 @@ fn a_verify_left_behind_before_an_adoption_does_not_close_the_adopted_heads_find
     let left = world.store.new_job(run, ticket, JobKind::Verify).unwrap();
     world.store.set_job_commit(left.id, &sha("c2")).unwrap();
     let spec = JobSpec {
+        token: None,
         ticket,
         ticket_kind: yard::store::TicketKind::Task,
         kind: JobKind::Verify,
@@ -10065,6 +10085,54 @@ fn a_job_whose_inputs_were_written_for_an_older_revision_is_discarded_not_starte
     }
 }
 
+/// Identities ticket 3: every job starts with a lane token of its own,
+/// minted under the pass's claim, and every one dies with the claim at
+/// `after_merge.done`.
+#[test]
+fn each_job_starts_with_its_own_lane_token_and_every_one_dies_at_after_merge() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    // The gate mints the token, once a start is let through.
+    let slots = yard::service::gate::BuildSlots::new(8);
+    let starts = yard::service::gate::Starts::default();
+    let gate = yard::service::gate::Gated {
+        jobs: &world.jobs,
+        slots: &slots,
+        starts: &starts,
+        apply_caps: &|| Ok(()),
+        store: &world.store,
+        holder: "lane-a",
+        lease: LEASE,
+        queue: LEASE / 2,
+        retry: LEASE,
+    };
+    let conductor = world.conductor_over("lane-a", &gate);
+    assert_eq!(conductor.run(ticket).unwrap(), done());
+
+    let started = world.jobs.started();
+    let tokens: Vec<String> = started
+        .iter()
+        .map(|spec| spec.token.clone().expect("a job with no token").0)
+        .collect();
+    let distinct: std::collections::HashSet<&String> = tokens.iter().collect();
+    assert_eq!(distinct.len(), tokens.len());
+    let mut gens = std::collections::HashSet::new();
+    for token in &tokens {
+        assert!(token.starts_with("yard_lane_"), "{token}");
+        let row = world
+            .store
+            .token_by_hash(&yard::service::actor::hash(token))
+            .unwrap()
+            .expect("the token's row");
+        assert_eq!(row.identity, "lane:t-1");
+        assert_eq!(row.ticket, Some(ticket));
+        gens.insert(row.claim_gen.expect("a gen"));
+        assert!(!world.store.token_used(row.id, "socket:1").unwrap());
+    }
+    assert_eq!(gens.len(), 1);
+    assert!(world.store.live_tokens().unwrap().is_empty());
+}
+
 /// t-161, D-161-1: a push that edits a workflow parks for the holder of the
 /// `workflows` grant, and its unpark records the role's push.
 mod workflow_edit {
@@ -10281,6 +10349,7 @@ mod workflow_edit {
                 DecisionKind::Role,
                 "switchyard",
                 "pushed it",
+                None,
                 None,
                 false,
                 || Ok(()),
