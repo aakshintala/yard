@@ -903,6 +903,21 @@ pub fn ticket_decision_lines(store: &Store, ticket: TicketId) -> Result<Vec<Stri
         .collect())
 }
 
+/// One decision `role` recorded, as `yard read --decisions --by` lists it:
+/// its name, ticket, time, whether it stands, and its text.
+pub fn role_decision_line(role: &str, decision: &crate::store::RoleDecision) -> String {
+    let ticket = decision
+        .ticket
+        .map_or("-".to_string(), |ticket| ticket.to_string());
+    format!(
+        "- {} on {ticket} by {role}, {} ({}): {}",
+        decision.name,
+        when(decision.at),
+        decision.standing.word(),
+        decision.text.trim()
+    )
+}
+
 /// Every live `repo` decision of `repo`, newest first, one uncut line each.
 pub fn repo_decision_lines(store: &Store, repo: &str) -> Result<Vec<String>, StoreError> {
     Ok(store
