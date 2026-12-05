@@ -1028,6 +1028,26 @@ pub fn ticket_decision_lines(store: &Store, ticket: TicketId) -> Result<Vec<Stri
         .collect())
 }
 
+/// One decision `role` recorded, as `yard read --decisions --by` lists it:
+/// its name, ticket, time, whether it stands, and its text.
+pub fn role_decision_line(role: &str, decision: &crate::store::RoleDecision) -> String {
+    let ticket = decision
+        .ticket
+        .map_or("-".to_string(), |ticket| ticket.to_string());
+    format!(
+        "- {} on {ticket} by {role}, {} ({}): {}",
+        decision.name,
+        when(decision.at),
+        decision.standing.word(),
+        decision
+            .text
+            .trim()
+            .replace('\n', "\\n")
+            .replace('\r', "\\r")
+            .replace('\t', "\\t")
+    )
+}
+
 /// Every owner answer on the topic of post `post`, console or in session,
 /// whoever asked and whichever role recorded it, newest recorded first, one
 /// uncut line each, marked as holding or replaced.

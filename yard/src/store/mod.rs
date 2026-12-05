@@ -62,7 +62,9 @@ pub use commitments::{
     parse_day,
 };
 pub use conditions::{OpenCondition, condition_roles};
-pub use decisions::{Decision, DecisionKind, Proof, round_limit_acknowledgement};
+pub use decisions::{
+    Decision, DecisionKind, Proof, RoleDecision, Standing, round_limit_acknowledgement,
+};
 pub use events::EventRow;
 pub use experiment::{Miss, MissKind, SessionDay, SpecGapMiss};
 pub use github_calls::GithubCall;
@@ -92,7 +94,7 @@ pub use reach::{NewReach, Reach, ReachKind, RepoDecision, RepoDecisionState};
 pub use reviews::{Cause, Causes, Finding, FindingState, ReviewKind, Verdict};
 pub use roles::RoleStatus;
 pub use rounds::RoundsReport;
-pub use runs::{Job, Run, Spent, TokenSum};
+pub use runs::{Job, NOT_STARTED, Run, Spent, TokenSum};
 pub use service::{BrakeSpend, JobCostMedians, MainChange, RepoSpends, Spend, UnfinishedJob};
 pub use slots::Caps;
 pub use tickets::{
@@ -234,6 +236,11 @@ pub enum StoreError {
     CommitmentNotLive { id: i64, state: String },
     #[error("\"{0}\" is not a scope; the forms are: {forms}", forms = lessons::SCOPE_FORMS)]
     BadScope(String),
+    #[error(
+        "\"park:{0}\" names no park reason; the reasons are: {reasons}",
+        reasons = lessons::park_reasons().join(", ")
+    )]
+    BadParkReason(String),
     #[error("name at least one scope with --scope")]
     NoScope,
     #[error("the scope always cannot be combined with another scope")]

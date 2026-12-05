@@ -15,7 +15,7 @@ use crate::ports::job_runner::{
     JobHandle, JobKind, JobResult, JobRunner, JobSpec, JobState, LaneToken, Pick,
 };
 use crate::service::actor;
-use crate::store::{Held, Store, StoreError};
+use crate::store::{Held, NOT_STARTED, Store, StoreError};
 use crate::types::TicketId;
 
 /// The kinds that compile or test, and so take a build slot. A diagnose,
@@ -352,7 +352,7 @@ impl Gated<'_> {
                     lease: self.lease,
                 };
                 self.store
-                    .end_unstarted_job(held, key, &format!("not started: {message}"))
+                    .end_unstarted_job(held, key, &format!("{NOT_STARTED}{message}"))
                     .map_err(|error| failed(format!("ending the stopped job: {error}")))?;
                 Err(failed(message))
             }

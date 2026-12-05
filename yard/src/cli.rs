@@ -40,6 +40,10 @@ pub use archive::ArchiveCommand;
 pub use lessons::{LessonCommand, SessionCommand};
 
 /// Exit codes of `yard run`, one per outcome.
+/// The refusal for `read --by` with a selector it does not take; the socket
+/// skips clap's conflicts.
+const BY_USAGE: &str = "--by goes with --decisions and takes no --for, --ticket, --repo or --topic";
+
 pub const EXIT_DONE: u8 = 0;
 pub const EXIT_WAIT: u8 = 10;
 pub const EXIT_PARK: u8 = 20;
@@ -369,7 +373,7 @@ pub enum Command {
     /// line each. With `--id`, print one post's body unescaped instead.
     Read {
         /// The name reading.
-        #[arg(long = "for", required_unless_present_any = ["id", "topic", "work", "ticket", "repo"])]
+        #[arg(long = "for", required_unless_present_any = ["id", "topic", "work", "ticket", "repo", "by"])]
         for_name: Option<String>,
         /// Only posts with an id above this.
         #[arg(long)]
@@ -414,6 +418,17 @@ pub enum Command {
         /// newest first, one line each. Takes no `--for`.
         #[arg(long, requires = "decisions", conflicts_with = "for_name")]
         repo: Option<String>,
+        /// With `--decisions`: every decision this role recorded, newest
+        /// first, one line each, marked `holds`, `replaced` or `awaiting its
+        /// ratifier`: its decision posts and its rulings on tickets. An
+        /// owner answer it recorded in session is not listed; that is
+        /// `--for`. Takes no `--for`, `--ticket`, `--repo` or `--topic`.
+        #[arg(long, requires = "decisions", conflicts_with_all = ["for_name", "ticket", "repo", "topic"])]
+        by: Option<String>,
+        /// With `--by`: only decisions recorded in the last `<n>h` or
+        /// `<n>d`.
+        #[arg(long, requires = "by", value_parser = parse_since)]
+        since: Option<i64>,
         /// One post by id, unfiltered.
         #[arg(long, conflicts_with_all = ["for_name", "after", "kind", "open_questions", "open_topics", "decisions"])]
         id: Option<i64>,
@@ -1402,6 +1417,25 @@ fn parse_commitment(text: &str) -> Result<i64, String> {
 }
 
 /// A ticket id, written `t-<n>` or `<n>`.
+/// `<n>h` or `<n>d`, with `n` at least 1, as milliseconds.
+fn parse_since(text: &str) -> Result<i64, String> {
+    let bad = || format!("\"{text}\" is not a span: write <n>h or <n>d");
+    let (digits, unit) = match text.char_indices().last() {
+        Some((at, 'h')) => (&text[..at], 3_600_000),
+        Some((at, 'd')) => (&text[..at], 86_400_000),
+        _ => return Err(bad()),
+    };
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(bad());
+    }
+    digits
+        .parse::<i64>()
+        .ok()
+        .filter(|n| *n > 0)
+        .and_then(|n| n.checked_mul(unit))
+        .ok_or_else(bad)
+}
+
 fn parse_ticket(text: &str) -> Result<TicketId, BadTicketId> {
     text.parse()
         .or_else(|error| format!("t-{text}").parse().map_err(|_| error))
@@ -1423,6 +1457,8 @@ pub enum CliError {
     Exe(std::io::Error),
     #[error("repo {0} is not in the config")]
     UnknownRepo(String),
+    #[error("repo {0} is not in the config; the config has: {1}")]
+    NewTicketRepo(String, String),
     #[error("host {0} is not in the config")]
     UnknownHost(String),
     #[error("name the host with --host or YARD_HOST; the config has: {0}")]
@@ -2038,7 +2074,7 @@ pub fn execute_store_on(
     on_base: OnBase<'_>,
 ) -> Result<Output, CliError> {
     match command {
-        Command::Ticket { command } => ticket_command(command, store, stdin, guard),
+        Command::Ticket { command } => ticket_command(command, store, config, stdin, guard),
         Command::Commitment { command } => commitment_command(command, store, config),
         Command::Lesson { command } => lessons::lesson_command(command, store, config),
         Command::Archive { command } => archive::archive_command(command, store),
@@ -2189,6 +2225,8 @@ pub fn execute_store_on(
             decisions,
             ticket,
             repo,
+            by,
+            since,
             id,
             topic,
         } => match (id, topic, for_name) {
@@ -2207,6 +2245,23 @@ pub fn execute_store_on(
                 let post = store.post(*id)?;
                 let text = post.body.clone();
                 Output::raw(post, text)
+            }
+            (None, Some(_), _) if by.is_some() => Err(CliError::Usage(BY_USAGE.into())),
+            (None, None, None) if let Some(role) = by => {
+                // The socket skips clap's `requires` and conflicts.
+                if !*decisions || ticket.is_some() || repo.is_some() {
+                    return Err(CliError::Usage(BY_USAGE.into()));
+                }
+                let from = since.map_or(Timestamp(0), |span| {
+                    Timestamp(store.now().0.saturating_sub(span))
+                });
+                let listed = store.decisions_by(role, from)?;
+                let text = listed
+                    .iter()
+                    .map(|decision| crate::brief::role_decision_line(role, decision))
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                Output::new(listed, text)
             }
             (None, topic, None)
                 if *decisions && (ticket.is_some() || repo.is_some() || topic.is_some()) =>
@@ -3501,6 +3556,7 @@ fn commitment_line(commitment: &Commitment) -> String {
 fn ticket_command(
     command: &TicketCommand,
     store: &Store,
+    config: &Config,
     stdin: &mut dyn Read,
     guard: Guard<'_>,
 ) -> Result<Output, CliError> {
@@ -3517,6 +3573,11 @@ fn ticket_command(
     };
     match command {
         TicketCommand::New(new) => {
+            // A ticket for a repo the config does not name could never run.
+            if !config.repos.contains_key(&new.repo) {
+                let names: Vec<&str> = config.repos.keys().map(String::as_str).collect();
+                return Err(CliError::NewTicketRepo(new.repo.clone(), names.join(", ")));
+            }
             let body = read_body(new.body_file.as_deref(), stdin)?.unwrap_or_default();
             let fields = NewTicket {
                 github_issue: new.github_issue.map(IssueNumber),
@@ -4065,6 +4126,7 @@ mod tests {
         github: FakeGitHub,
         jobs: FakeJobRunner,
         git: FakeGit,
+        clock: Arc<FakeClock>,
     }
 
     impl World {
@@ -4075,7 +4137,8 @@ mod tests {
             let config = Config::load(&path).unwrap();
             let clock = Arc::new(FakeClock::new(Timestamp(1_000)));
             World {
-                store: Store::open(&config.database, clock).unwrap(),
+                store: Store::open(&config.database, clock.clone()).unwrap(),
+                clock,
                 config,
                 dir,
                 github: FakeGitHub::new(),
@@ -6904,7 +6967,7 @@ mod tests {
             "ticket",
             "new",
             "--repo",
-            "r/r",
+            "example/widgets",
             "--title",
             "T",
             "--body-file",
@@ -6916,7 +6979,7 @@ mod tests {
             "ticket",
             "new",
             "--repo",
-            "r/r",
+            "example/widgets",
             "--title",
             "T",
             "--body-file",
@@ -7155,7 +7218,14 @@ mod tests {
         let jobs = During {
             jobs: &world.jobs,
             during: std::cell::RefCell::new(Some(Box::new(|| {
-                ticket_command(&close, &world.store, &mut "".as_bytes(), &|| Ok(())).unwrap();
+                ticket_command(
+                    &close,
+                    &world.store,
+                    &world.config,
+                    &mut "".as_bytes(),
+                    &|| Ok(()),
+                )
+                .unwrap();
             }))),
         };
         let env = Env {
@@ -7247,7 +7317,14 @@ mod tests {
         let jobs = During {
             jobs: &world.jobs,
             during: std::cell::RefCell::new(Some(Box::new(|| {
-                ticket_command(&close, &world.store, &mut "".as_bytes(), &|| Ok(())).unwrap();
+                ticket_command(
+                    &close,
+                    &world.store,
+                    &world.config,
+                    &mut "".as_bytes(),
+                    &|| Ok(()),
+                )
+                .unwrap();
                 *second.borrow_mut() = Some(pass(&world, &world.jobs));
             }))),
         };
@@ -7379,11 +7456,33 @@ mod tests {
     }
 
     #[test]
+    fn ticket_new_refuses_a_repo_the_config_does_not_name_and_names_those_it_does() {
+        let world = World::new("new-refused");
+        let new = ["ticket", "new", "--repo", "example/other", "--title", "X"];
+        let error = world.yard(&new).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "repo example/other is not in the config; the config has: example/widgets"
+        );
+        assert_eq!(world.value(&["ticket", "list"]), json!([]));
+    }
+
+    #[test]
     fn run_refuses_a_host_or_repo_the_config_does_not_name() {
         let world = World::new("run-refused");
         world.new_ticket("Work", &[]);
-        let new = ["ticket", "new", "--repo", "example/other", "--title", "X"];
-        world.yard(&new).unwrap();
+        // Filed before its repo left the config: `ticket new` refuses it now.
+        let other = NewTicket {
+            github_issue: None,
+            repo: "example/other".to_string(),
+            title: "X".to_string(),
+            body: String::new(),
+            kind: TicketKind::Task,
+            internal: false,
+            blocked_by: Vec::new(),
+            tier: Tier::Normal,
+        };
+        world.store.new_ticket(&other).unwrap();
         let error = world
             .yard(&["run", "t-1", "--host", "elsewhere"])
             .unwrap_err();
@@ -9011,6 +9110,217 @@ esac
             .yard(&["read", "--decisions", "--repo", "no/such"])
             .unwrap();
         assert_eq!(other.text, "");
+    }
+
+    /// `read --decisions --by` lists the role's own decision posts and
+    /// rulings newest first, each marked, and not an owner answer it
+    /// recorded in session, nor another role's decision.
+    #[test]
+    fn read_decisions_by_lists_the_roles_own_decisions_newest_first() {
+        let world = World::new("read-decisions-by");
+        let ticket = world.new_ticket("T", &[])["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let id = TicketId(ticket.trim_start_matches("t-").parse().unwrap());
+        let post = |from: &str, text: &str, more: &[&str]| {
+            world.clock.advance(Duration::from_secs(3_600));
+            let mut args = vec![
+                "post", "--from", from, "--to", "flywheel", "--kind", "decision", "--ticket",
+                &ticket, "--text", text,
+            ];
+            args.extend(more);
+            world.value(&args)["id"].as_i64().unwrap()
+        };
+        let first = post("surveyor", "First ruling.", &[]);
+        let second = post(
+            "surveyor",
+            "Second ruling.",
+            &["--replaces", &format!("P-{first}")],
+        );
+        post("switchyard", "Not surveyor's.", &[]);
+        world.clock.advance(Duration::from_secs(3_600));
+        let team = world
+            .store
+            .record_decision(
+                id,
+                crate::store::DecisionKind::Team,
+                "A team rule.",
+                None,
+                Some("surveyor"),
+                None,
+            )
+            .unwrap();
+        world
+            .store
+            .record_owner_said(&crate::store::OwnerSaid {
+                ticket: Some(id),
+                topic: None,
+                text: "Owner said so.",
+                recorded_by: "surveyor",
+                said_at: world.store.now(),
+            })
+            .unwrap();
+        let out = world
+            .yard(&["read", "--decisions", "--by", "surveyor"])
+            .unwrap();
+        let lines: Vec<&str> = out.text.lines().collect();
+        assert_eq!(lines.len(), 3, "{}", out.text);
+        assert!(
+            lines[0].starts_with(&format!("- {} on {ticket} by surveyor", team.name())),
+            "{}",
+            lines[0]
+        );
+        assert!(lines[0].contains("(awaiting its ratifier): A team rule."));
+        assert!(lines[1].starts_with(&format!("- P-{second} on {ticket}")));
+        assert!(
+            lines[1].ends_with("(holds): Second ruling."),
+            "{}",
+            lines[1]
+        );
+        assert!(lines[2].starts_with(&format!("- P-{first} on {ticket}")));
+        assert!(
+            lines[2].ends_with("(replaced): First ruling."),
+            "{}",
+            lines[2]
+        );
+        assert!(!out.text.contains("Owner said so."));
+        assert!(!out.text.contains("Not surveyor's."));
+
+        // --since keeps what was recorded in the window: the team decision
+        // an hour ago and the second ruling three hours ago.
+        world.clock.advance(Duration::from_secs(3_600));
+        let recent = world
+            .yard(&["read", "--decisions", "--by", "surveyor", "--since", "3h"])
+            .unwrap();
+        assert_eq!(recent.text.lines().count(), 2, "{}", recent.text);
+        assert!(!recent.text.contains("First ruling."));
+        let day = world
+            .yard(&["read", "--decisions", "--by", "surveyor", "--since", "1d"])
+            .unwrap();
+        assert_eq!(day.text, out.text);
+
+        // `--for` keeps its meaning: the owner's answers, here the one
+        // recorded in session.
+        let answers = world
+            .yard(&["read", "--for", "surveyor", "--decisions"])
+            .unwrap();
+        assert!(answers.text.contains("Owner said so."), "{}", answers.text);
+        assert!(!answers.text.contains("ruling"));
+
+        for bad in [
+            &["read", "--decisions", "--by", "surveyor", "--since", "3m"][..],
+            &["read", "--decisions", "--by", "surveyor", "--since", "0h"],
+            &[
+                "read",
+                "--decisions",
+                "--by",
+                "surveyor",
+                "--for",
+                "surveyor",
+            ],
+            &[
+                "read",
+                "--decisions",
+                "--by",
+                "surveyor",
+                "--ticket",
+                &ticket,
+            ],
+            &["read", "--by", "surveyor"],
+        ] {
+            let args = ["yard", "--config", "unused.toml"].iter().chain(bad);
+            assert!(Cli::try_parse_from(args).is_err(), "{bad:?}");
+        }
+    }
+
+    /// A decision with newlines in it stays on one line of the listing, and
+    /// two decisions on different tickets recorded in one millisecond list
+    /// in the order they were written, not by their per-ticket numbers.
+    #[test]
+    fn read_decisions_by_keeps_one_line_each_and_orders_ties_by_write() {
+        let world = World::new("read-decisions-by-ties");
+        let first = world.new_ticket("A", &[])["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let second = world.new_ticket("B", &[])["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let id = |name: &str| TicketId(name.trim_start_matches("t-").parse().unwrap());
+        let record = |ticket: &str, text: &str| {
+            world
+                .store
+                .record_decision(
+                    id(ticket),
+                    crate::store::DecisionKind::Role,
+                    text,
+                    None,
+                    Some("surveyor"),
+                    None,
+                )
+                .unwrap()
+        };
+        world.clock.advance(Duration::from_secs(3_600));
+        // The first ticket gets n = 1 and 2; the second, written after, n = 1.
+        record(&first, "Read at: none.\nThe ruling.");
+        let older = record(&first, "Second on first.");
+        let newer = record(&second, "First on second.");
+        let out = world
+            .yard(&["read", "--decisions", "--by", "surveyor"])
+            .unwrap();
+        let lines: Vec<&str> = out.text.lines().collect();
+        assert_eq!(lines.len(), 3, "{}", out.text);
+        assert!(
+            lines[0].starts_with(&format!("- {} ", newer.name())),
+            "{}",
+            out.text
+        );
+        assert!(
+            lines[1].starts_with(&format!("- {} ", older.name())),
+            "{}",
+            out.text
+        );
+        assert!(
+            lines[2].ends_with("Read at: none.\\nThe ruling."),
+            "{}",
+            out.text
+        );
+    }
+
+    /// The socket skips clap's conflicts: `--by` with `--topic` is refused
+    /// in dispatch too, not answered with the topic's owner answers.
+    #[test]
+    fn read_decisions_by_with_topic_is_refused() {
+        let world = World::new("read-decisions-by-topic");
+        let bad = ["read", "--decisions", "--by", "surveyor", "--topic", "1"];
+        let args = ["yard", "--config", "unused.toml"].iter().chain(&bad);
+        assert!(Cli::try_parse_from(args).is_err());
+        let args = [
+            "yard",
+            "--config",
+            "unused.toml",
+            "read",
+            "--decisions",
+            "--topic",
+            "1",
+        ];
+        let mut cli = Cli::try_parse_from(args).unwrap();
+        let Command::Read { by, since, .. } = &mut cli.command else {
+            panic!("not a read");
+        };
+        *by = Some("surveyor".into());
+        *since = Some(3_600_000);
+        let env = Env {
+            store: &world.store,
+            config: &world.config,
+            github: &world.github,
+            jobs: &world.jobs,
+            git: &world.git,
+        };
+        let refused = execute(&cli.command, &env, &mut "".as_bytes());
+        assert!(matches!(refused, Err(CliError::Usage(_))), "{refused:?}");
     }
 
     #[test]

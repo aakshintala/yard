@@ -198,7 +198,7 @@ A role's status sheet. Fixture: `fixtures/roles/*.json`. Unknown role: 404.
 | `posts[].decision.ratified_at` | ms or null | When ratified | decisions.ratified_at |
 | `lessons[].id` | string | `L-<id>` | lessons.id; live lessons only, by id |
 | `lessons[].kind` | `command`, `quirk`, `fact` | Kind | lessons.kind |
-| `lessons[].scope` | string[] | Its scopes as written, sorted: `always`, `repo:<owner/name>`, `tool:<name>`, `kind:<subject kind>`, `ticket:t-<n>` | lesson_scopes.scope |
+| `lessons[].scope` | string[] | Its scopes as written, sorted: `always`, `repo:<owner/name>`, `tool:<name>`, `kind:<subject kind>`, `park:<reason>`, `ticket:t-<n>` | lesson_scopes.scope |
 | `lessons[].text` | string | The lesson | lessons.text |
 | `lessons[].evidence` | string | What it was learned from: `P-<id>`, `E-<seq>` or `M-<id>` | lessons.evidence |
 | `lessons[].created_at` | ms | When added | lessons.created_at |
