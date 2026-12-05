@@ -166,6 +166,14 @@ fn the_network_api_answers_each_command_as_the_socket_does() {
         (&["post", "--from", "surveyor", "--kind", "reply", "--reply-to", "1", "--text", "ok"], false, false),
         (&["gh-token", "--repo", "example/widgets"], true, true),
         (&["token", "list"], false, false),
+        (&["token", "issue", "--identity", "surveyor"], false, false),
+        (&["ticket", "edit", "t-1", "--at", "1", "--title", "Y"], false, false),
+        (&["ticket", "fixes-main", "t-1", "--why", "W"], false, false),
+        (&["park", "move", "t-1", "--to", "flywheel", "--why", "W"], false, false),
+        (&["answer", "t-1", "--text", "A"], false, false),
+        (&["miss", "1", "--kind", "context", "--why", "W"], false, false),
+        (&["commitment", "add", "--role", "surveyor", "--when", "in:1h", "--then", "T"], false, false),
+        (&["lesson", "add", "--role", "surveyor", "--kind", "fact", "--scope", "always", "--evidence", "P-1", "--text", "L"], false, false),
     ];
     let text = enforced_with_app(&stub.url, &key);
     let (socket, http) = (
