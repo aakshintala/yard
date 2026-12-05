@@ -571,28 +571,34 @@ impl Store {
         })?;
         let mut listed = posts.collect::<Result<Vec<_>, _>>()?;
         let rows = self.select_decisions(
-            "WHERE decided_by = ?1 AND kind IN ('role', 'team') AND at >= ?2",
+            "WHERE decided_by = ?1 AND kind IN ('role', 'team') AND at >= ?2 ORDER BY id",
             params![role, since.0],
         )?;
-        listed.extend(rows.into_iter().map(|decision| RoleDecision {
-            name: decision.name(),
-            ticket: decision.ticket,
-            at: decision.at,
-            standing: match decision {
-                Decision {
-                    retracted_at: Some(_),
-                    ..
-                } => Standing::Replaced,
-                Decision {
-                    kind: DecisionKind::Team,
-                    ratified_by: None,
-                    ..
-                } => Standing::Awaiting,
-                _ => Standing::Holds,
-            },
-            text: decision.text,
-            rank: (1, decision.n),
-        }));
+        // The rows come in the order written across every ticket, so the
+        // position breaks a tie in time (`n` restarts on each ticket).
+        listed.extend(
+            rows.into_iter()
+                .zip(0..)
+                .map(|(decision, order)| RoleDecision {
+                    name: decision.name(),
+                    ticket: decision.ticket,
+                    at: decision.at,
+                    standing: match decision {
+                        Decision {
+                            retracted_at: Some(_),
+                            ..
+                        } => Standing::Replaced,
+                        Decision {
+                            kind: DecisionKind::Team,
+                            ratified_by: None,
+                            ..
+                        } => Standing::Awaiting,
+                        _ => Standing::Holds,
+                    },
+                    text: decision.text,
+                    rank: (1, order),
+                }),
+        );
         listed.sort_by_key(|decision| std::cmp::Reverse((decision.at, decision.rank)));
         Ok(listed)
     }

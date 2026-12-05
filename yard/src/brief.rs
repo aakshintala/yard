@@ -939,7 +939,12 @@ pub fn role_decision_line(role: &str, decision: &crate::store::RoleDecision) -> 
         decision.name,
         when(decision.at),
         decision.standing.word(),
-        decision.text.trim()
+        decision
+            .text
+            .trim()
+            .replace('\n', "\\n")
+            .replace('\r', "\\r")
+            .replace('\t', "\\t")
     )
 }
 

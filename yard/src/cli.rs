@@ -40,6 +40,10 @@ pub use archive::ArchiveCommand;
 pub use lessons::{LessonCommand, SessionCommand};
 
 /// Exit codes of `yard run`, one per outcome.
+/// The refusal for `read --by` with a selector it does not take; the socket
+/// skips clap's conflicts.
+const BY_USAGE: &str = "--by goes with --decisions and takes no --for, --ticket, --repo or --topic";
+
 pub const EXIT_DONE: u8 = 0;
 pub const EXIT_WAIT: u8 = 10;
 pub const EXIT_PARK: u8 = 20;
@@ -418,8 +422,8 @@ pub enum Command {
         /// first, one line each, marked `holds`, `replaced` or `awaiting its
         /// ratifier`: its decision posts and its rulings on tickets. An
         /// owner answer it recorded in session is not listed; that is
-        /// `--for`. Takes no `--for`, `--ticket` or `--repo`.
-        #[arg(long, requires = "decisions", conflicts_with_all = ["for_name", "ticket", "repo"])]
+        /// `--for`. Takes no `--for`, `--ticket`, `--repo` or `--topic`.
+        #[arg(long, requires = "decisions", conflicts_with_all = ["for_name", "ticket", "repo", "topic"])]
         by: Option<String>,
         /// With `--by`: only decisions recorded in the last `<n>h` or
         /// `<n>d`.
@@ -2237,12 +2241,11 @@ pub fn execute_store_on(
                 let text = post.body.clone();
                 Output::raw(post, text)
             }
+            (None, Some(_), _) if by.is_some() => Err(CliError::Usage(BY_USAGE.into())),
             (None, None, None) if let Some(role) = by => {
                 // The socket skips clap's `requires` and conflicts.
                 if !*decisions || ticket.is_some() || repo.is_some() {
-                    return Err(CliError::Usage(
-                        "--by goes with --decisions and takes no --for, --ticket or --repo".into(),
-                    ));
+                    return Err(CliError::Usage(BY_USAGE.into()));
                 }
                 let from = since.map_or(Timestamp(0), |span| {
                     Timestamp(store.now().0.saturating_sub(span))
@@ -9182,6 +9185,95 @@ esac
             let args = ["yard", "--config", "unused.toml"].iter().chain(bad);
             assert!(Cli::try_parse_from(args).is_err(), "{bad:?}");
         }
+    }
+
+    /// A decision with newlines in it stays on one line of the listing, and
+    /// two decisions on different tickets recorded in one millisecond list
+    /// in the order they were written, not by their per-ticket numbers.
+    #[test]
+    fn read_decisions_by_keeps_one_line_each_and_orders_ties_by_write() {
+        let world = World::new("read-decisions-by-ties");
+        let first = world.new_ticket("A", &[])["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let second = world.new_ticket("B", &[])["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let id = |name: &str| TicketId(name.trim_start_matches("t-").parse().unwrap());
+        let record = |ticket: &str, text: &str| {
+            world
+                .store
+                .record_decision(
+                    id(ticket),
+                    crate::store::DecisionKind::Role,
+                    text,
+                    None,
+                    Some("surveyor"),
+                    None,
+                )
+                .unwrap()
+        };
+        world.clock.advance(Duration::from_secs(3_600));
+        // The first ticket gets n = 1 and 2; the second, written after, n = 1.
+        record(&first, "Read at: none.\nThe ruling.");
+        let older = record(&first, "Second on first.");
+        let newer = record(&second, "First on second.");
+        let out = world
+            .yard(&["read", "--decisions", "--by", "surveyor"])
+            .unwrap();
+        let lines: Vec<&str> = out.text.lines().collect();
+        assert_eq!(lines.len(), 3, "{}", out.text);
+        assert!(
+            lines[0].starts_with(&format!("- {} ", newer.name())),
+            "{}",
+            out.text
+        );
+        assert!(
+            lines[1].starts_with(&format!("- {} ", older.name())),
+            "{}",
+            out.text
+        );
+        assert!(
+            lines[2].ends_with("Read at: none.\\nThe ruling."),
+            "{}",
+            out.text
+        );
+    }
+
+    /// The socket skips clap's conflicts: `--by` with `--topic` is refused
+    /// in dispatch too, not answered with the topic's owner answers.
+    #[test]
+    fn read_decisions_by_with_topic_is_refused() {
+        let world = World::new("read-decisions-by-topic");
+        let bad = ["read", "--decisions", "--by", "surveyor", "--topic", "1"];
+        let args = ["yard", "--config", "unused.toml"].iter().chain(&bad);
+        assert!(Cli::try_parse_from(args).is_err());
+        let args = [
+            "yard",
+            "--config",
+            "unused.toml",
+            "read",
+            "--decisions",
+            "--topic",
+            "1",
+        ];
+        let mut cli = Cli::try_parse_from(args).unwrap();
+        let Command::Read { by, since, .. } = &mut cli.command else {
+            panic!("not a read");
+        };
+        *by = Some("surveyor".into());
+        *since = Some(3_600_000);
+        let env = Env {
+            store: &world.store,
+            config: &world.config,
+            github: &world.github,
+            jobs: &world.jobs,
+            git: &world.git,
+        };
+        let refused = execute(&cli.command, &env, &mut "".as_bytes());
+        assert!(matches!(refused, Err(CliError::Usage(_))), "{refused:?}");
     }
 
     #[test]
