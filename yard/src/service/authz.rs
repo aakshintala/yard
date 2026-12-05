@@ -277,6 +277,12 @@ pub fn authorize(
             _ if role => Ok(()),
             _ => refuse("export tickets: only a role or admin may"),
         },
+        // Running the diagnosis again is a role's move on its park, once.
+        Command::Diagnose { .. } => match who {
+            Admin => Ok(()),
+            _ if role => Ok(()),
+            _ => refuse("run a diagnosis again: only a role may"),
+        },
         Command::Park { .. } => match who {
             Owner | Admin => Ok(()),
             _ if role => Ok(()),

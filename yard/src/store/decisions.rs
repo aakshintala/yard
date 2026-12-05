@@ -281,8 +281,11 @@ impl Store {
     /// the park is a `round_limit` one, `ruling` recorded as a decision of
     /// `kind` by `by` with `doc`, then `unparked` naming it and, as
     /// `findings`, the open `spec_gap` findings no ruling has answered yet
-    /// (review-rounds.md, section 1d). `check` runs first, inside the
-    /// transaction; when it refuses, nothing is written.
+    /// (review-rounds.md, section 1d). With `body`, the ruling changes what
+    /// the ticket asks: the ticket's body becomes `body`, its revision is
+    /// raised, and `ticket.body_changed` keeps the old body, before
+    /// `unparked` (section 1g). `check` runs first, inside the transaction;
+    /// when it refuses, nothing is written.
     ///
     /// On a `spec_gap` park it writes the misses of section 1f, one per
     /// finding: against `questions` when the record holds a `questions.done`,
@@ -299,6 +302,7 @@ impl Store {
         by: &str,
         ruling: &str,
         doc: Option<&str>,
+        body: Option<&str>,
         not_a_gap: bool,
         check: impl FnOnce() -> Result<(), String>,
     ) -> Result<Decision, StoreError> {
@@ -329,8 +333,18 @@ impl Store {
             .map(Event::from_row)
             .collect::<Result<Vec<_>, _>>()?;
         let facts = crate::conductor::Facts::fold(&events);
-        let findings = facts.spec_gaps();
+        // A ruling on an `environment` park, which a verify's findings raise
+        // ahead of a spec gap, answers the repair of the host: the verify
+        // that runs after it decides whether a gap still stands and asks its
+        // taker then (review-rounds.md, section 1d).
+        let findings = match facts.environment_findings().is_empty() {
+            true => facts.spec_gaps(),
+            false => Vec::new(),
+        };
         let decision = self.insert_decision(ticket, kind, ruling, doc, Some(by), None)?;
+        if let Some(body) = body {
+            self.change_body(ticket, body, &decision.name(), by)?;
+        }
         for (name, payload) in pushed.iter().chain(&acknowledged) {
             self.append_event(ticket, name, payload)?;
         }
@@ -387,6 +401,39 @@ impl Store {
             tx.commit()?;
         }
         Ok(decision)
+    }
+
+    /// Replace `ticket`'s body with `body`, raise its revision and append
+    /// [`super::TICKET_BODY_CHANGED`] naming `ruling`, inside the caller's
+    /// transaction. A closed ticket is refused.
+    fn change_body(
+        &self,
+        ticket: TicketId,
+        body: &str,
+        ruling: &str,
+        by: &str,
+    ) -> Result<(), StoreError> {
+        let before = self.ticket(ticket)?;
+        if before.state == super::TicketState::Closed {
+            return Err(StoreError::Closed(ticket));
+        }
+        let revision = before.revision + 1;
+        self.conn.execute(
+            "UPDATE tickets SET body = ?1, revision = ?2 WHERE id = ?3",
+            params![body, revision, ticket.0],
+        )?;
+        self.append_event(
+            ticket,
+            super::TICKET_BODY_CHANGED,
+            &serde_json::json!({
+                "ticket": ticket,
+                "old": before.body,
+                "ruling": ruling,
+                "by": by,
+                "revision": revision,
+            }),
+        )?;
+        Ok(())
     }
 
     /// Insert a decision, inside the caller's transaction.
@@ -603,9 +650,16 @@ mod tests {
 
     fn rule(store: &Store, id: TicketId, by: &str) -> Decision {
         store
-            .unpark_with_ruling(id, DecisionKind::Role, by, "Seconds.", None, false, || {
-                Ok(())
-            })
+            .unpark_with_ruling(
+                id,
+                DecisionKind::Role,
+                by,
+                "Seconds.",
+                None,
+                None,
+                false,
+                || Ok(()),
+            )
             .unwrap()
     }
 
@@ -667,6 +721,7 @@ mod tests {
             "flywheel",
             "Seconds.",
             None,
+            None,
             false,
             || Err("not yours".to_string()),
         );
@@ -679,6 +734,7 @@ mod tests {
             DecisionKind::Role,
             "flywheel",
             "Seconds.",
+            None,
             None,
             true,
             || Ok(()),
@@ -703,6 +759,7 @@ mod tests {
             "flywheel",
             "See the doc.",
             Some("docs/units.md"),
+            None,
             true,
             || Ok(()),
         );
@@ -728,6 +785,7 @@ mod tests {
                 "flywheel",
                 "docs/units.md says seconds.",
                 Some("docs/units.md"),
+                None,
                 true,
                 || Ok(()),
             )

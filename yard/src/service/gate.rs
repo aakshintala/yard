@@ -11,7 +11,10 @@ use std::time::{Duration, Instant};
 
 use crate::dispatcher::{Medians, brake, stopped};
 use crate::ports::PortError;
-use crate::ports::job_runner::{JobHandle, JobKind, JobResult, JobRunner, JobSpec, JobState, Pick};
+use crate::ports::job_runner::{
+    JobHandle, JobKind, JobResult, JobRunner, JobSpec, JobState, LaneToken, Pick,
+};
+use crate::service::actor;
 use crate::store::{Held, Store, StoreError};
 use crate::types::TicketId;
 
@@ -377,6 +380,21 @@ impl Gated<'_> {
         }
     }
 
+    /// A new lane token for a job of `ticket`, stored under the holder's live
+    /// claim on it. The store keeps only its hash; the job gets the token.
+    fn lane_token(&self, ticket: TicketId) -> Result<LaneToken, PortError> {
+        let token = actor::generate(actor::Kind::Lane)
+            .map_err(|_| failed("no random bytes for a lane token".to_string()))?;
+        match self
+            .store
+            .issue_lane_token(ticket, self.holder, &actor::hash(&token))
+        {
+            Ok(_) => Ok(LaneToken(token)),
+            Err(StoreError::ClaimLost { .. }) => Err(self.lost(ticket)),
+            Err(error) => Err(failed(format!("minting a lane token: {error}"))),
+        }
+    }
+
     fn lost(&self, ticket: TicketId) -> PortError {
         PortError::ClaimLost {
             port: "yardd",
@@ -402,7 +420,7 @@ impl JobRunner for Gated<'_> {
     }
 
     fn start(&self, key: &str, spec: &JobSpec) -> Result<JobHandle, PortError> {
-        self.launch(key, spec, || self.jobs.start(key, spec))
+        self.launch(key, spec, |spec| self.jobs.start(key, spec))
     }
 
     fn can_resume(&self, job: &JobHandle) -> bool {
@@ -417,7 +435,7 @@ impl JobRunner for Gated<'_> {
         spec: &JobSpec,
         prompt: &str,
     ) -> Result<JobHandle, PortError> {
-        self.launch(key, spec, || self.jobs.resume(key, from, spec, prompt))
+        self.launch(key, spec, |spec| self.jobs.resume(key, from, spec, prompt))
     }
 
     fn find(&self, key: &str) -> Result<Option<JobHandle>, PortError> {
@@ -468,7 +486,7 @@ impl Gated<'_> {
         &self,
         key: &str,
         spec: &JobSpec,
-        go: impl FnOnce() -> Result<JobHandle, PortError>,
+        go: impl FnOnce(&JobSpec) -> Result<JobHandle, PortError>,
     ) -> Result<JobHandle, PortError> {
         self.brake(key, spec)?;
         let slot = takes_a_slot(spec.kind);
@@ -494,7 +512,15 @@ impl Gated<'_> {
                 true => self.still_held(spec.ticket),
                 false => self.not_stopped(spec.ticket),
             };
-            ready.and_then(|()| go())
+            ready.and_then(|()| {
+                // Minted only now, past the brake, the slot and the fence: a
+                // start refused or queued above leaves no token or audit row.
+                let token = self.lane_token(spec.ticket)?;
+                go(&JobSpec {
+                    token: Some(token),
+                    ..spec.clone()
+                })
+            })
         };
         match started {
             Ok(handle) => {
@@ -567,6 +593,7 @@ mod tests {
             Some(Pick {
                 chosen,
                 skipped: Vec::new(),
+                list: Vec::new(),
             })
         }
         fn start(&self, key: &str, _: &JobSpec) -> Result<JobHandle, PortError> {
@@ -610,6 +637,7 @@ mod tests {
 
     fn spec(kind: JobKind) -> JobSpec {
         JobSpec {
+            token: None,
             ticket: crate::types::TicketId(1),
             ticket_kind: crate::store::TicketKind::Task,
             kind,
@@ -748,6 +776,12 @@ mod tests {
             );
             assert_eq!(jobs.running.load(Ordering::SeqCst), 1);
             assert_eq!((slots.in_use(), slots.queued()), (1, 0));
+            // Only the job that started has a lane token: the queued start,
+            // asked again each pass, mints none.
+            for _ in 0..3 {
+                gate.start("c2", &spec(JobKind::Check)).unwrap_err();
+            }
+            assert_eq!(gate.store.live_tokens().unwrap().len(), 1);
         });
     }
 

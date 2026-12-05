@@ -40,7 +40,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -50,8 +50,8 @@ use serde_json::Value;
 use super::reading::host_reading;
 use super::supervise::{self, LOCKED, STOPPED, TIMED_OUT};
 use super::{
-    Blocked, BlockedKind, CheckEnd, CheckFailure, Description, JobHandle, JobKind, JobModel,
-    JobOutput, JobResult, JobRunner, JobSpec, JobState, Pick, Usage,
+    Blocked, BlockedKind, CheckEnd, CheckFailure, Description, Diagnosis, JobHandle, JobKind,
+    JobModel, JobOutput, JobResult, JobRunner, JobSpec, JobState, LaneToken, Pick, Usage,
 };
 use crate::ports::PortError;
 use crate::ports::git::live::LiveGit;
@@ -198,6 +198,10 @@ pub const REVIEW_BLOCK: &str = "yard-review";
 pub const VERIFY_BLOCK: &str = "yard-verify";
 /// The fenced block a question pass ends with: `{"questions": ["...", ...]}`.
 pub const QUESTIONS_BLOCK: &str = "yard-questions";
+/// The fenced block a diagnosis ends with: `{"verdict": "CAUSE CONFIRMED",
+/// "file": "...", "line": 42, "test": "...", "command": null, "local": true,
+/// "ci_job": null}` or `{"verdict": "CAUSE NOT FOUND", "ruled_out": ["..."]}`.
+pub const DIAGNOSIS_BLOCK: &str = "yard-diagnosis";
 
 /// The line a question pass gives before its block: which of the ticket's
 /// opening parts are missing.
@@ -312,6 +316,10 @@ pub struct Order {
     /// no limit.
     #[serde(default)]
     pub start_within_secs: Option<u64>,
+    /// The lane token the job runs with: put in its environment as
+    /// `YARD_TOKEN` and never written to the job dir.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token: Option<LaneToken>,
 }
 
 /// How long an order `yardd` sends stays valid.
@@ -342,6 +350,9 @@ impl LiveConfig {
 /// The name of the order file in a job dir.
 pub const ORDER: &str = "order.json";
 
+/// An empty file in the job dir of a job launched with a lane token.
+const TOKENED: &str = "tokened";
+
 pub struct LiveJobRunner {
     config: LiveConfig,
     /// Adds and removes the base run's worktrees under the clone's lock.
@@ -349,7 +360,13 @@ pub struct LiveJobRunner {
     /// Base runs being started on their own thread, by base key. Git may wait
     /// on the clone lock, so a start can outlast the call that began it.
     setups: Mutex<HashMap<String, Receiver<Result<(), PortError>>>>,
+    /// The lane token each launched check was given, by key, so its base run
+    /// gets the same one. Held in memory only: never written to the job dir.
+    tokens: Tokens,
 }
+
+/// Lane tokens in memory, by job key.
+pub type Tokens = Arc<Mutex<HashMap<String, LaneToken>>>;
 
 fn failed(message: String) -> PortError {
     PortError::Failed {
@@ -384,7 +401,35 @@ impl LiveJobRunner {
             config,
             git,
             setups: Mutex::new(HashMap::new()),
+            tokens: Tokens::default(),
         }
+    }
+
+    /// This runner sharing `tokens` with others, so a runner made to wait on a
+    /// check finds the token the one that launched it was given.
+    pub fn with_tokens(mut self, tokens: Tokens) -> LiveJobRunner {
+        self.tokens = tokens;
+        self
+    }
+
+    /// `command` with `YARD_TOKEN` set to `token`, or removed when there is
+    /// none, so a `check_env` that names it passes on nothing of yardd's.
+    fn with_lane_token(mut command: Command, token: Option<&LaneToken>) -> Command {
+        match token {
+            Some(token) => command.env("YARD_TOKEN", &token.0),
+            None => command.env_remove("YARD_TOKEN"),
+        };
+        command
+    }
+
+    fn forget_token(&self, key: &str) {
+        let mut tokens = self.tokens.lock().unwrap_or_else(PoisonError::into_inner);
+        tokens.remove(key);
+    }
+
+    fn lane_token(&self, key: &str) -> Option<LaneToken> {
+        let tokens = self.tokens.lock().unwrap_or_else(PoisonError::into_inner);
+        tokens.get(key).cloned()
     }
 
     /// The root of the job dirs.
@@ -901,7 +946,7 @@ impl LiveJobRunner {
         names: &[String],
     ) -> Receiver<Result<(), PortError>> {
         let (sent, received) = mpsc::channel();
-        let runner = LiveJobRunner::new(self.config.clone());
+        let runner = LiveJobRunner::new(self.config.clone()).with_tokens(self.tokens.clone());
         let (key, base, names) = (key.to_string(), base.to_string(), names.to_vec());
         thread::spawn(move || {
             let _ = sent.send(runner.start_base(&key, &base, &names));
@@ -920,6 +965,15 @@ impl LiveJobRunner {
                 "a check with no check_tests has no base run".to_string(),
             ));
         };
+        // The check ran with a token this runner no longer holds (it
+        // restarted while the check ran, and tokens are never on disk): a
+        // rerun with none would fail to authenticate and blame the lane for
+        // a failure the base also has. Refuse it, so the start fails loudly.
+        if self.dir(key).join(TOKENED).exists() && self.lane_token(key).is_none() {
+            return Err(failed(format!(
+                "check {key} ran with a lane token this runner lost in a restart: its base run cannot run as the lane"
+            )));
+        }
         let lane = self.lane(key)?;
         self.write_base_inputs(base)?;
         let dir = self.dir(base);
@@ -938,6 +992,7 @@ impl LiveJobRunner {
             let mut shell = vec!["-c".to_string(), script, "sh".to_string()];
             shell.extend(names.iter().cloned());
             let command = self.check_command(base, &dir, &checkout, &shell);
+            let command = Self::with_lane_token(command, self.lane_token(key).as_ref());
             self.spawn_supervisor(&dir, command)?;
         }
         Ok(())
@@ -982,6 +1037,7 @@ impl LiveJobRunner {
             resume: None,
             env: Vec::new(),
             start_within_secs: Some(START_WITHIN_SECS),
+            token: spec.token.clone(),
         };
         if spec.kind == JobKind::Check {
             order.check = Some(self.check_order());
@@ -1054,6 +1110,8 @@ impl LiveJobRunner {
         // from it to process the result are the ones the job ran with.
         let recorded = read(&dir.join(ORDER))?;
         let recorded: Option<Order> = recorded.and_then(|text| serde_json::from_str(&text).ok());
+        // The token is not on disk: it comes with this launch.
+        let token = order.token.clone();
         let order = recorded.as_ref().unwrap_or(order);
         let kind = self.kind(key)?;
         let command = match (kind, &order.check) {
@@ -1065,6 +1123,19 @@ impl LiveJobRunner {
                 return Err(failed(format!("the order for check {key} has no check")));
             }
             _ => self.model_command(kind, &dir, order)?,
+        };
+        // Only a check's token is kept, for its base run; a model job's runs
+        // with it in its environment and nothing remembers it.
+        if let (JobKind::Check, Some(token)) = (kind, &token) {
+            let mut tokens = self.tokens.lock().unwrap_or_else(PoisonError::into_inner);
+            tokens.insert(key.to_string(), token.clone());
+        }
+        // An activation's token is in its order's environment: no lane
+        // token to set, and none to remove.
+        let command = if kind == JobKind::Activation {
+            command
+        } else {
+            Self::with_lane_token(command, token.as_ref())
         };
         self.spawn_supervisor(&dir, command)?;
         Ok(JobHandle(key.to_string()))
@@ -1200,6 +1271,16 @@ fn fill_inputs(temp: &Path, order: &Order) -> Result<(), PortError> {
     )
     .map_err(io_failed(&sent_path))?;
     let order_path = temp.join(ORDER);
+    // The token goes to the job's environment only, never to disk; a marker
+    // says there was one, so a restarted runner knows it has lost it.
+    if order.token.is_some() {
+        let marker = temp.join(TOKENED);
+        fs::write(&marker, "").map_err(io_failed(&marker))?;
+    }
+    let order = &Order {
+        token: None,
+        ..order.clone()
+    };
     let text = serde_json::to_string(order).map_err(|e| failed(format!("an order: {e}")))?;
     fs::write(&order_path, text).map_err(io_failed(&order_path))?;
     if order.kind == JobKind::Check {
@@ -1663,6 +1744,92 @@ struct QuestionsBlock {
     questions: Vec<String>,
 }
 
+/// A diagnosis's block, before the checks of review-rounds.md section 2a.
+#[derive(Deserialize)]
+#[serde(tag = "verdict", deny_unknown_fields)]
+enum DiagnosisBlock {
+    #[serde(rename = "CAUSE CONFIRMED")]
+    Confirmed {
+        file: Option<String>,
+        line: Option<u64>,
+        #[serde(default)]
+        test: Option<String>,
+        #[serde(default)]
+        command: Option<String>,
+        /// Absent or null fails the block: the verdict does not assert a
+        /// location the diagnosis did not establish.
+        #[serde(default)]
+        local: Option<bool>,
+        #[serde(default)]
+        ci_job: Option<String>,
+    },
+    #[serde(rename = "CAUSE NOT FOUND")]
+    NotFound {
+        #[serde(default)]
+        ruled_out: Vec<String>,
+    },
+}
+
+impl DiagnosisBlock {
+    /// The verdict, or why the block cannot stand: a confirmed cause with
+    /// no file, no line, no reproduction or no `local`, or a cause not found that rules
+    /// nothing out. A blank string counts as none.
+    fn verdict(self) -> Result<Diagnosis, String> {
+        let given = |field: Option<String>| field.filter(|text| !text.trim().is_empty());
+        match self {
+            DiagnosisBlock::Confirmed {
+                file,
+                line,
+                test,
+                command,
+                local,
+                ci_job,
+            } => {
+                let (test, command) = (given(test), given(command));
+                let Some(file) = given(file) else {
+                    return Err("a confirmed cause names no `file`".to_string());
+                };
+                let Some(line) = line else {
+                    return Err("a confirmed cause names no `line`".to_string());
+                };
+                let Some(local) = local else {
+                    return Err(
+                        "a confirmed cause does not say whether it fails where the local check \
+                         runs: `local` is absent or null"
+                            .to_string(),
+                    );
+                };
+                if test.is_none() && command.is_none() {
+                    return Err(
+                        "a confirmed cause gives no reproduction: `test` and `command` are both null"
+                            .to_string(),
+                    );
+                }
+                Ok(Diagnosis::Confirmed {
+                    file,
+                    line,
+                    test,
+                    command,
+                    local,
+                    ci_job: given(ci_job),
+                })
+            }
+            DiagnosisBlock::NotFound { ruled_out } => {
+                let ruled_out: Vec<String> = ruled_out
+                    .into_iter()
+                    .filter(|entry| !entry.trim().is_empty())
+                    .collect();
+                match ruled_out.is_empty() {
+                    true => {
+                        Err("a cause not found rules nothing out: `ruled_out` is empty".to_string())
+                    }
+                    false => Ok(Diagnosis::NotFound { ruled_out }),
+                }
+            }
+        }
+    }
+}
+
 /// Why a job's text gave no output.
 #[derive(Debug, PartialEq, Eq)]
 enum Unparsed {
@@ -1750,6 +1917,7 @@ fn parse(kind: JobKind, text: &str, sent: &[FindingId]) -> Result<JobOutput, Unp
                 .any(|id| open.contains(id) || causes.iter().any(|(named, _)| named == id));
             match known && once && held && apart {
                 true => Ok(JobOutput::Verify {
+                    reading: None,
                     open,
                     new: parsed.new,
                     surveyor,
@@ -1759,6 +1927,14 @@ fn parse(kind: JobKind, text: &str, sent: &[FindingId]) -> Result<JobOutput, Unp
                 }),
                 false => Err(Unparsed::Invalid),
             }
+        }
+        JobKind::Diagnose => {
+            let parsed: DiagnosisBlock = decode(text, DIAGNOSIS_BLOCK)?;
+            parsed.verdict().map(JobOutput::Diagnosis).map_err(|error| {
+                Unparsed::NoBlock(format!(
+                    "the `{DIAGNOSIS_BLOCK}` block does not stand: {error}"
+                ))
+            })
         }
         JobKind::Questions => {
             let parsed: QuestionsBlock = decode(text, QUESTIONS_BLOCK)?;
@@ -1780,7 +1956,11 @@ fn parse(kind: JobKind, text: &str, sent: &[FindingId]) -> Result<JobOutput, Unp
 fn answers_with_block(kind: JobKind) -> bool {
     matches!(
         kind,
-        JobKind::Review | JobKind::Behaviour | JobKind::Verify | JobKind::Questions
+        JobKind::Review
+            | JobKind::Behaviour
+            | JobKind::Verify
+            | JobKind::Questions
+            | JobKind::Diagnose
     )
 }
 
@@ -1896,6 +2076,10 @@ pub fn pick_from(list: &[Model], spec: &JobSpec) -> Pick {
         _ => None,
     };
     let mut skipped = Vec::new();
+    let listed: Vec<(String, String)> = list
+        .iter()
+        .map(|entry| (entry.model.clone(), entry.provider.clone()))
+        .collect();
     for entry in list {
         let why = match builder {
             _ if reviews && spec.authors.contains(&entry.family) => {
@@ -1911,6 +2095,7 @@ pub fn pick_from(list: &[Model], spec: &JobSpec) -> Pick {
                 return Pick {
                     chosen: Some(chosen),
                     skipped,
+                    list: listed,
                 };
             }
         };
@@ -1919,6 +2104,7 @@ pub fn pick_from(list: &[Model], spec: &JobSpec) -> Pick {
     Pick {
         chosen: None,
         skipped,
+        list: listed,
     }
 }
 
@@ -2005,6 +2191,7 @@ impl JobRunner for LiveJobRunner {
         if !self.dir(key).is_dir() {
             return Ok(());
         }
+        self.forget_token(key);
         self.stop_run(key)?;
         if self.kind(key)? == JobKind::Check {
             // A check's base run goes with it. Claimed before any checkout is
@@ -2030,7 +2217,11 @@ impl JobRunner for LiveJobRunner {
         check_key(key)?;
         let kind = self.kind(key)?;
         if kind == JobKind::Check {
-            return self.wait_check(key, timeout);
+            let state = self.wait_check(key, timeout)?;
+            if state.is_some() {
+                self.forget_token(key);
+            }
+            return Ok(state);
         }
         // The supervisor holds the job to its limit. A job it marked timed
         // out fails; so does one still running past the limit, for a
@@ -2147,7 +2338,20 @@ impl JobRunner for LiveJobRunner {
         let output = match record_state(kind, record, &sent) {
             JobState::Succeeded if timed_out.is_none() => record
                 .and_then(text)
-                .and_then(|t| parse_output(kind, t, &sent)),
+                .and_then(|t| parse_output(kind, t, &sent))
+                .map(|mut output| {
+                    // Read here, on the host that ran the verify, as for a
+                    // blocked job: the `environment` park it leads to shows it.
+                    // A finding the verify leaves open may keep a cause an
+                    // earlier verify gave it (the verify omits it from
+                    // `causes`), so any open finding takes the reading.
+                    if let JobOutput::Verify { open, reading, .. } = &mut output
+                        && !open.is_empty()
+                    {
+                        *reading = Some(host_reading(&self.config.worktrees));
+                    }
+                    output
+                }),
             JobState::Failed if timed_out.is_none() => record
                 .and_then(text)
                 .and_then(Blocked::parse)
