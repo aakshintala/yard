@@ -850,6 +850,7 @@ fn settle_closes_findings_held_for_surveyor_with_a_ruling() {
         };
         jobs.script(JobKind::Review, JobState::Succeeded, review);
         let verify = JobOutput::Verify {
+            quotes: Vec::new(),
             reading: None,
             open: vec![yard::types::FindingId(1)],
             new: Vec::new(),
@@ -4057,6 +4058,7 @@ fn under_on_settle_is_any_roles_and_carries_its_name() {
         };
         jobs.script(JobKind::Review, JobState::Succeeded, review);
         let verify = JobOutput::Verify {
+            quotes: Vec::new(),
             reading: None,
             open: vec![yard::types::FindingId(1)],
             new: Vec::new(),
@@ -4130,6 +4132,7 @@ fn a_role_named_only_in_the_config_holds_every_role_command() {
         };
         jobs.script(JobKind::Review, JobState::Succeeded, review);
         let verify = JobOutput::Verify {
+            quotes: Vec::new(),
             reading: None,
             open: vec![yard::types::FindingId(1)],
             new: Vec::new(),

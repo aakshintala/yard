@@ -2067,6 +2067,39 @@ impl Git for LiveGit {
         Ok(found)
     }
 
+    fn has_line(
+        &self,
+        worktree: &Worktree,
+        commit: &CommitSha,
+        path: &str,
+        line: &str,
+    ) -> Result<bool, PortError> {
+        let path = git_path(path);
+        if path.is_empty() {
+            return Ok(false);
+        }
+        // `ls-tree` succeeds with no output for a path the tree lacks and
+        // fails for a commit it cannot read: an unreadable commit is an
+        // error, not a missing file. A directory or a symlink holds no line.
+        let listed = self.git(
+            &worktree.path,
+            &["ls-tree", "-z", commit.0.as_str(), "--", path.as_str()],
+        )?;
+        let object = listed.split('\0').find_map(|entry| {
+            let (meta, name) = entry.split_once('\t')?;
+            let mut meta = meta.split(' ');
+            let (mode, kind, object) = (meta.next()?, meta.next()?, meta.next()?);
+            (name == path && matches!(mode, "100644" | "100755") && kind == "blob")
+                .then(|| object.to_string())
+        });
+        let Some(object) = object else {
+            return Ok(false);
+        };
+        let text = self.blob(&worktree.path, &object)?;
+        let line = line.trim();
+        Ok(!line.is_empty() && text.lines().any(|held| held.trim() == line))
+    }
+
     fn exists_on_base(&self, repo: &str, path: &str) -> Result<bool, PortError> {
         let relative = repo_path(repo)?;
         let clone = self.clones.join(&relative);
@@ -2076,16 +2109,7 @@ impl Git for LiveGit {
             self.git(&clone, &["fetch", "--quiet", REMOTE])?;
         }
         let main = format!("refs/remotes/{REMOTE}/{}", self.main);
-        // Git names a file as `a/b`, whatever `./a//b` the caller wrote: ask
-        // for and compare that form.
-        let path = std::path::Path::new(path)
-            .components()
-            .filter_map(|part| match part {
-                std::path::Component::Normal(name) => name.to_str(),
-                _ => None,
-            })
-            .collect::<Vec<_>>()
-            .join("/");
+        let path = git_path(path);
         if path.is_empty() {
             return Ok(false);
         }
@@ -2242,6 +2266,21 @@ impl Git for LiveGit {
         }
         Ok(())
     }
+}
+
+/// Git names a file as `a/b`, whatever `./a//b` the caller wrote: ask for and
+/// compare that form. A path with a `..` names no file of the tree: it gives
+/// the empty string, which no caller finds, and not another file's path.
+fn git_path(path: &str) -> String {
+    let mut names = Vec::new();
+    for part in std::path::Path::new(path).components() {
+        match part {
+            std::path::Component::Normal(name) => names.extend(name.to_str()),
+            std::path::Component::ParentDir => return String::new(),
+            _ => {}
+        }
+    }
+    names.join("/")
 }
 
 #[cfg(test)]
@@ -4530,6 +4569,49 @@ mod tests {
                 }
             });
         }
+    }
+
+    #[test]
+    fn has_line_finds_a_trimmed_line_of_a_file_at_the_commit_only() {
+        let sandbox = Sandbox::new();
+        let worktree = sandbox.git.worktree(REPO, TICKET).unwrap();
+        sandbox.write(
+            &worktree.path,
+            "src/a.rs",
+            "fn f() {\n    let n = s.split(',');\n}\n",
+        );
+        let first = sandbox.git.commit(&worktree, "t-7: split").unwrap();
+        sandbox.write(
+            &worktree.path,
+            "src/a.rs",
+            "fn f() {\n    let n = parse(s);\n}\n",
+        );
+        let second = sandbox.git.commit(&worktree, "t-7: parse").unwrap();
+        let has = |commit: &CommitSha, path: &str, line: &str| {
+            sandbox.git.has_line(&worktree, commit, path, line).unwrap()
+        };
+        // Compared after trimming whitespace at both ends.
+        assert!(has(&first, "src/a.rs", "let n = s.split(',');  "));
+        assert!(has(&first, "./src//a.rs", "\tlet n = s.split(',');"));
+        // The fix replaced the line: the commit it verified no longer holds it.
+        assert!(!has(&second, "src/a.rs", "let n = s.split(',');"));
+        assert!(has(&second, "src/a.rs", "let n = parse(s);"));
+        // Part of a line, an empty quote, a missing file and a directory hold none.
+        assert!(!has(&second, "src/a.rs", "parse(s)"));
+        assert!(!has(&second, "src/a.rs", "  "));
+        assert!(!has(&second, "src/gone.rs", "let n = parse(s);"));
+        assert!(!has(&second, "src", "let n = parse(s);"));
+        // A path with `..` is not the file it normalizes to.
+        assert!(!has(&second, "src/../src/a.rs", "let n = parse(s);"));
+        assert!(!has(&second, "src/b/../a.rs", "let n = parse(s);"));
+        // A commit the worktree cannot read is an error, not a missing line.
+        let unknown = CommitSha("0".repeat(40));
+        assert!(
+            sandbox
+                .git
+                .has_line(&worktree, &unknown, "src/a.rs", "x")
+                .is_err()
+        );
     }
 
     #[test]

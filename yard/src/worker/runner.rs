@@ -721,6 +721,14 @@ impl Runner {
                 GitCall::OnMain { worktree, paths } => {
                     json(serde_json::to_value(git.on_main(&worktree, &paths)?))
                 }
+                GitCall::HasLine {
+                    worktree,
+                    commit,
+                    path,
+                    line,
+                } => json(serde_json::to_value(
+                    git.has_line(&worktree, &commit, &path, &line)?,
+                )),
                 GitCall::AheadOfMain { worktree } => {
                     json(serde_json::to_value(git.ahead_of_main(&worktree)?))
                 }

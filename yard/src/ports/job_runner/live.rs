@@ -51,7 +51,7 @@ use super::reading::host_reading;
 use super::supervise::{self, LOCKED, STOPPED, TIMED_OUT};
 use super::{
     Blocked, BlockedKind, CheckEnd, CheckFailure, Description, Diagnosis, JobHandle, JobKind,
-    JobModel, JobOutput, JobResult, JobRunner, JobSpec, JobState, LaneToken, Pick, Usage,
+    JobModel, JobOutput, JobResult, JobRunner, JobSpec, JobState, LaneToken, Pick, Quote, Usage,
 };
 use crate::ports::PortError;
 use crate::ports::git::live::LiveGit;
@@ -1822,6 +1822,8 @@ struct VerifyBlock {
     causes: std::collections::BTreeMap<i64, Cause>,
     #[serde(default)]
     elsewhere: Vec<String>,
+    #[serde(default)]
+    quotes: std::collections::BTreeMap<i64, Quote>,
 }
 
 #[derive(Deserialize)]
@@ -1988,10 +1990,16 @@ fn parse(kind: JobKind, text: &str, sent: &[FindingId]) -> Result<JobOutput, Unp
                     "the `{VERIFY_BLOCK}` block gives a cause a verify may not give: {cause}"
                 )));
             }
+            let quotes: Vec<(FindingId, Quote)> = parsed
+                .quotes
+                .into_iter()
+                .map(|(id, quote)| (FindingId(id), quote))
+                .collect();
             let known = open
                 .iter()
                 .chain(&preexisting)
                 .chain(causes.iter().map(|(id, _)| id))
+                .chain(quotes.iter().map(|(id, _)| id))
                 .all(|id| sent.contains(id));
             let once = distinct(&open) && distinct(&surveyor) && distinct(&preexisting);
             // A finding held for surveyor stays open until surveyor settles it.
@@ -2010,6 +2018,7 @@ fn parse(kind: JobKind, text: &str, sent: &[FindingId]) -> Result<JobOutput, Unp
                     preexisting,
                     causes,
                     elsewhere: parsed.elsewhere,
+                    quotes,
                 }),
                 false => Err(Unparsed::Invalid),
             }

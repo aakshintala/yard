@@ -51,6 +51,9 @@ pub struct FakeGit {
     workflow_files: RefCell<Vec<WorkflowFile>>,
     /// Paths `on_main` leaves out: every other path is at main.
     not_on_main: RefCell<Vec<String>>,
+    /// Lines `has_line` finds in no file: every other non-empty line is
+    /// in every file.
+    absent_lines: RefCell<Vec<String>>,
     /// Calls to `is_ancestor` left before the head moves, and where to.
     moves_on_ancestor: RefCell<Option<(u32, CommitSha)>>,
     /// A conflicted merge left in progress: the head, main and the paths.
@@ -143,6 +146,7 @@ impl FakeGit {
             workflows: RefCell::new(Vec::new()),
             workflow_files: RefCell::new(Vec::new()),
             not_on_main: RefCell::new(Vec::new()),
+            absent_lines: RefCell::new(Vec::new()),
             moves_on_ancestor: RefCell::new(None),
             merging: RefCell::new(None),
             repair: Cell::new(FakeRepair::Merged),
@@ -271,6 +275,12 @@ impl FakeGit {
     /// as files main does not have.
     pub fn set_not_on_main(&self, paths: &[&str]) {
         *self.not_on_main.borrow_mut() = paths.iter().map(|path| path.to_string()).collect();
+    }
+
+    /// Lines `has_line` finds in no file from now on, compared trimmed.
+    pub fn set_absent_lines(&self, lines: &[&str]) {
+        *self.absent_lines.borrow_mut() =
+            lines.iter().map(|line| line.trim().to_string()).collect();
     }
 
     /// What `changed_paths` returns from now on: the files the branch changes
@@ -592,6 +602,22 @@ impl Git for FakeGit {
             .filter(|path| !absent.contains(path))
             .cloned()
             .collect())
+    }
+
+    fn has_line(
+        &self,
+        _worktree: &Worktree,
+        _commit: &CommitSha,
+        _path: &str,
+        line: &str,
+    ) -> Result<bool, PortError> {
+        let line = line.trim();
+        Ok(!line.is_empty()
+            && !self
+                .absent_lines
+                .borrow()
+                .iter()
+                .any(|absent| absent == line))
     }
 
     fn exists_on_base(&self, _repo: &str, path: &str) -> Result<bool, PortError> {

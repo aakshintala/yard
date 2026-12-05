@@ -2005,8 +2005,9 @@ impl Conductor<'_> {
                 let findings = self.store.open_findings(ticket.id)?;
                 let brief = format!(
                     "{brief}\n\n## Fix diff\n\n{diff}\n\n## Fix report\n\nThe fix job's own \
-                     account, for each finding fixed, refuted or proposed:\n\n{report}{}",
-                    unmatched_notes(&findings, facts)
+                     account, for each finding fixed, refuted or proposed:\n\n{report}{}{}",
+                    unmatched_notes(&findings, facts),
+                    unquoted_note(&facts.unquoted, &facts.open_findings, &commit),
                 );
                 // A verify left behind by a pass that died judged the fix on
                 // the commit it started on: on another head, such as one
@@ -2026,10 +2027,37 @@ impl Conductor<'_> {
                     causes,
                     elsewhere,
                     reading,
+                    quotes,
                 } = result.output
                 else {
                     return Err(unusable(step, JobKind::Verify, result));
                 };
+                // An open finding needs a line, quoted from the verified
+                // commit, that still shows it, and why the fix's test does
+                // not cover it; without both it is unverified (D-203-1). A
+                // finding held for surveyor, or whose cause is `environment`,
+                // is not a defect on a line.
+                let mut unquoted = Vec::new();
+                for id in &open {
+                    let environment = causes
+                        .iter()
+                        .chain(&facts.causes)
+                        .find(|(known, _)| known == id)
+                        .is_some_and(|(_, cause)| *cause == crate::store::Cause::Environment);
+                    if surveyor.contains(id) || environment {
+                        continue;
+                    }
+                    let quoted = match quotes.iter().find(|(known, _)| known == id) {
+                        Some((_, quote)) if !quote.why.trim().is_empty() => {
+                            self.git
+                                .has_line(worktree, &commit, &quote.file, &quote.line)?
+                        }
+                        _ => false,
+                    };
+                    if !quoted {
+                        unquoted.push(*id);
+                    }
+                }
                 let sent: Vec<FindingId> = findings.iter().map(|finding| finding.id).collect();
                 let preexisting: Vec<_> = findings
                     .iter()
@@ -2053,6 +2081,11 @@ impl Conductor<'_> {
                         reading: reading.clone(),
                         job,
                         commit,
+                        unquoted: unquoted
+                            .iter()
+                            .copied()
+                            .filter(|id| open.contains(id))
+                            .collect(),
                         open,
                         surveyor,
                         causes: causes.clone(),
@@ -4143,6 +4176,28 @@ fn unmatched_notes(findings: &[Finding], facts: &Facts) -> String {
             lines.join("\n")
         ),
     }
+}
+
+/// The findings the last verify of this fix kept open with no line quoted
+/// from the commit it verified: a section for the retry's brief, or nothing
+/// (D-203-1).
+fn unquoted_note(unquoted: &[FindingId], open: &[FindingId], commit: &CommitSha) -> String {
+    let ids: Vec<String> = unquoted
+        .iter()
+        .filter(|id| open.contains(id))
+        .map(|id| id.0.to_string())
+        .collect();
+    if ids.is_empty() {
+        return String::new();
+    }
+    format!(
+        "\n\n## Kept open with no quote\n\nThe last verify of this fix kept {} open without \
+         quoting a line of {commit} that still shows the defect, or without saying why the \
+         fix's named test does not cover it. Judge them again against the fix report above. \
+         Keep one open only with its quote; one left open again without a quote counts toward \
+         `finding_stuck`.",
+        ids.join(", ")
+    )
 }
 
 /// The lines of one `CHANGED:` or `CHECK:` block, when a report has it.
