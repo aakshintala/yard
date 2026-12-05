@@ -1,8 +1,8 @@
-# Console: cards a role builds, and the page's move to React
+# Console: cards a role builds, and Markdown in the page
 
-Status: proposal, 2026-12-05. Nothing here is built. Two choices in "Open choices" are not settled; the text is written as if the recommended option were taken, and changes if it is not.
+Status: proposal, 2026-12-05. Nothing here is built. The two choices in "Open choices" are not settled; the text is written as if the recommended option were taken, and changes if it is not.
 
-`console-api.md` is the console's contract and stands. This page adds one thing to the board and changes how the page is built.
+`console-api.md` is the console's contract and stands. This page adds one thing to the board, cards, and two things to the page: it draws cards, and it draws posts as Markdown. It also says what is fixed and what is not while the interface is still being found.
 
 ## What it is for
 
@@ -23,7 +23,7 @@ Example. Switchyard needs a maintenance window. Today it writes three paragraphs
 
 A card is written in A2UI, version 1.0 (`a2ui-project/a2ui`, Apache-2.0). In A2UI the author sends data, never code: a flat list of components by name (`Text`, `ChoicePicker`, `Button`), each with an id, and a data object the inputs are bound to by JSON pointer. The client draws each name with its own component, so a card can do only what the client's components do.
 
-Rejected: a schema of our own. It would be smaller and would never change under us. But A2UI already has renderers for React and for SwiftUI, so a card stored today draws in the page and in a native app later with no second format, and models have seen its examples. What we give up is control of the format's pace: version 1.0 broke 0.9's wire format within a year, and every renderer is below 1.0. The rules below keep that cost bounded: yard pins one version, stores it with each card, takes only a subset, and never depends on A2UI's transport or SDKs.
+Rejected: a schema of our own. It would be smaller and would never change under us. But A2UI already has official renderers for SwiftUI, Flutter and React, so a card stored today draws in a native app later with no second format, and models have seen its examples. What we give up is control of the format's pace: version 1.0 broke 0.9's wire format within a year, and every renderer is below 1.0. The rules below keep that cost bounded: yard pins one version, stores it with each card, takes only a subset, and never depends on A2UI's transport or SDKs.
 
 Rejected: sandboxed HTML from the role (MCP Apps and the like). The page loads nothing a post names, and a frame of role-written HTML is a second application to secure.
 
@@ -40,7 +40,7 @@ Rejected: sandboxed HTML from the role (MCP Apps and the like). The page loads n
 | Custom components | None. `@catalogId` on a component is refused. Each one would need an implementation in every client |
 | Size | The file is at most 32 KB and 150 components, nested at most 8 deep |
 
-Because the stored message names the basic catalog and holds only its components, a stock A2UI renderer draws it with nothing registered. `yardd` checks the subset with typed structures of its own that refuse unknown keys; it does not embed A2UI's JSON Schemas or an SDK.
+Because the stored message names the basic catalog and holds only its components, a stock A2UI renderer can draw it with nothing registered. `yardd` checks the subset with typed structures of its own that refuse unknown keys; it does not embed A2UI's JSON Schemas or an SDK.
 
 ### Who may post one
 
@@ -51,7 +51,7 @@ Because the stored message names the basic catalog and holds only its components
 
 ### The text form
 
-Not every reader draws cards: `yard read`, a role's session, the summary job, a notification, and a client that meets a version it has no renderer for. For them `yardd` derives a text form when the post is written, walking the tree from `root`: a `Text` is its text, an input is its label with its options and starting value, a button is its label in brackets. `yard read` prints it under the question. A client that cannot draw a card shows the text form and the reply box, and says the card needs a newer page.
+Not every reader draws cards: `yard read`, a role's session, the summary job, a notification, and a client that meets a version it has no renderer for. For them `yardd` derives a text form when the post is written, walking the tree from `root`: a `Text` is its text, an input is its label with its options and starting value, a button is its label in brackets. `yard read` prints it under the question. A client that cannot draw a card shows the text form and the reply box, and says the card needs a newer client.
 
 ### Pressing a button
 
@@ -125,27 +125,68 @@ The activation preamble gains a short section, and `briefs/` one file of three w
 - An answer names the button pressed. What the owner turned down is the other buttons in the stored card; read them before acting.
 - Run `yard card check` before posting.
 
-## The page moves to React
+## What is fixed, and what is not
 
-The page is one hand-written script with no framework and no build step. That was right for five tabs. It now holds a chat app's shell, and cards need a renderer that exists for React and not for a plain page worth keeping.
+The interface is still being found: which screens the owner needs, on which device, is learned by using it. So this page fixes the parts every client shares and leaves every screen free to change.
 
-| Part | Rule |
+| Part | Standing |
 |---|---|
-| Stack | React, TypeScript and Vite. Source in `yard/console/src/`, built to `yard/console/dist/`, which is not committed. `yardd` serves `dist` |
-| Contract | `console-api.md` is unchanged but for the quote-line rule and the name below: the same endpoints, fixtures, routes, keys, layout widths and rules. `check.sh` still holds the fixtures to the doc |
-| Text entry | Every place the owner writes stays a plain `<textarea>` with the one key handler it has now, so dictation works. No rich-text editor |
-| Dependencies | `react`, `react-dom` and the A2UI React renderer at run time. Anything further is named with its reason in the ticket that adds it. No router, state or styling library: the hash routes and polling stay hand-written, and `app.css` carries over |
-| Outside requests | None, as now. The bundle, the fonts and the renderer are served by `yardd` |
-| Build | `npm ci --ignore-scripts` and `npm run build`, from a committed lockfile; every documented command keeps `--ignore-scripts`. Node is pinned to major 24: `engines` in `package.json` and a `.node-version` file, which CI reads; CI on 24 is the reference when two hosts' builds differ. CI's `check` builds and tests the page. The install steps build it beside `yardd`, into a temporary directory renamed into place, so a half-written build is never served; when the build fails the step fails, says so, and the previous build stays served. A host that serves the console needs Node; a host that only runs lanes needs it only for console tickets. This design adds no allow rule for `npm` to any guard |
-| New toolchain | React and a Node build are a new kind of dependency for yard. Taking them on is decided by this page, before ticket 3, and not in a ticket's review |
-| Parity | The new page is built against the fixtures until it matches the old one at 1440, 900 and 390: the tests of tickets 18, 19 and 22 carried over, and `shots.sh` screenshots of both pages, which the design role compares for layout (same columns, order, labels and controls at each width; pixel equality is not asked) |
-| Cutover | In three steps. The new page is finished while the old one is served. Then `yardd` serves the new page at `/` and the old one at `/old/`, and the owner checks the new page on the phone. After 7 days with no regression filed against the new page, the old page and its tests are deleted. Until then the way back is one config line, not a revert |
+| The API of `console-api.md` | Fixed. Every client reads it |
+| The card format and the answer, above | Fixed. A card stored today is drawn by any later client |
+| The page | The place to learn. It stays one hand-written script with no framework and no build step, because a change to it is seen on a reload, on any device, and any host can build and test it |
+| A native app | Later, as its own design, once the page's screens have stopped changing. Its stack is not chosen here |
 
-Rejected: staying a plain page and drawing cards with A2UI's Lit renderer, which is web components and needs no framework. It avoids the rewrite. It leaves the shell hand-built while a second component model grows inside it, and every chat feature after this one is still written from nothing.
+What is known about the app, for whoever designs it:
+- The Mac is the owner's main device and the phone the fallback, so the app is designed for the Mac first: several threads open, the keyboard, long replies, a diff beside a thread. The phone app is a smaller thing built from the same parts: what needs the owner, threads, cards, short replies.
+- Sign-in cannot be a passkey. An installed app's passkey needs an association file that Apple fetches from the public internet, and the console is reachable only on the tailnet. The app holds a key in the device's secure hardware, unlocked by the device's own check. That is a change to identities.md section 4, made by the app's design.
+- Notifications need only outbound requests from `yardd`.
+- The stack is chosen by building one screen, a thread with Markdown and a card, in each candidate, and using both.
+
+Rejected: moving the page to React now. It was proposed for A2UI's React renderer and for a larger shell. The page draws the card subset itself (below), and a rewrite of screens that are still changing, in a stack the app will not use, is work done twice.
+
+Rejected: a native app now, in place of the page. A change to a native screen is a build on a Mac and an install on each device, where a change to the page is a reload. That cost is worth paying once the screens are settled, and not before.
+
+Rejected: an installed shell around the page (a web view with an icon). It adds notifications and changes nothing about how the interface feels, which is the reason for a native app.
 
 Rejected: forking the web client of an open-source agent chat app. The two read tie their screens to their own protocol or to a client layer of several hundred methods; one is AGPL. Their layouts are worth reading.
 
-Rejected: a native SwiftUI app in place of the page. See "Open choices".
+## Cards in the page
+
+The page draws a card with its own code: one function per component of the subset, thirteen in all, and the thirteen functions. No A2UI renderer or SDK is loaded.
+
+| Part | Rule |
+|---|---|
+| Inputs | Each is the browser's own control: `<input>`, `<textarea>`, `<select>`, a checkbox, a range, a date input. Dictation and the keyboard work as they do in the reply box |
+| Text | A `Text` is drawn as text. Nothing in it becomes a link, an image or markup |
+| Layout | A card fits 390px with 44px hit targets, and uses the page's type and colour |
+| Press | The page reads the inputs and sends `source` and `values` |
+| Read-only | An answered card is drawn with its inputs disabled |
+| Unknown | A card whose version the page does not draw shows its text form and the reply box |
+
+Rejected: A2UI's Lit renderer, which is web components and needs no framework. It needs a Node build, which the page does not have, and it is a dependency below 1.0 for thirteen small functions.
+
+## Markdown in the page
+
+Roles write Markdown, and the page shows it as plain text today. The page draws it.
+
+| Part | Rule |
+|---|---|
+| Where | A post's text, a question's context and options, a card's text form, a ticket's body and a decision's text. Not a headline, a title, an event line, or a `Text` inside a card |
+| What | CommonMark with tables and strikethrough: headings, emphasis, lists, block quotes, inline code, fenced code blocks, tables, links, rules |
+| Never | Raw HTML in the text is shown as text. An image is shown as its link. Nothing a post names is loaded |
+| Links | Only `http` and `https`; drawn as links that open in a new tab with `rel="noopener noreferrer"`. Anything else is shown as text |
+| Code | A fenced block keeps its spacing, scrolls sideways and is not coloured |
+| Long posts | The headline and "Show the detail" rule is unchanged; the Markdown is drawn inside the detail |
+| How | One Markdown parser, vendored: a single pinned file committed under `yard/console/vendor/` with its licence, its version and its SHA-256 in `check.sh`. It is configured with HTML off. No package manager and no build step is added |
+| The owner's posts | Drawn the same way. The reply box stays a plain `<textarea>` |
+
+Rejected: a parser of our own. Tables, nested lists and code fences are where a hand-written parser goes wrong, and the owner reads Markdown all day.
+
+Rejected: colouring code. It needs a second, larger library; it comes with the diff view in the app.
+
+## Changes on a ticket's page
+
+The ticket's page shows `pr_url` today. It gains a second link, "Changes", to the pull request's files view. A diff drawn in the client waits for the app.
 
 ## A quoted post in Direct
 
@@ -155,54 +196,40 @@ The quote is shown only when it adds something: not when `reply_to` is the post 
 
 ## The name
 
-The app is called Yard everywhere a name is shown: the page title, the header, the name a phone gives it on the home screen, the name the passkey prompt shows, and any later native client. It is one word, capitalised, with no "console" after it on screen. "The console" stays the documents' word for the page.
+The app is called Yard everywhere a name is shown: the page title, the header, the name a phone gives it on the home screen, the name the passkey prompt shows, and any later app. It is one word, capitalised, with no "console" after it on screen. "The console" stays the documents' word for the page.
 
 Rejected: a name of its own, such as Signal Box. The service, the CLI, the repo and the address are all `yard`, and a second name is one more thing to learn. It is the name to come back to only if the app ever fronts more than yard.
 
 ## Not verified
 
-Each is settled by ticket 1 before anything is built on it.
-
 | Claim | How it is checked |
 |---|---|
-| The A2UI React renderer draws the example above from one stored `createSurface` message, with the basic catalog only | The spike renders it |
-| It can be styled with the page's own type and colour, at 390px, with 44px hit targets | Screenshots in the spike |
-| Its inputs have accessible names and visible focus | VoiceOver and keyboard pass in the spike |
-| A `Text` holding `<img>`, `<script>` and a Markdown link causes no request and draws no link | A test in the spike |
-| It can draw a card read-only with given values | The spike, or a wrapper that disables inputs |
-| The page can read the data and the button's id at a press without A2UI's transport | The spike |
-| What the renderer adds to the bundle | Measured, gzipped |
-
-If the renderer fails one of these, the format stays and the page draws the subset with its own components: thirteen component types and thirteen functions.
+| A Markdown parser exists as one self-contained browser file, with tables, HTML off by default or by one option, under a licence yard can vendor | Ticket 2 names the file, its version and its licence in its pull request before building on it; if none fits, the ticket stops and says so |
+| A date input, a range and a multi-select built from the browser's controls are usable at 390px on the owner's phone | Screenshots in ticket 3, and the owner's use |
+| An installed app cannot use a passkey against a host that is only on the tailnet | Read in Apple's documentation on 2026-12-05, not tried. The app's design tries it |
 
 ## Open choices
 
-1. A web page first, or a native app first. This page keeps the order `console-api.md` set: the web page first, a native client later over the same API. For the page: it runs on every device with no install, a Linux host can build and test it, and A2UI's React renderer is the most used. For SwiftUI first: scrolling, the keyboard and notifications are better on Apple devices, and A2UI has an official SwiftUI renderer. Against it: only a Mac can build or test it, it needs a paid developer account to stay installed and to send notifications, and it serves no other platform. Because cards are A2UI, they carry to a SwiftUI client unchanged, so this choice can be made again later at the cost of the shell only.
-2. A2UI, or a schema of our own. Argued under "The format".
-3. One decision per card, or several. This page says one: a card's inputs are the parts of a single decision, and each decision keeps its own question with its context, options and recommendation. For several: a batch of like decisions (ten pull requests to approve or hold) is one screen and one press, where one per card is ten. Against several: decisions bundled in a form lose their separate arguments, and one press signs all of them. A batch could come later as a list component with an answer per row.
+1. A2UI, or a schema of our own. Argued under "The format".
+2. One decision per card, or several. This page says one: a card's inputs are the parts of a single decision, and each decision keeps its own question with its context, options and recommendation. For several: a batch of like decisions (ten pull requests to approve or hold) is one screen and one press, where one per card is ten. Against several: decisions bundled in a form lose their separate arguments, and one press signs all of them. A batch could come later as a list component with an answer per row.
 
 ## Later
 
+- The app: its own design, Mac first (see "What is fixed, and what is not").
+- A diff drawn in the client, with coloured code.
 - A card with no button on a role's report: a comparison or a table to read.
 - A table component, which the basic catalog lacks and each client would have to implement.
 - An approval that names one exact command and runs it once, as approved.
-- Notifications, from an installed web page or the native app.
+- Notifications, which come with the app.
 
 ## Owner's steps
 
-- None for cards. No credential, permission or spend is added.
-- After the cutover (ticket 6), open the console on the phone and say whether anything is missing or worse than before.
-- The host that serves the console gains Node as a build tool.
+- None. No credential, permission, spend or build tool is added.
+- Use the page, and say what is missing or wrong. That is what decides when the app is designed.
 
 ## Tickets
 
-### 1. Spike: the A2UI React renderer on a phone
-
-A lane like any other; its pull request is a doc edit. The code is throwaway and stays unmerged on its branch, which the pull request links so ticket 3 can read it. Done when:
-- [ ] Each row of "Not verified" has a measured answer, with the phone, browser and versions it was measured on, and the pull request replaces that table with the results.
-- [ ] If a row fails, the pull request says so and names what the page must draw itself.
-
-### 2. Board: a card on a question, and its answer
+### 1. Board: a card on a question, and its answer
 
 Depends on nothing. Done when:
 - [ ] `yard post --kind question --to owner --card <file>` stores the wrapped message; each refusal in "What yard takes from A2UI" and "Who may post one" has a test, and the error names the component or key.
@@ -212,58 +239,43 @@ Depends on nothing. Done when:
 - [ ] A `keep_list` question with a card takes the same tier as one without.
 - [ ] A question with a card that a role answers with `yard answer --owner-said` or `yard decision record --owner-said` is answered as now, with `card_answer` null; closing its thread works as for any question.
 
-### 3. The page in React: the toolchain and one column
+### 2. Markdown in the page
+
+Depends on nothing. Done when:
+- [ ] The pull request names the vendored parser's file, version, licence and SHA-256; `check.sh` fails when the file's hash differs.
+- [ ] Each place in "Markdown in the page", Where, draws Markdown, and each place it excludes does not (tests over the fixtures, which gain a post with a table, a nested list, a fenced block and a link).
+- [ ] Raw HTML, an image, a `javascript:` link and a `data:` link in a post cause no request and draw no element of their own (test).
+- [ ] No request leaves the origin (test).
+- [ ] A wide table and a long code line scroll inside the post at 390px; the page does not scroll sideways.
+
+### 3. Cards in the page
 
 Depends on 1. Done when:
-- [ ] The build, the lockfile, the Node pin, and CI's `check` building and testing the page on the pinned version.
-- [ ] The left column is drawn from the fixtures, at each width.
-- [ ] No request leaves the origin (test).
-
-### 4. The page in React: lists and the thread
-
-Depends on 3 and 10. Built against the fixtures. Done when:
-- [ ] What tickets 18 and 22 list, in the new page, with their tests carried over, and ticket 10's quote-line rule with its tests.
-- [ ] `shots.sh` writes both pages' screenshots at 1440, 900 and 390, and the design role has compared them by the Parity row.
-
-### 5. The page in React: Direct, System, pages, sign-in
-
-Depends on 4. The old page is still what `yardd` serves. Done when:
-- [ ] What tickets 19 and 20 list, the ticket page and the role sheet, in the new page, each surface with its tests carried over.
-- [ ] Screenshots compared as in ticket 4.
-- [ ] `check.sh` holds the fixtures to `console-api.md` as before.
-
-### 6. Cutover
-
-Depends on 5. Done when:
-- [ ] `yardd` serves `dist` at `/` and the old page at `/old/`; one `[console]` key puts the old page back at `/`; the install steps build the page by the Build row, and a failed build leaves the previous one served (test).
-- [ ] The pull request names the owner's step, and the merge is logged as a known change in any measured stretch it lands in.
-
-### 7. The old page is deleted
-
-Depends on 6, and on 7 days since it merged with no open regression against the new page. Done when:
-- [ ] The old page, its tests, `/old/` and the `[console]` key are gone.
-
-### 8. Cards in the page
-
-Depends on 2 and 6. Done when:
-- [ ] A question with a card draws it; a press sends `source` and `values`; a 400 shows its reason.
+- [ ] A question with a card draws it by the rules of "Cards in the page"; a press sends `source` and `values`; a 400 shows its reason.
+- [ ] Each of the thirteen components and thirteen functions has a test over a fixture card.
 - [ ] An answered card is read-only with the submitted values and the button in `source` marked; one answered without `card_answer` shows its starting values and no mark.
 - [ ] A card of another version shows its text form and the reply box.
 - [ ] A `keep_list` card takes the challenge on the press.
-- [ ] Each input has an accessible name; the card works by keyboard and at 390px.
+- [ ] A `Text` holding `<img>`, `<script>` and a Markdown link causes no request and draws no link (test).
+- [ ] Each input has an accessible name; the card works by keyboard and at 390px, with screenshots at 1440, 900 and 390 from `shots.sh`.
 
-### 9. Roles are told
+### 4. Roles are told
 
-Depends on 8. Done when:
+Depends on 3. Done when:
 - [ ] The preamble section and the three worked cards; a test runs `yard card check` over each.
 
-### 10. Quote line
+### 5. Quote line
 
-Depends on nothing; built in today's page, and lands before ticket 4 starts. Done when:
+Depends on nothing. Done when:
 - [ ] A reply whose `reply_to` is the post directly above, or the thread's root, shows no quote line; any other shows it (tests, thread and Direct).
 
-### 11. The name
+### 6. The name
 
-Depends on nothing; built in today's page, and carried into the React page by tickets 3 to 5. Done when:
+Depends on nothing. Done when:
 - [ ] The page title, the header, the home-screen name (`apple-mobile-web-app-title` and the manifest, where one exists) and the passkey prompt's relying-party name all read "Yard" (tests on the served page and on the registration options).
 - [ ] No screen text says "Yard console" or "console" as the app's name.
+
+### 7. Changes link
+
+Depends on nothing. Done when:
+- [ ] A ticket's page with a `pr_url` shows "Changes", linking the pull request's files view (test).
