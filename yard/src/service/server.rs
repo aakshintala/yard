@@ -168,7 +168,15 @@ impl Server {
     /// Only a live lane or worker token is accepted, whatever `enforce`
     /// says; anything else is `unauthorized`, with no detail about which.
     /// The flag is whether the token was accepted.
-    pub fn answer_bearer(&self, request: &Request, bearer: &str, from: &str) -> (bool, Response) {
+    ///
+    /// `gone` tells a waiting command to stop once its client has left.
+    pub fn answer_bearer(
+        &self,
+        request: &Request,
+        bearer: &str,
+        from: &str,
+        gone: &mut dyn FnMut() -> bool,
+    ) -> (bool, Response) {
         let caller = Store::open_configured(&self.config, self.clock.clone())
             .and_then(|store| actor::resolve_bearer(&store, bearer, from));
         let caller = match caller {
@@ -181,7 +189,7 @@ impl Server {
             "yardd: {word} from {} over the network",
             caller.actor.name()
         );
-        (true, self.respond_as(request, Ok(caller), &mut || false))
+        (true, self.respond_as(request, Ok(caller), gone))
     }
 
     fn respond_as(

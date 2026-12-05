@@ -2,6 +2,8 @@
 //! `enforce` value: issue, list and revoke are admin only, rotate acts on the
 //! caller's own token, and a bad token is refused.
 
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use serde_json::json;
@@ -9,8 +11,9 @@ use serde_json::json;
 use super::actor::{self, Actor, Caller, Kind, Presented};
 use crate::cli::{CliError, Output, TokenCommand};
 use crate::config::{Config, Identity};
+use crate::store::StoreError;
 use crate::store::{NewToken, Revoke, Store, Token};
-use crate::types::Timestamp;
+use crate::types::{TicketId, Timestamp};
 
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 
@@ -206,4 +209,48 @@ fn line(token: &Token) -> String {
         or_dash(token.last_used_at.map(|at| at.0.to_string())),
         or_dash(token.last_used_from.clone()),
     )
+}
+
+/// The lane tokens `yardd` has issued, by ticket, so a lane's many launches
+/// and git calls share one token while its claim lasts. The token itself is
+/// kept in memory only: the store has its hash.
+#[derive(Clone, Default)]
+pub struct LaneTokens(Arc<Mutex<HashMap<TicketId, (i64, String)>>>);
+
+impl LaneTokens {
+    /// `ticket`'s lane token: the one already issued under its live claim, or
+    /// a new one. `None` when the ticket has no live claim.
+    pub fn for_ticket(
+        &self,
+        store: &Store,
+        ticket: TicketId,
+    ) -> Result<Option<String>, StoreError> {
+        let Some(generation) = store.live_claim_gen(ticket)? else {
+            return Ok(None);
+        };
+        let mut held = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some((held_gen, token)) = held.get(&ticket)
+            && *held_gen == generation
+            && store
+                .token_by_hash(&actor::hash(token))?
+                .is_some_and(|row| row.live(store.now()))
+        {
+            return Ok(Some(token.clone()));
+        }
+        let Ok(token) = actor::generate(Kind::Lane) else {
+            return Ok(None);
+        };
+        let new = NewToken {
+            identity: format!("lane:{ticket}"),
+            hash: actor::hash(&token),
+            scope: json!({}),
+            bind_uid: None,
+            ticket: Some(ticket),
+            claim_gen: Some(generation),
+            expires_at: None,
+        };
+        store.issue_token(&new, "yardd")?;
+        held.insert(ticket, (generation, token.clone()));
+        Ok(Some(token))
+    }
 }

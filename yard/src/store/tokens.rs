@@ -85,6 +85,16 @@ fn token_from(row: &Row<'_>) -> rusqlite::Result<Token> {
     })
 }
 
+/// Whether two digests are equal, in time that depends on their length only.
+fn same_digest(stored: &str, presented: &str) -> bool {
+    let (a, b) = (stored.as_bytes(), presented.as_bytes());
+    let mut differ = u8::from(a.len() != b.len());
+    for (x, y) in a.iter().zip(b) {
+        differ |= std::hint::black_box(x ^ y);
+    }
+    differ == 0
+}
+
 fn audit(
     conn: &Connection,
     actor: &str,
@@ -143,16 +153,21 @@ impl Store {
         Ok(token)
     }
 
-    /// The token whose hash is `hash`, live or not.
+    /// The token whose hash is `hash`, live or not. The index finds the
+    /// row; the stored digest is then compared with `hash` in constant time,
+    /// so the answer does not depend on how much of the digest matched.
     pub fn token_by_hash(&self, hash: &str) -> Result<Option<Token>, StoreError> {
-        Ok(self
+        let found = self
             .conn
             .query_row(
-                &format!("SELECT {COLUMNS} FROM tokens WHERE hash = ?1"),
+                &format!("SELECT {COLUMNS}, hash FROM tokens WHERE hash = ?1"),
                 [hash],
-                token_from,
+                |row| Ok((token_from(row)?, row.get::<_, String>(13)?)),
             )
-            .optional()?)
+            .optional()?;
+        Ok(found
+            .filter(|(_, stored)| same_digest(stored, hash))
+            .map(|(token, _)| token))
     }
 
     /// Record that token `id` was just used, from `from`, if it is still
@@ -335,6 +350,21 @@ mod tests {
             claim_gen: None,
             expires_at: None,
         }
+    }
+
+    #[test]
+    fn a_token_is_found_only_by_its_whole_digest() {
+        let (store, _) = store();
+        let issued = store
+            .issue_token(&new("worker:mac", "abcdef"), "admin")
+            .unwrap();
+        assert_eq!(store.token_by_hash("abcdef").unwrap(), Some(issued));
+        for other in ["abcdeg", "abcde", "abcdef0", "ABCDEF", ""] {
+            assert_eq!(store.token_by_hash(other).unwrap(), None, "{other}");
+        }
+        assert!(same_digest("abcdef", "abcdef"));
+        assert!(!same_digest("abcdef", "abcdeg"));
+        assert!(!same_digest("abcdef", "abcde"));
     }
 
     #[test]

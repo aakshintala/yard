@@ -425,6 +425,7 @@ impl Listener {
                 let jobs = RemoteJobRunner {
                     workers: workers.clone(),
                     host: host.clone(),
+                    lane_token: crate::ports::job_runner::remote::no_lane_token(),
                     policy,
                 };
                 reserve_unfinished(&store, &host, &shared, &jobs, Some(&listed))

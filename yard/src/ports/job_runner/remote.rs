@@ -19,6 +19,7 @@ use base64::engine::general_purpose::STANDARD;
 use super::live::{LiveJobRunner, check_key};
 use super::{JobHandle, JobKind, JobOutput, JobResult, JobRunner, JobSpec, JobState, Pick};
 use crate::ports::PortError;
+use crate::types::TicketId;
 use crate::worker::key_kind;
 use crate::worker::protocol::{Ended, FILES, Fetched, JobFile, Message};
 
@@ -357,10 +358,20 @@ impl Workers {
     }
 }
 
+/// A ticket's lane token, if it has a live claim to issue one under.
+pub type LaneToken = Arc<dyn Fn(TicketId) -> Option<String> + Send + Sync>;
+
+/// A [`LaneToken`] that issues none.
+pub fn no_lane_token() -> LaneToken {
+    Arc::new(|_| None)
+}
+
 /// [`JobRunner`] over a host's worker connection.
 pub struct RemoteJobRunner {
     pub workers: Arc<Workers>,
     pub host: String,
+    /// The token each launch carries, for the job's `YARD_TOKEN`.
+    pub lane_token: LaneToken,
     /// Picks models and fills briefs; never launches.
     pub policy: LiveJobRunner,
 }
@@ -404,12 +415,12 @@ impl JobRunner for RemoteJobRunner {
         }
         let order = self.policy.prepare(spec)?;
         let key = key.to_string();
+        let token = (self.lane_token)(spec.ticket);
         match connection.call(|id| Message::Launch {
             id,
             key,
             order,
-            // Lane tokens are issued from identities.md ticket 3 on.
-            token: None,
+            token,
         })? {
             Message::Started { handle, .. } => Ok(JobHandle(handle)),
             other => Err(failed(format!("unexpected reply to launch: {other:?}"))),
@@ -438,12 +449,12 @@ impl JobRunner for RemoteJobRunner {
         order.prompt = Some(prompt.to_string());
         order.resume = Some(from.0.clone());
         let key = key.to_string();
+        let token = (self.lane_token)(spec.ticket);
         match connection.call(|id| Message::Launch {
             id,
             key,
             order,
-            // Lane tokens are issued from identities.md ticket 3 on.
-            token: None,
+            token,
         })? {
             Message::Started { handle, .. } => Ok(JobHandle(handle)),
             other => Err(failed(format!("unexpected reply to launch: {other:?}"))),

@@ -362,3 +362,40 @@ fn a_plain_http_url_to_another_host_is_refused_before_the_token_is_sent() {
     assert!(!out.status.success(), "{stderr}");
     assert!(stderr.contains("not loopback"), "{stderr}");
 }
+
+#[test]
+fn a_wait_whose_http_client_leaves_stops_and_frees_its_connection() {
+    use std::io::Write as _;
+    use std::sync::atomic::Ordering;
+    let world = world_from(
+        "command-wait-gone",
+        Duration::from_secs(5),
+        None,
+        None,
+        &enforced(),
+    );
+    tokens(&world);
+    let wait = serde_json::to_string(&command(&["wait", "--for", "owner", "--after", "0"]));
+    let body = wait.unwrap();
+    let request = format!(
+        "POST {COMMAND} HTTP/1.1\r\nHost: {}\r\nAuthorization: Bearer {LANE}\r\n\
+         Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+        world.addr,
+        body.len()
+    );
+    let mut client = TcpStream::connect(world.addr).unwrap();
+    client.write_all(request.as_bytes()).unwrap();
+    let until = std::time::Instant::now() + Duration::from_secs(10);
+    while world.shared.waits.load(Ordering::SeqCst) != 1 {
+        assert!(std::time::Instant::now() < until, "the wait never began");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    drop(client);
+    while world.shared.waits.load(Ordering::SeqCst) != 0 {
+        assert!(
+            std::time::Instant::now() < until,
+            "the wait outlived its client"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}

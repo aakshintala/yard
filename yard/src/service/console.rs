@@ -318,6 +318,7 @@ impl Console {
                 authorization.as_deref(),
                 &body,
                 &from,
+                &mut || peer_closed(stream),
             );
             let mut out = Timed::new(stream, self.timeout);
             let _ = write(&mut out, &answer, method == "HEAD", true);
@@ -506,6 +507,7 @@ impl Console {
         authorization: Option<&str>,
         body: &[u8],
         from: &str,
+        gone: &mut dyn FnMut() -> bool,
     ) -> Answer {
         use super::server::{Request as Command, Response};
         // Every answer is a `Response`, so the client reads one shape.
@@ -554,7 +556,7 @@ impl Console {
             request_timeout: self.timeout,
             response_timeout: self.timeout,
         };
-        let (accepted, response) = server.answer_bearer(&request, bearer, from);
+        let (accepted, response) = server.answer_bearer(&request, bearer, from, gone);
         let status = match accepted {
             true => 200,
             false => 401,
@@ -783,6 +785,25 @@ impl Names {
         }
         Names { hosts, origins }
     }
+}
+
+/// Whether the client has closed its end: the request is read, so any
+/// further read that returns nothing, or fails, means it left.
+fn peer_closed(stream: &TcpStream) -> bool {
+    if stream.set_nonblocking(true).is_err() {
+        return true;
+    }
+    let mut byte = [0_u8; 1];
+    let closed = match (&*stream).read(&mut byte) {
+        Ok(0) => true,
+        Ok(_) => false,
+        Err(error) => !matches!(
+            error.kind(),
+            std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted
+        ),
+    };
+    let _ = stream.set_nonblocking(false);
+    closed
 }
 
 /// A connection's stream that fails with `TimedOut` once its deadline

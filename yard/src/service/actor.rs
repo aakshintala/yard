@@ -132,7 +132,15 @@ pub fn resolve_bearer(
     let network = matches!(Kind::of(&row.identity), Some(Kind::Lane | Kind::Worker))
         && row.bind_uid.is_none()
         && row.live(store.now());
-    if !network || !store.token_used(row.id, &format!("net:{from}"))? {
+    // A lane token lives as long as the claim it was issued under: a ticket
+    // with no live claim, or a newer one, kills it (identities.md, section 2).
+    let claimed = match (Kind::of(&row.identity), row.ticket, row.claim_gen) {
+        (Some(Kind::Lane), Some(ticket), Some(generation)) => {
+            store.live_claim_gen(ticket)? == Some(generation)
+        }
+        _ => true,
+    };
+    if !network || !claimed || !store.token_used(row.id, &format!("net:{from}"))? {
         return Ok(None);
     }
     Ok(Some(Caller {
@@ -302,6 +310,60 @@ mod tests {
         assert_ne!(token, generate(Kind::Worker).unwrap());
         assert_eq!(base32(b"foobar"), "mzxw6ytboi");
         assert_eq!(hash("abc").len(), 64);
+    }
+
+    #[test]
+    fn a_lane_token_is_valid_only_under_the_claim_it_was_issued_for() {
+        use crate::service::tokens::LaneTokens;
+        use crate::store::testing::{store, ticket};
+        use std::time::Duration;
+
+        let (store, clock) = store();
+        let id = ticket(&store, "work", &[]).id;
+        let lease = Duration::from_secs(60);
+        let issued = LaneTokens::default();
+        // No claim, no token.
+        assert_eq!(issued.for_ticket(&store, id).unwrap(), None);
+
+        store.claim(id, "run@host", lease).unwrap();
+        let token = issued.for_ticket(&store, id).unwrap().unwrap();
+        assert!(token.starts_with("yard_lane_"));
+        // One token serves the claim's many calls.
+        assert_eq!(issued.for_ticket(&store, id).unwrap(), Some(token.clone()));
+        let caller = resolve_bearer(&store, &token, "10.0.0.2:1")
+            .unwrap()
+            .unwrap();
+        assert_eq!(caller.actor, Actor::Identity(format!("lane:{id}")));
+
+        // Released: dead. A new claim, even at the same clock reading, is a
+        // new generation: the old token stays dead and a new one is issued.
+        store.release_claim(id, "run@host").unwrap();
+        assert!(
+            resolve_bearer(&store, &token, "10.0.0.2:1")
+                .unwrap()
+                .is_none()
+        );
+        store.claim(id, "run@host", lease).unwrap();
+        assert!(
+            resolve_bearer(&store, &token, "10.0.0.2:1")
+                .unwrap()
+                .is_none()
+        );
+        let next = issued.for_ticket(&store, id).unwrap().unwrap();
+        assert_ne!(next, token);
+        assert!(
+            resolve_bearer(&store, &next, "10.0.0.2:1")
+                .unwrap()
+                .is_some()
+        );
+
+        // A lapsed lease kills it too.
+        clock.advance(lease);
+        assert!(
+            resolve_bearer(&store, &next, "10.0.0.2:1")
+                .unwrap()
+                .is_none()
+        );
     }
 
     #[test]
