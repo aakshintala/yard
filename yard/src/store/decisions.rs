@@ -92,6 +92,15 @@ fn refuse_spent_retry(ticket: TicketId, by: &str, rows: &[EventRow]) -> Result<(
     }
 }
 
+/// How a ruling on a `no_ci_job` park settles the fix's proof
+/// (`docs/design/review-rounds.md`, section 2c): the CI job that proves it
+/// from now on (`yard unpark --ci-job`), or none (`--waive-proof`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Proof<'a> {
+    CiJob(&'a str),
+    Waived,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Decision {
     /// The ticket it is on; none for a decision whose subject is a topic
@@ -294,6 +303,10 @@ impl Store {
     /// the question) it is refused on any other park or without `doc`; each
     /// finding takes cause `implementation`, `unparked` carries `not_a_gap`
     /// and `causes`, and the one miss per finding is against `review`.
+    ///
+    /// On a `no_ci_job` park `proof` is required, and `unparked` carries
+    /// its `ci_job` or `waive_proof`; on any other park it is refused
+    /// (review-rounds.md, section 2c).
     #[allow(clippy::too_many_arguments)]
     pub fn unpark_with_ruling(
         &self,
@@ -304,6 +317,7 @@ impl Store {
         doc: Option<&str>,
         body: Option<&str>,
         not_a_gap: bool,
+        proof: Option<Proof<'_>>,
         check: impl FnOnce() -> Result<(), String>,
     ) -> Result<Decision, StoreError> {
         let tx = self.join()?;
@@ -326,6 +340,28 @@ impl Store {
                 reason: "--not-a-gap needs --doc: the document that settled the question"
                     .to_string(),
             });
+        }
+        let no_ci_job = open_park(&rows) == Some(ParkReason::NoCiJob);
+        match (no_ci_job, proof) {
+            (true, None) => {
+                return Err(StoreError::Refused {
+                    ticket,
+                    reason: format!(
+                        "{ticket} is parked no_ci_job: a ruling alone changes nothing about the \
+                         fix's proof; give exactly one of --ci-job <name> and --waive-proof"
+                    ),
+                });
+            }
+            (false, Some(_)) => {
+                return Err(StoreError::Refused {
+                    ticket,
+                    reason: format!(
+                        "--ci-job and --waive-proof answer a no_ci_job park, and {ticket} has \
+                         none open"
+                    ),
+                });
+            }
+            _ => {}
         }
         let acknowledged = round_limit_acknowledgement(&rows, by)?;
         let events = rows
@@ -394,6 +430,11 @@ impl Store {
             findings,
             not_a_gap,
             causes,
+            ci_job: match proof {
+                Some(Proof::CiJob(job)) => Some(job.to_string()),
+                _ => None,
+            },
+            waive_proof: proof == Some(Proof::Waived),
         };
         let (name, payload) = unparked.to_row()?;
         self.append_event(ticket, &name, &payload)?;
@@ -658,6 +699,7 @@ mod tests {
                 None,
                 None,
                 false,
+                None,
                 || Ok(()),
             )
             .unwrap()
@@ -723,6 +765,7 @@ mod tests {
             None,
             None,
             false,
+            None,
             || Err("not yours".to_string()),
         );
         assert!(
@@ -737,6 +780,7 @@ mod tests {
             None,
             None,
             true,
+            None,
             || Ok(()),
         );
         assert!(
@@ -761,6 +805,7 @@ mod tests {
             Some("docs/units.md"),
             None,
             true,
+            None,
             || Ok(()),
         );
         assert!(
@@ -787,6 +832,7 @@ mod tests {
                 Some("docs/units.md"),
                 None,
                 true,
+                None,
                 || Ok(()),
             )
             .unwrap();

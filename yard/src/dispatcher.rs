@@ -2525,6 +2525,7 @@ mod tests {
                 run: Some(crate::ports::github::RunAttempt { run: 7, attempt: 1 }),
                 queued: false,
                 platform: Some("macos-14".to_string()),
+                conclusion: crate::ports::github::CheckState::Failed.conclusion(),
             }])
         }
 

@@ -61,7 +61,7 @@ pub use commitments::{
     parse_day,
 };
 pub use conditions::{OpenCondition, condition_roles};
-pub use decisions::{Decision, DecisionKind, round_limit_acknowledgement};
+pub use decisions::{Decision, DecisionKind, Proof, round_limit_acknowledgement};
 pub use events::EventRow;
 pub use experiment::{Miss, MissKind, SessionDay, SpecGapMiss};
 pub use github_calls::GithubCall;
