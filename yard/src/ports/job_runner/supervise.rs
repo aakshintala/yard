@@ -175,10 +175,13 @@ pub fn main(args: &[OsString]) -> i32 {
             return BROKEN;
         }
     };
-    if let Err(message) = inputs(&args.dir) {
-        let _ = writeln!(io::stderr(), "yard supervise: {message}");
-        return BROKEN;
-    }
+    let check = match inputs(&args.dir) {
+        Ok(check) => check,
+        Err(message) => {
+            let _ = writeln!(io::stderr(), "yard supervise: {message}");
+            return BROKEN;
+        }
+    };
     if let Err(error) = lead_session() {
         let _ = writeln!(io::stderr(), "yard supervise: session: {error}");
         return BROKEN;
@@ -218,7 +221,9 @@ pub fn main(args: &[OsString]) -> i32 {
         let _ = writeln!(io::stderr(), "yard supervise: exit: {error}");
         return BROKEN;
     }
-    if ended == "0" && (args.job_timeout.is_some() || args.lease.is_some()) {
+    // Only a model job's command is `delegate run`, whose job is held; a
+    // check's command is the check itself.
+    if !check && ended == "0" && (args.job_timeout.is_some() || args.lease.is_some()) {
         hold_to(
             &args.dir,
             &args.command[0],
@@ -302,12 +307,13 @@ fn hold_to(dir: &Path, delegate: &OsString, limit: Option<Duration>, lease: Opti
 }
 
 /// The job's inputs are in `dir`: `kind`, `findings`, and `prompt.md` unless
-/// the kind is `check`.
-fn inputs(dir: &Path) -> Result<(), String> {
+/// the kind is `check`. Returns whether the kind is `check`.
+fn inputs(dir: &Path) -> Result<bool, String> {
     let kind = fs::read_to_string(dir.join("kind"));
     let kind = kind.map_err(|error| format!("{}/kind: {error}", dir.display()))?;
+    let check = kind.trim() == "check";
     let mut needed = vec!["findings"];
-    if kind.trim() != "check" {
+    if !check {
         needed.push("prompt.md");
     }
     match needed.into_iter().find(|name| !dir.join(name).is_file()) {
@@ -315,7 +321,7 @@ fn inputs(dir: &Path) -> Result<(), String> {
             "{}/{name}: the job's input is missing",
             dir.display()
         )),
-        None => Ok(()),
+        None => Ok(check),
     }
 }
 

@@ -780,6 +780,7 @@ impl World {
                 run,
                 queued: false,
                 platform: None,
+                conclusion: state.conclusion(),
             });
         }
         Some(PrRead::Ready(PrSnapshot {
@@ -803,6 +804,8 @@ impl World {
                     findings: Vec::new(),
                     not_a_gap: false,
                     causes: Default::default(),
+                    ci_job: None,
+                    waive_proof: false,
                 });
             }
         };
@@ -845,6 +848,8 @@ impl World {
                 findings: Vec::new(),
                 not_a_gap: false,
                 causes: Default::default(),
+                ci_job: None,
+                waive_proof: false,
             }),
             8 if self.rng.chance(10) => self.push(Event::CloseRequested {
                 reason: "won't do".to_string(),
@@ -1027,6 +1032,7 @@ impl World {
                     .map(|_| self.finding())
                     .collect();
                 Event::Reviewed {
+                    node: None,
                     job: self.job(),
                     review: ReviewId(self.jobs),
                     commit: head,
@@ -1067,6 +1073,7 @@ impl World {
                     open.push(self.finding());
                 }
                 Event::Verified {
+                    node: None,
                     reading: None,
                     job: self.job(),
                     commit: head,
@@ -1237,6 +1244,7 @@ fn any_event(rng: &mut Rng) -> Event {
             ticket: TicketId(5),
         },
         18 => Event::Reviewed {
+            node: None,
             job,
             review: ReviewId(1),
             commit,
@@ -1254,6 +1262,7 @@ fn any_event(rng: &mut Rng) -> Event {
             evidence_notes: Vec::new(),
         },
         20 => Event::Verified {
+            node: None,
             reading: None,
             job,
             commit,
@@ -1316,6 +1325,8 @@ fn any_event(rng: &mut Rng) -> Event {
             findings: Vec::new(),
             not_a_gap: false,
             causes: Default::default(),
+            ci_job: None,
+            waive_proof: false,
         },
         35 => Event::MergeRepairStarted {
             main: commit,
@@ -1409,6 +1420,7 @@ fn claimed() -> Event {
 fn reviewed(findings: &[i64]) -> Vec<Event> {
     let commit = sha("c1");
     let review = |kind, findings: &[i64]| Event::Reviewed {
+        node: None,
         job: JobId(3),
         review: ReviewId(1),
         commit: commit.clone(),
@@ -1470,6 +1482,7 @@ fn green(head: &str) -> PrRead {
             run: None,
             queued: false,
             platform: None,
+            conclusion: CheckState::Passed.conclusion(),
         }],
         conflicting: false,
         behind: false,
@@ -1550,6 +1563,7 @@ fn the_ci_check_fails_on_a_merge_before_ci_on_the_fixed_head() {
 
     // A verify read f1 but CI on f1 never passed.
     events.push(Event::Verified {
+        node: None,
         reading: None,
         job: JobId(6),
         commit: sha("f1"),
@@ -1635,6 +1649,8 @@ fn a_job_failure_park_is_held_by_the_dispatcher_not_the_fold() {
         findings: Vec::new(),
         not_a_gap: false,
         causes: Default::default(),
+        ci_job: None,
+        waive_proof: false,
     });
     assert!(holds(
         &THE_DISPATCHER_HOLDS_EVERY_PARK,
@@ -1694,6 +1710,8 @@ fn the_owned_park_check_fails_on_a_fold_that_resets_the_count_at_the_park() {
         findings: Vec::new(),
         not_a_gap: false,
         causes: Default::default(),
+        ci_job: None,
+        waive_proof: false,
     });
     assert!(holds(
         &AN_OWNED_PARK_HOLDS,
@@ -1768,6 +1786,8 @@ fn a_conflict_park_holds_until_its_unpark() {
         findings: Vec::new(),
         not_a_gap: false,
         causes: Default::default(),
+        ci_job: None,
+        waive_proof: false,
     });
     assert_eq!(
         position(TicketKind::Task.into(), &events, Some(&pr)).position,
@@ -1791,6 +1811,8 @@ fn the_terminal_check_fails_on_a_fold_that_moves_after_the_close() {
         findings: Vec::new(),
         not_a_gap: false,
         causes: Default::default(),
+        ci_job: None,
+        waive_proof: false,
     });
     assert!(holds(&AFTER_MERGE_IS_TERMINAL, the_fold, &events, None));
     assert!(!holds(

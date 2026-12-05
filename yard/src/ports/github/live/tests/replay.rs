@@ -274,6 +274,7 @@ fn a_failed_actions_check_carries_the_run_and_attempt_of_its_job() {
             run,
             queued: false,
             platform: None,
+            conclusion: CheckState::Failed.conclusion(),
         }]
     );
     r.done();
