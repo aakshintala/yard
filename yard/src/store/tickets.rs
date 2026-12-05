@@ -138,6 +138,14 @@ pub struct Effective {
 /// one the edit made) and the `title` and `body` it replaced.
 pub const TICKET_EDITED: &str = "ticket.edited";
 
+/// The close reason of a ticket sent back to the old tools (move.md
+/// section 6, D-166-1).
+pub const RETURNED: &str = "returned";
+
+/// The event `yard ticket return` appends beside its `close.requested`:
+/// `by`, `why` and the process label it put back.
+pub const TICKET_RETURNED: &str = "ticket.returned";
+
 /// The event that sets or clears the `fixes_main` mark.
 pub const TICKET_FIXES_MAIN: &str = "ticket.fixes_main";
 
@@ -1117,6 +1125,33 @@ impl Store {
         let tx = self.transaction()?;
         let unblocked = self.close(id)?;
         // No `after_merge.done` follows, so `closed` commitments fire too.
+        self.fire_on_close(id, false)?;
+        tx.commit()?;
+        Ok(unblocked)
+    }
+
+    /// Close an open ticket sent back to the old tools, in one transaction:
+    /// a `close.requested` with reason [`RETURNED`], which ends its park, a
+    /// [`TICKET_RETURNED`] naming `why` and `label`, the claim dropped and the
+    /// ticket closed. None of the conductor's close steps run: the issue,
+    /// the PR and the branch stay. Returns the tickets this unblocks.
+    pub fn close_returned(
+        &self,
+        id: TicketId,
+        by: &str,
+        why: &str,
+        label: &str,
+    ) -> Result<Vec<TicketId>, StoreError> {
+        let tx = self.transaction()?;
+        if self.ticket(id)?.state == TicketState::Closed {
+            return Err(StoreError::Closed(id));
+        }
+        let close = serde_json::json!({ "reason": RETURNED, "by": by });
+        self.append_event(id, "close.requested", &close)?;
+        let returned = serde_json::json!({ "by": by, "why": why, "label": label });
+        self.append_event(id, TICKET_RETURNED, &returned)?;
+        tx.execute("DELETE FROM claims WHERE ticket_id = ?1", [id.0])?;
+        let unblocked = self.close(id)?;
         self.fire_on_close(id, false)?;
         tx.commit()?;
         Ok(unblocked)

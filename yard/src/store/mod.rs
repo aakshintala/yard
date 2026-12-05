@@ -95,8 +95,8 @@ pub use runs::{Job, Run, Spent, TokenSum};
 pub use service::{BrakeSpend, JobCostMedians, MainChange, RepoSpends, Spend, UnfinishedJob};
 pub use slots::Caps;
 pub use tickets::{
-    Effective, Hold, Moved, NewTicket, PRIORITY_WHY_MAX, TICKET_EDITED, TICKET_FIXES_MAIN, Ticket,
-    TicketEdit, TicketKind, TicketState, UNKNOWN_FILER,
+    Effective, Hold, Moved, NewTicket, PRIORITY_WHY_MAX, RETURNED, TICKET_EDITED,
+    TICKET_FIXES_MAIN, TICKET_RETURNED, Ticket, TicketEdit, TicketKind, TicketState, UNKNOWN_FILER,
 };
 pub use tokens::{NewToken, Revoke, Token};
 pub use workflow_edits::{BranchHeads, PUSH_HELD};

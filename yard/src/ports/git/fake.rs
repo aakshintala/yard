@@ -94,7 +94,16 @@ pub struct FakeGit {
     diff_stat: RefCell<String>,
     /// What the next `locate` answers; `Here` when unset.
     locate: RefCell<Option<Located>>,
+    /// Each remote branch `push_saved` wrote, with its head.
+    branches: RefCell<HashMap<String, CommitSha>>,
+    /// Called with the branch at the start of each `push_saved`. Unit tests
+    /// only: it is not `Send`.
+    #[cfg(test)]
+    on_push_saved: RefCell<Option<PushHook>>,
 }
+
+#[cfg(test)]
+type PushHook = Box<dyn Fn(&str)>;
 
 /// A resolution's shape: its remerged files, its binary conflicted files and
 /// what it undid.
@@ -164,7 +173,21 @@ impl FakeGit {
                 "3 files changed, 40 insertions(+), 2 deletions(-)".to_string(),
             ),
             locate: RefCell::new(None),
+            branches: RefCell::new(HashMap::new()),
+            #[cfg(test)]
+            on_push_saved: RefCell::new(None),
         }
+    }
+
+    /// Run `hook` with the branch at the start of each `push_saved`.
+    #[cfg(test)]
+    pub fn on_push_saved(&self, hook: impl Fn(&str) + 'static) {
+        *self.on_push_saved.borrow_mut() = Some(Box::new(hook));
+    }
+
+    /// The head `push_saved` left on the remote branch `branch`, if any.
+    pub fn remote_branch(&self, branch: &str) -> Option<CommitSha> {
+        self.branches.borrow().get(branch).cloned()
     }
 
     /// Every commit `save_wip` pushed to the wip ref, oldest first.
@@ -450,6 +473,25 @@ impl Default for FakeGit {
 }
 
 impl Git for FakeGit {
+    fn push_saved(
+        &self,
+        _repo: &str,
+        _ticket: TicketId,
+        saved: &CommitSha,
+        branch: &str,
+    ) -> Result<bool, PortError> {
+        #[cfg(test)]
+        if let Some(hook) = &*self.on_push_saved.borrow() {
+            hook(branch);
+        }
+        let mut branches = self.branches.borrow_mut();
+        if branches.get(branch) == Some(saved) {
+            return Ok(false);
+        }
+        branches.insert(branch.to_string(), saved.clone());
+        Ok(true)
+    }
+
     fn locate(
         &self,
         _repo: &str,

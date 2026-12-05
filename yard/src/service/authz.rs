@@ -147,6 +147,12 @@ pub fn authorize(
                 ),
                 _ => Ok(()),
             },
+            // move.md section 6: a return gives a ticket back to its issue.
+            TicketCommand::Return { .. } => match who {
+                Admin => Ok(()),
+                _ if role => Ok(()),
+                _ => refuse("return a ticket: only a role or admin may"),
+            },
             TicketCommand::Close { ticket, .. } => match who {
                 Admin => Ok(()),
                 _ if role => Ok(()),
@@ -264,6 +270,12 @@ pub fn authorize(
             Admin => Ok(()),
             _ if role => Ok(()),
             _ => refuse("import issues: only a role or admin may"),
+        },
+        // move.md section 8: the export writes issues as its role.
+        Command::Export { .. } => match who {
+            Admin => Ok(()),
+            _ if role => Ok(()),
+            _ => refuse("export tickets: only a role or admin may"),
         },
         Command::Park { .. } => match who {
             Owner | Admin => Ok(()),
@@ -538,6 +550,12 @@ pub fn always_applied(command: &Command) -> bool {
             // move.md section 3: the import files tickets and holds as its
             // role; a lane or a stranger never runs it, whatever `enforce`.
             | Command::Import { .. }
+            // move.md section 8: the export and a return write issues as
+            // a role, the same way.
+            | Command::Export { .. }
+            | Command::Ticket {
+                command: TicketCommand::Return { .. }
+            }
             // The archive holds outsiders' words (move.md section 3) and is
             // new: no warn period lets a lane or a stranger read it.
             | Command::Archive { .. }
@@ -700,6 +718,20 @@ mod tests {
         //                          oasfslwru
         row(&import, &facts, "-yyyy----");
         assert!(always_applied(&command(&import)));
+    }
+
+    /// The export and a return are admin or a role, under every `enforce`
+    /// value (move.md sections 6 and 8).
+    #[test]
+    fn the_export_and_a_return_are_for_a_role_or_admin_and_always_applied() {
+        let facts = holding();
+        let export = ["export", "github", "example/widgets"];
+        let back = ["ticket", "return", "t-1", "--why", "out of scope"];
+        //                          oasfslwru
+        row(&export, &facts, "-yyyy----");
+        row(&back, &facts, "-yyyy----");
+        assert!(always_applied(&command(&export)));
+        assert!(always_applied(&command(&back)));
     }
 
     /// The archive is for a role, the owner or admin, under every `enforce`
