@@ -44,7 +44,7 @@ One JSON object per line, with a `type`. Calls from `yardd` have an `id`; the wo
 
 | Message | From | Fields | When and why |
 |---|---|---|---|
-| `register` | worker | `host`, `token`, `version`, `clones`, `worktrees` (until W3 they must equal `yard.toml`'s), `jobs`: `[{key, state}]`, `state` one of `pending`, `running`, `ended`, `lost` | First line on every connection. `jobs` lists every job dir under the worker's state root, and as `pending` every `launch` accepted on an earlier connection that has not yet started, so `yardd` can rebuild slots and wake waiting passes after either side restarts |
+| `register` | worker | `host`, `token`, `version`, `clones`, `worktrees` (until W3 they must equal `yard.toml`'s), `jobs`: `[{key, state}]`, `state` one of `pending`, `running`, `ended`, `lost` | First line on every connection. `jobs` lists every job dir under the worker's state root, so `yardd` can rebuild slots and wake waiting passes after either side restarts |
 | `registered` | yardd | `lease_secs`, `stop`: `[key]` | The worker is accepted. `stop` lists each `running` or `pending` job in `register.jobs` whose ticket is closed, being closed, or not placed on this host; the worker stops them, and leaves a `STOPPED` tombstone for each `pending` one, before it reads another line. A key ending `-base` is a check's base run: the worker stops it by stopping its check, which owns it, even when the check itself has ended. A stop that fails ends the connection, so the worker serves no call until a later `register` has the stop done; the same job is named again then. `lease_secs` is `[service] worker_lease_secs`; see section 5 |
 | `refused` | yardd | `reason` | Bad token, unknown host, a host already connected, or a `version` other than `yardd`'s. `yardd` logs it and closes. Before the token is proven the reason is only `refused` (section 1) |
 | `capacity` | worker | `lanes`, `builds`, `repos` (`owner/name` with a clone present) | After `registered`, and again after the worker rereads its config (`SIGHUP`). The host's own ceiling; see section 6 |
@@ -55,7 +55,7 @@ One JSON object per line, with a `type`. Calls from `yardd` have an `id`; the wo
 | `result` | yardd | `id`, `key` | `JobRunner::result`. Reply: the same fields as `finished` |
 | `fetch` | yardd | `id`, `key`, `file`, `offset`, `max` | Copy a job file to `yardd`. Reply: `data` (base64), `eof` |
 | `cancel` | yardd | `id`, `key`, `kind` | `JobRunner::stop`. Under the ticket's lock: stops a running job; for a key with no job dir, creates the dir and takes its lock with `STOPPED`, a tombstone, so a `launch` for that key handled later starts nothing and reports the job `stopped`. A check also tombstones its base key. Replies once the job no longer runs and the tombstone is on disk |
-| `git` | yardd | `id`, `op`, `repo`, `ticket`, `worktree`, `args` | One `Git` port call: `op` is the method name (`worktree`, `changed`, `commit`, `current_head`, `push`, `merge_main`, `changed_paths`, `ahead_of_main`, `is_ancestor`, `remove_worktree`, `delete_branch`). Reply: the method's return value. `remove_worktree` writes `<state>/closed/<ticket>` before it removes anything; after that, every `git` call for the ticket but `remove_worktree` and `delete_branch` fails, so a late `push` or `worktree` from a dead pass cannot bring the branch or worktree back |
+| `git` | yardd | `id`, `op`, `repo`, `ticket`, `worktree`, `args` | One `Git` port call: `op` is the method name (`worktree`, `locate`, `changed`, `commit`, `current_head`, `push`, `merge_main`, `changed_paths`, `ahead_of_main`, `is_ancestor`, `remove_worktree`, `delete_branch`). Reply: the method's return value. `remove_worktree` writes `<state>/closed/<ticket>` before it removes anything; after that, every `git` call for the ticket but `remove_worktree` and `delete_branch` fails, so a late `push` or `worktree` from a dead pass cannot bring the branch or worktree back |
 | `heartbeat` | worker | `seq`, `running` (jobs running) | Every 15 s |
 | `heartbeat_ack` | yardd | `seq` | Reply to each heartbeat, renewing the host's lease (section 5). A worker that sees none for 45 s drops the connection and reconnects; `yardd` drops a worker it has not heard from in 45 s |
 | `restart` | yardd | none | The console's restart-workers button. The worker reads no further line, lets every call in flight finish writing its record and answer, closes the connection, and re-execs its own binary with its own argv; the message carries nothing it executes. Not answered: the new process registers. Jobs outlive the restart (section 5) |
@@ -142,13 +142,25 @@ Four units, all system units, so they start at boot with nobody logged in. `yard
 | Unit | User | Holds | Does |
 |---|---|---|---|
 | `yard-worker.service` | `yard-worker` | The worker token | Talks to `yardd`, drives the conductors, and asks the runner to start each job, check and git command. Never opens a worktree file |
-| `yard-runner.service` | `yard-lane` | No token | Listens on `/run/yard/runner.sock` (0660, owner `yard-lane`, group `yard-worker`); starts what the worker asks for in a worktree, with that lane's token in the job's environment, and answers with results |
+| `yard-runner.service` | `yard-lane` | No token | Listens on `/run/yard-runner/runner.sock` (0660, owner `yard-lane`, group `yard-worker`); starts what the worker asks for in a worktree, with that lane's token in the job's environment, and answers with results |
 
-The runner speaks the same messages the worker takes from `yardd` (`launch`, `find`, `cancel`, `git`, `fetch`, `result`; section 2), so the worker forwards them and adds nothing. Recovery is unchanged: supervisors are the runner's children and outlive both units.
+The runner speaks the same messages the worker takes from `yardd` (`launch`, `find`, `cancel`, `git`, `fetch`, `result`; section 2), so the worker forwards them and adds nothing. Three more go between the two alone:
+
+| Message | From | Fields | When and why |
+|---|---|---|---|
+| `jobs` | worker | `id` | Reply: `[{key, state}]`, every job dir under the state root, as `register.jobs` takes it. The worker sends it before each `register`, since it opens no job dir itself |
+| `repos` | worker | `id` | Reply: `["owner/name", ...]`, each clone under the runner's `clones` root, as `capacity.repos` takes it. The clones are `yard-lane`'s and mode 0700, so the worker cannot scan them; it asks before each `capacity` |
+| `ended` | runner | `key` and the fields of `finished` | Sent to every connected worker once a job ends; the worker sends it on to `yardd` as `finished`. The runner waits on each job it starts, and at its own start on each job left running |
+
+The worker opens one connection to the runner per connection to `yardd`, and closes it when that one drops. The runner checks section 5's fences under the ticket's lock, with "connection live" meaning that runner connection, so a call held from a dropped `yardd` connection starts nothing. Such a call is not listed in `register.jobs`: it can never start. A `launch` goes on with what is left of its `start_within_secs`. Recovery is unchanged: supervisors are the runner's children and outlive both units.
+
+Every job runs as the runner's user, so the runner takes a connection only from another user: `yard runner --confined` checks the peer's uid (`SO_PEERCRED`) at `accept` and closes a connection from its own, which a lane's job could otherwise use to `cancel` or `remove_worktree` another lane's work. The worker never opens a worktree or a file in a job dir. It keeps the lease (section 5) in a file the runner and each job read and cannot write: the config's `lease`, in `/var/lib/yard-worker` on the box, a directory only `yard-worker` writes. Both processes read one `/etc/yard/worker.toml`; the runner ignores `token_file`, which the worker needs. The token file is owner `yard-worker`, mode 0400: its group, which the runner's unit shares to reach the socket, cannot read it. The runner unit sets `PATH` itself (the lane user's `.cargo/bin` first), which every job and check inherits: the worker config has no `PATH` key. `yard runner --confined`, which the runner unit runs, refuses to start while it can read the token file or write the lease or its directory.
+
+The socket is in `/run/yard-runner`, not `/run/yard`: `yardd.service` already has `RuntimeDirectory=yard`, and systemd removes a unit's runtime directory when that unit stops, so two units sharing it would delete each other's sockets.
 
 Rejected: one worker process as `yard-lane`, which this section proposed first and W1 and W2 built. Repository code a job runs then shares a uid with the worker, reads its token from its file or `/proc/<pid>/environ`, registers as the worker, and can record an approving review. No host runs a repo other than yard's own until W5 has made the split.
 
-`deploy/yard-lanes.slice`:
+`deploy/systemd/yard-lanes.slice`:
 
 ```ini
 [Unit]
@@ -160,7 +172,7 @@ MemoryMax=80%
 CPUWeight=50
 ```
 
-`deploy/yard-worker.service`:
+`deploy/systemd/yard-worker.service`:
 
 ```ini
 [Unit]
@@ -172,7 +184,7 @@ Requires=yard-runner.service
 [Service]
 Type=simple
 User=yard-worker
-Group=yard-clients
+Group=yard-worker
 Environment=YARD_WORKER_CONFIG=/etc/yard/worker.toml
 ExecStart=/usr/local/bin/yard worker
 Restart=always
@@ -186,12 +198,12 @@ OOMPolicy=continue
 WantedBy=multi-user.target
 ```
 
-- `deploy/yard-runner.service` is the same unit with `User=yard-lane`, `Group=yard-worker`, `Slice=yard-lanes.slice`, `RuntimeDirectory=yard` and `ExecStart=/usr/local/bin/yard runner`; it keeps `KillMode=process` and `OOMPolicy=continue`.
+- `deploy/systemd/yard-runner.service` is the same unit with `User=yard-lane`, `Group=yard-worker`, `Slice=yard-lanes.slice`, `RuntimeDirectory=yard-runner` and `ExecStart=/usr/local/bin/yard runner --confined`, and no `Requires=`; it keeps `KillMode=process` and `OOMPolicy=continue`.
 - Every job is a child of the runner, so it lands in `yard-lanes.slice`: lanes get 80% of memory at most and half the CPU weight of `yardd` and the roles, which stay in `system.slice`. Today checks run inside `yardd`'s unit; slice 1 moves them out.
 - `yardd.service` is unchanged. `After=yardd.service` only orders the box's worker; a worker starts fine before `yardd` and retries.
 - The percentages are a starting point for flywheel to tune; they are not the owner's call.
 - Harness logins. Each harness on the box keeps its login in a file under the user's home, not a keyring, so a unit that sets `HOME` can read it with no login session. Still UNVERIFIED as `yard-lane`: nobody has run a harness as that user, and no Claude login exists on the box today. Slice 5 tests each harness the config names.
-- A harness that needs a user session. One harness runs a per-user hub as a systemd user service, which needs the user's service manager, and a system unit with `User=yard-lane` has none. The owner's steps therefore turn on lingering for `yard-lane` (`loginctl enable-linger yard-lane`), and the runner unit sets `XDG_RUNTIME_DIR=/run/user/<uid>`. Rejected: a second system unit for the hub. It would put one harness's layout into yard's units. Slice 5's test starts a job of that harness from the runner after a boot with nobody logged in.
+- A harness that needs a user session. One harness runs a per-user hub as a systemd user service, which needs the user's service manager, and a system unit with `User=yard-lane` has none. The owner's steps therefore turn on lingering for `yard-lane` (`loginctl enable-linger yard-lane`), and the runner sets `XDG_RUNTIME_DIR=/run/user/<uid>` for its jobs when it is unset and that directory exists. Rejected: a second system unit for the hub. It would put one harness's layout into yard's units. Slice 5's test starts a job of that harness from the runner after a boot with nobody logged in.
 - The uid split is the only containment. The harnesses' own sandboxes cannot start on the box (unprivileged user namespaces are restricted), and a new user does not change that. Nothing in this design counts on a harness sandbox.
 - A test that must not descend from a model session runs as the conductor's check, never inside a job's own session: a check the runner starts has no harness for a parent. A repo with such tests says so in its briefs (fiber#5398 is the case).
 - `gh` and jobs. A job's `YARD_TOKEN` can ask `yard gh-token` only for a `contents` read token on its ticket's repo (identities.md section 5), which is what its git fetch uses. It gets no `GH_TOKEN` and can mint no token that writes. The conductor opens the PR, writes its body and posts the verdict; a job reads its ticket from its brief. Briefs do not tell a job to run `gh`, and a job that does is refused by GitHub, not by yard.
@@ -202,8 +214,8 @@ A ticket's record holds its worktree's path (`claim.done`), and the runner canno
 
 | Rule | Detail |
 |---|---|
-| Before a step that needs the worktree | The runner tests that the recorded path is under its worktrees root and is a worktree of its clone |
-| When it is not | The runner makes a worktree for the ticket's branch under its own root, from the newer of the branch's head on origin and the head saved under `refs/yard/wip/<branch>` (parks.md section 3), and the conductor appends `worktree.rerooted` with the old path, the new path and the commit. Later steps read the newest of `claim.done` and `worktree.rerooted` |
+| Before a step that needs the worktree | Once a pass, the conductor's `git` call `locate` has the runner test that the recorded path is under its worktrees root and is a worktree of its clone |
+| When it is not | The runner makes a worktree for the ticket's branch under its own root, from the head saved under `refs/yard/wip/<branch>` when it descends from the branch's head on origin, and from the branch's head otherwise (parks.md section 3), and the conductor appends `worktree.rerooted` with the old path, the new path and the commit. Later steps read the newest of `claim.done` and `worktree.rerooted` |
 | What that needs | One of the two on origin. A ticket with neither has nothing to start from, and parks `job_failed` with `seen` `no worktree at <path> and no pushed branch` |
 | At the move | Before the runner is switched on, every in-flight ticket's worktree head is pushed by the account that owns it, so nothing is on the old trees alone. With a push at every job's end (parks.md P5) that is already true |
 
@@ -218,6 +230,49 @@ macOS: no unit. The Mac worker is started by hand as the owner's account and tak
 - No `[service] worker_listen`: no listener; nothing new runs.
 - Config, socket, CLI, events and the store schema of today stay valid. New keys are optional. One new event, `placed`; a ticket with none runs on `[service] host`, as every ticket does today. The other new names are a park reason (`host_lost`) and a wait (`HostDown`), both additions.
 - Moving the box itself to a worker is a config change (slice 1), done when the slice is proven, and reversible by removing `worker_token`.
+
+## 9. A job keeps the tools it started with
+
+A lane's job calls tools between its turns: `delegate`, scripts, and the text of the skills its harness loads. Where those are one live checkout, a merge to the tools' repo changes them under every running job. That has cost work: a gate script changed between a lane's dispatch and its collect, the finished run was not recognised, and a duplicate was started.
+
+The rule: pin the tools a job runs, and never pin what a role or `yardd` uses to control the job.
+
+| | What | How it reaches a job |
+|---|---|---|
+| Pinned | What a job itself runs or reads from the tools' repo, and the `delegate` program | A directory per version, fixed for the job at its start |
+| Never pinned | The `yard` binary, which must equal `yardd`'s version (section 2); the runner; tokens, leases, stops and holds; the choice of model, which `yardd` makes at each launch; a guard a harness runs as a hook; anything that installs permissions or settings; a store that jobs share, such as file claims | Read live, so a tightening binds a running job at once |
+
+- Nothing that checks or stops a job is read from a job's pinned version. A guard hook in the lane user's harness settings is named under `<tools>/current/`, which always points at the newest version.
+- A pinned tool that reads state jobs share keeps that state's format readable by every version still installed, since jobs on two versions read it at once. `delegate`'s job records are such a state.
+- A job reaches its tools at one stable pattern, `<state>/<job>/tools/bin/<name>`. Where the lane user's harness allows tools by path, its settings name that pattern. Those settings are written once at the box install, with the lane user's other settings, which is the owner's step; W8 changes no allow rule of any existing user, and no deploy changes one.
+
+Config: `yard.toml` gains `[tools] repo` (`owner/name`, a configured repo), `notify` (roles, default all) and `forbid` (strings, default none); `worker.toml` gains `tools`, a directory the worker's user owns and the lane's user can read and not write.
+
+A version is a commit of the tools' repo with the `delegate` program of that moment: its name is `<12-hex sha>-<8 hex of the program's hash>`.
+
+| Step | What happens |
+|---|---|
+| A version is installed | The worker checks the commit out of its clone of the tools' repo with git, so file modes are kept, into a staging directory under `<tools>`, copies in the program `worker.toml`'s `delegate` names as `bin/delegate`, and renames the directory to `<tools>/<version>/`. A version directory is whole or absent, and is never changed once it is there. Then the worker moves the link `<tools>/current` by writing a new link beside it and renaming that over the old one, so a guard named under `current/` never finds the path missing. It runs nothing from the tree. An install is refused, as `tools_failed`, when a file under the tree's `bin/` holds one of the `forbid` strings: a script that calls its siblings by a path in a home directory leaves the pin at its first such call |
+| A job starts | The runner resolves `current` once, makes the link `<state>/<job>/tools` to that version in a directory the lane's user cannot write, puts `<state>/<job>/tools/bin` first on the job's `PATH`, sets `YARD_TOOLS` to the link and `PYTHONDONTWRITEBYTECODE=1`, points the harness's skills directory at `$YARD_TOOLS/skills`, and reports the version; `yardd` records it on the job. Every process of the job inherits these |
+| A job goes on | A later turn, a resume and a check of the same job read through the same link. When its version is gone, the worker installs that commit again; when it cannot, the job fails and the ticket parks `job_failed` with `seen` naming the version. A job is never moved to another version without a role's command |
+| A role moves a job | `yard job retool <id> [--to <version>]`, by a role or the owner, moves the job's link to `current` or the version named, and the conductor appends `tools.changed` {`from`, `to`, `by`}. The job's next call of a tool gets it. It is how a running lane takes a fix it is waiting on without being stopped |
+| A version is removed | By the worker, when no pending or running job on the host names it and it is not `current`, at each job's end and at the worker's start. That gate is the rule; the newest three are also kept regardless. A job cannot remove one |
+
+A brief names a tool by its name on `PATH`, or under `$YARD_TOOLS`, never by a path in a home directory.
+
+How a version gets there. No role session is needed, and no role logs in to a lane host.
+
+- On `merge.done` of a ticket in `[tools] repo`, in that transaction, or on `yard tools deploy <sha>` by a role for a merge made outside yard or for a new `delegate` program, `yardd` appends `tools.wanted` {`sha`, `n`}, where `n` counts up. A commit that is not on the repo's base branch is refused.
+- `yardd` sends each connected worker `tools` {`sha`, `n`} for the newest `tools.wanted`, then, at its own start and at each `register`, to any worker whose `register` shows it behind. So a crash between the merge and the send loses nothing.
+- A worker installs one version at a time and moves `current` only to a higher `n`. It answers `tools_ok` {`version`, `n`}, or `tools_failed` with the reason, which is an alert to the roles in `notify`.
+- When every connected worker has answered, or 5 minutes after the send, `yardd` appends `tools.deployed` {`sha`, `n`, `hosts`} and writes one `note` post to the roles in `notify`. It holds: the merged pull request's title; the text under the heading `## For running work` in its body, or the line "no `## For running work` section"; whether the `delegate` program changed; each host that has not answered; and, per host, each job still on an older version as job id, ticket and version, the first 30 and then a count. That post replaces the message the deploying role sent by hand.
+- Jobs started after a host's `tools_ok` use the new version. Nothing running is touched, so a deploy waits for nothing.
+
+`## For running work` is the tools' repo's own rule, checked there: a pull request that changes what a brief must say, or anything a job reads out of a role's post, says so under that heading. Jobs on two versions read one ticket's posts, so the role that writes them needs to know to write what both accept until the older jobs end. yard quotes the section and requires nothing of it.
+
+A change that alters what the next job sees is a major decision, ratified before it merges (roles.md section 2b), so the affected role has changed its briefs by the time a job starts on the new version.
+
+Rejected: holding a deploy until no lane is between two steps. With twelve lanes there may be no such moment, and a forced cutoff brings the fault back. Rejected: a notice with no pin, which reports the fault and does not prevent it. Rejected: a pin with no `retool`, which leaves stopping a lane, and losing its session, as the only way to give it a fix. Rejected: giving the scripts of today's factory a pinned path. Eighty-six places name their checkout by its full path and the harness's allow rules name tools by path, so a pinned copy would need a widened rule; yard's runner sets the path for a job instead, and those scripts go at the cutover.
 
 ## Tickets
 
@@ -290,8 +345,8 @@ Done when:
 Depends on: W1 (runs best after W5).
 
 Done when:
-- `yard runner` exists and the worker forwards `launch`, `find`, `cancel`, `git`, `fetch` and `result` to it over `/run/yard/runner.sock`; the worker starts no job, check or git command itself. A test runs a job that tries to read the worker's token file and `/proc/<worker pid>/environ` and is refused by the kernel; another restarts the worker mid-job and `find` returns the running job's handle from the runner.
-- `deploy/yard-lanes.slice`, `deploy/yard-worker.service` and `deploy/yard-runner.service` exist as in section 7; `deploy/INSTALL.md` adds the `yard-worker` and `yard-lane` users, `/etc/yard/worker.toml`, the token file (owner step) and `systemctl enable --now yard-runner yard-worker`. `yard-worker.service` has `Requires=` and `After=yard-runner.service`, so starting the worker starts the runner.
+- `yard runner` exists and the worker forwards `launch`, `find`, `cancel`, `git`, `fetch` and `result` to it over `/run/yard-runner/runner.sock` (section 7 says why not `/run/yard`); the worker starts no job, check or git command itself. A test runs a job that tries to read the worker's token file and `/proc/<worker pid>/environ` and is refused by the kernel; another restarts the worker mid-job and `find` returns the running job's handle from the runner.
+- `deploy/systemd/yard-lanes.slice`, `deploy/systemd/yard-worker.service` and `deploy/systemd/yard-runner.service` exist as in section 7; `deploy/INSTALL.md` adds the `yard-worker` and `yard-lane` users, `/etc/yard/worker.toml`, the token file (owner step) and `systemctl enable --now yard-runner yard-worker`. `yard-worker.service` has `Requires=` and `After=yard-runner.service`, so starting the worker starts the runner.
 - On the box, after a reboot with nobody logged in, both units are active, `yard status` shows the box's worker connected and a ticket runs to `check.done` with its jobs in `yard-lanes.slice` (`systemctl status yard-lanes.slice` lists them).
 - A ticket whose recorded worktree is outside the runner's roots is re-rooted from its pushed branch with `worktree.rerooted`, and one with no pushed branch parks; a test covers each. A lane token's `gh-token` returns `contents` read only; a test asks for a push with it and is refused.
 - The two UNVERIFIED items in spec 4.9 about boot and fiber#4483 are tested and the spec line updated with the result: after a boot with nobody logged in, one job of each configured harness runs from the runner unit, the one that needs a user session included.
@@ -306,6 +361,22 @@ Done when:
 - `yard worker` started by hand on the Mac registers, and its jobs outlive a restart of the worker; `deploy/INSTALL.md` gives the command. No plist ships.
 - One ticket runs from claim to merge on the Mac while `yardd` runs on the box.
 
+### W8. A job keeps the tools it started with
+
+Depends on: W5, W6.
+
+Done when:
+- `[tools] repo`, `notify` and `forbid` and `worker.toml`'s `tools` exist; a `tools` directory the lane's user can write fails the worker's start, naming it.
+- `tools`, `tools_ok` and `tools_failed` exist. The worker stages a version, copies in `delegate`, renames it into place and then moves `current`; it keeps file modes, never rewrites a version, installs one at a time and moves `current` only to a higher `n`; a tree with a `forbid` string under `bin/` is refused.
+- `tools.wanted` is appended in the transaction of `merge.done` in `[tools] repo` and by `yard tools deploy <sha>`; a commit not on the base branch is refused; `yardd` sends the newest to connected workers, at its start, and to a worker whose `register` is behind.
+- The runner starts each job with the link, `PATH`, `YARD_TOOLS`, `PYTHONDONTWRITEBYTECODE` and the harness's skills directory of section 9, for each harness a lane uses, and the version is on the job's record; a resume and a check of the job read through the link.
+- A job whose version is gone gets it installed again, or fails with `job_failed` naming the version; no job changes version but by `yard job retool`, which only a role or the owner may run and which appends `tools.changed`.
+- The worker removes a version no pending or running job names, never `current` and never the newest three.
+- `tools.deployed` and its note follow section 9: the title, the `## For running work` text or the line saying there is none, whether `delegate` changed, hosts not answered after 5 minutes, and the jobs on an older version by id, ticket and version. `tools_failed` is an alert.
+- `yard job show` prints a job's tools version.
+- The install notes list the tool-path pattern for the lane user's harness settings as an owner's step; W8 writes no harness settings itself.
+- Tests: a job started before a deploy runs a script from its own version after it, and a job started after runs the new one; a skill's text edited by a deploy does not reach a running job; a worker killed mid-install leaves no version directory; two deploys answered out of order leave `current` at the later; `current` resolves at every moment during a move; `yardd` killed after `merge.done` sends the version at its next start; a worker that registers behind is brought up to date; a version in use is not removed; a deploy of a commit off the base branch is refused; `retool` moves a running job and a lane's token is refused it; the note names the jobs on the old version and a host that did not answer.
+
 ## Owner's steps
 
-Not decisions, but only the owner can do them: turn on lingering for `yard-lane` (`loginctl enable-linger yard-lane`); make each worker's token file (`openssl rand -hex 32` into a file readable only by `yard` on the box and by the lane user on its host); allow the Mac to reach the box's `worker_listen` port in the tailnet's access rules; log the lane user in to each harness on each lane host.
+Not decisions, but only the owner can do them: write the lane user's harness settings at the install, with tool paths under `<state>/*/tools/bin/` where a harness allows tools by path (section 9); turn on lingering for `yard-lane` (`loginctl enable-linger yard-lane`); make each worker's token file (`openssl rand -hex 32` into a file readable only by `yard` on the box and by the lane user on its host); allow the Mac to reach the box's `worker_listen` port in the tailnet's access rules; log the lane user in to each harness on each lane host.

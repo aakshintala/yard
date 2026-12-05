@@ -1,0 +1,838 @@
+//! `yard runner`: the half of a lane host's worker that touches the lane's
+//! disk (worker.md section 7). It listens on a Unix socket, and on the
+//! worker's request starts each job and check, runs each git command, and
+//! answers with results. It holds no token: on the box it runs as the lane
+//! user, so a job it starts cannot read the worker's token or process.
+//!
+//! It takes the calls the worker takes from yardd (`launch`, `find`,
+//! `result`, `fetch`, `cancel`, `git`), plus `jobs`, which lists its job dirs
+//! for `register.jobs`, `repos`, which lists its clones for `capacity.repos`,
+//! and it sends `ended` when a job ends, which the
+//! worker forwards as `finished`.
+//!
+//! The fences of worker.md section 5 are checked here, under the ticket's
+//! lock, at the moment of start. A call belongs to the socket connection
+//! that carried it: the worker opens one per connection to yardd and closes
+//! it when that one drops, so a `launch` or `git` call whose yardd
+//! connection is gone does nothing.
+
+use std::collections::HashSet;
+use std::fs;
+use std::io::{BufReader, Read, Seek, SeekFrom, Write};
+use std::os::fd::{AsRawFd, RawFd};
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
+
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
+
+use super::protocol::Message;
+use super::protocol::{CallError, Ended, FILES, Fetched, GitCall, JobDirState, JobEntry, JobFile};
+use super::{
+    WorkerConfig, failed, holding, job_file, key_kind, key_ticket, read, ticket_lock,
+    write_tombstone,
+};
+use crate::ports::PortError;
+use crate::ports::git::Git;
+use crate::ports::git::live::LiveGit;
+use crate::ports::job_runner::live::{LiveConfig, LiveJobRunner, ORDER, Order, check_key};
+use crate::ports::job_runner::supervise::{STOPPED, lease_past};
+use crate::ports::job_runner::{JobHandle, JobKind, JobRunner};
+use crate::types::TicketId;
+
+/// How long `watch` gives a job dir's supervisor to take its lock.
+const LOCK_WAIT: Duration = Duration::from_secs(10);
+
+/// The most a `fetch` reply carries, whatever `max` it was asked for.
+const FETCH_MAX: u64 = 4 << 20;
+
+/// One worker connection to the runner.
+struct Peer {
+    writer: Mutex<UnixStream>,
+    fd: RawFd,
+    /// Cleared when the reader sees the connection end.
+    open: AtomicBool,
+}
+
+impl Peer {
+    fn send(&self, message: &Message) {
+        let mut writer = self.writer.lock().unwrap_or_else(PoisonError::into_inner);
+        let _ = writer.write_all(message.line().as_bytes());
+    }
+
+    /// Whether the worker still holds this connection. The reader notes the
+    /// end when it reads it; a peek catches an end it has not read yet.
+    fn open(&self) -> bool {
+        if !self.open.load(Ordering::SeqCst) {
+            return false;
+        }
+        let mut byte = 0u8;
+        // SAFETY: `fd` is the writer's, which lives as long as `self`; the
+        // peek reads one byte into `byte` and consumes nothing.
+        let peeked = unsafe {
+            libc::recv(
+                self.fd,
+                (&mut byte as *mut u8).cast(),
+                1,
+                libc::MSG_PEEK | libc::MSG_DONTWAIT,
+            )
+        };
+        peeked != 0
+    }
+}
+
+/// The runner: its config and the worker connections it serves.
+pub struct Runner {
+    pub(crate) config: WorkerConfig,
+    peers: Mutex<Vec<Arc<Peer>>>,
+    /// Calls that reached a ticket lock, and calls that have run under one and
+    /// let it go. The gap between them is the calls queued on a lock.
+    pub(crate) queued: AtomicU64,
+    pub(crate) served: AtomicU64,
+    /// Keys a thread of this runner is waiting on to send `ended`.
+    watching: Mutex<HashSet<String>>,
+    /// Set by [`Runner::stop`]: `serve` takes no more connections.
+    stopping: AtomicBool,
+    /// Whether to take a connection only from another user than the
+    /// runner's own: every job runs as the runner's user, so a job that
+    /// reached the socket could cancel or remove another lane's work.
+    confined: bool,
+}
+
+pub(crate) enum Answer {
+    Started(String),
+    Value(serde_json::Value),
+}
+
+impl Runner {
+    /// A runner for `config`. It reads `state`, `clones`, `worktrees`,
+    /// `check_tmp`, `yard`, `delegate`, `lease` and `runner`, and never
+    /// `token_file`.
+    pub fn new(config: WorkerConfig) -> Runner {
+        Runner {
+            config,
+            peers: Mutex::new(Vec::new()),
+            queued: AtomicU64::new(0),
+            served: AtomicU64::new(0),
+            watching: Mutex::new(HashSet::new()),
+            stopping: AtomicBool::new(false),
+            confined: false,
+        }
+    }
+
+    /// Take a connection only from a user other than the runner's own
+    /// (`yard runner --confined`): the worker's.
+    pub fn confined(mut self, confined: bool) -> Runner {
+        self.confined = confined;
+        self
+    }
+
+    /// Stop serving: close every worker connection, remove the socket and
+    /// make [`Runner::serve`] return. Jobs already started keep running.
+    pub fn stop(&self) {
+        self.stopping.store(true, Ordering::SeqCst);
+        for peer in self.lock_peers().iter() {
+            let writer = peer.writer.lock().unwrap_or_else(PoisonError::into_inner);
+            let _ = writer.shutdown(std::net::Shutdown::Both);
+        }
+        // A connection wakes the accept that is waiting.
+        let _ = UnixStream::connect(&self.config.runner);
+        let _ = fs::remove_file(&self.config.runner);
+    }
+
+    /// Bind the socket at the config's `runner` path, mode 0660, replacing a
+    /// socket a runner before this one left.
+    pub fn bind(&self) -> std::io::Result<UnixListener> {
+        let path = &self.config.runner;
+        if let Ok(meta) = fs::symlink_metadata(path) {
+            use std::os::unix::fs::FileTypeExt;
+            if !meta.file_type().is_socket() {
+                return Err(std::io::Error::other(format!(
+                    "{} is there and is not a socket",
+                    path.display()
+                )));
+            }
+            fs::remove_file(path)?;
+        }
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let listener = UnixListener::bind(path)?;
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o660))?;
+        Ok(listener)
+    }
+
+    /// Wait on every job left unfinished by an earlier runner, then serve each
+    /// worker connection on its own thread until the listener fails.
+    pub fn serve(self: &Arc<Runner>, listener: UnixListener) -> std::io::Result<()> {
+        self.watch_unfinished();
+        for stream in listener.incoming() {
+            let stream = stream?;
+            if self.stopping.load(Ordering::SeqCst) {
+                break;
+            }
+            if self.confined && !from_another_user(&stream) {
+                eprintln!("yard runner: refusing a connection from the runner's own user");
+                continue;
+            }
+            let runner = self.clone();
+            std::thread::spawn(move || runner.serve_peer(stream));
+        }
+        Ok(())
+    }
+
+    /// Answer each call on `stream` on its own thread until it ends.
+    fn serve_peer(self: Arc<Runner>, stream: UnixStream) {
+        let Ok(writer) = stream.try_clone() else {
+            return;
+        };
+        let peer = Arc::new(Peer {
+            fd: writer.as_raw_fd(),
+            writer: Mutex::new(writer),
+            open: AtomicBool::new(true),
+        });
+        self.lock_peers().push(peer.clone());
+        let mut reader = BufReader::new(stream);
+        while let Ok(Some(message)) = read(&mut reader) {
+            let arrived = Instant::now();
+            let runner = self.clone();
+            let peer = peer.clone();
+            std::thread::spawn(move || runner.call(&peer, message, arrived));
+        }
+        peer.open.store(false, Ordering::SeqCst);
+        self.lock_peers().retain(|held| !Arc::ptr_eq(held, &peer));
+    }
+
+    /// How many worker connections are open.
+    #[cfg(test)]
+    pub(crate) fn peer_count(&self) -> usize {
+        self.lock_peers().len()
+    }
+
+    fn lock_peers(&self) -> MutexGuard<'_, Vec<Arc<Peer>>> {
+        self.peers.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub(crate) fn lock_watching(&self) -> MutexGuard<'_, HashSet<String>> {
+        self.watching.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn call(self: Arc<Runner>, peer: &Peer, message: Message, arrived: Instant) {
+        let (id, answer) = match message {
+            Message::Launch {
+                id,
+                key,
+                order,
+                token,
+            } => (id, self.launch(peer, &key, &order, token, arrived)),
+            Message::Find { id, key } => (id, self.find(&key)),
+            Message::Result { id, key } => (id, self.result(&key)),
+            Message::Fetch {
+                id,
+                key,
+                file,
+                offset,
+                max,
+            } => (id, self.fetch(&key, &file, offset, max)),
+            Message::Cancel { id, key, kind } => (id, self.cancel(&key, kind)),
+            Message::Git {
+                id,
+                ticket,
+                base_branch,
+                call,
+                token,
+            } => (id, self.git(peer, ticket, &base_branch, call, token)),
+            Message::Jobs { id } => (
+                id,
+                serde_json::to_value(self.jobs())
+                    .map(Answer::Value)
+                    .map_err(|e| failed(e.to_string())),
+            ),
+            Message::Repos { id } => (
+                id,
+                serde_json::to_value(super::repos(&self.config.clones))
+                    .map(Answer::Value)
+                    .map_err(|e| failed(e.to_string())),
+            ),
+            other => {
+                eprintln!("yard runner: unexpected message: {other:?}");
+                return;
+            }
+        };
+        let reply = match answer {
+            Ok(Answer::Started(key)) => Message::Started {
+                id,
+                handle: key.clone(),
+                key,
+            },
+            Ok(Answer::Value(ok)) => Message::Reply { id, ok },
+            Err(error) => Message::Error {
+                id,
+                error: CallError::from_port(&error),
+            },
+        };
+        peer.send(&reply);
+    }
+
+    /// Every job dir under the state root and how it stands. A model job's
+    /// `exit` says only how `delegate run` ended: while its supervisor still
+    /// holds the `delegate` job that run started, the job runs.
+    pub(crate) fn jobs(&self) -> Vec<JobEntry> {
+        let Ok(dirs) = fs::read_dir(&self.config.state) else {
+            return Vec::new();
+        };
+        let mut jobs: Vec<JobEntry> = dirs
+            .flatten()
+            .filter_map(|entry| {
+                let key = entry.file_name().to_str()?.to_string();
+                if key_ticket(&key).is_none() || !entry.path().is_dir() {
+                    return None;
+                }
+                let dir = entry.path();
+                let state = match (dir.join("exit").exists(), dir.join("lock").exists()) {
+                    (true, true) if holding(&dir) => JobDirState::Running,
+                    (true, _) => JobDirState::Ended,
+                    (false, true) => JobDirState::Running,
+                    (false, false) => JobDirState::Pending,
+                };
+                Some(JobEntry { key, state })
+            })
+            .collect();
+        jobs.sort_by(|a, b| a.key.cmp(&b.key));
+        jobs
+    }
+
+    /// A live job runner for the job under `key`, with the check settings
+    /// its order recorded.
+    fn live(&self, key: &str) -> LiveJobRunner {
+        let order = fs::read_to_string(self.config.state.join(key).join(ORDER)).ok();
+        let order: Option<Order> = order.and_then(|text| serde_json::from_str(&text).ok());
+        let config = self.config.live();
+        LiveJobRunner::new(match order.and_then(|order| order.check) {
+            Some(check) => config.with_check(&check),
+            None => config,
+        })
+    }
+
+    /// Hold `ticket`'s lock while `f` runs.
+    fn locked<T>(&self, ticket: &str, f: impl FnOnce() -> T) -> Result<T, PortError> {
+        let file = ticket_lock(&self.config.state, ticket)?;
+        self.queued.fetch_add(1, Ordering::SeqCst);
+        file.lock()
+            .map_err(|e| failed(format!("locking {ticket}: {e}")))?;
+        let out = f();
+        let _ = file.unlock();
+        self.served.fetch_add(1, Ordering::SeqCst);
+        Ok(out)
+    }
+
+    /// Start a job under the ticket's lock, unless by then the connection
+    /// that carried it has closed, the order's `start_within_secs` since it
+    /// `arrived` have passed, the host's lease has ended, the ticket is closed
+    /// or the key holds a tombstone. Once it runs, a thread waits on it and
+    /// sends `ended`.
+    fn launch(
+        self: &Arc<Runner>,
+        peer: &Peer,
+        key: &str,
+        order: &Order,
+        token: Option<String>,
+        arrived: Instant,
+    ) -> Result<Answer, PortError> {
+        self.launch_if(key, order, token, arrived, || peer.open())
+    }
+
+    /// [`Runner::launch`], with `open` saying whether the call's connection
+    /// is still the worker's.
+    pub(crate) fn launch_if(
+        self: &Arc<Runner>,
+        key: &str,
+        order: &Order,
+        token: Option<String>,
+        arrived: Instant,
+        open: impl FnOnce() -> bool,
+    ) -> Result<Answer, PortError> {
+        let ticket = order.ticket.to_string();
+        if key_ticket(key) != Some(ticket.as_str()) {
+            return Err(failed(format!("key {key} is not of {ticket}")));
+        }
+        if let Some(from) = &order.resume
+            && key_ticket(from) != Some(ticket.as_str())
+        {
+            return Err(failed(format!(
+                "launch {key}: cannot resume {from}, of another ticket"
+            )));
+        }
+        let started = self.locked(&ticket, || {
+            if !open() {
+                return Err(failed(format!(
+                    "launch {key}: the connection that sent it has dropped"
+                )));
+            }
+            if let Some(within) = order.start_within_secs
+                && arrived.elapsed() > Duration::from_secs(within)
+            {
+                return Err(failed(format!(
+                    "launch {key}: the order was not started within its {within} s"
+                )));
+            }
+            if lease_past(&self.config.lease()) {
+                return Err(failed(format!(
+                    "launch {key}: the host's lease with yardd has ended"
+                )));
+            }
+            let lock = fs::read_to_string(self.config.state.join(key).join("lock"));
+            if lock.is_ok_and(|lock| lock.trim() == STOPPED) {
+                return Err(failed(format!("launch {key}: the key was cancelled")));
+            }
+            if self.closed(&ticket).exists() {
+                return Err(failed(format!("launch {key}: {ticket} is closed")));
+            }
+            let config = LiveConfig {
+                token,
+                ..self.config.live()
+            };
+            let config = match &order.check {
+                Some(check) => config.with_check(check),
+                None => config,
+            };
+            LiveJobRunner::new(config).launch(key, order)
+        })??;
+        self.watch_in_thread(&started.0);
+        Ok(Answer::Started(started.0))
+    }
+
+    /// Wait on every job that is running or pending and that no thread of
+    /// this process waits on: one that started before this process did. A
+    /// pending one may have a supervisor on its way, and `watch` waits for
+    /// its lock.
+    fn watch_unfinished(self: &Arc<Runner>) {
+        for job in self.jobs() {
+            let unfinished = matches!(job.state, JobDirState::Running | JobDirState::Pending);
+            if unfinished && key_kind(&job.key).is_some() {
+                self.watch_in_thread(&job.key);
+            }
+        }
+    }
+
+    /// Start a thread that waits on `key`, unless one already does.
+    fn watch_in_thread(self: &Arc<Runner>, key: &str) {
+        if !self.lock_watching().insert(key.to_string()) {
+            return;
+        }
+        let runner = self.clone();
+        let key = key.to_string();
+        std::thread::spawn(move || {
+            runner.watch(&key);
+            runner.lock_watching().remove(&key);
+        });
+    }
+
+    /// Wait for the job under `key` to end and send `ended` to every worker
+    /// connected then. A job dir with no lock yet gets [`LOCK_WAIT`] for its
+    /// supervisor to take it.
+    fn watch(&self, key: &str) {
+        let dir = self.config.state.join(key);
+        let until = Instant::now() + LOCK_WAIT;
+        while !dir.join("lock").exists() && !dir.join("exit").exists() {
+            if Instant::now() >= until {
+                eprintln!("yard runner: {key} has no supervisor to wait on");
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let handle = JobHandle(key.to_string());
+        let ended = self
+            .live(key)
+            .wait(&handle)
+            .and_then(|_| self.ended(key))
+            .and_then(|ended| ended.ok_or_else(|| failed(format!("job {key} has not ended"))));
+        // No `ended` for a failure: yardd asks with `result`, which fails
+        // the same way and says why.
+        match ended {
+            Ok(ended) => {
+                let message = Message::Ended {
+                    key: key.to_string(),
+                    ended,
+                };
+                let peers = self.lock_peers().clone();
+                for peer in peers {
+                    peer.send(&message);
+                }
+            }
+            Err(error) => eprintln!("yard runner: waiting on {key}: {error}"),
+        }
+    }
+
+    /// How the job under `key` ended, or `None` while it runs.
+    pub(crate) fn ended(&self, key: &str) -> Result<Option<Ended>, PortError> {
+        let runner = self.live(key);
+        let handle = JobHandle(key.to_string());
+        let Some(state) = runner.wait_for(&handle, Duration::ZERO)? else {
+            return Ok(None);
+        };
+        let result = runner.result(&handle)?;
+        let exit = fs::read_to_string(self.config.state.join(key).join("exit")).unwrap_or_default();
+        let log = Path::new(&result.log)
+            .file_name()
+            .and_then(|name| name.to_str());
+        let log = log
+            .filter(|name| FILES.contains(name))
+            .ok_or_else(|| failed(format!("job {key}: {} is not a job file", result.log)))?;
+        let files = FILES
+            .iter()
+            .filter_map(|name| {
+                let path = job_file(&self.config.state, key, name)?;
+                let meta = fs::metadata(path).ok().filter(|meta| meta.is_file())?;
+                Some(JobFile {
+                    name: name.to_string(),
+                    bytes: meta.len(),
+                })
+            })
+            .collect();
+        Ok(Some(Ended {
+            state,
+            exit: exit.trim().to_string(),
+            log: log.to_string(),
+            tokens: result.tokens,
+            usage: result.usage,
+            output: result.output,
+            files,
+        }))
+    }
+
+    /// Up to `max` bytes of the job file `file` from `offset`.
+    fn fetch(&self, key: &str, file: &str, offset: u64, max: u64) -> Result<Answer, PortError> {
+        check_key(key)?;
+        let path = job_file(&self.config.state, key, file)
+            .ok_or_else(|| failed(format!("fetch {key}: {file:?} is not a job file")))?;
+        let io = |e: std::io::Error| failed(format!("fetch {}: {e}", path.display()));
+        let mut opened = fs::File::open(&path).map_err(io)?;
+        let len = opened.metadata().map_err(io)?.len();
+        opened.seek(SeekFrom::Start(offset)).map_err(io)?;
+        let mut data = Vec::new();
+        opened
+            .take(max.min(FETCH_MAX))
+            .read_to_end(&mut data)
+            .map_err(io)?;
+        let fetched = Fetched {
+            eof: offset + data.len() as u64 >= len,
+            data: STANDARD.encode(&data),
+        };
+        serde_json::to_value(fetched)
+            .map(Answer::Value)
+            .map_err(|e| failed(e.to_string()))
+    }
+
+    fn find(&self, key: &str) -> Result<Answer, PortError> {
+        let found = self.live(key).find(key)?;
+        Ok(Answer::Value(
+            found.map_or(serde_json::Value::Null, |h| h.0.into()),
+        ))
+    }
+
+    fn result(&self, key: &str) -> Result<Answer, PortError> {
+        let Some(ended) = self.ended(key)? else {
+            return Ok(Answer::Value(serde_json::Value::Null));
+        };
+        serde_json::to_value(ended)
+            .map(Answer::Value)
+            .map_err(|e| failed(e.to_string()))
+    }
+
+    /// Under the ticket's lock: stop the job, or tombstone a key that has
+    /// none (and a check's base key), so a later `launch` starts nothing.
+    fn cancel(&self, key: &str, kind: JobKind) -> Result<Answer, PortError> {
+        let ticket = key_ticket(key).ok_or_else(|| failed(format!("key {key} names no ticket")))?;
+        self.locked(ticket, || self.live(key).tombstone(key, kind))??;
+        Ok(Answer::Value(serde_json::Value::Null))
+    }
+
+    /// The tombstone `remove_worktree` leaves for `ticket`.
+    fn closed(&self, ticket: &str) -> PathBuf {
+        self.config.state.join("closed").join(ticket)
+    }
+
+    /// Run one `Git` port call under the ticket's lock, unless the
+    /// connection that carried it has closed by then, or the ticket is closed
+    /// and the call is not one of the cleanup calls ([`GitCall::cleanup`]).
+    fn git(
+        &self,
+        peer: &Peer,
+        ticket: TicketId,
+        base_branch: &str,
+        call: GitCall,
+        token: Option<String>,
+    ) -> Result<Answer, PortError> {
+        let git_failed = |message: String| PortError::Failed {
+            port: "git",
+            message,
+        };
+        let name = ticket.to_string();
+        if let Some(worktree) = call.worktree()
+            && worktree.branch != format!("yard/{name}")
+        {
+            return Err(git_failed(format!(
+                "worktree {} is on {}, not {name}'s branch",
+                worktree.path.display(),
+                worktree.branch
+            )));
+        }
+        let mut git = LiveGit::new(&self.config.clones, &self.config.worktrees);
+        git.main = base_branch.to_string();
+        git.yard = Some(self.config.yard.clone());
+        // The lane's token, never this host's own: a job can plant
+        // programs in the worktree that git would run with it.
+        git.url = self.config.url.clone();
+        git.token = token;
+        let value = self.locked(&name, || {
+            if !peer.open() {
+                return Err(git_failed(format!(
+                    "git for {name}: the connection that sent it has dropped"
+                )));
+            }
+            let closed = self.closed(&name);
+            if !call.cleanup() && closed.exists() {
+                return Err(git_failed(format!("git for {name}: {name} is closed")));
+            }
+            if let GitCall::RemoveWorktree { .. } = call {
+                write_tombstone(&closed).map_err(|e| git_failed(e.to_string()))?;
+            }
+            let json = |value: Result<serde_json::Value, serde_json::Error>| {
+                value.map_err(|e| git_failed(e.to_string()))
+            };
+            match call {
+                GitCall::Worktree { repo } => {
+                    json(serde_json::to_value(git.worktree(&repo, ticket)?))
+                }
+                GitCall::Locate {
+                    repo,
+                    recorded,
+                    branch,
+                } => json(serde_json::to_value(git.locate(
+                    &repo,
+                    ticket,
+                    &recorded,
+                    branch.as_deref(),
+                )?)),
+                GitCall::WorktreeOn { repo, branch } => json(serde_json::to_value(
+                    git.worktree_on(&repo, ticket, &branch)?,
+                )),
+                GitCall::Changed { worktree } => {
+                    json(serde_json::to_value(git.changed(&worktree)?))
+                }
+                GitCall::Commit { worktree, message } => {
+                    json(serde_json::to_value(git.commit(&worktree, &message)?))
+                }
+                GitCall::CurrentHead { worktree } => {
+                    json(serde_json::to_value(git.current_head(&worktree)?))
+                }
+                GitCall::Push { worktree } => json(serde_json::to_value(git.push(&worktree)?)),
+                GitCall::SaveWip { worktree } => {
+                    json(serde_json::to_value(git.save_wip(&worktree)?))
+                }
+                GitCall::MergeMain { worktree } => {
+                    json(serde_json::to_value(git.merge_main(&worktree)?))
+                }
+                GitCall::AbortMerge { worktree } => {
+                    json(serde_json::to_value(git.abort_merge(&worktree)?))
+                }
+                GitCall::Reset { worktree, to } => {
+                    json(serde_json::to_value(git.reset(&worktree, &to)?))
+                }
+                GitCall::Parents { worktree, commit } => {
+                    json(serde_json::to_value(git.parents(&worktree, &commit)?))
+                }
+                GitCall::ConflictMarkers { worktree, paths } => json(serde_json::to_value(
+                    git.conflict_markers(&worktree, &paths)?,
+                )),
+                GitCall::IsMainMerge {
+                    worktree,
+                    commit,
+                    onto,
+                } => json(serde_json::to_value(
+                    git.is_main_merge(&worktree, &commit, &onto)?,
+                )),
+                GitCall::ReproducesMerge { worktree, commit } => json(serde_json::to_value(
+                    git.reproduces_merge(&worktree, &commit)?,
+                )),
+                GitCall::MergeTree {
+                    worktree,
+                    ours,
+                    theirs,
+                } => json(serde_json::to_value(
+                    git.merge_tree(&worktree, &ours, &theirs)?,
+                )),
+                GitCall::Resolution { worktree, commit } => {
+                    json(serde_json::to_value(git.resolution(&worktree, &commit)?))
+                }
+                GitCall::ChangedPaths { worktree } => {
+                    json(serde_json::to_value(git.changed_paths(&worktree)?))
+                }
+                GitCall::Workflows { worktree } => {
+                    json(serde_json::to_value(git.workflows(&worktree)?))
+                }
+                GitCall::DiffStat { worktree } => {
+                    json(serde_json::to_value(git.diff_stat(&worktree)?))
+                }
+                GitCall::OnMain { worktree, paths } => {
+                    json(serde_json::to_value(git.on_main(&worktree, &paths)?))
+                }
+                GitCall::AheadOfMain { worktree } => {
+                    json(serde_json::to_value(git.ahead_of_main(&worktree)?))
+                }
+                GitCall::IsAncestor {
+                    worktree,
+                    ancestor,
+                    descendant,
+                } => json(serde_json::to_value(git.is_ancestor(
+                    &worktree,
+                    &ancestor,
+                    &descendant,
+                )?)),
+                GitCall::RemoveWorktree { repo } => {
+                    json(serde_json::to_value(git.remove_worktree(&repo, ticket)?))
+                }
+                GitCall::DeleteBranch { repo, imported } => json(serde_json::to_value(
+                    git.delete_branch(&repo, ticket, imported.as_deref())?,
+                )),
+                GitCall::State { repo } => json(serde_json::to_value(git.state(&repo, ticket)?)),
+                GitCall::SaveClosed { repo } => {
+                    json(serde_json::to_value(git.save_closed(&repo, ticket)?))
+                }
+                GitCall::DeleteClosed { repo } => {
+                    json(serde_json::to_value(git.delete_closed(&repo, ticket)?))
+                }
+            }
+        })??;
+        Ok(Answer::Value(value))
+    }
+}
+
+/// Whether the peer of `stream` is a user other than this process's own.
+/// A peer whose user the kernel will not name is not.
+fn from_another_user(stream: &UnixStream) -> bool {
+    // SAFETY: geteuid cannot fail.
+    let own = unsafe { libc::geteuid() };
+    peer_uid(stream.as_raw_fd()).is_some_and(|peer| peer != own)
+}
+
+#[cfg(target_os = "linux")]
+fn peer_uid(fd: RawFd) -> Option<u32> {
+    let mut cred = libc::ucred {
+        pid: 0,
+        uid: 0,
+        gid: 0,
+    };
+    let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
+    // SAFETY: `cred` and `len` are valid for the call and `len` is its size.
+    let got = unsafe {
+        libc::getsockopt(
+            fd,
+            libc::SOL_SOCKET,
+            libc::SO_PEERCRED,
+            (&mut cred as *mut libc::ucred).cast(),
+            &mut len,
+        )
+    };
+    (got == 0).then_some(cred.uid)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn peer_uid(fd: RawFd) -> Option<u32> {
+    let (mut uid, mut gid) = (0, 0);
+    // SAFETY: both out-pointers are valid for the call.
+    let got = unsafe { libc::getpeereid(fd, &mut uid, &mut gid) };
+    (got == 0).then_some(uid)
+}
+
+/// Why a confined runner will not start: what it can reach that only the
+/// worker's user may. The token file must be unreadable to it, and the lease
+/// file and its directory unwritable, so a lane can neither read the
+/// worker's token nor extend its own lease. Empty when it is confined.
+pub fn unconfined(config: &WorkerConfig) -> Vec<String> {
+    let mut found = Vec::new();
+    if fs::File::open(&config.token_file).is_ok() {
+        found.push(format!(
+            "it can read the worker's token file {}",
+            config.token_file.display()
+        ));
+    }
+    let lease = config.lease();
+    let writable = |path: &Path| {
+        let Ok(text) = std::ffi::CString::new(path.as_os_str().as_encoded_bytes()) else {
+            return false;
+        };
+        // SAFETY: `text` is a valid C string for the call's duration.
+        unsafe { libc::access(text.as_ptr(), libc::W_OK) == 0 }
+    };
+    // The lease, and the nearest directory above it that exists: where the
+    // lease or its parent does not exist yet, a lane that can write that
+    // directory can make them, with a lease of its own choosing.
+    let existing_dir = lease.ancestors().skip(1).find(|dir| dir.exists());
+    for path in [Some(lease.as_path()), existing_dir].into_iter().flatten() {
+        if path.exists() && writable(path) {
+            found.push(format!(
+                "it can write {}, where the worker keeps the lease",
+                path.display()
+            ));
+        }
+    }
+    found
+}
+
+#[derive(Debug, clap::Parser)]
+#[command(
+    name = "yard runner",
+    bin_name = "yard runner",
+    about = "Start the jobs, checks and git commands this host's worker asks for"
+)]
+struct Args {
+    /// The worker config file, which the runner shares with the worker.
+    #[arg(long, env = "YARD_WORKER_CONFIG")]
+    config: PathBuf,
+    /// Refuse to start where the runner can read the worker's token file or
+    /// write its lease: the lane user's unit sets it.
+    #[arg(long)]
+    confined: bool,
+}
+
+/// `yard runner [--config <file>] [--confined]`: load the config, bind the
+/// socket and serve until killed. `args` starts with `runner`.
+pub fn cli(args: impl IntoIterator<Item = std::ffi::OsString>) -> Result<(), super::WorkerError> {
+    let args = <Args as clap::Parser>::parse_from(args);
+    let config = WorkerConfig::load(&args.config)?;
+    if args.confined {
+        let found = unconfined(&config);
+        if !found.is_empty() {
+            return Err(super::WorkerError::Unconfined(found.join("; ")));
+        }
+    }
+    // A harness that runs a per-user service needs the user's runtime dir,
+    // which a system unit does not set (worker.md section 7). Set before
+    // any thread starts.
+    if std::env::var_os("XDG_RUNTIME_DIR").is_none() {
+        // SAFETY: getuid cannot fail.
+        let uid = unsafe { libc::getuid() };
+        let dir = PathBuf::from(format!("/run/user/{uid}"));
+        if dir.is_dir() {
+            // SAFETY: no other thread runs yet.
+            unsafe { std::env::set_var("XDG_RUNTIME_DIR", dir) };
+        }
+    }
+    let runner = Arc::new(Runner::new(config).confined(args.confined));
+    let listener = runner.bind().map_err(|source| super::WorkerError::Runner {
+        path: runner.config.runner.clone(),
+        source,
+    })?;
+    runner
+        .serve(listener)
+        .map_err(|source| super::WorkerError::Runner {
+            path: runner.config.runner.clone(),
+            source,
+        })
+}

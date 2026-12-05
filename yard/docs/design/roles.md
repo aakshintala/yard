@@ -84,6 +84,27 @@ Who may change a charter is split. The section `## May decide`, which says what 
 
 A rule about a repo's code, not about the role's own conduct, is a `repo` decision (section 2b). It belongs in the repo's documents, which lanes and reviewers read too, not in one role's charter.
 
+### Areas
+
+Each role has an area, and the authority file names them. Who ratifies a major decision (section 2b) follows from the area it touches.
+
+| Role | Area |
+|---|---|
+| flywheel | Process and the health of the factory it operates: what runs next and what is stuck; a ticket that is not converging (past its round cap, parked too long, failing again, too big); retiring a lane and clearing what it left held; merging; the pipeline's rules, short of loosening a guard; the briefs lanes and reviewers get; which model does which job, and quota; the base branch and CI, including stopping new launches while the base branch is red; the factory's figures; the stand-up (section 4) |
+| surveyor | What is built and how it is designed: design documents and the repo's docs; what a ticket asks for, its labels and its triage; rulings on what a document requires and on its gaps |
+| switchyard | The tools and the machines. It also runs the lanes of its own repos by its own rules |
+
+The line between flywheel and surveyor: a fix that changes how work moves is flywheel's, and a fix that changes what the work is, is surveyor's. When one stalled ticket needs both, flywheel decides and tags surveyor for the design part. Four cases the line alone leaves open:
+
+- What runs next. Flywheel picks the next ticket without asking surveyor. It tags surveyor only when the pick turns on what a ticket asks for, such as whether a ticket is done or whether two tickets overlap in design.
+- A split. Flywheel may split a ticket by file. A split that moves part of a document's requirement to a later ticket is surveyor's.
+- A finding out of scope. Flywheel may close a finding as out of scope when the ticket's body or an earlier ruling already puts it elsewhere, naming that ruling. A scope call no ruling has made is surveyor's.
+- A brief and a document. A brief points at a document's section, or quotes it word for word with its path. It never paraphrases. Flywheel adds, drops or re-points such a line alone. A change to what the line requires is a change to the document, made there as a `repo` decision or a document change, never in the brief. Rejected: letting a brief restate a document with surveyor's ratification; the restated line goes stale when the document changes, and a brief could loosen a document unseen.
+
+Who may push a change to a CI workflow is not an area: it is the grant of identities.md section 5.
+
+Two roles operate lanes: flywheel for the product's repos and switchyard for the factory's own. They are not merged under one operator. Each has its own queue and its own pipeline rules, and neither schedules the other's work. Rejected: one operator for every repo. The role that builds the factory must be able to repair it when the operator's process is what broke, and no lane or quota contention between the two has cost work. What they share is model quota, which `yard activation cost` reports per role, and the GitHub API budget, which it reports as the budget left for each App at `yardd`'s last call. Where they meet is a deploy: a change to the tools reaching work in flight has cost a duplicate lane run. Two things answer that. A job keeps the tools it started with (worker.md), and a change to the factory that alters another role's running work is a major decision (section 2b).
+
 Rejected: rules as lessons. A role can retire its own lessons, and a lesson row has no weight over the others.
 
 ### Config
@@ -206,7 +227,7 @@ A `repo` decision is not finished until its document says it. The document is th
 - `--reach repo` requires `--doc`: the document the rule belongs in, as a path from the repo root, such as `docs/contracts.md`. An absolute path or one containing `..` is refused. `--doc` and `--doc-ticket` are refused on a `ticket` decision.
 - The repo is `--repo`, or else the ticket's repo. The post is refused when there is neither, when the two differ, or when the repo is not configured.
 - The document change. `--doc-ticket <id>` names the open ticket in that repo whose PR makes the change; the subject's own ticket qualifies when its PR edits the document. Without it, `yardd` files a ticket in the repo in the same transaction as the post: title "Record decision P-<id> in <doc>", body the decision's text and the document, done-when "`<doc>` states the rule of P-<id>". A ticket that is closed, or in another repo, is refused.
-- `--replaces <post>` names an earlier live `repo` decision in the same repo that this one supersedes, such as one whose document ticket closed unmerged. It is refused unless that decision is live. On a `ticket` decision it names an earlier `ticket` decision on the same ticket: a reading that was corrected, or a note that was wrong. The replaced one is left out of every later brief, the lanes' Amendments included, so nobody reads both and has to work out which stands.
+- `--replaces <post>` names an earlier live `repo` decision in the same repo that this one supersedes, such as one whose document ticket closed unmerged. It is refused unless that decision is live. On a `ticket` decision it names an earlier `ticket` decision on the same ticket: a reading that was corrected, or a note that was wrong. Once the new one stands (at once for a minor decision, at ratification for a major one), the replaced one is left out of every later brief, the lanes' Amendments included, so nobody reads both and has to work out which stands.
 - Only a role, the owner or admin may post a decision. A lane's own decision would reach its ticket's later lanes as an amendment, and `--replaces` could remove a role's, as a lane's unpark note is refused for the same reason. A lane asks through its job's result.
 - `yard answer` and `yard settle` record `ticket` decisions only. A ruling given there that binds other tickets is followed by a `repo` decision post.
 
@@ -227,11 +248,33 @@ A `repo` decision's state is derived from the store, not stored:
 | `pending` | Its `doc_ticket` has no `merge.done` and is not closed | Yes |
 | `lapsed` | Its `doc_ticket` closed with no `merge.done` | Yes |
 | `recorded` | Its `doc_ticket` has `merge.done` | No: the document carries it |
-| `replaced` | A later decision names it in `replaces` | No |
+| `replaced` | A later decision that stands names it in `replaces`: a minor one, or a major one once ratified | No |
 
 A live decision is in brief part 7 of every activation on the repo (section 3), on the role sheet (below, "What the owner sees") and in the self-improvement run's inputs (section 4). A `lapsed` decision stays live: its rule is in no document yet, so dropping it would lose it. It leaves only when a new decision replaces it with a new document ticket.
 
 Rejected: keeping `repo` decisions in every brief for good. Part 7 would grow with the repo's history, and lanes and reviewers, who get no role brief, would still not see them. Merging the document change ends a decision's time in the brief.
+
+### Minor and major decisions
+
+Not every decision needs a second role.
+
+| | Minor | Major |
+|---|---|---|
+| What | Inside the deciding role's own area, on one ticket, and another decision can undo it | Any of: reach `repo`; a change to a pipeline rule; a charter edit; a change to the factory that alters another role's running work; anything that cannot be cheaply undone. A repair that restores what a document already says is minor, even to the factory: it ships, and is then posted with the line it restores |
+| Who | One role. It stands from the moment it is recorded | One role decides and another ratifies. It takes effect when ratified |
+| Example | One more review round for a ticket | A higher round cap for every ticket of a repo |
+
+`yard post --kind decision` gains `--major`. `yardd` sets it itself on a decision with `--reach repo` and on one whose body is a charter diff, and a role sets it for the other kinds, which `yardd` cannot recognise. A major decision is addressed with `--to` to the ratifier: the role whose area it touches. When it touches only the decider's own, that is flywheel for surveyor's, and surveyor for flywheel's and switchyard's. A charter edit goes to the role that is neither its proposer nor the charter's own (section 1), or by the same default when the proposer is the charter's role. This is the one case where the affected role is not the ratifier: section 1 keeps a role from ratifying a change to its own charter, and it may object like any other role. Only the addressed role's `RATIFIED` counts; any role may object.
+
+- Ratifying is a reply to the decision whose first line is exactly `RATIFIED <id>`, and objecting is one whose first line is exactly `OBJECTION <id>`, with the reason below. There is no command for either. A bare `RATIFIED <id>` is accepted; a condition goes on the lines below it and is counted (section 9). A role never ratifies its own decision, and a lane never ratifies.
+- A decision's first line is `Read at <12-hex sha>.`, naming the commit the role read: the branch's head for a ticket's code, the base branch's for a document. `Read at: none.` when it read no code.
+- Until it is ratified, a major decision is shown in brief part 7 under "awaiting <role>" and is not in a lane's Amendments. An objection leaves it out of both until the decider replaces it. A decision it names in `--replaces` stays live until the new one is ratified. A minor decision is in part 7 and the Amendments from the moment it is recorded.
+- It is a post addressed to the ratifier, so it starts an activation for that role and the role owes a reply, as with a question.
+- What the ratifier of a factory change checks: what a job started before the change and a job started after it will each see, and which briefs or lessons must change first.
+- Any role may object to a minor decision at any time. The decision stays in force. The decider owes a reply: it replaces the decision, or keeps it and says why. If the objector objects again, the third role decides.
+- Nothing here reaches the owner's list. A decision of the roles, ratified or not, is never an owner's answer and is never recorded or shown as one.
+
+Rejected: ratifying every decision, which puts a second session on calls such as one more review round. Rejected: a written list as the only test, which treats every kind it missed as minor. Rejected: every decision by one role with objection afterwards, which lets a bad rule for a repo take effect before anyone has read it.
 
 ### 2c. Lessons
 
@@ -484,7 +527,7 @@ Commands:
 
 ## 4. The self-improvement run
 
-Every `improve_every_hours`, `yardd` starts one `improve` activation per moved role. Its job is to make the role's next day cost less and go wrong less. It also keeps the cross-subject awareness a long session had: it is the one activation that sees all of the role's subjects at once.
+Every `improve_every_hours`, `yardd` starts one `improve` activation per moved role, all at the same tick, and then a stand-up of the roles (below). Its job is to make the role's next day cost less and go wrong less. It also keeps the cross-subject awareness a long session had: it is the one activation that sees all of the role's subjects at once.
 
 A role handles 40 to 80 subjects a day (Evidence). The run cannot re-read them, and it does not try. `yardd` aggregates first, and the run reads what went wrong, what the owner said, and what it cost.
 
@@ -521,7 +564,7 @@ It may write:
 
 | Write | Command | Rule |
 |---|---|---|
-| Lesson changes: add, rescope, retire | `yard lesson add`, `yard lesson rescope`, `yard lesson retire` | Each with `--evidence`: the post, event or miss that shows the need |
+| Lesson changes: add, rescope, retire | `yard lesson add`, `yard lesson rescope`, `yard lesson retire` | Each with `--evidence`: the post, event or miss that shows the need. From this run they are proposed, and take effect at the stand-up's close (below) |
 | A ticket against yard or a tool, when the root cause is a defect | `yard ticket new` | `yardd` records the activation on the ticket and labels it `improve`, so the console and `yard ticket list` show it came from this run. A defect is not a lesson (section 2c) |
 | Commitments: add, drop, and close out ones fired and not done | `yard commitment add`, `yard commitment drop`, `yard commitment done` | |
 | A miss on one of the role's own posts | `yard miss` | Recorded with the role as `by` (section 9) |
@@ -532,6 +575,33 @@ It may write:
 A role never edits its own charter: the file is not writable by the role's user (section 1), the run only proposes, and `yard role charter apply` refuses the charter's own role.
 
 It may not answer topics, decide, unpark, settle or close tickets. The one decision post it may make is a proposed charter edit, which changes nothing until another role ratifies it. Once identities enforcement is on, an `improve` activation's token carries scope `improve`, which permits only the commands above, a topic opened only to `owner`, and a decision post to the other roles whose body is a charter diff. Before that, the preamble says so and the report lists every write.
+
+### The stand-up
+
+The reviews are separate and the discussion is shared. Each role reviews its own work alone, as above. The roles then read each other's reports in one topic, where a pattern that spans roles can be seen and a wrong lesson can be stopped before any brief carries it. Most items are never discussed.
+
+| Step | What happens |
+|---|---|
+| 1 | The `improve` runs end. A change the run makes to the role's own lessons is a row in `lesson_changes` (`id`, `standup`, `role`, `op`, `lesson`, `args`, `evidence`, `state`: `proposed`, `applied` or `dropped`). A proposed add is in no brief, and a proposed retire or rescope leaves the lesson as it was. Every other write of the run takes effect at once |
+| 2 | When every run has ended, or 60 minutes after they started, `yardd` opens one topic of kind `standup` to the moved roles. Its root holds each role's report whole (4,000 bytes at most, section 4), each proposed change with its id and evidence, the day's figures from `yard activation cost` within 2,000 bytes, the names of the figures a measure may use, and the ledger entries due (below). A role whose run has not ended is named as missing, and its changes wait for the next stand-up |
+| 3 | Each role but the chair gets one activation of kind `standup`, all at once. It replies only when it has something: `OBJECTION <id>` to a change, a pattern it also saw, or a proposal for another role's area. Ending with no write is the usual end and is not `unsettled`; `briefs/standup.md` says so in those words |
+| 4 | An objection gives the proposing role one activation to answer, and the objector one to withdraw with `WITHDRAWN <id>` or hold. There is no third exchange |
+| 5 | The chair's activation runs when the others have ended, or after `standup_wait_minutes` (default 30). The chair is `[roles] standup_chair`. It names what spans roles, sets a measure on ledger entries, records the outcome of those due, posts the summary and closes the topic |
+| 6 | At the close, in one transaction, each proposed change with no standing objection is applied and each objected one is dropped. The proposer may bring a dropped change back, changed, at the next stand-up |
+
+- A `lesson_changes` row is always a change to the proposer's own lessons, since only a role changes its lessons (Decided, 7). It needs no ratifying, only to pass without objection. A proposal for another role's area is a decision post under section 2b, not a row: the stand-up is where it is read, `RATIFIED <id>` from its ratifier there is the ratification, and the close applies nothing for it.
+- An action may be a ticket in the repo whose text lanes read, such as a tool's own documents, where a lesson would not reach them. Any role files it from the stand-up, and it is in the ledger.
+- The summary is one `report` post to `owner`, at most 600 bytes: what changed, what was objected to, what the ledger showed. It asks nothing, so it is unread on the console and never waiting. A keep-list matter is a question of its own.
+- A `standup` activation's token, once identities enforcement is on, permits a reply in the stand-up's topic and nothing else; the chair's also permits `yard ledger`, the summary and the close.
+- With fewer than two moved roles there is no stand-up, and a run's lesson changes apply when it ends.
+
+The ledger is how the roles learn whether a change helped. `yardd` adds a row to `ledger` when a stand-up opens, for each proposed change, each charter edit applied since the last one and each ticket an `improve` run or a stand-up filed: `id`, `standup`, `change` (what, with its id), `by`, `evidence`, `state` (`proposed`, `applied`, `dropped`), `measure`, `value_then`, `check_after` (default 7 days), `outcome` (`helped`, `no_change`, `worse`, `too_few` or NULL), `outcome_at`, `note`. The row exists before the close, so the chair can set its measure in the same stand-up; the close sets `state`, and a dropped row is never due.
+
+- `yard ledger measure <id> --figure <name> [--check-after <n>d]` names the figure the change should move; `yardd` stores its value then. Only the chair runs it. A figure is any that `yard activation cost` or its `--quality` form prints, or one of three per repo: the median review rounds of a merged ticket, the median time from claim to merge, and parks per day by reason.
+- An entry past `check_after` is in the next stand-up's root with the figure then and now. The chair records `yard ledger outcome <id> --helped|--no-change|--worse|--too-few --text <s>`. One that did not help is put to the role that made the change, to reverse or keep with a reason. When the figure counted fewer than 5 events in the period the chair records `--too-few`, and the entry comes due again after another `check_after`: a week is enough for what happens daily and not for a rare failure.
+- `yard ledger list [--due] [--role <r>]` and the role sheet show it.
+
+Rejected: one run by one role over every role's record. It judges its peers alone and loses what only a role sees in its own work. Rejected: separate runs with no shared reading, where each sees a third of a problem that spans roles and nobody records whether a change helped. Rejected: a run's lesson changes taking effect at once, with the stand-up able to reverse them; a wrong lesson would shape a day's rulings first.
 
 ## 5. Two activations of one role at once
 
@@ -580,7 +650,7 @@ Brief layout and budgets. Each part is cut to its budget when rendered, whatever
 | 4 | Open and fired commitments | 8,000 (`commitments_max_bytes`) | 2,000 | No | Fired first, then those on the subject's ticket or topic, then by id. Whole commitments to the budget, then "<n> commitments left out; `yard commitment list --role <r>`" |
 | 5 | Matched lessons | 8,000 (`lessons_matched_max_bytes`) | 2,000 | No | Section 2c |
 | 6 | Subject, returning-subject block included | 28,000 (`subject_max_bytes`) | 7,000 | No | The returning-subject block first; then, when the posts or events do not all fit, the first (at most half of what is left) and the newest ones, with the middle replaced by "<n> posts left out; `yard read --topic <id>`" |
-| 7 | Decisions | 6,000 (`decisions_max_bytes`) | 1,500 | No | The 10 newest same-ticket `ticket` decisions, then the 5 newest on tickets joined to it by a blocker edge, then live `repo` decisions of the subject's repo newest first (section 3, part 7), each `repo` entry with its document and document ticket. A replaced decision is left out, and so is a team decision no second role has ratified: it is a proposal, not yet a ruling, and cannot displace one that is. Each entry cut at 400 bytes. Whole entries to the budget, then "<n> decisions left out; `yard read --decisions --ticket <id>`" once for each ticket with any left out, the subject first, with that ticket's count, and, when those lines do not all fit, as many as fit then "<n> decisions left out on <k> more tickets; `yard read --decisions --ticket <subject>`", never cut; then "<n> repo decisions left out; `yard read --decisions --repo <r>`" when its count is not zero. The ticket counts sum to every live decision that qualified for the same-ticket and joined groups and is not shown, and the repo count to every live `repo` decision not shown, whether a cap or the budget cut it |
+| 7 | Decisions | 6,000 (`decisions_max_bytes`) | 1,500 | No | The 10 newest same-ticket `ticket` decisions, then the 5 newest on tickets joined to it by a blocker edge, then live `repo` decisions of the subject's repo newest first (section 3, part 7), each `repo` entry with its document and document ticket. A replaced decision is left out, and so is a major decision its ratifier has not ratified (section 2b): it is a proposal, not yet a ruling, and cannot displace one that is. Each entry cut at 400 bytes. Whole entries to the budget, then "<n> decisions left out; `yard read --decisions --ticket <id>`" once for each ticket with any left out, the subject first, with that ticket's count, and, when those lines do not all fit, as many as fit then "<n> decisions left out on <k> more tickets; `yard read --decisions --ticket <subject>`", never cut; then "<n> repo decisions left out; `yard read --decisions --repo <r>`" when its count is not zero. The ticket counts sum to every live decision that qualified for the same-ticket and joined groups and is not shown, and the repo count to every live `repo` decision not shown, whether a cap or the budget cut it |
 | 8 | The factory now | 4,000 (`factory_max_bytes`) | 1,000 | No | In the order of section 3, part 8. Whole lines to the budget, then "<n> lines left out; `yard status`" |
 | 9 | The ask | 1,000, fixed | 250 | No | Fixed template per subject kind |
 | 7a | Headlines: what the role's other sessions wrote | 3,000 (`headlines_max_bytes`) | 750 | No | Section 10, Headlines. The `improve` brief has none: its inputs (section 4) already list the period's writes |
@@ -687,6 +757,8 @@ Measures:
 | Time from a park to the role's answer | Step 1's day | From the `parked` event to the role's `answer` or `unpark`, the wait behind a running activation of the same session included; the median | At most the baseline |
 | Quota share by session kind | None | Price-weighted tokens, cache writes at their own price, summed per kind of session (`ticket`, `topic`, `dm`, `due`) | Reported |
 | Journal lines left open | None | Lines never closed whose session's ticket has closed | Reported |
+| Objections | None | Per role: objections to its decisions, ratifications that carried conditions, and major decisions replaced after an objection | Reported |
+| The stand-up | None | Its tokens per day apart from the `improve` runs'; changes proposed, objected to and applied; ledger outcomes recorded | Reported |
 
 The three ruling measures are the trial's check on the quality of decisions; the rest measure cost and missed context. Their counts are small, so a difference of one or two is read by hand, ruling by ruling, before it fails the model.
 
@@ -872,6 +944,9 @@ Each choice this design left open, what was chosen and what was rejected.
 15. The owner's talk with a role. Chosen: one standing topic per role, with larger matters split into topics of their own. Rejected: a session per message; one session with no split.
 16. Looking up what is not in context. Chosen: search and read-only queries over the store, the journal, and the role's own session logs where the harness keeps them. Rejected, for now: an archive of session logs in a database of its own.
 17. What shares a session. Chosen: everything of a role on one ticket when the subject has one, else one topic. Rejected: one session per topic even on one ticket, which splits the role's work on a ticket across sessions that then need each other's state.
+18. Which decisions need a second role. Chosen: a major decision is ratified by the role whose area it touches, and a minor one stands with the role that made it (section 2b). Rejected: ratifying all of them; a list as the only test; one role always, with objection afterwards.
+19. Who operates lanes. Chosen: flywheel for the product's repos and switchyard for the factory's own, each by its own rules (section 1). Rejected: one operator for every repo.
+20. How the roles improve. Chosen: each role's own review, then a stand-up where the reports are read together and a ledger records whether each change helped (section 4). Rejected: one run by one role; separate runs with nothing shared; changes that take effect before the stand-up.
 
 ## Tickets
 
@@ -929,7 +1004,7 @@ Done when:
 - [ ] Test: briefs for two different subjects of one role share their first `stable_bytes` bytes exactly, and differ after; adding a commitment or a matched lesson does not change the stable part; adding an `always` lesson does.
 - [ ] Test: with 200 open commitments, 200 matching lessons, a topic of 500 posts, 50 decisions on the ticket and 50 live `repo` decisions in its repo, every part stays within its budget, each cut part ends with its "left out" line and the right count, and the brief stays within `brief_max_bytes`. The same store gives the same bytes twice.
 - [ ] Test: matched lessons order by `last_applied_at` newest first, never-applied after by newest added, then id.
-- [ ] Part 7's "<n> decisions left out" counts every live decision that qualified for the same-ticket and joined groups and is not shown, whether a cap (10, 5) or the budget cut it. `yard read --decisions --ticket <id>` returns both groups, so the count can be read back; a team decision with no second role's ratification is in neither. The footer names one command per ticket whose decisions were left out, `yard read --decisions --ticket <id>`, with that ticket's count: the subject first, then each joined ticket in the joined group's order. A ticket with nothing left out has no line. When the lines would not fit the part's budget, the footer keeps as many as fit, the subject's first, and ends with one line, never cut, that names how many more tickets and decisions were left out and `yard read --decisions --ticket <subject>`. That line is "<n> decisions left out on <k> more tickets; `yard read --decisions --ticket <subject>`": its space is reserved before any per-ticket line is placed, and when not even the subject's line fits beside it, it is the footer alone and counts every ticket. The listed counts and its count sum to every decision left out. `yard ticket show` is not named: it prints only a ticket's open blockers, while the joined group takes blocker edges in both directions; `yard read --decisions --ticket <subject>` prints every decision left out, each with its ticket.
+- [ ] Part 7's "<n> decisions left out" counts every live decision that qualified for the same-ticket and joined groups and is not shown, whether a cap (10, 5) or the budget cut it. `yard read --decisions --ticket <id>` returns both groups, so the count can be read back; a major decision its ratifier has not ratified is in neither, and a minor decision is in them from the moment it is recorded. The footer names one command per ticket whose decisions were left out, `yard read --decisions --ticket <id>`, with that ticket's count: the subject first, then each joined ticket in the joined group's order. A ticket with nothing left out has no line. When the lines would not fit the part's budget, the footer keeps as many as fit, the subject's first, and ends with one line, never cut, that names how many more tickets and decisions were left out and `yard read --decisions --ticket <subject>`. That line is "<n> decisions left out on <k> more tickets; `yard read --decisions --ticket <subject>`": its space is reserved before any per-ticket line is placed, and when not even the subject's line fits beside it, it is the footer alone and counts every ticket. The listed counts and its count sum to every decision left out. `yard ticket show` is not named: it prints only a ticket's open blockers, while the joined group takes blocker edges in both directions; `yard read --decisions --ticket <subject>` prints every decision left out, each with its ticket.
 - [ ] R4 adds no `activations` table. The returning-subject block and part 8's last 10 activations read through one store function that returns nothing until R5; a test covers the empty case.
 
 Depends on: R1, R2.
@@ -1109,3 +1184,37 @@ Done when:
 - [ ] Tests: an `INSERT`, a `PRAGMA`, an `ATTACH` and a read of `tokens` are each refused; a search finds a journal line by a word in its text; a query past 5 seconds is stopped.
 
 Depends on: R14.
+
+### R19. Minor and major decisions
+
+Done when:
+- [ ] `yard post --kind decision` takes `--major`; `yardd` sets it on a `--reach repo` decision and on one whose body is a charter diff; a major decision with no `--to` role, or addressed to its own author, is refused.
+- [ ] A reply to a major decision whose first line is exactly `RATIFIED <id>` is recorded as its ratification only from the role it is addressed to; from any other role, the author or a lane it is refused. `OBJECTION <id>` is recorded from any role but the author and never from a lane. A bare `RATIFIED <id>` is accepted, and lines below it are stored as its conditions.
+- [ ] Until ratified, a major decision is in brief part 7 under "awaiting <role>" and in no lane's Amendments, and the decision it replaces stays live; an objected one is in neither until replaced. A minor decision is in both from the moment it is recorded. A major decision starts an activation of its ratifier and makes it owe a reply.
+- [ ] The default ratifier of section 2b is applied when `--to` is left out of a major decision; a charter edit addressed to its proposer or to the charter's own role is refused.
+- [ ] `yard activation cost` prints the GitHub API budget left for each App as of `yardd`'s last call.
+- [ ] An objection to a minor decision leaves it in force and makes its author owe a reply; a second objection from the same role addresses the third role.
+- [ ] A decision whose first line is not `Read at <12-hex sha>.` or `Read at: none.` is refused from an activation.
+- [ ] `briefs/activation.md` states the two kinds, the reply forms and the `Read at` line, and stays under 6,000 bytes.
+- [ ] `yard activation cost --quality` adds, per role and day: objections to its decisions, ratifications with conditions, and major decisions replaced after an objection.
+- [ ] Tests: one per refusal; a `RATIFIED` from a role the decision is not addressed to is refused; a `repo` decision is not in a lane's Amendments until ratified, and the one it replaces is until then; a ratified decision is never listed by `yard read --decisions --for <role>` as an owner's answer.
+
+Depends on: R5, R13.
+
+### R20. The stand-up and the ledger
+
+Done when:
+- [ ] The `improve` runs of the moved roles start at one tick. A lesson command from an `improve` activation writes a `proposed` row in `lesson_changes` and changes no lesson.
+- [ ] `yardd` opens the `standup` topic by the rules of section 4, with the root's parts and the missing-role line, and starts one `standup` activation per role but the chair, then the chair's after they end or `standup_wait_minutes`.
+- [ ] `OBJECTION <id>` and `WITHDRAWN <id>` on a proposed change are recorded; an objection starts one activation of the proposer and then one of the objector, and no more.
+- [ ] The close applies every proposed change with no standing objection and drops the rest, in one transaction; a dropped change is listed in the proposer's next `improve` brief.
+- [ ] A migration adds `ledger`; `yardd` adds a row at a stand-up's open for each proposed change, each charter edit applied since the last and each ticket an `improve` run or a stand-up filed, and the close sets each row's `state`. `--figure` takes the names of section 4, the three per-repo figures included, and the root lists them; `--too-few` puts an entry due again. `yard ledger measure`, `yard ledger outcome` and `yard ledger list` exist; only the chair may run the first two.
+- [ ] An entry past `check_after` is in the next stand-up's root with its figure then and now.
+- [ ] The chair's summary is one `report` post to `owner` of at most 600 bytes, which makes the owner owe nothing.
+- [ ] `briefs/standup.md` exists and says, in the words of section 4, that ending with no write is the usual end.
+- [ ] `[roles] standup_chair` and `standup_wait_minutes` exist; a chair that is not a configured role fails config load. With fewer than two moved roles no stand-up opens and lesson changes apply at the run's end.
+- [ ] Under identities enforcement a `standup` token permits only a reply in its topic, and the chair's also the ledger commands, the summary and the close; a test shows `unpark` refused.
+- [ ] `yard activation cost` reports the stand-up's tokens per day apart from the `improve` runs'.
+- [ ] Tests: an objected lesson is in no brief after the close and an unobjected one is; a withdrawn objection lets the change apply; a role that writes nothing ends `settled`; a missing role's changes are in the next stand-up.
+
+Depends on: R8, R19, issue #66 (topics).

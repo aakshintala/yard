@@ -119,13 +119,20 @@ pub enum Command {
         /// Default: the caller.
         #[arg(long)]
         by: Option<String>,
-        /// Guidance for the lane: recorded as a `role` decision the briefs
-        /// and the PR body carry. At most 2,000 characters.
-        #[arg(long, conflicts_with = "note_file")]
-        note: Option<String>,
-        /// A file holding the note, or `-` for stdin.
+        /// The ruling the ticket goes on with: recorded as a `role` decision
+        /// the briefs and the PR body carry, naming the open `spec_gap`
+        /// findings it answers. Required on a `spec_gap` park. At most 2,000
+        /// characters. `--note` is its older name.
+        #[arg(long, visible_alias = "note", conflicts_with = "ruling_file")]
+        ruling: Option<String>,
+        /// A file holding the ruling, or `-` for stdin. `--note-file` is its
+        /// older name.
+        #[arg(long, visible_alias = "note-file")]
+        ruling_file: Option<PathBuf>,
+        /// The document that settles the question, relative to the repo:
+        /// recorded on the ruling's decision. Needs a ruling.
         #[arg(long)]
-        note_file: Option<PathBuf>,
+        doc: Option<String>,
     },
     /// Leave guidance for a ticket's next job: a `ticket` decision, which
     /// every later brief on the ticket carries. It goes to the park's taker
@@ -506,6 +513,12 @@ pub enum Command {
         #[command(subcommand)]
         command: LaneCommand,
     },
+    /// Bring a repo's open issues in as tickets
+    /// (`docs/design/move.md`, section 3).
+    Import {
+        #[command(subcommand)]
+        command: ImportCommand,
+    },
     /// A 1-hour token of the agents App for one repo, limited to what the
     /// caller may do. Prints the token; `--json` prints `{token,
     /// expires_at}`. yardd only.
@@ -520,6 +533,29 @@ pub enum Command {
     Credential {
         /// What git asks: `get`, `store` or `erase`.
         action: String,
+    },
+}
+
+#[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ImportCommand {
+    /// Make a ticket of each open issue of the repo that has none, with
+    /// its kind, labels, holds, edges, gates, park, rulings and plan. A
+    /// second run writes nothing; a stopped run, run again, finishes.
+    Github {
+        /// The repo, `owner/name`, as the config names it.
+        repo: String,
+        /// A directory of park files, `<issue number>.md`: `for:`, `round:`
+        /// and `branch:` lines, a blank line, then what the ticket waits on.
+        #[arg(long)]
+        parks: Option<PathBuf>,
+        /// Print every ticket the run would make, and write nothing.
+        #[arg(long)]
+        dry_run: bool,
+        /// The role importing: the tickets' filer. Checked against the
+        /// caller's token. Default: the caller.
+        #[arg(long)]
+        by: Option<String>,
     },
 }
 
@@ -1130,6 +1166,8 @@ pub enum CliError {
     NeedsService(&'static str),
     #[error("{0}")]
     Usage(String),
+    #[error(transparent)]
+    Import(#[from] crate::import::ImportError),
 }
 
 /// What a command prints, and the exit code.
@@ -1331,6 +1369,16 @@ fn check_arguments(command: &Command) -> Result<(), CliError> {
 pub(crate) fn request(command: &Command) -> Result<Request, CliError> {
     let mut command = command.clone();
     let mut stdin = String::new();
+    // A park directory's files go as JSON `[[name, text], ...]`.
+    if let Command::Import {
+        command: ImportCommand::Github { parks, .. },
+    } = &mut command
+        && let Some(dir) = parks.take()
+    {
+        *parks = Some(PathBuf::from("-"));
+        let files = crate::import::read_park_dir(&dir)?;
+        stdin = serde_json::to_string(&files)?;
+    }
     let file = match &mut command {
         Command::Ticket {
             command: TicketCommand::New(new),
@@ -1339,7 +1387,7 @@ pub(crate) fn request(command: &Command) -> Result<Request, CliError> {
             command: TicketCommand::Edit { body_file, .. },
         } => Some(body_file),
         Command::Answer { text_file, .. } | Command::Post { text_file, .. } => Some(text_file),
-        Command::Unpark { note_file, .. } => Some(note_file),
+        Command::Unpark { ruling_file, .. } => Some(ruling_file),
         _ => None,
     };
     // Only a file given becomes stdin: an unpark with no note reads none.
@@ -1422,11 +1470,17 @@ pub fn live_ports(
         deep_paths: Vec::new(),
         ci_start_minutes: crate::config::DEFAULT_CI_START_MINUTES,
         required_checks: Vec::new(),
+        main_checks: Vec::new(),
         environment_hints: Vec::new(),
         docs: Default::default(),
         merge_full_review_lines: crate::config::DEFAULT_MERGE_FULL_REVIEW_LINES,
         merge_uncounted: Vec::new(),
         merge_always_full: Vec::new(),
+        labels: Vec::new(),
+        ci_labels: Vec::new(),
+        only_label: None,
+        team_logins: Vec::new(),
+        import: crate::config::Import::default(),
     });
     let mut git = LiveGit::new(&config.clones, &config.worktrees);
     git.main = repo.base_branch.clone();
@@ -1523,8 +1577,41 @@ pub fn execute(command: &Command, env: &Env<'_>, stdin: &mut dyn Read) -> Result
             let rows = conductor::adopt(env.store, env.git, env.github, *ticket, by, note)?;
             adopted(&rows)
         }
+        Command::Import { command } => {
+            import_command(command, env.store, env.config, env.github, stdin)
+        }
         command => execute_store(command, env.store, env.config, stdin),
     }
+}
+
+/// `yard import github`. Park files come from the directory named, or, for
+/// `--parks -`, from `stdin` as JSON `[[name, text], ...]`: what the client
+/// sends yardd.
+pub fn import_command(
+    command: &ImportCommand,
+    store: &Store,
+    config: &Config,
+    github: &dyn GitHub,
+    stdin: &mut dyn Read,
+) -> Result<Output, CliError> {
+    let ImportCommand::Github {
+        repo,
+        parks,
+        dry_run,
+        by,
+    } = command;
+    let files: Vec<(String, String)> = match parks {
+        None => Vec::new(),
+        Some(path) if path.as_os_str() == "-" => {
+            let mut text = String::new();
+            stdin.read_to_string(&mut text).map_err(CliError::Body)?;
+            serde_json::from_str(&text)?
+        }
+        Some(dir) => crate::import::read_park_dir(dir)?,
+    };
+    let report = crate::import::github(store, config, github, repo, &files, *dry_run, named(by)?)?;
+    let text = report.text.trim_end().to_string();
+    Output::new(report, text)
 }
 
 /// Run a command that needs only the store: every command but `run` and
@@ -1586,6 +1673,7 @@ pub fn execute_store_guarded(
         }
         Command::Run { .. } => Err(CliError::NeedsService("run")),
         Command::Adopt { .. } => Err(CliError::NeedsService("adopt")),
+        Command::Import { .. } => Err(CliError::NeedsService("import")),
         Command::Pause { .. } => Err(CliError::NeedsService("pause")),
         Command::Resume { .. } => Err(CliError::NeedsService("resume")),
         Command::Caps { .. } => Err(CliError::NeedsService("caps")),
@@ -1894,13 +1982,20 @@ pub fn execute_store_guarded(
         Command::Unpark {
             ticket,
             by,
-            note,
-            note_file,
+            ruling,
+            ruling_file,
+            doc,
         } => {
             let by = named(by)?;
-            let note = match (note, note_file.as_deref()) {
-                (Some(note), _) => note.clone(),
+            if let Some(doc) = doc {
+                doc_path(doc)?;
+            }
+            let ruling = match (ruling, ruling_file.as_deref()) {
+                (Some(ruling), _) => ruling.clone(),
                 (None, Some(path)) => read_text(path, stdin)?,
+                (None, None) if doc.is_some() => {
+                    return Err(CliError::Usage("--doc needs --ruling".to_string()));
+                }
                 (None, None) => {
                     let row = store.unpark(*ticket, by, guard)?;
                     let text = event_line(&row);
@@ -1908,34 +2003,24 @@ pub fn execute_store_guarded(
                 }
             };
             // The limit is on the text as given, whitespace included.
-            if note.chars().count() > NOTE_MAX {
+            if ruling.chars().count() > NOTE_MAX {
                 return Err(CliError::Service(format!(
-                    "the note is over {NOTE_MAX} characters"
+                    "the ruling is over {NOTE_MAX} characters"
                 )));
             }
-            let note = note.trim();
-            if note.is_empty() {
-                return Err(CliError::Service("the note is blank".to_string()));
+            let ruling = ruling.trim();
+            if ruling.is_empty() {
+                return Err(CliError::Service("the ruling is blank".to_string()));
             }
-            // The note is a ruling: after a brake or a CI failure, one fix
-            // round runs with it.
-            let unparked = |decision: &crate::store::Decision| {
-                let payload = json!({ "by": by, "ruling": decision.name() });
-                vec![(crate::dispatcher::UNPARKED.to_string(), payload)]
-            };
-            // Unparking a `round_limit` park acknowledges the round first.
-            let before = |rows: &[EventRow]| {
-                guard()?;
-                crate::store::round_limit_acknowledgement(rows, by)
-                    .map_err(|error| error.to_string())
-            };
-            let decision = store.record_answer(
+            // After a brake or a CI failure, one fix round runs with the
+            // ruling; on a `spec_gap` park it answers the open gaps.
+            let decision = store.unpark_with_ruling(
                 *ticket,
                 crate::store::DecisionKind::Role,
                 by,
-                note,
-                before,
-                unparked,
+                ruling,
+                doc.as_deref(),
+                guard,
             )?;
             let text = format!("{} recorded; {ticket} may run again", decision.name());
             Output::new(decision, text)
@@ -2085,7 +2170,7 @@ pub fn execute_store_guarded(
                     ParkReason::RoundLimit | ParkReason::Surveyor => {
                         left.then_some("an open finding is left")
                     }
-                    ParkReason::FindingStuck => {
+                    ParkReason::FindingStuck | ParkReason::SpecGap => {
                         let mut events: Vec<Event> = rows
                             .iter()
                             .map(|row| {
@@ -2096,8 +2181,12 @@ pub fn execute_store_guarded(
                             })
                             .collect();
                         events.push(settle.clone());
-                        let stuck = conductor::Facts::fold(&events).stuck().is_empty();
-                        (!stuck).then_some("a stuck finding is left")
+                        let facts = conductor::Facts::fold(&events);
+                        if report.reason == ParkReason::SpecGap {
+                            (!facts.spec_gaps().is_empty()).then_some("a spec gap is left")
+                        } else {
+                            (!facts.stuck().is_empty()).then_some("a stuck finding is left")
+                        }
                     }
                     _ => Some("a settle does not release this park"),
                 };
@@ -2163,7 +2252,22 @@ fn owner_said_at(
     Ok(at)
 }
 
-/// The longest note `yard unpark --note` takes, in characters.
+/// A `yard unpark --doc` path: relative, non-empty, and with no `..`. That
+/// it is on the base branch is not checked yet (review-rounds.md RR5).
+fn doc_path(doc: &str) -> Result<(), CliError> {
+    let path = Path::new(doc);
+    let parent = path
+        .components()
+        .any(|part| part == std::path::Component::ParentDir);
+    if doc.trim().is_empty() || path.has_root() || path.is_absolute() || parent {
+        return Err(CliError::Usage(format!(
+            "--doc {doc:?} is not a path inside the repo: give a relative path with no `..`"
+        )));
+    }
+    Ok(())
+}
+
+/// The longest ruling `yard unpark --ruling` takes, in characters.
 pub(crate) const NOTE_MAX: usize = 2_000;
 
 /// What `yard adopt` prints: the rows it appended.
@@ -2192,6 +2296,9 @@ pub fn by_of(command: &mut Command) -> Option<&mut Option<String>> {
         | Command::Pause { by, .. }
         | Command::Unpark { by, .. }
         | Command::Adopt { by, .. }
+        | Command::Import {
+            command: ImportCommand::Github { by, .. },
+        }
         | Command::Answer { by, .. }
         | Command::Settle { by, .. }
         | Command::Decision {
@@ -2835,6 +2942,12 @@ fn run_pass(
     if !hosts.contains_key(host) {
         return Err(CliError::UnknownHost(host.to_string()));
     }
+    let main_checks = env
+        .config
+        .repos
+        .get(&repo)
+        .map(|repo| repo.main_checks.clone())
+        .unwrap_or_default();
     let (deep_paths, ci_start, required_checks, environment_hints, docs, merge) =
         match env.config.repos.get(&repo) {
             Some(repo) => (
@@ -2879,6 +2992,7 @@ fn run_pass(
             deep_paths,
             ci_start,
             required_checks,
+            main_checks,
             waits: env.config.waits,
             environment_hints,
             docs,
@@ -2935,6 +3049,7 @@ fn waiting_on(wait: &Wait) -> String {
         Wait::Rerun => "CI was asked to rerun the failed jobs".to_string(),
         Wait::FailedRunNotDone => "a failed run still has jobs running".to_string(),
         Wait::NoModel(why) => why.clone(),
+        Wait::MainRed(failed) => format!("main is red, and what fails is main's: {failed}"),
     }
 }
 
@@ -3059,6 +3174,9 @@ fn show(store: &Store, id: TicketId) -> Result<Output, CliError> {
     if ticket.diagnose_first {
         text += "\ndiagnose first";
     }
+    if ticket.outside {
+        text += "\noutside: its text came from a login not on the repo's team_logins";
+    }
     let holds = store.holds(id)?;
     for hold in &holds {
         text += &format!("\nheld {}", hold_line(hold));
@@ -3073,7 +3191,15 @@ fn show(store: &Store, id: TicketId) -> Result<Output, CliError> {
     if !ticket.body.is_empty() {
         text += &format!("\n\n{}", ticket.body);
     }
+    let note = store.ticket_note(id)?;
+    if let Some(note) = &note {
+        text += &format!(
+            "\n\nNote, from the plan comment by {} ({}); not a decision:\n{}",
+            note.author, note.url, note.text
+        );
+    }
     let mut value = serde_json::to_value(ticket)?;
+    value["note"] = serde_json::to_value(&note)?;
     value["saved_work"] = match saved {
         Some((reference, commit)) => json!({ "ref": reference, "commit": commit }),
         None => Value::Null,
@@ -3884,6 +4010,177 @@ mod tests {
         assert!(brief.contains(&format!("- D-1-1: {NOTE}")), "{brief}");
     }
 
+    /// A review's `spec_gap` finding parks the ticket at `fix` before any
+    /// fix job, for the filer (surveyor when the filer is no role), with an
+    /// alert to it. A bare unpark, both forms of the ruling at once, or a
+    /// `--doc` outside the repo is refused, writing nothing. A ruling records
+    /// the decision with its document, names the finding on `unparked`, and
+    /// the fix brief's Amendments hold it.
+    #[test]
+    fn a_spec_gap_park_is_released_only_by_a_ruling_that_reaches_the_fix_brief() {
+        let world = World::new("spec-gap");
+        world.new_ticket("Work", &[]);
+        let review = JobOutput::Review {
+            findings: vec![(
+                "which unit is the timeout in\nseconds or ms".to_string(),
+                Cause::SpecGap,
+            )],
+        };
+        world
+            .jobs
+            .script(JobKind::Review, JobState::Succeeded, review);
+        let park = drive(&world);
+        assert_eq!(park.code, EXIT_PARK);
+        assert_eq!(park.value["report"]["reason"], "spec_gap");
+        assert_eq!(park.value["report"]["step"], "fix");
+        assert_eq!(
+            park.value["report"]["seen"],
+            "spec gap for surveyor: [1] which unit is the timeout in"
+        );
+        let fixes = || {
+            let started = world.jobs.started().into_iter();
+            started
+                .filter(|spec| spec.kind == JobKind::Fix)
+                .collect::<Vec<_>>()
+        };
+        assert!(fixes().is_empty());
+        let alerts: Vec<_> = world
+            .store
+            .posts_since(Timestamp(0))
+            .unwrap()
+            .into_iter()
+            .filter(|post| post.kind == PostKind::Alert && post.sender == "yardd")
+            .collect();
+        assert_eq!(alerts.len(), 1, "{alerts:?}");
+        assert_eq!(alerts[0].addressee, "surveyor");
+        assert_eq!(alerts[0].ticket, Some(TicketId(1)));
+        assert!(
+            alerts[0].body.contains("[1] which unit"),
+            "{}",
+            alerts[0].body
+        );
+
+        let before = world.store.events(TicketId(1)).unwrap().len();
+        // Both forms at once is refused as the command is read.
+        let both = [
+            "yard",
+            "--config",
+            "unused.toml",
+            "unpark",
+            "t-1",
+            "--ruling",
+            NOTE,
+        ];
+        let both = both.iter().chain(&["--note", NOTE]);
+        assert!(Cli::try_parse_from(both).is_err());
+        let refused: [&[&str]; 3] = [
+            &["unpark", "t-1", "--by", "surveyor"],
+            &[
+                "unpark",
+                "t-1",
+                "--by",
+                "surveyor",
+                "--ruling",
+                NOTE,
+                "--doc",
+                "/etc/x.md",
+            ],
+            &[
+                "unpark",
+                "t-1",
+                "--by",
+                "surveyor",
+                "--ruling",
+                NOTE,
+                "--doc",
+                "docs/../x.md",
+            ],
+        ];
+        for unpark in refused {
+            assert!(world.yard(unpark).is_err(), "{unpark:?}");
+        }
+        let error = world
+            .yard(&["unpark", "t-1", "--by", "surveyor"])
+            .unwrap_err();
+        assert!(error.to_string().contains("--ruling"), "{error}");
+        assert_eq!(world.store.events(TicketId(1)).unwrap().len(), before);
+        assert!(world.store.decisions(TicketId(1)).unwrap().is_empty());
+
+        let unpark = [
+            "unpark",
+            "t-1",
+            "--by",
+            "surveyor",
+            "--note",
+            NOTE,
+            "--doc",
+            "docs/units.md",
+        ];
+        world.yard(&unpark).unwrap();
+        let record = world.store.events(TicketId(1)).unwrap();
+        let unparked = &record.last().unwrap().payload;
+        assert_eq!(unparked["ruling"], "D-1-1");
+        assert_eq!(unparked["findings"], json!([1]));
+        let decision = &world.store.decisions(TicketId(1)).unwrap()[0];
+        assert_eq!(decision.kind, crate::store::DecisionKind::Role);
+        assert_eq!(decision.text, NOTE);
+        assert_eq!(decision.doc.as_deref(), Some("docs/units.md"));
+
+        let verify = JobOutput::Verify {
+            open: Vec::new(),
+            new: Vec::new(),
+            surveyor: Vec::new(),
+            preexisting: Vec::new(),
+            causes: Vec::new(),
+            elsewhere: Vec::new(),
+        };
+        world
+            .jobs
+            .script(JobKind::Verify, JobState::Succeeded, verify);
+        let done = drive(&world);
+        assert_eq!(done.code, EXIT_DONE, "{}", done.text);
+        let fixes = fixes();
+        assert_eq!(fixes.len(), 1);
+        let brief = &fixes[0].brief;
+        assert!(
+            brief.contains(&format!("- D-1-1: {NOTE} (docs/units.md)")),
+            "{brief}"
+        );
+    }
+
+    /// The filer settling the last unanswered `spec_gap` finding as disputed
+    /// lifts the park: no gap remains, so a bare unpark is not needed.
+    #[test]
+    fn settling_the_last_spec_gap_finding_lifts_the_spec_gap_park() {
+        let world = World::new("settle-spec-gap");
+        world.new_ticket("Work", &[]);
+        let review = JobOutput::Review {
+            findings: vec![("which unit?".to_string(), Cause::SpecGap)],
+        };
+        world
+            .jobs
+            .script(JobKind::Review, JobState::Succeeded, review);
+        let park = drive(&world);
+        assert_eq!(park.value["report"]["reason"], "spec_gap");
+        let settle = [
+            "settle",
+            "t-1",
+            "1",
+            "--by",
+            "surveyor",
+            "--text",
+            "The ticket says seconds.",
+        ];
+        let output = world.yard(&settle).unwrap();
+        assert_eq!(
+            output.text,
+            "D-1-1 recorded; findings settled on t-1; t-1 may run again"
+        );
+        let record = world.store.events(TicketId(1)).unwrap();
+        assert_eq!(record.last().unwrap().name, "unparked");
+        assert_eq!(crate::dispatcher::stopped(&record), None);
+    }
+
     /// t-89's record: a ticket parked `round_limit` at round 6 with a
     /// finding open, then a bare unpark and no `yard ack`. The unpark is the
     /// acknowledgement, so rounds 6 to 9 run and the ticket finishes
@@ -4298,17 +4595,17 @@ mod tests {
         assert!(matches!(
             bare.command,
             Command::Unpark {
-                note_file: None,
+                ruling_file: None,
                 ..
             }
         ));
         assert_eq!(bare.stdin, "");
         let file = path.to_str().unwrap();
         let sent = request(&parse(&["unpark", "t-1", "--note-file", file])).unwrap();
-        let Command::Unpark { note_file, .. } = &sent.command else {
+        let Command::Unpark { ruling_file, .. } = &sent.command else {
             panic!("an unpark");
         };
-        assert_eq!(note_file.as_deref(), Some(Path::new("-")));
+        assert_eq!(ruling_file.as_deref(), Some(Path::new("-")));
         assert_eq!(sent.stdin, NOTE);
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -4783,6 +5080,8 @@ mod tests {
                 "branch": null,
                 "rounds_before": 0,
                 "diagnose_first": false,
+                "imported_label": null,
+                "outside": false,
             })
         );
         let body = world.dir.join("body.md");
