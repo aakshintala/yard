@@ -408,6 +408,10 @@ impl LiveGitHub {
                 run: run_attempt,
                 queued: run.queued(),
                 platform,
+                conclusion: match run.status.as_str() {
+                    "completed" => run.conclusion.clone(),
+                    _ => None,
+                },
             });
         }
         let statuses = statuses.iter().map(|status| Check {
@@ -416,6 +420,7 @@ impl LiveGitHub {
             run: None,
             queued: false,
             platform: None,
+            conclusion: (status.state != "pending").then(|| status.state.clone()),
         });
         Ok(checks.into_iter().chain(statuses).collect())
     }

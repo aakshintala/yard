@@ -33,6 +33,13 @@ pub struct Facts {
     /// The record holds a `diagnose.again`: the diagnosis that follows it
     /// runs on the `diagnose` step's `deep` list, and no role may ask again.
     pub diagnosed_again: bool,
+    /// The last diagnosis confirmed a cause that fails only where the local
+    /// check does not run (`local: false`), and no role has waived its
+    /// proof since: the fix merges only once a CI job proves it.
+    pub proof_needed: bool,
+    /// The CI job that proves the fix: the diagnosis's `ci_job`, or the one
+    /// a role named with `yard unpark --ci-job` since.
+    pub ci_job: Option<String>,
     /// The newest commit on the branch: the build's, then each fix's or
     /// main merge's.
     pub head: Option<CommitSha>,
@@ -246,6 +253,17 @@ impl Facts {
         }
     }
 
+    /// The fix needs a CI job's proof and none is named: the ticket parks
+    /// with `no_ci_job` at `diagnose` (review-rounds.md, section 2c).
+    pub fn no_ci_job(&self) -> bool {
+        self.proof_needed && self.ci_job.is_none()
+    }
+
+    /// The CI job whose `success` on the head proves the fix, when one must.
+    pub fn proof_job(&self) -> Option<&str> {
+        self.ci_job.as_deref().filter(|_| self.proof_needed)
+    }
+
     /// The open findings whose cause is `spec_gap` that no ruling has
     /// answered: the fix waits on a ruling (review-rounds.md, section 1d).
     pub fn spec_gaps(&self) -> Vec<FindingId> {
@@ -352,6 +370,14 @@ impl Facts {
                     facts.diagnosis = Some(report.clone());
                     facts.verdict = verdict.clone();
                     facts.cause_ruled = false;
+                    (facts.proof_needed, facts.ci_job) = match verdict {
+                        Some(Diagnosis::Confirmed {
+                            local: false,
+                            ci_job,
+                            ..
+                        }) => (true, ci_job.clone()),
+                        _ => (false, None),
+                    };
                 }
                 // The diagnosis runs again: the one before it stands no more.
                 Event::DiagnoseAgain { .. } => {
@@ -359,6 +385,8 @@ impl Facts {
                     facts.verdict = None;
                     facts.cause_ruled = false;
                     facts.diagnosed_again = true;
+                    facts.proof_needed = false;
+                    facts.ci_job = None;
                 }
                 Event::Built { commit, .. } => {
                     facts.rerun_unchanged = false;
@@ -716,9 +744,19 @@ impl Facts {
                     ruling,
                     findings,
                     causes,
+                    ci_job,
+                    waive_proof,
                     ..
                 } => {
                     facts.lost.clear();
+                    // A role named the CI job that proves the fix, or
+                    // waived the proof (review-rounds.md, section 2c).
+                    if let Some(job) = ci_job {
+                        facts.ci_job = Some(job.clone());
+                    }
+                    if *waive_proof {
+                        facts.proof_needed = false;
+                    }
                     // The repair of the host is done: the verify runs again
                     // on the same fix, in place of the one that ran on the
                     // broken host, so that one is not counted toward
@@ -958,6 +996,15 @@ pub fn place(shape: Shape, facts: &Facts, pr: Option<&PrRead>) -> Derived {
                 ParkReason::CauseNotFound,
                 format!("no cause found; ruled out: {}", ruled_out.join(" | ")),
             ),
+            // A bug that shows only where the local check does not run
+            // builds once a CI job can prove its fix there, or a role
+            // waives the proof.
+            Step::Diagnose if facts.no_ci_job() => park(
+                Step::Diagnose,
+                ParkReason::NoCiJob,
+                "reproduces only where the local check does not run; no CI job runs there"
+                    .to_string(),
+            ),
             // A finding the host or a tool caused is no fix either: it waits
             // on the tooling role's repair, then on the verify run again. It
             // parks first: that verify decides whether a spec gap still
@@ -1031,7 +1078,9 @@ pub(super) fn next_step(shape: Shape, facts: &Facts) -> Step {
     } else if !facts.questions_asked || (!facts.questions.is_empty() && !facts.questions_answered) {
         Step::Questions
     } else if facts.head.is_none() {
-        if shape.diagnoses() && (facts.diagnosis.is_none() || facts.cause_not_found().is_some()) {
+        if shape.diagnoses()
+            && (facts.diagnosis.is_none() || facts.cause_not_found().is_some() || facts.no_ci_job())
+        {
             Step::Diagnose
         } else {
             Step::Build
@@ -1088,9 +1137,41 @@ pub const MERGE_REFUSALS: u32 = 5;
 fn judge_ci(facts: &Facts, pr: Option<&PrRead>) -> Position {
     match trusted(Step::WaitCi, pr) {
         Ok(snapshot) if snapshot.conflicting => Position::Run(Step::MergeMain),
-        Ok(snapshot) => judge_checks(Step::WaitCi, facts, snapshot),
+        Ok(snapshot) => match judge_checks(Step::WaitCi, facts, snapshot) {
+            Position::Run(Step::WaitCi) => proven(facts, snapshot),
+            position => position,
+        },
         Err(wait) => wait,
     }
+}
+
+/// A green read at the CI wait, when the fix needs a CI job's proof: the
+/// named check must have ended `success` on the head. `skipped` and
+/// `neutral` count as not failed, but prove nothing; nor does a check the
+/// read lacks, as for a job that runs only after merge. Either parks with
+/// `no_ci_job` (review-rounds.md, section 2c).
+fn proven(facts: &Facts, snapshot: &PrSnapshot) -> Position {
+    let Some(job) = facts.proof_job() else {
+        return Position::Run(Step::WaitCi);
+    };
+    let conclusion = snapshot
+        .checks
+        .iter()
+        .find(|check| check.name == job)
+        .map(|check| check.conclusion.as_deref().unwrap_or("pending"));
+    if conclusion == Some("success") {
+        return Position::Run(Step::WaitCi);
+    }
+    let head = facts.pushed.as_ref().unwrap_or(&snapshot.head);
+    let sha: String = head.0.chars().take(7).collect();
+    park(
+        Step::WaitCi,
+        ParkReason::NoCiJob,
+        format!(
+            "the fix's proof, CI job {job}, did not succeed on {sha} ({})",
+            conclusion.unwrap_or("absent")
+        ),
+    )
 }
 
 /// The read shows a failed check.
@@ -1394,6 +1475,7 @@ mod tests {
             }),
             queued: false,
             platform: None,
+            conclusion: state.conclusion(),
         });
         PrRead::Ready(PrSnapshot {
             head: sha(head),
@@ -1577,6 +1659,8 @@ mod tests {
             findings: Vec::new(),
             not_a_gap: false,
             causes: crate::store::Causes::new(),
+            ci_job: None,
+            waive_proof: false,
         });
         assert_eq!(bug(&ruled), Position::Run(Step::Build));
 
@@ -1590,11 +1674,194 @@ mod tests {
             findings: Vec::new(),
             not_a_gap: false,
             causes: crate::store::Causes::new(),
+            ci_job: None,
+            waive_proof: false,
         });
         assert_eq!(bug(&events), Position::Run(Step::Diagnose));
         assert!(Facts::fold(&events).diagnosed_again);
         events.push(diagnosed(2, not_found("the parser")));
         assert_eq!(bug(&events), stop);
+    }
+
+    /// A confirmed cause that fails only where the local check does not
+    /// run, with the CI job that runs there, or `null`.
+    fn platform_only(ci_job: Option<&str>) -> Event {
+        diagnosed(
+            1,
+            Diagnosis::Confirmed {
+                file: "src/a.rs".to_string(),
+                line: 4,
+                test: Some("a::on_macos".to_string()),
+                command: None,
+                local: false,
+                ci_job: ci_job.map(str::to_string),
+            },
+        )
+    }
+
+    /// A role's unpark naming a CI job, or waiving the proof.
+    fn unparked_proof(ci_job: Option<&str>, waive_proof: bool) -> Event {
+        Event::Unparked {
+            by: "surveyor".to_string(),
+            ruling: Some("D-1-1".to_string()),
+            findings: Vec::new(),
+            not_a_gap: false,
+            causes: crate::store::Causes::new(),
+            ci_job: ci_job.map(str::to_string),
+            waive_proof,
+        }
+    }
+
+    /// A green read of `c1` with check `ci` and each named check, ended
+    /// with its conclusion.
+    fn read_with(named: &[(&str, &str)]) -> PrRead {
+        let mut read = pr_read("c1", PrState::Open, &[CheckState::Passed]);
+        let PrRead::Ready(snapshot) = &mut read else {
+            unreachable!()
+        };
+        for (name, conclusion) in named {
+            snapshot.checks.push(Check {
+                name: name.to_string(),
+                state: CheckState::Passed,
+                run: None,
+                queued: false,
+                platform: None,
+                conclusion: Some(conclusion.to_string()),
+            });
+        }
+        read
+    }
+
+    /// review-rounds.md section 2c: `local: false` with `ci_job` null parks
+    /// with `no_ci_job` at `diagnose`; naming a job or waiving the proof
+    /// sends the ticket to build. A local reproduction needs no CI job.
+    #[test]
+    fn a_platform_only_cause_with_no_ci_job_parks_at_diagnose() {
+        let bug = |events: &[Event]| position(TicketKind::Bug.into(), events, None).position;
+        let mut events = vec![claimed(), asked(&[]), platform_only(None)];
+        assert_eq!(
+            bug(&events),
+            park(
+                Step::Diagnose,
+                ParkReason::NoCiJob,
+                "reproduces only where the local check does not run; no CI job runs there"
+                    .to_string(),
+            )
+        );
+        events.push(parked(Step::Diagnose, ParkReason::NoCiJob));
+        for unpark in [
+            unparked_proof(Some("check-macos"), false),
+            unparked_proof(None, true),
+        ] {
+            let mut released = events.clone();
+            released.push(unpark);
+            assert_eq!(bug(&released), Position::Run(Step::Build));
+        }
+        let named = Facts::fold(&[
+            platform_only(None),
+            unparked_proof(Some("check-macos"), false),
+        ]);
+        assert_eq!(named.proof_job(), Some("check-macos"));
+        // A plain ruling changes nothing about the proof.
+        events.push(unparked_proof(None, false));
+        assert!(matches!(
+            bug(&events),
+            Position::Park(ParkReport {
+                reason: ParkReason::NoCiJob,
+                ..
+            })
+        ));
+    }
+
+    /// review-rounds.md section 2c: at the CI wait, a green read proves the
+    /// fix only when the named check ended `success` on the head; absent,
+    /// `skipped` or `neutral` parks with `no_ci_job`. A waived proof, or a
+    /// job a role named since, decides it instead.
+    #[test]
+    fn a_platform_only_fix_waits_on_its_ci_job_succeeding() {
+        let mut events = vec![
+            claimed(),
+            asked(&[]),
+            platform_only(Some("check-macos")),
+            Event::Built {
+                job: JobId(1),
+                commit: sha("c1abcdef99"),
+            },
+            Event::Checked {
+                job: JobId(2),
+                commit: sha("c1abcdef99"),
+            },
+            Event::Pushed {
+                commit: sha("c1abcdef99"),
+            },
+            Event::PrOpened { pr: PrNumber(5) },
+        ];
+        let bug = |events: &[Event], read: &PrRead| {
+            position(TicketKind::Bug.into(), events, Some(read)).position
+        };
+        let stop = |conclusion: &str| {
+            park(
+                Step::WaitCi,
+                ParkReason::NoCiJob,
+                format!(
+                    "the fix's proof, CI job check-macos, did not succeed on c1abcde ({conclusion})"
+                ),
+            )
+        };
+        assert_eq!(bug(&events, &read_with(&[])), stop("absent"));
+        for conclusion in ["skipped", "neutral"] {
+            let read = read_with(&[("check-macos", conclusion)]);
+            assert_eq!(bug(&events, &read), stop(conclusion));
+        }
+        let proven = read_with(&[("check-macos", "success")]);
+        assert_eq!(bug(&events, &proven), Position::Run(Step::WaitCi));
+        // A failed check is a CI failure as before, not a missing proof.
+        let mut failed = read_with(&[]);
+        if let PrRead::Ready(snapshot) = &mut failed {
+            snapshot.checks.push(Check {
+                name: "check-macos".to_string(),
+                state: CheckState::Failed,
+                run: None,
+                queued: false,
+                platform: None,
+                conclusion: Some("failure".to_string()),
+            });
+        }
+        assert_eq!(bug(&events, &failed), Position::Run(Step::RerunCi));
+
+        events.push(parked(Step::WaitCi, ParkReason::NoCiJob));
+        // Waived: the green read without the job is enough.
+        let mut waived = events.clone();
+        waived.push(unparked_proof(None, true));
+        assert_eq!(bug(&waived, &read_with(&[])), Position::Run(Step::WaitCi));
+        // Named anew: that job is the proof from then on.
+        events.push(unparked_proof(Some("check-arm"), false));
+        let read = read_with(&[("check-macos", "success")]);
+        assert_eq!(
+            bug(&events, &read),
+            park(
+                Step::WaitCi,
+                ParkReason::NoCiJob,
+                "the fix's proof, CI job check-arm, did not succeed on c1abcde (absent)"
+                    .to_string(),
+            )
+        );
+        let read = read_with(&[("check-arm", "success")]);
+        assert_eq!(bug(&events, &read), Position::Run(Step::WaitCi));
+        // A local reproduction needs no CI job's proof.
+        events[2] = diagnosed(
+            1,
+            Diagnosis::Confirmed {
+                file: "src/a.rs".to_string(),
+                line: 4,
+                test: Some("a::fails".to_string()),
+                command: None,
+                local: true,
+                ci_job: None,
+            },
+        );
+        events.truncate(7);
+        assert_eq!(bug(&events, &read_with(&[])), Position::Run(Step::WaitCi));
     }
 
     #[test]
@@ -1798,6 +2065,8 @@ mod tests {
             findings: findings.iter().copied().map(FindingId).collect(),
             not_a_gap: false,
             causes: Default::default(),
+            ci_job: None,
+            waive_proof: false,
         }
     }
 
@@ -1976,6 +2245,8 @@ mod tests {
             findings: Vec::new(),
             not_a_gap: false,
             causes: Default::default(),
+            ci_job: None,
+            waive_proof: false,
         });
         assert_eq!(at(&events, None), Position::Run(Step::Fix));
         events.extend(round_open(3, &[1], &[]));
@@ -2046,6 +2317,8 @@ mod tests {
             findings: Vec::new(),
             not_a_gap: false,
             causes: Default::default(),
+            ci_job: None,
+            waive_proof: false,
         }
     }
 
@@ -2436,6 +2709,8 @@ mod tests {
             findings: Vec::new(),
             not_a_gap: false,
             causes: Default::default(),
+            ci_job: None,
+            waive_proof: false,
         });
         assert_eq!(at(&events, Some(&green)), Position::Run(Step::Merge));
     }
@@ -2672,6 +2947,8 @@ mod tests {
             findings: Vec::new(),
             not_a_gap: false,
             causes: Default::default(),
+            ci_job: None,
+            waive_proof: false,
         });
         assert_eq!(
             at(&events, Some(&conflicting())),
@@ -3018,6 +3295,8 @@ mod tests {
             findings: Vec::new(),
             not_a_gap: false,
             causes: Default::default(),
+            ci_job: None,
+            waive_proof: false,
         });
         assert_eq!(at(&events, None), Position::Run(Step::OpenPr));
     }
@@ -3047,6 +3326,8 @@ mod tests {
             findings: Vec::new(),
             not_a_gap: false,
             causes: Default::default(),
+            ci_job: None,
+            waive_proof: false,
         });
         assert_eq!(at(&events, None), Position::Run(Step::Push));
         // A fourth push after the unpark starts a new run of one.

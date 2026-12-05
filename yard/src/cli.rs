@@ -147,6 +147,18 @@ pub enum Command {
         /// Needs `--doc`, a file on the repo's base branch.
         #[arg(long, requires = "doc")]
         not_a_gap: bool,
+        /// On a `no_ci_job` park: the CI job whose `success` on the head
+        /// proves the fix, by the name GitHub shows for its check run. It
+        /// must run on the pull request. Letters, digits, `.`, `_`, ` ` and
+        /// `-`, at most 100 bytes. Needs a ruling.
+        #[arg(long, value_parser = parse_ci_job, conflicts_with = "waive_proof")]
+        #[serde(default)]
+        ci_job: Option<String>,
+        /// On a `no_ci_job` park: the fix may merge with no CI job proving
+        /// it; the ruling says why. Needs a ruling.
+        #[arg(long)]
+        #[serde(default)]
+        waive_proof: bool,
         /// Override a `denied` park: a guard refused the command and a
         /// ratified team decision, `--decision`, rules the refusal false.
         /// The next job runs the recorded command once, word for word.
@@ -154,7 +166,7 @@ pub enum Command {
             long = "override",
             id = "override",
             requires = "decision",
-            conflicts_with_all = ["ruling", "ruling_file", "doc", "body"]
+            conflicts_with_all = ["ruling", "ruling_file", "doc", "body", "ci_job", "waive_proof"]
         )]
         #[serde(default)]
         overrides: bool,
@@ -1144,6 +1156,24 @@ pub enum DiagnoseCommand {
 }
 
 /// A note's text: refused when blank.
+/// The longest CI job name `yard unpark --ci-job` takes, in bytes.
+const CI_JOB_MAX: usize = 100;
+
+/// A `yard unpark --ci-job` name: letters, digits, `.`, `_`, ` ` and `-`,
+/// at most [`CI_JOB_MAX`] bytes (review-rounds.md, section 2c).
+fn parse_ci_job(name: &str) -> Result<String, String> {
+    let allowed = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | ' ' | '-');
+    if name.is_empty() || !name.chars().all(allowed) {
+        return Err(format!(
+            "the CI job name {name:?} may hold only letters, digits, `.`, `_`, ` ` and `-`"
+        ));
+    }
+    if name.len() > CI_JOB_MAX {
+        return Err(format!("the CI job name is over {CI_JOB_MAX} bytes"));
+    }
+    Ok(name.to_string())
+}
+
 fn parse_text(text: &str) -> Result<String, String> {
     match text.trim().is_empty() {
         true => Err("the text is blank".to_string()),
@@ -2303,6 +2333,8 @@ pub fn execute_store_on(
             doc,
             body,
             not_a_gap,
+            ci_job,
+            waive_proof,
             ..
         } => {
             let by = named(by)?;
@@ -2368,6 +2400,11 @@ pub fn execute_store_on(
                 doc.as_deref(),
                 body.as_deref(),
                 *not_a_gap,
+                match (ci_job, waive_proof) {
+                    (Some(job), _) => Some(crate::store::Proof::CiJob(job)),
+                    (None, true) => Some(crate::store::Proof::Waived),
+                    (None, false) => None,
+                },
                 guard,
             )?;
             let text = format!("{} recorded; {ticket} may run again", decision.name());
@@ -3209,7 +3246,9 @@ fn escape(body: &str) -> String {
 /// request skips clap, so the server and the store run this too, before any
 /// dispatch: `--override` takes no ruling, doc, body or `--not-a-gap`, and
 /// a body changes the ticket only with a ruling to record why
-/// (review-rounds.md, section 1g).
+/// (review-rounds.md, section 1g). `--ci-job` and `--waive-proof` each need
+/// a ruling, never come together, and a CI job's name is checked
+/// (section 2c).
 pub fn check_unpark_flags(command: &Command) -> Result<(), CliError> {
     let Command::Unpark {
         overrides,
@@ -3218,19 +3257,37 @@ pub fn check_unpark_flags(command: &Command) -> Result<(), CliError> {
         doc,
         body,
         not_a_gap,
+        ci_job,
+        waive_proof,
         ..
     } = command
     else {
         return Ok(());
     };
     let ruled = ruling.is_some() || ruling_file.is_some();
-    if *overrides && (ruled || doc.is_some() || body.is_some() || *not_a_gap) {
+    let proof = ci_job.is_some() || *waive_proof;
+    if *overrides && (ruled || doc.is_some() || body.is_some() || *not_a_gap || proof) {
         return Err(CliError::Usage(
-            "--override takes no --ruling, --ruling-file, --doc, --body or --not-a-gap".to_string(),
+            "--override takes no --ruling, --ruling-file, --doc, --body, --not-a-gap, --ci-job \
+             or --waive-proof"
+                .to_string(),
         ));
     }
     if body.is_some() && !ruled {
         return Err(CliError::Usage("--body needs --ruling".to_string()));
+    }
+    if ci_job.is_some() && *waive_proof {
+        return Err(CliError::Usage(
+            "give one of --ci-job and --waive-proof, not both".to_string(),
+        ));
+    }
+    if proof && !ruled {
+        return Err(CliError::Usage(
+            "--ci-job and --waive-proof need --ruling".to_string(),
+        ));
+    }
+    if let Some(name) = ci_job {
+        parse_ci_job(name).map_err(CliError::Usage)?;
     }
     Ok(())
 }
@@ -4586,6 +4643,201 @@ mod tests {
                 .contains("The reproduction above must pass when you are done; keep it as a test."),
             "{brief}"
         );
+    }
+
+    /// A world whose bug ticket t-1 parked `no_ci_job` at `diagnose`: its
+    /// diagnosis confirmed a cause that fails only where the local check
+    /// does not run, and named no CI job that runs there.
+    fn parked_on_no_ci_job(name: &str) -> World {
+        let world = World::new(name);
+        world.new_ticket("Drops an item on macOS", &["--kind", "bug"]);
+        let confirmed = crate::ports::job_runner::Diagnosis::Confirmed {
+            file: "src/widget.rs".to_string(),
+            line: 42,
+            test: Some("widget::drops_on_macos".to_string()),
+            command: None,
+            local: false,
+            ci_job: None,
+        };
+        world.jobs.script(
+            JobKind::Diagnose,
+            JobState::Succeeded,
+            JobOutput::Diagnosis(confirmed),
+        );
+        let park = drive(&world);
+        assert_eq!(park.code, EXIT_PARK, "{}", park.text);
+        assert_eq!(park.value["report"]["reason"], "no_ci_job");
+        assert_eq!(park.value["report"]["step"], "diagnose");
+        world
+    }
+
+    /// review-rounds.md section 2c: a `no_ci_job` park is surveyor's; a
+    /// ruling alone, `--ci-job` without a ruling, or both moves at once is
+    /// refused, writing nothing. `--ci-job` with a ruling records the job
+    /// on `unparked`, and the build runs.
+    #[test]
+    fn a_no_ci_job_park_takes_exactly_one_of_a_ci_job_and_a_waiver() {
+        let world = parked_on_no_ci_job("no-ci-job");
+        let record = world.store.events(TicketId(1)).unwrap();
+        assert_eq!(record.last().unwrap().payload["for"], "surveyor");
+        // A ruling alone and a CI job with no ruling reach the command and
+        // are refused there; both moves at once clap refuses.
+        let refused: [&[&str]; 3] = [
+            &["--ruling", "fine"],
+            &["--ci-job", "check-macos"],
+            &[
+                "--ruling",
+                "fine",
+                "--waive-proof",
+                "--ci-job",
+                "check-macos",
+            ],
+        ];
+        for flags in refused {
+            let base = [
+                "yard",
+                "--config",
+                "unused.toml",
+                "unpark",
+                "t-1",
+                "--by",
+                "surveyor",
+            ];
+            let parsed = Cli::try_parse_from(base.iter().chain(flags));
+            if let Ok(cli) = parsed {
+                let env = Env {
+                    store: &world.store,
+                    config: &world.config,
+                    github: &world.github,
+                    jobs: &world.jobs,
+                    git: &world.git,
+                };
+                let error = execute(&cli.command, &env, &mut "".as_bytes()).unwrap_err();
+                assert!(error.to_string().contains("--ci-job"), "{error}");
+            }
+            assert_eq!(
+                world.store.events(TicketId(1)).unwrap(),
+                record,
+                "{flags:?}"
+            );
+            assert!(world.store.decisions(TicketId(1)).unwrap().is_empty());
+        }
+        world
+            .yard(&[
+                "unpark",
+                "t-1",
+                "--by",
+                "surveyor",
+                "--ruling",
+                "add it",
+                "--ci-job",
+                "check-macos",
+            ])
+            .unwrap();
+        let record = world.store.events(TicketId(1)).unwrap();
+        let unparked = record.last().unwrap();
+        assert_eq!(unparked.name, "unparked");
+        assert_eq!(unparked.payload["ci_job"], "check-macos");
+        assert!(unparked.payload.get("waive_proof").is_none());
+        drive(&world);
+        let builds = world
+            .jobs
+            .started()
+            .into_iter()
+            .filter(|spec| spec.kind == JobKind::Build)
+            .count();
+        assert_eq!(builds, 1);
+    }
+
+    /// `--waive-proof` with a ruling releases a `no_ci_job` park, and
+    /// `unparked` says so; on any other park both moves are refused.
+    #[test]
+    fn a_waiver_answers_only_a_no_ci_job_park() {
+        let world = parked_on_no_ci_job("waive-proof");
+        world
+            .yard(&[
+                "unpark",
+                "t-1",
+                "--by",
+                "surveyor",
+                "--ruling",
+                "linux-only users",
+                "--waive-proof",
+            ])
+            .unwrap();
+        let record = world.store.events(TicketId(1)).unwrap();
+        assert_eq!(record.last().unwrap().payload["waive_proof"], true);
+        assert!(record.last().unwrap().payload.get("ci_job").is_none());
+
+        let world = World::new("proof-on-another-park");
+        world.new_ticket("Drops an item", &["--kind", "bug"]);
+        world.jobs.script(
+            JobKind::Diagnose,
+            JobState::Succeeded,
+            not_found("the parser"),
+        );
+        drive(&world);
+        let record = world.store.events(TicketId(1)).unwrap();
+        for flag in [&["--waive-proof"][..], &["--ci-job", "check-macos"]] {
+            let args: Vec<&str> = ["unpark", "t-1", "--by", "surveyor", "--ruling", "x"]
+                .iter()
+                .chain(flag)
+                .copied()
+                .collect();
+            let error = world.yard(&args).unwrap_err();
+            assert!(error.to_string().contains("no_ci_job"), "{error}");
+            assert_eq!(world.store.events(TicketId(1)).unwrap(), record);
+        }
+    }
+
+    /// A CI job's name is letters, digits, `.`, `_`, ` ` and `-`, at most
+    /// 100 bytes: clap refuses another, and so does the check a socket
+    /// request runs, which skips clap.
+    #[test]
+    fn a_ci_job_name_with_a_semicolon_is_refused() {
+        let args = |name: &str| {
+            [
+                "yard",
+                "--config",
+                "unused.toml",
+                "unpark",
+                "t-1",
+                "--ruling",
+                "x",
+                "--ci-job",
+            ]
+            .into_iter()
+            .chain([name])
+            .map(str::to_string)
+            .collect::<Vec<_>>()
+        };
+        assert!(Cli::try_parse_from(args("check;rm -rf")).is_err());
+        assert!(Cli::try_parse_from(args(&"a".repeat(101))).is_err());
+        let cli = Cli::try_parse_from(args("check-macos 14.x_arm")).unwrap();
+        check_unpark_flags(&cli.command).unwrap();
+        let Command::Unpark {
+            ticket, by, ruling, ..
+        } = cli.command
+        else {
+            panic!("an unpark");
+        };
+        let sent = Command::Unpark {
+            ticket,
+            by,
+            ruling,
+            ruling_file: None,
+            doc: None,
+            body: None,
+            not_a_gap: false,
+            ci_job: Some("check;rm".to_string()),
+            waive_proof: false,
+            overrides: false,
+            decision: None,
+            ran: false,
+            ran_as: None,
+        };
+        let error = check_unpark_flags(&sent).unwrap_err();
+        assert!(error.to_string().contains("CI job name"), "{error}");
     }
 
     /// review-rounds.md section 2b: a cause not found parks at `diagnose`

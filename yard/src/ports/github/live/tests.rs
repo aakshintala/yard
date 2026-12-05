@@ -191,6 +191,7 @@ fn check(name: &str, state: CheckState) -> Check {
         run: None,
         queued: false,
         platform: None,
+        conclusion: state.conclusion(),
     }
 }
 
@@ -546,7 +547,11 @@ fn fetch_pr_reads_the_head_the_state_and_both_kinds_of_check() {
             checks: vec![
                 check("build", CheckState::Passed),
                 check("test", CheckState::Pending),
-                check("docs", CheckState::Passed),
+                // A skipped check run passes, and keeps its conclusion.
+                Check {
+                    conclusion: Some("skipped".to_string()),
+                    ..check("docs", CheckState::Passed)
+                },
                 check("lint", CheckState::Failed),
                 check("deploy", CheckState::Pending),
             ],
@@ -557,7 +562,13 @@ fn fetch_pr_reads_the_head_the_state_and_both_kinds_of_check() {
     );
     let merged = h.github.fetch_pr(REPO, PrNumber(7)).unwrap();
     assert_eq!(merged.state, PrState::Merged);
-    assert_eq!(merged.checks, [check("build", CheckState::Failed)]);
+    assert_eq!(
+        merged.checks,
+        [Check {
+            conclusion: Some("timed_out".to_string()),
+            ..check("build", CheckState::Failed)
+        }]
+    );
     assert_eq!(merged.merge_commit, Some(CommitSha("m1".to_string())));
     let closed = h.github.fetch_pr(REPO, PrNumber(7)).unwrap();
     assert_eq!(closed.state, PrState::Closed);

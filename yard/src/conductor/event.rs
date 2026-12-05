@@ -423,6 +423,14 @@ pub enum Event {
         not_a_gap: bool,
         #[serde(default, skip_serializing_if = "Causes::is_empty")]
         causes: Causes,
+        /// `yard unpark --ci-job` on a `no_ci_job` park: the CI job that
+        /// proves the fix from then on (review-rounds.md, section 2c).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ci_job: Option<String>,
+        /// `yard unpark --waive-proof` on a `no_ci_job` park: the fix may
+        /// merge with no CI job proving it.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        waive_proof: bool,
     },
     /// A name this build does not know, with its stored payload.
     #[serde(skip)]
@@ -559,6 +567,8 @@ mod tests {
                 findings: Vec::new(),
                 not_a_gap: false,
                 causes: Causes::new(),
+                ci_job: None,
+                waive_proof: false,
             }
         );
         let bare = Event::from_row(&row("unparked", json!({}))).unwrap();
@@ -570,6 +580,8 @@ mod tests {
                 findings: Vec::new(),
                 not_a_gap: false,
                 causes: Causes::new(),
+                ci_job: None,
+                waive_proof: false,
             }
         );
     }

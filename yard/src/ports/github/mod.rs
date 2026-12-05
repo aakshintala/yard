@@ -38,6 +38,19 @@ pub enum CheckState {
     Failed,
 }
 
+impl CheckState {
+    /// The conclusion a check in this state ends with when nothing more is
+    /// known: `success` for a pass, `failure` for a failure, none while
+    /// pending. For fakes and statuses built from a state alone.
+    pub fn conclusion(self) -> Option<String> {
+        match self {
+            CheckState::Pending => None,
+            CheckState::Passed => Some("success".to_string()),
+            CheckState::Failed => Some("failure".to_string()),
+        }
+    }
+}
+
 /// A GitHub Actions workflow run and one attempt of it. A rerun of a run's
 /// failed jobs makes its next attempt.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -62,6 +75,11 @@ pub struct Check {
     /// known (`ubuntu-latest`, `self-hosted/macOS`), joined by `/`: the
     /// platform an alert names beside the run. Filled with `run`.
     pub platform: Option<String>,
+    /// How a completed check ended, as GitHub gives it: a check run's
+    /// `conclusion` (`success`, `neutral`, `skipped`, `failure`...), or a
+    /// status's state. `None` while it is pending. Only `success` proves a
+    /// fix (`docs/design/review-rounds.md`, section 2c).
+    pub conclusion: Option<String>,
 }
 
 impl Check {
@@ -115,6 +133,7 @@ impl PrSnapshot {
                     run: None,
                     queued: true,
                     platform: None,
+                    conclusion: CheckState::Pending.conclusion(),
                 });
             }
         }
@@ -581,6 +600,7 @@ mod tests {
             run: None,
             queued: false,
             platform: None,
+            conclusion: state.conclusion(),
         }
     }
 
