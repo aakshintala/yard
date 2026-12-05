@@ -3950,7 +3950,8 @@ fn a_passing_check_with_a_lease_is_not_held_like_a_model_job() {
     fs::write(job.join("kind"), "check").unwrap();
     fs::write(job.join("findings"), "[]").unwrap();
     let lease = dir.join("lease");
-    fs::write(&lease, (now_ms() + 600_000).to_string()).unwrap();
+    // A lease that never ends: this test does not exercise expiry.
+    fs::write(&lease, u128::MAX.to_string()).unwrap();
     let ran = dir.join("watch-ran");
     fs::write(cwd.join("watch"), format!("touch {ran:?}\n")).unwrap();
     let status = std::process::Command::new(yard_binary())
