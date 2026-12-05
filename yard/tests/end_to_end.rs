@@ -6263,12 +6263,15 @@ impl FullHost {
     }
 }
 
-/// yardd starts again: the unfinished jobs the runner has no job for are
-/// ended as not started, as at a real start, and the slots begin empty.
+/// yardd starts again, through the step its `main` runs: the unfinished jobs
+/// the runner has no job for are ended as not started, and the slots begin
+/// empty. The config names the one local host the passes run on.
 fn restart_yardd(world: &World) -> FullHost {
+    let text = include_str!("../yard.example.toml").replace("lane-host", "test-host");
+    let config = yard::config::Config::parse(&text, &world.passes).unwrap();
+    assert!(!config.remote("test-host"));
     let shared = yard::service::Shared::new(1);
-    yard::service::reserve_unfinished(&world.store, "test-host", &shared, &world.jobs, None)
-        .unwrap();
+    yard::service::reserve_at_start(&config, &world.store, &shared, &|| Ok(&world.jobs)).unwrap();
     FullHost {
         shared,
         starts: Default::default(),

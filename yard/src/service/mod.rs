@@ -516,6 +516,31 @@ pub fn reserve_unfinished(
     Ok(())
 }
 
+/// What yardd does for each host before it serves: a host whose jobs run in a
+/// worker is awaited until its worker registers; any other host has its
+/// unfinished jobs reserved or ended by [`reserve_unfinished`]. `local_jobs`
+/// gives the runner for the local hosts, and is called only for one.
+pub fn reserve_at_start<J>(
+    config: &Config,
+    store: &Store,
+    shared: &Shared,
+    local_jobs: &dyn Fn() -> Result<J, ServiceError>,
+) -> Result<(), ServiceError>
+where
+    J: std::ops::Deref,
+    J::Target: JobRunner + Sized,
+{
+    for host in config.hosts.keys() {
+        match config.remote(host) {
+            true => {
+                shared.lock().awaiting.insert(host.clone());
+            }
+            false => reserve_unfinished(store, host, shared, &*local_jobs()?, None)?,
+        }
+    }
+    Ok(())
+}
+
 /// What a job's record gave once yardd stopped it: nothing known when the
 /// runner has no job under its key. An error reading the record (a worker
 /// that dropped, say) is returned, not taken for "nothing known": the caller
@@ -1051,17 +1076,10 @@ pub fn main() -> Result<(), ServiceError> {
     let store = Store::open_configured(&config, clock.clone())?;
     // A host whose jobs run in a worker is reserved once its worker first
     // registers; until then nothing launches there. Startup never waits on it.
-    for host in config.hosts.keys() {
-        match config.remote(host) {
-            true => {
-                shared.lock().awaiting.insert(host.clone());
-            }
-            false => {
-                let live = live_ports(&config, &yard, None, &TokenCache::default())?;
-                reserve_unfinished(&store, host, &shared, &live.jobs, None)?;
-            }
-        }
-    }
+    reserve_at_start(&config, &store, &shared, &|| {
+        let live = live_ports(&config, &yard, None, &TokenCache::default())?;
+        Ok(Box::new(live.jobs))
+    })?;
     drop(store);
     let workers = shared.workers.clone();
     let lanes: Arc<dyn Lanes> = Arc::new(LiveLanes {
