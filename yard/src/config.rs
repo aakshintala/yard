@@ -341,6 +341,11 @@ pub const CHARTER_WRAP_BYTES: usize = "## Charter\n\n".len() + "\n\n".len();
 /// and its "left out" lines fit in it, so rendering can hold any budget
 /// config load accepts.
 pub const MIN_PART_BYTES: usize = 512;
+
+/// The least `subject_max_bytes` of the triage role: its subject holds
+/// `briefs/triage.md` whole, the owner's note and every role's charter line
+/// (console-api.md ticket 16).
+pub const MIN_TRIAGE_SUBJECT_BYTES: usize = 8192;
 /// The longest a role name or a repo's `owner/name` may be. A left-out line
 /// names its role, or its repo, and must fit `MIN_PART_BYTES` with its
 /// heading and the other lines of its part, so a longer name is refused at
@@ -1930,6 +1935,15 @@ impl Config {
                 config.triage()
             )));
         }
+        let bytes = config.role(config.triage()).subject_max_bytes;
+        if bytes < MIN_TRIAGE_SUBJECT_BYTES {
+            return Err(serde::de::Error::custom(format!(
+                "[roles.{}] subject_max_bytes is {bytes}, less than the \
+                 {MIN_TRIAGE_SUBJECT_BYTES} bytes the triage role's subject needs for its \
+                 instructions and the roles' charters",
+                config.triage()
+            )));
+        }
         let filer = &config.tickets.unknown_filer;
         if filer.is_empty() {
             return Err(serde::de::Error::custom(
@@ -3036,6 +3050,22 @@ mod tests {
             let want = Some((origin.to_string(), host.to_string()));
             assert_eq!(canonical_origin(text), want, "{text}");
         }
+    }
+
+    #[test]
+    fn the_triage_role_needs_room_for_its_instructions() {
+        let text = testing::text("yard.db");
+        let small = format!("{text}\n[roles.surveyor]\nsubject_max_bytes = 4000\n");
+        let error = Config::parse(&small, Path::new(""))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("[roles.surveyor] subject_max_bytes is 4000"),
+            "{error}"
+        );
+        // Another role keeps the general least.
+        let other = format!("{text}\n[roles.flywheel]\nsubject_max_bytes = 4000\n");
+        Config::parse(&other, Path::new("")).unwrap();
     }
 
     #[test]

@@ -170,8 +170,11 @@ fn start(
     let preamble = read(&config.jobs.briefs.join(crate::brief::PREAMBLE_FILE))?;
     let charter = read(charter_path)?;
     let subject = Subject::parse(&row.subject).map_err(|error| error.to_string())?;
-    let brief = crate::brief::build(store, &row.role, &role, subject, &preamble, &charter)
-        .map_err(|error| error.to_string())?;
+    let triage = crate::brief::triage_for(store, config, &row.role, subject)?;
+    let brief = crate::brief::build(
+        store, &row.role, &role, subject, &preamble, &charter, &triage,
+    )
+    .map_err(|error| error.to_string())?;
     let text = brief.text();
     let name = model.recorded();
     let key = row.job_key();
@@ -394,6 +397,29 @@ mod tests {
             clock,
             config,
             jobs: FakeJobRunner::new(),
+        }
+    }
+
+    #[test]
+    fn a_triage_note_from_the_owner_starts_the_role_on_the_triage_brief() {
+        let h = harness("");
+        let note = h.store.joined(|| {
+            let id = h.post("owner", ROLE, PostKind::Note, None);
+            h.store.mark_triage(id).map(|()| id)
+        });
+        let note = note.unwrap();
+        let [row] = h.rows().try_into().unwrap();
+        assert_eq!(row.subject, format!("post:{note}"));
+        assert_eq!(h.tick(), vec![row.id]);
+        let [spec] = h.jobs.started().try_into().unwrap();
+        for said in [
+            "### Triage",
+            "Do not answer for them.",
+            // The role's own charter line, read from its file.
+            "- flywheel: Land tickets.",
+            &format!("Triage the owner's new thread P-{note}"),
+        ] {
+            assert!(spec.brief.contains(said), "{said}\n{}", spec.brief);
         }
     }
 
