@@ -479,8 +479,11 @@ impl Console {
                         Err(_) => Answer::error(400, true),
                     }
                 } else if let Some(id) = path.strip_prefix("/api/topics/") {
+                    let roles = self.config.role_names();
                     match id.parse::<i64>() {
-                        Ok(id) => self.read("/api/topics/{id}", |store| topics::one(store, id)),
+                        Ok(id) => {
+                            self.read("/api/topics/{id}", |store| topics::one(store, &roles, id))
+                        }
                         Err(_) => Answer::error(404, true),
                     }
                 } else {
