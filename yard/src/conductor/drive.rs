@@ -1823,6 +1823,13 @@ impl Conductor<'_> {
                         self.start_merge_repair(ticket.id, main, paths)?;
                         return Ok(());
                     }
+                    // A ruling's merge of main found main already in the
+                    // branch: nothing new to merge or repair.
+                    MergeMain::UpToDate if facts.merge_owed => {
+                        "the ruling asked for a merge of current main, and main is already merged \
+                         into the branch"
+                            .to_string()
+                    }
                     MergeMain::UpToDate if behind => {
                         return self.step(Step::Merge, ticket, run, facts, pr);
                     }
@@ -2613,6 +2620,7 @@ impl Conductor<'_> {
             Some(red) => format!("{brief}{}", main_red_note(&ticket.repo, red)),
             None => brief,
         };
+        let brief = self.with_answered_park(ticket.id, facts, brief)?;
         let spec = JobSpec {
             token: None,
             ticket: ticket.id,
@@ -2741,6 +2749,7 @@ impl Conductor<'_> {
         let (job, state, log) = match finished {
             Some(done) => (done.id, done.state, done.log.unwrap_or_default()),
             None => {
+                let brief = self.with_answered_park(ticket.id, facts, brief)?;
                 let spec = JobSpec {
                     token: None,
                     ticket: ticket.id,
@@ -2856,6 +2865,43 @@ impl Conductor<'_> {
             ),
             logs: vec![log],
         }))
+    }
+
+    /// `brief` with, for a repair a ruling started (`facts.answering`), the
+    /// park that ruling released, by its `seq`, and the ruling's text.
+    fn with_answered_park(
+        &self,
+        ticket: TicketId,
+        facts: &Facts,
+        brief: String,
+    ) -> Result<String, StoreError> {
+        let Some(ruling) = &facts.answering else {
+            return Ok(brief);
+        };
+        let rows = self.store.events(ticket)?;
+        let unparked = rows
+            .iter()
+            .rposition(|row| row.name == "unparked" && row.payload["ruling"] == **ruling);
+        let park = unparked.and_then(|at| rows[..at].iter().rev().find(|row| row.name == "parked"));
+        let Some(park) = park else {
+            return Ok(brief);
+        };
+        let field = |name: &str| park.payload[name].as_str().unwrap_or_default().to_string();
+        let text = self
+            .store
+            .decisions(ticket)?
+            .into_iter()
+            .find(|decision| &decision.name() == ruling)
+            .map_or_else(String::new, |decision| decision.text);
+        Ok(format!(
+            "{brief}\n\n## The park this job answers\n\nPark {seq}: the ticket parked `{reason}` at \
+             the {step} step: {seen}\n\nIt was released with ruling {ruling}: {text}\n\nThis job \
+             answers that park: act on the ruling.\n",
+            seq = park.seq,
+            reason = field("reason"),
+            step = field("step"),
+            seen = field("seen"),
+        ))
     }
 
     /// Put the worktree back at `head`, but only once what the job left in it

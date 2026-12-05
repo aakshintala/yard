@@ -4715,6 +4715,97 @@ fn unparking_after_a_repair_that_changed_nothing_checks_the_same_head_again() {
     assert_eq!(jobs_of(&world, JobKind::Check).len(), 2);
 }
 
+/// `yard unpark --ruling` with `ruling`, by flywheel.
+fn unpark_ruling(world: &World, ticket: TicketId, ruling: &str) -> String {
+    let decision = world
+        .store
+        .unpark_with_ruling(
+            ticket,
+            yard::store::DecisionKind::Role,
+            "flywheel",
+            ruling,
+            None,
+            None,
+            false,
+            None,
+            || Ok(()),
+        )
+        .unwrap();
+    decision.name()
+}
+
+/// The `seq` of the ticket's last `parked`.
+fn last_park_seq(world: &World, ticket: TicketId) -> i64 {
+    let events = world.store.events(ticket).unwrap();
+    events
+        .iter()
+        .rev()
+        .find(|e| e.name == "parked")
+        .unwrap()
+        .seq
+}
+
+/// A ruling on the park of a check repair that changed nothing sends the
+/// head's job back to repair the check, with the ruling and the park it
+/// answers in its brief, not a bare rerun of the check (D-239-1).
+#[test]
+fn a_ruling_on_a_repair_that_changed_nothing_starts_the_check_repair_with_the_ruling() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let output = local_failure(&["widgets::holds_three"], &[]);
+    world.jobs.script(JobKind::Check, JobState::Failed, output);
+    let builds = Cell::new(0);
+    let started = |kind| {
+        if kind == JobKind::Build && builds.replace(builds.get() + 1) == 1 {
+            world.git.leave_unchanged();
+        }
+        Ok(())
+    };
+    let jobs = Hooked {
+        inner: &world.jobs,
+        started: &started,
+        wait: &|| Ok(()),
+    };
+    let conductor = Conductor {
+        jobs: &jobs,
+        ..world.conductor("lane-a")
+    };
+    let Outcome::Park(report) = conductor.run(ticket).unwrap().outcome else {
+        panic!("expected a park");
+    };
+    assert!(report.seen.contains("changed nothing"), "{}", report.seen);
+    let park = last_park_seq(&world, ticket);
+    let name = unpark_ruling(&world, ticket, "merge origin/main into the branch");
+
+    world.run(ticket);
+
+    let record = world.record(ticket);
+    let unparked = record.iter().position(|name| name == "unparked").unwrap();
+    assert_eq!(
+        record[unparked + 1..unparked + 3],
+        ["check.repaired", "check.done"],
+        "{record:?}"
+    );
+    let builds = jobs_of(&world, JobKind::Build);
+    assert_eq!(builds.len(), 3);
+    let repair = &builds[2];
+    assert!(repair.repair.is_some(), "the job repairs the failed check");
+    assert!(
+        repair.brief.contains("merge origin/main into the branch"),
+        "{}",
+        repair.brief
+    );
+    assert!(
+        repair
+            .brief
+            .contains(&format!("Park {park}: the ticket parked `job_failed`")),
+        "{}",
+        repair.brief
+    );
+    assert!(repair.brief.contains(&name), "{}", repair.brief);
+    assert_eq!(jobs_of(&world, JobKind::Check).len(), 2);
+}
+
 #[test]
 fn a_check_that_fails_again_after_that_unpark_parks_with_no_repair() {
     let world = World::new();
@@ -6096,6 +6187,128 @@ fn a_repaired_merge_that_fails_the_local_check_parks_as_a_merge_conflict() {
     // No repair of the check: the fix job is the merge's one.
     assert_eq!(jobs_of(&world, JobKind::Fix).len(), 1);
     assert_eq!(world.git.pushed(), [sha("c1")]);
+}
+
+/// A ruling on that park merges current main on top of the repaired merge:
+/// a conflict goes to the merge repair, with the ruling and the park it
+/// answers in its brief, not a rerun of the check (D-239-1).
+#[test]
+fn a_ruling_on_a_repaired_merge_that_fails_the_check_repairs_a_merge_of_current_main() {
+    let world = World::new();
+    let ticket = conflicting_at_ci_wait(&world);
+    conflict_in_widget(&world);
+    let output = local_failure(&["widgets::holds_three"], &[]);
+    world.jobs.script(JobKind::Check, JobState::Failed, output);
+    let Outcome::Park(report) = world.run(ticket).outcome else {
+        panic!("expected a park");
+    };
+    assert_eq!(report.reason, ParkReason::MergeConflict);
+    let park = last_park_seq(&world, ticket);
+    let repaired = world.git.current_head(&world.worktree(ticket)).unwrap();
+    world.git.set_merge_main(MergeMain::Conflict {
+        main: sha("main2"),
+        paths: vec!["src/widget.rs".to_string()],
+    });
+    let name = unpark_ruling(&world, ticket, "merge current main and keep both changes");
+
+    world.run(ticket);
+
+    let record = world.record(ticket);
+    let unparked = record.iter().position(|name| name == "unparked").unwrap();
+    assert_eq!(
+        record[unparked + 1..unparked + 5],
+        [
+            "merge.repair_started",
+            "merge.repaired",
+            "merge.resolved",
+            "check.done"
+        ],
+        "{record:?}"
+    );
+    let fixes = jobs_of(&world, JobKind::Fix);
+    assert_eq!(fixes.len(), 2);
+    let repair = &fixes[1];
+    assert_eq!(
+        repair.conflict,
+        Some(MergeConflict {
+            main: sha("main2"),
+            files: vec!["src/widget.rs".to_string()],
+        })
+    );
+    assert!(
+        repair
+            .brief
+            .contains("merge current main and keep both changes"),
+        "{}",
+        repair.brief
+    );
+    assert!(
+        repair
+            .brief
+            .contains(&format!("Park {park}: the ticket parked `merge_conflict`")),
+        "{}",
+        repair.brief
+    );
+    assert!(repair.brief.contains(&name), "{}", repair.brief);
+    // Main went on top of the earlier repaired merge: no reset.
+    let events = world.store.events(ticket).unwrap();
+    let second = events
+        .iter()
+        .rev()
+        .find(|e| e.name == "merge.repaired")
+        .unwrap();
+    assert_ne!(second.payload["commit"], serde_json::json!(repaired.0));
+    assert_eq!(second.payload["main"], "main2");
+}
+
+/// A ruling's merge of main that finds main already in the branch has
+/// nothing to repair: the ticket parks again, saying so.
+#[test]
+fn a_ruling_on_a_repaired_merge_with_main_already_merged_parks_again() {
+    let world = World::new();
+    let ticket = conflicting_at_ci_wait(&world);
+    conflict_in_widget(&world);
+    let output = local_failure(&["widgets::holds_three"], &[]);
+    world.jobs.script(JobKind::Check, JobState::Failed, output);
+    let Outcome::Park(_) = world.run(ticket).outcome else {
+        panic!("expected a park");
+    };
+    world.git.set_merge_main(MergeMain::UpToDate);
+    unpark_ruling(&world, ticket, "merge current main");
+
+    let Outcome::Park(report) = world.run(ticket).outcome else {
+        panic!("expected a park");
+    };
+    assert_eq!(report.step, Step::Check);
+    assert_eq!(report.reason, ParkReason::MergeConflict);
+    assert!(
+        report.seen.contains("main is already merged"),
+        "{}",
+        report.seen
+    );
+    assert_eq!(jobs_of(&world, JobKind::Fix).len(), 1);
+    assert_eq!(jobs_of(&world, JobKind::Check).len(), 2);
+}
+
+/// A plain unpark of that park reruns the check on the repaired merge.
+#[test]
+fn a_plain_unpark_of_a_repaired_merge_that_fails_the_check_reruns_the_check() {
+    let world = World::new();
+    let ticket = conflicting_at_ci_wait(&world);
+    conflict_in_widget(&world);
+    let output = local_failure(&["widgets::holds_three"], &[]);
+    world.jobs.script(JobKind::Check, JobState::Failed, output);
+    let Outcome::Park(_) = world.run(ticket).outcome else {
+        panic!("expected a park");
+    };
+    unpark(&world, ticket);
+
+    world.run(ticket);
+
+    let record = world.record(ticket);
+    let unparked = record.iter().position(|name| name == "unparked").unwrap();
+    assert_eq!(record[unparked + 1], "check.done", "{record:?}");
+    assert_eq!(jobs_of(&world, JobKind::Fix).len(), 1);
 }
 
 #[test]
