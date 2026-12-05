@@ -571,9 +571,7 @@ impl Dispatcher {
         let mut state = self.shared.lock();
         for (id, (repo, why)) in &unplaced {
             if state.unplaced_logged.insert(*id) {
-                (self.unplaced_log)(&format!(
-                    "yardd: {id} ({repo}) is placed nowhere: {why}"
-                ));
+                (self.unplaced_log)(&format!("yardd: {id} ({repo}) is placed nowhere: {why}"));
             }
         }
         state.unplaced = unplaced;

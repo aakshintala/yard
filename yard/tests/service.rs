@@ -5627,7 +5627,9 @@ fn a_ticket_whose_repo_is_not_configured_is_logged_once_and_listed_as_unplaced()
     // Two ticks, one line.
     assert_eq!(
         *lines.lock().unwrap(),
-        [format!("yardd: {orphan} (example/gone) is placed nowhere: {why}")]
+        [format!(
+            "yardd: {orphan} (example/gone) is placed nowhere: {why}"
+        )]
     );
 }
 
