@@ -63,19 +63,20 @@ yardd will not start when a key is missing. `yard doctor` asks the running `yard
 
 yardd fetches, commits and pushes in one clone per repo at `<clones>/owner/name`, with `git` from the system `PATH`. Git never prompts (`GIT_TERMINAL_PROMPT=0`), so a missing credential fails at once.
 
-The clone holds its own push credential (`docs/design/worker.md`, section 3, (a)). Make it first, so the clone of a private repo works: for example an SSH deploy key with write access, added to the repo on GitHub.
+GitHub credentials come only from yard. Every git process yard starts asks `yard credential` for a GitHub token, which `yardd` mints: the conductor's own set for the conductor, and a read-only one for a job. No SSH key, deploy key or agent is used, and git refuses the `ssh` transport, so the host's own SSH login cannot reach a remote. Clone over `https`, and run the clone after `yardd` is up (section 8), since the token comes from it:
 
 ```sh
-sudo -u yard -H install -d -m 0700 /var/lib/yard/.ssh
-sudo -u yard -H ssh-keygen -t ed25519 -N '' -C yard -f /var/lib/yard/.ssh/id_ed25519
-# Add /var/lib/yard/.ssh/id_ed25519.pub to owner/name as a deploy key with write access.
-sudo -u yard -H ssh -o StrictHostKeyChecking=accept-new -T git@github.com   # records GitHub's host key
 sudo -u yard -H git config --global user.name "yard"
 sudo -u yard -H git config --global user.email "<the address commits carry>"
-sudo -u yard -H git clone git@github.com:owner/name.git /var/lib/yard/clones/owner/name
+sudo -u yard -H git -c credential.helper= -c 'credential.helper=!yard --config /etc/yard/yard.toml credential' \
+  -c credential.useHttpPath=true clone https://github.com/owner/name.git /var/lib/yard/clones/owner/name
 ```
 
-A deploy key serves one repo. For a second repo, give it its own key and a `Host` alias in `/var/lib/yard/.ssh/config`, and clone through the alias.
+A clone whose `origin` is `git@github.com:owner/name.git` or `ssh://git@github.com/owner/name.git` still works: yard's git config rewrites both to `https://github.com/owner/name.git`. An `origin` on any other ssh address, a `Host` alias included, is refused. Set it to the `https` address with `git remote set-url origin https://github.com/owner/name.git`.
+
+Every git process yard starts, the conductor's and each job's, reads yard's own global git config at `<clones>/.yard-git/config` and no system config (`GIT_CONFIG_NOSYSTEM=1`). Its only credential helper for `github.com` is `yard credential`, so git never asks a helper from the host's own config. yard copies `user.name` and `user.email` from the yard user's global git config into it, so the `git config --global` lines above still name the commits. Other settings in the host's global git config, such as `url.<base>.insteadOf`, are not read. yard rewrites the file before it starts a git process whenever it differs from what yard writes, and starts none when it cannot write it. A job on the same user can still edit it between that rewrite and git's read; only the separate user of migration step 5 takes the file out of a job's reach. Git's `GIT_CONFIG_COUNT`, `GIT_CONFIG_PARAMETERS` and `GIT_ASKPASS` from the environment are dropped.
+
+No ticket is placed on a host other than `yardd`'s until both the network API (`docs/design/identities.md`, ticket 7) and migration step 5 have landed. Until then the conductor pushes for every ticket, and on such a host that push, and any job, could use whatever login the host holds.
 
 ## 7. Config
 

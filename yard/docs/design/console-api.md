@@ -296,6 +296,7 @@ Fixture: `fixtures/system.json`.
 | `recorded_answers[].recorded_at` | ms | When the role recorded it | decisions.at |
 | `recorded_answers[].topic` | integer or null | The topic it answers, as its root post | decisions.topic |
 | `recorded_answers[].retracted` | bool | The owner retracted it | decisions.retracted_at |
+| `recorded_answers[].holds` | bool | It holds on its subject: no later owner answer is there, console or in session, by when the owner said it, and it is not retracted. The same rule `yard read --decisions` marks `holds` or `replaced` by (identities.md section 4a) | decisions, posts |
 | `trouble[].role` | string | A role with `activations` on and no `max_tokens_per_day` that has posts to it which started nothing (ticket 21). A role with none is left out | configuration, posts |
 | `trouble[].count` | integer | Posts to it from anyone but the owner that started no activation and still count: a post stops counting once the role writes any later post in that post's topic | posts |
 | `trouble[].since` | ms | When the first of them was written | posts.at |
@@ -688,7 +689,7 @@ The thread list. Fixture: `fixtures/threads.json` (every thread; in fixtures mod
 | `topics[].work` | string or null | The slug of its piece of work or stream | the root's `work` |
 | `topics[].headline` | string or null | The newest post's headline; `null` for the owner's post | posts.headline |
 | `topics[].members` | string[] | Its members | topic_members |
-| `topics[].sightings_7d` | integer or null | For a thread in a stream with a key, posts written to it with that key in the last 7 days, the root included; `null` elsewhere | posts |
+| `topics[].sightings_7d` | integer or null | For a thread in a stream with a key, its root and replies from configured roles in the last 7 days (a reply carries no key; the owner's posts, a root included, and `yardd`'s events are not counted); `null` elsewhere | posts |
 | `topics[].last_id` | integer | The newest post's id | posts.id |
 | `topics[].last_from` | string | The newest post's sender | posts.sender |
 | `next_before` | integer or null | As in `GET /api/topics` | as there |

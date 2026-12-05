@@ -328,6 +328,11 @@ pub enum Message {
         id: u64,
         key: String,
         order: Order,
+        /// The lane's token, which the job gets as `YARD_TOKEN` and the
+        /// worker never writes to disk. Absent until yardd issues lane
+        /// tokens (identities.md, ticket 3).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        token: Option<String>,
     },
     /// Worker: the reply to `launch`; the job runs.
     Started {
@@ -374,6 +379,10 @@ pub enum Message {
         base_branch: String,
         #[serde(flatten)]
         call: GitCall,
+        /// The lane's token, which the git command gets as `YARD_TOKEN`;
+        /// never the worker's own. Absent as for `launch`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        token: Option<String>,
     },
     /// Worker: the reply to any call but `launch` that went well. `find`
     /// gets a handle or null, `result` an [`Ended`] or null while the job
@@ -573,7 +582,16 @@ mod tests {
             )),
         };
         let key = "t-1-check-1-1".to_string();
-        round_trip(Message::Launch { id: 1, key, order }, "launch");
+        let token = Some("yard_lane_x".to_string());
+        round_trip(
+            Message::Launch {
+                id: 1,
+                key,
+                order,
+                token,
+            },
+            "launch",
+        );
     }
 
     #[test]
@@ -683,6 +701,7 @@ mod tests {
             ticket: TicketId(1),
             base_branch: "main".to_string(),
             call,
+            token: None,
         };
         assert_eq!(serde_json::to_value(&message).unwrap()["op"], "locate");
         round_trip(message, "git");
@@ -753,6 +772,7 @@ mod tests {
                 ancestor: CommitSha("a".to_string()),
                 descendant: CommitSha("b".to_string()),
             },
+            token: None,
         };
         let value = serde_json::to_value(&message).unwrap();
         assert_eq!(value["op"], "is_ancestor", "{value}");
@@ -767,6 +787,7 @@ mod tests {
             ticket: TicketId(1),
             base_branch: "main".to_string(),
             call,
+            token: Some("yard_lane_x".to_string()),
         };
         round_trip(message, "git");
     }

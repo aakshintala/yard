@@ -1,7 +1,7 @@
 //! The `yard` command surface. Every command builds one JSON value and a
 //! plain-text rendering of it; `--json` prints the value.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -51,9 +51,10 @@ pub const EXIT_PARK: u8 = 20;
     about = "Tickets and the conductor that runs them"
 )]
 pub struct Cli {
-    /// The config file.
+    /// The config file. Without one, the CLI asks the network API at
+    /// `YARD_URL`, with the token in `YARD_TOKEN`.
     #[arg(long, env = "YARD_CONFIG")]
-    pub config: PathBuf,
+    pub config: Option<PathBuf>,
     /// Print one JSON value instead of text.
     #[arg(long, global = true)]
     pub json: bool,
@@ -147,6 +148,18 @@ pub enum Command {
         /// Needs `--doc`, a file on the repo's base branch.
         #[arg(long, requires = "doc")]
         not_a_gap: bool,
+        /// On a `no_ci_job` park: the CI job whose `success` on the head
+        /// proves the fix, by the name GitHub shows for its check run. It
+        /// must run on the pull request. Letters, digits, `.`, `_`, ` ` and
+        /// `-`, at most 100 bytes. Needs a ruling.
+        #[arg(long, value_parser = parse_ci_job, conflicts_with = "waive_proof")]
+        #[serde(default)]
+        ci_job: Option<String>,
+        /// On a `no_ci_job` park: the fix may merge with no CI job proving
+        /// it; the ruling says why. Needs a ruling.
+        #[arg(long)]
+        #[serde(default)]
+        waive_proof: bool,
         /// Override a `denied` park: a guard refused the command and a
         /// ratified team decision, `--decision`, rules the refusal false.
         /// The next job runs the recorded command once, word for word.
@@ -154,7 +167,7 @@ pub enum Command {
             long = "override",
             id = "override",
             requires = "decision",
-            conflicts_with_all = ["ruling", "ruling_file", "doc", "body"]
+            conflicts_with_all = ["ruling", "ruling_file", "doc", "body", "ci_job", "waive_proof"]
         )]
         #[serde(default)]
         overrides: bool,
@@ -390,8 +403,11 @@ pub enum Command {
         /// topic and words, then `in_session` and `holds` or `replaced`.
         #[arg(long, conflicts_with_all = ["after", "kind", "open_questions", "open_topics"])]
         decisions: bool,
-        /// With `--decisions`: every live decision on this ticket, newest
-        /// first, one line each. Takes no `--for`.
+        /// With `--decisions`: every live decision on this ticket and on
+        /// the tickets joined to it, newest recorded first, one line each,
+        /// with every owner answer on them, whoever asked and whichever
+        /// role recorded it, at the time the owner gave it and marked
+        /// `holds` or `replaced`. Takes no `--for`.
         #[arg(long, requires = "decisions", conflicts_with = "for_name", value_parser = parse_ticket)]
         ticket: Option<TicketId>,
         /// With `--decisions`: every live `repo` decision of this repo,
@@ -402,8 +418,12 @@ pub enum Command {
         #[arg(long, conflicts_with_all = ["for_name", "after", "kind", "open_questions", "open_topics", "decisions"])]
         id: Option<i64>,
         /// The topic this post is in: a line with its root, state and who
-        /// owes the next post, then the root and every reply in order.
-        #[arg(long, conflicts_with_all = ["for_name", "after", "kind", "open_questions", "open_topics", "decisions", "id"])]
+        /// owes the next post, then the root and every reply in order. With
+        /// `--decisions`: every owner answer on that topic, console or in
+        /// session, whoever asked and whichever role recorded it, newest
+        /// recorded first, one line each, at the time the owner gave it and
+        /// marked `holds` or `replaced`. Takes no `--for`.
+        #[arg(long, conflicts_with_all = ["for_name", "after", "kind", "open_questions", "open_topics", "id"])]
         topic: Option<i64>,
     },
     /// Close the topic a post is in, appending a post of kind `closed`.
@@ -593,6 +613,22 @@ pub enum Command {
     Credential {
         /// What git asks: `get`, `store` or `erase`.
         action: String,
+    },
+    /// The pipelines a ticket's steps follow (`docs/design/pipeline.md`).
+    Pipeline {
+        #[command(subcommand)]
+        command: PipelineCommand,
+    },
+}
+
+#[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PipelineCommand {
+    /// Print a pipeline as a table of node, type and edges. Only the
+    /// built-in `default`, today's order, exists yet.
+    Show {
+        /// The pipeline. Default: `default`.
+        name: Option<String>,
     },
 }
 
@@ -1144,6 +1180,24 @@ pub enum DiagnoseCommand {
 }
 
 /// A note's text: refused when blank.
+/// The longest CI job name `yard unpark --ci-job` takes, in bytes.
+const CI_JOB_MAX: usize = 100;
+
+/// A `yard unpark --ci-job` name: letters, digits, `.`, `_`, ` ` and `-`,
+/// at most [`CI_JOB_MAX`] bytes (review-rounds.md, section 2c).
+fn parse_ci_job(name: &str) -> Result<String, String> {
+    let allowed = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | ' ' | '-');
+    if name.is_empty() || !name.chars().all(allowed) {
+        return Err(format!(
+            "the CI job name {name:?} may hold only letters, digits, `.`, `_`, ` ` and `-`"
+        ));
+    }
+    if name.len() > CI_JOB_MAX {
+        return Err(format!("the CI job name is over {CI_JOB_MAX} bytes"));
+    }
+    Ok(name.to_string())
+}
+
 fn parse_text(text: &str) -> Result<String, String> {
     match text.trim().is_empty() {
         true => Err("the text is blank".to_string()),
@@ -1429,18 +1483,108 @@ pub fn run(cli: &Cli) -> Result<Output, CliError> {
     check_arguments(&cli.command)?;
     // git runs the helper; it reads git's request and asks yardd itself.
     if let Command::Credential { action } = &cli.command {
-        let config = Config::load(&cli.config)?;
-        let env_token = std::env::var("YARD_TOKEN").ok();
-        return credential_helper(action, &config, env_token, &mut std::io::stdin());
+        let config = cli.config.as_deref().map(Config::load).transpose()?;
+        return credential_helper(action, config.as_ref(), &env_token, &mut std::io::stdin());
+    }
+    // Built into this binary: no store or yardd is needed to print it.
+    if let Command::Pipeline { command } = &cli.command {
+        return pipeline_command(command);
     }
     if cli.direct {
         let yard = std::env::current_exe().map_err(CliError::Exe)?;
         return run_live(cli, &yard);
     }
-    let config = Config::load(&cli.config)?;
+    let config = cli.config.as_deref().map(Config::load).transpose()?;
     let mut request = request(&cli.command)?;
-    request.token = token(std::env::var("YARD_TOKEN").ok(), &config)?;
-    server::ask(&config.service.socket, &request)
+    request.token = token(config.as_ref(), &env_token)?;
+    send(config.as_ref(), &request)
+}
+
+/// Send `request` to `yardd`: to the network API at [`api_url`], else on the
+/// config's socket.
+fn send(config: Option<&Config>, request: &Request) -> Result<Output, CliError> {
+    let env = std::env::var("YARD_URL").ok();
+    match (api_url(config, &request.command, env), config) {
+        (Some(url), _) => server::ask_url(&url, request),
+        (None, Some(config)) => server::ask(&config.service.socket, request),
+        (None, None) => Err(CliError::Usage(
+            "name the config with --config or YARD_CONFIG, or the network API with YARD_URL"
+                .to_string(),
+        )),
+    }
+}
+
+/// The network API address a command is sent to, or `None` for the socket.
+/// `YARD_URL` (`env`) applies to the whole CLI when there is no config. With
+/// one, the config's `[client] url` decides, and `YARD_URL` still comes first
+/// for `gh-token`, which is what `yard credential` asks and which a host
+/// reached by URL runs under a config of its own (identities.md, ticket 7).
+fn api_url(config: Option<&Config>, command: &Command, env: Option<String>) -> Option<String> {
+    let env = env.filter(|url| !url.is_empty());
+    let env_first = config.is_none() || matches!(command, Command::GhToken { .. });
+    env.filter(|_| env_first)
+        .or_else(|| config.and_then(|config| config.client.url.clone()))
+}
+
+/// The config file `--config` or `YARD_CONFIG` names, for a command that
+/// needs one.
+fn config_path(cli: &Cli) -> Result<&Path, CliError> {
+    cli.config
+        .as_deref()
+        .ok_or_else(|| CliError::Usage("name the config with --config or YARD_CONFIG".to_string()))
+}
+
+/// `yard pipeline show`: the named pipeline as a table, and as JSON its
+/// nodes with their type, edges, `when` and `limit`.
+fn pipeline_command(command: &PipelineCommand) -> Result<Output, CliError> {
+    use conductor::pipeline::{NodeType, When};
+    let PipelineCommand::Show { name } = command;
+    let pipeline = conductor::Pipeline::default_pipeline();
+    let name = name.as_deref().unwrap_or("default");
+    if name != pipeline.name {
+        return Err(CliError::Usage(format!(
+            "no pipeline {name}: only the built-in {} exists",
+            pipeline.name
+        )));
+    }
+    let nodes: Vec<Value> = pipeline
+        .nodes
+        .iter()
+        .map(|node| {
+            let edges: serde_json::Map<String, Value> = node
+                .edges
+                .iter()
+                .map(|(outcome, to)| (outcome.clone(), json!(to)))
+                .collect();
+            let mut value = json!({
+                "node": node.name,
+                "type": node.kind.name(),
+                "edges": edges,
+            });
+            match node.kind {
+                NodeType::Job(brief) => value["brief"] = json!(brief.name()),
+                NodeType::Review(kind) => value["kind"] = json!(kind),
+                _ => {}
+            }
+            if let Some(When::Diagnoses) = node.when {
+                value["when"] = json!("diagnoses");
+            }
+            if let Some(limit) = node.limit {
+                value["limit"] = json!({
+                    "alert": limit.alert,
+                    "park": limit.park,
+                    "reason": limit.reason,
+                });
+            }
+            value
+        })
+        .collect();
+    let value = json!({
+        "name": pipeline.name,
+        "nodes": nodes,
+        "rounds_node": pipeline.rounds_node,
+    });
+    Output::new(value, pipeline.table().trim_end().to_string())
 }
 
 /// `yard credential`: read git's request from `input` and answer it through
@@ -1448,8 +1592,8 @@ pub fn run(cli: &Cli) -> Result<Output, CliError> {
 /// git sends `store` and `erase` to every helper, and other hosts' requests.
 fn credential_helper(
     action: &str,
-    config: &Config,
-    env_token: Option<String>,
+    config: Option<&Config>,
+    env_token: &dyn Fn() -> Option<String>,
     input: &mut dyn std::io::Read,
 ) -> Result<Output, CliError> {
     let mut text = String::new();
@@ -1463,20 +1607,29 @@ fn credential_helper(
                 workflows: false,
             },
             stdin: String::new(),
-            token: token(env_token.clone(), config)?,
+            token: token(config, env_token)?,
         };
-        Ok(server::ask(&config.service.socket, &request)?.text)
+        Ok(send(config, &request)?.text)
     };
-    credential(action, &text, config, &gh_token)
+    credential(action, &text, config.map(|config| &config.repos), &gh_token)
 }
 
-/// The caller's token: `env_token` (`YARD_TOKEN`), else the config's
-/// `[client] token_file`, else none.
-fn token(env_token: Option<String>, config: &Config) -> Result<Option<String>, CliError> {
-    if let Some(token) = env_token.filter(|token| !token.is_empty()) {
+/// `YARD_TOKEN` from the environment, if set. Passed as a function so the
+/// environment is read only when a token is needed.
+fn env_token() -> Option<String> {
+    std::env::var("YARD_TOKEN").ok()
+}
+
+/// The caller's token: `env_token()` (`YARD_TOKEN`) if non-empty, else the
+/// config's `[client] token_file`, else none.
+fn token(
+    config: Option<&Config>,
+    env_token: &dyn Fn() -> Option<String>,
+) -> Result<Option<String>, CliError> {
+    if let Some(token) = env_token().filter(|token| !token.is_empty()) {
         return Ok(Some(token));
     }
-    let Some(path) = &config.client.token_file else {
+    let Some(path) = config.and_then(|config| config.client.token_file.as_ref()) else {
         return Ok(None);
     };
     let text = std::fs::read_to_string(path)
@@ -1488,11 +1641,12 @@ fn token(env_token: Option<String>, config: &Config) -> Result<Option<String>, C
 /// `protocol=https`, `host=github.com` and a `path` of `owner/name` or
 /// `owner/name.git` naming a repo in the config, a token from `gh_token`.
 /// Anything else, and `store` and `erase`, get no output, so git falls
-/// through and gets no token.
+/// through and gets no token. With no config (`repos` is `None`), on a host
+/// that reaches `yardd` by its URL alone, `yardd` says which repos it has.
 pub fn credential(
     action: &str,
     input: &str,
-    config: &Config,
+    repos: Option<&BTreeMap<String, crate::config::Repo>>,
     gh_token: &dyn Fn(&str) -> Result<String, CliError>,
 ) -> Result<Output, CliError> {
     let nothing = Output {
@@ -1518,7 +1672,10 @@ pub fn credential(
         return Ok(nothing);
     };
     let repo = path.strip_suffix(".git").unwrap_or(path);
-    if !config.repos.contains_key(repo) {
+    let named = repo
+        .split_once('/')
+        .is_some_and(|(owner, name)| !owner.is_empty() && !name.is_empty() && !name.contains('/'));
+    if !named || repos.is_some_and(|repos| !repos.contains_key(repo)) {
         return Ok(nothing);
     }
     let token = gh_token(repo)?;
@@ -1547,7 +1704,7 @@ fn check_arguments(command: &Command) -> Result<(), CliError> {
 /// The command as yardd gets it. A body or answer file is read here, by
 /// the caller, and sent as stdin, so yardd needs no access to the caller's
 /// files.
-fn request(command: &Command) -> Result<Request, CliError> {
+pub(crate) fn request(command: &Command) -> Result<Request, CliError> {
     let mut command = command.clone();
     let mut stdin = String::new();
     // A park directory's files go as JSON `[[name, text], ...]`.
@@ -1614,7 +1771,7 @@ fn request(command: &Command) -> Result<Request, CliError> {
 
 /// [`run`], with `yard` as the binary the job runner starts supervisors with.
 fn run_live(cli: &Cli, yard: &Path) -> Result<Output, CliError> {
-    let config = Config::load(&cli.config)?;
+    let config = Config::load(config_path(cli)?)?;
     let store = Store::open_configured(&config, Arc::new(SystemClock))?;
     let repo = live_repo(&cli.command, &store)?;
     let live = live_ports(&config, yard, repo.as_deref(), &TokenCache::default())?;
@@ -1656,16 +1813,6 @@ pub struct LivePorts {
     pub jobs: LiveJobRunner,
 }
 
-/// The `yard` CLI that git's credential helper runs. yardd wires the
-/// adapters with its own path, for `yardd supervise`, but `credential` is a
-/// `yard` command, so the helper runs the `yard` beside it.
-fn cli_binary(exe: &Path) -> PathBuf {
-    match exe.file_name().is_some_and(|name| name == "yardd") {
-        true => exe.with_file_name("yard"),
-        false => exe.to_path_buf(),
-    }
-}
-
 /// Wire the live adapters from the config for a ticket in `repo`, with
 /// `yard` as the binary the job runner starts supervisors with. GitHub calls
 /// are logged through a connection of their own, and use the tokens in
@@ -1705,7 +1852,7 @@ pub fn live_ports(
     let mut git = LiveGit::new(&config.clones, &config.worktrees);
     git.main = repo.base_branch.clone();
     git.credential_config = config.source.clone().or(git.credential_config.take());
-    git.yard = Some(cli_binary(yard));
+    git.yard = Some(crate::ports::git::live::cli_binary(yard));
     let github = live_github(config, &repo.base_branch, tokens)?;
     let jobs = LiveJobRunner::new(live_jobs::LiveConfig {
         yard: yard.to_path_buf(),
@@ -1724,6 +1871,9 @@ pub fn live_ports(
         check_timeout: config.check_timeout(),
         job_timeout: Some(config.job_timeout()),
         lease: None,
+        credential_config: config.source.clone(),
+        url: None,
+        token: None,
     });
     Ok(LivePorts { git, github, jobs })
 }
@@ -1947,6 +2097,7 @@ pub fn execute_store_on(
         Command::Credential { .. } => Err(CliError::Usage(
             "credential is git's helper and runs in the client".to_string(),
         )),
+        Command::Pipeline { command } => pipeline_command(command),
         Command::Post {
             from,
             to,
@@ -2058,12 +2209,9 @@ pub fn execute_store_on(
                 let text = post.body.clone();
                 Output::raw(post, text)
             }
-            (None, Some(id), _) => {
-                let topic = store.topic(*id)?;
-                let text = topic_lines(&topic);
-                Output::new(topic, text)
-            }
-            (None, None, None) if *decisions && (ticket.is_some() || repo.is_some()) => {
+            (None, topic, None)
+                if *decisions && (ticket.is_some() || repo.is_some() || topic.is_some()) =>
+            {
                 let mut lines = Vec::new();
                 if let Some(ticket) = ticket {
                     lines.extend(crate::brief::ticket_decision_lines(store, *ticket)?);
@@ -2071,8 +2219,16 @@ pub fn execute_store_on(
                 if let Some(repo) = repo {
                     lines.extend(crate::brief::repo_decision_lines(store, repo)?);
                 }
+                if let Some(topic) = topic {
+                    lines.extend(crate::brief::topic_decision_lines(store, *topic)?);
+                }
                 let text = lines.join("\n");
                 Output::new(lines, text)
+            }
+            (None, Some(id), _) => {
+                let topic = store.topic(*id)?;
+                let text = topic_lines(&topic);
+                Output::new(topic, text)
             }
             (None, None, Some(name)) if *decisions => {
                 let answers = store.owner_answers(name)?;
@@ -2306,6 +2462,8 @@ pub fn execute_store_on(
             doc,
             body,
             not_a_gap,
+            ci_job,
+            waive_proof,
             ..
         } => {
             let by = named(by)?;
@@ -2371,6 +2529,11 @@ pub fn execute_store_on(
                 doc.as_deref(),
                 body.as_deref(),
                 *not_a_gap,
+                match (ci_job, waive_proof) {
+                    (Some(job), _) => Some(crate::store::Proof::CiJob(job)),
+                    (None, true) => Some(crate::store::Proof::Waived),
+                    (None, false) => None,
+                },
                 guard,
             )?;
             let text = format!("{} recorded; {ticket} may run again", decision.name());
@@ -3212,7 +3375,9 @@ fn escape(body: &str) -> String {
 /// request skips clap, so the server and the store run this too, before any
 /// dispatch: `--override` takes no ruling, doc, body or `--not-a-gap`, and
 /// a body changes the ticket only with a ruling to record why
-/// (review-rounds.md, section 1g).
+/// (review-rounds.md, section 1g). `--ci-job` and `--waive-proof` each need
+/// a ruling, never come together, and a CI job's name is checked
+/// (section 2c).
 pub fn check_unpark_flags(command: &Command) -> Result<(), CliError> {
     let Command::Unpark {
         overrides,
@@ -3221,19 +3386,37 @@ pub fn check_unpark_flags(command: &Command) -> Result<(), CliError> {
         doc,
         body,
         not_a_gap,
+        ci_job,
+        waive_proof,
         ..
     } = command
     else {
         return Ok(());
     };
     let ruled = ruling.is_some() || ruling_file.is_some();
-    if *overrides && (ruled || doc.is_some() || body.is_some() || *not_a_gap) {
+    let proof = ci_job.is_some() || *waive_proof;
+    if *overrides && (ruled || doc.is_some() || body.is_some() || *not_a_gap || proof) {
         return Err(CliError::Usage(
-            "--override takes no --ruling, --ruling-file, --doc, --body or --not-a-gap".to_string(),
+            "--override takes no --ruling, --ruling-file, --doc, --body, --not-a-gap, --ci-job \
+             or --waive-proof"
+                .to_string(),
         ));
     }
     if body.is_some() && !ruled {
         return Err(CliError::Usage("--body needs --ruling".to_string()));
+    }
+    if ci_job.is_some() && *waive_proof {
+        return Err(CliError::Usage(
+            "give one of --ci-job and --waive-proof, not both".to_string(),
+        ));
+    }
+    if proof && !ruled {
+        return Err(CliError::Usage(
+            "--ci-job and --waive-proof need --ruling".to_string(),
+        ));
+    }
+    if let Some(name) = ci_job {
+        parse_ci_job(name).map_err(CliError::Usage)?;
     }
     Ok(())
 }
@@ -3978,6 +4161,7 @@ mod tests {
                 &bodies,
                 |review, ids| {
                     Event::Reviewed {
+                        node: None,
                         job,
                         review,
                         commit: commit.clone(),
@@ -3994,6 +4178,79 @@ mod tests {
 
     /// `yard settle` refuses a finding of another ticket and one already
     /// closed, writing nothing; it takes an open finding no verify held.
+    #[test]
+    fn yard_url_decides_without_a_config_and_for_gh_token_only_with_one() {
+        let text = testing::text("yard.db").replacen(
+            "[client]\n",
+            "[client]\nurl = \"https://config.example.ts.net\"\n",
+            1,
+        );
+        let with = Config::parse(&text, Path::new("/nonexistent")).unwrap();
+        let without = Config::parse(&testing::text("yard.db"), Path::new("/nonexistent")).unwrap();
+        let env = || Some("https://env.example.ts.net".to_string());
+        let status = Command::Status {
+            role: None,
+            doing: None,
+            waiting: Vec::new(),
+        };
+        let gh_token = Command::GhToken {
+            repo: "example/widgets".to_string(),
+            workflows: false,
+        };
+        let url = |config: Option<&Config>, command: &Command, env: Option<String>| {
+            api_url(config, command, env)
+        };
+        // No config: the environment's address, for every command.
+        assert_eq!(url(None, &status, env()).as_deref(), env().as_deref());
+        // A config named: an ordinary command goes where the config says, or
+        // to the socket, never to YARD_URL.
+        assert_eq!(
+            url(Some(&with), &status, env()).as_deref(),
+            Some("https://config.example.ts.net")
+        );
+        assert_eq!(url(Some(&without), &status, env()), None);
+        // gh-token, which the credential helper asks, takes YARD_URL first.
+        assert_eq!(
+            url(Some(&with), &gh_token, env()).as_deref(),
+            env().as_deref()
+        );
+        assert_eq!(
+            url(Some(&with), &gh_token, None).as_deref(),
+            Some("https://config.example.ts.net")
+        );
+        assert_eq!(url(Some(&without), &gh_token, Some(String::new())), None);
+    }
+
+    #[test]
+    fn the_cli_asks_the_client_url_when_the_config_sets_one() {
+        let (url, api) = crate::worker::tests::fake_api("from the network API");
+        let text = testing::text("yard.db").replacen(
+            "[client]\n",
+            &format!("[client]\nurl = {url:?}\n"),
+            1,
+        );
+        let config = Config::parse(&text, Path::new("/nonexistent")).unwrap();
+        let request = Request {
+            command: Command::Status {
+                role: None,
+                doing: None,
+                waiting: Vec::new(),
+            },
+            stdin: String::new(),
+            token: Some("yard_lane_x".to_string()),
+        };
+        // The socket does not exist: only the URL can answer.
+        let output = send(Some(&config), &request).unwrap();
+        assert_eq!(output.text, "from the network API");
+        let sent = api.join().unwrap();
+        assert!(sent.starts_with("POST /v1/command "), "{sent}");
+        assert!(sent.contains("Bearer yard_lane_x"), "{sent}");
+        assert!(
+            !sent.contains("\"token\""),
+            "the token went in the body: {sent}"
+        );
+    }
+
     #[test]
     fn settle_refuses_a_closed_finding_or_another_tickets() {
         let world = World::new("settle-refused");
@@ -4589,6 +4846,201 @@ mod tests {
                 .contains("The reproduction above must pass when you are done; keep it as a test."),
             "{brief}"
         );
+    }
+
+    /// A world whose bug ticket t-1 parked `no_ci_job` at `diagnose`: its
+    /// diagnosis confirmed a cause that fails only where the local check
+    /// does not run, and named no CI job that runs there.
+    fn parked_on_no_ci_job(name: &str) -> World {
+        let world = World::new(name);
+        world.new_ticket("Drops an item on macOS", &["--kind", "bug"]);
+        let confirmed = crate::ports::job_runner::Diagnosis::Confirmed {
+            file: "src/widget.rs".to_string(),
+            line: 42,
+            test: Some("widget::drops_on_macos".to_string()),
+            command: None,
+            local: false,
+            ci_job: None,
+        };
+        world.jobs.script(
+            JobKind::Diagnose,
+            JobState::Succeeded,
+            JobOutput::Diagnosis(confirmed),
+        );
+        let park = drive(&world);
+        assert_eq!(park.code, EXIT_PARK, "{}", park.text);
+        assert_eq!(park.value["report"]["reason"], "no_ci_job");
+        assert_eq!(park.value["report"]["step"], "diagnose");
+        world
+    }
+
+    /// review-rounds.md section 2c: a `no_ci_job` park is surveyor's; a
+    /// ruling alone, `--ci-job` without a ruling, or both moves at once is
+    /// refused, writing nothing. `--ci-job` with a ruling records the job
+    /// on `unparked`, and the build runs.
+    #[test]
+    fn a_no_ci_job_park_takes_exactly_one_of_a_ci_job_and_a_waiver() {
+        let world = parked_on_no_ci_job("no-ci-job");
+        let record = world.store.events(TicketId(1)).unwrap();
+        assert_eq!(record.last().unwrap().payload["for"], "surveyor");
+        // A ruling alone and a CI job with no ruling reach the command and
+        // are refused there; both moves at once clap refuses.
+        let refused: [&[&str]; 3] = [
+            &["--ruling", "fine"],
+            &["--ci-job", "check-macos"],
+            &[
+                "--ruling",
+                "fine",
+                "--waive-proof",
+                "--ci-job",
+                "check-macos",
+            ],
+        ];
+        for flags in refused {
+            let base = [
+                "yard",
+                "--config",
+                "unused.toml",
+                "unpark",
+                "t-1",
+                "--by",
+                "surveyor",
+            ];
+            let parsed = Cli::try_parse_from(base.iter().chain(flags));
+            if let Ok(cli) = parsed {
+                let env = Env {
+                    store: &world.store,
+                    config: &world.config,
+                    github: &world.github,
+                    jobs: &world.jobs,
+                    git: &world.git,
+                };
+                let error = execute(&cli.command, &env, &mut "".as_bytes()).unwrap_err();
+                assert!(error.to_string().contains("--ci-job"), "{error}");
+            }
+            assert_eq!(
+                world.store.events(TicketId(1)).unwrap(),
+                record,
+                "{flags:?}"
+            );
+            assert!(world.store.decisions(TicketId(1)).unwrap().is_empty());
+        }
+        world
+            .yard(&[
+                "unpark",
+                "t-1",
+                "--by",
+                "surveyor",
+                "--ruling",
+                "add it",
+                "--ci-job",
+                "check-macos",
+            ])
+            .unwrap();
+        let record = world.store.events(TicketId(1)).unwrap();
+        let unparked = record.last().unwrap();
+        assert_eq!(unparked.name, "unparked");
+        assert_eq!(unparked.payload["ci_job"], "check-macos");
+        assert!(unparked.payload.get("waive_proof").is_none());
+        drive(&world);
+        let builds = world
+            .jobs
+            .started()
+            .into_iter()
+            .filter(|spec| spec.kind == JobKind::Build)
+            .count();
+        assert_eq!(builds, 1);
+    }
+
+    /// `--waive-proof` with a ruling releases a `no_ci_job` park, and
+    /// `unparked` says so; on any other park both moves are refused.
+    #[test]
+    fn a_waiver_answers_only_a_no_ci_job_park() {
+        let world = parked_on_no_ci_job("waive-proof");
+        world
+            .yard(&[
+                "unpark",
+                "t-1",
+                "--by",
+                "surveyor",
+                "--ruling",
+                "linux-only users",
+                "--waive-proof",
+            ])
+            .unwrap();
+        let record = world.store.events(TicketId(1)).unwrap();
+        assert_eq!(record.last().unwrap().payload["waive_proof"], true);
+        assert!(record.last().unwrap().payload.get("ci_job").is_none());
+
+        let world = World::new("proof-on-another-park");
+        world.new_ticket("Drops an item", &["--kind", "bug"]);
+        world.jobs.script(
+            JobKind::Diagnose,
+            JobState::Succeeded,
+            not_found("the parser"),
+        );
+        drive(&world);
+        let record = world.store.events(TicketId(1)).unwrap();
+        for flag in [&["--waive-proof"][..], &["--ci-job", "check-macos"]] {
+            let args: Vec<&str> = ["unpark", "t-1", "--by", "surveyor", "--ruling", "x"]
+                .iter()
+                .chain(flag)
+                .copied()
+                .collect();
+            let error = world.yard(&args).unwrap_err();
+            assert!(error.to_string().contains("no_ci_job"), "{error}");
+            assert_eq!(world.store.events(TicketId(1)).unwrap(), record);
+        }
+    }
+
+    /// A CI job's name is letters, digits, `.`, `_`, ` ` and `-`, at most
+    /// 100 bytes: clap refuses another, and so does the check a socket
+    /// request runs, which skips clap.
+    #[test]
+    fn a_ci_job_name_with_a_semicolon_is_refused() {
+        let args = |name: &str| {
+            [
+                "yard",
+                "--config",
+                "unused.toml",
+                "unpark",
+                "t-1",
+                "--ruling",
+                "x",
+                "--ci-job",
+            ]
+            .into_iter()
+            .chain([name])
+            .map(str::to_string)
+            .collect::<Vec<_>>()
+        };
+        assert!(Cli::try_parse_from(args("check;rm -rf")).is_err());
+        assert!(Cli::try_parse_from(args(&"a".repeat(101))).is_err());
+        let cli = Cli::try_parse_from(args("check-macos 14.x_arm")).unwrap();
+        check_unpark_flags(&cli.command).unwrap();
+        let Command::Unpark {
+            ticket, by, ruling, ..
+        } = cli.command
+        else {
+            panic!("an unpark");
+        };
+        let sent = Command::Unpark {
+            ticket,
+            by,
+            ruling,
+            ruling_file: None,
+            doc: None,
+            body: None,
+            not_a_gap: false,
+            ci_job: Some("check;rm".to_string()),
+            waive_proof: false,
+            overrides: false,
+            decision: None,
+            ran: false,
+            ran_as: None,
+        };
+        let error = check_unpark_flags(&sent).unwrap_err();
+        assert!(error.to_string().contains("CI job name"), "{error}");
     }
 
     /// review-rounds.md section 2b: a cause not found parks at `diagnose`
@@ -7081,6 +7533,13 @@ esac
             1,
         );
         let config = Config::parse(&text, Path::new("etc")).unwrap();
+        // The host's own `YARD_TOKEN` must not decide the outcome, and the
+        // lookup must not run for an ignored request.
+        let lookups = std::cell::Cell::new(0);
+        let env_token = || {
+            lookups.set(lookups.get() + 1);
+            None
+        };
         for (action, request) in [
             (
                 "store",
@@ -7096,12 +7555,17 @@ esac
             ),
             ("get", "protocol=https\nhost=github.com\n"),
         ] {
-            let output = credential_helper(action, &config, None, &mut request.as_bytes()).unwrap();
+            let output =
+                credential_helper(action, Some(&config), &env_token, &mut request.as_bytes())
+                    .unwrap();
             assert_eq!(output.text, "", "{action} {request}");
         }
+        assert_eq!(lookups.get(), 0, "an ignored request read the environment");
         let request = "protocol=https\nhost=github.com\npath=example/widgets\n";
-        let error = credential_helper("get", &config, None, &mut request.as_bytes()).unwrap_err();
+        let error = credential_helper("get", Some(&config), &env_token, &mut request.as_bytes())
+            .unwrap_err();
         assert!(error.to_string().contains("missing.token"), "{error}");
+        assert_eq!(lookups.get(), 1);
     }
 
     #[test]
@@ -7112,8 +7576,11 @@ esac
             asked.borrow_mut().push(repo.to_string());
             Ok("ghs_1".to_string())
         };
-        let answer =
-            |action: &str, input: &str| credential(action, input, &config, &gh_token).unwrap().text;
+        let answer = |action: &str, input: &str| {
+            credential(action, input, Some(&config.repos), &gh_token)
+                .unwrap()
+                .text
+        };
         let request = "protocol=https\nhost=github.com\npath=example/widgets.git\n\n";
         assert_eq!(
             answer("get", request),
@@ -8697,6 +9164,101 @@ esac
         assert_eq!(lines.len(), 2, "{}", read.text);
         assert!(lines[0].ends_with("\treplaced"), "{}", lines[0]);
         assert!(lines[1].ends_with("\tin_session\tholds"), "{}", lines[1]);
+    }
+
+    /// A role reads, by ticket and by topic, a reversal another role
+    /// recorded: flywheel records the owner's later "No" first, surveyor
+    /// then records the owner's earlier "Yes". The later-said answer holds
+    /// though it was recorded first, each line carries the time the owner
+    /// said it, and the lines are newest recorded first.
+    #[test]
+    fn read_decisions_marks_the_later_said_answer_another_role_recorded() {
+        let world = World::new("decisions-reversal");
+        crate::store::testing::ticket(&world.store, "One", &[]);
+        let body = r#"{"topic": "t", "keep_list": false, "title": "May I?", "context": [], "options": [{"key": "A", "label": "Yes", "recommended": true, "for": [], "against": []}], "recommendation": "A."}"#;
+        let question = world
+            .store
+            .new_post(&NewPost {
+                sender: "surveyor".into(),
+                addressee: Some("owner".into()),
+                kind: PostKind::Question,
+                ticket: Some(TicketId(1)),
+                reply_to: None,
+                body: body.into(),
+            })
+            .unwrap();
+        let topic = question.id.to_string();
+        // The clock stands at 1s; "later" is inside the 60s allowed ahead.
+        let (earlier, later) = (1, 60_000);
+        let record = |text: &str, by: &str, said_at: i64| {
+            world
+                .yard(&[
+                    "decision",
+                    "record",
+                    "--owner-said",
+                    text,
+                    "--topic",
+                    &topic,
+                    "--by",
+                    by,
+                    "--said-at",
+                    &said_at.to_string(),
+                ])
+                .unwrap();
+        };
+        record("No, stop.", "flywheel", later);
+        record("Yes, go on.", "surveyor", earlier);
+        let expected = |text: &str| {
+            let lines: Vec<&str> = text.lines().collect();
+            assert_eq!(lines.len(), 2, "{text}");
+            assert!(lines[0].contains("recorded by surveyor"), "{text}");
+            assert!(
+                lines[0].contains(&crate::store::format_at(Timestamp(earlier))),
+                "{text}"
+            );
+            assert!(lines[0].contains("(replaced): Yes, go on."), "{text}");
+            assert!(lines[1].contains("recorded by flywheel"), "{text}");
+            assert!(
+                lines[1].contains(&crate::store::format_at(Timestamp(later))),
+                "{text}"
+            );
+            assert!(lines[1].contains("(holds): No, stop."), "{text}");
+        };
+        let by_ticket = world
+            .yard(&["read", "--decisions", "--ticket", "t-1"])
+            .unwrap();
+        expected(&by_ticket.text);
+        let by_topic = world
+            .yard(&["read", "--decisions", "--topic", &topic])
+            .unwrap();
+        expected(&by_topic.text);
+        // `--topic` without `--decisions` still prints the thread.
+        let thread = world.yard(&["read", "--topic", &topic]).unwrap();
+        assert!(thread.text.contains("May I?"), "{}", thread.text);
+        // A console answer given now, after "Yes" was said but before "No",
+        // is replaced too: by when the owner said it, not when recorded.
+        world
+            .store
+            .new_post(&NewPost {
+                sender: "owner".into(),
+                addressee: None,
+                kind: PostKind::Answer,
+                ticket: None,
+                reply_to: Some(question.id),
+                body: "A. Yes".into(),
+            })
+            .unwrap();
+        let by_topic = world
+            .yard(&["read", "--decisions", "--topic", &topic])
+            .unwrap();
+        let lines: Vec<&str> = by_topic.text.lines().collect();
+        assert_eq!(lines.len(), 3, "{}", by_topic.text);
+        assert!(lines[1].contains("(holds): No, stop."), "{}", by_topic.text);
+        assert!(
+            lines[2].contains("on the console") && lines[2].contains("(replaced; unsigned, -)"),
+            "{}",
+            by_topic.text
+        );
     }
 }
 

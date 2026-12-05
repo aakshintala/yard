@@ -38,7 +38,7 @@ use super::{
 use crate::ports::PortError;
 use crate::ports::git::Git;
 use crate::ports::git::live::LiveGit;
-use crate::ports::job_runner::live::{LiveJobRunner, ORDER, Order, Tokens, check_key};
+use crate::ports::job_runner::live::{LiveConfig, LiveJobRunner, ORDER, Order, Tokens, check_key};
 use crate::ports::job_runner::supervise::{STOPPED, lease_past};
 use crate::ports::job_runner::{JobHandle, JobKind, JobRunner};
 use crate::types::TicketId;
@@ -226,7 +226,12 @@ impl Runner {
 
     fn call(self: Arc<Runner>, peer: &Peer, message: Message, arrived: Instant) {
         let (id, answer) = match message {
-            Message::Launch { id, key, order } => (id, self.launch(peer, &key, &order, arrived)),
+            Message::Launch {
+                id,
+                key,
+                order,
+                token,
+            } => (id, self.launch(peer, &key, &order, token, arrived)),
             Message::Find { id, key } => (id, self.find(&key)),
             Message::Result { id, key } => (id, self.result(&key)),
             Message::Tokens { id, key } => (id, self.tokens(&key)),
@@ -243,7 +248,8 @@ impl Runner {
                 ticket,
                 base_branch,
                 call,
-            } => (id, self.git(peer, ticket, &base_branch, call)),
+                token,
+            } => (id, self.git(peer, ticket, &base_branch, call, token)),
             Message::Jobs { id } => (
                 id,
                 serde_json::to_value(self.jobs())
@@ -354,9 +360,10 @@ impl Runner {
         peer: &Peer,
         key: &str,
         order: &Order,
+        token: Option<String>,
         arrived: Instant,
     ) -> Result<Answer, PortError> {
-        self.launch_if(key, order, arrived, || peer.open())
+        self.launch_if(key, order, token, arrived, || peer.open())
     }
 
     /// [`Runner::launch`], with `open` saying whether the call's connection
@@ -365,6 +372,7 @@ impl Runner {
         self: &Arc<Runner>,
         key: &str,
         order: &Order,
+        token: Option<String>,
         arrived: Instant,
         open: impl FnOnce() -> bool,
     ) -> Result<Answer, PortError> {
@@ -405,7 +413,10 @@ impl Runner {
                 return Err(failed(format!("launch {key}: {ticket} is closed")));
             }
             let order = self.with_host_env(order);
-            let config = self.config.live();
+            let config = LiveConfig {
+                token,
+                ..self.config.live()
+            };
             let config = match &order.check {
                 Some(check) => config.with_check(check),
                 None => config,
@@ -588,6 +599,7 @@ impl Runner {
         ticket: TicketId,
         base_branch: &str,
         call: GitCall,
+        token: Option<String>,
     ) -> Result<Answer, PortError> {
         let git_failed = |message: String| PortError::Failed {
             port: "git",
@@ -605,6 +617,11 @@ impl Runner {
         }
         let mut git = LiveGit::new(&self.config.clones, &self.config.worktrees);
         git.main = base_branch.to_string();
+        git.yard = Some(self.config.yard.clone());
+        // The lane's token, never this host's own: a job can plant
+        // programs in the worktree that git would run with it.
+        git.url = self.config.url.clone();
+        git.token = token;
         let value = self.locked(&name, || {
             if !peer.open() {
                 return Err(git_failed(format!(

@@ -112,7 +112,8 @@
       "said_at": 1796210000000,
       "recorded_at": 1796210300000,
       "topic": null,
-      "retracted": false
+      "retracted": false,
+      "holds": true
     },
     {
       "decision": "D-P412-1",
@@ -121,7 +122,8 @@
       "said_at": 1795900000000,
       "recorded_at": 1795900120000,
       "topic": 412,
-      "retracted": true
+      "retracted": true,
+      "holds": false
     }
   ],
   "trouble": [

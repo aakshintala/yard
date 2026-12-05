@@ -159,7 +159,46 @@ impl Server {
     /// [`Server::answer_from`], for a waiter whose client may leave: `gone`
     /// tells the command to stop once nothing reads its answer.
     fn respond(&self, request: &Request, peer: u32, gone: &mut dyn FnMut() -> bool) -> Response {
-        let result = self.caller(request, peer).and_then(|caller| {
+        let caller = self.caller(request, peer);
+        self.respond_as(request, caller, gone)
+    }
+
+    /// Answer `POST /v1/command`: `request` carries no token, `bearer` is
+    /// the `Authorization: Bearer` token, and `from` the peer's address.
+    /// Only a live lane or worker token is accepted, whatever `enforce`
+    /// says; anything else is `unauthorized`, with no detail about which.
+    /// The flag is whether the token was accepted.
+    ///
+    /// `gone` tells a waiting command to stop once its client has left.
+    pub fn answer_bearer(
+        &self,
+        request: &Request,
+        bearer: &str,
+        from: &str,
+        gone: &mut dyn FnMut() -> bool,
+    ) -> (bool, Response) {
+        let caller = Store::open_configured(&self.config, self.clock.clone())
+            .and_then(|store| actor::resolve_bearer(&store, bearer, from));
+        let caller = match caller {
+            Ok(Some(caller)) => caller,
+            Ok(None) => return (false, Response::Error("unauthorized".to_string())),
+            Err(error) => return (true, Response::Error(error.to_string())),
+        };
+        let word = command_word(&request.command);
+        eprintln!(
+            "yardd: {word} from {} over the network",
+            caller.actor.name()
+        );
+        (true, self.respond_as(request, Ok(caller), gone))
+    }
+
+    fn respond_as(
+        &self,
+        request: &Request,
+        caller: Result<Caller, CliError>,
+        gone: &mut dyn FnMut() -> bool,
+    ) -> Response {
+        let result = caller.and_then(|caller| {
             refuse_reserved(&request.command)?;
             if let Err(refusal) = self.admit(&request.command, &caller) {
                 // `gh-token` writes a row for every request, admission's
@@ -1078,7 +1117,8 @@ fn names_a_path(command: &Command) -> Option<&'static str> {
         | Command::Restart { .. }
         | Command::Lane { .. }
         | Command::GhToken { .. }
-        | Command::Credential { .. } => None,
+        | Command::Credential { .. }
+        | Command::Pipeline { .. } => None,
     }
 }
 
@@ -1290,8 +1330,62 @@ pub fn ask(socket: &Path, request: &Request) -> Result<Output, CliError> {
     }
 }
 
+/// Send one request to `yardd`'s network API at `url`, its token as the
+/// bearer, and return its answer. A URL [`crate::config::check_url`]
+/// refuses, or a request with no token, is refused before anything is sent.
+pub fn ask_url(url: &str, request: &Request) -> Result<Output, CliError> {
+    crate::config::check_url(url).map_err(CliError::Usage)?;
+    let Some(token) = &request.token else {
+        return Err(CliError::Usage(format!(
+            "{url}: the network API needs a token: set YARD_TOKEN or [client] token_file"
+        )));
+    };
+    let body = Request {
+        token: None,
+        ..request.clone()
+    };
+    let endpoint = format!("{}{}", url.trim_end_matches('/'), super::console::COMMAND);
+    let unreachable =
+        |error: ureq::Error| CliError::Service(format!("yardd is not answering at {url}: {error}"));
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .http_status_as_error(false)
+        // A redirect could carry the token to another address.
+        .max_redirects(0)
+        // `check_url` let a plain http URL through because it is loopback,
+        // which no proxy of the environment may carry on: the request would
+        // cross the network in the clear. An https one is encrypted to its
+        // host, whatever proxy tunnels it.
+        .proxy(match url.starts_with("http://") {
+            true => None,
+            false => ureq::Proxy::try_from_env(),
+        })
+        .user_agent("yard")
+        .build()
+        .into();
+    let mut answer = agent
+        .post(&endpoint)
+        .header("Authorization", format!("Bearer {token}"))
+        .header("Content-Type", "application/json")
+        .send(serde_json::to_vec(&body)?)
+        .map_err(unreachable)?;
+    let status = answer.status();
+    let text = answer
+        .body_mut()
+        .with_config()
+        .limit(MAX_REQUEST * 64)
+        .read_to_string()
+        .map_err(unreachable)?;
+    match serde_json::from_str(&text) {
+        Ok(Response::Ok(output)) => Ok(output),
+        Ok(Response::Error(error)) => Err(CliError::Service(error)),
+        Err(_) => Err(CliError::Service(format!(
+            "{url} answered {status} with no yard answer"
+        ))),
+    }
+}
+
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use clap::Parser;
 
@@ -1360,16 +1454,18 @@ mod tests {
     /// `contents` permission the App API granted it: a read lists refs, and
     /// a push is refused with 403 unless it was granted `write`. Serves until
     /// `stop` is set. Returns its address.
-    fn git_server(
+    ///
+    /// `permissions` is read at each request, since a job may ask the App for
+    /// its token after the stand-in is up.
+    pub(crate) fn git_server(
         token: &'static str,
-        permissions: Value,
+        permissions: impl Fn() -> Value + Send + 'static,
         stop: Arc<std::sync::atomic::AtomicBool>,
     ) -> String {
         use base64::Engine;
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap().to_string();
         listener.set_nonblocking(true).unwrap();
-        let write = permissions["contents"] == "write";
         let pkt = |text: &str| format!("{:04x}{text}", text.len() + 4);
         std::thread::spawn(move || {
             while !stop.load(Ordering::SeqCst) {
@@ -1397,6 +1493,7 @@ mod tests {
                     let bytes = base64::engine::general_purpose::STANDARD.decode(encoded);
                     String::from_utf8_lossy(&bytes.unwrap_or_default()).to_string()
                 });
+                let write = permissions()["contents"] == "write";
                 let (status, content_type, body) = match given {
                     None => ("401 Unauthorized", "text/plain", String::new()),
                     Some(given) if given != format!("x-access-token:{token}") => {
@@ -1493,7 +1590,8 @@ mod tests {
         assert_eq!(asked["permissions"], json!({ "contents": "read" }));
 
         let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let addr = git_server(TOKEN, asked["permissions"].clone(), stop.clone());
+        let granted = asked["permissions"].clone();
+        let addr = git_server(TOKEN, move || granted.clone(), stop.clone());
         let url = format!("http://x-access-token:{TOKEN}@{addr}/example/widgets.git");
         let git = |args: &[&str]| {
             Command::new("git")

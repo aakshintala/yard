@@ -24,6 +24,11 @@ check_tmp = "tmp"
 # remote) and lane worktrees. yardd's git calls for this host run here.
 clones = "clones"
 worktrees = "worktrees"
+# Optional: yardd's network API, as [client] url takes it. Set, each job and
+# each git command in a worktree gets YARD_URL and the lane's token in
+# YARD_TOKEN, never this worker's, and no yard config path, so
+# `yard credential` asks yardd by URL. Unset, they use YARD_CONFIG.
+# url = "https://box.example.ts.net"
 # Optional: this host's own ceiling on lanes and on builds. yardd takes the
 # lower of these and its own cap. Absent is no ceiling. Reread on SIGHUP.
 # lanes = 2

@@ -112,6 +112,20 @@ pub struct WorkerConfig {
     /// after the ones the repo's order brings.
     #[serde(default)]
     pub check_env: Vec<String>,
+    /// Optional: `yardd`'s network API, as `https://<host>` or `http://` to
+    /// a loopback address. Set on a host other than `yardd`'s: each job and
+    /// each git command runs with it as `YARD_URL`, the lane's token as
+    /// `YARD_TOKEN`, and no yard config path.
+    #[serde(default, deserialize_with = "api_url")]
+    pub url: Option<String>,
+}
+
+fn api_url<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<String>, D::Error> {
+    use serde::de::Error;
+    let url = String::deserialize(deserializer)?;
+    crate::config::check_url(&url)
+        .map_err(|message| D::Error::custom(format!("url: {message}")))?;
+    Ok(Some(url))
 }
 
 fn runner_socket() -> PathBuf {
@@ -217,6 +231,9 @@ impl WorkerConfig {
             check_env: Vec::new(),
             check_timeout: Duration::ZERO,
             job_timeout: None,
+            credential_config: None,
+            url: self.url.clone(),
+            token: None,
         }
     }
 
@@ -806,12 +823,25 @@ impl Worker {
     /// runs past the one yardd's order set.
     fn call(&self, number: u64, link: &Link, message: Message, arrived: Instant) {
         let message = match message {
-            Message::Launch { id, key, mut order } => {
+            Message::Launch {
+                id,
+                key,
+                mut order,
+                token,
+            } => {
                 if let Some(within) = order.start_within_secs.as_mut() {
                     let spent = arrived.elapsed().as_secs_f64().ceil() as u64;
                     *within = within.saturating_sub(spent);
                 }
-                self.forward(link, Message::Launch { id, key, order })
+                self.forward(
+                    link,
+                    Message::Launch {
+                        id,
+                        key,
+                        order,
+                        token,
+                    },
+                )
             }
             call @ (Message::Find { .. }
             | Message::Result { .. }
@@ -980,4 +1010,4 @@ pub fn git_new_enough(version: &str) -> Result<(), String> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

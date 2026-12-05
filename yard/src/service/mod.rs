@@ -41,7 +41,7 @@ use crate::ports::github::live::TokenCache;
 use crate::ports::github::redact::{Redacting, Redactor};
 use crate::ports::github::{BaseCi, Check, GitHub};
 use crate::ports::job_runner::live::LiveJobRunner;
-use crate::ports::job_runner::remote::{RemoteJobRunner, Workers};
+use crate::ports::job_runner::remote::{LaneToken, RemoteJobRunner, Workers};
 use crate::ports::job_runner::{JobHandle, JobRunner, Usage};
 use crate::store::{EventRow, Store, StoreError, UnfinishedJob};
 use crate::types::TicketId;
@@ -49,6 +49,7 @@ use crate::worker::protocol::{JobDirState, JobEntry};
 
 use gate::{BuildSlots, Gated, Starts};
 use hold::HoldMerges;
+use tokens::LaneTokens;
 
 /// The name passes on `host` hold their claims under. `yard run` uses the
 /// same one, so a pass run by hand and one `yardd` runs share the claim and
@@ -617,6 +618,8 @@ pub struct LiveLanes {
     pub workers: Arc<Workers>,
     /// The GitHub tokens, kept across passes and main reads.
     pub tokens: TokenCache,
+    /// The lane tokens issued to remote workers' jobs and git calls.
+    pub lane_tokens: LaneTokens,
 }
 
 impl Lanes for LiveLanes {
@@ -639,10 +642,12 @@ impl Lanes for LiveLanes {
                     workers: self.workers.clone(),
                     host: host.clone(),
                     main: live.git.main.clone(),
+                    lane_token: self.lane_token(),
                 };
                 remote_jobs = RemoteJobRunner {
                     workers: self.workers.clone(),
                     host: host.clone(),
+                    lane_token: self.lane_token(),
                     policy: live.jobs,
                 };
                 (&remote_jobs, &remote_git)
@@ -813,7 +818,27 @@ fn known(config: &Config, host: &str) -> Result<(), PortError> {
     }
 }
 
+/// A ticket's lane token, issued under its live claim; `None` while it has
+/// none. A store that cannot be opened, or a token that cannot be issued, is
+/// an error, so the launch it was for does not start without one.
+pub fn lane_token_from(config: &Config, tokens: &LaneTokens) -> LaneToken {
+    let (config, tokens) = (config.clone(), tokens.clone());
+    Arc::new(move |ticket| {
+        let store = Store::open_configured(&config, Arc::new(SystemClock)).map_err(|error| {
+            PortError::Failed {
+                port: "lane token",
+                message: format!("no token for {ticket}: {error}"),
+            }
+        })?;
+        tokens.for_ticket(&store, ticket)
+    })
+}
+
 impl LiveLanes {
+    fn lane_token(&self) -> LaneToken {
+        lane_token_from(&self.config, &self.lane_tokens)
+    }
+
     /// `host`'s git: its worker's when it has a `worker_token`, since its
     /// worktrees are on its machine, otherwise `live`, in this process.
     fn git(&self, host: &str, live: LiveGit) -> Result<Box<dyn Git>, PortError> {
@@ -823,6 +848,7 @@ impl LiveLanes {
                 workers: self.workers.clone(),
                 host: host.to_string(),
                 main: live.main,
+                lane_token: self.lane_token(),
             }),
             false => Box::new(live),
         })
@@ -837,6 +863,7 @@ impl LiveLanes {
             true => Box::new(RemoteJobRunner {
                 workers: self.workers.clone(),
                 host: host.clone(),
+                lane_token: self.lane_token(),
                 policy: live,
             }),
             false => Box::new(live),
@@ -1060,6 +1087,7 @@ pub fn main() -> Result<(), ServiceError> {
         yard: yard.clone(),
         workers: workers.clone(),
         tokens: shared.tokens.clone(),
+        lane_tokens: LaneTokens::default(),
     });
     let listener = bind(&config.service.socket)?;
     if let Some(addr) = config.service.worker_listen {
@@ -1255,6 +1283,7 @@ mod tests {
             yard: PathBuf::from("yard"),
             workers: Arc::new(Workers::default()),
             tokens: TokenCache::default(),
+            lane_tokens: LaneTokens::default(),
         };
         // No worker is connected, and no such path exists here: the call
         // goes to the worker (and finds the host down), it does not read
@@ -1284,6 +1313,7 @@ mod tests {
             yard: PathBuf::from("yard"),
             workers: Arc::new(Workers::default()),
             tokens: TokenCache::default(),
+            lane_tokens: LaneTokens::default(),
         };
         let down = |error: &PortError| matches!(error, PortError::HostDown { host } if host == "gone-host");
         // None of them falls back to this process's job runner or git.
@@ -1360,6 +1390,7 @@ mod tests {
             yard: PathBuf::from("yard"),
             workers: Arc::new(Workers::default()),
             tokens: TokenCache::default(),
+            lane_tokens: LaneTokens::default(),
         };
         // far-host's worker is not connected: the adoption's first read goes
         // to it and finds the host down. It does not read the path here.
