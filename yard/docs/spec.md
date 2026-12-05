@@ -115,7 +115,7 @@ Alerts and brakes:
 - Round 4 raises an alert to the roles and the lane keeps working. The alert repeats on each later round.
 - At round 6 the conductor stops the ticket unless a role has acknowledged. (fiber#4675 ran 17 rounds.) Measure rounds per merged ticket, then tune.
 - The conductor also stops a ticket whose cost passes three times the upper median cost of merged tickets in its repo.
-- On a red CI run for a merge commit on main, the conductor stops launching and holds merges (#20); the revert PR and the alert are not built. (Main sat red at 33edf05c until fiber#5269.)
+- On a red CI run for a merge commit on main, the conductor holds merges (#20) and work goes on: launches do not stop (`docs/design/order.md`, section 4). The revert PR is not built. (Main sat red at 33edf05c until fiber#5269.)
 - The conductor logs every GitHub call, so calls per ticket can be measured.
 
 ### 4.5 Reviews

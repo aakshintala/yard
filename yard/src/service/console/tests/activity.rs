@@ -273,7 +273,7 @@ fn activity_merges_todays_events_and_posts_newest_first() {
                 1_796_207_460_000,
                 "yardd",
                 "main",
-                "Main on yard red; launches and merges held"
+                "Main on yard red; merges held"
             ),
             row(
                 1_796_207_460_000,

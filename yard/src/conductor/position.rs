@@ -36,6 +36,10 @@ pub struct Facts {
     pub repaired: bool,
     /// The local check failed on the head and a repair job is due.
     pub check_failed: Option<CheckFailed>,
+    /// The commit whose check repair ended blocked by a red main
+    /// (`check.main_red`): once main is green it is merged in and the check
+    /// runs again.
+    pub check_main_red: Option<CommitSha>,
     /// The commits a check was lost on since the last `unparked`, one entry
     /// per loss.
     pub lost: Vec<CommitSha>,
@@ -292,6 +296,7 @@ impl Facts {
                     tests,
                     log,
                 } => {
+                    facts.check_main_red = None;
                     facts.check_failed = Some(CheckFailed {
                         job: *job,
                         commit: commit.clone(),
@@ -299,7 +304,16 @@ impl Facts {
                         log: log.clone(),
                     });
                 }
-                Event::CheckLost { commit, .. } => facts.lost.push(commit.clone()),
+                Event::CheckLost { commit, .. } => {
+                    facts.check_main_red = None;
+                    facts.lost.push(commit.clone());
+                }
+                // The repair is not spent: the check runs again once main
+                // is green and merged in.
+                Event::CheckMainRed { commit, .. } => {
+                    facts.check_failed = None;
+                    facts.check_main_red = Some(commit.clone());
+                }
                 Event::CheckRepaired { commit, .. } => {
                     facts.rerun_unchanged = false;
                     facts.head = Some(commit.clone());

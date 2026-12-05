@@ -588,12 +588,13 @@ impl Console {
             .repos
             .keys()
             .map(|repo| {
-                let state = match state.red.contains(repo) {
-                    true => "red",
-                    false => "green",
+                // A red main holds merges only: work goes on.
+                let (state, note) = match state.red.contains(repo) {
+                    true => ("red", Some("main is red, so merges are held")),
+                    false => ("green", None),
                 };
                 let name = repo.rsplit('/').next().unwrap_or(repo);
-                json!({ "repo": name, "state": state, "note": null })
+                json!({ "repo": name, "state": state, "note": note })
             })
             .collect();
         // Newest first by creation time; the id breaks a tie, so a clock that stepped back does not reorder them.

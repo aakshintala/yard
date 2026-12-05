@@ -274,6 +274,12 @@ pub enum JobOutput {
     NoBlock {
         error: String,
     },
+    /// A build or fix job sent back to repair a failed local check that
+    /// ended `STATUS: BLOCKED main_red: <what>`: the failure is main's, which
+    /// is red. `what` is the job's text after the colon. The job failed.
+    MainRed {
+        what: String,
+    },
     /// A job that ended with one of the two `STATUS: BLOCKED` forms the
     /// briefs give: the host or a tool stopped it, or a guard refused a
     /// command it needs (`docs/design/parks.md`, section 2). It parks.

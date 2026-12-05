@@ -269,7 +269,7 @@ Fixture: `fixtures/system.json`.
 | `waiting[].since` | ms | Since when it has waited | not built (t-131) |
 | `mains[].repo` | string | Configured repo | configuration |
 | `mains[].state` | `green`, `red`, `running` | Main's CI | memory (red-main state) |
-| `mains[].note` | string or null | The last red spell today | not stored yet |
+| `mains[].note` | string or null | "main is red, so merges are held" while main is red; `null` while it is green | memory (red-main state) |
 | `conditions[].name` | string | An open wait condition (parks.md section 1): `github`, `github:<repo>`, `host:<name>`, `main:<repo>`, `ci:<repo>` or `ci-queued:<repo>` | conditions |
 | `conditions[].role` | string | The role its alert goes to | conditions.role |
 | `conditions[].since` | ms | When it opened | conditions.opened_at |
@@ -565,7 +565,7 @@ Two levels only: a piece of work holds threads. Rejected: grouping by repo (two 
 | Questions inside a thread | `yard post --kind question --reply-to <id>` puts a question in an existing topic. An `answer` whose `reply_to` is that question closes the question and not the topic. A question that is a root is unchanged: its answer closes the topic. A question in a thread names a role or `owner`; `--to all` is refused. Its addressee becomes a member if it is not one, under the rules of a tag. The addressee or the owner answers it; a second answer is refused |
 | The owner writes anywhere | The owner may reply in any open topic and becomes a member by doing so. Every other name needs membership first |
 | Closing | The root's author closes a topic; in a topic of two names its recipient may too. The owner may close any topic. A topic the owner started is closed only by the owner or by `idle_close_days`: a role says it is done and the owner closes. An answer to a root question closes the topic, so only one who may close it may give it. `idle_close_days` (`[console]`, default 14) closes an owner-started topic, or an alert from `yardd` to the owner, that has had no post for that many days and holds no unanswered question; an `event` does not count as a post. `yard commitment add --when topic:<id>:closed` is refused for a topic the owner started, and no park waits on one, so nothing a role does waits on a close the owner may never press |
-| Alerts | An `alert` addressed to `owner` is a topic root, so trouble arrives as a thread the owner can answer in. `yardd`'s own alerts (a red main, CI that cannot run, a merge only possible past a red check) are roots from `yardd`. Only alerts to the owner posted after migration `202612031900_topic_members` are roots; older ones stay as they were. The alerts for CI that cannot run and for a merge past a red check stay open until the owner archives them or idle close. When `yardd` reads a repo's main green it writes "Main is green again; <n> merges were held" into that repo's open red-main thread (first line `Main of <owner/name> is red: merges into it are held`) and closes it; a thread left open at startup closes on the first green read. Writing the red-main root belongs to a later alert ticket. Since ticket 15 an alert root is listed as a topic and left out of `alerts[]` |
+| Alerts | An `alert` addressed to `owner` is a topic root, so trouble arrives as a thread the owner can answer in. `yardd`'s own alerts (a red main, CI that cannot run, a merge only possible past a red check) are roots from `yardd`. Only alerts to the owner posted after migration `202612031900_topic_members` are roots; older ones stay as they were. The alerts for CI that cannot run and for a merge past a red check stay open until the owner archives them or idle close. When `yardd` reads a repo's main green it writes "Main is green again; <n> merges were held" (`<n>` counts the tickets that waited: held merges and heads waiting with `main_red`) into that repo's open red-main thread (first line `Main of <owner/name> is red: merges into it are held`) and closes it; a thread left open at startup closes on the first green read. Writing the red-main root belongs to a later alert ticket. Since ticket 15 an alert root is listed as a topic and left out of `alerts[]` |
 | Events | New kind `event`, written only by `yardd` inside a topic: a placement, a member added, a live session attached or detached. Body is one plain sentence. It makes no one owe and starts nothing |
 | Editing | No post is edited or deleted, by anyone |
 
@@ -607,7 +607,7 @@ A headline a role or a lane passes that is blank, over 140 bytes or holds a newl
 | A reply in a park topic: what the conductor saw changed | There is news on why this stopped |
 | `due` | {role} has owed a reply here for {age}, `{age}` as the console prints ages ("2 hours", "3 days") |
 | `alert` | The alert's own first line when it is one line of at most 140 bytes; otherwise "Alert from {role}". An alert `yardd` raises itself uses a fixed sentence per cause, written where it is raised |
-| `alert`, main red | Main is red, so new work is held |
+| `alert`, main red | Main is red, so merges are held |
 | A post that main is green again | Main is green again |
 | `alert` to a role: the owner retracted an answer it recorded | The owner took back an answer you recorded |
 | `report` to the owner: a role recorded the owner's answer in session | Recorded as your answer: "{the owner's words}" |
@@ -889,3 +889,50 @@ Done when:
 - [ ] A role's post addressed to a role with `activations = true` and no `max_tokens_per_day` is stored and starts no activation, and the command says so on stderr and exits 0; the same post from `owner` starts one; config load warns for each such role, and `trouble[]` names the role, the count and the time of the first such post until the role has a budget or reads them.
 - [ ] The activation preamble (roles.md section 3) carries the three lines on acknowledgements and on what a reply must ask, and the brief's test shows them.
 - [ ] The console's composer never sends `quiet`: the owner's reply is never quiet.
+
+## Amendment 2026-12-05: channels
+
+The console of the amendment above stands: a chat app over the board, shaped to how the team works. This names its groups with the word chat apps use, and settles five small things that word raised. Everything above holds unless a row below changes it.
+
+### Words
+
+| On screen | Was | In the store and the API |
+|---|---|---|
+| Channel | Piece of work | `works`, kind `work`; unchanged |
+| Standing channel | Stream | `works`, kind `stream`; unchanged |
+| Thread | Thread | A topic; unchanged |
+
+A channel is a project: something that ends, such as one design being built. A standing channel is a flow of like threads that never ends. The left column's headings read "Channels" and "Standing"; the controls read "New channel" and "New standing channel"; "Move" names a channel. Routes, slugs, endpoints, fields and commands keep `work`, `stream` and `topic`: the on-screen word is the page's. Renaming the commands is a later ticket of its own.
+
+Rejected: a channel per repo. Nobody would have to open or place anything, but with two or three repos nearly every thread lands in one channel, so the list sorts nothing. Rejected: a channel per ticket. A ticket is a page, below.
+
+Rejected: an inbox as its own object. Two marks on threads and channels do its work, and they are kept apart:
+
+| Mark | Means | Clears |
+|---|---|---|
+| Needs you | The owner owes in the thread (Changes to the board) | Only when the owner answers or replies |
+| Unread | A post the owner has not seen | On opening the thread |
+
+### What changes
+
+| Rule | Change |
+|---|---|
+| Unread on a channel | A row in the left column is marked unread while it holds an unread thread, by the thread's own rule (Screen: its newest post is newer than the last one this device has seen in it, and is not the owner's). `GET /api/nav` gains `works[].unseen[]`, `general.unseen[]` and `direct[].unseen[]`: `topic` and `last_id` for each open thread of that row that the owner is a member of and has not muted and whose newest post, `event` posts aside, is not the owner's; every such thread, newest first, with no cap, since a cap would drop the oldest unread thread and clear the row's mark while it is still unread. Closed threads are not in it, so the list is as long as the row's open threads. The page marks the row while any entry's `last_id` is higher than the id it holds for that thread, or it holds none. Opening a thread clears that thread's mark, and the row's goes when no entry is left unread, so opening one thread never hides another. Unread adds to no count and uses no amber. Needs you stays the only count beside a row. Rejected: one highest-seen id per row, which opening the newest thread would raise past an older unread one. Rejected for now: unread held by the server, so two devices agree. It is wanted with the native app's notifications and is designed there |
+| Members shown | A thread's header names its active members: whoever owes, whoever is in `reading[]`, and whoever wrote a post that is not an `event` in the last 7 days. The others are behind "and <n> more". The page works this out from `owes`, `reading[]`, `members[]` and `posts[]`; no field is added. Membership itself does not change: a role brought in stays a member. Rejected: a command to leave a thread. In a thread of three or more members, a role that has said its piece owes nothing and is started by nothing, since a reply there is addressed to `all` (Who owes; A reply's addressee): a reply that names one of its posts in `reply_to` and does not tag it starts nothing either. That is all leaving would give, and a later tag would have to add the role back. A thread of two members is different: each reply is addressed to the other and starts it. The way out there is a reply with `--quiet`, or closing the thread, and the activation preamble's lines on acknowledgements already say so |
+| The Direct composer | It always replies in the role's standing topic with the owner (roles.md section 10), which never closes. This replaces "replies in the newest open one, or starts a new note when none is open". Until roles.md ticket R17 opens the standing topics, the old rule holds. A thread the role split out of the standing topic still shows in the Direct conversation, and a reply to one of its posts, made with that post's Reply control, goes to that thread |
+| A ticket is a page | A ticket has no channel. `t-<n>` in a post's body or headline is a link to that ticket's page, as `#<post id>` is to a post; an id the store does not hold is left as text. The key `g` then `t` opens a box that takes a ticket number and opens its page. The page already lists the ticket's position, park, decisions and every thread whose `ticket` it is |
+| Alerts | An alert to the owner stays a thread root. A ticket has no channel of its own in the store, so `yardd` places an alert about a ticket by a rule it can compute: the channel (kind `work`, never a standing one) of the newest thread whose `ticket` is that ticket and whose root has a `work`; General when there is none, and for an alert about no ticket. No alerts channel: an alert needs the owner or it does not, and Needs you already says which |
+
+### 22. Channels
+
+Depends on 15, 18 and 19. The Direct composer's line takes effect with roles.md ticket R17 and does not wait for it.
+
+Done when:
+- [ ] The page says "Channel" and "Standing channel" wherever it said "piece of work" and "stream": headings, the two New controls, Move, the empty lines and each accessible name. No route, endpoint, field or command changes.
+- [ ] `GET /api/nav` returns `unseen[]` on each `works[]` row, on `general` and on each `direct[]` row, by the rule above, and the fixtures hold it; a muted thread, a closed one, one whose newest post is the owner's and one the owner is no member of are not in it (tests through the HTTP server).
+- [ ] A row in the left column shows the unread mark while it holds an unread thread and loses it when none is; with two unread threads in a row, opening the newer leaves the row marked; a muted thread and the owner's own post never set it; the mark changes no count (tests).
+- [ ] A thread's header names the members who owe, are reading or wrote in the last 7 days, and "and <n> more" opens the rest (test with a thread of four members, two of them silent for 8 days).
+- [ ] With a standing topic for the role, the Direct composer's reply goes to it whatever other threads are open; with a post of a split-out thread selected, the reply goes to that thread; with no standing topic the old rule holds (tests).
+- [ ] `t-<n>` in a body and in a headline links to the ticket's page; an unknown id stays text; `g` then `t` opens the box, and an unknown number says so in one line.
+- [ ] An alert to the owner about a ticket is posted with the `work` of the newest thread on that ticket that is in a channel of kind `work`; with none, or with only a thread in a standing channel, it is in General (tests).
+- [ ] `console-sketch.html` uses the new words.

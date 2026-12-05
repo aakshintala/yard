@@ -430,7 +430,7 @@ fn api_system_reads_slots_claims_and_memory_with_the_fixtures_fields() {
     );
     assert_eq!(
         value["mains"],
-        json!([{"repo": "widgets", "state": "red", "note": null}])
+        json!([{"repo": "widgets", "state": "red", "note": "main is red, so merges are held"}])
     );
     let conditions = value["conditions"].as_array().unwrap();
     assert_eq!(conditions.len(), 1, "{conditions:?}");
