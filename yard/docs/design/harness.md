@@ -100,9 +100,9 @@ roles.md section 3 lets an activation hand reading and computing to jobs "starte
 | The command | `yard job run --model <m> --prompt-file <f> [--cwd <dir>]`, from an activation. It prints a job id and returns; `yard job wait <id>` blocks until the job ends and prints its final text |
 | What the job is | A job of kind `helper` whose parent is the activation. It runs on the control host through the worker, as the role's user, with `YARD_ACTIVATION` and `YARD_DELEGATED=1` and no `YARD_TOKEN`. The rules of roles.md section 3 hold: it reads and computes, the activation makes every write |
 | Accounting | Its usage is on its own job row and counts against the role's day. `activations.delegated_jobs` and `delegated_tokens` are sums over its helper rows. No tag and no second record |
-| The end | When the activation ends, `yardd` cancels its helper jobs by parent |
+| The end | When the activation ends, `yardd` cancels its helper jobs by parent. A helper's result is given to nobody by `yardd`: the activation reads it with `yard job wait`. One that ended and was never read stays on its job row and in its session log, where a later activation of the subject can read it |
 | Visible | A helper job is listed with the activation that started it, and has a session log like any job (section 3) |
-| One harness refused | A harness whose jobs run in a daemon that does not get the caller's environment cannot carry `YARD_DELEGATED`. `[harness.<name>] carries_env = false` marks it, and `yard job run` refuses a model it serves, naming the reason. This replaces `DELEGATE_NO_FIBER` |
+| One harness refused | A harness whose jobs run in a daemon that does not get the caller's environment cannot carry `YARD_DELEGATED`. `[harness.<name>] carries_env = false` marks it, and `yard job run` refuses a model it serves, naming the reason. This replaces `DELEGATE_NO_FIBER`. Such a harness still runs a ticket's jobs, as it does today: only helper jobs are refused, because a helper's one safeguard is that variable |
 
 A subagent of the activation's own harness is still allowed and is inside the activation's own usage, as roles.md says.
 
@@ -118,12 +118,12 @@ The rule that bounds this: a job never takes an instruction from text another jo
 |---|---|---|
 | A job of a ticket: build, fix, diagnose, questions, check repair, merge repair | Each decision on the ticket, when it comes into force: a minor decision when recorded, a major one when ratified (roles.md 2b). Each note addressed to the lane (below) | Findings, another job's result or report, parks and unparks, checks and CI, outside comments, posts in topics about the ticket. They reach the next job's brief as today |
 | A review or a verify job of a ticket | Each decision on the ticket, as above | Notes addressed to the lane; everything in the row above |
-| An activation | Each new post in its subject, in the form a boundary prompt gives it (roles.md section 10): a post addressed to the role, tagging it or replying to one of its posts whole, any other post as one line; a decision that replaces one this session recorded, first and never cut | What the role's other sessions wrote, lessons, the factory's state. They stay in the next boundary prompt |
+| An activation | Each new post in its subject that a role or the owner wrote, in the form a boundary prompt gives it (roles.md section 10): a post addressed to the role, tagging it or replying to one of its posts whole, any other post as one line; a decision that replaces one this session recorded, first and never cut | A post a lane's token wrote, a park or any other record `yardd` writes, and an outside comment, even in the subject: none of them gets the frame below, and each is in the next boundary prompt as today. What the role's other sessions wrote, lessons, the factory's state: also the next boundary prompt |
 | A helper job | Nothing | |
 
 - A decision is sent as the line the brief's Amendments would carry for it, so a job sees one text whether it arrived in the brief or mid-run.
 - A note to the lane: `yard post --kind note --ticket <id> --to lane --text ...`, by a role or the owner. It is for the job that is doing the ticket's work now, such as "the fixture you need is on main now, merge it". With no such job running it waits and is given to the next one, once, at the head of its brief under `## Notes`. It is not a decision and does not change the ticket: a job told to change scope by a note asks through a park. Rejected: sending a note only when a job is running and dropping it otherwise. The sender cannot tell which case it will be.
-- Nothing a lane's token wrote is ever sent to a running job, whatever its kind.
+- Nothing a lane's token wrote, and no outside text, is ever sent to a running job or activation, whatever its kind. The frame below is put only on text a role or the owner wrote.
 - Rejected: everything posted on the ticket. Almost all of it is written between jobs and is in the next brief; mid-run it interrupts a builder with another job's text, which the rule above forbids. Rejected: only what a role sends by an explicit command. The correction that is forgotten is the one that mattered, and a decision on the ticket already names its target.
 
 ### How it arrives
@@ -203,10 +203,11 @@ Store: `session_runs` (`id`, `session_id`, `job`, `ticket`, `role`, `kind`, `sid
 |---|---|
 | The owner | Everything, in the console and by command |
 | A role | Everything, with one exception: a run in the owner's standing topic with another role (roles.md section 10) is read by the owner and that role only |
-| A job on a ticket's author side (build, fix, diagnose, questions, check repair, merge repair) | Runs of its own ticket's author side, unless the ticket is `outside` |
+| A job on a ticket's author side (build, fix, diagnose, questions, check repair, merge repair) | Runs of its own ticket's author side, unless the ticket is `outside`: their `told` and `said` events, and each `tool` event's name and input. Never a tool's result |
 | A review or verify job, and a helper job | Nothing |
 
 - `yardd` applies this by the caller's token. A review job that could read the builder's session would review the builder's argument, not the change.
+- A tool's result is where text from outside enters a session on any ticket: a fetched page, an issue's comments, a dependency's file. So a job is never shown one from another run, and `yard session search` by a job does not match inside results.
 - A run of an `outside` ticket is stored and is read by the owner and roles. No job reads it: it can hold the outside text a job was shown, and that text must not travel to another session as something a job found by itself.
 - Rejected: a role reading only the runs of its own area. A ratifier reads how a decision was reached, and a role answering a park reads the job that parked, whichever role's area filed the ticket.
 
@@ -308,7 +309,7 @@ Each ticket is done when its boxes are. H1 comes first; the edges are in each he
 - [ ] `yard post --kind note --ticket <id> --to lane` by a role or the owner; refused for a lane's token; sent to the running author-side job, or kept and put under `## Notes` in the next author-side brief, once.
 - [ ] A running activation is sent the new posts of its subject in the boundary prompt's form; `shown_seq` and `seen_at` move as section 2 says; no second activation starts.
 - [ ] `message.delivered` is appended on the supervisor's answer. Each brief carries the frame's line.
-- [ ] Tests: a decision that replaces another reaches a running fix job and is in `message.delivered`; a finding, a park and a lane's post are not sent; a note with no job running is in the next brief and not the one after; a review job gets a decision and not a note; a post in a subject with a running activation is delivered and the next boundary prompt does not repeat it.
+- [ ] Tests: a decision that replaces another reaches a running fix job and is in `message.delivered`; a finding, a park and a lane's post are not sent, to a job or to an activation whose subject they are in; a note with no job running is in the next brief and not the one after; a review job gets a decision and not a note; a post in a subject with a running activation is delivered and the next boundary prompt does not repeat it.
 
 ### H7. The session log is written (after H1)
 
@@ -320,7 +321,7 @@ Each ticket is done when its boxes are. H1 comes first; the edges are in each he
 
 - [ ] `yard session list`, `show` and `search`, and the three API routes, with the readers of section 3 applied by token.
 - [ ] `yard query` lists the two tables for a role or the owner through the view.
-- [ ] Tests: a role reads a lane's run; a role is refused another role's run in the owner's standing topic; a build job reads its ticket's earlier build run and is refused another ticket's; a review job and a helper job are refused; no job reads a run of an `outside` ticket.
+- [ ] Tests: a role reads a lane's run; a role is refused another role's run in the owner's standing topic; a build job reads its ticket's earlier build run without any tool result and is refused another ticket's; a job's search does not match text that is only in a tool's result; a review job and a helper job are refused; no job reads a run of an `outside` ticket.
 
 ### H9. Helper jobs (after H1)
 
