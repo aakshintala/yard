@@ -173,11 +173,7 @@ fn start(
     let brief = crate::brief::build(store, &row.role, &role, subject, &preamble, &charter)
         .map_err(|error| error.to_string())?;
     let text = brief.text();
-    let effort = model.effort.as_ref().or(role.effort.as_ref());
-    let name = match effort {
-        Some(effort) => format!("{}:{effort}", model.model),
-        None => model.model.clone(),
-    };
+    let name = model.recorded();
     let key = row.job_key();
     let token = crate::service::actor::generate(Kind::Role)
         .map_err(|_| "no random bytes for a token".to_string())?;

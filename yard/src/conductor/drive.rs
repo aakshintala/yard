@@ -10,6 +10,7 @@ use super::describe;
 use super::event::{Event, Listed, Skipped};
 use super::evidence;
 use super::measure::measure;
+use super::pipeline::Pipeline;
 use super::position::{
     CheckFailed, Facts, LOST_CHECKS, MergeRepair, MergeResolved, Position, REVIEWS, Repaired,
     Shape, environment_seen, failed_checks, next_step, place, spec_gap_seen, stuck_seen,
@@ -1175,7 +1176,7 @@ impl Conductor<'_> {
     /// lease and another lane took the ticket) this fails with
     /// [`StoreError::ClaimLost`], nothing is appended and the pass ends.
     fn append(&self, ticket: TicketId, event: &Event) -> Result<(), ConductorError> {
-        let (name, payload) = event.to_row().map_err(StoreError::Json)?;
+        let (name, payload) = event.to_record().map_err(StoreError::Json)?;
         self.store.append_held(self.held(ticket), &name, &payload)?;
         Ok(())
     }
@@ -1437,7 +1438,7 @@ impl Conductor<'_> {
                 // filer's note goes in with them.
                 let mut events = self.events(ticket.id)?;
                 events.push(asked.clone());
-                let mut rows = vec![asked.to_row().map_err(StoreError::Json)?];
+                let mut rows = vec![asked.to_record().map_err(StoreError::Json)?];
                 let parked = match place(Shape::from(ticket), &Facts::fold(&events), None).position
                 {
                     Position::Park(mut report) => {
@@ -1536,11 +1537,13 @@ impl Conductor<'_> {
                 // The repair ended blocked on a red main: wait for main, then
                 // merge it in, which the check runs on.
                 if facts.check_main_red.as_ref() == Some(commit) {
-                    // Only a green main ends the wait: one still running its
-                    // checks has not shown the failure gone.
-                    let github = self.github.for_ticket(ticket.id);
-                    if github.base_ci(&ticket.repo)? != BaseCi::Green {
-                        let what = self.red_main(ticket)?.map_or_else(
+                    // Only a main that is not red ends the wait: one still
+                    // running its checks has not shown the failure gone, and
+                    // one whose failed checks are all outside `main_checks`
+                    // is not red (repos.md section 4).
+                    let (red, running) = self.main_read(ticket)?;
+                    if running || red.is_some() {
+                        let what = red.map_or_else(
                             || "the checks still running on main".to_string(),
                             |red| red.what(),
                         );
@@ -1946,8 +1949,9 @@ impl Conductor<'_> {
                         findings,
                         kind,
                         causes,
+                        node: Some(Pipeline::default_pipeline().review_node(kind).to_string()),
                     }
-                    .to_row()
+                    .to_record()
                 };
                 let held = self.held(ticket.id);
                 self.store
@@ -2091,8 +2095,9 @@ impl Conductor<'_> {
                         open,
                         surveyor,
                         causes: causes.clone(),
+                        node: Some(Pipeline::default_pipeline().verify_node(facts).to_string()),
                     }
-                    .to_row()
+                    .to_record()
                 };
                 let verdict = Verdict {
                     commit: &commit,
@@ -2948,30 +2953,46 @@ impl Conductor<'_> {
     /// its `required_checks` (all checks when both are empty;
     /// `docs/design/repos.md`, section 4), each once. `None` while main is
     /// green. While GitHub reports it pending, a counted check that has
-    /// failed already makes it red here, as it does for the dispatcher,
-    /// which keeps its red through a pending read; with none, `None`.
+    /// failed already makes it red here, as it does for the dispatcher;
+    /// with none, `None`.
     fn red_main(&self, ticket: &Ticket) -> Result<Option<RedMain>, PortError> {
+        Ok(self.main_read(ticket)?.0)
+    }
+
+    /// [`Self::red_main`], and whether main is still running checks with no
+    /// failed check read on it: only then has a pending main not shown the
+    /// failure gone. With a failed check read and none counted, a running
+    /// check outside or not yet failed does not hold a wait (repos.md
+    /// section 4: a check still running is not red, and nor is one outside
+    /// the list).
+    fn main_read(&self, ticket: &Ticket) -> Result<(Option<RedMain>, bool), PortError> {
         let github = self.github.for_ticket(ticket.id);
         let ci = github.base_ci(&ticket.repo)?;
         if ci == BaseCi::Green {
-            return Ok(None);
+            return Ok((None, false));
         }
-        let named = match self.config.main_checks.is_empty() {
-            true => &self.config.required_checks,
-            false => &self.config.main_checks,
-        };
+        let named = crate::ports::github::main_counted(
+            &self.config.main_checks,
+            &self.config.required_checks,
+        );
+        let all = github.base_failed(&ticket.repo)?;
         let mut failed: Vec<String> = Vec::new();
-        for check in github.base_failed(&ticket.repo)? {
+        for check in &all {
             let counted = named.is_empty() || named.contains(&check.name);
             if counted && !failed.contains(&check.name) {
-                failed.push(check.name);
+                failed.push(check.name.clone());
             }
         }
-        if ci == BaseCi::Pending && failed.is_empty() {
-            return Ok(None);
+        // Red only by a counted check: one failed outside the list does not
+        // make main red. An adapter that lists no failed check cannot say,
+        // so a red read stands, unless GitHub says checks are still running.
+        let outside_only = !named.is_empty() && !all.is_empty();
+        if failed.is_empty() && (ci == BaseCi::Pending || outside_only) {
+            let running = ci == BaseCi::Pending && all.is_empty();
+            return Ok((None, running));
         }
         let commit = github.base_head(&ticket.repo)?;
-        Ok(Some(RedMain { commit, failed }))
+        Ok((Some(RedMain { commit, failed }), false))
     }
 
     /// The local check failed. When every test it names fails on the base
@@ -4253,7 +4274,7 @@ fn read_report(path: &str) -> String {
 
 /// An event as the name and payload the store appends.
 fn row(event: &Event) -> Result<(String, serde_json::Value), StoreError> {
-    Ok(event.to_row()?)
+    Ok(event.to_record()?)
 }
 
 /// A ticket the conductor files about `from`: a bug in the same repo, open to

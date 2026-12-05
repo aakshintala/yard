@@ -701,6 +701,7 @@ fn a_required_check_github_has_not_created_yet_is_pending_until_it_passes() {
         run: None,
         queued: false,
         platform: None,
+        conclusion: CheckState::Passed.conclusion(),
     });
     world.github.set_pr(PrNumber(1), snapshot).unwrap();
     assert_eq!(conductor.run(ticket).unwrap(), done());
@@ -1659,7 +1660,10 @@ fn a_pass_that_dies_after_opening_the_pr_finds_that_pr_again() {
     assert_eq!(world.github.opened().len(), 1);
     let events = world.store.events(ticket).unwrap();
     let opened = events.iter().find(|event| event.name == "open_pr.done");
-    assert_eq!(opened.unwrap().payload, serde_json::json!({ "pr": pr }));
+    assert_eq!(
+        opened.unwrap().payload,
+        serde_json::json!({ "pr": pr, "node": "publish", "outcome": "done" })
+    );
 
     // Once that PR is no longer open, the branch gets a new one.
     let again = world.github.open_pr(&open_pr(&worktree, "c1")).unwrap();
@@ -2438,6 +2442,8 @@ fn a_close_whose_save_fails_parks_for_the_closer_and_an_unpark_ends_the_request(
             findings: Vec::new(),
             not_a_gap: false,
             causes: Default::default(),
+            ci_job: None,
+            waive_proof: false,
         },
     );
     assert!(world.store.close_requested().unwrap().is_empty());
@@ -2496,6 +2502,8 @@ fn an_unpark_after_a_close_whose_save_failed_runs_the_ticket_not_the_close() {
             findings: Vec::new(),
             not_a_gap: false,
             causes: Default::default(),
+            ci_job: None,
+            waive_proof: false,
         },
     );
 
@@ -3018,6 +3026,7 @@ fn an_optional_check_red_after_its_rerun_leaves_the_owner_no_alert() {
         run: Some(RunAttempt { run: 7, attempt: 2 }),
         queued: false,
         platform: None,
+        conclusion: CheckState::Failed.conclusion(),
     });
     world.github.set_pr(PrNumber(1), snapshot).unwrap();
     world.append(
@@ -3097,6 +3106,7 @@ fn a_required_check_not_yet_rerun_leaves_the_owner_no_alert_though_an_optional_o
         run: None,
         queued: false,
         platform: None,
+        conclusion: CheckState::Failed.conclusion(),
     });
     world.github.set_pr(PrNumber(1), snapshot).unwrap();
     let Outcome::Park(report) = conductor_with(&world, &world.github, &["ci"])
@@ -3124,6 +3134,7 @@ fn a_required_check_not_yet_rerun_leaves_the_owner_no_alert_though_an_optional_o
         run: None,
         queued: false,
         platform: None,
+        conclusion: CheckState::Failed.conclusion(),
     });
     world.github.set_pr(PrNumber(1), snapshot).unwrap();
     conductor_with(&world, &world.github, &["ci"])
@@ -3843,6 +3854,8 @@ fn a_ruling_on_a_ci_failed_park_sends_a_fix_with_the_ci_log() {
             findings: Vec::new(),
             not_a_gap: false,
             causes: Default::default(),
+            ci_job: None,
+            waive_proof: false,
         },
     );
     world.run(ticket);
@@ -6721,6 +6734,8 @@ fn unpark(world: &World, ticket: TicketId) {
             findings: Vec::new(),
             not_a_gap: false,
             causes: Default::default(),
+            ci_job: None,
+            waive_proof: false,
         },
     );
 }
@@ -9576,6 +9591,8 @@ fn a_blocked_merge_repair_gets_a_new_job_after_the_unpark() {
                 findings: Vec::new(),
                 not_a_gap: false,
                 causes: Default::default(),
+                ci_job: None,
+                waive_proof: false,
             },
         );
         conflict_against(&world, 1);
@@ -10228,6 +10245,16 @@ mod workflow_edit {
             world.record(ticket)[5..],
             ["parked", "push.done", "unparked"]
         );
+        // The release writes the publish node's result as the conductor does.
+        let released = world
+            .store
+            .events(ticket)
+            .unwrap()
+            .into_iter()
+            .rfind(|row| row.name == "push.done")
+            .unwrap();
+        assert_eq!(released.payload["node"], "publish");
+        assert_eq!(released.payload["outcome"], "done");
 
         // The next pass opens the PR for the role's push. Its fix rounds
         // find the workflow already on the remote and do not park again.
@@ -10359,6 +10386,7 @@ mod workflow_edit {
                 None,
                 None,
                 false,
+                None,
                 || Ok(()),
             )
         };
@@ -10770,6 +10798,34 @@ fn a_repair_blocked_on_main_waits_through_a_pending_main_and_goes_on_only_when_i
 
     world.github.set_base(BaseCi::Green);
     assert_eq!(drive(&world, ticket), Outcome::Done);
+    assert!(
+        world
+            .record(ticket)
+            .contains(&"wait_ci.merged_main_before_rerun".to_string())
+    );
+}
+
+/// repos.md section 4: a check that is still running is not red, nor is one
+/// that failed outside `main_checks`. A wait on a red main ends once the
+/// counted failure is gone, though an unrelated check still runs.
+#[test]
+fn a_repair_blocked_on_main_goes_on_when_only_an_outside_check_failed_and_others_still_run() {
+    let world = World::new();
+    let ticket = repair_due_on_red_main(&world);
+    world
+        .jobs
+        .script(JobKind::Fix, JobState::Failed, blocked_on_main());
+    let mut conductor = world.conductor("lane-a");
+    conductor.config.main_checks = vec!["ci".to_string()];
+    let outcome = drive_with(&world, &conductor, ticket);
+    assert!(waits_main_red(&outcome, "ci"), "{outcome:?}");
+
+    // `nightly` failed on main's new head and another check still runs: GitHub
+    // reads it as pending, and no check of `main_checks` failed.
+    world.github.set_main_red("m-new", &["nightly"]);
+    world.github.set_base(BaseCi::Pending);
+    world.git.set_merge_main(MergeMain::Merged(sha("m1")));
+    drive_with(&world, &conductor, ticket);
     assert!(
         world
             .record(ticket)
