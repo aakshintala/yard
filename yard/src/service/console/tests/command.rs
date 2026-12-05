@@ -88,8 +88,22 @@ fn command(argv: &[&str]) -> Command {
     crate::cli::request(&cli.command).unwrap()
 }
 
+/// Whether two answers are one. An error that quotes the real clock, as
+/// `host forget` does, is the same error with other digits.
 fn same(socket: &Response, http: &Response) -> bool {
-    serde_json::to_value(socket).unwrap() == serde_json::to_value(http).unwrap()
+    let flat = |response: &Response| match response {
+        Response::Error(error) => {
+            let mut flat = String::new();
+            for c in error.chars() {
+                if !c.is_ascii_digit() || !flat.ends_with('#') {
+                    flat.push(if c.is_ascii_digit() { '#' } else { c });
+                }
+            }
+            Response::Error(flat)
+        }
+        ok => ok.clone(),
+    };
+    serde_json::to_value(flat(socket)).unwrap() == serde_json::to_value(flat(http)).unwrap()
 }
 
 /// The example config with `enforce = "on"` and its GitHub App pointed at
@@ -111,12 +125,191 @@ fn enforced_with_app(api: &str, key: &std::path::Path) -> String {
         .replacen("\"keys/agents.pem\"", &format!("{key:?}"), 1)
 }
 
-/// Rows of the commands-by-identity table that a test can run: each once by
-/// the socket in one world and once over HTTP in a twin, in the same order,
-/// so their stores move alike. Each row says whether a lane token and a
-/// worker token succeed (identities.md, Commands by identity), so a row both
-/// transports refuse by mistake fails, and so does one both allow. The
-/// answers must be the same on both.
+/// What a caller gets from a command, over the socket.
+#[derive(Clone, Copy)]
+enum Out {
+    /// Refused by authz: the answer is an error naming the actor, and the
+    /// store is as it was.
+    No,
+    /// Refused as `No`, and the refusal is recorded: a `gh-token` writes a
+    /// `github_calls` row for every request (identities.md, section 5).
+    Logged,
+    /// Answers, and the store is as it was. The text holds the string.
+    Reads(&'static str),
+    /// Answers, and the store changed. The text holds the string.
+    Writes(&'static str),
+    /// Permitted, and the command stops on a state this harness cannot
+    /// reach: the error holds the string, and the store is as it was.
+    Blocked(&'static str),
+    /// Not asked: the row's state would not let this caller succeed, and
+    /// another row gives its answer.
+    Skip,
+}
+use Out::{Blocked, Logged, No, Reads, Skip, Writes};
+
+/// A row of the commands-by-identity table: what each caller gets. Over
+/// HTTP a role is refused whatever the row says; a lane and a worker get the
+/// socket's answer.
+struct Row {
+    argv: &'static [&'static str],
+    /// Run in both worlds before each caller: a park the row needs.
+    prep: Option<fn(&World)>,
+    lane: Out,
+    worker: Out,
+    role: Out,
+}
+
+fn row(argv: &'static [&'static str], lane: Out, worker: Out, role: Out) -> Row {
+    Row {
+        argv,
+        prep: None,
+        lane,
+        worker,
+        role,
+    }
+}
+
+fn parked(world: &World) {
+    let event = crate::conductor::Event::Parked(crate::conductor::ParkReport {
+        step: crate::conductor::Step::Build,
+        reason: crate::conductor::ParkReason::JobFailed,
+        seen: "the job failed".to_string(),
+        logs: Vec::new(),
+    });
+    super::tickets::append(world, TicketId(1), &[event]);
+}
+
+/// A job of t-1 that has not ended, for `job cancel`.
+fn running(world: &World) {
+    let run = world.store.start_run(TicketId(1), "lane-host").unwrap();
+    let kind = crate::ports::job_runner::JobKind::Build;
+    world.store.new_job(run, TicketId(1), kind).unwrap();
+}
+
+/// t-1 stopped on its questions, for `answer`.
+fn asked(world: &World) {
+    use crate::conductor::{Event, ParkReason, ParkReport, Step};
+    let events = [
+        Event::QuestionsAsked {
+            job: crate::types::JobId(1),
+            questions: vec!["which one".to_string()],
+            description: Default::default(),
+            warning: None,
+        },
+        Event::Parked(ParkReport {
+            step: Step::Questions,
+            reason: ParkReason::Questions,
+            seen: "no doc settles it".to_string(),
+            logs: Vec::new(),
+        }),
+    ];
+    super::tickets::append(world, TicketId(1), &events);
+}
+
+/// One open finding on t-4, for `settle`.
+fn found(world: &World) {
+    use crate::store::{Cause, ReviewKind};
+    let id = TicketId(4);
+    let holder = holder("box");
+    let lease = Duration::from_secs(3600);
+    world.store.claim(id, &holder, lease).unwrap();
+    let run = world.store.start_run(id, "box").unwrap();
+    let kind = crate::ports::job_runner::JobKind::Review;
+    let job = world.store.new_job(run, id, kind).unwrap().id;
+    let held = crate::store::Held {
+        ticket: id,
+        holder: &holder,
+        lease,
+    };
+    let commit = super::tickets::sha("a");
+    let findings = [("one".to_string(), Cause::Implementation)];
+    world
+        .store
+        .record_review(
+            held,
+            ReviewKind::Code,
+            &commit,
+            job,
+            &findings,
+            |review, ids| {
+                crate::conductor::Event::Reviewed {
+                    job,
+                    review,
+                    commit: commit.clone(),
+                    findings: ids.to_vec(),
+                    kind: ReviewKind::Code,
+                    causes: Vec::new(),
+                }
+                .to_row()
+            },
+        )
+        .unwrap();
+}
+
+/// Every table the commands write, as text: tokens are left out, which a
+/// request touches by being checked.
+fn snapshot(world: &World) -> String {
+    use rusqlite::types::ValueRef;
+    let conn = rusqlite::Connection::open_with_flags(
+        &world.config.database,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .unwrap();
+    let mut names = conn
+        .prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
+        .unwrap();
+    let names: Vec<String> = names
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .filter(|name: &String| !name.starts_with("sqlite_") && name != "tokens")
+        .collect();
+    let mut out = String::new();
+    for name in names {
+        let mut select = conn.prepare(&format!("SELECT * FROM \"{name}\"")).unwrap();
+        let columns = select.column_count();
+        let mut rows = select.query([]).unwrap();
+        while let Some(row) = rows.next().unwrap() {
+            out.push_str(&name);
+            for column in 0..columns {
+                // GitHub calls are stamped by the real clock.
+                if name == "github_calls" && column == 1 {
+                    continue;
+                }
+                out.push_str(&match row.get_ref(column).unwrap() {
+                    ValueRef::Null => "|null".to_string(),
+                    ValueRef::Integer(n) => format!("|{n}"),
+                    ValueRef::Real(n) => format!("|{n}"),
+                    ValueRef::Text(text) => format!("|{}", String::from_utf8_lossy(text)),
+                    ValueRef::Blob(bytes) => format!("|{} bytes", bytes.len()),
+                });
+            }
+            out.push('\n');
+        }
+    }
+    out
+}
+
+/// What a refusal says: an actor that may not, or a command for admin only.
+fn refusal(error: &str) -> bool {
+    error.contains(" may not ")
+        || error.contains("only admin")
+        || error.contains(" but the caller is ")
+}
+
+/// Rows of the commands-by-identity table (identities.md, section 1) that a
+/// request can carry: each run once by the socket in one world and once over
+/// HTTP in a twin, in the same order, so their stores move alike. Each row
+/// says what a lane, a worker and a role get. A permitted caller gets its
+/// output and the state change; a caller that is not is refused and writes
+/// nothing. Both transports must give the same answer and leave the same
+/// store, so a row both refuse by mistake fails, and so does one both allow.
+/// A role's token is refused over HTTP.
+///
+/// Not requests, so not here: `slot run`, `cache clear`, `review trust-on`,
+/// `ticket mark` and the worker's append of conductor events travel by the
+/// worker's TCP protocol, or are the table's names for `ticket label`,
+/// `milestone` and `hold`.
 #[test]
 fn the_network_api_answers_each_command_as_the_socket_does() {
     use crate::ports::github::live::stub::{Stub, reply};
@@ -133,47 +326,62 @@ fn the_network_api_answers_each_command_as_the_socket_does() {
         _ => reply("", 404, "{}"),
     });
     let key = key_file("command-parity");
-    // (arguments, a lane token's answer is `ok`, a worker token's is `ok`)
+    let prep = |prep: fn(&World), row: Row| Row {
+        prep: Some(prep),
+        ..row
+    };
     #[rustfmt::skip]
-    let rows: &[(&[&str], bool, bool)] = &[
-        (&["ticket", "new", "--repo", "example/widgets", "--title", "X"], true, false),
-        (&["ticket", "show", "t-1"], true, true),
-        (&["ticket", "list"], true, true),
-        (&["ticket", "ready"], true, true),
-        (&["events", "t-1"], true, true),
-        (&["status"], true, true),
-        (&["ticket", "tier", "t-1", "deep"], false, false),
-        (&["ticket", "priority", "t-1", "normal"], false, false),
-        (&["ticket", "block", "t-1", "--by", "t-2"], false, false),
-        (&["ticket", "unblock", "t-1", "--by", "t-2"], false, false),
-        (&["ticket", "close", "t-1", "--note", "done"], false, false),
-        (&["caps", "--host", "lane-host", "--lanes", "3"], false, false),
-        (&["host", "forget", "lane-host"], false, false),
-        (&["claim", "t-1", "--lease-secs", "60"], false, true),
-        (&["run", "t-1", "--host", "local2"], true, true),
-        (&["ack", "1"], false, false),
-        (&["unpark", "t-1"], false, false),
-        (&["note", "t-1", "--text", "N"], false, false),
-        (&["settle", "t-1", "3", "--text", "R"], false, false),
-        // A list changes nothing and is open to every caller (authz.rs).
-        (&["commitment", "list"], true, true),
-        (&["lesson", "list"], true, true),
-        (&["job", "cancel", "t-1", "--why", "W"], false, false),
-        (&["pause"], false, false),
-        (&["resume"], false, false),
-        (&["read", "--for", "lane-a"], true, false),
-        (&["wait", "--for", "lane-a", "--after", "0", "--timeout", "0"], true, false),
-        (&["post", "--from", "surveyor", "--kind", "reply", "--reply-to", "1", "--text", "ok"], false, false),
-        (&["gh-token", "--repo", "example/widgets"], true, true),
-        (&["token", "list"], false, false),
-        (&["token", "issue", "--identity", "surveyor"], false, false),
-        (&["ticket", "edit", "t-1", "--at", "1", "--title", "Y"], false, false),
-        (&["ticket", "fixes-main", "t-1", "--why", "W"], false, false),
-        (&["park", "move", "t-1", "--to", "flywheel", "--why", "W"], false, false),
-        (&["answer", "t-1", "--text", "A"], false, false),
-        (&["miss", "1", "--kind", "context", "--why", "W"], false, false),
-        (&["commitment", "add", "--role", "surveyor", "--when", "in:1h", "--then", "T"], false, false),
-        (&["lesson", "add", "--role", "surveyor", "--kind", "fact", "--scope", "always", "--evidence", "P-1", "--text", "L"], false, false),
+    let rows = vec![
+        row(&["ticket", "show", "t-1"], Reads("Lane's own"), Reads("Lane's own"), Reads("Lane's own")),
+        row(&["ticket", "list"], Reads("t-2"), Reads("t-2"), Reads("t-2")),
+        row(&["ticket", "ready"], Reads("t-1"), Reads("t-1"), Reads("t-1")),
+        row(&["status"], Reads("launching: on"), Reads("launching: on"), Reads("launching: on")),
+        row(&["ticket", "new", "--repo", "example/widgets", "--title", "X"], Writes("t-5"), No, Writes("t-6")),
+        row(&["ticket", "new", "--repo", "example/widgets", "--title", "X", "--priority", "urgent", "--why", "W"], No, No, Writes("t-7")),
+        row(&["ticket", "new", "--repo", "example/widgets", "--title", "X", "--fixes-main", "--why", "W"], No, No, Writes("t-8")),
+        row(&["ticket", "tier", "t-1", "deep"], No, No, Writes("tier set to deep")),
+        row(&["events", "t-1"], Reads("tier"), Reads("tier"), Reads("tier")),
+        row(&["ticket", "priority", "t-1", "low"], No, No, Writes("priority set to low")),
+        row(&["ticket", "fixes-main", "t-2", "--why", "W"], No, No, Writes("marked as fixing main")),
+        row(&["ticket", "block", "t-1", "--by", "t-2"], No, No, Writes("t-1")),
+        row(&["ticket", "unblock", "t-1", "--by", "t-2"], No, No, Writes("t-1")),
+        row(&["ticket", "label", "t-1", "bug"], No, No, Writes("t-1")),
+        row(&["ticket", "milestone", "t-1", "m1"], No, No, Writes("t-1")),
+        row(&["ticket", "hold", "t-2", "--sighting"], No, No, Writes("t-2")),
+        row(&["ticket", "edit", "t-1", "--at", "1", "--title", "Y"], No, No, Writes("edited by surveyor")),
+        row(&["note", "t-1", "--text", "N"], No, No, Writes("")),
+        prep(parked, row(&["park", "move", "t-1", "--to", "flywheel", "--why", "W"], No, No, Writes("park.moved"))),
+        prep(parked, row(&["unpark", "t-1"], Writes("unparked"), No, Writes("unparked"))),
+        prep(parked, row(&["unpark", "t-1", "--ruling", "R"], No, No, Writes("recorded"))),
+        prep(running, row(&["job", "cancel", "t-1", "--why", "W"], No, No, Writes("stopped build job"))),
+        row(&["caps", "--host", "lane-host", "--lanes", "3"], No, No, Writes("lanes 3")),
+        row(&["commitment", "add", "--role", "surveyor", "--when", "in:1h", "--then", "T"], No, No, Writes("C-1")),
+        row(&["commitment", "add", "--role", "surveyor", "--when", "in:2h", "--then", "T"], No, No, Writes("C-2")),
+        row(&["commitment", "list"], Reads("C-2"), Reads("C-2"), Reads("C-2")),
+        row(&["commitment", "done", "1", "--text", "D"], No, No, Writes("done")),
+        row(&["commitment", "drop", "2", "--why", "W"], No, No, Writes("dropped")),
+        row(&["lesson", "add", "--role", "surveyor", "--kind", "fact", "--scope", "always", "--evidence", "P-1", "--text", "L"], No, No, Writes("L-1")),
+        row(&["lesson", "list"], Reads("L-1"), Reads("L-1"), Reads("L-1")),
+        row(&["lesson", "rescope", "1", "--scope", "repo:example/widgets", "--evidence", "P-1"], No, No, Writes("L-2")),
+        row(&["lesson", "retire", "2", "--why", "W"], No, No, Writes("retired")),
+        row(&["miss", "1", "--kind", "context", "--why", "W"], No, No, Writes("M-1")),
+        row(&["claim", "t-1", "--lease-secs", "60"], No, Writes("run@lane-host"), No),
+        // The harness's lanes end a pass at once with `done` and write nothing.
+        row(&["run", "t-1", "--host", "local2"], Reads("done"), Reads("done"), Reads("done")),
+        row(&["ack", "1"], No, No, Writes("rounds.acknowledged")),
+        prep(found, row(&["settle", "t-4", "1", "--text", "R"], No, No, Writes("findings settled"))),
+        prep(asked, row(&["answer", "t-1", "--text", "A"], No, No, Writes("recorded"))),
+        row(&["post", "--from", "surveyor", "--to", "lane-a", "--kind", "note", "--text", "N"], No, No, Writes("")),
+        row(&["read", "--for", "lane-a"], Reads("N"), No, Reads("N")),
+        row(&["wait", "--for", "lane-a", "--after", "0", "--timeout", "0"], Reads("N"), No, Reads("N")),
+        row(&["pause"], No, No, Writes("paused")),
+        row(&["resume"], No, No, Writes("launching: on")),
+        row(&["gh-token", "--repo", "example/widgets"], Writes("ghs_parity"), Writes("ghs_parity"), Logged),
+        row(&["ticket", "close", "t-3", "--note", "done"], No, Writes("close requested"), Skip),
+        row(&["ticket", "close", "t-2", "--note", "done"], No, No, Writes("close requested")),
+        // Forgetting waits out a lease of 120 s and a grace of 60 s, read on
+        // the real clock: the worker tests make one succeed.
+        row(&["host", "forget", "lane-host"], No, No, Blocked("lease has not ended")),
     ];
     let text = enforced_with_app(&stub.url, &key);
     let (socket, http) = (
@@ -182,6 +390,20 @@ fn the_network_api_answers_each_command_as_the_socket_does() {
     );
     for world in [&socket, &http] {
         tokens(world);
+        super::tickets::ticket_n(world, 1, "example/widgets", "Lane's own", "", None);
+        super::tickets::ticket_n(world, 2, "example/widgets", "Another", "", None);
+        // The ticket a worker closes: its host holds the claim and its PR merged.
+        let held = super::tickets::ticket_n(world, 3, "example/widgets", "Held", "", None);
+        world
+            .store
+            .claim(held, &holder("lane-host"), Duration::from_secs(2 * 86_400))
+            .unwrap();
+        let merged = crate::conductor::Event::Merged {
+            pr: crate::types::PrNumber(3),
+            commit: super::tickets::sha("c"),
+        };
+        super::tickets::append(world, held, &[merged]);
+        super::tickets::ticket_n(world, 4, "example/widgets", "Reviewed", "", None);
         // A pass over `run`'s ticket ends, with nothing to wait on.
         *world.lanes.5.lock().unwrap() = Some(crate::conductor::Report {
             outcome: crate::conductor::Outcome::Done,
@@ -189,21 +411,152 @@ fn the_network_api_answers_each_command_as_the_socket_does() {
         });
     }
     let mut wrong = Vec::new();
-    for (argv, lane, worker) in rows {
-        for (token, expected, name) in [(LANE, *lane, "lane"), (WORKER, *worker, "worker")] {
-            let (a, b) = (by_socket(&socket, argv, token), by_http(&http, argv, token));
-            if !same(&a, &b) {
-                wrong.push(format!("{argv:?} as {name}: socket {a:?}, http {b:?}"));
+    for Row {
+        argv,
+        prep,
+        lane,
+        worker,
+        role,
+    } in &rows
+    {
+        for (name, token, expected) in [
+            ("lane", LANE, *lane),
+            ("worker", WORKER, *worker),
+            ("role", ROLE, *role),
+        ] {
+            if matches!(expected, Skip) {
+                continue;
             }
-            let ok = matches!(a, Response::Ok(_));
-            if ok != expected {
+            if let (Some(prep), Reads(_) | Writes(_)) = (prep, expected) {
+                prep(&socket);
+                prep(&http);
+            }
+            let before = snapshot(&socket);
+            let a = by_socket(&socket, argv, token);
+            let at = format!("{argv:?} as {name}");
+            let b = if token == ROLE {
+                // A role's token is socket-only: HTTP refuses it, and the
+                // twin takes the same command from the socket, so the stores
+                // go on moving alike.
+                let b = by_http(&http, argv, token);
+                if !matches!(&b, Response::Error(error) if error == "unauthorized") {
+                    wrong.push(format!("{at}: over HTTP {b:?}, not unauthorized"));
+                }
+                by_socket(&http, argv, token)
+            } else {
+                by_http(&http, argv, token)
+            };
+            if !same(&a, &b) {
+                wrong.push(format!("{at}: socket {a:?}, http {b:?}"));
+            }
+            if snapshot(&socket) != snapshot(&http) {
+                let (x, y) = (snapshot(&socket), snapshot(&http));
+                let diff: Vec<_> = x
+                    .lines()
+                    .filter(|l| !y.lines().any(|m| m == *l))
+                    .chain(y.lines().filter(|l| !x.lines().any(|m| m == *l)))
+                    .collect();
                 wrong.push(format!(
-                    "{argv:?} as {name}: ok is {ok}, expected {expected}: {a:?}"
+                    "{at}: the stores differ after the command: {diff:?}"
                 ));
+            }
+            let after = snapshot(&socket);
+            match (expected, &a) {
+                (No, Response::Error(error)) if refusal(error) && after == before => {}
+                (Logged, Response::Error(error)) if refusal(error) && after != before => {}
+                (Blocked(text), Response::Error(error))
+                    if error.contains(text) && after == before => {}
+                (Reads(text), Response::Ok(out)) if out.text.contains(text) && after == before => {}
+                (Writes(text), Response::Ok(out)) if out.text.contains(text) && after != before => {
+                }
+                _ => wrong.push(format!(
+                    "{at}: expected {}, got {a:?}{}",
+                    match expected {
+                        No => "a refusal that wrote nothing",
+                        Logged => "a refusal that was recorded",
+                        Blocked(_) => "the command's own refusal, nothing written",
+                        Reads(_) => "an answer that wrote nothing",
+                        _ => "an answer and a change",
+                    },
+                    if after == before {
+                        " (nothing changed)"
+                    } else {
+                        ""
+                    }
+                )),
             }
         }
     }
     let _ = std::fs::remove_file(key);
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// The commands only admin may run, which no token reaches: admin gets its
+/// answer and a change on the socket, and every other caller is refused on
+/// both transports, with nothing written.
+#[test]
+fn the_admin_only_commands_are_refused_to_every_caller_the_network_reaches() {
+    let (socket, http) = (
+        world_from(
+            "command-admin-socket",
+            Duration::from_secs(5),
+            None,
+            None,
+            &enforced(),
+        ),
+        world_from(
+            "command-admin-http",
+            Duration::from_secs(5),
+            None,
+            None,
+            &enforced(),
+        ),
+    );
+    // (arguments, what admin's answer holds, whether it writes)
+    #[rustfmt::skip]
+    let rows: &[(&[&str], &str, bool)] = &[
+        // Listing tokens is audited.
+        (&["token", "list"], "worker:lane-host", true),
+        (&["token", "issue", "--identity", "role:flywheel", "--bind-uid", "99999"], "yard_role_", true),
+        (&["token", "revoke", "4"], "", true),
+        (&["owner", "enroll", "--label", "phone"], "", true),
+        (&["owner", "list"], "", false),
+    ];
+    for world in [&socket, &http] {
+        tokens(world);
+    }
+    let admin = Server {
+        config: socket.config.clone(),
+        clock: socket.clock.clone(),
+        lanes: socket.lanes.clone(),
+        shared: socket.shared.clone(),
+        request_timeout: Duration::from_secs(5),
+        response_timeout: Duration::from_secs(5),
+    };
+    let mut wrong = Vec::new();
+    for (argv, text, writes) in rows {
+        for token in [LANE, WORKER, ROLE] {
+            let before = snapshot(&socket);
+            let (a, b) = (by_socket(&socket, argv, token), by_http(&http, argv, token));
+            let refused = matches!(&a, Response::Error(error) if refusal(error));
+            if !refused || snapshot(&socket) != before {
+                wrong.push(format!("{argv:?} on the socket as {token}: {a:?}"));
+            }
+            if token != ROLE && !same(&a, &b) {
+                wrong.push(format!("{argv:?} as {token}: socket {a:?}, http {b:?}"));
+            }
+        }
+        // Admin: yardd's own uid, no token.
+        let before = snapshot(&socket);
+        match admin.answer_from(&command(argv), actor::own_uid()) {
+            Response::Ok(out)
+                if out.text.contains(text) && (snapshot(&socket) != before) == *writes => {}
+            other => wrong.push(format!(
+                "{argv:?} as admin: {other:?}, changed {}",
+                snapshot(&socket) != before
+            )),
+        }
+    }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 

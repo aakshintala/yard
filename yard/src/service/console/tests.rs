@@ -84,6 +84,10 @@ impl Lanes for Stops {
         }
     }
 
+    fn stop_job(&self, _: TicketId, _: &str) -> Result<(), crate::conductor::ConductorError> {
+        Ok(())
+    }
+
     fn worktree_state(
         &self,
         _: TicketId,
