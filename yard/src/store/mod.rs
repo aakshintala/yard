@@ -4,6 +4,7 @@
 //! block. The schema lives in `migrations/`, applied in name order at open.
 
 mod activations;
+mod archive;
 mod brief_facts;
 mod claims;
 mod commitments;
@@ -52,6 +53,7 @@ pub use activations::{
     ATTACH_STALE_SECS, Activating, Activation, ActivationState, EndReason, Ended, Exit, Started,
     WAKE_ON_FORMS, WakeOn,
 };
+pub use archive::{ARCHIVE_HITS, ArchiveHit, ArchiveRow};
 pub use brief_facts::EarlierActivation;
 pub use claims::{Claim, Held};
 pub use commitments::{
@@ -61,7 +63,7 @@ pub use commitments::{
 pub use conditions::{OpenCondition, condition_roles};
 pub use decisions::{Decision, DecisionKind, round_limit_acknowledgement};
 pub use events::EventRow;
-pub use experiment::{Miss, MissKind, SessionDay};
+pub use experiment::{Miss, MissKind, SessionDay, SpecGapMiss};
 pub use github_calls::GithubCall;
 pub use import::{GATE_BODY, ImportedText, ImportedTicket, TicketNote};
 pub use lessons::{

@@ -26,8 +26,7 @@ use crate::cli::{
     ActivationCommand, CliError, Command, CommitmentCommand, DecisionCommand, DiagnoseCommand,
     HostCommand, ImportCommand, JobCommand, LaneCommand, LessonCommand, Output, Pace, ParkCommand,
     RestartCommand, SessionCommand, TicketCommand, TopicCommand, WorkCommand, adopted,
-    execute_store_guarded, named, outcome, record_lane_stop, set_by, stop_jobs, stop_why,
-    wait_output,
+    execute_store_on, named, outcome, record_lane_stop, set_by, stop_jobs, stop_why, wait_output,
 };
 use crate::conductor::ParkReason;
 use crate::config::{Config, Enforce};
@@ -592,6 +591,9 @@ impl Server {
                     false => Ok(()),
                 };
                 let stdin = &mut request.stdin.as_bytes();
+                let on_base = |repo: &str, path: &str| -> Result<bool, CliError> {
+                    Ok(self.lanes.exists_on_base(repo, path)?)
+                };
                 match command {
                     // A push a role records as run is checked against the
                     // commits it pushes, read on the ticket's host before
@@ -630,7 +632,7 @@ impl Server {
                             &guard,
                         )
                     }
-                    _ => execute_store_guarded(command, &store, &self.config, stdin, &guard),
+                    _ => execute_store_on(command, &store, &self.config, stdin, &guard, &on_base),
                 }
             }
         }
@@ -1051,6 +1053,7 @@ fn names_a_path(command: &Command) -> Option<&'static str> {
         | Command::Owner { .. }
         | Command::Commitment { .. }
         | Command::Lesson { .. }
+        | Command::Archive { .. }
         | Command::Miss { .. }
         | Command::Session { .. }
         | Command::Activation { .. }

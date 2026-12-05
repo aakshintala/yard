@@ -316,6 +316,13 @@ pub trait Git {
     /// (`origin/<main>`), in their order. No fetch.
     fn on_main(&self, worktree: &Worktree, paths: &[String]) -> Result<Vec<String>, PortError>;
 
+    /// Whether `path` is a file on the repo's base branch: fetches the base
+    /// into the repo's clone first, then reads `origin/<main>`. A file only
+    /// on a lane's branch is not there. `yard unpark --not-a-gap` asks it,
+    /// so the document a ruling points at settled the question before the
+    /// ticket's change (review-rounds.md, section 1f).
+    fn exists_on_base(&self, repo: &str, path: &str) -> Result<bool, PortError>;
+
     /// Whether the worktree's head holds a commit that main, as the clone
     /// last fetched it (`origin/<main>`), lacks: the branch has something to
     /// push and review. No fetch.

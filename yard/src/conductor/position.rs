@@ -689,12 +689,19 @@ impl Facts {
                     }
                 }
                 Event::Unparked {
-                    ruling, findings, ..
+                    ruling,
+                    findings,
+                    causes,
+                    ..
                 } => {
                     facts.lost.clear();
                     if ruling.is_some() {
                         facts.ruled.extend(findings.iter().copied());
                         facts.cause_ruled = true;
+                    }
+                    // A `--not-a-gap` ruling gave its findings another cause.
+                    for (finding, cause) in causes {
+                        facts.set_cause(*finding, *cause);
                     }
                     // The close's job stays stopped and the next pass runs
                     // the ticket's step again; a later `ticket close` asks
@@ -1492,6 +1499,8 @@ mod tests {
             by: "surveyor".to_string(),
             ruling: Some("D-1-1".to_string()),
             findings: Vec::new(),
+            not_a_gap: false,
+            causes: crate::store::Causes::new(),
         });
         assert_eq!(bug(&ruled), Position::Run(Step::Build));
 
@@ -1503,6 +1512,8 @@ mod tests {
             by: "surveyor".to_string(),
             ruling: None,
             findings: Vec::new(),
+            not_a_gap: false,
+            causes: crate::store::Causes::new(),
         });
         assert_eq!(bug(&events), Position::Run(Step::Diagnose));
         assert!(Facts::fold(&events).diagnosed_again);
@@ -1708,6 +1719,8 @@ mod tests {
             by: "surveyor".to_string(),
             ruling: Some("D-1-1".to_string()),
             findings: findings.iter().copied().map(FindingId).collect(),
+            not_a_gap: false,
+            causes: Default::default(),
         }
     }
 
@@ -1781,6 +1794,8 @@ mod tests {
             by: "flywheel".to_string(),
             ruling: None,
             findings: Vec::new(),
+            not_a_gap: false,
+            causes: Default::default(),
         });
         assert_eq!(at(&events, None), Position::Run(Step::Fix));
         events.extend(round_open(3, &[1], &[]));
@@ -1849,6 +1864,8 @@ mod tests {
             by: "flywheel".to_string(),
             ruling: ruling.map(str::to_string),
             findings: Vec::new(),
+            not_a_gap: false,
+            causes: Default::default(),
         }
     }
 
@@ -2237,6 +2254,8 @@ mod tests {
             by: "flywheel".to_string(),
             ruling: None,
             findings: Vec::new(),
+            not_a_gap: false,
+            causes: Default::default(),
         });
         assert_eq!(at(&events, Some(&green)), Position::Run(Step::Merge));
     }
@@ -2471,6 +2490,8 @@ mod tests {
             by: "flywheel".to_string(),
             ruling: None,
             findings: Vec::new(),
+            not_a_gap: false,
+            causes: Default::default(),
         });
         assert_eq!(
             at(&events, Some(&conflicting())),
@@ -2812,6 +2833,8 @@ mod tests {
             by: "admin".to_string(),
             ruling: None,
             findings: Vec::new(),
+            not_a_gap: false,
+            causes: Default::default(),
         });
         assert_eq!(at(&events, None), Position::Run(Step::OpenPr));
     }
@@ -2839,6 +2862,8 @@ mod tests {
             by: "lane".to_string(),
             ruling: None,
             findings: Vec::new(),
+            not_a_gap: false,
+            causes: Default::default(),
         });
         assert_eq!(at(&events, None), Position::Run(Step::Push));
         // A fourth push after the unpark starts a new run of one.
