@@ -50,6 +50,11 @@ fn temp_dir(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("yard-perms-{}-{name}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
+    // On macOS a new file takes its directory's group, not the process's; the
+    // tests expect the process's group, as on Linux.
+    // SAFETY: no preconditions.
+    let gid = unsafe { libc::getegid() };
+    std::os::unix::fs::chown(&dir, None, Some(gid)).unwrap();
     dir
 }
 
