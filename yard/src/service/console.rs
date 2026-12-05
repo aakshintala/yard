@@ -696,7 +696,9 @@ impl Console {
         let mut hosts = Vec::new();
         for name in self.config.hosts.keys() {
             let caps = crate::dispatcher::caps(&store, &self.config, &self.shared, name)?;
-            let builds_busy = self.shared.slots(name).in_use();
+            let slots = self.shared.slots(name);
+            let builds_busy = slots.in_use();
+            let guards = slots.gauges_json();
             let (held, running) = held_and_running(&store, &self.config, &self.shared, name)?;
             let lanes = lanes_in_use(&store, &held, &running, None)?;
             hosts.push(json!({
@@ -706,6 +708,8 @@ impl Console {
                 "lanes_held_parked": lanes.held_parked.len(),
                 "builds": caps.builds,
                 "builds_busy": builds_busy,
+                "gauges": guards["gauges"],
+                "past": guards["past"],
             }));
         }
         let mains: Vec<Value> = self

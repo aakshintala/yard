@@ -839,6 +839,21 @@ pub struct Repo {
     /// `[repos.<repo>.import]`: how `yard import github` maps an issue.
     #[serde(default)]
     pub import: Import,
+    /// Optional: this repo's most lanes on any one host, under the host's
+    /// own cap (repos.md section 5). Unset, it may use the whole host.
+    #[serde(default)]
+    pub lanes: Option<u32>,
+    /// Optional: this repo's most builds at once on any one host.
+    #[serde(default)]
+    pub builds: Option<u32>,
+    /// Available memory a build of this repo needs before it starts, in GB:
+    /// its measured peak. 0 checks only the host's floor.
+    #[serde(default)]
+    pub build_mem_gb: u64,
+    /// Free space the lanes disk must have, over its floor, before a build
+    /// of this repo starts, in GB: one cold build directory's size.
+    #[serde(default)]
+    pub build_free_gb: u64,
 }
 
 /// `[repos.<repo>.import]` (move.md section 3).
@@ -1240,6 +1255,28 @@ pub struct Host {
     /// with. Set, the host's jobs run through its worker; absent, in `yardd`.
     #[serde(default)]
     pub worker_token: Option<PathBuf>,
+    /// For a host that runs in `yardd`, the guards `worker.toml` sets for a
+    /// worker's host (repos.md section 5): the disks a build writes to,
+    /// besides the lanes disk (`worktrees`, 20 GB unless an entry names it).
+    #[serde(default)]
+    pub disks: Vec<crate::gauges::DiskFloor>,
+    /// The floor on available memory, in percent. Default 10.
+    #[serde(default = "crate::gauges::default_min_avail_mem_pct")]
+    pub min_avail_mem_pct: u32,
+    /// The ceiling on memory pressure, Linux only. Default none.
+    #[serde(default)]
+    pub max_mem_pressure: Option<u32>,
+}
+
+impl Host {
+    /// The guards yardd keeps for this host when it runs in process.
+    pub fn guards(&self) -> crate::gauges::Guards {
+        crate::gauges::Guards {
+            disks: self.disks.clone(),
+            min_avail_mem_pct: self.min_avail_mem_pct,
+            max_mem_pressure: self.max_mem_pressure,
+        }
+    }
 }
 
 /// The GitHub API and the two Apps: agents act through one, the review
@@ -1803,6 +1840,9 @@ impl Config {
             if let Some(token) = &mut host.worker_token {
                 resolve(token);
             }
+            for disk in &mut host.disks {
+                resolve(&mut disk.path);
+            }
         }
         if let Some(name) = config
             .roles
@@ -2073,6 +2113,9 @@ mod tests {
                 lanes: 2,
                 builds: 1,
                 worker_token: None,
+                disks: Vec::new(),
+                min_avail_mem_pct: 10,
+                max_mem_pressure: None,
             }
         );
         assert_eq!(config.github.api, "https://api.github.com");
@@ -2371,6 +2414,10 @@ mod tests {
             only_label: None,
             team_logins: Vec::new(),
             import: Import::default(),
+            lanes: None,
+            builds: None,
+            build_mem_gb: 0,
+            build_free_gb: 0,
         };
         let touches = |paths: &[&str]| {
             let paths: Vec<String> = paths.iter().map(|path| path.to_string()).collect();

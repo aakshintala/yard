@@ -3876,3 +3876,25 @@ fn a_check_gets_its_lane_token_in_its_environment_only() {
     let order = fs::read_to_string(setup.root.join("state/t-3-check-1-1").join(ORDER)).unwrap();
     assert!(!order.contains("yard_lane_check"), "{order}");
 }
+
+/// repos.md section 5: a host's `check_env` entry `NAME=value` sets the
+/// variable, and as it comes after the repo's it wins; a bare name passes
+/// on the worker's own.
+#[test]
+fn a_check_env_assignment_sets_the_variable_and_a_later_one_overrides_it() {
+    let entries = [
+        "CARGO_BUILD_JOBS=8",
+        "YARD_TEST_UNSET_BY_NO_ONE",
+        "PATH",
+        "CARGO_BUILD_JOBS=2",
+    ];
+    let path = OsString::from("/pinned");
+    let values = super::check_env_values(entries.into_iter(), Some(&path));
+    assert_eq!(
+        values,
+        [
+            ("PATH", OsString::from("/pinned")),
+            ("CARGO_BUILD_JOBS", OsString::from("2"))
+        ]
+    );
+}

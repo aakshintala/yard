@@ -723,7 +723,7 @@ function systemHtml(d) {
   const cards = [];
   if (merged != null) cards.push(`<div><h3>Today</h3><p class="big">${Number(merged)}</p><p>merged.${d.merging ? ` ${d.merging.now} ${d.merging.now === 1 ? "is" : "are"} merging now, ${d.merging.waiting} ${d.merging.waiting === 1 ? "is" : "are"} waiting their turn.` : ""}</p></div>`);
   cards.push(`<div><h3>Main branch</h3><dl>${d.mains.map(m => `<dt>${esc(m.repo)}</dt><dd class="${m.state === "red" ? "bad" : ""}">${esc(m.state)}</dd>`).join("")}</dl>${d.mains.filter(m => m.note).map(m => `<p class="mnote">${esc(cap(m.repo))}: ${esc(m.note)}</p>`).join("")}</div>`);
-  cards.push(`<div><h3>Workers</h3><dl>${d.hosts.map(h => `<dt>${esc(cap(h.name))}, busy</dt><dd>${h.lanes_busy} of ${h.lanes}</dd>`).join("")}${d.stuck != null ? `<dt>Stuck over an hour</dt><dd class="${d.stuck ? "bad" : ""}">${d.stuck}</dd>` : ""}</dl></div>`);
+  cards.push(`<div><h3>Workers</h3><dl>${d.hosts.map(h => `<dt>${esc(cap(h.name))}, busy</dt><dd>${h.lanes_busy} of ${h.lanes}</dd>${(h.past || []).length ? `<dt>${esc(cap(h.name))}, takes no work</dt><dd class="bad">past its ${esc(h.past.join(" and "))} floor</dd>` : ""}`).join("")}${d.stuck != null ? `<dt>Stuck over an hour</dt><dd class="${d.stuck ? "bad" : ""}">${d.stuck}</dd>` : ""}</dl></div>`);
   if (d.waiting) {
     const by = k => d.waiting.filter(w => w.kind === k).length;
     cards.push(`<div><h3>Waiting on someone</h3><dl><dt>On you</dt><dd>${by("owner")}</dd><dt>On a role</dt><dd>${by("role")}</dd><dt>On a blocker</dt><dd>${by("blocker")}</dd></dl>

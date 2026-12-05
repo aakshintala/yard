@@ -234,6 +234,7 @@ impl Listener {
         // slots before the worker hears it is registered, so a pass that
         // applied the older caps takes none.
         self.shared.slots(&host).set_cap(0);
+        self.shared.slots(&host).await_gauges();
         let registered = Message::Registered {
             lease_secs: self.config.service.worker_lease_secs,
             stop,
@@ -263,9 +264,14 @@ impl Listener {
         self.reserve(&host, connection.clone(), jobs);
         loop {
             match read_message(&mut reader, MAX_LINE) {
-                Ok(Some(Message::Heartbeat { seq, .. })) => {
+                Ok(Some(Message::Heartbeat { seq, gauges, .. })) => {
                     if connection.send(&Message::HeartbeatAck { seq }).is_ok() {
                         self.shared.workers.ack(&host);
+                    }
+                    // The host's guards and the builds waiting on memory or
+                    // disk read this reading until the next.
+                    if gauges.is_some() {
+                        self.shared.slots(&host).set_gauges(gauges);
                     }
                 }
                 Ok(Some(message)) => {
@@ -434,7 +440,7 @@ impl Listener {
                     lane_token: crate::ports::job_runner::remote::no_lane_token(),
                     policy,
                 };
-                reserve_unfinished(&store, &host, &shared, &jobs, Some(&listed))
+                reserve_unfinished(&store, &config, &host, &shared, &jobs, Some(&listed))
             };
             let what = format!("reserving jobs on {host}");
             if retry_while(|| connection.alive(), RESERVE_RETRY, &what, attempt) {

@@ -79,6 +79,9 @@ pub struct Shared {
     /// The GitHub tokens, kept across passes and main reads, and the values
     /// `yard gh-token` hands out, so redaction sees them.
     pub tokens: TokenCache,
+    /// Whether the dispatcher reads the disks and memory of each host that
+    /// runs in this process. Set by `yardd`; tests set readings themselves.
+    read_local_gauges: std::sync::atomic::AtomicBool,
 }
 
 /// The longest reason a pause may carry, in bytes.
@@ -195,7 +198,20 @@ impl Shared {
             workers: Arc::new(Workers::default()),
             waits: AtomicUsize::new(0),
             tokens: TokenCache::default(),
+            read_local_gauges: std::sync::atomic::AtomicBool::new(false),
         }
+    }
+
+    /// Have the dispatcher read this process's own disks and memory for each
+    /// host that runs in it.
+    pub fn read_local_gauges(&self) {
+        self.read_local_gauges
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    pub fn reads_local_gauges(&self) -> bool {
+        self.read_local_gauges
+            .load(std::sync::atomic::Ordering::SeqCst)
     }
 
     pub fn lock(&self) -> MutexGuard<'_, State> {
@@ -385,18 +401,20 @@ pub fn run_pass(
         wait: Duration::from_secs(config.service.wait_secs),
         pass: Some((ports.store, ticket)),
     };
+    let repo = ports.store.ticket(ticket)?.repo;
+    let need = |id: TicketId| gate::Need::of(config, &repo, id);
     let jobs = Gated {
         jobs: ports.jobs,
         slots: &slots,
         starts: &shared.starts,
         apply_caps: &apply_caps,
+        need: &need,
         store: ports.store,
         holder: &held_by,
         lease: config.lease(),
         queue: config.lease() / 2,
         retry: Duration::from_secs(config.service.wait_secs),
     };
-    let repo = ports.store.ticket(ticket)?.repo;
     let main_checks = config
         .repos
         .get(&repo)
@@ -471,6 +489,7 @@ pub fn run_pass(
 /// is found when it is listed and not `pending`, without a call per job.
 pub fn reserve_unfinished(
     store: &Store,
+    config: &Config,
     host: &str,
     shared: &Shared,
     jobs: &dyn JobRunner,
@@ -484,13 +503,19 @@ pub fn reserve_unfinished(
             .then(|| JobHandle(key.to_string()))),
         None => jobs.find(key),
     };
+    // What the build was promised when it started, so it counts against its
+    // repo's build ceiling and the host's memory and disk as it did.
+    let need = |job: &UnfinishedJob| -> Result<gate::Need, StoreError> {
+        let repo = store.ticket(job.ticket)?.repo;
+        Ok(gate::Need::of(config, &repo, job.ticket))
+    };
     let restarted = format!("{NOT_STARTED}yardd restarted before the job began");
     for job in store.unfinished_jobs_on(host)? {
         let ended = if dispatcher::stopped(&store.events(job.ticket)?).is_some() {
             STOPPED
         } else if let Some(handle) = find(&job.key)? {
             if gate::takes_a_slot(job.kind) {
-                slots.reserve(&job.key, Some(&handle));
+                slots.reserve_with(&job.key, Some(&handle), need(&job)?);
             }
             continue;
         } else {
@@ -507,7 +532,7 @@ pub fn reserve_unfinished(
             Err(error) => {
                 eprintln!("yardd: stopping {}'s job {}: {error}", job.ticket, job.key);
                 if gate::takes_a_slot(job.kind) {
-                    slots.reserve(&job.key, None);
+                    slots.reserve_with(&job.key, None, need(&job)?);
                 }
                 shared.lock().unstopped.insert(job.key, job.ticket);
             }
@@ -535,7 +560,7 @@ where
             true => {
                 shared.lock().awaiting.insert(host.clone());
             }
-            false => reserve_unfinished(store, host, shared, &*local_jobs()?, None)?,
+            false => reserve_unfinished(store, config, host, shared, &*local_jobs()?, None)?,
         }
     }
     Ok(())
@@ -1071,6 +1096,7 @@ pub fn main() -> Result<(), ServiceError> {
     workers::check_tokens(&config).map_err(ServiceError::WorkerToken)?;
     let yard = std::env::current_exe().map_err(ServiceError::Exe)?;
     let shared = Arc::new(Shared::new(configured_build_cap(&config)?));
+    shared.read_local_gauges();
     shared.lock().keys = keys;
     let clock: Arc<dyn Clock> = Arc::new(SystemClock);
     let store = Store::open_configured(&config, clock.clone())?;
