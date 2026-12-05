@@ -10,7 +10,6 @@ use serde_json::{Value, json};
 use super::passkey::Admitted;
 use super::writes::Refusal;
 use super::{Answer, Console};
-use crate::conductor::ParkReason;
 use crate::store::{Store, StoreError, TicketState};
 use crate::types::TicketId;
 
@@ -231,10 +230,10 @@ impl Console {
                                 &why,
                                 stop_state.as_ref(),
                             )?;
-                            crate::dispatcher::park_here(
+                            crate::dispatcher::park_stopped(
                                 &store,
                                 id,
-                                ParkReason::Stopped,
+                                OWNER,
                                 format!("the owner pressed Stop on the console: {why}"),
                             )?;
                             let post =
