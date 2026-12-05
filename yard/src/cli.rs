@@ -3816,6 +3816,7 @@ mod tests {
         };
         let gh_token = Command::GhToken {
             repo: "example/widgets".to_string(),
+            workflows: false,
         };
         let url = |config: Option<&Config>, command: &Command, env: Option<String>| {
             api_url(config, command, env)
