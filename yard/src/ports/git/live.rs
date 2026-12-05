@@ -2095,6 +2095,47 @@ impl Git for LiveGit {
         }
         Ok(())
     }
+
+    fn push_saved(
+        &self,
+        repo: &str,
+        ticket: TicketId,
+        saved: &CommitSha,
+        branch: &str,
+    ) -> Result<bool, PortError> {
+        let relative = repo_path(repo)?;
+        let clone = self.clones.join(&relative);
+        let _clone = self.lock_clone(&relative)?;
+        let wip = wip_ref(&self.located(&relative, ticket).branch);
+        // A clone does not bring the wip ref: fetch it by name.
+        self.git(
+            &clone,
+            &["fetch", "--quiet", REMOTE, &format!("+{wip}:{wip}")],
+        )?;
+        let reference = format!("refs/heads/{branch}");
+        if !self
+            .git(&clone, &["ls-remote", "--heads", REMOTE, &reference])?
+            .is_empty()
+        {
+            let tracking = format!("refs/remotes/{REMOTE}/{branch}");
+            self.git(
+                &clone,
+                &[
+                    "fetch",
+                    "--quiet",
+                    REMOTE,
+                    &format!("+{reference}:{tracking}"),
+                ],
+            )?;
+            if self.contains(&clone, &saved.0, &tracking)? {
+                return Ok(false);
+            }
+        }
+        // No `+`: a branch that moved on another path refuses the push.
+        let refspec = format!("{}:{reference}", saved.0);
+        self.git(&clone, &["push", "--quiet", REMOTE, &refspec])?;
+        Ok(true)
+    }
 }
 
 #[cfg(test)]

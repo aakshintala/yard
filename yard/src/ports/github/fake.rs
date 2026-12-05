@@ -1,8 +1,8 @@
 use std::cell::{Cell, RefCell};
 
 use super::{
-    BaseCi, Check, CheckState, FailedLog, GitHub, Issue, IssueClose, IssueComment, IssueState,
-    OpenPr, PrSnapshot, PrState, Rerun, Reruns, ReviewStatus, RunAttempt,
+    BaseCi, Check, CheckState, CommentWrite, FailedLog, GitHub, Issue, IssueClose, IssueComment,
+    IssueState, OpenPr, PrSnapshot, PrState, Rerun, Reruns, ReviewStatus, RunAttempt,
 };
 use crate::ports::PortError;
 use crate::types::{CommitSha, IssueNumber, PrNumber};
@@ -219,6 +219,32 @@ impl FakeGitHub {
     /// Every issue comment posted so far, oldest first.
     pub fn comments(&self) -> Vec<(IssueNumber, String)> {
         self.comments.borrow().clone()
+    }
+
+    /// The labels issue `issue` carries now, in the order put on.
+    pub fn labels(&self, issue: IssueNumber) -> Vec<String> {
+        self.issues
+            .borrow()
+            .iter()
+            .find(|known| known.number == issue)
+            .map(|known| known.labels.clone())
+            .unwrap_or_default()
+    }
+
+    /// The labels of `issue`, changed by `change`; a 404 for an issue never
+    /// added.
+    fn relabel(
+        &self,
+        issue: IssueNumber,
+        change: impl FnOnce(&mut Vec<String>),
+    ) -> Result<(), PortError> {
+        let mut issues = self.issues.borrow_mut();
+        let known = issues
+            .iter_mut()
+            .find(|known| known.number == issue)
+            .ok_or_else(|| failed(format!("#{issue}: GitHub answered 404")))?;
+        change(&mut known.labels);
+        Ok(())
     }
 
     /// Every issue closed, oldest first. Closing a closed issue adds nothing.
@@ -639,6 +665,43 @@ impl GitHub for FakeGitHub {
             .filter(|(n, _)| *n == issue)
             .map(|(_, comment)| comment.clone())
             .collect())
+    }
+
+    fn upsert_comment(
+        &self,
+        _repo: &str,
+        issue: IssueNumber,
+        marker: &str,
+        body: &str,
+    ) -> Result<CommentWrite, PortError> {
+        let text = format!("{marker}\n\n{body}");
+        let mut comments = self.comments.borrow_mut();
+        let found = comments
+            .iter_mut()
+            .find(|(on, posted)| *on == issue && posted.lines().next() == Some(marker));
+        Ok(match found {
+            Some((_, posted)) if *posted == text => CommentWrite::Unchanged,
+            Some((_, posted)) => {
+                *posted = text;
+                CommentWrite::Edited
+            }
+            None => {
+                comments.push((issue, text));
+                CommentWrite::Posted
+            }
+        })
+    }
+
+    fn add_label(&self, _repo: &str, issue: IssueNumber, label: &str) -> Result<(), PortError> {
+        self.relabel(issue, |labels| {
+            if !labels.iter().any(|known| known == label) {
+                labels.push(label.to_string());
+            }
+        })
+    }
+
+    fn remove_label(&self, _repo: &str, issue: IssueNumber, label: &str) -> Result<(), PortError> {
+        self.relabel(issue, |labels| labels.retain(|known| known != label))
     }
 
     fn issue_state(&self, _repo: &str, issue: IssueNumber) -> Result<IssueState, PortError> {

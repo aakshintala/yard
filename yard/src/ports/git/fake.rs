@@ -94,6 +94,8 @@ pub struct FakeGit {
     diff_stat: RefCell<String>,
     /// What the next `locate` answers; `Here` when unset.
     locate: RefCell<Option<Located>>,
+    /// Each remote branch `push_saved` wrote, with its head.
+    branches: RefCell<HashMap<String, CommitSha>>,
 }
 
 /// A resolution's shape: its remerged files, its binary conflicted files and
@@ -164,7 +166,13 @@ impl FakeGit {
                 "3 files changed, 40 insertions(+), 2 deletions(-)".to_string(),
             ),
             locate: RefCell::new(None),
+            branches: RefCell::new(HashMap::new()),
         }
+    }
+
+    /// The head `push_saved` left on the remote branch `branch`, if any.
+    pub fn remote_branch(&self, branch: &str) -> Option<CommitSha> {
+        self.branches.borrow().get(branch).cloned()
     }
 
     /// Every commit `save_wip` pushed to the wip ref, oldest first.
@@ -450,6 +458,21 @@ impl Default for FakeGit {
 }
 
 impl Git for FakeGit {
+    fn push_saved(
+        &self,
+        _repo: &str,
+        _ticket: TicketId,
+        saved: &CommitSha,
+        branch: &str,
+    ) -> Result<bool, PortError> {
+        let mut branches = self.branches.borrow_mut();
+        if branches.get(branch) == Some(saved) {
+            return Ok(false);
+        }
+        branches.insert(branch.to_string(), saved.clone());
+        Ok(true)
+    }
+
     fn locate(
         &self,
         _repo: &str,
