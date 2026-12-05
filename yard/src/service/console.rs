@@ -37,6 +37,10 @@ use crate::types::{TicketId, Timestamp};
 
 /// Connections served at once.
 pub const MAX_CONNECTIONS: usize = 16;
+/// Of those, the `wait` commands of `POST /v1/command` served at once. A wait
+/// holds its connection for minutes, so the rest stay free for the console
+/// and for every other command; a wait over this cap is told to retry.
+pub const MAX_WAITS: usize = MAX_CONNECTIONS / 2;
 /// The request line and headers together.
 pub const MAX_HEAD: usize = 8 * 1024;
 /// A request body.
@@ -55,6 +59,10 @@ const APP_CSS: &str = include_str!("../../console/app.css");
 /// each answer was recorded, and how many it lists at most.
 const RECORDED_ANSWERS_DAYS: i64 = 30;
 const RECORDED_ANSWERS_MAX: i64 = 200;
+
+/// The network API: one `Request` per `POST`, with a bearer token
+/// (identities.md, section 2).
+pub const COMMAND: &str = "/v1/command";
 
 /// A write route only the tests have: it answers with the passkey's label.
 #[cfg(test)]
@@ -180,6 +188,8 @@ enum Incoming {
         challenge: Option<String>,
         /// The value of the session cookie.
         session: Option<String>,
+        /// The `Authorization` header.
+        authorization: Option<String>,
         /// The body's bytes that came with the head.
         start: Vec<u8>,
         /// The body's bytes still to read.
@@ -208,6 +218,7 @@ impl Console {
         let names = Arc::new(Names::new(listen, origin.as_deref()));
         let console = Arc::new(self);
         let open = Arc::new(AtomicUsize::new(0));
+        let waits = Arc::new(AtomicUsize::new(0));
         for stream in listener.incoming() {
             let stream = match stream {
                 Ok(stream) => stream,
@@ -221,9 +232,10 @@ impl Console {
                 continue;
             }
             let (console, ours, names) = (console.clone(), open.clone(), names.clone());
+            let waits = waits.clone();
             // No thread for it: the connection drops, the loop goes on.
             let spawned = std::thread::Builder::new().spawn(move || {
-                console.connection(&stream, &names);
+                console.connection(&stream, &names, &waits);
                 ours.fetch_sub(1, Ordering::SeqCst);
             });
             if let Err(error) = spawned {
@@ -233,14 +245,14 @@ impl Console {
         }
     }
 
-    fn connection(&self, stream: &TcpStream, names: &Names) {
+    fn connection(&self, stream: &TcpStream, names: &Names, waits: &AtomicUsize) {
         let mut request = Timed::new(stream, self.timeout);
         let (
             method,
             target,
             content_type,
             (assertion, challenge),
-            session,
+            (session, authorization),
             mut body,
             rest,
             host,
@@ -253,6 +265,7 @@ impl Console {
                 assertion,
                 challenge,
                 session,
+                authorization,
                 start,
                 rest,
                 host,
@@ -262,7 +275,7 @@ impl Console {
                 target,
                 content_type,
                 (assertion, challenge),
-                session,
+                (session, authorization),
                 start,
                 rest,
                 host,
@@ -298,6 +311,26 @@ impl Console {
             return;
         }
         let path = target.split(['?', '#']).next().unwrap_or("");
+        // The network API takes a bearer token, never the session: the
+        // console's Host, Origin and session checks guard cookies, so they
+        // do not apply to it.
+        if path == COMMAND {
+            let from = stream
+                .peer_addr()
+                .map_or_else(|_| "unknown".to_string(), |addr| addr.to_string());
+            let answer = self.command(
+                &method,
+                content_type.as_deref(),
+                authorization.as_deref(),
+                &body,
+                &from,
+                waits,
+                &mut || peer_closed(stream),
+            );
+            let mut out = Timed::new(stream, self.timeout);
+            let _ = write(&mut out, &answer, method == "HEAD", true);
+            return;
+        }
         let api = path.starts_with("/api/") || path.starts_with("/auth/");
         let answer = if !host.is_some_and(|host| names.hosts.contains(&host)) {
             Answer::error(421, api)
@@ -488,6 +521,91 @@ impl Console {
                 }
             }
         }
+    }
+
+    /// Answer `POST /v1/command`: the socket's `Request`, without `token`,
+    /// as JSON, and `Authorization: Bearer <token>`. The answer is the
+    /// socket's `Response`: 200 once the token is accepted, whatever the
+    /// command came to, and 401 when it is not. A request with a session
+    /// cookie and no bearer is refused like any other with no bearer.
+    #[allow(clippy::too_many_arguments)]
+    fn command(
+        &self,
+        method: &str,
+        content_type: Option<&str>,
+        authorization: Option<&str>,
+        body: &[u8],
+        from: &str,
+        waits: &AtomicUsize,
+        gone: &mut dyn FnMut() -> bool,
+    ) -> Answer {
+        use super::server::{Request as Command, Response};
+        // Every answer is a `Response`, so the client reads one shape.
+        let error = |status: u16, message: &str| {
+            let response = Response::Error(message.to_string());
+            Answer::new(
+                status,
+                "application/json",
+                serde_json::to_vec(&response).unwrap_or_default(),
+            )
+        };
+        if method != "POST" {
+            let mut answer = error(405, "send the command with POST");
+            answer.allow = Some("POST");
+            return answer;
+        }
+        let bearer = authorization
+            .and_then(|value| value.split_once(' '))
+            .filter(|(scheme, _)| scheme.eq_ignore_ascii_case("bearer"))
+            .map(|(_, token)| token.trim())
+            .filter(|token| !token.is_empty());
+        let Some(bearer) = bearer else {
+            return error(401, "unauthorized");
+        };
+        let json = content_type
+            .and_then(|value| value.split(';').next())
+            .is_some_and(|kind| kind.trim().eq_ignore_ascii_case("application/json"));
+        if !json {
+            return error(415, "send the body as Content-Type: application/json");
+        }
+        let request: Command = match serde_json::from_slice(body) {
+            Ok(request) => request,
+            Err(problem) => return error(400, &format!("bad request: {problem}")),
+        };
+        if request.token.is_some() {
+            return error(
+                400,
+                "send the token as Authorization: Bearer, not in the body",
+            );
+        }
+        let server = super::server::Server {
+            config: self.config.clone(),
+            clock: self.clock.clone(),
+            lanes: self.lanes.clone(),
+            shared: self.shared.clone(),
+            request_timeout: self.timeout,
+            response_timeout: self.timeout,
+        };
+        // A wait holds its connection and a thread for as long as it lasts, so
+        // only so many at once: the rest of the slots stay for everything else.
+        let waiting = matches!(request.command, crate::cli::Command::Wait { .. });
+        if waiting && waits.fetch_add(1, Ordering::SeqCst) >= MAX_WAITS {
+            waits.fetch_sub(1, Ordering::SeqCst);
+            return error(503, "busy: too many waits at once, retry");
+        }
+        let (accepted, response) = server.answer_bearer(&request, bearer, from, gone);
+        if waiting {
+            waits.fetch_sub(1, Ordering::SeqCst);
+        }
+        let status = match accepted {
+            true => 200,
+            false => 401,
+        };
+        Answer::new(
+            status,
+            "application/json",
+            serde_json::to_vec(&response).unwrap_or_default(),
+        )
     }
 
     /// Answer a topic write: every topic write comes through here, and
@@ -720,6 +838,25 @@ impl Names {
     }
 }
 
+/// Whether the client has closed its end: the request is read, so any
+/// further read that returns nothing, or fails, means it left.
+fn peer_closed(stream: &TcpStream) -> bool {
+    if stream.set_nonblocking(true).is_err() {
+        return true;
+    }
+    let mut byte = [0_u8; 1];
+    let closed = match (&*stream).read(&mut byte) {
+        Ok(0) => true,
+        Ok(_) => false,
+        Err(error) => !matches!(
+            error.kind(),
+            std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted
+        ),
+    };
+    let _ = stream.set_nonblocking(false);
+    closed
+}
+
 /// A connection's stream that fails with `TimedOut` once its deadline
 /// passes, so a client that spaces its bytes cannot outlast it.
 struct Timed<'a> {
@@ -805,6 +942,7 @@ fn read_request(stream: &mut impl Read) -> Incoming {
     let mut assertion = None;
     let mut challenge = None;
     let mut session = None;
+    let mut authorization = None;
     let (mut host, mut origin) = (None, None);
     for line in lines {
         let Some((name, value)) = line.split_once(':') else {
@@ -828,6 +966,10 @@ fn read_request(stream: &mut impl Read) -> Incoming {
                 (key.trim() == passkey::SESSION_COOKIE).then(|| value.trim().to_string())
             });
             session = session.or(named);
+        } else if name.eq_ignore_ascii_case("authorization") {
+            if authorization.replace(value.to_string()).is_some() {
+                return refuse(400, &head);
+            }
         } else if name.eq_ignore_ascii_case("transfer-encoding") {
             // The app sends a length, so no chunked reader.
             return refuse(400, &head);
@@ -842,7 +984,12 @@ fn read_request(stream: &mut impl Read) -> Incoming {
             }
         }
     }
-    if body > MAX_BODY {
+    // A command carries a ticket body, as large as the socket takes.
+    let max = match target.split(['?', '#']).next() == Some(COMMAND) {
+        true => super::server::MAX_REQUEST as usize,
+        false => MAX_BODY,
+    };
+    if body > max {
         return refuse(413, &head);
     }
     let mut start = head[end + 4..].to_vec();
@@ -854,6 +1001,7 @@ fn read_request(stream: &mut impl Read) -> Incoming {
         assertion,
         challenge,
         session,
+        authorization,
         start,
         rest: body.saturating_sub(already),
         host,

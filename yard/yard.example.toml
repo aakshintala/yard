@@ -235,6 +235,12 @@ worker_token_days = 30
 # A file holding this caller's token (mode 0600), read when YARD_TOKEN is
 # unset. Default none: no token is sent.
 # token_file = "surveyor.token"
+# Optional: the address of yardd's network API, POST /v1/command on
+# [console] listen, usually behind `tailscale serve`. Set, the yard command
+# asks it with the token as a bearer instead of the socket; YARD_URL comes
+# first. https, or http to a loopback address: anything else is refused
+# before a token is sent. Only lane and worker tokens are accepted there.
+# url = "https://box.example.ts.net"
 
 # Optional: the console, served over HTTP. Absent, yardd opens no TCP port.
 # The address must be loopback until the console has sign-in.

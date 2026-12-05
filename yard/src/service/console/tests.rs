@@ -35,6 +35,8 @@ struct Stops(
     std::sync::Mutex<Vec<TicketId>>,
     /// What every worktree holds, as the stop reads it.
     std::sync::Mutex<Option<crate::ports::git::WorktreeState>>,
+    /// What a pass reports, for a test that runs one.
+    std::sync::Mutex<Option<crate::conductor::Report>>,
 );
 
 impl Stops {
@@ -49,7 +51,10 @@ impl Lanes for Stops {
         _: TicketId,
         _: &Shared,
     ) -> Result<crate::conductor::Report, crate::conductor::ConductorError> {
-        unreachable!("the console runs no pass")
+        match self.5.lock().unwrap().clone() {
+            Some(report) => Ok(report),
+            None => unreachable!("the console runs no pass"),
+        }
     }
 
     fn main_ci(
@@ -77,6 +82,10 @@ impl Lanes for Stops {
             true => Err(crate::service::ServiceError::UnknownHost("down".into())),
             false => Ok(()),
         }
+    }
+
+    fn stop_job(&self, _: TicketId, _: &str) -> Result<(), crate::conductor::ConductorError> {
+        Ok(())
     }
 
     fn worktree_state(
@@ -913,6 +922,7 @@ fn a_client_that_sends_slowly_is_dropped_at_its_deadline() {
 }
 
 mod activity;
+mod command;
 mod parks;
 mod passkey;
 mod roles;
