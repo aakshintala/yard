@@ -226,11 +226,13 @@ pub fn authorize(
             _ if role => Ok(()),
             _ => refuse("acknowledge a round alert"),
         },
-        // A note is a role decision, which every later brief carries: only
+        // A ruling is a role decision, which every later brief carries: only
         // what may `answer` may record one, so a lane's unpark takes none.
         Command::Unpark {
-            note, note_file, ..
-        } if note.is_some() || note_file.is_some() => match who {
+            ruling,
+            ruling_file,
+            ..
+        } if ruling.is_some() || ruling_file.is_some() => match who {
             Admin => Ok(()),
             _ if role => Ok(()),
             _ => refuse("record a note with an unpark: only a role or admin may"),
@@ -968,6 +970,7 @@ mod tests {
             ParkReason::CiMissing,
             ParkReason::PrClosed,
             ParkReason::NoProgress,
+            ParkReason::SpecGap,
         ] {
             let refused = authorize(&lane, &unpark, &with(Some(reason)), &config());
             assert!(refused.is_err(), "{reason:?}");

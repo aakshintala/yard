@@ -69,11 +69,32 @@ pub enum Event {
     /// checked.
     #[serde(rename = "check.repaired")]
     CheckRepaired { job: JobId, commit: CommitSha },
+    /// The job sent back to repair the failed local check on `commit` ended
+    /// `STATUS: BLOCKED main_red: <what>` while main was red: the failure is
+    /// main's. The repair is not spent and no round counts; once main is
+    /// green it is merged into the branch and the check runs again
+    /// (`docs/design/order.md`, section 4).
+    #[serde(rename = "check.main_red")]
+    CheckMainRed {
+        job: JobId,
+        commit: CommitSha,
+        what: String,
+    },
     /// Before the check or the push, the worktree's head was `commit`, not
     /// the head the record gives: someone committed there by hand. `commit`
     /// is the head from here on, not yet checked.
     #[serde(rename = "worktree.moved")]
     WorktreeMoved { commit: CommitSha },
+    /// The worktree recorded at `from` was not on this host under its
+    /// roots, so the runner made `worktree` from the ticket's pushed branch
+    /// or its saved head, at `commit` (worker.md section 7). Later steps use
+    /// `worktree`.
+    #[serde(rename = "worktree.rerooted")]
+    WorktreeRerooted {
+        from: std::path::PathBuf,
+        worktree: Worktree,
+        commit: CommitSha,
+    },
     #[serde(rename = "push.done")]
     Pushed { commit: CommitSha },
     /// `by` adopted `commit`, a head pushed by hand after a `head_moved`
@@ -151,8 +172,9 @@ pub enum Event {
         full: Option<Full>,
     },
     /// CI failed on the pushed head and main had commits the branch lacked,
-    /// so main was merged before any rerun was asked: `commit` is the new
-    /// head. Unlike [`Event::MainMerged`] it keeps the lane's last build or
+    /// so main was merged before any rerun was asked, or a repair blocked by
+    /// a red main (`check.main_red`) waited for main to be green and main
+    /// was merged: `commit` is the new head. Unlike [`Event::MainMerged`] it keeps the lane's last build or
     /// fix as the head's job, with a check repair of its own.
     #[serde(rename = "wait_ci.merged_main_before_rerun")]
     MainMergedBeforeRerun { commit: CommitSha },
@@ -360,13 +382,17 @@ pub enum Event {
     RoundsAcknowledged { by: String },
     /// A role let a parked ticket go on (`yard unpark`, `yard answer`).
     /// `ruling` names the role decision that came with it: the unpark's own
-    /// note, or a decision recorded since the park it releases.
+    /// ruling, or a decision recorded since the park it releases.
+    /// `findings` are the open `spec_gap` findings a ruling answers: none
+    /// parks the ticket again.
     #[serde(rename = "unparked")]
     Unparked {
         #[serde(default)]
         by: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         ruling: Option<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        findings: Vec<FindingId>,
     },
     /// A name this build does not know, with its stored payload.
     #[serde(skip)]
@@ -492,6 +518,7 @@ mod tests {
             Event::Unparked {
                 by: "flywheel".to_string(),
                 ruling: None,
+                findings: Vec::new(),
             }
         );
         let bare = Event::from_row(&row("unparked", json!({}))).unwrap();
@@ -499,7 +526,8 @@ mod tests {
             bare,
             Event::Unparked {
                 by: String::new(),
-                ruling: None
+                ruling: None,
+                findings: Vec::new(),
             }
         );
     }

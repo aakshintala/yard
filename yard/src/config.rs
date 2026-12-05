@@ -689,6 +689,13 @@ pub struct Repo {
     /// pending.
     #[serde(default)]
     pub required_checks: Vec<String>,
+    /// The checks that decide whether main is red (repos.md section 4). While
+    /// main is red, a pushed head whose failed checks all fail on main among
+    /// these waits for main to be green instead of going to a fix round
+    /// (order.md section 4). Empty: `required_checks`, and with both empty
+    /// every failed check on main counts.
+    #[serde(default)]
+    pub main_checks: Vec<String>,
     /// Text to add to a park's `seen` when the park's text
     /// matches, in config order (move.md section 9).
     #[serde(default)]
@@ -2150,6 +2157,7 @@ mod tests {
             deep_paths: vec!["yard/src/store/".to_string(), "yard/src/ports".to_string()],
             ci_start_minutes: 15,
             required_checks: Vec::new(),
+            main_checks: Vec::new(),
             environment_hints: Vec::new(),
             docs: Default::default(),
             merge_full_review_lines: DEFAULT_MERGE_FULL_REVIEW_LINES,

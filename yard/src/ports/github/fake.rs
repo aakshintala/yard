@@ -36,6 +36,8 @@ pub struct FakeGitHub {
     extra_runs: RefCell<Vec<(CommitSha, RunAttempt, bool)>>,
     next_rerun: RefCell<Option<Rerun>>,
     base: Cell<BaseCi>,
+    /// What [`GitHub::base_failed`] and [`GitHub::base_head`] answer.
+    base_failed: RefCell<(Option<CommitSha>, Vec<Check>)>,
     opens_with: Cell<CheckState>,
     required: RefCell<Vec<String>>,
     issues: RefCell<Vec<Issue>>,
@@ -73,6 +75,7 @@ impl FakeGitHub {
             extra_runs: RefCell::new(Vec::new()),
             next_rerun: RefCell::new(None),
             base: Cell::new(BaseCi::Green),
+            base_failed: RefCell::new((None, Vec::new())),
             opens_with: Cell::new(CheckState::Passed),
             required: RefCell::new(Vec::new()),
             issues: RefCell::new(Vec::new()),
@@ -289,6 +292,20 @@ impl FakeGitHub {
     /// Set what [`GitHub::base_ci`] answers. Green at first.
     pub fn set_base(&self, ci: BaseCi) {
         self.base.set(ci);
+    }
+
+    /// Make main red at `head`, with the checks named failed on it, each on
+    /// Actions run 9. [`FakeGitHub::set_base`] turns it green again.
+    pub fn set_main_red(&self, head: &str, failed: &[&str]) {
+        self.base.set(BaseCi::Red);
+        let failed = failed.iter().map(|name| Check {
+            name: name.to_string(),
+            state: CheckState::Failed,
+            run: Some(RunAttempt { run: 9, attempt: 1 }),
+            queued: false,
+            platform: None,
+        });
+        *self.base_failed.borrow_mut() = (Some(CommitSha(head.to_string())), failed.collect());
     }
 
     /// Make `name` a required check, as the ruleset's list does: `merge`
@@ -573,6 +590,16 @@ impl GitHub for FakeGitHub {
 
     fn base_ci(&self, _repo: &str) -> Result<BaseCi, PortError> {
         Ok(self.base.get())
+    }
+
+    /// The failed checks [`FakeGitHub::set_main_red`] gave.
+    fn base_failed(&self, _repo: &str) -> Result<Vec<Check>, PortError> {
+        Ok(self.base_failed.borrow().1.clone())
+    }
+
+    /// The head [`FakeGitHub::set_main_red`] gave.
+    fn base_head(&self, _repo: &str) -> Result<Option<CommitSha>, PortError> {
+        Ok(self.base_failed.borrow().0.clone())
     }
 
     fn open_issues(&self, _repo: &str) -> Result<Vec<Issue>, PortError> {

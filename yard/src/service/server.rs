@@ -841,7 +841,10 @@ pub fn status(
         true => "none".to_string(),
         false => items.join(", "),
     };
-    text += &format!("\nred main: {}", list(state.red.into_iter().collect()));
+    text += &format!(
+        "\nred main, merges held: {}",
+        list(state.red.into_iter().collect())
+    );
     let running = state.running.iter().map(ToString::to_string).collect();
     text += &format!("\nrunning: {}", list(running));
     let parked = parked.iter().map(ToString::to_string).collect();
@@ -967,10 +970,10 @@ fn names_a_path(command: &Command) -> Option<&'static str> {
             .as_ref()
             .filter(|path| path.as_os_str() != "-")
             .map(|_| "text_file"),
-        Command::Unpark { note_file, .. } => note_file
+        Command::Unpark { ruling_file, .. } => ruling_file
             .as_ref()
             .filter(|path| path.as_os_str() != "-")
-            .map(|_| "note_file"),
+            .map(|_| "ruling_file"),
         Command::Import {
             command: ImportCommand::Github { parks, .. },
         } => parks
@@ -1273,6 +1276,177 @@ mod tests {
                 .all(|(_, call)| call.actor.as_deref() == Some("lane:t-1"))
         );
         assert_eq!(calls[2].1.outcome.as_deref(), Some("granted"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A git smart-HTTP stand-in for GitHub that holds `token` to the
+    /// `contents` permission the App API granted it: a read lists refs, and
+    /// a push is refused with 403 unless it was granted `write`. Serves until
+    /// `stop` is set. Returns its address.
+    fn git_server(
+        token: &'static str,
+        permissions: Value,
+        stop: Arc<std::sync::atomic::AtomicBool>,
+    ) -> String {
+        use base64::Engine;
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        listener.set_nonblocking(true).unwrap();
+        let write = permissions["contents"] == "write";
+        let pkt = |text: &str| format!("{:04x}{text}", text.len() + 4);
+        std::thread::spawn(move || {
+            while !stop.load(Ordering::SeqCst) {
+                let Ok((stream, _)) = listener.accept() else {
+                    std::thread::sleep(Duration::from_millis(5));
+                    continue;
+                };
+                stream.set_nonblocking(false).unwrap();
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut request = String::new();
+                reader.read_line(&mut request).unwrap_or_default();
+                let mut authorization = None;
+                loop {
+                    let mut header = String::new();
+                    reader.read_line(&mut header).unwrap_or_default();
+                    match header.trim().split_once(':') {
+                        None => break,
+                        Some((name, value)) if name.eq_ignore_ascii_case("authorization") => {
+                            authorization = value.trim().strip_prefix("Basic ").map(str::to_string);
+                        }
+                        Some(_) => {}
+                    }
+                }
+                let given = authorization.as_ref().map(|encoded| {
+                    let bytes = base64::engine::general_purpose::STANDARD.decode(encoded);
+                    String::from_utf8_lossy(&bytes.unwrap_or_default()).to_string()
+                });
+                let (status, content_type, body) = match given {
+                    None => ("401 Unauthorized", "text/plain", String::new()),
+                    Some(given) if given != format!("x-access-token:{token}") => {
+                        ("403 Forbidden", "application/json", "{}".to_string())
+                    }
+                    Some(_) if request.contains("/info/refs?service=git-upload-pack") => {
+                        let refs = pkt(
+                            "0000000000000000000000000000000000000000 capabilities^{}\0side-band-64k\n",
+                        );
+                        let body = format!("{}0000{refs}0000", pkt("# service=git-upload-pack\n"));
+                        (
+                            "200 OK",
+                            "application/x-git-upload-pack-advertisement",
+                            body,
+                        )
+                    }
+                    Some(_)
+                        if request.contains("/info/refs?service=git-receive-pack") && !write =>
+                    {
+                        let message = r#"{"message":"Write access to repository not granted."}"#;
+                        ("403 Forbidden", "application/json", message.to_string())
+                    }
+                    // A granted write would go on to a POST this stand-in
+                    // does not serve: the push then fails with 404, not 403.
+                    Some(_) => ("404 Not Found", "text/plain", String::new()),
+                };
+                let challenge = match status.starts_with("401") {
+                    true => "WWW-Authenticate: Basic realm=\"stub\"\r\n",
+                    false => "",
+                };
+                let reply = format!(
+                    "HTTP/1.1 {status}\r\n{challenge}Content-Type: {content_type}\r\n\
+                     Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = (&stream).write_all(reply.as_bytes());
+            }
+        });
+        addr
+    }
+
+    /// What a lane does with the token `yard gh-token` gives it (worker.md
+    /// W6): it reads its repo and git's push with it is refused. The token is
+    /// minted through `gh_token` against a stand-in GitHub API, which records
+    /// the permissions asked; the stand-in git server grants what the API
+    /// did. No network beyond loopback and no credential.
+    #[test]
+    fn a_lane_token_lists_its_repo_and_a_push_with_it_is_refused() {
+        use crate::ports::github::live::stub::{Stub, reply};
+        use crate::ports::github::live::tests::key_file;
+        use std::process::Command;
+        const TOKEN: &str = "ghs_laneTokenForTheRefusalTest0123456789";
+        let api = Stub::serve(|line| match line {
+            "GET /repos/example/widgets/installation" => {
+                reply("", 200, r#"{"id": 42, "app_slug": "agents"}"#)
+            }
+            "POST /app/installations/42/access_tokens" => {
+                let body = json!({"token": TOKEN, "expires_at": "2099-01-01T00:00:00Z"});
+                reply("", 201, &body.to_string())
+            }
+            _ => reply("", 404, "{}"),
+        });
+        let dir = std::env::temp_dir().join(format!("yard-lane-push-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let key = key_file("lane-push");
+        let text = crate::config::testing::text("yard.db")
+            .replacen(
+                "api = \"https://api.github.com\"",
+                &format!("api = {:?}", api.url),
+                1,
+            )
+            .replacen("\"keys/agents.pem\"", &format!("{key:?}"), 1);
+        let config = Config::parse(&text, &dir).unwrap();
+        let lane = actor::Actor::Identity("lane:t-1".to_string());
+        let minted = gh_token(&config, &lane, "example/widgets", &TokenCache::default()).unwrap();
+        assert_eq!(minted.text, TOKEN);
+        let asked = api
+            .sent()
+            .into_iter()
+            .find(|sent| {
+                sent.line
+                    .starts_with("POST /app/installations/42/access_tokens")
+            })
+            .unwrap();
+        let asked: Value = serde_json::from_str(&asked.body).unwrap();
+        assert_eq!(asked["permissions"], json!({ "contents": "read" }));
+
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let addr = git_server(TOKEN, asked["permissions"].clone(), stop.clone());
+        let url = format!("http://x-access-token:{TOKEN}@{addr}/example/widgets.git");
+        let git = |args: &[&str]| {
+            Command::new("git")
+                .args(args)
+                .current_dir(&dir)
+                .env("GIT_TERMINAL_PROMPT", "0")
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .env("GIT_AUTHOR_NAME", "lane")
+                .env("GIT_AUTHOR_EMAIL", "lane@example.test")
+                .env("GIT_COMMITTER_NAME", "lane")
+                .env("GIT_COMMITTER_EMAIL", "lane@example.test")
+                .env("LC_ALL", "C")
+                .output()
+                .unwrap()
+        };
+        assert!(git(&["init", "--quiet"]).status.success());
+        assert!(
+            git(&["commit", "--quiet", "--allow-empty", "-m", "work"])
+                .status
+                .success()
+        );
+        let listed = git(&["ls-remote", &url]);
+        let pushed = git(&["push", &url, "HEAD:refs/heads/yard-lane-test"]);
+        stop.store(true, Ordering::SeqCst);
+
+        assert!(
+            listed.status.success(),
+            "the lane token cannot read: {}",
+            String::from_utf8_lossy(&listed.stderr)
+        );
+        let stderr = String::from_utf8_lossy(&pushed.stderr).replace(TOKEN, "<token>");
+        assert!(!pushed.status.success(), "the push went through: {stderr}");
+        assert!(
+            stderr.contains("403"),
+            "refused for another reason: {stderr}"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
