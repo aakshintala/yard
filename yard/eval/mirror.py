@@ -34,7 +34,9 @@ def load_config(path):
 
 
 def gh(*args, data=None):
-    """Runs `gh` and returns its stdout parsed as JSON (None when empty)."""
+    """Runs `gh`. Its stdout is parsed as JSON for `api` and `--json` calls, which print
+    JSON; other commands (`repo create`, `repo archive`) print a URL or a status line,
+    which is dropped. None when there is nothing to parse."""
     for a in args:
         if "delete" in a.lower():
             raise ValueError("refused: a mirror script never deletes (%s)" % " ".join(args))
@@ -44,7 +46,9 @@ def gh(*args, data=None):
     run = subprocess.run(argv, input=json.dumps(data) if data is not None else None, capture_output=True, text=True)
     if run.returncode:
         raise RuntimeError("%s: %s" % (" ".join(argv), run.stderr.strip() or run.stdout.strip()))
-    return json.loads(run.stdout) if run.stdout.strip() else None
+    if not run.stdout.strip() or not (args[0] == "api" or "--json" in args):
+        return None
+    return json.loads(run.stdout)
 
 
 def git(repo, *args):
@@ -74,26 +78,54 @@ def create(repo):
         print("%s: exists, resuming" % repo, file=sys.stderr)
     except RuntimeError:
         gh("repo", "create", repo, "--public", "--disable-wiki")
-    gh("api", "-X", "PUT", "repos/%s/actions/permissions" % repo, data={"enabled": True, "allowed_actions": "all"})
 
 
-def fill(repo, clone, commit, branch, git_base):
+def actions(repo, enabled):
+    gh("api", "-X", "PUT", "repos/%s/actions/permissions" % repo, data={"enabled": True, "allowed_actions": "all"} if enabled else {"enabled": False})
+
+
+def remote_refs(url):
+    out = subprocess.run(["git", "ls-remote", url], capture_output=True, text=True, check=True).stdout.split("\n")
+    return {line.split("\t")[1]: line.split("\t")[0] for line in out if line}
+
+
+def fill(repo, clone, commit, branch, stage, git_base, pair):
     """Pushes the pinned commit as the base branch and nothing else: fetched by id
-    into an empty repository, so no other branch, tag or later commit can go."""
+    into an empty repository, so no other branch, tag or later commit can go.
+
+    The first push must not start a workflow that reads secrets, and a workflow can
+    only be disabled once the repository has it. So Actions are off while the commit
+    goes to a staging branch (made the default, so the repository lists its
+    workflows); the workflows that are not PR checks are disabled; Actions go on; the
+    commit is pushed as the base branch, which runs the first checks with those
+    workflows already off; the staging branch is removed."""
     url = "%s%s.git" % (git_base, repo)
-    heads = subprocess.run(["git", "ls-remote", url], capture_output=True, text=True, check=True).stdout.split("\n")
-    refs = {line.split("\t")[1]: line.split("\t")[0] for line in heads if line}
-    if refs:
-        if refs != {"refs/heads/" + branch: commit, "HEAD": commit} and refs != {"refs/heads/" + branch: commit}:
-            raise SetupFault("%s already holds refs other than %s at %s: %s" % (repo, branch, commit, sorted(refs)))
-        return
+    head, base, st = "refs/heads/", "refs/heads/" + branch, "refs/heads/" + stage
+    refs = remote_refs(url)
+    if set(refs) - {base, st, "HEAD"} or set(refs.values()) - {commit}:
+        raise SetupFault("%s already holds refs other than %s at %s: %s" % (repo, branch, commit, sorted(refs)))
+    disabled = []
     with tempfile.TemporaryDirectory() as tmp:
-        git(tmp, "init", "-q")
-        git(tmp, "fetch", "-q", "--no-tags", os.path.abspath(clone) if os.path.isdir(clone) else clone, commit)
-        if git(tmp, "rev-parse", "FETCH_HEAD").strip() != commit:
-            raise SetupFault("%s is not a full commit id" % commit)
-        git(tmp, "push", "-q", url, "%s:refs/heads/%s" % (commit, branch))
-    gh("api", "-X", "PATCH", "repos/%s" % repo, data={"default_branch": branch})
+        if base not in refs:
+            actions(repo, False)
+            git(tmp, "init", "-q")
+            git(tmp, "fetch", "-q", "--no-tags", os.path.abspath(clone) if os.path.isdir(clone) else clone, commit)
+            if git(tmp, "rev-parse", "FETCH_HEAD").strip() != commit:
+                raise SetupFault("%s is not a full commit id" % commit)
+            if st not in refs:
+                git(tmp, "push", "-q", url, "%s:%s" % (commit, st))
+            gh("api", "-X", "PATCH", "repos/%s" % repo, data={"default_branch": stage})
+            disabled = disable_workflows(repo, clone, commit)
+            actions(repo, True)
+            git(tmp, "push", "-q", url, "%s:%s" % (commit, base))
+        else:
+            disabled = disable_workflows(repo, clone, commit)
+            actions(repo, True)
+        gh("api", "-X", "PATCH", "repos/%s" % repo, data={"default_branch": branch})
+        if st in refs or base not in refs:
+            git(tmp, "init", "-q")
+            git(tmp, "push", "-q", url, ":" + st)
+    return disabled
 
 
 def needs_secrets(text):
@@ -103,14 +135,42 @@ def needs_secrets(text):
     return bool(reads) or not re.search(r"(?m)^\s*(?:on:.*\bpull_request\b|-?\s*pull_request\b|pull_request:)", text)
 
 
-def disable_workflows(repo, clone, commit):
+def runs_on_push(text):
+    return bool(re.search(r"(?m)^\s*(?:on:.*\bpush\b|-\s*push\b|push:)", text))
+
+
+def workflows(clone, commit):
+    """{path: text} of the pinned commit's workflow files."""
     paths = [p for p in git(clone, "ls-tree", "--name-only", commit, ".github/workflows/").split("\n") if p.endswith((".yml", ".yaml"))]
+    return {p: git(clone, "show", "%s:%s" % (commit, p)) for p in paths}
+
+
+def disable_workflows(repo, clone, commit):
     off = []
-    for path in paths:
-        if needs_secrets(git(clone, "show", "%s:%s" % (commit, path))):
+    for path, text in workflows(clone, commit).items():
+        if needs_secrets(text):
             gh("api", "-X", "PUT", "repos/%s/actions/workflows/%s/disable" % (repo, os.path.basename(path)))
             off.append(os.path.basename(path))
     return off
+
+
+def ref_pattern(pattern):
+    """A ruleset ref pattern as GitHub reads it: `*` stays inside a path part, `**` crosses."""
+    out = ""
+    for part in re.split(r"(\*\*|\*|\?)", pattern):
+        out += {"**": ".*", "*": "[^/]*", "?": "[^/]"}.get(part, re.escape(part))
+    return out
+
+
+def covers(ruleset, branch):
+    """Whether a branch ruleset applies to `branch`, the repo's default branch:
+    an include matches it and no exclude does."""
+    ref = ruleset.get("conditions", {}).get("ref_name", {})
+
+    def hits(patterns):
+        return any(p in ("~ALL", "~DEFAULT_BRANCH") or re.fullmatch(ref_pattern(p), "refs/heads/" + branch) for p in patterns)
+
+    return ruleset.get("target") == "branch" and hits(ref.get("include", [])) and not hits(ref.get("exclude", []))
 
 
 def base_rulesets(product, branch):
@@ -118,8 +178,7 @@ def base_rulesets(product, branch):
     found = []
     for summary in gh("api", "repos/%s/rulesets" % product) or []:
         r = gh("api", "repos/%s/rulesets/%d" % (product, summary["id"]))
-        include = r.get("conditions", {}).get("ref_name", {}).get("include", [])
-        if r.get("target") == "branch" and set(include) & {"~DEFAULT_BRANCH", "~ALL", "refs/heads/" + branch}:
+        if covers(r, branch):
             found.append(r)
     if not found:
         raise SetupFault("%s has no ruleset on %s" % (product, branch))
@@ -144,8 +203,8 @@ def placeholders(repo, pair):
     want = int(pair) - 1
     have = issues(repo)
     for n, i in have.items():
-        if n > want or i["title"] != PLACEHOLDER or "pull_request" in i:
-            raise SetupFault("%s: #%d (%s) is not a placeholder; the mirror is remade" % (repo, n, i["title"]))
+        if n > want or i["title"] != PLACEHOLDER or "pull_request" in i or i.get("body"):
+            raise SetupFault("%s: #%d (%s) is not a placeholder with an empty body; the mirror is remade" % (repo, n, i["title"]))
     for n in range(1, want + 1):
         if n not in have:
             got = gh("api", "-X", "POST", "repos/%s/issues" % repo, data={"title": PLACEHOLDER, "body": ""})["number"]
@@ -161,8 +220,7 @@ def cmd_make(cfg, args):
     out = {}
     for arm, repo in pair.items():
         create(repo)
-        fill(repo, args.clone, args.commit, args.branch, args.git_base)
-        disabled = disable_workflows(repo, args.clone, args.commit)
+        disabled = fill(repo, args.clone, args.commit, args.branch, "eval-%s-stage" % args.pair, args.git_base, args.pair)
         ids = copy_rulesets(repo, rulesets)
         placeholders(repo, args.pair)
         out[arm] = {"repo": repo, "commit": args.commit, "rulesets": ids, "disabled": disabled}
@@ -174,30 +232,41 @@ def cmd_make(cfg, args):
 
 
 def required_checks(rulesets):
+    """Sorted (context, integration id or None) of the rulesets' required checks."""
     return sorted(
-        c["context"]
-        for r in rulesets
-        for rule in r.get("rules", [])
-        if rule["type"] == "required_status_checks"
-        for c in rule["parameters"]["required_status_checks"]
+        ((c["context"], c.get("integration_id")) for r in rulesets for rule in r.get("rules", []) if rule["type"] == "required_status_checks" for c in rule["parameters"]["required_status_checks"]),
+        key=lambda c: (c[0], c[1] or 0),
     )
+
+
+def green(want, runs):
+    """The required checks with no successful run: by name, and by app where the rule names one."""
+    ok = [r for r in runs if r["conclusion"] == "success"]
+    return [c for c in want if not any(r["name"] == c[0] and (c[1] is None or (r.get("app") or {}).get("id") == c[1]) for r in ok)]
 
 
 def cmd_check(cfg, args):
     """A pair starts only when its first checks finished green on both mirrors with the
-    product's required checks, and both saved a build cache under one key (section 3)."""
+    product's required checks, every workflow that runs on the first push has run, and
+    both saved a build cache under one key (section 3)."""
     want = required_checks(base_rulesets(args.product, args.branch))
+    expected = {p for p, text in workflows(args.clone, args.commit).items() if runs_on_push(text) and not needs_secrets(text)}
     keys = []
     for arm, repo in mirrors(cfg, args.product, args.pair, args.owner).items():
-        mine = [gh("api", "repos/%s/rulesets/%d" % (repo, s["id"])) for s in gh("api", "repos/%s/rulesets" % repo) or []]
+        mine = [r for r in (gh("api", "repos/%s/rulesets/%d" % (repo, s["id"])) for s in gh("api", "repos/%s/rulesets" % repo) or []) if covers(r, args.branch)]
         if required_checks(mine) != want:
             raise SetupFault("%s requires %s, the product %s" % (repo, required_checks(mine), want))
         pages = gh("api", "--paginate", "--slurp", "repos/%s/commits/%s/check-runs?per_page=100" % (repo, args.commit))
         runs = [r for page in pages for r in page["check_runs"]]
-        if not runs or any(r["status"] != "completed" for r in runs):
+        pages = gh("api", "--paginate", "--slurp", "repos/%s/actions/runs?head_sha=%s&event=push&per_page=100" % (repo, args.commit))
+        wf = [r for page in pages for r in page["workflow_runs"]]
+        unstarted = sorted(expected - {r["path"] for r in wf})
+        if unstarted:
+            raise SetupFault("%s: no first-push run yet of %s" % (repo, unstarted))
+        if not runs or any(r["status"] != "completed" for r in runs + wf):
             raise SetupFault("%s: the first checks at %s have not finished" % (repo, args.commit))
-        bad = sorted(r["name"] for r in runs if r["conclusion"] not in ("success", "skipped", "neutral"))
-        missing = sorted(set(want) - {r["name"] for r in runs if r["conclusion"] == "success"})
+        bad = sorted([r["name"] for r in runs if r["conclusion"] not in ("success", "skipped", "neutral")] + [r["path"] for r in wf if r["conclusion"] not in ("success", "skipped", "neutral")])
+        missing = [c[0] for c in green(want, runs)]
         if bad or missing:
             raise SetupFault("%s: failed %s, required and not green %s" % (repo, bad, missing))
         pages = gh("api", "--paginate", "--slurp", "repos/%s/actions/caches?per_page=100" % repo)
@@ -205,7 +274,7 @@ def cmd_check(cfg, args):
     shared = keys[0] & keys[1]
     if not shared:
         raise SetupFault("no build cache key saved on both mirrors")
-    print(json.dumps({"required": want, "cache_keys": sorted(shared)}, indent=2))
+    print(json.dumps({"required": sorted({c[0] for c in want}), "cache_keys": sorted(shared)}, indent=2))
 
 
 # --- file -----------------------------------------------------------------
@@ -226,8 +295,8 @@ def cmd_file(cfg, args):
             gh("api", "-X", "POST", "repos/%s/issues" % repo, data={"title": title, "body": body})
     for repo in pair.values():
         got = issues(repo).get(n)
-        if not got or "pull_request" in got or got["state"] != "open" or got["title"] != title:
-            raise SetupFault("%s: issue #%d is %s, not the open ticket %r" % (repo, n, got and (got["state"], got["title"]), title))
+        if not got or "pull_request" in got or got["state"] != "open" or got["title"] != title or (got.get("body") or "").replace("\r\n", "\n").strip("\n") != body:
+            raise SetupFault("%s: issue #%d is %s, not the open ticket %r with the frozen text" % (repo, n, got and (got["state"], got["title"]), title))
     print(json.dumps({arm: "%s#%d" % (repo, n) for arm, repo in pair.items()}))
 
 
@@ -252,8 +321,8 @@ def main(argv=None):
         if name in ("make", "check"):
             s.add_argument("--commit", required=True, help="the pinned commit, a full id")
             s.add_argument("--branch", default="main", help="the product's base branch")
-        if name == "make":
             s.add_argument("--clone", required=True, help="a clone of the product repo holding the commit")
+        if name == "make":
             s.add_argument("--git-base", default="https://github.com/")
         if name == "file":
             s.add_argument("--issue", required=True, help="the frozen issue: its title on the first line")

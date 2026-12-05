@@ -42,10 +42,18 @@ if args[:2] == ["repo", "view"]:
 elif args[:2] == ["repo", "create"]:
     if args[2] in st["repos"]:
         fail("exists")
-    st["repos"][args[2]] = {"issues": [], "rulesets": [], "archived": False, "disabled": [], "check_runs": {}, "caches": []}
-    subprocess.run(["git", "init", "-q", "--bare", os.path.join(os.environ["FAKE_GH_GIT"], args[2] + ".git")], check=True)
+    st["repos"][args[2]] = {"issues": [], "rulesets": [], "archived": False, "disabled": [], "check_runs": {}, "runs": {}, "caches": []}
+    bare = os.path.join(os.environ["FAKE_GH_GIT"], args[2] + ".git")
+    subprocess.run(["git", "init", "-q", "--bare", bare], check=True)
+    # Logs, at each push, the repo's Actions state and the workflows disabled so far.
+    hook = bare + "/hooks/pre-receive"
+    with open(hook, "w") as f:
+        f.write("#!%s\nimport json, os, sys\nst = json.load(open(os.environ['FAKE_GH_STATE']))['repos'][%r]\nrefs = [l.split()[2] for l in sys.stdin]\nopen(os.environ['FAKE_GH_STATE'] + '.pushes', 'a').write(json.dumps({'refs': refs, 'actions': st.get('actions', {}).get('enabled'), 'disabled': st['disabled'], 'default': st.get('default_branch')}) + '\\n')\n" % (sys.executable, args[2]))
+    os.chmod(hook, 0o755)
+    print("https://github.com/" + args[2]); sys.exit(save() or 0)
 elif args[:2] == ["repo", "archive"]:
     repo(args[2])["archived"] = True
+    print("Archived repository " + args[2]); sys.exit(save() or 0)
 elif args[0] == "api":
     rest = [a for a in args[1:] if a not in ("--paginate", "--slurp", "--input", "-")]
     method = "GET"
@@ -65,6 +73,8 @@ elif args[0] == "api":
         r["disabled"].append(tail[2])
     elif tail == ["actions", "caches"]:
         out = [{"actions_caches": [{"key": k} for k in r["caches"]]}]
+    elif tail == ["actions", "runs"]:
+        out = [{"workflow_runs": r["runs"].get(query.split("head_sha=")[1].split("&")[0], [])}]
     elif tail[:1] == ["commits"]:
         out = [{"check_runs": r["check_runs"].get(tail[1], [])}]
     elif tail == ["issues"] and method == "POST":
@@ -258,26 +268,127 @@ class Mirrors(unittest.TestCase):
         self.write(st)
         self.assertEqual(self.file("07", "Widgets lose their colour")[0], m.SETUP_FAULT)
 
+    def check_state(self, conclusion="success", caches=None, runs=True, app=None):
+        st = self.read()
+        for arm in m.ARMS:
+            r = st["repos"]["acme/widget-eval-20-%s" % arm]
+            r["check_runs"] = {self.pinned: [{"name": n, "status": "completed", "conclusion": conclusion, **({"app": {"id": app}} if app else {})} for n in ("test", "lint")]}
+            r["runs"] = {self.pinned: [{"path": ".github/workflows/ci.yml", "status": "completed", "conclusion": conclusion}] if runs else []}
+            r["caches"] = (caches or {"old": ["k"], "yard": ["k"]})[arm]
+        self.write(st)
+
+    CHECK = ("check", "--product", PRODUCT, "--pair", "20", "--commit", "PINNED", "--clone", "CLONE")
+
+    def check(self):
+        return self.run_cmd(*[self.pinned if a == "PINNED" else self.clone if a == "CLONE" else a for a in self.CHECK])
+
     def test_check_needs_green_required_checks_and_a_shared_cache_on_both(self):
         self.make("20")
-
-        def set_runs(conclusion, caches):
-            st = self.read()
-            for arm in m.ARMS:
-                r = st["repos"]["acme/widget-eval-20-%s" % arm]
-                r["check_runs"] = {self.pinned: [{"name": n, "status": "completed", "conclusion": conclusion} for n in ("test", "lint")]}
-                r["caches"] = caches[arm]
-            self.write(st)
-
-        check = ("check", "--product", PRODUCT, "--pair", "20", "--commit", self.pinned)
-        set_runs("success", {"old": ["cargo-abc"], "yard": ["cargo-abc", "x"]})
-        code, out, err = self.run_cmd(*check)
+        self.check_state(caches={"old": ["cargo-abc"], "yard": ["cargo-abc", "x"]})
+        code, out, err = self.check()
         self.assertEqual(code, 0, err)
         self.assertEqual(json.loads(out), {"required": ["lint", "test"], "cache_keys": ["cargo-abc"]})
-        set_runs("success", {"old": ["cargo-abc"], "yard": ["cargo-def"]})
-        self.assertIn("no build cache", self.run_cmd(*check)[2])
-        set_runs("failure", {"old": ["k"], "yard": ["k"]})
-        self.assertEqual(self.run_cmd(*check)[0], m.SETUP_FAULT)
+        self.check_state(caches={"old": ["cargo-abc"], "yard": ["cargo-def"]})
+        self.assertIn("no build cache", self.check()[2])
+        self.check_state("failure")
+        self.assertEqual(self.check()[0], m.SETUP_FAULT)
+
+    def test_check_waits_for_a_first_push_workflow_that_has_not_appeared(self):
+        # The required jobs are done, but ci.yml (which runs on push) has no run yet.
+        self.make("20")
+        self.check_state(runs=False)
+        code, _, err = self.check()
+        self.assertEqual(code, m.SETUP_FAULT)
+        self.assertIn(".github/workflows/ci.yml", err)
+        # A run still going also holds the pair.
+        self.check_state()
+        st = self.read()
+        st["repos"]["acme/widget-eval-20-yard"]["runs"][self.pinned][0]["status"] = "in_progress"
+        self.write(st)
+        self.assertIn("not finished", self.check()[2])
+
+    def test_check_does_not_take_another_apps_check_for_one_pinned_to_an_app(self):
+        pinned = json.loads(json.dumps(RULESET))
+        pinned["rules"][1]["parameters"]["required_status_checks"][0]["integration_id"] = 15368
+        st = self.read()
+        st["repos"][PRODUCT]["rulesets"] = [pinned]
+        self.write(st)
+        self.make("20")
+        self.check_state(app=999)
+        code, _, err = self.check()
+        self.assertEqual(code, m.SETUP_FAULT)
+        self.assertIn("required and not green ['test']", err)
+        self.check_state(app=15368)
+        self.assertEqual(self.check()[0], 0)
+
+    def test_actions_are_off_until_the_workflows_that_read_secrets_are_disabled(self):
+        # Every push to a mirror happens before its first run can start a secret workflow:
+        # Actions off for the staging push, release.yml disabled, Actions on for the base push.
+        self.make("20")
+        with open(self.state + ".pushes") as f:
+            pushes = [json.loads(line) for line in f]
+        base = [p for p in pushes if p["refs"] == ["refs/heads/main"]]
+        stage = [p for p in pushes if p["refs"] == ["refs/heads/eval-20-stage"]]
+        self.assertEqual(len(base), 2)
+        self.assertEqual(len(stage), 4)  # two staging pushes, two removals
+        self.assertEqual([p["actions"] for p in stage], [False, True, False, True])
+        self.assertEqual([p["disabled"] for p in stage][::2], [[], []])
+        self.assertTrue(all(p["actions"] is True and p["disabled"] == ["release.yml"] for p in base))
+        # The staging branch is gone: each mirror ends with one ref.
+        for arm in m.ARMS:
+            bare = self.gitdir + "acme/widget-eval-20-%s.git" % arm
+            self.assertEqual(sh(bare, "git", "for-each-ref", "--format=%(refname)"), "refs/heads/main")
+
+    def test_a_ruleset_is_chosen_by_what_it_covers(self):
+        c = m.covers
+        rs = lambda inc, exc=(): {"target": "branch", "conditions": {"ref_name": {"include": list(inc), "exclude": list(exc)}}}
+        self.assertTrue(c(rs(["refs/heads/*"]), "main"))
+        self.assertTrue(c(rs(["refs/heads/ma*"]), "main"))
+        self.assertTrue(c(rs(["~DEFAULT_BRANCH"]), "main"))
+        self.assertFalse(c(rs(["refs/heads/*"]), "feature/x"))
+        self.assertTrue(c(rs(["refs/heads/**"]), "feature/x"))
+        self.assertFalse(c(rs(["~ALL"], ["refs/heads/main"]), "main"))
+        self.assertFalse(c(rs(["~ALL"], ["~DEFAULT_BRANCH"]), "main"))
+        self.assertFalse(c(rs(["refs/heads/release/*"]), "main"))
+        self.assertTrue(c(rs(["~ALL"], ["refs/heads/other"]), "main"))
+        self.assertFalse(c(dict(rs(["~ALL"]), target="tag"), "main"))
+
+    def test_make_copies_a_wildcard_ruleset_and_skips_one_that_excludes_the_base(self):
+        wild = json.loads(json.dumps(RULESET))
+        wild["conditions"]["ref_name"]["include"] = ["refs/heads/*"]
+        skipped = dict(json.loads(json.dumps(RULESET)), id=8, name="other")
+        skipped["conditions"]["ref_name"] = {"include": ["~ALL"], "exclude": ["refs/heads/main"]}
+        st = self.read()
+        st["repos"][PRODUCT]["rulesets"] = [wild, skipped]
+        self.write(st)
+        self.make("20")
+        (copied,) = self.read()["repos"]["acme/widget-eval-20-old"]["rulesets"]
+        self.assertEqual(copied["name"], "main")
+
+    def test_make_refuses_a_placeholder_with_a_body(self):
+        self.make("03")
+        st = self.read()
+        st["repos"]["acme/widget-eval-03-old"]["issues"][0]["body"] = "text"
+        self.write(st)
+        code, _, err = self.run_cmd(
+            "make", "--product", PRODUCT, "--pair", "03", "--commit", self.pinned, "--clone", self.clone, "--git-base", self.gitdir
+        )
+        self.assertEqual(code, m.SETUP_FAULT)
+        self.assertIn("empty body", err)
+
+    def test_filing_is_a_setup_fault_when_one_mirrors_body_differs_from_the_frozen_text(self):
+        self.make("07")
+        self.assertEqual(self.file("07", "Widgets lose their colour")[0], 0)
+        st = self.read()
+        st["repos"]["acme/widget-eval-07-yard"]["issues"][6]["body"] = "Edited text."
+        self.write(st)
+        code, _, err = self.file("07", "Widgets lose their colour")
+        self.assertEqual(code, m.SETUP_FAULT)
+        self.assertIn("widget-eval-07-yard: issue #7", err)
+
+    def test_gh_drops_the_output_of_commands_that_print_no_json(self):
+        # `gh repo create` prints the URL; parsing it as JSON would fail after the first mirror.
+        self.assertIsNone(m.gh("repo", "create", "acme/widget-eval-99-old", "--public"))
 
     def test_archive_archives_both_and_nothing_deletes(self):
         self.make("20")

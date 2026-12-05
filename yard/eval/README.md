@@ -18,8 +18,8 @@ The paired eval's measures (`docs/design/eval.md`, ticket E3). One script, `meas
 
 | Command | Does |
 |---|---|
-| `python3 -I eval/mirror.py make --product <owner/name> --pair 07 --commit <full id> --clone <clone>` | Makes `<name>-eval-07-old` and `-yard` as public repos, pushes the pinned commit as `main` and nothing else, disables workflows that are not PR checks or read secrets, copies the base-branch rulesets, and files and closes 6 placeholders. Run again, it resumes; a mirror holding anything else is a setup fault |
-| `python3 -I eval/mirror.py check --product <owner/name> --pair 07 --commit <full id>` | Passes when both mirrors require the product's checks, their first checks at the commit are green, and both saved a build cache under one key |
+| `python3 -I eval/mirror.py make --product <owner/name> --pair 07 --commit <full id> --clone <clone>` | Makes `<name>-eval-07-old` and `-yard` as public repos, pushes the pinned commit as `main` and nothing else (through a staging branch with Actions off, so no secret workflow runs before it is disabled), copies the rulesets that cover the base branch, and files and closes 6 placeholders. Run again, it resumes; a mirror holding anything else is a setup fault |
+| `python3 -I eval/mirror.py check --product <owner/name> --pair 07 --commit <full id> --clone <clone>` | Passes when both mirrors require the product's checks, their first checks at the commit are green and every first-push workflow has run, and both saved a build cache under one key |
 | `python3 -I eval/mirror.py file --product <owner/name> --pair 07 --issue <frozen issue>` | Files the ticket (title on the first line) on both mirrors; a setup fault unless issue 7 is then open on both with that title |
 | `python3 -I eval/mirror.py archive --product <owner/name> --pair 07` | Archives both mirrors |
 
