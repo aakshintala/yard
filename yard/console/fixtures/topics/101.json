@@ -69,7 +69,13 @@
   "replies": 2,
   "sightings_7d": null,
   "state": "closed",
-  "summary": null,
+  "summary": {
+    "text": null,
+    "upto": null,
+    "at": null,
+    "pending": false,
+    "error": null
+  },
   "ticket": null,
   "title": "Is t-58 small enough to skip a plan?",
   "to": "surveyor",

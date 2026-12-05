@@ -197,7 +197,8 @@
     "text": "You asked to stop the Touch ID prompt on each answer. Design agreed it protects little today and wrote the change. Switchyard then found one case the prompt does stop: an agent driving a browser you are signed in to. Design now asks you which way to close it.",
     "upto": 17,
     "at": 1796213040000,
-    "pending": false
+    "pending": false,
+    "error": null
   },
   "continues": null,
   "continued_in": [],

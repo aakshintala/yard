@@ -562,6 +562,10 @@ fn a_note_goes_only_to_a_role_the_config_names() {
             "coordinator",
             &Target::Note(name.to_string()),
             br#"{"text": "hi"}"#,
+            crate::store::SummaryLimits {
+                reserve: 1,
+                per_day: 1,
+            },
         )
     };
     assert!(note("coordinator").is_ok());

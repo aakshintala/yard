@@ -55,6 +55,13 @@ const test = (name, fn) => cases.push([name, fn]);
 const settle = async () => { do { await tick(); } while (booted.some(run => run("loading || again"))); };
 const fixture = name => JSON.parse(fs.readFileSync(path.join(__dirname, "fixtures", name), "utf8"));
 
+test("a shown summary says so when newer posts have come in since it was written", () => {
+  const page = boot({ fixtures: true, fetch: down });
+  const html = last => page.run(`state.shown.add(7); summaryHtml({ id: 7, last_id: ${last}, posts: [{ id: 5 }], summary: { text: "Where it stands.", upto: 5, at: 1, pending: false, error: null } })`);
+  assert.doesNotMatch(html(5), /newer posts/);
+  assert.match(html(6), /newer posts it does not cover/);
+});
+
 test("fixture paging follows closing-post ids, even with one closed_at", async () => {
   const page = boot({ fixtures: true, fetch: down });
   const all = JSON.stringify({ topics: closedTopics(45) });
@@ -543,7 +550,7 @@ test("the fixtures cover every case the screen draws", () => {
   assert.ok(posts.some(p => p.reply_to != null && p.kind === "reply"), "a quoted reply");
   assert.ok(posts.some(p => p.kind === "event"), "events");
   assert.ok(posts.some(p => p.tags.length) && posts.some(p => p.cc.length), "a tag and a copy");
-  assert.ok(threads.some(t => one(t.id).summary && one(t.id).summary.pending) && threads.some(t => one(t.id).summary && !one(t.id).summary.pending), "a summary pending and done");
+  assert.ok(threads.some(t => one(t.id).summary && one(t.id).summary.pending) && threads.some(t => one(t.id).summary && one(t.id).summary.text && !one(t.id).summary.pending), "a summary pending and done");
   assert.ok(threads.some(t => one(t.id).reading.length), "a role reading");
   const nav = fixture("nav.json");
   assert.ok(nav.works.some(w => w.kind === "work" && w.open) && nav.works.some(w => w.kind === "stream"), "a piece of work and a stream");

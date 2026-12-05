@@ -31,6 +31,7 @@ mod rounds;
 mod runs;
 mod service;
 mod slots;
+mod summaries;
 mod tickets;
 mod tokens;
 mod workflow_edits;
@@ -94,6 +95,9 @@ pub use rounds::RoundsReport;
 pub use runs::{Job, Run, Spent, TokenSum};
 pub use service::{BrakeSpend, JobCostMedians, MainChange, RepoSpends, Spend, UnfinishedJob};
 pub use slots::Caps;
+pub use summaries::{
+    Pressed, SUMMARY_MAX_BYTES, SummaryEnd, SummaryJob, SummaryLimits, SummaryView, cut,
+};
 pub use tickets::{
     Effective, Hold, Moved, NewTicket, PRIORITY_WHY_MAX, TICKET_BODY_CHANGED, TICKET_EDITED,
     TICKET_FIXES_MAIN, Ticket, TicketEdit, TicketKind, TicketState, UNKNOWN_FILER,

@@ -621,8 +621,7 @@ pub fn one(store: &Store, id: i64) -> Result<Option<Value>, StoreError> {
     let fields = json!({
         "question": question_of(&topic.root).as_ref().map(question_json),
         "posts": posts,
-        // Built by ticket 17; until then no summary is stored.
-        "summary": null,
+        "summary": summary_json(&store.topic_summary(topic.root.id)?),
         "continues": continues,
         "continued_in": continued_in,
         // Until activations and live sessions are recorded, nobody reads.
@@ -632,6 +631,19 @@ pub fn one(store: &Store, id: i64) -> Result<Option<Value>, StoreError> {
         value.extend(fields);
     }
     Ok(Some(value))
+}
+
+/// A thread's `summary`: the stored row's `text`, `upto` and `at` (each
+/// null with none), `pending` while a job is queued or running, and the
+/// newest job's `error` when it failed.
+pub fn summary_json(view: &crate::store::SummaryView) -> Value {
+    json!({
+        "text": view.text,
+        "upto": view.upto,
+        "at": view.at.map(|at| at.0),
+        "pending": view.pending.is_some(),
+        "error": view.error,
+    })
 }
 
 /// `GET /api/direct/{role}`: the posts of every Direct thread with `role`,

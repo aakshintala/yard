@@ -199,7 +199,8 @@
     "text": null,
     "upto": null,
     "at": null,
-    "pending": true
+    "pending": true,
+    "error": null
   },
   "continues": null,
   "continued_in": [],

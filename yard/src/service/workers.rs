@@ -293,9 +293,12 @@ impl Listener {
             if !matches!(job.state, JobDirState::Running | JobDirState::Pending) {
                 continue;
             }
-            // An activation belongs to no ticket: the engine ends it, at its
-            // limit or on a stop, so a register never stops it for ticket 0.
-            if key_kind(&job.key) == Some(JobKind::Activation) {
+            // An activation or a summary belongs to no ticket: its engine
+            // ends it, so a register never stops it for ticket 0.
+            if matches!(
+                key_kind(&job.key),
+                Some(JobKind::Activation | JobKind::Summarise)
+            ) {
                 continue;
             }
             let ticket = key_ticket(&job.key).and_then(|ticket| ticket.parse::<TicketId>().ok());

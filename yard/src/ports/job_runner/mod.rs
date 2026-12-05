@@ -38,6 +38,10 @@ pub enum JobKind {
     /// on one subject, its prompt the brief `yardd` built. Not a row in
     /// `jobs`.
     Activation,
+    /// A thread's summary for the console (`docs/design/console-api.md`,
+    /// Summarise): its prompt the thread's posts. A row in `summary_jobs`,
+    /// not in `jobs`.
+    Summarise,
 }
 
 /// What an activation's job needs beyond its brief.

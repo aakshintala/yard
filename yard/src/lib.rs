@@ -22,5 +22,6 @@ pub mod import;
 pub mod ports;
 pub mod service;
 pub mod store;
+pub mod summaries;
 pub mod types;
 pub mod worker;

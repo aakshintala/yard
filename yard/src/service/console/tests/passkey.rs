@@ -922,6 +922,8 @@ fn the_relying_party_needs_a_secure_origin_that_matches_its_id() {
         origin: origin.map(str::to_string),
         session_days: 7,
         idle_close_days: 14,
+        summary_reserve_tokens: 20_000,
+        max_summary_tokens_per_day: 200_000,
         signed_writes: false,
         triage: "surveyor".to_string(),
     };

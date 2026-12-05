@@ -136,6 +136,9 @@ check_env = []
 [models]
 diagnose = { model = "model-a", effort = "high", family = "family-a" }
 questions = { model = "model-a", family = "family-a" }
+# Optional: the model a console thread summary runs on, as a small job.
+# Absent, the fix step's small list.
+# summarise = [{ model = "model-a-small", family = "family-a" }]
 
 [models.build]
 small = [{ model = "model-a-small", family = "family-a" }]
@@ -256,6 +259,11 @@ worker_token_days = 30
 # The role that places the owner's new threads, and that opens streams and
 # places threads beside the owner. A configured role.
 # triage = "surveyor"
+# Tokens one thread summary may use: taken from the day's cap when the owner
+# presses Summarise, and the job's limit.
+# summary_reserve_tokens = 20000
+# Tokens thread summaries may use in a UTC day.
+# max_summary_tokens_per_day = 200000
 
 # Optional: the roles, one [roles.<name>] table each. The table names are
 # the roles: the names `yard status --role` takes and the console lists.

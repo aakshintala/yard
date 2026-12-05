@@ -57,7 +57,13 @@
   "replies": 1,
   "sightings_7d": null,
   "state": "open",
-  "summary": null,
+  "summary": {
+    "text": null,
+    "upto": null,
+    "at": null,
+    "pending": false,
+    "error": null
+  },
   "ticket": null,
   "title": "Can t-55 go before t-56? It is the smaller change.",
   "to": "flywheel",
