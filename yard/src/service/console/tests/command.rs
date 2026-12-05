@@ -134,6 +134,10 @@ enum Out {
 }
 use Out::{Blocked, Logged, No, Reads, Skip, Writes};
 
+/// What a write must leave in a world: what the function reads there, and
+/// the text it must be.
+type After = (fn(&World) -> String, &'static str);
+
 /// A row of the commands-by-identity table: what each caller gets. Over
 /// HTTP a role is refused whatever the row says; a lane and a worker get the
 /// socket's answer.
@@ -144,7 +148,7 @@ struct Row {
     /// What a permitted caller's write must leave in each world: what the
     /// function reads there, and the text it must be. A write both transports
     /// drop alike changes the store the same way, so only this catches it.
-    after: Option<(fn(&World) -> String, &'static str)>,
+    after: Option<After>,
     lane: Out,
     worker: Out,
     role: Out,
