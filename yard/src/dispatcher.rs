@@ -2702,6 +2702,7 @@ mod tests {
                     run: Some(crate::ports::github::RunAttempt { run: 9, attempt: 1 }),
                     queued: false,
                     platform: None,
+                    conclusion: Some("failure".to_string()),
                 })
                 .collect())
         }
