@@ -32,7 +32,7 @@ use serde::Deserialize;
 use crate::ports::PortError;
 use crate::ports::git::Git;
 use crate::ports::git::live::LiveGit;
-use crate::ports::job_runner::live::{LiveConfig, LiveJobRunner, ORDER, Order, check_key};
+use crate::ports::job_runner::live::{LiveConfig, LiveJobRunner, ORDER, Order, Tokens, check_key};
 use crate::ports::job_runner::supervise::{STOPPED, lease_past};
 use crate::ports::job_runner::{JobHandle, JobKind, JobRunner};
 use crate::types::TicketId;
@@ -287,6 +287,8 @@ pub struct Worker {
     registered: AtomicU64,
     /// Keys a thread in this process is waiting on to send `finished`.
     watching: Mutex<HashSet<String>>,
+    /// The lane tokens of launched checks, in memory only, for their base runs.
+    tokens: Tokens,
     /// Calls being answered on their own threads.
     in_flight: AtomicU64,
     /// yardd sent `restart`: [`Worker::run`] returns once the connection's
@@ -329,6 +331,7 @@ impl Worker {
             writer: Mutex::new(None),
             registered: AtomicU64::new(0),
             watching: Mutex::new(HashSet::new()),
+            tokens: Tokens::default(),
             in_flight: AtomicU64::new(0),
             restart: AtomicBool::new(false),
             drain_waits: AtomicU64::new(0),
@@ -655,6 +658,7 @@ impl Worker {
             Some(check) => config.with_check(&check),
             None => config,
         })
+        .with_tokens(self.tokens.clone())
     }
 
     /// Hold `ticket`'s lock while `f` runs.
@@ -768,7 +772,9 @@ impl Worker {
                 Some(check) => config.with_check(check),
                 None => config,
             };
-            LiveJobRunner::new(config).launch(key, order)
+            LiveJobRunner::new(config)
+                .with_tokens(self.tokens.clone())
+                .launch(key, order)
         })??;
         self.watch_in_thread(&started.0);
         Ok(Answer::Started(started.0.clone(), started.0))

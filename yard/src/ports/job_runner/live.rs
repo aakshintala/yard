@@ -40,7 +40,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -262,7 +262,13 @@ pub struct LiveJobRunner {
     /// Base runs being started on their own thread, by base key. Git may wait
     /// on the clone lock, so a start can outlast the call that began it.
     setups: Mutex<HashMap<String, Receiver<Result<(), PortError>>>>,
+    /// The lane token each launched check was given, by key, so its base run
+    /// gets the same one. Held in memory only: never written to the job dir.
+    tokens: Tokens,
 }
+
+/// Lane tokens in memory, by job key.
+pub type Tokens = Arc<Mutex<HashMap<String, LaneToken>>>;
 
 fn failed(message: String) -> PortError {
     PortError::Failed {
@@ -297,7 +303,35 @@ impl LiveJobRunner {
             config,
             git,
             setups: Mutex::new(HashMap::new()),
+            tokens: Tokens::default(),
         }
+    }
+
+    /// This runner sharing `tokens` with others, so a runner made to wait on a
+    /// check finds the token the one that launched it was given.
+    pub fn with_tokens(mut self, tokens: Tokens) -> LiveJobRunner {
+        self.tokens = tokens;
+        self
+    }
+
+    /// `command` with `YARD_TOKEN` set to `token`, or removed when there is
+    /// none, so a `check_env` that names it passes on nothing of yardd's.
+    fn with_lane_token(mut command: Command, token: Option<&LaneToken>) -> Command {
+        match token {
+            Some(token) => command.env("YARD_TOKEN", &token.0),
+            None => command.env_remove("YARD_TOKEN"),
+        };
+        command
+    }
+
+    fn forget_token(&self, key: &str) {
+        let mut tokens = self.tokens.lock().unwrap_or_else(PoisonError::into_inner);
+        tokens.remove(key);
+    }
+
+    fn lane_token(&self, key: &str) -> Option<LaneToken> {
+        let tokens = self.tokens.lock().unwrap_or_else(PoisonError::into_inner);
+        tokens.get(key).cloned()
     }
 
     /// The root of the job dirs.
@@ -795,7 +829,7 @@ impl LiveJobRunner {
         names: &[String],
     ) -> Receiver<Result<(), PortError>> {
         let (sent, received) = mpsc::channel();
-        let runner = LiveJobRunner::new(self.config.clone());
+        let runner = LiveJobRunner::new(self.config.clone()).with_tokens(self.tokens.clone());
         let (key, base, names) = (key.to_string(), base.to_string(), names.to_vec());
         thread::spawn(move || {
             let _ = sent.send(runner.start_base(&key, &base, &names));
@@ -832,6 +866,7 @@ impl LiveJobRunner {
             let mut shell = vec!["-c".to_string(), script, "sh".to_string()];
             shell.extend(names.iter().cloned());
             let command = self.check_command(base, &dir, &checkout, &shell);
+            let command = Self::with_lane_token(command, self.lane_token(key).as_ref());
             self.spawn_supervisor(&dir, command)?;
         }
         Ok(())
@@ -946,11 +981,11 @@ impl LiveJobRunner {
             }
             _ => self.model_command(kind, &dir, order)?,
         };
-        let mut command = command;
-        match &token {
-            Some(token) => command.env("YARD_TOKEN", &token.0),
-            None => command.env_remove("YARD_TOKEN"),
-        };
+        if let Some(token) = &token {
+            let mut tokens = self.tokens.lock().unwrap_or_else(PoisonError::into_inner);
+            tokens.insert(key.to_string(), token.clone());
+        }
+        let command = Self::with_lane_token(command, token.as_ref());
         self.spawn_supervisor(&dir, command)?;
         Ok(JobHandle(key.to_string()))
     }
@@ -1884,6 +1919,7 @@ impl JobRunner for LiveJobRunner {
         if !self.dir(key).is_dir() {
             return Ok(());
         }
+        self.forget_token(key);
         self.stop_run(key)?;
         if self.kind(key)? == JobKind::Check {
             // A check's base run goes with it. Claimed before any checkout is
@@ -1909,7 +1945,11 @@ impl JobRunner for LiveJobRunner {
         check_key(key)?;
         let kind = self.kind(key)?;
         if kind == JobKind::Check {
-            return self.wait_check(key, timeout);
+            let state = self.wait_check(key, timeout)?;
+            if state.is_some() {
+                self.forget_token(key);
+            }
+            return Ok(state);
         }
         // The supervisor holds the job to its limit. A job it marked timed
         // out fails; so does one still running past the limit, for a

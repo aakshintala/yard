@@ -3362,6 +3362,47 @@ fn a_model_job_gets_its_lane_token_in_its_environment_only() {
     );
 }
 
+/// A failed check's base run gets the check's lane token, and the order
+/// on disk never holds it. A check with no token has none in its base run either.
+#[test]
+fn a_base_run_gets_the_lane_token_of_its_check_in_its_environment_only() {
+    for (name, token) in [
+        ("lane-token-base", Some("yard_lane_base")),
+        ("lane-token-base-none", None),
+    ] {
+        let setup = Setup::new(name);
+        let lane = setup.repo();
+        let mut config = setup.config();
+        config.check = setup.script(
+            "check.sh",
+            "echo \"token=${YARD_TOKEN-unset}\"\n\
+             echo 'test widgets::a ... FAILED'\n\
+             exit 101\n",
+        );
+        config.check_tests = Some(config.check.clone());
+        let runner = LiveJobRunner::new(config);
+        let key = "t-3-check-1-1";
+        let spec = JobSpec {
+            token: token.map(|token| LaneToken(token.to_string())),
+            worktree: lane,
+            ..setup.spec(JobKind::Check)
+        };
+        let job = runner.start(key, &spec).unwrap();
+        assert_eq!(
+            runner.wait_for(&job, MINUTE).unwrap(),
+            Some(JobState::Failed)
+        );
+        let want = format!("token={}", token.unwrap_or("unset"));
+        for dir in [key.to_string(), base_key(key)] {
+            let log =
+                fs::read_to_string(setup.root.join("state").join(dir).join("stdout")).unwrap();
+            assert!(log.contains(&want), "{log}");
+        }
+        let order = fs::read_to_string(setup.root.join("state").join(key).join(ORDER)).unwrap();
+        assert!(!order.contains("yard_lane_base"), "{order}");
+    }
+}
+
 /// A check runs with a cleared environment, and its lane token is put back
 /// in it; the job dir never holds the token.
 #[test]

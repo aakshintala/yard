@@ -6319,34 +6319,57 @@ fn claimed_lane_token(world: &World, ticket: TicketId, holder: &str, token: &str
 }
 
 /// D-159-1: `yard lane stop` keeps the claim and revokes the lane's tokens
-/// at once, whatever the lease says; the lane started after the unpark
-/// writes with a fresh token.
+/// at once, whatever the lease says; the lane the conductor starts after the
+/// unpark gets a fresh token from its launch, and that one writes.
 #[test]
 fn a_stopped_lanes_token_is_refused_before_its_lease_ends_and_the_next_lane_gets_a_new_one() {
-    let world = enforcing_with("on-stop-token", "\n[roles.coordinator]\n");
+    let mut world = enforcing_with("on-stop-token", "\n[roles.coordinator]\n");
     let role = role_token(&world, "coordinator");
     let a = world.ticket("a", TicketKind::Task);
-    let holder = "run@lane-host";
-    world
-        .store
-        .claim(a, holder, Duration::from_secs(3600))
-        .unwrap();
-    let old = claimed_lane_token(&world, a, holder, "yard_lane_old");
+    // The lane runs its jobs, then waits on CI with its claim.
+    world.pending_ci();
+    assert_eq!(world.tick(), [a]);
+    let launched = world.lanes.jobs.lock().unwrap().started();
+    let old = launched.last().unwrap().token.clone().unwrap().0;
     let new = ["ticket", "new", "--repo", "example/widgets", "--title", "T"];
-    let write = |token: &str| ask_as(&world, &new, own() + 3, Some(token));
-    let as_role = |args: &[&str]| ask_as(&world, args, role_uid(), Some(&role));
-    assert!(matches!(write(&old), Response::Ok(_)));
+    let write = |world: &World, token: &str| ask_as(world, &new, own() + 3, Some(token));
+    let as_role = |world: &World, args: &[&str]| ask_as(world, args, role_uid(), Some(&role));
+    assert!(matches!(write(&world, &old), Response::Ok(_)));
 
-    let stopped = as_role(&["lane", "stop", "t-1", "--why", "misbehaving"]);
+    let stopped = as_role(&world, &["lane", "stop", "t-1", "--why", "misbehaving"]);
     assert!(matches!(stopped, Response::Ok(_)), "{stopped:?}");
     assert!(world.store.is_claimed(a).unwrap());
-    assert_eq!(refusal(write(&old)), "unauthorized");
+    for spec in &launched {
+        let token = &spec.token.as_ref().unwrap().0;
+        assert_eq!(refusal(write(&world, token)), "unauthorized");
+    }
 
-    let unparked = as_role(&["unpark", "t-1", "--note", "try again"]);
+    let unparked = as_role(&world, &["unpark", "t-1", "--note", "try again"]);
     assert!(matches!(unparked, Response::Ok(_)), "{unparked:?}");
-    let fresh = claimed_lane_token(&world, a, holder, "yard_lane_fresh");
-    assert!(matches!(write(&fresh), Response::Ok(_)));
-    assert_eq!(refusal(write(&old)), "unauthorized");
+    let before = launched.len();
+    {
+        // CI fails and main now conflicts, so the resumed lane starts a job
+        // to repair the merge.
+        let git = world.lanes.git.lock().unwrap();
+        let head = git.pushed().last().cloned().unwrap();
+        git.set_merge_main(yard::ports::git::MergeMain::Conflict {
+            main: yard::types::CommitSha("main1".to_string()),
+            paths: vec!["src/widget.rs".to_string()],
+        });
+        let failed = FakeGitHub::snapshot(&head, CheckState::Failed);
+        let github = world.lanes.github.lock().unwrap();
+        github.set_pr(yard::types::PrNumber(1), failed).unwrap();
+    }
+    world.clock.advance(WAIT);
+    assert!(world.tick().contains(&a));
+    // The job the conductor started after the unpark got a token of its own.
+    let after = world.lanes.jobs.lock().unwrap().started();
+    let fresh = after[before..].iter().rfind(|spec| spec.ticket == a);
+    let fresh = fresh.expect("no job of the lane after the unpark");
+    let fresh = fresh.token.clone().expect("no token after the unpark").0;
+    assert_ne!(fresh, old);
+    assert!(matches!(write(&world, &fresh), Response::Ok(_)));
+    assert_eq!(refusal(write(&world, &old)), "unauthorized");
 }
 
 /// `yard ticket close` drops the claim, and the lane's token with it; `yard
