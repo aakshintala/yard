@@ -5591,6 +5591,11 @@ fn a_ticket_pinned_to_a_full_host_waits_while_another_host_has_a_lane() {
 #[test]
 fn a_ticket_whose_repo_is_not_configured_is_logged_once_and_listed_as_unplaced() {
     let mut world = World::new("unconfigured");
+    let lines = Arc::new(Mutex::new(Vec::<String>::new()));
+    let sink = lines.clone();
+    world
+        .dispatcher
+        .log_unplaced_to(move |line| sink.lock().unwrap().push(line.to_string()));
     // Filed before its repo left the config; `yard ticket new` refuses it now.
     let new = NewTicket {
         github_issue: None,
@@ -5619,9 +5624,11 @@ fn a_ticket_whose_repo_is_not_configured_is_logged_once_and_listed_as_unplaced()
         "{}",
         status.text
     );
-    // Logged on the first tick only.
-    let logged = world.shared.lock().unplaced_logged.clone();
-    assert_eq!(logged.into_iter().collect::<Vec<_>>(), [orphan]);
+    // Two ticks, one line.
+    assert_eq!(
+        *lines.lock().unwrap(),
+        [format!("yardd: {orphan} (example/gone) is placed nowhere: {why}")]
+    );
 }
 
 #[test]

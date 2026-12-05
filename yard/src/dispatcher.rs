@@ -78,6 +78,9 @@ pub struct Dispatcher {
     passes: Vec<JoinHandle<()>>,
     /// When the last backup was made, on the clock's monotonic reading.
     last_backup: Option<Duration>,
+    /// Where the once-per-ticket "placed nowhere" line goes; stderr unless a
+    /// test takes it.
+    unplaced_log: Box<dyn Fn(&str) + Send>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -107,7 +110,13 @@ impl Dispatcher {
             shared,
             passes: Vec::new(),
             last_backup: None,
+            unplaced_log: Box::new(|line| eprintln!("{line}")),
         })
+    }
+
+    /// Send the "placed nowhere" lines to `sink` instead of stderr.
+    pub fn log_unplaced_to(&mut self, sink: impl Fn(&str) + Send + 'static) {
+        self.unplaced_log = Box::new(sink);
     }
 
     /// Tick forever, `tick_secs` apart. A tick that panics is logged and
@@ -562,7 +571,9 @@ impl Dispatcher {
         let mut state = self.shared.lock();
         for (id, (repo, why)) in &unplaced {
             if state.unplaced_logged.insert(*id) {
-                eprintln!("yardd: {id} ({repo}) is placed nowhere: {why}");
+                (self.unplaced_log)(&format!(
+                    "yardd: {id} ({repo}) is placed nowhere: {why}"
+                ));
             }
         }
         state.unplaced = unplaced;
