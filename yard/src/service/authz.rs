@@ -368,6 +368,13 @@ pub fn authorize(
             _ if role => Ok(()),
             _ => refuse("mark a miss"),
         },
+        // move.md section 3: a role searches the archive as a tool; its
+        // text holds outsiders' words, so no lane or stranger reads it.
+        Command::Archive { .. } => match who {
+            Owner | Admin => Ok(()),
+            _ if role => Ok(()),
+            _ => refuse("read the archive: only a role, the owner or admin may"),
+        },
         // A read of what a role's activation would be told.
         Command::Activation { .. } => match who {
             Owner | Admin => Ok(()),

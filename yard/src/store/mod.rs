@@ -3,6 +3,7 @@
 //! Each table group has its own file with its row types and its `impl Store`
 //! block. The schema lives in `migrations/`, applied in name order at open.
 
+mod archive;
 mod brief_facts;
 mod claims;
 mod commitments;
@@ -45,6 +46,7 @@ use serde_json::Value;
 use crate::ports::clock::Clock;
 use crate::types::{TicketId, Timestamp};
 
+pub use archive::{ARCHIVE_HITS, ArchiveHit, ArchiveRow};
 pub use brief_facts::EarlierActivation;
 pub use claims::{Claim, Held};
 pub use commitments::{

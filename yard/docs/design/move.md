@@ -347,6 +347,8 @@ Done when:
 
 ### V3. The archive
 
+Depends on: V2.
+
 Done when:
 - [ ] Closed issues and all comments are stored and indexed by the import; `yard archive search` and `show` work; nothing in the archive is offered by the dispatcher.
 - [ ] Tests: a ruling id in a closed issue's comment is found by search; an issue with a skip label is not in the archive.
