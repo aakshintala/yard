@@ -974,7 +974,7 @@ impl Store {
     /// section 3): the earliest position, in its repo's list in
     /// `milestones`, of its own milestone and that of every open ticket it
     /// blocks, through any number of edges. A ticket with no position in
-    /// that set is absent.
+    /// that set is absent, as is every ticket of a repo with no list.
     fn effective_milestones(
         &self,
         milestones: &Milestones,
@@ -983,6 +983,8 @@ impl Store {
             return Ok(BTreeMap::new());
         }
         let mut own: BTreeMap<TicketId, Option<usize>> = BTreeMap::new();
+        // The tickets whose repo has a list: the others skip the key.
+        let mut listed_repo: BTreeSet<TicketId> = BTreeSet::new();
         {
             let mut statement = self
                 .conn
@@ -996,6 +998,9 @@ impl Store {
             })?;
             for row in rows {
                 let (id, repo, milestone) = row?;
+                if milestones.get(&repo).is_some_and(|list| !list.is_empty()) {
+                    listed_repo.insert(id);
+                }
                 let position = milestone.and_then(|milestone| {
                     milestones
                         .get(&repo)?
@@ -1021,7 +1026,7 @@ impl Store {
                     }
                 }
             }
-            if let Some(earliest) = earliest {
+            if let Some(earliest) = earliest.filter(|_| listed_repo.contains(&id)) {
                 effective.insert(id, earliest);
             }
         }
@@ -1809,6 +1814,47 @@ mod tests {
         assert_eq!(
             ready_in(&store, &["v1", "v2"]),
             vec![blocker, other, deeper]
+        );
+    }
+
+    #[test]
+    fn a_ticket_of_a_repo_with_no_list_keeps_id_order_whatever_it_blocks() {
+        let (store, _) = store();
+        let other = |title: &str| {
+            let new = NewTicket {
+                github_issue: None,
+                repo: "example/gadgets".to_string(),
+                title: title.to_string(),
+                body: String::new(),
+                kind: TicketKind::Task,
+                internal: false,
+                blocked_by: Vec::new(),
+                tier: Tier::Normal,
+            };
+            store.new_ticket(&new).unwrap().id
+        };
+        let older = other("older, blocks nothing");
+        let newer = other("newer, blocks a ticket in v1");
+        let target = ticket(&store, "target in v1", &[]).id;
+        in_milestone(&store, target, "v1");
+        store.block(target, newer).unwrap();
+        // `example/gadgets` has no list: `newer` takes no rank from `target`.
+        assert_eq!(ready_in(&store, &["v1"]), vec![older, newer]);
+    }
+
+    #[test]
+    fn urgent_set_time_comes_before_the_milestone() {
+        let (store, clock) = store();
+        let marked_first = ticket(&store, "in v2", &[]).id;
+        let marked_second = ticket(&store, "in v1", &[]).id;
+        in_milestone(&store, marked_first, "v2");
+        in_milestone(&store, marked_second, "v1");
+        urgent(&store, marked_first);
+        clock.advance(Duration::from_secs(1));
+        urgent(&store, marked_second);
+        assert_eq!(
+            ready_in(&store, &["v1", "v2"]),
+            vec![marked_first, marked_second]
         );
     }
 

@@ -1528,6 +1528,30 @@ fn a_blocker_of_an_urgent_ticket_takes_the_only_lane_before_an_older_ticket() {
 }
 
 #[test]
+fn with_one_lane_the_ticket_in_the_earlier_milestone_starts_whatever_the_ids() {
+    let mut world = World::with("milestone-lane", |text| {
+        text.replacen("lanes = 2\n", "lanes = 1\n", 1).replacen(
+            "ci_start_minutes = 15\n",
+            "ci_start_minutes = 15\nmilestones = [\"v1\", \"v2\"]\n",
+            1,
+        )
+    });
+    world.pending_ci();
+    let later = world.ticket("later", TicketKind::Task);
+    let earlier = world.ticket("earlier", TicketKind::Task);
+    world.store.set_milestone(later, Some("v2")).unwrap();
+    world.store.set_milestone(earlier, Some("v1")).unwrap();
+    assert_eq!(world.tick(), [earlier]);
+    assert!(
+        !world
+            .store
+            .held_by("run@lane-host")
+            .unwrap()
+            .contains(&later)
+    );
+}
+
+#[test]
 fn a_low_ticket_starts_only_when_no_other_ticket_of_its_repo_is_ready() {
     // One lane: the normal ticket, which sorts first, takes it.
     let mut world = World::with("low", |text| text.replacen("lanes = 2\n", "lanes = 1\n", 1));
