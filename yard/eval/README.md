@@ -20,9 +20,21 @@ The paired eval's measures (`docs/design/eval.md`, ticket E3). One script, `meas
 |---|---|
 | `python3 -I eval/mirror.py make --product <owner/name> --pair 07 --commit <full id> --clone <clone>` | Makes `<name>-eval-07-old` and `-yard` as public repos, pushes the pinned commit as `main` and nothing else (through a staging branch with Actions off, so no secret workflow runs before it is disabled), copies the rulesets that cover the base branch, and files and closes 6 placeholders. Run again, it resumes; a mirror holding anything else is a setup fault |
 | `python3 -I eval/mirror.py check --product <owner/name> --pair 07 --commit <full id> --clone <clone>` | Passes when both mirrors require the product's checks, their first checks at the commit are green and every first-push workflow has run, and both saved a build cache under one key |
-| `python3 -I eval/mirror.py file --product <owner/name> --pair 07 --issue <frozen issue>` | Files the ticket (title on the first line) on both mirrors; a setup fault unless issue 7 is then open on both with that title |
+| `python3 -I eval/mirror.py file --product <owner/name> --pair 07 --dir eval/<run>` | Files the frozen ticket `eval/<run>/07.md` (title on the first line) on both mirrors; a setup fault unless issue 7 is then open on both with that title |
 | `python3 -I eval/mirror.py archive --product <owner/name> --pair 07` | Archives both mirrors |
 
 The agents and reviewer Apps are installed on the `yard` mirror by hand: an App install has no API for a user account.
+
+## The draw
+
+`draw.py` draws the tickets (section 4, ticket E4) into `eval/<run>/draw.json`. The triage role first writes the pool as JSON: a `cutoff` date and every open issue filed after it, each with `number`, `title`, `filed`, `size` (`small`, `medium` or `needs-plan`), `type` (`bug`, `test` or `enhancement`), `user_visible`, `files` (its expected files) and the left-out flags `started`, `macos`, `blocked`, `ci` and `flake`. A seed orders each stratum by sha256 of `seed:number`, so the draw is the same anywhere.
+
+| Command | Does |
+|---|---|
+| `python3 -I eval/draw.py draw --pool <pool> --seed 7 --dir eval/<run>` | Draws 4 small, 4 medium and 2 needs-plan, skipping an issue that breaks a left-out rule or shares an expected file with one already taken; tries the seed plus one until the type check holds. Writes the pool, every seed tried (with the issues it skipped and why), pairs 01 to 10 by stratum then draw order, and each stratum's two reserves in order with each rule checked. A short pool exits 2 and writes nothing |
+| `python3 -I eval/draw.py check --dir eval/<run>` | Passes when the triage role has written every frozen text: `NN.md` for each pair and `reserve-<issue>.md` for each unused reserve, title on the first line |
+| `python3 -I eval/draw.py use-reserve --dir eval/<run> --replaces 03` | The next reserve of pair 03's stratum takes the next pair, 11 to 14, in the order used; its text becomes `NN.md`. A fifth reserve, or a third in a stratum, is a setup fault |
+| `python3 -I eval/draw.py hold --dir eval/<run> --product <owner/name>` | Labels the 10 and every reserve `blocked` on the product repo, with one comment naming the eval |
+| `python3 -I eval/draw.py release --dir eval/<run> --product <owner/name>` | Removes that label; E5 ends with it |
 
 Tests: `python3 -m unittest discover -s eval` from `yard/`.
