@@ -247,6 +247,22 @@ impl Git for RemoteGit {
         self.in_worktree(worktree, |worktree| GitCall::OnMain { worktree, paths })
     }
 
+    fn has_line(
+        &self,
+        worktree: &Worktree,
+        commit: &CommitSha,
+        path: &str,
+        line: &str,
+    ) -> Result<bool, PortError> {
+        let (commit, path, line) = (commit.clone(), path.to_string(), line.to_string());
+        self.in_worktree(worktree, |worktree| GitCall::HasLine {
+            worktree,
+            commit,
+            path,
+            line,
+        })
+    }
+
     fn exists_on_base(&self, repo: &str, path: &str) -> Result<bool, PortError> {
         // The base branch is the same on every host: yardd reads it in its
         // own clone (`Lanes::exists_on_base`), never through a worker.

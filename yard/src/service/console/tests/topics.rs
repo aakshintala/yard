@@ -168,6 +168,7 @@ fn to_fix(world: &World, id: TicketId, fixes: u32) {
         });
         events.extend(checked(&commit));
         events.push(Event::Verified {
+            unquoted: Vec::new(),
             node: None,
             reading: None,
             job: JobId(5),

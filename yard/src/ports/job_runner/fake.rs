@@ -202,6 +202,7 @@ fn default_output(kind: JobKind) -> JobOutput {
             findings: Vec::new(),
         },
         JobKind::Verify => JobOutput::Verify {
+            quotes: Vec::new(),
             reading: None,
             open: Vec::new(),
             new: Vec::new(),

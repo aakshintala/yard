@@ -1592,6 +1592,7 @@ fn pipeline_command(command: &PipelineCommand) -> Result<Output, CliError> {
 /// `yard credential`: read git's request from `input` and answer it through
 /// `yardd`. The caller's token is read only for a request that will use it:
 /// git sends `store` and `erase` to every helper, and other hosts' requests.
+/// `env_token` is `YARD_TOKEN` as the caller's environment gives it.
 fn credential_helper(
     action: &str,
     config: Option<&Config>,
@@ -4061,6 +4062,21 @@ mod tests {
     use crate::store::Cause;
     use crate::types::Timestamp;
 
+    /// A quote of a line that still shows each of `open`, as a Verifier
+    /// that keeps them open gives (D-203-1).
+    fn quoted(open: &[FindingId]) -> Vec<(FindingId, crate::ports::job_runner::Quote)> {
+        open.iter()
+            .map(|id| {
+                let quote = crate::ports::job_runner::Quote {
+                    file: "src/lib.rs".to_string(),
+                    line: format!("still broken {}", id.0),
+                    why: "the fix's test does not reach it".to_string(),
+                };
+                (*id, quote)
+            })
+            .collect()
+    }
+
     /// A temp directory with a config file and its database, the fakes, and
     /// a clock the test controls.
     struct World {
@@ -4329,6 +4345,7 @@ mod tests {
             .script(JobKind::Review, JobState::Succeeded, review);
         for _ in 0..5 {
             let verify = JobOutput::Verify {
+                quotes: Vec::new(),
                 reading: None,
                 open: Vec::new(),
                 new: findings.clone(),
@@ -4363,6 +4380,7 @@ mod tests {
             .script(JobKind::Review, JobState::Succeeded, review);
         for _ in 0..2 {
             let verify = JobOutput::Verify {
+                quotes: quoted(&[FindingId(1)]),
                 reading: None,
                 open: vec![FindingId(1)],
                 new: Vec::new(),
@@ -4607,6 +4625,7 @@ mod tests {
             .script(JobKind::Review, JobState::Succeeded, review);
         for _ in 0..2 {
             let verify = JobOutput::Verify {
+                quotes: quoted(&[FindingId(1), FindingId(2)]),
                 reading: None,
                 open: vec![FindingId(1), FindingId(2)],
                 new: Vec::new(),
@@ -4657,6 +4676,7 @@ mod tests {
             .script(JobKind::Review, JobState::Succeeded, review);
         for _ in 0..2 {
             let verify = JobOutput::Verify {
+                quotes: quoted(&[FindingId(1)]),
                 reading: None,
                 open: vec![FindingId(1)],
                 new: Vec::new(),
@@ -4717,6 +4737,7 @@ mod tests {
         ];
         for (open, new) in verifies {
             let verify = JobOutput::Verify {
+                quotes: quoted(&open),
                 reading: None,
                 open,
                 new,
@@ -4782,6 +4803,7 @@ mod tests {
         let record = world.store.events(TicketId(1)).unwrap();
         assert_eq!(record.last().unwrap().payload["ruling"], "D-1-1");
         let verify = JobOutput::Verify {
+            quotes: Vec::new(),
             reading: None,
             open: Vec::new(),
             new: Vec::new(),
@@ -5449,6 +5471,7 @@ mod tests {
         assert_eq!(decision.doc.as_deref(), Some("docs/units.md"));
 
         let verify = JobOutput::Verify {
+            quotes: Vec::new(),
             reading: None,
             open: Vec::new(),
             new: Vec::new(),
@@ -5489,6 +5512,7 @@ mod tests {
             .jobs
             .script(JobKind::Review, JobState::Succeeded, review);
         let verify = |open: Vec<FindingId>, causes, reading| JobOutput::Verify {
+            quotes: quoted(&open),
             reading,
             open,
             new: Vec::new(),
@@ -5567,6 +5591,7 @@ mod tests {
             .jobs
             .script(JobKind::Review, JobState::Succeeded, review);
         let verify = |open: Vec<FindingId>, causes| JobOutput::Verify {
+            quotes: quoted(&open),
             reading: None,
             open,
             new: Vec::new(),
@@ -5791,6 +5816,7 @@ mod tests {
         assert_eq!(misses(), [(1, "review".to_string())]);
 
         let verify = JobOutput::Verify {
+            quotes: Vec::new(),
             reading: None,
             open: Vec::new(),
             new: Vec::new(),
@@ -5871,6 +5897,7 @@ mod tests {
             .unwrap();
         for _ in 0..3 {
             let verify = JobOutput::Verify {
+                quotes: Vec::new(),
                 reading: None,
                 open: Vec::new(),
                 new: vec!["off by one".to_string()],
@@ -5884,6 +5911,7 @@ mod tests {
                 .script(JobKind::Verify, JobState::Succeeded, verify);
         }
         let clean = JobOutput::Verify {
+            quotes: Vec::new(),
             reading: None,
             open: Vec::new(),
             new: Vec::new(),
