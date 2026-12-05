@@ -2269,16 +2269,18 @@ impl Git for LiveGit {
 }
 
 /// Git names a file as `a/b`, whatever `./a//b` the caller wrote: ask for and
-/// compare that form.
+/// compare that form. A path with a `..` names no file of the tree: it gives
+/// the empty string, which no caller finds, and not another file's path.
 fn git_path(path: &str) -> String {
-    std::path::Path::new(path)
-        .components()
-        .filter_map(|part| match part {
-            std::path::Component::Normal(name) => name.to_str(),
-            _ => None,
-        })
-        .collect::<Vec<_>>()
-        .join("/")
+    let mut names = Vec::new();
+    for part in std::path::Path::new(path).components() {
+        match part {
+            std::path::Component::Normal(name) => names.extend(name.to_str()),
+            std::path::Component::ParentDir => return String::new(),
+            _ => {}
+        }
+    }
+    names.join("/")
 }
 
 #[cfg(test)]
@@ -4599,6 +4601,9 @@ mod tests {
         assert!(!has(&second, "src/a.rs", "  "));
         assert!(!has(&second, "src/gone.rs", "let n = parse(s);"));
         assert!(!has(&second, "src", "let n = parse(s);"));
+        // A path with `..` is not the file it normalizes to.
+        assert!(!has(&second, "src/../src/a.rs", "let n = parse(s);"));
+        assert!(!has(&second, "src/b/../a.rs", "let n = parse(s);"));
         // A commit the worktree cannot read is an error, not a missing line.
         let unknown = CommitSha("0".repeat(40));
         assert!(

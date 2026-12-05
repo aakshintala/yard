@@ -1592,7 +1592,6 @@ fn pipeline_command(command: &PipelineCommand) -> Result<Output, CliError> {
 /// `yard credential`: read git's request from `input` and answer it through
 /// `yardd`. The caller's token is read only for a request that will use it:
 /// git sends `store` and `erase` to every helper, and other hosts' requests.
-/// `env_token` is `YARD_TOKEN` as the caller's environment gives it.
 fn credential_helper(
     action: &str,
     config: Option<&Config>,

@@ -701,32 +701,31 @@ impl Facts {
                     };
                     facts.open_findings = live(open);
                     facts.surveyor = live(surveyor);
-                    // A verify that kept a finding open with no quoted line
-                    // is unverified: the fix is verified once more, and this
-                    // verify does not count toward `finding_stuck`. That
-                    // retry counts as any verify does (D-203-1).
-                    let retry = !std::mem::take(&mut facts.unquoted).is_empty();
+                    // A finding this verify kept open with no quoted line is
+                    // unverified, for that finding alone: the fix is verified
+                    // once more, and this verify does not count it toward
+                    // `finding_stuck`. A finding already unquoted in the last
+                    // verify of this fix has had that retry, so the retry
+                    // counts for it as any verify does (D-203-1).
+                    let retried = std::mem::take(&mut facts.unquoted);
                     let unquoted: Vec<FindingId> = live(unquoted)
                         .into_iter()
-                        .filter(|id| facts.open_findings.contains(id))
+                        .filter(|id| facts.open_findings.contains(id) && !retried.contains(id))
                         .collect();
-                    if !retry && !unquoted.is_empty() {
-                        facts.unquoted = unquoted;
-                    } else {
-                        facts.left_open = facts
-                            .open_findings
-                            .iter()
-                            .map(|id| {
-                                let before = facts
-                                    .left_open
-                                    .iter()
-                                    .find(|(known, _)| known == id)
-                                    .map_or(0, |(_, count)| *count);
-                                (*id, before + 1)
-                            })
-                            .collect();
-                        facts.fix_unverified = false;
-                    }
+                    facts.left_open = facts
+                        .open_findings
+                        .iter()
+                        .map(|id| {
+                            let before = facts
+                                .left_open
+                                .iter()
+                                .find(|(known, _)| known == id)
+                                .map_or(0, |(_, count)| *count);
+                            (*id, before + u32::from(!unquoted.contains(id)))
+                        })
+                        .collect();
+                    facts.fix_unverified = !unquoted.is_empty();
+                    facts.unquoted = unquoted;
                 }
                 Event::FindingsSettled { findings, .. } => {
                     facts.settled.extend(findings.iter().copied());
@@ -2382,6 +2381,45 @@ mod tests {
         *second.last_mut().unwrap() = verified_unquoted(2, &[1], &[1]);
         events.extend(second);
         assert_eq!(at(&events, None), Position::Run(Step::Verify));
+    }
+
+    #[test]
+    fn an_unquoted_finding_does_not_hold_back_a_quoted_one() {
+        // Verify 1 keeps 1 (quoted) and 2 (unquoted) open: 1 counts once, 2
+        // is retried.
+        let mut events = up_to_review(&[1, 2]);
+        let mut first = round_open(1, &[1, 2], &[]);
+        *first.last_mut().unwrap() = verified_unquoted(1, &[1, 2], &[2]);
+        events.extend(first);
+        let facts = Facts::fold(&events);
+        assert_eq!(facts.unquoted, [FindingId(2)]);
+        assert_eq!(facts.left_open, [(FindingId(1), 1), (FindingId(2), 0)]);
+        assert_eq!(at(&events, None), Position::Run(Step::Verify));
+        // The retry closes 2 and keeps 1 quoted: two quoted verifies park 1.
+        events.push(verified_unquoted(1, &[1], &[]));
+        stuck_on(&events);
+    }
+
+    #[test]
+    fn a_retry_is_owed_per_finding() {
+        // Verify 1 leaves 1 unquoted; the retry quotes 1 but leaves 2
+        // unquoted for the first time: 2 has had no retry, so it is not
+        // counted and nothing parks.
+        let mut events = up_to_review(&[1, 2]);
+        let mut first = round_open(1, &[1, 2], &[]);
+        *first.last_mut().unwrap() = verified_unquoted(1, &[1], &[1]);
+        events.extend(first);
+        events.push(verified_unquoted(1, &[1, 2], &[2]));
+        let facts = Facts::fold(&events);
+        assert_eq!(facts.unquoted, [FindingId(2)]);
+        assert!(facts.stuck().is_empty());
+        assert_eq!(at(&events, None), Position::Run(Step::Verify));
+        // 2's own retry, unquoted again, counts for 2.
+        events.push(verified_unquoted(1, &[1, 2], &[2]));
+        assert_eq!(
+            Facts::fold(&events).left_open,
+            [(FindingId(1), 2), (FindingId(2), 1)]
+        );
     }
 
     #[test]
