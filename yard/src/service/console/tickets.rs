@@ -391,6 +391,8 @@ pub(super) fn park_reason(reason: ParkReason) -> &'static str {
         ParkReason::HostLost => "its host was forgotten",
         ParkReason::WorkflowEdit => "the change edits a workflow file",
         ParkReason::SpecGap => "waiting on a ruling the ticket does not settle",
+        ParkReason::CauseNotFound => "the diagnosis found no cause",
+        ParkReason::NoCiJob => "no CI job proves the fix where the bug shows",
     }
 }
 
@@ -402,6 +404,8 @@ fn edge(reason: ParkReason) -> bool {
             | ParkReason::Surveyor
             | ParkReason::WorkflowEdit
             | ParkReason::SpecGap
+            | ParkReason::CauseNotFound
+            | ParkReason::NoCiJob
     )
 }
 
@@ -534,6 +538,7 @@ fn step_text(event: &Event) -> Option<String> {
         },
         Event::QuestionsAnswered { by } => format!("Questions settled by {by}"),
         Event::Diagnosed { .. } => "Diagnosed".to_string(),
+        Event::DiagnoseAgain { by } => format!("Diagnosis run again on the deep list by {by}"),
         Event::Built { .. } => "Built".to_string(),
         Event::Checked { .. } => "Checked locally".to_string(),
         Event::CheckFailed { tests, .. } => match tests.len() {
@@ -570,7 +575,7 @@ fn step_text(event: &Event) -> Option<String> {
         Event::MergeResolved { full: Some(_), .. } => {
             "Merge of main resolved: the code and behaviour reviews run again".to_string()
         }
-        Event::MainMergedBeforeRerun { .. } => "CI failed: merged main before a rerun".to_string(),
+        Event::MainMergedBeforeRerun { .. } => "Merged main before a rerun".to_string(),
         Event::FlakeSeen { test, .. } => format!("Flaky test: {test}"),
         Event::FlakeFiled { test, ticket } => format!("Filed {ticket} for flaky {test}"),
         Event::HostFiled { test, ticket } => format!("Filed {ticket} for host failure {test}"),

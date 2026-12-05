@@ -555,15 +555,17 @@ test("the fixtures cover every case the screen draws", () => {
 test("Needs you: rows that need the owner first, then yours, then Muted at the foot; a muted thread the owner owes is lifted back", async () => {
   const page = await at("#needs");
   const html = page.el("#list").innerHTML;
-  const [owed60, owed1, owed10, owed90, rest70, rest30, muted75] = order(html, [60, 1, 10, 90, 70, 30, 75]);
+  const [owed60, owed1, owed10, rest90, rest70, rest30, muted75] = order(html, [60, 1, 10, 90, 70, 30, 75]);
   const yours = html.indexOf("Yours, nothing needed"), muted = html.indexOf("<h2>Muted</h2>");
-  assert.ok(Math.max(owed60, owed1, owed10, owed90) < yours && yours < Math.min(rest70, rest30) && Math.max(rest70, rest30) < muted && muted < muted75, html);
+  assert.ok(Math.max(owed60, owed1, owed10) < yours && yours < Math.min(rest90, rest70, rest30) && Math.max(rest90, rest70, rest30) < muted && muted < muted75, html);
+  // A role's plain reply to the owner's note asks nothing: the thread is under "Yours" and unread.
+  assert.match(html, /class="t[^"]* unread" data-open="topic" data-id="90"/);
   assert.doesNotMatch(html, /data-row="50"/, "a stream's thread stays out of the default list");
   assert.match(html, /class="trow is-muted" data-row="60"/);
   // Colour is never the only mark: each row that needs the owner says so in words.
-  assert.equal((html.match(/class="needs-tag">Needs you\.</g) || []).length, 4);
-  assert.match(page.el("#nav").innerHTML, /4<span class="sr"> need you<\/span>/);
-  assert.equal(page.document.title, "(4) Yard");
+  assert.equal((html.match(/class="needs-tag">Needs you\.</g) || []).length, 3);
+  assert.match(page.el("#nav").innerHTML, /3<span class="sr"> need you<\/span>/);
+  assert.equal(page.document.title, "(3) Yard");
 });
 
 test("a muted thread shows no unread mark; opening a thread clears its own", async () => {
@@ -973,7 +975,8 @@ test("System states each role with no daily budget whose posts started nothing, 
   const html = page.el("#thread").innerHTML;
   assert.match(html, /Design has no daily budget: 3 posts to it since \d\d:\d\d started nothing\./);
   assert.ok(html.indexOf("no daily budget") < html.indexOf("<h2>System</h2>"), "the line is at the top");
-  const one = await systemAt(j => { j.trouble = [{ role: "flywheel", count: 1, since: 1796205000000 }]; });
+  assert.match(html, /Surveyor has not placed <a href="#system\/topic\/430">a thread you started at \d\d:\d\d<\/a> or brought anyone in\./);
+  const one = await systemAt(j => { j.trouble = [{ kind: "unstarted", role: "flywheel", count: 1, since: 1796205000000, topic: null }]; });
   assert.match(one.el("#thread").innerHTML, /Flywheel has no daily budget: 1 post to it since/);
   const none = await systemAt(j => { j.trouble = []; });
   assert.doesNotMatch(none.el("#thread").innerHTML, /no daily budget/);
@@ -1306,7 +1309,7 @@ test("a decision row puts its text first, then who and when; a replaced one wait
 test("System spans both right columns as a set of cards; the activity fixture has no CI rows and ?all=1 has them", async () => {
   const page = await at("#system");
   assert.equal(page.el("#app").dataset.view, "pane");
-  assert.match(page.el("#thread").innerHTML, /^<div class="screen">(<p class="held">[^<]*<\/p>)*<h2>System<\/h2>(<p class="lede">[^<]*<\/p>)?<div class="sysgrid">/);
+  assert.match(page.el("#thread").innerHTML, /^<div class="screen">(<p class="held">([^<]|<a [^>]*>[^<]*<\/a>)*<\/p>)*<h2>System<\/h2>(<p class="lede">[^<]*<\/p>)?<div class="sysgrid">/);
   const act = fixture("activity.json"), all = fixture("activity-all.json");
   assert.ok(!act.items.some(a => a.kind === "ci"));
   assert.ok(act.items.some(a => a.kind === "main"));

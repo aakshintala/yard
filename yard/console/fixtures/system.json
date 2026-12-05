@@ -6,7 +6,9 @@
       "lanes_busy": 3,
       "lanes_held_parked": 2,
       "builds": 2,
-      "builds_busy": 1
+      "builds_busy": 1,
+      "gauges": null,
+      "past": []
     },
     {
       "name": "mac",
@@ -14,7 +16,15 @@
       "lanes_busy": 1,
       "lanes_held_parked": 0,
       "builds": 1,
-      "builds_busy": 0
+      "builds_busy": 0,
+      "gauges": {
+        "disks": [{ "path": "/srv/worktrees", "free_gb": 12, "min_free_gb": 20, "lanes": true }],
+        "memory": { "total_mb": 30000, "avail_mb": 6000 },
+        "mem_pressure": null,
+        "min_avail_mem_pct": 10,
+        "max_mem_pressure": null
+      },
+      "past": ["disk"]
     }
   ],
   "launching": {
@@ -102,7 +112,8 @@
       "said_at": 1796210000000,
       "recorded_at": 1796210300000,
       "topic": null,
-      "retracted": false
+      "retracted": false,
+      "holds": true
     },
     {
       "decision": "D-P412-1",
@@ -111,14 +122,24 @@
       "said_at": 1795900000000,
       "recorded_at": 1795900120000,
       "topic": 412,
-      "retracted": true
+      "retracted": true,
+      "holds": false
     }
   ],
   "trouble": [
     {
+      "kind": "unstarted",
       "role": "design",
       "count": 3,
-      "since": 1796205000000
+      "since": 1796205000000,
+      "topic": null
+    },
+    {
+      "kind": "untriaged",
+      "role": "surveyor",
+      "count": 1,
+      "since": 1796206000000,
+      "topic": 430
     }
   ]
 }

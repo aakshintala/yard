@@ -1,5 +1,5 @@
 {
-  "needs_you": 4,
+  "needs_you": 3,
   "merged_today": 31,
   "works": [
     {
@@ -75,7 +75,7 @@
     },
     {
       "role": "coordinator",
-      "needs_you": 1,
+      "needs_you": 0,
       "reading": false
     },
     {

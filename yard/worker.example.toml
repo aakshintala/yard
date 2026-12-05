@@ -24,6 +24,11 @@ check_tmp = "tmp"
 # remote) and lane worktrees. yardd's git calls for this host run here.
 clones = "clones"
 worktrees = "worktrees"
+# Optional: yardd's network API, as [client] url takes it. Set, each job and
+# each git command in a worktree gets YARD_URL and the lane's token in
+# YARD_TOKEN, never this worker's, and no yard config path, so
+# `yard credential` asks yardd by URL. Unset, they use YARD_CONFIG.
+# url = "https://box.example.ts.net"
 # Optional: this host's own ceiling on lanes and on builds. yardd takes the
 # lower of these and its own cap. Absent is no ceiling. Reread on SIGHUP.
 # lanes = 2
@@ -36,3 +41,17 @@ worktrees = "worktrees"
 # read. Default <state>/lease. Where the runner runs as another user, put it
 # in a directory only the worker's user can write.
 # lease = "/var/lib/yard-worker/lease"
+# Optional: this host's guards (docs/design/repos.md, section 5). Past one,
+# the host takes no ticket and starts no build. The lanes disk (worktrees) is
+# guarded at 20 GB unless an entry names it.
+# [[disks]]
+# path = "/var"
+# min_free_gb = 10
+# Available memory under this share of the host's memory. Default 10.
+# min_avail_mem_pct = 10
+# Linux only: memory pressure (some avg60) over this. Default none.
+# max_mem_pressure = 40
+# Optional: entries this host adds to each check's environment, after the
+# order's own. A name passes on the worker's own value; NAME=value sets it,
+# so a small host can lower a build's threads for itself.
+# check_env = ["CARGO_BUILD_JOBS=2"]
