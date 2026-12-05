@@ -209,7 +209,7 @@ A park that needs code no lane can write, such as a fix to yard itself, becomes 
 
 UNVERIFIED: that a role activation clears a `job_failed` or `ci_failed` park as often as a session in the worktree would. The measure is in section 5.
 
-### 3a. A ruling on a failed check or a merge conflict (D-239-1, D-239-2)
+### 3a. A ruling on a failed check or a merge conflict (D-239-1, D-239-2, D-239-4)
 
 `yard unpark --ruling` on these two parks starts a repair job, not a bare rerun of the check, so the ruling reaches a job that can act on it. The job's brief names the park it answers (its `seq`, reason, step and `seen`) and holds the ruling's text. A plain `yard unpark` with no ruling does what it did: the check reruns, or the merge is tried again.
 
@@ -223,7 +223,7 @@ UNVERIFIED: that a role activation clears a `job_failed` or `ci_failed` park as 
 When the merge finds current main already in the branch (nothing to merge), the ruling still reaches a repair:
 - If the park reported a failed check on that head (a repaired merge that failed its check), the check repair starts on the branch as it stands, with the ruling and the park in its brief. The check does not run first: it already failed.
 - If no check has failed on that head, the check runs first. A failure then starts the check repair with the ruling in its brief (the ruled check goes to the repair even on a repaired merge, which a plain check failure there parks on). A pass goes on to the next step.
-- If the check already passed on that head, no failure is there to repair: the ticket parks `merge_conflict` again, saying main is merged and the check passed.
+- If the check already passed on that head, the check runs again, as above: a failure starts the check repair with the ruling, and a pass goes on to the next step. A ruling here never parks `merge_conflict` again (D-239-4, D-244-1).
 
 A PR closed without merging parks `pr_closed` first, as any closed PR does; the owed merge does not run. The ruling is recorded as a decision either way, so the next job's brief carries it. The base rerun is unchanged: whether it should compare against the branch's merge base is its own ticket.
 

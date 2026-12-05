@@ -509,6 +509,11 @@ impl Facts {
                 } => {
                     // A ruled check that failed goes to the repair the
                     // ruling asked for: `answering` stays until it ends.
+                    // A failure on a head an earlier check passed on (a
+                    // ruling's rerun, D-244-1) supersedes that pass.
+                    if facts.checked.as_ref() == Some(commit) {
+                        facts.checked = None;
+                    }
                     facts.merge_owed = false;
                     facts.owed_failure = None;
                     facts.check_main_red = None;

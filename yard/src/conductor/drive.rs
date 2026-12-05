@@ -1827,22 +1827,17 @@ impl Conductor<'_> {
                     // The ruling's merge of main found main already in the
                     // branch: nothing to merge or repair there. A check that
                     // failed on this head goes to its repair, with the ruling
-                    // in its brief; a head no check has failed on runs the
-                    // check first, and a failure then goes to the repair
-                    // (D-239-2, P-600).
+                    // in its brief; any other head, one the check passed on
+                    // included, runs the check first, and a failure then goes
+                    // to the repair. The ruling never parks again here
+                    // (D-239-2, D-239-4, D-244-1).
                     MergeMain::UpToDate if facts.merge_owed => {
                         if let Some(failure) = &facts.owed_failure {
                             let authors = authors.clone();
                             return self
                                 .repair(ticket, run, facts, worktree, failure, brief, authors);
                         }
-                        // A head the check passed on has no failure to repair.
-                        if facts.checked.as_ref() != Some(recorded) {
-                            return self.step(Step::Check, ticket, run, facts, pr);
-                        }
-                        "the ruling asked for a merge of current main, and main is already merged \
-                         into the branch, where the local check passed"
-                            .to_string()
+                        return self.step(Step::Check, ticket, run, facts, pr);
                     }
                     MergeMain::UpToDate if behind => {
                         return self.step(Step::Merge, ticket, run, facts, pr);
