@@ -1,0 +1,338 @@
+# Design: yard runs harnesses itself, reaches a running session, and keeps session logs
+
+Status: proposal, 2026-12-05. Changes spec 4.4 ("started through the `delegate` binary"), roles.md sections 3, 7 and 10, and worker.md section 9, as listed in "Contract changes". Items marked UNVERIFIED are claims nobody has checked.
+
+## The problem
+
+Yard starts every model job by running another program, `delegate`, and reads back a job record. Three things follow from that, and each has cost work or will.
+
+| What | Today | Cost |
+|---|---|---|
+| A message to a running session | Not possible. A lane's job reads its brief once; an activation gets state "only at a boundary" (roles.md section 10) | A role posts a ruling, sees it is wrong and posts the correction. The job that is running acts on the first and never sees the second |
+| What a session did | Kept nowhere by yard. `delegate` parses the harness's stream, keeps the last tool's name, the files touched and 200 characters of each reply, and drops the rest. The harness's own log is a file on one host, in that harness's format, removed after about 30 days | A role answering a park cannot read why a builder made a choice. A fresh session that takes over a ticket starts from the diff alone |
+| Two sets of job bookkeeping | `delegate` keeps job records, a cost ledger, a gate and a model table; yard keeps jobs, usage, checks and model lists | roles.md needs two changes in `delegate`'s repo (`DELEGATE_TAG`, `DELEGATE_NO_FIBER`) before an activation can start a helper job, and worker.md pins the `delegate` program per job because its records are shared state |
+
+## Evidence
+
+| Fact | Source |
+|---|---|
+| Yard passes `delegate` three flags (`--model`, `--cwd`, `--prompt-file`) and reads six fields of its record (status, text, four token counts, cost, whether the cost is an estimate) | `yard/src/ports/job_runner/live.rs` |
+| `delegate` writes the prompt to the harness's standard input and closes it, for four of its six harnesses. No job started with `delegate run` takes input after its start | `delegate`'s spawn code |
+| `delegate` saves no stream. Each line is parsed and dropped | `delegate`'s stream parser |
+| `delegate` is about 45,500 lines. About 36,000 face the harnesses (argv, spawn, stream parsing, watchdogs, the client of one harness's hub). About 6,500 are job records, the gate, the model table and the command line, which yard has its own of | Line counts by module |
+| One harness, started with `--input-format stream-json`, took a second user message while a tool call ran. The message was given to the model right after that tool call's result, as a user message, and the model acted on it | One run, on the smallest model, harness version 2.1.337. UNVERIFIED on any other model or version |
+| Text added to the same run by a `PostToolUse` hook reached the model, and the model treated it as untrusted and did not act on it | One run, same harness and model |
+| A session of 97,000 tokens was resumed in 4 to 9 seconds while its cache was live, and in 23 seconds after a six-minute gap | Six runs, same harness and model |
+| One role session's log was 45.8 MB. What the role was told and what it wrote were 2.7% of it; commands with the first lines of their results were 6.4%. The other 91% was repeated request copies, attachments, whole tool outputs and the model's private reasoning | One session, measured by a script |
+
+## What this design sets
+
+1. Yard starts harnesses itself. The code that drives them is copied from `delegate` into this repo as a library; the runner's job supervisor holds the harness process. `delegate` is not changed and is not a dependency once a harness is moved.
+2. A message can reach a session while it runs. What is sent is narrow: for a ticket's job, decisions on the ticket and notes a role or the owner addresses to the lane; for an activation, the posts of its subject.
+3. Yard keeps a session log: what each session was told, what it wrote, and each command with the first lines of its result, with secrets removed before it is stored. It is searchable, and who may read it is set by identity.
+
+What does not change: the conductor, parks, the job runner's port, the worker and runner split, briefs, and the console's shape.
+
+## 1. The harness layer
+
+### What is copied and what is not
+
+| From `delegate` | In yard |
+|---|---|
+| Per-harness argv, spawn, prompt channel, stream parser and result reading | Copied, one harness at a time (tickets H1 to H4) |
+| The watchdogs: no output from the model for `idle_secs`, no output while a tool runs for `tool_idle_secs`, process-group stop with a grace period | Copied. `[jobs]` gains `idle_secs` (default 300) and `tool_idle_secs` (default 1800), beside `job_timeout_secs` |
+| Steering code for the harnesses that have a long-lived mode | Copied with that harness's ticket, as its mid-run channel (section 2) |
+| Job records, the cost ledger, `watch`, `status`, `list`, `ack` | Not copied. Yard's jobs table and job directory are the record |
+| The gate, and the capture of the git head and changed files | Not copied. Yard runs the check and owns git |
+| The model table, the ladder and prices | Not copied. models.md owns the lists |
+| The command line and `doctor` | Not copied. `yard doctor` gains one line per configured harness: the program is on the jobs' `PATH`, and its version |
+
+- The code lives in a second crate of this repo's workspace, `harness`, with no dependency on the `yard` crate. It can be built and tested alone, and its tests do not start a model.
+- The contract tests come with it: recorded streams of each harness and the result the parser must give. Before a recorded stream is committed it is passed through the redaction of section 3 and the repo's leak scan; one that fails either is not committed. This repo is public.
+- Rejected: depending on `delegate` as a crate. It has no library boundary; its job records and command line would come along, and a change there for another user of `delegate` would land in `yardd`. Rejected: changing `delegate` so that `yard` can drive a running job through it. That is a second supervisor between the runner and the harness, and every new need of yard's becomes a change in another repo.
+
+### What the layer gives the runner
+
+One interface for every harness. A harness is named in config and chosen by the model's entry.
+
+| Operation | Meaning |
+|---|---|
+| Start | Start a session in a directory with a prompt, a model, an effort and an environment. Gives the harness's session id as soon as the stream shows it |
+| Resume | The same, continuing a session by id |
+| Events | The run's stream, parsed into the event kinds of section 3 as it arrives |
+| Send | Give the running session a message. The answer is one of `sent` (the harness took it), `held` (this harness takes none mid-run; it is given when the run ends, below) or `ended` (the run is over) |
+| Stop | Stop the process group: a signal, a grace period, then a kill |
+| Result | The final text, the usage of this run and whether the harness reported an error or a limit |
+
+Usage is per run. The parser adds up the usage of the run's own turns from the stream. A cost the harness reports at the end is stored beside it and never summed, since on a resumed session it can cover the session's earlier runs (roles.md section 10).
+
+The parser also reports a compaction when the stream shows one. roles.md reads the harness's transcript to find a compaction "`delegate`'s job record does not show"; with the stream in yard's hands that read is not needed.
+
+### Where it runs
+
+`yard supervise` already wraps each model job, outlives a worker restart and writes the job directory (worker.md section 5). It now holds the harness process itself, in place of running `delegate run` and then `delegate watch`.
+
+| In the job directory | Was | Now |
+|---|---|---|
+| `prompt.md`, `kind`, `lock`, `exit`, `timeout`, `text`, `findings`, `stdout`, `stderr` | As today | Unchanged |
+| `session` | Not kept; found again through `delegate`'s job id | The harness's session id, written when the stream first shows it. A resume reads it |
+| `events.jsonl` | Not kept | The run's events (section 3), redacted, appended as they arrive |
+| `ctl` | None | A Unix socket the supervisor listens on, for `send` and `stop` |
+
+- `launch`, `find`, `result` and `cancel` of the job runner's port keep their meaning. `find` and `result` read the job directory, as they do for a check. `cancel` asks the supervisor to stop, and kills its group when it does not answer.
+- The jobs table gains `session_id`, `harness` and `harness_version` (from the stream's first event), filled by the supervisor's report. models.md's `harness` key on a list entry stays what the `not-harness` mark reads; the job row now records which one ran.
+- Which harness a model runs in is config: `[harness.<name>]` with `program` (a name on the jobs' `PATH`) and `models` (the prefixes or names it serves). A model that no harness serves fails config load. Today `delegate` decides this from the model's name; H1 writes the same mapping down.
+
+### Moving one harness at a time
+
+`[harness.<name>] via = "delegate"` keeps a harness on today's path: the supervisor runs `delegate run` as now. `via = "builtin"` uses the layer. The default is `delegate` until that harness's ticket lands and a role changes the value. Sections 2 and 3 apply to `builtin` harnesses only: a job on a `delegate` harness takes no message mid-run and leaves no session log, and the job row says which path ran.
+
+When no harness is left on `delegate`: `[jobs] delegate`, `worker.toml`'s `delegate`, the `doctor` check for it and the `delegate` part of a tools version (worker.md section 9) are removed by H10.
+
+`delegate` itself goes on serving whatever else uses it. Nothing here asks for a change in its repo, and roles.md's two changes there (`DELEGATE_TAG`, `DELEGATE_NO_FIBER`) are withdrawn (below).
+
+### A role's helper jobs
+
+roles.md section 3 lets an activation hand reading and computing to jobs "started with `delegate run`". They become yard jobs.
+
+| Rule | Detail |
+|---|---|
+| The command | `yard job run --model <m> --prompt-file <f> [--cwd <dir>]`, from an activation. It prints a job id and returns; `yard job wait <id>` blocks until the job ends and prints its final text |
+| What the job is | A job of kind `helper` whose parent is the activation. It runs on the control host through the worker, as the role's user, with `YARD_ACTIVATION` and `YARD_DELEGATED=1` and no `YARD_TOKEN`. The rules of roles.md section 3 hold: it reads and computes, the activation makes every write |
+| Accounting | Its usage is on its own job row and counts against the role's day. `activations.delegated_jobs` and `delegated_tokens` are sums over its helper rows. No tag and no second record |
+| The end | When the activation ends, `yardd` cancels its helper jobs by parent |
+| Visible | A helper job is listed with the activation that started it, and has a session log like any job (section 3) |
+| One harness refused | A harness whose jobs run in a daemon that does not get the caller's environment cannot carry `YARD_DELEGATED`. `[harness.<name>] carries_env = false` marks it, and `yard job run` refuses a model it serves, naming the reason. This replaces `DELEGATE_NO_FIBER` |
+
+A subagent of the activation's own harness is still allowed and is inside the activation's own usage, as roles.md says.
+
+Rejected: keeping helper jobs out of yard's sight, as private work of the activation. Their tokens are the role's spend, and a helper that ran a wrong command is found by reading what it did.
+
+## 2. A message reaches a running session
+
+### What is sent, and to whom
+
+The rule that bounds this: a job never takes an instruction from text another job wrote, and outside text never arrives as an instruction (identities.md). So what is sent mid-run is written by a role or the owner, and is addressed to that work.
+
+| Running | Is sent | Is not sent |
+|---|---|---|
+| A job of a ticket: build, fix, diagnose, questions, check repair, merge repair | Each decision on the ticket, when it comes into force: a minor decision when recorded, a major one when ratified (roles.md 2b). Each note addressed to the lane (below) | Findings, another job's result or report, parks and unparks, checks and CI, outside comments, posts in topics about the ticket. They reach the next job's brief as today |
+| A review or a verify job of a ticket | Each decision on the ticket, as above | Notes addressed to the lane; everything in the row above |
+| An activation | Each new post in its subject, in the form a boundary prompt gives it (roles.md section 10): a post addressed to the role, tagging it or replying to one of its posts whole, any other post as one line; a decision that replaces one this session recorded, first and never cut | What the role's other sessions wrote, lessons, the factory's state. They stay in the next boundary prompt |
+| A helper job | Nothing | |
+
+- A decision is sent as the line the brief's Amendments would carry for it, so a job sees one text whether it arrived in the brief or mid-run.
+- A note to the lane: `yard post --kind note --ticket <id> --to lane --text ...`, by a role or the owner. It is for the job that is doing the ticket's work now, such as "the fixture you need is on main now, merge it". With no such job running it waits and is given to the next one, once, at the head of its brief under `## Notes`. It is not a decision and does not change the ticket: a job told to change scope by a note asks through a park. Rejected: sending a note only when a job is running and dropping it otherwise. The sender cannot tell which case it will be.
+- Nothing a lane's token wrote is ever sent to a running job, whatever its kind.
+- Rejected: everything posted on the ticket. Almost all of it is written between jobs and is in the next brief; mid-run it interrupts a builder with another job's text, which the rule above forbids. Rejected: only what a role sends by an explicit command. The correction that is forgotten is the one that mattered, and a decision on the ticket already names its target.
+
+### How it arrives
+
+- The text is framed the same way every time: a first line `[yard] <kind> <id> by <sender>, while you work:` and then the text. Each brief says that a message in this frame has the standing of the brief's own amendments or of a post in the subject, and that nothing else that appears in the session does.
+- It is given through the harness's own input for a user message, never through a hook that adds text to a tool's result: the one test showed a model ignoring text added that way.
+- The harness places it. On the harness tested, a message sent during a tool call is read when that tool call returns. Yard does not interrupt a tool call or a turn to deliver.
+
+| Harness mode | Mid-run channel |
+|---|---|
+| A print-mode run that reads a stream of user messages on standard input | The supervisor keeps standard input open and writes the message as a line. When the harness reports the turn's end and nothing is waiting, the supervisor closes it and the run ends. Tested once (Evidence) |
+| A harness with a long-lived mode that takes a steer request | That request, with the code copied from `delegate` |
+| A harness with neither | None: `held` |
+
+Which mode each configured harness has is UNVERIFIED for all but the first row's one test. Each harness's ticket (H1 to H4) tests it and writes the result in this table; a harness is `held` until its test passes.
+
+- Held messages are not lost and are not late for the result. When a run ends with a message `held`, or one that arrived after its last turn began, the supervisor resumes the session once with the waiting messages before it reports the job's end. So a job's result is always given by a session that has read every message sent before the result was taken. `yardd` waits for that turn.
+- A message for a job that has ended is not sent. A decision is in the next brief's Amendments as today, and a note waits as above.
+
+### What is recorded
+
+Each delivery appends `message.delivered` {`job`, `post` or `decision`, `how`: `mid_run` or `at_end`} to the ticket's or the activation's record when the supervisor confirms it. The record then shows what a job had read when it wrote its result.
+
+- For an activation, a delivery moves the session's `shown_seq` past that post, so the next boundary prompt does not repeat it. A delivered decision sets `seen_at` as a boundary prompt does, so the decision guard (roles.md section 5) counts it as shown.
+- roles.md's "One activation per subject" stays: a post in a subject with a running activation starts no second one. It no longer waits for the run's end to be read. When the activation has ended, the post starts a resume as today.
+- roles.md rejected "pushing every sibling write into every live session as it happens". That stays rejected. This design sends a session the posts of its own subject and nothing else.
+
+### The path
+
+`yardd` decides what to send, when the decision or post is recorded. It sends the worker of the job's host a new message `send` {`job`, `text`}; the worker passes it to the runner, and the runner writes it to the supervisor's `ctl` socket. The supervisor answers `sent`, `held` or `ended`, and that answer goes back the same way. A worker that is not connected gets it when it reconnects, if the job is still running.
+
+A limit, stated plainly: on a host where lanes share one Unix user, a job can write to another job's `ctl` socket, as it can already write that job's worktree (identities.md, the threats list). The frame's sender line is then forgeable from inside that host. The record is not: `message.delivered` is written only for what `yardd` sent. Separating lanes from each other on one host is not this design's.
+
+## 3. The session log
+
+"Archive" already names the store of closed issues and their comments (move.md). This is the session log.
+
+### What is kept
+
+One row per run of a session, and its events in order.
+
+| Event | Holds | Left out |
+|---|---|---|
+| `told` | What the session was given, whole: the brief or prompt, each message delivered mid-run | |
+| `said` | The model's text, whole | The model's private reasoning |
+| `tool` | The tool's name; its input, cut at `tool_input_max_bytes` (default 2,000); the first `tool_result_max_lines` lines of its result (default 20, cut at 2,000 bytes); whether it failed; how many bytes were left out | The rest of the result. A file read is its path and first lines, never the file |
+| `compacted` | Context size before and after, when the harness gives them | The summary's text |
+| `usage` | Token counts of a turn: input, output, cache read, cache write | |
+| `end` | The outcome and the harness's own error or limit message | |
+
+By the one measurement in Evidence this is under a tenth of what the harness logs.
+
+### Secrets are removed before anything is written
+
+The supervisor removes secrets from each event before it appends it to `events.jsonl`, so no file on the lane host and no row in the store holds the original.
+
+| Removed | How |
+|---|---|
+| Every value yard put in the job's environment as a secret: `YARD_TOKEN`, a git or GitHub token, anything the worker marks secret | Exact match, wherever it appears |
+| Known shapes: GitHub tokens, provider API keys, a `Bearer` header's value, a PEM private key block, an AWS access key | Built-in patterns |
+| What a repo adds | `[session_log] remove`, a list of regular expressions |
+| The home directory of the job's user | Replaced by `~` |
+
+A removal leaves `[removed:<kind>]`, and the run's row counts them. Patterns do not find a secret of a shape nobody listed. So the log is held as sensitive: it lives in the store's directory (0700, identities.md section 3), its readers are set below, and it is never written to a pull request, an issue or a brief by `yardd`.
+
+The harness's own log files stay where the harness writes them, as roles.md says. Yard does not copy them.
+
+### How it reaches the store
+
+The worker reads new lines of a job's `events.jsonl` and sends them to `yardd` in batches (`log.append` {`job`, `from`, `events`}), while the job runs and once more at its end. `yardd` stores a batch only when `from` is the next number it expects, and the worker sends again from the number `yardd` names, so a restart on either side loses and repeats nothing. The file is removed with the job directory.
+
+Store: `session_runs` (`id`, `session_id`, `job`, `ticket`, `role`, `kind`, `side`: `author` or `review`, `outside`, `harness`, `model`, `started_at`, `ended_at`, `removed`: the count) and `session_events` (`run`, `n`, `at`, `kind`, `text`, `meta`), with SQLite's full-text index over `text`. contracts.md owns both.
+
+### Who reads it
+
+| Reader | May read |
+|---|---|
+| The owner | Everything, in the console and by command |
+| A role | Everything, with one exception: a run in the owner's standing topic with another role (roles.md section 10) is read by the owner and that role only |
+| A job on a ticket's author side (build, fix, diagnose, questions, check repair, merge repair) | Runs of its own ticket's author side, unless the ticket is `outside` |
+| A review or verify job, and a helper job | Nothing |
+
+- `yardd` applies this by the caller's token. A review job that could read the builder's session would review the builder's argument, not the change.
+- A run of an `outside` ticket is stored and is read by the owner and roles. No job reads it: it can hold the outside text a job was shown, and that text must not travel to another session as something a job found by itself.
+- Rejected: a role reading only the runs of its own area. A ratifier reads how a decision was reached, and a role answering a park reads the job that parked, whichever role's area filed the ticket.
+
+Commands, for a role or the owner, and for a job within the rule above:
+
+- `yard session list [--ticket <id>] [--role <r>] [--since <n>h|d]`: one line per run.
+- `yard session show <run> [--from <n>] [--kind told|said|tool]`: its events.
+- `yard session search <words> [--ticket <id>] [--role <r>] [--since <n>h|d]`: full-text search, newest first, 50 rows unless `--limit`, each with the run, the event's number and a snippet.
+
+roles.md's `yard session show <id>`, which "prints the path of each log of the session", is replaced by these. `yard query` gains the two tables for a role's or the owner's token, through a view that applies the exception above.
+
+API, for the console: `GET /api/tickets/{id}/sessions`, `GET /api/sessions/{run}/events?after=<n>`, `GET /api/sessions/search?q=`. The console's pages for them are a console ticket (H11) and a section of console-api.md written with it.
+
+### How long
+
+`[session_log] keep_days` (default 90). After that a run's events are deleted and its row stays, with its counts. A run of a ticket that is still open is kept until 30 days after the ticket closes, whatever its age.
+
+### Why now
+
+roles.md section 10 rejected "an archive that copies session logs into a database of its own, with secrets removed on the way in", for now. Its reasons were that the role that wrote a log has already seen it, and that a copy widens who can read a transcript. What changed:
+
+- The reader who needs a log is mostly not its writer: a role reading a lane's job, a fresh session taking over a ticket, the owner.
+- Lanes run on other hosts and as other users. Their logs are files a role cannot reach.
+- Nothing is copied. The events are a by-product of the parser yard now runs, cut to a tenth before they are stored.
+- Who can read is narrower than a file on a shared host, and is checked by identity.
+
+## Cost
+
+- A resume costs what it does today; the layer adds no model call.
+- A message sent mid-run is read as part of a turn that was going to happen. A `held` message costs one more turn of a session whose cache is live.
+- The session log is written by the supervisor and adds no model call. By the one measurement, a busy role's day is about 4 MB before the full-text index.
+- Build time: the `harness` crate and its recorded streams add to this repo's check. H1 measures it and reports the number; the recorded streams are kept small enough that the check stays within a few minutes.
+
+## Contract changes
+
+| Where | Was | Becomes |
+|---|---|---|
+| spec 4.4 | "Each step is a fresh model job started through the `delegate` binary (`run`, `watch`, `status`, `cancel`, `resume`, and the job record JSON)" | Each step is a model job started by yard's own harness layer (this document); a harness still on `delegate` is so by config |
+| roles.md section 3, "An activation delegates" | Helper jobs "started with `delegate run`"; "Two things in `delegate` come first" (`DELEGATE_TAG`, `DELEGATE_NO_FIBER`) | Helper jobs are `yard job run` (section 1). The two changes in `delegate` are withdrawn |
+| roles.md section 7 | "Which harness runs it is set by `model`, through `delegate`" | Set by `[harness.<name>]` |
+| roles.md section 10, Boundaries | "State reaches a live session only at a boundary. Nothing is pushed while an activation runs." | The posts of an activation's subject reach it while it runs (section 2). Everything else still arrives at a boundary |
+| roles.md section 10, Looking things up | Session logs are "the harness's own log files"; `yard session show` prints their paths; the archive is rejected for now | The session log of section 3, and its commands |
+| roles.md section 10, What the harness must do | "Resume a session by id: `delegate resume`"; a compaction is found by reading the transcript | Resume is the layer's; a compaction is reported by the parser |
+| worker.md section 2 | | Adds `send` and `log.append` |
+| worker.md section 9 | A version is a commit "with the `delegate` program of that moment"; "`delegate`'s job records are such a state" | When no harness is on `delegate` (H10), a version is the commit alone. Harness programs are installed per host and are not pinned; the job row records the version that ran |
+| contracts.md Store | | `session_runs`, `session_events`; jobs gain `session_id`, `harness`, `harness_version`, `parent`; kind `helper` |
+| contracts.md Events | | `message.delivered` |
+| contracts.md Config | `[jobs] delegate` | `[harness.<name>]` (`program`, `models`, `via`, `carries_env`); `[jobs] idle_secs`, `tool_idle_secs`; `[session_log]` (`keep_days`, `remove`, `tool_input_max_bytes`, `tool_result_max_lines`) |
+| contracts.md CLI | | `yard job run`, `yard job wait`, `yard session list`, `show`, `search`; `yard post --to lane` |
+
+## Decided
+
+1. How yard reaches a harness. Chosen: its own layer, copied from `delegate`. Rejected: `delegate` as a crate; a change in `delegate` to drive running jobs.
+2. What is carried. Chosen: what faces a harness. Rejected: `delegate`'s job records, gate, model table and command line, which yard has its own of.
+3. The move. Chosen: one harness at a time, by a config value, with `delegate` as the path until then. Rejected: one switch for all, which makes the first harness wait for the last.
+4. What a running job is sent. Chosen: decisions on its ticket, and notes a role or the owner addresses to the lane. Rejected: everything posted on the ticket; only an explicit send.
+5. How a message is given. Chosen: the harness's own input for a user message, and a turn at the run's end where a harness has none. Rejected: a hook that adds text to a tool's result.
+6. Session logs. Chosen: events from the parser, cut and with secrets removed on the host that ran the job, stored with a full-text index. Rejected: copying the harness's log files; leaving logs as files on each host.
+7. Who reads a session log. Chosen: the owner and roles everything, but for the owner's standing topic with another role; an author-side job its own ticket's author side; a review job nothing.
+8. Helper jobs. Chosen: yard jobs, visible, counted on their own rows. Rejected: private to the activation.
+
+## Tickets
+
+Each ticket is done when its boxes are. H1 comes first; the edges are in each heading.
+
+### H1. The harness crate, with the first harness, and the supervisor holds the run
+
+- [ ] A `harness` crate in the workspace with the operations of section 1 and one harness: the one most of this repo's build and fix lists name. It depends on nothing in the `yard` crate.
+- [ ] `[harness.<name>]` with `program`, `models`, `via`, `carries_env`; a model no harness serves fails config load; the shipped example maps every model of the example's lists.
+- [ ] With `via = "builtin"`, `yard supervise` starts and resumes the harness itself, writes `session` and `events.jsonl` (unredacted events are never written; H7 adds the removal, and until it lands `events.jsonl` holds `usage` and `end` events only), listens on `ctl` for `stop`, and applies `idle_secs`, `tool_idle_secs` and `job_timeout_secs`. With `via = "delegate"` nothing changes.
+- [ ] The jobs table gains `session_id`, `harness`, `harness_version`; usage is the sum of the run's own turns; a resumed run's usage does not include the session's earlier runs. Test with a recorded stream of a resumed session.
+- [ ] Contract tests from recorded streams: a clean end, a harness error, a limit message, a compaction, a stream cut short. Each recorded stream passes the leak scan.
+- [ ] `yard doctor` prints each configured harness's program and version.
+- [ ] The report gives the check's time before and after.
+
+### H2. A second harness (after H1)
+
+- [ ] The harness the review lists name, by the same boxes as H1's third to fifth, and its row in section 2's table filled from a test.
+
+### H3. A harness whose jobs run in a daemon (after H1)
+
+- [ ] The client of that daemon is copied; `carries_env = false` is set for it in the example; start, resume, stop and result pass the same contract tests against a fake daemon.
+
+### H4. The remaining harnesses (after H1)
+
+- [ ] One ticket per harness still in a configured list, filed when a list names it. Each fills its row of section 2's table.
+
+### H5. A message to a running job (after H1)
+
+- [ ] The supervisor's `ctl` takes `send`; the print-mode channel keeps standard input open and closes it at the turn's end with nothing waiting; the answer is `sent`, `held` or `ended`.
+- [ ] A run that ends with a message held, or with one that arrived after its last turn began, is resumed once with the waiting messages before the job's end is reported.
+- [ ] Worker and runner pass `send` and its answer (worker.md section 2).
+- [ ] Tests with a fake harness: a message during a tool call is in the stream after that call's result; two messages keep their order; a message to an ended job answers `ended`; a `held` message is read in one more turn and the result comes after it.
+- [ ] One live test on the first harness, on the model the build list names first, repeating the run in Evidence. Its result replaces the UNVERIFIED mark or fails the ticket.
+
+### H6. What is sent (after H5)
+
+- [ ] `yardd` sends each decision on a ticket, when it comes into force, to every running job of the ticket; a major decision only when ratified.
+- [ ] `yard post --kind note --ticket <id> --to lane` by a role or the owner; refused for a lane's token; sent to the running author-side job, or kept and put under `## Notes` in the next author-side brief, once.
+- [ ] A running activation is sent the new posts of its subject in the boundary prompt's form; `shown_seq` and `seen_at` move as section 2 says; no second activation starts.
+- [ ] `message.delivered` is appended on the supervisor's answer. Each brief carries the frame's line.
+- [ ] Tests: a decision that replaces another reaches a running fix job and is in `message.delivered`; a finding, a park and a lane's post are not sent; a note with no job running is in the next brief and not the one after; a review job gets a decision and not a note; a post in a subject with a running activation is delivered and the next boundary prompt does not repeat it.
+
+### H7. The session log is written (after H1)
+
+- [ ] The supervisor writes the events of section 3 with the cuts and the removals; a removal is counted; nothing is written before removal.
+- [ ] `log.append` from the worker with the numbering rule; `session_runs` and `session_events` with the full-text index; `keep_days` and the open-ticket rule, run on the dispatcher's tick.
+- [ ] Tests: each removal kind, with a token placed in a tool's input, a tool's result and the model's text; a restart of the worker and of `yardd` mid-run loses and repeats no event; a run past `keep_days` on a closed ticket loses its events and keeps its row; one on an open ticket keeps both.
+
+### H8. The session log is read (after H7)
+
+- [ ] `yard session list`, `show` and `search`, and the three API routes, with the readers of section 3 applied by token.
+- [ ] `yard query` lists the two tables for a role or the owner through the view.
+- [ ] Tests: a role reads a lane's run; a role is refused another role's run in the owner's standing topic; a build job reads its ticket's earlier build run and is refused another ticket's; a review job and a helper job are refused; no job reads a run of an `outside` ticket.
+
+### H9. Helper jobs (after H1)
+
+- [ ] `yard job run` and `yard job wait` from an activation; kind `helper`, `parent` set; the environment of section 1; refused for a harness with `carries_env = false`, for a lane's token and outside an activation.
+- [ ] `delegated_jobs` and `delegated_tokens` are sums over helper rows; ending the activation cancels them.
+- [ ] `briefs/activation.md` names the two commands. roles.md's R11 is built to this ticket and not to `DELEGATE_TAG`.
+
+### H10. The last of `delegate` in yard (after every harness in a configured list is `builtin`)
+
+- [ ] `via` and the `delegate` path are removed; `[jobs] delegate`, `worker.toml`'s `delegate` and the `doctor` check go; a tools version is named by its commit alone.
+- [ ] The docs named in "Contract changes" are brought into line.
+
+### H11. Sessions on the console (after H8)
+
+- [ ] A section of console-api.md for a ticket's sessions and a search, and the pages for them.

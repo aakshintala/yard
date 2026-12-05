@@ -460,7 +460,7 @@ An `unsettled`, `timeout` or `failed` activation is started once more, fresh, wi
 
 ### An activation delegates
 
-An activation starts with no file read, and a ruling can need the PR's diff, two copies of a document and a test run at the base. It hands that work to jobs of its own: readers and workers started with `delegate run`, or subagents of its own harness.
+An activation starts with no file read, and a ruling can need the PR's diff, two copies of a document and a test run at the base. It hands that work to jobs of its own: readers and workers started with `yard job run` (harness.md section 1), or subagents of its own harness.
 
 - A job an activation starts does not delegate further. Its brief says so, as a sub-orchestrator's lane brief does today. How deep delegation may go is the roles' to decide as a team: it is a line of `briefs/activation.md`, changed by a pull request, and `yardd` enforces no depth. Whatever the depth, every job in the tree carries the activation's id, counts against the role's day and is stopped when the activation ends.
 - It reads and computes, and the activation makes every write to the store itself. The job runs with the activation's `YARD_ACTIVATION` and with `YARD_DELEGATED=1`, and without `YARD_TOKEN`. With `YARD_DELEGATED` set, the `yard` CLI refuses every write before it looks for a token, so it does not fall back to the role user's token file (identities.md section 2); reads still work.
@@ -470,7 +470,7 @@ An activation starts with no file read, and a ruling can need the PR's diff, two
 - When the activation ends, `yardd` stops any of its jobs still running. Their time is inside `activation_max_minutes`.
 - Their tokens count against the role's `max_tokens_per_day`. `activations` gains `delegated_jobs` (a count) and `delegated_tokens`, filled at the end from the `delegate` job records that carry the activation's id. A harness subagent's tokens are already in the activation's own usage.
 
-Two things in `delegate` come first, in its own repo:
+Superseded by harness.md section 1: a helper job is a yard job with the activation as its parent, so neither change below is made. As first written, two things in `delegate` came first, in its own repo:
 
 - A job record keeps no environment and no parent today. `delegate` gains a tag: `DELEGATE_TAG` in the caller's environment is stored on the job record, copied to a resumed job, and `delegate list --tag <tag>` prints the ids that carry it. The activation's job runs with `DELEGATE_TAG=activation:<id>`; `yardd` lists by that tag to sum tokens and to cancel, one id at a time.
 - The environment reaches a job on every route but `fiber/*`, whose jobs run in a hub that does not get it. There `YARD_DELEGATED` would not arrive and the write refusal would not hold. `delegate` knows nothing of yard, so the switch is its own: with `DELEGATE_NO_FIBER=1` in the environment, `delegate run` and `delegate resume` refuse a `fiber/*` route with exit 2, naming the reason. `yardd` sets it beside `DELEGATE_TAG` on every activation, until Fiber carries an environment per turn.
@@ -691,7 +691,7 @@ A long session's usage, for the comparison of section 9, is kept in table `sessi
 - It runs under the role's identity. At start, `yardd` issues a token with identity `<role>` and `activation_id` set; it is valid only while that activation is `running`, as a lane token is valid only while its claim lives. The job gets it as `YARD_TOKEN`, with `YARD_ACTIVATION=<id>`. `tokens` gains the column `activation_id`.
 - It runs as the role's Unix user, in a runner unit for roles (`deploy/systemd/yard-role-runner.service`), beside the lane and review runners of the identities design. Until that unit exists, it runs where jobs run today.
 - Jobs outlive a `yardd` restart (worker.md section 5), so an activation that rebuilds and restarts `yardd` is found again by key and its end is recorded.
-- Which harness runs it is set by `model`, through `delegate`. Harness internals are out of scope.
+- Which harness runs it is set by `model`, through `[harness.<name>]` (harness.md section 1).
 - An activation holds no build slot. It counts against `max_parallel` and `max_tokens_per_day` only. A job it delegates (section 3) holds no lane slot; one that builds or runs tests takes a build slot on the control host like any other job.
 
 ## 8. What stays a long session
@@ -806,7 +806,7 @@ When the fixed part changed since the session last saw it (`sessions.fixed_hash`
 
 ### Boundaries
 
-State reaches a live session only at a boundary. Nothing is pushed while an activation runs.
+State reaches a live session at a boundary, with one exception: the posts of an activation's own subject are sent to it while it runs (harness.md section 2).
 
 | Boundary | What the session gets |
 |---|---|
@@ -902,7 +902,7 @@ Whatever is not in a session's context can be looked up, and the brief says wher
 
 Reason: text stored word for word and searched by the session at the time of the question keeps what a summary written beforehand loses. The store already is such a log. What a role lacked was a free way to query it.
 
-Rejected, for now: an archive that copies session logs into a database of its own, with secrets removed on the way in. The role that wrote a log has already seen what is in it, so removal protects nothing from that role, and a copy widens who can read a transcript. The tokens a role's session sees expire with the activation or within the hour. It comes back if the trial shows roles searching logs often and slowly.
+Superseded by harness.md section 3, which keeps a session log in the store and gives its commands; `yard session show` there replaces the row above. As first written: Rejected, for now: an archive that copies session logs into a database of its own, with secrets removed on the way in. The role that wrote a log has already seen what is in it, so removal protects nothing from that role, and a copy widens who can read a transcript. The tokens a role's session sees expire with the activation or within the hour. It comes back if the trial shows roles searching logs often and slowly.
 
 ### What the harness must do
 
@@ -911,7 +911,7 @@ Rejected, for now: an archive that copies session logs into a database of its ow
 | Compact at the role's window | `yardd` sets `CLAUDE_CODE_AUTO_COMPACT_WINDOW` to `compact_window_tokens` on the job |
 | Take an instruction for the summary | A `PreCompact` hook runs `yard activation compact-note` |
 | Add text after a compaction | A `SessionStart` hook with matcher `compact` runs `yard activation restore` |
-| Resume a session by id | `delegate resume` |
+| Resume a session by id | The harness layer's resume (harness.md section 1) |
 
 `yardd` writes the hook settings into the directory an activation runs in, a directory it owns for the role. It changes no setting of the role's account.
 
