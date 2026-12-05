@@ -31,11 +31,34 @@ pub enum BaseCi {
     Pending,
 }
 
+/// The checks that decide whether main is red (`docs/design/repos.md`,
+/// section 4): the repo's `main_checks`, or its `required_checks` when that
+/// is empty. Empty: every check counts.
+pub fn main_counted<'a>(main_checks: &'a [String], required_checks: &'a [String]) -> &'a [String] {
+    match main_checks.is_empty() {
+        true => required_checks,
+        false => main_checks,
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CheckState {
     Pending,
     Passed,
     Failed,
+}
+
+impl CheckState {
+    /// The conclusion a check in this state ends with when nothing more is
+    /// known: `success` for a pass, `failure` for a failure, none while
+    /// pending. For fakes and statuses built from a state alone.
+    pub fn conclusion(self) -> Option<String> {
+        match self {
+            CheckState::Pending => None,
+            CheckState::Passed => Some("success".to_string()),
+            CheckState::Failed => Some("failure".to_string()),
+        }
+    }
 }
 
 /// A GitHub Actions workflow run and one attempt of it. A rerun of a run's
@@ -62,6 +85,11 @@ pub struct Check {
     /// known (`ubuntu-latest`, `self-hosted/macOS`), joined by `/`: the
     /// platform an alert names beside the run. Filled with `run`.
     pub platform: Option<String>,
+    /// How a completed check ended, as GitHub gives it: a check run's
+    /// `conclusion` (`success`, `neutral`, `skipped`, `failure`...). `None`
+    /// while it is pending, and for a commit status, which never proves a
+    /// fix. Only a check run's `success` proves a fix (`docs/design/review-rounds.md`, section 2c).
+    pub conclusion: Option<String>,
 }
 
 impl Check {
@@ -115,6 +143,7 @@ impl PrSnapshot {
                     run: None,
                     queued: true,
                     platform: None,
+                    conclusion: CheckState::Pending.conclusion(),
                 });
             }
         }
@@ -221,6 +250,44 @@ pub enum IssueClose {
     NotPlanned,
 }
 
+/// An issue as the import reads it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Issue {
+    pub number: IssueNumber,
+    pub title: String,
+    pub body: String,
+    pub labels: Vec<String>,
+    pub milestone: Option<String>,
+    /// The author's login.
+    pub author: String,
+}
+
+/// A comment on an issue.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IssueComment {
+    /// The author's login.
+    pub author: String,
+    pub body: String,
+    pub url: String,
+}
+
+/// Whether an issue is open. A deleted issue (410) reads as closed: there is
+/// nothing to wait on. A number GitHub answers 404 for is an error, since the
+/// App may only be unable to read it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum IssueState {
+    Open,
+    Closed,
+}
+
+fn reads_no_issues() -> PortError {
+    PortError::Failed {
+        port: "github",
+        message: "this GitHub adapter reads no issues".to_string(),
+    }
+}
+
 pub trait GitHub {
     /// Open a PR for the branch. Idempotent by repo and branch: when the
     /// branch already has an open PR, an adapter returns that PR and opens
@@ -306,11 +373,42 @@ pub trait GitHub {
     /// running or there are none.
     fn base_ci(&self, repo: &str) -> Result<BaseCi, PortError>;
 
+    /// The repo's open issues, pull requests left out, by number, every page.
+    fn open_issues(&self, _repo: &str) -> Result<Vec<Issue>, PortError> {
+        Err(reads_no_issues())
+    }
+
+    /// The repo's closed issues, pull requests left out, by number, every
+    /// page: what the archive keeps.
+    fn closed_issues(&self, _repo: &str) -> Result<Vec<Issue>, PortError> {
+        Err(reads_no_issues())
+    }
+
+    /// The comments on an issue, oldest first, every page.
+    fn issue_comments(
+        &self,
+        _repo: &str,
+        _issue: IssueNumber,
+    ) -> Result<Vec<IssueComment>, PortError> {
+        Err(reads_no_issues())
+    }
+
+    /// Whether the issue is open or closed.
+    fn issue_state(&self, _repo: &str, _issue: IssueNumber) -> Result<IssueState, PortError> {
+        Err(reads_no_issues())
+    }
+
     /// The failed checks on the head of the base branch, each with its run,
     /// for the alert a red main sends. An adapter that cannot say lists
     /// none.
     fn base_failed(&self, _repo: &str) -> Result<Vec<Check>, PortError> {
         Ok(Vec::new())
+    }
+
+    /// The commit at the head of the base branch, for a brief to name main's
+    /// red commit. An adapter that cannot say gives `None`.
+    fn base_head(&self, _repo: &str) -> Result<Option<CommitSha>, PortError> {
+        Ok(None)
     }
 
     /// The checks on `reference` still to finish, each Actions check with
@@ -437,8 +535,32 @@ impl GitHub for ForTicket<'_> {
         self.scoped(|github| github.base_ci(repo))
     }
 
+    fn open_issues(&self, repo: &str) -> Result<Vec<Issue>, PortError> {
+        self.scoped(|github| github.open_issues(repo))
+    }
+
+    fn closed_issues(&self, repo: &str) -> Result<Vec<Issue>, PortError> {
+        self.scoped(|github| github.closed_issues(repo))
+    }
+
+    fn issue_comments(
+        &self,
+        repo: &str,
+        issue: IssueNumber,
+    ) -> Result<Vec<IssueComment>, PortError> {
+        self.scoped(|github| github.issue_comments(repo, issue))
+    }
+
+    fn issue_state(&self, repo: &str, issue: IssueNumber) -> Result<IssueState, PortError> {
+        self.scoped(|github| github.issue_state(repo, issue))
+    }
+
     fn base_failed(&self, repo: &str) -> Result<Vec<Check>, PortError> {
         self.scoped(|github| github.base_failed(repo))
+    }
+
+    fn base_head(&self, repo: &str) -> Result<Option<CommitSha>, PortError> {
+        self.scoped(|github| github.base_head(repo))
     }
 
     fn pending_runs(&self, repo: &str, reference: &str) -> Result<Vec<Check>, PortError> {
@@ -488,6 +610,7 @@ mod tests {
             run: None,
             queued: false,
             platform: None,
+            conclusion: state.conclusion(),
         }
     }
 

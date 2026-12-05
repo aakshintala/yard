@@ -41,7 +41,7 @@ use crate::ports::github::live::TokenCache;
 use crate::ports::github::redact::{Redacting, Redactor};
 use crate::ports::github::{BaseCi, Check, GitHub};
 use crate::ports::job_runner::live::LiveJobRunner;
-use crate::ports::job_runner::remote::{RemoteJobRunner, Workers};
+use crate::ports::job_runner::remote::{LaneToken, RemoteJobRunner, Workers};
 use crate::ports::job_runner::{JobHandle, JobRunner, Usage};
 use crate::store::{EventRow, Store, StoreError, UnfinishedJob};
 use crate::types::TicketId;
@@ -49,6 +49,7 @@ use crate::worker::protocol::{JobDirState, JobEntry};
 
 use gate::{BuildSlots, Gated, Starts};
 use hold::HoldMerges;
+use tokens::LaneTokens;
 
 /// The name passes on `host` hold their claims under. `yard run` uses the
 /// same one, so a pass run by hand and one `yardd` runs share the claim and
@@ -273,6 +274,16 @@ pub trait Lanes: Send + Sync {
         }))
     }
 
+    /// The job runner activations start on: `[service] host`'s
+    /// (`docs/design/roles.md`, section 3). Lanes that start no job have
+    /// none.
+    fn activation_jobs(&self) -> Result<Box<dyn JobRunner>, PortError> {
+        Err(PortError::Failed {
+            port: "job_runner",
+            message: "this yardd runs no jobs, so starts no activation".to_string(),
+        })
+    }
+
     /// The ticket's worktree's head and uncommitted paths on its host, read
     /// before `yard job stop` stops its jobs. `None` when it has none, or
     /// for lanes with no worktrees.
@@ -284,12 +295,49 @@ pub trait Lanes: Send + Sync {
         Ok(None)
     }
 
+    /// The paths a push of `source` from the ticket's worktree sends: those
+    /// every commit of `source` that main lacks changes. Uncommitted files
+    /// are not in it: a push sends commits. An error where they cannot be
+    /// read.
+    fn pushed_paths(&self, ticket: TicketId, source: &str) -> Result<Vec<String>, ConductorError> {
+        let _ = source;
+        Err(ConductorError::Port(PortError::Failed {
+            port: "git",
+            message: format!("this yardd has no git, so cannot read {ticket}'s commits"),
+        }))
+    }
+
     /// Delete the ref a close saved the ticket's work to, through the git of
     /// the ticket's host.
     fn delete_closed(&self, ticket: TicketId) -> Result<(), ConductorError> {
         Err(ConductorError::Port(PortError::Failed {
             port: "git",
             message: format!("this yardd has no git, so cannot delete {ticket}'s saved work"),
+        }))
+    }
+
+    /// Whether `path` is a file on `repo`'s base branch, read in this box's
+    /// own clone after a fetch (`yard unpark --not-a-gap`).
+    fn exists_on_base(&self, repo: &str, path: &str) -> Result<bool, ConductorError> {
+        let _ = (repo, path);
+        Err(ConductorError::Port(PortError::Failed {
+            port: "git",
+            message: "this yardd has no git, so cannot read the base branch".to_string(),
+        }))
+    }
+
+    /// The head of `branch` of `repo` on GitHub, read with yardd's own
+    /// token: `None` when the branch is not there. What releases a
+    /// `workflow_edit` park.
+    fn branch_head(
+        &self,
+        repo: &str,
+        branch: &str,
+    ) -> Result<Option<crate::types::CommitSha>, ConductorError> {
+        let _ = (repo, branch);
+        Err(ConductorError::Port(PortError::Failed {
+            port: "github",
+            message: "this yardd reads no remote branch".to_string(),
         }))
     }
 
@@ -349,6 +397,11 @@ pub fn run_pass(
         retry: Duration::from_secs(config.service.wait_secs),
     };
     let repo = ports.store.ticket(ticket)?.repo;
+    let main_checks = config
+        .repos
+        .get(&repo)
+        .map(|repo| repo.main_checks.clone())
+        .unwrap_or_default();
     let (deep_paths, ci_start, required_checks, environment_hints, docs, merge) =
         match config.repos.get(&repo) {
             Some(repo) => (
@@ -368,14 +421,6 @@ pub fn run_pass(
                 crate::config::MergeMeasure::default(),
             ),
         };
-    // A start on a red main under the fix's mark is recorded, and told to
-    // the owner, before anything else the pass does; here rather than at
-    // admission, so a pass that never got a thread tells no one it started.
-    // A write that fails is an error of the pass, which runs again after
-    // the wait, so the record is not lost.
-    if !held_by_claims(ports.store, &held_by, ticket)? && shared.lock().red.contains(&repo) {
-        ports.store.record_hold_passed(ticket, "start")?;
-    }
     let conductor = Conductor {
         store: ports.store,
         github: &github,
@@ -389,6 +434,7 @@ pub fn run_pass(
             deep_paths,
             ci_start,
             required_checks,
+            main_checks,
             waits: config.waits,
             environment_hints,
             docs,
@@ -396,12 +442,6 @@ pub fn run_pass(
         },
     };
     conductor.run(ticket)
-}
-
-/// Whether `holder` already holds a claim on `ticket`: the pass resumes
-/// rather than starts.
-fn held_by_claims(store: &Store, holder: &str, ticket: TicketId) -> Result<bool, StoreError> {
-    Ok(store.held_by(holder)?.contains(&ticket))
 }
 
 /// Hold a build slot for each build or check on `host` that the store shows
@@ -560,6 +600,8 @@ pub struct LiveLanes {
     pub workers: Arc<Workers>,
     /// The GitHub tokens, kept across passes and main reads.
     pub tokens: TokenCache,
+    /// The lane tokens issued to remote workers' jobs and git calls.
+    pub lane_tokens: LaneTokens,
 }
 
 impl Lanes for LiveLanes {
@@ -582,10 +624,12 @@ impl Lanes for LiveLanes {
                     workers: self.workers.clone(),
                     host: host.clone(),
                     main: live.git.main.clone(),
+                    lane_token: self.lane_token(),
                 };
                 remote_jobs = RemoteJobRunner {
                     workers: self.workers.clone(),
                     host: host.clone(),
+                    lane_token: self.lane_token(),
                     policy: live.jobs,
                 };
                 (&remote_jobs, &remote_git)
@@ -647,6 +691,41 @@ impl Lanes for LiveLanes {
         crate::conductor::adopt(&store, &*git, &live.github, ticket, by, note)
     }
 
+    fn exists_on_base(&self, repo: &str, path: &str) -> Result<bool, ConductorError> {
+        let live = live_ports(&self.config, &self.yard, Some(repo), &self.tokens)?;
+        Ok(live.git.exists_on_base(repo, path)?)
+    }
+
+    fn branch_head(
+        &self,
+        repo: &str,
+        branch: &str,
+    ) -> Result<Option<crate::types::CommitSha>, ConductorError> {
+        let base = self
+            .config
+            .repos
+            .get(repo)
+            .map(|served| served.base_branch.clone())
+            .ok_or_else(|| {
+                ConductorError::Port(PortError::Failed {
+                    port: "github",
+                    message: format!("{repo} is not a repo yard serves"),
+                })
+            })?;
+        let github = crate::cli::live_github(&self.config, &base, &self.tokens)?;
+        Ok(github.branch_head(repo, branch)?)
+    }
+
+    fn activation_jobs(&self) -> Result<Box<dyn JobRunner>, PortError> {
+        let live = live_ports(&self.config, &self.yard, None, &self.tokens).map_err(|error| {
+            PortError::Failed {
+                port: "job_runner",
+                message: error.to_string(),
+            }
+        })?;
+        self.jobs(&self.config.service.host, live.jobs)
+    }
+
     fn worktree_state(
         &self,
         ticket: TicketId,
@@ -656,6 +735,21 @@ impl Lanes for LiveLanes {
         let live = live_ports(&self.config, &self.yard, Some(&repo), &self.tokens)?;
         let host = ticket_host(&store, &self.config, ticket)?;
         Ok(self.git(&host, live.git)?.state(&repo, ticket)?)
+    }
+
+    fn pushed_paths(&self, ticket: TicketId, source: &str) -> Result<Vec<String>, ConductorError> {
+        let store = Store::open_configured(&self.config, Arc::new(SystemClock))?;
+        let repo = store.ticket(ticket)?.repo;
+        let live = live_ports(&self.config, &self.yard, Some(&repo), &self.tokens)?;
+        let host = ticket_host(&store, &self.config, ticket)?;
+        let git = self.git(&host, live.git)?;
+        if git.state(&repo, ticket)?.is_none() {
+            return Err(ConductorError::Port(PortError::Failed {
+                port: "git",
+                message: format!("{ticket} has no worktree"),
+            }));
+        }
+        Ok(git.pushed_paths(&git.worktree(&repo, ticket)?, source)?)
     }
 
     fn delete_closed(&self, ticket: TicketId) -> Result<(), ConductorError> {
@@ -674,6 +768,16 @@ impl Lanes for LiveLanes {
         let host = &ticket_host(&store, &self.config, ticket)?;
         Ok(self.jobs(host, live.jobs)?.stop(key)?)
     }
+}
+
+/// How a store yardd opens reads a remote branch's head, through `lanes`
+/// (`Lanes::branch_head`), to release a `workflow_edit` park.
+pub fn branch_heads(lanes: Arc<dyn Lanes>) -> crate::store::BranchHeads {
+    Arc::new(move |repo: &str, branch: &str| {
+        lanes
+            .branch_head(repo, branch)
+            .map_err(|error| format!("the remote branch {branch} was not read: {error}"))
+    })
 }
 
 /// The host a ticket's jobs run on: the one its `placed` names, else
@@ -696,7 +800,27 @@ fn known(config: &Config, host: &str) -> Result<(), PortError> {
     }
 }
 
+/// A ticket's lane token, issued under its live claim; `None` while it has
+/// none. A store that cannot be opened, or a token that cannot be issued, is
+/// an error, so the launch it was for does not start without one.
+pub fn lane_token_from(config: &Config, tokens: &LaneTokens) -> LaneToken {
+    let (config, tokens) = (config.clone(), tokens.clone());
+    Arc::new(move |ticket| {
+        let store = Store::open_configured(&config, Arc::new(SystemClock)).map_err(|error| {
+            PortError::Failed {
+                port: "lane token",
+                message: format!("no token for {ticket}: {error}"),
+            }
+        })?;
+        tokens.for_ticket(&store, ticket)
+    })
+}
+
 impl LiveLanes {
+    fn lane_token(&self) -> LaneToken {
+        lane_token_from(&self.config, &self.lane_tokens)
+    }
+
     /// `host`'s git: its worker's when it has a `worker_token`, since its
     /// worktrees are on its machine, otherwise `live`, in this process.
     fn git(&self, host: &str, live: LiveGit) -> Result<Box<dyn Git>, PortError> {
@@ -706,6 +830,7 @@ impl LiveLanes {
                 workers: self.workers.clone(),
                 host: host.to_string(),
                 main: live.main,
+                lane_token: self.lane_token(),
             }),
             false => Box::new(live),
         })
@@ -720,6 +845,7 @@ impl LiveLanes {
             true => Box::new(RemoteJobRunner {
                 workers: self.workers.clone(),
                 host: host.clone(),
+                lane_token: self.lane_token(),
                 policy: live,
             }),
             false => Box::new(live),
@@ -942,6 +1068,7 @@ pub fn main() -> Result<(), ServiceError> {
         yard: yard.clone(),
         workers: workers.clone(),
         tokens: shared.tokens.clone(),
+        lane_tokens: LaneTokens::default(),
     });
     let listener = bind(&config.service.socket)?;
     if let Some(addr) = config.service.worker_listen {
@@ -1137,6 +1264,7 @@ mod tests {
             yard: PathBuf::from("yard"),
             workers: Arc::new(Workers::default()),
             tokens: TokenCache::default(),
+            lane_tokens: LaneTokens::default(),
         };
         // No worker is connected, and no such path exists here: the call
         // goes to the worker (and finds the host down), it does not read
@@ -1166,6 +1294,7 @@ mod tests {
             yard: PathBuf::from("yard"),
             workers: Arc::new(Workers::default()),
             tokens: TokenCache::default(),
+            lane_tokens: LaneTokens::default(),
         };
         let down = |error: &PortError| matches!(error, PortError::HostDown { host } if host == "gone-host");
         // None of them falls back to this process's job runner or git.
@@ -1242,6 +1371,7 @@ mod tests {
             yard: PathBuf::from("yard"),
             workers: Arc::new(Workers::default()),
             tokens: TokenCache::default(),
+            lane_tokens: LaneTokens::default(),
         };
         // far-host's worker is not connected: the adoption's first read goes
         // to it and finds the host down. It does not read the path here.

@@ -19,6 +19,7 @@ use base64::engine::general_purpose::STANDARD;
 use super::live::{LiveJobRunner, check_key};
 use super::{JobHandle, JobKind, JobOutput, JobResult, JobRunner, JobSpec, JobState, Pick};
 use crate::ports::PortError;
+use crate::types::TicketId;
 use crate::worker::key_kind;
 use crate::worker::protocol::{Ended, FILES, Fetched, JobFile, Message};
 
@@ -357,10 +358,22 @@ impl Workers {
     }
 }
 
+/// A ticket's lane token: `None` when it has no live claim to issue one
+/// under, and an error when the store cannot be read or the token cannot be
+/// issued, which stops the launch or git call it was for.
+pub type LaneToken = Arc<dyn Fn(TicketId) -> Result<Option<String>, PortError> + Send + Sync>;
+
+/// A [`LaneToken`] that issues none.
+pub fn no_lane_token() -> LaneToken {
+    Arc::new(|_| Ok(None))
+}
+
 /// [`JobRunner`] over a host's worker connection.
 pub struct RemoteJobRunner {
     pub workers: Arc<Workers>,
     pub host: String,
+    /// The token each launch carries, for the job's `YARD_TOKEN`.
+    pub lane_token: LaneToken,
     /// Picks models and fills briefs; never launches.
     pub policy: LiveJobRunner,
 }
@@ -404,7 +417,13 @@ impl JobRunner for RemoteJobRunner {
         }
         let order = self.policy.prepare(spec)?;
         let key = key.to_string();
-        match connection.call(|id| Message::Launch { id, key, order })? {
+        let token = (self.lane_token)(spec.ticket)?;
+        match connection.call(|id| Message::Launch {
+            id,
+            key,
+            order,
+            token,
+        })? {
             Message::Started { handle, .. } => Ok(JobHandle(handle)),
             other => Err(failed(format!("unexpected reply to launch: {other:?}"))),
         }
@@ -432,7 +451,13 @@ impl JobRunner for RemoteJobRunner {
         order.prompt = Some(prompt.to_string());
         order.resume = Some(from.0.clone());
         let key = key.to_string();
-        match connection.call(|id| Message::Launch { id, key, order })? {
+        let token = (self.lane_token)(spec.ticket)?;
+        match connection.call(|id| Message::Launch {
+            id,
+            key,
+            order,
+            token,
+        })? {
             Message::Started { handle, .. } => Ok(JobHandle(handle)),
             other => Err(failed(format!("unexpected reply to launch: {other:?}"))),
         }
@@ -489,6 +514,23 @@ impl JobRunner for RemoteJobRunner {
         Ok(connection
             .wait_finished(&job.0, timeout)
             .map(|ended| ended.state))
+    }
+
+    /// What the job has reported so far, asked of its worker: a job that
+    /// ended is read from its `finished`. `None` while no worker is
+    /// connected or the job has reported none.
+    fn reported_tokens(&self, job: &JobHandle) -> Result<Option<u64>, PortError> {
+        let key = job.0.as_str();
+        check_key(key)?;
+        let connection = self.connection()?;
+        if let Some(ended) = connection.lock_finished().get(key) {
+            return Ok(ended.tokens);
+        }
+        let key = key.to_string();
+        match connection.call(|id| Message::Tokens { id, key })? {
+            Message::Reply { ok, .. } => Ok(ok.as_u64()),
+            other => Err(failed(format!("unexpected reply to tokens: {other:?}"))),
+        }
     }
 
     /// Copies the job's files from the worker into this side's job dir,

@@ -191,6 +191,7 @@ fn check(name: &str, state: CheckState) -> Check {
         run: None,
         queued: false,
         platform: None,
+        conclusion: state.conclusion(),
     }
 }
 
@@ -546,8 +547,16 @@ fn fetch_pr_reads_the_head_the_state_and_both_kinds_of_check() {
             checks: vec![
                 check("build", CheckState::Passed),
                 check("test", CheckState::Pending),
-                check("docs", CheckState::Passed),
-                check("lint", CheckState::Failed),
+                // A skipped check run passes, and keeps its conclusion.
+                Check {
+                    conclusion: Some("skipped".to_string()),
+                    ..check("docs", CheckState::Passed)
+                },
+                // A status has no conclusion: it never proves a fix.
+                Check {
+                    conclusion: None,
+                    ..check("lint", CheckState::Failed)
+                },
                 check("deploy", CheckState::Pending),
             ],
             conflicting: false,
@@ -557,7 +566,13 @@ fn fetch_pr_reads_the_head_the_state_and_both_kinds_of_check() {
     );
     let merged = h.github.fetch_pr(REPO, PrNumber(7)).unwrap();
     assert_eq!(merged.state, PrState::Merged);
-    assert_eq!(merged.checks, [check("build", CheckState::Failed)]);
+    assert_eq!(
+        merged.checks,
+        [Check {
+            conclusion: Some("timed_out".to_string()),
+            ..check("build", CheckState::Failed)
+        }]
+    );
     assert_eq!(merged.merge_commit, Some(CommitSha("m1".to_string())));
     let closed = h.github.fetch_pr(REPO, PrNumber(7)).unwrap();
     assert_eq!(closed.state, PrState::Closed);
@@ -1277,6 +1292,7 @@ fn one_ticket_from_open_pr_to_merge_logs_twenty_one_calls() {
             deep_paths: Vec::new(),
             ci_start: Duration::from_secs(15 * 60),
             required_checks: Vec::new(),
+            main_checks: Vec::new(),
             waits: Default::default(),
             environment_hints: Vec::new(),
             docs: Default::default(),
@@ -1589,7 +1605,10 @@ fn a_failed_actions_check_carries_its_run_and_attempt() {
             },
             check("lint", CheckState::Passed),
             check("other", CheckState::Failed),
-            check("legacy", CheckState::Failed),
+            Check {
+                conclusion: None,
+                ..check("legacy", CheckState::Failed)
+            },
         ]
     );
 }
@@ -1974,4 +1993,33 @@ fn text_holding_an_installation_token_the_adapter_holds_is_redacted_before_it_is
 
     let sent: Value = serde_json::from_str(&stub.sent()[3].body).unwrap();
     assert_eq!(sent["body"], "the job saw [redacted].");
+}
+
+#[test]
+fn an_issue_state_reads_410_as_closed_and_404_as_an_error() {
+    let answer = |status, body: &str| {
+        let stub = Stub::start(vec![
+            installation(),
+            token(1),
+            reply("GET /repos/example/widgets/issues/50", status, body),
+        ]);
+        let h = harness(&stub, "issue-state");
+        h.github.issue_state(REPO, IssueNumber(50))
+    };
+    assert_eq!(
+        answer(200, r#"{"state": "open"}"#).unwrap(),
+        IssueState::Open
+    );
+    assert_eq!(
+        answer(200, r#"{"state": "closed"}"#).unwrap(),
+        IssueState::Closed
+    );
+    assert_eq!(
+        answer(410, r#"{"message": "This issue was deleted"}"#).unwrap(),
+        IssueState::Closed
+    );
+    let error = answer(404, r#"{"message": "Not Found"}"#)
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("404") && error.contains("#50"), "{error}");
 }

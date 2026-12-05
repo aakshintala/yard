@@ -8,8 +8,8 @@
 use crate::config::{ASK_MAX_BYTES, PREAMBLE_MAX_BYTES, Role};
 use crate::store::{
     ALWAYS_HEADING, Commitment, CommitmentState, Decision, DecisionKind, EarlierActivation, Lesson,
-    Matched, Post, RepoDecision, Store, StoreError, Subject, SubjectKind, always_part_len,
-    render_always,
+    Matched, OwnerAnswer, Post, RepoDecision, Store, StoreError, Subject, SubjectKind,
+    always_part_len, render_always,
 };
 use crate::types::{TicketId, Timestamp};
 
@@ -65,11 +65,23 @@ pub struct Brief {
     /// The matched lessons rendered, and those the budget cut.
     pub lessons_applied: Vec<i64>,
     pub lessons_left_out: Vec<i64>,
+    /// The `always` lessons rendered in part 3.
+    pub lessons_always: Vec<i64>,
 }
 
 impl Brief {
     pub fn text(&self) -> String {
         self.parts.iter().map(|part| part.text.as_str()).collect()
+    }
+
+    /// SHA-256 of the stable part (parts 1 to 3), in hex.
+    pub fn stable_hash(&self) -> String {
+        let text = self.text();
+        ring::digest::digest(&ring::digest::SHA256, &text.as_bytes()[..self.stable_bytes])
+            .as_ref()
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect()
     }
 }
 
@@ -106,11 +118,8 @@ pub fn build(
             max: role.charter_max_bytes,
         });
     }
-    let mut parts = vec![
-        preamble_part,
-        charter_part,
-        hold(always(store, name, role)?),
-    ];
+    let (always_part, lessons_always) = always(store, name, role)?;
+    let mut parts = vec![preamble_part, charter_part, hold(always_part)];
     let stable_bytes = parts.iter().map(|part| part.text.len()).sum();
     parts.push(hold(commitments(store, name, role, &about)?));
     // The subject first: a `tool:` lesson matches the subject as rendered.
@@ -128,6 +137,7 @@ pub fn build(
         stable_bytes,
         lessons_applied: applied,
         lessons_left_out: left_out,
+        lessons_always,
     })
 }
 
@@ -159,10 +169,7 @@ fn about(store: &Store, subject: Subject) -> Result<About, BriefError> {
             (post.ticket, None, repo)
         }
         SubjectKind::Park => (Some(park_event(store, id)?.ticket), None, None),
-        SubjectKind::Due => {
-            let commitment = store.commitment(id)?;
-            (store.commitment_ticket(&commitment)?, None, None)
-        }
+        SubjectKind::Due => (store.subject_ticket(subject)?, None, None),
         SubjectKind::Improve => return Err(BriefError::Improve),
     };
     let repo = match ticket {
@@ -184,7 +191,7 @@ fn park_event(store: &Store, seq: i64) -> Result<crate::store::EventRow, BriefEr
     store
         .events(TicketId(ticket))?
         .into_iter()
-        .find(|event| event.seq == seq && event.name == "parked")
+        .find(|event| event.seq == seq && crate::store::is_stop_event(&event.name))
         .ok_or_else(|| StoreError::NoParkEvent(seq).into())
 }
 
@@ -254,7 +261,8 @@ fn cut(text: &str, max: usize) -> String {
     format!("{}{mark}", &text[..end])
 }
 
-fn always(store: &Store, name: &str, role: &Role) -> Result<Part, BriefError> {
+/// Part 3, and the ids of the lessons it renders.
+fn always(store: &Store, name: &str, role: &Role) -> Result<(Part, Vec<i64>), BriefError> {
     let lessons: Vec<Lesson> = store
         .live_lessons(name)?
         .into_iter()
@@ -294,11 +302,12 @@ fn always(store: &Store, name: &str, role: &Role) -> Result<Part, BriefError> {
         text.push_str(&always_left_out(sorted.len() - kept.len(), name));
     }
     text.push('\n');
-    Ok(Part {
+    let part = Part {
         name: "Lessons, always",
         text,
         budget: role.lessons_always_max_bytes,
-    })
+    };
+    Ok((part, kept.iter().map(|lesson| lesson.id).collect()))
 }
 
 fn always_left_out(n: usize, role: &str) -> String {
@@ -461,6 +470,40 @@ fn returning(earlier: &[EarlierActivation]) -> String {
     text
 }
 
+/// The replies in a park topic, newest kept: as many of the newest as fit
+/// in `max` bytes, each cut to a quarter of it, and a line counting the
+/// older ones left out. Empty when the topic has no reply.
+fn thread_text(topic: &crate::store::Topic, new_since: Option<Timestamp>, max: usize) -> String {
+    let left_out = |n: usize| match n {
+        0 => String::new(),
+        n => format!(
+            "{n} older posts left out; `yard read --topic {}`\n\n",
+            topic.root.id
+        ),
+    };
+    let head = format!("Thread P-{}:\n", topic.root.id);
+    let entries: Vec<String> = topic
+        .replies
+        .iter()
+        .map(|post| cut_entry(&post_entry(post, new_since), max / 4))
+        .collect();
+    let mut kept: Vec<&String> = Vec::new();
+    let mut used = head.len() + left_out(entries.len()).len();
+    for entry in entries.iter().rev() {
+        if entry.is_empty() || used + entry.len() > max {
+            break;
+        }
+        used += entry.len();
+        kept.push(entry);
+    }
+    if kept.is_empty() {
+        return String::new();
+    }
+    let rest = entries.len() - kept.len();
+    let body: String = kept.into_iter().rev().map(String::as_str).collect();
+    format!("{head}{}{body}", left_out(rest))
+}
+
 fn subject_part(
     store: &Store,
     name: &str,
@@ -516,9 +559,15 @@ fn subject_part(
                 when(event.at),
                 cut(&event.payload.to_string(), entry_max)
             );
+            // The replies in the park's topic, the owner's instruction among
+            // them, marked new since the newest earlier activation ended.
+            let thread = match store.park_topic(&event)? {
+                Some(root) => thread_text(&store.topic(root)?, since, budget / 4),
+                None => String::new(),
+            };
             let lead_with = |done_when: &str| {
                 format!(
-                    "Ticket {} ({}): {}\n\nDone when:\n{done_when}\n\n{report}",
+                    "Ticket {} ({}): {}\n\nDone when:\n{done_when}\n\n{report}{thread}",
                     ticket.id,
                     ticket.repo,
                     cut(&ticket.title, TITLE_MAX.min(budget / 8))
@@ -569,6 +618,12 @@ fn subject_part(
                 lines,
                 format!("events left out; `yard events {}`", ticket.id),
             )
+        }
+        SubjectKind::Due if subject.wake.is_some() => {
+            let (_, text) = store.woken_by(subject)?;
+            let written = subject.written_id().unwrap_or_default();
+            let lead = cut(&format!("What woke you, {written}:\n{text}"), budget / 2);
+            (format!("{lead}\n\n"), Vec::new(), String::new())
         }
         SubjectKind::Due => {
             let commitment = store.commitment(id)?;
@@ -714,14 +769,15 @@ fn mark(holds: bool) -> &'static str {
 
 /// One decision row as a line. An owner answer recorded in session is
 /// shown as the owner's, in session, recorded by its role, at the time the
-/// owner said it (identities.md section 4a).
+/// owner said it (identities.md section 4a); it sorts by when it was
+/// recorded, as every other row does.
 fn decision_entry(
     decision: &Decision,
     ticket: TicketId,
     (recorded, row): (Timestamp, i64),
     holds: Option<bool>,
 ) -> Entry {
-    let (at, by) = match decision.kind {
+    let (said, by) = match decision.kind {
         DecisionKind::OwnerSession => (
             decision.said_at.unwrap_or(recorded),
             format!(
@@ -741,21 +797,40 @@ fn decision_entry(
         .unwrap_or_default();
     let held = holds.map(|holds| format!(" ({})", mark(holds)));
     Entry {
-        at,
+        at: recorded,
         rank: (1, row),
         ticket,
         text: format!(
             "- {} by {by}, {}{}: {}{doc}",
             decision.name(),
-            when(at),
+            when(said),
             held.unwrap_or_default(),
             decision.text
         ),
     }
 }
 
-fn decision_post_entry(post: &Post, ticket: TicketId, by: &str, holds: Option<bool>) -> Entry {
-    let held = holds.map(|holds| format!(" ({})", mark(holds)));
+/// ` (holds; signed, phone)`: whether a console answer holds, and how the
+/// console made it.
+fn answer_mark(answer: &OwnerAnswer) -> String {
+    format!(
+        " ({}; {}, {})",
+        mark(answer.holds),
+        answer.how(),
+        answer.passkey.as_deref().unwrap_or("-")
+    )
+}
+
+/// One post as a decision line. For a console answer, `answer` adds whether
+/// it holds and how the console made it: `signed`, `session` or `unsigned`
+/// and the label of the passkey behind it, or `-` (identities.md section 4).
+fn decision_post_entry(
+    post: &Post,
+    ticket: TicketId,
+    by: &str,
+    answer: Option<&OwnerAnswer>,
+) -> Entry {
+    let held = answer.map(answer_mark);
     Entry {
         at: post.at,
         rank: (0, post.id),
@@ -787,8 +862,13 @@ fn ticket_entries(store: &Store, ticket: TicketId, all: bool) -> Result<Vec<Entr
     // ruling (spec 4.8): it is not shown, so it cannot displace one that is.
     if all {
         let (console, session) = store.ticket_owner_answers(ticket)?;
-        entries.extend(console.iter().map(|(post, holds)| {
-            decision_post_entry(post, ticket, "the owner on the console", Some(*holds))
+        entries.extend(console.iter().map(|answer| {
+            decision_post_entry(
+                &answer.post,
+                ticket,
+                "the owner on the console",
+                Some(answer),
+            )
         }));
         entries.extend(session.iter().map(|answer| {
             decision_entry(
@@ -846,6 +926,38 @@ pub fn ticket_decision_lines(store: &Store, ticket: TicketId) -> Result<Vec<Stri
         .chain(joined)
         .map(|entry| entry.text)
         .collect())
+}
+
+/// Every owner answer on the topic of post `post`, console or in session,
+/// whoever asked and whichever role recorded it, newest recorded first, one
+/// uncut line each, marked as holding or replaced.
+pub fn topic_decision_lines(store: &Store, post: i64) -> Result<Vec<String>, StoreError> {
+    let (console, session) = store.topic_owner_answers(post)?;
+    let none = TicketId(0);
+    let mut entries: Vec<Entry> = console
+        .iter()
+        .map(|answer| {
+            let post = &answer.post;
+            Entry {
+                at: post.at,
+                rank: (0, post.id),
+                ticket: post.ticket.unwrap_or(none),
+                text: format!(
+                    "- P-{} by the owner on the console, {}{}: {}",
+                    post.id,
+                    when(post.at),
+                    answer_mark(answer),
+                    post.body.trim()
+                ),
+            }
+        })
+        .collect();
+    entries.extend(session.iter().map(|(answer, recorded)| {
+        let ticket = answer.decision.ticket.unwrap_or(none);
+        decision_entry(&answer.decision, ticket, *recorded, Some(answer.holds))
+    }));
+    Entry::newest_first(&mut entries);
+    Ok(entries.into_iter().map(|entry| entry.text).collect())
 }
 
 /// Every live `repo` decision of `repo`, newest first, one uncut line each.
@@ -1045,6 +1157,11 @@ fn ask(subject: Subject, about: &About) -> Part {
         SubjectKind::Park => format!(
             "Settle the park E-{id}{ticket}: answer, settle or unpark it, or post why it stays \
              parked. Stop once it runs again or you wait on someone."
+        ),
+        SubjectKind::Due if subject.wake.is_some() => format!(
+            "A `wake_on` trigger of yours matched {}{ticket}: do what your charter asks of it. \
+             Stop once you have acted, or when it needs nothing.",
+            subject.written_id().unwrap_or_default()
         ),
         SubjectKind::Due => format!(
             "Do what C-{id} asks{ticket}, then run `yard commitment done C-{id}`, or \
@@ -2519,7 +2636,7 @@ mod tests {
             console[0].contains("the owner on the console"),
             "{console:?}"
         );
-        assert!(console[0].contains("(holds)"), "{console:?}");
+        assert!(console[0].contains("(holds; unsigned, -)"), "{console:?}");
         // A session answer said before it, recorded after: replaced, still listed.
         clock.advance(Duration::from_secs(60));
         store
@@ -2530,11 +2647,60 @@ mod tests {
         assert_eq!(session.len(), 1, "{lines:?}");
         assert!(session[0].contains("(replaced)"), "{session:?}");
         let console: Vec<_> = lines.iter().filter(|l| l.contains("CONSOLE")).collect();
-        assert!(console[0].contains("(holds)"), "{console:?}");
+        assert!(console[0].contains("(holds; unsigned, -)"), "{console:?}");
         // A brief carries only what holds.
         let subject = write(&store, PostKind::Note, Some(t1), "What now?");
         let built = brief(&store, &format!("topic:{}", subject.id));
         assert!(!part(&built, "Decisions").contains("SESSION"));
+    }
+
+    /// A topic read and a ticket read print each console answer with how the
+    /// console made it, and mark the later of two that disagree.
+    #[test]
+    fn the_readers_show_how_a_console_answer_was_made_and_mark_the_later_one() {
+        let (store, clock) = store();
+        let t1 = ticket(&store, "subject", &[]).id;
+        let root = owner_question(&store, t1);
+        let nested = write_as(
+            &store,
+            "surveyor",
+            "owner",
+            PostKind::Question,
+            t1,
+            Some(root),
+            &store.post(root).unwrap().body,
+        )
+        .id;
+        let first = write_as(
+            &store,
+            "owner",
+            "surveyor",
+            PostKind::Answer,
+            t1,
+            Some(nested),
+            "A. YES",
+        );
+        store.record_owner_write(first.id, "phone", true).unwrap();
+        clock.advance(Duration::from_secs(60));
+        let second = write_as(
+            &store,
+            "owner",
+            "surveyor",
+            PostKind::Answer,
+            t1,
+            Some(root),
+            "A. NO",
+        );
+        store.record_owner_write(second.id, "mac", false).unwrap();
+        for lines in [
+            topic_decision_lines(&store, root).unwrap(),
+            ticket_decision_lines(&store, t1).unwrap(),
+        ] {
+            let yes = lines.iter().find(|l| l.contains("YES")).unwrap();
+            let no = lines.iter().find(|l| l.contains("NO")).unwrap();
+            assert!(yes.contains("(replaced; signed, phone)"), "{lines:?}");
+            assert!(no.contains("(holds; unsigned, mac)"), "{lines:?}");
+        }
     }
 
     #[test]

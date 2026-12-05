@@ -2,6 +2,8 @@
 //! `enforce` value: issue, list and revoke are admin only, rotate acts on the
 //! caller's own token, and a bad token is refused.
 
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use serde_json::json;
@@ -9,8 +11,9 @@ use serde_json::json;
 use super::actor::{self, Actor, Caller, Kind, Presented};
 use crate::cli::{CliError, Output, TokenCommand};
 use crate::config::{Config, Identity};
+use crate::ports::PortError;
 use crate::store::{NewToken, Revoke, Store, Token};
-use crate::types::Timestamp;
+use crate::types::{TicketId, Timestamp};
 
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 
@@ -193,17 +196,75 @@ fn mint(
     Ok((token, row))
 }
 
-/// One token as `yard token list` prints it: id, identity, bound uid or
-/// `-`, expiry or `-`, last use or `-`, where from or `-`.
+/// One token as `yard token list` prints it: id, identity, the ticket a
+/// lane token was issued for or `-`, bound uid or `-`, expiry or `-`, last
+/// use or `-`, where from or `-`.
 fn line(token: &Token) -> String {
     let or_dash = |value: Option<String>| value.unwrap_or_else(|| "-".to_string());
     format!(
-        "{}\t{}\t{}\t{}\t{}\t{}",
+        "{}\t{}\t{}\t{}\t{}\t{}\t{}",
         token.id,
         token.identity,
+        or_dash(token.ticket.map(|ticket| ticket.to_string())),
         or_dash(token.bind_uid.map(|uid| uid.to_string())),
         or_dash(token.expires_at.map(|at| at.0.to_string())),
         or_dash(token.last_used_at.map(|at| at.0.to_string())),
         or_dash(token.last_used_from.clone()),
     )
+}
+
+/// The lane tokens `yardd` has issued, by ticket, so a lane's many launches
+/// and git calls share one token while its claim lasts. The token itself is
+/// kept in memory only: the store has its hash.
+#[derive(Clone, Default)]
+pub struct LaneTokens(Arc<Mutex<HashMap<TicketId, (i64, String)>>>);
+
+impl LaneTokens {
+    /// `ticket`'s lane token: the one already issued under its live claim, or
+    /// a new one. `None` when the ticket has no live claim or its lane is
+    /// stopped, whose tokens a stop revoked; an error when the
+    /// store cannot be read or a token cannot be made.
+    pub fn for_ticket(&self, store: &Store, ticket: TicketId) -> Result<Option<String>, PortError> {
+        let failed = |error: &dyn std::fmt::Display| PortError::Failed {
+            port: "lane token",
+            message: format!("no token for {ticket}: {error}"),
+        };
+        let Some(generation) = store
+            .live_claim_gen(ticket)
+            .map_err(|error| failed(&error))?
+        else {
+            return Ok(None);
+        };
+        let mut held = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some((held_gen, token)) = held.get(&ticket)
+            && *held_gen == generation
+            && store
+                .token_by_hash(&actor::hash(token))
+                .map_err(|error| failed(&error))?
+                .is_some_and(|row| row.live(store.now()))
+        {
+            return Ok(Some(token.clone()));
+        }
+        let token = actor::generate(Kind::Lane).map_err(|_| failed(&"no random bytes"))?;
+        let new = NewToken {
+            identity: format!("lane:{ticket}"),
+            hash: actor::hash(&token),
+            scope: json!({}),
+            bind_uid: None,
+            ticket: Some(ticket),
+            claim_gen: Some(generation),
+            expires_at: None,
+        };
+        // Refused, with nothing kept, for a claim that lapsed or a lane
+        // stopped since the read above: a stop keeps the claim.
+        let issued = store
+            .issue_lane_token_unless_stopped(&new, "yardd")
+            .map_err(|error| failed(&error))?;
+        if issued.is_none() {
+            held.remove(&ticket);
+            return Ok(None);
+        }
+        held.insert(ticket, (generation, token.clone()));
+        Ok(Some(token))
+    }
 }

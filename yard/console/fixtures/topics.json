@@ -7,18 +7,30 @@
       "closed_by": null,
       "closed_post": null,
       "from": "switchyard",
+      "headline": "May I install yardd as a systemd service on the box, so it starts at boot with no login?",
       "id": 2,
       "keep_list": true,
       "kind": "question",
       "label": "Install yardd as a boot service on the box",
       "last": "May I install yardd as a systemd service on the box, so it starts at boot with no login?",
       "last_at": 1796190000000,
-      "owes": "owner",
+      "last_from": "switchyard",
+      "last_id": 2,
+      "members": [
+        "owner",
+        "switchyard"
+      ],
+      "muted": false,
+      "owes": [
+        "owner"
+      ],
       "replies": 0,
+      "sightings_7d": null,
       "state": "open",
       "ticket": null,
       "title": "May I install yardd as a systemd service on the box, so it starts at boot with no login?",
-      "to": "owner"
+      "to": "owner",
+      "work": null
     },
     {
       "at": 1796200000000,
@@ -26,18 +38,30 @@
       "closed_by": null,
       "closed_post": null,
       "from": "owner",
+      "headline": null,
       "id": 102,
       "keep_list": false,
       "kind": "note",
       "label": "fiber",
       "last": "Why is t-58 behind t-56? It is fiber and touches nothing in the dispatcher.",
       "last_at": 1796200000000,
-      "owes": "flywheel",
+      "last_from": "owner",
+      "last_id": 102,
+      "members": [
+        "flywheel",
+        "owner"
+      ],
+      "muted": false,
+      "owes": [
+        "flywheel"
+      ],
       "replies": 0,
+      "sightings_7d": null,
       "state": "open",
       "ticket": "t-58",
       "title": "Why is t-58 behind t-56? It is fiber and touches nothing in the dispatcher.",
-      "to": "flywheel"
+      "to": "flywheel",
+      "work": null
     },
     {
       "at": 1796202000000,
@@ -45,18 +69,30 @@
       "closed_by": null,
       "closed_post": null,
       "from": "owner",
+      "headline": null,
       "id": 103,
       "keep_list": false,
       "kind": "note",
       "label": "note",
       "last": "Check the Mac's free disk before the next Mac lane. It was at 88% yesterday.",
       "last_at": 1796202000000,
-      "owes": "switchyard",
+      "last_from": "owner",
+      "last_id": 103,
+      "members": [
+        "owner",
+        "switchyard"
+      ],
+      "muted": false,
+      "owes": [
+        "switchyard"
+      ],
       "replies": 0,
+      "sightings_7d": null,
       "state": "open",
       "ticket": null,
       "title": "Check the Mac's free disk before the next Mac lane. It was at 88% yesterday.",
-      "to": "switchyard"
+      "to": "switchyard",
+      "work": null
     },
     {
       "at": 1796195000000,
@@ -64,18 +100,30 @@
       "closed_by": null,
       "closed_post": null,
       "from": "owner",
+      "headline": "Yes. t-55 takes the next free lane; t-56 still waits on t-38. Say if you want t-56 first instead.",
       "id": 100,
       "keep_list": false,
       "kind": "note",
       "label": "note",
       "last": "Yes. t-55 takes the next free lane; t-56 still waits on t-38. Say if you want t-56 first instead.",
       "last_at": 1796210000000,
-      "owes": "owner",
+      "last_from": "flywheel",
+      "last_id": 211,
+      "members": [
+        "flywheel",
+        "owner"
+      ],
+      "muted": false,
+      "owes": [
+        "owner"
+      ],
       "replies": 1,
+      "sightings_7d": null,
       "state": "open",
       "ticket": null,
       "title": "Can t-55 go before t-56? It is the smaller change.",
-      "to": "flywheel"
+      "to": "flywheel",
+      "work": null
     },
     {
       "at": 1796188000000,
@@ -83,18 +131,61 @@
       "closed_by": null,
       "closed_post": null,
       "from": "surveyor",
+      "headline": "While it runs: t-49 keeps the tooltip as it is today, the command and its start time. Once it exits the tooltip shows the exit code.",
       "id": 1,
       "keep_list": false,
       "kind": "question",
       "label": "fiber",
       "last": "While it runs: t-49 keeps the tooltip as it is today, the command and its start time. Once it exits the tooltip shows the exit code.",
       "last_at": 1796218500000,
-      "owes": "owner",
+      "last_from": "surveyor",
+      "last_id": 214,
+      "members": [
+        "owner",
+        "surveyor"
+      ],
+      "muted": false,
+      "owes": [
+        "owner"
+      ],
       "replies": 2,
+      "sightings_7d": null,
       "state": "open",
       "ticket": "t-49",
       "title": "When a pane is renamed, should its tab show the new name only, or the name plus the running command?",
-      "to": "owner"
+      "to": "owner",
+      "work": null
+    },
+    {
+      "at": 1796219700000,
+      "closed_at": null,
+      "closed_by": null,
+      "closed_post": null,
+      "from": "flywheel",
+      "headline": "t-38 parked twice on the same step: merge conflict after updating from main.",
+      "id": 215,
+      "keep_list": false,
+      "kind": "alert",
+      "label": "fiber",
+      "last": "t-38 parked twice on the same step: merge conflict after updating from main.",
+      "last_at": 1796219700000,
+      "last_from": "flywheel",
+      "last_id": 215,
+      "members": [
+        "flywheel",
+        "owner"
+      ],
+      "muted": false,
+      "owes": [
+        "owner"
+      ],
+      "replies": 0,
+      "sightings_7d": null,
+      "state": "open",
+      "ticket": "t-38",
+      "title": "t-38 parked twice on the same step: merge conflict after updating from main.",
+      "to": "owner",
+      "work": null
     },
     {
       "at": 1796198000000,
@@ -102,18 +193,28 @@
       "closed_by": "owner",
       "closed_post": 204,
       "from": "owner",
+      "headline": "Fine, plan first.",
       "id": 101,
       "keep_list": false,
       "kind": "note",
       "label": "note",
       "last": "Fine, plan first.",
       "last_at": 1796207000000,
-      "owes": null,
+      "last_from": "owner",
+      "last_id": 204,
+      "members": [
+        "owner",
+        "surveyor"
+      ],
+      "muted": false,
+      "owes": [],
       "replies": 2,
+      "sightings_7d": null,
       "state": "closed",
       "ticket": null,
       "title": "Is t-58 small enough to skip a plan?",
-      "to": "surveyor"
+      "to": "surveyor",
+      "work": null
     },
     {
       "at": 1796192000000,
@@ -121,18 +222,28 @@
       "closed_by": "owner",
       "closed_post": 199,
       "from": "switchyard",
+      "headline": null,
       "id": 95,
       "keep_list": false,
       "kind": "question",
       "label": "Mac lanes on battery",
       "last": "A. Pause on battery",
       "last_at": 1796204000000,
-      "owes": null,
+      "last_from": "owner",
+      "last_id": 199,
+      "members": [
+        "owner",
+        "switchyard"
+      ],
+      "muted": false,
+      "owes": [],
       "replies": 1,
+      "sightings_7d": null,
       "state": "closed",
       "ticket": null,
       "title": "Should lanes on the Mac pause while it runs on battery?",
-      "to": "owner"
+      "to": "owner",
+      "work": null
     }
   ]
 }

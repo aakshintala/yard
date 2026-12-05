@@ -34,20 +34,71 @@ pub fn round_limit_acknowledgement(
     rows: &[EventRow],
     by: &str,
 ) -> Result<Vec<(String, Value)>, serde_json::Error> {
-    let open = rows
-        .iter()
-        .rposition(|row| crate::dispatcher::RELEASES.contains(&row.name.as_str()))
-        .map_or(rows, |at| &rows[at + 1..]);
-    let round_limit = matches!(
-        open.iter().rev().find(|row| row.name == "parked").map(Event::from_row),
-        Some(Ok(Event::Parked(report))) if report.reason == ParkReason::RoundLimit
-    );
-    if !round_limit {
+    if open_park(rows) != Some(ParkReason::RoundLimit) {
         return Ok(Vec::new());
     }
     Ok(vec![
         Event::RoundsAcknowledged { by: by.to_string() }.to_row()?,
     ])
+}
+
+/// The reason of the park an unpark would release: the last `parked` after
+/// the last release.
+fn open_park(rows: &[EventRow]) -> Option<ParkReason> {
+    let open = rows
+        .iter()
+        .rposition(|row| crate::dispatcher::RELEASES.contains(&row.name.as_str()))
+        .map_or(rows, |at| &rows[at + 1..]);
+    // A park this build cannot read is none it knows the rules of.
+    match open
+        .iter()
+        .rev()
+        .find(|row| row.name == "parked")
+        .map(Event::from_row)
+    {
+        Some(Ok(Event::Parked(report))) => Some(report.reason),
+        _ => None,
+    }
+}
+
+/// Refuse a bare unpark of a park that only a ruling releases.
+fn ruling_needed(ticket: TicketId, rows: &[EventRow]) -> Result<(), StoreError> {
+    match open_park(rows) {
+        Some(reason) if reason.needs_ruling() => Err(StoreError::Refused {
+            ticket,
+            reason: format!(
+                "{ticket} is parked {}: a role rules to release it, with `yard unpark --ruling`",
+                text(&reason)?
+            ),
+        }),
+        _ => Ok(()),
+    }
+}
+
+/// Refuse a role's unpark of a `denied` park whose one retry is spent: only
+/// `--override --ran` releases it (parks.md, `denied`), or the owner. A park
+/// of the owner's, moved there, is released by the owner.
+fn refuse_spent_retry(ticket: TicketId, by: &str, rows: &[EventRow]) -> Result<(), StoreError> {
+    match super::overrides::spent_retry(rows) {
+        Some(command) if by != super::posts::OWNER => Err(StoreError::Refused {
+            ticket,
+            reason: format!(
+                "{ticket} is parked `denied` and its one retry of `{command}` is spent: the \
+                 role that made or ratified the decision releases it with `yard unpark \
+                 --override --decision <D> --ran`, or the park moves to the owner"
+            ),
+        }),
+        _ => Ok(()),
+    }
+}
+
+/// How a ruling on a `no_ci_job` park settles the fix's proof
+/// (`docs/design/review-rounds.md`, section 2c): the CI job that proves it
+/// from now on (`yard unpark --ci-job`), or none (`--waive-proof`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Proof<'a> {
+    CiJob(&'a str),
+    Waived,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -82,6 +133,13 @@ pub struct Decision {
     /// When the owner retracted it; it no longer counts from then.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub retracted_at: Option<Timestamp>,
+    /// The id an imported ruling had before yard (move.md section 3). A
+    /// command that takes a decision's name takes this too.
+    #[serde(rename = "ref", skip_serializing_if = "Option::is_none")]
+    pub reference: Option<String>,
+    /// The comment an imported ruling or plan came from.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
 }
 
 impl Decision {
@@ -123,12 +181,11 @@ impl Store {
 
     /// Record `by`'s decision on `ticket` and append events, in one
     /// transaction: `yard answer` records the answer with
-    /// `questions.answered` and `unparked`, and `yard unpark --note` the
-    /// note with `unparked` naming it, both of kind `role`; the console's
-    /// unpark with a note records it as `owner`. `before` reads the ticket's record
-    /// inside the transaction and returns the events to append first (a
-    /// round-limit unpark's acknowledgement); when it refuses, nothing is
-    /// written. `events` makes the events that follow of the decision.
+    /// `questions.answered` and `unparked`. `before` reads the ticket's
+    /// record inside the transaction and returns the events to append first;
+    /// when it refuses, nothing is written. `events` makes the events that
+    /// follow of the decision. A release of a `workflow_edit` park records the
+    /// role's push before them, or refuses (`Store::release_workflow_edit`).
     pub fn record_answer(
         &self,
         ticket: TicketId,
@@ -139,8 +196,13 @@ impl Store {
         events: impl FnOnce(&Decision) -> Vec<(String, Value)>,
     ) -> Result<Decision, StoreError> {
         let tx = self.join()?;
-        let before = before(&self.events(ticket)?)
-            .map_err(|reason| StoreError::Refused { ticket, reason })?;
+        let rows = self.events(ticket)?;
+        let refused = |reason| StoreError::Refused { ticket, reason };
+        let mut before = before(&rows).map_err(refused)?;
+        // A release of a `workflow_edit` park records the role's push
+        // first, or refuses.
+        let pushed = self.release_workflow_edit(ticket, &rows).map_err(refused)?;
+        before.splice(0..0, pushed);
         let decision = self.insert_decision(ticket, kind, sentence, None, Some(by), None)?;
         for (name, payload) in before.into_iter().chain(events(&decision)) {
             self.append_event(ticket, &name, &payload)?;
@@ -159,7 +221,8 @@ impl Store {
     /// record's `seq`, which a clock cannot give: a decision written in the
     /// same millisecond as the park still counts. A decision from before
     /// `after_seq` existed is ordered by its time. `check` runs inside it; when it
-    /// refuses, nothing is written.
+    /// refuses, nothing is written. A `workflow_edit` park's release records
+    /// the role's push first, or refuses.
     pub fn unpark(
         &self,
         ticket: TicketId,
@@ -169,6 +232,11 @@ impl Store {
         let tx = self.join()?;
         check().map_err(|reason| StoreError::Refused { ticket, reason })?;
         let rows = self.events(ticket)?;
+        refuse_spent_retry(ticket, by, &rows)?;
+        ruling_needed(ticket, &rows)?;
+        let pushed = self
+            .release_workflow_edit(ticket, &rows)
+            .map_err(|reason| StoreError::Refused { ticket, reason })?;
         let acknowledged = round_limit_acknowledgement(&rows, by)?;
         let parked = rows.into_iter().rev().find(|row| row.name == "parked");
         let ruling = match parked {
@@ -207,7 +275,7 @@ impl Store {
         if let Some(ruling) = ruling {
             payload["ruling"] = Value::String(ruling);
         }
-        for (name, payload) in &acknowledged {
+        for (name, payload) in pushed.iter().chain(&acknowledged) {
             self.append_event(ticket, name, payload)?;
         }
         let row = self.append_event(ticket, "unparked", &payload)?;
@@ -215,6 +283,198 @@ impl Store {
             tx.commit()?;
         }
         Ok(row)
+    }
+
+    /// An unpark with a ruling (`yard unpark --ruling`, the console's unpark
+    /// with a note), in one transaction: `rounds.acknowledged` by `by` when
+    /// the park is a `round_limit` one, `ruling` recorded as a decision of
+    /// `kind` by `by` with `doc`, then `unparked` naming it and, as
+    /// `findings`, the open `spec_gap` findings no ruling has answered yet
+    /// (review-rounds.md, section 1d). With `body`, the ruling changes what
+    /// the ticket asks: the ticket's body becomes `body`, its revision is
+    /// raised, and `ticket.body_changed` keeps the old body, before
+    /// `unparked` (section 1g). `check` runs first, inside the transaction;
+    /// when it refuses, nothing is written.
+    ///
+    /// On a `spec_gap` park it writes the misses of section 1f, one per
+    /// finding: against `questions` when the record holds a `questions.done`,
+    /// and against the filer when the filer is a configured role. With
+    /// `not_a_gap` (the ruling only points at `doc`, which already settled
+    /// the question) it is refused on any other park or without `doc`; each
+    /// finding takes cause `implementation`, `unparked` carries `not_a_gap`
+    /// and `causes`, and the one miss per finding is against `review`.
+    ///
+    /// On a `no_ci_job` park `proof` is required, and `unparked` carries
+    /// its `ci_job` or `waive_proof`; on any other park it is refused
+    /// (review-rounds.md, section 2c).
+    #[allow(clippy::too_many_arguments)]
+    pub fn unpark_with_ruling(
+        &self,
+        ticket: TicketId,
+        kind: DecisionKind,
+        by: &str,
+        ruling: &str,
+        doc: Option<&str>,
+        body: Option<&str>,
+        not_a_gap: bool,
+        proof: Option<Proof<'_>>,
+        check: impl FnOnce() -> Result<(), String>,
+    ) -> Result<Decision, StoreError> {
+        let tx = self.join()?;
+        check().map_err(|reason| StoreError::Refused { ticket, reason })?;
+        let rows = self.events(ticket)?;
+        let pushed = self
+            .release_workflow_edit(ticket, &rows)
+            .map_err(|reason| StoreError::Refused { ticket, reason })?;
+        refuse_spent_retry(ticket, by, &rows)?;
+        let spec_gap = open_park(&rows) == Some(ParkReason::SpecGap);
+        if not_a_gap && !spec_gap {
+            return Err(StoreError::Refused {
+                ticket,
+                reason: format!("--not-a-gap answers a spec_gap park, and {ticket} has none open"),
+            });
+        }
+        if not_a_gap && doc.is_none() {
+            return Err(StoreError::Refused {
+                ticket,
+                reason: "--not-a-gap needs --doc: the document that settled the question"
+                    .to_string(),
+            });
+        }
+        let no_ci_job = open_park(&rows) == Some(ParkReason::NoCiJob);
+        match (no_ci_job, proof) {
+            (true, None) => {
+                return Err(StoreError::Refused {
+                    ticket,
+                    reason: format!(
+                        "{ticket} is parked no_ci_job: a ruling alone changes nothing about the \
+                         fix's proof; give exactly one of --ci-job <name> and --waive-proof"
+                    ),
+                });
+            }
+            (false, Some(_)) => {
+                return Err(StoreError::Refused {
+                    ticket,
+                    reason: format!(
+                        "--ci-job and --waive-proof answer a no_ci_job park, and {ticket} has \
+                         none open"
+                    ),
+                });
+            }
+            _ => {}
+        }
+        let acknowledged = round_limit_acknowledgement(&rows, by)?;
+        let events = rows
+            .iter()
+            .map(Event::from_row)
+            .collect::<Result<Vec<_>, _>>()?;
+        let facts = crate::conductor::Facts::fold(&events);
+        // A ruling on an `environment` park, which a verify's findings raise
+        // ahead of a spec gap, answers the repair of the host: the verify
+        // that runs after it decides whether a gap still stands and asks its
+        // taker then (review-rounds.md, section 1d).
+        let findings = match facts.environment_findings().is_empty() {
+            true => facts.spec_gaps(),
+            false => Vec::new(),
+        };
+        let decision = self.insert_decision(ticket, kind, ruling, doc, Some(by), None)?;
+        if let Some(body) = body {
+            self.change_body(ticket, body, &decision.name(), by)?;
+        }
+        for (name, payload) in pushed.iter().chain(&acknowledged) {
+            self.append_event(ticket, name, payload)?;
+        }
+        let causes: super::Causes = match not_a_gap {
+            true => findings
+                .iter()
+                .map(|finding| (*finding, super::Cause::Implementation))
+                .collect(),
+            false => super::Causes::new(),
+        };
+        for (finding, cause) in &causes {
+            self.conn.execute(
+                "UPDATE findings SET cause = ?2 WHERE id = ?1",
+                params![finding.0, text(cause)?],
+            )?;
+        }
+        if spec_gap {
+            let mut against: Vec<String> = Vec::new();
+            if not_a_gap {
+                against.push("review".to_string());
+            } else {
+                if facts.questions_asked {
+                    against.push("questions".to_string());
+                }
+                // Surveyor, asked when the filer is no role, did not file
+                // the ticket; the owner's misses are not counted.
+                if let Some(filer) = self.filed_by(ticket)?
+                    && self.routing.roles.contains(&filer)
+                {
+                    against.push(filer);
+                }
+            }
+            let why = decision.name();
+            for finding in &findings {
+                for against in &against {
+                    self.conn.execute(
+                        "INSERT INTO misses (kind, by, why, at, ticket, finding, against)
+                         VALUES ('spec_gap', ?1, ?2, ?3, ?4, ?5, ?6)",
+                        params![by, why, self.now().0, ticket.0, finding.0, against],
+                    )?;
+                }
+            }
+        }
+        let unparked = Event::Unparked {
+            by: by.to_string(),
+            ruling: Some(decision.name()),
+            findings,
+            not_a_gap,
+            causes,
+            ci_job: match proof {
+                Some(Proof::CiJob(job)) => Some(job.to_string()),
+                _ => None,
+            },
+            waive_proof: proof == Some(Proof::Waived),
+        };
+        let (name, payload) = unparked.to_row()?;
+        self.append_event(ticket, &name, &payload)?;
+        if let Some(tx) = tx {
+            tx.commit()?;
+        }
+        Ok(decision)
+    }
+
+    /// Replace `ticket`'s body with `body`, raise its revision and append
+    /// [`super::TICKET_BODY_CHANGED`] naming `ruling`, inside the caller's
+    /// transaction. A closed ticket is refused.
+    fn change_body(
+        &self,
+        ticket: TicketId,
+        body: &str,
+        ruling: &str,
+        by: &str,
+    ) -> Result<(), StoreError> {
+        let before = self.ticket(ticket)?;
+        if before.state == super::TicketState::Closed {
+            return Err(StoreError::Closed(ticket));
+        }
+        let revision = before.revision + 1;
+        self.conn.execute(
+            "UPDATE tickets SET body = ?1, revision = ?2 WHERE id = ?3",
+            params![body, revision, ticket.0],
+        )?;
+        self.append_event(
+            ticket,
+            super::TICKET_BODY_CHANGED,
+            &serde_json::json!({
+                "ticket": ticket,
+                "old": before.body,
+                "ruling": ruling,
+                "by": by,
+                "revision": revision,
+            }),
+        )?;
+        Ok(())
     }
 
     /// Insert a decision, inside the caller's transaction.
@@ -264,6 +524,8 @@ impl Store {
             recorded_by: None,
             said_at: None,
             retracted_at: None,
+            reference: None,
+            url: None,
         })
     }
 
@@ -345,5 +607,253 @@ mod tests {
         team(Some("flywheel"));
         let row = store.unpark(id, "flywheel", || Ok(())).unwrap();
         assert_eq!(row.payload["ruling"], "D-1-2");
+    }
+
+    /// A ticket filed by `filer` whose review found two `spec_gap`
+    /// findings, parked `spec_gap`, with a `questions.done` in its record
+    /// when `asked`. The store knows surveyor and flywheel as roles.
+    fn spec_gap_park(
+        filer: Option<&str>,
+        asked: bool,
+    ) -> (Store, TicketId, Vec<crate::types::FindingId>) {
+        use crate::ports::job_runner::JobKind;
+        use crate::store::testing::new_ticket;
+        use crate::store::{Cause, Held, ParkRouting, ReviewKind};
+        use crate::types::{CommitSha, JobId};
+
+        let (store, _) = store();
+        let routing = ParkRouting {
+            roles: vec!["surveyor".to_string(), "flywheel".to_string()],
+            ..Default::default()
+        };
+        let store = store.with_routing(routing);
+        let id = store
+            .new_ticket_by(filer, &new_ticket("work", &[]))
+            .unwrap()
+            .id;
+        if asked {
+            let asked = Event::QuestionsAsked {
+                job: JobId(1),
+                questions: Vec::new(),
+                description: Default::default(),
+                warning: None,
+            };
+            let (name, payload) = asked.to_row().unwrap();
+            store.append_event(id, &name, &payload).unwrap();
+        }
+        let run = store.start_run(id, "test-host").unwrap();
+        let job = store.new_job(run, id, JobKind::Review).unwrap().id;
+        let lease = std::time::Duration::from_secs(60);
+        store.claim(id, "lane-a", lease).unwrap();
+        let held = Held {
+            ticket: id,
+            holder: "lane-a",
+            lease,
+        };
+        let commit = CommitSha("c1".to_string());
+        let bodies = [
+            ("which unit?".to_string(), Cause::SpecGap),
+            ("which flag?".to_string(), Cause::SpecGap),
+        ];
+        let (_, findings) = store
+            .record_review(
+                held,
+                ReviewKind::Code,
+                &commit,
+                job,
+                &bodies,
+                |review, ids| {
+                    Event::Reviewed {
+                        node: None,
+                        job,
+                        review,
+                        commit: commit.clone(),
+                        findings: ids.to_vec(),
+                        kind: ReviewKind::Code,
+                        causes: vec![Cause::SpecGap; ids.len()],
+                    }
+                    .to_row()
+                },
+            )
+            .unwrap();
+        let park = serde_json::json!({"step": "fix", "reason": "spec_gap", "seen": "", "logs": []});
+        store.append_event(id, "parked", &park).unwrap();
+        (store, id, findings)
+    }
+
+    /// Each `spec_gap` miss on ticket 1 as `(finding, against, by, why)`.
+    fn misses(store: &Store) -> Vec<(i64, String, String, String)> {
+        let misses = store.spec_gap_misses(TicketId(1)).unwrap();
+        misses
+            .into_iter()
+            .map(|miss| (miss.finding.0, miss.against, miss.by, miss.why))
+            .collect()
+    }
+
+    fn rule(store: &Store, id: TicketId, by: &str) -> Decision {
+        store
+            .unpark_with_ruling(
+                id,
+                DecisionKind::Role,
+                by,
+                "Seconds.",
+                None,
+                None,
+                false,
+                None,
+                || Ok(()),
+            )
+            .unwrap()
+    }
+
+    /// One ruling on two findings of a ticket a role filed, after the
+    /// question pass ran: a miss per finding against the pass and the filer.
+    #[test]
+    fn a_ruling_on_a_spec_gap_charges_the_question_pass_and_the_filing_role() {
+        let (store, id, findings) = spec_gap_park(Some("flywheel"), true);
+        let decision = rule(&store, id, "flywheel");
+        let why = decision.name();
+        let row = |finding: usize, against: &str| {
+            (
+                findings[finding].0,
+                against.to_string(),
+                "flywheel".to_string(),
+                why.clone(),
+            )
+        };
+        assert_eq!(
+            misses(&store),
+            [
+                row(0, "questions"),
+                row(0, "flywheel"),
+                row(1, "questions"),
+                row(1, "flywheel"),
+            ]
+        );
+    }
+
+    /// A ticket the owner filed charges only the question pass: not the
+    /// owner, and not surveyor, which ruled as the fallback taker.
+    #[test]
+    fn a_ruling_charges_no_filer_that_is_not_a_role_nor_the_role_that_ruled() {
+        let (store, id, _) = spec_gap_park(Some("owner"), true);
+        rule(&store, id, "surveyor");
+        let against: Vec<String> = misses(&store).into_iter().map(|row| row.1).collect();
+        assert_eq!(against, ["questions", "questions"]);
+    }
+
+    /// With no `questions.done` in the record, the pass did not run, so it
+    /// missed nothing.
+    #[test]
+    fn a_ruling_charges_no_question_pass_that_did_not_run() {
+        let (store, id, _) = spec_gap_park(Some("flywheel"), false);
+        rule(&store, id, "flywheel");
+        let against: Vec<String> = misses(&store).into_iter().map(|row| row.1).collect();
+        assert_eq!(against, ["flywheel", "flywheel"]);
+    }
+
+    /// A refused unpark writes no miss, nor anything else; `--not-a-gap`
+    /// off a `spec_gap` park or without a document is refused too.
+    #[test]
+    fn a_refused_ruling_writes_no_miss() {
+        let (store, id, _) = spec_gap_park(Some("flywheel"), true);
+        let before = store.events(id).unwrap().len();
+        let refused = store.unpark_with_ruling(
+            id,
+            DecisionKind::Role,
+            "flywheel",
+            "Seconds.",
+            None,
+            None,
+            false,
+            None,
+            || Err("not yours".to_string()),
+        );
+        assert!(
+            matches!(refused, Err(StoreError::Refused { .. })),
+            "{refused:?}"
+        );
+        let no_doc = store.unpark_with_ruling(
+            id,
+            DecisionKind::Role,
+            "flywheel",
+            "Seconds.",
+            None,
+            None,
+            true,
+            None,
+            || Ok(()),
+        );
+        assert!(
+            matches!(no_doc, Err(StoreError::Refused { .. })),
+            "{no_doc:?}"
+        );
+        assert!(misses(&store).is_empty());
+        assert_eq!(store.events(id).unwrap().len(), before);
+        assert!(store.decisions(id).unwrap().is_empty());
+
+        // Another park: a ruling writes no miss, and `--not-a-gap` is refused.
+        let (store, _) = crate::store::testing::store();
+        let other = ticket(&store, "other", &[]).id;
+        let park =
+            serde_json::json!({"step": "fix", "reason": "round_limit", "seen": "", "logs": []});
+        store.append_event(other, "parked", &park).unwrap();
+        let not_a_gap = store.unpark_with_ruling(
+            other,
+            DecisionKind::Role,
+            "flywheel",
+            "See the doc.",
+            Some("docs/units.md"),
+            None,
+            true,
+            None,
+            || Ok(()),
+        );
+        assert!(
+            matches!(not_a_gap, Err(StoreError::Refused { .. })),
+            "{not_a_gap:?}"
+        );
+        assert!(store.decisions(other).unwrap().is_empty());
+        rule(&store, other, "flywheel");
+        assert!(misses(&store).is_empty());
+    }
+
+    /// `--not-a-gap`: one miss per finding against the review and none
+    /// against the pass or the filer; each finding takes `implementation`,
+    /// in the column and on `unparked`.
+    #[test]
+    fn a_not_a_gap_ruling_charges_the_review_and_gives_implementation() {
+        let (store, id, findings) = spec_gap_park(Some("flywheel"), true);
+        let decision = store
+            .unpark_with_ruling(
+                id,
+                DecisionKind::Role,
+                "flywheel",
+                "docs/units.md says seconds.",
+                Some("docs/units.md"),
+                None,
+                true,
+                None,
+                || Ok(()),
+            )
+            .unwrap();
+        let against: Vec<String> = misses(&store).into_iter().map(|row| row.1).collect();
+        assert_eq!(against, ["review", "review"]);
+        let open: Vec<_> = store
+            .open_findings(id)
+            .unwrap()
+            .into_iter()
+            .map(|finding| finding.cause)
+            .collect();
+        assert_eq!(open, [crate::store::Cause::Implementation; 2]);
+        let record = store.events(id).unwrap();
+        let unparked = &record.last().unwrap().payload;
+        assert_eq!(unparked["ruling"], decision.name());
+        assert_eq!(unparked["not_a_gap"], true);
+        let causes = serde_json::json!({
+            findings[0].0.to_string(): "implementation",
+            findings[1].0.to_string(): "implementation",
+        });
+        assert_eq!(unparked["causes"], causes);
     }
 }

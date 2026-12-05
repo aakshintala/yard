@@ -24,8 +24,8 @@ use serde_json::{Value, json};
 use ureq::http::{Request, Response};
 
 use super::{
-    BaseCi, Check, CheckState, FailedLog, GitHub, IssueClose, OpenPr, PrSnapshot, PrState, Rerun,
-    Reruns, ReviewStatus, RunAttempt,
+    BaseCi, Check, CheckState, FailedLog, GitHub, Issue, IssueClose, IssueComment, IssueState,
+    OpenPr, PrSnapshot, PrState, Rerun, Reruns, ReviewStatus, RunAttempt,
 };
 use crate::ports::PortError;
 use crate::ports::clock::Clock;
@@ -408,6 +408,10 @@ impl LiveGitHub {
                 run: run_attempt,
                 queued: run.queued(),
                 platform,
+                conclusion: match run.status.as_str() {
+                    "completed" => run.conclusion.clone(),
+                    _ => None,
+                },
             });
         }
         let statuses = statuses.iter().map(|status| Check {
@@ -416,6 +420,8 @@ impl LiveGitHub {
             run: None,
             queued: false,
             platform: None,
+            // A status is no check run: it never proves a fix.
+            conclusion: None,
         });
         Ok(checks.into_iter().chain(statuses).collect())
     }
@@ -456,6 +462,85 @@ impl LiveGitHub {
             }),
             platform,
         ))
+    }
+
+    /// Every page of the repo's issues in `state` (`open` or `closed`),
+    /// oldest first; GitHub lists pull requests as issues too, and those are
+    /// left out.
+    fn issues(&self, repo: &str, state: &str) -> Result<Vec<Issue>, PortError> {
+        #[derive(Deserialize)]
+        struct Login {
+            login: String,
+        }
+        #[derive(Deserialize)]
+        struct Name {
+            name: String,
+        }
+        #[derive(Deserialize)]
+        struct Milestone {
+            title: String,
+        }
+        #[derive(Deserialize)]
+        struct Listed {
+            number: i64,
+            title: String,
+            body: Option<String>,
+            labels: Vec<Name>,
+            milestone: Option<Milestone>,
+            user: Option<Login>,
+            pull_request: Option<Value>,
+        }
+        let listed: Vec<Listed> = self.every_page(
+            repo,
+            "/repos/{owner}/{repo}/issues",
+            &format!(
+                "/repos/{repo}/issues?{}",
+                query(&[("state", state), ("sort", "created"), ("direction", "asc")])
+            ),
+            &format!("list the {state} issues"),
+            |page: Vec<Listed>| page,
+        )?;
+        let mut issues: Vec<Issue> = listed
+            .into_iter()
+            .filter(|issue| issue.pull_request.is_none())
+            .map(|issue| Issue {
+                number: IssueNumber(issue.number),
+                title: issue.title,
+                body: issue.body.unwrap_or_default(),
+                labels: issue.labels.into_iter().map(|label| label.name).collect(),
+                milestone: issue.milestone.map(|milestone| milestone.title),
+                author: issue.user.map(|user| user.login).unwrap_or_default(),
+            })
+            .collect();
+        issues.sort_by_key(|issue| issue.number);
+        Ok(issues)
+    }
+
+    /// The head of `branch` on the remote, read with the agents App's own
+    /// token: `None` when the branch is not there.
+    pub fn branch_head(&self, repo: &str, branch: &str) -> Result<Option<CommitSha>, PortError> {
+        #[derive(Deserialize)]
+        struct Object {
+            sha: String,
+        }
+        #[derive(Deserialize)]
+        struct Ref {
+            object: Object,
+        }
+        let what = format!("read the head of {branch}");
+        let answer = self.call(
+            App::Agents,
+            repo,
+            "GET",
+            "/repos/{owner}/{repo}/git/ref/{ref}",
+            &format!("/repos/{repo}/git/ref/heads/{branch}"),
+            None,
+        )?;
+        if answer.status == 404 {
+            return Ok(None);
+        }
+        let found: Ref = answer.expect_ok(&what)?.json(&what)?;
+        Ok(Some(CommitSha(found.object.sha)))
     }
 
     /// Every item of a listing, a page of 100 at a time until a short page.
@@ -1512,6 +1597,82 @@ impl GitHub for LiveGitHub {
         Ok(logs)
     }
 
+    fn open_issues(&self, repo: &str) -> Result<Vec<Issue>, PortError> {
+        self.issues(repo, "open")
+    }
+
+    fn closed_issues(&self, repo: &str) -> Result<Vec<Issue>, PortError> {
+        self.issues(repo, "closed")
+    }
+
+    fn issue_comments(
+        &self,
+        repo: &str,
+        issue: IssueNumber,
+    ) -> Result<Vec<IssueComment>, PortError> {
+        #[derive(Deserialize)]
+        struct Login {
+            login: String,
+        }
+        #[derive(Deserialize)]
+        struct Listed {
+            body: Option<String>,
+            user: Option<Login>,
+            html_url: String,
+        }
+        let listed: Vec<Listed> = self.every_page(
+            repo,
+            "/repos/{owner}/{repo}/issues/{issue_number}/comments",
+            &format!("/repos/{repo}/issues/{issue}/comments"),
+            &format!("read the comments on #{issue}"),
+            |page: Vec<Listed>| page,
+        )?;
+        Ok(listed
+            .into_iter()
+            .map(|comment| IssueComment {
+                author: comment.user.map(|user| user.login).unwrap_or_default(),
+                body: comment.body.unwrap_or_default(),
+                url: comment.html_url,
+            })
+            .collect())
+    }
+
+    /// A 410 (deleted) reads as closed. A 404 is an error, not a close: GitHub
+    /// also answers 404 for an issue the App cannot read, and a hold or an
+    /// import must not read that as the issue having ended.
+    fn issue_state(&self, repo: &str, issue: IssueNumber) -> Result<IssueState, PortError> {
+        #[derive(Deserialize)]
+        struct State {
+            state: String,
+        }
+        let what = format!("read the state of #{issue}");
+        let answer = self.call(
+            App::Agents,
+            repo,
+            "GET",
+            "/repos/{owner}/{repo}/issues/{issue_number}",
+            &format!("/repos/{repo}/issues/{issue}"),
+            None,
+        )?;
+        if answer.status == 410 {
+            return Ok(IssueState::Closed);
+        }
+        if answer.status == 404 {
+            return Err(PortError::Failed {
+                port: "github",
+                message: format!(
+                    "{what}: GitHub answered 404, so the issue does not exist or the App \
+                     cannot read it"
+                ),
+            });
+        }
+        let read: State = answer.expect_ok(&what)?.json(&what)?;
+        Ok(match read.state.as_str() {
+            "open" => IssueState::Open,
+            _ => IssueState::Closed,
+        })
+    }
+
     fn base_ci(&self, repo: &str) -> Result<BaseCi, PortError> {
         let checks = self.checks(repo, &self.config.base_branch)?;
         let states = || checks.iter().map(|check| check.state);
@@ -1532,6 +1693,32 @@ impl GitHub for LiveGitHub {
             .into_iter()
             .filter(|check| check.state == CheckState::Failed)
             .collect())
+    }
+
+    /// The base branch's head, from its combined status, which names the
+    /// commit it was read on.
+    fn base_head(&self, repo: &str) -> Result<Option<CommitSha>, PortError> {
+        #[derive(Deserialize)]
+        struct Head {
+            sha: String,
+        }
+        let reference = &self.config.base_branch;
+        let what = format!("read the head of {reference}");
+        let head: Head = self
+            .call(
+                App::Agents,
+                repo,
+                "GET",
+                "/repos/{owner}/{repo}/commits/{ref}/status",
+                &format!(
+                    "/repos/{repo}/commits/{reference}/status?{}",
+                    query(&[("per_page", "1")])
+                ),
+                None,
+            )?
+            .expect_ok(&what)?
+            .json(&what)?;
+        Ok(Some(CommitSha(head.sha)))
     }
 
     fn pending_runs(&self, repo: &str, reference: &str) -> Result<Vec<Check>, PortError> {

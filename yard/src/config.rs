@@ -153,8 +153,10 @@ pub struct Role {
     /// Config load fails when the charter is larger.
     #[serde(default = "default_charter_max_bytes")]
     pub charter_max_bytes: usize,
-    #[serde(default)]
-    pub effort: Option<String>,
+    /// Whether the table sets `effort`, a key it no longer has: the effort
+    /// is the picked entry's, on the `model` step. Set, config load fails.
+    #[serde(default, rename = "effort", deserialize_with = "present")]
+    pub effort_set: bool,
     /// Open commitments the role may have at most.
     #[serde(default = "default_commitments_cap")]
     pub commitments_cap: u32,
@@ -208,10 +210,43 @@ pub struct Role {
     /// bound.
     #[serde(default)]
     pub max_tokens_per_day: Option<u64>,
+    /// Triggers that start a `due` activation with no commitment
+    /// (roles.md, section 3): a commitment trigger form, with `*` for any
+    /// ticket, or `ticket:*:new`.
+    #[serde(default)]
+    pub wake_on: Vec<String>,
+    /// The most of the role's activations that run at once (section 5).
+    #[serde(default = "default_max_parallel")]
+    pub max_parallel: u32,
+    /// An activation still running after this long is stopped, end reason
+    /// `timeout`.
+    #[serde(default = "default_activation_max_minutes")]
+    pub activation_max_minutes: u64,
+    /// A live session attached to a topic with no heartbeat for this long
+    /// is detached (section 8).
+    #[serde(default = "default_attach_stale_secs")]
+    pub attach_stale_secs: u64,
+}
+
+/// Any value: the key is there.
+fn present<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<bool, D::Error> {
+    serde::de::IgnoredAny::deserialize(deserializer).map(|_| true)
 }
 
 fn default_activations() -> bool {
     true
+}
+
+fn default_max_parallel() -> u32 {
+    2
+}
+
+fn default_activation_max_minutes() -> u64 {
+    30
+}
+
+fn default_attach_stale_secs() -> u64 {
+    crate::store::ATTACH_STALE_SECS
 }
 
 impl Default for Role {
@@ -219,7 +254,7 @@ impl Default for Role {
         Role {
             charter: None,
             charter_max_bytes: default_charter_max_bytes(),
-            effort: None,
+            effort_set: false,
             commitments_cap: default_commitments_cap(),
             lessons_always_max_bytes: default_part_max_bytes(),
             lessons_matched_max_bytes: default_part_max_bytes(),
@@ -234,6 +269,10 @@ impl Default for Role {
             model: None,
             activations: default_activations(),
             max_tokens_per_day: None,
+            wake_on: Vec::new(),
+            max_parallel: default_max_parallel(),
+            activation_max_minutes: default_activation_max_minutes(),
+            attach_stale_secs: default_attach_stale_secs(),
         }
     }
 }
@@ -327,6 +366,13 @@ impl Role {
 
     /// Why the role's budgets or charter do not hold, if they do not.
     fn check(&self, name: &str) -> Result<(), String> {
+        if self.effort_set {
+            return Err(format!(
+                "[roles.{name}] effort is no longer a role key: put it on the entries of \
+                 the role's model step, [roles.{name}] model = {{ model = ..., effort = ..., \
+                 family = ... }} (docs/design/models.md, section 1)"
+            ));
+        }
         let variable = [
             ("lessons_always_max_bytes", self.lessons_always_max_bytes),
             ("commitments_max_bytes", self.commitments_max_bytes),
@@ -354,6 +400,15 @@ impl Role {
                 "[roles.{name}]: the brief's part budgets ({listed}) sum to {sum}, \
                  more than brief_max_bytes {}",
                 self.brief_max_bytes
+            ));
+        }
+        for written in &self.wake_on {
+            crate::store::WakeOn::parse(written)
+                .map_err(|error| format!("[roles.{name}] {error}"))?;
+        }
+        if self.max_parallel == 0 {
+            return Err(format!(
+                "[roles.{name}] max_parallel is 0: no activation could run"
             ));
         }
         if let Some(path) = &self.charter {
@@ -454,6 +509,51 @@ pub struct Client {
     /// A file holding this caller's token, read when `YARD_TOKEN` is unset.
     #[serde(default)]
     pub token_file: Option<PathBuf>,
+    /// Optional: the address of `yardd`'s network API, such as
+    /// `https://box.example.ts.net`. Set, the CLI asks it instead of the
+    /// socket; `YARD_URL` comes before it. `https`, or `http` to a loopback
+    /// address only (see [`check_url`]).
+    #[serde(default, deserialize_with = "client_url")]
+    pub url: Option<String>,
+}
+
+fn client_url<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<String>, D::Error> {
+    use serde::de::Error;
+    let url = String::deserialize(deserializer)?;
+    check_url(&url).map_err(|message| D::Error::custom(format!("[client] url: {message}")))?;
+    Ok(Some(url))
+}
+
+/// Whether the CLI may send a token to `url`: `https://<host>`, or
+/// `http://` to a loopback address, where nothing on the network can read
+/// the request. Anything else is refused before a token is sent.
+pub fn check_url(url: &str) -> Result<(), String> {
+    let (secure, rest) = match (url.strip_prefix("https://"), url.strip_prefix("http://")) {
+        (Some(rest), _) => (true, rest),
+        (_, Some(rest)) => (false, rest),
+        _ => return Err(format!("{url} is not an https or http URL")),
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if authority.is_empty() || authority.contains('@') {
+        return Err(format!("{url} names no host, or carries a user name"));
+    }
+    let host = match authority.strip_prefix('[') {
+        Some(bracketed) => bracketed.split(']').next().unwrap_or(""),
+        None => authority.split(':').next().unwrap_or(""),
+    };
+    let loopback = host.eq_ignore_ascii_case("localhost")
+        || host
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback());
+    match secure || loopback {
+        true => Ok(()),
+        false => Err(format!(
+            "{url} is plain http to a host that is not loopback; the token would cross the \
+             network unencrypted: use https"
+        )),
+    }
 }
 
 /// The console `yardd` serves over HTTP.
@@ -689,6 +789,13 @@ pub struct Repo {
     /// pending.
     #[serde(default)]
     pub required_checks: Vec<String>,
+    /// The checks that decide whether main is red (repos.md section 4). While
+    /// main is red, a pushed head whose failed checks all fail on main among
+    /// these waits for main to be green instead of going to a fix round
+    /// (order.md section 4). Empty: `required_checks`, and with both empty
+    /// every failed check on main counts.
+    #[serde(default)]
+    pub main_checks: Vec<String>,
     /// Text to add to a park's `seen` when the park's text
     /// matches, in config order (move.md section 9).
     #[serde(default)]
@@ -711,6 +818,181 @@ pub struct Repo {
     /// Files in which any line a resolution adds or drops resets the reviews.
     #[serde(default)]
     pub merge_always_full: Vec<Glob>,
+    /// The issue labels a ticket carries (move.md section 2); `*` matches
+    /// any run of characters.
+    #[serde(default)]
+    pub labels: Vec<Glob>,
+    /// Labels a workflow of the repo reads. The import refuses to run when
+    /// `labels` does not carry one.
+    #[serde(default)]
+    pub ci_labels: Vec<String>,
+    /// While set, the import takes only issues carrying this label (move.md
+    /// section 3, the fence).
+    #[serde(default)]
+    pub only_label: Option<String>,
+    /// GitHub logins of the owner, the yard Apps and the roles. An imported
+    /// ticket whose issue, ruling or plan comment was written by any other
+    /// login is `outside` (identities.md section 3). Unset, every author is
+    /// outside.
+    #[serde(default)]
+    pub team_logins: Vec<String>,
+    /// `[repos.<repo>.import]`: how `yard import github` maps an issue.
+    #[serde(default)]
+    pub import: Import,
+}
+
+/// `[repos.<repo>.import]` (move.md section 3).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Import {
+    /// Label to kind.
+    #[serde(default)]
+    pub kind: BTreeMap<String, crate::store::TicketKind>,
+    /// Rules that set `diagnose_first`.
+    #[serde(default)]
+    pub diagnose_first: Vec<DiagnoseFirst>,
+    /// An issue with one of these is never imported.
+    #[serde(default)]
+    pub skip_labels: Vec<String>,
+    /// The kind of an issue with no mapped label, or two that disagree.
+    #[serde(default = "default_kind")]
+    pub default_kind: crate::store::TicketKind,
+    /// Process label to the state at import.
+    #[serde(default)]
+    pub state: BTreeMap<String, ImportState>,
+    /// What a blocking sentence that matches a pattern does, in order.
+    #[serde(default)]
+    pub blockers: Vec<BlockerRule>,
+    /// Who takes the park of a blocked issue nothing else resolved; the
+    /// triage role when unset.
+    #[serde(default)]
+    pub unmapped_blocker: Option<String>,
+    /// A regex over a comment: its first group is a ruling's id.
+    #[serde(default)]
+    pub ruling_pattern: Option<String>,
+    /// A regex over a comment that marks it as a plan.
+    #[serde(default)]
+    pub plan_pattern: Option<String>,
+    /// A regex: a sentence or list item it matches is a blocking sentence.
+    #[serde(default = "default_blocked_marker")]
+    pub blocked_marker: String,
+    /// The role that triages: takes the parks of unmapped issues and gates.
+    #[serde(default = "default_triage_role")]
+    pub triage: String,
+    /// The role that takes a park file's park when it names none.
+    #[serde(default = "default_scheduler_role")]
+    pub scheduler: String,
+}
+
+impl Default for Import {
+    fn default() -> Import {
+        Import {
+            kind: BTreeMap::new(),
+            diagnose_first: Vec::new(),
+            skip_labels: Vec::new(),
+            default_kind: default_kind(),
+            state: BTreeMap::new(),
+            blockers: Vec::new(),
+            unmapped_blocker: None,
+            ruling_pattern: None,
+            plan_pattern: None,
+            blocked_marker: default_blocked_marker(),
+            triage: default_triage_role(),
+            scheduler: default_scheduler_role(),
+        }
+    }
+}
+
+/// The default `blocked_marker` (D-70-1).
+pub const DEFAULT_BLOCKED_MARKER: &str = r"(?i)\bblock(s|ed|er|ing)?\b";
+
+fn default_kind() -> crate::store::TicketKind {
+    crate::store::TicketKind::Task
+}
+
+fn default_blocked_marker() -> String {
+    DEFAULT_BLOCKED_MARKER.to_string()
+}
+
+fn default_triage_role() -> String {
+    "surveyor".to_string()
+}
+
+fn default_scheduler_role() -> String {
+    "flywheel".to_string()
+}
+
+impl Import {
+    /// Each regex compiles, and those that must have a group have one.
+    fn check(&self) -> Result<(), String> {
+        let compile = |what: &str, pattern: &str, groups: bool| {
+            let regex = regex::Regex::new(pattern).map_err(|error| format!("{what}: {error}"))?;
+            match groups && regex.captures_len() < 2 {
+                true => Err(format!("{what} {pattern:?} has no group")),
+                false => Ok(()),
+            }
+        };
+        compile("blocked_marker", &self.blocked_marker, false)?;
+        if let Some(pattern) = &self.ruling_pattern {
+            compile("ruling_pattern", pattern, true)?;
+        }
+        if let Some(pattern) = &self.plan_pattern {
+            compile("plan_pattern", pattern, false)?;
+        }
+        for rule in &self.blockers {
+            let date = rule.then == BlockerThen::Hold(HoldWord::Date);
+            compile("a blocker pattern", &rule.pattern, date)?;
+        }
+        Ok(())
+    }
+}
+
+/// `{ title_prefix = "..." }`: an issue whose title starts so gets the
+/// diagnose step.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DiagnoseFirst {
+    pub title_prefix: String,
+}
+
+/// A state map's value: `"ready"`, `"blocked"` or `{ park = "<taker>" }`.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(untagged)]
+pub enum ImportState {
+    Word(StateWord),
+    Park { park: String },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StateWord {
+    Ready,
+    Blocked,
+}
+
+/// `[[repos.<repo>.import.blockers]]`.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BlockerRule {
+    pub pattern: String,
+    pub then: BlockerThen,
+}
+
+/// `{ hold = "date" }`, `{ hold = "sighting" }`, `{ gate = "<title>" }` or
+/// `{ park = "<taker>" }`.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BlockerThen {
+    Hold(HoldWord),
+    Gate(String),
+    Park(String),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HoldWord {
+    Date,
+    Sighting,
 }
 
 /// What resets the reviews after a merge of main that git does not make
@@ -1340,7 +1622,7 @@ impl Config {
                 .filter(|(_, role)| role.max_tokens_per_day.is_some())
                 .map(|(name, _)| name.clone())
                 .collect(),
-            activating: self
+            starting: self
                 .roles
                 .iter()
                 .flatten()
@@ -1352,7 +1634,39 @@ impl Config {
             parks,
             workflows,
             unknown_filer: self.tickets.unknown_filer.clone(),
+            activating: self
+                .activating_roles()
+                .into_iter()
+                .map(|(name, role)| {
+                    let activating = crate::store::Activating {
+                        wake_on: role.wake_on.clone(),
+                        max_parallel: role.max_parallel,
+                        max_minutes: role.activation_max_minutes,
+                        max_tokens_per_day: role.max_tokens_per_day,
+                    };
+                    (name.to_string(), activating)
+                })
+                .collect(),
+            attach_stale_secs: self
+                .roles
+                .iter()
+                .flatten()
+                .map(|(name, role)| (name.clone(), role.attach_stale_secs))
+                .collect(),
         }
+    }
+
+    /// The roles `yardd` starts activations for: a `[roles.<name>]` table
+    /// with `activations` on, a charter and a model. A table without a
+    /// charter or model cannot build a brief or start a job, so it stays a
+    /// long session.
+    pub fn activating_roles(&self) -> Vec<(&str, &Role)> {
+        self.roles
+            .iter()
+            .flatten()
+            .filter(|(_, role)| role.activations && role.charter.is_some() && role.model.is_some())
+            .map(|(name, role)| (name.as_str(), role))
+            .collect()
     }
 
     /// The roles with a `[roles.<name>]` table, `activations` on and no
@@ -1445,6 +1759,11 @@ impl Config {
     pub fn parse(text: &str, base: &Path) -> Result<Config, toml::de::Error> {
         let mut config: Config = toml::from_str(text)?;
         config.host_order = table_order(text, "hosts")?;
+        for (name, repo) in &config.repos {
+            repo.import.check().map_err(|error| {
+                serde::de::Error::custom(format!("[repos.{name:?}.import] {error}"))
+            })?;
+        }
         config.role_order = table_order(text, "roles")?;
         let resolve = |path: &mut PathBuf| *path = base.join(&*path);
         let jobs = &mut config.jobs;
@@ -1648,6 +1967,31 @@ pub(crate) mod testing {
 mod tests {
     use super::*;
 
+    /// Every `wake_on` form the example names, its own line included,
+    /// parses.
+    #[test]
+    fn the_example_wake_on_forms_all_parse() {
+        let text = testing::text("yard.db");
+        let start = text.find("# What else wakes the role").unwrap();
+        let end = start + text[start..].find("# wake_on = ").unwrap();
+        let end = end + text[end..].find('\n').unwrap();
+        let mut forms = 0;
+        for word in text[start..end].split(|c: char| c.is_whitespace() || c == ',' || c == ';') {
+            let word = word.trim_matches(|c| matches!(c, '"' | '[' | ']' | '.'));
+            if !(word.starts_with("ticket:") || word.starts_with("post:")) {
+                continue;
+            }
+            let word = word
+                .replace("<id>", "1")
+                .replace("<kind>", "question")
+                .replace("<reason>", "ci_failed")
+                .replace("<ticket>", "1");
+            crate::store::WakeOn::parse(&word).unwrap_or_else(|error| panic!("{error}"));
+            forms += 1;
+        }
+        assert!(forms >= 4, "{forms}");
+    }
+
     #[test]
     fn host_order_follows_the_file_whatever_a_header_carries_after_it() {
         let text = testing::text("yard.db").replacen(
@@ -1663,6 +2007,52 @@ mod tests {
             .map(|h| h.as_str())
             .collect();
         assert_eq!(order, ["lane-host", "zed", "far-host"]);
+    }
+
+    #[test]
+    fn the_client_url_is_https_or_http_to_loopback() {
+        for good in [
+            "https://box.example.ts.net",
+            "https://box.example.ts.net/",
+            "http://127.0.0.1:7878",
+            "http://localhost:7878",
+            "http://[::1]:7878",
+        ] {
+            assert_eq!(check_url(good), Ok(()), "{good}");
+        }
+        for bad in [
+            "http://box.example.ts.net",
+            "http://192.0.2.1:7878",
+            "http://100.64.0.1",
+            "https://",
+            "https://user@box.example.ts.net",
+            "ftp://box.example.ts.net",
+            "box.example.ts.net",
+        ] {
+            assert!(check_url(bad).is_err(), "{bad}");
+        }
+        let with = |url: &str| {
+            let text = testing::text("yard.db").replacen(
+                "[client]\n",
+                &format!("[client]\nurl = {url:?}\n"),
+                1,
+            );
+            Config::parse(&text, Path::new("etc"))
+        };
+        let config = with("https://box.example.ts.net").unwrap();
+        assert_eq!(
+            config.client.url.as_deref(),
+            Some("https://box.example.ts.net")
+        );
+        let error = with("http://192.0.2.1:7878").unwrap_err().to_string();
+        assert!(error.contains("[client] url"), "{error}");
+        assert_eq!(
+            Config::parse(&testing::text("yard.db"), Path::new("etc"))
+                .unwrap()
+                .client
+                .url,
+            None
+        );
     }
 
     #[test]
@@ -1970,11 +2360,17 @@ mod tests {
             deep_paths: vec!["yard/src/store/".to_string(), "yard/src/ports".to_string()],
             ci_start_minutes: 15,
             required_checks: Vec::new(),
+            main_checks: Vec::new(),
             environment_hints: Vec::new(),
             docs: Default::default(),
             merge_full_review_lines: DEFAULT_MERGE_FULL_REVIEW_LINES,
             merge_uncounted: Vec::new(),
             merge_always_full: Vec::new(),
+            labels: Vec::new(),
+            ci_labels: Vec::new(),
+            only_label: None,
+            team_logins: Vec::new(),
+            import: Import::default(),
         };
         let touches = |paths: &[&str]| {
             let paths: Vec<String> = paths.iter().map(|path| path.to_string()).collect();
@@ -2136,6 +2532,40 @@ mod tests {
     }
 
     #[test]
+    fn a_roles_activation_keys_load_and_a_bad_wake_on_is_refused() {
+        let full = testing::text("yard.db");
+        let table = "\n[roles.flywheel]\nwake_on = [\"ticket:*:new\", \"ticket:*:parked:ci_failed\", \
+                     \"post:alert\"]\nmax_parallel = 3\nactivation_max_minutes = 20\n\
+                     attach_stale_secs = 60\n";
+        let config = Config::parse(&(full.clone() + table), Path::new("")).unwrap();
+        let role = config.role("flywheel");
+        assert_eq!(role.wake_on.len(), 3);
+        assert_eq!(
+            (
+                role.max_parallel,
+                role.activation_max_minutes,
+                role.attach_stale_secs
+            ),
+            (3, 20, 60)
+        );
+        // No charter or model: the table loads, and starts no activation.
+        assert!(config.activating_roles().is_empty());
+        assert_eq!(config.park_routing().attach_stale_secs["flywheel"], 60);
+        for bad in ["at:2026-12-01T00:00Z", "topic:4:closed", "ticket:*:opened"] {
+            let text = format!("{full}\n[roles.flywheel]\nwake_on = [{bad:?}]\n");
+            let error = Config::parse(&text, Path::new("")).unwrap_err().to_string();
+            assert!(error.contains("wake_on") && error.contains(bad), "{error}");
+        }
+        let error = Config::parse(
+            &format!("{full}\n[roles.flywheel]\nmax_parallel = 0\n"),
+            Path::new(""),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(error.contains("max_parallel"), "{error}");
+    }
+
+    #[test]
     fn an_unknown_key_is_an_error_at_any_depth() {
         let full = testing::text("yard.db");
         for (find, replace) in [
@@ -2166,7 +2596,7 @@ mod tests {
         assert!(config.role("reviewer").activations);
         assert_eq!(config.role("builder").max_tokens_per_day, Some(500_000));
         assert_eq!(config.park_routing().unbudgeted, ["reviewer"]);
-        let mut activating = config.park_routing().activating;
+        let mut activating = config.park_routing().starting;
         activating.sort();
         assert_eq!(activating, ["builder", "reviewer"]);
         let warnings = config.warnings();
@@ -2308,6 +2738,15 @@ mod tests {
         // A tier table missing a tier fails, as it does under `[models]`.
         let missing = tiers.replacen("deep = ", "other = ", 1);
         assert!(Config::parse(&missing, Path::new("")).is_err());
+        // A role `effort` key fails, naming the model step to put it on.
+        let effort = one.clone() + "effort = \"high\"\n";
+        let error = Config::parse(&effort, Path::new(""))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("[roles.flywheel] effort") && error.contains("model step"),
+            "{error}"
+        );
         // No `model`: none.
         let none = full + "\n[roles.flywheel]\ncommitments_cap = 5\n";
         assert!(

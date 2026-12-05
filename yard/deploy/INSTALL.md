@@ -63,19 +63,20 @@ yardd will not start when a key is missing. `yard doctor` asks the running `yard
 
 yardd fetches, commits and pushes in one clone per repo at `<clones>/owner/name`, with `git` from the system `PATH`. Git never prompts (`GIT_TERMINAL_PROMPT=0`), so a missing credential fails at once.
 
-The clone holds its own push credential (`docs/design/worker.md`, section 3, (a)). Make it first, so the clone of a private repo works: for example an SSH deploy key with write access, added to the repo on GitHub.
+GitHub credentials come only from yard. Every git process yard starts asks `yard credential` for a GitHub token, which `yardd` mints: the conductor's own set for the conductor, and a read-only one for a job. No SSH key, deploy key or agent is used, and git refuses the `ssh` transport, so the host's own SSH login cannot reach a remote. Clone over `https`, and run the clone after `yardd` is up (section 8), since the token comes from it:
 
 ```sh
-sudo -u yard -H install -d -m 0700 /var/lib/yard/.ssh
-sudo -u yard -H ssh-keygen -t ed25519 -N '' -C yard -f /var/lib/yard/.ssh/id_ed25519
-# Add /var/lib/yard/.ssh/id_ed25519.pub to owner/name as a deploy key with write access.
-sudo -u yard -H ssh -o StrictHostKeyChecking=accept-new -T git@github.com   # records GitHub's host key
 sudo -u yard -H git config --global user.name "yard"
 sudo -u yard -H git config --global user.email "<the address commits carry>"
-sudo -u yard -H git clone git@github.com:owner/name.git /var/lib/yard/clones/owner/name
+sudo -u yard -H git -c credential.helper= -c 'credential.helper=!yard --config /etc/yard/yard.toml credential' \
+  -c credential.useHttpPath=true clone https://github.com/owner/name.git /var/lib/yard/clones/owner/name
 ```
 
-A deploy key serves one repo. For a second repo, give it its own key and a `Host` alias in `/var/lib/yard/.ssh/config`, and clone through the alias.
+A clone whose `origin` is `git@github.com:owner/name.git` or `ssh://git@github.com/owner/name.git` still works: yard's git config rewrites both to `https://github.com/owner/name.git`. An `origin` on any other ssh address, a `Host` alias included, is refused. Set it to the `https` address with `git remote set-url origin https://github.com/owner/name.git`.
+
+Every git process yard starts, the conductor's and each job's, reads yard's own global git config at `<clones>/.yard-git/config` and no system config (`GIT_CONFIG_NOSYSTEM=1`). Its only credential helper for `github.com` is `yard credential`, so git never asks a helper from the host's own config. yard copies `user.name` and `user.email` from the yard user's global git config into it, so the `git config --global` lines above still name the commits. Other settings in the host's global git config, such as `url.<base>.insteadOf`, are not read. yard rewrites the file before it starts a git process whenever it differs from what yard writes, and starts none when it cannot write it. A job on the same user can still edit it between that rewrite and git's read; only the separate user of migration step 5 takes the file out of a job's reach. Git's `GIT_CONFIG_COUNT`, `GIT_CONFIG_PARAMETERS` and `GIT_ASKPASS` from the environment are dropped.
+
+No ticket is placed on a host other than `yardd`'s until both the network API (`docs/design/identities.md`, ticket 7) and migration step 5 have landed. Until then the conductor pushes for every ticket, and on such a host that push, and any job, could use whatever login the host holds.
 
 ## 7. Config
 
@@ -114,9 +115,84 @@ sudo -u yard YARD_CONFIG=/etc/yard/yard.toml yard doctor
 
 yardd will not start while a path it writes is not writable by `yard` or a brief is missing; `journalctl -u yardd` names each. `yard doctor` checks those and the rest: the key files, each clone (present, `origin` reachable, a git identity set), `delegate` and each program the check starts on `[jobs] path`. It prints one line per check and exits 1 if any failed. Run it as `yard`, after the start (the socket directory exists only while yardd runs). `yard status` alone does not show that a ticket can run.
 
+## 9. The worker and its runner
+
+The box runs its lanes through a worker (`docs/design/worker.md`, section 7). It is two processes, each with its own user, so the code a job runs cannot read the worker's token:
+
+- `yard-worker.service` runs `yard worker` as `yard-worker`. It holds this host's worker token, talks to yardd and starts nothing itself.
+- `yard-runner.service` runs `yard runner` as `yard-lane`, in `yard-lanes.slice`. It starts every job, check and git command the worker asks for, and listens on `/run/yard-runner/runner.sock` (mode 0660, owner `yard-lane`, group `yard-worker`). The worker cannot enter `yard-lane`'s directories: the runner lists the clones for the worker's `capacity`, and refuses a connection from `yard-lane` itself, so a job cannot use the socket.
+
+Users and directories. The runner's group is `yard-worker`, so it can reach what the worker shares with it and nothing that is the worker's alone. The worker keeps its lease in `/var/lib/yard-worker`, which the runner and its jobs can read and not write, so a lane cannot extend its own lease.
+
+```sh
+sudo useradd --system --create-home --home-dir /var/lib/yard-worker --shell /usr/sbin/nologin yard-worker
+sudo useradd --system --create-home --home-dir /var/lib/yard-lane --shell /usr/sbin/nologin yard-lane
+sudo chmod 750 /var/lib/yard-worker
+sudo chmod 700 /var/lib/yard-lane
+sudo install -d -o yard-lane -g yard-lane -m 0700 \
+  /var/lib/yard-lane/clones /var/lib/yard-lane/worktrees /var/lib/yard-lane/jobs /var/lib/yard-lane/tmp
+```
+
+Then, as `yard-lane` with its home in place of `/var/lib/yard`, set up the toolchain and harness logins (section 4) and each clone, its push credential and its git identity (section 6). Its `cargo` lands in `/var/lib/yard-lane/.cargo/bin`, which `yard-runner.service` puts first on the `PATH` of every job and check (an `Environment=PATH=` line in the unit; `worker.toml` has no `PATH` key). Install `delegate` in `/usr/local/bin`, which that `PATH` also has. One harness needs a user session, which a system unit does not have, so let `yard-lane` keep one with nobody logged in:
+
+```sh
+sudo loginctl enable-linger yard-lane
+```
+
+The token file is an owner step. Make a token (`openssl rand -hex 32`). The worker's copy must be readable by `yard-worker` alone, not by its group, which the runner shares:
+
+```sh
+sudo install -m 400 -o yard-worker -g yard-worker <token-file> /etc/yard/worker.token
+```
+
+yardd's copy goes in a file `yard` can read, named by `worker_token` in the host's `[hosts.<name>]` table in `/etc/yard/yard.toml`. Set `[service] worker_listen` there too, and restart yardd.
+
+The worker and the runner share one config. The runner ignores `token_file`:
+
+```sh
+sudo install -o root -g yard-worker -m 0640 worker.example.toml /etc/yard/worker.toml
+```
+
+Edit it. Set at least:
+
+| Key | Value |
+| --- | --- |
+| `yardd` | yardd's `worker_listen` address |
+| `host` | This host's name in `[hosts]` |
+| `token_file` | `/etc/yard/worker.token` |
+| `state` | `/var/lib/yard-lane/jobs` |
+| `check_tmp` | `/var/lib/yard-lane/tmp` |
+| `clones` | `/var/lib/yard-lane/clones` |
+| `worktrees` | `/var/lib/yard-lane/worktrees` |
+
+and add these two lines, which the example leaves commented out:
+
+```toml
+runner = "/run/yard-runner/runner.sock"
+lease = "/var/lib/yard-worker/lease"
+```
+
+Start both units. Starting the worker starts the runner first:
+
+```sh
+sudo install -m 644 deploy/systemd/yard-lanes.slice deploy/systemd/yard-runner.service \
+  deploy/systemd/yard-worker.service /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now yard-runner yard-worker
+```
+
+The runner refuses to start while it can read the token file or write the lease (`yard runner --confined`); `journalctl -u yard-runner` names what it found. Check:
+
+```sh
+systemctl status yard-runner yard-worker
+sudo -u yard-lane cat /etc/yard/worker.token    # Permission denied
+yard status                                     # the host's worker is connected
+```
+
 ## Logs
 
 - yardd: `journalctl -u yardd`.
+- The worker and the runner: `journalctl -u yard-worker` and `journalctl -u yard-runner`.
 - Each job: `<[jobs] state>/<job key>/`. Nothing rotates them; remove the dirs of closed tickets by hand.
 
 ## Upgrade
@@ -161,10 +237,15 @@ Use the `database` path from `yard.toml` in place of `/var/lib/yard/yard.db`. Re
 ## Uninstall
 
 ```sh
-sudo systemctl disable --now yardd
+sudo systemctl disable --now yard-worker yard-runner yardd
+sudo rm /etc/systemd/system/yard-worker.service /etc/systemd/system/yard-runner.service \
+  /etc/systemd/system/yard-lanes.slice
 sudo rm /etc/systemd/system/yardd.service /usr/local/bin/yard /usr/local/bin/yardd
 sudo rm -r /usr/local/share/yard /etc/yard
 sudo userdel --remove yard    # removes /var/lib/yard: the database, clones and job logs
+sudo loginctl disable-linger yard-lane
+sudo userdel --remove yard-lane     # the runner's clones, worktrees and job dirs
+sudo userdel --remove yard-worker   # the lease
 ```
 
 The backups on the second disk stay until you remove them.

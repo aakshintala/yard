@@ -7,9 +7,11 @@ use std::sync::Arc;
 
 use serde::de::DeserializeOwned;
 
-use super::{Git, MergeMain, MergeTree, Resolution, Worktree, WorktreeState};
+use super::{
+    Git, Located, MergeMain, MergeTree, Resolution, WorkflowFile, Worktree, WorktreeState,
+};
 use crate::ports::PortError;
-use crate::ports::job_runner::remote::Workers;
+use crate::ports::job_runner::remote::{LaneToken, Workers};
 use crate::types::{CommitSha, TicketId};
 use crate::worker::protocol::{GitCall, Message};
 
@@ -28,6 +30,8 @@ pub struct RemoteGit {
     pub host: String,
     /// The repo's default branch, merged into every lane.
     pub main: String,
+    /// The token each call carries, for the git command's `YARD_TOKEN`.
+    pub lane_token: LaneToken,
 }
 
 impl RemoteGit {
@@ -40,11 +44,13 @@ impl RemoteGit {
                 host: self.host.clone(),
             })?;
         let base_branch = self.main.clone();
+        let token = (self.lane_token)(ticket)?;
         let reply = connection.call_for(PORT, |id| Message::Git {
             id,
             ticket,
             base_branch,
             call,
+            token,
         })?;
         let Message::Reply { ok, .. } = reply else {
             return Err(failed(format!("unexpected reply to git: {reply:?}")));
@@ -73,6 +79,26 @@ impl RemoteGit {
 }
 
 impl Git for RemoteGit {
+    fn locate(
+        &self,
+        repo: &str,
+        ticket: TicketId,
+        recorded: &Worktree,
+        branch: Option<&str>,
+    ) -> Result<Located, PortError> {
+        let repo = repo.to_string();
+        let recorded = recorded.clone();
+        let branch = branch.map(str::to_string);
+        self.call(
+            ticket,
+            GitCall::Locate {
+                repo,
+                recorded,
+                branch,
+            },
+        )
+    }
+
     fn worktree(&self, repo: &str, ticket: TicketId) -> Result<Worktree, PortError> {
         let repo = repo.to_string();
         self.call(ticket, GitCall::Worktree { repo })
@@ -196,8 +222,20 @@ impl Git for RemoteGit {
         self.in_worktree(worktree, |worktree| GitCall::ChangedPaths { worktree })
     }
 
+    fn pushed_paths(&self, worktree: &Worktree, source: &str) -> Result<Vec<String>, PortError> {
+        let source = source.to_string();
+        self.in_worktree(worktree, |worktree| GitCall::PushedPaths {
+            worktree,
+            source,
+        })
+    }
+
     fn workflows(&self, worktree: &Worktree) -> Result<Vec<String>, PortError> {
         self.in_worktree(worktree, |worktree| GitCall::Workflows { worktree })
+    }
+
+    fn workflow_files(&self, worktree: &Worktree) -> Result<Vec<WorkflowFile>, PortError> {
+        self.in_worktree(worktree, |worktree| GitCall::WorkflowFiles { worktree })
     }
 
     fn diff_stat(&self, worktree: &Worktree) -> Result<String, PortError> {
@@ -207,6 +245,16 @@ impl Git for RemoteGit {
     fn on_main(&self, worktree: &Worktree, paths: &[String]) -> Result<Vec<String>, PortError> {
         let paths = paths.to_vec();
         self.in_worktree(worktree, |worktree| GitCall::OnMain { worktree, paths })
+    }
+
+    fn exists_on_base(&self, repo: &str, path: &str) -> Result<bool, PortError> {
+        // The base branch is the same on every host: yardd reads it in its
+        // own clone (`Lanes::exists_on_base`), never through a worker.
+        Err(failed(format!(
+            "{repo}: whether {path} is on the base branch is read in yardd's own clone, \
+             not through {}'s worker",
+            self.host
+        )))
     }
 
     fn ahead_of_main(&self, worktree: &Worktree) -> Result<bool, PortError> {

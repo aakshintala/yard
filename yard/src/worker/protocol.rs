@@ -89,6 +89,14 @@ pub enum GitCall {
     Worktree {
         repo: String,
     },
+    /// [`crate::ports::git::Git::locate`]: whether the worktree the record
+    /// names is usable here, else one made from what the remote holds.
+    Locate {
+        repo: String,
+        recorded: Worktree,
+        #[serde(default)]
+        branch: Option<String>,
+    },
     WorktreeOn {
         repo: String,
         branch: String,
@@ -148,7 +156,14 @@ pub enum GitCall {
     ChangedPaths {
         worktree: Worktree,
     },
+    PushedPaths {
+        worktree: Worktree,
+        source: String,
+    },
     Workflows {
+        worktree: Worktree,
+    },
+    WorkflowFiles {
         worktree: Worktree,
     },
     DiffStat {
@@ -204,12 +219,15 @@ impl GitCall {
             | GitCall::MergeTree { worktree, .. }
             | GitCall::Resolution { worktree, .. }
             | GitCall::ChangedPaths { worktree }
+            | GitCall::PushedPaths { worktree, .. }
             | GitCall::Workflows { worktree }
+            | GitCall::WorkflowFiles { worktree }
             | GitCall::DiffStat { worktree }
             | GitCall::OnMain { worktree, .. }
             | GitCall::AheadOfMain { worktree }
             | GitCall::IsAncestor { worktree, .. } => Some(worktree),
             GitCall::Worktree { .. }
+            | GitCall::Locate { .. }
             | GitCall::WorktreeOn { .. }
             | GitCall::RemoveWorktree { .. }
             | GitCall::DeleteBranch { .. }
@@ -310,6 +328,11 @@ pub enum Message {
         id: u64,
         key: String,
         order: Order,
+        /// The lane's token, which the job gets as `YARD_TOKEN` and the
+        /// worker never writes to disk. Absent until yardd issues lane
+        /// tokens (identities.md, ticket 3).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        token: Option<String>,
     },
     /// Worker: the reply to `launch`; the job runs.
     Started {
@@ -324,6 +347,12 @@ pub enum Message {
     },
     /// yardd: the result of the job under `key`; null while it runs.
     Result {
+        id: u64,
+        key: String,
+    },
+    /// yardd: the token total the job under `key` has reported so far.
+    /// The reply is a number, or null when it has reported none.
+    Tokens {
         id: u64,
         key: String,
     },
@@ -350,10 +379,14 @@ pub enum Message {
         base_branch: String,
         #[serde(flatten)]
         call: GitCall,
+        /// The lane's token, which the git command gets as `YARD_TOKEN`;
+        /// never the worker's own. Absent as for `launch`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        token: Option<String>,
     },
     /// Worker: the reply to any call but `launch` that went well. `find`
     /// gets a handle or null, `result` an [`Ended`] or null while the job
-    /// runs, `fetch` a [`Fetched`], `cancel` null.
+    /// runs, `tokens` a number or null, `fetch` a [`Fetched`], `cancel` null.
     Reply {
         id: u64,
         #[serde(default)]
@@ -377,6 +410,26 @@ pub enum Message {
     HeartbeatAck {
         seq: u64,
     },
+    /// Worker to its runner: every job dir under the state root and how it
+    /// stands, what `register.jobs` lists. The reply carries a
+    /// `[JobEntry]`.
+    Jobs {
+        id: u64,
+    },
+    /// Worker to its runner: the `owner/name` of each clone under the
+    /// runner's `clones` root, what `capacity.repos` lists. The reply
+    /// carries a `[String]`. The worker cannot read the clones itself: they
+    /// belong to the runner's user.
+    Repos {
+        id: u64,
+    },
+    /// Runner to the worker: a job ended. The worker sends yardd a
+    /// `finished` built from it. Sent once to each worker connected then.
+    Ended {
+        key: String,
+        #[serde(flatten)]
+        ended: Ended,
+    },
     /// yardd: re-exec yourself, with your own binary and argv, once every
     /// call in flight has written what it writes. Carries nothing the worker
     /// executes. Not answered: the connection drops and the new process
@@ -385,6 +438,45 @@ pub enum Message {
 }
 
 impl Message {
+    /// The id of a call or of the reply to one; `None` for any other line.
+    pub fn id(&self) -> Option<u64> {
+        match self {
+            Message::Launch { id, .. }
+            | Message::Started { id, .. }
+            | Message::Find { id, .. }
+            | Message::Result { id, .. }
+            | Message::Tokens { id, .. }
+            | Message::Fetch { id, .. }
+            | Message::Cancel { id, .. }
+            | Message::Git { id, .. }
+            | Message::Reply { id, .. }
+            | Message::Error { id, .. }
+            | Message::Jobs { id }
+            | Message::Repos { id } => Some(*id),
+            _ => None,
+        }
+    }
+
+    /// The same call or reply under the id `to`; any other line unchanged.
+    pub fn with_id(mut self, to: u64) -> Message {
+        match &mut self {
+            Message::Launch { id, .. }
+            | Message::Started { id, .. }
+            | Message::Find { id, .. }
+            | Message::Result { id, .. }
+            | Message::Tokens { id, .. }
+            | Message::Fetch { id, .. }
+            | Message::Cancel { id, .. }
+            | Message::Git { id, .. }
+            | Message::Reply { id, .. }
+            | Message::Error { id, .. }
+            | Message::Jobs { id }
+            | Message::Repos { id } => *id = to,
+            _ => {}
+        }
+        self
+    }
+
     /// The message as one line, newline included.
     pub fn line(&self) -> String {
         let mut line = serde_json::to_string(self).unwrap_or_default();
@@ -479,10 +571,23 @@ mod tests {
             }),
             job_timeout_ms: None,
             resume: None,
+            env: Vec::new(),
             start_within_secs: Some(60),
+            token: Some(crate::ports::job_runner::LaneToken(
+                "yard_lane_x".to_string(),
+            )),
         };
         let key = "t-1-check-1-1".to_string();
-        round_trip(Message::Launch { id: 1, key, order }, "launch");
+        let token = Some("yard_lane_x".to_string());
+        round_trip(
+            Message::Launch {
+                id: 1,
+                key,
+                order,
+                token,
+            },
+            "launch",
+        );
     }
 
     #[test]
@@ -503,6 +608,12 @@ mod tests {
         round_trip(Message::Result { id: 4, key }, "result");
         let ok = serde_json::to_value(ended()).unwrap();
         round_trip(Message::Reply { id: 4, ok }, "reply");
+    }
+
+    #[test]
+    fn tokens_round_trips() {
+        let key = "t-0-activation-1-1".to_string();
+        round_trip(Message::Tokens { id: 8, key }, "tokens");
     }
 
     #[test]
@@ -551,6 +662,48 @@ mod tests {
     }
 
     #[test]
+    fn jobs_and_ended_round_trip_and_a_reply_takes_a_new_id() {
+        round_trip(Message::Jobs { id: 3 }, "jobs");
+        round_trip(Message::Repos { id: 4 }, "repos");
+        let key = "t-1-check-1-1".to_string();
+        let message = Message::Ended {
+            key,
+            ended: ended(),
+        };
+        assert_eq!(serde_json::to_value(&message).unwrap()["log"], "stdout");
+        round_trip(message, "ended");
+        let reply = Message::Reply {
+            id: 4,
+            ok: serde_json::Value::Null,
+        };
+        assert_eq!(reply.id(), Some(4));
+        assert_eq!(reply.with_id(9).id(), Some(9));
+        assert_eq!(Message::Restart.with_id(9).id(), None);
+    }
+
+    #[test]
+    fn locate_round_trips() {
+        let recorded = Worktree {
+            path: PathBuf::from("/old/example/widgets/t-1"),
+            branch: "yard/t-1".to_string(),
+        };
+        let call = GitCall::Locate {
+            repo: "example/widgets".to_string(),
+            recorded,
+            branch: None,
+        };
+        let message = Message::Git {
+            id: 5,
+            ticket: TicketId(1),
+            base_branch: "main".to_string(),
+            call,
+            token: None,
+        };
+        assert_eq!(serde_json::to_value(&message).unwrap()["op"], "locate");
+        round_trip(message, "git");
+    }
+
+    #[test]
     fn heartbeat_round_trips() {
         round_trip(Message::Heartbeat { seq: 7, running: 2 }, "heartbeat");
     }
@@ -585,6 +738,7 @@ mod tests {
                 ancestor: CommitSha("a".to_string()),
                 descendant: CommitSha("b".to_string()),
             },
+            token: None,
         };
         let value = serde_json::to_value(&message).unwrap();
         assert_eq!(value["op"], "is_ancestor", "{value}");
@@ -599,6 +753,7 @@ mod tests {
             ticket: TicketId(1),
             base_branch: "main".to_string(),
             call,
+            token: Some("yard_lane_x".to_string()),
         };
         round_trip(message, "git");
     }

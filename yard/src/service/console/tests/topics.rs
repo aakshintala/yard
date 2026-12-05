@@ -124,6 +124,7 @@ fn to_fix(world: &World, id: TicketId, fixes: u32) {
         ]
     };
     let review = |kind, findings: &[i64]| Event::Reviewed {
+        node: None,
         job: JobId(3),
         review: ReviewId(1),
         commit: sha("c"),
@@ -167,6 +168,8 @@ fn to_fix(world: &World, id: TicketId, fixes: u32) {
         });
         events.extend(checked(&commit));
         events.push(Event::Verified {
+            node: None,
+            reading: None,
             job: JobId(5),
             commit: sha(&commit),
             // A new finding each round: one left open twice parks the
@@ -269,8 +272,8 @@ fn topic_reads_rebuild_the_fixtures() {
     let needs = json_of(&world, "/api/needs-you");
     rebuilt("needs-you.json", &needs);
     // Oldest first by the last post: 2 (asked), 100 (flywheel replied), 1
-    // (surveyor replied).
-    assert_eq!(ids(&needs["topics"]), [2, 100, 1]);
+    // (surveyor replied), 215 (the alert to the owner, a topic root).
+    assert_eq!(ids(&needs["topics"]), [2, 100, 1, 215]);
     let alerts: Vec<(&str, &Value, &Value)> = needs["alerts"]
         .as_array()
         .unwrap()
@@ -286,19 +289,18 @@ fn topic_reads_rebuild_the_fixtures() {
     assert_eq!(
         alerts,
         [
-            ("alert", &json!("t-38"), &Value::Null),
             ("alert", &json!("t-44"), &Value::Null),
             ("note", &Value::Null, &json!(103)),
             ("note", &json!("t-58"), &json!(102)),
         ]
     );
     assert_eq!(
-        needs["alerts"][2]["text"],
+        needs["alerts"][1]["text"],
         "switchyard has not replied to your note for 315 min."
     );
 
     let open = json_of(&world, "/api/topics");
-    assert_eq!(ids(&open["topics"]), [2, 102, 103, 100, 1]);
+    assert_eq!(ids(&open["topics"]), [2, 102, 103, 100, 1, 215]);
     assert_eq!(open["next_before"], Value::Null);
     let closed = json_of(&world, "/api/topics?state=closed");
     assert_eq!(ids(&closed["topics"]), [101, 95]);
@@ -340,7 +342,7 @@ fn topic_reads_rebuild_the_fixtures() {
     let closed = json_of(&world, "/api/topics/101");
     assert_eq!(
         (&closed["closed_by"], &closed["closed_at"], &closed["owes"]),
-        (&json!("owner"), &json!(1_796_207_000_000_i64), &Value::Null)
+        (&json!("owner"), &json!(1_796_207_000_000_i64), &json!([]))
     );
     // A filler report is in no topic.
     assert_eq!(status(&get(world.addr, "/api/topics/3")), "404");
@@ -375,19 +377,19 @@ fn an_open_question_to_the_owner_stays_in_needs_you_through_the_owners_replies()
     reply("owner");
     assert_eq!(listed(), [asked]);
     let mine = json_of(&world, "/api/topics");
-    assert_eq!(mine["topics"][0]["owes"], "owner,surveyor");
+    assert_eq!(mine["topics"][0]["owes"], json!(["owner", "surveyor"]));
     reply("surveyor");
     assert_eq!(listed(), [asked]);
     let mine = json_of(&world, "/api/topics");
-    assert_eq!(mine["topics"][0]["owes"], "owner");
+    assert_eq!(mine["topics"][0]["owes"], json!(["owner"]));
     let summary = &json_of(&world, "/api/needs-you")["topics"][0];
     assert_eq!(
         (&summary["replies"], &summary["last"], &summary["label"]),
         (&json!(2), &json!("More."), &json!("yard"))
     );
 
-    // A topic between roles, a post in no topic and a post that does not
-    // exist are not found.
+    // A topic between roles is readable and listed only under `all=1`; a
+    // post in no topic and a post that does not exist are not found.
     let between = store
         .new_post(&post("surveyor", "flywheel", PostKind::Note, "Between us."))
         .unwrap()
@@ -396,12 +398,12 @@ fn an_open_question_to_the_owner_stays_in_needs_you_through_the_owners_replies()
         .new_post(&post("surveyor", "owner", PostKind::Report, "Done."))
         .unwrap()
         .id;
-    for id in [
-        between.to_string(),
-        report.to_string(),
-        "999".into(),
-        "x".into(),
-    ] {
+    assert_eq!(
+        status(&get(world.addr, &format!("/api/topics/{between}"))),
+        "200"
+    );
+    assert!(ids(&json_of(&world, "/api/topics?all=1")["topics"]).contains(&between));
+    for id in [report.to_string(), "999".into(), "x".into()] {
         let path = format!("/api/topics/{id}");
         assert_eq!(status(&get(world.addr, &path)), "404", "{path}");
     }
@@ -570,15 +572,17 @@ fn alert_posts_are_those_of_the_last_24_hours() {
     // the next day, though it is from the day before.
     let day = 1_796_169_600_000_i64;
     let hour = 3_600_000;
+    // An alert to the owner is a topic root, listed with the topics; these
+    // go to all, so they are history only.
     at(&world, day + hour);
     world
         .store
-        .new_post(&post("flywheel", "owner", PostKind::Alert, "Old."))
+        .new_post(&post("flywheel", "all", PostKind::Alert, "Old."))
         .unwrap();
     at(&world, day + 23 * hour);
     world
         .store
-        .new_post(&post("flywheel", "owner", PostKind::Alert, "Recent."))
+        .new_post(&post("flywheel", "all", PostKind::Alert, "Recent."))
         .unwrap();
     // `Old.` is now 25 hours old.
     at(&world, day + 26 * hour);

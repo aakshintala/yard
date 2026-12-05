@@ -3,6 +3,8 @@
 //! Each table group has its own file with its row types and its `impl Store`
 //! block. The schema lives in `migrations/`, applied in name order at open.
 
+mod activations;
+mod archive;
 mod brief_facts;
 mod claims;
 mod commitments;
@@ -13,9 +15,11 @@ mod events;
 mod experiment;
 mod filings;
 mod github_calls;
+mod import;
 mod lessons;
 #[cfg(test)]
 mod migration_checks;
+mod overrides;
 mod owner;
 mod owner_said;
 mod parks;
@@ -29,6 +33,7 @@ mod service;
 mod slots;
 mod tickets;
 mod tokens;
+mod workflow_edits;
 mod works;
 
 use std::path::Path;
@@ -44,6 +49,11 @@ use serde_json::Value;
 use crate::ports::clock::Clock;
 use crate::types::{TicketId, Timestamp};
 
+pub use activations::{
+    ATTACH_STALE_SECS, Activating, Activation, ActivationState, EndReason, Ended, Exit, Started,
+    WAKE_ON_FORMS, WakeOn,
+};
+pub use archive::{ARCHIVE_HITS, ArchiveHit, ArchiveRow};
 pub use brief_facts::EarlierActivation;
 pub use claims::{Claim, Held};
 pub use commitments::{
@@ -51,26 +61,31 @@ pub use commitments::{
     parse_day,
 };
 pub use conditions::{OpenCondition, condition_roles};
-pub use decisions::{Decision, DecisionKind, round_limit_acknowledgement};
+pub use decisions::{Decision, DecisionKind, Proof, round_limit_acknowledgement};
 pub use events::EventRow;
-pub use experiment::{Miss, MissKind, SessionDay};
+pub use experiment::{Miss, MissKind, SessionDay, SpecGapMiss};
 pub use github_calls::GithubCall;
+pub use import::{GATE_BODY, ImportedText, ImportedTicket, TicketNote};
 pub use lessons::{
     ALWAYS_HEADING, Lesson, LessonKind, Matched, NewLesson, SCOPE_FORMS, Scope, Subject,
-    SubjectKind, always_part_len, render_always,
+    SubjectKind, Wake, always_part_len, render_always,
+};
+pub use overrides::{
+    OVERRIDE_RAN, OverrideRequest, RanScope, denied_command, open_denied_park, pending_override,
+    pushed_source, ran_allowed, refused_twice,
 };
 pub use owner::{Challenge, Consumed, MAX_CHALLENGES, OwnerAnswer, OwnerCredential, Session};
 pub use owner_said::{
     DECISION_RETRACTED, OwnerSaid, Retraction, SAID_AT_SLACK_MS, SessionAnswer, parse_said_at,
 };
 pub use parks::{
-    PARK_MOVED, Park, ParkMoves, ParkRouting, WIP_FAILED, WIP_SAVED, is_annotation, is_wip,
-    last_record,
+    PARK_MOVED, Park, ParkMoves, ParkRouting, WIP_FAILED, WIP_SAVED, is_annotation, is_stop_event,
+    is_wip, last_record, open_stop,
 };
 pub use posts::{
-    Activation, HEADLINE_MAX, MAIN_GREEN_HEADLINE, MAIN_RED_HEADLINE, NewPost, OWNER, Post,
-    PostFilter, PostKind, QuestionBody, QuestionOption, Topic, Unstarted, activations,
-    check_headline, closed_headline, fit_headline, post_headline, red_main_title,
+    HEADLINE_MAX, MAIN_GREEN_HEADLINE, MAIN_RED_HEADLINE, NewPost, OWNER, Post, PostActivation,
+    PostFilter, PostKind, QuestionBody, QuestionOption, Topic, Unstarted, check_headline,
+    closed_headline, fit_headline, post_activations, post_headline, red_main_title,
 };
 pub use reach::{NewReach, Reach, ReachKind, RepoDecision, RepoDecisionState};
 pub use reviews::{Cause, Causes, Finding, FindingState, ReviewKind, Verdict};
@@ -80,10 +95,11 @@ pub use runs::{Job, Run, Spent, TokenSum};
 pub use service::{BrakeSpend, JobCostMedians, MainChange, RepoSpends, Spend, UnfinishedJob};
 pub use slots::Caps;
 pub use tickets::{
-    Effective, Hold, Moved, NewTicket, PRIORITY_WHY_MAX, TICKET_EDITED, TICKET_FIXES_MAIN, Ticket,
-    TicketEdit, TicketKind, TicketState, UNKNOWN_FILER,
+    Effective, Hold, Moved, NewTicket, PRIORITY_WHY_MAX, TICKET_BODY_CHANGED, TICKET_EDITED,
+    TICKET_FIXES_MAIN, Ticket, TicketEdit, TicketKind, TicketState, UNKNOWN_FILER,
 };
 pub use tokens::{NewToken, Revoke, Token};
+pub use workflow_edits::{BranchHeads, PUSH_HELD};
 pub use works::{NewWork, Work, WorkKind};
 
 /// Every migration as `(name, sql)`, in name order: each file in
@@ -257,6 +273,11 @@ pub enum StoreError {
     BadSubject(String),
     #[error("event E-{0} is not a parked event")]
     NoParkEvent(i64),
+    #[error("no activation A-{0}")]
+    NoActivation(i64),
+    /// An activation or topic attach rule refused the call.
+    #[error("{0}")]
+    Activation(String),
     #[error("\"{0}\" is not a kind of miss: context or commitment")]
     BadMissKind(String),
     #[error("say why, with --why")]
@@ -295,6 +316,9 @@ pub struct Store {
     /// set where yardd writes a post for a caller that may have asked
     /// for one.
     held: Option<crate::ports::github::live::TokenCache>,
+    /// How yardd reads a remote branch's head with its own token, to
+    /// release a `workflow_edit` park: none in a store opened elsewhere.
+    branch_heads: Option<workflow_edits::BranchHeads>,
 }
 
 impl Store {
@@ -375,6 +399,7 @@ impl Store {
             hints: Default::default(),
             redactor: None,
             held: None,
+            branch_heads: None,
         };
         store.migrate()?;
         Ok(store)
@@ -513,6 +538,17 @@ impl Store {
         let tx = self.transaction()?;
         let value = f()?;
         tx.commit().map_err(StoreError::from)?;
+        Ok(value)
+    }
+
+    /// [`Store::atomically`], or inside the caller's transaction when one is
+    /// open, which then commits or rolls back `f`'s work with its own.
+    pub fn joined<T, E: From<StoreError>>(&self, f: impl FnOnce() -> Result<T, E>) -> Result<T, E> {
+        let tx = self.join()?;
+        let value = f()?;
+        if let Some(tx) = tx {
+            tx.commit().map_err(StoreError::from)?;
+        }
         Ok(value)
     }
 
@@ -674,6 +710,45 @@ pub(crate) mod testing {
         store.new_ticket(&new_ticket(title, blocked_by)).unwrap()
     }
 
+    /// Every row of every table but `migrations`, in rowid order, as text:
+    /// two stores with equal dumps hold the same data.
+    pub(crate) fn dump(store: &Store) -> String {
+        let tables: Vec<String> = store
+            .conn
+            .prepare(
+                "SELECT name FROM sqlite_schema WHERE type = 'table'
+                   AND name NOT LIKE 'sqlite_%' AND name <> 'migrations' ORDER BY name",
+            )
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        let mut out = String::new();
+        for table in tables {
+            let mut statement = store
+                .conn
+                .prepare(&format!("SELECT * FROM \"{table}\""))
+                .unwrap();
+            let columns = statement.column_count();
+            let mut rows: Vec<String> = statement
+                .query_map([], |row| {
+                    let mut line = String::new();
+                    for i in 0..columns {
+                        let value: rusqlite::types::Value = row.get(i)?;
+                        line += &format!("{value:?}|");
+                    }
+                    Ok(line)
+                })
+                .unwrap()
+                .collect::<Result<_, _>>()
+                .unwrap();
+            rows.sort();
+            out += &format!("{table}:\n{}\n", rows.join("\n"));
+        }
+        out
+    }
+
     /// Mark lesson `id` as last loaded into a brief at `at`, as an
     /// activation's start will.
     pub(crate) fn set_applied(store: &Store, id: i64, at: i64) {
@@ -824,6 +899,7 @@ mod tests {
             hints: Default::default(),
             redactor: None,
             held: None,
+            branch_heads: None,
         };
         store
             .conn
@@ -1145,6 +1221,7 @@ mod tests {
             hints: Default::default(),
             redactor: None,
             held: None,
+            branch_heads: None,
         };
         let list = [
             ("0001_a", "CREATE TABLE a (x INTEGER);"),

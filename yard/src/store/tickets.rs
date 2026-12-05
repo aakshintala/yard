@@ -53,6 +53,14 @@ pub struct Ticket {
     pub rounds_before: u32,
     /// The ticket gets the diagnose step before its build, whatever its kind.
     pub diagnose_first: bool,
+    /// The process label the issue carried at import, for an export. Written
+    /// by an import only.
+    pub imported_label: Option<String>,
+    /// The issue's author, or the author of a comment the import carried, is
+    /// not on the repo's `team_logins` (identities.md section 3): text from
+    /// outside the team, which a host that takes only marked tickets is
+    /// never offered. Written by an import only.
+    pub outside: bool,
     /// Who filed the ticket (`docs/design/descriptions.md`, section 3): the
     /// caller of `yard ticket new`, `yardd` for a ticket the conductor filed,
     /// `unknown` for one filed before the column or with no caller named.
@@ -87,6 +95,8 @@ pub struct Moved {
     pub branch: Option<String>,
     pub rounds_before: u32,
     pub diagnose_first: bool,
+    pub imported_label: Option<String>,
+    pub outside: bool,
 }
 
 /// A condition that ends by itself, before which a ticket is not ready.
@@ -128,6 +138,11 @@ pub struct Effective {
 /// one the edit made) and the `title` and `body` it replaced.
 pub const TICKET_EDITED: &str = "ticket.edited";
 
+/// The event `yard unpark --ruling <text> --body <file>` appends: `ticket`,
+/// `old` (the body it replaced), `ruling` (the decision's name), `by` and
+/// `revision` (the one the change made).
+pub const TICKET_BODY_CHANGED: &str = "ticket.body_changed";
+
 /// The event that sets or clears the `fixes_main` mark.
 pub const TICKET_FIXES_MAIN: &str = "ticket.fixes_main";
 
@@ -162,7 +177,8 @@ pub struct NewTicket {
 
 const COLUMNS: &str = "id, github_issue, repo, title, body, state, kind, internal, created_at, \
      tier, filed_by, priority, priority_by, priority_why, priority_at, labels, milestone, branch, \
-     rounds_before, diagnose_first, revision, fixes_main_by, fixes_main_why, fixes_main_at";
+     rounds_before, diagnose_first, revision, imported_label, fixes_main_by, fixes_main_why, \
+     fixes_main_at, outside";
 
 /// A held ticket, as SQL over `tickets.id` with the clock at `?now`: a hold
 /// row that is not a date already reached.
@@ -196,10 +212,12 @@ fn ticket_from(row: &Row<'_>) -> rusqlite::Result<Ticket> {
         rounds_before: row.get(18)?,
         diagnose_first: row.get(19)?,
         revision: row.get(20)?,
-        fixes_main: row.get::<_, Option<i64>>(23)?.is_some(),
-        fixes_main_by: row.get(21)?,
-        fixes_main_why: row.get(22)?,
-        fixes_main_at: row.get::<_, Option<i64>>(23)?.map(Timestamp),
+        imported_label: row.get(21)?,
+        fixes_main: row.get::<_, Option<i64>>(24)?.is_some(),
+        fixes_main_by: row.get(22)?,
+        fixes_main_why: row.get(23)?,
+        fixes_main_at: row.get::<_, Option<i64>>(24)?.map(Timestamp),
+        outside: row.get(25)?,
     })
 }
 
@@ -271,7 +289,7 @@ impl Store {
             .id;
         self.conn.execute(
             "UPDATE tickets SET labels = ?2, milestone = ?3, branch = ?4, rounds_before = ?5,
-                 diagnose_first = ?6
+                 diagnose_first = ?6, imported_label = ?7, outside = ?8
              WHERE id = ?1",
             params![
                 id.0,
@@ -280,6 +298,8 @@ impl Store {
                 moved.branch,
                 moved.rounds_before,
                 moved.diagnose_first,
+                moved.imported_label,
+                moved.outside,
             ],
         )?;
         let ticket = self.ticket(id)?;
@@ -468,6 +488,7 @@ impl Store {
                 [ticket.id.0, blocker.0],
             )?;
         }
+        self.activate_on_new_ticket(&ticket)?;
         Ok(ticket)
     }
 
@@ -591,11 +612,22 @@ impl Store {
             return Ok(Some((ticket.title, ticket.body)));
         }
         let text = |value: &Value| value.as_str().unwrap_or_default().to_string();
+        let Some(row) = self.events(id)?.into_iter().find(|row| {
+            [TICKET_EDITED, TICKET_BODY_CHANGED].contains(&row.name.as_str())
+                && row.payload["revision"] == revision + 1
+        }) else {
+            return Ok(None);
+        };
+        if row.name == TICKET_EDITED {
+            return Ok(Some((
+                text(&row.payload["title"]),
+                text(&row.payload["body"]),
+            )));
+        }
+        // A ruling changes the body only: the title is the next revision's.
         Ok(self
-            .events(id)?
-            .into_iter()
-            .find(|row| row.name == TICKET_EDITED && row.payload["revision"] == revision + 1)
-            .map(|row| (text(&row.payload["title"]), text(&row.payload["body"]))))
+            .ticket_text_at(id, revision + 1)?
+            .map(|(title, _)| (title, text(&row.payload["old"]))))
     }
 
     /// Set a ticket's priority and append `ticket.priority` {`level`, `by`,
@@ -730,11 +762,33 @@ impl Store {
         Ok(repos)
     }
 
-    /// Record that `id`, marked as the fix for its repo's red main, starts
-    /// or merges in spite of the red main: append `main.hold_passed`
-    /// {`ticket`, `step`}, and at the first such pass under the mark send
-    /// the owner a `report` naming the step (`docs/design/order.md`,
-    /// section 4). `step` is `start` or `merge`.
+    /// Whether another open ticket of `ticket`'s repo was marked as the fix
+    /// for its red main before it was: that one merges first (order.md,
+    /// section 4).
+    pub fn marked_earlier(&self, ticket: &Ticket) -> Result<bool, StoreError> {
+        let Some(marked_at) = ticket.fixes_main_at.filter(|_| ticket.fixes_main) else {
+            return Ok(false);
+        };
+        let earlier: i64 = self.conn.query_row(
+            "SELECT count(*) FROM tickets
+             WHERE repo = ?1 AND state = ?2 AND id <> ?3 AND fixes_main_at < ?4",
+            params![
+                ticket.repo,
+                text(&TicketState::Open)?,
+                ticket.id.0,
+                marked_at.0
+            ],
+            |row| row.get(0),
+        )?;
+        Ok(earlier > 0)
+    }
+
+    /// Record that `id`, marked as the fix for its repo's red main, merges
+    /// in spite of the red main: append `main.hold_passed` {`ticket`,
+    /// `step`}, and at the first such pass under the mark send the owner a
+    /// `report` naming the step (`docs/design/order.md`, section 4). `step`
+    /// is `merge`; a red main holds no start since t-147, and a `start`
+    /// record from before still counts as the mark's report.
     ///
     /// The mark is read and the record written in one transaction, so a
     /// ticket whose mark was cleared a moment ago is not passed. Returns
@@ -750,19 +804,11 @@ impl Store {
     ) -> Result<Option<EventRow>, StoreError> {
         let tx = self.join()?;
         let ticket = self.ticket(id)?;
-        let Some(marked_at) = ticket.fixes_main_at.filter(|_| ticket.fixes_main) else {
+        if !ticket.fixes_main || ticket.fixes_main_at.is_none() {
             return Ok(None);
-        };
-        if step == "merge" {
-            let earlier: i64 = self.conn.query_row(
-                "SELECT count(*) FROM tickets
-                 WHERE repo = ?1 AND state = ?2 AND id <> ?3 AND fixes_main_at < ?4",
-                params![ticket.repo, text(&TicketState::Open)?, id.0, marked_at.0],
-                |row| row.get(0),
-            )?;
-            if earlier > 0 {
-                return Ok(None);
-            }
+        }
+        if step == "merge" && self.marked_earlier(&ticket)? {
+            return Ok(None);
         }
         let events = self.events(id)?;
         // The records since the mark was last set.
@@ -1784,6 +1830,8 @@ mod tests {
             branch: Some("fix/thing".to_string()),
             rounds_before: 3,
             diagnose_first: true,
+            imported_label: Some("status:ready".to_string()),
+            outside: true,
         };
         let a = store
             .new_ticket_moved(&new_ticket("a", &[]), &moved)
@@ -1793,6 +1841,8 @@ mod tests {
         assert_eq!(a.branch.as_deref(), Some("fix/thing"));
         assert_eq!(a.rounds_before, 3);
         assert!(a.diagnose_first);
+        assert_eq!(a.imported_label.as_deref(), Some("status:ready"));
+        assert!(a.outside);
         assert_eq!(store.ticket(a.id).unwrap(), a);
         let b = ticket(&store, "b", &[]).id;
         assert_eq!(store.ticket(b).unwrap().labels, Vec::<String>::new());

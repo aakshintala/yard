@@ -174,6 +174,11 @@ fn activity_merges_todays_events_and_posts_newest_first() {
             Event::Unparked {
                 by: "flywheel".to_string(),
                 ruling: None,
+                findings: Vec::new(),
+                not_a_gap: false,
+                causes: Default::default(),
+                ci_job: None,
+                waive_proof: false,
             },
         ],
     );
@@ -273,7 +278,7 @@ fn activity_merges_todays_events_and_posts_newest_first() {
                 1_796_207_460_000,
                 "yardd",
                 "main",
-                "Main on yard red; launches and merges held"
+                "Main on yard red; merges held"
             ),
             row(
                 1_796_207_460_000,

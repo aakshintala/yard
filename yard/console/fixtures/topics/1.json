@@ -2,36 +2,103 @@
   "at": 1796188000000,
   "closed_at": null,
   "closed_by": null,
+  "continued_in": [],
+  "continues": null,
   "from": "surveyor",
+  "headline": "While it runs: t-49 keeps the tooltip as it is today, the command and its start time. Once it exits the tooltip shows the exit code.",
   "id": 1,
   "keep_list": false,
   "kind": "question",
   "label": "fiber",
   "last": "While it runs: t-49 keeps the tooltip as it is today, the command and its start time. Once it exits the tooltip shows the exit code.",
   "last_at": 1796218500000,
-  "live_session": false,
-  "owes": "owner",
+  "last_from": "surveyor",
+  "last_id": 214,
+  "members": [
+    "owner",
+    "surveyor"
+  ],
+  "muted": false,
+  "owes": [
+    "owner"
+  ],
   "posts": [
     {
+      "answered": null,
       "at": 1796188000000,
+      "cc": [],
+      "headline": "When a pane is renamed, should its tab show the new name only, or the name plus the running command?",
       "id": 1,
       "kind": "question",
+      "question": {
+        "context": [
+          "t-49 makes a renamed pane's tab title follow the new name. Today the tab keeps the command name.",
+          "No doc, ADR or decision says what the tab shows after a rename. docs/tabs.md covers unnamed panes only.",
+          "The lane is parked on this answer. It holds no slot while it waits."
+        ],
+        "options": [
+          {
+            "against": [
+              "You lose at-a-glance sight of which renamed pane is running a build."
+            ],
+            "for": [
+              "The name is what you chose; showing it alone respects that.",
+              "Short titles fit: with 6 tabs open, a 'name · command' title truncates at about 9 characters on a laptop screen.",
+              "The running command is one hover away in the tab tooltip, which t-49 keeps."
+            ],
+            "key": "A",
+            "label": "New name only",
+            "recommended": true
+          },
+          {
+            "against": [
+              "Titles truncate early with many tabs; the name you chose may be cut.",
+              "Adds a setting question later: people will ask to hide the command."
+            ],
+            "for": [
+              "You see both who the pane is and what it is doing without hovering.",
+              "Matches how unnamed panes look today, so renamed and unnamed tabs read the same way."
+            ],
+            "key": "B",
+            "label": "Name plus running command",
+            "recommended": false
+          }
+        ],
+        "recommendation": "A. Renaming is an explicit choice, and the tooltip keeps the command available. Surveyor would write the answer into docs/tabs.md in the same PR."
+      },
+      "reply_to": null,
       "sender": "surveyor",
-      "text": "When a pane is renamed, should its tab show the new name only, or the name plus the running command?"
+      "tags": [],
+      "text": "When a pane is renamed, should its tab show the new name only, or the name plus the running command?",
+      "to": "owner"
     },
     {
+      "answered": null,
       "at": 1796213000000,
+      "cc": [],
+      "headline": null,
       "id": 212,
       "kind": "reply",
+      "question": null,
+      "reply_to": 1,
       "sender": "owner",
-      "text": "With A, does the tooltip still show the command while it runs, or only once it exits?"
+      "tags": [],
+      "text": "With A, does the tooltip still show the command while it runs, or only once it exits?",
+      "to": null
     },
     {
+      "answered": null,
       "at": 1796218500000,
+      "cc": [],
+      "headline": "While it runs: t-49 keeps the tooltip as it is today, the command and its start time. Once it exits the tooltip shows the exit code.",
       "id": 214,
       "kind": "reply",
+      "question": null,
+      "reply_to": 1,
       "sender": "surveyor",
-      "text": "While it runs: t-49 keeps the tooltip as it is today, the command and its start time. Once it exits the tooltip shows the exit code."
+      "tags": [],
+      "text": "While it runs: t-49 keeps the tooltip as it is today, the command and its start time. Once it exits the tooltip shows the exit code.",
+      "to": null
     }
   ],
   "question": {
@@ -70,9 +137,13 @@
     ],
     "recommendation": "A. Renaming is an explicit choice, and the tooltip keeps the command available. Surveyor would write the answer into docs/tabs.md in the same PR."
   },
+  "reading": [],
   "replies": 2,
+  "sightings_7d": null,
   "state": "open",
+  "summary": null,
   "ticket": "t-49",
   "title": "When a pane is renamed, should its tab show the new name only, or the name plus the running command?",
-  "to": "owner"
+  "to": "owner",
+  "work": null
 }

@@ -1,50 +1,39 @@
 //! `yard worker`: serves `yardd`'s job calls for lanes on its host, through
-//! the live job runner. It connects out to `yardd`, registers with its
-//! host's token, and answers each call on its own thread. See
-//! `docs/design/worker.md`.
+//! its runner (`yard runner`, [`runner`]). It connects out to `yardd`,
+//! registers with its host's token, and forwards each call to the runner on
+//! its own thread. It starts no job, check or git command itself and opens
+//! no file of a worktree or a job dir, so on the box the runner and every job
+//! run as another user, who cannot read the worker's token (worker.md
+//! section 7). See `docs/design/worker.md`.
 //!
-//! Calls about one ticket (`launch`, `cancel`, `git`) take that ticket's
-//! lock, a file lock on `<state>/.locks/<ticket>`, so two of them never
-//! interleave whichever connection carried them. A `launch` or `git` call
-//! belongs to the connection that carried it: once that connection is no
-//! longer the live one it does nothing when its turn at the lock comes.
-//!
-//! `remove_worktree` writes the tombstone `<state>/closed/<ticket>` before it
-//! removes anything. After that every `git` call for the ticket but the
-//! cleanup calls (the removals, `save_closed` and `delete_closed`) fails, as does a `launch`, so a late call from a dead pass
-//! cannot bring the worktree or branch back.
+//! The worker opens one connection to the runner per connection to yardd and
+//! closes it when that one drops, so a `launch` or `git` call does nothing
+//! once the connection that carried it is gone. The runner takes the
+//! ticket's lock and checks the fences of section 5; the worker keeps the
+//! lease, which the runner and each job read and cannot write.
 
 pub mod protocol;
+pub mod runner;
 
-use std::collections::HashSet;
 use std::fs;
-use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
+use std::io::{BufRead, BufReader, Write};
 use std::net::TcpStream;
+use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::mpsc::{self, Sender};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use base64::Engine;
-use base64::engine::general_purpose::STANDARD;
 use serde::Deserialize;
 
 use crate::ports::PortError;
-use crate::ports::git::Git;
-use crate::ports::git::live::LiveGit;
-use crate::ports::job_runner::live::{LiveConfig, LiveJobRunner, ORDER, Order, check_key};
-use crate::ports::job_runner::supervise::{STOPPED, lease_past};
-use crate::ports::job_runner::{JobHandle, JobKind, JobRunner};
-use crate::types::TicketId;
-use protocol::{
-    CallError, Ended, FILES, Fetched, GitCall, JobDirState, JobEntry, JobFile, Message, VERSION,
-};
+use crate::ports::job_runner::JobKind;
+use crate::ports::job_runner::live::LiveConfig;
+use protocol::{CallError, Ended, FILES, JobDirState, JobEntry, Message, VERSION};
 
-/// How long `watch` gives a job dir's supervisor to take its lock.
-const LOCK_WAIT: Duration = Duration::from_secs(10);
-
-/// The most a `fetch` reply carries, whatever `max` it was asked for.
-const FETCH_MAX: u64 = 4 << 20;
+/// Where the runner listens when the config names no `runner`.
+pub const RUNNER_SOCKET: &str = "/run/yard-runner/runner.sock";
 
 /// How often the worker sends a heartbeat.
 pub const HEARTBEAT: Duration = Duration::from_secs(15);
@@ -99,6 +88,33 @@ pub struct WorkerConfig {
     pub lanes: Option<u32>,
     #[serde(default)]
     pub builds: Option<u32>,
+    /// Optional: the runner's socket, [`RUNNER_SOCKET`] when absent.
+    #[serde(default = "runner_socket")]
+    pub runner: PathBuf,
+    /// Optional: the lease file the worker writes and the runner and each
+    /// job read; `<state>/lease` when absent. Where the runner runs as
+    /// another user, put it in a directory only the worker's user can write,
+    /// so a lane cannot extend its own lease.
+    #[serde(default)]
+    pub lease: Option<PathBuf>,
+    /// Optional: `yardd`'s network API, as `https://<host>` or `http://` to
+    /// a loopback address. Set on a host other than `yardd`'s: each job and
+    /// each git command runs with it as `YARD_URL`, the lane's token as
+    /// `YARD_TOKEN`, and no yard config path.
+    #[serde(default, deserialize_with = "api_url")]
+    pub url: Option<String>,
+}
+
+fn api_url<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<String>, D::Error> {
+    use serde::de::Error;
+    let url = String::deserialize(deserializer)?;
+    crate::config::check_url(&url)
+        .map_err(|message| D::Error::custom(format!("url: {message}")))?;
+    Ok(Some(url))
+}
+
+fn runner_socket() -> PathBuf {
+    PathBuf::from(RUNNER_SOCKET)
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -123,6 +139,13 @@ pub enum WorkerError {
     Git(String),
     #[error("re-exec after yardd's restart: {0}")]
     Restart(std::io::Error),
+    #[error("the runner's socket {path}: {source}")]
+    Runner {
+        path: PathBuf,
+        source: std::io::Error,
+    },
+    #[error("refusing to run unconfined: {0}")]
+    Unconfined(String),
 }
 
 impl WorkerConfig {
@@ -147,8 +170,12 @@ impl WorkerConfig {
             &mut config.check_tmp,
             &mut config.clones,
             &mut config.worktrees,
+            &mut config.runner,
         ] {
             *path = base.join(&*path);
+        }
+        if let Some(lease) = &mut config.lease {
+            *lease = base.join(&*lease);
         }
         if config.delegate.components().count() > 1 {
             config.delegate = base.join(&config.delegate);
@@ -158,7 +185,7 @@ impl WorkerConfig {
 
     /// The live job runner's config with no repo's check settings: an order
     /// brings its own.
-    fn live(&self) -> LiveConfig {
+    pub(crate) fn live(&self) -> LiveConfig {
         LiveConfig {
             lease: Some(self.lease()),
             yard: self.yard.clone(),
@@ -176,6 +203,9 @@ impl WorkerConfig {
             check_env: Vec::new(),
             check_timeout: Duration::ZERO,
             job_timeout: None,
+            credential_config: None,
+            url: self.url.clone(),
+            token: None,
         }
     }
 
@@ -183,14 +213,16 @@ impl WorkerConfig {
     /// job of this worker may run. Written on `registered` and on each
     /// `heartbeat_ack`; read by `launch` and by each `yard supervise`.
     pub fn lease(&self) -> PathBuf {
-        self.state.join("lease")
+        self.lease
+            .clone()
+            .unwrap_or_else(|| self.state.join("lease"))
     }
 }
 
 /// Whether the model job in `dir`, whose `delegate run` ended well, still
 /// runs: its supervisor holds the `delegate` job until that ends, so the job
 /// runs while the supervisor its `lock` names is alive.
-fn holding(dir: &Path) -> bool {
+pub(crate) fn holding(dir: &Path) -> bool {
     let read = |name: &str| fs::read_to_string(dir.join(name)).unwrap_or_default();
     let kind = read("kind");
     let model = !kind.trim().is_empty() && kind.trim() != JobKind::Check.to_string();
@@ -277,16 +309,10 @@ pub struct Worker {
     /// The number of the live connection; 0 while none is.
     live: AtomicU64,
     connections: AtomicU64,
-    /// Calls that reached a ticket lock, and calls that have run under one and
-    /// let it go. The gap between them is the calls queued on a lock.
-    queued: AtomicU64,
-    served: AtomicU64,
     /// The live connection's writer, by its number.
     writer: Mutex<Option<(u64, TcpStream)>>,
     /// The number of the last connection yardd registered.
     registered: AtomicU64,
-    /// Keys a thread in this process is waiting on to send `finished`.
-    watching: Mutex<HashSet<String>>,
     /// Calls being answered on their own threads.
     in_flight: AtomicU64,
     /// yardd sent `restart`: [`Worker::run`] returns once the connection's
@@ -295,9 +321,6 @@ pub struct Worker {
     /// How many times a restart's drain found a call still in flight and
     /// waited: what a test reads to know the drain is at its boundary.
     drain_waits: AtomicU64,
-    /// Keys of `launch` calls whose threads have not yet started or refused
-    /// their job: `register` lists them as `pending`.
-    launching: Mutex<HashSet<String>>,
     /// The `lease_secs` of the latest `registered`.
     lease_secs: AtomicU64,
     /// When each heartbeat of the live connection was sent, by `seq`: its
@@ -307,6 +330,107 @@ pub struct Worker {
     /// waited for; [`HEARTBEAT`] and [`SILENCE`] but in tests.
     pub heartbeat: Duration,
     pub silence: Duration,
+}
+
+/// The worker's connection to its runner: one per connection to yardd, so
+/// a call the runner holds belongs to the yardd connection that sent it.
+struct Link {
+    writer: Mutex<UnixStream>,
+    next: AtomicU64,
+    alive: AtomicBool,
+    /// Calls waiting on their reply, by the id the link gave them.
+    pending: Mutex<std::collections::HashMap<u64, Sender<Message>>>,
+}
+
+impl Link {
+    /// Connect to the runner at `path`. Each `ended` it sends goes to
+    /// `ended`; each reply to the call waiting on it.
+    fn connect(
+        path: &Path,
+        ended: impl Fn(String, Ended) + Send + 'static,
+    ) -> std::io::Result<Arc<Link>> {
+        let stream = UnixStream::connect(path)?;
+        let link = Arc::new(Link {
+            writer: Mutex::new(stream.try_clone()?),
+            next: AtomicU64::new(1),
+            alive: AtomicBool::new(true),
+            pending: Mutex::new(std::collections::HashMap::new()),
+        });
+        let reading = link.clone();
+        std::thread::spawn(move || {
+            let mut reader = BufReader::new(stream);
+            while let Ok(Some(message)) = read(&mut reader) {
+                match message {
+                    Message::Ended { key, ended: how } => ended(key, how),
+                    reply => {
+                        let waiting = reply.id().and_then(|id| reading.lock_pending().remove(&id));
+                        if let Some(sent) = waiting {
+                            let _ = sent.send(reply);
+                        }
+                    }
+                }
+            }
+            reading.close();
+        });
+        Ok(link)
+    }
+
+    /// Whether the connection to the runner is still open.
+    fn is_alive(&self) -> bool {
+        self.alive.load(Ordering::SeqCst)
+    }
+
+    fn lock_pending(&self) -> MutexGuard<'_, std::collections::HashMap<u64, Sender<Message>>> {
+        self.pending.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Send `call` under a fresh id and wait for the runner's reply, which
+    /// comes back with the id `call` had. An `error` reply is a reply.
+    fn call(&self, call: Message) -> Result<Message, PortError> {
+        let theirs = call.id().unwrap_or_default();
+        let id = self.next.fetch_add(1, Ordering::SeqCst);
+        let (sent, received) = mpsc::channel();
+        self.lock_pending().insert(id, sent);
+        let gone = || failed("the runner's connection closed".to_string());
+        if !self.alive.load(Ordering::SeqCst) {
+            self.lock_pending().remove(&id);
+            return Err(gone());
+        }
+        let line = call.with_id(id).line();
+        let written = self
+            .writer
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .write_all(line.as_bytes());
+        if written.is_err() {
+            self.lock_pending().remove(&id);
+            return Err(gone());
+        }
+        received
+            .recv()
+            .map(|reply| reply.with_id(theirs))
+            .map_err(|_| gone())
+    }
+
+    /// The call's value, or the error the runner answered with.
+    fn value(&self, call: Message) -> Result<serde_json::Value, PortError> {
+        match self.call(call)? {
+            Message::Reply { ok, .. } => Ok(ok),
+            Message::Error { error, .. } => Err(error.into_port("job_runner")),
+            other => Err(failed(format!(
+                "unexpected reply from the runner: {other:?}"
+            ))),
+        }
+    }
+
+    /// Close the connection: the runner refuses every call it carried that
+    /// has not yet started, and each caller waiting here fails.
+    fn close(&self) {
+        self.alive.store(false, Ordering::SeqCst);
+        self.lock_pending().clear();
+        let writer = self.writer.lock().unwrap_or_else(PoisonError::into_inner);
+        let _ = writer.shutdown(std::net::Shutdown::Both);
+    }
 }
 
 impl Worker {
@@ -324,15 +448,11 @@ impl Worker {
             config,
             live: AtomicU64::new(0),
             connections: AtomicU64::new(0),
-            queued: AtomicU64::new(0),
-            served: AtomicU64::new(0),
             writer: Mutex::new(None),
             registered: AtomicU64::new(0),
-            watching: Mutex::new(HashSet::new()),
             in_flight: AtomicU64::new(0),
             restart: AtomicBool::new(false),
             drain_waits: AtomicU64::new(0),
-            launching: Mutex::new(HashSet::new()),
             lease_secs: AtomicU64::new(0),
             beats: Mutex::new(std::collections::HashMap::new()),
             heartbeat: HEARTBEAT,
@@ -376,14 +496,50 @@ impl Worker {
         }
     }
 
-    /// Register on `stream` and answer its calls until it drops.
+    /// Open a connection to the runner for one connection to yardd. Each
+    /// job end it reports goes to yardd as `finished`.
+    fn link(self: &Arc<Worker>) -> Result<Arc<Link>, WorkerError> {
+        // Each test worker gets an in-process runner, one per socket, so a
+        // restarted worker finds the same runner. It starts here, as a
+        // worker first reaches it, so it finds the job dirs a test set up.
+        #[cfg(test)]
+        tests::runner_for(&self.config);
+        let worker = Arc::downgrade(self);
+        Link::connect(&self.config.runner, move |key, ended| {
+            if let Some(worker) = worker.upgrade() {
+                worker.send(&Message::Finished { key, ended });
+            }
+        })
+        .map_err(|source| WorkerError::Runner {
+            path: self.config.runner.clone(),
+            source,
+        })
+    }
+
+    /// Register on `stream` and answer its calls until it drops. The calls
+    /// go to the runner on a connection of their own, closed when this one
+    /// ends.
     pub fn serve(self: &Arc<Worker>, stream: TcpStream) -> Result<(), WorkerError> {
+        let link = self.link()?;
+        let served = self.serve_with(stream, &link);
+        link.close();
+        served
+    }
+
+    fn serve_with(
+        self: &Arc<Worker>,
+        stream: TcpStream,
+        link: &Arc<Link>,
+    ) -> Result<(), WorkerError> {
         let protocol = |e: std::io::Error| WorkerError::Protocol(e.to_string());
         let number = self.connections.fetch_add(1, Ordering::SeqCst) + 1;
         stream
             .set_read_timeout(Some(self.silence))
             .map_err(protocol)?;
         let mut writer = stream.try_clone().map_err(protocol)?;
+        let jobs = self
+            .jobs(link)
+            .map_err(|e| WorkerError::Protocol(format!("listing the runner's jobs: {e}")))?;
         let sent = SystemTime::now();
         let register = Message::Register {
             host: self.config.host.clone(),
@@ -391,7 +547,7 @@ impl Worker {
             version: VERSION.to_string(),
             clones: self.config.clones.clone(),
             worktrees: self.config.worktrees.clone(),
-            jobs: self.jobs(),
+            jobs,
         };
         writer
             .write_all(register.line().as_bytes())
@@ -417,7 +573,7 @@ impl Worker {
         // cannot be stopped ends the connection: the next `register` lists
         // it again, and no call is served meanwhile.
         for key in &stop {
-            if let Err(error) = self.stop_named(key) {
+            if let Err(error) = stop_named(link, key) {
                 eprintln!("yard worker: stopping {key}, as yardd asked: {error}");
                 return Err(WorkerError::Protocol(format!(
                     "could not stop {key}, as yardd asked: {error}"
@@ -432,10 +588,9 @@ impl Worker {
         if self.hup.swap(false, Ordering::SeqCst) {
             self.reload();
         }
-        self.send_capacity();
-        self.heartbeats(number);
-        let reloads = self.reloads(number);
-        self.watch_unfinished();
+        self.send_capacity(link);
+        self.heartbeats(number, link.clone());
+        let reloads = self.reloads(number, link.clone());
         // A read that times out, after `silence` with no line, ends it.
         while let Ok(Some(message)) = read(&mut reader) {
             let arrived = Instant::now();
@@ -451,15 +606,13 @@ impl Worker {
                     }
                     continue;
                 }
-                Message::Launch { ref key, .. } => {
-                    self.lock_launching().insert(key.clone());
-                }
                 _ => {}
             }
             let worker = self.clone();
+            let link = link.clone();
             self.in_flight.fetch_add(1, Ordering::SeqCst);
             std::thread::spawn(move || {
-                worker.clone().call(number, message, arrived);
+                worker.call(number, &link, message, arrived);
                 worker.in_flight.fetch_sub(1, Ordering::SeqCst);
             });
         }
@@ -481,23 +634,22 @@ impl Worker {
         if let Ok(stream) = reader.get_ref().try_clone() {
             let _ = stream.shutdown(std::net::Shutdown::Both);
         }
+        // Nothing this connection carried starts from here: close its runner
+        // link now, not after the reload thread's sleep, so a call queued on
+        // a ticket lock finds its connection gone when the lock frees.
+        link.close();
         // Once this returns, a `SIGHUP` is the next connection's to answer.
         let _ = reloads.join();
         Ok(())
     }
 
-    /// Stop the job `key` that `registered.stop` names. A check's base run
-    /// (`<check key>-base`) is stopped with its check, which owns it. A key
-    /// that names no job kind was never launched by a worker: logged, and
-    /// nothing to stop.
-    fn stop_named(&self, key: &str) -> Result<(), PortError> {
-        let owner = key.strip_suffix("-base").unwrap_or(key);
-        match key_kind(owner) {
-            Some(kind) => self.cancel(owner, kind).map(drop),
-            None => {
-                eprintln!("yard worker: {key} names no job kind: not stopping it");
-                Ok(())
-            }
+    /// Close connection `number` to yardd, if it is the live one: its read
+    /// ends and [`Worker::run`] connects again.
+    fn hang_up(&self, number: u64) {
+        if let Some((n, writer)) = self.lock_writer().as_ref()
+            && *n == number
+        {
+            let _ = writer.shutdown(std::net::Shutdown::Both);
         }
     }
 
@@ -508,12 +660,6 @@ impl Worker {
 
     fn lock_writer(&self) -> std::sync::MutexGuard<'_, Option<(u64, TcpStream)>> {
         self.writer.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
-    fn lock_launching(&self) -> std::sync::MutexGuard<'_, HashSet<String>> {
-        self.launching
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
     }
 
     fn lock_beats(&self) -> std::sync::MutexGuard<'_, std::collections::HashMap<u64, SystemTime>> {
@@ -528,7 +674,8 @@ impl Worker {
         let until = epoch_ms(sent + Duration::from_secs(secs));
         let path = self.config.lease();
         let temp = path.with_extension(format!("{}.tmp", std::process::id()));
-        let written = fs::create_dir_all(&self.config.state)
+        let dir = path.parent().unwrap_or(Path::new("/"));
+        let written = fs::create_dir_all(dir)
             .and_then(|()| fs::write(&temp, until.to_string()))
             .and_then(|()| fs::rename(&temp, &path));
         if let Err(error) = written {
@@ -543,10 +690,20 @@ impl Worker {
         }
     }
 
-    /// Send this host's ceiling and the repos it has clones of.
-    fn send_capacity(&self) {
+    /// Send this host's ceiling and the repos it has clones of. The clones
+    /// are the runner's user's: the runner lists them.
+    fn send_capacity(&self, link: &Link) {
         let (lanes, builds) = *self.ceiling.lock().unwrap_or_else(PoisonError::into_inner);
-        let repos = repos(&self.config.clones);
+        let repos = link
+            .value(Message::Repos { id: 0 })
+            .and_then(|listed| {
+                serde_json::from_value(listed)
+                    .map_err(|e| failed(format!("the runner's repos: {e}")))
+            })
+            .unwrap_or_else(|error| {
+                eprintln!("yard worker: listing the runner's clones: {error}");
+                Vec::new()
+            });
         self.send(&Message::Capacity {
             lanes,
             builds,
@@ -572,14 +729,14 @@ impl Worker {
 
     /// While connection `number` is live, check each second for a `SIGHUP`
     /// and answer it with a fresh `capacity`.
-    fn reloads(self: &Arc<Worker>, number: u64) -> std::thread::JoinHandle<()> {
+    fn reloads(self: &Arc<Worker>, number: u64, link: Arc<Link>) -> std::thread::JoinHandle<()> {
         let worker = self.clone();
         std::thread::spawn(move || {
             while worker.live.load(Ordering::SeqCst) == number {
                 std::thread::sleep(Duration::from_secs(1));
                 if worker.hup.swap(false, Ordering::SeqCst) {
                     worker.reload();
-                    worker.send_capacity();
+                    worker.send_capacity(&link);
                 }
             }
         })
@@ -587,7 +744,7 @@ impl Worker {
 
     /// A heartbeat every [`HEARTBEAT`] while connection `number` is live,
     /// each with the time it went, for its ack to renew the lease from.
-    fn heartbeats(self: &Arc<Worker>, number: u64) {
+    fn heartbeats(self: &Arc<Worker>, number: u64, link: Arc<Link>) {
         let worker = self.clone();
         std::thread::spawn(move || {
             let mut seq = 0;
@@ -596,9 +753,20 @@ impl Worker {
                 if worker.live.load(Ordering::SeqCst) != number {
                     return;
                 }
+                // A runner that crashed or restarted closed this link for
+                // good. Hang up on yardd so the worker reconnects, which
+                // opens a link to the runner that is there now and
+                // registers with the jobs it has; until then the host would
+                // show connected and run nothing.
+                if !link.is_alive() {
+                    eprintln!("yard worker: the runner's connection closed; reconnecting");
+                    worker.hang_up(number);
+                    return;
+                }
                 seq += 1;
                 let running = worker
-                    .jobs()
+                    .jobs(&link)
+                    .unwrap_or_default()
                     .iter()
                     .filter(|job| job.state == JobDirState::Running)
                     .count() as u32;
@@ -608,459 +776,86 @@ impl Worker {
         });
     }
 
-    /// Every job dir under the state root and how it stands. A model job's
-    /// `exit` says only how `delegate run` ended: while its supervisor still
-    /// holds the `delegate` job that run started, the job runs.
-    fn jobs(&self) -> Vec<JobEntry> {
-        let Ok(dirs) = fs::read_dir(&self.config.state) else {
-            return Vec::new();
-        };
-        let mut jobs: Vec<JobEntry> = dirs
-            .flatten()
-            .filter_map(|entry| {
-                let key = entry.file_name().to_str()?.to_string();
-                if key_ticket(&key).is_none() || !entry.path().is_dir() {
-                    return None;
-                }
-                let dir = entry.path();
-                let state = match (dir.join("exit").exists(), dir.join("lock").exists()) {
-                    (true, true) if holding(&dir) => JobDirState::Running,
-                    (true, _) => JobDirState::Ended,
-                    (false, true) => JobDirState::Running,
-                    (false, false) => JobDirState::Pending,
-                };
-                Some(JobEntry { key, state })
-            })
-            .collect();
-        // A `launch` accepted earlier that has not yet started or refused.
-        for key in self.lock_launching().iter() {
-            if !jobs.iter().any(|job| job.key == *key) {
-                jobs.push(JobEntry {
-                    key: key.clone(),
-                    state: JobDirState::Pending,
-                });
-            }
-        }
-        jobs.sort_by(|a, b| a.key.cmp(&b.key));
-        jobs
+    /// Every job dir the runner has and how it stands. A `launch` still
+    /// held from a connection that dropped is not listed: the runner refuses
+    /// it once it reaches the lock, because its connection is closed.
+    fn jobs(&self, link: &Link) -> Result<Vec<JobEntry>, PortError> {
+        let listed = link.value(Message::Jobs { id: 0 })?;
+        serde_json::from_value(listed).map_err(|e| failed(format!("the runner's jobs: {e}")))
     }
 
-    /// A runner for the job under `key`, with the check settings its order
-    /// recorded.
-    fn runner(&self, key: &str) -> LiveJobRunner {
-        let order = fs::read_to_string(self.config.state.join(key).join(ORDER)).ok();
-        let order: Option<Order> = order.and_then(|text| serde_json::from_str(&text).ok());
-        let config = self.config.live();
-        LiveJobRunner::new(match order.and_then(|order| order.check) {
-            Some(check) => config.with_check(&check),
-            None => config,
-        })
-    }
-
-    /// Hold `ticket`'s lock while `f` runs.
-    fn locked<T>(&self, ticket: &str, f: impl FnOnce() -> T) -> Result<T, PortError> {
-        let file = ticket_lock(&self.config.state, ticket)?;
-        self.queued.fetch_add(1, Ordering::SeqCst);
-        file.lock()
-            .map_err(|e| failed(format!("locking {ticket}: {e}")))?;
-        let out = f();
-        let _ = file.unlock();
-        self.served.fetch_add(1, Ordering::SeqCst);
-        Ok(out)
-    }
-
-    fn call(self: Arc<Worker>, number: u64, message: Message, arrived: Instant) {
-        let (id, answer) = match message {
-            Message::Launch { id, key, order } => {
-                let launched = self.launch(number, &key, &order, arrived);
-                self.lock_launching().remove(&key);
-                (id, launched)
-            }
-            Message::Find { id, key } => (id, self.find(&key)),
-            Message::Result { id, key } => (id, self.result(&key)),
-            Message::Fetch {
+    /// Forward one of yardd's calls to the runner and send its reply back
+    /// on the connection that carried it. A `launch` goes with what is left
+    /// of its `start_within_secs`, rounded down, so the runner's count never
+    /// runs past the one yardd's order set.
+    fn call(&self, number: u64, link: &Link, message: Message, arrived: Instant) {
+        let message = match message {
+            Message::Launch {
                 id,
                 key,
-                file,
-                offset,
-                max,
-            } => (id, self.fetch(&key, &file, offset, max)),
-            Message::Cancel { id, key, kind } => (id, self.cancel(&key, kind)),
-            Message::Git {
-                id,
-                ticket,
-                base_branch,
-                call,
-            } => (id, self.git(number, ticket, &base_branch, call)),
+                mut order,
+                token,
+            } => {
+                if let Some(within) = order.start_within_secs.as_mut() {
+                    let spent = arrived.elapsed().as_secs_f64().ceil() as u64;
+                    *within = within.saturating_sub(spent);
+                }
+                self.forward(
+                    link,
+                    Message::Launch {
+                        id,
+                        key,
+                        order,
+                        token,
+                    },
+                )
+            }
+            call @ (Message::Find { .. }
+            | Message::Result { .. }
+            | Message::Tokens { .. }
+            | Message::Fetch { .. }
+            | Message::Cancel { .. }
+            | Message::Git { .. }) => self.forward(link, call),
             Message::HeartbeatAck { .. } | Message::Capacity { .. } => return,
             other => {
                 eprintln!("yard worker: unexpected message: {other:?}");
                 return;
             }
         };
-        let reply = match answer {
-            Ok(Answer::Started(key, handle)) => Message::Started { id, key, handle },
-            Ok(Answer::Value(ok)) => Message::Reply { id, ok },
-            Err(error) => Message::Error {
-                id,
-                error: CallError::from_port(&error),
-            },
-        };
         // A reply goes back on the connection that carried the call.
         let mut held = self.lock_writer();
         if let Some((n, writer)) = held.as_mut()
             && *n == number
         {
-            let _ = writer.write_all(reply.line().as_bytes());
+            let _ = writer.write_all(message.line().as_bytes());
         }
     }
 
-    /// Start a job under the ticket's lock, unless by then connection
-    /// `number` has dropped, the order's `start_within_secs` since it
-    /// `arrived` have passed, the host's lease has ended, the ticket is closed
-    /// or the key holds a tombstone. Once it runs, a thread waits on it and
-    /// sends `finished`.
-    fn launch(
-        self: &Arc<Worker>,
-        number: u64,
-        key: &str,
-        order: &Order,
-        arrived: Instant,
-    ) -> Result<Answer, PortError> {
-        let ticket = order.ticket.to_string();
-        if key_ticket(key) != Some(ticket.as_str()) {
-            return Err(failed(format!("key {key} is not of {ticket}")));
-        }
-        if let Some(from) = &order.resume
-            && key_ticket(from) != Some(ticket.as_str())
-        {
-            return Err(failed(format!(
-                "launch {key}: cannot resume {from}, of another ticket"
-            )));
-        }
-        let started = self.locked(&ticket, || {
-            if self.live.load(Ordering::SeqCst) != number {
-                return Err(failed(format!(
-                    "launch {key}: the connection that sent it has dropped"
-                )));
-            }
-            if let Some(within) = order.start_within_secs
-                && arrived.elapsed() > Duration::from_secs(within)
-            {
-                return Err(failed(format!(
-                    "launch {key}: the order was not started within its {within} s"
-                )));
-            }
-            if lease_past(&self.config.lease()) {
-                return Err(failed(format!(
-                    "launch {key}: the host's lease with yardd has ended"
-                )));
-            }
-            let lock = fs::read_to_string(self.config.state.join(key).join("lock"));
-            if lock.is_ok_and(|lock| lock.trim() == STOPPED) {
-                return Err(failed(format!("launch {key}: the key was cancelled")));
-            }
-            if self.closed(&ticket).exists() {
-                return Err(failed(format!("launch {key}: {ticket} is closed")));
-            }
-            let config = self.config.live();
-            let config = match &order.check {
-                Some(check) => config.with_check(check),
-                None => config,
-            };
-            LiveJobRunner::new(config).launch(key, order)
-        })??;
-        self.watch_in_thread(&started.0);
-        Ok(Answer::Started(started.0.clone(), started.0))
-    }
-
-    /// Wait on every job that is running or pending and that no thread of
-    /// this process waits on: one that started before this process did. A
-    /// pending one may have a supervisor on its way, and `watch` waits for
-    /// its lock.
-    fn watch_unfinished(self: &Arc<Worker>) {
-        for job in self.jobs() {
-            let unfinished = matches!(job.state, JobDirState::Running | JobDirState::Pending);
-            if unfinished && key_kind(&job.key).is_some() {
-                self.watch_in_thread(&job.key);
-            }
-        }
-    }
-
-    /// Start a thread that waits on `key`, unless one already does.
-    fn watch_in_thread(self: &Arc<Worker>, key: &str) {
-        if !self.lock_watching().insert(key.to_string()) {
-            return;
-        }
-        let worker = self.clone();
-        let key = key.to_string();
-        std::thread::spawn(move || {
-            worker.watch(&key);
-            worker.lock_watching().remove(&key);
-        });
-    }
-
-    fn lock_watching(&self) -> std::sync::MutexGuard<'_, HashSet<String>> {
-        self.watching.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
-    /// Wait for the job under `key` to end and send `finished`. A job dir
-    /// with no lock yet gets [`LOCK_WAIT`] for its supervisor to take it.
-    fn watch(&self, key: &str) {
-        let dir = self.config.state.join(key);
-        let until = Instant::now() + LOCK_WAIT;
-        while !dir.join("lock").exists() && !dir.join("exit").exists() {
-            if Instant::now() >= until {
-                eprintln!("yard worker: {key} has no supervisor to wait on");
-                return;
-            }
-            std::thread::sleep(Duration::from_millis(50));
-        }
-        let runner = self.runner(key);
-        let handle = JobHandle(key.to_string());
-        let ended = runner
-            .wait(&handle)
-            .and_then(|_| self.ended(key))
-            .and_then(|ended| ended.ok_or_else(|| failed(format!("job {key} has not ended"))));
-        // No `finished` for a failure: yardd asks with `result`, which fails
-        // the same way and says why.
-        match ended {
-            Ok(ended) => {
-                let key = key.to_string();
-                self.send(&Message::Finished { key, ended });
-            }
-            Err(error) => eprintln!("yard worker: waiting on {key}: {error}"),
-        }
-    }
-
-    /// How the job under `key` ended, or `None` while it runs.
-    fn ended(&self, key: &str) -> Result<Option<Ended>, PortError> {
-        let runner = self.runner(key);
-        let handle = JobHandle(key.to_string());
-        let Some(state) = runner.wait_for(&handle, Duration::ZERO)? else {
-            return Ok(None);
-        };
-        let result = runner.result(&handle)?;
-        let exit = fs::read_to_string(self.config.state.join(key).join("exit")).unwrap_or_default();
-        let log = Path::new(&result.log)
-            .file_name()
-            .and_then(|name| name.to_str());
-        let log = log
-            .filter(|name| FILES.contains(name))
-            .ok_or_else(|| failed(format!("job {key}: {} is not a job file", result.log)))?;
-        let files = FILES
-            .iter()
-            .filter_map(|name| {
-                let path = job_file(&self.config.state, key, name)?;
-                let meta = fs::metadata(path).ok().filter(|meta| meta.is_file())?;
-                Some(JobFile {
-                    name: name.to_string(),
-                    bytes: meta.len(),
-                })
-            })
-            .collect();
-        Ok(Some(Ended {
-            state,
-            exit: exit.trim().to_string(),
-            log: log.to_string(),
-            tokens: result.tokens,
-            usage: result.usage,
-            output: result.output,
-            files,
-        }))
-    }
-
-    /// Up to `max` bytes of the job file `file` from `offset`.
-    fn fetch(&self, key: &str, file: &str, offset: u64, max: u64) -> Result<Answer, PortError> {
-        check_key(key)?;
-        let path = job_file(&self.config.state, key, file)
-            .ok_or_else(|| failed(format!("fetch {key}: {file:?} is not a job file")))?;
-        let io = |e: std::io::Error| failed(format!("fetch {}: {e}", path.display()));
-        let mut opened = fs::File::open(&path).map_err(io)?;
-        let len = opened.metadata().map_err(io)?.len();
-        opened.seek(SeekFrom::Start(offset)).map_err(io)?;
-        let mut data = Vec::new();
-        opened
-            .take(max.min(FETCH_MAX))
-            .read_to_end(&mut data)
-            .map_err(io)?;
-        let fetched = Fetched {
-            eof: offset + data.len() as u64 >= len,
-            data: STANDARD.encode(&data),
-        };
-        serde_json::to_value(fetched)
-            .map(Answer::Value)
-            .map_err(|e| failed(e.to_string()))
-    }
-
-    fn find(&self, key: &str) -> Result<Answer, PortError> {
-        let found = self.runner(key).find(key)?;
-        Ok(Answer::Value(
-            found.map_or(serde_json::Value::Null, |h| h.0.into()),
-        ))
-    }
-
-    fn result(&self, key: &str) -> Result<Answer, PortError> {
-        let Some(ended) = self.ended(key)? else {
-            return Ok(Answer::Value(serde_json::Value::Null));
-        };
-        serde_json::to_value(ended)
-            .map(Answer::Value)
-            .map_err(|e| failed(e.to_string()))
-    }
-
-    /// Under the ticket's lock: stop the job, or tombstone a key that has
-    /// none (and a check's base key), so a later `launch` starts nothing.
-    fn cancel(&self, key: &str, kind: JobKind) -> Result<Answer, PortError> {
-        let ticket = key_ticket(key).ok_or_else(|| failed(format!("key {key} names no ticket")))?;
-        self.locked(ticket, || self.runner(key).tombstone(key, kind))??;
-        Ok(Answer::Value(serde_json::Value::Null))
+    /// The runner's reply to `call`, or an `error` saying why there is none.
+    fn forward(&self, link: &Link, call: Message) -> Message {
+        let id = call.id().unwrap_or_default();
+        link.call(call).unwrap_or_else(|error| Message::Error {
+            id,
+            error: CallError::from_port(&error),
+        })
     }
 }
 
-impl Worker {
-    /// The tombstone `remove_worktree` leaves for `ticket`.
-    fn closed(&self, ticket: &str) -> PathBuf {
-        self.config.state.join("closed").join(ticket)
-    }
-
-    /// Run one `Git` port call under the ticket's lock, unless connection
-    /// `number` has dropped by then, or the ticket is closed and the call is
-    /// not one of the cleanup calls ([`GitCall::cleanup`]).
-    fn git(
-        &self,
-        number: u64,
-        ticket: TicketId,
-        base_branch: &str,
-        call: GitCall,
-    ) -> Result<Answer, PortError> {
-        let git_failed = |message: String| PortError::Failed {
-            port: "git",
-            message,
-        };
-        let name = ticket.to_string();
-        if let Some(worktree) = call.worktree()
-            && worktree.branch != format!("yard/{name}")
-        {
-            return Err(git_failed(format!(
-                "worktree {} is on {}, not {name}'s branch",
-                worktree.path.display(),
-                worktree.branch
-            )));
+/// Stop the job `key` that `registered.stop` names. A check's base run
+/// (`<check key>-base`) is stopped with its check, which owns it. A key
+/// that names no job kind was never launched by a worker: logged, and
+/// nothing to stop.
+fn stop_named(link: &Link, key: &str) -> Result<(), PortError> {
+    let owner = key.strip_suffix("-base").unwrap_or(key);
+    match key_kind(owner) {
+        Some(kind) => {
+            let key = owner.to_string();
+            link.value(Message::Cancel { id: 0, key, kind }).map(drop)
         }
-        let mut git = LiveGit::new(&self.config.clones, &self.config.worktrees);
-        git.main = base_branch.to_string();
-        let value = self.locked(&name, || {
-            if self.live.load(Ordering::SeqCst) != number {
-                return Err(git_failed(format!(
-                    "git for {name}: the connection that sent it has dropped"
-                )));
-            }
-            let closed = self.closed(&name);
-            if !call.cleanup() && closed.exists() {
-                return Err(git_failed(format!("git for {name}: {name} is closed")));
-            }
-            if let GitCall::RemoveWorktree { .. } = call {
-                write_tombstone(&closed).map_err(|e| git_failed(e.to_string()))?;
-            }
-            let json = |value: Result<serde_json::Value, serde_json::Error>| {
-                value.map_err(|e| git_failed(e.to_string()))
-            };
-            match call {
-                GitCall::Worktree { repo } => {
-                    json(serde_json::to_value(git.worktree(&repo, ticket)?))
-                }
-                GitCall::WorktreeOn { repo, branch } => json(serde_json::to_value(
-                    git.worktree_on(&repo, ticket, &branch)?,
-                )),
-                GitCall::Changed { worktree } => {
-                    json(serde_json::to_value(git.changed(&worktree)?))
-                }
-                GitCall::Commit { worktree, message } => {
-                    json(serde_json::to_value(git.commit(&worktree, &message)?))
-                }
-                GitCall::CurrentHead { worktree } => {
-                    json(serde_json::to_value(git.current_head(&worktree)?))
-                }
-                GitCall::Push { worktree } => json(serde_json::to_value(git.push(&worktree)?)),
-                GitCall::SaveWip { worktree } => {
-                    json(serde_json::to_value(git.save_wip(&worktree)?))
-                }
-                GitCall::MergeMain { worktree } => {
-                    json(serde_json::to_value(git.merge_main(&worktree)?))
-                }
-                GitCall::AbortMerge { worktree } => {
-                    json(serde_json::to_value(git.abort_merge(&worktree)?))
-                }
-                GitCall::Reset { worktree, to } => {
-                    json(serde_json::to_value(git.reset(&worktree, &to)?))
-                }
-                GitCall::Parents { worktree, commit } => {
-                    json(serde_json::to_value(git.parents(&worktree, &commit)?))
-                }
-                GitCall::ConflictMarkers { worktree, paths } => json(serde_json::to_value(
-                    git.conflict_markers(&worktree, &paths)?,
-                )),
-                GitCall::IsMainMerge {
-                    worktree,
-                    commit,
-                    onto,
-                } => json(serde_json::to_value(
-                    git.is_main_merge(&worktree, &commit, &onto)?,
-                )),
-                GitCall::ReproducesMerge { worktree, commit } => json(serde_json::to_value(
-                    git.reproduces_merge(&worktree, &commit)?,
-                )),
-                GitCall::MergeTree {
-                    worktree,
-                    ours,
-                    theirs,
-                } => json(serde_json::to_value(
-                    git.merge_tree(&worktree, &ours, &theirs)?,
-                )),
-                GitCall::Resolution { worktree, commit } => {
-                    json(serde_json::to_value(git.resolution(&worktree, &commit)?))
-                }
-                GitCall::ChangedPaths { worktree } => {
-                    json(serde_json::to_value(git.changed_paths(&worktree)?))
-                }
-                GitCall::Workflows { worktree } => {
-                    json(serde_json::to_value(git.workflows(&worktree)?))
-                }
-                GitCall::DiffStat { worktree } => {
-                    json(serde_json::to_value(git.diff_stat(&worktree)?))
-                }
-                GitCall::OnMain { worktree, paths } => {
-                    json(serde_json::to_value(git.on_main(&worktree, &paths)?))
-                }
-                GitCall::AheadOfMain { worktree } => {
-                    json(serde_json::to_value(git.ahead_of_main(&worktree)?))
-                }
-                GitCall::IsAncestor {
-                    worktree,
-                    ancestor,
-                    descendant,
-                } => json(serde_json::to_value(git.is_ancestor(
-                    &worktree,
-                    &ancestor,
-                    &descendant,
-                )?)),
-                GitCall::RemoveWorktree { repo } => {
-                    json(serde_json::to_value(git.remove_worktree(&repo, ticket)?))
-                }
-                GitCall::DeleteBranch { repo, imported } => json(serde_json::to_value(
-                    git.delete_branch(&repo, ticket, imported.as_deref())?,
-                )),
-                GitCall::State { repo } => json(serde_json::to_value(git.state(&repo, ticket)?)),
-                GitCall::SaveClosed { repo } => {
-                    json(serde_json::to_value(git.save_closed(&repo, ticket)?))
-                }
-                GitCall::DeleteClosed { repo } => {
-                    json(serde_json::to_value(git.delete_closed(&repo, ticket)?))
-                }
-            }
-        })??;
-        Ok(Answer::Value(value))
+        None => {
+            eprintln!("yard worker: {key} names no job kind: not stopping it");
+            Ok(())
+        }
     }
 }
 
@@ -1068,7 +863,7 @@ impl Worker {
 /// file and every directory above it, so the file survives a crash whichever
 /// of those directories were just made, here or by an earlier call such as
 /// [`ticket_lock`]. Returns the directories synced, innermost first.
-fn write_tombstone(path: &Path) -> std::io::Result<Vec<PathBuf>> {
+pub(crate) fn write_tombstone(path: &Path) -> std::io::Result<Vec<PathBuf>> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
@@ -1084,13 +879,8 @@ fn write_tombstone(path: &Path) -> std::io::Result<Vec<PathBuf>> {
     Ok(synced)
 }
 
-enum Answer {
-    Started(String, String),
-    Value(serde_json::Value),
-}
-
 /// Where the job file `name`, one of [`FILES`], of the job under `key` is.
-fn job_file(state: &Path, key: &str, name: &str) -> Option<PathBuf> {
+pub(crate) fn job_file(state: &Path, key: &str, name: &str) -> Option<PathBuf> {
     match name {
         "base/stdout" => Some(state.join(format!("{key}-base")).join("stdout")),
         name if FILES.contains(&name) => Some(state.join(key).join(name)),
@@ -1111,7 +901,7 @@ pub fn ticket_lock(state: &Path, ticket: &str) -> Result<fs::File, PortError> {
         .map_err(|e| failed(format!("{}: {e}", path.display())))
 }
 
-fn failed(message: String) -> PortError {
+pub(crate) fn failed(message: String) -> PortError {
     PortError::Failed {
         port: "job_runner",
         message,
@@ -1187,4 +977,4 @@ pub fn git_new_enough(version: &str) -> Result<(), String> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

@@ -77,6 +77,11 @@ pub enum Wait {
     FailedRunNotDone,
     /// No entry of the step's model list may run, for the reasons given.
     NoModel(String),
+    /// Main of the ticket's repo is red and what failed is main's: the
+    /// head's failed checks all fail on main, or a check repair ended
+    /// `BLOCKED main_red`. Holds the checks that fail on main. The ticket
+    /// goes on once main is green (`docs/design/order.md`, section 4).
+    MainRed(String),
 }
 
 /// Why the conductor left the common path.
@@ -128,6 +133,9 @@ pub enum ParkReason {
     /// The owner pressed Stop on the console: the ticket's job was
     /// cancelled and a role decides what follows.
     Stopped,
+    /// Written by `yard import github` (move.md section 3): a role says what
+    /// the ticket waits on, or that it is ready, before it starts.
+    Imported,
     /// The job said the host or a tool stopped it, not the change
     /// (`docs/design/parks.md`, section 2). No fix round, no check.
     Environment,
@@ -136,6 +144,39 @@ pub enum ParkReason {
     /// `yard host forget` gave up the host the ticket was placed on: its
     /// worktree went with the host, not with the change.
     HostLost,
+    /// The push would change a file under `.github/workflows/`, which no
+    /// lane or conductor token may push: a role holding the `workflows`
+    /// grant pushes it with its own token (`docs/design/identities.md`,
+    /// section 5).
+    WorkflowEdit,
+    /// An open finding's cause is `spec_gap`: the ticket or a design
+    /// document does not settle what is right, so no fix runs until the
+    /// filer rules with `yard unpark --ruling`.
+    SpecGap,
+    /// The diagnosis found no cause: a bug builds only on a confirmed one,
+    /// so a role gives it with `yard unpark --ruling`, runs the diagnosis
+    /// once more on a larger model with `yard diagnose again`, or closes
+    /// the ticket (`docs/design/review-rounds.md`, section 2b).
+    CauseNotFound,
+    /// The bug reproduces only where the local check does not run, and no
+    /// CI job on the pull request proves the fix there: the diagnosis named
+    /// none, or the named one did not succeed on the head. A role names
+    /// one with `yard unpark --ci-job`, waives the proof with
+    /// `--waive-proof`, or closes the ticket
+    /// (`docs/design/review-rounds.md`, section 2c).
+    NoCiJob,
+}
+
+impl ParkReason {
+    /// Unparking it means a role ruled: `yard unpark` refuses to release it
+    /// without `--ruling` (review-rounds.md, section 1g). `yard diagnose
+    /// again` releases a `cause_not_found` park with no ruling, once.
+    pub fn needs_ruling(self) -> bool {
+        matches!(
+            self,
+            ParkReason::SpecGap | ParkReason::CauseNotFound | ParkReason::NoCiJob
+        )
+    }
 }
 
 /// The short report the conductor writes when it stops a ticket: the step,

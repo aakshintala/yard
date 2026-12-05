@@ -42,8 +42,9 @@ pub struct ParkMoves {
     pub moves: u32,
 }
 
-/// The index of `events`' last stop when nothing released it since.
-fn open_stop(events: &[EventRow]) -> Option<usize> {
+/// The index of `events`' last stop when nothing released it since. Any
+/// other record after it (a tier change, an ack) leaves it open.
+pub fn open_stop(events: &[EventRow]) -> Option<usize> {
     let stop = events
         .iter()
         .rposition(|event| stop_reason(&event.name, &event.payload).is_some())?;
@@ -63,6 +64,7 @@ pub fn is_annotation(name: &str) -> bool {
         PARK_MOVED,
         super::DECISION_RETRACTED,
         super::TICKET_EDITED,
+        super::TICKET_BODY_CHANGED,
         super::TICKET_FIXES_MAIN,
         WIP_SAVED,
         WIP_FAILED,
@@ -99,10 +101,15 @@ pub struct ParkRouting {
     pub budgeted: Vec<String>,
     /// Roles `yardd` starts activations for: a `[roles.<name>]` table with
     /// `activations` on. A role with no table is a long session.
-    pub activating: Vec<String>,
+    pub starting: Vec<String>,
     /// `[console] triage`: the role that places threads and opens streams
     /// beside the owner (console-api.md, "Pieces of work and streams").
     pub triage: String,
+    /// The roles with `activations` on, a charter and a model, and what the
+    /// store needs of each (`docs/design/roles.md`, sections 3 and 5).
+    pub activating: BTreeMap<String, super::Activating>,
+    /// Each configured role's `attach_stale_secs` (section 8).
+    pub attach_stale_secs: BTreeMap<String, u64>,
 }
 
 impl Default for ParkRouting {
@@ -115,8 +122,10 @@ impl Default for ParkRouting {
             unknown_filer: "surveyor".to_string(),
             unbudgeted: Vec::new(),
             budgeted: Vec::new(),
-            activating: Vec::new(),
+            starting: Vec::new(),
             triage: crate::config::DEFAULT_TRIAGE.to_string(),
+            activating: BTreeMap::new(),
+            attach_stale_secs: BTreeMap::new(),
         }
     }
 }
@@ -126,8 +135,10 @@ impl ParkRouting {
     /// role whose `parks` list holds the reason, else section 2's table.
     pub fn taker(&self, reason: &str, filed_by: Option<&str>) -> String {
         // A stop by hand is flywheel's whatever a config routes: the report
-        // that comes with it goes there too (identities.md ticket 17).
-        if reason != "stopped"
+        // that comes with it goes there too (identities.md ticket 17). A
+        // `spec_gap` park goes to the filer whatever a `parks` list holds
+        // (review-rounds.md, section 1d): the filer is the role that can rule.
+        if !matches!(reason, "stopped" | "spec_gap")
             && let Some(role) = self.parks.get(reason)
         {
             return role.clone();
@@ -136,7 +147,9 @@ impl ParkRouting {
             "questions" | "spec_gap" => filed_by
                 .filter(|filer| self.roles.iter().any(|role| role == filer))
                 .unwrap_or("surveyor"),
-            "surveyor" | "no_ci_job" | "pr_closed" | "nothing_built" => "surveyor",
+            "surveyor" | "no_ci_job" | "cause_not_found" | "pr_closed" | "nothing_built" => {
+                "surveyor"
+            }
             "ci_missing" | "environment" | "denied" | "pass_failed" | "host_lost" => "switchyard",
             "workflow_edit" => self.workflows.first().map_or("owner", String::as_str),
             // job_failed, finding_stuck, ci_failed, merge_conflict,
@@ -161,14 +174,41 @@ pub struct Park {
     pub topic: i64,
 }
 
+/// Whether `name` is an event that parks a ticket: `parked`, or
+/// `spend.stopped` (parks.md section 2). A park subject's `seq` is one.
+pub fn is_stop_event(name: &str) -> bool {
+    name == "parked" || name == crate::dispatcher::SPEND_STOPPED
+}
+
 /// The reason of a stop event: a `parked` event's `reason`, or the name
 /// `spend.stopped`. None for any other event.
-fn stop_reason(name: &str, payload: &Value) -> Option<String> {
+pub(super) fn stop_reason(name: &str, payload: &Value) -> Option<String> {
     match name {
         "parked" => Some(payload["reason"].as_str().unwrap_or_default().to_string()),
         crate::dispatcher::SPEND_STOPPED => Some(name.to_string()),
         _ => None,
     }
+}
+
+/// When the run of stops with `reason` that `last` ends began: the ticket
+/// has been parked since then, and the same reason again is an update.
+pub(super) fn run_since(events: &[EventRow], last: &EventRow, reason: &str) -> Timestamp {
+    let mut since = last.at;
+    for event in events.iter().rev().filter(|event| event.seq < last.seq) {
+        match stop_reason(&event.name, &event.payload) {
+            Some(earlier) if earlier == reason => since = event.at,
+            None if matches!(
+                event.name.as_str(),
+                crate::dispatcher::UNPARKED | "close.requested"
+            ) =>
+            {
+                break;
+            }
+            Some(_) => break,
+            None => {}
+        }
+    }
+    since
 }
 
 impl Store {
@@ -233,7 +273,6 @@ impl Store {
         report.with_hints(self.hints.get(repo).map_or(&[], Vec::as_slice))
     }
 
-    /// The ticket's filer, when one was recorded.
     /// Who takes a park with `reason` on `ticket`, as a park would be
     /// routed now.
     pub fn park_taker(&self, reason: &str, ticket: TicketId) -> Result<String, StoreError> {
@@ -242,6 +281,7 @@ impl Store {
             .taker(reason, self.filed_by(ticket)?.as_deref()))
     }
 
+    /// The ticket's filer, when one was recorded.
     pub(super) fn filed_by(&self, ticket: TicketId) -> Result<Option<String>, StoreError> {
         Ok(self.conn.query_row(
             "SELECT filed_by FROM tickets WHERE id = ?1",
@@ -379,6 +419,16 @@ impl Store {
         };
         let open = self.open_park(ticket)?;
         let events = self.events(ticket)?;
+        // The same command refused again right after an override's retry
+        // (identities.md ticket 18): the one retry is spent.
+        if name == "parked" && reason == "denied" {
+            let seen = payload["seen"].as_str().unwrap_or_default();
+            if super::overrides::refused_twice(&events, seen)
+                && let Value::Object(map) = payload
+            {
+                map.insert("refused_twice".to_string(), Value::Bool(true));
+            }
+        }
         let last = events
             .iter()
             .rev()
@@ -686,23 +736,7 @@ impl Store {
             else {
                 continue;
             };
-            // The ticket has been parked since the first of the run of stops
-            // with this reason: the same reason again is an update.
-            let mut since = last.at;
-            for event in events.iter().rev().filter(|event| event.seq < last.seq) {
-                match stop_reason(&event.name, &event.payload) {
-                    Some(earlier) if earlier == reason => since = event.at,
-                    None if matches!(
-                        event.name.as_str(),
-                        crate::dispatcher::UNPARKED | "close.requested"
-                    ) =>
-                    {
-                        break;
-                    }
-                    Some(_) => break,
-                    None => {}
-                }
-            }
+            let since = run_since(&events, last, &reason);
             parks.push(Park {
                 ticket,
                 reason,
@@ -762,6 +796,7 @@ pub fn park_headline(reason: &str) -> &'static str {
         "pass_failed" => "Yard itself failed three times on this",
         "host_lost" => "A host failed, not the change",
         "workflow_edit" => "The change edits a workflow file",
+        "imported" => "Imported: say what this ticket waits on, or unpark it",
         _ => "Work stopped and needs a decision",
     }
 }
@@ -865,6 +900,22 @@ mod tests {
             "touches .github/workflows/ci.yml",
         );
         assert_eq!(taker(&none, id, &row), "owner");
+    }
+
+    /// Review-rounds section 1d: the filer is asked whatever a `parks` list
+    /// holds, and surveyor when the filer is no role.
+    #[test]
+    fn a_spec_gap_park_goes_to_the_filer_whatever_a_parks_list_holds() {
+        let (store, _) = store();
+        let roles = ["surveyor", "flywheel", "switchyard"];
+        let store = store.with_routing(routing(&roles, &[], &[("spec_gap", "switchyard")]));
+        let new = crate::store::testing::new_ticket("one", &[]);
+        let filed = store.new_ticket_by(Some("flywheel"), &new).unwrap().id;
+        assert_eq!(store.park_taker("spec_gap", filed).unwrap(), "flywheel");
+        let row = park(&store, filed, "spec_gap", "spec gap");
+        assert_eq!(taker(&store, filed, &row), "flywheel");
+        let unknown = store.new_ticket_by(Some("owner"), &new).unwrap().id;
+        assert_eq!(store.park_taker("spec_gap", unknown).unwrap(), "surveyor");
     }
 
     #[test]
@@ -1194,6 +1245,7 @@ mod tests {
             hints: Default::default(),
             redactor: None,
             held: None,
+            branch_heads: None,
         };
         let all = super::super::MIGRATIONS;
         let upto = all
@@ -1292,6 +1344,7 @@ mod tests {
             hints: Default::default(),
             redactor: None,
             held: None,
+            branch_heads: None,
         };
         let all = super::super::MIGRATIONS;
         let upto = all

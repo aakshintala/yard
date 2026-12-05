@@ -143,6 +143,7 @@ impl World {
                 deep_paths: Vec::new(),
                 ci_start: Duration::from_secs(15 * 60),
                 required_checks: Vec::new(),
+                main_checks: Vec::new(),
                 waits: Default::default(),
                 environment_hints: Vec::new(),
                 docs: Default::default(),
@@ -314,6 +315,9 @@ fn a_build_that_never_ends_parks_with_job_failed_after_the_timeout() {
     }
     let jobs = LiveJobRunner::new(LiveConfig {
         lease: None,
+        credential_config: None,
+        url: None,
+        token: None,
         yard: env!("CARGO_BIN_EXE_yard").into(),
         delegate,
         path: None,

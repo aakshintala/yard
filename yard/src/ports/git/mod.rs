@@ -96,6 +96,18 @@ pub struct Undone {
     pub line: String,
 }
 
+/// One file under `.github/workflows/` as three commits hold it: the head
+/// to be pushed, the head of the remote branch the push goes to, and the
+/// newest commit of the base branch that the head descends from. `None`
+/// where that commit has no such file, or there is no remote branch.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkflowFile {
+    pub path: String,
+    pub head: Option<String>,
+    pub remote: Option<String>,
+    pub base: Option<String>,
+}
+
 /// What a ticket's worktree holds now, read before a job is stopped.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WorktreeState {
@@ -103,6 +115,31 @@ pub struct WorktreeState {
     /// The paths of its changed, new and deleted files, untracked ones
     /// included and ignored ones left out.
     pub uncommitted: Vec<String>,
+}
+
+/// Where a ticket's work is on this host, against the worktree its record
+/// names (worker.md section 7: a runner uses no path outside its roots).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", tag = "located")]
+pub enum Located {
+    /// The recorded path is a worktree of the repo's clone under this host's
+    /// worktree root: use it.
+    Here,
+    /// It is not, so a worktree for the ticket's branch was made under the
+    /// root, from the newer of the branch's head on the remote and the head
+    /// saved under [`wip_ref`]. `commit` is its head.
+    Rerooted {
+        worktree: Worktree,
+        commit: CommitSha,
+    },
+    /// It is not, and the remote has neither to start from.
+    Missing,
+}
+
+/// The ref a branch's unpushed head is saved under on the remote (parks.md
+/// section 3).
+pub fn wip_ref(branch: &str) -> String {
+    format!("refs/yard/wip/{branch}")
 }
 
 /// The ref a closed ticket's work is kept under on the remote.
@@ -121,11 +158,6 @@ impl Resolution {
         }
         files
     }
-}
-
-/// Where a ticket's work is saved after every job: `refs/yard/wip/<branch>`.
-pub fn wip_ref(branch: &str) -> String {
-    format!("refs/yard/wip/{branch}")
 }
 
 /// The subject of a commit that saves uncommitted work over the head. A
@@ -152,6 +184,19 @@ pub trait Git {
         ticket: TicketId,
         branch: &str,
     ) -> Result<Option<Worktree>, PortError>;
+
+    /// Whether `recorded`, the worktree the ticket's record names, can be
+    /// used here, and if not, a worktree made for it under this host's root
+    /// from what the remote holds: the ticket's remote branch (`branch`, the
+    /// one a moved ticket's work is on, else its own) or its [`wip_ref`].
+    /// Never starts from main. A worktree a call before made is found again.
+    fn locate(
+        &self,
+        repo: &str,
+        ticket: TicketId,
+        recorded: &Worktree,
+        branch: Option<&str>,
+    ) -> Result<Located, PortError>;
 
     /// Whether the worktree has any change to commit: a changed, new or
     /// deleted file.
@@ -249,13 +294,34 @@ pub trait Git {
     /// request's diff holds, whichever commits made them.
     fn changed_paths(&self, worktree: &Worktree) -> Result<Vec<String>, PortError>;
 
+    /// The paths each commit a push of `source` would send changes: those
+    /// of `source` that `origin/<main>` (as last fetched) lacks, each
+    /// against every parent, so an edit a later commit reverts is seen. An
+    /// error when `source` is not a commit the worktree can read.
+    fn pushed_paths(&self, worktree: &Worktree, source: &str) -> Result<Vec<String>, PortError>;
+
     /// The text of each file under `.github/workflows/` at the worktree's
     /// head, in path order: what tells why GitHub started no check.
     fn workflows(&self, worktree: &Worktree) -> Result<Vec<String>, PortError>;
 
+    /// Every path under `.github/workflows/` at the worktree's head, at the
+    /// head of the remote branch it pushes to (fetched first) and at the
+    /// newest commit of main (`origin/<main>` as last fetched) that the head
+    /// descends from, with its text at each: what decides whether a push
+    /// edits a workflow (`docs/design/identities.md`, section 5, D-161-1).
+    /// In path order.
+    fn workflow_files(&self, worktree: &Worktree) -> Result<Vec<WorkflowFile>, PortError>;
+
     /// The paths of `paths` that exist at main as the clone last fetched it
     /// (`origin/<main>`), in their order. No fetch.
     fn on_main(&self, worktree: &Worktree, paths: &[String]) -> Result<Vec<String>, PortError>;
+
+    /// Whether `path` is a file on the repo's base branch: fetches the base
+    /// into the repo's clone first, then reads `origin/<main>`. A file only
+    /// on a lane's branch is not there. `yard unpark --not-a-gap` asks it,
+    /// so the document a ruling points at settled the question before the
+    /// ticket's change (review-rounds.md, section 1f).
+    fn exists_on_base(&self, repo: &str, path: &str) -> Result<bool, PortError>;
 
     /// Whether the worktree's head holds a commit that main, as the clone
     /// last fetched it (`origin/<main>`), lacks: the branch has something to

@@ -34,6 +34,38 @@ pub enum JobKind {
     Fix,
     /// The scoped verify that judges a fix or a refutation.
     Verify,
+    /// A role's activation (`docs/design/roles.md`, section 3): one session
+    /// on one subject, its prompt the brief `yardd` built. Not a row in
+    /// `jobs`.
+    Activation,
+}
+
+/// What an activation's job needs beyond its brief.
+#[derive(Clone, PartialEq, Eq)]
+pub struct ActivationJob {
+    /// The activation's id, set in the job's environment as
+    /// `YARD_ACTIVATION`.
+    pub id: i64,
+    /// The `--model` argument, effort included: the role's model.
+    pub model: String,
+    /// How long the job may run before its supervisor cancels it.
+    pub timeout_ms: u64,
+    /// The role's token for this activation, set in the job's environment
+    /// as `YARD_TOKEN`: valid while the activation runs (roles.md
+    /// section 7).
+    pub token: String,
+}
+
+// The token is a credential: it is never printed.
+impl fmt::Debug for ActivationJob {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ActivationJob")
+            .field("id", &self.id)
+            .field("model", &self.model)
+            .field("timeout_ms", &self.timeout_ms)
+            .field("token", &"<redacted>")
+            .finish()
+    }
 }
 
 impl fmt::Display for JobKind {
@@ -81,10 +113,28 @@ pub struct JobSpec {
     /// prompt is the merge review brief, not the review brief. `None` for
     /// every other job.
     pub merge_review: Option<String>,
+    /// For an activation: its id and model. `None` for every other job.
+    pub activation: Option<ActivationJob>,
     /// The repo docs the job is named to read, as the brief's `{{docs}}`
     /// section (move.md section 9); empty when the repo's config names
     /// none. The conductor fills it as the job starts.
     pub docs: String,
+    /// The lane token the job runs with, as `YARD_TOKEN` and nowhere else.
+    /// Minted by yardd as the job starts, under the ticket's live claim;
+    /// `None` until then.
+    pub token: Option<LaneToken>,
+}
+
+/// A lane token, on its way to a job's environment. Its `Debug` never
+/// shows the value, so a logged spec or order leaks nothing.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct LaneToken(pub String);
+
+impl fmt::Debug for LaneToken {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("LaneToken(..)")
+    }
 }
 
 /// A merge of main left in progress with conflicts, as the job sent to
@@ -131,6 +181,10 @@ impl JobModel {
 pub struct Pick {
     pub chosen: Option<JobModel>,
     pub skipped: Vec<(String, String)>,
+    /// The `(model, provider)` of every entry of the list the pick walked,
+    /// effort left out, so a later reader knows which list the job used.
+    /// Empty from a runner that keeps no list.
+    pub list: Vec<(String, String)>,
 }
 
 /// The runner's own name for a job it started.
@@ -243,6 +297,12 @@ pub enum JobOutput {
         /// ticket.
         #[serde(default)]
         elsewhere: Vec<String>,
+        /// When the verify leaves a finding open (it may be one whose cause
+        /// is `environment`, given by an earlier verify): memory, swap and
+        /// disk as the host that ran the verify read them when it ended, so a
+        /// worker's reading is the worker's. Absent when none is open.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reading: Option<String>,
     },
     /// A question pass: one entry per question no doc answers, and its
     /// `DESCRIPTION:` line: which of the ticket's two opening parts it found
@@ -265,6 +325,9 @@ pub enum JobOutput {
         #[serde(default)]
         exit: String,
     },
+    /// A diagnosis: the cause confirmed, or what was ruled out
+    /// (`docs/design/review-rounds.md`, section 2a).
+    Diagnosis(Diagnosis),
     /// A job whose kind answers with a block, that ended done but whose last
     /// message holds no block, or one that does not parse: `error` says
     /// which. Its work may be done and only its delivery failed, so the
@@ -274,10 +337,40 @@ pub enum JobOutput {
     NoBlock {
         error: String,
     },
+    /// A build or fix job sent back to repair a failed local check that
+    /// ended `STATUS: BLOCKED main_red: <what>`: the failure is main's, which
+    /// is red. `what` is the job's text after the colon. The job failed.
+    MainRed {
+        what: String,
+    },
     /// A job that ended with one of the two `STATUS: BLOCKED` forms the
     /// briefs give: the host or a tool stopped it, or a guard refused a
     /// command it needs (`docs/design/parks.md`, section 2). It parks.
     Blocked(Blocked),
+}
+
+/// A diagnosis's verdict, as `diagnose.done` records it: `verdict` is
+/// `confirmed` or `not_found`, and each field the verdict has none of is
+/// absent (`docs/design/review-rounds.md`, section 2a).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "verdict", rename_all = "snake_case")]
+pub enum Diagnosis {
+    /// The cause, where it is, and a reproduction that fails now: a test,
+    /// a command, or both. `local` says whether it fails where the repo's
+    /// local check runs; `ci_job` names the CI job that runs where it does.
+    Confirmed {
+        file: String,
+        line: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        test: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        command: Option<String>,
+        local: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ci_job: Option<String>,
+    },
+    /// No cause found: what was ruled out, and how. Never empty.
+    NotFound { ruled_out: Vec<String> },
 }
 
 /// What stopped a job that says it was blocked.
@@ -446,6 +539,14 @@ pub trait JobRunner {
 
     /// The result of a job that has ended.
     fn result(&self, job: &JobHandle) -> Result<JobResult, PortError>;
+
+    /// The token total a job still running has reported so far, when its
+    /// runner can tell; `None` when it cannot. An activation's daily cap
+    /// counts it before the job ends (roles.md section 3).
+    fn reported_tokens(&self, job: &JobHandle) -> Result<Option<u64>, PortError> {
+        let _ = job;
+        Ok(None)
+    }
 
     /// Whether the ended job `job` can be resumed: its session kept, so a
     /// new prompt reaches the same model with what it already did.

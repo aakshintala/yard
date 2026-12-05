@@ -37,7 +37,7 @@ Open topics in which the owner owes the next post, then alerts. Fixture: `fixtur
 | Field | Type | Meaning | Source |
 |---|---|---|---|
 | `topics[].id` | integer | The topic's id: its root post's id | posts.id |
-| `topics[].kind` | `question` or `note` | The root's kind | posts.kind |
+| `topics[].kind` | `question`, `note` or `alert` | The root's kind; an alert to the owner is a root | posts.kind |
 | `topics[].at` | ms | When the root was written | posts.at |
 | `topics[].last_at` | ms | When the newest post in the topic was written | posts.at |
 | `topics[].from` | string | The root's sender | posts.sender |
@@ -59,18 +59,17 @@ Open topics in which the owner owes the next post, then alerts. Fixture: `fixtur
 | `alerts[].ticket` | string or null | Ticket the alert names; the row opens it | posts.ticket |
 | `alerts[].topic` | integer or null | For `note`: the note's topic; the row opens it | posts.id of the note |
 
-`topics` holds every open topic whose `owes` is `owner`: a question to the owner, or the owner's note a role has replied to. Its rows are topic summaries, the shape `GET /api/topics` lists. Topics come oldest first by `last_at`, so the one that has waited longest on the owner is on top. A topic stays here until the owner replies, answers or closes it, however long the asker has been doing other things. Alerts are alert posts addressed to `owner` or `all` from the last 24 hours, plus yardd's own: a ticket whose next round is round 4 or later (the round `position` says is starting, so a ticket stopped before its round shows too) and notes a role has owed a reply to for over an hour.
+`topics` holds every open topic whose `owes` is `owner`: a question to the owner, a post that tags the owner, or a park the owner takes (the amendment's "Who owes" row; a role's plain reply to the owner's note no longer counts). Its rows are topic summaries, the shape `GET /api/topics` lists. Topics come oldest first by `last_at`, so the one that has waited longest on the owner is on top. A topic stays here until what the owner owes ends, however long the asker has been doing other things: a question when the owner answers it, a tag when the owner next writes in the topic, a park when it is released, and any of them when the topic is closed. Alerts are alert posts addressed to `owner` or `all` from the last 24 hours that are not a topic's root, plus yardd's own: a ticket whose next round is round 4 or later (the round `position` says is starting, so a ticket stopped before its round shows too) and notes a role has owed a reply to for over an hour. An alert to the owner is a topic root (ticket 12): it is listed in `topics` and not again in `alerts`, so `nav.needs_you` counts it once.
 
 The question body. Issue #50 stores a post body as text. The console needs the parts of a question's root, so a question's body is a JSON object with the fields `topic`, `keep_list`, `title`, `context`, `options` and `recommendation` (see `GET /api/topics/{id}`, `question`), checked by `yard post --kind question` (slice 3 below). Replies, answers, closes and notes are plain text. Rejected: parsing headings out of free text, which breaks on the first role that writes them differently.
 
 ### GET /api/topics/{id}
 
-One topic: its root, every post after it, and who owes the next. Fixture: `fixtures/topics/*.json`. `{id}` may be any post in the topic, as with `yard read --topic`; the reply names the root. A post in no topic, or a topic the owner takes no part in: 404.
+One topic: its root, every post after it, and who owes the next. Fixture: `fixtures/topics/*.json`. `{id}` may be any post in the topic, as with `yard read --topic`; the reply names the root. A post in no topic: 404. Any topic is readable, the owner a member or not.
 
 | Field | Type | Meaning | Source |
 |---|---|---|---|
 | `id`, `kind`, `at`, `last_at`, `from`, `to`, `ticket`, `label`, `keep_list`, `title`, `state`, `owes`, `closed_at`, `closed_by` | | As in a topic summary | As in a topic summary |
-| `live_session` | bool | A role's live session is attached to the topic | nothing attaches one yet: always `false` |
 | `question` | object or null | The structured body of a question's root; `null` for a note | the root's body |
 | `question.context` | string[] | Facts the owner needs | question body |
 | `question.options[].key` | string | `A`, `B`, … | question body |
@@ -98,9 +97,9 @@ Query: `state=open|closed` (default `open`), `role=<name>` (topics between the o
 | `topics[].id`, `topics[].kind`, `topics[].at`, `topics[].last_at`, `topics[].from`, `topics[].to`, `topics[].ticket`, `topics[].label`, `topics[].keep_list`, `topics[].title`, `topics[].state`, `topics[].owes`, `topics[].replies`, `topics[].last`, `topics[].closed_at`, `topics[].closed_by` | | A topic summary, as in needs-you | As in needs-you |
 | `next_before` | integer or null | Pass as `before` for the next page of closed topics; `null` on the last page and for open lists | the id of the post that closed the page's last topic |
 
-Open topics come oldest first by `last_at`, unpaged: the owner has few open at a time. Closed topics are the archive: newest first by the post that closed them, 20 to a page; `before=<id>` returns those closed by a post with a smaller id.
+Each summary has the fields of the thread list below, with `owes` a string array. Open topics come oldest first by `last_at`, unpaged: the owner has few open at a time. Closed topics are the archive: newest first by the post that closed them, 20 to a page; `before=<id>` returns those closed by a post with a smaller id.
 
-The console shows only topics the owner takes part in: the owner wrote the root, is its addressee, or wrote in a topic for `all`. Topics between roles stay off it; the roles' own posts reach the console through activity.
+By default the console lists only topics the owner takes part in: the owner wrote the root, is its addressee, or wrote in a topic for `all`. Topics between roles are listed only under `all=1` (and a stream's under `work=<slug>`); the roles' own posts reach the console through activity.
 
 ### GET /api/tickets
 
@@ -270,7 +269,7 @@ Fixture: `fixtures/system.json`.
 | `waiting[].since` | ms | Since when it has waited | not built (t-131) |
 | `mains[].repo` | string | Configured repo | configuration |
 | `mains[].state` | `green`, `red`, `running` | Main's CI | memory (red-main state) |
-| `mains[].note` | string or null | The last red spell today | not stored yet |
+| `mains[].note` | string or null | "main is red, so merges are held" while main is red; `null` while it is green | memory (red-main state) |
 | `conditions[].name` | string | An open wait condition (parks.md section 1): `github`, `github:<repo>`, `host:<name>`, `main:<repo>`, `ci:<repo>` or `ci-queued:<repo>` | conditions |
 | `conditions[].role` | string | The role its alert goes to | conditions.role |
 | `conditions[].since` | ms | When it opened | conditions.opened_at |
@@ -295,6 +294,7 @@ Fixture: `fixtures/system.json`.
 | `recorded_answers[].recorded_at` | ms | When the role recorded it | decisions.at |
 | `recorded_answers[].topic` | integer or null | The topic it answers, as its root post | decisions.topic |
 | `recorded_answers[].retracted` | bool | The owner retracted it | decisions.retracted_at |
+| `recorded_answers[].holds` | bool | It holds on its subject: no later owner answer is there, console or in session, by when the owner said it, and it is not retracted. The same rule `yard read --decisions` marks `holds` or `replaced` by (identities.md section 4a) | decisions, posts |
 | `trouble[].role` | string | A role with `activations` on and no `max_tokens_per_day` that has posts to it which started nothing (ticket 21). A role with none is left out | configuration, posts |
 | `trouble[].count` | integer | Posts to it from anyone but the owner that started no activation and still count: a post stops counting once the role writes any later post in that post's topic | posts |
 | `trouble[].since` | ms | When the first of them was written | posts.at |
@@ -524,6 +524,7 @@ Done when:
 - [ ] The review sentence and the decision rows render as above; a replaced decision is hidden until "Show replaced".
 - [ ] A ticket with no topic shows no Topics section.
 - [ ] Tests through the HTTP server for each new field, and a DOM test for the page order.
+- [ ] The owner owes in a topic only for an unanswered question addressed to it, a post that tags it, or an open park it takes ("Who owes", below). A role's plain reply addressed to the owner adds nothing the owner owes: a thread with no such question, tag or park is not in Needs you and shows as unread under "Yours, nothing needed" until it is opened, and a thread that holds one stays in Needs you whatever replies follow. Roles are unchanged: a reply from the owner makes its addressee owe. Tests: a role's reply to the owner's note leaves `needs_you` unchanged and marks the thread unread; a role's `question` in the same thread puts it in Needs you until answered; reading neither adds to nor clears Needs you.
 
 
 ## Amendment 2026-12-03 (2): the console is the board, with the owner on it
@@ -560,13 +561,13 @@ Two levels only: a piece of work holds threads. Rejected: grouping by repo (two 
 | Members | Table `topic_members` (`topic`, `name`, `since`, `added_by`, `muted`). A topic's members at its start are its author and addressee; a topic for `all` has its author and each writer, as now: a topic whose root is addressed to `all` takes a reply from anyone, who becomes a member by writing. A member may write a `reply` in the topic. A tag, copy or question that adds a member writes an `event` from `yardd`, "<name> added by <by>"; the root's first two members and the owner's first reply get none. Members are in join order (`since`), ties broken by name |
 | Tags | `yard post --tag <name>` tags a configured role or `owner`; `--cc <name>` copies one in. Both are command-line flags and never read from the body, so text a job copied from a repository cannot start a role. `yardd` stores them in `posts.tags` and `posts.cc` (JSON arrays) and adds each name as a member. Only a role or the owner may tag or copy, and only as a member of the topic; a lane's post with either flag is refused. A tag of a role starts an activation for it with subject `topic` (roles.md section 3) unless one is running or a live session is attached. Until roles.md ticket R5, a tag is stored and starts nothing. `--tag` and `--cc` are valid only on a topic root or a reply; on a post that belongs to no topic they are refused. A copy makes no one owe and starts nothing: a tag means "you must answer", a copy means "you may want to read this". Tags have no count limit of their own. A role's tag of a role with `activations = true` (the default for a `[roles.<name>]` table; a role with no table is a long session and is neither refused nor warned about) that has no `max_tokens_per_day` is refused at post time, with an error naming the role and the missing key, and config load warns for each such role; the owner's tag of it always starts it. So no valid configuration lets two roles start each other without a bound. What stops two roles that tag each other is then what stops every other activation: the role's `max_tokens_per_day`, past which `yardd` starts nothing for it and alerts the owner (roles.md section 1), and `activation_max_minutes`. Rejected: a limit of activations per role per thread. It stopped real work in a long thread at an arbitrary count, and the daily budget already bounds the spend |
 | Secrets | Not in ticket 12: a later ticket, after #87, builds it. `yardd` replaces every secret it holds (each token loaded or issued, the App keys' text) with `[redacted]` in a post's body and headline as it is written, with the function descriptions.md section 4 adds |
-| Who owes | Until ticket 15, `owes` stays a string holding the comma-joined set in join order, a topic is listed for a name when the set contains it, and the reads leave `event` posts out (no `replies`, `last` or `last_at` counts one). A name owes in an open topic in two cases. One: the topic holds a question addressed to it that has no answer; it owes until that question is answered, whatever else it writes, so an open question to the owner stays in Needs you through any number of replies. Two: a post addresses or tags it and it has not written in the topic since. `owes` becomes a set. Between two names with no open question this gives today's answer, since each reply is addressed to the other; with an open question both may owe at once, the asked party the answer and the other the reply. A role's open work is the topics in which it owes, not those it is a member of: a role that has said it is done in a thread owes nothing there, though the thread stays open. In a topic of three or more members a reply to `all` makes no one owe, and `owes` prints `-`. `yard read --open-topics` lists every open topic the name is a member of, those where it owes first, with the other members comma-separated: `all` for a topic for `all` no one but its author has written in, else its writers in join order |
+| Who owes | Until ticket 15, `owes` stays a string holding the comma-joined set in join order, a topic is listed for a name when the set contains it, and the reads leave `event` posts out (no `replies`, `last` or `last_at` counts one). A name owes in an open topic in two cases. One: the topic holds a question addressed to it that has no answer; it owes until that question is answered, whatever else it writes, so an open question to the owner stays in Needs you through any number of replies. Two: a post addresses or tags it and it has not written in the topic since. The owner is the exception to the second case: a post that only addresses the owner makes it owe nothing, and a tag does (ticket 11). A role that needs the owner's answer writes a `question`; anything else it tells the owner is read when the owner reads it. Rejected: clearing Needs you when the owner opens a thread, which drops a real question the moment it is seen. Rejected: leaving it to each role to mark a reply `--quiet`, which fails every time one forgets. `owes` becomes a set. Between two names with no open question this gives today's answer, since each reply is addressed to the other; with an open question both may owe at once, the asked party the answer and the other the reply. A role's open work is the topics in which it owes, not those it is a member of: a role that has said it is done in a thread owes nothing there, though the thread stays open. In a topic of three or more members a reply to `all` makes no one owe, and `owes` prints `-`. `yard read --open-topics` lists every open topic the name is a member of, those where it owes first, with the other members comma-separated: `all` for a topic for `all` no one but its author has written in, else its writers in join order |
 | A reply's addressee | In a topic with more than two members a reply is addressed to `all` and makes no one owe; the writer tags whoever must answer. With two members it is unchanged. One case is not left to the writer: an `answer` is addressed to its question's author, whatever the member count, so the asker owes the next step once it is answered. Rejected: relying on a tag there. A ruling answered to `all` in a thread of three is the hand-off that gets dropped |
 | A reply that asks nothing | `yard post --kind reply --reply-to <id> --quiet` writes a reply addressed to `all` whatever the member count. It makes no one owe and starts no activation; members read it when they next read the topic. It is for an acknowledgement or a note that needs no answer, and `--quiet` with `--tag` or `--cc` or on a question is refused (a copy adds a member, and a third member takes `all`'s owing away). Only a configured role may write one: a lane's post always reaches the role it reports to, so `--quiet` from a lane is refused. It is also refused while the topic holds an unanswered question addressed to the writer, or when its `reply_to` is a question: an acknowledgement answers a statement, and a role that owes an answer cannot clear its owing by writing a quiet line. Without it, two roles alone in a topic start each other with every reply, each addressed to the other, so "thanks" and "noted" run until both daily budgets are spent. There is no count or rate limit on roles starting each other, in a topic or across them: the role's `max_tokens_per_day` is the bound. For that bound to exist, a role's post starts no activation for a role that has `activations = true` and no `max_tokens_per_day` (a role `yardd` never starts cannot loop, and the rule does not touch it); the post is stored, `yard post` tells the writer on stderr that `<role>` was not started and why, the role reads it when something else starts it, and the owner's post always starts it. That must not fail silently: `GET /api/system` `trouble[]` carries, for each such role with a stored post that started nothing, `{role, count, since}`, from which System writes "<role> has no daily budget: <n> posts to it since <time> started nothing". A post stops counting when the role writes any later post in that post's topic. Whether a post started nothing is decided when it is written and kept (table `unstarted_posts`): a later change of budget does not change it, a role's getting a budget forgets its entries (whether or not its `activations` are on; a role with no budget keeps them while they are off, and `trouble[]` leaves it out until they are on again), and removing the budget again does not bring them back. A quiet reply is left out of every topic's owing, so it neither makes anyone owe nor clears anyone's owing. `--quiet` is accepted only with `--kind reply`; on any other kind it is refused with an error that names the flag (D-126-4). Rejected: a count of role-started activations per topic, and a rate per hour; either stops real work at a number someone guessed |
 | Questions inside a thread | `yard post --kind question --reply-to <id>` puts a question in an existing topic. An `answer` whose `reply_to` is that question closes the question and not the topic. A question that is a root is unchanged: its answer closes the topic. A question in a thread names a role or `owner`; `--to all` is refused. Its addressee becomes a member if it is not one, under the rules of a tag. The addressee or the owner answers it; a second answer is refused |
 | The owner writes anywhere | The owner may reply in any open topic and becomes a member by doing so. Every other name needs membership first |
 | Closing | The root's author closes a topic; in a topic of two names its recipient may too. The owner may close any topic. A topic the owner started is closed only by the owner or by `idle_close_days`: a role says it is done and the owner closes. An answer to a root question closes the topic, so only one who may close it may give it. `idle_close_days` (`[console]`, default 14) closes an owner-started topic, or an alert from `yardd` to the owner, that has had no post for that many days and holds no unanswered question; an `event` does not count as a post. `yard commitment add --when topic:<id>:closed` is refused for a topic the owner started, and no park waits on one, so nothing a role does waits on a close the owner may never press |
-| Alerts | An `alert` addressed to `owner` is a topic root, so trouble arrives as a thread the owner can answer in. `yardd`'s own alerts (a red main, CI that cannot run, a merge only possible past a red check) are roots from `yardd`. Only alerts to the owner posted after migration `202612031900_topic_members` are roots; older ones stay as they were. The alerts for CI that cannot run and for a merge past a red check stay open until the owner archives them or idle close. When `yardd` reads a repo's main green it writes "Main is green again; <n> merges were held" into that repo's open red-main thread (first line `Main of <owner/name> is red: merges into it are held`) and closes it; a thread left open at startup closes on the first green read. Writing the red-main root belongs to a later alert ticket. Until ticket 15 alert roots show only in `alerts[]` |
+| Alerts | An `alert` addressed to `owner` is a topic root, so trouble arrives as a thread the owner can answer in. `yardd`'s own alerts (a red main, CI that cannot run, a merge only possible past a red check) are roots from `yardd`. Only alerts to the owner posted after migration `202612031900_topic_members` are roots; older ones stay as they were. The alerts for CI that cannot run and for a merge past a red check stay open until the owner archives them or idle close. When `yardd` reads a repo's main green it writes "Main is green again; <n> merges were held" (`<n>` counts the tickets that waited: held merges and heads waiting with `main_red`) into that repo's open red-main thread (first line `Main of <owner/name> is red: merges into it are held`) and closes it; a thread left open at startup closes on the first green read. Writing the red-main root belongs to a later alert ticket. Since ticket 15 an alert root is listed as a topic and left out of `alerts[]` |
 | Events | New kind `event`, written only by `yardd` inside a topic: a placement, a member added, a live session attached or detached. Body is one plain sentence. It makes no one owe and starts nothing |
 | Editing | No post is edited or deleted, by anyone |
 
@@ -608,7 +609,7 @@ A headline a role or a lane passes that is blank, over 140 bytes or holds a newl
 | A reply in a park topic: what the conductor saw changed | There is news on why this stopped |
 | `due` | {role} has owed a reply here for {age}, `{age}` as the console prints ages ("2 hours", "3 days") |
 | `alert` | The alert's own first line when it is one line of at most 140 bytes; otherwise "Alert from {role}". An alert `yardd` raises itself uses a fixed sentence per cause, written where it is raised |
-| `alert`, main red | Main is red, so new work is held |
+| `alert`, main red | Main is red, so merges are held |
 | A post that main is green again | Main is green again |
 | `alert` to a role: the owner retracted an answer it recorded | The owner took back an answer you recorded |
 | `report` to the owner: a role recorded the owner's answer in session | Recorded as your answer: "{the owner's words}" |
@@ -667,11 +668,11 @@ The left column. Fixture: `fixtures/nav.json`.
 | `works[].scope` | string | The one line saying what belongs in it | works.scope |
 | `works[].keeper` | string or null | A stream's keeper; `null` for a piece of work | works.keeper |
 | `works[].open`, `works[].needs_you` | integer | Open threads in it; those in which the owner owes | topics |
-| `works[].waiting` | bool | Every open thread in it waits on the owner or on nobody | topics |
+| `works[].waiting` | bool | True when it has open threads and every one waits on the owner or on nobody; `false` with no open thread | topics |
 | `general.open`, `general.needs_you` | integer | The same for threads with no piece of work that are not Direct | topics |
 | `direct[].role`, `direct[].needs_you` | | One row per role | config, topics |
-| `direct[].reading` | bool | An activation or live session of the role is running on one of its Direct threads | as `reading[]` below |
-| `system.state` | `running`, `paused`, `trouble` | The dot beside System | memory, open `yardd` alerts |
+| `direct[].reading` | bool | An activation or live session of the role is running on one of its Direct threads. Always `false` until the tickets that build `reading[]` land | as `reading[]` below |
+| `system.state` | `running`, `paused`, `trouble` | The dot beside System: `trouble` while `yardd` has an open alert topic or any open `conditions[]` entry (an alert that is not a root is history and does not count), else `paused` while paused, else `running` | memory, open `yardd` alert roots, conditions |
 
 ### GET /api/topics (threads)
 
@@ -686,7 +687,7 @@ The thread list. Fixture: `fixtures/threads.json` (every thread; in fixtures mod
 | `topics[].work` | string or null | The slug of its piece of work or stream | the root's `work` |
 | `topics[].headline` | string or null | The newest post's headline; `null` for the owner's post | posts.headline |
 | `topics[].members` | string[] | Its members | topic_members |
-| `topics[].sightings_7d` | integer or null | For a thread in a stream with a key, posts written to it with that key in the last 7 days, the root included; `null` elsewhere | posts |
+| `topics[].sightings_7d` | integer or null | For a thread in a stream with a key, its root and replies from configured roles in the last 7 days (a reply carries no key; the owner's posts, a root included, and `yardd`'s events are not counted); `null` elsewhere | posts |
 | `topics[].last_id` | integer | The newest post's id | posts.id |
 | `topics[].last_from` | string | The newest post's sender | posts.sender |
 | `next_before` | integer or null | As in `GET /api/topics` | as there |
@@ -710,12 +711,12 @@ One thread. Fixture: `fixtures/threads/*.json`.
 | `posts[].question` | object or null | For a question, its structured body, as `question` | the post's body |
 | `posts[].answered` | integer or null | For a question, its answer's post id | posts |
 | `posts[].to` | string or null | For a question, the name it is put to: `owner` or a role. A question's owner card shows only when this is `owner`. `null` for every other kind | posts.addressee |
-| `summary` | object or null | The stored summary, or a job running | topic_summaries |
+| `summary` | object or null | The stored summary, or a job running. Always `null` until ticket 17 (Summarise) lands | topic_summaries |
 | `summary.text`, `summary.upto`, `summary.at` | string, integer, ms, each or null | The text, the newest post it covers, when written; `null` while the first job runs | topic_summaries |
 | `summary.pending` | bool | A summary job is running | jobs |
 | `continues` | object or null | `id` and `title` of the thread its root points at | the root's reply_to |
 | `continued_in[]` | object | `id` and `title` of each thread whose root points at this one | posts.reply_to |
-| `reading[].role` | string | A role with an activation running on this thread, or a live session attached | activations, sessions |
+| `reading[].role` | string | A role with an activation running on this thread, or a live session attached. `reading[]` is empty until the tickets that record a running activation's subject and attach a live session land | activations, sessions |
 | `reading[].since` | ms | Since when | as above |
 
 ### GET /api/direct/{role}
@@ -727,15 +728,16 @@ Fixture: `fixtures/direct/*.json`.
 | `role` | string | The role | the path |
 | `posts[].id`, `posts[].at`, `posts[].sender`, `posts[].kind`, `posts[].text`, `posts[].tags`, `posts[].cc` | | As in a thread | posts |
 | `posts[].headline`, `posts[].reply_to` | each or null | As in a thread | posts |
+| `posts[].question`, `posts[].answered`, `posts[].to` | each or null | As in a thread | posts |
 | `posts[].topic` | integer | The thread it is in | posts |
 | `posts[].state` | `open` or `closed` | That thread's state | topics |
 | `next_before` | integer or null | Pass as `before` for the next page of 50; `null` on the last | posts.id |
 
 ### What the thread reads change
 
-A muted topic stays in every list it would be in, with `muted: true`, and is left out of every count (`needs_you`, each `nav` count, unread) unless the owner owes in it; the screen sorts muted rows last. `GET /api/topics` gains the queries `work=<slug>`, `general=1`, `needs=1`, `all=1` (every topic, the owner a member or not) and `state=any`. The rule "The console shows only topics the owner takes part in" becomes the default and not a limit. Each summary gains `muted` (bool), `work` (slug or null), `headline` (the newest post's), `members[]`, and `owes` as a string array.
+A muted topic stays in every list it would be in, with `muted: true`, and is left out of every count (`needs_you`, each `nav` count, unread) unless the owner owes in it; the screen sorts muted rows last. `GET /api/topics` gains the queries `work=<slug>`, `general=1`, `needs=1`, `all=1` (every topic, the owner a member or not) and `state=any`. `state=any` returns open and closed topics as one list, newest last post first, 20 to a page; `before=<id>` returns those whose last post has a smaller id, and `next_before` is the page's last `last_id`, as for closed topics. The rule "The console shows only topics the owner takes part in" becomes the default and not a limit. Each summary gains `muted` (bool), `work` (slug or null), `headline` (the newest post's), `members[]`, and `owes` as a string array.
 
-`GET /api/topics` lists a stream's threads in full under `work=<slug>`, the owner a member or not; the default lists hold only the threads the owner takes part in, and a stream's thread only while the owner owes in it. Each summary also gains `sightings_7d`, `last_id` and `last_from`, for the row's "Seen" line, the unread mark and the row's last line.
+`GET /api/topics` lists a stream's threads in full under `work=<slug>`, the owner a member or not; the default lists hold only the threads the owner takes part in, and a stream's thread only while the owner owes in it. The queries combine: under `work=<slug>` for a piece of work that is not a stream, only threads the owner is a member of are listed, and `all=1` adds the rest of that work's threads; `all=1` never drops the `work` filter. Each summary also gains `sightings_7d`, `last_id` and `last_from`, for the row's "Seen" line, the unread mark and the row's last line.
 
 `GET /api/topics/{id}` gains, per post, `headline`, `tags[]`, `cc[]`, `reply_to`, and for a question inside the thread its `question` object, `answered` (the answer's post id or null) and `to` (who it is put to); `kind` may be `event`, `alert` or `park`. Per topic it gains `work`, `members[]`, `summary` (`text`, `upto`, `at`, `pending`) or null, and `continues` (the `id` and `title` of the topic its root points at, or null), `continued_in[]` (the same for each topic whose root points at this one), and `reading[]`: `role` and `since` for each activation now running whose subject is this topic, and for an attached live session. `live_session` is dropped in favour of `reading`. A topic the owner is no member of answers 200, not 404.
 
@@ -889,3 +891,50 @@ Done when:
 - [ ] A role's post addressed to a role with `activations = true` and no `max_tokens_per_day` is stored and starts no activation, and the command says so on stderr and exits 0; the same post from `owner` starts one; config load warns for each such role, and `trouble[]` names the role, the count and the time of the first such post until the role has a budget or reads them.
 - [ ] The activation preamble (roles.md section 3) carries the three lines on acknowledgements and on what a reply must ask, and the brief's test shows them.
 - [ ] The console's composer never sends `quiet`: the owner's reply is never quiet.
+
+## Amendment 2026-12-05: channels
+
+The console of the amendment above stands: a chat app over the board, shaped to how the team works. This names its groups with the word chat apps use, and settles five small things that word raised. Everything above holds unless a row below changes it.
+
+### Words
+
+| On screen | Was | In the store and the API |
+|---|---|---|
+| Channel | Piece of work | `works`, kind `work`; unchanged |
+| Standing channel | Stream | `works`, kind `stream`; unchanged |
+| Thread | Thread | A topic; unchanged |
+
+A channel is a project: something that ends, such as one design being built. A standing channel is a flow of like threads that never ends. The left column's headings read "Channels" and "Standing"; the controls read "New channel" and "New standing channel"; "Move" names a channel. Routes, slugs, endpoints, fields and commands keep `work`, `stream` and `topic`: the on-screen word is the page's. Renaming the commands is a later ticket of its own.
+
+Rejected: a channel per repo. Nobody would have to open or place anything, but with two or three repos nearly every thread lands in one channel, so the list sorts nothing. Rejected: a channel per ticket. A ticket is a page, below.
+
+Rejected: an inbox as its own object. Two marks on threads and channels do its work, and they are kept apart:
+
+| Mark | Means | Clears |
+|---|---|---|
+| Needs you | The owner owes in the thread (Changes to the board) | Only when the owner answers or replies |
+| Unread | A post the owner has not seen | On opening the thread |
+
+### What changes
+
+| Rule | Change |
+|---|---|
+| Unread on a channel | A row in the left column is marked unread while it holds an unread thread, by the thread's own rule (Screen: its newest post is newer than the last one this device has seen in it, and is not the owner's). `GET /api/nav` gains `works[].unseen[]`, `general.unseen[]` and `direct[].unseen[]`: `topic` and `last_id` for each open thread of that row that the owner is a member of and has not muted and whose newest post, `event` posts aside, is not the owner's; every such thread, newest first, with no cap, since a cap would drop the oldest unread thread and clear the row's mark while it is still unread. Closed threads are not in it, so the list is as long as the row's open threads. The page marks the row while any entry's `last_id` is higher than the id it holds for that thread, or it holds none. Opening a thread clears that thread's mark, and the row's goes when no entry is left unread, so opening one thread never hides another. Unread adds to no count and uses no amber. Needs you stays the only count beside a row. Rejected: one highest-seen id per row, which opening the newest thread would raise past an older unread one. Rejected for now: unread held by the server, so two devices agree. It is wanted with the native app's notifications and is designed there |
+| Members shown | A thread's header names its active members: whoever owes, whoever is in `reading[]`, and whoever wrote a post that is not an `event` in the last 7 days. The others are behind "and <n> more". The page works this out from `owes`, `reading[]`, `members[]` and `posts[]`; no field is added. Membership itself does not change: a role brought in stays a member. Rejected: a command to leave a thread. In a thread of three or more members, a role that has said its piece owes nothing and is started by nothing, since a reply there is addressed to `all` (Who owes; A reply's addressee): a reply that names one of its posts in `reply_to` and does not tag it starts nothing either. That is all leaving would give, and a later tag would have to add the role back. A thread of two members is different: each reply is addressed to the other and starts it. The way out there is a reply with `--quiet`, or closing the thread, and the activation preamble's lines on acknowledgements already say so |
+| The Direct composer | It always replies in the role's standing topic with the owner (roles.md section 10), which never closes. This replaces "replies in the newest open one, or starts a new note when none is open". Until roles.md ticket R17 opens the standing topics, the old rule holds. A thread the role split out of the standing topic still shows in the Direct conversation, and a reply to one of its posts, made with that post's Reply control, goes to that thread |
+| A ticket is a page | A ticket has no channel. `t-<n>` in a post's body or headline is a link to that ticket's page, as `#<post id>` is to a post; an id the store does not hold is left as text. The key `g` then `t` opens a box that takes a ticket number and opens its page. The page already lists the ticket's position, park, decisions and every thread whose `ticket` it is |
+| Alerts | An alert to the owner stays a thread root. A ticket has no channel of its own in the store, so `yardd` places an alert about a ticket by a rule it can compute: the channel (kind `work`, never a standing one) of the newest thread whose `ticket` is that ticket and whose root has a `work`; General when there is none, and for an alert about no ticket. No alerts channel: an alert needs the owner or it does not, and Needs you already says which |
+
+### 22. Channels
+
+Depends on 15, 18 and 19. The Direct composer's line takes effect with roles.md ticket R17 and does not wait for it.
+
+Done when:
+- [ ] The page says "Channel" and "Standing channel" wherever it said "piece of work" and "stream": headings, the two New controls, Move, the empty lines and each accessible name. No route, endpoint, field or command changes.
+- [ ] `GET /api/nav` returns `unseen[]` on each `works[]` row, on `general` and on each `direct[]` row, by the rule above, and the fixtures hold it; a muted thread, a closed one, one whose newest post is the owner's and one the owner is no member of are not in it (tests through the HTTP server).
+- [ ] A row in the left column shows the unread mark while it holds an unread thread and loses it when none is; with two unread threads in a row, opening the newer leaves the row marked; a muted thread and the owner's own post never set it; the mark changes no count (tests).
+- [ ] A thread's header names the members who owe, are reading or wrote in the last 7 days, and "and <n> more" opens the rest (test with a thread of four members, two of them silent for 8 days).
+- [ ] With a standing topic for the role, the Direct composer's reply goes to it whatever other threads are open; with a post of a split-out thread selected, the reply goes to that thread; with no standing topic the old rule holds (tests).
+- [ ] `t-<n>` in a body and in a headline links to the ticket's page; an unknown id stays text; `g` then `t` opens the box, and an unknown number says so in one line.
+- [ ] An alert to the owner about a ticket is posted with the `work` of the newest thread on that ticket that is in a channel of kind `work`; with none, or with only a thread in a standing channel, it is in General (tests).
+- [ ] `console-sketch.html` uses the new words.

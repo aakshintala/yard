@@ -23,10 +23,10 @@ use super::owner::owner_command;
 use super::tokens::token_command;
 use super::{Lanes, Shared, holder};
 use crate::cli::{
-    CliError, Command, CommitmentCommand, DecisionCommand, HostCommand, JobCommand, LaneCommand,
-    LessonCommand, Output, Pace, ParkCommand, RestartCommand, SessionCommand, TicketCommand,
-    TopicCommand, WorkCommand, adopted, execute_store_guarded, named, outcome, record_lane_stop,
-    set_by, stop_jobs, stop_why, wait_output,
+    ActivationCommand, CliError, Command, CommitmentCommand, DecisionCommand, DiagnoseCommand,
+    HostCommand, ImportCommand, JobCommand, LaneCommand, LessonCommand, Output, Pace, ParkCommand,
+    RestartCommand, SessionCommand, TicketCommand, TopicCommand, WorkCommand, adopted,
+    execute_store_on, named, outcome, record_lane_stop, set_by, stop_jobs, stop_why, wait_output,
 };
 use crate::conductor::ParkReason;
 use crate::config::{Config, Enforce};
@@ -159,12 +159,51 @@ impl Server {
     /// [`Server::answer_from`], for a waiter whose client may leave: `gone`
     /// tells the command to stop once nothing reads its answer.
     fn respond(&self, request: &Request, peer: u32, gone: &mut dyn FnMut() -> bool) -> Response {
-        let result = self.caller(request, peer).and_then(|caller| {
+        let caller = self.caller(request, peer);
+        self.respond_as(request, caller, gone)
+    }
+
+    /// Answer `POST /v1/command`: `request` carries no token, `bearer` is
+    /// the `Authorization: Bearer` token, and `from` the peer's address.
+    /// Only a live lane or worker token is accepted, whatever `enforce`
+    /// says; anything else is `unauthorized`, with no detail about which.
+    /// The flag is whether the token was accepted.
+    ///
+    /// `gone` tells a waiting command to stop once its client has left.
+    pub fn answer_bearer(
+        &self,
+        request: &Request,
+        bearer: &str,
+        from: &str,
+        gone: &mut dyn FnMut() -> bool,
+    ) -> (bool, Response) {
+        let caller = Store::open_configured(&self.config, self.clock.clone())
+            .and_then(|store| actor::resolve_bearer(&store, bearer, from));
+        let caller = match caller {
+            Ok(Some(caller)) => caller,
+            Ok(None) => return (false, Response::Error("unauthorized".to_string())),
+            Err(error) => return (true, Response::Error(error.to_string())),
+        };
+        let word = command_word(&request.command);
+        eprintln!(
+            "yardd: {word} from {} over the network",
+            caller.actor.name()
+        );
+        (true, self.respond_as(request, Ok(caller), gone))
+    }
+
+    fn respond_as(
+        &self,
+        request: &Request,
+        caller: Result<Caller, CliError>,
+        gone: &mut dyn FnMut() -> bool,
+    ) -> Response {
+        let result = caller.and_then(|caller| {
             refuse_reserved(&request.command)?;
             if let Err(refusal) = self.admit(&request.command, &caller) {
                 // `gh-token` writes a row for every request, admission's
                 // refusals included.
-                if let Command::GhToken { repo } = &request.command {
+                if let Command::GhToken { repo, .. } = &request.command {
                     let _ = record_gh_token(&self.config, &caller.actor, repo, "refused");
                 }
                 return Err(refusal);
@@ -217,10 +256,13 @@ impl Server {
                     // `warn` a busy store must not stop a command that does
                     // not need it, so run it as it would run with no token. A
                     // role token is the exception: the store says whether its
-                    // role has left the config, so it is not run unchecked.
+                    // role has left the config, so it is not run unchecked. A
+                    // lane token is too: the store says whether it was
+                    // revoked.
                     Err(error)
                         if !matches!(request.command, Command::Token { .. })
                             && !token.starts_with("yard_role_")
+                            && !token.starts_with("yard_lane_")
                             && self.config.identity.enforce != Enforce::On =>
                     {
                         eprintln!("yardd: the token was not checked: {error}");
@@ -307,9 +349,13 @@ impl Server {
                 let store = Store::open_configured(&self.config, self.clock.clone())?;
                 owner_command(command, caller, &store)
             }
-            Command::GhToken { repo } => {
-                gh_token(&self.config, &caller.actor, repo, &self.shared.tokens)
-            }
+            Command::GhToken { repo, workflows } => gh_token(
+                &self.config,
+                &caller.actor,
+                repo,
+                *workflows,
+                &self.shared.tokens,
+            ),
             Command::Run {
                 ticket,
                 host: asked,
@@ -361,6 +407,17 @@ impl Server {
             }
             Command::Adopt { ticket, by, note } => {
                 adopted(&self.lanes.adopt(*ticket, named(by)?, note)?)
+            }
+            Command::Import { command } => {
+                let store = Store::open_configured(&self.config, self.clock.clone())?;
+                let github = crate::cli::live_github(&self.config, "main", &self.shared.tokens)?;
+                crate::cli::import_command(
+                    command,
+                    &store,
+                    &self.config,
+                    &github,
+                    &mut request.stdin.as_bytes(),
+                )
             }
             Command::Pause { reason, by } => {
                 let reason = super::pause_reason(reason.as_deref()).map_err(CliError::Usage)?;
@@ -564,7 +621,8 @@ impl Server {
             }
             command => {
                 let store = Store::open_configured(&self.config, self.clock.clone())?
-                    .with_held_tokens(self.shared.tokens.clone());
+                    .with_held_tokens(self.shared.tokens.clone())
+                    .with_branch_heads(super::branch_heads(self.lanes.clone()));
                 // The table's answer can depend on the ticket's record and
                 // claim. The write asks again inside its own transaction, so
                 // a record that changed since `admit` refuses it.
@@ -575,7 +633,50 @@ impl Server {
                     false => Ok(()),
                 };
                 let stdin = &mut request.stdin.as_bytes();
-                execute_store_guarded(command, &store, &self.config, stdin, &guard)
+                let on_base = |repo: &str, path: &str| -> Result<bool, CliError> {
+                    Ok(self.lanes.exists_on_base(repo, path)?)
+                };
+                match command {
+                    // A push a role records as run is checked against the
+                    // commits it pushes, read on the ticket's host before
+                    // the write's transaction.
+                    Command::Unpark {
+                        ticket,
+                        by,
+                        overrides: true,
+                        decision,
+                        ran: true,
+                        ran_as,
+                        ..
+                    } => {
+                        crate::cli::check_unpark_flags(command)?;
+                        // The park's recorded command names the commits a
+                        // push would send; for any other command there
+                        // are none to read.
+                        let events = store.events(*ticket)?;
+                        let read_for = crate::store::open_denied_park(&events);
+                        let source =
+                            read_for.and_then(|(_, command)| crate::store::pushed_source(command));
+                        let pushed = match source {
+                            Some(source) => self
+                                .lanes
+                                .pushed_paths(*ticket, &source)
+                                .map_err(|error| error.to_string()),
+                            None => Ok(Vec::new()),
+                        };
+                        let who = (*ticket, named(by)?);
+                        crate::cli::unpark_override(
+                            &store,
+                            &self.config,
+                            who,
+                            (decision, ran_as.as_deref(), read_for.map(|(seq, _)| seq)),
+                            true,
+                            &pushed,
+                            &guard,
+                        )
+                    }
+                    _ => execute_store_on(command, &store, &self.config, stdin, &guard, &on_base),
+                }
             }
         }
     }
@@ -608,10 +709,10 @@ impl Server {
             ))
         })?;
         record_lane_stop(&store, id, by, why, state.as_ref())?;
-        dispatcher::park_here(
+        dispatcher::park_stopped(
             &store,
             id,
-            ParkReason::Stopped,
+            by,
             format!("{by} stopped the lane with `yard lane stop`: {why}"),
         )?;
         let stopped = self.lanes.stop_jobs(id, None, &self.shared);
@@ -648,7 +749,8 @@ impl Server {
 }
 
 /// `yard gh-token`: a 1-hour token of the agents App for `repo` alone, with
-/// the permissions [`authz::gh_token_permissions`] gives `actor`. Its
+/// the permissions [`authz::gh_token_permissions`] gives `actor`, with
+/// `workflows` added when asked and `actor` holds the grant. Its
 /// GitHub calls are logged with the actor, and the request itself writes one
 /// `github_calls` row with the actor, the repo and how it ended, refused or
 /// not. A token whose row cannot be written is withheld. The text is the
@@ -657,9 +759,10 @@ pub fn gh_token(
     config: &Config,
     actor: &actor::Actor,
     repo: &str,
+    workflows: bool,
     tokens: &TokenCache,
 ) -> Result<Output, CliError> {
-    let result = issue_gh_token(config, actor, repo, tokens);
+    let result = issue_gh_token(config, actor, repo, workflows, tokens);
     let outcome = match &result {
         Ok(_) => "granted",
         Err((outcome, _)) => outcome,
@@ -702,6 +805,7 @@ fn issue_gh_token(
     config: &Config,
     actor: &actor::Actor,
     repo: &str,
+    workflows: bool,
     tokens: &TokenCache,
 ) -> Result<GhToken, (&'static str, CliError)> {
     let name = actor.name();
@@ -709,7 +813,7 @@ fn issue_gh_token(
         let error = CliError::Service(format!("{repo} is not a repo yard serves"));
         return Err(("unconfigured", error));
     };
-    let permissions = authz::gh_token_permissions(actor).ok_or_else(|| {
+    let permissions = authz::gh_token_permissions(actor, workflows, config).ok_or_else(|| {
         let error = CliError::Service(format!("{name} may not get a GitHub token"));
         ("refused", error)
     })?;
@@ -830,7 +934,10 @@ pub fn status(
         true => "none".to_string(),
         false => items.join(", "),
     };
-    text += &format!("\nred main: {}", list(state.red.into_iter().collect()));
+    text += &format!(
+        "\nred main, merges held: {}",
+        list(state.red.into_iter().collect())
+    );
     let running = state.running.iter().map(ToString::to_string).collect();
     text += &format!("\nrunning: {}", list(running));
     let parked = parked.iter().map(ToString::to_string).collect();
@@ -956,10 +1063,18 @@ fn names_a_path(command: &Command) -> Option<&'static str> {
             .as_ref()
             .filter(|path| path.as_os_str() != "-")
             .map(|_| "text_file"),
-        Command::Unpark { note_file, .. } => note_file
+        Command::Unpark {
+            ruling_file, body, ..
+        } => [(ruling_file, "ruling_file"), (body, "body")]
+            .into_iter()
+            .find(|(path, _)| path.as_ref().is_some_and(|path| path.as_os_str() != "-"))
+            .map(|(_, field)| field),
+        Command::Import {
+            command: ImportCommand::Github { parks, .. },
+        } => parks
             .as_ref()
             .filter(|path| path.as_os_str() != "-")
-            .map(|_| "note_file"),
+            .map(|_| "parks"),
         Command::Claim { .. }
         | Command::Decision { .. }
         | Command::Settle { .. }
@@ -968,6 +1083,7 @@ fn names_a_path(command: &Command) -> Option<&'static str> {
         | Command::Ack { .. }
         | Command::Adopt { .. }
         | Command::Park { .. }
+        | Command::Diagnose { .. }
         | Command::Note { .. }
         | Command::Pause { .. }
         | Command::Resume { .. }
@@ -982,6 +1098,7 @@ fn names_a_path(command: &Command) -> Option<&'static str> {
         | Command::Owner { .. }
         | Command::Commitment { .. }
         | Command::Lesson { .. }
+        | Command::Archive { .. }
         | Command::Miss { .. }
         | Command::Session { .. }
         | Command::Activation { .. }
@@ -990,7 +1107,8 @@ fn names_a_path(command: &Command) -> Option<&'static str> {
         | Command::Restart { .. }
         | Command::Lane { .. }
         | Command::GhToken { .. }
-        | Command::Credential { .. } => None,
+        | Command::Credential { .. }
+        | Command::Pipeline { .. } => None,
     }
 }
 
@@ -1036,6 +1154,9 @@ fn claimed_name(command: &Command) -> Option<&str> {
         Command::Ack { by, .. }
         | Command::Unpark { by, .. }
         | Command::Adopt { by, .. }
+        | Command::Import {
+            command: ImportCommand::Github { by, .. },
+        }
         | Command::Answer { by, .. }
         | Command::Settle { by, .. }
         | Command::Decision {
@@ -1062,12 +1183,21 @@ fn claimed_name(command: &Command) -> Option<&str> {
         | Command::Park {
             command: ParkCommand::Move { by, .. },
         }
+        | Command::Diagnose {
+            command: DiagnoseCommand::Again { by, .. },
+        }
         | Command::Note { by, .. }
         | Command::Work {
             command: WorkCommand::Open { by, .. },
         }
         | Command::Topic {
-            command: TopicCommand::Place { by, .. },
+            command:
+                TopicCommand::Place { by, .. }
+                | TopicCommand::Attach { by, .. }
+                | TopicCommand::Detach { by, .. },
+        }
+        | Command::Activation {
+            command: ActivationCommand::Start { by, .. },
         } => by.as_deref(),
         Command::Ticket {
             command: TicketCommand::New(new),
@@ -1198,8 +1328,62 @@ pub fn ask(socket: &Path, request: &Request) -> Result<Output, CliError> {
     }
 }
 
+/// Send one request to `yardd`'s network API at `url`, its token as the
+/// bearer, and return its answer. A URL [`crate::config::check_url`]
+/// refuses, or a request with no token, is refused before anything is sent.
+pub fn ask_url(url: &str, request: &Request) -> Result<Output, CliError> {
+    crate::config::check_url(url).map_err(CliError::Usage)?;
+    let Some(token) = &request.token else {
+        return Err(CliError::Usage(format!(
+            "{url}: the network API needs a token: set YARD_TOKEN or [client] token_file"
+        )));
+    };
+    let body = Request {
+        token: None,
+        ..request.clone()
+    };
+    let endpoint = format!("{}{}", url.trim_end_matches('/'), super::console::COMMAND);
+    let unreachable =
+        |error: ureq::Error| CliError::Service(format!("yardd is not answering at {url}: {error}"));
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .http_status_as_error(false)
+        // A redirect could carry the token to another address.
+        .max_redirects(0)
+        // `check_url` let a plain http URL through because it is loopback,
+        // which no proxy of the environment may carry on: the request would
+        // cross the network in the clear. An https one is encrypted to its
+        // host, whatever proxy tunnels it.
+        .proxy(match url.starts_with("http://") {
+            true => None,
+            false => ureq::Proxy::try_from_env(),
+        })
+        .user_agent("yard")
+        .build()
+        .into();
+    let mut answer = agent
+        .post(&endpoint)
+        .header("Authorization", format!("Bearer {token}"))
+        .header("Content-Type", "application/json")
+        .send(serde_json::to_vec(&body)?)
+        .map_err(unreachable)?;
+    let status = answer.status();
+    let text = answer
+        .body_mut()
+        .with_config()
+        .limit(MAX_REQUEST * 64)
+        .read_to_string()
+        .map_err(unreachable)?;
+    match serde_json::from_str(&text) {
+        Ok(Response::Ok(output)) => Ok(output),
+        Ok(Response::Error(error)) => Err(CliError::Service(error)),
+        Err(_) => Err(CliError::Service(format!(
+            "{url} answered {status} with no yard answer"
+        ))),
+    }
+}
+
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use clap::Parser;
 
@@ -1234,7 +1418,7 @@ mod tests {
         let lane = actor::Actor::Identity("lane:t-1".to_string());
 
         let tokens = TokenCache::default();
-        let output = gh_token(&config, &lane, "example/widgets", &tokens).unwrap();
+        let output = gh_token(&config, &lane, "example/widgets", false, &tokens).unwrap();
 
         assert_eq!(output.text, "ghs_1");
         // The conductor's adapter shares the cache, so its redactor sees the
@@ -1261,6 +1445,188 @@ mod tests {
                 .all(|(_, call)| call.actor.as_deref() == Some("lane:t-1"))
         );
         assert_eq!(calls[2].1.outcome.as_deref(), Some("granted"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A git smart-HTTP stand-in for GitHub that holds `token` to the
+    /// `contents` permission the App API granted it: a read lists refs, and
+    /// a push is refused with 403 unless it was granted `write`. Serves until
+    /// `stop` is set. Returns its address.
+    ///
+    /// `permissions` is read at each request, since a job may ask the App for
+    /// its token after the stand-in is up.
+    pub(crate) fn git_server(
+        token: &'static str,
+        permissions: impl Fn() -> Value + Send + 'static,
+        stop: Arc<std::sync::atomic::AtomicBool>,
+    ) -> String {
+        use base64::Engine;
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        listener.set_nonblocking(true).unwrap();
+        let pkt = |text: &str| format!("{:04x}{text}", text.len() + 4);
+        std::thread::spawn(move || {
+            while !stop.load(Ordering::SeqCst) {
+                let Ok((stream, _)) = listener.accept() else {
+                    std::thread::sleep(Duration::from_millis(5));
+                    continue;
+                };
+                stream.set_nonblocking(false).unwrap();
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut request = String::new();
+                reader.read_line(&mut request).unwrap_or_default();
+                let mut authorization = None;
+                loop {
+                    let mut header = String::new();
+                    reader.read_line(&mut header).unwrap_or_default();
+                    match header.trim().split_once(':') {
+                        None => break,
+                        Some((name, value)) if name.eq_ignore_ascii_case("authorization") => {
+                            authorization = value.trim().strip_prefix("Basic ").map(str::to_string);
+                        }
+                        Some(_) => {}
+                    }
+                }
+                let given = authorization.as_ref().map(|encoded| {
+                    let bytes = base64::engine::general_purpose::STANDARD.decode(encoded);
+                    String::from_utf8_lossy(&bytes.unwrap_or_default()).to_string()
+                });
+                let write = permissions()["contents"] == "write";
+                let (status, content_type, body) = match given {
+                    None => ("401 Unauthorized", "text/plain", String::new()),
+                    Some(given) if given != format!("x-access-token:{token}") => {
+                        ("403 Forbidden", "application/json", "{}".to_string())
+                    }
+                    Some(_) if request.contains("/info/refs?service=git-upload-pack") => {
+                        let refs = pkt(
+                            "0000000000000000000000000000000000000000 capabilities^{}\0side-band-64k\n",
+                        );
+                        let body = format!("{}0000{refs}0000", pkt("# service=git-upload-pack\n"));
+                        (
+                            "200 OK",
+                            "application/x-git-upload-pack-advertisement",
+                            body,
+                        )
+                    }
+                    Some(_)
+                        if request.contains("/info/refs?service=git-receive-pack") && !write =>
+                    {
+                        let message = r#"{"message":"Write access to repository not granted."}"#;
+                        ("403 Forbidden", "application/json", message.to_string())
+                    }
+                    // A granted write would go on to a POST this stand-in
+                    // does not serve: the push then fails with 404, not 403.
+                    Some(_) => ("404 Not Found", "text/plain", String::new()),
+                };
+                let challenge = match status.starts_with("401") {
+                    true => "WWW-Authenticate: Basic realm=\"stub\"\r\n",
+                    false => "",
+                };
+                let reply = format!(
+                    "HTTP/1.1 {status}\r\n{challenge}Content-Type: {content_type}\r\n\
+                     Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = (&stream).write_all(reply.as_bytes());
+            }
+        });
+        addr
+    }
+
+    /// What a lane does with the token `yard gh-token` gives it (worker.md
+    /// W6): it reads its repo and git's push with it is refused. The token is
+    /// minted through `gh_token` against a stand-in GitHub API, which records
+    /// the permissions asked; the stand-in git server grants what the API
+    /// did. No network beyond loopback and no credential.
+    #[test]
+    fn a_lane_token_lists_its_repo_and_a_push_with_it_is_refused() {
+        use crate::ports::github::live::stub::{Stub, reply};
+        use crate::ports::github::live::tests::key_file;
+        use std::process::Command;
+        const TOKEN: &str = "ghs_laneTokenForTheRefusalTest0123456789";
+        let api = Stub::serve(|line| match line {
+            "GET /repos/example/widgets/installation" => {
+                reply("", 200, r#"{"id": 42, "app_slug": "agents"}"#)
+            }
+            "POST /app/installations/42/access_tokens" => {
+                let body = json!({"token": TOKEN, "expires_at": "2099-01-01T00:00:00Z"});
+                reply("", 201, &body.to_string())
+            }
+            _ => reply("", 404, "{}"),
+        });
+        let dir = std::env::temp_dir().join(format!("yard-lane-push-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let key = key_file("lane-push");
+        let text = crate::config::testing::text("yard.db")
+            .replacen(
+                "api = \"https://api.github.com\"",
+                &format!("api = {:?}", api.url),
+                1,
+            )
+            .replacen("\"keys/agents.pem\"", &format!("{key:?}"), 1);
+        let config = Config::parse(&text, &dir).unwrap();
+        let lane = actor::Actor::Identity("lane:t-1".to_string());
+        let minted = gh_token(
+            &config,
+            &lane,
+            "example/widgets",
+            false,
+            &TokenCache::default(),
+        )
+        .unwrap();
+        assert_eq!(minted.text, TOKEN);
+        let asked = api
+            .sent()
+            .into_iter()
+            .find(|sent| {
+                sent.line
+                    .starts_with("POST /app/installations/42/access_tokens")
+            })
+            .unwrap();
+        let asked: Value = serde_json::from_str(&asked.body).unwrap();
+        assert_eq!(asked["permissions"], json!({ "contents": "read" }));
+
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let granted = asked["permissions"].clone();
+        let addr = git_server(TOKEN, move || granted.clone(), stop.clone());
+        let url = format!("http://x-access-token:{TOKEN}@{addr}/example/widgets.git");
+        let git = |args: &[&str]| {
+            Command::new("git")
+                .args(args)
+                .current_dir(&dir)
+                .env("GIT_TERMINAL_PROMPT", "0")
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .env("GIT_AUTHOR_NAME", "lane")
+                .env("GIT_AUTHOR_EMAIL", "lane@example.test")
+                .env("GIT_COMMITTER_NAME", "lane")
+                .env("GIT_COMMITTER_EMAIL", "lane@example.test")
+                .env("LC_ALL", "C")
+                .output()
+                .unwrap()
+        };
+        assert!(git(&["init", "--quiet"]).status.success());
+        assert!(
+            git(&["commit", "--quiet", "--allow-empty", "-m", "work"])
+                .status
+                .success()
+        );
+        let listed = git(&["ls-remote", &url]);
+        let pushed = git(&["push", &url, "HEAD:refs/heads/yard-lane-test"]);
+        stop.store(true, Ordering::SeqCst);
+
+        assert!(
+            listed.status.success(),
+            "the lane token cannot read: {}",
+            String::from_utf8_lossy(&listed.stderr)
+        );
+        let stderr = String::from_utf8_lossy(&pushed.stderr).replace(TOKEN, "<token>");
+        assert!(!pushed.status.success(), "the push went through: {stderr}");
+        assert!(
+            stderr.contains("403"),
+            "refused for another reason: {stderr}"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1303,7 +1669,7 @@ mod tests {
         // yardd's one cache: `gh-token` and every conductor pass share it.
         let tokens = Shared::new(1).tokens.clone();
 
-        let output = gh_token(&config, &lane, "example/widgets", &tokens).unwrap();
+        let output = gh_token(&config, &lane, "example/widgets", false, &tokens).unwrap();
         assert_eq!(output.text, SCOPED);
 
         // A pass's adapter, wrapped in the redactor `run_pass` builds.
@@ -1346,11 +1712,21 @@ mod tests {
                 &config,
                 &surveyor,
                 "example/widgets",
+                false,
                 &TokenCache::default()
             )
             .is_err()
         );
-        assert!(gh_token(&config, &lane, "example/unknown", &TokenCache::default()).is_err());
+        assert!(
+            gh_token(
+                &config,
+                &lane,
+                "example/unknown",
+                false,
+                &TokenCache::default()
+            )
+            .is_err()
+        );
 
         let store =
             Store::open_configured(&config, Arc::new(crate::ports::clock::SystemClock)).unwrap();
@@ -1375,6 +1751,77 @@ mod tests {
             ]
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A lane or a caller with no token is refused an import under `off` and
+    /// `warn`; a role and admin are admitted.
+    #[test]
+    fn the_import_refuses_a_lane_and_a_stranger_under_off_and_warn() {
+        use crate::conductor::ConductorError;
+        use crate::ports::github::BaseCi;
+        struct NoLanes;
+        impl Lanes for NoLanes {
+            fn pass(
+                &self,
+                _: crate::types::TicketId,
+                _: &Shared,
+            ) -> Result<crate::conductor::Report, ConductorError> {
+                unreachable!("no pass")
+            }
+            fn main_ci(&self, _: &str) -> Result<BaseCi, ConductorError> {
+                Ok(BaseCi::Green)
+            }
+            fn adopt(
+                &self,
+                _: crate::types::TicketId,
+                _: &str,
+                _: &str,
+            ) -> Result<Vec<crate::store::EventRow>, ConductorError> {
+                unreachable!("no adoption")
+            }
+        }
+        let command = crate::cli::Cli::try_parse_from([
+            "yard",
+            "--config",
+            "c",
+            "import",
+            "github",
+            "example/widgets",
+            "--dry-run",
+        ])
+        .unwrap()
+        .command;
+        for enforce in ["off", "warn"] {
+            let text = crate::config::testing::text("yard.db").replacen(
+                "enforce = \"off\"",
+                &format!("enforce = \"{enforce}\""),
+                1,
+            );
+            let config = Config::parse(&text, std::path::Path::new("")).unwrap();
+            let server = Server {
+                config,
+                clock: Arc::new(crate::ports::clock::fake::FakeClock::new(
+                    crate::types::Timestamp(0),
+                )),
+                lanes: Arc::new(NoLanes),
+                shared: Arc::new(Shared::new(1)),
+                request_timeout: Duration::from_secs(1),
+                response_timeout: Duration::from_secs(1),
+            };
+            let caller = |actor| actor::Caller {
+                actor,
+                token: actor::Presented::None,
+            };
+            let identity = |name: &str| caller(actor::Actor::Identity(name.to_string()));
+            assert!(server.admit(&command, &identity("lane:t-1")).is_err());
+            assert!(
+                server
+                    .admit(&command, &caller(actor::Actor::Uid(501)))
+                    .is_err()
+            );
+            assert!(server.admit(&command, &identity("role:surveyor")).is_ok());
+            assert!(server.admit(&command, &caller(actor::Actor::Admin)).is_ok());
+        }
     }
 
     #[test]
