@@ -19,6 +19,7 @@ use base64::engine::general_purpose::STANDARD;
 use super::live::{LiveJobRunner, check_key};
 use super::{JobHandle, JobKind, JobOutput, JobResult, JobRunner, JobSpec, JobState, Pick};
 use crate::ports::PortError;
+use crate::types::TicketId;
 use crate::worker::key_kind;
 use crate::worker::protocol::{Ended, FILES, Fetched, JobFile, JobTools, Message, ToolsAt};
 
@@ -459,10 +460,22 @@ impl Workers {
     }
 }
 
+/// A ticket's lane token: `None` when it has no live claim to issue one
+/// under, and an error when the store cannot be read or the token cannot be
+/// issued, which stops the launch or git call it was for.
+pub type LaneToken = Arc<dyn Fn(TicketId) -> Result<Option<String>, PortError> + Send + Sync>;
+
+/// A [`LaneToken`] that issues none.
+pub fn no_lane_token() -> LaneToken {
+    Arc::new(|_| Ok(None))
+}
+
 /// [`JobRunner`] over a host's worker connection.
 pub struct RemoteJobRunner {
     pub workers: Arc<Workers>,
     pub host: String,
+    /// The token each launch carries, for the job's `YARD_TOKEN`.
+    pub lane_token: LaneToken,
     /// Picks models and fills briefs; never launches.
     pub policy: LiveJobRunner,
 }
@@ -527,7 +540,13 @@ impl JobRunner for RemoteJobRunner {
         }
         let order = self.policy.prepare(spec)?;
         let key = key.to_string();
-        self.started(connection.call(|id| Message::Launch { id, key, order })?)
+        let token = (self.lane_token)(spec.ticket)?;
+        self.started(connection.call(|id| Message::Launch {
+            id,
+            key,
+            order,
+            token,
+        })?)
     }
 
     /// A model job's session lives on its worker, which says at launch
@@ -556,7 +575,13 @@ impl JobRunner for RemoteJobRunner {
         order.prompt = Some(prompt.to_string());
         order.resume = Some(from.0.clone());
         let key = key.to_string();
-        self.started(connection.call(|id| Message::Launch { id, key, order })?)
+        let token = (self.lane_token)(spec.ticket)?;
+        self.started(connection.call(|id| Message::Launch {
+            id,
+            key,
+            order,
+            token,
+        })?)
     }
 
     fn find(&self, key: &str) -> Result<Option<JobHandle>, PortError> {

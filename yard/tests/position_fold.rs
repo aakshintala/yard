@@ -1032,6 +1032,7 @@ impl World {
                     .map(|_| self.finding())
                     .collect();
                 Event::Reviewed {
+                    node: None,
                     job: self.job(),
                     review: ReviewId(self.jobs),
                     commit: head,
@@ -1072,6 +1073,8 @@ impl World {
                     open.push(self.finding());
                 }
                 Event::Verified {
+                    unquoted: Vec::new(),
+                    node: None,
                     reading: None,
                     job: self.job(),
                     commit: head,
@@ -1242,6 +1245,7 @@ fn any_event(rng: &mut Rng) -> Event {
             ticket: TicketId(5),
         },
         18 => Event::Reviewed {
+            node: None,
             job,
             review: ReviewId(1),
             commit,
@@ -1259,6 +1263,8 @@ fn any_event(rng: &mut Rng) -> Event {
             evidence_notes: Vec::new(),
         },
         20 => Event::Verified {
+            unquoted: Vec::new(),
+            node: None,
             reading: None,
             job,
             commit,
@@ -1416,6 +1422,7 @@ fn claimed() -> Event {
 fn reviewed(findings: &[i64]) -> Vec<Event> {
     let commit = sha("c1");
     let review = |kind, findings: &[i64]| Event::Reviewed {
+        node: None,
         job: JobId(3),
         review: ReviewId(1),
         commit: commit.clone(),
@@ -1558,6 +1565,8 @@ fn the_ci_check_fails_on_a_merge_before_ci_on_the_fixed_head() {
 
     // A verify read f1 but CI on f1 never passed.
     events.push(Event::Verified {
+        unquoted: Vec::new(),
+        node: None,
         reading: None,
         job: JobId(6),
         commit: sha("f1"),

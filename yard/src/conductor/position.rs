@@ -1,9 +1,10 @@
 //! Where a ticket is, worked out from its event record and one read of its PR.
 //! Pure: no clock, no store, no network.
 
-use super::event::Event;
+use super::event::{Event, default_review_node};
 use super::evidence::Note as EvidenceNote;
 use super::measure::Full;
+use super::pipeline::Pipeline;
 use super::rounds::Rounds;
 use super::step::{ParkReason, ParkReport, Step, Wait};
 use crate::ports::git::Worktree;
@@ -75,6 +76,13 @@ pub struct Facts {
     /// The kinds of review recorded: the first review is done once both the
     /// code (Standards and Spec) and the behaviour review are.
     pub reviewed: Vec<ReviewKind>,
+    /// The `review` nodes recorded as done, by name: one entry per review of
+    /// a code or behaviour kind, the node it names or the default
+    /// pipeline's of that kind.
+    pub reviewed_nodes: Vec<String>,
+    /// The `review` node each finding was raised under, with a verify's new
+    /// findings under the node it was the job of.
+    pub raised_under: Vec<(String, FindingId)>,
     pub open_findings: Vec<FindingId>,
     /// Of the open findings, the `UNDECIDED` ones the last verify held for
     /// surveyor. The merge waits on them.
@@ -111,6 +119,11 @@ pub struct Facts {
     /// row have left it open, counted from the verify that added it. An
     /// `unparked` after a `finding_stuck` park starts the counts again.
     pub left_open: Vec<(FindingId, u32)>,
+    /// The findings the last verify of the fix kept open with no quoted
+    /// line (D-203-1): that verify was not counted, and the next verify of
+    /// the same fix is its retry, which counts as any verify does. Cleared
+    /// by that retry and by a fix.
+    pub unquoted: Vec<FindingId>,
     pub fixes: u32,
     /// The reason of the last park when it was one that ends a count (a
     /// merge refusal or a stuck finding), until an unpark releases it.
@@ -295,6 +308,22 @@ impl Facts {
             .collect()
     }
 
+    /// No review has read the head: every `review` node runs again.
+    fn clear_reviews(&mut self) {
+        self.reviewed.clear();
+        self.reviewed_nodes.clear();
+    }
+
+    /// Record `node` as the one that raised each of `findings` it has not
+    /// already raised under another.
+    fn raise(&mut self, node: &str, findings: &[FindingId]) {
+        for id in findings {
+            if !self.raised_under.iter().any(|(_, known)| known == id) {
+                self.raised_under.push((node.to_string(), *id));
+            }
+        }
+    }
+
     /// Record `cause` as `finding`'s current cause.
     fn set_cause(&mut self, finding: FindingId, cause: Cause) {
         match self.causes.iter_mut().find(|(known, _)| *known == finding) {
@@ -435,7 +464,7 @@ impl Facts {
                     // of main before a rerun) is code no review read, so
                     // both run again, as after a commit by hand.
                     if !facts.fix_unverified {
-                        facts.reviewed.clear();
+                        facts.clear_reviews();
                     }
                 }
                 Event::WorktreeMoved { commit } => {
@@ -449,7 +478,7 @@ impl Facts {
                     // fix waiting on its verify needs none: the verify's
                     // diff, from the fix base to the head, holds the move.
                     if !facts.fix_unverified {
-                        facts.reviewed.clear();
+                        facts.clear_reviews();
                     }
                 }
                 Event::Pushed { commit } => {
@@ -470,7 +499,7 @@ impl Facts {
                     facts.ci_passed = None;
                     facts.pushed = Some(commit.clone());
                     facts.pushed_all.push(commit.clone());
-                    facts.reviewed.clear();
+                    facts.clear_reviews();
                 }
                 Event::PrOpened { pr } => facts.pr = Some(*pr),
                 Event::CiPassed { commit } => {
@@ -540,7 +569,7 @@ impl Facts {
                     }
                     match full {
                         Some(_) => {
-                            facts.reviewed.clear();
+                            facts.clear_reviews();
                             facts.resolution.clear();
                         }
                         None => facts.resolution.push(MergeResolved {
@@ -594,6 +623,7 @@ impl Facts {
                     findings,
                     kind,
                     causes,
+                    node,
                     ..
                 } => {
                     if *kind == ReviewKind::Merge {
@@ -602,7 +632,12 @@ impl Facts {
                     for (id, cause) in findings.iter().zip(causes) {
                         facts.set_cause(*id, *cause);
                     }
+                    let node = node.as_deref().unwrap_or(default_review_node(*kind));
                     facts.reviewed.push(*kind);
+                    if matches!(kind, ReviewKind::Code | ReviewKind::Behaviour) {
+                        facts.reviewed_nodes.push(node.to_string());
+                    }
+                    facts.raise(node, findings);
                     facts.open_findings.extend(findings.iter().copied());
                 }
                 Event::Fixed {
@@ -632,6 +667,7 @@ impl Facts {
                     facts.repaired = false;
                     facts.check_failed = None;
                     facts.fix_unverified = true;
+                    facts.unquoted.clear();
                     facts.fixes += 1;
                 }
                 Event::FindingEvidence { job, finding, text } => {
@@ -646,8 +682,11 @@ impl Facts {
                     surveyor,
                     causes,
                     reading,
+                    unquoted,
+                    node,
                     ..
                 } => {
+                    facts.raise(node.as_deref().unwrap_or("code_review"), open);
                     facts.verify_job = Some(*job);
                     facts.verify_reading = reading.clone();
                     for (id, cause) in causes {
@@ -662,6 +701,17 @@ impl Facts {
                     };
                     facts.open_findings = live(open);
                     facts.surveyor = live(surveyor);
+                    // A finding this verify kept open with no quoted line is
+                    // unverified, for that finding alone: the fix is verified
+                    // once more, and this verify does not count it toward
+                    // `finding_stuck`. A finding already unquoted in the last
+                    // verify of this fix has had that retry, so the retry
+                    // counts for it as any verify does (D-203-1).
+                    let retried = std::mem::take(&mut facts.unquoted);
+                    let unquoted: Vec<FindingId> = live(unquoted)
+                        .into_iter()
+                        .filter(|id| facts.open_findings.contains(id) && !retried.contains(id))
+                        .collect();
                     facts.left_open = facts
                         .open_findings
                         .iter()
@@ -671,10 +721,11 @@ impl Facts {
                                 .iter()
                                 .find(|(known, _)| known == id)
                                 .map_or(0, |(_, count)| *count);
-                            (*id, before + 1)
+                            (*id, before + u32::from(!unquoted.contains(id)))
                         })
                         .collect();
-                    facts.fix_unverified = false;
+                    facts.fix_unverified = !unquoted.is_empty();
+                    facts.unquoted = unquoted;
                 }
                 Event::FindingsSettled { findings, .. } => {
                     facts.settled.extend(findings.iter().copied());
@@ -857,7 +908,7 @@ pub struct Shape {
 
 impl Shape {
     /// Whether the ticket gets the diagnose step before its build.
-    fn diagnoses(self) -> bool {
+    pub(super) fn diagnoses(self) -> bool {
         self.kind == TicketKind::Bug || self.diagnose_first
     }
 
@@ -866,9 +917,12 @@ impl Shape {
         self.rounds_before + facts.fixes
     }
 
-    /// The next round, about to start.
+    /// The next round, about to start, under the limit of the pipeline's
+    /// rounds node.
     fn starting(self, facts: &Facts) -> Rounds {
-        Rounds::starting(self.round(facts) + 1, facts.acknowledged)
+        Pipeline::default_pipeline()
+            .rounds_limit()
+            .starting(self.round(facts) + 1, facts.acknowledged)
     }
 }
 
@@ -1053,7 +1107,7 @@ pub fn place(shape: Shape, facts: &Facts, pr: Option<&PrRead>) -> Derived {
                 if rounds.stop {
                     park(
                         Step::Fix,
-                        ParkReason::RoundLimit,
+                        Pipeline::default_pipeline().rounds_limit().reason,
                         format!(
                             "round {} would start and no role has acknowledged; open findings: {}",
                             rounds.round,
@@ -1070,42 +1124,11 @@ pub fn place(shape: Shape, facts: &Facts, pr: Option<&PrRead>) -> Derived {
     Derived { position, rounds }
 }
 
-/// The first step the record does not show as done. Check, push and wait-CI
-/// are keyed on the head commit, so each new commit goes through them again.
+/// The first step the record does not show as done: the walk of the default
+/// pipeline. Check, push and wait-CI are keyed on the head commit, so each
+/// new commit goes through them again.
 pub(super) fn next_step(shape: Shape, facts: &Facts) -> Step {
-    if facts.worktree.is_none() {
-        Step::Claim
-    } else if !facts.questions_asked || (!facts.questions.is_empty() && !facts.questions_answered) {
-        Step::Questions
-    } else if facts.head.is_none() {
-        if shape.diagnoses()
-            && (facts.diagnosis.is_none() || facts.cause_not_found().is_some() || facts.no_ci_job())
-        {
-            Step::Diagnose
-        } else {
-            Step::Build
-        }
-    } else if facts.checked != facts.head {
-        Step::Check
-    } else if facts.pushed != facts.head {
-        Step::Push
-    } else if facts.pr.is_none() {
-        Step::OpenPr
-    } else if facts.ci_passed != facts.head {
-        Step::WaitCi
-    } else if !REVIEWS.iter().all(|kind| facts.reviewed.contains(kind))
-        || !facts.resolution.is_empty()
-    {
-        Step::Review
-    } else if facts.fix_unverified {
-        // A fix is verified before anything merges, even when a role settled
-        // the last open finding while the fix ran.
-        Step::Verify
-    } else if facts.open_findings.is_empty() {
-        Step::Merge
-    } else {
-        Step::Fix
-    }
+    Pipeline::default_pipeline().walk(shape, facts)
 }
 
 /// The PR as read, or the wait at `step` when the read is absent or says
@@ -1359,6 +1382,7 @@ mod tests {
     use std::path::PathBuf;
 
     use super::*;
+    use crate::conductor::pipeline::Pipeline;
     use crate::ports::github::{Check, PrWait};
     use crate::store::Cause;
     use crate::types::{JobId, ReviewId, TicketId};
@@ -1399,6 +1423,7 @@ mod tests {
 
     fn review(kind: ReviewKind, findings: &[i64]) -> Event {
         Event::Reviewed {
+            node: None,
             job: JobId(3),
             review: ReviewId(1),
             commit: sha("c1"),
@@ -1455,6 +1480,8 @@ mod tests {
         }];
         events.extend(shipped(&commit));
         events.push(Event::Verified {
+            unquoted: Vec::new(),
+            node: None,
             reading: None,
             job: JobId(5),
             commit: sha(&commit),
@@ -1910,6 +1937,8 @@ mod tests {
         assert_eq!(at(&events, None), Position::Run(Step::Verify));
 
         events.push(Event::Verified {
+            unquoted: Vec::new(),
+            node: None,
             reading: None,
             job: JobId(5),
             commit: sha("c2"),
@@ -2075,6 +2104,7 @@ mod tests {
         let mut events = up_to_review(&[]);
         let code = events.len() - 2;
         events[code] = Event::Reviewed {
+            node: None,
             job: JobId(3),
             review: ReviewId(1),
             commit: sha("c1"),
@@ -2147,6 +2177,8 @@ mod tests {
     /// the unpark of an `environment` park runs.
     fn verified_again(round: u32, open: &[i64], causes: &[(i64, Cause)]) -> Event {
         Event::Verified {
+            unquoted: Vec::new(),
+            node: None,
             reading: None,
             job: JobId(6),
             commit: sha(&format!("f{round}")),
@@ -2280,6 +2312,114 @@ mod tests {
         assert_eq!(at(&events, None), Position::Run(Step::Fix));
         events.extend(round_open(4, &[1], &[]));
         stuck_on(&events);
+    }
+
+    /// A verify of the fix of round `round`, keeping `open` open with no
+    /// quoted line for `unquoted` (D-203-1).
+    fn verified_unquoted(round: u32, open: &[i64], unquoted: &[i64]) -> Event {
+        let ids = |ids: &[i64]| ids.iter().copied().map(FindingId).collect();
+        Event::Verified {
+            unquoted: ids(unquoted),
+            node: None,
+            reading: None,
+            job: JobId(5),
+            commit: sha(&format!("f{round}")),
+            open: ids(open),
+            surveyor: Vec::new(),
+            causes: Default::default(),
+        }
+    }
+
+    #[test]
+    fn a_verify_that_repeats_a_finding_with_no_quote_does_not_park() {
+        let mut events = up_to_review(&[1]);
+        events.extend(round_open(1, &[1], &[]));
+        // Round 2's verify repeats finding 1 with no quote from its commit:
+        // not counted, and the fix is verified once more.
+        let mut second = round_open(2, &[1], &[]);
+        *second.last_mut().unwrap() = verified_unquoted(2, &[1], &[1]);
+        events.extend(second);
+        let facts = Facts::fold(&events);
+        assert_eq!(facts.unquoted, [FindingId(1)]);
+        assert!(facts.stuck().is_empty());
+        assert_eq!(at(&events, None), Position::Run(Step::Verify));
+        // The retry quotes the line: counted as any verify, it parks.
+        let mut quoted = events.clone();
+        quoted.push(verified_unquoted(2, &[1], &[]));
+        assert!(Facts::fold(&quoted).unquoted.is_empty());
+        stuck_on(&quoted);
+        // The retry closes it: nothing is stuck.
+        let mut closed = events.clone();
+        closed.push(verified_unquoted(2, &[], &[]));
+        assert!(!matches!(at(&closed, None), Position::Park(_)));
+    }
+
+    #[test]
+    fn a_retry_verify_that_again_has_no_quote_counts_toward_finding_stuck() {
+        let mut events = up_to_review(&[1]);
+        events.extend(round_open(1, &[1], &[]));
+        let mut second = round_open(2, &[1], &[]);
+        *second.last_mut().unwrap() = verified_unquoted(2, &[1], &[1]);
+        events.extend(second);
+        // The retry is an ordinary verify (D-203-1, option A).
+        events.push(verified_unquoted(2, &[1], &[1]));
+        assert!(Facts::fold(&events).unquoted.is_empty());
+        stuck_on(&events);
+    }
+
+    #[test]
+    fn the_first_unquoted_verify_of_each_fix_gets_its_retry() {
+        let mut events = up_to_review(&[1]);
+        let mut first = round_open(1, &[1], &[]);
+        *first.last_mut().unwrap() = verified_unquoted(1, &[1], &[1]);
+        events.extend(first);
+        assert_eq!(at(&events, None), Position::Run(Step::Verify));
+        events.push(verified_unquoted(1, &[1], &[1]));
+        assert_eq!(at(&events, None), Position::Run(Step::Fix));
+        // A new fix starts afresh: its first unquoted verify is retried too.
+        let mut second = round_open(2, &[1], &[]);
+        *second.last_mut().unwrap() = verified_unquoted(2, &[1], &[1]);
+        events.extend(second);
+        assert_eq!(at(&events, None), Position::Run(Step::Verify));
+    }
+
+    #[test]
+    fn an_unquoted_finding_does_not_hold_back_a_quoted_one() {
+        // Verify 1 keeps 1 (quoted) and 2 (unquoted) open: 1 counts once, 2
+        // is retried.
+        let mut events = up_to_review(&[1, 2]);
+        let mut first = round_open(1, &[1, 2], &[]);
+        *first.last_mut().unwrap() = verified_unquoted(1, &[1, 2], &[2]);
+        events.extend(first);
+        let facts = Facts::fold(&events);
+        assert_eq!(facts.unquoted, [FindingId(2)]);
+        assert_eq!(facts.left_open, [(FindingId(1), 1), (FindingId(2), 0)]);
+        assert_eq!(at(&events, None), Position::Run(Step::Verify));
+        // The retry closes 2 and keeps 1 quoted: two quoted verifies park 1.
+        events.push(verified_unquoted(1, &[1], &[]));
+        stuck_on(&events);
+    }
+
+    #[test]
+    fn a_retry_is_owed_per_finding() {
+        // Verify 1 leaves 1 unquoted; the retry quotes 1 but leaves 2
+        // unquoted for the first time: 2 has had no retry, so it is not
+        // counted and nothing parks.
+        let mut events = up_to_review(&[1, 2]);
+        let mut first = round_open(1, &[1, 2], &[]);
+        *first.last_mut().unwrap() = verified_unquoted(1, &[1], &[1]);
+        events.extend(first);
+        events.push(verified_unquoted(1, &[1, 2], &[2]));
+        let facts = Facts::fold(&events);
+        assert_eq!(facts.unquoted, [FindingId(2)]);
+        assert!(facts.stuck().is_empty());
+        assert_eq!(at(&events, None), Position::Run(Step::Verify));
+        // 2's own retry, unquoted again, counts for 2.
+        events.push(verified_unquoted(1, &[1, 2], &[2]));
+        assert_eq!(
+            Facts::fold(&events).left_open,
+            [(FindingId(1), 2), (FindingId(2), 1)]
+        );
     }
 
     #[test]
@@ -2564,6 +2704,28 @@ mod tests {
             let step = Step::WaitCi;
             assert_eq!(at(&events, pr.as_ref()), Position::Wait { step, on });
         }
+    }
+
+    /// repos.md section 4: a head is green only once every required check is
+    /// present and passed. One passed check with a required one missing waits.
+    #[test]
+    fn a_head_with_one_passed_check_and_a_required_one_missing_waits() {
+        let events = waiting_for_ci();
+        let PrRead::Ready(mut snapshot) = pr_read("c1", PrState::Open, &[CheckState::Passed])
+        else {
+            unreachable!()
+        };
+        let ready = PrRead::Ready(snapshot.clone());
+        assert_eq!(at(&events, Some(&ready)), Position::Run(Step::WaitCi));
+        snapshot.expect(&["check-0".to_string(), "late".to_string()]);
+        let pr = PrRead::Ready(snapshot);
+        assert_eq!(
+            at(&events, Some(&pr)),
+            Position::Wait {
+                step: Step::WaitCi,
+                on: Wait::ChecksPending
+            }
+        );
     }
 
     #[test]
@@ -2988,6 +3150,8 @@ mod tests {
         let mut events = up_to_review(&[1]);
         events.extend(round(1));
         events.push(Event::Verified {
+            unquoted: Vec::new(),
+            node: None,
             reading: None,
             job: JobId(6),
             commit: sha("f1"),
@@ -3136,6 +3300,8 @@ mod tests {
         assert_eq!(Facts::fold(&events).fix_base, Some(sha("c1")));
         // 1 is fixed; 2 proposed a user-visible doc line.
         events.push(Event::Verified {
+            unquoted: Vec::new(),
+            node: None,
             reading: None,
             job: JobId(5),
             commit: sha("c2"),
@@ -3190,6 +3356,8 @@ mod tests {
             cause: Some(Cause::Disputed),
         });
         events.push(Event::Verified {
+            unquoted: Vec::new(),
+            node: None,
             reading: None,
             job: JobId(5),
             commit: sha("c2"),
@@ -3262,6 +3430,7 @@ mod tests {
 
         for kind in [ReviewKind::Code, ReviewKind::Behaviour] {
             events.push(Event::Reviewed {
+                node: None,
                 job: JobId(6),
                 review: ReviewId(2),
                 commit: sha("x9"),
@@ -3417,5 +3586,239 @@ mod tests {
             });
         }
         assert_eq!(reason(at(&events, None)), None);
+    }
+
+    // The pipeline: the walk, its node events and its merge guard.
+
+    fn fix_only(number: u32) -> Event {
+        round(number).remove(0)
+    }
+
+    /// The record as stored rows, each name and payload as `to_record` writes.
+    fn rows(events: &[Event]) -> Vec<crate::store::EventRow> {
+        events
+            .iter()
+            .enumerate()
+            .map(|(seq, event)| {
+                let (name, payload) = event.to_record().unwrap();
+                crate::store::EventRow {
+                    seq: seq as i64 + 1,
+                    ticket: TicketId(1),
+                    name,
+                    payload,
+                    at: crate::types::Timestamp(0),
+                }
+            })
+            .collect()
+    }
+
+    fn read(rows: &[crate::store::EventRow]) -> Vec<Event> {
+        rows.iter()
+            .map(|row| Event::from_row(row).unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn a_record_written_before_node_events_folds_to_the_same_position() {
+        use serde_json::json;
+        // A ticket's record as stored before events carried `node` and
+        // `outcome`: built, shipped, reviewed with a finding, fixed, and the
+        // fix checked, pushed and green.
+        let stored = [
+            (
+                "claim.done",
+                json!({"holder": "run@m1", "worktree": {"path": "worktrees/t-1", "branch": "yard/t-1"}}),
+            ),
+            (
+                "job.model_picked",
+                json!({"job": 9, "model": "m", "provider": "p"}),
+            ),
+            ("questions.done", json!({"job": 9, "questions": []})),
+            ("build.done", json!({"job": 1, "commit": "c1"})),
+            ("check.done", json!({"job": 2, "commit": "c1"})),
+            ("push.done", json!({"commit": "c1"})),
+            ("open_pr.done", json!({"pr": 5})),
+            ("wait_ci.done", json!({"commit": "c1"})),
+            (
+                "review.done",
+                json!({"job": 3, "review": 1, "commit": "c1", "findings": [3], "kind": "code", "causes": ["implementation"]}),
+            ),
+            (
+                "review.done",
+                json!({"job": 4, "review": 2, "commit": "c1", "findings": [], "kind": "behaviour"}),
+            ),
+            (
+                "fix.done",
+                json!({"job": 5, "commit": "f1", "round": 1, "findings": [3]}),
+            ),
+            ("check.done", json!({"job": 6, "commit": "f1"})),
+            ("push.done", json!({"commit": "f1"})),
+            ("wait_ci.done", json!({"commit": "f1"})),
+        ];
+        let old: Vec<crate::store::EventRow> = stored
+            .iter()
+            .enumerate()
+            .map(|(seq, (name, payload))| crate::store::EventRow {
+                seq: seq as i64 + 1,
+                ticket: TicketId(1),
+                name: name.to_string(),
+                payload: payload.clone(),
+                at: crate::types::Timestamp(0),
+            })
+            .collect();
+        let events = read(&old);
+        let derived = position(TicketKind::Task.into(), &events, None);
+        assert_eq!(derived.position, Position::Run(Step::Verify));
+        assert_eq!(derived.rounds, Rounds::during(1));
+        // Written now, with `node` and `outcome`, the record folds the same.
+        let marked = rows(&events);
+        assert!(marked.iter().all(|row| row.name == "job.model_picked"
+            || row.name == "claim.done"
+            || row.payload.get("node").is_some()));
+        assert_eq!(read(&marked), events);
+        // Each prefix of the old record is where today's order puts it.
+        let steps: Vec<Step> = (1..=old.len())
+            .map(|n| next_step(TicketKind::Task.into(), &Facts::fold(&read(&old[..n]))))
+            .collect();
+        assert_eq!(
+            steps,
+            [
+                Step::Questions,
+                Step::Questions,
+                Step::Build,
+                Step::Check,
+                Step::Push,
+                Step::OpenPr,
+                Step::WaitCi,
+                Step::Review,
+                Step::Review,
+                Step::Fix,
+                Step::Check,
+                Step::Push,
+                Step::WaitCi,
+                Step::Verify,
+            ]
+        );
+    }
+
+    #[test]
+    fn a_fix_that_ended_question_is_not_a_round() {
+        let mut events = up_to_review(&[1]);
+        events.extend(round(1));
+        let mut stored = rows(&events);
+        let before = position(TicketKind::Task.into(), &read(&stored), None);
+        assert_eq!(before.rounds, Rounds::starting(2, false));
+        let mut asked = rows(&[fix_only(2)]).remove(0);
+        asked.payload["outcome"] = serde_json::json!("question");
+        stored.push(asked);
+        let after = position(TicketKind::Task.into(), &read(&stored), None);
+        assert_eq!(after.position, Position::Run(Step::Fix));
+        assert_eq!(after.rounds, Rounds::starting(2, false));
+    }
+
+    #[test]
+    fn rounds_before_count_toward_the_rounds_node_s_limit() {
+        let shape = Shape {
+            kind: TicketKind::Task,
+            diagnose_first: false,
+            rounds_before: 3,
+        };
+        let derived = position(shape, &up_to_review(&[1]), None);
+        assert_eq!(derived.position, Position::Run(Step::Fix));
+        assert_eq!(derived.rounds, Rounds::starting(4, false));
+        assert!(derived.rounds.alert);
+        let shape = Shape {
+            rounds_before: 5,
+            ..shape
+        };
+        assert_eq!(
+            reason(position(shape, &up_to_review(&[1]), None).position),
+            Some(ParkReason::RoundLimit)
+        );
+    }
+
+    fn walked(pipeline: &Pipeline, events: &[Event]) -> Step {
+        pipeline.walk(TicketKind::Task.into(), &Facts::fold(events))
+    }
+
+    /// The default with `edit` applied to the node named `name`.
+    fn edited(name: &str, edges: &[(&str, &str)]) -> Pipeline {
+        let mut pipeline = Pipeline::default_pipeline().clone();
+        let node = pipeline.nodes.iter_mut().find(|n| n.name == name).unwrap();
+        node.edges = edges
+            .iter()
+            .map(|(outcome, to)| (outcome.to_string(), to.to_string()))
+            .collect();
+        pipeline
+    }
+
+    #[test]
+    fn a_fix_round_reaches_the_verify_by_the_edges_of_the_first_review() {
+        let default = Pipeline::default_pipeline();
+        let mut events = up_to_review(&[3]);
+        assert_eq!(walked(default, &events), Step::Fix);
+        events.push(fix_only(1));
+        // The fix's commit goes through check, push and CI by the same edges.
+        assert_eq!(walked(default, &events), Step::Check);
+        events.extend(shipped("f1"));
+        // Then back at the review node, whose job after a fix is its verify.
+        assert_eq!(walked(default, &events), Step::Verify);
+        // The verify is the review node's: a pipeline with a second review
+        // node in place of the first runs it there, by the same edges.
+        let mut renamed = Pipeline::default_pipeline().clone();
+        for node in &mut renamed.nodes {
+            for (_, to) in &mut node.edges {
+                if to == "code_review" {
+                    *to = "second_review".to_string();
+                }
+            }
+            if node.name == "code_review" {
+                node.name = "second_review".to_string();
+            }
+        }
+        // A record of that pipeline names its node.
+        let mut written = events.clone();
+        for event in &mut written {
+            if let Event::Reviewed {
+                node,
+                kind: ReviewKind::Code,
+                ..
+            } = event
+            {
+                *node = Some("second_review".to_string());
+            }
+        }
+        assert_eq!(walked(&renamed, &written), Step::Verify);
+    }
+
+    #[test]
+    fn a_merge_is_not_made_with_an_open_finding_whatever_the_edges() {
+        let to_merge = edited(
+            "behaviour_review",
+            &[("approved", "merge"), ("findings", "merge")],
+        );
+        let mut events = up_to_review(&[3]);
+        assert_eq!(walked(&to_merge, &events), Step::Fix);
+        events.extend(round_open(1, &[3], &[]));
+        assert_eq!(walked(&to_merge, &events), Step::Fix);
+        // A fix not yet verified does not merge either.
+        events.push(fix_only(2));
+        events.extend(shipped("f2"));
+        assert_eq!(walked(&to_merge, &events), Step::Verify);
+        // And a pipeline whose build leads straight to merge still checks,
+        // ships and reviews first.
+        let rushed = edited("build", &[("done", "merge")]);
+        let built = vec![
+            claimed(),
+            asked(&[]),
+            Event::Built {
+                job: JobId(1),
+                commit: sha("c1"),
+            },
+        ];
+        assert_eq!(walked(&rushed, &built), Step::Check);
+        let mut green = up_to_review(&[]);
+        green.truncate(green.len() - 2);
+        assert_eq!(walked(&rushed, &green), Step::Review);
     }
 }

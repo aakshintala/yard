@@ -174,8 +174,10 @@ pub struct Role {
     /// Config load fails when the charter is larger.
     #[serde(default = "default_charter_max_bytes")]
     pub charter_max_bytes: usize,
-    #[serde(default)]
-    pub effort: Option<String>,
+    /// Whether the table sets `effort`, a key it no longer has: the effort
+    /// is the picked entry's, on the `model` step. Set, config load fails.
+    #[serde(default, rename = "effort", deserialize_with = "present")]
+    pub effort_set: bool,
     /// Open commitments the role may have at most.
     #[serde(default = "default_commitments_cap")]
     pub commitments_cap: u32,
@@ -247,6 +249,11 @@ pub struct Role {
     pub attach_stale_secs: u64,
 }
 
+/// Any value: the key is there.
+fn present<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<bool, D::Error> {
+    serde::de::IgnoredAny::deserialize(deserializer).map(|_| true)
+}
+
 fn default_activations() -> bool {
     true
 }
@@ -268,7 +275,7 @@ impl Default for Role {
         Role {
             charter: None,
             charter_max_bytes: default_charter_max_bytes(),
-            effort: None,
+            effort_set: false,
             commitments_cap: default_commitments_cap(),
             lessons_always_max_bytes: default_part_max_bytes(),
             lessons_matched_max_bytes: default_part_max_bytes(),
@@ -380,6 +387,13 @@ impl Role {
 
     /// Why the role's budgets or charter do not hold, if they do not.
     fn check(&self, name: &str) -> Result<(), String> {
+        if self.effort_set {
+            return Err(format!(
+                "[roles.{name}] effort is no longer a role key: put it on the entries of \
+                 the role's model step, [roles.{name}] model = {{ model = ..., effort = ..., \
+                 family = ... }} (docs/design/models.md, section 1)"
+            ));
+        }
         let variable = [
             ("lessons_always_max_bytes", self.lessons_always_max_bytes),
             ("commitments_max_bytes", self.commitments_max_bytes),
@@ -516,6 +530,51 @@ pub struct Client {
     /// A file holding this caller's token, read when `YARD_TOKEN` is unset.
     #[serde(default)]
     pub token_file: Option<PathBuf>,
+    /// Optional: the address of `yardd`'s network API, such as
+    /// `https://box.example.ts.net`. Set, the CLI asks it instead of the
+    /// socket; `YARD_URL` comes before it. `https`, or `http` to a loopback
+    /// address only (see [`check_url`]).
+    #[serde(default, deserialize_with = "client_url")]
+    pub url: Option<String>,
+}
+
+fn client_url<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<String>, D::Error> {
+    use serde::de::Error;
+    let url = String::deserialize(deserializer)?;
+    check_url(&url).map_err(|message| D::Error::custom(format!("[client] url: {message}")))?;
+    Ok(Some(url))
+}
+
+/// Whether the CLI may send a token to `url`: `https://<host>`, or
+/// `http://` to a loopback address, where nothing on the network can read
+/// the request. Anything else is refused before a token is sent.
+pub fn check_url(url: &str) -> Result<(), String> {
+    let (secure, rest) = match (url.strip_prefix("https://"), url.strip_prefix("http://")) {
+        (Some(rest), _) => (true, rest),
+        (_, Some(rest)) => (false, rest),
+        _ => return Err(format!("{url} is not an https or http URL")),
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if authority.is_empty() || authority.contains('@') {
+        return Err(format!("{url} names no host, or carries a user name"));
+    }
+    let host = match authority.strip_prefix('[') {
+        Some(bracketed) => bracketed.split(']').next().unwrap_or(""),
+        None => authority.split(':').next().unwrap_or(""),
+    };
+    let loopback = host.eq_ignore_ascii_case("localhost")
+        || host
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback());
+    match secure || loopback {
+        true => Ok(()),
+        false => Err(format!(
+            "{url} is plain http to a host that is not loopback; the token would cross the \
+             network unencrypted: use https"
+        )),
+    }
 }
 
 /// The console `yardd` serves over HTTP.
@@ -801,6 +860,21 @@ pub struct Repo {
     /// `[repos.<repo>.import]`: how `yard import github` maps an issue.
     #[serde(default)]
     pub import: Import,
+    /// Optional: this repo's most lanes on any one host, under the host's
+    /// own cap (repos.md section 5). Unset, it may use the whole host.
+    #[serde(default)]
+    pub lanes: Option<u32>,
+    /// Optional: this repo's most builds at once on any one host.
+    #[serde(default)]
+    pub builds: Option<u32>,
+    /// Available memory a build of this repo needs before it starts, in GB:
+    /// its measured peak. 0 checks only the host's floor.
+    #[serde(default)]
+    pub build_mem_gb: u64,
+    /// Free space the lanes disk must have, over its floor, before a build
+    /// of this repo starts, in GB: one cold build directory's size.
+    #[serde(default)]
+    pub build_free_gb: u64,
 }
 
 /// `[repos.<repo>.import]` (move.md section 3).
@@ -1202,6 +1276,28 @@ pub struct Host {
     /// with. Set, the host's jobs run through its worker; absent, in `yardd`.
     #[serde(default)]
     pub worker_token: Option<PathBuf>,
+    /// For a host that runs in `yardd`, the guards `worker.toml` sets for a
+    /// worker's host (repos.md section 5): the disks a build writes to,
+    /// besides the lanes disk (`worktrees`, 20 GB unless an entry names it).
+    #[serde(default)]
+    pub disks: Vec<crate::gauges::DiskFloor>,
+    /// The floor on available memory, in percent. Default 10.
+    #[serde(default = "crate::gauges::default_min_avail_mem_pct")]
+    pub min_avail_mem_pct: u32,
+    /// The ceiling on memory pressure, Linux only. Default none.
+    #[serde(default)]
+    pub max_mem_pressure: Option<u32>,
+}
+
+impl Host {
+    /// The guards yardd keeps for this host when it runs in process.
+    pub fn guards(&self) -> crate::gauges::Guards {
+        crate::gauges::Guards {
+            disks: self.disks.clone(),
+            min_avail_mem_pct: self.min_avail_mem_pct,
+            max_mem_pressure: self.max_mem_pressure,
+        }
+    }
 }
 
 /// The GitHub API and the two Apps: agents act through one, the review
@@ -1765,6 +1861,9 @@ impl Config {
             if let Some(token) = &mut host.worker_token {
                 resolve(token);
             }
+            for disk in &mut host.disks {
+                resolve(&mut disk.path);
+            }
         }
         if let Some(name) = config
             .roles
@@ -2004,6 +2103,52 @@ mod tests {
     }
 
     #[test]
+    fn the_client_url_is_https_or_http_to_loopback() {
+        for good in [
+            "https://box.example.ts.net",
+            "https://box.example.ts.net/",
+            "http://127.0.0.1:7878",
+            "http://localhost:7878",
+            "http://[::1]:7878",
+        ] {
+            assert_eq!(check_url(good), Ok(()), "{good}");
+        }
+        for bad in [
+            "http://box.example.ts.net",
+            "http://192.0.2.1:7878",
+            "http://100.64.0.1",
+            "https://",
+            "https://user@box.example.ts.net",
+            "ftp://box.example.ts.net",
+            "box.example.ts.net",
+        ] {
+            assert!(check_url(bad).is_err(), "{bad}");
+        }
+        let with = |url: &str| {
+            let text = testing::text("yard.db").replacen(
+                "[client]\n",
+                &format!("[client]\nurl = {url:?}\n"),
+                1,
+            );
+            Config::parse(&text, Path::new("etc"))
+        };
+        let config = with("https://box.example.ts.net").unwrap();
+        assert_eq!(
+            config.client.url.as_deref(),
+            Some("https://box.example.ts.net")
+        );
+        let error = with("http://192.0.2.1:7878").unwrap_err().to_string();
+        assert!(error.contains("[client] url"), "{error}");
+        assert_eq!(
+            Config::parse(&testing::text("yard.db"), Path::new("etc"))
+                .unwrap()
+                .client
+                .url,
+            None
+        );
+    }
+
+    #[test]
     fn a_full_config_parses_and_relative_paths_follow_the_file() {
         let config = Config::parse(&testing::text("yard.db"), Path::new("etc")).unwrap();
         assert_eq!(config.database, PathBuf::from("etc/yard.db"));
@@ -2021,6 +2166,9 @@ mod tests {
                 lanes: 2,
                 builds: 1,
                 worker_token: None,
+                disks: Vec::new(),
+                min_avail_mem_pct: 10,
+                max_mem_pressure: None,
             }
         );
         assert_eq!(config.github.api, "https://api.github.com");
@@ -2319,6 +2467,10 @@ mod tests {
             only_label: None,
             team_logins: Vec::new(),
             import: Import::default(),
+            lanes: None,
+            builds: None,
+            build_mem_gb: 0,
+            build_free_gb: 0,
         };
         let touches = |paths: &[&str]| {
             let paths: Vec<String> = paths.iter().map(|path| path.to_string()).collect();
@@ -2686,6 +2838,15 @@ mod tests {
         // A tier table missing a tier fails, as it does under `[models]`.
         let missing = tiers.replacen("deep = ", "other = ", 1);
         assert!(Config::parse(&missing, Path::new("")).is_err());
+        // A role `effort` key fails, naming the model step to put it on.
+        let effort = one.clone() + "effort = \"high\"\n";
+        let error = Config::parse(&effort, Path::new(""))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("[roles.flywheel] effort") && error.contains("model step"),
+            "{error}"
+        );
         // No `model`: none.
         let none = full + "\n[roles.flywheel]\ncommitments_cap = 5\n";
         assert!(

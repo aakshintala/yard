@@ -1,27 +1,101 @@
 //! The per-host build cap: builds and checks take a slot, and one that finds
 //! every slot taken is queued: the pass ends as a wait and asks again on its
-//! next pass. The spend brake is checked here too, before each job starts,
+//! next pass. A slot is also held back by the repo's own ceiling on builds,
+//! by the host's guards, and by the memory and disk a build needs
+//! (`docs/design/repos.md`, section 5). The spend brake is checked here too, before each job starts,
 //! and so is a stop of the ticket, under the fence the owner's Stop takes
 //! ([`Starts`]).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use crate::dispatcher::{Medians, brake, stopped};
+use crate::gauges::{Gauges, Limit};
 use crate::ports::PortError;
 use crate::ports::job_runner::{
     JobHandle, JobKind, JobResult, JobRunner, JobSpec, JobState, LaneToken, Pick,
 };
 use crate::service::actor;
-use crate::store::{Held, Store, StoreError};
+use crate::store::{Held, NOT_STARTED, Store, StoreError};
 use crate::types::TicketId;
 
 /// The kinds that compile or test, and so take a build slot. A diagnose,
 /// review or verify job reads code and takes none.
 pub fn takes_a_slot(kind: JobKind) -> bool {
     matches!(kind, JobKind::Build | JobKind::Fix | JobKind::Check)
+}
+
+/// What one build needs of its host before it starts.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Need {
+    /// The ticket it is for; `None` for a job reserved after a restart.
+    pub ticket: Option<TicketId>,
+    pub repo: String,
+    /// The repo's most builds at once on this host; `None` for no ceiling.
+    pub builds: Option<u32>,
+    /// Available memory it needs, in MB: the repo's `build_mem_gb`.
+    pub mem_mb: u64,
+    /// Free space it needs on the lanes disk, in GB: the repo's
+    /// `build_free_gb`.
+    pub disk_gb: u64,
+}
+
+impl Need {
+    /// What a build of `repo` for `ticket` needs, from the repo's config.
+    pub fn of(config: &crate::config::Config, repo: &str, ticket: TicketId) -> Need {
+        let settings = config.repos.get(repo);
+        Need {
+            ticket: Some(ticket),
+            repo: repo.to_string(),
+            builds: settings.and_then(|repo| repo.builds),
+            mem_mb: settings.map_or(0, |repo| repo.build_mem_gb.saturating_mul(1000)),
+            disk_gb: settings.map_or(0, |repo| repo.build_free_gb),
+        }
+    }
+}
+
+/// Why a build may not start now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HeldBack {
+    /// Every slot of the host is taken.
+    Full,
+    /// The repo has its most builds on the host.
+    RepoFull { repo: String, builds: u32 },
+    /// The host is past a guard: a wait condition.
+    Guard { limit: Limit, why: String },
+    /// The host has not yet sent a first reading of its disks and memory.
+    Unread,
+    /// Available memory, less what running builds were promised, is short
+    /// of the build's need plus the floor.
+    Memory { have_mb: u64, need_mb: u64 },
+    /// Free space on the lanes disk, less what running builds were
+    /// promised, is short of the build's need plus the disk's floor.
+    Disk { have_gb: u64, need_gb: u64 },
+}
+
+impl std::fmt::Display for HeldBack {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            HeldBack::Full => write!(f, "all build slots are taken"),
+            HeldBack::RepoFull { repo, builds } => {
+                write!(f, "{repo} has its {builds} builds on this host")
+            }
+            HeldBack::Guard { limit, why } => {
+                write!(f, "the host is past its {} floor: {why}", limit.name())
+            }
+            HeldBack::Unread => write!(f, "the host has sent no reading of its disks and memory"),
+            HeldBack::Memory { have_mb, need_mb } => write!(
+                f,
+                "{have_mb} MB of memory is free to promise, under the {need_mb} MB the build and the floor need"
+            ),
+            HeldBack::Disk { have_gb, need_gb } => write!(
+                f,
+                "{have_gb} GB of the lanes disk is free to promise, under the {need_gb} GB the build and the floor need"
+            ),
+        }
+    }
 }
 
 /// The build slots of one host, shared by every pass `yardd` runs there.
@@ -33,11 +107,81 @@ pub struct BuildSlots {
 
 #[derive(Default)]
 struct Taken {
-    /// The keys of the jobs holding a slot.
-    keys: HashSet<String>,
+    /// The keys of the jobs holding a slot, each with what it was promised.
+    keys: HashMap<String, Need>,
     handles: HashMap<JobHandle, String>,
     /// How many starts are waiting for a slot.
     queued: usize,
+    /// What the host last read of its disks and memory; `None` before its
+    /// first reading, and then nothing is guarded.
+    gauges: Option<Gauges>,
+    /// A worker registered and has sent no reading since: nothing starts
+    /// and no ticket is placed on the host until its first one arrives.
+    unread: bool,
+    /// The limits the host was found past while work waited on them, each
+    /// with the tickets placed on the host it held. An entry, even an empty
+    /// one, opens the limit's wait condition.
+    guarded: BTreeMap<Limit, BTreeSet<TicketId>>,
+}
+
+impl Taken {
+    /// Why a build needing `need` may not start now, or `None` when it may.
+    /// Read, tested and, by the caller, promised under one lock, so two
+    /// builds cannot both pass on one reading.
+    fn held(&self, cap: u32, need: &Need) -> Option<HeldBack> {
+        if self.keys.len() >= cap as usize {
+            return Some(HeldBack::Full);
+        }
+        if let Some(builds) = need.builds {
+            let running = self
+                .keys
+                .values()
+                .filter(|held| held.repo == need.repo)
+                .count();
+            if running >= builds as usize {
+                return Some(HeldBack::RepoFull {
+                    repo: need.repo.clone(),
+                    builds,
+                });
+            }
+        }
+        if self.unread {
+            return Some(HeldBack::Unread);
+        }
+        let gauges = self.gauges.as_ref()?;
+        for limit in Limit::ALL {
+            if let Some(why) = gauges.passed(limit) {
+                return Some(HeldBack::Guard { limit, why });
+            }
+        }
+        // debt: a running build's promise counts whole, as if it used none of
+        // it yet, since yardd does not read a build's own memory. Upgrade when
+        // S6 records each build's memory: subtract what it uses now.
+        if need.mem_mb > 0
+            && let Some(memory) = gauges.memory
+        {
+            let promised: u64 = self.keys.values().map(|held| held.mem_mb).sum();
+            let have_mb = memory.avail_mb.saturating_sub(promised);
+            let need_mb = need.mem_mb + gauges.floor_mb();
+            if have_mb < need_mb {
+                return Some(HeldBack::Memory { have_mb, need_mb });
+            }
+        }
+        // debt: every build is promised its disk, since builds run in lane
+        // worktrees, not slot directories. Upgrade with S3: promise it only to
+        // a build whose slot directory is empty or was just removed.
+        if need.disk_gb > 0
+            && let Some(disk) = gauges.lanes_disk()
+        {
+            let promised: u64 = self.keys.values().map(|held| held.disk_gb).sum();
+            let have_gb = disk.free_gb.saturating_sub(promised);
+            let need_gb = need.disk_gb + disk.min_free_gb;
+            if have_gb < need_gb {
+                return Some(HeldBack::Disk { have_gb, need_gb });
+            }
+        }
+        None
+    }
 }
 
 impl BuildSlots {
@@ -65,6 +209,89 @@ impl BuildSlots {
         self.lock().keys.len()
     }
 
+    /// Take the host's latest reading of its disks and memory; builds
+    /// waiting on memory or disk look again.
+    pub fn set_gauges(&self, gauges: Option<Gauges>) {
+        let mut taken = self.lock();
+        if gauges.is_some() {
+            taken.unread = false;
+        }
+        taken.gauges = gauges;
+        drop(taken);
+        self.changed.notify_all();
+    }
+
+    /// A worker registered: forget the last reading, and hold work off the
+    /// host until its first one arrives (D-180-1).
+    pub fn await_gauges(&self) {
+        let mut taken = self.lock();
+        taken.gauges = None;
+        taken.unread = true;
+        drop(taken);
+        self.changed.notify_all();
+    }
+
+    /// Whether the host's worker has sent no reading since it registered.
+    pub fn unread(&self) -> bool {
+        self.lock().unread
+    }
+
+    pub fn gauges(&self) -> Option<Gauges> {
+        self.lock().gauges.clone()
+    }
+
+    /// Why the host is past `limit` by its latest reading, if it is.
+    pub fn passed(&self, limit: Limit) -> Option<String> {
+        self.lock()
+            .gauges
+            .as_ref()
+            .and_then(|gauges| gauges.passed(limit))
+    }
+
+    /// The host's latest reading and the limits it is past by it, as
+    /// `yard status` and the console's System show them.
+    pub fn gauges_json(&self) -> serde_json::Value {
+        let gauges = self.gauges();
+        let past: Vec<&str> = Limit::ALL
+            .into_iter()
+            .filter(|limit| {
+                gauges
+                    .as_ref()
+                    .is_some_and(|read| read.passed(*limit).is_some())
+            })
+            .map(Limit::name)
+            .collect();
+        serde_json::json!({ "gauges": gauges, "past": past })
+    }
+
+    /// The first limit the host is past, with why.
+    pub fn past_a_limit(&self) -> Option<(Limit, String)> {
+        let taken = self.lock();
+        let gauges = taken.gauges.as_ref()?;
+        Limit::ALL
+            .into_iter()
+            .find_map(|limit| gauges.passed(limit).map(|why| (limit, why)))
+    }
+
+    /// Note that work waited on `limit`: `ticket`, when it is placed on
+    /// this host, is held by it.
+    pub fn note_guarded(&self, limit: Limit, ticket: Option<TicketId>) {
+        let mut taken = self.lock();
+        let held = taken.guarded.entry(limit).or_default();
+        held.extend(ticket);
+    }
+
+    /// The tickets held on `limit` since it was last cleared; `None` when
+    /// no work has waited on it.
+    pub fn guarded(&self, limit: Limit) -> Option<BTreeSet<TicketId>> {
+        self.lock().guarded.get(&limit).cloned()
+    }
+
+    /// The limit cleared: forget what waited on it.
+    pub fn clear_guarded(&self, limit: Limit) {
+        self.lock().guarded.remove(&limit);
+    }
+
     /// How many starts are waiting for a slot.
     pub fn queued(&self) -> usize {
         self.lock().queued
@@ -74,33 +301,45 @@ impl BuildSlots {
         self.taken.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// [`BuildSlots::reserve_with`] promising nothing.
+    pub fn reserve(&self, key: &str, handle: Option<&JobHandle>) {
+        self.reserve_with(key, handle, Need::default());
+    }
+
     /// Hold a slot for a job an earlier run of the service started and the
     /// store shows unfinished, so a restart starts nothing beside it over
     /// the cap. The slot frees as any other: when a wait sees the job end,
-    /// or it is stopped. A start under the same key uses this slot.
-    pub fn reserve(&self, key: &str, handle: Option<&JobHandle>) {
+    /// or it is stopped. A start under the same key uses this slot. The slot
+    /// keeps what the build was promised, `need`: its repo's build ceiling,
+    /// memory and disk.
+    pub fn reserve_with(&self, key: &str, handle: Option<&JobHandle>, need: Need) {
         let mut taken = self.lock();
-        taken.keys.insert(key.to_string());
+        taken.keys.entry(key.to_string()).or_insert(need);
         if let Some(handle) = handle {
             taken.handles.insert(handle.clone(), key.to_string());
         }
     }
 
-    /// Take a slot for `key`, waiting at most `bound` for one to free.
-    /// False when none freed in time. A key that holds a slot keeps it.
-    fn take(&self, key: &str, bound: Duration) -> bool {
+    /// Take a slot for `key`, promising it `need`, waiting at most `bound`
+    /// for one it fits. The error says what held it when the bound ran out.
+    /// A key that holds a slot keeps it. A wait on a guard is noted for the
+    /// guard's wait condition.
+    pub fn take(&self, key: &str, bound: Duration, need: &Need) -> Result<(), HeldBack> {
         let deadline = Instant::now() + bound;
         let mut taken = self.lock();
-        if taken.keys.contains(key) {
-            return true;
+        if taken.keys.contains_key(key) {
+            return Ok(());
         }
         taken.queued += 1;
         self.changed.notify_all();
-        let mut free = true;
-        while taken.keys.len() >= self.cap() as usize {
+        let mut held = None;
+        while let Some(why) = taken.held(self.cap(), need) {
+            if let HeldBack::Guard { limit, .. } = &why {
+                taken.guarded.entry(*limit).or_default().extend(need.ticket);
+            }
             let left = deadline.saturating_duration_since(Instant::now());
             if left.is_zero() {
-                free = false;
+                held = Some(why);
                 break;
             }
             taken = self
@@ -110,18 +349,18 @@ impl BuildSlots {
                 .0;
         }
         taken.queued -= 1;
-        if free {
-            taken.keys.insert(key.to_string());
+        if held.is_none() {
+            taken.keys.insert(key.to_string(), need.clone());
         }
         self.changed.notify_all();
-        free
+        held.map_or(Ok(()), Err)
     }
 
     /// Tie a handle to the key holding a slot, so a wait on it frees the
     /// slot. A key holding none is left as it is.
     fn bind(&self, key: &str, handle: &JobHandle) {
         let mut taken = self.lock();
-        if taken.keys.contains(key) {
+        if taken.keys.contains_key(key) {
             taken.handles.insert(handle.clone(), key.to_string());
         }
     }
@@ -138,7 +377,7 @@ impl BuildSlots {
     pub fn free_key(&self, key: &str) {
         let mut taken = self.lock();
         taken.handles.retain(|_, held| held != key);
-        if taken.keys.remove(key) {
+        if taken.keys.remove(key).is_some() {
             self.changed.notify_all();
         }
     }
@@ -326,6 +565,8 @@ pub struct Gated<'a> {
     /// reads, before each slot is taken: a ceiling lowered, or a worker that
     /// connected, since the last tick or the pass's start holds at once.
     pub apply_caps: &'a dyn Fn() -> Result<(), StoreError>,
+    /// What a build of a ticket needs of the host: its repo's settings.
+    pub need: &'a dyn Fn(TicketId) -> Need,
     pub store: &'a Store,
     /// The holder and lease the pass's conductor writes under.
     pub holder: &'a str,
@@ -352,7 +593,7 @@ impl Gated<'_> {
                     lease: self.lease,
                 };
                 self.store
-                    .end_unstarted_job(held, key, &format!("not started: {message}"))
+                    .end_unstarted_job(held, key, &format!("{NOT_STARTED}{message}"))
                     .map_err(|error| failed(format!("ending the stopped job: {error}")))?;
                 Err(failed(message))
             }
@@ -498,15 +739,19 @@ impl Gated<'_> {
             (self.apply_caps)()
                 .map_err(|error| failed(format!("reading the build cap: {error}")))?;
         }
-        if slot && !self.slots.take(key, self.queue) {
-            return Err(PortError::RateLimited {
-                port: "yardd",
-                wait: self.retry,
-                message: format!(
+        if slot && let Err(held) = self.slots.take(key, self.queue, &(self.need)(spec.ticket)) {
+            let message = match held {
+                HeldBack::Full => format!(
                     "queued: all {} build slots are taken, so the {} job waits",
                     self.slots.cap(),
                     spec.kind
                 ),
+                held => format!("queued: {held}, so the {} job waits", spec.kind),
+            };
+            return Err(PortError::RateLimited {
+                port: "yardd",
+                wait: self.retry,
+                message,
             });
         }
         let started = {
@@ -543,6 +788,7 @@ impl Gated<'_> {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashSet;
     use std::path::PathBuf;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, AtomicUsize};
@@ -682,6 +928,7 @@ mod tests {
             slots,
             starts: &STARTS,
             apply_caps: &|| Ok(()),
+            need: &|_| Need::default(),
             store,
             holder: HOLDER,
             lease: LEASE,
@@ -723,7 +970,7 @@ mod tests {
 
         jobs.end("b1");
         first.join().unwrap();
-        slots.until(|taken| taken.queued == 0 && taken.keys.contains("c2"));
+        slots.until(|taken| taken.queued == 0 && taken.keys.contains_key("c2"));
         jobs.end("r3");
         jobs.end("c2");
         second.join().unwrap();
@@ -911,5 +1158,207 @@ mod tests {
             gate.pick(&spec(JobKind::Fix))
         });
         assert_eq!(model.unwrap().chosen.unwrap().model, "example/fix");
+    }
+
+    /// A host of 30 GB whose floor is 3 GB, with `avail_mb` available and
+    /// `free_gb` free on its lanes disk, whose floor is 20 GB.
+    fn reading(avail_mb: u64, free_gb: u64) -> Gauges {
+        Gauges {
+            disks: vec![crate::gauges::DiskGauge {
+                path: "/w".to_string(),
+                free_gb,
+                min_free_gb: 20,
+                lanes: true,
+                unreadable: false,
+            }],
+            memory: Some(crate::gauges::Memory {
+                total_mb: 30_000,
+                avail_mb,
+            }),
+            mem_pressure: None,
+            min_avail_mem_pct: 10,
+            max_mem_pressure: None,
+        }
+    }
+
+    fn need(repo: &str, mem_mb: u64, disk_gb: u64) -> Need {
+        Need {
+            ticket: Some(TicketId(1)),
+            repo: repo.to_string(),
+            builds: None,
+            mem_mb,
+            disk_gb,
+        }
+    }
+
+    #[test]
+    fn a_build_needing_more_memory_than_is_available_waits_and_starts_when_it_is() {
+        let slots = Arc::new(BuildSlots::new(2));
+        // 8 GB plus the 3 GB floor is 11 GB; 6 GB is available.
+        slots.set_gauges(Some(reading(6_000, 100)));
+        let waiting = {
+            let slots = slots.clone();
+            std::thread::spawn(move || slots.take("b1", FOREVER, &need("big", 8_000, 0)))
+        };
+        slots.until_queued(1);
+        assert_eq!(slots.in_use(), 0);
+        slots.set_gauges(Some(reading(12_000, 100)));
+        assert_eq!(waiting.join().unwrap(), Ok(()));
+        assert_eq!(slots.in_use(), 1);
+    }
+
+    #[test]
+    fn two_builds_admitted_at_once_against_memory_for_one_start_one_and_hold_the_other() {
+        let slots = Arc::new(BuildSlots::new(2));
+        slots.set_gauges(Some(reading(12_000, 100)));
+        let together = Arc::new(std::sync::Barrier::new(2));
+        let takes: Vec<_> = ["b1", "b2"]
+            .into_iter()
+            .map(|key| {
+                let (slots, together) = (slots.clone(), together.clone());
+                std::thread::spawn(move || {
+                    together.wait();
+                    slots.take(key, Duration::from_millis(200), &need("big", 8_000, 0))
+                })
+            })
+            .collect();
+        let results: Vec<_> = takes.into_iter().map(|take| take.join().unwrap()).collect();
+        assert_eq!(
+            results.iter().filter(|result| result.is_ok()).count(),
+            1,
+            "{results:?}"
+        );
+        assert!(
+            results
+                .iter()
+                .any(|result| matches!(result, Err(HeldBack::Memory { .. }))),
+            "{results:?}"
+        );
+        assert_eq!(slots.in_use(), 1);
+        // The promise is dropped when the build ends: the other fits then.
+        let started = ["b1", "b2"]
+            .into_iter()
+            .zip(&results)
+            .find(|(_, result)| result.is_ok())
+            .unwrap()
+            .0;
+        slots.free_key(started);
+        assert_eq!(
+            slots.take("b3", Duration::ZERO, &need("big", 8_000, 0)),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn a_build_waits_for_its_disk_need_over_the_lanes_disk_floor() {
+        let slots = BuildSlots::new(2);
+        // 57 GB plus the 20 GB floor is 77 GB; 100 GB is free, for one.
+        slots.set_gauges(Some(reading(20_000, 100)));
+        assert_eq!(
+            slots.take("b1", Duration::ZERO, &need("big", 0, 57)),
+            Ok(())
+        );
+        assert!(matches!(
+            slots.take("b2", Duration::ZERO, &need("big", 0, 57)),
+            Err(HeldBack::Disk {
+                have_gb: 43,
+                need_gb: 77
+            })
+        ));
+        // A build that needs no disk is held by nothing but the slots.
+        assert_eq!(
+            slots.take("b3", Duration::ZERO, &need("small", 0, 0)),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn a_repo_at_its_build_ceiling_leaves_a_slot_for_another_repo() {
+        let slots = BuildSlots::new(2);
+        let large = Need {
+            builds: Some(1),
+            ..need("large", 0, 0)
+        };
+        assert_eq!(slots.take("l1", Duration::ZERO, &large), Ok(()));
+        assert!(matches!(
+            slots.take("l2", Duration::ZERO, &large),
+            Err(HeldBack::RepoFull { builds: 1, .. })
+        ));
+        assert_eq!(
+            slots.take("s1", Duration::ZERO, &need("small", 0, 0)),
+            Ok(())
+        );
+    }
+
+    /// A worker that registered and has sent no reading yet: no build
+    /// starts, whatever it needs, until the first reading arrives.
+    #[test]
+    fn a_host_with_no_reading_since_its_worker_registered_starts_no_build() {
+        let slots = Arc::new(BuildSlots::new(2));
+        slots.set_gauges(Some(reading(1_000, 5)));
+        slots.await_gauges();
+        assert!(slots.unread());
+        assert_eq!(
+            slots.take("b1", Duration::ZERO, &need("small", 0, 0)),
+            Err(HeldBack::Unread)
+        );
+        let waiting = {
+            let slots = slots.clone();
+            std::thread::spawn(move || slots.take("b2", FOREVER, &need("small", 0, 0)))
+        };
+        slots.until_queued(1);
+        slots.set_gauges(Some(reading(20_000, 100)));
+        assert_eq!(waiting.join().unwrap(), Ok(()));
+        assert!(!slots.unread());
+    }
+
+    /// A build found again after a restart keeps its repo and its promises:
+    /// the repo's ceiling and the host's memory count it.
+    #[test]
+    fn a_reserved_build_keeps_its_repo_ceiling_and_memory_promise() {
+        let slots = BuildSlots::new(2);
+        slots.set_gauges(Some(reading(12_000, 100)));
+        let large = Need {
+            builds: Some(1),
+            ..need("large", 8_000, 0)
+        };
+        slots.reserve_with("l1", None, large.clone());
+        assert!(matches!(
+            slots.take("l2", Duration::ZERO, &large),
+            Err(HeldBack::RepoFull { builds: 1, .. })
+        ));
+        // 12 GB, less the 8 GB promised, is under 2 GB and the 3 GB floor.
+        assert!(matches!(
+            slots.take("s1", Duration::ZERO, &need("small", 2_000, 0)),
+            Err(HeldBack::Memory { .. })
+        ));
+        slots.free_key("l1");
+        assert_eq!(
+            slots.take("s1", Duration::ZERO, &need("small", 2_000, 0)),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn a_host_past_a_guard_starts_no_build_and_notes_the_ticket() {
+        let slots = BuildSlots::new(2);
+        slots.set_gauges(Some(reading(20_000, 10)));
+        assert!(matches!(
+            slots.take("b1", Duration::ZERO, &need("small", 0, 0)),
+            Err(HeldBack::Guard {
+                limit: Limit::Disk,
+                ..
+            })
+        ));
+        assert_eq!(
+            slots.guarded(Limit::Disk),
+            Some(BTreeSet::from([TicketId(1)]))
+        );
+        assert_eq!(slots.guarded(Limit::Memory), None);
+        slots.set_gauges(Some(reading(20_000, 30)));
+        assert_eq!(
+            slots.take("b1", Duration::ZERO, &need("small", 0, 0)),
+            Ok(())
+        );
     }
 }

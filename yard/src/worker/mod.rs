@@ -113,6 +113,36 @@ pub struct WorkerConfig {
     /// empty name says the harness has none: its jobs' skills are unpinned.
     #[serde(default)]
     pub skills: std::collections::BTreeMap<String, String>,
+    /// Optional: the disks a build writes to besides the lanes disk, each
+    /// with its floor (`docs/design/repos.md`, section 5). The lanes disk,
+    /// `worktrees`, is guarded at 20 GB unless an entry names it.
+    #[serde(default)]
+    pub disks: Vec<crate::gauges::DiskFloor>,
+    /// Optional: the floor on available memory, in percent. Default 10.
+    #[serde(default = "crate::gauges::default_min_avail_mem_pct")]
+    pub min_avail_mem_pct: u32,
+    /// Optional: the ceiling on memory pressure, Linux only. Default none.
+    #[serde(default)]
+    pub max_mem_pressure: Option<u32>,
+    /// Optional: environment entries a check on this host gets, appended
+    /// after the ones the repo's order brings: a name the check inherits, or
+    /// `NAME=value`, which sets it and so overrides the repo's.
+    #[serde(default)]
+    pub check_env: Vec<String>,
+    /// Optional: `yardd`'s network API, as `https://<host>` or `http://` to
+    /// a loopback address. Set on a host other than `yardd`'s: each job and
+    /// each git command runs with it as `YARD_URL`, the lane's token as
+    /// `YARD_TOKEN`, and no yard config path.
+    #[serde(default, deserialize_with = "api_url")]
+    pub url: Option<String>,
+}
+
+fn api_url<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<String>, D::Error> {
+    use serde::de::Error;
+    let url = String::deserialize(deserializer)?;
+    crate::config::check_url(&url)
+        .map_err(|message| D::Error::custom(format!("url: {message}")))?;
+    Ok(Some(url))
 }
 
 fn runner_socket() -> PathBuf {
@@ -187,10 +217,23 @@ impl WorkerConfig {
         if let Some(tools) = &mut config.tools {
             *tools = base.join(&*tools);
         }
+        for disk in &mut config.disks {
+            disk.path = base.join(&disk.path);
+        }
         if config.delegate.components().count() > 1 {
             config.delegate = base.join(&config.delegate);
         }
         Ok(config)
+    }
+
+    /// What this host reads of its disks and memory now.
+    pub fn gauges(&self) -> crate::gauges::Gauges {
+        crate::gauges::Guards {
+            disks: self.disks.clone(),
+            min_avail_mem_pct: self.min_avail_mem_pct,
+            max_mem_pressure: self.max_mem_pressure,
+        }
+        .read(&self.worktrees)
     }
 
     /// The live job runner's config with no repo's check settings: an order
@@ -213,6 +256,9 @@ impl WorkerConfig {
             check_env: Vec::new(),
             check_timeout: Duration::ZERO,
             job_timeout: None,
+            credential_config: None,
+            url: self.url.clone(),
+            token: None,
         }
     }
 
@@ -813,14 +859,19 @@ impl Worker {
         })
     }
 
-    /// A heartbeat every [`HEARTBEAT`] while connection `number` is live,
-    /// each with the time it went, for its ack to renew the lease from.
+    /// A heartbeat as the connection opens, then one every [`HEARTBEAT`]
+    /// while connection `number` is live, each with the time it went, for
+    /// its ack to renew the lease from. The first goes at once so yardd has
+    /// the host's reading of its disks and memory before it places a ticket
+    /// there (`docs/design/repos.md`, section 5).
     fn heartbeats(self: &Arc<Worker>, number: u64, link: Arc<Link>) {
         let worker = self.clone();
         std::thread::spawn(move || {
             let mut seq = 0;
             loop {
-                std::thread::sleep(worker.heartbeat);
+                if seq > 0 {
+                    std::thread::sleep(worker.heartbeat);
+                }
                 if worker.live.load(Ordering::SeqCst) != number {
                     return;
                 }
@@ -841,8 +892,13 @@ impl Worker {
                     .iter()
                     .filter(|job| job.state == JobDirState::Running)
                     .count() as u32;
+                let gauges = Some(worker.config.gauges());
                 worker.lock_beats().insert(seq, SystemTime::now());
-                worker.send(&Message::Heartbeat { seq, running });
+                worker.send(&Message::Heartbeat {
+                    seq,
+                    running,
+                    gauges,
+                });
             }
         });
     }
@@ -861,12 +917,17 @@ impl Worker {
     /// runs past the one yardd's order set.
     fn call(&self, number: u64, link: &Link, message: Message, arrived: Instant) {
         let message = match message {
-            Message::Launch { id, key, mut order } => {
+            Message::Launch {
+                id,
+                key,
+                mut order,
+                token,
+            } => {
                 if let Some(within) = order.start_within_secs.as_mut() {
                     let spent = arrived.elapsed().as_secs_f64().ceil() as u64;
                     *within = within.saturating_sub(spent);
                 }
-                self.launch(link, id, key, order)
+                self.launch(link, id, key, order, token)
             }
             Message::Tools {
                 sha,
@@ -927,11 +988,13 @@ impl Worker {
         id: u64,
         key: String,
         order: crate::ports::job_runner::live::Order,
+        token: Option<String>,
     ) -> Message {
         let call = || Message::Launch {
             id,
             key: key.clone(),
             order: order.clone(),
+            token: token.clone(),
         };
         let reply = self.forward(link, call());
         let gone = match &reply {
@@ -1189,4 +1252,4 @@ pub fn git_new_enough(version: &str) -> Result<(), String> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

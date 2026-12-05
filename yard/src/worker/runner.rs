@@ -42,7 +42,7 @@ use crate::ports::PortError;
 use crate::ports::git::Git;
 use crate::ports::git::live::LiveGit;
 use crate::ports::job_runner::live::{
-    LiveJobRunner, ORDER, Order, OrderTools, TOOLS_LINK, Tokens, check_key,
+    LiveConfig, LiveJobRunner, ORDER, Order, OrderTools, TOOLS_LINK, Tokens, check_key,
 };
 use crate::ports::job_runner::supervise::{STOPPED, lease_past};
 use crate::ports::job_runner::{JobHandle, JobKind, JobRunner};
@@ -236,7 +236,12 @@ impl Runner {
 
     fn call(self: Arc<Runner>, peer: &Peer, message: Message, arrived: Instant) {
         let (id, answer) = match message {
-            Message::Launch { id, key, order } => (id, self.launch(peer, &key, &order, arrived)),
+            Message::Launch {
+                id,
+                key,
+                order,
+                token,
+            } => (id, self.launch(peer, &key, &order, token, arrived)),
             Message::Find { id, key } => (id, self.find(&key)),
             Message::Result { id, key } => (id, self.result(&key)),
             Message::Tokens { id, key } => (id, self.tokens(&key)),
@@ -253,7 +258,8 @@ impl Runner {
                 ticket,
                 base_branch,
                 call,
-            } => (id, self.git(peer, ticket, &base_branch, call)),
+                token,
+            } => (id, self.git(peer, ticket, &base_branch, call, token)),
             Message::Jobs { id } => (
                 id,
                 serde_json::to_value(self.jobs())
@@ -331,6 +337,21 @@ impl Runner {
         .with_tokens(self.tokens.clone())
     }
 
+    /// `order` with this host's `check_env` appended after the repo's, so
+    /// a small host can lower a build's threads for itself. The job dir
+    /// records the result, which later reads of the check see.
+    pub(crate) fn with_host_env(&self, order: &Order) -> Order {
+        let mut order = order.clone();
+        if let Some(check) = &mut order.check {
+            for name in &self.config.check_env {
+                if !check.check_env.contains(name) {
+                    check.check_env.push(name.clone());
+                }
+            }
+        }
+        order
+    }
+
     /// Hold `ticket`'s lock while `f` runs.
     fn locked<T>(&self, ticket: &str, f: impl FnOnce() -> T) -> Result<T, PortError> {
         let file = ticket_lock(&self.config.state, ticket)?;
@@ -353,9 +374,10 @@ impl Runner {
         peer: &Peer,
         key: &str,
         order: &Order,
+        token: Option<String>,
         arrived: Instant,
     ) -> Result<Answer, PortError> {
-        self.launch_if(key, order, arrived, || peer.open())
+        self.launch_if(key, order, token, arrived, || peer.open())
     }
 
     /// [`Runner::launch`], with `open` saying whether the call's connection
@@ -364,6 +386,7 @@ impl Runner {
         self: &Arc<Runner>,
         key: &str,
         order: &Order,
+        token: Option<String>,
         arrived: Instant,
         open: impl FnOnce() -> bool,
     ) -> Result<Answer, PortError> {
@@ -403,7 +426,11 @@ impl Runner {
             if self.closed(&ticket).exists() {
                 return Err(failed(format!("launch {key}: {ticket} is closed")));
             }
-            let config = self.config.live();
+            let order = self.with_host_env(order);
+            let config = LiveConfig {
+                token,
+                ..self.config.live()
+            };
             let config = match &order.check {
                 Some(check) => config.with_check(check),
                 None => config,
@@ -683,6 +710,7 @@ impl Runner {
         ticket: TicketId,
         base_branch: &str,
         call: GitCall,
+        token: Option<String>,
     ) -> Result<Answer, PortError> {
         let git_failed = |message: String| PortError::Failed {
             port: "git",
@@ -700,6 +728,11 @@ impl Runner {
         }
         let mut git = LiveGit::new(&self.config.clones, &self.config.worktrees);
         git.main = base_branch.to_string();
+        git.yard = Some(self.config.yard.clone());
+        // The lane's token, never this host's own: a job can plant
+        // programs in the worktree that git would run with it.
+        git.url = self.config.url.clone();
+        git.token = token;
         let value = self.locked(&name, || {
             if !peer.open() {
                 return Err(git_failed(format!(
@@ -799,6 +832,14 @@ impl Runner {
                 GitCall::OnMain { worktree, paths } => {
                     json(serde_json::to_value(git.on_main(&worktree, &paths)?))
                 }
+                GitCall::HasLine {
+                    worktree,
+                    commit,
+                    path,
+                    line,
+                } => json(serde_json::to_value(
+                    git.has_line(&worktree, &commit, &path, &line)?,
+                )),
                 GitCall::AheadOfMain { worktree } => {
                     json(serde_json::to_value(git.ahead_of_main(&worktree)?))
                 }
