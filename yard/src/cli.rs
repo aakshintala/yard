@@ -403,8 +403,11 @@ pub enum Command {
         /// topic and words, then `in_session` and `holds` or `replaced`.
         #[arg(long, conflicts_with_all = ["after", "kind", "open_questions", "open_topics"])]
         decisions: bool,
-        /// With `--decisions`: every live decision on this ticket, newest
-        /// first, one line each. Takes no `--for`.
+        /// With `--decisions`: every live decision on this ticket and on
+        /// the tickets joined to it, newest recorded first, one line each,
+        /// with every owner answer on them, whoever asked and whichever
+        /// role recorded it, at the time the owner gave it and marked
+        /// `holds` or `replaced`. Takes no `--for`.
         #[arg(long, requires = "decisions", conflicts_with = "for_name", value_parser = parse_ticket)]
         ticket: Option<TicketId>,
         /// With `--decisions`: every live `repo` decision of this repo,
@@ -415,8 +418,12 @@ pub enum Command {
         #[arg(long, conflicts_with_all = ["for_name", "after", "kind", "open_questions", "open_topics", "decisions"])]
         id: Option<i64>,
         /// The topic this post is in: a line with its root, state and who
-        /// owes the next post, then the root and every reply in order.
-        #[arg(long, conflicts_with_all = ["for_name", "after", "kind", "open_questions", "open_topics", "decisions", "id"])]
+        /// owes the next post, then the root and every reply in order. With
+        /// `--decisions`: every owner answer on that topic, console or in
+        /// session, whoever asked and whichever role recorded it, newest
+        /// recorded first, one line each, at the time the owner gave it and
+        /// marked `holds` or `replaced`. Takes no `--for`.
+        #[arg(long, conflicts_with_all = ["for_name", "after", "kind", "open_questions", "open_topics", "id"])]
         topic: Option<i64>,
     },
     /// Close the topic a post is in, appending a post of kind `closed`.
@@ -2124,12 +2131,9 @@ pub fn execute_store_on(
                 let text = post.body.clone();
                 Output::raw(post, text)
             }
-            (None, Some(id), _) => {
-                let topic = store.topic(*id)?;
-                let text = topic_lines(&topic);
-                Output::new(topic, text)
-            }
-            (None, None, None) if *decisions && (ticket.is_some() || repo.is_some()) => {
+            (None, topic, None)
+                if *decisions && (ticket.is_some() || repo.is_some() || topic.is_some()) =>
+            {
                 let mut lines = Vec::new();
                 if let Some(ticket) = ticket {
                     lines.extend(crate::brief::ticket_decision_lines(store, *ticket)?);
@@ -2137,8 +2141,16 @@ pub fn execute_store_on(
                 if let Some(repo) = repo {
                     lines.extend(crate::brief::repo_decision_lines(store, repo)?);
                 }
+                if let Some(topic) = topic {
+                    lines.extend(crate::brief::topic_decision_lines(store, *topic)?);
+                }
                 let text = lines.join("\n");
                 Output::new(lines, text)
+            }
+            (None, Some(id), _) => {
+                let topic = store.topic(*id)?;
+                let text = topic_lines(&topic);
+                Output::new(topic, text)
             }
             (None, None, Some(name)) if *decisions => {
                 let answers = store.owner_answers(name)?;
@@ -9073,6 +9085,101 @@ esac
         assert_eq!(lines.len(), 2, "{}", read.text);
         assert!(lines[0].ends_with("\treplaced"), "{}", lines[0]);
         assert!(lines[1].ends_with("\tin_session\tholds"), "{}", lines[1]);
+    }
+
+    /// A role reads, by ticket and by topic, a reversal another role
+    /// recorded: flywheel records the owner's later "No" first, surveyor
+    /// then records the owner's earlier "Yes". The later-said answer holds
+    /// though it was recorded first, each line carries the time the owner
+    /// said it, and the lines are newest recorded first.
+    #[test]
+    fn read_decisions_marks_the_later_said_answer_another_role_recorded() {
+        let world = World::new("decisions-reversal");
+        crate::store::testing::ticket(&world.store, "One", &[]);
+        let body = r#"{"topic": "t", "keep_list": false, "title": "May I?", "context": [], "options": [{"key": "A", "label": "Yes", "recommended": true, "for": [], "against": []}], "recommendation": "A."}"#;
+        let question = world
+            .store
+            .new_post(&NewPost {
+                sender: "surveyor".into(),
+                addressee: Some("owner".into()),
+                kind: PostKind::Question,
+                ticket: Some(TicketId(1)),
+                reply_to: None,
+                body: body.into(),
+            })
+            .unwrap();
+        let topic = question.id.to_string();
+        // The clock stands at 1s; "later" is inside the 60s allowed ahead.
+        let (earlier, later) = (1, 60_000);
+        let record = |text: &str, by: &str, said_at: i64| {
+            world
+                .yard(&[
+                    "decision",
+                    "record",
+                    "--owner-said",
+                    text,
+                    "--topic",
+                    &topic,
+                    "--by",
+                    by,
+                    "--said-at",
+                    &said_at.to_string(),
+                ])
+                .unwrap();
+        };
+        record("No, stop.", "flywheel", later);
+        record("Yes, go on.", "surveyor", earlier);
+        let expected = |text: &str| {
+            let lines: Vec<&str> = text.lines().collect();
+            assert_eq!(lines.len(), 2, "{text}");
+            assert!(lines[0].contains("recorded by surveyor"), "{text}");
+            assert!(
+                lines[0].contains(&crate::store::format_at(Timestamp(earlier))),
+                "{text}"
+            );
+            assert!(lines[0].contains("(replaced): Yes, go on."), "{text}");
+            assert!(lines[1].contains("recorded by flywheel"), "{text}");
+            assert!(
+                lines[1].contains(&crate::store::format_at(Timestamp(later))),
+                "{text}"
+            );
+            assert!(lines[1].contains("(holds): No, stop."), "{text}");
+        };
+        let by_ticket = world
+            .yard(&["read", "--decisions", "--ticket", "t-1"])
+            .unwrap();
+        expected(&by_ticket.text);
+        let by_topic = world
+            .yard(&["read", "--decisions", "--topic", &topic])
+            .unwrap();
+        expected(&by_topic.text);
+        // `--topic` without `--decisions` still prints the thread.
+        let thread = world.yard(&["read", "--topic", &topic]).unwrap();
+        assert!(thread.text.contains("May I?"), "{}", thread.text);
+        // A console answer given now, after "Yes" was said but before "No",
+        // is replaced too: by when the owner said it, not when recorded.
+        world
+            .store
+            .new_post(&NewPost {
+                sender: "owner".into(),
+                addressee: None,
+                kind: PostKind::Answer,
+                ticket: None,
+                reply_to: Some(question.id),
+                body: "A. Yes".into(),
+            })
+            .unwrap();
+        let by_topic = world
+            .yard(&["read", "--decisions", "--topic", &topic])
+            .unwrap();
+        let lines: Vec<&str> = by_topic.text.lines().collect();
+        assert_eq!(lines.len(), 3, "{}", by_topic.text);
+        assert!(lines[1].contains("(holds): No, stop."), "{}", by_topic.text);
+        assert!(
+            lines[2].contains("on the console") && lines[2].contains("(replaced; unsigned, -)"),
+            "{}",
+            by_topic.text
+        );
     }
 }
 
