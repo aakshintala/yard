@@ -309,7 +309,9 @@ fn refusal(error: &str) -> bool {
 /// Not requests, so not here: `slot run`, `cache clear`, `review trust-on`,
 /// `ticket mark` and the worker's append of conductor events travel by the
 /// worker's TCP protocol, or are the table's names for `ticket label`,
-/// `milestone` and `hold`.
+/// `milestone` and `hold`. The table's `unpark --body`, `--ci-job`,
+/// `--waive-proof` and `--model` are not flags of the CLI yet, and its owner
+/// answer is the `decision record` row here.
 #[test]
 fn the_network_api_answers_each_command_as_the_socket_does() {
     use crate::ports::github::live::stub::{Stub, reply};
@@ -382,6 +384,13 @@ fn the_network_api_answers_each_command_as_the_socket_does() {
         // Forgetting waits out a lease of 120 s and a grace of 60 s, read on
         // the real clock: the worker tests make one succeed.
         row(&["host", "forget", "lane-host"], No, No, Blocked("lease has not ended")),
+        // No worker is connected in this harness, so there is none to restart.
+        row(&["restart", "workers"], No, No, Reads("No worker is connected")),
+        // No role activation runs through yardd yet, so there is none to cancel.
+        row(&["restart", "role", "surveyor"], No, No, Blocked("has nothing running")),
+        row(&["decision", "record", "--owner-said", "yes", "--ticket", "t-1"], No, No, Writes("")),
+        // Last: stopping a lane revokes its lane token.
+        row(&["lane", "stop", "t-1", "--why", "W"], No, No, Writes("Stopped t-1")),
     ];
     let text = enforced_with_app(&stub.url, &key);
     let (socket, http) = (
