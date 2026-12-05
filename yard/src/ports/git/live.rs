@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 
 use super::{
     Git, Located, MergeMain, MergeTree, Remerged, Resolution, Undone, WIP_SUBJECT, WIP_TRAILER,
-    Worktree, WorktreeState, closed_ref, wip_ref,
+    WorkflowFile, Worktree, WorktreeState, closed_ref, wip_ref,
 };
 use crate::ports::PortError;
 use crate::types::{CommitSha, TicketId};
@@ -557,6 +557,41 @@ impl LiveGit {
                 .unwrap_or(merge)
                 .to_string(),
         ))
+    }
+
+    /// Each file under `.github/workflows/` at `commit`, by path, with its
+    /// blob id.
+    fn workflow_blobs(
+        &self,
+        dir: &Path,
+        commit: &str,
+    ) -> Result<std::collections::BTreeMap<String, String>, PortError> {
+        let args = ["ls-tree", "-r", "-z", commit, "--", ".github/workflows/"];
+        let output = self.run(dir, &args)?;
+        if !output.success {
+            return Err(output.failure(&args));
+        }
+        // `<mode> <type> <object>\t<path>`, NUL-terminated.
+        Ok(output
+            .stdout
+            .split('\0')
+            .filter_map(|entry| {
+                let (meta, path) = entry.split_once('\t')?;
+                let mut meta = meta.split(' ');
+                let (_, kind, object) = (meta.next()?, meta.next()?, meta.next()?);
+                (kind == "blob").then(|| (path.to_string(), object.to_string()))
+            })
+            .collect())
+    }
+
+    /// The text of blob `object`, as stored.
+    fn blob(&self, dir: &Path, object: &str) -> Result<String, PortError> {
+        let args = ["cat-file", "blob", object];
+        let output = self.run(dir, &args)?;
+        match output.success {
+            true => Ok(output.stdout),
+            false => Err(output.failure(&args)),
+        }
     }
 
     /// Where a re-rooted worktree starts, of the branch's head and the head
@@ -1812,6 +1847,58 @@ impl Git for LiveGit {
             texts.push(output.stdout);
         }
         Ok(texts)
+    }
+
+    fn workflow_files(&self, worktree: &Worktree) -> Result<Vec<WorkflowFile>, PortError> {
+        let path = &worktree.path;
+        let head = self.head(path)?;
+        let remote = {
+            // The fetch writes the shared `origin/<branch>` ref: queue behind other lanes.
+            let _clone = self.lock_clone_of(worktree)?;
+            let target = self.upstream(path, &worktree.branch)?;
+            let heads = format!("refs/heads/{target}");
+            match self
+                .git(path, &["ls-remote", "--heads", REMOTE, &heads])?
+                .is_empty()
+            {
+                true => None,
+                false => {
+                    self.git(path, &["fetch", "--quiet", REMOTE, &target])?;
+                    let seen = format!("refs/remotes/{REMOTE}/{target}");
+                    Some(self.git(path, &["rev-parse", &seen])?)
+                }
+            }
+        };
+        // The newest commit of main the head descends from. None when they
+        // share no history.
+        let main = format!("refs/remotes/{REMOTE}/{}", self.main);
+        let base = self.run(path, &["merge-base", "HEAD", main.as_str()])?;
+        let base = base.success.then(|| base.stdout.trim().to_string());
+        let blobs = |commit: &Option<String>| match commit {
+            Some(commit) => self.workflow_blobs(path, commit),
+            None => Ok(Default::default()),
+        };
+        let sides = [blobs(&Some(head.0))?, blobs(&remote)?, blobs(&base)?];
+        let mut paths: Vec<&String> = sides.iter().flat_map(|side| side.keys()).collect();
+        paths.sort();
+        paths.dedup();
+        let text = |side: usize, file: &str| {
+            sides[side]
+                .get(file)
+                .map(|object| self.blob(path, object))
+                .transpose()
+        };
+        paths
+            .into_iter()
+            .map(|file| {
+                Ok(WorkflowFile {
+                    path: file.clone(),
+                    head: text(0, file)?,
+                    remote: text(1, file)?,
+                    base: text(2, file)?,
+                })
+            })
+            .collect()
     }
 
     fn on_main(&self, worktree: &Worktree, paths: &[String]) -> Result<Vec<String>, PortError> {

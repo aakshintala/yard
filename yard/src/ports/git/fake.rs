@@ -3,7 +3,8 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 
 use super::{
-    Git, Located, MergeMain, MergeTree, Remerged, Resolution, Undone, Worktree, WorktreeState,
+    Git, Located, MergeMain, MergeTree, Remerged, Resolution, Undone, WorkflowFile, Worktree,
+    WorktreeState,
 };
 use crate::ports::PortError;
 use crate::types::{CommitSha, TicketId};
@@ -25,6 +26,8 @@ pub struct FakeGit {
     /// refuses.
     fail_wip: Cell<u32>,
     fail_commit: Cell<bool>,
+    /// The next `push` fails as GitHub refuses a workflow push.
+    refuse_workflow_push: Cell<bool>,
     merge_main: RefCell<MergeMain>,
     /// Each merge of main, with the commit it merged onto.
     main_merges: RefCell<HashMap<CommitSha, CommitSha>>,
@@ -44,6 +47,8 @@ pub struct FakeGit {
     unchanged: Cell<u32>,
     changed_paths: RefCell<Vec<String>>,
     workflows: RefCell<Vec<String>>,
+    /// What `workflow_files` returns.
+    workflow_files: RefCell<Vec<WorkflowFile>>,
     /// Paths `on_main` leaves out: every other path is at main.
     not_on_main: RefCell<Vec<String>>,
     /// Calls to `is_ancestor` left before the head moves, and where to.
@@ -121,6 +126,7 @@ impl FakeGit {
             pushed: RefCell::new(Vec::new()),
             saved: RefCell::new(Vec::new()),
             fail_wip: Cell::new(0),
+            refuse_workflow_push: Cell::new(false),
             fail_commit: Cell::new(false),
             merge_main: RefCell::new(MergeMain::UpToDate),
             main_merges: RefCell::new(HashMap::new()),
@@ -135,6 +141,7 @@ impl FakeGit {
             unchanged: Cell::new(0),
             changed_paths: RefCell::new(Vec::new()),
             workflows: RefCell::new(Vec::new()),
+            workflow_files: RefCell::new(Vec::new()),
             not_on_main: RefCell::new(Vec::new()),
             moves_on_ancestor: RefCell::new(None),
             merging: RefCell::new(None),
@@ -173,6 +180,12 @@ impl FakeGit {
     /// Make the next `count` calls of `save_wip` fail.
     pub fn fail_next_wip_saves(&self, count: u32) {
         self.fail_wip.set(count);
+    }
+
+    /// Make the next `push` fail as GitHub refuses a push that updates the
+    /// workflow from a token without `workflows`.
+    pub fn refuse_next_push_for_workflows(&self) {
+        self.refuse_workflow_push.set(true);
     }
 
     /// Make the next `commit` fail, as a hook that refuses it.
@@ -242,6 +255,11 @@ impl FakeGit {
     /// to commit; the call after them says it has.
     pub fn leave_unchanged_for(&self, times: u32) {
         self.unchanged.set(times);
+    }
+
+    /// What `workflow_files` returns from now on.
+    pub fn set_workflow_files(&self, files: &[WorkflowFile]) {
+        *self.workflow_files.borrow_mut() = files.to_vec();
     }
 
     /// What `workflows` returns from now on: the text of each workflow file.
@@ -563,6 +581,10 @@ impl Git for FakeGit {
         Ok(self.workflows.borrow().clone())
     }
 
+    fn workflow_files(&self, _worktree: &Worktree) -> Result<Vec<WorkflowFile>, PortError> {
+        Ok(self.workflow_files.borrow().clone())
+    }
+
     fn on_main(&self, _worktree: &Worktree, paths: &[String]) -> Result<Vec<String>, PortError> {
         let absent = self.not_on_main.borrow();
         Ok(paths
@@ -636,6 +658,14 @@ impl Git for FakeGit {
             return Err(PortError::BranchMissing {
                 port: "git",
                 message: format!("the branch `{branch}` is not on the remote"),
+            });
+        }
+        if self.refuse_workflow_push.replace(false) {
+            return Err(PortError::Failed {
+                port: "git",
+                message: "git push failed: remote: refusing to allow a GitHub App to create or \
+                          update workflow `.github/workflows/ci.yml` without `workflows` permission"
+                    .to_string(),
             });
         }
         let head = self.head.borrow().clone().ok_or(PortError::Failed {

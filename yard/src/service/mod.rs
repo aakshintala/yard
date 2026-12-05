@@ -325,6 +325,21 @@ pub trait Lanes: Send + Sync {
         }))
     }
 
+    /// The head of `branch` of `repo` on GitHub, read with yardd's own
+    /// token: `None` when the branch is not there. What releases a
+    /// `workflow_edit` park.
+    fn branch_head(
+        &self,
+        repo: &str,
+        branch: &str,
+    ) -> Result<Option<crate::types::CommitSha>, ConductorError> {
+        let _ = (repo, branch);
+        Err(ConductorError::Port(PortError::Failed {
+            port: "github",
+            message: "this yardd reads no remote branch".to_string(),
+        }))
+    }
+
     /// `yard adopt`: [`crate::conductor::adopt`] with this host's git and
     /// GitHub for the ticket's repo.
     fn adopt(
@@ -676,6 +691,26 @@ impl Lanes for LiveLanes {
         Ok(live.git.exists_on_base(repo, path)?)
     }
 
+    fn branch_head(
+        &self,
+        repo: &str,
+        branch: &str,
+    ) -> Result<Option<crate::types::CommitSha>, ConductorError> {
+        let base = self
+            .config
+            .repos
+            .get(repo)
+            .map(|served| served.base_branch.clone())
+            .ok_or_else(|| {
+                ConductorError::Port(PortError::Failed {
+                    port: "github",
+                    message: format!("{repo} is not a repo yard serves"),
+                })
+            })?;
+        let github = crate::cli::live_github(&self.config, &base, &self.tokens)?;
+        Ok(github.branch_head(repo, branch)?)
+    }
+
     fn activation_jobs(&self) -> Result<Box<dyn JobRunner>, PortError> {
         let live = live_ports(&self.config, &self.yard, None, &self.tokens).map_err(|error| {
             PortError::Failed {
@@ -728,6 +763,16 @@ impl Lanes for LiveLanes {
         let host = &ticket_host(&store, &self.config, ticket)?;
         Ok(self.jobs(host, live.jobs)?.stop(key)?)
     }
+}
+
+/// How a store yardd opens reads a remote branch's head, through `lanes`
+/// (`Lanes::branch_head`), to release a `workflow_edit` park.
+pub fn branch_heads(lanes: Arc<dyn Lanes>) -> crate::store::BranchHeads {
+    Arc::new(move |repo: &str, branch: &str| {
+        lanes
+            .branch_head(repo, branch)
+            .map_err(|error| format!("the remote branch {branch} was not read: {error}"))
+    })
 }
 
 /// The host a ticket's jobs run on: the one its `placed` names, else
