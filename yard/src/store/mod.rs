@@ -63,8 +63,8 @@ pub use lessons::{
     SubjectKind, always_part_len, render_always,
 };
 pub use overrides::{
-    OVERRIDE_RAN, OverrideRequest, RanScope, denied_command, pending_override, ran_allowed,
-    refused_twice,
+    OVERRIDE_RAN, OverrideRequest, RanScope, denied_command, open_denied_command, pending_override,
+    pushed_source, ran_allowed, refused_twice,
 };
 pub use owner::{Challenge, Consumed, MAX_CHALLENGES, OwnerAnswer, OwnerCredential, Session};
 pub use owner_said::{

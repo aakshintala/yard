@@ -596,18 +596,27 @@ impl Server {
                         overrides: true,
                         decision,
                         ran: true,
+                        ran_as,
                         ..
                     } => {
-                        let pushed = self
-                            .lanes
-                            .pushed_paths(*ticket)
-                            .map_err(|error| error.to_string());
+                        // The park's recorded command names the commits a
+                        // push would send; for any other command there
+                        // are none to read.
+                        let source = crate::store::open_denied_command(&store.events(*ticket)?)
+                            .and_then(crate::store::pushed_source);
+                        let pushed = match source {
+                            Some(source) => self
+                                .lanes
+                                .pushed_paths(*ticket, &source)
+                                .map_err(|error| error.to_string()),
+                            None => Ok(Vec::new()),
+                        };
                         let who = (*ticket, named(by)?);
                         crate::cli::unpark_override(
                             &store,
                             &self.config,
                             who,
-                            decision,
+                            (decision, ran_as.as_deref()),
                             true,
                             &pushed,
                             &guard,

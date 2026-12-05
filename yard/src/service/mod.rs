@@ -284,10 +284,12 @@ pub trait Lanes: Send + Sync {
         Ok(None)
     }
 
-    /// The paths the ticket's saved work changes against main: its
-    /// branch's and its uncommitted files', what a push of its wip commit
-    /// pushes. An error where they cannot be read.
-    fn pushed_paths(&self, ticket: TicketId) -> Result<Vec<String>, ConductorError> {
+    /// The paths a push of `source` from the ticket's worktree sends: those
+    /// every commit of `source` that main lacks changes, and the
+    /// uncommitted files' (what the wip commit adds). An error where they
+    /// cannot be read.
+    fn pushed_paths(&self, ticket: TicketId, source: &str) -> Result<Vec<String>, ConductorError> {
+        let _ = source;
         Err(ConductorError::Port(PortError::Failed {
             port: "git",
             message: format!("this yardd has no git, so cannot read {ticket}'s commits"),
@@ -668,7 +670,7 @@ impl Lanes for LiveLanes {
         Ok(self.git(&host, live.git)?.state(&repo, ticket)?)
     }
 
-    fn pushed_paths(&self, ticket: TicketId) -> Result<Vec<String>, ConductorError> {
+    fn pushed_paths(&self, ticket: TicketId, source: &str) -> Result<Vec<String>, ConductorError> {
         let store = Store::open_configured(&self.config, Arc::new(SystemClock))?;
         let repo = store.ticket(ticket)?.repo;
         let live = live_ports(&self.config, &self.yard, Some(&repo), &self.tokens)?;
@@ -680,7 +682,7 @@ impl Lanes for LiveLanes {
                 message: format!("{ticket} has no worktree"),
             }));
         };
-        let mut paths = git.changed_paths(&git.worktree(&repo, ticket)?)?;
+        let mut paths = git.pushed_paths(&git.worktree(&repo, ticket)?, source)?;
         for path in state.uncommitted {
             if !paths.contains(&path) {
                 paths.push(path);

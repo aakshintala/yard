@@ -1024,6 +1024,9 @@ impl Worker {
                 GitCall::ChangedPaths { worktree } => {
                     json(serde_json::to_value(git.changed_paths(&worktree)?))
                 }
+                GitCall::PushedPaths { worktree, source } => {
+                    json(serde_json::to_value(git.pushed_paths(&worktree, &source)?))
+                }
                 GitCall::Workflows { worktree } => {
                     json(serde_json::to_value(git.workflows(&worktree)?))
                 }

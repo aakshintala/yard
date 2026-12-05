@@ -148,6 +148,12 @@ pub enum Command {
         #[arg(long, requires = "override")]
         #[serde(default)]
         ran: bool,
+        /// What the role ran, when it differs from the park's recorded
+        /// command (a push from its own clone names the commit by its
+        /// hash): recorded in `override.ran` as `ran`, and never checked.
+        #[arg(long, requires = "ran", value_parser = parse_text)]
+        #[serde(default)]
+        ran_as: Option<String>,
     },
     /// Leave guidance for a ticket's next job: a `ticket` decision, which
     /// every later brief on the ticket carries. It goes to the park's taker
@@ -1977,6 +1983,7 @@ pub fn execute_store_guarded(
             overrides: true,
             decision,
             ran,
+            ran_as,
             ..
         } => {
             // yardd reads the pushed commits before it calls here; a store
@@ -1986,7 +1993,7 @@ pub fn execute_store_guarded(
                 store,
                 config,
                 (*ticket, named(by)?),
-                decision,
+                (decision, ran_as.as_deref()),
                 *ran,
                 &pushed,
                 guard,
@@ -2272,7 +2279,7 @@ pub fn unpark_override(
     store: &Store,
     config: &Config,
     (ticket, by): (TicketId, &str),
-    decision: &Option<String>,
+    (decision, ran_as): (&Option<String>, Option<&str>),
     ran: bool,
     pushed: &Result<Vec<String>, String>,
     guard: Guard<'_>,
@@ -2285,6 +2292,7 @@ pub fn unpark_override(
         by,
         decision,
         ran,
+        ran_as,
         roles: &roles,
     };
     let row = store.unpark_override(ticket, &request, pushed, guard)?;
@@ -4269,6 +4277,9 @@ mod tests {
         assert_eq!(last.payload["refused_twice"], json!(true));
         let retry = world.yard(&override_).unwrap_err().to_string();
         assert!(retry.contains("the one retry is spent"), "{retry}");
+        let alone = [&override_[..], &["--ran-as", "git push"]].concat();
+        let alone = Cli::try_parse_from(["yard", "--config", "x"].iter().chain(&alone));
+        assert!(alone.is_err(), "--ran-as needs --ran");
         let ran = [&override_[..], &["--ran"]].concat();
         let ran = world.yard(&ran).unwrap_err().to_string();
         assert!(ran.contains("could not read the commits"), "{ran}");
