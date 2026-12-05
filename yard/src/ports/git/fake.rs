@@ -249,7 +249,8 @@ impl FakeGit {
         *self.workflows.borrow_mut() = texts.iter().map(|text| text.to_string()).collect();
     }
 
-    /// Paths `on_main` leaves out from now on, as files main does not have.
+    /// Paths `on_main` leaves out and `exists_on_base` denies from now on,
+    /// as files main does not have.
     pub fn set_not_on_main(&self, paths: &[&str]) {
         *self.not_on_main.borrow_mut() = paths.iter().map(|path| path.to_string()).collect();
     }
@@ -565,6 +566,14 @@ impl Git for FakeGit {
             .filter(|path| !absent.contains(path))
             .cloned()
             .collect())
+    }
+
+    fn exists_on_base(&self, _repo: &str, path: &str) -> Result<bool, PortError> {
+        Ok(!self
+            .not_on_main
+            .borrow()
+            .iter()
+            .any(|absent| absent == path))
     }
 
     fn changed(&self, _worktree: &Worktree) -> Result<bool, PortError> {

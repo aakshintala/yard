@@ -2427,6 +2427,8 @@ fn a_close_whose_save_fails_parks_for_the_closer_and_an_unpark_ends_the_request(
             by: "flywheel".to_string(),
             ruling: None,
             findings: Vec::new(),
+            not_a_gap: false,
+            causes: Default::default(),
         },
     );
     assert!(world.store.close_requested().unwrap().is_empty());
@@ -2483,6 +2485,8 @@ fn an_unpark_after_a_close_whose_save_failed_runs_the_ticket_not_the_close() {
             by: "flywheel".to_string(),
             ruling: None,
             findings: Vec::new(),
+            not_a_gap: false,
+            causes: Default::default(),
         },
     );
 
@@ -3826,6 +3830,8 @@ fn a_ruling_on_a_ci_failed_park_sends_a_fix_with_the_ci_log() {
             by: "flywheel".to_string(),
             ruling: Some("D-1-1".to_string()),
             findings: Vec::new(),
+            not_a_gap: false,
+            causes: Default::default(),
         },
     );
     world.run(ticket);
@@ -6691,6 +6697,8 @@ fn unpark(world: &World, ticket: TicketId) {
             by,
             ruling: None,
             findings: Vec::new(),
+            not_a_gap: false,
+            causes: Default::default(),
         },
     );
 }
@@ -9539,6 +9547,8 @@ fn a_blocked_merge_repair_gets_a_new_job_after_the_unpark() {
                 by: "switchyard".to_string(),
                 ruling: None,
                 findings: Vec::new(),
+                not_a_gap: false,
+                causes: Default::default(),
             },
         );
         conflict_against(&world, 1);

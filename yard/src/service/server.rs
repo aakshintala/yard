@@ -26,8 +26,7 @@ use crate::cli::{
     ActivationCommand, CliError, Command, CommitmentCommand, DecisionCommand, HostCommand,
     ImportCommand, JobCommand, LaneCommand, LessonCommand, Output, Pace, ParkCommand,
     RestartCommand, SessionCommand, TicketCommand, TopicCommand, WorkCommand, adopted,
-    execute_store_guarded, named, outcome, record_lane_stop, set_by, stop_jobs, stop_why,
-    wait_output,
+    execute_store_on, named, outcome, record_lane_stop, set_by, stop_jobs, stop_why, wait_output,
 };
 use crate::conductor::ParkReason;
 use crate::config::{Config, Enforce};
@@ -587,7 +586,10 @@ impl Server {
                     false => Ok(()),
                 };
                 let stdin = &mut request.stdin.as_bytes();
-                execute_store_guarded(command, &store, &self.config, stdin, &guard)
+                let on_base = |repo: &str, path: &str| -> Result<bool, CliError> {
+                    Ok(self.lanes.exists_on_base(repo, path)?)
+                };
+                execute_store_on(command, &store, &self.config, stdin, &guard, &on_base)
             }
         }
     }

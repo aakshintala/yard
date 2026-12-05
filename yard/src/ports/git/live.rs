@@ -1795,6 +1795,25 @@ impl Git for LiveGit {
         Ok(found)
     }
 
+    fn exists_on_base(&self, repo: &str, path: &str) -> Result<bool, PortError> {
+        let relative = repo_path(repo)?;
+        let clone = self.clones.join(&relative);
+        {
+            // The fetch writes the shared `origin/<main>` ref: queue behind lanes.
+            let _clone = self.lock_clone(&relative)?;
+            self.git(&clone, &["fetch", "--quiet", REMOTE])?;
+        }
+        let main = format!("refs/remotes/{REMOTE}/{}", self.main);
+        // `-z` leaves names unquoted. A directory, or a path that names
+        // what is inside one, is no file.
+        let listed = self.git(&clone, &["ls-tree", "-z", main.as_str(), "--", path])?;
+        Ok(listed.split('\0').any(|entry| {
+            entry
+                .split_once('\t')
+                .is_some_and(|(meta, name)| name == path && meta.split(' ').nth(1) == Some("blob"))
+        }))
+    }
+
     fn ahead_of_main(&self, worktree: &Worktree) -> Result<bool, PortError> {
         let main = format!("refs/remotes/{REMOTE}/{}", self.main);
         Ok(!self.contains(&worktree.path, "HEAD", &main)?)
@@ -3922,6 +3941,25 @@ mod tests {
             ["docs/workflow.md"]
         );
         assert!(sandbox.git.on_main(&worktree, &[]).unwrap().is_empty());
+    }
+
+    /// A file pushed to main after the clone last fetched is found: the
+    /// read fetches first. A file only on a lane's branch, a directory and
+    /// a missing path are not.
+    #[test]
+    fn exists_on_base_fetches_and_finds_only_files_on_main() {
+        let sandbox = Sandbox::new();
+        let worktree = sandbox.git.worktree(REPO, TICKET).unwrap();
+        sandbox.write(&worktree.path, "docs/branch.md", "branch only\n");
+        sandbox.git.commit(&worktree, "t-7: add a doc").unwrap();
+        sandbox.git.push(&worktree).unwrap();
+        sandbox.push_to_main("other", "docs/units.md", "seconds\n");
+
+        let on_base = |path: &str| sandbox.git.exists_on_base(REPO, path).unwrap();
+        assert!(on_base("docs/units.md"));
+        assert!(!on_base("docs/branch.md"));
+        assert!(!on_base("docs"));
+        assert!(!on_base("docs/gone.md"));
     }
 
     #[test]

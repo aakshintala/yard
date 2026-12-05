@@ -303,6 +303,16 @@ pub trait Lanes: Send + Sync {
         }))
     }
 
+    /// Whether `path` is a file on `repo`'s base branch, read in this box's
+    /// own clone after a fetch (`yard unpark --not-a-gap`).
+    fn exists_on_base(&self, repo: &str, path: &str) -> Result<bool, ConductorError> {
+        let _ = (repo, path);
+        Err(ConductorError::Port(PortError::Failed {
+            port: "git",
+            message: "this yardd has no git, so cannot read the base branch".to_string(),
+        }))
+    }
+
     /// `yard adopt`: [`crate::conductor::adopt`] with this host's git and
     /// GitHub for the ticket's repo.
     fn adopt(
@@ -647,6 +657,11 @@ impl Lanes for LiveLanes {
             None => self.git(&host, live.git)?,
         };
         crate::conductor::adopt(&store, &*git, &live.github, ticket, by, note)
+    }
+
+    fn exists_on_base(&self, repo: &str, path: &str) -> Result<bool, ConductorError> {
+        let live = live_ports(&self.config, &self.yard, Some(repo), &self.tokens)?;
+        Ok(live.git.exists_on_base(repo, path)?)
     }
 
     fn activation_jobs(&self) -> Result<Box<dyn JobRunner>, PortError> {
