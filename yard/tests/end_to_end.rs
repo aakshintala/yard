@@ -7058,36 +7058,127 @@ fn a_ruling_on_a_conflict_park_with_no_failed_check_goes_on_when_the_check_passe
     let (ticket, _) = conflict_park_on_an_unchecked_head(&world);
     unpark_ruling(&world, ticket, "merge current main");
 
-    world.run(ticket);
+    let report = world.run(ticket);
 
     let record = world.record(ticket);
     let unparked = record.iter().position(|name| name == "unparked").unwrap();
     assert_eq!(record[unparked + 1], "check.done", "{record:?}");
     assert!(jobs_of(&world, JobKind::Fix).is_empty());
+    assert!(
+        matches!(
+            report.outcome,
+            Outcome::Wait {
+                on: Wait::StaleConflict,
+                ..
+            }
+        ),
+        "{:?}",
+        report.outcome
+    );
 }
 
-/// The head's check passed: no check has failed there for a repair to answer,
-/// so the park says why it parks again.
-#[test]
-fn a_ruling_on_a_conflict_park_whose_head_passed_the_check_parks_again() {
-    let world = World::new();
-    let ticket = conflicting_at_ci_wait(&world);
+/// A `merge_conflict` park on a head the local check passed on, with main
+/// already in the branch.
+fn conflict_park_on_a_checked_head(world: &World) -> TicketId {
+    let ticket = conflicting_at_ci_wait(world);
     world.git.set_merge_main(MergeMain::UpToDate);
-    let Outcome::Park(_) = world.run(ticket).outcome else {
+    let Outcome::Park(report) = world.run(ticket).outcome else {
         panic!("expected a park");
     };
+    assert_eq!(report.reason, ParkReason::MergeConflict);
+    assert_eq!(jobs_of(world, JobKind::Check).len(), 1);
+    ticket
+}
+
+/// The head's check passed: a ruling does not park again. The check runs
+/// again first, and a pass goes on to the next step (D-239-4, D-244-1).
+#[test]
+fn a_ruling_on_a_conflict_park_whose_head_passed_the_check_reruns_the_check() {
+    let world = World::new();
+    let ticket = conflict_park_on_a_checked_head(&world);
     unpark_ruling(&world, ticket, "merge current main");
+
+    let report = world.run(ticket);
+
+    let record = world.record(ticket);
+    let unparked = record.iter().position(|name| name == "unparked").unwrap();
+    assert_eq!(record[unparked + 1], "check.done", "{record:?}");
+    assert_eq!(jobs_of(&world, JobKind::Check).len(), 2);
+    assert!(jobs_of(&world, JobKind::Fix).is_empty());
+    // GitHub still reads the PR as conflicting: waited on, not parked on.
+    assert!(
+        matches!(
+            report.outcome,
+            Outcome::Wait {
+                on: Wait::StaleConflict,
+                ..
+            }
+        ),
+        "{:?}",
+        report.outcome
+    );
+}
+
+/// The same park, and the rerun check fails: the check repair starts with the
+/// ruling and the park in its brief (D-239-4, D-244-1).
+#[test]
+fn a_ruling_on_a_conflict_park_whose_head_passed_the_check_repairs_a_failed_rerun() {
+    let world = World::new();
+    let ticket = conflict_park_on_a_checked_head(&world);
+    let park = last_park_seq(&world, ticket);
+    let output = local_failure(&["widgets::holds_three"], &[]);
+    world.jobs.script(JobKind::Check, JobState::Failed, output);
+    let name = unpark_ruling(&world, ticket, "merge current main");
+
+    world.run(ticket);
+
+    let record = world.record(ticket);
+    let unparked = record.iter().position(|name| name == "unparked").unwrap();
+    assert_eq!(
+        record[unparked + 1..unparked + 3],
+        ["check.failed", "check.repaired"],
+        "{record:?}"
+    );
+    let builds = jobs_of(&world, JobKind::Build);
+    assert_eq!(builds.len(), 2, "the build, then its check repair");
+    let repair = &builds[1];
+    assert!(repair.repair.is_some(), "the job repairs the failed check");
+    assert!(
+        repair.brief.contains("merge current main"),
+        "{}",
+        repair.brief
+    );
+    assert!(
+        repair
+            .brief
+            .contains(&format!("Park {park}: the ticket parked `merge_conflict`")),
+        "{}",
+        repair.brief
+    );
+    assert!(repair.brief.contains(&name), "{}", repair.brief);
+}
+
+/// The same park, unparked with no ruling: unchanged. No check runs, and
+/// GitHub's conflict with main already merged parks again.
+#[test]
+fn a_plain_unpark_on_a_conflict_park_whose_head_passed_the_check_is_unchanged() {
+    let world = World::new();
+    let ticket = conflict_park_on_a_checked_head(&world);
+    unpark(&world, ticket);
 
     let Outcome::Park(report) = world.run(ticket).outcome else {
         panic!("expected a park");
     };
     assert_eq!(report.reason, ParkReason::MergeConflict);
     assert!(
-        report.seen.contains("the local check passed"),
+        report
+            .seen
+            .contains("main is already merged into the branch"),
         "{}",
         report.seen
     );
     assert_eq!(jobs_of(&world, JobKind::Check).len(), 1);
+    assert!(jobs_of(&world, JobKind::Fix).is_empty());
 }
 
 /// A plain unpark of a check repair that changed nothing reruns the check; the

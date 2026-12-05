@@ -1168,7 +1168,17 @@ impl Store {
     /// topic of root `to` continues it.
     pub fn note_continued(&self, from: i64, to: i64) -> Result<Post, StoreError> {
         let root = self.post(from)?;
-        let body = format!("Continues in #{to}");
+        self.topic_event(&root, Some(to), format!("Continues in #{to}"))
+    }
+
+    /// Write an `event` from `yardd` in the topic of `root`, open or closed:
+    /// one plain sentence that makes no one owe and starts nothing.
+    pub(super) fn topic_event(
+        &self,
+        root: &Post,
+        reply_to: Option<i64>,
+        body: String,
+    ) -> Result<Post, StoreError> {
         self.insert_post(Post {
             id: 0,
             at: self.now(),
@@ -1176,7 +1186,7 @@ impl Store {
             addressee: "all".to_string(),
             kind: PostKind::Event,
             ticket: root.ticket,
-            reply_to: Some(to),
+            reply_to,
             headline: Some(fit_headline(&body)),
             body,
             topic: Some(root.id),

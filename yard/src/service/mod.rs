@@ -127,6 +127,10 @@ pub struct State {
     /// the actor the socket resolved (`admin` with none given). Cleared by a
     /// resume.
     pub paused_by: Option<String>,
+    /// When launching was paused, while paused: a second pause keeps it.
+    /// Cleared by a resume.
+    #[serde(skip)]
+    pub paused_since: Option<crate::types::Timestamp>,
     /// Repos whose main is red: nothing new launches there and merges wait.
     pub red: BTreeSet<String>,
     /// The PRs whose merge waited on each red main, counted when it turns
@@ -184,6 +188,27 @@ pub struct State {
     /// the operator once, not on every pass.
     #[serde(skip)]
     pub no_model: HashMap<TicketId, String>,
+}
+
+impl State {
+    /// Pause launching for `by`, holding `reason`. `paused_since` is kept
+    /// from the first pause while it lasts.
+    pub fn pause(&mut self, by: String, reason: Option<String>, now: crate::types::Timestamp) {
+        if !self.paused {
+            self.paused_since = Some(now);
+        }
+        self.paused = true;
+        self.pause_reason = reason;
+        self.paused_by = Some(by);
+    }
+
+    /// Resume launching, forgetting who paused, why and when.
+    pub fn resume(&mut self) {
+        self.paused = false;
+        self.pause_reason = None;
+        self.paused_by = None;
+        self.paused_since = None;
+    }
 }
 
 impl Shared {

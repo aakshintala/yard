@@ -3883,6 +3883,9 @@ fn waiting_on(wait: &Wait) -> String {
         Wait::Rerun => "CI was asked to rerun the failed jobs".to_string(),
         Wait::FailedRunNotDone => "a failed run still has jobs running".to_string(),
         Wait::NoModel(why) => why.clone(),
+        Wait::StaleConflict => {
+            "GitHub still reports a conflict with main that is already merged".to_string()
+        }
         Wait::MainRed(failed) => format!("main is red, and what fails is main's: {failed}"),
     }
 }
