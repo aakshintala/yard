@@ -1382,7 +1382,10 @@ fn a_marked_ticket_is_urgent_first_only_while_main_is_red() {
     let mut world = World::new("fixes-order");
     world.pending_ci();
     let ready = |world: &World| -> Vec<(TicketId, String)> {
-        let ordered = world.store.ready_ordered().unwrap();
+        let ordered = world
+            .store
+            .ready_ordered(&yard::store::Milestones::new())
+            .unwrap();
         ordered
             .into_iter()
             .map(|(ticket, effective)| (ticket.id, effective.level.to_string()))
@@ -1522,6 +1525,30 @@ fn a_blocker_of_an_urgent_ticket_takes_the_only_lane_before_an_older_ticket() {
     set_priority(&world, target, "urgent", Some("main is failing"));
     assert_eq!(world.tick(), [blocker]);
     assert!(!world.store.held_by("run@lane-host").unwrap().contains(&old));
+}
+
+#[test]
+fn with_one_lane_the_ticket_in_the_earlier_milestone_starts_whatever_the_ids() {
+    let mut world = World::with("milestone-lane", |text| {
+        text.replacen("lanes = 2\n", "lanes = 1\n", 1).replacen(
+            "ci_start_minutes = 15\n",
+            "ci_start_minutes = 15\nmilestones = [\"v1\", \"v2\"]\n",
+            1,
+        )
+    });
+    world.pending_ci();
+    let later = world.ticket("later", TicketKind::Task);
+    let earlier = world.ticket("earlier", TicketKind::Task);
+    world.store.set_milestone(later, Some("v2")).unwrap();
+    world.store.set_milestone(earlier, Some("v1")).unwrap();
+    assert_eq!(world.tick(), [earlier]);
+    assert!(
+        !world
+            .store
+            .held_by("run@lane-host")
+            .unwrap()
+            .contains(&later)
+    );
 }
 
 #[test]
