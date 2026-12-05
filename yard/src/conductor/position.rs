@@ -2566,6 +2566,28 @@ mod tests {
         }
     }
 
+    /// repos.md section 4: a head is green only once every required check is
+    /// present and passed. One passed check with a required one missing waits.
+    #[test]
+    fn a_head_with_one_passed_check_and_a_required_one_missing_waits() {
+        let events = waiting_for_ci();
+        let PrRead::Ready(mut snapshot) = pr_read("c1", PrState::Open, &[CheckState::Passed])
+        else {
+            unreachable!()
+        };
+        let ready = PrRead::Ready(snapshot.clone());
+        assert_eq!(at(&events, Some(&ready)), Position::Run(Step::WaitCi));
+        snapshot.expect(&["check-0".to_string(), "late".to_string()]);
+        let pr = PrRead::Ready(snapshot);
+        assert_eq!(
+            at(&events, Some(&pr)),
+            Position::Wait {
+                step: Step::WaitCi,
+                on: Wait::ChecksPending
+            }
+        );
+    }
+
     #[test]
     fn a_failed_check_is_rerun_once_then_parks_and_names_the_check() {
         let mut events = waiting_for_ci();
