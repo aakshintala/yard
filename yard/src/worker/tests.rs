@@ -80,6 +80,10 @@ pub(crate) fn worker_config(dir: &Path, yardd: &str, token: &str) -> WorkerConfi
         builds: None,
         runner: runner_socket_for(dir),
         lease: None,
+        disks: Vec::new(),
+        min_avail_mem_pct: 10,
+        max_mem_pressure: None,
+        check_env: Vec::new(),
     }
 }
 
@@ -2297,6 +2301,7 @@ fn a_worker_with_no_builds_that_connects_as_a_build_starts_launches_nothing() {
             slots: &slots,
             starts: &crate::service::gate::Starts::default(),
             apply_caps: &apply_caps,
+            need: &|_| crate::service::gate::Need::default(),
             store: &store,
             holder: "run@h",
             lease,
@@ -4217,4 +4222,34 @@ fn a_job_launched_through_the_worker_and_runner_cannot_read_the_workers_token_or
         .args([&lane, &config.state, &config.check_tmp])
         .status();
     let _ = fs::remove_dir_all(&dir);
+}
+
+/// repos.md section 5: `worker.toml`'s `check_env` is appended after the
+/// repo's, so a small host can lower a build's threads for itself.
+#[test]
+fn the_hosts_check_env_is_appended_to_the_repos() {
+    let dir = temp_dir("host-check-env");
+    let mut config = worker_config(&dir, "127.0.0.1:1", RIGHT);
+    config.check_env = vec!["CARGO_BUILD_JOBS".to_string(), "CI".to_string()];
+    let runner = runner::Runner::new(config);
+    let mut order = check_order(&dir);
+    order.check.as_mut().unwrap().check_env = vec!["CI".to_string(), "RUST_LOG".to_string()];
+    let order = runner.with_host_env(&order);
+    assert_eq!(
+        order.check.unwrap().check_env,
+        ["CI", "RUST_LOG", "CARGO_BUILD_JOBS"]
+    );
+}
+
+/// The worker reads its lanes disk and memory for each heartbeat.
+#[test]
+fn the_worker_reads_its_lanes_disk_and_memory() {
+    let dir = temp_dir("gauges");
+    let mut config = worker_config(&dir, "127.0.0.1:1", RIGHT);
+    config.worktrees = dir.to_path_buf();
+    let gauges = config.gauges();
+    assert_eq!(gauges.disks.len(), 1);
+    assert!(gauges.disks[0].lanes);
+    assert_eq!(gauges.disks[0].min_free_gb, 20);
+    assert!(gauges.memory.is_some());
 }

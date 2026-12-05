@@ -10105,6 +10105,7 @@ fn each_job_starts_with_its_own_lane_token_and_every_one_dies_at_after_merge() {
         lease: LEASE,
         queue: LEASE / 2,
         retry: LEASE,
+        need: &|_| yard::service::gate::Need::default(),
     };
     let conductor = world.conductor_over("lane-a", &gate);
     assert_eq!(conductor.run(ticket).unwrap(), done());

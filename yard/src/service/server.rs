@@ -833,6 +833,7 @@ pub fn status(
             "alert": alert,
             "lanes": {"in_use": in_use, "cap": caps.lanes},
             "builds": {"in_use": host_slots.in_use(), "cap": caps.builds},
+            "guards": host_slots.gauges_json(),
         }));
         let standing = match (connected, down_since) {
             (true, _) => "connected".to_string(),
@@ -843,11 +844,20 @@ pub fn status(
             (false, Some(at)) => format!("down since {at} (ms since the epoch)"),
             (false, None) => "never connected".to_string(),
         };
+        let past: Vec<String> = crate::gauges::Limit::ALL
+            .into_iter()
+            .filter_map(|limit| {
+                host_slots
+                    .passed(limit)
+                    .map(|why| format!("; past its {} floor: {why}", limit.name()))
+            })
+            .collect();
         host_lines.push(format!(
-            "\nhost {name}: {standing}; lanes {in_use} of {}; builds {} of {}",
+            "\nhost {name}: {standing}; lanes {in_use} of {}; builds {} of {}{}",
             caps.lanes,
             host_slots.in_use(),
-            caps.builds
+            caps.builds,
+            past.concat()
         ));
     }
     let unplaced: Vec<_> = state

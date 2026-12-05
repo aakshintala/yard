@@ -317,6 +317,21 @@ impl Runner {
         .with_tokens(self.tokens.clone())
     }
 
+    /// `order` with this host's `check_env` appended after the repo's, so
+    /// a small host can lower a build's threads for itself. The job dir
+    /// records the result, which later reads of the check see.
+    pub(crate) fn with_host_env(&self, order: &Order) -> Order {
+        let mut order = order.clone();
+        if let Some(check) = &mut order.check {
+            for name in &self.config.check_env {
+                if !check.check_env.contains(name) {
+                    check.check_env.push(name.clone());
+                }
+            }
+        }
+        order
+    }
+
     /// Hold `ticket`'s lock while `f` runs.
     fn locked<T>(&self, ticket: &str, f: impl FnOnce() -> T) -> Result<T, PortError> {
         let file = ticket_lock(&self.config.state, ticket)?;
@@ -389,6 +404,7 @@ impl Runner {
             if self.closed(&ticket).exists() {
                 return Err(failed(format!("launch {key}: {ticket} is closed")));
             }
+            let order = self.with_host_env(order);
             let config = self.config.live();
             let config = match &order.check {
                 Some(check) => config.with_check(check),
@@ -396,7 +412,7 @@ impl Runner {
             };
             LiveJobRunner::new(config)
                 .with_tokens(self.tokens.clone())
-                .launch(key, order)
+                .launch(key, &order)
         })??;
         self.watch_in_thread(&started.0);
         Ok(Answer::Started(started.0))

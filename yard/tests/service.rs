@@ -6640,3 +6640,137 @@ fn a_lane_token_is_listed_with_its_ticket_and_dies_at_ticket_close() {
     };
     assert!(!list.text.contains("lane:t-1"), "{}", list.text);
 }
+
+/// A ticket of `repo` in `world`.
+fn ticket_of(world: &World, repo: &str, title: &str) -> TicketId {
+    let new = NewTicket {
+        github_issue: None,
+        repo: repo.to_string(),
+        title: title.to_string(),
+        body: String::new(),
+        kind: TicketKind::Task,
+        internal: false,
+        blocked_by: Vec::new(),
+        tier: Tier::Normal,
+    };
+    world.store.new_ticket(&new).unwrap().id
+}
+
+/// repos.md section 5: a large repo at its ceiling on a host leaves the
+/// host's other lane to a small repo sharing it.
+#[test]
+fn a_repo_at_its_ceiling_leaves_a_host_lane_for_another_repo() {
+    let mut world = World::with("repo-ceiling", |text| {
+        text.replacen(
+            "merge_uncounted = [\"Cargo.lock\"]\n",
+            "merge_uncounted = [\"Cargo.lock\"]\nlanes = 1\n",
+            1,
+        )
+        .replacen(
+            "\n[hosts.lane-host]\n",
+            "\n[repos.\"example/gadgets\"]\nbase_branch = \"main\"\ncheck = \"true\"\n\n[hosts.lane-host]\n",
+            1,
+        )
+    });
+    world.pending_ci();
+    assert_eq!(world.config().repos["example/widgets"].lanes, Some(1));
+    let [w1, w2] = ["w1", "w2"].map(|title| world.ticket(title, TicketKind::Task));
+    let small = ticket_of(&world, "example/gadgets", "small");
+    // The host has two lanes; the large repo takes one, the small the other.
+    assert_eq!(world.tick(), [w1, small]);
+    assert_eq!(world.tick(), []);
+    assert_eq!(placed_on(&world, w2), None);
+}
+
+/// repos.md section 5, D-180-1: a host whose disk is under its floor is
+/// offered no ticket, one `host:<name>:disk` alert goes to switchyard, and
+/// placement resumes when space returns.
+#[test]
+fn a_host_below_its_disk_floor_gets_no_placement_and_one_alert_until_space_returns() {
+    use yard::gauges::{DiskGauge, Gauges, Memory};
+    use yard::store::{PostFilter, PostKind};
+
+    let mut world = World::new("disk-floor");
+    let reading = |free_gb| Gauges {
+        disks: vec![DiskGauge {
+            path: "/w".to_string(),
+            free_gb,
+            min_free_gb: 20,
+            lanes: true,
+        }],
+        memory: Some(Memory {
+            total_mb: 30_000,
+            avail_mb: 10_000,
+        }),
+        mem_pressure: None,
+        min_avail_mem_pct: 10,
+        max_mem_pressure: None,
+    };
+    let slots = world.shared.slots("lane-host");
+    slots.set_gauges(Some(reading(5)));
+    let a = world.ticket("a", TicketKind::Task);
+    assert_eq!(world.tick(), []);
+    assert_eq!(placed_on(&world, a), None);
+    let status = world.ask(&["status"]);
+    let conditions = status.value["conditions"].as_array().unwrap();
+    assert_eq!(conditions.len(), 1, "{conditions:?}");
+    assert_eq!(conditions[0]["name"], "host:lane-host:disk");
+    assert_eq!(conditions[0]["role"], "switchyard");
+    assert!(
+        status.text.contains("past its disk floor"),
+        "{}",
+        status.text
+    );
+
+    let posts = |world: &World, kind| {
+        world
+            .store
+            .read_posts(&PostFilter {
+                addressee: "switchyard",
+                after: 0,
+                kind: Some(kind),
+                open_questions: false,
+            })
+            .unwrap()
+            .into_iter()
+            .filter(|post| post.sender == "yardd")
+            .map(|post| post.body)
+            .collect::<Vec<_>>()
+    };
+    world.clock.advance(Duration::from_secs(31 * 60));
+    world.tick();
+    world.tick();
+    let alerts = posts(&world, PostKind::Alert);
+    assert_eq!(alerts.len(), 1, "{alerts:?}");
+    assert!(alerts[0].starts_with("Wait host:"), "{alerts:?}");
+    assert_eq!(placed_on(&world, a), None);
+
+    slots.set_gauges(Some(reading(40)));
+    assert_eq!(world.tick(), [a]);
+    assert_eq!(placed_on(&world, a).as_deref(), Some("lane-host"));
+    let notes = posts(&world, PostKind::Note);
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    assert_eq!(world.ask(&["status"]).value["conditions"], json!([]));
+}
+
+/// D-180-1: a host past a limit that nothing waits on opens no record.
+#[test]
+fn a_host_past_its_floor_with_no_work_waiting_opens_no_condition() {
+    use yard::gauges::{Gauges, Memory};
+
+    let mut world = World::new("memory-floor-idle");
+    world.shared.slots("lane-host").set_gauges(Some(Gauges {
+        disks: Vec::new(),
+        memory: Some(Memory {
+            total_mb: 30_000,
+            avail_mb: 1_000,
+        }),
+        mem_pressure: None,
+        min_avail_mem_pct: 10,
+        max_mem_pressure: None,
+    }));
+    world.tick();
+    let status = world.ask(&["status"]).value;
+    assert_eq!(status["conditions"], json!([]));
+    assert_eq!(status["hosts"][0]["guards"]["past"], json!(["memory"]));
+}

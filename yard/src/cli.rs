@@ -1698,6 +1698,10 @@ pub fn live_ports(
         only_label: None,
         team_logins: Vec::new(),
         import: crate::config::Import::default(),
+        lanes: None,
+        builds: None,
+        build_mem_gb: 0,
+        build_free_gb: 0,
     });
     let mut git = LiveGit::new(&config.clones, &config.worktrees);
     git.main = repo.base_branch.clone();
