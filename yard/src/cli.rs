@@ -33,8 +33,10 @@ use crate::types::{
     BadTicketId, FindingId, IssueNumber, JobId, Priority, TicketId, Tier, Timestamp,
 };
 
+mod archive;
 pub mod doctor;
 mod lessons;
+pub use archive::ArchiveCommand;
 pub use lessons::{LessonCommand, SessionCommand};
 
 /// Exit codes of `yard run`, one per outcome.
@@ -546,6 +548,12 @@ pub enum Command {
     Import {
         #[command(subcommand)]
         command: ImportCommand,
+    },
+    /// Search and read the closed issues and comments the import archived
+    /// (`docs/design/move.md`, section 3). Read-only; never a ticket.
+    Archive {
+        #[command(subcommand)]
+        command: ArchiveCommand,
     },
     /// A 1-hour token of the agents App for one repo, limited to what the
     /// caller may do. Prints the token; `--json` prints `{token,
@@ -1790,6 +1798,7 @@ pub fn execute_store_guarded(
         Command::Ticket { command } => ticket_command(command, store, stdin, guard),
         Command::Commitment { command } => commitment_command(command, store, config),
         Command::Lesson { command } => lessons::lesson_command(command, store, config),
+        Command::Archive { command } => archive::archive_command(command, store),
         Command::Miss {
             post,
             kind,

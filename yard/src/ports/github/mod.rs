@@ -221,7 +221,7 @@ pub enum IssueClose {
     NotPlanned,
 }
 
-/// An open issue as the import reads it.
+/// An issue as the import reads it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Issue {
     pub number: IssueNumber,
@@ -346,6 +346,12 @@ pub trait GitHub {
 
     /// The repo's open issues, pull requests left out, by number, every page.
     fn open_issues(&self, _repo: &str) -> Result<Vec<Issue>, PortError> {
+        Err(reads_no_issues())
+    }
+
+    /// The repo's closed issues, pull requests left out, by number, every
+    /// page: what the archive keeps.
+    fn closed_issues(&self, _repo: &str) -> Result<Vec<Issue>, PortError> {
         Err(reads_no_issues())
     }
 
@@ -502,6 +508,10 @@ impl GitHub for ForTicket<'_> {
 
     fn open_issues(&self, repo: &str) -> Result<Vec<Issue>, PortError> {
         self.scoped(|github| github.open_issues(repo))
+    }
+
+    fn closed_issues(&self, repo: &str) -> Result<Vec<Issue>, PortError> {
+        self.scoped(|github| github.closed_issues(repo))
     }
 
     fn issue_comments(

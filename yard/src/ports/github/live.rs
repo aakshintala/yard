@@ -458,6 +458,58 @@ impl LiveGitHub {
         ))
     }
 
+    /// Every page of the repo's issues in `state` (`open` or `closed`),
+    /// oldest first; GitHub lists pull requests as issues too, and those are
+    /// left out.
+    fn issues(&self, repo: &str, state: &str) -> Result<Vec<Issue>, PortError> {
+        #[derive(Deserialize)]
+        struct Login {
+            login: String,
+        }
+        #[derive(Deserialize)]
+        struct Name {
+            name: String,
+        }
+        #[derive(Deserialize)]
+        struct Milestone {
+            title: String,
+        }
+        #[derive(Deserialize)]
+        struct Listed {
+            number: i64,
+            title: String,
+            body: Option<String>,
+            labels: Vec<Name>,
+            milestone: Option<Milestone>,
+            user: Option<Login>,
+            pull_request: Option<Value>,
+        }
+        let listed: Vec<Listed> = self.every_page(
+            repo,
+            "/repos/{owner}/{repo}/issues",
+            &format!(
+                "/repos/{repo}/issues?{}",
+                query(&[("state", state), ("sort", "created"), ("direction", "asc")])
+            ),
+            &format!("list the {state} issues"),
+            |page: Vec<Listed>| page,
+        )?;
+        let mut issues: Vec<Issue> = listed
+            .into_iter()
+            .filter(|issue| issue.pull_request.is_none())
+            .map(|issue| Issue {
+                number: IssueNumber(issue.number),
+                title: issue.title,
+                body: issue.body.unwrap_or_default(),
+                labels: issue.labels.into_iter().map(|label| label.name).collect(),
+                milestone: issue.milestone.map(|milestone| milestone.title),
+                author: issue.user.map(|user| user.login).unwrap_or_default(),
+            })
+            .collect();
+        issues.sort_by_key(|issue| issue.number);
+        Ok(issues)
+    }
+
     /// The head of `branch` on the remote, read with the agents App's own
     /// token: `None` when the branch is not there.
     pub fn branch_head(&self, repo: &str, branch: &str) -> Result<Option<CommitSha>, PortError> {
@@ -1539,55 +1591,12 @@ impl GitHub for LiveGitHub {
         Ok(logs)
     }
 
-    /// Every page of the repo's open issues, oldest first; GitHub lists pull
-    /// requests as issues too, and those are left out.
     fn open_issues(&self, repo: &str) -> Result<Vec<Issue>, PortError> {
-        #[derive(Deserialize)]
-        struct Login {
-            login: String,
-        }
-        #[derive(Deserialize)]
-        struct Name {
-            name: String,
-        }
-        #[derive(Deserialize)]
-        struct Milestone {
-            title: String,
-        }
-        #[derive(Deserialize)]
-        struct Listed {
-            number: i64,
-            title: String,
-            body: Option<String>,
-            labels: Vec<Name>,
-            milestone: Option<Milestone>,
-            user: Option<Login>,
-            pull_request: Option<Value>,
-        }
-        let listed: Vec<Listed> = self.every_page(
-            repo,
-            "/repos/{owner}/{repo}/issues",
-            &format!(
-                "/repos/{repo}/issues?{}",
-                query(&[("state", "open"), ("sort", "created"), ("direction", "asc")])
-            ),
-            "list the open issues",
-            |page: Vec<Listed>| page,
-        )?;
-        let mut issues: Vec<Issue> = listed
-            .into_iter()
-            .filter(|issue| issue.pull_request.is_none())
-            .map(|issue| Issue {
-                number: IssueNumber(issue.number),
-                title: issue.title,
-                body: issue.body.unwrap_or_default(),
-                labels: issue.labels.into_iter().map(|label| label.name).collect(),
-                milestone: issue.milestone.map(|milestone| milestone.title),
-                author: issue.user.map(|user| user.login).unwrap_or_default(),
-            })
-            .collect();
-        issues.sort_by_key(|issue| issue.number);
-        Ok(issues)
+        self.issues(repo, "open")
+    }
+
+    fn closed_issues(&self, repo: &str) -> Result<Vec<Issue>, PortError> {
+        self.issues(repo, "closed")
     }
 
     fn issue_comments(
