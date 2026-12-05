@@ -143,6 +143,8 @@ impl Setup {
             worktrees: self.root.join("worktrees"),
             check_tmp: self.root.join("tmp"),
             check_timeout: Duration::from_secs(30),
+            base_timeout: Duration::from_secs(30),
+            failed_test_pattern: None,
             job_timeout: None,
             lease: None,
         }
@@ -1193,6 +1195,47 @@ fn every_brief_with_the_ticket_fills_the_docs_section() {
         !prompt.contains("{{") && !prompt.contains("Repo docs"),
         "{prompt}"
     );
+}
+
+/// Both review briefs compare against the repo's own base branch.
+#[test]
+fn a_review_for_a_repo_on_develop_names_origin_develop() {
+    let setup = Setup::new("base-branch");
+    let mut config = LiveConfig {
+        base_branch: "develop".to_string(),
+        ..setup.config()
+    };
+    let reviewer = config.models[&(JobKind::Review, Tier::Normal)].clone();
+    config
+        .models
+        .insert((JobKind::Behaviour, Tier::Normal), reviewer);
+    let runner = LiveJobRunner::new(config);
+    for kind in [JobKind::Review, JobKind::Behaviour] {
+        let prompt = runner.prepare(&setup.spec(kind)).unwrap().prompt.unwrap();
+        assert!(
+            prompt.contains("against `origin/develop`"),
+            "{kind}: {prompt}"
+        );
+        assert!(!prompt.contains("{{"), "{kind}: {prompt}");
+    }
+}
+
+/// A check's failed tests are read with the repo's `failed_test_pattern`.
+#[test]
+fn a_check_reads_its_failed_tests_with_the_repos_pattern() {
+    let setup = Setup::new("failed-pattern");
+    let runner = LiveJobRunner::new(LiveConfig {
+        failed_test_pattern: Some(r"^\s*FAIL \[[^\]]*\] (?:\S+ )?(\S+)$".to_string()),
+        ..setup.config()
+    });
+    let dir = setup.root.join("state").join("t-3-check-1-1");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(
+        dir.join("stdout"),
+        "        PASS [   0.003s] widgets store::a\n        FAIL [   0.004s] widgets store::b\n",
+    )
+    .unwrap();
+    assert_eq!(runner.check_failed("t-3-check-1-1").unwrap(), ["store::b"]);
 }
 
 /// The question pass runs after every claim and usually finds nothing, so its
@@ -3050,7 +3093,7 @@ fn a_late_supervisor_for_a_base_run_stopped_after_its_checkout_is_made_runs_noth
 
     runner.stop(key).unwrap();
     let shell = ["-c".to_string(), "true".to_string()];
-    let late = runner.check_command(&base, &dir, &checkout, &shell);
+    let late = runner.base_command(&base, &dir, &checkout, &shell);
     runner.spawn_supervisor(&dir, late).unwrap();
 
     assert_eq!(fs::read_to_string(dir.join("lock")).unwrap(), STOPPED);

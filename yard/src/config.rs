@@ -714,6 +714,21 @@ pub struct Repo {
     /// a failed check gets no base run and names no test failing there.
     #[serde(default)]
     pub check_tests: Option<String>,
+    /// This repo's check timeout. Unset: `[jobs] check_timeout_secs`.
+    #[serde(default)]
+    pub check_timeout_secs: Option<u64>,
+    /// The base run's own timeout. Unset: this repo's check timeout.
+    #[serde(default)]
+    pub base_timeout_secs: Option<u64>,
+    /// Environment names this repo's check inherits besides the built-in
+    /// list. Unset: `[jobs] check_env`.
+    #[serde(default)]
+    pub check_env: Option<Vec<String>>,
+    /// A regex with one group, the test's name, matched against each line
+    /// of a failed check's log. Unset: the libtest line
+    /// `test <name> ... FAILED`. Checked to compile, with a group, at load.
+    #[serde(default)]
+    pub failed_test_pattern: Option<String>,
     /// Path prefixes, relative to the repo root. A change to any file under
     /// one raises the ticket's review tier to deep.
     #[serde(default)]
@@ -1704,6 +1719,11 @@ impl Config {
             repo.import.check().map_err(|error| {
                 serde::de::Error::custom(format!("[repos.{name:?}.import] {error}"))
             })?;
+            if let Some(pattern) = &repo.failed_test_pattern {
+                crate::ports::github::FailedTestPattern::new(pattern).map_err(|error| {
+                    serde::de::Error::custom(format!("[repos.{name:?}] {error}"))
+                })?;
+            }
         }
         config.role_order = table_order(text, "roles")?;
         let resolve = |path: &mut PathBuf| *path = base.join(&*path);
@@ -1860,6 +1880,25 @@ impl Config {
 
     pub fn check_timeout(&self) -> Duration {
         Duration::from_secs(self.jobs.check_timeout_secs)
+    }
+
+    /// `repo`'s check timeout, or the global one.
+    pub fn repo_check_timeout(&self, repo: &Repo) -> Duration {
+        repo.check_timeout_secs
+            .map_or_else(|| self.check_timeout(), Duration::from_secs)
+    }
+
+    /// `repo`'s base-run timeout, or its check timeout.
+    pub fn repo_base_timeout(&self, repo: &Repo) -> Duration {
+        repo.base_timeout_secs
+            .map_or_else(|| self.repo_check_timeout(repo), Duration::from_secs)
+    }
+
+    /// `repo`'s check environment names, or the global ones.
+    pub fn repo_check_env(&self, repo: &Repo) -> Vec<String> {
+        repo.check_env
+            .clone()
+            .unwrap_or_else(|| self.jobs.check_env.clone())
     }
 
     pub fn job_timeout(&self) -> Duration {
@@ -2247,11 +2286,50 @@ mod tests {
     }
 
     #[test]
+    fn a_repos_check_settings_fall_back_to_the_global_ones() {
+        let text = testing::text("yard.db");
+        let with = |keys: &str| {
+            text.replacen(
+                "check = \"cargo test\"\n",
+                &format!("check = \"cargo test\"\n{keys}\n"),
+                1,
+            )
+        };
+        let config = Config::parse(&text, Path::new("")).unwrap();
+        let repo = &config.repos["example/widgets"];
+        assert_eq!(config.repo_check_timeout(repo), config.check_timeout());
+        assert_eq!(config.repo_base_timeout(repo), config.check_timeout());
+        assert_eq!(config.repo_check_env(repo), config.jobs.check_env);
+
+        let config = Config::parse(&with("check_timeout_secs = 5400"), Path::new("")).unwrap();
+        let repo = &config.repos["example/widgets"];
+        assert_eq!(config.repo_check_timeout(repo), Duration::from_secs(5400));
+        assert_eq!(config.repo_base_timeout(repo), Duration::from_secs(5400));
+
+        let both = with("check_timeout_secs = 5400\nbase_timeout_secs = 600");
+        let config = Config::parse(&both, Path::new("")).unwrap();
+        let repo = &config.repos["example/widgets"];
+        assert_eq!(config.repo_base_timeout(repo), Duration::from_secs(600));
+
+        for bad in [
+            "failed_test_pattern = '('",
+            "failed_test_pattern = 'FAIL .*'",
+        ] {
+            let error = Config::parse(&with(bad), Path::new("")).unwrap_err();
+            assert!(error.to_string().contains("failed_test_pattern"), "{error}");
+        }
+    }
+
+    #[test]
     fn a_deep_path_prefix_matches_whole_components_only() {
         let repo = Repo {
             base_branch: "main".to_string(),
             check: "true".to_string(),
             check_tests: None,
+            check_timeout_secs: None,
+            base_timeout_secs: None,
+            check_env: None,
+            failed_test_pattern: None,
             deep_paths: vec!["yard/src/store/".to_string(), "yard/src/ports".to_string()],
             ci_start_minutes: 15,
             required_checks: Vec::new(),
