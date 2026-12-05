@@ -179,9 +179,9 @@ impl Store {
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7)",
             params![
                 new.slug,
-                new.name,
+                new.name.trim(),
                 kind.word(),
-                new.scope,
+                new.scope.trim(),
                 by,
                 new.keeper,
                 at

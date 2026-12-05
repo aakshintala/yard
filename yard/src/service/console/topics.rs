@@ -126,7 +126,7 @@ pub fn needs_you(store: &Store) -> Result<Value, StoreError> {
         .collect::<Result<Vec<_>, _>>()?;
     let mut alerts = alert_posts(store)?;
     alerts.extend(round_alerts(store)?);
-    alerts.extend(note_alerts(store, &open));
+    alerts.extend(note_alerts(store, &open)?);
     alerts.sort_by_key(|alert| Reverse(alert["at"].as_i64()));
     Ok(json!({ "topics": topics, "alerts": alerts }))
 }
@@ -212,29 +212,38 @@ fn round_alerts(store: &Store) -> Result<Vec<Value>, StoreError> {
     Ok(alerts)
 }
 
-/// Note topics in which a role has owed the owner a reply for over an hour.
-fn note_alerts(store: &Store, open: &[Topic]) -> Vec<Value> {
+/// Note topics in which a role has owed the owner a reply for over an hour,
+/// but those the owner muted: the owner owes in none of them.
+fn note_alerts(store: &Store, open: &[Topic]) -> Result<Vec<Value>, StoreError> {
     let now = store.now();
-    open.iter()
+    let mut alerts = Vec::new();
+    for topic in open
+        .iter()
         .filter(|topic| topic.root.kind == PostKind::Note)
-        .filter_map(|topic| {
-            let owes = topic.owes.as_deref()?;
-            let since = last_at(topic);
-            let waited = now.0 - since.0;
-            // A topic for `all` owes no one a reply.
-            if topic.owed_by(OWNER) || owes == "all" || waited <= NOTE_WAIT_MS {
-                return None;
-            }
-            Some(json!({
-                "at": since.0,
-                "kind": "note",
-                "state": "open",
-                "text": format!("{owes} has not replied to your note for {} min.", waited / 60_000),
-                "ticket": topic.root.ticket.map(|ticket| ticket.to_string()),
-                "topic": topic.root.id,
-            }))
-        })
-        .collect()
+    {
+        let Some(owes) = topic.owes.as_deref() else {
+            continue;
+        };
+        let since = last_at(topic);
+        let waited = now.0 - since.0;
+        // A topic for `all` owes no one a reply.
+        if topic.owed_by(OWNER)
+            || owes == "all"
+            || waited <= NOTE_WAIT_MS
+            || store.muted(topic.root.id, OWNER)?
+        {
+            continue;
+        }
+        alerts.push(json!({
+            "at": since.0,
+            "kind": "note",
+            "state": "open",
+            "text": format!("{owes} has not replied to your note for {} min.", waited / 60_000),
+            "ticket": topic.root.ticket.map(|ticket| ticket.to_string()),
+            "topic": topic.root.id,
+        }));
+    }
+    Ok(alerts)
 }
 
 /// Posts to a page of `GET /api/direct/{role}`.
@@ -309,7 +318,9 @@ impl Query {
 }
 
 /// A topic as the thread reads see it: where it is placed, its key in a
-/// stream, and whether the owner muted it.
+/// stream, and whether the owner muted it. Its `topic` leaves out the
+/// `event` posts, so no summary counts one; `one` and `direct` read the
+/// whole topic for the posts they show.
 struct Thread {
     topic: Topic,
     work: Option<Work>,
@@ -324,7 +335,7 @@ impl Thread {
             work: store.work_of(root)?,
             key: store.key_of(root)?,
             muted: store.muted(root, OWNER)?,
-            topic,
+            topic: without_events(topic),
         })
     }
 
@@ -437,9 +448,16 @@ fn thread_summary(store: &Store, thread: &Thread) -> Result<Value, StoreError> {
     let since = store.now().0 - SIGHTINGS_MS;
     let sightings = match (thread.in_stream(), &thread.key) {
         (true, Some(_)) => {
+            // Only a post written with the key is a sighting: a reply in the
+            // thread is not.
             let posts = std::iter::once(&topic.root).chain(&topic.replies);
-            let seen = posts.filter(|post| post.kind != PostKind::Event && post.at.0 >= since);
-            Some(seen.count())
+            let mut seen = 0;
+            for post in posts.filter(|post| post.at.0 >= since) {
+                if store.key_of(post.id)? == thread.key {
+                    seen += 1;
+                }
+            }
+            Some(seen)
         }
         _ => None,
     };
@@ -468,10 +486,14 @@ fn thread_summary(store: &Store, thread: &Thread) -> Result<Value, StoreError> {
 pub fn list(store: &Store, roles: &[&str], query: &Query) -> Result<Value, StoreError> {
     let keep = |thread: &Thread| {
         let topic = &thread.topic;
-        let listed = match (&query.work, query.all) {
-            (_, true) => true,
-            (Some(slug), false) => thread.work.as_ref().is_some_and(|work| work.slug == *slug),
-            (None, false) => thread.mine(),
+        // `work` and `all` combine: `all` widens which topics of the owner's
+        // may show, and a stream's threads show in full under its own slug.
+        let listed = match &query.work {
+            Some(slug) => thread.work.as_ref().is_some_and(|work| {
+                work.slug == *slug
+                    && (query.all || work.kind == WorkKind::Stream || thread.member(OWNER))
+            }),
+            None => query.all || thread.mine(),
         };
         let state = match query.state {
             State::Open => topic.open,
@@ -579,10 +601,9 @@ pub fn one(store: &Store, id: i64) -> Result<Option<Value>, StoreError> {
         Err(StoreError::NoPost(_) | StoreError::NotInTopic(_)) => return Ok(None),
         Err(error) => return Err(error),
     };
-    let thread = Thread::read(store, topic)?;
-    let topic = &thread.topic;
+    let thread = Thread::read(store, topic.clone())?;
     let mut value = thread_summary(store, &thread)?;
-    let answers = answers(topic);
+    let answers = answers(&topic);
     let posts: Vec<Value> = std::iter::once(&topic.root)
         .chain(&topic.replies)
         .map(|post| post_json(post, &answers))
@@ -631,7 +652,7 @@ pub fn direct(
         if !thread.direct_with(role) {
             continue;
         }
-        let topic = &thread.topic;
+        let topic = &store.topic(thread.topic.root.id)?;
         let answers = answers(topic);
         let state = if topic.open { "open" } else { "closed" };
         for post in std::iter::once(&topic.root).chain(&topic.replies) {

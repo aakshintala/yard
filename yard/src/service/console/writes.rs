@@ -429,8 +429,8 @@ pub fn run(
             }
             let work = store.open_work(&NewWork {
                 slug,
-                name: name.trim().to_string(),
-                scope: scope.trim().to_string(),
+                name,
+                scope,
                 keeper,
                 by: OWNER.to_string(),
             })?;

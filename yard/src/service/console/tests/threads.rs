@@ -1093,3 +1093,160 @@ fn an_answer_stores_the_owners_words_after_the_option() {
     assert_eq!(read["posts"][0]["answered"], answer["id"]);
     assert_eq!(read["state"], "closed");
 }
+
+#[test]
+fn work_and_all_combine_and_a_non_stream_work_lists_only_the_owners_threads_without_all() {
+    let (world, phone) = enrolled_with("threads-work-all", false);
+    open_work(&world, "eval", None);
+    open_work(&world, "flaky-tests", Some("switchyard"));
+    let mine = ok(
+        &world,
+        &phone,
+        "/api/topics",
+        json!({"text": "Eval?", "work": "eval"}),
+    )["topic"]
+        .as_i64()
+        .unwrap();
+    let elsewhere = ok(&world, &phone, "/api/topics", json!({"text": "Docs?"}))["topic"]
+        .as_i64()
+        .unwrap();
+    let between = world
+        .store
+        .new_post(&post(
+            "surveyor",
+            "flywheel",
+            PostKind::Note,
+            None,
+            "Between us.",
+        ))
+        .unwrap()
+        .id;
+    world
+        .store
+        .place_topic(between, Some("eval"), "surveyor")
+        .unwrap();
+    let in_stream = placed(
+        &world,
+        "switchyard",
+        "flywheel",
+        "flaky-tests",
+        None,
+        "Flaky.",
+    );
+
+    let list = |query: &str| ids(&json_of(&world, &format!("/api/topics?{query}")));
+    // An ordinary piece of work lists what the owner takes part in.
+    assert_eq!(list("work=eval"), [mine]);
+    // `all` widens the membership and keeps the work.
+    assert_eq!(list("work=eval&all=1"), [mine, between]);
+    assert!(!list("work=eval&all=1").contains(&elsewhere));
+    // A stream lists its threads in full without it.
+    assert_eq!(list("work=flaky-tests"), [in_stream]);
+}
+
+#[test]
+fn a_summary_counts_no_event_and_sightings_count_the_posts_written_with_the_key() {
+    let (world, phone) = enrolled_with("threads-events", false);
+    open_work(&world, "flaky-tests", Some("switchyard"));
+    let keyed = placed(
+        &world,
+        "owner",
+        "switchyard",
+        "flaky-tests",
+        Some("t1"),
+        "t1 failed.",
+    );
+    reply(&world, "switchyard", keyed, "Seen it.");
+    reply(&world, "owner", keyed, "Look again.");
+    let seen = |id: i64| json_of(&world, &format!("/api/topics/{id}"))["sightings_7d"].clone();
+    assert_eq!(seen(keyed), 1);
+
+    let note = ok(
+        &world,
+        &phone,
+        "/api/topics",
+        json!({"text": "Docs?", "to": "flywheel"}),
+    )["topic"]
+        .as_i64()
+        .unwrap();
+    let answer = reply(&world, "flywheel", note, "Which?");
+    world
+        .store
+        .new_post_tagged(
+            &NewPost {
+                addressee: None,
+                ..post("flywheel", "all", PostKind::Reply, Some(note), "Ask them.")
+            },
+            &["surveyor".to_string()],
+            &[],
+        )
+        .unwrap();
+    let read = json_of(&world, &format!("/api/topics/{note}"));
+    assert_eq!(
+        read["posts"].as_array().unwrap().last().unwrap()["kind"],
+        "event"
+    );
+    assert_eq!(
+        (&read["replies"], &read["last_from"]),
+        (&json!(2), &json!("flywheel"))
+    );
+    assert_ne!(read["last_id"], json!(answer));
+    let listed = &json_of(&world, "/api/topics?state=any")["topics"];
+    let row = listed
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["id"] == json!(note))
+        .unwrap();
+    assert_eq!(
+        (&row["replies"], &row["last_from"]),
+        (&json!(2), &json!("flywheel"))
+    );
+}
+
+#[test]
+fn a_muted_note_sends_no_alert_though_a_role_has_owed_a_reply_for_an_hour() {
+    let (world, phone) = enrolled_with("threads-mute-alert", false);
+    let note = ok(
+        &world,
+        &phone,
+        "/api/topics",
+        json!({"text": "Status?", "to": "switchyard"}),
+    )["topic"]
+        .as_i64()
+        .unwrap();
+    world
+        .clock
+        .advance(std::time::Duration::from_secs(2 * 3600));
+    let notes = || {
+        json_of(&world, "/api/needs-you")["alerts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|alert| alert["topic"] == json!(note))
+            .count()
+    };
+    assert_eq!(notes(), 1);
+    ok(
+        &world,
+        &phone,
+        &format!("/api/topics/{note}/mute"),
+        json!({"muted": true}),
+    );
+    assert_eq!(notes(), 0);
+}
+
+#[test]
+fn works_refuses_a_field_the_trim_would_have_let_through() {
+    let (world, phone) = enrolled_with("threads-works-trim", false);
+    let long = format!(" {} ", "x".repeat(140));
+    for bad in [
+        json!({"name": "Docs", "scope": "\nOne line"}),
+        json!({"name": "Docs", "scope": "One line\n"}),
+        json!({"name": "\nDocs", "scope": "A scope."}),
+        json!({"name": "Docs", "scope": long}),
+        json!({"name": long, "scope": "A scope."}),
+    ] {
+        refused(&world, &phone, "/api/works", bad, "400");
+    }
+}
