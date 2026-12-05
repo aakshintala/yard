@@ -6,6 +6,8 @@
 //! (D-166-1).
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Range;
+use std::time::Duration;
 
 use regex::Regex;
 use serde::Serialize;
@@ -14,7 +16,9 @@ use crate::config::{Config, ExportState, Repo};
 use crate::ports::PortError;
 use crate::ports::git::Git;
 use crate::ports::github::{CommentWrite, GitHub};
-use crate::store::{Hold, Store, StoreError, Ticket, TicketState, WIP_SAVED, is_stop_event};
+use crate::store::{
+    Hold, Store, StoreError, Ticket, TicketState, WIP_FAILED, WIP_SAVED, is_stop_event,
+};
 use crate::types::{CommitSha, IssueNumber, TicketId};
 
 #[derive(Debug, thiserror::Error)]
@@ -34,7 +38,69 @@ fn refused(text: impl Into<String>) -> ExportError {
 /// The first line of a ticket's export comment: a later run finds the
 /// comment by it and edits it in place (D-166-1, item 4).
 pub fn marker(ticket: TicketId) -> String {
-    format!("<!-- yard:export {ticket} -->")
+    format!("{MARKER_PREFIX}{ticket} -->")
+}
+
+const MARKER_PREFIX: &str = "<!-- yard:export ";
+
+/// Where the decisions start in `body`, when it is a comment an export wrote
+/// (the end of it when it holds none). Such a comment holds every decision of its ticket, so an
+/// import reads each one from there; it reads one ruling from any other.
+pub fn decisions_from(body: &str) -> Option<usize> {
+    if !body.starts_with(MARKER_PREFIX) {
+        return None;
+    }
+    Some(
+        body.find(DECISIONS)
+            .map_or(body.len(), |at| at + DECISIONS.len()),
+    )
+}
+
+const DECISIONS: &str = "\n\nDecisions:\n\n";
+
+/// Who holds a ticket's claim while its record goes back: no job can start
+/// on it, and yard cannot work it, until the handoff ends (D-166-1, item 5).
+const FENCE_HOLDER: &str = "export";
+const FENCE_LEASE: Duration = Duration::from_secs(600);
+
+/// Claims on the tickets being sent back, released when it drops.
+struct Fence<'a> {
+    store: &'a Store,
+    held: Vec<TicketId>,
+}
+
+impl<'a> Fence<'a> {
+    fn new(store: &'a Store) -> Fence<'a> {
+        Fence {
+            store,
+            held: Vec::new(),
+        }
+    }
+
+    /// Claim `ticket`. False when it runs: another holder has its claim, or a
+    /// job of it has not ended. A claim of the dispatcher's or a job's that
+    /// lands first is seen here, and one that comes later finds this claim.
+    fn take(&mut self, ticket: TicketId) -> Result<bool, StoreError> {
+        match self
+            .store
+            .claim_for_close(ticket, FENCE_HOLDER, FENCE_LEASE)
+        {
+            Ok(_) => {}
+            Err(StoreError::AlreadyClaimed { .. }) => return Ok(false),
+            Err(error) => return Err(error),
+        }
+        self.held.push(ticket);
+        Ok(self.store.unfinished_jobs(ticket)?.is_empty())
+    }
+}
+
+impl Drop for Fence<'_> {
+    fn drop(&mut self) {
+        for ticket in &self.held {
+            // A claim that cannot be dropped lapses with its lease.
+            let _ = self.store.release_claim(*ticket, FENCE_HOLDER);
+        }
+    }
 }
 
 /// What goes back for one ticket, decided before anything is written.
@@ -102,24 +168,31 @@ fn patterns(repo: &Repo) -> Result<Patterns, ExportError> {
 }
 
 /// The ticket's coarse state, never its taker (D-166-1, item 2): parked,
-/// else blocked by an open edge or a hold, else ready. `None` while it runs:
-/// a live claim or a job not ended.
-pub fn state_of(store: &Store, ticket: TicketId) -> Result<Option<ExportState>, StoreError> {
-    if store.is_claimed(ticket)? || !store.unfinished_jobs(ticket)?.is_empty() {
-        return Ok(None);
-    }
-    Ok(Some(if store.parked(ticket)? {
+/// else blocked by an open edge or a hold, else ready. The caller holds the
+/// ticket's [`Fence`], so it does not run.
+pub fn state_of(store: &Store, ticket: TicketId) -> Result<ExportState, StoreError> {
+    Ok(if store.parked(ticket)? {
         ExportState::Parked
     } else if !store.open_blockers(ticket)?.is_empty() || store.is_held(ticket)? {
         ExportState::Blocked
     } else {
         ExportState::Ready
-    }))
+    })
 }
 
 /// The process label for `state`: the one the issue carried at import while
 /// the state is still what that label mapped to, else the `export` table's.
+/// A state with no `export` entry is refused whatever the imported label.
 fn label_for(repo: &Repo, ticket: &Ticket, state: ExportState) -> Result<String, String> {
+    let Some(table) = repo.export.state.get(&state) else {
+        return Err(format!(
+            "{} is {}, and [repos.{:?}.export] state has no {} entry",
+            ticket.id,
+            state.word(),
+            ticket.repo,
+            state.word()
+        ));
+    };
     if let Some(label) = &ticket.imported_label
         && repo
             .import
@@ -129,31 +202,39 @@ fn label_for(repo: &Repo, ticket: &Ticket, state: ExportState) -> Result<String,
     {
         return Ok(label.clone());
     }
-    repo.export.state.get(&state).cloned().ok_or_else(|| {
-        format!(
-            "{} is {}, and [repos.{:?}.export] state has no {} entry",
-            ticket.id,
-            state.word(),
-            ticket.repo,
-            state.word()
-        )
-    })
+    Ok(table.clone())
 }
 
-/// The commit of the ticket's last `wip.saved`.
-fn saved_head(store: &Store, ticket: TicketId) -> Result<Option<CommitSha>, StoreError> {
-    Ok(store
-        .events(ticket)?
+/// The commit of the ticket's last `wip.saved`, or why it is not the head:
+/// the ticket's latest save failed, so its newest work is saved nowhere.
+fn saved_head(
+    store: &Store,
+    ticket: TicketId,
+) -> Result<Result<Option<CommitSha>, String>, StoreError> {
+    let events = store.events(ticket)?;
+    let Some(last) = events
         .iter()
         .rev()
-        .find(|event| event.name == WIP_SAVED)
-        .and_then(|event| event.payload["commit"].as_str())
-        .map(|commit| CommitSha(commit.to_string())))
+        .find(|event| event.name == WIP_SAVED || event.name == WIP_FAILED)
+    else {
+        return Ok(Ok(None));
+    };
+    if last.name == WIP_FAILED {
+        let error = last.payload["error"].as_str().unwrap_or("no reason given");
+        return Ok(Err(format!(
+            "{ticket}: its latest wip save failed ({error}), so its newest work is saved nowhere"
+        )));
+    }
+    Ok(Ok(last.payload["commit"]
+        .as_str()
+        .map(|commit| CommitSha(commit.to_string()))))
 }
 
 /// The comment's text, or why it cannot be written so the old tools read
-/// it: a decision `ruling_pattern` does not find under its own id, or a
-/// note `plan_pattern` does not find (D-166-1, item 3).
+/// it. The comment as posted (its marker line first) is matched against
+/// `ruling_pattern`, which must find each decision under its own id inside
+/// that decision's text, and against `plan_pattern`, which must find the
+/// plan inside the note's text (D-166-1, item 3).
 fn comment(
     store: &Store,
     patterns: &Patterns,
@@ -161,7 +242,6 @@ fn comment(
     why: Option<&str>,
 ) -> Result<Result<String, Vec<String>>, StoreError> {
     let id = ticket.id;
-    let mut problems = Vec::new();
     let mut text = format!(
         "Yard's record of {id}, for the old tools: its blockers, park, decisions and notes."
     );
@@ -199,12 +279,39 @@ fn comment(
         let events = store.events(id)?;
         if let Some(park) = events.iter().rev().find(|e| is_stop_event(&e.name)) {
             let reason = park.payload["reason"].as_str().unwrap_or(&park.name);
-            let taker = park.payload["for"].as_str().unwrap_or("nobody named");
+            // Whoever the park's open topic is addressed to now: a move
+            // changes it and leaves the stop event as it was.
+            let taker = store
+                .parks()?
+                .into_iter()
+                .find(|park| park.ticket == id)
+                .map_or_else(|| "nobody named".to_string(), |park| park.taker);
             let seen = park.payload["seen"].as_str().unwrap_or_default();
             text += &format!("\n\nParked ({reason}) for {taker}:\n{}", seen.trim());
         }
     }
-    let mut decisions = Vec::new();
+    let mut notes: Vec<String> = store
+        .ticket_decision_posts(id)?
+        .into_iter()
+        .map(|post| format!("By {}:\n{}", post.sender, post.body.trim()))
+        .collect();
+    notes.reverse();
+    if !notes.is_empty() {
+        text += &format!("\n\nNotes for the next job:\n\n{}", notes.join("\n\n"));
+    }
+    let mut plan: Option<Range<usize>> = None;
+    if let Some(note) = store.ticket_note(id)? {
+        text += &format!(
+            "\n\nThe plan, a note and not a decision ({}):\n\n",
+            note.url
+        );
+        let start = text.len();
+        text += &note.text;
+        plan = Some(start..text.len());
+    }
+    // Decisions go last: an import reads each from the id to the next one.
+    let mut decisions: Vec<(String, Range<usize>)> = Vec::new();
+    let mut shown = Vec::new();
     for decision in store.decisions(id)? {
         if decision.retracted_at.is_some() {
             continue;
@@ -219,24 +326,6 @@ fn comment(
             true => decision.text.clone(),
             false => format!("{name} {}", decision.text),
         };
-        match &patterns.ruling {
-            None => problems.push(format!(
-                "{id}: {name} cannot be found by the old tools: the repo has no ruling_pattern"
-            )),
-            Some(pattern) => {
-                let found = pattern
-                    .captures(&block)
-                    .and_then(|found| found.get(1))
-                    .map(|found| found.as_str());
-                if found != Some(name.as_str()) {
-                    problems.push(format!(
-                        "{id}: {name}, written as {:?}, does not match ruling_pattern {:?}",
-                        block.lines().next().unwrap_or_default(),
-                        pattern.as_str()
-                    ));
-                }
-            }
-        }
         let kind = serde_json::to_value(decision.kind)
             .ok()
             .and_then(|kind| kind.as_str().map(str::to_string))
@@ -251,35 +340,65 @@ fn comment(
         if let Some(url) = &decision.url {
             about.push(format!("from {url}"));
         }
-        decisions.push(format!("{block}\n({})", about.join("; ")));
+        shown.push((name, block, format!("({})", about.join("; "))));
     }
-    if !decisions.is_empty() {
-        text += &format!("\n\nDecisions:\n\n{}", decisions.join("\n\n"));
+    if !shown.is_empty() {
+        text += DECISIONS;
     }
-    let mut notes: Vec<String> = store
-        .ticket_decision_posts(id)?
-        .into_iter()
-        .map(|post| format!("By {}:\n{}", post.sender, post.body.trim()))
-        .collect();
-    notes.reverse();
-    if !notes.is_empty() {
-        text += &format!("\n\nNotes for the next job:\n\n{}", notes.join("\n\n"));
+    for (index, (name, block, about)) in shown.iter().enumerate() {
+        if index > 0 {
+            text += "\n\n";
+        }
+        let start = text.len();
+        text += block;
+        decisions.push((name.clone(), start..text.len()));
+        text += &format!("\n{about}");
     }
-    if let Some(note) = store.ticket_note(id)? {
+    // What GitHub holds, and the old tools read: the marker, a blank line,
+    // then `text`.
+    let offset = marker(id).len() + 2;
+    let posted = format!("{}\n\n{text}", marker(id));
+    let mut problems = Vec::new();
+    for (name, range) in &decisions {
+        match &patterns.ruling {
+            None => problems.push(format!(
+                "{id}: {name} cannot be found by the old tools: the repo has no ruling_pattern"
+            )),
+            Some(pattern) => {
+                let found = pattern
+                    .captures_iter(&posted)
+                    .filter_map(|found| found.get(1))
+                    .any(|found| {
+                        found.as_str() == name
+                            && found.start() >= range.start + offset
+                            && found.start() < range.end + offset
+                    });
+                if !found {
+                    problems.push(format!(
+                        "{id}: {name} is not found in the comment as posted by ruling_pattern {:?}",
+                        pattern.as_str()
+                    ));
+                }
+            }
+        }
+    }
+    if let Some(range) = &plan {
         match &patterns.plan {
             None => problems.push(format!(
                 "{id}: its plan cannot be found by the old tools: the repo has no plan_pattern"
             )),
-            Some(pattern) if !pattern.is_match(&note.text) => problems.push(format!(
-                "{id}: its plan does not match plan_pattern {:?}",
-                pattern.as_str()
-            )),
-            Some(_) => {}
+            Some(pattern) => {
+                let found = pattern.find_iter(&posted).any(|found| {
+                    found.start() >= range.start + offset && found.start() < range.end + offset
+                });
+                if !found {
+                    problems.push(format!(
+                        "{id}: its plan is not found in the comment as posted by plan_pattern {:?}",
+                        pattern.as_str()
+                    ));
+                }
+            }
         }
-        text += &format!(
-            "\n\nThe plan, a note and not a decision ({}):\n\n{}",
-            note.url, note.text
-        );
     }
     Ok(match problems.is_empty() {
         true => Ok(text),
@@ -301,8 +420,9 @@ fn outgoing(
     };
     let label = label_for(repo, ticket, state);
     let comment = comment(store, patterns, ticket, why)?;
-    Ok(match (label, comment) {
-        (Ok(label), Ok(comment)) => Ok(Outgoing {
+    let saved = saved_head(store, ticket.id)?;
+    Ok(match (label, comment, saved) {
+        (Ok(label), Ok(comment), Ok(saved)) => Ok(Outgoing {
             ticket: ticket.id,
             issue,
             state,
@@ -311,13 +431,14 @@ fn outgoing(
                 .branch
                 .clone()
                 .unwrap_or_else(|| format!("yard/{}", ticket.id)),
-            saved: saved_head(store, ticket.id)?,
+            saved,
             comment,
         }),
-        (label, comment) => Err(label
+        (label, comment, saved) => Err(label
             .err()
             .into_iter()
             .chain(comment.err().into_iter().flatten())
+            .chain(saved.err())
             .collect()),
     })
 }
@@ -420,11 +541,15 @@ pub fn github(
     let mut problems = Vec::new();
     let mut todo = Vec::new();
     let mut no_issue = Vec::new();
+    // Every ticket is fenced from here to the last write: nothing starts on
+    // one while the export checks and writes.
+    let mut fence = Fence::new(store);
     for ticket in &tickets {
-        let Some(state) = state_of(store, ticket.id)? else {
+        if !fence.take(ticket.id)? {
             problems.push(format!("{} is running: let it end or cancel it", ticket.id));
             continue;
-        };
+        }
+        let state = state_of(store, ticket.id)?;
         if ticket.github_issue.is_none() {
             no_issue.push(ticket.id);
             continue;
@@ -482,11 +607,13 @@ pub fn return_ticket(
     }
     let repo = settings(config, &ticket.repo)?;
     let patterns = patterns(repo)?;
-    let Some(state) = state_of(store, id)? else {
+    let mut fence = Fence::new(store);
+    if !fence.take(id)? {
         return Err(refused(format!(
             "{id} is running: let it end or cancel it first"
         )));
-    };
+    }
+    let state = state_of(store, id)?;
     let out = match outgoing(store, repo, &patterns, &ticket, state, Some(why))? {
         Ok(out) => out,
         Err(problems) => {
@@ -500,13 +627,19 @@ pub fn return_ticket(
     let labels = open_labels(github, &ticket.repo)?;
     let carried = labels.get(&issue).map(Vec::as_slice);
     let written = write(git, github, &ticket.repo, repo, out, carried)?;
+    // Closed in yard before the trial label comes off: a stop between the
+    // two leaves the issue held back from both, never open to both.
+    store.close_returned(id, by, why, &written.outgoing.label)?;
     // Unset, there is no trial label to take off (D-166-1, item 5).
     if let Some(label) = &repo.only_label
         && carried.is_none_or(|labels| labels.contains(label))
+        && let Err(error) = github.remove_label(&ticket.repo, issue, label)
     {
-        github.remove_label(&ticket.repo, issue, label)?;
+        return Err(refused(format!(
+            "{id} is closed and returned, but label {label} is still on #{issue}: \
+             take it off by hand ({error})"
+        )));
     }
-    store.close_returned(id, by, why, &written.outgoing.label)?;
     let text = format!("{}\n{id} closed, returned\n", line(&written));
     Ok(Report {
         written: vec![written],

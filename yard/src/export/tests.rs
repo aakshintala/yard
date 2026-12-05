@@ -414,3 +414,225 @@ fn a_return_with_no_only_label_takes_no_label_but_the_process_ones() {
     .unwrap();
     assert_eq!(w.github.labels(IssueNumber(1)), ["ready-for-agent", "yard"]);
 }
+
+/// A decision found only in the fragment, not in the comment as posted (its
+/// marker line first), refuses the export: `^` with no `(?m)` anchors at
+/// the marker, and so does a plan pattern anchored the same way.
+#[test]
+fn a_pattern_is_checked_against_the_comment_as_posted() {
+    let w = world();
+    let anchored = World {
+        config: config_with(&SETTINGS.replace("(?m)^(D-", "^(D-")),
+        ..world()
+    };
+    let error = anchored.export().unwrap_err().to_string();
+    assert!(error.contains("D-1-1"), "{error}");
+    assert!(error.contains("ruling_pattern"), "{error}");
+    assert!(anchored.github.comments().is_empty());
+    let anchored = World {
+        config: config_with(&SETTINGS.replace("(?m)^## Plan", "^## Plan")),
+        ..world()
+    };
+    let error = anchored.export().unwrap_err().to_string();
+    assert!(error.contains("plan_pattern"), "{error}");
+    assert!(anchored.github.comments().is_empty());
+    // The multi-line forms find both in the posted comment.
+    w.export().unwrap();
+}
+
+/// A park moved to another taker is exported for that taker.
+#[test]
+fn an_exported_park_names_its_current_taker() {
+    let w = world();
+    let four = w.id(4);
+    w.store
+        .move_park(four, "owner", "flywheel", "the owner decides", || Ok(()))
+        .unwrap();
+    w.export().unwrap();
+    let parked = &w.comments(4)[0];
+    assert!(parked.contains("Parked (imported) for owner:"), "{parked}");
+    assert!(!parked.contains("for surveyor"), "{parked}");
+}
+
+/// A state the `export` table does not name refuses whatever the issue's
+/// imported label: #1 is ready, unchanged, from `ready-for-agent`.
+#[test]
+fn an_unchanged_imported_label_does_not_skip_the_export_table() {
+    let w = World {
+        config: config_with(&SETTINGS.replace("ready = \"ready-for-agent\"\n", "")),
+        ..world()
+    };
+    let error = w.export().unwrap_err().to_string();
+    for issue in [1, 2, 3] {
+        assert!(
+            error.contains(&format!("{} is ready", w.id(issue))),
+            "{error}"
+        );
+    }
+    assert!(w.github.comments().is_empty());
+    assert_eq!(w.github.labels(IssueNumber(1)), ["ready-for-agent", "yard"]);
+}
+
+/// A ticket's latest wip save having failed after an earlier one held
+/// refuses: the older commit is not its saved head.
+#[test]
+fn a_failed_latest_save_refuses_an_export_and_a_return() {
+    let w = world();
+    w.save(1, "c11");
+    w.store
+        .append_event(
+            w.id(1),
+            crate::store::WIP_FAILED,
+            &json!({ "error": "disk full", "after_job": 2 }),
+        )
+        .unwrap();
+    let error = w.export().unwrap_err().to_string();
+    assert!(error.contains("latest wip save failed"), "{error}");
+    assert!(error.contains("disk full"), "{error}");
+    assert!(w.github.comments().is_empty());
+    assert_eq!(w.git.remote_branch(&format!("yard/{}", w.id(1))), None);
+    let error = return_ticket(
+        &w.store,
+        &w.config,
+        &w.git,
+        &w.github,
+        w.id(1),
+        "why",
+        "flywheel",
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(error.contains("latest wip save failed"), "{error}");
+    assert_eq!(w.store.ticket(w.id(1)).unwrap().state, TicketState::Open);
+    // A save after it holds again.
+    w.save(1, "c12");
+    w.export().unwrap();
+    assert_eq!(
+        w.git.remote_branch(&format!("yard/{}", w.id(1))).unwrap().0,
+        "c12"
+    );
+}
+
+/// What an import reads from an exported comment: every decision, not the
+/// first.
+#[test]
+fn an_import_reads_every_decision_of_an_exported_comment() {
+    let w = world();
+    let one = w.id(1);
+    let second = w
+        .store
+        .record_decision(
+            one,
+            DecisionKind::Role,
+            "Keep it small.",
+            None,
+            Some("surveyor"),
+            None,
+        )
+        .unwrap();
+    w.export().unwrap();
+    let posted = w.comments(1)[0].clone();
+    let github = FakeGitHub::new();
+    github.add_issue(issue(1, &["ready-for-agent"], "One."));
+    github.add_comment(
+        IssueNumber(1),
+        IssueComment {
+            author: "owner-login".to_string(),
+            body: posted,
+            url: "https://github.com/example/widgets/issues/1#issuecomment-99".to_string(),
+        },
+    );
+    let (store, _) = store();
+    crate::import::github(&store, &w.config, &github, REPO, &[], false, "surveyor").unwrap();
+    let ticket = store
+        .ticket_for_issue(REPO, IssueNumber(1))
+        .unwrap()
+        .unwrap();
+    let references: Vec<String> = store
+        .decisions(ticket)
+        .unwrap()
+        .into_iter()
+        .filter_map(|decision| decision.reference)
+        .collect();
+    assert_eq!(references, ["D-1-1".to_string(), second.name()]);
+}
+
+/// Nothing starts on a ticket while its record goes back: a claim tried at
+/// each push fails, and the claim is gone when the export ends.
+#[test]
+fn a_ticket_cannot_be_claimed_while_an_export_or_a_return_writes() {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    let w = world();
+    w.save(1, "c11");
+    w.save(3, "c31");
+    let store = Rc::new(w.store);
+    let tried: Rc<RefCell<Vec<bool>>> = Rc::default();
+    {
+        let (store, tried) = (store.clone(), tried.clone());
+        let tickets: Vec<TicketId> = [1, 3]
+            .iter()
+            .map(|n| {
+                store
+                    .ticket_for_issue(REPO, IssueNumber(*n))
+                    .unwrap()
+                    .unwrap()
+            })
+            .collect();
+        w.git.on_push_saved(move |_| {
+            for ticket in &tickets {
+                let refused = matches!(
+                    store.claim(*ticket, "dispatcher", Duration::from_secs(60)),
+                    Err(crate::store::StoreError::AlreadyClaimed { .. })
+                );
+                tried.borrow_mut().push(refused);
+            }
+        });
+    }
+    super::github(&store, &w.config, &w.git, &w.github, REPO).unwrap();
+    assert_eq!(*tried.borrow(), [true, true, true, true]);
+    let (one, three) = (
+        store
+            .ticket_for_issue(REPO, IssueNumber(1))
+            .unwrap()
+            .unwrap(),
+        store
+            .ticket_for_issue(REPO, IssueNumber(3))
+            .unwrap()
+            .unwrap(),
+    );
+    // Released with the export: the dispatcher claims again.
+    store
+        .claim(one, "dispatcher", Duration::from_secs(60))
+        .unwrap();
+    store.release_claim(one, "dispatcher").unwrap();
+
+    tried.borrow_mut().clear();
+    return_ticket(
+        &store, &w.config, &w.git, &w.github, three, "why", "flywheel",
+    )
+    .unwrap();
+    // Only the ticket sent back is fenced.
+    assert_eq!(*tried.borrow(), [false, true]);
+    assert_eq!(store.ticket(three).unwrap().state, TicketState::Closed);
+}
+
+/// A return closes the ticket in yard before the trial label comes off:
+/// when that removal fails the ticket is closed, the issue still carries
+/// the trial label, and nothing is open to both.
+#[test]
+fn a_return_closes_the_ticket_before_it_takes_the_trial_label_off() {
+    let w = world();
+    let one = w.id(1);
+    w.github.fail_remove_label(true);
+    let error = return_ticket(
+        &w.store, &w.config, &w.git, &w.github, one, "why", "flywheel",
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(error.contains("closed and returned"), "{error}");
+    assert!(error.contains("#1"), "{error}");
+    assert_eq!(w.store.ticket(one).unwrap().state, TicketState::Closed);
+    assert_eq!(w.github.labels(IssueNumber(1)), ["ready-for-agent", "yard"]);
+}

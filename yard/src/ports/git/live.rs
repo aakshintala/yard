@@ -2127,8 +2127,22 @@ impl Git for LiveGit {
                     &format!("+{reference}:{tracking}"),
                 ],
             )?;
-            if self.contains(&clone, &saved.0, &tracking)? {
+            let tip = self.git(&clone, &["rev-parse", &format!("{tracking}^{{commit}}")])?;
+            let saved_commit =
+                self.git(&clone, &["rev-parse", &format!("{}^{{commit}}", saved.0)])?;
+            if tip == saved_commit {
                 return Ok(false);
+            }
+            // A branch past the saved head is not one that holds it as its
+            // head: say so, and write nothing.
+            if self.contains(&clone, &saved.0, &tracking)? {
+                return Err(PortError::Failed {
+                    port: "git",
+                    message: format!(
+                        "branch {branch} has moved past the saved head {}: it is not moved back",
+                        saved.0
+                    ),
+                });
             }
         }
         // No `+`: a branch that moved on another path refuses the push.
@@ -4287,6 +4301,48 @@ mod tests {
         let remote = sandbox.root.join("remote.git");
         let branches = sandbox.run(&remote, &["branch", "--list", "yard/t-7"]);
         assert_eq!(branches, "");
+    }
+
+    /// The saved head goes to the named branch; a branch that holds it as
+    /// its head is left alone, and one that has moved past it is not moved
+    /// back and not reported as holding it.
+    #[test]
+    fn a_saved_head_goes_to_its_branch_and_a_branch_past_it_is_refused() {
+        let sandbox = Sandbox::new();
+        let worktree = sandbox.git.worktree(REPO, TICKET).unwrap();
+        sandbox.write(&worktree.path, "work", "one\n");
+        let head = sandbox.git.commit(&worktree, "t-7: work").unwrap();
+        let saved = sandbox.git.save_wip(&worktree).unwrap();
+        assert_eq!(saved, head);
+
+        assert!(
+            sandbox
+                .git
+                .push_saved(REPO, TICKET, &saved, "fix/out")
+                .unwrap()
+        );
+        assert_eq!(sandbox.remote_head("fix/out"), saved.0);
+        assert!(
+            !sandbox
+                .git
+                .push_saved(REPO, TICKET, &saved, "fix/out")
+                .unwrap()
+        );
+
+        // Someone pushes on top of it.
+        sandbox.write(&worktree.path, "more", "two\n");
+        let past = sandbox.git.commit(&worktree, "t-7: more").unwrap();
+        sandbox.run(
+            &worktree.path,
+            &["push", "origin", "HEAD:refs/heads/fix/out"],
+        );
+        let error = sandbox
+            .git
+            .push_saved(REPO, TICKET, &saved, "fix/out")
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("moved past the saved head"), "{error}");
+        assert_eq!(sandbox.remote_head("fix/out"), past.0);
     }
 
     /// A dirty worktree's save is one commit on the head holding its files,

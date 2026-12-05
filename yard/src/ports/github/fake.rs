@@ -26,6 +26,7 @@ pub struct FakeGitHub {
     pr_comments: RefCell<Vec<(PrNumber, String)>>,
     fail_close: Cell<bool>,
     fail_body: Cell<bool>,
+    fail_remove_label: Cell<bool>,
     before_open: RefCell<Option<Box<dyn FnOnce() + Send>>>,
     merge_on_close: Cell<bool>,
     die_after_merge: Cell<bool>,
@@ -65,6 +66,7 @@ impl FakeGitHub {
             pr_comments: RefCell::new(Vec::new()),
             fail_close: Cell::new(false),
             fail_body: Cell::new(false),
+            fail_remove_label: Cell::new(false),
             before_open: RefCell::new(None),
             merge_on_close: Cell::new(false),
             die_after_merge: Cell::new(false),
@@ -245,6 +247,11 @@ impl FakeGitHub {
             .ok_or_else(|| failed(format!("#{issue}: GitHub answered 404")))?;
         change(&mut known.labels);
         Ok(())
+    }
+
+    /// Make each `remove_label` fail, or stop failing.
+    pub fn fail_remove_label(&self, fail: bool) {
+        self.fail_remove_label.set(fail);
     }
 
     /// Every issue closed, oldest first. Closing a closed issue adds nothing.
@@ -701,6 +708,9 @@ impl GitHub for FakeGitHub {
     }
 
     fn remove_label(&self, _repo: &str, issue: IssueNumber, label: &str) -> Result<(), PortError> {
+        if self.fail_remove_label.get() {
+            return Err(failed(format!("#{issue}: removing {label} failed")));
+        }
         self.relabel(issue, |labels| labels.retain(|known| known != label))
     }
 
