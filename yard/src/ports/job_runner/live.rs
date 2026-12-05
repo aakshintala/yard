@@ -1312,7 +1312,9 @@ impl LiveJobRunner {
     }
 
     /// Wait for a check. A check that fails and names failing tests runs them
-    /// again on the base when the repo sets `check_tests`, unless it ended
+    /// again on the base when the repo sets `check_tests` and the branch holds
+    /// the base's head (a branch behind it gets no base run: it is stale, and
+    /// the conductor merges the base in first), unless it ended
     /// some other way than a failed run (see [`CheckEnd`]): its result says
     /// which fail there too. A check that
     /// names no test, a build error for one, or that has no `check_tests`
@@ -1329,6 +1331,17 @@ impl LiveJobRunner {
         let failed = self.check_failed(key)?;
         let no_base = self.config.check_tests.is_none();
         if failed.is_empty() || no_base || CheckEnd::of(&ended) != CheckEnd::Failed {
+            self.stop_base(key)?;
+            return Ok(Some(JobState::Failed));
+        }
+        // A branch that lacks main's head is stale whatever failed: the
+        // conductor merges main in and checks again before any base verdict,
+        // so no base run is made for it (D-241-1).
+        let lane = self.lane(key)?;
+        if self
+            .git_for(key)
+            .lacks_base(&lane, &self.config.base_branch)?
+        {
             self.stop_base(key)?;
             return Ok(Some(JobState::Failed));
         }

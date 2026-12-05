@@ -65,7 +65,7 @@ The `parked` event gains `for`: who takes it, a role in every case but the one t
 | `job_failed` | flywheel | A lane that cannot go on |
 | `finding_stuck` (review-rounds.md, #141) | flywheel | A finding two verifies left open: the lane cannot go on |
 | `ci_failed` | flywheel | The same |
-| `merge_conflict` | flywheel | A merge repair failed: the job failed, left uncommitted changes, made no merge commit or left markers, or the repaired merge fails the local check; `seen` names the way. Or the conflict was at the claim step, the one place that gets no repair (contracts.md, Conductor). Every conflict elsewhere is repaired, with no cap; the taker also gets a `report` at a ticket's third repair and every third after |
+| `merge_conflict` | flywheel | A merge repair failed: the job failed, left uncommitted changes, made no merge commit or left markers, or the repaired merge fails the local check after the one repair it sends the lane's last build or fix (D-241-1); `seen` names the way. Or the conflict was at the claim step, the one place that gets no repair (contracts.md, Conductor). Every conflict elsewhere is repaired, with no cap; the taker also gets a `report` at a ticket's third repair and every third after |
 | `merge_refused` | flywheel | |
 | `head_moved` | flywheel | Someone pushed to the lane's branch |
 | `round_limit` | flywheel | A brake |

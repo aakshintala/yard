@@ -147,6 +147,10 @@ pub struct Facts {
     pub repairs: Vec<Repaired>,
     /// The head is a merge of main a fix job finished: the repair named.
     pub repaired_merge: Option<MergeRepair>,
+    /// The head is a merge of main, clean or repaired, that has its one
+    /// repair of a failed check (D-241-1): the lane's last build or fix goes
+    /// back once, with the failed log, whatever the base shows.
+    pub merge_grant: bool,
     /// The merges of main git does not reproduce whose resolution no review
     /// has read yet, oldest first: the merge step waits on one review of them
     /// all. A later merge adds to the list; it never replaces an earlier one.
@@ -490,6 +494,7 @@ impl Facts {
                     facts.rerun_unchanged = false;
                     facts.head = Some(commit.clone());
                     facts.repaired_merge = None;
+                    facts.merge_grant = false;
                     facts.head_job = Some(JobKind::Build);
                     facts.repaired = false;
                     facts.check_failed = None;
@@ -529,12 +534,13 @@ impl Facts {
                     facts.check_failed = None;
                     facts.check_main_red = Some(commit.clone());
                 }
+                // A repair of a repaired merge's check is that merge's one
+                // grant: a failure after it parks as the merge's (D-241-1).
                 Event::CheckRepaired { commit, .. } => {
                     facts.answering = None;
                     facts.settle_owed();
                     facts.rerun_unchanged = false;
                     facts.head = Some(commit.clone());
-                    facts.repaired_merge = None;
                     facts.repaired = true;
                     facts.check_failed = None;
                     // A repair after the findings were judged (on a merge
@@ -549,6 +555,7 @@ impl Facts {
                     facts.rerun_unchanged = false;
                     facts.head = Some(commit.clone());
                     facts.repaired_merge = None;
+                    facts.merge_grant = false;
                     facts.head_job = None;
                     facts.check_failed = None;
                     facts.checked = None;
@@ -591,6 +598,7 @@ impl Facts {
                     facts.settle_owed();
                     facts.head = Some(commit.clone());
                     facts.repaired_merge = None;
+                    facts.merge_grant = false;
                     facts.head_job = None;
                     facts.check_failed = None;
                 }
@@ -617,9 +625,16 @@ impl Facts {
                 } => {
                     facts.answering = None;
                     facts.head = Some(commit.clone());
-                    facts.head_job = None;
+                    // The lane's last build or fix answers for the merged
+                    // tree, with one repair of its own (D-241-1).
+                    facts.head_job = Some(match facts.fixes {
+                        0 => JobKind::Build,
+                        _ => JobKind::Fix,
+                    });
+                    facts.repaired = false;
                     facts.check_failed = None;
                     facts.merge_repair = None;
+                    facts.merge_grant = true;
                     facts.repaired_merge = Some(MergeRepair {
                         main: main.clone(),
                         files: files.clone(),
@@ -669,6 +684,7 @@ impl Facts {
                     facts.rerun_unchanged = false;
                     facts.head = Some(commit.clone());
                     facts.repaired_merge = None;
+                    facts.merge_grant = true;
                     facts.head_job = Some(match facts.fixes {
                         0 => JobKind::Build,
                         _ => JobKind::Fix,
@@ -748,6 +764,7 @@ impl Facts {
                     facts.rerun_unchanged = false;
                     facts.fix_owed = None;
                     facts.repaired_merge = None;
+                    facts.merge_grant = false;
                     facts.head_job = Some(JobKind::Fix);
                     facts.repaired = false;
                     facts.check_failed = None;
