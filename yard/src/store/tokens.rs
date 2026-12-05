@@ -104,6 +104,20 @@ fn audit(
     Ok(())
 }
 
+/// SQL true when a row of `tokens` is not a lane token, or is one whose
+/// claim lives: `claims` holds a live claim on its ticket with its `gen`.
+/// `now` is the parameter holding the time. A lane token needs no revocation
+/// when its lane ends: a release, a close, a lapsed lease or a new claim,
+/// which always takes a new `gen`, ends it.
+fn claim_lives(now: &str) -> String {
+    format!(
+        "(tokens.claim_gen IS NULL OR EXISTS (
+             SELECT 1 FROM claims
+             WHERE claims.ticket_id = tokens.ticket_id AND claims.gen = tokens.claim_gen
+               AND claims.expires_at > {now}))"
+    )
+}
+
 fn subject(token: &Token) -> String {
     format!("token {} {}", token.id, token.identity)
 }
@@ -211,7 +225,9 @@ impl Store {
     }
 
     /// Record that token `id` was just used, from `from`, if it is still
-    /// live: `false`, and nothing recorded, when it is not. When `id`
+    /// live, for a lane token its claim lives, and for an activation token the
+    /// activation is `running`: `false`, and nothing recorded, when it is not.
+    /// When `id`
     /// replaces a token that is still unrevoked, revoke that one in the same
     /// transaction, with a `token.revoke` audit row by `id`'s identity: a
     /// rotate completes on the new token's first use.
@@ -220,14 +236,17 @@ impl Store {
         let now = self.now();
         let Some(identity) = tx
             .query_row(
-                "UPDATE tokens SET last_used_at = ?2, last_used_from = ?3
-                 WHERE id = ?1 AND revoked_at IS NULL
-                   AND (expires_at IS NULL OR expires_at > ?2)
-                   AND (activation_id IS NULL OR EXISTS (
-                        SELECT 1 FROM activations
-                        WHERE activations.id = tokens.activation_id
-                          AND activations.state = 'running'))
-                 RETURNING identity",
+                &format!(
+                    "UPDATE tokens SET last_used_at = ?2, last_used_from = ?3
+                     WHERE id = ?1 AND revoked_at IS NULL
+                       AND (expires_at IS NULL OR expires_at > ?2) AND {}
+                       AND (activation_id IS NULL OR EXISTS (
+                            SELECT 1 FROM activations
+                            WHERE activations.id = tokens.activation_id
+                              AND activations.state = 'running'))
+                     RETURNING identity",
+                    claim_lives("?2")
+                ),
                 params![id, now.0, from],
                 |row| row.get::<_, String>(0),
             )
@@ -259,7 +278,8 @@ impl Store {
         Ok(true)
     }
 
-    /// Every live token, oldest first.
+    /// Every live token, oldest first. A lane token is live only while its
+    /// claim lives.
     pub fn live_tokens(&self) -> Result<Vec<Token>, StoreError> {
         self.live_tokens_in(&self.conn)
     }
@@ -277,8 +297,9 @@ impl Store {
     fn live_tokens_in(&self, conn: &Connection) -> Result<Vec<Token>, StoreError> {
         let mut statement = conn.prepare(&format!(
             "SELECT {COLUMNS} FROM tokens
-             WHERE revoked_at IS NULL AND (expires_at IS NULL OR expires_at > ?1)
-             ORDER BY id"
+             WHERE revoked_at IS NULL AND (expires_at IS NULL OR expires_at > ?1) AND {}
+             ORDER BY id",
+            claim_lives("?1")
         ))?;
         let tokens = statement
             .query_map([self.now().0], token_from)?
@@ -323,6 +344,79 @@ impl Store {
             audit(&tx, actor, "token.revoke", &subject(token), now)?;
         }
         tx.commit()?;
+        Ok(revoked)
+    }
+
+    /// Mint a lane token for `held`'s ticket: identity `lane:<ticket>`,
+    /// bound to the `gen` of `holder`'s live claim, with a `token.issue`
+    /// audit row by `yardd`, in one transaction (or the caller's). Fails with
+    /// [`StoreError::ClaimLost`], and stores nothing, when `holder` has no
+    /// live claim. `hash` is the token's SHA-256.
+    pub fn issue_lane_token(
+        &self,
+        ticket: TicketId,
+        holder: &str,
+        hash: &str,
+    ) -> Result<Token, StoreError> {
+        let tx = self.join()?;
+        let now = self.now();
+        let generation: Option<i64> = self
+            .conn
+            .query_row(
+                "SELECT gen FROM claims WHERE ticket_id = ?1 AND holder = ?2 AND expires_at > ?3",
+                params![ticket.0, holder, now.0],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let Some(generation) = generation else {
+            return Err(StoreError::ClaimLost {
+                ticket,
+                holder: holder.to_string(),
+            });
+        };
+        let new = NewToken {
+            identity: format!("lane:{ticket}"),
+            hash: hash.to_string(),
+            scope: Value::Object(Default::default()),
+            bind_uid: None,
+            ticket: Some(ticket),
+            claim_gen: Some(generation),
+            expires_at: None,
+        };
+        let token = self.insert_token(&self.conn, &new, None)?;
+        audit(&self.conn, "yardd", "token.issue", &subject(&token), now)?;
+        if let Some(tx) = tx {
+            tx.commit()?;
+        }
+        Ok(token)
+    }
+
+    /// Revoke every unrevoked lane token of `ticket`, each with a
+    /// `token.revoke` audit row by `actor`, in one transaction or the
+    /// caller's: a stopped lane keeps its claim, and nothing it holds outlives
+    /// the stop (D-159-1). Returns the tokens revoked.
+    pub fn revoke_lane_tokens(
+        &self,
+        ticket: TicketId,
+        actor: &str,
+    ) -> Result<Vec<Token>, StoreError> {
+        let tx = self.join()?;
+        let now = self.now();
+        let mut statement = self.conn.prepare(&format!(
+            "UPDATE tokens SET revoked_at = ?2, revoked_by = ?3
+             WHERE ticket_id = ?1 AND claim_gen IS NOT NULL AND revoked_at IS NULL
+             RETURNING {COLUMNS}"
+        ))?;
+        let revoked: Vec<Token> = statement
+            .query_map(params![ticket.0, now.0, actor], token_from)?
+            .collect::<Result<_, _>>()?;
+        drop(statement);
+        for token in &revoked {
+            audit(&self.conn, actor, "token.revoke", &subject(token), now)?;
+        }
+        if let Some(tx) = tx {
+            tx.commit()?;
+        }
         Ok(revoked)
     }
 
@@ -538,6 +632,149 @@ mod tests {
             store.token_by_hash("h2").unwrap().unwrap().last_used_at,
             None
         );
+    }
+
+    const LEASE: std::time::Duration = std::time::Duration::from_secs(60);
+
+    /// A lane token minted under `holder`'s claim on `ticket`, as the
+    /// conductor mints one at a job's start; returns its id.
+    fn lane(store: &Store, ticket: TicketId, holder: &str, hash: &str) -> i64 {
+        store.issue_lane_token(ticket, holder, hash).unwrap().id
+    }
+
+    fn works(store: &Store, id: i64) -> bool {
+        store.token_used(id, "socket:1").unwrap()
+    }
+
+    #[test]
+    fn a_lane_token_is_minted_only_under_a_live_claim_and_names_its_ticket_and_gen() {
+        let (store, _) = store();
+        let t = crate::store::testing::ticket(&store, "a", &[]).id;
+        let error = store.issue_lane_token(t, "run@box", "h1").unwrap_err();
+        assert!(matches!(error, StoreError::ClaimLost { .. }), "{error:?}");
+        assert!(store.token_by_hash("h1").unwrap().is_none());
+
+        let claim = store.claim(t, "run@box", LEASE).unwrap();
+        let token = store.issue_lane_token(t, "run@box", "h1").unwrap();
+        assert_eq!(token.identity, format!("lane:{t}"));
+        assert_eq!(token.ticket, Some(t));
+        assert_eq!(token.claim_gen, Some(claim.generation));
+        assert_eq!(token.expires_at, None);
+        // Another holder's claim mints nothing.
+        assert!(store.issue_lane_token(t, "run@mac", "h2").is_err());
+        assert_eq!(store.live_tokens().unwrap(), vec![token]);
+        let (actor, action, _) = store.audit_rows().unwrap().pop().unwrap();
+        assert_eq!((actor.as_str(), action.as_str()), ("yardd", "token.issue"));
+    }
+
+    #[test]
+    fn a_lane_token_dies_at_after_merge_done() {
+        let (store, _) = store();
+        let t = crate::store::testing::ticket(&store, "a", &[]).id;
+        store.claim(t, "run@box", LEASE).unwrap();
+        let id = lane(&store, t, "run@box", "h1");
+        assert!(works(&store, id));
+        let held = crate::store::Held {
+            ticket: t,
+            holder: "run@box",
+            lease: LEASE,
+        };
+        store
+            .finish_ticket(held, |_| {
+                Ok(("after_merge.done".to_string(), serde_json::json!({})))
+            })
+            .unwrap();
+        assert!(!works(&store, id));
+        assert!(store.live_tokens().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_lane_token_dies_when_the_ticket_is_asked_to_close() {
+        let (store, _) = store();
+        let t = crate::store::testing::ticket(&store, "a", &[]).id;
+        store.claim(t, "run@box", LEASE).unwrap();
+        let id = lane(&store, t, "run@box", "h1");
+        store
+            .request_close(t, "close.requested", &json!({"by": "surveyor"}))
+            .unwrap();
+        assert!(!works(&store, id));
+        // The closing pass's claim is a new one: the old token stays dead.
+        store.claim_for_close(t, "run@box", LEASE).unwrap();
+        assert!(!works(&store, id));
+    }
+
+    #[test]
+    fn a_lane_token_dies_when_its_lease_runs_out_and_a_new_claim_does_not_revive_it() {
+        let (store, clock) = store();
+        let t = crate::store::testing::ticket(&store, "a", &[]).id;
+        store.claim(t, "run@box", LEASE).unwrap();
+        let id = lane(&store, t, "run@box", "h1");
+        clock.advance(LEASE - std::time::Duration::from_millis(1));
+        assert!(works(&store, id));
+        clock.advance(std::time::Duration::from_millis(1));
+        assert!(!works(&store, id));
+        assert!(store.live_tokens().unwrap().is_empty());
+        // The same holder takes the ticket again: a new claim, a new gen.
+        store.claim(t, "run@box", LEASE).unwrap();
+        assert!(!works(&store, id));
+        let new = lane(&store, t, "run@box", "h2");
+        assert!(works(&store, new));
+    }
+
+    #[test]
+    fn a_claim_retaken_in_the_same_millisecond_as_the_release_kills_the_old_token() {
+        let (store, _) = store();
+        let t = crate::store::testing::ticket(&store, "a", &[]).id;
+        let first = store.claim(t, "run@box", LEASE).unwrap();
+        let id = lane(&store, t, "run@box", "h1");
+        store.release_claim(t, "run@box").unwrap();
+        let second = store.claim(t, "run@box", LEASE).unwrap();
+        assert_eq!(first.claimed_at, second.claimed_at);
+        assert_eq!(first.expires_at, second.expires_at);
+        assert!(!works(&store, id));
+    }
+
+    #[test]
+    fn a_park_keeps_the_claim_so_a_token_minted_for_it_works_until_the_lease_ends() {
+        let (store, clock) = store();
+        let t = crate::store::testing::ticket(&store, "a", &[]).id;
+        store.claim(t, "run@box", LEASE).unwrap();
+        let old = lane(&store, t, "run@box", "h1");
+        crate::dispatcher::park_here(
+            &store,
+            t,
+            crate::conductor::ParkReason::JobFailed,
+            "the build failed".to_string(),
+        )
+        .unwrap();
+        let new = lane(&store, t, "run@box", "h2");
+        assert_ne!(old, new);
+        assert!(works(&store, new));
+        assert!(works(&store, old));
+        clock.advance(LEASE);
+        assert!(!works(&store, new));
+    }
+
+    #[test]
+    fn a_stop_revokes_the_lanes_tokens_and_keeps_the_claim() {
+        let (store, _) = store();
+        let t = crate::store::testing::ticket(&store, "a", &[]).id;
+        let other = crate::store::testing::ticket(&store, "b", &[]).id;
+        store.claim(t, "run@box", LEASE).unwrap();
+        store.claim(other, "run@box", LEASE).unwrap();
+        let id = lane(&store, t, "run@box", "h1");
+        let bystander = lane(&store, other, "run@box", "h2");
+        crate::dispatcher::park_stopped(&store, t, "flywheel", "stuck".to_string()).unwrap();
+        assert!(store.is_claimed(t).unwrap());
+        assert!(!works(&store, id));
+        assert!(works(&store, bystander));
+        let row = store.token_by_hash("h1").unwrap().unwrap();
+        assert_eq!(row.revoked_by.as_deref(), Some("flywheel"));
+        let events = store.events(t).unwrap();
+        assert_eq!(events.last().unwrap().payload["reason"], "stopped");
+        // The lane started after the unpark runs with a fresh token.
+        let fresh = lane(&store, t, "run@box", "h3");
+        assert!(works(&store, fresh));
     }
 
     #[test]

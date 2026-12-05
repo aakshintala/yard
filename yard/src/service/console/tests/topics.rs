@@ -167,6 +167,7 @@ fn to_fix(world: &World, id: TicketId, fixes: u32) {
         });
         events.extend(checked(&commit));
         events.push(Event::Verified {
+            reading: None,
             job: JobId(5),
             commit: sha(&commit),
             // A new finding each round: one left open twice parks the

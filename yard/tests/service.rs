@@ -850,6 +850,7 @@ fn settle_closes_findings_held_for_surveyor_with_a_ruling() {
         };
         jobs.script(JobKind::Review, JobState::Succeeded, review);
         let verify = JobOutput::Verify {
+            reading: None,
             open: vec![yard::types::FindingId(1)],
             new: Vec::new(),
             surveyor: vec![yard::types::FindingId(1)],
@@ -2411,6 +2412,65 @@ fn a_request_naming_a_path_is_refused_and_the_file_is_not_read() {
     assert!(world.store.list_tickets().unwrap().is_empty());
 }
 
+#[test]
+fn an_unpark_naming_a_body_path_is_refused_and_the_file_is_not_read() {
+    let world = World::new("unpark-body-path");
+    let secret = world.dir.join("secret.pem");
+    std::fs::write(&secret, "not for the socket").unwrap();
+    let raw = json!({
+        "command": {"unpark": {
+            "ticket": "t-1",
+            "by": null,
+            "ruling": "Host repaired.",
+            "ruling_file": null,
+            "doc": null,
+            "body": secret,
+            "not_a_gap": false,
+            "overrides": false,
+            "decision": null,
+            "ran": false,
+            "ran_as": null,
+        }},
+        "stdin": "",
+    });
+    let request: Request = serde_json::from_value(raw).unwrap();
+    match world.server().answer(&request) {
+        Response::Error(error) => assert!(error.contains("body names a path"), "{error}"),
+        Response::Ok(output) => panic!("answered: {}", output.value),
+    }
+}
+
+/// A socket request skips clap, so the server refuses what clap would: an
+/// `--override` that carries a body, ruling or doc, and a body with no
+/// ruling, before the override releases the park or the body is read.
+#[test]
+fn an_override_unpark_naming_a_body_is_refused_before_it_runs() {
+    let world = World::new("override-body");
+    for (ruling, ran) in [(json!(null), true), (json!("Host repaired."), false)] {
+        let raw = json!({
+            "command": {"unpark": {
+                "ticket": "t-1",
+                "by": "surveyor",
+                "ruling": ruling,
+                "ruling_file": null,
+                "doc": null,
+                "body": "-",
+                "not_a_gap": false,
+                "overrides": true,
+                "decision": "D-1-1",
+                "ran": ran,
+                "ran_as": null,
+            }},
+            "stdin": "new body",
+        });
+        let request: Request = serde_json::from_value(raw).unwrap();
+        match world.server().answer(&request) {
+            Response::Error(error) => assert!(error.contains("--override takes no"), "{error}"),
+            Response::Ok(output) => panic!("answered: {}", output.value),
+        }
+    }
+}
+
 /// `yard run` through yardd, as the server answers it.
 fn run_through(world: &World, ticket: &str) -> Result<Output, String> {
     let cli = Cli::try_parse_from(["yard", "--config", "c", "run", ticket]).unwrap();
@@ -2471,6 +2531,7 @@ fn a_restart_reserves_a_slot_for_each_unfinished_build_or_check_on_its_host_the_
     let build = world.store.new_job(here, a, JobKind::Build).unwrap();
     let jobs = world.lanes.jobs.lock().unwrap();
     let spec = JobSpec {
+        token: None,
         ticket: a,
         ticket_kind: TicketKind::Task,
         kind: JobKind::Build,
@@ -2630,6 +2691,7 @@ impl World {
         let run = self.store.start_run(ticket, "lane-host").unwrap();
         let build = self.store.new_job(run, ticket, JobKind::Build).unwrap();
         let spec = JobSpec {
+            token: None,
             ticket,
             ticket_kind: TicketKind::Task,
             kind: JobKind::Build,
@@ -3928,6 +3990,7 @@ fn under_on_settle_is_any_roles_and_carries_its_name() {
         };
         jobs.script(JobKind::Review, JobState::Succeeded, review);
         let verify = JobOutput::Verify {
+            reading: None,
             open: vec![yard::types::FindingId(1)],
             new: Vec::new(),
             surveyor: vec![yard::types::FindingId(1)],
@@ -4000,6 +4063,7 @@ fn a_role_named_only_in_the_config_holds_every_role_command() {
         };
         jobs.script(JobKind::Review, JobState::Succeeded, review);
         let verify = JobOutput::Verify {
+            reading: None,
             open: vec![yard::types::FindingId(1)],
             new: Vec::new(),
             surveyor: vec![yard::types::FindingId(1)],
@@ -6503,4 +6567,142 @@ fn a_post_with_an_activation_token_is_stamped_and_counted_as_an_unprompted_note(
         output.text
     );
     let _ = std::fs::remove_file(&charter);
+}
+
+/// A lane token minted under `holder`'s claim on `ticket`, as the conductor
+/// mints one at a job's start.
+fn claimed_lane_token(world: &World, ticket: TicketId, holder: &str, token: &str) -> String {
+    let hash = yard::service::actor::hash(token);
+    world.store.issue_lane_token(ticket, holder, &hash).unwrap();
+    token.to_string()
+}
+
+/// D-159-1: `yard lane stop` keeps the claim and revokes the lane's tokens
+/// at once, whatever the lease says; the lane the conductor starts after the
+/// unpark gets a fresh token from its launch, and that one writes.
+#[test]
+fn a_stopped_lanes_token_is_refused_before_its_lease_ends_and_the_next_lane_gets_a_new_one() {
+    let mut world = enforcing_with("on-stop-token", "\n[roles.coordinator]\n");
+    let role = role_token(&world, "coordinator");
+    let a = world.ticket("a", TicketKind::Task);
+    // The lane runs its jobs, then waits on CI with its claim.
+    world.pending_ci();
+    assert_eq!(world.tick(), [a]);
+    let launched = world.lanes.jobs.lock().unwrap().started();
+    let old = launched.last().unwrap().token.clone().unwrap().0;
+    let new = ["ticket", "new", "--repo", "example/widgets", "--title", "T"];
+    let write = |world: &World, token: &str| ask_as(world, &new, own() + 3, Some(token));
+    let as_role = |world: &World, args: &[&str]| ask_as(world, args, role_uid(), Some(&role));
+    assert!(matches!(write(&world, &old), Response::Ok(_)));
+
+    let stopped = as_role(&world, &["lane", "stop", "t-1", "--why", "misbehaving"]);
+    assert!(matches!(stopped, Response::Ok(_)), "{stopped:?}");
+    assert!(world.store.is_claimed(a).unwrap());
+    for spec in &launched {
+        let token = &spec.token.as_ref().unwrap().0;
+        assert_eq!(refusal(write(&world, token)), "unauthorized");
+    }
+
+    let unparked = as_role(&world, &["unpark", "t-1", "--note", "try again"]);
+    assert!(matches!(unparked, Response::Ok(_)), "{unparked:?}");
+    let before = launched.len();
+    {
+        // CI fails and main now conflicts, so the resumed lane starts a job
+        // to repair the merge.
+        let git = world.lanes.git.lock().unwrap();
+        let head = git.pushed().last().cloned().unwrap();
+        git.set_merge_main(yard::ports::git::MergeMain::Conflict {
+            main: yard::types::CommitSha("main1".to_string()),
+            paths: vec!["src/widget.rs".to_string()],
+        });
+        let failed = FakeGitHub::snapshot(&head, CheckState::Failed);
+        let github = world.lanes.github.lock().unwrap();
+        github.set_pr(yard::types::PrNumber(1), failed).unwrap();
+    }
+    world.clock.advance(WAIT);
+    assert!(world.tick().contains(&a));
+    // The job the conductor started after the unpark got a token of its own.
+    let after = world.lanes.jobs.lock().unwrap().started();
+    let fresh = after[before..].iter().rfind(|spec| spec.ticket == a);
+    let fresh = fresh.expect("no job of the lane after the unpark");
+    let fresh = fresh.token.clone().expect("no token after the unpark").0;
+    assert_ne!(fresh, old);
+    assert!(matches!(write(&world, &fresh), Response::Ok(_)));
+    assert_eq!(refusal(write(&world, &old)), "unauthorized");
+}
+
+/// D-159-1 under the migration modes: a revoked lane token is refused as
+/// `unauthorized` under `off` and `warn` too, not run as an unknown caller.
+#[test]
+fn a_stopped_lanes_token_is_refused_under_off_and_warn() {
+    for mode in ["off", "warn"] {
+        let world = enforcing(&format!("{mode}-stop-token"), mode);
+        let a = world.ticket("a", TicketKind::Task);
+        let holder = "run@lane-host";
+        world
+            .store
+            .claim(a, holder, Duration::from_secs(3600))
+            .unwrap();
+        let lane = claimed_lane_token(&world, a, holder, "yard_lane_stopmode");
+        let new = ["ticket", "new", "--repo", "example/widgets", "--title", "T"];
+        let write = || ask_as(&world, &new, own() + 3, Some(&lane));
+        assert!(matches!(write(), Response::Ok(_)), "{mode}");
+
+        let stopped = ask_as(
+            &world,
+            &["lane", "stop", "t-1", "--why", "misbehaving"],
+            own(),
+            None,
+        );
+        assert!(matches!(stopped, Response::Ok(_)), "{mode}: {stopped:?}");
+        assert!(world.store.is_claimed(a).unwrap());
+        assert_eq!(refusal(write()), "unauthorized", "{mode}");
+    }
+}
+
+/// `yard ticket close` drops the claim, and the lane's token with it; `yard
+/// token list` shows a live lane token with its ticket.
+#[test]
+fn a_lane_token_is_listed_with_its_ticket_and_dies_at_ticket_close() {
+    let world = enforcing_with("on-close-token", "\n[roles.coordinator]\n");
+    let role = role_token(&world, "coordinator");
+    let a = world.ticket("a", TicketKind::Task);
+    let holder = "run@lane-host";
+    world
+        .store
+        .claim(a, holder, Duration::from_secs(3600))
+        .unwrap();
+    let lane = claimed_lane_token(&world, a, holder, "yard_lane_close");
+    let new = ["ticket", "new", "--repo", "example/widgets", "--title", "T"];
+    assert!(matches!(
+        ask_as(&world, &new, own() + 3, Some(&lane)),
+        Response::Ok(_)
+    ));
+
+    let Response::Ok(list) = ask_as(&world, &["token", "list"], own(), None) else {
+        panic!("token list refused admin");
+    };
+    let line = list
+        .text
+        .lines()
+        .find(|line| line.contains("lane:t-1"))
+        .unwrap_or_else(|| panic!("{}", list.text));
+    assert_eq!(line.split('\t').nth(2), Some("t-1"), "{line}");
+    assert!(!list.text.contains("yard_lane_close"));
+
+    let closed = ask_as(
+        &world,
+        &["ticket", "close", "t-1", "--note", "not wanted"],
+        role_uid(),
+        Some(&role),
+    );
+    assert!(matches!(closed, Response::Ok(_)), "{closed:?}");
+    assert_eq!(
+        refusal(ask_as(&world, &new, own() + 3, Some(&lane))),
+        "unauthorized"
+    );
+    let Response::Ok(list) = ask_as(&world, &["token", "list"], own(), None) else {
+        panic!("token list refused admin");
+    };
+    assert!(!list.text.contains("lane:t-1"), "{}", list.text);
 }
