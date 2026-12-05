@@ -1297,7 +1297,14 @@ fn nav_lists_each_rows_unseen_threads_newest_first_and_direct_names_no_standing_
     );
     let closed = placed(&world, "flywheel", "owner", "eval", None, "Closed.");
     world.store.close_topic(closed, "flywheel", None).unwrap();
-    placed(&world, "flywheel", "surveyor", "eval", None, "Not the owner's.");
+    placed(
+        &world,
+        "flywheel",
+        "surveyor",
+        "eval",
+        None,
+        "Not the owner's.",
+    );
     let newest = placed(&world, "switchyard", "owner", "eval", None, "Newest.");
     let general = world
         .store
