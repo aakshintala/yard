@@ -474,17 +474,65 @@ impl LiveGit {
                 return Ok(None);
             }
         }
-        // A save, not an ordinary commit that shares its subject: the
-        // trailer `save_wip` writes and a single parent too.
-        let message = self.git(clone, &["log", "-1", "--format=%B", &commit])?;
-        let parents = self.git(clone, &["log", "-1", "--format=%P", &commit])?;
-        let saved = message.lines().next() == Some(WIP_SUBJECT)
-            && message.lines().any(|line| line == WIP_TRAILER)
-            && parents.split_whitespace().count() == 1;
-        Ok(Some(match saved {
+        Ok(Some(match self.is_save(clone, &commit)? {
             true => (format!("{commit}^"), Some(commit)),
             false => (commit, None),
         }))
+    }
+
+    /// Whether `commit` is a save of uncommitted work, not an ordinary commit
+    /// that shares its subject: the trailer `save_wip` writes and a single
+    /// parent too.
+    fn is_save(&self, clone: &Path, commit: &str) -> Result<bool, PortError> {
+        let message = self.git(clone, &["log", "-1", "--format=%B", commit])?;
+        let parents = self.git(clone, &["log", "-1", "--format=%P", commit])?;
+        Ok(message.lines().next() == Some(WIP_SUBJECT)
+            && message.lines().any(|line| line == WIP_TRAILER)
+            && parents.split_whitespace().count() == 1)
+    }
+
+    /// Removes a restore a crash cut short at `staging` ([`restoring`]): its
+    /// files are only half laid, and the saved work is read again.
+    fn clear_staging(&self, clone: &Path, staging: &Path) -> Result<(), PortError> {
+        if staging.exists() {
+            let args: [&OsStr; 5] = [
+                "worktree".as_ref(),
+                "remove".as_ref(),
+                "--force".as_ref(),
+                "--force".as_ref(),
+                staging.as_os_str(),
+            ];
+            let _ = self.run(clone, &args)?;
+            if staging.exists() {
+                fs::remove_dir_all(staging).map_err(|error| {
+                    failed(format!("cannot remove {}: {error}", staging.display()))
+                })?;
+            }
+            self.git(clone, &["worktree", "prune"])?;
+        }
+        Ok(())
+    }
+
+    /// Lays the files saved in `files` over the worktree at `dir` as
+    /// uncommitted changes, then moves it to `path`: the worktree takes the
+    /// saved tree, and the index goes back to the head.
+    fn lay_over(
+        &self,
+        clone: &Path,
+        dir: &Path,
+        path: &Path,
+        files: &str,
+    ) -> Result<(), PortError> {
+        self.git(dir, &["read-tree", "-m", "-u", "HEAD", files])?;
+        self.git(dir, &["reset", "--quiet"])?;
+        let args: [&OsStr; 4] = [
+            "worktree".as_ref(),
+            "move".as_ref(),
+            dir.as_os_str(),
+            path.as_os_str(),
+        ];
+        self.git(clone, &args)?;
+        Ok(())
     }
 
     /// The remote branch the local branch `local` pushes to: the one it
@@ -1086,25 +1134,8 @@ impl Git for LiveGit {
         let _clone = self.lock_clone(&relative)?;
         // A worktree removed by hand or by a crash leaves an entry that blocks `add`.
         self.git(&clone, &["worktree", "prune"])?;
-        // A restore a crash cut short: its files are only half laid, and the
-        // saved work is read again below.
         let staging = restoring(&path);
-        if staging.exists() {
-            let args: [&OsStr; 5] = [
-                "worktree".as_ref(),
-                "remove".as_ref(),
-                "--force".as_ref(),
-                "--force".as_ref(),
-                staging.as_os_str(),
-            ];
-            let _ = self.run(&clone, &args)?;
-            if staging.exists() {
-                fs::remove_dir_all(&staging).map_err(|error| {
-                    failed(format!("cannot remove {}: {error}", staging.display()))
-                })?;
-            }
-            self.git(&clone, &["worktree", "prune"])?;
-        }
+        self.clear_staging(&clone, &staging)?;
         self.git(&clone, &["fetch", "--quiet", REMOTE])?;
         let local = format!("refs/heads/{branch}");
         let had_local = self.exists(&clone, &local)?;
@@ -1153,17 +1184,7 @@ impl Git for LiveGit {
         }
         self.git(&clone, &add)?;
         if let Some(files) = over {
-            // The saved files as uncommitted changes: the worktree takes
-            // the saved tree, and the index goes back to the head.
-            self.git(dir, &["read-tree", "-m", "-u", "HEAD", &files])?;
-            self.git(dir, &["reset", "--quiet"])?;
-            let args: [&OsStr; 4] = [
-                "worktree".as_ref(),
-                "move".as_ref(),
-                dir.as_os_str(),
-                path.as_os_str(),
-            ];
-            self.git(&clone, &args)?;
+            self.lay_over(&clone, dir, &path, &files)?;
         }
         // The lock is held: set the clone's extension here, the rest in the worktree.
         self.git(&clone, &["config", "extensions.worktreeConfig", "true"])?;
@@ -1275,11 +1296,24 @@ impl Git for LiveGit {
             (Some(pushed), Some(saved)) => self.saved_or_branch(&clone, &pushed, &saved)?,
         };
         let start = self.git(&clone, &["rev-parse", &format!("{start}^{{commit}}")])?;
+        // Saved uncommitted work starts from its parent, with its files laid
+        // over as changes, as `worktree` restores it (parks.md section 3).
+        let (start, over) = match self.is_save(&clone, &start)? {
+            true => (
+                self.git(&clone, &["rev-parse", &format!("{start}^")])?,
+                Some(start),
+            ),
+            false => (start, None),
+        };
+        let staging = restoring(&located.path);
         self.git(&clone, &["worktree", "prune"])?;
+        self.clear_staging(&clone, &staging)?;
         let local = format!("refs/heads/{}", located.branch);
         // A local branch that already holds the start keeps what it has.
+        // `update-ref`, not `branch --force`, which refuses a branch that a
+        // worktree of this clone, left at the old root, still has checked out.
         if !self.exists(&clone, &local)? || !self.contains(&clone, &start, &local)? {
-            self.git(&clone, &["branch", "--force", &located.branch, &start])?;
+            self.git(&clone, &["update-ref", &local, &start])?;
         }
         if remote != located.branch {
             let key = |name: &str| format!("branch.{}.{name}", located.branch);
@@ -1290,14 +1324,26 @@ impl Git for LiveGit {
             fs::create_dir_all(parent)
                 .map_err(|error| failed(format!("{}: {error}", parent.display())))?;
         }
+        // Files go over a worktree that is moved into place only once they
+        // are. `--force`: the branch may still be checked out at the old
+        // root of this clone, which is not this one's to remove.
+        let dir = if over.is_some() {
+            &staging
+        } else {
+            &located.path
+        };
         let add = [
             "worktree".as_ref(),
             "add".as_ref(),
+            "--force".as_ref(),
             "--quiet".as_ref(),
-            located.path.as_os_str(),
+            dir.as_os_str(),
             located.branch.as_ref(),
         ];
         self.git::<&OsStr>(&clone, &add)?;
+        if let Some(files) = over {
+            self.lay_over(&clone, dir, &located.path, &files)?;
+        }
         // The lock is held: set the clone's extension here, the rest in the worktree.
         self.git(&clone, &["config", "extensions.worktreeConfig", "true"])?;
         self.set_worktree_credentials(&located.path)?;
@@ -2552,6 +2598,75 @@ mod tests {
             panic!("{located:?}")
         };
         assert_eq!(commit, pushed);
+    }
+
+    #[test]
+    fn a_rerooted_worktree_gets_saved_uncommitted_work_back_as_changes() {
+        let sandbox = Sandbox::new();
+        let (worktree, commit) = dirty(&sandbox);
+        sandbox.git.push(&worktree).unwrap();
+        sandbox.git.save_wip(&worktree).unwrap();
+        let clone = sandbox.git.clones.join(REPO);
+        let path = worktree.path.to_str().unwrap().to_string();
+        sandbox.run(&clone, &["worktree", "remove", "--force", &path]);
+        sandbox.run(&clone, &["branch", "-D", "yard/t-7"]);
+        let located = sandbox
+            .git
+            .locate(REPO, TICKET, &elsewhere(), None)
+            .unwrap();
+        let Located::Rerooted {
+            worktree,
+            commit: head,
+        } = located
+        else {
+            panic!("{located:?}")
+        };
+        // The real head, not the save commit, with the files as changes.
+        assert_eq!(head, commit);
+        assert_eq!(sandbox.git.head(&worktree.path).unwrap(), commit);
+        let mut paths = sandbox.git.uncommitted(&worktree.path).unwrap();
+        paths.sort();
+        assert_eq!(paths, ["README", "staged", "untracked"]);
+        assert_eq!(
+            fs::read_to_string(worktree.path.join("untracked")).unwrap(),
+            "two\n"
+        );
+        assert!(!super::restoring(&worktree.path).exists());
+    }
+
+    #[test]
+    fn a_worktree_still_at_an_old_root_of_the_same_clone_is_rerooted_not_refused() {
+        let sandbox = Sandbox::new();
+        let worktree = sandbox.git.worktree(REPO, TICKET).unwrap();
+        sandbox.write(&worktree.path, "work", "one\n");
+        let commit = sandbox.git.commit(&worktree, "t-7: work").unwrap();
+        sandbox.git.push(&worktree).unwrap();
+        // The worktree stays registered and on disk, at a root this runner
+        // no longer has.
+        let clone = sandbox.git.clones.join(REPO);
+        let old = sandbox.root.join("old-root/t-7");
+        fs::create_dir_all(old.parent().unwrap()).unwrap();
+        let from = worktree.path.to_str().unwrap().to_string();
+        sandbox.run(&clone, &["worktree", "move", &from, old.to_str().unwrap()]);
+        let recorded = Worktree {
+            path: old.clone(),
+            branch: "yard/t-7".to_string(),
+        };
+        let located = sandbox.git.locate(REPO, TICKET, &recorded, None).unwrap();
+        let Located::Rerooted {
+            worktree,
+            commit: head,
+        } = located
+        else {
+            panic!("{located:?}")
+        };
+        assert_eq!(head, commit);
+        assert_eq!(
+            worktree.path,
+            sandbox.git.worktrees.join("example/widgets/t-7")
+        );
+        assert!(worktree.path.join("work").exists());
+        assert!(old.exists());
     }
 
     #[test]

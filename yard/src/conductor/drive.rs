@@ -2038,9 +2038,10 @@ impl Conductor<'_> {
                 if facts.head.as_ref().is_some_and(|head| *head != commit) {
                     events.push(Event::WorktreeMoved { commit });
                 }
-                for event in &events {
-                    self.append(ticket.id, event)?;
-                }
+                // One transaction: a pass cut between the two would find the
+                // new worktree located and never record its head.
+                let rows = events.iter().map(row).collect::<Result<Vec<_>, _>>()?;
+                self.store.append_held_all(self.held(ticket.id), &rows)?;
                 *located = true;
                 Ok(true)
             }

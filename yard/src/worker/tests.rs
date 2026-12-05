@@ -46,7 +46,11 @@ impl Drop for TempDir {
 }
 
 pub(crate) fn temp_dir(name: &str) -> TempDir {
-    let dir = std::env::temp_dir().join(format!("yard-worker-{}-{name}", std::process::id()));
+    // A counter, so two tests that pick the same name never share a
+    // directory or the runner socket derived from it.
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let n = NEXT.fetch_add(1, Ordering::SeqCst);
+    let dir = std::env::temp_dir().join(format!("yard-worker-{}-{n}-{name}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
     TempDir(dir)
@@ -2555,6 +2559,20 @@ fn connected_with(
     (worker, listener, yardd, thread)
 }
 
+/// A runner that dies while yardd's connection stays up leaves the worker
+/// with a dead link: it hangs up on yardd, so it reconnects and registers
+/// again with a link to the runner that is there.
+#[test]
+fn a_worker_whose_runner_link_closed_hangs_up_on_yardd() {
+    let dir = temp_dir("runner-link-lost");
+    let (_worker, _listener, _yardd, thread) = connected_with(&dir, 7200, |worker| {
+        worker.heartbeat = Duration::from_millis(50);
+    });
+    assert!(!thread.is_finished());
+    stop_runner(&runner_socket_for(&dir));
+    wait_until("the worker to hang up on yardd", || thread.is_finished());
+}
+
 #[test]
 fn reconnects_back_off_from_one_second_doubling_to_thirty() {
     let mut pause = None;
@@ -3859,7 +3877,7 @@ fn a_confined_runner_starts_only_with_the_token_unreadable_and_the_lease_unwrita
         eprintln!("skipped: root reads and writes every file");
         return;
     }
-    let dir = temp_dir("confined");
+    let dir = temp_dir("confined-permissions");
     let mut config = worker_config(&dir, "unused", RIGHT);
     let leases = dir.join("leases");
     fs::create_dir_all(&leases).unwrap();
@@ -3874,6 +3892,17 @@ fn a_confined_runner_starts_only_with_the_token_unreadable_and_the_lease_unwrita
     mode(&config.lease(), 0o444).unwrap();
     mode(&leases, 0o555).unwrap();
     assert_eq!(runner::unconfined(&config), Vec::<String>::new());
+
+    // A lease and parent that do not exist yet, under a directory the lane
+    // can write: the lane could make both, so it is not confined.
+    let mut missing = config.clone();
+    missing.lease = Some(dir.join("absent/lease"));
+    let found = runner::unconfined(&missing);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(found[0].contains(&dir.display().to_string()), "{found:?}");
+    // Under one it cannot write, it is.
+    missing.lease = Some(leases.join("absent/lease"));
+    assert_eq!(runner::unconfined(&missing), Vec::<String>::new());
 
     // The command refuses with the reason before it binds anything.
     let file = dir.join("worker.toml");

@@ -753,11 +753,12 @@ pub fn unconfined(config: &WorkerConfig) -> Vec<String> {
         // SAFETY: `text` is a valid C string for the call's duration.
         unsafe { libc::access(text.as_ptr(), libc::W_OK) == 0 }
     };
-    for path in [Some(lease.as_path()), lease.parent()]
-        .into_iter()
-        .flatten()
-    {
-        if writable(path) {
+    // The lease, and the nearest directory above it that exists: where the
+    // lease or its parent does not exist yet, a lane that can write that
+    // directory can make them, with a lease of its own choosing.
+    let existing_dir = lease.ancestors().skip(1).find(|dir| dir.exists());
+    for path in [Some(lease.as_path()), existing_dir].into_iter().flatten() {
+        if path.exists() && writable(path) {
             found.push(format!(
                 "it can write {}, where the worker keeps the lease",
                 path.display()

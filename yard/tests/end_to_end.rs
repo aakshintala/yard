@@ -883,6 +883,33 @@ fn a_worktree_not_where_the_record_has_it_is_rerooted_from_the_pushed_branch() {
 }
 
 #[test]
+fn a_rerooted_worktree_at_another_head_records_both_events_together() {
+    let world = World::new();
+    let ticket = parked_at_check(&world);
+    let recorded = world.git.worktree(REPO, ticket).unwrap();
+    let new = Worktree {
+        path: "/elsewhere/worktrees/example/widgets/t-1".into(),
+        branch: recorded.branch.clone(),
+    };
+    world.git.locate_next(Located::Rerooted {
+        worktree: new,
+        commit: sha("c9"),
+    });
+
+    assert_eq!(world.run(ticket), done());
+    let record = world.record(ticket);
+    assert_eq!(
+        record[3..7],
+        [
+            "parked",
+            "worktree.rerooted",
+            "worktree.moved",
+            "check.done"
+        ]
+    );
+}
+
+#[test]
 fn a_worktree_not_where_the_record_has_it_with_no_pushed_branch_parks() {
     let world = World::new();
     let ticket = parked_at_check(&world);

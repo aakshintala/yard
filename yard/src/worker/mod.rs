@@ -358,6 +358,11 @@ impl Link {
         Ok(link)
     }
 
+    /// Whether the connection to the runner is still open.
+    fn is_alive(&self) -> bool {
+        self.alive.load(Ordering::SeqCst)
+    }
+
     fn lock_pending(&self) -> MutexGuard<'_, std::collections::HashMap<u64, Sender<Message>>> {
         self.pending.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -621,6 +626,16 @@ impl Worker {
         Ok(())
     }
 
+    /// Close connection `number` to yardd, if it is the live one: its read
+    /// ends and [`Worker::run`] connects again.
+    fn hang_up(&self, number: u64) {
+        if let Some((n, writer)) = self.lock_writer().as_ref()
+            && *n == number
+        {
+            let _ = writer.shutdown(std::net::Shutdown::Both);
+        }
+    }
+
     /// Whether yardd sent `restart`.
     pub fn restarting(&self) -> bool {
         self.restart.load(Ordering::SeqCst)
@@ -719,6 +734,16 @@ impl Worker {
             loop {
                 std::thread::sleep(worker.heartbeat);
                 if worker.live.load(Ordering::SeqCst) != number {
+                    return;
+                }
+                // A runner that crashed or restarted closed this link for
+                // good. Hang up on yardd so the worker reconnects, which
+                // opens a link to the runner that is there now and
+                // registers with the jobs it has; until then the host would
+                // show connected and run nothing.
+                if !link.is_alive() {
+                    eprintln!("yard worker: the runner's connection closed; reconnecting");
+                    worker.hang_up(number);
                     return;
                 }
                 seq += 1;
