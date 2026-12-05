@@ -1139,7 +1139,7 @@ impl Conductor<'_> {
     /// lease and another lane took the ticket) this fails with
     /// [`StoreError::ClaimLost`], nothing is appended and the pass ends.
     fn append(&self, ticket: TicketId, event: &Event) -> Result<(), ConductorError> {
-        let (name, payload) = event.to_row().map_err(StoreError::Json)?;
+        let (name, payload) = event.to_record().map_err(StoreError::Json)?;
         self.store.append_held(self.held(ticket), &name, &payload)?;
         Ok(())
     }
@@ -1400,7 +1400,7 @@ impl Conductor<'_> {
                 // filer's note goes in with them.
                 let mut events = self.events(ticket.id)?;
                 events.push(asked.clone());
-                let mut rows = vec![asked.to_row().map_err(StoreError::Json)?];
+                let mut rows = vec![asked.to_record().map_err(StoreError::Json)?];
                 let parked = match place(Shape::from(ticket), &Facts::fold(&events), None).position
                 {
                     Position::Park(mut report) => {
@@ -1908,7 +1908,7 @@ impl Conductor<'_> {
                         kind,
                         causes,
                     }
-                    .to_row()
+                    .to_record()
                 };
                 let held = self.held(ticket.id);
                 self.store
@@ -2053,7 +2053,7 @@ impl Conductor<'_> {
                         surveyor,
                         causes: causes.clone(),
                     }
-                    .to_row()
+                    .to_record()
                 };
                 let verdict = Verdict {
                     commit: &commit,
@@ -4155,7 +4155,7 @@ fn read_report(path: &str) -> String {
 
 /// An event as the name and payload the store appends.
 fn row(event: &Event) -> Result<(String, serde_json::Value), StoreError> {
-    Ok(event.to_row()?)
+    Ok(event.to_record()?)
 }
 
 /// A ticket the conductor files about `from`: a bug in the same repo, open to

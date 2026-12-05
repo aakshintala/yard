@@ -1,0 +1,478 @@
+//! A ticket's step order as data: named nodes, each of a type, and the node
+//! each outcome leads to (`docs/design/pipeline.md`, section 1). The
+//! position is found by walking it from the start.
+//!
+//! Only the built-in default exists yet, and it is today's order. What a
+//! node does stays its type's: whether a node is done is read from the
+//! folded record, keyed on the head where the type says so.
+
+use std::fmt::Write as _;
+use std::sync::LazyLock;
+
+use super::position::{Facts, Shape};
+use super::rounds::Limit;
+use super::step::{ParkReason, Step};
+use crate::store::ReviewKind;
+
+/// The brief a `job` node runs. Each has its own rule for being done.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Brief {
+    Questions,
+    Diagnose,
+    Build,
+    /// The repair of a failed local check. The check step runs it today.
+    Repair,
+    Fix,
+}
+
+impl Brief {
+    pub fn name(self) -> &'static str {
+        match self {
+            Brief::Questions => "questions",
+            Brief::Diagnose => "diagnose",
+            Brief::Build => "build",
+            Brief::Repair => "check-repair",
+            Brief::Fix => "fix",
+        }
+    }
+}
+
+/// What the engine does at a node, and so which outcomes it can have.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NodeType {
+    Job(Brief),
+    Review(ReviewKind),
+    Check,
+    Publish,
+    WaitCi,
+    Merge,
+}
+
+impl NodeType {
+    pub fn name(self) -> &'static str {
+        match self {
+            NodeType::Job(_) => "job",
+            NodeType::Review(_) => "review",
+            NodeType::Check => "check",
+            NodeType::Publish => "publish",
+            NodeType::WaitCi => "wait_ci",
+            NodeType::Merge => "merge",
+        }
+    }
+
+    /// The outcomes a node of this type can end with.
+    pub fn outcomes(self) -> &'static [&'static str] {
+        match self {
+            NodeType::Job(_) => &["done", "question", "blocked"],
+            NodeType::Review(_) => &["approved", "findings"],
+            NodeType::Check | NodeType::WaitCi => &["pass", "fail"],
+            NodeType::Publish => &["done"],
+            NodeType::Merge => &["merged"],
+        }
+    }
+}
+
+/// A node runs only for some tickets; the rest pass through on `done`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum When {
+    /// A bug, or a ticket marked `diagnose_first`.
+    Diagnoses,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Node {
+    pub name: String,
+    pub kind: NodeType,
+    /// Each routed outcome and the node it leads to. An outcome with no
+    /// edge is the type's to handle (a park), as `wait_ci` `fail` is.
+    pub edges: Vec<(String, String)>,
+    pub limit: Option<Limit>,
+    pub when: Option<When>,
+}
+
+impl Node {
+    fn new(name: &str, kind: NodeType, edges: &[(&str, &str)]) -> Node {
+        Node {
+            name: name.to_string(),
+            kind,
+            edges: edges
+                .iter()
+                .map(|(outcome, to)| (outcome.to_string(), to.to_string()))
+                .collect(),
+            limit: None,
+            when: None,
+        }
+    }
+
+    fn edge(&self, outcome: &str) -> Option<&str> {
+        self.edges
+            .iter()
+            .find(|(known, _)| known == outcome)
+            .map(|(_, to)| to.as_str())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Pipeline {
+    pub name: String,
+    /// The walk starts at the first.
+    pub nodes: Vec<Node>,
+    /// The node whose `limit` a ticket's `rounds_before` counts toward.
+    pub rounds_node: Option<String>,
+}
+
+/// Whether a node is done, read from the record.
+enum State {
+    /// Done, with this outcome: the walk follows its edge.
+    Done(&'static str),
+    /// Not done: the position is this step.
+    Run(Step),
+}
+
+static DEFAULT: LazyLock<Pipeline> = LazyLock::new(Pipeline::built_in);
+
+impl Pipeline {
+    /// The pipeline a ticket runs with no `[pipeline]` in config.
+    pub fn default_pipeline() -> &'static Pipeline {
+        &DEFAULT
+    }
+
+    /// Today's order:
+    ///
+    /// ```text
+    /// questions → diagnose (bugs) → build → check → publish → wait_ci → code_review → behaviour_review → merge
+    ///                                        ↑                                                  │ findings
+    ///                                        └──────────────────── fix ←────────────────────────┘
+    /// ```
+    fn built_in() -> Pipeline {
+        let mut diagnose = Node::new(
+            "diagnose",
+            NodeType::Job(Brief::Diagnose),
+            &[("done", "build")],
+        );
+        diagnose.when = Some(When::Diagnoses);
+        let mut repair = Node::new("repair", NodeType::Job(Brief::Repair), &[("done", "check")]);
+        repair.limit = Some(Limit {
+            alert: None,
+            park: 2,
+            reason: ParkReason::JobFailed,
+        });
+        let mut fix = Node::new("fix", NodeType::Job(Brief::Fix), &[("done", "check")]);
+        fix.limit = Some(Limit::ROUNDS);
+        Pipeline {
+            name: "default".to_string(),
+            nodes: vec![
+                Node::new(
+                    "questions",
+                    NodeType::Job(Brief::Questions),
+                    &[("done", "diagnose")],
+                ),
+                diagnose,
+                Node::new("build", NodeType::Job(Brief::Build), &[("done", "check")]),
+                Node::new(
+                    "check",
+                    NodeType::Check,
+                    &[("pass", "publish"), ("fail", "repair")],
+                ),
+                repair,
+                Node::new("publish", NodeType::Publish, &[("done", "wait_ci")]),
+                Node::new("wait_ci", NodeType::WaitCi, &[("pass", "code_review")]),
+                Node::new(
+                    "code_review",
+                    NodeType::Review(ReviewKind::Code),
+                    &[
+                        ("approved", "behaviour_review"),
+                        ("findings", "behaviour_review"),
+                    ],
+                ),
+                Node::new(
+                    "behaviour_review",
+                    NodeType::Review(ReviewKind::Behaviour),
+                    &[("approved", "merge"), ("findings", "fix")],
+                ),
+                fix,
+                Node::new("merge", NodeType::Merge, &[]),
+            ],
+            rounds_node: Some("fix".to_string()),
+        }
+    }
+
+    pub fn node(&self, name: &str) -> Option<&Node> {
+        self.nodes.iter().find(|node| node.name == name)
+    }
+
+    /// The limit `rounds_before` counts toward: the round rule.
+    pub fn rounds_limit(&self) -> Limit {
+        self.rounds_node
+            .as_deref()
+            .and_then(|name| self.node(name))
+            .and_then(|node| node.limit)
+            .unwrap_or(Limit::ROUNDS)
+    }
+
+    /// The first step the record does not show as done, walking from the
+    /// start: a done node is passed along the edge of its outcome. A node
+    /// reached a second time is on a fix round: a `review` node runs its
+    /// verify then, so one set of edges gives the first pass and every
+    /// round.
+    pub fn walk(&self, shape: Shape, facts: &Facts) -> Step {
+        // The claim comes before the first node; it is not one.
+        if facts.worktree.is_none() {
+            return Step::Claim;
+        }
+        let mut visits: Vec<(&str, u32)> = Vec::new();
+        let Some(mut at) = self.nodes.first() else {
+            return self.guard(facts);
+        };
+        loop {
+            let count = match visits.iter_mut().find(|(name, _)| *name == at.name) {
+                Some((_, count)) => {
+                    *count += 1;
+                    *count
+                }
+                None => {
+                    visits.push((&at.name, 1));
+                    1
+                }
+            };
+            // A lap that comes round a third time is not a round any rule
+            // knows: the merge guard names what is not done.
+            if count > 2 {
+                return self.guard(facts);
+            }
+            let outcome = match self.state(at, shape, facts, count > 1) {
+                State::Run(step) => return step,
+                State::Done(outcome) => outcome,
+            };
+            match at.edge(outcome).and_then(|to| self.node(to)) {
+                Some(next) => at = next,
+                None => return self.guard(facts),
+            }
+        }
+    }
+
+    /// Whether `node` is done, by its type's rule.
+    fn state(&self, node: &Node, shape: Shape, facts: &Facts, again: bool) -> State {
+        let head = facts.head.as_ref();
+        match node.kind {
+            NodeType::Job(_) if node.when == Some(When::Diagnoses) && !shape.diagnoses() => {
+                State::Done("done")
+            }
+            NodeType::Job(Brief::Questions) => {
+                if facts.questions_asked && (facts.questions.is_empty() || facts.questions_answered)
+                {
+                    State::Done("done")
+                } else {
+                    State::Run(Step::Questions)
+                }
+            }
+            NodeType::Job(Brief::Diagnose) => {
+                let diagnosed = facts.diagnosis.is_some()
+                    && facts.cause_not_found().is_none()
+                    && !facts.no_ci_job();
+                if head.is_some() || diagnosed {
+                    State::Done("done")
+                } else {
+                    State::Run(Step::Diagnose)
+                }
+            }
+            NodeType::Job(Brief::Build) => match head {
+                Some(_) => State::Done("done"),
+                None => State::Run(Step::Build),
+            },
+            // Reached only on a check failed on the head: the check step
+            // runs the repair.
+            NodeType::Job(Brief::Repair) => State::Run(Step::Check),
+            NodeType::Job(Brief::Fix) if facts.fix_unverified => State::Done("done"),
+            NodeType::Job(Brief::Fix) => State::Run(Step::Fix),
+            NodeType::Check if facts.checked.as_ref() == head => State::Done("pass"),
+            NodeType::Check
+                if facts
+                    .check_failed
+                    .as_ref()
+                    .is_some_and(|failed| Some(&failed.commit) == head) =>
+            {
+                State::Done("fail")
+            }
+            NodeType::Check => State::Run(Step::Check),
+            NodeType::Publish if facts.pushed.as_ref() != head => State::Run(Step::Push),
+            NodeType::Publish if facts.pr.is_none() => State::Run(Step::OpenPr),
+            NodeType::Publish => State::Done("done"),
+            NodeType::WaitCi if facts.ci_passed.as_ref() == head => State::Done("pass"),
+            NodeType::WaitCi => State::Run(Step::WaitCi),
+            NodeType::Review(kind)
+                if !facts.reviewed.contains(&kind) || !facts.resolution.is_empty() =>
+            {
+                State::Run(Step::Review)
+            }
+            // Its findings went to a fix and the walk came round: the fix's
+            // scoped verify is this node's job.
+            NodeType::Review(_) if again && facts.fix_unverified => State::Run(Step::Verify),
+            NodeType::Review(_) if facts.fix_unverified || !facts.open_findings.is_empty() => {
+                State::Done("findings")
+            }
+            NodeType::Review(_) => State::Done("approved"),
+            NodeType::Merge => State::Run(self.guard(facts)),
+        }
+    }
+
+    /// The merge guard: the merge runs only on a head checked, pushed with a
+    /// PR, green in CI, read by every `review` node of the pipeline, with
+    /// any fix verified and no finding open. Otherwise the ticket goes back
+    /// to the first of these not done, whatever the edges say.
+    fn guard(&self, facts: &Facts) -> Step {
+        let head = facts.head.as_ref();
+        let reviews = self.nodes.iter().filter_map(|node| match node.kind {
+            NodeType::Review(kind) => Some(kind),
+            _ => None,
+        });
+        if head.is_none() {
+            Step::Build
+        } else if facts.checked.as_ref() != head {
+            Step::Check
+        } else if facts.pushed.as_ref() != head {
+            Step::Push
+        } else if facts.pr.is_none() {
+            Step::OpenPr
+        } else if facts.ci_passed.as_ref() != head {
+            Step::WaitCi
+        } else if !reviews.clone().all(|kind| facts.reviewed.contains(&kind))
+            || !facts.resolution.is_empty()
+        {
+            Step::Review
+        } else if facts.fix_unverified {
+            Step::Verify
+        } else if !facts.open_findings.is_empty() {
+            Step::Fix
+        } else {
+            Step::Merge
+        }
+    }
+
+    /// `yard pipeline show`: one line per node, its type and its edges.
+    pub fn table(&self) -> String {
+        let width = self
+            .nodes
+            .iter()
+            .map(|node| node.name.len())
+            .max()
+            .unwrap_or(0)
+            .max("node".len());
+        let mut text = format!("pipeline {}\n", self.name);
+        let _ = writeln!(text, "{:width$}  {:18}  edges", "node", "type");
+        for node in &self.nodes {
+            let kind = match node.kind {
+                NodeType::Job(brief) => format!("job ({})", brief.name()),
+                NodeType::Review(kind) => format!("review ({})", review_name(kind)),
+                other => other.name().to_string(),
+            };
+            let mut edges: Vec<String> = node
+                .edges
+                .iter()
+                .map(|(outcome, to)| format!("{outcome} → {to}"))
+                .collect();
+            if node.kind == NodeType::Merge {
+                edges.push("merged → after-merge".to_string());
+            }
+            let mut line = format!("{:width$}  {kind:18}  {}", node.name, edges.join(", "));
+            if let Some(when) = node.when {
+                let When::Diagnoses = when;
+                line.push_str("  [bugs and diagnose_first only]");
+            }
+            if let Some(limit) = node.limit {
+                line.push_str("  [limit:");
+                if let Some(alert) = limit.alert {
+                    let _ = write!(line, " alert {alert},");
+                }
+                let reason = serde_json::to_value(limit.reason)
+                    .ok()
+                    .and_then(|value| value.as_str().map(str::to_string))
+                    .unwrap_or_default();
+                let _ = write!(line, " park {} {reason}]", limit.park);
+            }
+            let _ = writeln!(text, "{}", line.trim_end());
+        }
+        if let Some(node) = &self.rounds_node {
+            let _ = writeln!(text, "rounds_before counts toward: {node}");
+        }
+        text
+    }
+}
+
+fn review_name(kind: ReviewKind) -> &'static str {
+    match kind {
+        ReviewKind::Code => "code",
+        ReviewKind::Behaviour => "behaviour",
+        ReviewKind::Verify => "verify",
+        ReviewKind::Merge => "merge",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_default_is_today_s_order_with_its_edges_and_limits() {
+        let pipeline = Pipeline::default_pipeline();
+        let names: Vec<&str> = pipeline.nodes.iter().map(|n| n.name.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "questions",
+                "diagnose",
+                "build",
+                "check",
+                "repair",
+                "publish",
+                "wait_ci",
+                "code_review",
+                "behaviour_review",
+                "fix",
+                "merge"
+            ]
+        );
+        // Every edge leads to a node, and every outcome is the type's own.
+        for node in &pipeline.nodes {
+            for (outcome, to) in &node.edges {
+                assert!(
+                    node.kind.outcomes().contains(&outcome.as_str()),
+                    "{outcome}"
+                );
+                assert!(pipeline.node(to).is_some(), "{to}");
+            }
+        }
+        assert_eq!(pipeline.node("fix").unwrap().limit, Some(Limit::ROUNDS));
+        assert_eq!(pipeline.rounds_limit(), Limit::ROUNDS);
+        assert_eq!(
+            pipeline.node("behaviour_review").unwrap().edge("findings"),
+            Some("fix")
+        );
+        assert_eq!(pipeline.node("fix").unwrap().edge("done"), Some("check"));
+    }
+
+    #[test]
+    fn the_limit_alerts_from_its_alert_round_and_parks_from_its_park_round() {
+        let limit = Pipeline::default_pipeline().rounds_limit();
+        let alerts: Vec<bool> = (1..=7).map(|n| limit.starting(n, false).alert).collect();
+        assert_eq!(alerts, [false, false, false, true, true, true, true]);
+        let stops: Vec<bool> = (1..=7).map(|n| limit.starting(n, false).stop).collect();
+        assert_eq!(stops, [false, false, false, false, false, true, true]);
+        assert_eq!(limit.reason, ParkReason::RoundLimit);
+    }
+
+    #[test]
+    fn the_table_names_every_node_type_and_edge() {
+        let table = Pipeline::default_pipeline().table();
+        assert!(table.starts_with("pipeline default\n"), "{table}");
+        for line in [
+            "questions         job (questions)     done → diagnose",
+            "check             check               pass → publish, fail → repair",
+            "behaviour_review  review (behaviour)  approved → merge, findings → fix",
+            "fix               job (fix)           done → check  [limit: alert 4, park 6 round_limit]",
+            "merge             merge               merged → after-merge",
+        ] {
+            assert!(table.contains(line), "{line}\n{table}");
+        }
+    }
+}

@@ -4,6 +4,7 @@
 use super::event::Event;
 use super::evidence::Note as EvidenceNote;
 use super::measure::Full;
+use super::pipeline::Pipeline;
 use super::rounds::Rounds;
 use super::step::{ParkReason, ParkReport, Step, Wait};
 use crate::ports::git::Worktree;
@@ -857,7 +858,7 @@ pub struct Shape {
 
 impl Shape {
     /// Whether the ticket gets the diagnose step before its build.
-    fn diagnoses(self) -> bool {
+    pub(super) fn diagnoses(self) -> bool {
         self.kind == TicketKind::Bug || self.diagnose_first
     }
 
@@ -866,9 +867,12 @@ impl Shape {
         self.rounds_before + facts.fixes
     }
 
-    /// The next round, about to start.
+    /// The next round, about to start, under the limit of the pipeline's
+    /// rounds node.
     fn starting(self, facts: &Facts) -> Rounds {
-        Rounds::starting(self.round(facts) + 1, facts.acknowledged)
+        Pipeline::default_pipeline()
+            .rounds_limit()
+            .starting(self.round(facts) + 1, facts.acknowledged)
     }
 }
 
@@ -1053,7 +1057,7 @@ pub fn place(shape: Shape, facts: &Facts, pr: Option<&PrRead>) -> Derived {
                 if rounds.stop {
                     park(
                         Step::Fix,
-                        ParkReason::RoundLimit,
+                        Pipeline::default_pipeline().rounds_limit().reason,
                         format!(
                             "round {} would start and no role has acknowledged; open findings: {}",
                             rounds.round,
@@ -1070,42 +1074,11 @@ pub fn place(shape: Shape, facts: &Facts, pr: Option<&PrRead>) -> Derived {
     Derived { position, rounds }
 }
 
-/// The first step the record does not show as done. Check, push and wait-CI
-/// are keyed on the head commit, so each new commit goes through them again.
+/// The first step the record does not show as done: the walk of the default
+/// pipeline. Check, push and wait-CI are keyed on the head commit, so each
+/// new commit goes through them again.
 pub(super) fn next_step(shape: Shape, facts: &Facts) -> Step {
-    if facts.worktree.is_none() {
-        Step::Claim
-    } else if !facts.questions_asked || (!facts.questions.is_empty() && !facts.questions_answered) {
-        Step::Questions
-    } else if facts.head.is_none() {
-        if shape.diagnoses()
-            && (facts.diagnosis.is_none() || facts.cause_not_found().is_some() || facts.no_ci_job())
-        {
-            Step::Diagnose
-        } else {
-            Step::Build
-        }
-    } else if facts.checked != facts.head {
-        Step::Check
-    } else if facts.pushed != facts.head {
-        Step::Push
-    } else if facts.pr.is_none() {
-        Step::OpenPr
-    } else if facts.ci_passed != facts.head {
-        Step::WaitCi
-    } else if !REVIEWS.iter().all(|kind| facts.reviewed.contains(kind))
-        || !facts.resolution.is_empty()
-    {
-        Step::Review
-    } else if facts.fix_unverified {
-        // A fix is verified before anything merges, even when a role settled
-        // the last open finding while the fix ran.
-        Step::Verify
-    } else if facts.open_findings.is_empty() {
-        Step::Merge
-    } else {
-        Step::Fix
-    }
+    Pipeline::default_pipeline().walk(shape, facts)
 }
 
 /// The PR as read, or the wait at `step` when the read is absent or says
@@ -1359,6 +1332,7 @@ mod tests {
     use std::path::PathBuf;
 
     use super::*;
+    use crate::conductor::pipeline::Pipeline;
     use crate::ports::github::{Check, PrWait};
     use crate::store::Cause;
     use crate::types::{JobId, ReviewId, TicketId};
@@ -3417,5 +3391,227 @@ mod tests {
             });
         }
         assert_eq!(reason(at(&events, None)), None);
+    }
+
+    // The pipeline: the walk, its node events and its merge guard.
+
+    fn fix_only(number: u32) -> Event {
+        round(number).remove(0)
+    }
+
+    /// The record as stored rows, each name and payload as `to_record` writes.
+    fn rows(events: &[Event]) -> Vec<crate::store::EventRow> {
+        events
+            .iter()
+            .enumerate()
+            .map(|(seq, event)| {
+                let (name, payload) = event.to_record().unwrap();
+                crate::store::EventRow {
+                    seq: seq as i64 + 1,
+                    ticket: TicketId(1),
+                    name,
+                    payload,
+                    at: crate::types::Timestamp(0),
+                }
+            })
+            .collect()
+    }
+
+    fn read(rows: &[crate::store::EventRow]) -> Vec<Event> {
+        rows.iter()
+            .map(|row| Event::from_row(row).unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn a_record_written_before_node_events_folds_to_the_same_position() {
+        use serde_json::json;
+        // A ticket's record as stored before events carried `node` and
+        // `outcome`: built, shipped, reviewed with a finding, fixed, and the
+        // fix checked, pushed and green.
+        let stored = [
+            (
+                "claim.done",
+                json!({"holder": "run@m1", "worktree": {"path": "worktrees/t-1", "branch": "yard/t-1"}}),
+            ),
+            (
+                "job.model_picked",
+                json!({"job": 9, "model": "m", "provider": "p"}),
+            ),
+            ("questions.done", json!({"job": 9, "questions": []})),
+            ("build.done", json!({"job": 1, "commit": "c1"})),
+            ("check.done", json!({"job": 2, "commit": "c1"})),
+            ("push.done", json!({"commit": "c1"})),
+            ("open_pr.done", json!({"pr": 5})),
+            ("wait_ci.done", json!({"commit": "c1"})),
+            (
+                "review.done",
+                json!({"job": 3, "review": 1, "commit": "c1", "findings": [3], "kind": "code", "causes": ["implementation"]}),
+            ),
+            (
+                "review.done",
+                json!({"job": 4, "review": 2, "commit": "c1", "findings": [], "kind": "behaviour"}),
+            ),
+            (
+                "fix.done",
+                json!({"job": 5, "commit": "f1", "round": 1, "findings": [3]}),
+            ),
+            ("check.done", json!({"job": 6, "commit": "f1"})),
+            ("push.done", json!({"commit": "f1"})),
+            ("wait_ci.done", json!({"commit": "f1"})),
+        ];
+        let old: Vec<crate::store::EventRow> = stored
+            .iter()
+            .enumerate()
+            .map(|(seq, (name, payload))| crate::store::EventRow {
+                seq: seq as i64 + 1,
+                ticket: TicketId(1),
+                name: name.to_string(),
+                payload: payload.clone(),
+                at: crate::types::Timestamp(0),
+            })
+            .collect();
+        let events = read(&old);
+        let derived = position(TicketKind::Task.into(), &events, None);
+        assert_eq!(derived.position, Position::Run(Step::Verify));
+        assert_eq!(derived.rounds, Rounds::during(1));
+        // Written now, with `node` and `outcome`, the record folds the same.
+        let marked = rows(&events);
+        assert!(marked.iter().all(|row| row.name == "job.model_picked"
+            || row.name == "claim.done"
+            || row.payload.get("node").is_some()));
+        assert_eq!(read(&marked), events);
+        // Each prefix of the old record is where today's order puts it.
+        let steps: Vec<Step> = (1..=old.len())
+            .map(|n| next_step(TicketKind::Task.into(), &Facts::fold(&read(&old[..n]))))
+            .collect();
+        assert_eq!(
+            steps,
+            [
+                Step::Questions,
+                Step::Questions,
+                Step::Build,
+                Step::Check,
+                Step::Push,
+                Step::OpenPr,
+                Step::WaitCi,
+                Step::Review,
+                Step::Review,
+                Step::Fix,
+                Step::Check,
+                Step::Push,
+                Step::WaitCi,
+                Step::Verify,
+            ]
+        );
+    }
+
+    #[test]
+    fn a_fix_that_ended_question_is_not_a_round() {
+        let mut events = up_to_review(&[1]);
+        events.extend(round(1));
+        let mut stored = rows(&events);
+        let before = position(TicketKind::Task.into(), &read(&stored), None);
+        assert_eq!(before.rounds, Rounds::starting(2, false));
+        let mut asked = rows(&[fix_only(2)]).remove(0);
+        asked.payload["outcome"] = serde_json::json!("question");
+        stored.push(asked);
+        let after = position(TicketKind::Task.into(), &read(&stored), None);
+        assert_eq!(after.position, Position::Run(Step::Fix));
+        assert_eq!(after.rounds, Rounds::starting(2, false));
+    }
+
+    #[test]
+    fn rounds_before_count_toward_the_rounds_node_s_limit() {
+        let shape = Shape {
+            kind: TicketKind::Task,
+            diagnose_first: false,
+            rounds_before: 3,
+        };
+        let derived = position(shape, &up_to_review(&[1]), None);
+        assert_eq!(derived.position, Position::Run(Step::Fix));
+        assert_eq!(derived.rounds, Rounds::starting(4, false));
+        assert!(derived.rounds.alert);
+        let shape = Shape {
+            rounds_before: 5,
+            ..shape
+        };
+        assert_eq!(
+            reason(position(shape, &up_to_review(&[1]), None).position),
+            Some(ParkReason::RoundLimit)
+        );
+    }
+
+    fn walked(pipeline: &Pipeline, events: &[Event]) -> Step {
+        pipeline.walk(TicketKind::Task.into(), &Facts::fold(events))
+    }
+
+    /// The default with `edit` applied to the node named `name`.
+    fn edited(name: &str, edges: &[(&str, &str)]) -> Pipeline {
+        let mut pipeline = Pipeline::default_pipeline().clone();
+        let node = pipeline.nodes.iter_mut().find(|n| n.name == name).unwrap();
+        node.edges = edges
+            .iter()
+            .map(|(outcome, to)| (outcome.to_string(), to.to_string()))
+            .collect();
+        pipeline
+    }
+
+    #[test]
+    fn a_fix_round_reaches_the_verify_by_the_edges_of_the_first_review() {
+        let default = Pipeline::default_pipeline();
+        let mut events = up_to_review(&[3]);
+        assert_eq!(walked(default, &events), Step::Fix);
+        events.push(fix_only(1));
+        // The fix's commit goes through check, push and CI by the same edges.
+        assert_eq!(walked(default, &events), Step::Check);
+        events.extend(shipped("f1"));
+        // Then back at the review node, whose job after a fix is its verify.
+        assert_eq!(walked(default, &events), Step::Verify);
+        // The verify is the review node's: a pipeline with a second review
+        // node in place of the first runs it there, by the same edges.
+        let mut renamed = Pipeline::default_pipeline().clone();
+        for node in &mut renamed.nodes {
+            for (_, to) in &mut node.edges {
+                if to == "code_review" {
+                    *to = "second_review".to_string();
+                }
+            }
+            if node.name == "code_review" {
+                node.name = "second_review".to_string();
+            }
+        }
+        assert_eq!(walked(&renamed, &events), Step::Verify);
+    }
+
+    #[test]
+    fn a_merge_is_not_made_with_an_open_finding_whatever_the_edges() {
+        let to_merge = edited(
+            "behaviour_review",
+            &[("approved", "merge"), ("findings", "merge")],
+        );
+        let mut events = up_to_review(&[3]);
+        assert_eq!(walked(&to_merge, &events), Step::Fix);
+        events.extend(round_open(1, &[3], &[]));
+        assert_eq!(walked(&to_merge, &events), Step::Fix);
+        // A fix not yet verified does not merge either.
+        events.push(fix_only(2));
+        events.extend(shipped("f2"));
+        assert_eq!(walked(&to_merge, &events), Step::Verify);
+        // And a pipeline whose build leads straight to merge still checks,
+        // ships and reviews first.
+        let rushed = edited("build", &[("done", "merge")]);
+        let built = vec![
+            claimed(),
+            asked(&[]),
+            Event::Built {
+                job: JobId(1),
+                commit: sha("c1"),
+            },
+        ];
+        assert_eq!(walked(&rushed, &built), Step::Check);
+        let mut green = up_to_review(&[]);
+        green.truncate(green.len() - 2);
+        assert_eq!(walked(&rushed, &green), Step::Review);
     }
 }

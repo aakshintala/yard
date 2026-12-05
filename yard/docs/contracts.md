@@ -22,7 +22,8 @@ What the stage 1 modules promise each other. `spec.md` says why; this page says 
 | `src/store/tokens.rs` | Tokens (hash only, never the token), revoke, the conditional rotate, the append-only `audit` record | Token storage |
 | `src/conductor/step.rs` | `Step`, `Outcome`, `Wait`, `ParkReason`, `ParkReport` | A new park reason or wait. Additions only |
 | `src/conductor/event.rs` | `Event`: the names and payloads below | A new event. Additions only; update this page |
-| `src/conductor/position.rs`, `rounds.rs` | `position` (pure), `Facts`, `Rounds` | Where a ticket is; the round brakes |
+| `src/conductor/position.rs`, `rounds.rs` | `position` (pure), `Facts`, `Rounds`, `Limit` | Where a ticket is; the round brakes |
+| `src/conductor/pipeline.rs` | `Pipeline` (pure) | The step order as nodes, types and edges; the walk and the merge guard |
 | `src/conductor/drive.rs` | `Conductor::run`: what each step does | Step behaviour: reruns, model choice, after-merge work |
 | `src/ports/<port>/mod.rs` | The trait and its value types | A change to the port's contract. Update the fake and the adapter in the same PR |
 | `src/ports/<port>/live.rs`, `fake.rs`, `remote.rs` | The real adapter; the fake; the adapter over a worker's connection | The ticket that builds that adapter |
@@ -50,6 +51,8 @@ One ticket owns one row. A ticket that needs another row's file adds to it and c
 ## Events
 
 A step that finishes appends `<step>.done` to the ticket's record. The store keeps `seq`, `ticket`, `name`, `payload` (a JSON object) and `at`.
+
+A node's event (pipeline.md, section 1) also carries `node`, the pipeline node it is of, and `outcome`: `questions.done`, `diagnose.done`, `build.done`, `fix.done` and `check.repaired` (`done`); `check.done` (`pass`) and `check.failed` (`fail`); `push.done` and `open_pr.done` (`publish`, `done`); `wait_ci.done` (`pass`); `review.done` (`code_review`, or `behaviour_review` for kind `behaviour`) and `verify.done` (`code_review`), `findings` when it leaves one open and `approved` otherwise; `merge.done` (`merged`). A record without them reads as the default pipeline's node with the outcome its name implies. One whose `outcome` is not that reads as an event the fold does not know: a run that ended `question` did not do the node's work and is no round.
 
 | Name | Payload |
 |---|---|
@@ -155,7 +158,7 @@ A repo's `[repos.<name>.docs]` (`always`, `by_step` keyed by job kind, `by_label
 
 `position(kind, events, pr)` returns `Run(step)`, `Wait`, `Park(report)` or `Finished`, and the round count.
 
-- The next step is the first one the record does not show as done. Check, push and wait-CI are keyed on the branch's newest commit, so a fix commit goes through them again before its verify.
+- The next step is the first one the record does not show as done, found by walking the pipeline (`src/conductor/pipeline.rs`; `yard pipeline show` prints it) from its first node: a done node is passed along the edge of its outcome. Only the built-in `default`, this order, exists yet. Check, push and wait-CI are keyed on the branch's newest commit, so a fix commit goes through them again before its verify: the walk comes back round to the first `review` node, whose job after a fix is the verify. The merge runs only on a head checked, pushed, green, read by every review node, with any fix verified and no finding open, whatever the edges.
 - A round is one fix and its verify. The round number is the ticket's `rounds_before` plus its fixes on yard. Starting round 4 or later sets `alert`; starting round 6 or later without `rounds.acknowledged` parks with `round_limit`. `yard ack` acknowledges before round 6 is reached; `yard unpark` of the `round_limit` park acknowledges it.
 - A finding that two `verify.done` in a row hold in `open` parks the ticket with `finding_stuck` at `verify`, before the next fix. A finding a verify adds is counted from that verify; a settled finding is not counted. After an `unparked` that follows a `finding_stuck` park, the count starts again, so the same finding parks again only after two more verifies leave it open. `finding_stuck` wins over a `surveyor` park and over `round_limit` (#141).
 - An `unparked` with a `ruling` that releases a `finding_stuck` or `round_limit` park owes one fix round: the next fix runs, with the ruling in its brief's amendments, though a finding is stuck or the round limit holds, and only after it can either park the ticket again. A bare unpark owes none: a `round_limit` park whose round is not acknowledged, or a stuck finding the unpark does not reset, parks again at once (#274).
