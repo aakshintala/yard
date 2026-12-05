@@ -81,10 +81,15 @@ impl World {
     }
 
     fn conductor(&self, holder: &str) -> Conductor<'_> {
+        self.conductor_over(holder, &self.jobs)
+    }
+
+    /// A conductor whose jobs start through `jobs`.
+    fn conductor_over<'a>(&'a self, holder: &str, jobs: &'a dyn JobRunner) -> Conductor<'a> {
         Conductor {
             store: &self.store,
             github: &self.github,
-            jobs: &self.jobs,
+            jobs,
             git: &self.git,
             config: Config {
                 holder: holder.to_string(),
@@ -2801,6 +2806,7 @@ fn abandoned_mid_build(world: &World) -> (TicketId, String) {
     let run = world.store.start_run(ticket, "test-host").unwrap();
     let job = world.store.new_job(run, ticket, JobKind::Build).unwrap();
     let spec = JobSpec {
+        token: None,
         ticket,
         ticket_kind: yard::store::TicketKind::Task,
         kind: JobKind::Build,
@@ -4805,6 +4811,7 @@ fn a_pass_that_died_while_the_repair_ran_waits_on_that_job_and_starts_no_second(
     let run = world.store.start_run(ticket, "test-host").unwrap();
     let left = world.store.new_job(run, ticket, JobKind::Build).unwrap();
     let spec = JobSpec {
+        token: None,
         ticket,
         ticket_kind: yard::store::TicketKind::Task,
         kind: JobKind::Build,
@@ -5183,6 +5190,7 @@ fn a_verify_already_running_cannot_undo_a_settlement() {
         .jobs
         .script(JobKind::Verify, JobState::Succeeded, stale);
     let spec = JobSpec {
+        token: None,
         ticket,
         ticket_kind: yard::store::TicketKind::Task,
         kind: JobKind::Verify,
@@ -6800,6 +6808,7 @@ fn a_check_left_behind_on_an_earlier_commit_is_discarded_and_the_new_head_checke
     let stale = world.store.new_job(run, ticket, JobKind::Check).unwrap();
     world.store.set_job_commit(stale.id, &sha("A")).unwrap();
     let spec = JobSpec {
+        token: None,
         ticket,
         ticket_kind: yard::store::TicketKind::Task,
         kind: JobKind::Check,
@@ -7697,6 +7706,7 @@ fn a_verify_left_behind_before_an_adoption_does_not_close_the_adopted_heads_find
     let left = world.store.new_job(run, ticket, JobKind::Verify).unwrap();
     world.store.set_job_commit(left.id, &sha("c2")).unwrap();
     let spec = JobSpec {
+        token: None,
         ticket,
         ticket_kind: yard::store::TicketKind::Task,
         kind: JobKind::Verify,
@@ -10063,6 +10073,54 @@ fn a_job_whose_inputs_were_written_for_an_older_revision_is_discarded_not_starte
             assert_eq!(*seen.entry(job).or_insert(revision), revision);
         }
     }
+}
+
+/// Identities ticket 3: every job starts with a lane token of its own,
+/// minted under the pass's claim, and every one dies with the claim at
+/// `after_merge.done`.
+#[test]
+fn each_job_starts_with_its_own_lane_token_and_every_one_dies_at_after_merge() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    // The gate mints the token, once a start is let through.
+    let slots = yard::service::gate::BuildSlots::new(8);
+    let starts = yard::service::gate::Starts::default();
+    let gate = yard::service::gate::Gated {
+        jobs: &world.jobs,
+        slots: &slots,
+        starts: &starts,
+        apply_caps: &|| Ok(()),
+        store: &world.store,
+        holder: "lane-a",
+        lease: LEASE,
+        queue: LEASE / 2,
+        retry: LEASE,
+    };
+    let conductor = world.conductor_over("lane-a", &gate);
+    assert_eq!(conductor.run(ticket).unwrap(), done());
+
+    let started = world.jobs.started();
+    let tokens: Vec<String> = started
+        .iter()
+        .map(|spec| spec.token.clone().expect("a job with no token").0)
+        .collect();
+    let distinct: std::collections::HashSet<&String> = tokens.iter().collect();
+    assert_eq!(distinct.len(), tokens.len());
+    let mut gens = std::collections::HashSet::new();
+    for token in &tokens {
+        assert!(token.starts_with("yard_lane_"), "{token}");
+        let row = world
+            .store
+            .token_by_hash(&yard::service::actor::hash(token))
+            .unwrap()
+            .expect("the token's row");
+        assert_eq!(row.identity, "lane:t-1");
+        assert_eq!(row.ticket, Some(ticket));
+        gens.insert(row.claim_gen.expect("a gen"));
+        assert!(!world.store.token_used(row.id, "socket:1").unwrap());
+    }
+    assert_eq!(gens.len(), 1);
+    assert!(world.store.live_tokens().unwrap().is_empty());
 }
 
 /// t-161, D-161-1: a push that edits a workflow parks for the holder of the

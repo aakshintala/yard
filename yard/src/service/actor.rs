@@ -44,8 +44,10 @@ pub enum Presented {
     Valid(Box<Token>),
     /// Unknown, expired, revoked, or bound to another uid.
     Bad,
-    /// Live, but its role has left the config. Refused as `unauthorized`
-    /// under every `enforce` value.
+    /// A lane token that is not valid, or a live role token whose role has
+    /// left the config. Refused as `unauthorized` under every `enforce`
+    /// value: a lane's token dies with its claim, or at `yard lane stop`,
+    /// whatever the mode (D-159-1).
     Retired,
 }
 
@@ -102,6 +104,8 @@ pub fn resolve(
             {
                 Presented::Valid(Box::new(row))
             }
+            // A lane token that is revoked, expired or whose claim is gone.
+            Some(row) if row.claim_gen.is_some() => Presented::Retired,
             _ => Presented::Bad,
         },
     };

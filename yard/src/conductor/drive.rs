@@ -1226,6 +1226,7 @@ impl Conductor<'_> {
         // since this pass started, and a step may launch more than one job.
         let job_on = |kind, worktree: &Worktree, brief, findings, on: Option<&CommitSha>| {
             let spec = JobSpec {
+                token: None,
                 ticket: ticket.id,
                 ticket_kind: ticket.kind,
                 kind,
@@ -1458,6 +1459,7 @@ impl Conductor<'_> {
                 }
                 let commit = commit.clone();
                 let spec = JobSpec {
+                    token: None,
                     ticket: ticket.id,
                     ticket_kind: ticket.kind,
                     kind: JobKind::Check,
@@ -1799,6 +1801,7 @@ impl Conductor<'_> {
                             sections.push(resolution_section(ticket, resolved, &resolution));
                         }
                         let spec = JobSpec {
+                            token: None,
                             ticket: ticket.id,
                             ticket_kind: ticket.kind,
                             kind: JobKind::Review,
@@ -2534,6 +2537,7 @@ impl Conductor<'_> {
             None => brief,
         };
         let spec = JobSpec {
+            token: None,
             ticket: ticket.id,
             ticket_kind: ticket.kind,
             kind,
@@ -2659,6 +2663,7 @@ impl Conductor<'_> {
             Some(done) => (done.id, done.state, done.log.unwrap_or_default()),
             None => {
                 let spec = JobSpec {
+                    token: None,
                     ticket: ticket.id,
                     ticket_kind: ticket.kind,
                     kind: JobKind::Fix,
@@ -3625,6 +3630,8 @@ impl Conductor<'_> {
     /// Start `job`, or, when it is the `no_block` retry of a job the runner
     /// can resume, resume that job's session with [`NO_BLOCK_ASK`]. A resume
     /// that cannot start falls back to a fresh start: still the one retry.
+    /// The gate mints each start's lane token once the start is let through,
+    /// so a start it queues or refuses leaves no token behind.
     fn start_or_resume(&self, spec: &JobSpec, job: &Job) -> Result<JobHandle, Halt> {
         let from = self
             .store
