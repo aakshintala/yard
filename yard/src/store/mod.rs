@@ -4,6 +4,7 @@
 //! block. The schema lives in `migrations/`, applied in name order at open.
 
 mod activations;
+mod archive;
 mod brief_facts;
 mod claims;
 mod commitments;
@@ -32,6 +33,7 @@ mod service;
 mod slots;
 mod tickets;
 mod tokens;
+mod workflow_edits;
 mod works;
 
 use std::path::Path;
@@ -51,6 +53,7 @@ pub use activations::{
     ATTACH_STALE_SECS, Activating, Activation, ActivationState, EndReason, Ended, Exit, Started,
     WAKE_ON_FORMS, WakeOn,
 };
+pub use archive::{ARCHIVE_HITS, ArchiveHit, ArchiveRow};
 pub use brief_facts::EarlierActivation;
 pub use claims::{Claim, Held};
 pub use commitments::{
@@ -60,7 +63,7 @@ pub use commitments::{
 pub use conditions::{OpenCondition, condition_roles};
 pub use decisions::{Decision, DecisionKind, round_limit_acknowledgement};
 pub use events::EventRow;
-pub use experiment::{Miss, MissKind, SessionDay};
+pub use experiment::{Miss, MissKind, SessionDay, SpecGapMiss};
 pub use github_calls::GithubCall;
 pub use import::{GATE_BODY, ImportedText, ImportedTicket, TicketNote};
 pub use lessons::{
@@ -96,6 +99,7 @@ pub use tickets::{
     TICKET_MARKED, Ticket, TicketEdit, TicketKind, TicketState, UNKNOWN_FILER, mark_bar,
 };
 pub use tokens::{NewToken, Revoke, Token};
+pub use workflow_edits::{BranchHeads, PUSH_HELD};
 pub use works::{NewWork, Work, WorkKind};
 
 /// Every migration as `(name, sql)`, in name order: each file in
@@ -317,6 +321,9 @@ pub struct Store {
     /// [`Store::claim`] holds a claim to it inside its transaction. Empty
     /// for a store that claims for no host.
     only_marked: std::collections::BTreeSet<String>,
+    /// How yardd reads a remote branch's head with its own token, to
+    /// release a `workflow_edit` park: none in a store opened elsewhere.
+    branch_heads: Option<workflow_edits::BranchHeads>,
 }
 
 impl Store {
@@ -409,6 +416,7 @@ impl Store {
             redactor: None,
             held: None,
             only_marked: Default::default(),
+            branch_heads: None,
         };
         store.migrate()?;
         Ok(store)
@@ -547,6 +555,17 @@ impl Store {
         let tx = self.transaction()?;
         let value = f()?;
         tx.commit().map_err(StoreError::from)?;
+        Ok(value)
+    }
+
+    /// [`Store::atomically`], or inside the caller's transaction when one is
+    /// open, which then commits or rolls back `f`'s work with its own.
+    pub fn joined<T, E: From<StoreError>>(&self, f: impl FnOnce() -> Result<T, E>) -> Result<T, E> {
+        let tx = self.join()?;
+        let value = f()?;
+        if let Some(tx) = tx {
+            tx.commit().map_err(StoreError::from)?;
+        }
         Ok(value)
     }
 
@@ -898,6 +917,7 @@ mod tests {
             redactor: None,
             held: None,
             only_marked: Default::default(),
+            branch_heads: None,
         };
         store
             .conn
@@ -1220,6 +1240,7 @@ mod tests {
             redactor: None,
             held: None,
             only_marked: Default::default(),
+            branch_heads: None,
         };
         let list = [
             ("0001_a", "CREATE TABLE a (x INTEGER);"),

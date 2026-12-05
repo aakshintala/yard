@@ -1245,6 +1245,7 @@ mod tests {
             redactor: None,
             held: None,
             only_marked: Default::default(),
+            branch_heads: None,
         };
         let all = super::super::MIGRATIONS;
         let upto = all
@@ -1344,6 +1345,7 @@ mod tests {
             redactor: None,
             held: None,
             only_marked: Default::default(),
+            branch_heads: None,
         };
         let all = super::super::MIGRATIONS;
         let upto = all

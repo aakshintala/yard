@@ -233,6 +233,9 @@ fn start(
         conflict: None,
         merge_review: None,
         docs: String::new(),
+        // The activation's own token travels in `ActivationJob`; it is not a
+        // lane's.
+        token: None,
         activation: Some(ActivationJob {
             id: row.id,
             model: name,

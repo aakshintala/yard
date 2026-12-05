@@ -249,6 +249,7 @@ fn check_order(lane: &Path) -> Order {
         resume: None,
         env: Vec::new(),
         start_within_secs: Some(60),
+        token: None,
     }
 }
 
@@ -1186,6 +1187,65 @@ fn concurrent_ended_calls_on_a_failed_check_add_the_base_checkout_once_and_run_a
     let _ = fs::remove_dir_all(&dir);
 }
 
+/// The runner launches a check with a lane token: the base run it starts
+/// gets the same token, and the job dir has none.
+#[test]
+fn a_base_run_started_by_a_waiting_runner_gets_the_token_its_check_was_launched_with() {
+    let dir = temp_dir("base-token");
+    seed_repo(&dir);
+    let worker = Arc::new(Worker::new(worker_config(&dir, "127.0.0.1:1", RIGHT)).unwrap());
+    let clone = worker.config.clones.join("example/widgets");
+    let worktree = worker.config.worktrees.join("example/widgets/t-1");
+    fs::create_dir_all(worktree.parent().unwrap()).unwrap();
+    git(
+        &clone,
+        &[
+            "worktree",
+            "add",
+            "--quiet",
+            "-b",
+            "yard/t-1",
+            worktree.to_str().unwrap(),
+            "origin/main",
+        ],
+    );
+    let script = dir.join("check.sh");
+    let text = "echo \"token=$YARD_TOKEN\"\necho 'test widgets::a ... FAILED'\nexit 101\n";
+    fs::write(&script, text).unwrap();
+    let command = format!("sh {script:?}");
+    let mut order = check_order(&worktree);
+    order.check = Some(CheckOrder {
+        check: command.clone(),
+        check_tests: Some(command),
+        base_branch: "main".to_string(),
+        check_timeout_ms: 60_000,
+        check_env: Vec::new(),
+    });
+    order.token = Some(crate::ports::job_runner::LaneToken(
+        "yard_lane_w".to_string(),
+    ));
+
+    let key = "t-1-check-1000-1";
+    grant_lease(&worker.config, 3_600);
+    let runner = runner_for(&worker.config);
+    runner
+        .launch_if(key, &order, Instant::now(), || true)
+        .unwrap();
+    wait_until("the check to end", || {
+        worker.config.state.join(key).join("exit").exists()
+    });
+    runner.ended(key).unwrap();
+    let base = worker.config.state.join(format!("{key}-base"));
+    wait_until("the base run to end", || base.join("exit").exists());
+    for run in [key.to_string(), format!("{key}-base")] {
+        let log = fs::read_to_string(worker.config.state.join(run).join("stdout")).unwrap();
+        assert!(log.contains("token=yard_lane_w"), "{log}");
+        let order = fs::read_to_string(worker.config.state.join(key).join("order.json")).unwrap();
+        assert!(!order.contains("yard_lane_w"), "{order}");
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn a_ticket_runs_from_claim_to_push_with_its_jobs_and_git_in_the_worker() {
     let lane = Lane::new("e2e", "test -f widget.txt");
@@ -1913,6 +1973,7 @@ fn a_worker_never_gets_a_file_it_names_read_back_in_a_prompt() {
     assert!(error.to_string().contains("is not a job file"), "{error}");
 
     let spec = JobSpec {
+        token: None,
         ticket: TicketId(1),
         ticket_kind: crate::store::TicketKind::Task,
         kind: JobKind::Build,
@@ -2253,6 +2314,7 @@ fn a_worker_with_no_builds_that_connects_as_a_build_starts_launches_nothing() {
             retry: Duration::from_secs(60),
         };
         let spec = crate::ports::job_runner::JobSpec {
+            token: None,
             ticket,
             ticket_kind: TicketKind::Task,
             kind: JobKind::Check,

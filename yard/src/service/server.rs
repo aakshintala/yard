@@ -26,8 +26,7 @@ use crate::cli::{
     ActivationCommand, CliError, Command, CommitmentCommand, DecisionCommand, HostCommand,
     ImportCommand, JobCommand, LaneCommand, LessonCommand, Output, Pace, ParkCommand,
     RestartCommand, SessionCommand, TicketCommand, TopicCommand, WorkCommand, adopted,
-    execute_store_guarded, named, outcome, record_lane_stop, set_by, stop_jobs, stop_why,
-    wait_output,
+    execute_store_on, named, outcome, record_lane_stop, set_by, stop_jobs, stop_why, wait_output,
 };
 use crate::conductor::ParkReason;
 use crate::config::{Config, Enforce};
@@ -165,7 +164,7 @@ impl Server {
             if let Err(refusal) = self.admit(&request.command, &caller) {
                 // `gh-token` writes a row for every request, admission's
                 // refusals included.
-                if let Command::GhToken { repo } = &request.command {
+                if let Command::GhToken { repo, .. } = &request.command {
                     let _ = record_gh_token(&self.config, &caller.actor, repo, "refused");
                 }
                 return Err(refusal);
@@ -218,10 +217,13 @@ impl Server {
                     // `warn` a busy store must not stop a command that does
                     // not need it, so run it as it would run with no token. A
                     // role token is the exception: the store says whether its
-                    // role has left the config, so it is not run unchecked.
+                    // role has left the config, so it is not run unchecked. A
+                    // lane token is too: the store says whether it was
+                    // revoked.
                     Err(error)
                         if !matches!(request.command, Command::Token { .. })
                             && !token.starts_with("yard_role_")
+                            && !token.starts_with("yard_lane_")
                             && self.config.identity.enforce != Enforce::On =>
                     {
                         eprintln!("yardd: the token was not checked: {error}");
@@ -308,9 +310,13 @@ impl Server {
                 let store = Store::open_configured(&self.config, self.clock.clone())?;
                 owner_command(command, caller, &store)
             }
-            Command::GhToken { repo } => {
-                gh_token(&self.config, &caller.actor, repo, &self.shared.tokens)
-            }
+            Command::GhToken { repo, workflows } => gh_token(
+                &self.config,
+                &caller.actor,
+                repo,
+                *workflows,
+                &self.shared.tokens,
+            ),
             Command::Run {
                 ticket,
                 host: asked,
@@ -607,7 +613,8 @@ impl Server {
                 // marked tickets.
                 let store = Store::open_configured(&self.config, self.clock.clone())?
                     .with_held_tokens(self.shared.tokens.clone())
-                    .with_only_marked(dispatcher::only_marked_hosts(&self.config, &self.shared));
+                    .with_only_marked(dispatcher::only_marked_hosts(&self.config, &self.shared))
+                    .with_branch_heads(super::branch_heads(self.lanes.clone()));
                 // The table's answer can depend on the ticket's record and
                 // claim. The write asks again inside its own transaction, so
                 // a record that changed since `admit` refuses it.
@@ -618,6 +625,9 @@ impl Server {
                     false => Ok(()),
                 };
                 let stdin = &mut request.stdin.as_bytes();
+                let on_base = |repo: &str, path: &str| -> Result<bool, CliError> {
+                    Ok(self.lanes.exists_on_base(repo, path)?)
+                };
                 match command {
                     // A push a role records as run is checked against the
                     // commits it pushes, read on the ticket's host before
@@ -656,7 +666,7 @@ impl Server {
                             &guard,
                         )
                     }
-                    _ => execute_store_guarded(command, &store, &self.config, stdin, &guard),
+                    _ => execute_store_on(command, &store, &self.config, stdin, &guard, &on_base),
                 }
             }
         }
@@ -761,10 +771,10 @@ impl Server {
             ))
         })?;
         record_lane_stop(&store, id, by, why, state.as_ref())?;
-        dispatcher::park_here(
+        dispatcher::park_stopped(
             &store,
             id,
-            ParkReason::Stopped,
+            by,
             format!("{by} stopped the lane with `yard lane stop`: {why}"),
         )?;
         let stopped = self.lanes.stop_jobs(id, None, &self.shared);
@@ -801,7 +811,8 @@ impl Server {
 }
 
 /// `yard gh-token`: a 1-hour token of the agents App for `repo` alone, with
-/// the permissions [`authz::gh_token_permissions`] gives `actor`. Its
+/// the permissions [`authz::gh_token_permissions`] gives `actor`, with
+/// `workflows` added when asked and `actor` holds the grant. Its
 /// GitHub calls are logged with the actor, and the request itself writes one
 /// `github_calls` row with the actor, the repo and how it ended, refused or
 /// not. A token whose row cannot be written is withheld. The text is the
@@ -810,9 +821,10 @@ pub fn gh_token(
     config: &Config,
     actor: &actor::Actor,
     repo: &str,
+    workflows: bool,
     tokens: &TokenCache,
 ) -> Result<Output, CliError> {
-    let result = issue_gh_token(config, actor, repo, tokens);
+    let result = issue_gh_token(config, actor, repo, workflows, tokens);
     let outcome = match &result {
         Ok(_) => "granted",
         Err((outcome, _)) => outcome,
@@ -855,6 +867,7 @@ fn issue_gh_token(
     config: &Config,
     actor: &actor::Actor,
     repo: &str,
+    workflows: bool,
     tokens: &TokenCache,
 ) -> Result<GhToken, (&'static str, CliError)> {
     let name = actor.name();
@@ -862,7 +875,7 @@ fn issue_gh_token(
         let error = CliError::Service(format!("{repo} is not a repo yard serves"));
         return Err(("unconfigured", error));
     };
-    let permissions = authz::gh_token_permissions(actor).ok_or_else(|| {
+    let permissions = authz::gh_token_permissions(actor, workflows, config).ok_or_else(|| {
         let error = CliError::Service(format!("{name} may not get a GitHub token"));
         ("refused", error)
     })?;
@@ -1145,6 +1158,7 @@ fn names_a_path(command: &Command) -> Option<&'static str> {
         | Command::Owner { .. }
         | Command::Commitment { .. }
         | Command::Lesson { .. }
+        | Command::Archive { .. }
         | Command::Miss { .. }
         | Command::Session { .. }
         | Command::Activation { .. }
@@ -1399,7 +1413,7 @@ mod tests {
         let lane = actor::Actor::Identity("lane:t-1".to_string());
 
         let tokens = TokenCache::default();
-        let output = gh_token(&config, &lane, "example/widgets", &tokens).unwrap();
+        let output = gh_token(&config, &lane, "example/widgets", false, &tokens).unwrap();
 
         assert_eq!(output.text, "ghs_1");
         // The conductor's adapter shares the cache, so its redactor sees the
@@ -1545,7 +1559,14 @@ mod tests {
             .replacen("\"keys/agents.pem\"", &format!("{key:?}"), 1);
         let config = Config::parse(&text, &dir).unwrap();
         let lane = actor::Actor::Identity("lane:t-1".to_string());
-        let minted = gh_token(&config, &lane, "example/widgets", &TokenCache::default()).unwrap();
+        let minted = gh_token(
+            &config,
+            &lane,
+            "example/widgets",
+            false,
+            &TokenCache::default(),
+        )
+        .unwrap();
         assert_eq!(minted.text, TOKEN);
         let asked = api
             .sent()
@@ -1639,7 +1660,7 @@ mod tests {
         // yardd's one cache: `gh-token` and every conductor pass share it.
         let tokens = Shared::new(1).tokens.clone();
 
-        let output = gh_token(&config, &lane, "example/widgets", &tokens).unwrap();
+        let output = gh_token(&config, &lane, "example/widgets", false, &tokens).unwrap();
         assert_eq!(output.text, SCOPED);
 
         // A pass's adapter, wrapped in the redactor `run_pass` builds.
@@ -1682,11 +1703,21 @@ mod tests {
                 &config,
                 &surveyor,
                 "example/widgets",
+                false,
                 &TokenCache::default()
             )
             .is_err()
         );
-        assert!(gh_token(&config, &lane, "example/unknown", &TokenCache::default()).is_err());
+        assert!(
+            gh_token(
+                &config,
+                &lane,
+                "example/unknown",
+                false,
+                &TokenCache::default()
+            )
+            .is_err()
+        );
 
         let store =
             Store::open_configured(&config, Arc::new(crate::ports::clock::SystemClock)).unwrap();

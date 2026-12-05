@@ -38,7 +38,7 @@ use super::{
 use crate::ports::PortError;
 use crate::ports::git::Git;
 use crate::ports::git::live::LiveGit;
-use crate::ports::job_runner::live::{LiveJobRunner, ORDER, Order, check_key};
+use crate::ports::job_runner::live::{LiveJobRunner, ORDER, Order, Tokens, check_key};
 use crate::ports::job_runner::supervise::{STOPPED, lease_past};
 use crate::ports::job_runner::{JobHandle, JobKind, JobRunner};
 use crate::types::TicketId;
@@ -94,6 +94,8 @@ pub struct Runner {
     pub(crate) served: AtomicU64,
     /// Keys a thread of this runner is waiting on to send `ended`.
     watching: Mutex<HashSet<String>>,
+    /// The lane tokens of launched checks, in memory only, for their base runs.
+    tokens: Tokens,
     /// Set by [`Runner::stop`]: `serve` takes no more connections.
     stopping: AtomicBool,
     /// Whether to take a connection only from another user than the
@@ -118,6 +120,7 @@ impl Runner {
             queued: AtomicU64::new(0),
             served: AtomicU64::new(0),
             watching: Mutex::new(HashSet::new()),
+            tokens: Tokens::default(),
             stopping: AtomicBool::new(false),
             confined: false,
         }
@@ -311,6 +314,7 @@ impl Runner {
             Some(check) => config.with_check(&check),
             None => config,
         })
+        .with_tokens(self.tokens.clone())
     }
 
     /// Hold `ticket`'s lock while `f` runs.
@@ -390,7 +394,9 @@ impl Runner {
                 Some(check) => config.with_check(check),
                 None => config,
             };
-            LiveJobRunner::new(config).launch(key, order)
+            LiveJobRunner::new(config)
+                .with_tokens(self.tokens.clone())
+                .launch(key, order)
         })??;
         self.watch_in_thread(&started.0);
         Ok(Answer::Started(started.0))
@@ -672,6 +678,9 @@ impl Runner {
                 }
                 GitCall::Workflows { worktree } => {
                     json(serde_json::to_value(git.workflows(&worktree)?))
+                }
+                GitCall::WorkflowFiles { worktree } => {
+                    json(serde_json::to_value(git.workflow_files(&worktree)?))
                 }
                 GitCall::DiffStat { worktree } => {
                     json(serde_json::to_value(git.diff_stat(&worktree)?))

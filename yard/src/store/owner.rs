@@ -661,6 +661,7 @@ mod tests {
             redactor: None,
             held: None,
             only_marked: Default::default(),
+            branch_heads: None,
         };
         old.migrate_with(&before).unwrap();
         old.conn
