@@ -404,7 +404,13 @@ impl JobRunner for RemoteJobRunner {
         }
         let order = self.policy.prepare(spec)?;
         let key = key.to_string();
-        match connection.call(|id| Message::Launch { id, key, order })? {
+        match connection.call(|id| Message::Launch {
+            id,
+            key,
+            order,
+            // Lane tokens are issued from identities.md ticket 3 on.
+            token: None,
+        })? {
             Message::Started { handle, .. } => Ok(JobHandle(handle)),
             other => Err(failed(format!("unexpected reply to launch: {other:?}"))),
         }
@@ -432,7 +438,13 @@ impl JobRunner for RemoteJobRunner {
         order.prompt = Some(prompt.to_string());
         order.resume = Some(from.0.clone());
         let key = key.to_string();
-        match connection.call(|id| Message::Launch { id, key, order })? {
+        match connection.call(|id| Message::Launch {
+            id,
+            key,
+            order,
+            // Lane tokens are issued from identities.md ticket 3 on.
+            token: None,
+        })? {
             Message::Started { handle, .. } => Ok(JobHandle(handle)),
             other => Err(failed(format!("unexpected reply to launch: {other:?}"))),
         }

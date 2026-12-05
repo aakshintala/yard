@@ -128,6 +128,9 @@ impl Setup {
             check_timeout: Duration::from_secs(30),
             job_timeout: None,
             lease: None,
+            credential_config: None,
+            url: None,
+            token: None,
         }
     }
 
@@ -1118,9 +1121,14 @@ fn the_check_does_not_inherit_the_runners_environment() {
     assert!(names.contains(&"TMPDIR"), "{names:?}");
     assert!(names.contains(&"PATH"), "{names:?}");
     let listed = ["PATH", "HOME", "USER", "LANG", "CARGO_HOME", "RUSTUP_HOME"];
+    // What every git process yard starts gets (identities.md, ticket 7).
+    let git = ["GIT_CONFIG_NOSYSTEM", "GIT_CONFIG_GLOBAL"];
     let shell = ["PWD", "OLDPWD", "SHLVL", "_", "CARGO_PKG_NAME", "TMPDIR"];
     for name in names {
-        assert!(listed.contains(&name) || shell.contains(&name), "{name}");
+        assert!(
+            listed.contains(&name) || shell.contains(&name) || git.contains(&name),
+            "{name}"
+        );
     }
 }
 

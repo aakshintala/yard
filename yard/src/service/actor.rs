@@ -116,6 +116,31 @@ pub fn resolve(
     })
 }
 
+/// Resolve a caller of the network API from its bearer token alone: no uid
+/// counts, so the caller is never admin. Only a live lane or worker token
+/// is accepted; a role token, a token bound to a uid, and anything not live
+/// are `None`, under every `enforce` value (identities.md, section 1). The
+/// use is recorded as `net:<from>`.
+pub fn resolve_bearer(
+    store: &Store,
+    token: &str,
+    from: &str,
+) -> Result<Option<Caller>, StoreError> {
+    let Some(row) = store.token_by_hash(&hash(token))? else {
+        return Ok(None);
+    };
+    let network = matches!(Kind::of(&row.identity), Some(Kind::Lane | Kind::Worker))
+        && row.bind_uid.is_none()
+        && row.live(store.now());
+    if !network || !store.token_used(row.id, &format!("net:{from}"))? {
+        return Ok(None);
+    }
+    Ok(Some(Caller {
+        actor: Actor::Identity(row.identity.clone()),
+        token: Presented::Valid(Box::new(row)),
+    }))
+}
+
 /// [`resolve`] for a request with no token: needs no store.
 pub fn resolve_without_token(peer: u32, own: u32) -> Caller {
     let actor = match peer == own {

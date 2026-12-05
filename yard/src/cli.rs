@@ -1,7 +1,7 @@
 //! The `yard` command surface. Every command builds one JSON value and a
 //! plain-text rendering of it; `--json` prints the value.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -49,9 +49,10 @@ pub const EXIT_PARK: u8 = 20;
     about = "Tickets and the conductor that runs them"
 )]
 pub struct Cli {
-    /// The config file.
+    /// The config file. Without one, the CLI asks the network API at
+    /// `YARD_URL`, with the token in `YARD_TOKEN`.
     #[arg(long, env = "YARD_CONFIG")]
-    pub config: PathBuf,
+    pub config: Option<PathBuf>,
     /// Print one JSON value instead of text.
     #[arg(long, global = true)]
     pub json: bool,
@@ -1180,17 +1181,42 @@ pub fn run(cli: &Cli) -> Result<Output, CliError> {
     check_arguments(&cli.command)?;
     // git runs the helper; it reads git's request and asks yardd itself.
     if let Command::Credential { action } = &cli.command {
-        let config = Config::load(&cli.config)?;
-        return credential_helper(action, &config, &mut std::io::stdin());
+        let config = cli.config.as_deref().map(Config::load).transpose()?;
+        return credential_helper(action, config.as_ref(), &mut std::io::stdin());
     }
     if cli.direct {
         let yard = std::env::current_exe().map_err(CliError::Exe)?;
         return run_live(cli, &yard);
     }
-    let config = Config::load(&cli.config)?;
+    let config = cli.config.as_deref().map(Config::load).transpose()?;
     let mut request = request(&cli.command)?;
-    request.token = token(&config)?;
-    server::ask(&config.service.socket, &request)
+    request.token = token(config.as_ref())?;
+    send(config.as_ref(), &request)
+}
+
+/// Send `request` to `yardd`: to the network API at `YARD_URL`, else at the
+/// config's `[client] url`, else on the config's socket.
+fn send(config: Option<&Config>, request: &Request) -> Result<Output, CliError> {
+    let url = std::env::var("YARD_URL")
+        .ok()
+        .filter(|url| !url.is_empty())
+        .or_else(|| config.and_then(|config| config.client.url.clone()));
+    match (url, config) {
+        (Some(url), _) => server::ask_url(&url, request),
+        (None, Some(config)) => server::ask(&config.service.socket, request),
+        (None, None) => Err(CliError::Usage(
+            "name the config with --config or YARD_CONFIG, or the network API with YARD_URL"
+                .to_string(),
+        )),
+    }
+}
+
+/// The config file `--config` or `YARD_CONFIG` names, for a command that
+/// needs one.
+fn config_path(cli: &Cli) -> Result<&Path, CliError> {
+    cli.config
+        .as_deref()
+        .ok_or_else(|| CliError::Usage("name the config with --config or YARD_CONFIG".to_string()))
 }
 
 /// `yard credential`: read git's request from `input` and answer it through
@@ -1198,7 +1224,7 @@ pub fn run(cli: &Cli) -> Result<Output, CliError> {
 /// git sends `store` and `erase` to every helper, and other hosts' requests.
 fn credential_helper(
     action: &str,
-    config: &Config,
+    config: Option<&Config>,
     input: &mut dyn std::io::Read,
 ) -> Result<Output, CliError> {
     let mut text = String::new();
@@ -1213,21 +1239,21 @@ fn credential_helper(
             stdin: String::new(),
             token: token(config)?,
         };
-        Ok(server::ask(&config.service.socket, &request)?.text)
+        Ok(send(config, &request)?.text)
     };
-    credential(action, &text, config, &gh_token)
+    credential(action, &text, config.map(|config| &config.repos), &gh_token)
 }
 
 /// The caller's token: `YARD_TOKEN`, else the config's `[client]
 /// token_file`, else none.
-fn token(config: &Config) -> Result<Option<String>, CliError> {
+fn token(config: Option<&Config>) -> Result<Option<String>, CliError> {
     if let Some(token) = std::env::var("YARD_TOKEN")
         .ok()
         .filter(|token| !token.is_empty())
     {
         return Ok(Some(token));
     }
-    let Some(path) = &config.client.token_file else {
+    let Some(path) = config.and_then(|config| config.client.token_file.as_ref()) else {
         return Ok(None);
     };
     let text = std::fs::read_to_string(path)
@@ -1239,11 +1265,12 @@ fn token(config: &Config) -> Result<Option<String>, CliError> {
 /// `protocol=https`, `host=github.com` and a `path` of `owner/name` or
 /// `owner/name.git` naming a repo in the config, a token from `gh_token`.
 /// Anything else, and `store` and `erase`, get no output, so git falls
-/// through and gets no token.
+/// through and gets no token. With no config (`repos` is `None`), on a host
+/// that reaches `yardd` by its URL alone, `yardd` says which repos it has.
 pub fn credential(
     action: &str,
     input: &str,
-    config: &Config,
+    repos: Option<&BTreeMap<String, crate::config::Repo>>,
     gh_token: &dyn Fn(&str) -> Result<String, CliError>,
 ) -> Result<Output, CliError> {
     let nothing = Output {
@@ -1269,7 +1296,10 @@ pub fn credential(
         return Ok(nothing);
     };
     let repo = path.strip_suffix(".git").unwrap_or(path);
-    if !config.repos.contains_key(repo) {
+    let named = repo
+        .split_once('/')
+        .is_some_and(|(owner, name)| !owner.is_empty() && !name.is_empty() && !name.contains('/'));
+    if !named || repos.is_some_and(|repos| !repos.contains_key(repo)) {
         return Ok(nothing);
     }
     let token = gh_token(repo)?;
@@ -1298,7 +1328,7 @@ fn check_arguments(command: &Command) -> Result<(), CliError> {
 /// The command as yardd gets it. A body or answer file is read here, by
 /// the caller, and sent as stdin, so yardd needs no access to the caller's
 /// files.
-fn request(command: &Command) -> Result<Request, CliError> {
+pub(crate) fn request(command: &Command) -> Result<Request, CliError> {
     let mut command = command.clone();
     let mut stdin = String::new();
     let file = match &mut command {
@@ -1337,7 +1367,7 @@ fn request(command: &Command) -> Result<Request, CliError> {
 
 /// [`run`], with `yard` as the binary the job runner starts supervisors with.
 fn run_live(cli: &Cli, yard: &Path) -> Result<Output, CliError> {
-    let config = Config::load(&cli.config)?;
+    let config = Config::load(config_path(cli)?)?;
     let store = Store::open_configured(&config, Arc::new(SystemClock))?;
     let repo = match &cli.command {
         Command::Run { ticket, .. } | Command::Adopt { ticket, .. } => {
@@ -1372,16 +1402,6 @@ pub struct LivePorts {
     pub jobs: LiveJobRunner,
 }
 
-/// The `yard` CLI that git's credential helper runs. yardd wires the
-/// adapters with its own path, for `yardd supervise`, but `credential` is a
-/// `yard` command, so the helper runs the `yard` beside it.
-fn cli_binary(exe: &Path) -> PathBuf {
-    match exe.file_name().is_some_and(|name| name == "yardd") {
-        true => exe.with_file_name("yard"),
-        false => exe.to_path_buf(),
-    }
-}
-
 /// Wire the live adapters from the config for a ticket in `repo`, with
 /// `yard` as the binary the job runner starts supervisors with. GitHub calls
 /// are logged through a connection of their own, and use the tokens in
@@ -1411,7 +1431,7 @@ pub fn live_ports(
     let mut git = LiveGit::new(&config.clones, &config.worktrees);
     git.main = repo.base_branch.clone();
     git.credential_config = config.source.clone().or(git.credential_config.take());
-    git.yard = Some(cli_binary(yard));
+    git.yard = Some(crate::ports::git::live::cli_binary(yard));
     let github = live_github(config, &repo.base_branch, tokens)?;
     let jobs = LiveJobRunner::new(live_jobs::LiveConfig {
         yard: yard.to_path_buf(),
@@ -1430,6 +1450,9 @@ pub fn live_ports(
         check_timeout: config.check_timeout(),
         job_timeout: Some(config.job_timeout()),
         lease: None,
+        credential_config: config.source.clone(),
+        url: None,
+        token: None,
     });
     Ok(LivePorts { git, github, jobs })
 }
@@ -3291,6 +3314,36 @@ mod tests {
 
     /// `yard settle` refuses a finding of another ticket and one already
     /// closed, writing nothing; it takes an open finding no verify held.
+    #[test]
+    fn the_cli_asks_the_client_url_when_the_config_sets_one() {
+        let (url, api) = crate::worker::tests::fake_api("from the network API");
+        let text = testing::text("yard.db").replacen(
+            "[client]\n",
+            &format!("[client]\nurl = {url:?}\n"),
+            1,
+        );
+        let config = Config::parse(&text, Path::new("/nonexistent")).unwrap();
+        let request = Request {
+            command: Command::Status {
+                role: None,
+                doing: None,
+                waiting: Vec::new(),
+            },
+            stdin: String::new(),
+            token: Some("yard_lane_x".to_string()),
+        };
+        // The socket does not exist: only the URL can answer.
+        let output = send(Some(&config), &request).unwrap();
+        assert_eq!(output.text, "from the network API");
+        let sent = api.join().unwrap();
+        assert!(sent.starts_with("POST /v1/command "), "{sent}");
+        assert!(sent.contains("Bearer yard_lane_x"), "{sent}");
+        assert!(
+            !sent.contains("\"token\""),
+            "the token went in the body: {sent}"
+        );
+    }
+
     #[test]
     fn settle_refuses_a_closed_finding_or_another_tickets() {
         let world = World::new("settle-refused");
@@ -5423,11 +5476,11 @@ esac
             ),
             ("get", "protocol=https\nhost=github.com\n"),
         ] {
-            let output = credential_helper(action, &config, &mut request.as_bytes()).unwrap();
+            let output = credential_helper(action, Some(&config), &mut request.as_bytes()).unwrap();
             assert_eq!(output.text, "", "{action} {request}");
         }
         let request = "protocol=https\nhost=github.com\npath=example/widgets\n";
-        let error = credential_helper("get", &config, &mut request.as_bytes()).unwrap_err();
+        let error = credential_helper("get", Some(&config), &mut request.as_bytes()).unwrap_err();
         assert!(error.to_string().contains("missing.token"), "{error}");
     }
 
@@ -5439,8 +5492,11 @@ esac
             asked.borrow_mut().push(repo.to_string());
             Ok("ghs_1".to_string())
         };
-        let answer =
-            |action: &str, input: &str| credential(action, input, &config, &gh_token).unwrap().text;
+        let answer = |action: &str, input: &str| {
+            credential(action, input, Some(&config.repos), &gh_token)
+                .unwrap()
+                .text
+        };
         let request = "protocol=https\nhost=github.com\npath=example/widgets.git\n\n";
         assert_eq!(
             answer("get", request),

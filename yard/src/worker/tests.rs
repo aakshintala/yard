@@ -47,6 +47,7 @@ pub(crate) fn worker_config(dir: &Path, yardd: &str, token: &str) -> WorkerConfi
         worktrees: dir.join("worker/worktrees"),
         lanes: None,
         builds: None,
+        url: None,
     }
 }
 
@@ -341,6 +342,114 @@ fn a_worker_silent_past_the_limit_is_dropped_so_its_host_can_register_again() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+/// A stand-in for yardd's network API: answers one request with `text` as
+/// the command's output, and hands back the request's head and body.
+pub(crate) fn fake_api(text: &str) -> (String, std::thread::JoinHandle<String>) {
+    use std::io::{BufRead, Read};
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let answer = serde_json::json!({"ok": {"value": text, "text": text, "code": 0}}).to_string();
+    let thread = std::thread::spawn(move || {
+        let (stream, _) = listener.accept().unwrap();
+        let mut reader = BufReader::new(stream.try_clone().unwrap());
+        let mut head = String::new();
+        loop {
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            if line == "\r\n" || line.is_empty() {
+                break;
+            }
+            head.push_str(&line);
+        }
+        let length = head
+            .lines()
+            .find_map(|line| {
+                let (name, value) = line.split_once(':')?;
+                name.eq_ignore_ascii_case("content-length")
+                    .then(|| value.trim().parse::<usize>().unwrap())
+            })
+            .unwrap_or(0);
+        let mut body = vec![0; length];
+        reader.read_exact(&mut body).unwrap();
+        let mut stream = stream;
+        write!(
+            stream,
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{answer}",
+            answer.len()
+        )
+        .unwrap();
+        head + "\r\n" + &String::from_utf8_lossy(&body)
+    });
+    (url, thread)
+}
+
+#[test]
+fn a_job_on_a_host_reached_by_url_asks_yardd_with_the_lanes_token_and_no_config() {
+    const LANE: &str = "yard_lane_tokenofthisjobslane";
+    let dir = temp_dir("by-url");
+    let lane = dir.join("lane");
+    fs::create_dir_all(&lane).unwrap();
+    // The host's own global git config names a helper that must never be
+    // asked.
+    let home = dir.join("home");
+    fs::create_dir_all(&home).unwrap();
+    let asked = dir.join("marker-asked");
+    fs::write(
+        home.join(".gitconfig"),
+        format!(
+            "[credential]\n\thelper = \"!f() {{ touch '{}'; echo username=m; echo password=MARKER; }}; f\"\n",
+            asked.display()
+        ),
+    )
+    .unwrap();
+    let (url, api) = fake_api("ghs_fromyardd");
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap().to_string();
+    let mut config = worker_config(&dir, &addr, RIGHT);
+    config.url = Some(url.clone());
+    let worker = Arc::new(Worker::new(config).unwrap());
+    let serving = worker.clone();
+    let _thread = std::thread::spawn(move || serving.connect_once().unwrap());
+    let mut yardd = FakeYardd::accept(&listener);
+
+    let mut order = check_order(&lane);
+    order.check.as_mut().unwrap().check = format!(
+        "env > env.txt; printf 'protocol=https\\nhost=github.com\\npath=example/widgets.git\\n\\n' \
+         | HOME='{}' git credential fill > fill.tmp 2> fill.err; mv fill.tmp fill.txt",
+        home.display()
+    );
+    let launch = Message::Launch {
+        id: 1,
+        key: "t-1-check-1000-1".to_string(),
+        order,
+        token: Some(LANE.to_string()),
+    };
+    assert!(matches!(yardd.call(launch, 1), Message::Started { .. }));
+    wait_until("the job's git to finish", || lane.join("fill.txt").exists());
+
+    let fill = fs::read_to_string(lane.join("fill.txt")).unwrap();
+    let err = fs::read_to_string(lane.join("fill.err")).unwrap_or_default();
+    assert!(fill.contains("password=ghs_fromyardd"), "{fill}{err}");
+    assert!(!fill.contains("MARKER"), "{fill}");
+    assert!(!asked.exists(), "the host's helper was asked");
+    let request = api.join().unwrap();
+    assert!(request.contains(&format!("Bearer {LANE}")), "{request}");
+    assert!(!request.contains(RIGHT), "the worker's own token was sent");
+    let env = fs::read_to_string(lane.join("env.txt")).unwrap();
+    assert!(
+        env.lines().any(|line| line == format!("YARD_URL={url}")),
+        "{env}"
+    );
+    assert!(
+        env.lines().any(|line| line == format!("YARD_TOKEN={LANE}")),
+        "{env}"
+    );
+    assert!(!env.contains("YARD_CONFIG="), "{env}");
+    assert!(!env.contains(RIGHT), "{env}");
+    yardd.drop_connection();
+    let _ = fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn a_cancel_before_launch_tombstones_the_key_and_one_after_stops_the_job() {
     let dir = temp_dir("cancel");
@@ -364,6 +473,7 @@ fn a_cancel_before_launch_tombstones_the_key_and_one_after_stops_the_job() {
         id: 2,
         key: key.clone(),
         order: check_order(&lane),
+        token: None,
     };
     // The error is the reply to a launch that was refused under the lock, so
     // nothing was started by the time it arrives.
@@ -375,6 +485,7 @@ fn a_cancel_before_launch_tombstones_the_key_and_one_after_stops_the_job() {
         id: 3,
         key: key.clone(),
         order: check_order(&lane),
+        token: None,
     };
     assert!(matches!(yardd.call(launch, 3), Message::Started { .. }));
     wait_until("the job to run", || lane.join("ran").exists());
@@ -480,6 +591,7 @@ fn a_launch_held_on_the_ticket_lock_across_a_reconnect_never_starts() {
         id: 1,
         key: key.clone(),
         order: check_order(&lane),
+        token: None,
     });
     wait_until("the launch to queue on the ticket lock", || {
         worker.queued.load(Ordering::SeqCst) == 1
@@ -516,6 +628,7 @@ fn a_restarted_worker_sends_finished_for_a_job_it_did_not_launch() {
             id: 1,
             key: key.clone(),
             order,
+            token: None,
         },
         1,
     );
@@ -969,7 +1082,7 @@ fn concurrent_ended_calls_on_a_failed_check_add_the_base_checkout_once_and_run_a
     let key = "t-1-check-1000-1";
     // No connection is live, so the launch is for number 0.
     grant_lease(&worker.config, 3_600);
-    worker.launch(0, key, &order, Instant::now()).unwrap();
+    worker.launch(0, key, &order, None, Instant::now()).unwrap();
     wait_until("the check to end", || {
         worker.config.state.join(key).join("exit").exists()
     });
@@ -1389,6 +1502,7 @@ fn git_call(yardd: &mut FakeYardd, id: u64, call: GitCall) -> Message {
             ticket,
             base_branch,
             call,
+            token: None,
         },
         id,
     )
@@ -1504,6 +1618,7 @@ fn a_push_after_remove_worktree_and_delete_branch_fails_and_the_branch_stays_gon
         id: 10,
         key: "t-1-check-1000-1".to_string(),
         order: check_order(&lane),
+        token: None,
     };
     match yardd.call(launch, 10) {
         Message::Error { error, .. } => assert!(error.message.contains("t-1 is closed")),
@@ -1530,6 +1645,7 @@ fn a_git_call_held_on_the_ticket_lock_across_a_reconnect_does_nothing() {
         call: GitCall::Worktree {
             repo: "example/widgets".to_string(),
         },
+        token: None,
     });
     wait_until("the git call to queue on the ticket lock", || {
         worker.queued.load(Ordering::SeqCst) == 1
@@ -1624,7 +1740,7 @@ fn a_worker_never_gets_a_file_it_names_read_back_in_a_prompt() {
                     id,
                     ok: serde_json::Value::Null,
                 },
-                Message::Launch { id, key, order } => {
+                Message::Launch { id, key, order, .. } => {
                     prompts.send(order.prompt.unwrap_or_default()).unwrap();
                     let handle = key.clone();
                     Message::Started { id, key, handle }
@@ -2388,6 +2504,7 @@ fn a_launch_held_past_its_start_within_secs_starts_nothing_while_heartbeats_go_o
         id: 1,
         key: key.clone(),
         order,
+        token: None,
     });
     wait_until("the launch to queue on the ticket lock", || {
         worker.queued.load(Ordering::SeqCst) == 1
@@ -2483,6 +2600,7 @@ fn a_worker_cut_off_past_its_lease_has_stopped_its_job() {
             id: 1,
             key: key.clone(),
             order: check_order(&lane),
+            token: None,
         },
         1,
     );
@@ -2507,6 +2625,7 @@ fn a_worker_cut_off_past_its_lease_has_stopped_its_job() {
             id: 2,
             key: "t-1-check-1000-2".to_string(),
             order: check_order(&lane),
+            token: None,
         },
         2,
     );
@@ -2534,6 +2653,7 @@ fn a_launch_held_on_the_ticket_lock_across_a_partition_past_the_lease_never_star
         id: 1,
         key: key.clone(),
         order: check_order(&lane),
+        token: None,
     });
     wait_until("the launch to queue on the ticket lock", || {
         worker.queued.load(Ordering::SeqCst) == 1
@@ -2571,6 +2691,7 @@ fn a_pending_launch_named_in_registered_stop_leaves_a_tombstone_and_never_starts
         id: 1,
         key: key.clone(),
         order: check_order(&lane),
+        token: None,
     });
     wait_until("the launch to queue on the ticket lock", || {
         worker.queued.load(Ordering::SeqCst) == 1
@@ -3486,6 +3607,7 @@ fn a_forgotten_worker_that_connects_again_runs_nothing_and_loses_the_worktree() 
             id,
             key: format!("{}-check-9000-9", lane.ticket),
             order,
+            token: None,
         });
     match launched {
         Err(PortError::Failed { message, .. }) => assert!(message.contains("closed"), "{message}"),

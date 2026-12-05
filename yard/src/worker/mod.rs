@@ -99,6 +99,20 @@ pub struct WorkerConfig {
     pub lanes: Option<u32>,
     #[serde(default)]
     pub builds: Option<u32>,
+    /// Optional: `yardd`'s network API, as `https://<host>` or `http://` to
+    /// a loopback address. Set on a host other than `yardd`'s: each job and
+    /// each git command runs with it as `YARD_URL`, the lane's token as
+    /// `YARD_TOKEN`, and no yard config path.
+    #[serde(default, deserialize_with = "api_url")]
+    pub url: Option<String>,
+}
+
+fn api_url<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<String>, D::Error> {
+    use serde::de::Error;
+    let url = String::deserialize(deserializer)?;
+    crate::config::check_url(&url)
+        .map_err(|message| D::Error::custom(format!("url: {message}")))?;
+    Ok(Some(url))
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -176,6 +190,9 @@ impl WorkerConfig {
             check_env: Vec::new(),
             check_timeout: Duration::ZERO,
             job_timeout: None,
+            credential_config: None,
+            url: self.url.clone(),
+            token: None,
         }
     }
 
@@ -671,8 +688,13 @@ impl Worker {
 
     fn call(self: Arc<Worker>, number: u64, message: Message, arrived: Instant) {
         let (id, answer) = match message {
-            Message::Launch { id, key, order } => {
-                let launched = self.launch(number, &key, &order, arrived);
+            Message::Launch {
+                id,
+                key,
+                order,
+                token,
+            } => {
+                let launched = self.launch(number, &key, &order, token, arrived);
                 self.lock_launching().remove(&key);
                 (id, launched)
             }
@@ -691,7 +713,8 @@ impl Worker {
                 ticket,
                 base_branch,
                 call,
-            } => (id, self.git(number, ticket, &base_branch, call)),
+                token,
+            } => (id, self.git(number, ticket, &base_branch, call, token)),
             Message::HeartbeatAck { .. } | Message::Capacity { .. } => return,
             other => {
                 eprintln!("yard worker: unexpected message: {other:?}");
@@ -725,6 +748,7 @@ impl Worker {
         number: u64,
         key: &str,
         order: &Order,
+        token: Option<String>,
         arrived: Instant,
     ) -> Result<Answer, PortError> {
         let ticket = order.ticket.to_string();
@@ -763,7 +787,10 @@ impl Worker {
             if self.closed(&ticket).exists() {
                 return Err(failed(format!("launch {key}: {ticket} is closed")));
             }
-            let config = self.config.live();
+            let config = LiveConfig {
+                token,
+                ..self.config.live()
+            };
             let config = match &order.check {
                 Some(check) => config.with_check(check),
                 None => config,
@@ -933,6 +960,7 @@ impl Worker {
         ticket: TicketId,
         base_branch: &str,
         call: GitCall,
+        token: Option<String>,
     ) -> Result<Answer, PortError> {
         let git_failed = |message: String| PortError::Failed {
             port: "git",
@@ -950,6 +978,11 @@ impl Worker {
         }
         let mut git = LiveGit::new(&self.config.clones, &self.config.worktrees);
         git.main = base_branch.to_string();
+        git.yard = Some(self.config.yard.clone());
+        // The lane's token, never this worker's own: a job can plant
+        // programs in the worktree that git would run with it.
+        git.url = self.config.url.clone();
+        git.token = token;
         let value = self.locked(&name, || {
             if self.live.load(Ordering::SeqCst) != number {
                 return Err(git_failed(format!(
@@ -1187,4 +1220,4 @@ pub fn git_new_enough(version: &str) -> Result<(), String> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

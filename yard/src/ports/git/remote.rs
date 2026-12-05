@@ -45,6 +45,8 @@ impl RemoteGit {
             ticket,
             base_branch,
             call,
+            // Lane tokens are issued from identities.md ticket 3 on.
+            token: None,
         })?;
         let Message::Reply { ok, .. } = reply else {
             return Err(failed(format!("unexpected reply to git: {reply:?}")));

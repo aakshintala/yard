@@ -159,7 +159,38 @@ impl Server {
     /// [`Server::answer_from`], for a waiter whose client may leave: `gone`
     /// tells the command to stop once nothing reads its answer.
     fn respond(&self, request: &Request, peer: u32, gone: &mut dyn FnMut() -> bool) -> Response {
-        let result = self.caller(request, peer).and_then(|caller| {
+        let caller = self.caller(request, peer);
+        self.respond_as(request, caller, gone)
+    }
+
+    /// Answer `POST /v1/command`: `request` carries no token, `bearer` is
+    /// the `Authorization: Bearer` token, and `from` the peer's address.
+    /// Only a live lane or worker token is accepted, whatever `enforce`
+    /// says; anything else is `unauthorized`, with no detail about which.
+    /// The flag is whether the token was accepted.
+    pub fn answer_bearer(&self, request: &Request, bearer: &str, from: &str) -> (bool, Response) {
+        let caller = Store::open_configured(&self.config, self.clock.clone())
+            .and_then(|store| actor::resolve_bearer(&store, bearer, from));
+        let caller = match caller {
+            Ok(Some(caller)) => caller,
+            Ok(None) => return (false, Response::Error("unauthorized".to_string())),
+            Err(error) => return (true, Response::Error(error.to_string())),
+        };
+        let word = command_word(&request.command);
+        eprintln!(
+            "yardd: {word} from {} over the network",
+            caller.actor.name()
+        );
+        (true, self.respond_as(request, Ok(caller), &mut || false))
+    }
+
+    fn respond_as(
+        &self,
+        request: &Request,
+        caller: Result<Caller, CliError>,
+        gone: &mut dyn FnMut() -> bool,
+    ) -> Response {
+        let result = caller.and_then(|caller| {
             refuse_reserved(&request.command)?;
             if let Err(refusal) = self.admit(&request.command, &caller) {
                 // `gh-token` writes a row for every request, admission's
@@ -1187,6 +1218,52 @@ pub fn ask(socket: &Path, request: &Request) -> Result<Output, CliError> {
     match serde_json::from_str(&line)? {
         Response::Ok(output) => Ok(output),
         Response::Error(error) => Err(CliError::Service(error)),
+    }
+}
+
+/// Send one request to `yardd`'s network API at `url`, its token as the
+/// bearer, and return its answer. A URL [`crate::config::check_url`]
+/// refuses, or a request with no token, is refused before anything is sent.
+pub fn ask_url(url: &str, request: &Request) -> Result<Output, CliError> {
+    crate::config::check_url(url).map_err(CliError::Usage)?;
+    let Some(token) = &request.token else {
+        return Err(CliError::Usage(format!(
+            "{url}: the network API needs a token: set YARD_TOKEN or [client] token_file"
+        )));
+    };
+    let body = Request {
+        token: None,
+        ..request.clone()
+    };
+    let endpoint = format!("{}{}", url.trim_end_matches('/'), super::console::COMMAND);
+    let unreachable =
+        |error: ureq::Error| CliError::Service(format!("yardd is not answering at {url}: {error}"));
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .http_status_as_error(false)
+        // A redirect could carry the token to another address.
+        .max_redirects(0)
+        .user_agent("yard")
+        .build()
+        .into();
+    let mut answer = agent
+        .post(&endpoint)
+        .header("Authorization", format!("Bearer {token}"))
+        .header("Content-Type", "application/json")
+        .send(serde_json::to_vec(&body)?)
+        .map_err(unreachable)?;
+    let status = answer.status();
+    let text = answer
+        .body_mut()
+        .with_config()
+        .limit(MAX_REQUEST * 64)
+        .read_to_string()
+        .map_err(unreachable)?;
+    match serde_json::from_str(&text) {
+        Ok(Response::Ok(output)) => Ok(output),
+        Ok(Response::Error(error)) => Err(CliError::Service(error)),
+        Err(_) => Err(CliError::Service(format!(
+            "{url} answered {status} with no yard answer"
+        ))),
     }
 }
 

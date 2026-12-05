@@ -184,6 +184,15 @@ pub struct LiveConfig {
     /// (`yard supervise --lease`): a worker's `<state>/lease`. `None` in
     /// `yardd`, whose own jobs hold no lease.
     pub lease: Option<PathBuf>,
+    /// The yard config the git credential helper reads on `yardd`'s own
+    /// host; `$YARD_CONFIG` when `None`.
+    pub credential_config: Option<PathBuf>,
+    /// On another host: the network API's address, which every job and git
+    /// process gets as `YARD_URL` in place of a config path.
+    pub url: Option<String>,
+    /// The lane's token, which jobs and git get as `YARD_TOKEN` beside
+    /// `url`. Never written to disk.
+    pub token: Option<String>,
 }
 
 /// Everything policy decides about one job, resolved where the job is asked
@@ -288,7 +297,14 @@ struct Watched {
 
 impl LiveJobRunner {
     pub fn new(config: LiveConfig) -> LiveJobRunner {
-        let git = LiveGit::new(config.clones.clone(), config.worktrees.clone());
+        let mut git = LiveGit::new(config.clones.clone(), config.worktrees.clone());
+        git.yard = Some(crate::ports::git::live::cli_binary(&config.yard));
+        git.credential_config = config
+            .credential_config
+            .clone()
+            .or(git.credential_config.take());
+        git.url = config.url.clone();
+        git.token = config.token.clone();
         LiveJobRunner {
             config,
             git,
@@ -439,6 +455,7 @@ impl LiveJobRunner {
         if let Some(path) = &self.config.path {
             command.env("PATH", path);
         }
+        self.git_env(&mut command);
         Ok(command)
     }
 
@@ -482,7 +499,20 @@ impl LiveJobRunner {
             }
         }
         command.env("TMPDIR", &tmp);
+        self.git_env(&mut command);
         command
+    }
+
+    /// Give a job what every git process yard starts gets: yard's own git
+    /// config in place of the host's, and on another host the network API
+    /// and the lane's token in place of a config path.
+    fn git_env(&self, command: &mut Command) {
+        for (name, value) in self.git.env() {
+            match value {
+                Some(value) => command.env(name, value),
+                None => command.env_remove(name),
+            };
+        }
     }
 
     /// Start the supervisor and return once it holds the job's lock, or

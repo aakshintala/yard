@@ -336,6 +336,7 @@ impl Listener {
                 ticket,
                 base_branch: "main".to_string(),
                 call: GitCall::RemoveWorktree { repo },
+                token: None,
             };
             connection.send(&call).map_err(|e| e.to_string())?;
             loop {
