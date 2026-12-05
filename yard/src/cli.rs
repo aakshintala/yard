@@ -562,6 +562,12 @@ pub enum Command {
         /// The repo, `owner/name`, as the config names it.
         #[arg(long)]
         repo: String,
+        /// Add `workflows` to the conductor's set, to push a change under
+        /// `.github/workflows/`: only a role holding the `workflows` grant
+        /// gets it; anyone else is refused.
+        #[arg(long)]
+        #[serde(default)]
+        workflows: bool,
     },
     /// git's credential helper: answers `get` for a GitHub repo the config
     /// names with a token from `gh-token`, and nothing else. `store` and
@@ -1417,6 +1423,7 @@ fn credential_helper(
         let request = Request {
             command: Command::GhToken {
                 repo: repo.to_string(),
+                workflows: false,
             },
             stdin: String::new(),
             token: token(config)?,

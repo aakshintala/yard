@@ -165,7 +165,7 @@ impl Server {
             if let Err(refusal) = self.admit(&request.command, &caller) {
                 // `gh-token` writes a row for every request, admission's
                 // refusals included.
-                if let Command::GhToken { repo } = &request.command {
+                if let Command::GhToken { repo, .. } = &request.command {
                     let _ = record_gh_token(&self.config, &caller.actor, repo, "refused");
                 }
                 return Err(refusal);
@@ -308,9 +308,13 @@ impl Server {
                 let store = Store::open_configured(&self.config, self.clock.clone())?;
                 owner_command(command, caller, &store)
             }
-            Command::GhToken { repo } => {
-                gh_token(&self.config, &caller.actor, repo, &self.shared.tokens)
-            }
+            Command::GhToken { repo, workflows } => gh_token(
+                &self.config,
+                &caller.actor,
+                repo,
+                *workflows,
+                &self.shared.tokens,
+            ),
             Command::Run {
                 ticket,
                 host: asked,
@@ -576,7 +580,8 @@ impl Server {
             }
             command => {
                 let store = Store::open_configured(&self.config, self.clock.clone())?
-                    .with_held_tokens(self.shared.tokens.clone());
+                    .with_held_tokens(self.shared.tokens.clone())
+                    .with_branch_heads(super::branch_heads(self.lanes.clone()));
                 // The table's answer can depend on the ticket's record and
                 // claim. The write asks again inside its own transaction, so
                 // a record that changed since `admit` refuses it.
@@ -699,7 +704,8 @@ impl Server {
 }
 
 /// `yard gh-token`: a 1-hour token of the agents App for `repo` alone, with
-/// the permissions [`authz::gh_token_permissions`] gives `actor`. Its
+/// the permissions [`authz::gh_token_permissions`] gives `actor`, with
+/// `workflows` added when asked and `actor` holds the grant. Its
 /// GitHub calls are logged with the actor, and the request itself writes one
 /// `github_calls` row with the actor, the repo and how it ended, refused or
 /// not. A token whose row cannot be written is withheld. The text is the
@@ -708,9 +714,10 @@ pub fn gh_token(
     config: &Config,
     actor: &actor::Actor,
     repo: &str,
+    workflows: bool,
     tokens: &TokenCache,
 ) -> Result<Output, CliError> {
-    let result = issue_gh_token(config, actor, repo, tokens);
+    let result = issue_gh_token(config, actor, repo, workflows, tokens);
     let outcome = match &result {
         Ok(_) => "granted",
         Err((outcome, _)) => outcome,
@@ -753,6 +760,7 @@ fn issue_gh_token(
     config: &Config,
     actor: &actor::Actor,
     repo: &str,
+    workflows: bool,
     tokens: &TokenCache,
 ) -> Result<GhToken, (&'static str, CliError)> {
     let name = actor.name();
@@ -760,7 +768,7 @@ fn issue_gh_token(
         let error = CliError::Service(format!("{repo} is not a repo yard serves"));
         return Err(("unconfigured", error));
     };
-    let permissions = authz::gh_token_permissions(actor).ok_or_else(|| {
+    let permissions = authz::gh_token_permissions(actor, workflows, config).ok_or_else(|| {
         let error = CliError::Service(format!("{name} may not get a GitHub token"));
         ("refused", error)
     })?;
@@ -1296,7 +1304,7 @@ mod tests {
         let lane = actor::Actor::Identity("lane:t-1".to_string());
 
         let tokens = TokenCache::default();
-        let output = gh_token(&config, &lane, "example/widgets", &tokens).unwrap();
+        let output = gh_token(&config, &lane, "example/widgets", false, &tokens).unwrap();
 
         assert_eq!(output.text, "ghs_1");
         // The conductor's adapter shares the cache, so its redactor sees the
@@ -1442,7 +1450,14 @@ mod tests {
             .replacen("\"keys/agents.pem\"", &format!("{key:?}"), 1);
         let config = Config::parse(&text, &dir).unwrap();
         let lane = actor::Actor::Identity("lane:t-1".to_string());
-        let minted = gh_token(&config, &lane, "example/widgets", &TokenCache::default()).unwrap();
+        let minted = gh_token(
+            &config,
+            &lane,
+            "example/widgets",
+            false,
+            &TokenCache::default(),
+        )
+        .unwrap();
         assert_eq!(minted.text, TOKEN);
         let asked = api
             .sent()
@@ -1536,7 +1551,7 @@ mod tests {
         // yardd's one cache: `gh-token` and every conductor pass share it.
         let tokens = Shared::new(1).tokens.clone();
 
-        let output = gh_token(&config, &lane, "example/widgets", &tokens).unwrap();
+        let output = gh_token(&config, &lane, "example/widgets", false, &tokens).unwrap();
         assert_eq!(output.text, SCOPED);
 
         // A pass's adapter, wrapped in the redactor `run_pass` builds.
@@ -1579,11 +1594,21 @@ mod tests {
                 &config,
                 &surveyor,
                 "example/widgets",
+                false,
                 &TokenCache::default()
             )
             .is_err()
         );
-        assert!(gh_token(&config, &lane, "example/unknown", &TokenCache::default()).is_err());
+        assert!(
+            gh_token(
+                &config,
+                &lane,
+                "example/unknown",
+                false,
+                &TokenCache::default()
+            )
+            .is_err()
+        );
 
         let store =
             Store::open_configured(&config, Arc::new(crate::ports::clock::SystemClock)).unwrap();

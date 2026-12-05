@@ -403,7 +403,14 @@ pub fn authorize(
         },
         // Which repos is decided here; that the repo is one the config
         // names, when the token is made.
-        Command::GhToken { repo } => match who {
+        // `workflows` only to a role holding the grant (section 5).
+        Command::GhToken {
+            workflows: true, ..
+        } => match who {
+            Who::Role(role) if holds_workflows(config, role) => Ok(()),
+            _ => refuse("get a GitHub token with `workflows`: it needs the `workflows` grant"),
+        },
+        Command::GhToken { repo, .. } => match who {
             Admin | Worker(_) => Ok(()),
             Lane(own) => check(
                 facts.repo(own).map(|own| own == *repo),
@@ -429,21 +436,41 @@ pub fn authorize(
 
 /// The permissions of the GitHub token `yard gh-token` makes for `actor`
 /// (section 5): a lane's reads its repo's contents; admin and a lane-host
-/// worker get the conductor's set. Never `workflows`, `administration` or
-/// `statuses` write. `None` for an actor that gets none.
-pub fn gh_token_permissions(actor: &Actor) -> Option<serde_json::Value> {
-    match who(actor)? {
-        Who::Lane(_) => Some(serde_json::json!({ "contents": "read" })),
-        Who::Admin | Who::Worker(_) => Some(serde_json::json!({
-            "contents": "write",
-            "pull_requests": "write",
-            "issues": "write",
-            "actions": "write",
-            "checks": "read",
-            "statuses": "read",
-        })),
+/// worker get the conductor's set. Asked for `workflows`, a role holding the
+/// grant gets the conductor's set plus `workflows` write, and anyone else
+/// none. Never `administration` or `statuses` write. `None` for an actor that
+/// gets none.
+pub fn gh_token_permissions(
+    actor: &Actor,
+    workflows: bool,
+    config: &Config,
+) -> Option<serde_json::Value> {
+    let conductor = serde_json::json!({
+        "contents": "write",
+        "pull_requests": "write",
+        "issues": "write",
+        "actions": "write",
+        "checks": "read",
+        "statuses": "read",
+    });
+    match (who(actor)?, workflows) {
+        (Who::Role(role), true) if holds_workflows(config, role) => {
+            let mut set = conductor;
+            set["workflows"] = serde_json::json!("write");
+            Some(set)
+        }
+        (_, true) => None,
+        (Who::Lane(_), false) => Some(serde_json::json!({ "contents": "read" })),
+        (Who::Admin | Who::Worker(_), false) => Some(conductor),
         _ => None,
     }
+}
+
+/// Whether role `role` holds the `workflows` grant.
+fn holds_workflows(config: &Config, role: &str) -> bool {
+    config
+        .grants(role)
+        .is_some_and(|grants| grants.contains(&crate::config::Grant::Workflows))
 }
 
 /// The holder of a claim `actor` takes with no `--holder`: a lane-host
@@ -945,21 +972,57 @@ mod tests {
         let lane = Actor::Identity("lane:t-1".to_string());
         let worker = Actor::Identity("worker:mac".to_string());
         let review = Actor::Identity("worker:review".to_string());
+        let config = config();
+        let perms = |actor: &Actor| gh_token_permissions(actor, false, &config);
         assert_eq!(
-            gh_token_permissions(&lane),
+            perms(&lane),
             Some(serde_json::json!({ "contents": "read" }))
         );
-        let conductor = gh_token_permissions(&worker).unwrap();
-        assert_eq!(gh_token_permissions(&Actor::Admin).unwrap(), conductor);
+        let conductor = perms(&worker).unwrap();
+        assert_eq!(perms(&Actor::Admin).unwrap(), conductor);
         assert_eq!(conductor["contents"], "write");
         assert_eq!(conductor["statuses"], "read");
         assert!(conductor.get("workflows").is_none());
         assert!(conductor.get("administration").is_none());
-        assert_eq!(gh_token_permissions(&review), None);
-        assert_eq!(
-            gh_token_permissions(&Actor::Identity("surveyor".to_string())),
-            None
+        assert_eq!(perms(&review), None);
+        assert_eq!(perms(&Actor::Identity("surveyor".to_string())), None);
+    }
+
+    /// D-161-1: `gh-token --workflows` gives the conductor's set plus
+    /// `workflows` to a holder of the grant and refuses everyone else;
+    /// without the flag nobody gets `workflows`.
+    #[test]
+    fn a_workflows_token_is_for_the_grant_holder_only() {
+        let facts = holding();
+        //                                                                     oasfslwru
+        row(
+            &["gh-token", "--repo", "o/r", "--workflows"],
+            &facts,
+            "----y----",
         );
+        let config = config();
+        let switchyard = Actor::Identity("role:switchyard".to_string());
+        let held = gh_token_permissions(&switchyard, true, &config).unwrap();
+        assert_eq!(held["workflows"], "write");
+        assert_eq!(held["contents"], "write");
+        assert!(held.get("administration").is_none());
+        assert_eq!(gh_token_permissions(&switchyard, false, &config), None);
+        for actor in [
+            Actor::Admin,
+            Actor::Identity("role:surveyor".to_string()),
+            Actor::Identity("lane:t-1".to_string()),
+            Actor::Identity("worker:mac".to_string()),
+        ] {
+            assert_eq!(
+                gh_token_permissions(&actor, true, &config),
+                None,
+                "{actor:?}"
+            );
+            assert!(
+                gh_token_permissions(&actor, false, &config)
+                    .is_none_or(|set| set.get("workflows").is_none())
+            );
+        }
     }
 
     #[test]
