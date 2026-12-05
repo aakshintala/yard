@@ -1653,6 +1653,32 @@ impl GitHub for LiveGitHub {
             .collect())
     }
 
+    /// The base branch's head, from its combined status, which names the
+    /// commit it was read on.
+    fn base_head(&self, repo: &str) -> Result<Option<CommitSha>, PortError> {
+        #[derive(Deserialize)]
+        struct Head {
+            sha: String,
+        }
+        let reference = &self.config.base_branch;
+        let what = format!("read the head of {reference}");
+        let head: Head = self
+            .call(
+                App::Agents,
+                repo,
+                "GET",
+                "/repos/{owner}/{repo}/commits/{ref}/status",
+                &format!(
+                    "/repos/{repo}/commits/{reference}/status?{}",
+                    query(&[("per_page", "1")])
+                ),
+                None,
+            )?
+            .expect_ok(&what)?
+            .json(&what)?;
+        Ok(Some(CommitSha(head.sha)))
+    }
+
     fn pending_runs(&self, repo: &str, reference: &str) -> Result<Vec<Check>, PortError> {
         let checks = self.read_checks(repo, reference, true)?;
         Ok(checks

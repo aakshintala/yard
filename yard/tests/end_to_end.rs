@@ -94,6 +94,7 @@ impl World {
                 deep_paths: Vec::new(),
                 ci_start: CI_START,
                 required_checks: Vec::new(),
+                main_checks: Vec::new(),
                 waits: Default::default(),
                 environment_hints: Vec::new(),
                 docs: Default::default(),
@@ -6369,6 +6370,7 @@ fn run_with_deep_paths(world: &World, ticket: TicketId, deep_paths: &[&str]) -> 
             deep_paths: deep_paths.iter().map(|path| path.to_string()).collect(),
             ci_start: CI_START,
             required_checks: Vec::new(),
+            main_checks: Vec::new(),
             waits: Default::default(),
             environment_hints: Vec::new(),
             docs: Default::default(),
@@ -9852,4 +9854,384 @@ fn a_job_whose_inputs_were_written_for_an_older_revision_is_discarded_not_starte
             assert_eq!(*seen.entry(job).or_insert(revision), revision);
         }
     }
+}
+
+// Order O6 (`docs/design/order.md`, section 4): what fails on a red main is
+// main's, not the ticket's.
+
+/// The PR at `head` with each check in `failed` failed on Actions run 1.
+fn failing(head: &str, failed: &[&str]) -> yard::ports::github::PrSnapshot {
+    let mut snapshot = FakeGitHub::snapshot(&sha(head), CheckState::Failed);
+    let check = snapshot.checks[0].clone();
+    snapshot.checks = failed
+        .iter()
+        .map(|name| yard::ports::github::Check {
+            name: name.to_string(),
+            ..check.clone()
+        })
+        .collect();
+    snapshot
+}
+
+/// A ticket whose PR at `c1` waited on its checks and now fails `failed`,
+/// with main red at `m-red`, failing `on_main`.
+fn failing_on_red_main(world: &World, failed: &[&str], on_main: &[&str]) -> TicketId {
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    world.github.open_with(CheckState::Pending);
+    assert!(matches!(
+        world.run(ticket).outcome,
+        Outcome::Wait {
+            on: Wait::ChecksPending,
+            ..
+        }
+    ));
+    world.github.set_main_red("m-red", on_main);
+    world
+        .github
+        .set_pr(PrNumber(1), failing("c1", failed))
+        .unwrap();
+    ticket
+}
+
+fn waits_main_red(outcome: &Outcome, what: &str) -> bool {
+    matches!(outcome, Outcome::Wait { on: Wait::MainRed(on), .. } if on == what)
+}
+
+#[test]
+fn a_head_failing_only_what_fails_on_a_red_main_waits_and_is_checked_again_once_it_is_green() {
+    let world = World::new();
+    let ticket = failing_on_red_main(&world, &["ci"], &["ci"]);
+
+    let outcome = world.run(ticket).outcome;
+    assert!(waits_main_red(&outcome, "ci"), "{outcome:?}");
+    // Waiting again changes nothing: no rerun, fix or park.
+    let outcome = world.run(ticket).outcome;
+    assert!(waits_main_red(&outcome, "ci"), "{outcome:?}");
+    assert!(world.github.reruns().is_empty());
+    assert!(jobs_of(&world, JobKind::Fix).is_empty());
+    assert!(!world.record(ticket).contains(&"parked".to_string()));
+    // The wait holds `main:<repo>` for the ticket (D-147-1).
+    let open = world.store.open_conditions().unwrap();
+    let main = open.iter().find(|c| c.name == format!("main:{REPO}"));
+    assert_eq!(main.map(|c| c.tickets.clone()), Some(vec![ticket]));
+
+    // Main is green with its fix: merged in, checked, pushed and waited on.
+    world.github.set_base(BaseCi::Green);
+    world.git.set_merge_main(MergeMain::Merged(sha("m1")));
+    assert_eq!(drive(&world, ticket), Outcome::Done);
+    assert_eq!(
+        from_ci_merge(&world.record(ticket), 3),
+        [
+            "wait_ci.merged_main_before_rerun",
+            "check.done",
+            "push.done"
+        ]
+    );
+    assert_eq!(world.git.pushed(), [sha("c1"), sha("m1")]);
+    assert!(world.github.reruns().is_empty());
+    assert!(jobs_of(&world, JobKind::Fix).is_empty());
+}
+
+#[test]
+fn a_second_check_failing_on_main_later_joins_what_the_head_waits_on() {
+    let world = World::new();
+    let ticket = failing_on_red_main(&world, &["ci"], &["ci"]);
+    let outcome = world.run(ticket).outcome;
+    assert!(waits_main_red(&outcome, "ci"), "{outcome:?}");
+
+    // `lint` fails on main too now, and on the head.
+    world.github.set_main_red("m-red-2", &["ci", "lint"]);
+    world
+        .github
+        .set_pr(PrNumber(1), failing("c1", &["ci", "lint"]))
+        .unwrap();
+    let outcome = world.run(ticket).outcome;
+    assert!(waits_main_red(&outcome, "ci, lint"), "{outcome:?}");
+    assert!(world.github.reruns().is_empty());
+}
+
+#[test]
+fn a_head_failing_a_check_that_passes_on_a_red_main_goes_on_as_on_a_green_one() {
+    let world = World::new();
+    let ticket = failing_on_red_main(&world, &["ci", "lint"], &["ci"]);
+
+    let rerun = Outcome::Wait {
+        step: Step::WaitCi,
+        on: Wait::Rerun,
+    };
+    assert_eq!(world.run(ticket).outcome, rerun);
+    assert_eq!(world.github.reruns(), [sha("c1")]);
+}
+
+#[test]
+fn only_main_checks_count_as_what_fails_on_a_red_main() {
+    fn main_checks(world: &World) -> Conductor<'_> {
+        let mut conductor = world.conductor("lane-a");
+        conductor.config.main_checks = vec!["ci".to_string()];
+        conductor
+    }
+    // `lint` fails on main, but main's redness is `ci`'s: a head failing
+    // only `lint` is the ticket's to fix.
+    let world = World::new();
+    let ticket = failing_on_red_main(&world, &["lint"], &["ci", "lint"]);
+    let outcome = main_checks(&world).run(ticket).unwrap().outcome;
+    let rerun = Outcome::Wait {
+        step: Step::WaitCi,
+        on: Wait::Rerun,
+    };
+    assert_eq!(outcome, rerun);
+
+    // A head failing only `ci` waits on main.
+    let world = World::new();
+    let ticket = failing_on_red_main(&world, &["ci"], &["ci", "lint"]);
+    let outcome = main_checks(&world).run(ticket).unwrap().outcome;
+    assert!(waits_main_red(&outcome, "ci"), "{outcome:?}");
+    assert!(world.github.reruns().is_empty());
+}
+
+#[test]
+fn a_fix_that_ends_blocked_on_a_red_main_counts_no_round_and_its_check_runs_again_once_main_is_green()
+ {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let review = JobOutput::Review {
+        findings: vec![("The widget drops items.".to_string(), Cause::Implementation)],
+    };
+    world
+        .jobs
+        .script(JobKind::Review, JobState::Succeeded, review);
+    // The build's check passes; the fix's fails, as main's does.
+    world
+        .jobs
+        .script(JobKind::Check, JobState::Succeeded, JobOutput::None);
+    let output = local_failure(&["widgets::on_main"], &[]);
+    world.jobs.script(JobKind::Check, JobState::Failed, output);
+    world
+        .jobs
+        .script(JobKind::Fix, JobState::Succeeded, JobOutput::None);
+    let blocked = JobOutput::MainRed {
+        what: "widgets::on_main fails on main".to_string(),
+    };
+    world.jobs.script(JobKind::Fix, JobState::Failed, blocked);
+    // Main turns red once the fix round is under way.
+    world.github.set_main_red("m-red", &["ci"]);
+
+    let outcome = drive(&world, ticket);
+    assert!(waits_main_red(&outcome, "ci"), "{outcome:?}");
+    let record = world.record(ticket);
+    let fixed = record.iter().position(|name| name == "fix.done").unwrap();
+    assert_eq!(
+        record[fixed..],
+        ["fix.done", "check.failed", "check.main_red"]
+    );
+    let fixes = jobs_of(&world, JobKind::Fix);
+    assert_eq!(fixes.len(), 2);
+    assert!(fixes[1].brief.contains("Main is red"), "{}", fixes[1].brief);
+    assert!(
+        fixes[1].brief.contains("m-red: ci fail"),
+        "{}",
+        fixes[1].brief
+    );
+    assert!(!fixes[0].brief.contains("Main is red"));
+
+    // Green: main is merged in and the check runs on the merge, with no
+    // second repair and no new round.
+    world.github.set_base(BaseCi::Green);
+    world.git.set_merge_main(MergeMain::Merged(sha("m1")));
+    assert_eq!(drive(&world, ticket), Outcome::Done);
+    let record = world.record(ticket);
+    let blocked = record.iter().position(|n| n == "check.main_red").unwrap();
+    assert_eq!(
+        record[blocked..blocked + 4],
+        [
+            "check.main_red",
+            "wait_ci.merged_main_before_rerun",
+            "check.done",
+            "push.done"
+        ]
+    );
+    assert_eq!(jobs_of(&world, JobKind::Fix).len(), 2);
+    let rounds = record.iter().filter(|name| *name == "fix.done").count();
+    assert_eq!(rounds, 1);
+}
+
+#[test]
+fn a_local_failure_the_base_shares_while_main_is_red_waits_for_main_and_is_checked_again() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    // The failed test fails on the base too, and main's CI is red, so the
+    // host is not at fault: no host ticket, no fix and no park.
+    let output = local_failure(&["widgets::on_main"], &["widgets::on_main"]);
+    world.jobs.script(JobKind::Check, JobState::Failed, output);
+    world.github.set_main_red("m-red", &["ci"]);
+
+    let outcome = drive(&world, ticket);
+    assert!(waits_main_red(&outcome, "ci"), "{outcome:?}");
+    let record = world.record(ticket);
+    assert_eq!(record.last().unwrap(), "check.main_red");
+    assert!(!record.contains(&"parked".to_string()));
+    assert!(jobs_of(&world, JobKind::Fix).is_empty());
+    assert!(
+        world
+            .store
+            .list_tickets()
+            .unwrap()
+            .iter()
+            .all(|t| !t.title.starts_with("Host fails"))
+    );
+
+    world.github.set_base(BaseCi::Green);
+    world.git.set_merge_main(MergeMain::Merged(sha("m1")));
+    assert_eq!(drive(&world, ticket), Outcome::Done);
+    let record = world.record(ticket);
+    let blocked = record.iter().position(|n| n == "check.main_red").unwrap();
+    assert_eq!(
+        record[blocked + 1],
+        "wait_ci.merged_main_before_rerun",
+        "{record:?}"
+    );
+}
+
+/// A ticket whose fix round's local check failed and whose repair is next,
+/// with main red at `m-red`, failing `ci`. The repair jobs are the caller's
+/// to script.
+fn repair_due_on_red_main(world: &World) -> TicketId {
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let review = JobOutput::Review {
+        findings: vec![("The widget drops items.".to_string(), Cause::Implementation)],
+    };
+    world
+        .jobs
+        .script(JobKind::Review, JobState::Succeeded, review);
+    world
+        .jobs
+        .script(JobKind::Check, JobState::Succeeded, JobOutput::None);
+    let output = local_failure(&["widgets::on_main"], &[]);
+    world.jobs.script(JobKind::Check, JobState::Failed, output);
+    world
+        .jobs
+        .script(JobKind::Fix, JobState::Succeeded, JobOutput::None);
+    world.github.set_main_red("m-red", &["ci"]);
+    ticket
+}
+
+fn blocked_on_main() -> JobOutput {
+    JobOutput::MainRed {
+        what: "widgets::on_main fails on main".to_string(),
+    }
+}
+
+#[test]
+fn a_repair_retried_after_a_refusal_that_ends_blocked_on_main_counts_no_round_and_does_not_park() {
+    let world = World::new();
+    let ticket = repair_due_on_red_main(&world);
+    // The repair's first job never reaches a model; its retry is blocked.
+    refused(&world, JobKind::Fix);
+    world
+        .jobs
+        .script(JobKind::Fix, JobState::Failed, blocked_on_main());
+
+    let outcome = drive(&world, ticket);
+    assert!(waits_main_red(&outcome, "ci"), "{outcome:?}");
+    let record = world.record(ticket);
+    assert_eq!(record.last().unwrap(), "check.main_red");
+    assert!(!record.contains(&"parked".to_string()));
+    assert_eq!(retries(&world, ticket).len(), 1);
+    assert_eq!(jobs_of(&world, JobKind::Fix).len(), 3);
+    assert_eq!(record.iter().filter(|name| *name == "fix.done").count(), 1);
+}
+
+#[test]
+fn a_repair_that_fails_for_another_reason_parks_after_one_job() {
+    let world = World::new();
+    let ticket = repair_due_on_red_main(&world);
+    world
+        .jobs
+        .script(JobKind::Fix, JobState::Failed, JobOutput::None);
+
+    let Outcome::Park(report) = drive(&world, ticket) else {
+        panic!("expected a park");
+    };
+    assert_eq!(report.reason, ParkReason::JobFailed);
+    assert_eq!(jobs_of(&world, JobKind::Fix).len(), 2);
+}
+
+#[test]
+fn a_repair_blocked_on_main_waits_through_a_pending_main_and_goes_on_only_when_it_is_green() {
+    let world = World::new();
+    let ticket = repair_due_on_red_main(&world);
+    world
+        .jobs
+        .script(JobKind::Fix, JobState::Failed, blocked_on_main());
+    let outcome = drive(&world, ticket);
+    assert!(waits_main_red(&outcome, "ci"), "{outcome:?}");
+    let checks = jobs_of(&world, JobKind::Check).len();
+
+    // Main has a new commit whose checks are still running, none failed
+    // yet: it is not green, so the ticket keeps waiting.
+    world.github.set_main_red("m-new", &[]);
+    world.github.set_base(BaseCi::Pending);
+    world.git.set_merge_main(MergeMain::Merged(sha("m1")));
+    let outcome = world.run(ticket).outcome;
+    assert!(
+        matches!(
+            outcome,
+            Outcome::Wait {
+                on: Wait::MainRed(_),
+                ..
+            }
+        ),
+        "{outcome:?}"
+    );
+    assert_eq!(jobs_of(&world, JobKind::Check).len(), checks);
+    assert!(
+        !world
+            .record(ticket)
+            .contains(&"wait_ci.merged_main_before_rerun".to_string())
+    );
+
+    world.github.set_base(BaseCi::Green);
+    assert_eq!(drive(&world, ticket), Outcome::Done);
+    assert!(
+        world
+            .record(ticket)
+            .contains(&"wait_ci.merged_main_before_rerun".to_string())
+    );
+}
+
+#[test]
+fn a_head_failing_what_failed_on_a_main_still_running_other_checks_waits_for_it() {
+    let world = World::new();
+    let ticket = failing_on_red_main(&world, &["ci"], &["ci"]);
+    // GitHub reports a main with one failed and one running check as pending.
+    world.github.set_base(BaseCi::Pending);
+
+    let outcome = world.run(ticket).outcome;
+    assert!(waits_main_red(&outcome, "ci"), "{outcome:?}");
+    assert!(world.github.reruns().is_empty());
+    assert!(jobs_of(&world, JobKind::Fix).is_empty());
+}
+
+#[test]
+fn a_ticket_that_stops_waiting_on_main_while_main_stays_red_stops_holding_its_condition() {
+    let world = World::new();
+    let ticket = failing_on_red_main(&world, &["ci"], &["ci"]);
+    let holders = |world: &World| {
+        let open = world.store.open_conditions().unwrap();
+        let main = open.iter().find(|c| c.name == format!("main:{REPO}"));
+        main.map(|c| c.tickets.clone())
+    };
+    let outcome = world.run(ticket).outcome;
+    assert!(waits_main_red(&outcome, "ci"), "{outcome:?}");
+    assert_eq!(holders(&world), Some(vec![ticket]));
+
+    // Main's newest red commit now fails `lint` and passes `ci`, so the
+    // head's `ci` failure is its own again and goes the normal way.
+    world.github.set_main_red("m-red-2", &["lint"]);
+    let rerun = Outcome::Wait {
+        step: Step::WaitCi,
+        on: Wait::Rerun,
+    };
+    assert_eq!(world.run(ticket).outcome, rerun);
+    assert_eq!(holders(&world), None);
 }

@@ -981,43 +981,86 @@ fn a_cli_pause_writes_an_action_post_from_its_actor_and_a_repeat_writes_none() {
     assert_eq!(world.shared.lock().paused_by.as_deref(), Some("flywheel"));
 }
 
+/// Show `ticket`'s PR at its last pushed commit, its checks passed.
+fn pr_green(world: &World, ticket: TicketId) {
+    let events = world.store.events(ticket).unwrap();
+    let last = |name: &str, key: &str| {
+        let event = events.iter().rev().find(|event| event.name == name);
+        event.map(|event| event.payload[key].clone()).unwrap()
+    };
+    let pr = yard::types::PrNumber(last("open_pr.done", "pr").as_i64().unwrap());
+    let head = yard::types::CommitSha(last("push.done", "commit").as_str().unwrap().to_string());
+    let passed = FakeGitHub::snapshot(&head, CheckState::Passed);
+    world
+        .lanes
+        .github
+        .lock()
+        .unwrap()
+        .set_pr(pr, passed)
+        .unwrap();
+}
+
+/// The tickets holding `main:example/widgets`, when it is open.
+fn main_holders(world: &World) -> Option<Vec<TicketId>> {
+    let open = world.store.open_conditions().unwrap();
+    let main = open.into_iter().find(|c| c.name == "main:example/widgets");
+    main.map(|condition| condition.tickets)
+}
+
+/// Order O6 (`docs/design/order.md`, section 4): a red main holds merges
+/// only.
 #[test]
-fn red_main_stops_new_launches_and_holds_merges() {
+fn a_red_main_holds_merges_and_new_work_starts_builds_and_waits_at_its_merge() {
     let mut world = World::new("red");
     world.pending_ci();
     let a = world.ticket("a", TicketKind::Task);
     assert_eq!(world.tick(), [a]);
 
     world.lanes.green.store(false, Ordering::SeqCst);
-    let b = world.ticket("b", TicketKind::Task);
     world.clock.advance(WAIT);
-    {
-        let github = world.lanes.github.lock().unwrap();
-        let head = world
-            .lanes
-            .git
-            .lock()
-            .unwrap()
-            .pushed()
-            .last()
-            .cloned()
-            .unwrap();
-        let passed = FakeGitHub::snapshot(&head, CheckState::Passed);
-        github.set_pr(yard::types::PrNumber(1), passed).unwrap();
-    }
-    // The ticket in flight runs on and waits at the merge; b does not start.
+    pr_green(&world, a);
+    // The ticket in flight waits at the merge. The passes share one fake
+    // git head, so b starts in a tick of its own, after a's pass is over, and
+    // does not depend on which thread runs first.
     assert_eq!(world.tick(), [a]);
+    let b = world.ticket("b", TicketKind::Task);
+    assert_eq!(world.tick(), [b]);
     assert_eq!(
         world.ask(&["status"]).value["red"],
         json!(["example/widgets"])
     );
+    assert!(
+        world
+            .ask(&["status"])
+            .text
+            .contains("red main, merges held: example/widgets"),
+        "{}",
+        world.ask(&["status"]).text
+    );
     assert_eq!(world.last_event(a), "review.done");
-    assert!(world.lanes.github.lock().unwrap().statuses().len() == 1);
+    assert!(
+        world
+            .store
+            .events(b)
+            .unwrap()
+            .iter()
+            .any(|e| e.name == "push.done")
+    );
+    // A start holds no `main:<repo>`: only the held merge does.
+    assert_eq!(main_holders(&world), Some(vec![a]));
+
+    pr_green(&world, b);
+    world.clock.advance(WAIT);
+    world.tick();
+    assert_eq!(world.last_event(b), "review.done");
+    assert_eq!(main_holders(&world), Some(vec![a, b]));
 
     world.lanes.green.store(true, Ordering::SeqCst);
     world.clock.advance(WAIT);
     assert_eq!(world.tick(), [a, b]);
     assert_eq!(world.last_event(a), "after_merge.done");
+    assert_eq!(world.last_event(b), "after_merge.done");
+    assert_eq!(main_holders(&world), None);
 }
 
 /// Order O3 (`docs/design/order.md`, section 4): mark `ticket` as the fix
@@ -1054,8 +1097,11 @@ fn reports(world: &World) -> Vec<String> {
 }
 
 #[test]
-fn on_a_red_main_a_marked_ticket_starts_and_merges_and_an_unmarked_urgent_one_does_neither() {
-    let mut world = World::new("fixes-main");
+fn on_a_red_main_a_marked_ticket_merges_and_an_unmarked_urgent_one_starts_and_waits_at_its_merge() {
+    let mut world = World::with("fixes-main", |text| {
+        text.replace("lanes = 2", "lanes = 3")
+            .replace("builds = 1", "builds = 3")
+    });
     world.pending_ci();
     // In flight before main turns red: it waits at its merge.
     let flying = world.ticket("in flight", TicketKind::Task);
@@ -1065,39 +1111,38 @@ fn on_a_red_main_a_marked_ticket_starts_and_merges_and_an_unmarked_urgent_one_do
     world.lanes.green.store(false, Ordering::SeqCst);
     let urgent = world.ticket("urgent", TicketKind::Task);
     set_priority(&world, urgent, "urgent", Some("a reviewer is broken"));
+    pr_green(&world, flying);
+    world.clock.advance(WAIT);
+    // The unmarked urgent ticket starts on the red main and builds.
+    assert_eq!(world.tick(), [flying, urgent]);
+    assert_eq!(world.last_event(flying), "review.done");
+    pr_green(&world, urgent);
+    world.clock.advance(WAIT);
+    world.tick();
+    // Its checks pass and it waits at its merge.
+    assert_eq!(world.last_event(urgent), "review.done");
+
+    // The marked ticket starts, and its merge goes through the hold.
     let fix = world.ticket("fix", TicketKind::Task);
     mark_fixes_main(&world, fix, "test x fails on main");
-    world.pr_green_at_pushed_head();
     world.clock.advance(WAIT);
-    // The marked ticket starts; the unmarked urgent one does not.
-    assert_eq!(world.tick(), [flying, fix]);
+    assert!(world.tick().contains(&fix));
+    // Nothing passed the hold yet, so nothing is recorded or reported.
+    assert!(hold_passed(&world, fix).is_empty());
+    assert!(reports(&world).is_empty());
+    pr_green(&world, fix);
+    world.clock.advance(WAIT);
+    world.tick();
+    assert_eq!(world.last_event(fix), "after_merge.done");
+    assert_eq!(world.last_event(urgent), "review.done");
     assert_eq!(world.last_event(flying), "review.done");
-    assert!(world.store.events(urgent).unwrap().len() == 1);
-    assert_eq!(hold_passed(&world, fix), ["start"]);
+    assert_eq!(hold_passed(&world, fix), ["merge"]);
     assert_eq!(
         reports(&world),
         [format!(
-            "{fix} started while main is red, as its fix (marked by surveyor: test x fails on main)"
+            "{fix} merged while main is red, as its fix (marked by surveyor: test x fails on main)"
         )]
     );
-
-    // The fix's checks pass: it merges through the hold; the other waits.
-    {
-        let head = world.lanes.git.lock().unwrap().pushed().last().cloned();
-        let passed = FakeGitHub::snapshot(&head.unwrap(), CheckState::Passed);
-        let github = world.lanes.github.lock().unwrap();
-        github.set_pr(yard::types::PrNumber(2), passed).unwrap();
-    }
-    world.clock.advance(WAIT);
-    let launched = world.tick();
-    assert!(
-        launched.contains(&fix) && !launched.contains(&urgent),
-        "{launched:?}"
-    );
-    assert_eq!(world.last_event(fix), "after_merge.done");
-    assert_eq!(world.last_event(flying), "review.done");
-    assert_eq!(hold_passed(&world, fix), ["start", "merge"]);
-    assert_eq!(reports(&world).len(), 1, "one report per mark");
     // The mark is gone once the ticket closes.
     let closed = world.store.ticket(fix).unwrap();
     assert_eq!(closed.state, yard::store::TicketState::Closed);
@@ -1105,12 +1150,106 @@ fn on_a_red_main_a_marked_ticket_starts_and_merges_and_an_unmarked_urgent_one_do
 
     world.lanes.green.store(true, Ordering::SeqCst);
     world.clock.advance(WAIT);
+    world.tick();
+    assert_eq!(world.last_event(flying), "after_merge.done");
+    assert_eq!(world.last_event(urgent), "after_merge.done");
+}
+
+#[test]
+fn a_marked_ticket_starts_over_a_full_cap_under_the_hosts_capacity_and_merges_while_red() {
+    // The host may run three; a role set two, and both are taken.
+    let mut world = World::with("fixes-cap", |text| {
+        text.replace("lanes = 2", "lanes = 3")
+            .replace("builds = 1", "builds = 3")
+    });
+    world.ask(&["caps", "--host", "lane-host", "--lanes", "2"]);
+    world.pending_ci();
+    let [a, b] = ["a", "b"].map(|title| world.ticket(title, TicketKind::Task));
+    assert_eq!(world.tick(), [a, b]);
+
+    world.lanes.green.store(false, Ordering::SeqCst);
+    let fix = world.ticket("fix", TicketKind::Task);
+    let second = world.ticket("second fix", TicketKind::Task);
+    let other = world.ticket("other", TicketKind::Task);
+    mark_fixes_main(&world, fix, "test x fails on main");
+    world.clock.advance(Duration::from_secs(1));
+    mark_fixes_main(&world, second, "test x fails on main");
+    world.clock.advance(WAIT);
+    // The first marked ticket takes a third lane; the second marked one
+    // and the unmarked one wait for the cap.
     let launched = world.tick();
+    assert!(launched.contains(&fix), "{launched:?}");
     assert!(
-        launched.contains(&flying) && launched.contains(&urgent),
+        !launched.contains(&second) && !launched.contains(&other),
         "{launched:?}"
     );
-    assert_eq!(world.last_event(flying), "after_merge.done");
+
+    pr_green(&world, fix);
+    world.clock.advance(WAIT);
+    world.tick();
+    assert_eq!(world.last_event(fix), "after_merge.done");
+    assert_eq!(hold_passed(&world, fix), ["merge"]);
+}
+
+#[test]
+fn a_marked_ticket_goes_to_the_host_it_may_start_on_over_the_cap_not_the_first_full_one() {
+    // Both hosts are at the cap a role set. `lane-host`, first in the
+    // config, is at its capacity too; `far-host`'s worker allows three.
+    let mut world = two_hosts("fixes-placement", |text| text);
+    let _far = fake_worker_with_lanes(&world.shared, "far-host", &["example/widgets"], Some(3));
+    let [a, b] = ["a", "b"].map(|title| world.ticket(title, TicketKind::Task));
+    assert_eq!(world.tick(), [a, b]);
+    assert_eq!(placed_on(&world, a).as_deref(), Some("lane-host"));
+    assert_eq!(placed_on(&world, b).as_deref(), Some("far-host"));
+
+    world.lanes.green.store(false, Ordering::SeqCst);
+    let fix = world.ticket("fix", TicketKind::Task);
+    mark_fixes_main(&world, fix, "test x fails on main");
+    world.clock.advance(WAIT);
+    let launched = world.tick();
+    assert!(launched.contains(&fix), "{launched:?}");
+    assert_eq!(placed_on(&world, fix).as_deref(), Some("far-host"));
+}
+
+#[test]
+fn a_fix_marked_after_another_keeps_holding_main_while_its_merge_waits_behind_it() {
+    let mut world = World::with("fixes-held", |text| {
+        text.replace("lanes = 2", "lanes = 3")
+            .replace("builds = 1", "builds = 3")
+    });
+    world.pending_ci();
+    world.lanes.green.store(false, Ordering::SeqCst);
+    let first = world.ticket("first fix", TicketKind::Task);
+    mark_fixes_main(&world, first, "test x fails on main");
+    assert_eq!(world.tick(), [first]);
+    world.clock.advance(Duration::from_secs(1));
+    let second = world.ticket("second fix", TicketKind::Task);
+    mark_fixes_main(&world, second, "test y fails on main");
+    assert_eq!(world.tick(), [second]);
+    // Its checks pass; the earlier mark is open, so its merge is held.
+    pr_green(&world, second);
+    world.clock.advance(WAIT);
+    world.tick();
+    assert_eq!(main_holders(&world), Some(vec![second]));
+    // A tick that runs no pass over it does not let it go.
+    world.tick();
+    assert_eq!(main_holders(&world), Some(vec![second]));
+}
+
+#[test]
+fn a_marked_ticket_waits_for_a_lane_on_a_host_at_its_capacity() {
+    // The cap is the host's whole capacity, and it is taken.
+    let mut world = World::new("fixes-capacity");
+    world.pending_ci();
+    let [a, b] = ["a", "b"].map(|title| world.ticket(title, TicketKind::Task));
+    assert_eq!(world.tick(), [a, b]);
+
+    world.lanes.green.store(false, Ordering::SeqCst);
+    let fix = world.ticket("fix", TicketKind::Task);
+    mark_fixes_main(&world, fix, "test x fails on main");
+    world.clock.advance(WAIT);
+    assert!(!world.tick().contains(&fix));
+    assert!(!world.store.held_by("run@lane-host").unwrap().contains(&fix));
 }
 
 #[test]
@@ -1175,28 +1314,6 @@ fn a_merge_whose_record_cannot_be_written_is_held_not_made_unrecorded() {
 }
 
 #[test]
-fn a_start_whose_record_cannot_be_written_is_tried_again_and_told_once_it_is() {
-    let mut world = World::new("fixes-start-record");
-    world.pending_ci();
-    world.lanes.green.store(false, Ordering::SeqCst);
-    let fix = world.ticket("fix", TicketKind::Task);
-    mark_fixes_main(&world, fix, "the base is broken");
-    let before = world.store.events(fix).unwrap().len();
-    fail_hold_records(&world, true);
-    world.tick();
-    // The pass failed before it did anything: no claim, no report.
-    assert!(hold_passed(&world, fix).is_empty());
-    assert!(reports(&world).is_empty());
-    assert_eq!(world.store.events(fix).unwrap().len(), before);
-
-    fail_hold_records(&world, false);
-    world.clock.advance(WAIT);
-    assert_eq!(world.tick(), [fix]);
-    assert_eq!(hold_passed(&world, fix), ["start"]);
-    assert_eq!(reports(&world).len(), 1);
-}
-
-#[test]
 fn a_marked_ticket_is_urgent_first_only_while_main_is_red() {
     let mut world = World::new("fixes-order");
     world.pending_ci();
@@ -1251,9 +1368,11 @@ fn a_marked_ticket_is_urgent_first_only_while_main_is_red() {
     world.ask(&["pause"]);
     assert_eq!(world.tick(), []);
     world.ask(&["resume"]);
-    // The blocker of the marked ticket is held as any other ticket.
+    // The marked ticket leads; the one marked behind a blocker is held as
+    // any other ticket.
     let launched = world.tick();
-    assert_eq!(launched, [later]);
+    assert_eq!(launched[0], later);
+    assert!(!launched.contains(&fix), "{launched:?}");
 }
 
 /// Order O1 (`docs/design/order.md`, section 3).
@@ -3558,6 +3677,16 @@ fn a_busy_database_does_not_stop_an_existing_command_with_a_valid_token() {
 /// listing `repos`, as a worker that registered would. The peer end is
 /// returned: dropping it ends nothing, as no reader runs.
 pub fn fake_worker(shared: &Shared, host: &str, repos: &[&str]) -> std::net::TcpStream {
+    fake_worker_with_lanes(shared, host, repos, None)
+}
+
+/// [`fake_worker`] whose `capacity` allows `lanes` lanes.
+pub fn fake_worker_with_lanes(
+    shared: &Shared,
+    host: &str,
+    repos: &[&str],
+    lanes: Option<u32>,
+) -> std::net::TcpStream {
     use yard::ports::job_runner::remote::Connection;
     use yard::worker::protocol::Message;
     let tcp = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -3565,7 +3694,7 @@ pub fn fake_worker(shared: &Shared, host: &str, repos: &[&str]) -> std::net::Tcp
     let (stream, _) = tcp.accept().unwrap();
     let connection = Arc::new(Connection::new(host, stream));
     connection.receive(Message::Capacity {
-        lanes: None,
+        lanes,
         builds: None,
         repos: repos.iter().map(ToString::to_string).collect(),
     });

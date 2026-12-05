@@ -841,7 +841,10 @@ pub fn status(
         true => "none".to_string(),
         false => items.join(", "),
     };
-    text += &format!("\nred main: {}", list(state.red.into_iter().collect()));
+    text += &format!(
+        "\nred main, merges held: {}",
+        list(state.red.into_iter().collect())
+    );
     let running = state.running.iter().map(ToString::to_string).collect();
     text += &format!("\nrunning: {}", list(running));
     let parked = parked.iter().map(ToString::to_string).collect();

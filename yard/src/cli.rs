@@ -1443,6 +1443,7 @@ pub fn live_ports(
         deep_paths: Vec::new(),
         ci_start_minutes: crate::config::DEFAULT_CI_START_MINUTES,
         required_checks: Vec::new(),
+        main_checks: Vec::new(),
         environment_hints: Vec::new(),
         docs: Default::default(),
         merge_full_review_lines: crate::config::DEFAULT_MERGE_FULL_REVIEW_LINES,
@@ -2895,6 +2896,12 @@ fn run_pass(
     if !hosts.contains_key(host) {
         return Err(CliError::UnknownHost(host.to_string()));
     }
+    let main_checks = env
+        .config
+        .repos
+        .get(&repo)
+        .map(|repo| repo.main_checks.clone())
+        .unwrap_or_default();
     let (deep_paths, ci_start, required_checks, environment_hints, docs, merge) =
         match env.config.repos.get(&repo) {
             Some(repo) => (
@@ -2939,6 +2946,7 @@ fn run_pass(
             deep_paths,
             ci_start,
             required_checks,
+            main_checks,
             waits: env.config.waits,
             environment_hints,
             docs,
@@ -2995,6 +3003,7 @@ fn waiting_on(wait: &Wait) -> String {
         Wait::Rerun => "CI was asked to rerun the failed jobs".to_string(),
         Wait::FailedRunNotDone => "a failed run still has jobs running".to_string(),
         Wait::NoModel(why) => why.clone(),
+        Wait::MainRed(failed) => format!("main is red, and what fails is main's: {failed}"),
     }
 }
 

@@ -37,7 +37,7 @@ pub fn list(store: &Store, all: bool) -> Result<Value, StoreError> {
     for change in store.main_changes_since(today)? {
         let repo = repo_name(&change.repo);
         let text = match change.red {
-            true => format!("Main on {repo} red; launches and merges held"),
+            true => format!("Main on {repo} red; merges held"),
             false => format!("Main on {repo} green again"),
         };
         items.push((change.at, yardd(change.at, "main", None, &text)));
