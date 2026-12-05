@@ -193,14 +193,16 @@ fn mint(
     Ok((token, row))
 }
 
-/// One token as `yard token list` prints it: id, identity, bound uid or
-/// `-`, expiry or `-`, last use or `-`, where from or `-`.
+/// One token as `yard token list` prints it: id, identity, the ticket a
+/// lane token was issued for or `-`, bound uid or `-`, expiry or `-`, last
+/// use or `-`, where from or `-`.
 fn line(token: &Token) -> String {
     let or_dash = |value: Option<String>| value.unwrap_or_else(|| "-".to_string());
     format!(
-        "{}\t{}\t{}\t{}\t{}\t{}",
+        "{}\t{}\t{}\t{}\t{}\t{}\t{}",
         token.id,
         token.identity,
+        or_dash(token.ticket.map(|ticket| ticket.to_string())),
         or_dash(token.bind_uid.map(|uid| uid.to_string())),
         or_dash(token.expires_at.map(|at| at.0.to_string())),
         or_dash(token.last_used_at.map(|at| at.0.to_string())),

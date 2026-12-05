@@ -1499,6 +1499,19 @@ pub fn park_here(
     Ok(())
 }
 
+/// Stop a lane: park `id` with reason `stopped` and revoke its lane tokens
+/// as `by`, in one transaction (or the caller's). The claim stays, so the
+/// park holds the ticket; a token the stopped lane holds is refused at once,
+/// whatever the lease says, and the lane started after the unpark gets a new
+/// one (D-159-1).
+pub fn park_stopped(store: &Store, id: TicketId, by: &str, seen: String) -> Result<(), StoreError> {
+    store.joined(|| {
+        park_here(store, id, ParkReason::Stopped, seen)?;
+        store.revoke_lane_tokens(id, by)?;
+        Ok(())
+    })
+}
+
 /// What each repo's tickets spent, as one pass reads it.
 pub type Medians = HashMap<String, RepoSpends>;
 

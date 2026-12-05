@@ -63,6 +63,7 @@ pub fn is_annotation(name: &str) -> bool {
         PARK_MOVED,
         super::DECISION_RETRACTED,
         super::TICKET_EDITED,
+        super::TICKET_BODY_CHANGED,
         super::TICKET_FIXES_MAIN,
         WIP_SAVED,
         WIP_FAILED,

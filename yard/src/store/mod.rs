@@ -98,8 +98,8 @@ pub use runs::{Job, Run, Spent, TokenSum};
 pub use service::{BrakeSpend, JobCostMedians, MainChange, RepoSpends, Spend, UnfinishedJob};
 pub use slots::Caps;
 pub use tickets::{
-    Effective, Hold, Moved, NewTicket, PRIORITY_WHY_MAX, TICKET_EDITED, TICKET_FIXES_MAIN, Ticket,
-    TicketEdit, TicketKind, TicketState, UNKNOWN_FILER,
+    Effective, Hold, Moved, NewTicket, PRIORITY_WHY_MAX, TICKET_BODY_CHANGED, TICKET_EDITED,
+    TICKET_FIXES_MAIN, Ticket, TicketEdit, TicketKind, TicketState, UNKNOWN_FILER,
 };
 pub use tokens::{NewToken, Revoke, Token};
 pub use workflow_edits::{BranchHeads, PUSH_HELD};
@@ -541,6 +541,17 @@ impl Store {
         let tx = self.transaction()?;
         let value = f()?;
         tx.commit().map_err(StoreError::from)?;
+        Ok(value)
+    }
+
+    /// [`Store::atomically`], or inside the caller's transaction when one is
+    /// open, which then commits or rolls back `f`'s work with its own.
+    pub fn joined<T, E: From<StoreError>>(&self, f: impl FnOnce() -> Result<T, E>) -> Result<T, E> {
+        let tx = self.join()?;
+        let value = f()?;
+        if let Some(tx) = tx {
+            tx.commit().map_err(StoreError::from)?;
+        }
         Ok(value)
     }
 

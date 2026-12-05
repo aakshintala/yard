@@ -138,7 +138,7 @@ The role's moves:
 
 `UNDECIDED:` findings. Every finding the review would have started with `UNDECIDED:` is now a `spec_gap` finding, so the doc-line path of spec 4.5 and contracts.md Reviews is not reached by new findings. A lane's proposed doc line was a ruling no role made; the `spec_gap` park replaces it with a ruling a role records. The `surveyor` field of `verify.done`, `ParkReason::Surveyor` and the `UNDECIDED:` prefix stay readable for records from before this design, and are removed in a later ticket once no open ticket holds one. Internal `spec_gap` findings park too (Decided, 1).
 
-An `environment` finding parks at once too, with reason `environment`, for the tooling role (parks.md section 2). No fix job is sent a finding the change did not cause. After the repair a plain `yard unpark` runs the verify again, which closes the finding or gives it another cause.
+An `environment` finding parks at once too, with reason `environment`, for the tooling role (parks.md section 2). Its `seen` is one line per finding in `spec_gap`'s form, then what parks.md section 2 gives every `environment` park (D-157-1). No fix job is sent a finding the change did not cause. When one verify leaves both a `spec_gap` finding and an `environment` finding open, the ticket parks `environment` first; the verify that the plain `yard unpark` runs after the repair decides whether a `spec_gap` finding still stands, and only then does the ticket park `spec_gap` for its taker. Rejected: `spec_gap` first, which asks the filer about a verify that ran on a broken host. Rejected: one park for both, since a park has one taker (D-157-1). After the repair a plain `yard unpark` runs the verify again, which closes the finding or gives it another cause. That verify may leave the finding open as `environment` and omit it from `causes`, so the runner takes the host reading for any verify that leaves a finding open, and the repeated park shows it. A ruling given on an `environment` park (`yard unpark --ruling`) answers the repair and names no `spec_gap` finding in `findings`: the verify that runs next decides whether a gap still stands. The verify the unpark runs again takes the place of the one that ran on the broken host, and its verdict is undone once: an unpark of a replacement verify that ended blocked undoes nothing more.
 
 The round alert at 4 and `round_limit` at 6 are unchanged. #141's `finding_stuck` is unchanged.
 
@@ -265,10 +265,12 @@ The role's moves:
 | Move | Command | Effect |
 |---|---|---|
 | Answer with the cause | `yard unpark <ticket> --ruling "<file>:<line>: <cause>; reproduce with <test or command>"` | Records the `role` decision and `unparked` with `ruling`. The position takes the ruling as the diagnosis and goes to build; the build brief carries it in its Amendments |
-| Raise the diagnose job's model once | `yard diagnose again <ticket> --by <role>` | Appends `diagnose.again` {`by`} and `unparked` in one transaction. The position runs `diagnose` again; `drive.rs` picks the model one rung above `[models] diagnose` on the ladder. Refused when the record already holds a `diagnose.again`. A second `not_found` parks again, and then only the other two moves remain |
+| Run the diagnosis once more on the deep list | `yard diagnose again <ticket> --by <role>` | Appends `diagnose.again` {`by`} and `unparked` in one transaction. The position runs `diagnose` again; `drive.rs` picks the model from the `deep` tier's list of the `diagnose` step, walked by models.md section 3. Refused, writing nothing, when the record already holds a `diagnose.again`. Also refused, writing nothing, when `diagnose` is one list for every tier or its `deep` list equals the list the first job used; the refusal says that no deep diagnose list is configured and names the two ways on: configure `[models.diagnose]` by tier, or use one of the park's other two moves. A second `not_found` parks again, and then only the other two moves remain (D-155-1) |
 | Close | `yard ticket close <ticket> --reason <why>` | As today |
 
 Spec 4.4 says the conductor "does not go up a rung on failure (#2)". That stays: the conductor never raises a model by itself. `diagnose.again` is a role's move, once per ticket.
+
+Rejected: the next entry of the same list, which for the default single-entry list runs the same model again. Rejected: raising the effort on the same model, which "a bigger model" does not mean and which models.md leaves to `yard unpark --model` (D-155-1).
 
 ### 2c. A bug that reproduces only where the local check does not run
 
@@ -384,7 +386,7 @@ Each line of `contracts.md` or `spec.md` this design changes, for the ticket tha
 | contracts.md Reviews | "may add only a new P1 that the fix diff introduces" | "on a line the fix diff added or changed, cause `regression`; anything else goes in `elsewhere` and becomes a ticket" | RR2 |
 | contracts.md Reviews | "An `UNDECIDED` finding closes by a doc line the fix proposes..." and the `#19` line | Prefixed: "For findings recorded before finding causes:"; new findings use `spec_gap` (section 1d) | RR4 |
 | spec 4.5 | "An `UNDECIDED` row closes when the lane proposes the answer as a doc line..." | Replaced by: "A `spec_gap` finding parks for the role that filed the ticket, which rules with `yard unpark --ruling`" | RR4 |
-| spec 4.4 | "does not go up a rung on failure (#2)" | Adds: "A role may run a bug's diagnosis once more one rung up (`yard diagnose again`)" | RR7 |
+| spec 4.4 | "does not go up a rung on failure (#2)" | Adds: "A role may run a bug's diagnosis once more on the `deep` list of the `diagnose` step (`yard diagnose again`)" | RR7 |
 | spec 4.4 step 2 | "one diagnosis job whose report the build reads" | Adds: "It ends with `CAUSE CONFIRMED` or `CAUSE NOT FOUND`; not found parks" | RR7 |
 
 ## Decided
@@ -470,10 +472,10 @@ Done when:
 - [ ] `briefs/diagnose.md` carries the text of section 2a; `JobOutput::Diagnosis` parses the `yard-diagnosis` block with the checks of section 2a.
 - [ ] `diagnose.done` carries the verdict fields; a record with no `verdict` reads as confirmed.
 - [ ] `ParkReason::CauseNotFound` exists; `position` parks with it at `diagnose` after a `not_found`, and goes to build after an `unparked` with `ruling`.
-- [ ] `yard diagnose again <ticket> --by <role>` appends `diagnose.again` and `unparked`; refused when the record holds one already; the next diagnose job's model is one rung above `[models] diagnose`.
+- [ ] `yard diagnose again <ticket> --by <role>` appends `diagnose.again` and `unparked`; refused when the record holds one already, and refused when no deep diagnose list is configured (section 2b); the next diagnose job's model comes from the `deep` tier's list of the `diagnose` step (D-155-1).
 - [ ] The build brief quotes file, line and reproduction and asks that the reproduction pass.
 - [ ] `contracts.md` and `spec.md` 4.4 are edited as in "Contract changes".
-- [ ] Tests: confirmed goes to build; not found parks; ruling then build; again, then a second not found parks, and a second `diagnose again` is refused; a confirmed block with no reproduction fails the job.
+- [ ] Tests: confirmed goes to build; not found parks; ruling then build; again, then a second not found parks, and a second `diagnose again` is refused; `diagnose again` with `diagnose` as one list for every tier, or with a `deep` list equal to the first job's, is refused and writes nothing; a confirmed block with no reproduction fails the job.
 
 Depends on: RR4 (`--ruling`).
 
@@ -500,6 +502,6 @@ Depends on: RR2, RR4; parks.md P5 for the `environment` park.
 
 Done when:
 - [ ] `briefs/verify.md` carries section 1c's text with `environment`, the verify block's parser accepts it, and the `findings.cause` constraint admits it (a new migration when RR1's has shipped).
-- [ ] A verify may give a finding the cause `environment`; the position parks with `environment` before a fix job starts, and a plain `yard unpark` runs the verify again.
+- [ ] A verify may give a finding the cause `environment`; the position parks with `environment` before a fix job starts, and a plain `yard unpark` runs the verify again. The park's `seen` holds one line per finding in `spec_gap`'s form and what parks.md section 2 adds. A verify that leaves both a `spec_gap` and an `environment` finding open parks `environment` first, and parks `spec_gap` only if the verify after the unpark leaves one standing (D-157-1).
 - [ ] `yard unpark --ruling <text> --body <file>` replaces the body and appends `ticket.body_changed` in the ruling's transaction; `--body` without `--ruling` is refused; later briefs are built from the new body.
 - [ ] Tests on `position`: an `environment` finding parks and starts no fix; after `unparked` the verify runs. CLI: after a ruling with `--body`, the next review brief holds the new done-when lines and not the old ones.

@@ -1066,6 +1066,7 @@ impl World {
                     open.push(self.finding());
                 }
                 Event::Verified {
+                    reading: None,
                     job: self.job(),
                     commit: head,
                     open,
@@ -1251,6 +1252,7 @@ fn any_event(rng: &mut Rng) -> Event {
             evidence_notes: Vec::new(),
         },
         20 => Event::Verified {
+            reading: None,
             job,
             commit,
             open: vec![finding],
@@ -1546,6 +1548,7 @@ fn the_ci_check_fails_on_a_merge_before_ci_on_the_fixed_head() {
 
     // A verify read f1 but CI on f1 never passed.
     events.push(Event::Verified {
+        reading: None,
         job: JobId(6),
         commit: sha("f1"),
         open: Vec::new(),
