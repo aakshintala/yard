@@ -12,11 +12,12 @@ use std::path::Path;
 use regex::Regex;
 use serde::Serialize;
 
-use crate::config::{BlockerThen, Config, HoldWord, ImportState, Repo, StateWord};
+use crate::config::{BlockerThen, Config, HoldWord, Import, ImportState, Repo, StateWord};
 use crate::ports::PortError;
 use crate::ports::github::{GitHub, Issue, IssueComment, IssueState};
 use crate::store::{
-    ArchiveRow, Hold, ImportedText, ImportedTicket, Moved, NewTicket, Store, StoreError, TicketKind,
+    ArchiveRow, FromLabels, Hold, ImportedText, ImportedTicket, Moved, NewTicket, Store,
+    StoreError, TicketKind,
 };
 use crate::types::{IssueNumber, TicketId, Tier};
 
@@ -449,6 +450,23 @@ impl Parks {
     }
 }
 
+/// What `labels` set on a new ticket by `import`'s `low_labels` and
+/// `fixes_main_labels` (order.md section 5): of several matching labels,
+/// the first in byte order. The import and the issue poll both use it.
+pub fn from_labels(import: &Import, labels: &[String]) -> FromLabels {
+    let first = |wanted: &[String]| {
+        labels
+            .iter()
+            .filter(|label| wanted.contains(label))
+            .min()
+            .cloned()
+    };
+    FromLabels {
+        low: first(&import.low_labels),
+        fixes_main: first(&import.fixes_main_labels),
+    }
+}
+
 /// Read the repo's open issues and decide every ticket. Writes nothing.
 pub fn plan(
     store: &Store,
@@ -774,6 +792,7 @@ pub fn plan(
                 })
                 .collect(),
             plan: plan_comment,
+            from_labels: from_labels(import, &issue.labels),
         };
         planned.push(Planned {
             issue: issue.number,
@@ -933,6 +952,14 @@ pub fn render(plan: &Plan) -> String {
             None => "no state label",
         };
         text += &format!("  state: {state}\n");
+        let mut line = match &ticket.from_labels.low {
+            Some(label) => format!("  priority: low (label {label})"),
+            None => "  priority: normal".to_string(),
+        };
+        if let Some(label) = &ticket.from_labels.fixes_main {
+            line += &format!("; fixes main (label {label})");
+        }
+        text += &format!("{line}\n");
         for sentence in &planned.sentences {
             text += &format!("  blocking sentence: {sentence}\n");
         }
@@ -1072,6 +1099,8 @@ diagnose_first = [{ title_prefix = "Flaky tests:" }]
 skip_labels = ["security"]
 ruling_pattern = '(?m)^(D-\d+-\d+)\b'
 plan_pattern = '(?m)^## Plan'
+low_labels = ["after-0.1.0", "future-candidate"]
+fixes_main_labels = ["red-main"]
 
 [repos."example/widgets".import.state]
 "ready-for-agent" = "ready"
@@ -1826,6 +1855,144 @@ then = { park = "owner" }
         assert_eq!(park["for"], "surveyor");
         assert!(park["seen"].as_str().unwrap().contains("#14"));
         assert!(!store.parked(right.id).unwrap());
+    }
+
+    /// Issues with the priority labels of order.md section 5.
+    fn priority_github() -> FakeGitHub {
+        let github = FakeGitHub::new();
+        github.add_issue(issue(
+            30,
+            "Later",
+            &["ready-for-agent", "future-candidate", "after-0.1.0"],
+            "Later.",
+        ));
+        github.add_issue(issue(
+            31,
+            "Fix main",
+            &["ready-for-agent", "red-main", "bug"],
+            "Main is red.",
+        ));
+        github.add_issue(issue(32, "Plain", &["ready-for-agent", "bug"], "Plain."));
+        github
+    }
+
+    fn named(store: &Store, id: TicketId, name: &str) -> Vec<serde_json::Value> {
+        store
+            .events(id)
+            .unwrap()
+            .into_iter()
+            .filter(|e| e.name == name)
+            .map(|e| e.payload)
+            .collect()
+    }
+
+    #[test]
+    fn labels_set_low_and_the_fixes_main_mark_by_import_naming_the_label() {
+        use crate::types::Priority;
+        let (store, _) = store();
+        run(&store, &priority_github(), &[], false);
+        let later = ticket(&store, 30);
+        assert_eq!(later.priority, Priority::Low);
+        assert_eq!(later.priority_by.as_deref(), Some("import"));
+        assert_eq!(later.priority_why.as_deref(), Some("label after-0.1.0"));
+        assert!(!later.fixes_main);
+        assert_eq!(
+            named(&store, later.id, "ticket.priority"),
+            vec![serde_json::json!({"level": "low", "by": "import", "why": "label after-0.1.0"})]
+        );
+        let fix = ticket(&store, 31);
+        assert_eq!(fix.priority, Priority::Normal);
+        assert!(fix.fixes_main);
+        assert_eq!(fix.fixes_main_by.as_deref(), Some("import"));
+        assert_eq!(fix.fixes_main_why.as_deref(), Some("label red-main"));
+        assert_eq!(
+            named(&store, fix.id, "ticket.fixes_main"),
+            vec![serde_json::json!({"by": "import", "set": true, "why": "label red-main"})]
+        );
+        assert!(named(&store, fix.id, "ticket.priority").is_empty());
+        let plain = ticket(&store, 32);
+        assert_eq!(plain.priority, Priority::Normal);
+        assert_eq!(plain.priority_by, None);
+        assert!(!plain.fixes_main);
+        assert!(named(&store, plain.id, "ticket.priority").is_empty());
+        assert!(named(&store, plain.id, "ticket.fixes_main").is_empty());
+    }
+
+    #[test]
+    fn the_dry_run_prints_each_tickets_priority_and_mark() {
+        let (store, _) = store();
+        let report = run(&store, &priority_github(), &[], true);
+        let after = |issue: &str| {
+            let start = report.text.find(issue).unwrap();
+            report.text[start..].to_string()
+        };
+        assert!(
+            after("#30 ").contains("  priority: low (label after-0.1.0)\n"),
+            "{}",
+            report.text
+        );
+        assert!(
+            after("#31 ").contains("  priority: normal; fixes main (label red-main)\n"),
+            "{}",
+            report.text
+        );
+        let plain = after("#32 ");
+        assert!(plain.contains("  priority: normal\n"), "{}", report.text);
+        assert!(!plain.contains("fixes main"), "{}", report.text);
+    }
+
+    #[test]
+    fn a_second_run_keeps_a_priority_or_mark_set_since() {
+        use crate::types::Priority;
+        let (store, _) = store();
+        let github = priority_github();
+        run(&store, &github, &[], false);
+        let later = ticket(&store, 30).id;
+        let fix = ticket(&store, 31).id;
+        let plain = ticket(&store, 32).id;
+        store
+            .set_priority(later, Priority::Normal, "flywheel", None)
+            .unwrap();
+        store.set_fixes_main(fix, false, "surveyor", None).unwrap();
+        store
+            .set_priority(plain, Priority::Urgent, "owner", Some("now"))
+            .unwrap();
+        let before = dump(&store);
+        let second = run(&store, &github, &[], false);
+        assert!(second.made.is_empty());
+        assert_eq!(dump(&store), before);
+        assert_eq!(ticket(&store, 30).priority, Priority::Normal);
+        assert!(!ticket(&store, 31).fixes_main);
+        assert_eq!(ticket(&store, 32).priority_by.as_deref(), Some("owner"));
+    }
+
+    #[test]
+    fn priority_is_not_written_to_the_issue() {
+        let (store, _) = store();
+        let github = priority_github();
+        let before = github.open_issues(REPO).unwrap();
+        run(&store, &github, &[], false);
+        assert_eq!(github.open_issues(REPO).unwrap(), before);
+        assert!(github.comments().is_empty());
+        assert!(github.closed_issues().is_empty());
+    }
+
+    #[test]
+    fn of_several_matching_labels_the_first_in_byte_order_is_named() {
+        let import = Import {
+            low_labels: vec!["later".to_string(), "after".to_string()],
+            fixes_main_labels: vec!["red-main".to_string()],
+            ..Import::default()
+        };
+        let labels: Vec<String> = ["later", "bug", "after"].map(String::from).to_vec();
+        assert_eq!(
+            from_labels(&import, &labels),
+            FromLabels {
+                low: Some("after".to_string()),
+                fixes_main: None
+            }
+        );
+        assert_eq!(from_labels(&import, &[]), FromLabels::default());
     }
 
     #[test]

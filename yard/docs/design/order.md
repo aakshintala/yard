@@ -105,7 +105,7 @@ low_labels = ["after-0.1.0", "future-candidate"]
 fixes_main_labels = ["red-main"]
 ```
 
-An issue with a `low_labels` label is imported `low`. An issue with a `fixes_main_labels` label is imported with the mark of section 4. Everything else is `normal`. No label imports as `urgent`: a kind label such as `bug` would put a third of the open tickets on the top level. Priority is not published to the issue.
+An issue with a `low_labels` label is imported `low`. An issue with a `fixes_main_labels` label is imported with the mark of section 4. Everything else is `normal`. Each is written by its normal event, `ticket.priority` or `ticket.fixes_main`, with `by` = `import` and `why` naming the label, such as `label red-main`; `import` is not a role and holds no authority (D-137-1). Of several matching labels, the first in byte order is named. The issue poll (move.md section 5) applies the same mapping when it makes a ticket from an issue that arrives after the import. Labels are read once, when the ticket is made: a label added or removed later does not change the ticket, and a role changes priority or the mark from then on. No label imports as `urgent`: a kind label such as `bug` would put a third of the open tickets on the top level. Priority is not published to the issue.
 
 Rejected: importing a later milestone's tickets as `low`. The milestone key of section 3 already starts them after the current release's. A stored `low` would go stale the day that release ships, and would put the next release behind every `normal` ticket with no milestone.
 
@@ -167,6 +167,8 @@ Blocked by O1, O3 and move.md ticket V2.
 - [ ] `low_labels` and `fixes_main_labels` are read; the import sets `low` and the mark as section 5 says, and the dry run prints each ticket's priority and mark.
 - [ ] A second run does not change a priority a role or the owner has set since.
 - [ ] Priority is not written to the issue.
+- [ ] A priority or mark set from a label is written by `ticket.priority` or `ticket.fixes_main` with `by` = `import` and `why` = `label <name>` (D-137-1).
+- [ ] The issue poll applies `low_labels` and `fixes_main_labels` the same way when it makes a ticket, reading them once; a test covers it. The poll is move.md ticket V5, not built when O4 landed, so this item and its test land with V5, calling `import::from_labels` and `Store::set_from_labels`.
 
 ### O5. The console shows and sets priority
 
