@@ -313,11 +313,14 @@ pub enum Message {
     },
     /// worker: this host's own ceiling, after `registered` and again after
     /// the worker rereads its config (`SIGHUP`). `None` is no ceiling;
-    /// `repos` are the `owner/name` clones present.
+    /// `repos` are the `owner/name` clones present. `only_marked`: the host
+    /// takes only tickets marked for it (identities.md section 3).
     Capacity {
         lanes: Option<u32>,
         builds: Option<u32>,
         repos: Vec<String>,
+        #[serde(default)]
+        only_marked: bool,
     },
     /// yardd: the worker is not accepted, and the connection closes.
     Refused {
@@ -695,6 +698,7 @@ mod tests {
             lanes: Some(2),
             builds: None,
             repos: vec!["owner/name".to_string()],
+            only_marked: true,
         };
         round_trip(message, "capacity");
     }

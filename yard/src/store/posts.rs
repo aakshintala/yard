@@ -2685,6 +2685,7 @@ mod tests {
             hints: Default::default(),
             redactor: None,
             held: None,
+            only_marked: Default::default(),
             branch_heads: None,
         };
         let all = super::super::MIGRATIONS;
@@ -2732,6 +2733,7 @@ mod tests {
             hints: Default::default(),
             redactor: None,
             held: None,
+            only_marked: Default::default(),
             branch_heads: None,
         };
         let upto = super::super::MIGRATIONS
@@ -3227,6 +3229,7 @@ mod thread_tests {
             hints: Default::default(),
             redactor: None,
             held: None,
+            only_marked: Default::default(),
             branch_heads: None,
         };
         let all = super::super::MIGRATIONS;
@@ -3267,6 +3270,7 @@ mod thread_tests {
             hints: Default::default(),
             redactor: None,
             held: None,
+            only_marked: Default::default(),
             branch_heads: None,
         };
         let all = super::super::MIGRATIONS;

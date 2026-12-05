@@ -1,6 +1,6 @@
 # An example `yard worker` config (worker.toml), read from
 # $YARD_WORKER_CONFIG or `yard worker --config <file>`, and by `yard runner`.
-# Every key but lanes, builds, runner and lease is required; an unknown key
+# Every key but lanes, builds, only_marked, runner and lease is required; an unknown key
 # is an error. A relative path is read against this file's directory. See
 # docs/design/worker.md.
 
@@ -28,6 +28,10 @@ worktrees = "worktrees"
 # lower of these and its own cap. Absent is no ceiling. Reread on SIGHUP.
 # lanes = 2
 # builds = 1
+# Optional: take only tickets marked `host:<host>` (`yard ticket mark`) whose
+# text came from inside the team. Set it on a host whose lanes run as the
+# owner's own account. Default false. Reread on SIGHUP.
+# only_marked = true
 # Optional: the runner's socket, which the worker forwards every job, check
 # and git call to. Default /run/yard-runner/runner.sock. The runner reads this
 # same file and ignores token_file.

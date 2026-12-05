@@ -59,6 +59,8 @@ pub struct Capacity {
     pub lanes: Option<u32>,
     pub builds: Option<u32>,
     pub repos: Vec<String>,
+    /// The host takes only tickets marked for it (identities.md section 3).
+    pub only_marked: bool,
 }
 
 impl Connection {
@@ -159,11 +161,13 @@ impl Connection {
                 lanes,
                 builds,
                 repos,
+                only_marked,
             } => {
                 let capacity = Capacity {
                     lanes: *lanes,
                     builds: *builds,
                     repos: repos.clone(),
+                    only_marked: *only_marked,
                 };
                 *self.capacity.lock().unwrap_or_else(PoisonError::into_inner) = Some(capacity);
                 return;

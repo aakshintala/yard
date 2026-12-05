@@ -943,6 +943,7 @@ fn api_system_applies_the_workers_ceiling_to_the_caps() {
         lanes: Some(1),
         builds: Some(0),
         repos: Vec::new(),
+        only_marked: false,
     });
     assert_eq!(caps(), (json!(1), json!(0)));
 }

@@ -61,6 +61,9 @@ pub struct Ticket {
     /// outside the team, which a host that takes only marked tickets is
     /// never offered. Written by an import only.
     pub outside: bool,
+    /// The one host the ticket runs on, from `yard ticket mark <id>
+    /// host:<name>` (identities.md section 3); `None` when unmarked.
+    pub host_mark: Option<String>,
     /// Who filed the ticket (`docs/design/descriptions.md`, section 3): the
     /// caller of `yard ticket new`, `yardd` for a ticket the conductor filed,
     /// `unknown` for one filed before the column or with no caller named.
@@ -140,6 +143,27 @@ pub const TICKET_EDITED: &str = "ticket.edited";
 
 /// The event that sets or clears the `fixes_main` mark.
 pub const TICKET_FIXES_MAIN: &str = "ticket.fixes_main";
+/// Appended by `yard ticket mark`: `{by, host}`, `host` null when cleared.
+pub const TICKET_MARKED: &str = "ticket.marked";
+
+/// Why `ticket` may not be claimed as host `host`'s pass under the host marks
+/// (identities.md section 3), or `None` when it may: a ticket marked for a
+/// host runs on no other, and a host that takes only marked tickets
+/// (`only_marked`) takes only those marked for it whose text came from inside
+/// the team.
+pub fn mark_bar(ticket: &Ticket, host: &str, only_marked: bool) -> Option<String> {
+    let id = ticket.id;
+    match ticket.host_mark.as_deref() {
+        Some(marked) if marked != host => {
+            Some(format!("{id} is marked for host {marked}, not {host}"))
+        }
+        _ if !only_marked => None,
+        None => Some(format!("{host} takes only tickets marked host:{host}")),
+        Some(_) => ticket.outside.then(|| {
+            format!("{host} takes only marked tickets, and {id}'s text came from outside the team")
+        }),
+    }
+}
 
 /// What `yard ticket edit` changes, and the revision its caller read.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -173,7 +197,7 @@ pub struct NewTicket {
 const COLUMNS: &str = "id, github_issue, repo, title, body, state, kind, internal, created_at, \
      tier, filed_by, priority, priority_by, priority_why, priority_at, labels, milestone, branch, \
      rounds_before, diagnose_first, revision, imported_label, fixes_main_by, fixes_main_why, \
-     fixes_main_at, outside";
+     fixes_main_at, outside, host_mark";
 
 /// A held ticket, as SQL over `tickets.id` with the clock at `?now`: a hold
 /// row that is not a date already reached.
@@ -213,6 +237,7 @@ fn ticket_from(row: &Row<'_>) -> rusqlite::Result<Ticket> {
         fixes_main_why: row.get(23)?,
         fixes_main_at: row.get::<_, Option<i64>>(24)?.map(Timestamp),
         outside: row.get(25)?,
+        host_mark: row.get(26)?,
     })
 }
 
@@ -727,6 +752,33 @@ impl Store {
             id,
             TICKET_FIXES_MAIN,
             &serde_json::json!({ "by": by, "set": set, "why": why }),
+        )?;
+        if let Some(tx) = tx {
+            tx.commit()?;
+        }
+        Ok(row)
+    }
+
+    /// Set a ticket's `host:` mark, replacing any it had, or clear it with
+    /// `None`. The caller has checked the host (identities.md section 3).
+    pub fn set_host_mark(
+        &self,
+        id: TicketId,
+        host: Option<&str>,
+        by: &str,
+    ) -> Result<EventRow, StoreError> {
+        let tx = self.join()?;
+        if self.ticket(id)?.state == TicketState::Closed {
+            return Err(StoreError::Closed(id));
+        }
+        self.conn.execute(
+            "UPDATE tickets SET host_mark = ?1 WHERE id = ?2",
+            params![host, id.0],
+        )?;
+        let row = self.append_event(
+            id,
+            TICKET_MARKED,
+            &serde_json::json!({ "by": by, "host": host }),
         )?;
         if let Some(tx) = tx {
             tx.commit()?;
