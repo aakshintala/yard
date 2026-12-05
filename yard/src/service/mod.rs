@@ -285,9 +285,9 @@ pub trait Lanes: Send + Sync {
     }
 
     /// The paths a push of `source` from the ticket's worktree sends: those
-    /// every commit of `source` that main lacks changes, and the
-    /// uncommitted files' (what the wip commit adds). An error where they
-    /// cannot be read.
+    /// every commit of `source` that main lacks changes. Uncommitted files
+    /// are not in it: a push sends commits. An error where they cannot be
+    /// read.
     fn pushed_paths(&self, ticket: TicketId, source: &str) -> Result<Vec<String>, ConductorError> {
         let _ = source;
         Err(ConductorError::Port(PortError::Failed {
@@ -668,19 +668,13 @@ impl Lanes for LiveLanes {
         let live = live_ports(&self.config, &self.yard, Some(&repo), &self.tokens)?;
         let host = ticket_host(&store, &self.config, ticket)?;
         let git = self.git(&host, live.git)?;
-        let Some(state) = git.state(&repo, ticket)? else {
+        if git.state(&repo, ticket)?.is_none() {
             return Err(ConductorError::Port(PortError::Failed {
                 port: "git",
                 message: format!("{ticket} has no worktree"),
             }));
-        };
-        let mut paths = git.pushed_paths(&git.worktree(&repo, ticket)?, source)?;
-        for path in state.uncommitted {
-            if !paths.contains(&path) {
-                paths.push(path);
-            }
         }
-        Ok(paths)
+        Ok(git.pushed_paths(&git.worktree(&repo, ticket)?, source)?)
     }
 
     fn delete_closed(&self, ticket: TicketId) -> Result<(), ConductorError> {

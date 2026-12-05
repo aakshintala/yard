@@ -602,8 +602,9 @@ impl Server {
                         // The park's recorded command names the commits a
                         // push would send; for any other command there
                         // are none to read.
-                        let source = crate::store::open_denied_command(&store.events(*ticket)?)
-                            .and_then(crate::store::pushed_source);
+                        let events = store.events(*ticket)?;
+                        let read_for = crate::store::open_denied_command(&events);
+                        let source = read_for.and_then(crate::store::pushed_source);
                         let pushed = match source {
                             Some(source) => self
                                 .lanes
@@ -616,7 +617,7 @@ impl Server {
                             &store,
                             &self.config,
                             who,
-                            (decision, ran_as.as_deref()),
+                            (decision, ran_as.as_deref(), read_for),
                             true,
                             &pushed,
                             &guard,

@@ -2021,7 +2021,17 @@ impl Conductor<'_> {
         }
         brief.push_str("\n\n## Amendments\n\n");
         brief.push_str(&amendments(self.store, ticket.id)?);
-        if let Some(found) = crate::store::pending_override(&self.store.events(ticket.id)?) {
+        // A job whose start is recorded but whose process never ran (the
+        // conductor died between) is started again with this brief.
+        let handed: Vec<i64> = self
+            .store
+            .jobs(ticket.id)?
+            .iter()
+            .filter(|job| job.handle.is_some())
+            .map(|job| job.id.0)
+            .collect();
+        if let Some(found) = crate::store::pending_override(&self.store.events(ticket.id)?, &handed)
+        {
             brief.push_str(&override_section(found));
         }
         Ok(brief)

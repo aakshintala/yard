@@ -82,17 +82,33 @@ fn started_jobs(rows: &[EventRow]) -> usize {
 }
 
 /// The override the next job's brief carries: the `unparked` payload's
-/// `override`, while no job has started since that release.
-pub fn pending_override(rows: &[EventRow]) -> Option<&Value> {
+/// `override`, until a job started since that release has its process
+/// running (`handed` holds the ids of jobs with a handle). A job that
+/// recorded its start and died before its process ran is started again by
+/// the next pass, and its brief still carries the override.
+pub fn pending_override<'a>(rows: &'a [EventRow], handed: &[i64]) -> Option<&'a Value> {
     let at = rows
         .iter()
         .rposition(|row| crate::dispatcher::RELEASES.contains(&row.name.as_str()))?;
     let release = &rows[at];
-    let started = rows[at + 1..]
-        .iter()
-        .any(|row| JOB_STARTS.contains(&row.name.as_str()));
+    let started = rows[at + 1..].iter().any(|row| {
+        JOB_STARTS.contains(&row.name.as_str())
+            && row.payload["job"]
+                .as_i64()
+                .is_some_and(|job| handed.contains(&job))
+    });
     let found = release.payload.get("override")?;
     (!started && found.is_object()).then_some(found)
+}
+
+/// The refused command of the `denied` park the record ends in, when its one
+/// retry is spent: it parked `denied` again with `refused_twice`. Only
+/// `--override --ran` releases it.
+pub fn spent_retry(rows: &[EventRow]) -> Option<&str> {
+    let park = open_park(rows).filter(|park| {
+        park.payload["reason"] == json!("denied") && park.payload["refused_twice"] == json!(true)
+    })?;
+    denied_command(park.payload["seen"].as_str().unwrap_or_default())
 }
 
 /// What yardd knows of a ticket for a `--ran` check.
@@ -118,6 +134,10 @@ pub struct OverrideRequest<'a> {
     /// command (a push from its own clone names a commit by its hash). Kept
     /// as given: yardd checks the recorded command, never this.
     pub ran_as: Option<&'a str>,
+    /// The park command the pushed paths were read for, before the
+    /// transaction. `--ran` is refused when the park's command is another by
+    /// the time it commits: a release and a new denial in between.
+    pub read_for: Option<&'a str>,
     /// The configured roles: a ratifier must be one.
     pub roles: &'a [&'a str],
 }
@@ -176,6 +196,15 @@ impl Store {
                         "{} neither made nor ratified {name}: only the role that made it or the \
                          one that ratified it runs the command",
                         request.by
+                    )));
+                }
+                // The commits were read for the command the park held then; a
+                // park that changed since is checked against paths read for
+                // another command.
+                if pushed.is_ok() && request.read_for != Some(command) {
+                    return Err(refuse(format!(
+                        "{ticket}'s park changed while its commits were read: run \
+                         `--override --ran` again"
                     )));
                 }
                 ran_allowed(command, &self.ran_scope(ticket, pushed)?).map_err(refuse)?;
@@ -299,8 +328,7 @@ pub fn ran_allowed(command: &str, scope: &RanScope<'_>) -> Result<(), String> {
             found.escape_debug()
         ));
     }
-    let words = split_words(command)
-        .ok_or_else(|| format!("`{command}` has an unclosed quote or a trailing backslash"))?;
+    let words = split_words(command)?;
     if words.iter().any(|word| word == "cd") {
         return Err(format!(
             "`{command}` changes directory: yardd checks only a simple command"
@@ -323,44 +351,34 @@ pub fn ran_allowed(command: &str, scope: &RanScope<'_>) -> Result<(), String> {
     }
 }
 
-/// The `git push` options D-142-1 refuses: a forced, mirroring, deleting
-/// or wholesale push, and `--repo`, which names another remote.
-const PUSH_REFUSED: [&str; 7] = [
-    "--force",
-    "--force-with-lease",
-    "--mirror",
-    "--delete",
-    "--all",
-    "--tags",
-    "--repo",
+/// The only `git push` options yardd interprets, spelled exactly: git also
+/// reads a shortened long option and joined short ones, and an option it
+/// does not list can add a ref (`--follow-tags`, `--recurse-submodules`), a
+/// remote (`--repo`) or a force. Any other is refused.
+const PUSH_OPTIONS: [&str; 8] = [
+    "-u",
+    "--set-upstream",
+    "-q",
+    "--quiet",
+    "-v",
+    "--verbose",
+    "--porcelain",
+    "--no-recurse-submodules",
 ];
 
-/// Whether `flag` is one of [`PUSH_REFUSED`], as git reads it: a long option
-/// may be shortened to any unambiguous prefix, and short ones may be joined
-/// (`-fu`).
-fn push_flag_refused(flag: &str) -> bool {
-    match flag.strip_prefix("--") {
-        Some(long) => {
-            let name = long.split('=').next().unwrap_or(long);
-            !name.is_empty()
-                && PUSH_REFUSED
-                    .iter()
-                    .any(|refused| refused[2..].starts_with(name))
-        }
-        None => flag[1..].contains(['f', 'd']),
-    }
-}
-
 /// A `git push`'s remote and refspec, when its arguments hold exactly those
-/// two words and no option D-142-1 refuses.
+/// two words and no option but [`PUSH_OPTIONS`].
 fn push_parts<'a>(args: &[&'a str]) -> Result<(&'a str, &'a str), String> {
     let mut positional = Vec::new();
     for arg in args {
         match *arg {
-            flag if flag.starts_with('-') && flag.len() > 1 => {
-                if push_flag_refused(flag) {
+            flag if flag.starts_with('-') => {
+                if !PUSH_OPTIONS.contains(&flag) {
                     return Err(format!(
-                        "`git push {flag}` is refused: yardd records no forced, mirroring,                          deleting or wholesale push"
+                        "`git push {flag}` is refused: yardd records a push with only {}, spelled \
+                         exactly, so no forced, mirroring, deleting, wholesale, tag-following or \
+                         submodule push",
+                        PUSH_OPTIONS.join(", ")
                     ));
                 }
             }
@@ -380,7 +398,7 @@ fn push_parts<'a>(args: &[&'a str]) -> Result<(&'a str, &'a str), String> {
 /// would read the commits of, with the words it checks: `None` for anything
 /// else, which that check refuses or has no commits to read.
 pub fn pushed_source(command: &str) -> Option<String> {
-    let words = split_words(command)?;
+    let words = split_words(command).ok()?;
     let words: Vec<&str> = words.iter().map(String::as_str).collect();
     let ["git", "push", rest @ ..] = words.as_slice() else {
         return None;
@@ -393,8 +411,8 @@ pub fn pushed_source(command: &str) -> Option<String> {
 }
 
 /// A `git push`'s arguments: `origin` and one refspec to the ticket's branch
-/// or wip ref, no refused option, and no workflow file in the commits it
-/// pushes.
+/// or wip ref, no option [`PUSH_OPTIONS`] leaves out, and no workflow file in
+/// the commits it pushes.
 fn push_allowed(args: &[&str], scope: &RanScope<'_>) -> Result<(), String> {
     let (remote, refspec) = push_parts(args)?;
     if remote != REMOTE {
@@ -437,7 +455,9 @@ fn push_allowed(args: &[&str], scope: &RanScope<'_>) -> Result<(), String> {
     }
 }
 
-/// The `gh pr` flags that take a value, whose value is no pull request.
+/// The `gh pr` options that take a value, spelled exactly: gh reads
+/// `-Hvalue`, `-H=value` and clusters (`-dRrepo`), which yardd does not
+/// interpret, so an attached value is refused.
 const GH_VALUE_FLAGS: [&str; 25] = [
     "-b",
     "--body",
@@ -466,15 +486,31 @@ const GH_VALUE_FLAGS: [&str; 25] = [
     "--recover",
 ];
 
+/// The `gh pr create|ready|comment` options that take no value.
+const GH_BOOL_FLAGS: [&str; 8] = [
+    "-d",
+    "--draft",
+    "--fill",
+    "--fill-first",
+    "--no-maintainer-edit",
+    "--edit-last",
+    "--create-if-none",
+    "--undo",
+];
+
 /// A `gh pr create|ready|comment`'s arguments: `--repo` naming the ticket's
-/// repo, and the ticket's branch (`create --head`) or pull request.
+/// repo, and the ticket's branch (`create --head`) or pull request. An option
+/// yardd cannot read exactly is refused.
 fn gh_allowed(kind: &str, args: &[&str], scope: &RanScope<'_>) -> Result<(), String> {
     let mut flags: Vec<(&str, &str)> = Vec::new();
     let mut positional = Vec::new();
     let mut at = 0;
     while at < args.len() {
         let arg = args[at];
-        if let Some((flag, value)) = arg.split_once('=').filter(|_| arg.starts_with("--")) {
+        let long = arg
+            .split_once('=')
+            .filter(|(flag, _)| flag.starts_with("--") && GH_VALUE_FLAGS.contains(flag));
+        if let Some((flag, value)) = long {
             flags.push((flag, value));
         } else if GH_VALUE_FLAGS.contains(&arg) {
             let value = args
@@ -482,9 +518,13 @@ fn gh_allowed(kind: &str, args: &[&str], scope: &RanScope<'_>) -> Result<(), Str
                 .ok_or_else(|| format!("`{arg}` is given no value"))?;
             flags.push((arg, value));
             at += 1;
-        } else if let Some(value) = arg.strip_prefix("-R").filter(|v| !v.is_empty()) {
-            flags.push(("-R", value));
-        } else if !arg.starts_with('-') {
+        } else if arg.starts_with('-') && arg.len() > 1 && !GH_BOOL_FLAGS.contains(&arg) {
+            return Err(format!(
+                "`gh pr {kind} {arg}` is refused: yardd reads only the options of `gh pr {kind}` \
+                 spelled exactly, `--flag value` or `--flag=value`, never one with its value \
+                 joined to a short flag or a cluster of short flags"
+            ));
+        } else if !arg.starts_with('-') || arg.len() == 1 {
             positional.push(arg);
         }
         at += 1;
@@ -543,9 +583,19 @@ fn gh_allowed(kind: &str, args: &[&str], scope: &RanScope<'_>) -> Result<(), Str
     }
 }
 
-/// A command's words as a POSIX shell splits them, quotes removed: `None`
-/// for an unclosed quote or a trailing backslash.
-fn split_words(command: &str) -> Option<Vec<String>> {
+/// A command's words as a POSIX shell splits them, quotes removed. Refused
+/// where the shell would build the arguments from something yardd cannot
+/// see: a variable or command substitution, a tilde, a glob, a brace list,
+/// history expansion, a comment or a subshell, outside single quotes; an
+/// unclosed quote or a trailing backslash.
+fn split_words(command: &str) -> Result<Vec<String>, String> {
+    let open = || format!("`{command}` has an unclosed quote or a trailing backslash");
+    let expands = |what: char| {
+        format!(
+            "`{command}` holds `{what}` outside single quotes, which the shell expands into \
+             arguments yardd cannot check: write the words out, or quote them with single quotes"
+        )
+    };
     let mut words = Vec::new();
     let mut word = String::new();
     let mut started = false;
@@ -555,7 +605,7 @@ fn split_words(command: &str) -> Option<Vec<String>> {
             '\'' => {
                 started = true;
                 loop {
-                    match chars.next()? {
+                    match chars.next().ok_or_else(open)? {
                         '\'' => break,
                         c => word.push(c),
                     }
@@ -564,16 +614,24 @@ fn split_words(command: &str) -> Option<Vec<String>> {
             '"' => {
                 started = true;
                 loop {
-                    match chars.next()? {
+                    match chars.next().ok_or_else(open)? {
                         '"' => break,
-                        '\\' => word.push(chars.next()?),
+                        // Inside double quotes a backslash escapes only these.
+                        '\\' => match chars.next().ok_or_else(open)? {
+                            c @ ('$' | '`' | '"' | '\\') => word.push(c),
+                            c => {
+                                word.push('\\');
+                                word.push(c);
+                            }
+                        },
+                        c @ ('$' | '`' | '!') => return Err(expands(c)),
                         c => word.push(c),
                     }
                 }
             }
             '\\' => {
                 started = true;
-                word.push(chars.next()?);
+                word.push(chars.next().ok_or_else(open)?);
             }
             c if c.is_whitespace() => {
                 if started {
@@ -581,6 +639,10 @@ fn split_words(command: &str) -> Option<Vec<String>> {
                     started = false;
                 }
             }
+            c @ ('$' | '`' | '~' | '*' | '?' | '[' | '{' | '(' | ')' | '!') => {
+                return Err(expands(c));
+            }
+            '#' if !started => return Err(expands('#')),
             c => {
                 started = true;
                 word.push(c);
@@ -590,7 +652,7 @@ fn split_words(command: &str) -> Option<Vec<String>> {
     if started {
         words.push(word);
     }
-    Some(words)
+    Ok(words)
 }
 
 #[cfg(test)]
@@ -629,6 +691,7 @@ mod tests {
             decision,
             ran,
             ran_as: None,
+            read_for: Some(PUSH),
             roles: &ROLES,
         }
     }
@@ -728,11 +791,14 @@ mod tests {
         assert_eq!(row.payload["override"]["command"], json!(PUSH));
         assert_eq!(row.payload["override"]["ratified_by"], json!("flywheel"));
         let rows = store.events(id).unwrap();
-        assert_eq!(pending_override(&rows).unwrap()["decision"], json!(name));
+        assert_eq!(
+            pending_override(&rows, &[]).unwrap()["decision"],
+            json!(name)
+        );
         store
             .append_event(id, "job.started", &json!({"job": 4, "revision": 1}))
             .unwrap();
-        assert_eq!(pending_override(&store.events(id).unwrap()), None);
+        assert_eq!(pending_override(&store.events(id).unwrap(), &[4]), None);
         // The retry is refused too.
         let again = park(&store, id, PUSH);
         assert_eq!(again.payload["refused_twice"], json!(true));
@@ -768,7 +834,7 @@ mod tests {
         );
         // The next brief is told a role ran it, and by what: the job goes
         // on, and never runs the command itself.
-        let told = pending_override(&rows).unwrap();
+        let told = pending_override(&rows, &[]).unwrap();
         assert_eq!(told["ran"], json!(true));
         assert_eq!(told["ran_by"], json!("surveyor"));
         assert_eq!(told["ran_as"], json!(own_clone));
@@ -806,12 +872,12 @@ mod tests {
             .unwrap();
         assert_eq!(row.name, "unparked");
         let rows = store.events(id).unwrap();
-        assert!(pending_override(&rows).is_some());
+        assert!(pending_override(&rows, &[]).is_some());
         store
             .append_event(id, "job.model_picked", &json!({"job": 4, "model": "m"}))
             .unwrap();
         // The brief's instruction is spent once the job started.
-        assert_eq!(pending_override(&store.events(id).unwrap()), None);
+        assert_eq!(pending_override(&store.events(id).unwrap(), &[4]), None);
         let again = park(&store, id, PUSH);
         assert_eq!(again.payload["refused_twice"], json!(true));
         let reason = refusal(store.unpark_override(
@@ -854,11 +920,103 @@ mod tests {
         let merge = "gh pr merge 7 --squash";
         park(&store, id, merge);
         let name = decide(&store, id, &ruled(merge), "surveyor", Some("flywheel"));
-        let reason =
-            refusal(
-                store.unpark_override(id, &request("surveyor", &name, true), &clean(), || Ok(())),
-            );
+        let mut ran = request("surveyor", &name, true);
+        ran.read_for = Some(merge);
+        let reason = refusal(store.unpark_override(id, &ran, &clean(), || Ok(())));
         assert!(reason.contains("Move the park to the owner"), "{reason}");
+    }
+
+    /// A park refused twice is released by `--override --ran` or the owner,
+    /// not by a role's bare unpark or unpark with a ruling.
+    #[test]
+    fn a_spent_retry_park_is_released_by_no_plain_role_unpark() {
+        let (store, _) = store();
+        let id = ticket(&store, "one", &[]).id;
+        park(&store, id, PUSH);
+        let name = decide(&store, id, &ruled(PUSH), "surveyor", Some("flywheel"));
+        store
+            .unpark_override(id, &request("flywheel", &name, false), &clean(), || Ok(()))
+            .unwrap();
+        store
+            .append_event(id, "job.started", &json!({"job": 4, "revision": 1}))
+            .unwrap();
+        park(&store, id, PUSH);
+        let reason = refusal(store.unpark(id, "flywheel", || Ok(())));
+        assert!(reason.contains("one retry"), "{reason}");
+        let ruling = store.unpark_with_ruling(
+            id,
+            DecisionKind::Role,
+            "flywheel",
+            "run it again",
+            None,
+            || Ok(()),
+        );
+        match ruling {
+            Err(StoreError::Refused { reason, .. }) => {
+                assert!(reason.contains("one retry"), "{reason}");
+            }
+            other => panic!("not refused: {other:?}"),
+        }
+        assert!(
+            store
+                .events(id)
+                .unwrap()
+                .iter()
+                .filter(|row| row.name == "unparked")
+                .count()
+                == 1
+        );
+        // The owner's own unpark, once the park is theirs, still works.
+        store.unpark(id, crate::store::OWNER, || Ok(())).unwrap();
+    }
+
+    /// The commits were read for the command the park held before the
+    /// transaction: a park that changed since is not checked against them.
+    #[test]
+    fn a_ran_is_refused_when_the_park_changed_since_its_commits_were_read() {
+        let (store, _) = store();
+        let id = ticket(&store, "one", &[]).id;
+        let gh = "gh pr ready 7 -R example/widgets";
+        park(&store, id, PUSH);
+        let name = decide(
+            &store,
+            id,
+            &ruled(&format!("{PUSH} and {gh}")),
+            "surveyor",
+            Some("flywheel"),
+        );
+        let mut ran = request("surveyor", &name, true);
+        // Read for a `gh` park, which has no commits: no paths.
+        ran.read_for = Some(gh);
+        let reason = refusal(store.unpark_override(id, &ran, &Ok(Vec::new()), || Ok(())));
+        assert!(
+            reason.contains("park changed while its commits were read"),
+            "{reason}"
+        );
+        ran.read_for = Some(PUSH);
+        store
+            .unpark_override(id, &ran, &clean(), || Ok(()))
+            .unwrap();
+    }
+
+    /// A job that recorded its start and died before its process ran is
+    /// started again with the override in its brief.
+    #[test]
+    fn the_override_is_pending_until_the_started_jobs_process_ran() {
+        let (store, _) = store();
+        let id = ticket(&store, "one", &[]).id;
+        park(&store, id, PUSH);
+        let name = decide(&store, id, &ruled(PUSH), "surveyor", Some("flywheel"));
+        store
+            .unpark_override(id, &request("flywheel", &name, false), &clean(), || Ok(()))
+            .unwrap();
+        store
+            .append_event(id, "job.model_picked", &json!({"job": 4, "model": "m"}))
+            .unwrap();
+        let rows = store.events(id).unwrap();
+        assert!(pending_override(&rows, &[]).is_some());
+        assert!(pending_override(&rows, &[3]).is_some());
+        assert_eq!(pending_override(&rows, &[4]), None);
     }
 
     fn scope(pushed: &Result<Vec<String>, String>) -> RanScope<'_> {
@@ -899,10 +1057,11 @@ mod tests {
             "git push -u origin abc123:refs/heads/yard/t-1",
             "git push origin abc123:refs/yard/wip/yard/t-1",
             "git push --porcelain origin HEAD:yard/t-1",
-            "git push origin HEAD:yard/t-1 --push-option=$CI",
             "gh pr ready 7 -R example/widgets",
             "gh pr comment 7 --repo example/widgets --body 'done, see the log'",
             "gh pr comment yard/t-1 -R example/widgets --body-file /tmp/body.md",
+            "gh pr comment 7 -R example/widgets --body 'costs $5, see #3'",
+            "gh pr comment 7 -R example/widgets --body \"it's \\\"done\\\"\"",
             "gh pr create -R example/widgets --head yard/t-1 --title 'T' --body-file /tmp/b.md",
         ];
         for command in allowed {
@@ -986,6 +1145,55 @@ mod tests {
                 "--head <the ticket's branch>",
             ),
             ("cargo test", "not a command yardd lets"),
+            // An option yardd does not list can add a ref or a remote.
+            (
+                "git push --follow-tags origin HEAD:yard/t-1",
+                "`git push --follow-tags` is refused",
+            ),
+            (
+                "git push --recurse-submodules=on-demand origin HEAD:yard/t-1",
+                "is refused",
+            ),
+            ("git push -o x origin HEAD:yard/t-1", "is refused"),
+            ("git push --atomic origin HEAD:yard/t-1", "is refused"),
+            ("git push -- origin HEAD:yard/t-1", "is refused"),
+            // gh reads a value joined to a short flag, and a cluster.
+            (
+                "gh pr create -R example/widgets --head yard/t-1 -Hyard/t-2",
+                "yardd reads only the options",
+            ),
+            (
+                "gh pr comment 7 -R example/widgets --body x -dRother/repo",
+                "yardd reads only the options",
+            ),
+            (
+                "gh pr comment 7 -R example/widgets -H=yard/t-2",
+                "yardd reads only the options",
+            ),
+            (
+                "gh pr ready 7 -R example/widgets --undo=false",
+                "yardd reads only the options",
+            ),
+            // The shell would build arguments yardd cannot see.
+            (
+                "git push origin HEAD:yard/t-1 --push-option=$CI",
+                "holds `$` outside single quotes",
+            ),
+            (
+                "gh pr comment 7 -R example/widgets --body $ARGS",
+                "holds `$` outside single quotes",
+            ),
+            (
+                "gh pr comment 7 -R example/widgets --body \"$ARGS\"",
+                "holds `$` outside single quotes",
+            ),
+            ("git push origin HEAD:yard/t-*", "holds `*`"),
+            ("git push origin ~/x:yard/t-1", "holds `~`"),
+            ("git push origin HEAD:yard/t-{1,2}", "holds `{`"),
+            (
+                "gh pr comment 7 #-R other/repo -R example/widgets",
+                "holds `#`",
+            ),
         ];
         for (command, why) in refused {
             let reason = ran_allowed(command, &scope(&clean)).unwrap_err();
