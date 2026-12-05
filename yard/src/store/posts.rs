@@ -247,6 +247,27 @@ impl Topic {
             .as_deref()
             .is_some_and(|owes| owes.split(',').any(|owing| owing == name))
     }
+
+    /// Whether `name` waits on another in this open topic: someone else owes,
+    /// or `name`'s newest post went to the owner and the owner has not written
+    /// since. The owner owes nothing for it but is still the one who writes
+    /// next, whatever a third role posts in between (roles.md section 3,
+    /// `waiting`).
+    pub fn waits_on_other(&self, name: &str) -> bool {
+        if !self.open || self.owed_by(name) {
+            return false;
+        }
+        let posts: Vec<&Post> = std::iter::once(&self.root)
+            .chain(&self.replies)
+            .filter(|post| post.kind != PostKind::Event && !post.quiet)
+            .collect();
+        let mine = posts.iter().rposition(|post| post.sender == name);
+        self.owes.is_some()
+            || mine.is_some_and(|i| {
+                posts[i].addressee == OWNER
+                    && posts[i + 1..].iter().all(|post| post.sender != OWNER)
+            })
+    }
 }
 
 /// The question an answer answers: the question inside the topic its
@@ -272,6 +293,15 @@ fn closes(post: &Post, root: &Post, replies: &[Post]) -> bool {
 /// topic closes only that question.
 pub(super) const CLOSES: &str = "(c.kind = 'closed' OR (c.kind = 'answer' AND NOT EXISTS
      (SELECT 1 FROM posts q WHERE q.id = c.reply_to AND q.kind = 'question' AND q.topic IS NOT NULL)))";
+
+/// Whether being the addressee of `post` makes its addressee owe. The owner
+/// owes only for what asks it something: a question or a tag (counted
+/// elsewhere), a park it takes, and an alert that is the topic's root
+/// (console-api.md, "Who owes"; D-193-1). A plain post addressed to the owner
+/// is read when the owner reads it. Every other name owes for any post.
+fn owed_by_address(post: &Post, root: &Post) -> bool {
+    post.addressee != OWNER || (post.id == root.id && post.kind == PostKind::Alert)
+}
 
 /// Who owes in an open topic, by the two rules, in join order with names
 /// that are not members (`all`) last. An `event` makes no one owe and
@@ -301,7 +331,7 @@ fn owing(root: &Post, replies: &[Post], members: &[String]) -> Option<String> {
             }
         } else {
             let written = later.iter().any(|next| next.sender == post.addressee);
-            if post.addressee != post.sender && !written {
+            if post.addressee != post.sender && !written && owed_by_address(post, root) {
                 owes.push(&post.addressee);
             }
         }
@@ -731,10 +761,7 @@ impl Store {
                         self.check_quiet_in(&root, id, &new.sender)?;
                         "all".to_string()
                     }
-                    false => {
-                        let joining: Vec<String> = tags.iter().chain(cc).cloned().collect();
-                        self.addressee_in(&root, &new.sender, &joining)?
-                    }
+                    false => self.addressee_in(&root, &new.sender, tags)?,
                 };
                 check_given(new.addressee.as_deref(), &derived, root.id)?;
                 (derived, Some(root.id))
@@ -953,7 +980,7 @@ impl Store {
 
     /// Who a reply by `sender` in the topic of `root` goes to: `all` once
     /// the topic has more than two members, counting the sender and the
-    /// names the reply brings in (`joining`: its tags and copies), else the
+    /// names the reply tags in (`joining`; a copy changes no one's owing), else the
     /// other party. So a line that tags a role into a thread of two goes to
     /// `all`, and only the tagged role owes (console-api.md ticket 16).
     fn addressee_in(
@@ -2267,7 +2294,8 @@ mod tests {
             (first.addressee.as_str(), first.topic),
             ("owner", Some(root.id))
         );
-        assert_eq!(owes(&store, root.id).as_deref(), Some("owner"));
+        // A plain reply to the owner asks it nothing: nobody owes.
+        assert_eq!(owes(&store, root.id), None);
         let second = store.new_post(&reply("owner", first.id, "and?")).unwrap();
         assert_eq!(second.addressee, "surveyor");
         assert_eq!(owes(&store, root.id).as_deref(), Some("surveyor"));
@@ -2528,7 +2556,7 @@ mod tests {
         assert_eq!(owes(&store, root.id).as_deref(), Some("all"));
         let from_lane = store.new_post(&reply("lane-t-3", root.id, "me")).unwrap();
         assert_eq!(from_lane.addressee, "owner");
-        assert_eq!(owes(&store, root.id).as_deref(), Some("owner"));
+        assert_eq!(owes(&store, root.id), None);
         let from_author = store.new_post(&reply("owner", from_lane.id, "ok")).unwrap();
         assert_eq!(from_author.addressee, "all");
         assert_eq!(owes(&store, root.id).as_deref(), Some("all"));
@@ -2675,7 +2703,7 @@ mod tests {
                     PostKind::Note,
                     None,
                     "flywheel".to_string(),
-                    Some("owner".to_string())
+                    None
                 ),
             ]
         );
@@ -3039,13 +3067,17 @@ mod thread_tests {
         // to `all` and only the tagged role owes (console-api.md ticket 16).
         assert_eq!(tagged.addressee, "all");
         let topic = store.topic(root).unwrap();
+        // The tagged reply goes to `all`; only the tagged role owes.
         assert_eq!(topic.owes.as_deref(), Some("flywheel"));
+        let from_flywheel = store
+            .new_post_tagged(&reply("flywheel", root), &names(&["owner"]), &[])
+            .unwrap();
+        assert_eq!(from_flywheel.addressee, "all");
+        assert_eq!(store.topic(root).unwrap().owes.as_deref(), Some("owner"));
         store
             .new_post_tagged(&reply("surveyor", root), &[], &names(&["switchyard"]))
             .unwrap();
-        assert_eq!(store.topic(root).unwrap().owes.as_deref(), Some("flywheel"));
-        let from_flywheel = store.new_post(&reply("flywheel", root)).unwrap();
-        assert_eq!(from_flywheel.addressee, "all");
+        assert_eq!(store.topic(root).unwrap().owes.as_deref(), Some("owner"));
         store.new_post(&reply("owner", root)).unwrap();
         // A reply to `all` in a topic of three or more makes no one owe.
         assert_eq!(store.topic(root).unwrap().owes, None);
@@ -3278,7 +3310,8 @@ mod thread_tests {
         // An alert from before is no topic.
         assert!(store.members(4).unwrap().is_empty());
         assert!(matches!(store.topic(4), Err(StoreError::NotInTopic(4))));
-        assert_eq!(store.topic(2).unwrap().owes.as_deref(), Some("owner"));
+        // The lane's reply only addresses the owner, which owes nothing for it.
+        assert_eq!(store.topic(2).unwrap().owes, None);
     }
 
     #[test]

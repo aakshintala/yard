@@ -359,7 +359,8 @@ fn nav_counts_works_general_and_direct_and_states_the_system() {
     reply(&world, "flywheel", mine, "Looked.");
     let nav = json_of(&world, "/api/nav");
     assert_eq!(nav["works"][0]["waiting"], true);
-    assert_eq!(nav["works"][0]["needs_you"], 2);
+    // A plain reply to the owner asks it nothing.
+    assert_eq!(nav["works"][0]["needs_you"], 1);
     // A piece of work with no open thread is not waiting.
     assert_eq!(nav["works"][1]["slug"], "quiet");
     assert_eq!(
@@ -380,7 +381,7 @@ fn nav_counts_works_general_and_direct_and_states_the_system() {
     assert_eq!(nav["works"][2]["kind"], "stream");
     assert_eq!(nav["works"][2]["keeper"], "switchyard");
     assert_eq!(nav["works"][2]["open"], 1);
-    assert_eq!(nav["needs_you"], 2);
+    assert_eq!(nav["needs_you"], 1);
 
     // General and Direct.
     let general = ok(
@@ -415,7 +416,15 @@ fn nav_counts_works_general_and_direct_and_states_the_system() {
     )["topic"]
         .as_i64()
         .unwrap();
-    reply(&world, "flywheel", direct, "Hello.");
+    // A tag of the owner makes it owe; a plain reply would not.
+    let hello = NewPost {
+        addressee: None,
+        ..post("flywheel", "all", PostKind::Reply, Some(direct), "Hello.")
+    };
+    world
+        .store
+        .new_post_tagged(&hello, &["owner".to_string()], &[])
+        .unwrap();
     let nav = json_of(&world, "/api/nav");
     assert_eq!(nav["general"], json!({"open": 1, "needs_you": 0}));
     let rows: Vec<&Value> = nav["direct"].as_array().unwrap().iter().collect();
@@ -427,7 +436,7 @@ fn nav_counts_works_general_and_direct_and_states_the_system() {
             &json!({"role": "switchyard", "needs_you": 0, "reading": false}),
         ]
     );
-    assert_eq!(nav["needs_you"], 3);
+    assert_eq!(nav["needs_you"], 2);
 
     // The system dot: running, paused, then trouble for a condition and
     // for yardd's alert, which a role's alert does not make.
@@ -461,7 +470,7 @@ fn nav_counts_works_general_and_direct_and_states_the_system() {
     let nav = json_of(&world, "/api/nav");
     assert_eq!(nav["system"]["state"], "trouble");
     // Each alert root counts once.
-    assert_eq!(nav["needs_you"], 5);
+    assert_eq!(nav["needs_you"], 4);
     let needs = json_of(&world, "/api/needs-you");
     assert!(needs["alerts"].as_array().unwrap().is_empty(), "{needs}");
     world.store.close_topic(alert, "owner", None).unwrap();
@@ -1336,4 +1345,97 @@ fn works_refuses_a_field_the_trim_would_have_let_through() {
     ] {
         refused(&world, &phone, "/api/works", bad, "400");
     }
+}
+
+#[test]
+fn a_roles_plain_reply_asks_the_owner_nothing_and_a_question_or_an_alert_does() {
+    let (world, phone) = enrolled_with("threads-who-owes", false);
+    let needs_you = || json_of(&world, "/api/nav")["needs_you"].clone();
+    let listed = |id: i64| ids(&json_of(&world, "/api/needs-you")).contains(&id);
+    let note = ok(
+        &world,
+        &phone,
+        "/api/topics",
+        json!({"text": "Status?", "to": "flywheel"}),
+    )["topic"]
+        .as_i64()
+        .unwrap();
+    assert_eq!(needs_you(), 0);
+
+    // A plain reply: nothing owed, but the newest post is the role's, so the
+    // page shows the thread unread under "Yours, nothing needed".
+    let looked = reply(&world, "flywheel", note, "Two lanes running.");
+    assert_eq!(needs_you(), 0);
+    assert!(!listed(note));
+    let row = json_of(&world, "/api/topics");
+    let row = row["topics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["id"] == json!(note))
+        .unwrap();
+    assert_eq!(
+        (&row["owes"], &row["last_id"], &row["last_from"]),
+        (&json!([]), &json!(looked), &json!("flywheel"))
+    );
+    // Reading it adds nothing.
+    json_of(&world, &format!("/api/topics/{note}"));
+    assert_eq!(needs_you(), 0);
+
+    // A question in the same thread holds it in Needs you through replies
+    // and reads, until it is answered.
+    let asked = world
+        .store
+        .new_post(&post(
+            "flywheel",
+            "owner",
+            PostKind::Question,
+            Some(note),
+            &question("Go?"),
+        ))
+        .unwrap()
+        .id;
+    assert_eq!(needs_you(), 1);
+    assert!(listed(note));
+    reply(&world, "flywheel", note, "Also, t-3 merged.");
+    json_of(&world, &format!("/api/topics/{note}"));
+    assert_eq!(needs_you(), 1);
+    ok(
+        &world,
+        &phone,
+        &format!("/api/questions/{asked}/answer"),
+        json!({"option": "A"}),
+    );
+    assert_eq!(needs_you(), 0);
+    assert_eq!(
+        json_of(&world, &format!("/api/topics/{note}"))["state"],
+        "open"
+    );
+
+    // An alert to the owner is owed (D-193-1), listed once, and ends when the
+    // owner next writes in it.
+    let alert = world
+        .store
+        .new_post(&post(
+            "flywheel",
+            "owner",
+            PostKind::Alert,
+            None,
+            "Main broke.",
+        ))
+        .unwrap()
+        .id;
+    assert_eq!(needs_you(), 1);
+    assert!(listed(alert));
+    let alerts = json_of(&world, "/api/needs-you")["alerts"].clone();
+    assert!(!alerts.to_string().contains("Main broke."), "{alerts}");
+    reply(&world, "flywheel", alert, "Looking.");
+    assert_eq!(needs_you(), 1);
+    ok(
+        &world,
+        &phone,
+        &format!("/api/topics/{alert}/reply"),
+        json!({"text": "Thanks."}),
+    );
+    assert_eq!(needs_you(), 0);
 }

@@ -8268,7 +8268,7 @@ esac
         assert_eq!(
             open,
             format!(
-                "{keyed}\tnote\t-\tflywheel,owner\towner\thi\n{general}\tnote\t-\towner,switchyard\towner\thi"
+                "{keyed}\tnote\t-\tflywheel,owner\t-\thi\n{general}\tnote\t-\towner,switchyard\t-\thi"
             )
         );
         assert!(yard(&["read", "--open-topics", "--work", "nope"]).is_err());

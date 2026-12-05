@@ -630,9 +630,10 @@ fn subject_part(
                 .chain(&topic.replies)
                 .map(|post| post_entry(post, since))
                 .collect();
-            let state = match &topic.owes {
-                Some(owes) => format!("open; {owes} owes the next post"),
-                None => "closed".to_string(),
+            let state = match (topic.open, &topic.owes) {
+                (true, Some(owes)) => format!("open; {owes} owes the next post"),
+                (true, None) => "open; nobody owes the next post".to_string(),
+                (false, _) => "closed".to_string(),
             };
             let lead = format!("Topic P-{} ({state}).\n\n", topic.root.id);
             (

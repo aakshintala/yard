@@ -555,15 +555,17 @@ test("the fixtures cover every case the screen draws", () => {
 test("Needs you: rows that need the owner first, then yours, then Muted at the foot; a muted thread the owner owes is lifted back", async () => {
   const page = await at("#needs");
   const html = page.el("#list").innerHTML;
-  const [owed60, owed1, owed10, owed90, rest70, rest30, muted75] = order(html, [60, 1, 10, 90, 70, 30, 75]);
+  const [owed60, owed1, owed10, rest90, rest70, rest30, muted75] = order(html, [60, 1, 10, 90, 70, 30, 75]);
   const yours = html.indexOf("Yours, nothing needed"), muted = html.indexOf("<h2>Muted</h2>");
-  assert.ok(Math.max(owed60, owed1, owed10, owed90) < yours && yours < Math.min(rest70, rest30) && Math.max(rest70, rest30) < muted && muted < muted75, html);
+  assert.ok(Math.max(owed60, owed1, owed10) < yours && yours < Math.min(rest90, rest70, rest30) && Math.max(rest90, rest70, rest30) < muted && muted < muted75, html);
+  // A role's plain reply to the owner's note asks nothing: the thread is under "Yours" and unread.
+  assert.match(html, /class="t[^"]* unread" data-open="topic" data-id="90"/);
   assert.doesNotMatch(html, /data-row="50"/, "a stream's thread stays out of the default list");
   assert.match(html, /class="trow is-muted" data-row="60"/);
   // Colour is never the only mark: each row that needs the owner says so in words.
-  assert.equal((html.match(/class="needs-tag">Needs you\.</g) || []).length, 4);
-  assert.match(page.el("#nav").innerHTML, /4<span class="sr"> need you<\/span>/);
-  assert.equal(page.document.title, "(4) Yard");
+  assert.equal((html.match(/class="needs-tag">Needs you\.</g) || []).length, 3);
+  assert.match(page.el("#nav").innerHTML, /3<span class="sr"> need you<\/span>/);
+  assert.equal(page.document.title, "(3) Yard");
 });
 
 test("a muted thread shows no unread mark; opening a thread clears its own", async () => {
