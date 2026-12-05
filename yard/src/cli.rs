@@ -9067,7 +9067,7 @@ esac
         assert_eq!(lines.len(), 3, "{}", by_topic.text);
         assert!(lines[1].contains("(holds): No, stop."), "{}", by_topic.text);
         assert!(
-            lines[2].contains("on the console") && lines[2].contains("(replaced)"),
+            lines[2].contains("on the console") && lines[2].contains("(replaced; unsigned, -)"),
             "{}",
             by_topic.text
         );
