@@ -765,6 +765,7 @@ Tiers (identities.md section 4):
 
 One page; the hash routes as now, with `#needs`, `#w/<slug>`, `#general`, `#dm/<role>`, `#system`, `#all`, and `/topic/<id>` after any of them.
 
+- The app's name on screen is Yard: the page title, the header, the home-screen name and the passkey prompt (console-cards.md, The name).
 - From 900px: three columns as in the sketch. Left: Needs you with its count, Work, Streams, Direct, and System at the foot with the "all threads" link. Middle: the thread list for what is picked, threads needing the owner first with a marked edge, then "Yours, nothing needed". Right: the open thread.
 - Under 900px: the left column is a row of chips, the list fills the screen, and a thread covers it with Back.
 - A thread: the owner's posts to the right; a role's post is its coloured initial, name, time, headline, and the body behind "Show the detail"; an `event` is one quiet line; a question is a card with its options, each with For and Against, and the recommendation; a quoted post is one line above the reply, shown only when `reply_to` is neither the post drawn directly above nor the thread's root (console-cards.md, A quoted post in Direct).

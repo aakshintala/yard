@@ -132,7 +132,7 @@ The page is one hand-written script with no framework and no build step. That wa
 | Part | Rule |
 |---|---|
 | Stack | React, TypeScript and Vite. Source in `yard/console/src/`, built to `yard/console/dist/`, which is not committed. `yardd` serves `dist` |
-| Contract | `console-api.md` is unchanged but for the quote-line rule below: the same endpoints, fixtures, routes, keys, layout widths and rules. `check.sh` still holds the fixtures to the doc |
+| Contract | `console-api.md` is unchanged but for the quote-line rule and the name below: the same endpoints, fixtures, routes, keys, layout widths and rules. `check.sh` still holds the fixtures to the doc |
 | Text entry | Every place the owner writes stays a plain `<textarea>` with the one key handler it has now, so dictation works. No rich-text editor |
 | Dependencies | `react`, `react-dom` and the A2UI React renderer at run time. Anything further is named with its reason in the ticket that adds it. No router, state or styling library: the hash routes and polling stay hand-written, and `app.css` carries over |
 | Outside requests | None, as now. The bundle, the fonts and the renderer are served by `yardd` |
@@ -152,6 +152,12 @@ Rejected: a native SwiftUI app in place of the page. See "Open choices".
 `console-api.md`, Screen, says a quoted post is one line above the reply. A role's reply always names a post in `reply_to`, so in a Direct conversation every message carries a quote line of the message just above it.
 
 The quote is shown only when it adds something: not when `reply_to` is the post drawn directly above, and not when it is the thread's root. The owner's own Reply control is unchanged.
+
+## The name
+
+The app is called Yard everywhere a name is shown: the page title, the header, the name a phone gives it on the home screen, the name the passkey prompt shows, and any later native client. It is one word, capitalised, with no "console" after it on screen. "The console" stays the documents' word for the page.
+
+Rejected: a name of its own, such as Signal Box. The service, the CLI, the repo and the address are all `yard`, and a second name is one more thing to learn. It is the name to come back to only if the app ever fronts more than yard.
 
 ## Not verified
 
@@ -255,3 +261,9 @@ Depends on 8. Done when:
 
 Depends on nothing; built in today's page, and lands before ticket 4 starts. Done when:
 - [ ] A reply whose `reply_to` is the post directly above, or the thread's root, shows no quote line; any other shows it (tests, thread and Direct).
+
+### 11. The name
+
+Depends on nothing; built in today's page, and carried into the React page by tickets 3 to 5. Done when:
+- [ ] The page title, the header, the home-screen name (`apple-mobile-web-app-title` and the manifest, where one exists) and the passkey prompt's relying-party name all read "Yard" (tests on the served page and on the registration options).
+- [ ] No screen text says "Yard console" or "console" as the app's name.
