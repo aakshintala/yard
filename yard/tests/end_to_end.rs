@@ -4647,7 +4647,10 @@ fn three_lost_checks_in_a_row_of_any_kind_park_environment() {
     );
     assert_eq!(jobs_of(&world, JobKind::Check).len(), 3);
     assert_eq!(jobs_of(&world, JobKind::Build).len(), 1);
-    assert!(!world.record(ticket).contains(&"check.failed".to_string()));
+    let record = world.record(ticket);
+    assert!(!record.contains(&"check.failed".to_string()));
+    // The loss that parks is on the record too.
+    assert_eq!(record.iter().filter(|n| *n == "check.lost").count(), 3);
 }
 
 /// The check command the receipt tests' runner reports.
