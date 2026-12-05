@@ -7,7 +7,9 @@ use std::sync::Arc;
 
 use serde::de::DeserializeOwned;
 
-use super::{Git, Located, MergeMain, MergeTree, Resolution, Worktree, WorktreeState};
+use super::{
+    Git, Located, MergeMain, MergeTree, Resolution, WorkflowFile, Worktree, WorktreeState,
+};
 use crate::ports::PortError;
 use crate::ports::job_runner::remote::Workers;
 use crate::types::{CommitSha, TicketId};
@@ -226,6 +228,10 @@ impl Git for RemoteGit {
 
     fn workflows(&self, worktree: &Worktree) -> Result<Vec<String>, PortError> {
         self.in_worktree(worktree, |worktree| GitCall::Workflows { worktree })
+    }
+
+    fn workflow_files(&self, worktree: &Worktree) -> Result<Vec<WorkflowFile>, PortError> {
+        self.in_worktree(worktree, |worktree| GitCall::WorkflowFiles { worktree })
     }
 
     fn diff_stat(&self, worktree: &Worktree) -> Result<String, PortError> {

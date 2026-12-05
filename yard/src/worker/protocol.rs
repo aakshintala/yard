@@ -163,6 +163,9 @@ pub enum GitCall {
     Workflows {
         worktree: Worktree,
     },
+    WorkflowFiles {
+        worktree: Worktree,
+    },
     DiffStat {
         worktree: Worktree,
     },
@@ -218,6 +221,7 @@ impl GitCall {
             | GitCall::ChangedPaths { worktree }
             | GitCall::PushedPaths { worktree, .. }
             | GitCall::Workflows { worktree }
+            | GitCall::WorkflowFiles { worktree }
             | GitCall::DiffStat { worktree }
             | GitCall::OnMain { worktree, .. }
             | GitCall::AheadOfMain { worktree }

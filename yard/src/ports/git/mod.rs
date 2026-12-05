@@ -96,6 +96,18 @@ pub struct Undone {
     pub line: String,
 }
 
+/// One file under `.github/workflows/` as three commits hold it: the head
+/// to be pushed, the head of the remote branch the push goes to, and the
+/// newest commit of the base branch that the head descends from. `None`
+/// where that commit has no such file, or there is no remote branch.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkflowFile {
+    pub path: String,
+    pub head: Option<String>,
+    pub remote: Option<String>,
+    pub base: Option<String>,
+}
+
 /// What a ticket's worktree holds now, read before a job is stopped.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WorktreeState {
@@ -291,6 +303,14 @@ pub trait Git {
     /// The text of each file under `.github/workflows/` at the worktree's
     /// head, in path order: what tells why GitHub started no check.
     fn workflows(&self, worktree: &Worktree) -> Result<Vec<String>, PortError>;
+
+    /// Every path under `.github/workflows/` at the worktree's head, at the
+    /// head of the remote branch it pushes to (fetched first) and at the
+    /// newest commit of main (`origin/<main>` as last fetched) that the head
+    /// descends from, with its text at each: what decides whether a push
+    /// edits a workflow (`docs/design/identities.md`, section 5, D-161-1).
+    /// In path order.
+    fn workflow_files(&self, worktree: &Worktree) -> Result<Vec<WorkflowFile>, PortError>;
 
     /// The paths of `paths` that exist at main as the clone last fetched it
     /// (`origin/<main>`), in their order. No fetch.

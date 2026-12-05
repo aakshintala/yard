@@ -679,6 +679,9 @@ impl Runner {
                 GitCall::Workflows { worktree } => {
                     json(serde_json::to_value(git.workflows(&worktree)?))
                 }
+                GitCall::WorkflowFiles { worktree } => {
+                    json(serde_json::to_value(git.workflow_files(&worktree)?))
+                }
                 GitCall::DiffStat { worktree } => {
                     json(serde_json::to_value(git.diff_stat(&worktree)?))
                 }

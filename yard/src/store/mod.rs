@@ -32,6 +32,7 @@ mod service;
 mod slots;
 mod tickets;
 mod tokens;
+mod workflow_edits;
 mod works;
 
 use std::path::Path;
@@ -96,6 +97,7 @@ pub use tickets::{
     TicketEdit, TicketKind, TicketState, UNKNOWN_FILER,
 };
 pub use tokens::{NewToken, Revoke, Token};
+pub use workflow_edits::{BranchHeads, PUSH_HELD};
 pub use works::{NewWork, Work, WorkKind};
 
 /// Every migration as `(name, sql)`, in name order: each file in
@@ -312,6 +314,9 @@ pub struct Store {
     /// set where yardd writes a post for a caller that may have asked
     /// for one.
     held: Option<crate::ports::github::live::TokenCache>,
+    /// How yardd reads a remote branch's head with its own token, to
+    /// release a `workflow_edit` park: none in a store opened elsewhere.
+    branch_heads: Option<workflow_edits::BranchHeads>,
 }
 
 impl Store {
@@ -392,6 +397,7 @@ impl Store {
             hints: Default::default(),
             redactor: None,
             held: None,
+            branch_heads: None,
         };
         store.migrate()?;
         Ok(store)
@@ -891,6 +897,7 @@ mod tests {
             hints: Default::default(),
             redactor: None,
             held: None,
+            branch_heads: None,
         };
         store
             .conn
@@ -1212,6 +1219,7 @@ mod tests {
             hints: Default::default(),
             redactor: None,
             held: None,
+            branch_heads: None,
         };
         let list = [
             ("0001_a", "CREATE TABLE a (x INTEGER);"),
