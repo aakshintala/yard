@@ -49,7 +49,12 @@ jobs:
         run: cargo fmt --check
       - if: steps.scope.outputs.docs_only != 'true'
         run: cargo clippy --all-targets -- -D warnings
+      # A lane's check carries its token as YARD_TOKEN (identities.md §2), and
+      # no test may depend on it: the suite runs with dummy values set.
       - if: steps.scope.outputs.docs_only != 'true'
+        env:
+          YARD_TOKEN: dummy-ci-token
+          YARD_URL: http://127.0.0.1:9
         run: cargo test
 
   # Lanes run their local check on macOS; this catches a test that passes on
@@ -90,5 +95,10 @@ jobs:
           workspaces: yard
       - if: steps.scope.outputs.docs_only != 'true'
         run: cargo clippy --all-targets -- -D warnings
+      # A lane's check carries its token as YARD_TOKEN (identities.md §2), and
+      # no test may depend on it: the suite runs with dummy values set.
       - if: steps.scope.outputs.docs_only != 'true'
+        env:
+          YARD_TOKEN: dummy-ci-token
+          YARD_URL: http://127.0.0.1:9
         run: cargo test

@@ -1430,7 +1430,7 @@ pub fn run(cli: &Cli) -> Result<Output, CliError> {
     // git runs the helper; it reads git's request and asks yardd itself.
     if let Command::Credential { action } = &cli.command {
         let config = Config::load(&cli.config)?;
-        return credential_helper(action, &config, &mut std::io::stdin());
+        return credential_helper(action, &config, env_token(), &mut std::io::stdin());
     }
     if cli.direct {
         let yard = std::env::current_exe().map_err(CliError::Exe)?;
@@ -1438,7 +1438,7 @@ pub fn run(cli: &Cli) -> Result<Output, CliError> {
     }
     let config = Config::load(&cli.config)?;
     let mut request = request(&cli.command)?;
-    request.token = token(&config)?;
+    request.token = token(&config, env_token())?;
     server::ask(&config.service.socket, &request)
 }
 
@@ -1448,6 +1448,7 @@ pub fn run(cli: &Cli) -> Result<Output, CliError> {
 fn credential_helper(
     action: &str,
     config: &Config,
+    env_token: Option<String>,
     input: &mut dyn std::io::Read,
 ) -> Result<Output, CliError> {
     let mut text = String::new();
@@ -1461,20 +1462,24 @@ fn credential_helper(
                 workflows: false,
             },
             stdin: String::new(),
-            token: token(config)?,
+            token: token(config, env_token.clone())?,
         };
         Ok(server::ask(&config.service.socket, &request)?.text)
     };
     credential(action, &text, config, &gh_token)
 }
 
-/// The caller's token: `YARD_TOKEN`, else the config's `[client]
-/// token_file`, else none.
-fn token(config: &Config) -> Result<Option<String>, CliError> {
-    if let Some(token) = std::env::var("YARD_TOKEN")
-        .ok()
-        .filter(|token| !token.is_empty())
-    {
+/// `YARD_TOKEN` from the process environment. Only `run` reads it; the
+/// functions under it take it as an argument, so a test never sees the
+/// token a check carries.
+fn env_token() -> Option<String> {
+    std::env::var("YARD_TOKEN").ok()
+}
+
+/// The caller's token: `env_token` (`YARD_TOKEN`), else the config's
+/// `[client] token_file`, else none.
+fn token(config: &Config, env_token: Option<String>) -> Result<Option<String>, CliError> {
+    if let Some(token) = env_token.filter(|token| !token.is_empty()) {
         return Ok(Some(token));
     }
     let Some(path) = &config.client.token_file else {
@@ -7093,11 +7098,11 @@ esac
             ),
             ("get", "protocol=https\nhost=github.com\n"),
         ] {
-            let output = credential_helper(action, &config, &mut request.as_bytes()).unwrap();
+            let output = credential_helper(action, &config, None, &mut request.as_bytes()).unwrap();
             assert_eq!(output.text, "", "{action} {request}");
         }
         let request = "protocol=https\nhost=github.com\npath=example/widgets\n";
-        let error = credential_helper("get", &config, &mut request.as_bytes()).unwrap_err();
+        let error = credential_helper("get", &config, None, &mut request.as_bytes()).unwrap_err();
         assert!(error.to_string().contains("missing.token"), "{error}");
     }
 
