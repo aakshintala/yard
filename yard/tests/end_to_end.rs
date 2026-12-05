@@ -10238,6 +10238,16 @@ mod workflow_edit {
             world.record(ticket)[5..],
             ["parked", "push.done", "unparked"]
         );
+        // The release writes the publish node's result as the conductor does.
+        let released = world
+            .store
+            .events(ticket)
+            .unwrap()
+            .into_iter()
+            .rfind(|row| row.name == "push.done")
+            .unwrap();
+        assert_eq!(released.payload["node"], "publish");
+        assert_eq!(released.payload["outcome"], "done");
 
         // The next pass opens the PR for the role's push. Its fix rounds
         // find the workflow already on the remote and do not park again.

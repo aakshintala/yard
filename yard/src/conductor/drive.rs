@@ -10,6 +10,7 @@ use super::describe;
 use super::event::{Event, Listed, Skipped};
 use super::evidence;
 use super::measure::measure;
+use super::pipeline::Pipeline;
 use super::position::{
     CheckFailed, Facts, LOST_CHECKS, MergeRepair, MergeResolved, Position, REVIEWS, Repaired,
     Shape, environment_seen, failed_checks, next_step, place, spec_gap_seen, stuck_seen,
@@ -1907,6 +1908,7 @@ impl Conductor<'_> {
                         findings,
                         kind,
                         causes,
+                        node: Some(Pipeline::default_pipeline().review_node(kind).to_string()),
                     }
                     .to_record()
                 };
@@ -2052,6 +2054,7 @@ impl Conductor<'_> {
                         open,
                         surveyor,
                         causes: causes.clone(),
+                        node: Some(Pipeline::default_pipeline().verify_node(facts).to_string()),
                     }
                     .to_record()
                 };

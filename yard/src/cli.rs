@@ -4106,6 +4106,7 @@ mod tests {
                 &bodies,
                 |review, ids| {
                     Event::Reviewed {
+                        node: None,
                         job,
                         review,
                         commit: commit.clone(),

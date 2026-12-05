@@ -9,6 +9,7 @@
 use std::fmt::Write as _;
 use std::sync::LazyLock;
 
+use super::event::default_review_node;
 use super::position::{Facts, Shape};
 use super::rounds::Limit;
 use super::step::{ParkReason, Step};
@@ -300,20 +301,66 @@ impl Pipeline {
             NodeType::Publish => State::Done("done"),
             NodeType::WaitCi if facts.ci_passed.as_ref() == head => State::Done("pass"),
             NodeType::WaitCi => State::Run(Step::WaitCi),
-            NodeType::Review(kind)
-                if !facts.reviewed.contains(&kind) || !facts.resolution.is_empty() =>
+            NodeType::Review(_)
+                if !facts.reviewed_nodes.contains(&node.name) || !facts.resolution.is_empty() =>
             {
                 State::Run(Step::Review)
             }
             // Its findings went to a fix and the walk came round: the fix's
             // scoped verify is this node's job.
-            NodeType::Review(_) if again && facts.fix_unverified => State::Run(Step::Verify),
-            NodeType::Review(_) if facts.fix_unverified || !facts.open_findings.is_empty() => {
-                State::Done("findings")
+            NodeType::Review(_)
+                if again && facts.fix_unverified && self.owns_findings(node, facts) =>
+            {
+                State::Run(Step::Verify)
             }
+            NodeType::Review(_) if self.owns_findings(node, facts) => State::Done("findings"),
             NodeType::Review(_) => State::Done("approved"),
             NodeType::Merge => State::Run(self.guard(facts)),
         }
+    }
+
+    /// The first `review` node: it takes the findings no node is known to
+    /// have raised, and a fix's verify when no finding is open.
+    fn first_review(&self) -> Option<&Node> {
+        self.nodes
+            .iter()
+            .find(|node| matches!(node.kind, NodeType::Review(_)))
+    }
+
+    /// Whether `node` has a finding of its own open. A fix with no finding
+    /// open (a CI fix) is still unverified: the first `review` node has it.
+    fn owns_findings(&self, node: &Node, facts: &Facts) -> bool {
+        let first = self
+            .first_review()
+            .is_some_and(|first| first.name == node.name);
+        if facts.open_findings.is_empty() {
+            return first && facts.fix_unverified;
+        }
+        facts.open_findings.iter().any(|id| {
+            match facts.raised_under.iter().find(|(_, known)| known == id) {
+                Some((raised, _)) => *raised == node.name,
+                None => first,
+            }
+        })
+    }
+
+    /// The `review` node the next review of `kind` is the job of.
+    pub fn review_node(&self, kind: ReviewKind) -> &str {
+        self.nodes
+            .iter()
+            .find(|node| node.kind == NodeType::Review(kind))
+            .map_or_else(|| default_review_node(kind), |node| node.name.as_str())
+    }
+
+    /// The `review` node the verify of the fix awaiting it is the job of:
+    /// the first with a finding of its own open.
+    pub fn verify_node(&self, facts: &Facts) -> &str {
+        self.nodes
+            .iter()
+            .filter(|node| matches!(node.kind, NodeType::Review(_)))
+            .find(|node| self.owns_findings(node, facts))
+            .or_else(|| self.first_review())
+            .map_or("code_review", |node| node.name.as_str())
     }
 
     /// The merge guard: the merge runs only on a head checked, pushed with a
@@ -322,10 +369,11 @@ impl Pipeline {
     /// to the first of these not done, whatever the edges say.
     fn guard(&self, facts: &Facts) -> Step {
         let head = facts.head.as_ref();
-        let reviews = self.nodes.iter().filter_map(|node| match node.kind {
-            NodeType::Review(kind) => Some(kind),
-            _ => None,
-        });
+        let mut reviews = self
+            .nodes
+            .iter()
+            .filter(|node| matches!(node.kind, NodeType::Review(_)))
+            .map(|node| &node.name);
         if head.is_none() {
             Step::Build
         } else if facts.checked.as_ref() != head {
@@ -336,7 +384,7 @@ impl Pipeline {
             Step::OpenPr
         } else if facts.ci_passed.as_ref() != head {
             Step::WaitCi
-        } else if !reviews.clone().all(|kind| facts.reviewed.contains(&kind))
+        } else if !reviews.all(|name| facts.reviewed_nodes.contains(name))
             || !facts.resolution.is_empty()
         {
             Step::Review
@@ -474,5 +522,95 @@ mod tests {
         ] {
             assert!(table.contains(line), "{line}\n{table}");
         }
+    }
+
+    fn sha(text: &str) -> crate::types::CommitSha {
+        crate::types::CommitSha(text.to_string())
+    }
+
+    /// The outcome `node` is done with, `None` when it still runs.
+    fn done_with(
+        pipeline: &Pipeline,
+        node: &str,
+        facts: &Facts,
+        again: bool,
+    ) -> Option<&'static str> {
+        let node = pipeline.node(node).unwrap();
+        match pipeline.state(
+            node,
+            Shape::from(crate::store::TicketKind::Task),
+            facts,
+            again,
+        ) {
+            State::Done(outcome) => Some(outcome),
+            State::Run(_) => None,
+        }
+    }
+
+    /// A head checked, pushed, in a PR and green, both reviews recorded,
+    /// and finding 3 open that the behaviour review raised.
+    fn facts_with_a_behaviour_finding() -> Facts {
+        Facts {
+            head: Some(sha("c1")),
+            checked: Some(sha("c1")),
+            pushed: Some(sha("c1")),
+            pr: Some(crate::types::PrNumber(5)),
+            ci_passed: Some(sha("c1")),
+            reviewed: vec![ReviewKind::Code, ReviewKind::Behaviour],
+            reviewed_nodes: vec!["code_review".to_string(), "behaviour_review".to_string()],
+            raised_under: vec![("behaviour_review".to_string(), crate::types::FindingId(3))],
+            open_findings: vec![crate::types::FindingId(3)],
+            ..Facts::default()
+        }
+    }
+
+    #[test]
+    fn a_review_node_s_outcome_is_read_from_its_own_findings() {
+        let pipeline = Pipeline::default_pipeline();
+        let mut facts = facts_with_a_behaviour_finding();
+        assert_eq!(
+            done_with(pipeline, "code_review", &facts, false),
+            Some("approved")
+        );
+        assert_eq!(
+            done_with(pipeline, "behaviour_review", &facts, false),
+            Some("findings")
+        );
+        // The same after a fix: the verify is the job of the node whose
+        // findings it judges, and no other node runs it.
+        facts.fix_unverified = true;
+        assert_eq!(
+            done_with(pipeline, "code_review", &facts, true),
+            Some("approved")
+        );
+        assert_eq!(done_with(pipeline, "behaviour_review", &facts, true), None);
+        assert_eq!(pipeline.verify_node(&facts), "behaviour_review");
+        // A fix with no finding open (a CI fix) is the first node's.
+        facts.open_findings.clear();
+        assert_eq!(done_with(pipeline, "code_review", &facts, true), None);
+        assert_eq!(pipeline.verify_node(&facts), "code_review");
+    }
+
+    #[test]
+    fn the_merge_guard_wants_every_review_node_not_every_kind() {
+        let mut pipeline = Pipeline::default_pipeline().clone();
+        let at = pipeline
+            .nodes
+            .iter()
+            .position(|node| node.name == "behaviour_review")
+            .unwrap();
+        let second = Node::new(
+            "second_code_review",
+            NodeType::Review(ReviewKind::Code),
+            &[("approved", "merge"), ("findings", "fix")],
+        );
+        pipeline.nodes.insert(at + 1, second);
+        let mut facts = facts_with_a_behaviour_finding();
+        facts.open_findings.clear();
+        facts.raised_under.clear();
+        // The first code review is recorded; the second is not.
+        assert_eq!(pipeline.guard(&facts), Step::Review);
+        facts.reviewed_nodes.push("second_code_review".to_string());
+        assert_eq!(pipeline.guard(&facts), Step::Merge);
     }
 }

@@ -225,6 +225,11 @@ pub enum Event {
         /// records from before finding causes.
         #[serde(default)]
         causes: Vec<Cause>,
+        /// The `review` node this was the job of. Absent in records from
+        /// before pipelines, and read as the default pipeline's node of
+        /// `kind`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        node: Option<String>,
     },
     /// A fix job ended. `commit` is the new head, or the head before when
     /// the fix changed no file (it refuted every finding). `report` is where
@@ -278,6 +283,11 @@ pub enum Event {
         /// Absent otherwise.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reading: Option<String>,
+        /// The `review` node whose findings this verify judged. Absent in
+        /// records from before pipelines, and read as the default
+        /// pipeline's first review node.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        node: Option<String>,
     },
     /// A role settled open findings, held for surveyor or not; they are
     /// closed.
@@ -458,10 +468,19 @@ pub struct Skipped {
 
 /// The node an event is of and the outcome it records, as stored beside its
 /// payload (`docs/design/pipeline.md`, "How the position is derived").
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Mark {
-    pub node: &'static str,
+    pub node: String,
     pub outcome: &'static str,
+}
+
+/// The default pipeline's `review` node that runs `kind`: the code review
+/// also stands for a merge resolution's review and a verify.
+pub fn default_review_node(kind: ReviewKind) -> &'static str {
+    match kind {
+        ReviewKind::Behaviour => "behaviour_review",
+        ReviewKind::Code | ReviewKind::Verify | ReviewKind::Merge => "code_review",
+    }
 }
 
 impl Event {
@@ -469,7 +488,12 @@ impl Event {
     /// name implies; `None` for an event no node writes as its result. A
     /// stored event with no `node` reads as this.
     pub fn mark(&self) -> Option<Mark> {
-        let mark = |node, outcome| Some(Mark { node, outcome });
+        let mark = |node: &str, outcome| {
+            Some(Mark {
+                node: node.to_string(),
+                outcome,
+            })
+        };
         let judged = |open: bool| if open { "findings" } else { "approved" };
         match self {
             Event::QuestionsAsked { .. } => mark("questions", "done"),
@@ -480,16 +504,21 @@ impl Event {
             Event::CheckRepaired { .. } => mark("repair", "done"),
             Event::Pushed { .. } | Event::PrOpened { .. } => mark("publish", "done"),
             Event::CiPassed { .. } => mark("wait_ci", "pass"),
-            Event::Reviewed { kind, findings, .. } => {
-                let node = match kind {
-                    ReviewKind::Behaviour => "behaviour_review",
-                    ReviewKind::Code | ReviewKind::Verify | ReviewKind::Merge => "code_review",
-                };
-                mark(node, judged(!findings.is_empty()))
-            }
-            // A fix's verify is the job of the review node its round comes
-            // back to: the first.
-            Event::Verified { open, .. } => mark("code_review", judged(!open.is_empty())),
+            Event::Reviewed {
+                kind,
+                findings,
+                node,
+                ..
+            } => mark(
+                node.as_deref().unwrap_or(default_review_node(*kind)),
+                judged(!findings.is_empty()),
+            ),
+            // A fix's verify is the job of the review node whose findings
+            // it judged; with none named, the first.
+            Event::Verified { open, node, .. } => mark(
+                node.as_deref().unwrap_or("code_review"),
+                judged(!open.is_empty()),
+            ),
             Event::Fixed { .. } => mark("fix", "done"),
             Event::Merged { .. } => mark("merge", "merged"),
             _ => None,
@@ -537,12 +566,26 @@ impl Event {
         let mut payload = row.payload.clone();
         let outcome = match &mut payload {
             Value::Object(fields) => {
-                fields.remove("node");
+                // A review's and a verify's `node` is a field of the event.
+                if !matches!(row.name.as_str(), "review.done" | "verify.done") {
+                    fields.remove("node");
+                }
                 fields.remove("outcome")
             }
             _ => None,
         };
-        let event: Event = serde_json::from_value(json!({ "name": row.name, "payload": payload }))?;
+        let mut event: Event =
+            serde_json::from_value(json!({ "name": row.name, "payload": payload }))?;
+        // The default pipeline's node is what a record with none reads as.
+        match &mut event {
+            Event::Reviewed { kind, node, .. }
+                if node.as_deref() == Some(default_review_node(*kind)) =>
+            {
+                *node = None;
+            }
+            Event::Verified { node, .. } if node.as_deref() == Some("code_review") => *node = None,
+            _ => {}
+        }
         match (outcome, event.mark()) {
             (Some(stored), Some(mark)) if stored != json!(mark.outcome) => Ok(Event::Other {
                 name: row.name.clone(),
@@ -598,7 +641,7 @@ mod tests {
         let event = Event::from_row(&old).unwrap();
         assert!(matches!(event, Event::Fixed { round: 1, .. }), "{event:?}");
         let mark = event.mark().unwrap();
-        assert_eq!((mark.node, mark.outcome), ("fix", "done"));
+        assert_eq!((mark.node.as_str(), mark.outcome), ("fix", "done"));
         // An event no node writes as its result carries neither.
         let (_, payload) = Event::RoundsAcknowledged {
             by: "flywheel".to_string(),
@@ -619,6 +662,7 @@ mod tests {
             Event::Other { .. }
         ));
         let review = Event::Reviewed {
+            node: None,
             job: JobId(3),
             review: ReviewId(1),
             commit: CommitSha("c1".to_string()),
@@ -630,6 +674,27 @@ mod tests {
         assert_eq!(payload["node"], "behaviour_review");
         assert_eq!(payload["outcome"], "findings");
         assert_eq!(Event::from_row(&row(&name, payload)).unwrap(), review);
+    }
+
+    #[test]
+    fn a_verify_is_recorded_under_the_node_whose_findings_it_judged() {
+        let verify = Event::Verified {
+            job: JobId(5),
+            commit: CommitSha("c2".to_string()),
+            open: Vec::new(),
+            surveyor: Vec::new(),
+            causes: Causes::default(),
+            reading: None,
+            node: Some("behaviour_review".to_string()),
+        };
+        let (name, payload) = verify.to_record().unwrap();
+        assert_eq!(payload["node"], "behaviour_review");
+        assert_eq!(payload["outcome"], "approved");
+        assert_eq!(Event::from_row(&row(&name, payload)).unwrap(), verify);
+        // One with no node is the first review node's, as before.
+        let old = row("verify.done", json!({"job": 5, "commit": "c2", "open": []}));
+        let event = Event::from_row(&old).unwrap();
+        assert_eq!(event.mark().unwrap().node, "code_review");
     }
 
     #[test]

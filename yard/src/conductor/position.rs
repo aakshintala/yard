@@ -1,7 +1,7 @@
 //! Where a ticket is, worked out from its event record and one read of its PR.
 //! Pure: no clock, no store, no network.
 
-use super::event::Event;
+use super::event::{Event, default_review_node};
 use super::evidence::Note as EvidenceNote;
 use super::measure::Full;
 use super::pipeline::Pipeline;
@@ -76,6 +76,13 @@ pub struct Facts {
     /// The kinds of review recorded: the first review is done once both the
     /// code (Standards and Spec) and the behaviour review are.
     pub reviewed: Vec<ReviewKind>,
+    /// The `review` nodes recorded as done, by name: one entry per review of
+    /// a code or behaviour kind, the node it names or the default
+    /// pipeline's of that kind.
+    pub reviewed_nodes: Vec<String>,
+    /// The `review` node each finding was raised under, with a verify's new
+    /// findings under the node it was the job of.
+    pub raised_under: Vec<(String, FindingId)>,
     pub open_findings: Vec<FindingId>,
     /// Of the open findings, the `UNDECIDED` ones the last verify held for
     /// surveyor. The merge waits on them.
@@ -296,6 +303,22 @@ impl Facts {
             .collect()
     }
 
+    /// No review has read the head: every `review` node runs again.
+    fn clear_reviews(&mut self) {
+        self.reviewed.clear();
+        self.reviewed_nodes.clear();
+    }
+
+    /// Record `node` as the one that raised each of `findings` it has not
+    /// already raised under another.
+    fn raise(&mut self, node: &str, findings: &[FindingId]) {
+        for id in findings {
+            if !self.raised_under.iter().any(|(_, known)| known == id) {
+                self.raised_under.push((node.to_string(), *id));
+            }
+        }
+    }
+
     /// Record `cause` as `finding`'s current cause.
     fn set_cause(&mut self, finding: FindingId, cause: Cause) {
         match self.causes.iter_mut().find(|(known, _)| *known == finding) {
@@ -436,7 +459,7 @@ impl Facts {
                     // of main before a rerun) is code no review read, so
                     // both run again, as after a commit by hand.
                     if !facts.fix_unverified {
-                        facts.reviewed.clear();
+                        facts.clear_reviews();
                     }
                 }
                 Event::WorktreeMoved { commit } => {
@@ -450,7 +473,7 @@ impl Facts {
                     // fix waiting on its verify needs none: the verify's
                     // diff, from the fix base to the head, holds the move.
                     if !facts.fix_unverified {
-                        facts.reviewed.clear();
+                        facts.clear_reviews();
                     }
                 }
                 Event::Pushed { commit } => {
@@ -471,7 +494,7 @@ impl Facts {
                     facts.ci_passed = None;
                     facts.pushed = Some(commit.clone());
                     facts.pushed_all.push(commit.clone());
-                    facts.reviewed.clear();
+                    facts.clear_reviews();
                 }
                 Event::PrOpened { pr } => facts.pr = Some(*pr),
                 Event::CiPassed { commit } => {
@@ -541,7 +564,7 @@ impl Facts {
                     }
                     match full {
                         Some(_) => {
-                            facts.reviewed.clear();
+                            facts.clear_reviews();
                             facts.resolution.clear();
                         }
                         None => facts.resolution.push(MergeResolved {
@@ -595,6 +618,7 @@ impl Facts {
                     findings,
                     kind,
                     causes,
+                    node,
                     ..
                 } => {
                     if *kind == ReviewKind::Merge {
@@ -603,7 +627,12 @@ impl Facts {
                     for (id, cause) in findings.iter().zip(causes) {
                         facts.set_cause(*id, *cause);
                     }
+                    let node = node.as_deref().unwrap_or(default_review_node(*kind));
                     facts.reviewed.push(*kind);
+                    if matches!(kind, ReviewKind::Code | ReviewKind::Behaviour) {
+                        facts.reviewed_nodes.push(node.to_string());
+                    }
+                    facts.raise(node, findings);
                     facts.open_findings.extend(findings.iter().copied());
                 }
                 Event::Fixed {
@@ -647,8 +676,10 @@ impl Facts {
                     surveyor,
                     causes,
                     reading,
+                    node,
                     ..
                 } => {
+                    facts.raise(node.as_deref().unwrap_or("code_review"), open);
                     facts.verify_job = Some(*job);
                     facts.verify_reading = reading.clone();
                     for (id, cause) in causes {
@@ -1373,6 +1404,7 @@ mod tests {
 
     fn review(kind: ReviewKind, findings: &[i64]) -> Event {
         Event::Reviewed {
+            node: None,
             job: JobId(3),
             review: ReviewId(1),
             commit: sha("c1"),
@@ -1429,6 +1461,7 @@ mod tests {
         }];
         events.extend(shipped(&commit));
         events.push(Event::Verified {
+            node: None,
             reading: None,
             job: JobId(5),
             commit: sha(&commit),
@@ -1884,6 +1917,7 @@ mod tests {
         assert_eq!(at(&events, None), Position::Run(Step::Verify));
 
         events.push(Event::Verified {
+            node: None,
             reading: None,
             job: JobId(5),
             commit: sha("c2"),
@@ -2049,6 +2083,7 @@ mod tests {
         let mut events = up_to_review(&[]);
         let code = events.len() - 2;
         events[code] = Event::Reviewed {
+            node: None,
             job: JobId(3),
             review: ReviewId(1),
             commit: sha("c1"),
@@ -2121,6 +2156,7 @@ mod tests {
     /// the unpark of an `environment` park runs.
     fn verified_again(round: u32, open: &[i64], causes: &[(i64, Cause)]) -> Event {
         Event::Verified {
+            node: None,
             reading: None,
             job: JobId(6),
             commit: sha(&format!("f{round}")),
@@ -2962,6 +2998,7 @@ mod tests {
         let mut events = up_to_review(&[1]);
         events.extend(round(1));
         events.push(Event::Verified {
+            node: None,
             reading: None,
             job: JobId(6),
             commit: sha("f1"),
@@ -3110,6 +3147,7 @@ mod tests {
         assert_eq!(Facts::fold(&events).fix_base, Some(sha("c1")));
         // 1 is fixed; 2 proposed a user-visible doc line.
         events.push(Event::Verified {
+            node: None,
             reading: None,
             job: JobId(5),
             commit: sha("c2"),
@@ -3164,6 +3202,7 @@ mod tests {
             cause: Some(Cause::Disputed),
         });
         events.push(Event::Verified {
+            node: None,
             reading: None,
             job: JobId(5),
             commit: sha("c2"),
@@ -3236,6 +3275,7 @@ mod tests {
 
         for kind in [ReviewKind::Code, ReviewKind::Behaviour] {
             events.push(Event::Reviewed {
+                node: None,
                 job: JobId(6),
                 review: ReviewId(2),
                 commit: sha("x9"),
@@ -3581,7 +3621,19 @@ mod tests {
                 node.name = "second_review".to_string();
             }
         }
-        assert_eq!(walked(&renamed, &events), Step::Verify);
+        // A record of that pipeline names its node.
+        let mut written = events.clone();
+        for event in &mut written {
+            if let Event::Reviewed {
+                node,
+                kind: ReviewKind::Code,
+                ..
+            } = event
+            {
+                *node = Some("second_review".to_string());
+            }
+        }
+        assert_eq!(walked(&renamed, &written), Step::Verify);
     }
 
     #[test]
