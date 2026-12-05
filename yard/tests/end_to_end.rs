@@ -1659,7 +1659,10 @@ fn a_pass_that_dies_after_opening_the_pr_finds_that_pr_again() {
     assert_eq!(world.github.opened().len(), 1);
     let events = world.store.events(ticket).unwrap();
     let opened = events.iter().find(|event| event.name == "open_pr.done");
-    assert_eq!(opened.unwrap().payload, serde_json::json!({ "pr": pr }));
+    assert_eq!(
+        opened.unwrap().payload,
+        serde_json::json!({ "pr": pr, "node": "publish", "outcome": "done" })
+    );
 
     // Once that PR is no longer open, the branch gets a new one.
     let again = world.github.open_pr(&open_pr(&worktree, "c1")).unwrap();
@@ -10352,6 +10355,16 @@ mod workflow_edit {
             world.record(ticket)[5..],
             ["parked", "push.done", "unparked"]
         );
+        // The release writes the publish node's result as the conductor does.
+        let released = world
+            .store
+            .events(ticket)
+            .unwrap()
+            .into_iter()
+            .rfind(|row| row.name == "push.done")
+            .unwrap();
+        assert_eq!(released.payload["node"], "publish");
+        assert_eq!(released.payload["outcome"], "done");
 
         // The next pass opens the PR for the role's push. Its fix rounds
         // find the workflow already on the remote and do not park again.
@@ -10895,6 +10908,34 @@ fn a_repair_blocked_on_main_waits_through_a_pending_main_and_goes_on_only_when_i
 
     world.github.set_base(BaseCi::Green);
     assert_eq!(drive(&world, ticket), Outcome::Done);
+    assert!(
+        world
+            .record(ticket)
+            .contains(&"wait_ci.merged_main_before_rerun".to_string())
+    );
+}
+
+/// repos.md section 4: a check that is still running is not red, nor is one
+/// that failed outside `main_checks`. A wait on a red main ends once the
+/// counted failure is gone, though an unrelated check still runs.
+#[test]
+fn a_repair_blocked_on_main_goes_on_when_only_an_outside_check_failed_and_others_still_run() {
+    let world = World::new();
+    let ticket = repair_due_on_red_main(&world);
+    world
+        .jobs
+        .script(JobKind::Fix, JobState::Failed, blocked_on_main());
+    let mut conductor = world.conductor("lane-a");
+    conductor.config.main_checks = vec!["ci".to_string()];
+    let outcome = drive_with(&world, &conductor, ticket);
+    assert!(waits_main_red(&outcome, "ci"), "{outcome:?}");
+
+    // `nightly` failed on main's new head and another check still runs: GitHub
+    // reads it as pending, and no check of `main_checks` failed.
+    world.github.set_main_red("m-new", &["nightly"]);
+    world.github.set_base(BaseCi::Pending);
+    world.git.set_merge_main(MergeMain::Merged(sha("m1")));
+    drive_with(&world, &conductor, ticket);
     assert!(
         world
             .record(ticket)

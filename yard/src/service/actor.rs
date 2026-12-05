@@ -100,6 +100,7 @@ pub fn resolve(
             Some(row)
                 if row.live(store.now())
                     && row.bind_uid.is_none_or(|uid| uid == peer)
+                    && claim_holds(store, &row)?
                     && store.token_used(row.id, &format!("socket:{peer}"))? =>
             {
                 Presented::Valid(Box::new(row))
@@ -118,6 +119,47 @@ pub fn resolve(
         actor,
         token: presented,
     })
+}
+
+/// Resolve a caller of the network API from its bearer token alone: no uid
+/// counts, so the caller is never admin. Only a live lane or worker token
+/// is accepted; a role token, a token bound to a uid, and anything not live
+/// are `None`, under every `enforce` value (identities.md, section 1). The
+/// use is recorded as `net:<from>`.
+pub fn resolve_bearer(
+    store: &Store,
+    token: &str,
+    from: &str,
+) -> Result<Option<Caller>, StoreError> {
+    let Some(row) = store.token_by_hash(&hash(token))? else {
+        return Ok(None);
+    };
+    let network = matches!(Kind::of(&row.identity), Some(Kind::Lane | Kind::Worker))
+        && row.bind_uid.is_none()
+        && row.live(store.now());
+    if !network
+        || !claim_holds(store, &row)?
+        || !store.token_used(row.id, &format!("net:{from}"))?
+    {
+        return Ok(None);
+    }
+    Ok(Some(Caller {
+        actor: Actor::Identity(row.identity.clone()),
+        token: Presented::Valid(Box::new(row)),
+    }))
+}
+
+/// Whether a lane token's claim still stands: a lane token lives as long as
+/// the claim it was issued under, so a ticket with no live claim, or a newer
+/// one, kills it (identities.md, section 2). Any other token has no claim.
+/// Both transports check it, so a token is refused alike on each.
+fn claim_holds(store: &Store, row: &Token) -> Result<bool, StoreError> {
+    match (Kind::of(&row.identity), row.ticket, row.claim_gen) {
+        (Some(Kind::Lane), Some(ticket), Some(generation)) => {
+            Ok(store.live_claim_gen(ticket)? == Some(generation))
+        }
+        _ => Ok(true),
+    }
 }
 
 /// [`resolve`] for a request with no token: needs no store.
@@ -281,6 +323,136 @@ mod tests {
         assert_ne!(token, generate(Kind::Worker).unwrap());
         assert_eq!(base32(b"foobar"), "mzxw6ytboi");
         assert_eq!(hash("abc").len(), 64);
+    }
+
+    #[test]
+    fn a_lane_token_is_valid_only_under_the_claim_it_was_issued_for() {
+        use crate::service::tokens::LaneTokens;
+        use crate::store::testing::{store, ticket};
+        use std::time::Duration;
+
+        let (store, clock) = store();
+        let id = ticket(&store, "work", &[]).id;
+        let lease = Duration::from_secs(60);
+        let issued = LaneTokens::default();
+        // No claim, no token.
+        assert_eq!(issued.for_ticket(&store, id).unwrap(), None);
+
+        store.claim(id, "run@host", lease).unwrap();
+        let token = issued.for_ticket(&store, id).unwrap().unwrap();
+        assert!(token.starts_with("yard_lane_"));
+        // One token serves the claim's many calls.
+        assert_eq!(issued.for_ticket(&store, id).unwrap(), Some(token.clone()));
+        let caller = resolve_bearer(&store, &token, "10.0.0.2:1")
+            .unwrap()
+            .unwrap();
+        assert_eq!(caller.actor, Actor::Identity(format!("lane:{id}")));
+
+        // Released: dead. A new claim, even at the same clock reading, is a
+        // new generation: the old token stays dead and a new one is issued.
+        store.release_claim(id, "run@host").unwrap();
+        assert!(
+            resolve_bearer(&store, &token, "10.0.0.2:1")
+                .unwrap()
+                .is_none()
+        );
+        store.claim(id, "run@host", lease).unwrap();
+        assert!(
+            resolve_bearer(&store, &token, "10.0.0.2:1")
+                .unwrap()
+                .is_none()
+        );
+        let next = issued.for_ticket(&store, id).unwrap().unwrap();
+        assert_ne!(next, token);
+        assert!(
+            resolve_bearer(&store, &next, "10.0.0.2:1")
+                .unwrap()
+                .is_some()
+        );
+
+        // A lapsed lease kills it too.
+        clock.advance(lease);
+        assert!(
+            resolve_bearer(&store, &next, "10.0.0.2:1")
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn a_stopped_lane_is_issued_no_token_until_it_is_unparked() {
+        use crate::service::tokens::LaneTokens;
+        use crate::store::testing::{store, ticket};
+        use std::time::Duration;
+
+        let (store, _) = store();
+        let id = ticket(&store, "work", &[]).id;
+        let issued = LaneTokens::default();
+        store
+            .claim(id, "run@host", Duration::from_secs(60))
+            .unwrap();
+        let token = issued.for_ticket(&store, id).unwrap().unwrap();
+
+        // A stop keeps the claim and revokes the token. A git call that reaches
+        // `yardd` after it, as the lane's remote worker does, gets none.
+        crate::dispatcher::park_stopped(&store, id, "flywheel", "stuck".to_string()).unwrap();
+        assert!(store.is_claimed(id).unwrap());
+        assert!(
+            resolve_bearer(&store, &token, "10.0.0.2:1")
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(issued.for_ticket(&store, id).unwrap(), None);
+        assert!(store.live_tokens().unwrap().is_empty());
+
+        // The unpark lifts the stop: the lane's next call gets a fresh token.
+        store.unpark(id, "flywheel", || Ok(())).unwrap();
+        let fresh = issued.for_ticket(&store, id).unwrap().unwrap();
+        assert_ne!(fresh, token);
+        assert!(
+            resolve_bearer(&store, &fresh, "10.0.0.2:1")
+                .unwrap()
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn the_socket_refuses_a_lane_token_whose_claim_has_ended() {
+        use crate::service::tokens::LaneTokens;
+        use crate::store::testing::{store, ticket};
+        use std::time::Duration;
+
+        let (store, clock) = store();
+        let config = Config::parse(
+            &crate::config::testing::text("yard.db"),
+            std::path::Path::new(""),
+        )
+        .unwrap();
+        let (peer, own) = (own_uid() + 1, own_uid());
+        let id = ticket(&store, "work", &[]).id;
+        let lease = Duration::from_secs(60);
+        let issued = LaneTokens::default();
+        let over_socket = |token: &str| {
+            resolve(&store, &config, Some(token), peer, own)
+                .unwrap()
+                .actor
+        };
+
+        store.claim(id, "run@host", lease).unwrap();
+        let token = issued.for_ticket(&store, id).unwrap().unwrap();
+        assert_eq!(over_socket(&token), Actor::Identity(format!("lane:{id}")));
+
+        // Released, then claimed again: the old token is dead on the socket.
+        store.release_claim(id, "run@host").unwrap();
+        assert_eq!(over_socket(&token), Actor::Uid(peer));
+        store.claim(id, "run@host", lease).unwrap();
+        assert_eq!(over_socket(&token), Actor::Uid(peer));
+        let next = issued.for_ticket(&store, id).unwrap().unwrap();
+        assert_eq!(over_socket(&next), Actor::Identity(format!("lane:{id}")));
+
+        // So is a token whose lease ran out.
+        clock.advance(lease);
+        assert_eq!(over_socket(&next), Actor::Uid(peer));
     }
 
     #[test]
