@@ -296,8 +296,14 @@ impl Workers {
 
     /// Note that yardd just answered `host`'s `register` or heartbeat.
     pub fn ack(&self, host: &str) {
+        self.acked_at(host, now_ms());
+    }
+
+    /// Note that yardd answered `host`'s worker at `at`, in ms since the
+    /// epoch: a test sets a lease that has already ended.
+    pub(crate) fn acked_at(&self, host: &str, at: i64) {
         let mut acked = self.acked.lock().unwrap_or_else(PoisonError::into_inner);
-        acked.insert(host.to_string(), now_ms());
+        acked.insert(host.to_string(), at);
     }
 
     /// When yardd last answered `host`'s worker in this run, in ms since
