@@ -91,7 +91,7 @@ pub use reach::{NewReach, Reach, ReachKind, RepoDecision, RepoDecisionState};
 pub use reviews::{Cause, Causes, Finding, FindingState, ReviewKind, Verdict};
 pub use roles::RoleStatus;
 pub use rounds::RoundsReport;
-pub use runs::{Job, Run, Spent, TokenSum};
+pub use runs::{Job, NOT_STARTED, Run, Spent, TokenSum};
 pub use service::{BrakeSpend, JobCostMedians, MainChange, RepoSpends, Spend, UnfinishedJob};
 pub use slots::Caps;
 pub use tickets::{

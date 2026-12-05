@@ -43,7 +43,7 @@ use crate::ports::github::{BaseCi, Check, GitHub};
 use crate::ports::job_runner::live::LiveJobRunner;
 use crate::ports::job_runner::remote::{LaneToken, RemoteJobRunner, Workers};
 use crate::ports::job_runner::{JobHandle, JobRunner, Usage};
-use crate::store::{EventRow, Store, StoreError, UnfinishedJob};
+use crate::store::{EventRow, NOT_STARTED, Store, StoreError, UnfinishedJob};
 use crate::types::TicketId;
 use crate::worker::protocol::{JobDirState, JobEntry};
 
@@ -484,6 +484,7 @@ pub fn reserve_unfinished(
             .then(|| JobHandle(key.to_string()))),
         None => jobs.find(key),
     };
+    let restarted = format!("{NOT_STARTED}yardd restarted before the job began");
     for job in store.unfinished_jobs_on(host)? {
         let ended = if dispatcher::stopped(&store.events(job.ticket)?).is_some() {
             STOPPED
@@ -493,7 +494,7 @@ pub fn reserve_unfinished(
             }
             continue;
         } else {
-            "not started: yardd restarted before the job began"
+            &restarted
         };
         match slots
             .stop(jobs, &job.key)
@@ -510,6 +511,31 @@ pub fn reserve_unfinished(
                 }
                 shared.lock().unstopped.insert(job.key, job.ticket);
             }
+        }
+    }
+    Ok(())
+}
+
+/// What yardd does for each host before it serves: a host whose jobs run in a
+/// worker is awaited until its worker registers; any other host has its
+/// unfinished jobs reserved or ended by [`reserve_unfinished`]. `local_jobs`
+/// gives the runner for the local hosts, and is called only for one.
+pub fn reserve_at_start<J>(
+    config: &Config,
+    store: &Store,
+    shared: &Shared,
+    local_jobs: &dyn Fn() -> Result<J, ServiceError>,
+) -> Result<(), ServiceError>
+where
+    J: std::ops::Deref,
+    J::Target: JobRunner + Sized,
+{
+    for host in config.hosts.keys() {
+        match config.remote(host) {
+            true => {
+                shared.lock().awaiting.insert(host.clone());
+            }
+            false => reserve_unfinished(store, host, shared, &*local_jobs()?, None)?,
         }
     }
     Ok(())
@@ -1050,17 +1076,10 @@ pub fn main() -> Result<(), ServiceError> {
     let store = Store::open_configured(&config, clock.clone())?;
     // A host whose jobs run in a worker is reserved once its worker first
     // registers; until then nothing launches there. Startup never waits on it.
-    for host in config.hosts.keys() {
-        match config.remote(host) {
-            true => {
-                shared.lock().awaiting.insert(host.clone());
-            }
-            false => {
-                let live = live_ports(&config, &yard, None, &TokenCache::default())?;
-                reserve_unfinished(&store, host, &shared, &live.jobs, None)?;
-            }
-        }
-    }
+    reserve_at_start(&config, &store, &shared, &|| {
+        let live = live_ports(&config, &yard, None, &TokenCache::default())?;
+        Ok(Box::new(live.jobs))
+    })?;
     drop(store);
     let workers = shared.workers.clone();
     let lanes: Arc<dyn Lanes> = Arc::new(LiveLanes {

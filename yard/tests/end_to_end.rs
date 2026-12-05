@@ -6226,6 +6226,126 @@ fn a_pass_that_died_while_the_merge_repair_ran_waits_on_that_job_and_starts_no_s
     );
 }
 
+/// A yardd whose one build slot is taken by another job, so a build or check
+/// starts only by queueing in the real gate.
+struct FullHost {
+    shared: yard::service::Shared,
+    starts: yard::service::gate::Starts,
+}
+
+impl FullHost {
+    fn new() -> FullHost {
+        let shared = yard::service::Shared::new(1);
+        shared.slots("test-host").reserve("other-ticket-job", None);
+        FullHost {
+            shared,
+            starts: Default::default(),
+        }
+    }
+
+    /// A pass over `ticket` through the gate on this host's slots. The queue
+    /// bound is short, so a start that finds the slot taken ends the pass as
+    /// a wait.
+    fn run(&self, world: &World, ticket: TicketId) -> Result<Report, ConductorError> {
+        let slots = self.shared.slots("test-host");
+        let gate = yard::service::gate::Gated {
+            jobs: &world.jobs,
+            slots: &slots,
+            starts: &self.starts,
+            apply_caps: &|| Ok(()),
+            store: &world.store,
+            holder: "lane-a",
+            lease: LEASE,
+            queue: Duration::from_millis(1),
+            retry: Duration::from_secs(30),
+        };
+        world.conductor_over("lane-a", &gate).run(ticket)
+    }
+}
+
+/// yardd starts again, through the step its `main` runs: the unfinished jobs
+/// the runner has no job for are ended as not started, and the slots begin
+/// empty. The config names the one local host the passes run on.
+fn restart_yardd(world: &World) -> FullHost {
+    let text = include_str!("../yard.example.toml").replace("lane-host", "test-host");
+    let config = yard::config::Config::parse(&text, &world.passes).unwrap();
+    assert!(!config.remote("test-host"));
+    let shared = yard::service::Shared::new(1);
+    yard::service::reserve_at_start(&config, &world.store, &shared, &|| Ok(&world.jobs)).unwrap();
+    FullHost {
+        shared,
+        starts: Default::default(),
+    }
+}
+
+/// The jobs of `kind` on `ticket`, oldest first.
+fn rows_of(world: &World, ticket: TicketId, kind: JobKind) -> Vec<yard::store::Job> {
+    let rows = world.store.jobs(ticket).unwrap();
+    rows.into_iter().filter(|job| job.kind == kind).collect()
+}
+
+#[test]
+fn a_merge_repair_that_never_started_before_a_restart_runs_again_and_does_not_park() {
+    let world = World::new();
+    let ticket = conflicting_at_ci_wait(&world);
+    conflict_in_widget(&world);
+
+    // The repair is queued in the gate behind a full slot; the runner never
+    // starts it.
+    let full = FullHost::new();
+    let report = full.run(&world, ticket).unwrap();
+    assert!(
+        matches!(report.outcome, Outcome::Wait { .. }),
+        "{:?}",
+        report.outcome
+    );
+    assert_eq!(count(&world, JobKind::Fix), 0);
+    assert_eq!(from_repair(&world, ticket), ["merge.repair_started"]);
+    assert!(world.git.merging());
+    assert_eq!(rows_of(&world, ticket, JobKind::Fix).len(), 1);
+
+    let restarted = restart_yardd(&world);
+    let ended = rows_of(&world, ticket, JobKind::Fix);
+    assert_eq!(ended.len(), 1);
+    assert_eq!(ended[0].state, Some(JobState::Failed));
+    assert!(ended[0].never_started(), "{:?}", ended[0].log);
+
+    // The next pass runs the repair, and judges the job that ran.
+    restarted.run(&world, ticket).unwrap();
+    assert_eq!(count(&world, JobKind::Fix), 1);
+    let fixes = rows_of(&world, ticket, JobKind::Fix);
+    assert_eq!(fixes.len(), 2);
+    let record = from_repair(&world, ticket);
+    assert!(!record.contains(&"parked".to_string()), "{record:?}");
+    let events = world.store.events(ticket).unwrap();
+    let repaired = events.iter().find(|e| e.name == "merge.repaired").unwrap();
+    assert_eq!(repaired.payload["job"], fixes[1].id.0);
+}
+
+#[test]
+fn a_build_that_never_started_before_a_restart_runs_again_and_does_not_park() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+
+    let full = FullHost::new();
+    let report = full.run(&world, ticket).unwrap();
+    assert!(
+        matches!(report.outcome, Outcome::Wait { .. }),
+        "{:?}",
+        report.outcome
+    );
+    assert_eq!(count(&world, JobKind::Build), 0);
+
+    let restarted = restart_yardd(&world);
+    let ended = rows_of(&world, ticket, JobKind::Build);
+    assert_eq!(ended.len(), 1);
+    assert!(ended[0].never_started(), "{:?}", ended[0].log);
+
+    assert_eq!(restarted.run(&world, ticket).unwrap(), done());
+    assert_eq!(rows_of(&world, ticket, JobKind::Build).len(), 2);
+    assert!(!world.record(ticket).contains(&"parked".to_string()));
+}
+
 #[test]
 fn a_merge_of_main_that_conflicts_three_times_gets_three_repairs_and_no_park() {
     let world = World::new();

@@ -58,6 +58,21 @@ pub struct Job {
     pub ended_at: Option<Timestamp>,
 }
 
+/// The start of the log of a job ended before the runner started it: a
+/// restart while it waited for a slot, the spend brake, or no model to pick.
+pub const NOT_STARTED: &str = "not started: ";
+
+impl Job {
+    /// Whether the job was ended before the runner started it. It ran
+    /// nothing, so it says nothing about the work: a reader that judges a
+    /// finished job runs a new one in its place.
+    pub fn never_started(&self) -> bool {
+        self.log
+            .as_deref()
+            .is_some_and(|log| log.starts_with(NOT_STARTED))
+    }
+}
+
 /// What a ticket's jobs used, as the sum of the values they recorded. A
 /// figure is partial when fewer than `jobs` gave it.
 #[derive(Debug, Clone, PartialEq, Serialize)]
