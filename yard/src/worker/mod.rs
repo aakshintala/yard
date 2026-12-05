@@ -97,6 +97,21 @@ pub struct WorkerConfig {
     /// so a lane cannot extend its own lease.
     #[serde(default)]
     pub lease: Option<PathBuf>,
+    /// Optional: the disks a build writes to besides the lanes disk, each
+    /// with its floor (`docs/design/repos.md`, section 5). The lanes disk,
+    /// `worktrees`, is guarded at 20 GB unless an entry names it.
+    #[serde(default)]
+    pub disks: Vec<crate::gauges::DiskFloor>,
+    /// Optional: the floor on available memory, in percent. Default 10.
+    #[serde(default = "crate::gauges::default_min_avail_mem_pct")]
+    pub min_avail_mem_pct: u32,
+    /// Optional: the ceiling on memory pressure, Linux only. Default none.
+    #[serde(default)]
+    pub max_mem_pressure: Option<u32>,
+    /// Optional: environment names a check on this host inherits, appended
+    /// after the ones the repo's order brings.
+    #[serde(default)]
+    pub check_env: Vec<String>,
     /// Optional: `yardd`'s network API, as `https://<host>` or `http://` to
     /// a loopback address. Set on a host other than `yardd`'s: each job and
     /// each git command runs with it as `YARD_URL`, the lane's token as
@@ -177,10 +192,23 @@ impl WorkerConfig {
         if let Some(lease) = &mut config.lease {
             *lease = base.join(&*lease);
         }
+        for disk in &mut config.disks {
+            disk.path = base.join(&disk.path);
+        }
         if config.delegate.components().count() > 1 {
             config.delegate = base.join(&config.delegate);
         }
         Ok(config)
+    }
+
+    /// What this host reads of its disks and memory now.
+    pub fn gauges(&self) -> crate::gauges::Gauges {
+        crate::gauges::Guards {
+            disks: self.disks.clone(),
+            min_avail_mem_pct: self.min_avail_mem_pct,
+            max_mem_pressure: self.max_mem_pressure,
+        }
+        .read(&self.worktrees)
     }
 
     /// The live job runner's config with no repo's check settings: an order
@@ -770,8 +798,13 @@ impl Worker {
                     .iter()
                     .filter(|job| job.state == JobDirState::Running)
                     .count() as u32;
+                let gauges = Some(worker.config.gauges());
                 worker.lock_beats().insert(seq, SystemTime::now());
-                worker.send(&Message::Heartbeat { seq, running });
+                worker.send(&Message::Heartbeat {
+                    seq,
+                    running,
+                    gauges,
+                });
             }
         });
     }

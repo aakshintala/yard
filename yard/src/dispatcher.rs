@@ -38,6 +38,7 @@ use crate::conductor::{
     Wait, place,
 };
 use crate::config::Config;
+use crate::gauges::Limit;
 use crate::ports::clock::Clock;
 use crate::ports::github::{BaseCi, main_counted};
 use crate::service::{Lanes, ServiceError, Shared, State, holder};
@@ -173,7 +174,9 @@ impl Dispatcher {
         crate::service::hosts::alert_down(&self.store, &self.config, &self.shared, down_now);
         self.delete_old_saves(now);
         self.stop_again();
+        self.read_local_gauges();
         let launched = self.launch();
+        self.read_guards();
         backup?;
         Ok(launched?)
     }
@@ -481,6 +484,70 @@ impl Dispatcher {
                 eprintln!("yardd: the {name} condition: {error}");
             }
         }
+    }
+
+    /// Read the disks and memory of each host that runs in this process,
+    /// as a worker reads its own for its heartbeat. Off in tests, which set
+    /// a host's reading themselves.
+    fn read_local_gauges(&self) {
+        if !self.shared.reads_local_gauges() {
+            return;
+        }
+        for (name, host) in &self.config.hosts {
+            if !self.config.remote(name) {
+                let gauges = host.guards().read(&self.config.worktrees);
+                self.shared.slots(name).set_gauges(Some(gauges));
+            }
+        }
+    }
+
+    /// Keep `host:<name>:disk` and `host:<name>:memory` (repos.md section
+    /// 5; D-180-1): open once work waited on a limit the host is past, with
+    /// the tickets placed on the host that it held; closed once the host is
+    /// back within the limit. A host past a limit that nothing waited on
+    /// opens no record.
+    fn read_guards(&self) {
+        for name in self.config.hosts.keys() {
+            let slots = self.shared.slots(name);
+            for limit in Limit::ALL {
+                let condition = limit.condition(name);
+                let kept = match slots.passed(limit) {
+                    None => {
+                        slots.clear_guarded(limit);
+                        self.store.condition_close(&condition).map(drop)
+                    }
+                    Some(why) => match slots.guarded(limit) {
+                        None => Ok(()),
+                        Some(held) => self.waiting_on(name, &held).and_then(|tickets| {
+                            self.store.condition_set(&condition, &tickets, Some(&why))
+                        }),
+                    },
+                };
+                if let Err(error) = kept {
+                    eprintln!("yardd: the {condition} condition: {error}");
+                }
+            }
+        }
+    }
+
+    /// Of `held`, the tickets still open, not stopped and placed on `host`.
+    fn waiting_on(
+        &self,
+        host: &str,
+        held: &BTreeSet<TicketId>,
+    ) -> Result<Vec<TicketId>, StoreError> {
+        let mut waiting = Vec::new();
+        for id in held {
+            if self.store.ticket(*id)?.state != TicketState::Open {
+                continue;
+            }
+            let events = self.store.events(*id)?;
+            if stopped(&events).is_none() && pinned(&events, &self.config).as_deref() == Some(host)
+            {
+                waiting.push(*id);
+            }
+        }
+        Ok(waiting)
     }
 
     fn is_open(&self, name: &str) -> Result<bool, StoreError> {
@@ -903,6 +970,8 @@ pub fn place_ready(
     let in_flight = in_flight(store, config, shared, Some(ticket.id))?;
     let awaiting = shared.lock().awaiting.clone();
     let mut best: Option<(i64, String)> = None;
+    // The best of the hosts past a guard, which are offered no ticket.
+    let mut guarded: Option<(i64, String, Limit, String)> = None;
     for host in config.host_order() {
         if !connected(config, shared, host)
             || awaiting.contains(host)
@@ -912,7 +981,11 @@ pub fn place_ready(
         }
         let used = in_flight.iter().filter(|(on, _)| on == host).count();
         let lanes = caps(store, config, shared, host)?.lanes;
-        let free = i64::from(lanes) - used as i64;
+        let mut free = i64::from(lanes) - used as i64;
+        // The repo's own ceiling on the host, under the host's cap.
+        if let Some(most) = config.repos.get(repo).and_then(|settings| settings.lanes) {
+            free = free.min(i64::from(most) - repo_lanes(&in_flight, host, repo) as i64);
+        }
         // A host the marked fix may start on over its cap beats one at its
         // cap that it may not, but not one with a lane free.
         let score = match free <= 0
@@ -921,13 +994,42 @@ pub fn place_ready(
             true => 1,
             false => free * 2,
         };
+        if let Some((limit, why)) = shared.slots(host).past_a_limit() {
+            if guarded.as_ref().is_none_or(|(most, ..)| score > *most) {
+                guarded = Some((score, host.clone(), limit, why));
+            }
+            continue;
+        }
         if best.as_ref().is_none_or(|(most, _)| score > *most) {
             best = Some((score, host.clone()));
+        }
+    }
+    // A host past a guard that would have taken the ticket, where no other
+    // host can, holds it: the guard's wait condition opens. The ticket is not
+    // placed there, so it is not one of the condition's tickets.
+    if let Some((score, host, limit, why)) = guarded
+        && score > 0
+        && best.as_ref().is_none_or(|(most, _)| *most <= 0)
+    {
+        shared.slots(&host).note_guarded(limit, None);
+        if best.is_none() {
+            return Ok(Err(format!(
+                "{host} is past its {} floor: {why}",
+                limit.name()
+            )));
         }
     }
     Ok(best
         .map(|(_, host)| host)
         .ok_or_else(|| format!("no connected host lists {repo}")))
+}
+
+/// How many of `in_flight` on `host` are of `repo`.
+fn repo_lanes(in_flight: &[(String, Ticket)], host: &str, repo: &str) -> usize {
+    in_flight
+        .iter()
+        .filter(|(on, other)| on == host && other.repo == repo)
+        .count()
 }
 
 /// Admission: whether a pass over `id` may start now, and on which host,
@@ -1039,6 +1141,31 @@ pub fn admit(
         let over_cap = may_pass_cap(config, shared, &ticket, &in_flight, &host, used, lanes);
         if used >= lanes as usize && !closing && !over_cap {
             return Ok(Err(format!("all {lanes} lanes on {host} are taken")));
+        }
+        // The repo's own ceiling on any one host (repos.md section 5), which
+        // keeps a lane for the other repos sharing the host.
+        let ceiling = config.repos.get(&ticket.repo).and_then(|repo| repo.lanes);
+        if let Some(most) = ceiling
+            && repo_lanes(&in_flight, &host, &ticket.repo) >= most as usize
+            && !closing
+            && !over_cap
+        {
+            return Ok(Err(format!(
+                "{} has its {most} lanes on {host}",
+                ticket.repo
+            )));
+        }
+        // A host past a guard takes no new ticket; its running work goes on.
+        // A ticket placed there is held by the guard's wait condition.
+        if !closing && let Some((limit, why)) = shared.slots(&host).past_a_limit() {
+            let placed_here = pinned(&events, config).as_deref() == Some(host.as_str());
+            shared
+                .slots(&host)
+                .note_guarded(limit, placed_here.then_some(id));
+            return Ok(Err(format!(
+                "{host} is past its {} floor: {why}",
+                limit.name()
+            )));
         }
         if sweep_conflict(&ticket, in_flight.iter().map(|(_, other)| other)) {
             return Ok(Err(format!("a sweep keeps {} to itself", ticket.repo)));

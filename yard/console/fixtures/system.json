@@ -6,7 +6,9 @@
       "lanes_busy": 3,
       "lanes_held_parked": 2,
       "builds": 2,
-      "builds_busy": 1
+      "builds_busy": 1,
+      "gauges": null,
+      "past": []
     },
     {
       "name": "mac",
@@ -14,7 +16,15 @@
       "lanes_busy": 1,
       "lanes_held_parked": 0,
       "builds": 1,
-      "builds_busy": 0
+      "builds_busy": 0,
+      "gauges": {
+        "disks": [{ "path": "/srv/worktrees", "free_gb": 12, "min_free_gb": 20, "lanes": true }],
+        "memory": { "total_mb": 30000, "avail_mb": 6000 },
+        "mem_pressure": null,
+        "min_avail_mem_pct": 10,
+        "max_mem_pressure": null
+      },
+      "past": ["disk"]
     }
   ],
   "launching": {
