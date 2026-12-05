@@ -20,6 +20,10 @@ pub enum ArchiveCommand {
         /// Only this repo, `owner/name`.
         #[arg(long)]
         repo: Option<String>,
+        /// Skip this many matches: a search shows 50 at a time, and says
+        /// when more remain.
+        #[arg(long, default_value_t = 0)]
+        skip: usize,
     },
     /// An archived issue and its comments.
     Show {
@@ -41,11 +45,12 @@ fn parse_issue(text: &str) -> Result<(&str, IssueNumber), CliError> {
 
 pub(super) fn archive_command(command: &ArchiveCommand, store: &Store) -> Result<Output, CliError> {
     match command {
-        ArchiveCommand::Search { words, repo } => {
-            let hits = store.archive_search(&words.join(" "), repo.as_deref())?;
-            let text = match hits.is_empty() {
+        ArchiveCommand::Search { words, repo, skip } => {
+            let page = store.archive_search(&words.join(" "), repo.as_deref(), *skip)?;
+            let mut text = match page.hits.is_empty() {
                 true => "nothing found".to_string(),
-                false => hits
+                false => page
+                    .hits
                     .iter()
                     .map(|hit| {
                         format!(
@@ -60,7 +65,13 @@ pub(super) fn archive_command(command: &ArchiveCommand, store: &Store) -> Result
                     .collect::<Vec<_>>()
                     .join("\n"),
             };
-            Output::new(hits, text)
+            if page.more {
+                text += &format!(
+                    "\nmore matches: repeat with --skip {}",
+                    skip + page.hits.len()
+                );
+            }
+            Output::new(page, text)
         }
         ArchiveCommand::Show { issue } => {
             let (repo, number) = parse_issue(issue)?;

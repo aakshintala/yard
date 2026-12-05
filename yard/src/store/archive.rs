@@ -34,8 +34,16 @@ pub struct ArchiveHit {
     pub url: String,
 }
 
-/// The most hits a search returns.
+/// The most hits a search returns at once; `skip` reads the rest.
 pub const ARCHIVE_HITS: usize = 50;
+
+/// One page of a search.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ArchivePage {
+    pub hits: Vec<ArchiveHit>,
+    /// Matches remain after this page: search again with a larger `skip`.
+    pub more: bool,
+}
 
 /// `words` as an FTS5 query: each word a quoted phrase, all required. A
 /// ruling id such as `D-12-3` is thus the tokens `d 12 3` side by side,
@@ -74,15 +82,19 @@ impl Store {
         Ok(added)
     }
 
-    /// The archived texts that hold every word of `words`, best first, at
-    /// most [`ARCHIVE_HITS`], of `repo` alone when given.
+    /// The archived texts that hold every word of `words`, best first, after
+    /// the first `skip`, at most [`ARCHIVE_HITS`], of `repo` alone when given.
     pub fn archive_search(
         &self,
         words: &str,
         repo: Option<&str>,
-    ) -> Result<Vec<ArchiveHit>, StoreError> {
+        skip: usize,
+    ) -> Result<ArchivePage, StoreError> {
         let Some(query) = fts_query(words) else {
-            return Ok(Vec::new());
+            return Ok(ArchivePage {
+                hits: Vec::new(),
+                more: false,
+            });
         };
         let mut statement = self.conn.prepare(
             "SELECT archive.repo, archive.issue, archive.title,
@@ -90,20 +102,26 @@ impl Store {
              FROM archive_text JOIN archive ON archive.id = archive_text.rowid
              WHERE archive_text MATCH ?1 AND (?2 IS NULL OR archive.repo = ?2)
              ORDER BY archive_text.rank, archive.id
-             LIMIT ?3",
+             LIMIT ?3 OFFSET ?4",
         )?;
-        let hits = statement
-            .query_map(params![query, repo, ARCHIVE_HITS as i64], |row| {
-                Ok(ArchiveHit {
-                    repo: row.get(0)?,
-                    issue: IssueNumber(row.get(1)?),
-                    title: row.get(2)?,
-                    snippet: row.get(3)?,
-                    url: row.get(4)?,
-                })
-            })?
+        // One more than a page, to know whether a next page exists.
+        let mut hits: Vec<ArchiveHit> = statement
+            .query_map(
+                params![query, repo, ARCHIVE_HITS as i64 + 1, skip as i64],
+                |row| {
+                    Ok(ArchiveHit {
+                        repo: row.get(0)?,
+                        issue: IssueNumber(row.get(1)?),
+                        title: row.get(2)?,
+                        snippet: row.get(3)?,
+                        url: row.get(4)?,
+                    })
+                },
+            )?
             .collect::<Result<_, _>>()?;
-        Ok(hits)
+        let more = hits.len() > ARCHIVE_HITS;
+        hits.truncate(ARCHIVE_HITS);
+        Ok(ArchivePage { hits, more })
     }
 
     /// Everything archived of one issue: its body, when archived, then its
@@ -160,28 +178,66 @@ mod tests {
         ];
         assert_eq!(store.archive(&rows).unwrap(), 2);
         assert_eq!(store.archive(&rows).unwrap(), 0);
-        let hits = store.archive_search("D-1-2", None).unwrap();
+        let hits = store.archive_search("D-1-2", None, 0).unwrap().hits;
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].url, "u/1#c1");
         assert!(hits[0].snippet.contains("[D-1-2]"), "{}", hits[0].snippet);
         // FTS5 syntax in the words is read as words.
         assert!(
             store
-                .archive_search("\"other\" OR", None)
+                .archive_search("\"other\" OR", None, 0)
                 .unwrap()
+                .hits
                 .is_empty()
         );
-        assert_eq!(store.archive_search("\"other\"", None).unwrap().len(), 1);
-        assert!(store.archive_search("  ", None).unwrap().is_empty());
+        assert_eq!(
+            store
+                .archive_search("\"other\"", None, 0)
+                .unwrap()
+                .hits
+                .len(),
+            1
+        );
+        assert!(store.archive_search("  ", None, 0).unwrap().hits.is_empty());
         assert!(
             store
-                .archive_search("widget", Some("example/other"))
+                .archive_search("widget", Some("example/other"), 0)
                 .unwrap()
+                .hits
                 .is_empty()
         );
         let shown = store
             .archived_issue("example/widgets", IssueNumber(1))
             .unwrap();
         assert_eq!(shown, rows);
+    }
+
+    /// More matches than a page are not dropped: the page says so, and
+    /// `skip` reads the rest.
+    #[test]
+    fn matches_past_a_page_are_flagged_and_read_with_skip() {
+        let (store, _) = store();
+        let rows: Vec<ArchiveRow> = (1..=ARCHIVE_HITS as i64 + 5)
+            .map(|n| row(n, true, "common word", &format!("u/{n}")))
+            .collect();
+        store.archive(&rows).unwrap();
+        let first = store.archive_search("common", None, 0).unwrap();
+        assert_eq!(first.hits.len(), ARCHIVE_HITS);
+        assert!(first.more);
+        let rest = store.archive_search("common", None, ARCHIVE_HITS).unwrap();
+        assert_eq!(rest.hits.len(), 5);
+        assert!(!rest.more);
+        let mut urls: Vec<&str> = first
+            .hits
+            .iter()
+            .chain(&rest.hits)
+            .map(|h| h.url.as_str())
+            .collect();
+        urls.sort();
+        urls.dedup();
+        assert_eq!(urls.len(), ARCHIVE_HITS + 5);
+        let exact = store.archive_search("common", None, 5).unwrap();
+        assert_eq!(exact.hits.len(), ARCHIVE_HITS);
+        assert!(!exact.more);
     }
 }

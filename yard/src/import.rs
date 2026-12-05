@@ -1438,14 +1438,20 @@ then = { park = "owner" }
                     .is_empty()
             );
         }
-        assert!(store.archive_search("hole", None).unwrap().is_empty());
+        assert!(
+            store
+                .archive_search("hole", None, 0)
+                .unwrap()
+                .hits
+                .is_empty()
+        );
     }
 
     #[test]
     fn a_ruling_id_in_a_closed_issues_comment_is_found_by_search() {
         let (store, _) = store();
         run(&store, &github(), &[], false);
-        let hits = store.archive_search("D-20-1", None).unwrap();
+        let hits = store.archive_search("D-20-1", None, 0).unwrap().hits;
         assert_eq!(hits.len(), 1, "{hits:?}");
         assert_eq!(hits[0].issue, IssueNumber(20));
         assert_eq!(hits[0].title, "Old parser");
