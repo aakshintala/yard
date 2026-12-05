@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use clap::Parser;
 
-use crate::config::Config;
+use crate::config::{Config, Harness, Via};
 use crate::ports::git::live::LiveGit;
 use crate::ports::job_runner::JobKind;
 use crate::ports::job_runner::live::{
@@ -122,6 +122,9 @@ pub fn all_checks(config: &Config) -> Vec<Check> {
     let path = jobs_path(config);
     let delegate = executable(&config.jobs.delegate, &path);
     checks.push(Check::new("[jobs] delegate", delegate));
+    for (name, harness) in &config.harness {
+        checks.push(harness_check(name, harness, &path));
+    }
     for (name, repo) in &config.repos {
         let clone = git.check_clone(name).map_err(|error| error.to_string());
         checks.push(Check::new(format!("clone {name}"), clone));
@@ -139,6 +142,40 @@ pub fn all_checks(config: &Config) -> Vec<Check> {
         }
     }
     checks
+}
+
+/// A harness's program on the jobs' `PATH` and the version it reports. A
+/// `builtin` harness's program must be there: `yard supervise` starts it.
+/// A `delegate` one is started by `delegate`, so only noted.
+fn harness_check(name: &str, harness: &Harness, path: &OsString) -> Check {
+    let via = match harness.via {
+        Via::Delegate => "delegate",
+        Via::Builtin => "builtin",
+    };
+    let check = format!("[harness.{name}] {} via {via}", harness.program);
+    let program = Path::new(&harness.program);
+    let found = match program.components().count() > 1 {
+        true => Some(program.to_path_buf()),
+        false => std::env::split_paths(path)
+            .map(|dir| dir.join(program))
+            .find(|file| executable(file, path).is_ok()),
+    };
+    let version = match &found {
+        Some(file) => harness::version(&file.to_string_lossy())
+            .map(|version| format!("{}: version {version}", file.display())),
+        None => Err(format!("not found on PATH {}", path.to_string_lossy())),
+    };
+    match (version, harness.via) {
+        (Ok(note), _) => Check {
+            note: Some(note),
+            ..Check::new(check, Ok(()))
+        },
+        (Err(why), Via::Builtin) => Check::new(check, Err(why)),
+        (Err(why), Via::Delegate) => Check {
+            note: Some(format!("{why}; delegate starts it, not yard")),
+            ..Check::new(check, Ok(()))
+        },
+    }
 }
 
 /// The `PATH` jobs run with: `[jobs] path`, else this process's own.

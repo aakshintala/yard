@@ -29,7 +29,7 @@ use serde::Deserialize;
 
 use crate::ports::PortError;
 use crate::ports::job_runner::JobKind;
-use crate::ports::job_runner::live::LiveConfig;
+use crate::ports::job_runner::live::{Harnesses, LiveConfig};
 use protocol::{CallError, Ended, FILES, JobDirState, JobEntry, Message, VERSION};
 
 /// Where the runner listens when the config names no `runner`.
@@ -97,6 +97,12 @@ pub struct WorkerConfig {
     /// so a lane cannot extend its own lease.
     #[serde(default)]
     pub lease: Option<PathBuf>,
+    /// Optional: harness names this host runs no job on, whichever path the
+    /// harness takes (`docs/design/harness.md`, section 1). yard reads
+    /// nothing of `delegate`'s own settings: whoever sets a harness to
+    /// `builtin` writes the host's refusals here first. Default none.
+    #[serde(default)]
+    pub refuse_harness: Vec<String>,
 }
 
 fn runner_socket() -> PathBuf {
@@ -189,6 +195,10 @@ impl WorkerConfig {
             check_env: Vec::new(),
             check_timeout: Duration::ZERO,
             job_timeout: None,
+            harness: Harnesses {
+                refuse: self.refuse_harness.clone(),
+                ..Harnesses::default()
+            },
         }
     }
 
@@ -691,6 +701,7 @@ impl Worker {
             lanes,
             builds,
             repos,
+            refuse_harness: self.config.refuse_harness.clone(),
         });
     }
 

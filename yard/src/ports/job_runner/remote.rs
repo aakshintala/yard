@@ -59,6 +59,8 @@ pub struct Capacity {
     pub lanes: Option<u32>,
     pub builds: Option<u32>,
     pub repos: Vec<String>,
+    /// The harnesses the host runs no job on.
+    pub refuse_harness: Vec<String>,
 }
 
 impl Connection {
@@ -159,11 +161,13 @@ impl Connection {
                 lanes,
                 builds,
                 repos,
+                refuse_harness,
             } => {
                 let capacity = Capacity {
                     lanes: *lanes,
                     builds: *builds,
                     repos: repos.clone(),
+                    refuse_harness: refuse_harness.clone(),
                 };
                 *self.capacity.lock().unwrap_or_else(PoisonError::into_inner) = Some(capacity);
                 return;
@@ -381,6 +385,12 @@ impl RemoteJobRunner {
     /// and fails as a down host does, and the pass waits and asks again on
     /// the caps the `capacity` sets. A worker sends `capacity` as its first
     /// line after `registered`, so the wait is short.
+    /// The harnesses the host refuses, as its latest `capacity` said; none
+    /// while it is down or has sent none.
+    fn refused(&self) -> Vec<String> {
+        self.connection().map(|c| refused(&c)).unwrap_or_default()
+    }
+
     fn ready(&self) -> Result<Arc<Connection>, PortError> {
         let connection = self.connection()?;
         match connection.capacity() {
@@ -392,9 +402,19 @@ impl RemoteJobRunner {
     }
 }
 
+/// The harnesses `connection`'s host refuses.
+fn refused(connection: &Connection) -> Vec<String> {
+    connection
+        .capacity()
+        .map(|capacity| capacity.refuse_harness)
+        .unwrap_or_default()
+}
+
 impl JobRunner for RemoteJobRunner {
+    /// The pick as the host's latest `capacity` allows: no entry on a
+    /// harness the host refuses.
     fn pick(&self, spec: &JobSpec) -> Option<Pick> {
-        JobRunner::pick(&self.policy, spec)
+        self.policy.pick_refusing(spec, &self.refused())
     }
 
     fn start(&self, key: &str, spec: &JobSpec) -> Result<JobHandle, PortError> {
@@ -402,7 +422,7 @@ impl JobRunner for RemoteJobRunner {
         if let Some(handle) = self.find(key)? {
             return Ok(handle);
         }
-        let order = self.policy.prepare(spec)?;
+        let order = self.policy.prepare_refusing(spec, &refused(&connection))?;
         let key = key.to_string();
         match connection.call(|id| Message::Launch { id, key, order })? {
             Message::Started { handle, .. } => Ok(JobHandle(handle)),
@@ -428,7 +448,7 @@ impl JobRunner for RemoteJobRunner {
         if let Some(handle) = self.find(key)? {
             return Ok(handle);
         }
-        let mut order = self.policy.prepare(spec)?;
+        let mut order = self.policy.prepare_refusing(spec, &refused(&connection))?;
         order.prompt = Some(prompt.to_string());
         order.resume = Some(from.0.clone());
         let key = key.to_string();

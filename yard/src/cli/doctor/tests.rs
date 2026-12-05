@@ -440,3 +440,51 @@ fn a_key_credential_is_checked_by_asking_yardd() {
     assert!(note.contains("cannot check"), "{note}");
     assert!(note.contains("systemd loads the key"), "{note}");
 }
+
+/// Each harness is listed with its program and the version it reports; a
+/// builtin harness's program must be on the jobs' `PATH`, a delegate one's
+/// is only noted.
+#[test]
+fn each_harness_is_listed_with_its_program_and_version() {
+    let dir = temp_dir("harness");
+    let path = install(&dir);
+    let claude = dir.join("bin/claude");
+    fs::write(&claude, "#!/bin/sh\necho '2.1.337 (Claude Code)'\n").unwrap();
+    fs::set_permissions(&claude, fs::Permissions::from_mode(0o755)).unwrap();
+    let config = Config::load(&path).unwrap();
+    let checks = all_checks(&config);
+    assert_eq!(failures(&checks), None);
+    let found = checks
+        .iter()
+        .find(|check| check.name == "[harness.claude] claude via delegate")
+        .unwrap();
+    assert_eq!(
+        found.note.as_deref(),
+        Some(format!("{}: version 2.1.337 (Claude Code)", claude.display()).as_str())
+    );
+    let missing = checks
+        .iter()
+        .find(|check| check.name == "[harness.example-agent] example-agent via delegate")
+        .unwrap();
+    assert!(
+        missing
+            .note
+            .as_deref()
+            .unwrap()
+            .contains("not found on PATH")
+    );
+
+    let text = fs::read_to_string(&path).unwrap();
+    fs::write(
+        &path,
+        text.replacen("via = \"delegate\"", "via = \"builtin\"", 1),
+    )
+    .unwrap();
+    fs::remove_file(&claude).unwrap();
+    let config = Config::load(&path).unwrap();
+    assert_eq!(
+        problems(&all_checks(&config)),
+        ["[harness.claude] claude via builtin"]
+    );
+    let _ = fs::remove_dir_all(&dir);
+}

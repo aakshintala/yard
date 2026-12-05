@@ -38,6 +38,10 @@
 //! the time is past, or the file is gone, it stops the command and records
 //! `exit` as `lost`. A model job's `delegate` job is held the same way after
 //! `delegate run` ends, and cancelled once the lease is past.
+//!
+//! With `--builtin` and no command, it runs a model job on a `builtin`
+//! harness itself, as [`super::builtin`] describes, and applies the job's
+//! limit, the lease and the harness's idle windows while it runs.
 
 use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions};
@@ -119,6 +123,7 @@ struct Args {
     job_timeout: Option<Duration>,
     lease: Option<PathBuf>,
     merge_stderr: bool,
+    builtin: bool,
     command: Vec<OsString>,
 }
 
@@ -131,6 +136,7 @@ fn parse(args: &[OsString]) -> Result<Args, String> {
         job_timeout: None,
         lease: None,
         merge_stderr: false,
+        builtin: false,
         command: Vec::new(),
     };
     let mut args = args.iter();
@@ -153,6 +159,7 @@ fn parse(args: &[OsString]) -> Result<Args, String> {
             }
             Some("--lease") => parsed.lease = Some(value()?.into()),
             Some("--merge-stderr") => parsed.merge_stderr = true,
+            Some("--builtin") => parsed.builtin = true,
             Some("--") => {
                 parsed.command = args.cloned().collect();
                 break;
@@ -160,8 +167,8 @@ fn parse(args: &[OsString]) -> Result<Args, String> {
             _ => return Err(format!("unknown argument {arg:?}")),
         }
     }
-    if parsed.dir.as_os_str().is_empty() || parsed.command.is_empty() {
-        return Err("usage: yard supervise --dir <job dir> [--cwd <dir>] [--tmp <dir>] [--timeout-ms <ms>] [--job-timeout-ms <ms>] [--lease <file>] [--merge-stderr] -- <command...>".into());
+    if parsed.dir.as_os_str().is_empty() || parsed.command.is_empty() != parsed.builtin {
+        return Err("usage: yard supervise --dir <job dir> [--cwd <dir>] [--tmp <dir>] [--timeout-ms <ms>] [--job-timeout-ms <ms>] [--lease <file>] [--merge-stderr] (-- <command...> | --builtin)".into());
     }
     Ok(parsed)
 }
@@ -203,7 +210,11 @@ pub fn main(args: &[OsString]) -> i32 {
         }
         return 0;
     }
-    let mut ended = run(&args).unwrap_or_else(|error| {
+    let ran = match args.builtin {
+        true => super::builtin::run(&args.dir, args.lease.as_deref(), args.job_timeout),
+        false => run(&args),
+    };
+    let mut ended = ran.unwrap_or_else(|error| {
         let _ = append(&args.dir.join("stderr"), &format!("yard: {error}\n"));
         "exit 127".to_string()
     });
@@ -218,7 +229,7 @@ pub fn main(args: &[OsString]) -> i32 {
         let _ = writeln!(io::stderr(), "yard supervise: exit: {error}");
         return BROKEN;
     }
-    if ended == "0" && (args.job_timeout.is_some() || args.lease.is_some()) {
+    if ended == "0" && !args.builtin && (args.job_timeout.is_some() || args.lease.is_some()) {
         hold_to(
             &args.dir,
             &args.command[0],

@@ -318,6 +318,10 @@ pub enum Message {
         lanes: Option<u32>,
         builds: Option<u32>,
         repos: Vec<String>,
+        /// The harnesses the host runs no job on; empty from an older
+        /// worker.
+        #[serde(default)]
+        refuse_harness: Vec<String>,
     },
     /// yardd: the worker is not accepted, and the connection closes.
     Refused {
@@ -564,6 +568,7 @@ mod tests {
             resume: None,
             env: Vec::new(),
             start_within_secs: Some(60),
+            harness: None,
             token: Some(crate::ports::job_runner::LaneToken(
                 "yard_lane_x".to_string(),
             )),
@@ -695,6 +700,7 @@ mod tests {
             lanes: Some(2),
             builds: None,
             repos: vec!["owner/name".to_string()],
+            refuse_harness: vec!["claude".to_string()],
         };
         round_trip(message, "capacity");
     }

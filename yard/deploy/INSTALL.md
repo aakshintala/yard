@@ -47,6 +47,8 @@ Jobs and the check run with `[jobs] path` as their `PATH`. systemd's default `PA
   Its `cargo` is then in `/var/lib/yard/.cargo/bin`.
 - `delegate`: install it in `/usr/local/bin` (its own instructions), then log the `yard` user in to each harness it runs (spec 4.6, owner's steps), for example `sudo -u yard -H <harness> login`.
 
+Each model runs in the harness its `[harness.<name>]` table in `yard.toml` names. A harness with `via = "delegate"` (the example's) runs through `delegate run`. With `via = "builtin"`, `yard supervise` starts the harness itself, so `delegate`'s own settings no longer apply to it, including any harness `delegate` refuses on a host. Before you change any harness to `via = "builtin"`, set `refuse_harness` in each lane host's `worker.toml` (section 9) to the harnesses that host must not run, and restart its worker. `yard doctor` prints each harness's program and the version it reports.
+
 ## 5. GitHub Apps
 
 Two Apps (spec 4.6): one the agents act through, and the reviewer, which only posts the review status. Note each App's id, and store each private key where only root can read it. The unit's `LoadCredential=` lines copy them, at each start, to a directory only the running `yardd` can read (`docs/design/identities.md`, section 5): a shell as `yard` cannot read the source files, and lanes and checks get GitHub tokens from `yard gh-token`, never a key.
@@ -164,7 +166,7 @@ Edit it. Set at least:
 | `clones` | `/var/lib/yard-lane/clones` |
 | `worktrees` | `/var/lib/yard-lane/worktrees` |
 
-and add these two lines, which the example leaves commented out:
+If a harness must not run on this host, list it in `refuse_harness` now, before any harness is set to `via = "builtin"` (section 4). Then add these two lines, which the example leaves commented out:
 
 ```toml
 runner = "/run/yard-runner/runner.sock"
