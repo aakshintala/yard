@@ -29,6 +29,9 @@ pub struct FakeGit {
     /// The next `push` fails as GitHub refuses a workflow push.
     refuse_workflow_push: Cell<bool>,
     merge_main: RefCell<MergeMain>,
+    /// How many `merge_main` calls still find main in the branch before
+    /// `merge_main` holds; see [`FakeGit::set_merge_main_after`].
+    merge_main_after: Cell<u32>,
     /// Each merge of main, with the commit it merged onto.
     main_merges: RefCell<HashMap<CommitSha, CommitSha>>,
     removed: RefCell<Vec<Worktree>>,
@@ -132,6 +135,7 @@ impl FakeGit {
             refuse_workflow_push: Cell::new(false),
             fail_commit: Cell::new(false),
             merge_main: RefCell::new(MergeMain::UpToDate),
+            merge_main_after: Cell::new(0),
             main_merges: RefCell::new(HashMap::new()),
             removed: RefCell::new(Vec::new()),
             fail_remove: Cell::new(false),
@@ -296,6 +300,14 @@ impl FakeGit {
         *self.merge_main.borrow_mut() = result;
     }
 
+    /// As [`FakeGit::set_merge_main`], once `calls` more `merge_main` calls
+    /// have found main in the branch: main moves on after them, as after a
+    /// claim.
+    pub fn set_merge_main_after(&self, calls: u32, result: MergeMain) {
+        self.merge_main_after.set(calls);
+        self.set_merge_main(result);
+    }
+
     /// What the job sent a conflicted merge leaves in the worktree. The
     /// default is [`FakeRepair::Merged`].
     pub fn set_repair(&self, repair: FakeRepair) {
@@ -438,6 +450,28 @@ impl FakeGit {
         let commit = self.new_commit();
         self.parents.borrow_mut().insert(commit.clone(), parent);
         commit
+    }
+
+    /// Whether the branch's history holds the main a `merge_main` would
+    /// merge: the `Merged` commit itself, or a merge whose second parent is
+    /// the `Conflict`'s main.
+    fn holds_main(&self, merge: &MergeMain) -> bool {
+        let (parents, merges) = (self.parents.borrow(), self.merges.borrow());
+        let mut at = self.head.borrow().clone();
+        while let Some(commit) = at {
+            let held = match merge {
+                MergeMain::Merged(merged) => &commit == merged,
+                MergeMain::Conflict { main, .. } => merges
+                    .get(&commit)
+                    .is_some_and(|parents| parents.get(1) == Some(main)),
+                MergeMain::UpToDate => true,
+            };
+            if held {
+                return true;
+            }
+            at = parents.get(&commit).cloned();
+        }
+        false
     }
 
     fn branch_head(&self) -> CommitSha {
@@ -710,12 +744,18 @@ impl Git for FakeGit {
                 message: "merge_main failed".to_string(),
             });
         }
+        if self.merge_main_after.get() > 0 {
+            self.merge_main_after.set(self.merge_main_after.get() - 1);
+            return Ok(MergeMain::UpToDate);
+        }
         let result = self.merge_main.borrow().clone();
+        // A branch that holds main already, as a merge of it or a repaired
+        // merge of it, is up to date, as git finds.
+        if self.holds_main(&result) {
+            return Ok(MergeMain::UpToDate);
+        }
         match &result {
             MergeMain::Merged(commit) => {
-                if self.head.borrow().as_ref() == Some(commit) {
-                    return Ok(MergeMain::UpToDate);
-                }
                 let onto = self.branch_head();
                 self.main_merges.borrow_mut().insert(commit.clone(), onto);
                 *self.head.borrow_mut() = Some(commit.clone());

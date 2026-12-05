@@ -454,10 +454,11 @@ impl Facts {
                     facts.check_failed = None;
                     facts.check_main_red = Some(commit.clone());
                 }
+                // A repair of a repaired merge's check is that merge's one
+                // grant: a failure after it parks as the merge's (D-241-1).
                 Event::CheckRepaired { commit, .. } => {
                     facts.rerun_unchanged = false;
                     facts.head = Some(commit.clone());
-                    facts.repaired_merge = None;
                     facts.repaired = true;
                     facts.check_failed = None;
                     // A repair after the findings were judged (on a merge
@@ -535,7 +536,13 @@ impl Facts {
                     files,
                 } => {
                     facts.head = Some(commit.clone());
-                    facts.head_job = None;
+                    // The lane's last build or fix answers for the merged
+                    // tree, with one repair of its own (D-241-1).
+                    facts.head_job = Some(match facts.fixes {
+                        0 => JobKind::Build,
+                        _ => JobKind::Fix,
+                    });
+                    facts.repaired = false;
                     facts.check_failed = None;
                     facts.merge_repair = None;
                     facts.repaired_merge = Some(MergeRepair {
