@@ -458,6 +458,33 @@ impl LiveGitHub {
         ))
     }
 
+    /// The head of `branch` on the remote, read with the agents App's own
+    /// token: `None` when the branch is not there.
+    pub fn branch_head(&self, repo: &str, branch: &str) -> Result<Option<CommitSha>, PortError> {
+        #[derive(Deserialize)]
+        struct Object {
+            sha: String,
+        }
+        #[derive(Deserialize)]
+        struct Ref {
+            object: Object,
+        }
+        let what = format!("read the head of {branch}");
+        let answer = self.call(
+            App::Agents,
+            repo,
+            "GET",
+            "/repos/{owner}/{repo}/git/ref/{ref}",
+            &format!("/repos/{repo}/git/ref/heads/{branch}"),
+            None,
+        )?;
+        if answer.status == 404 {
+            return Ok(None);
+        }
+        let found: Ref = answer.expect_ok(&what)?.json(&what)?;
+        Ok(Some(CommitSha(found.object.sha)))
+    }
+
     /// Every item of a listing, a page of 100 at a time until a short page.
     /// `path` carries the listing's own query, if any.
     fn every_page<P: DeserializeOwned, T>(

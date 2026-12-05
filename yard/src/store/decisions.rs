@@ -128,7 +128,9 @@ impl Store {
     /// unpark with a note records it as `owner`. `before` reads the ticket's record
     /// inside the transaction and returns the events to append first (a
     /// round-limit unpark's acknowledgement); when it refuses, nothing is
-    /// written. `events` makes the events that follow of the decision.
+    /// written. A release of a `workflow_edit` park records the role's push
+    /// before them, or refuses (`Store::release_workflow_edit`). `events`
+    /// makes the events that follow of the decision.
     pub fn record_answer(
         &self,
         ticket: TicketId,
@@ -139,8 +141,13 @@ impl Store {
         events: impl FnOnce(&Decision) -> Vec<(String, Value)>,
     ) -> Result<Decision, StoreError> {
         let tx = self.join()?;
-        let before = before(&self.events(ticket)?)
-            .map_err(|reason| StoreError::Refused { ticket, reason })?;
+        let rows = self.events(ticket)?;
+        let refused = |reason| StoreError::Refused { ticket, reason };
+        let mut before = before(&rows).map_err(refused)?;
+        // A release of a `workflow_edit` park records the role's push
+        // first, or refuses.
+        let pushed = self.release_workflow_edit(ticket, &rows).map_err(refused)?;
+        before.splice(0..0, pushed);
         let decision = self.insert_decision(ticket, kind, sentence, None, Some(by), None)?;
         for (name, payload) in before.into_iter().chain(events(&decision)) {
             self.append_event(ticket, &name, &payload)?;
@@ -159,7 +166,8 @@ impl Store {
     /// record's `seq`, which a clock cannot give: a decision written in the
     /// same millisecond as the park still counts. A decision from before
     /// `after_seq` existed is ordered by its time. `check` runs inside it; when it
-    /// refuses, nothing is written.
+    /// refuses, nothing is written. A `workflow_edit` park's release records
+    /// the role's push first, or refuses.
     pub fn unpark(
         &self,
         ticket: TicketId,
@@ -169,6 +177,9 @@ impl Store {
         let tx = self.join()?;
         check().map_err(|reason| StoreError::Refused { ticket, reason })?;
         let rows = self.events(ticket)?;
+        let pushed = self
+            .release_workflow_edit(ticket, &rows)
+            .map_err(|reason| StoreError::Refused { ticket, reason })?;
         let acknowledged = round_limit_acknowledgement(&rows, by)?;
         let parked = rows.into_iter().rev().find(|row| row.name == "parked");
         let ruling = match parked {
@@ -207,7 +218,7 @@ impl Store {
         if let Some(ruling) = ruling {
             payload["ruling"] = Value::String(ruling);
         }
-        for (name, payload) in &acknowledged {
+        for (name, payload) in pushed.iter().chain(&acknowledged) {
             self.append_event(ticket, name, payload)?;
         }
         let row = self.append_event(ticket, "unparked", &payload)?;

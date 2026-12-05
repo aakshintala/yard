@@ -2,7 +2,9 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::path::PathBuf;
 
-use super::{Git, MergeMain, MergeTree, Remerged, Resolution, Undone, Worktree, WorktreeState};
+use super::{
+    Git, MergeMain, MergeTree, Remerged, Resolution, Undone, WorkflowFile, Worktree, WorktreeState,
+};
 use crate::ports::PortError;
 use crate::types::{CommitSha, TicketId};
 
@@ -42,6 +44,8 @@ pub struct FakeGit {
     unchanged: Cell<u32>,
     changed_paths: RefCell<Vec<String>>,
     workflows: RefCell<Vec<String>>,
+    /// What `workflow_files` returns.
+    workflow_files: RefCell<Vec<WorkflowFile>>,
     /// Paths `on_main` leaves out: every other path is at main.
     not_on_main: RefCell<Vec<String>>,
     /// Calls to `is_ancestor` left before the head moves, and where to.
@@ -131,6 +135,7 @@ impl FakeGit {
             unchanged: Cell::new(0),
             changed_paths: RefCell::new(Vec::new()),
             workflows: RefCell::new(Vec::new()),
+            workflow_files: RefCell::new(Vec::new()),
             not_on_main: RefCell::new(Vec::new()),
             moves_on_ancestor: RefCell::new(None),
             merging: RefCell::new(None),
@@ -237,6 +242,11 @@ impl FakeGit {
     /// to commit; the call after them says it has.
     pub fn leave_unchanged_for(&self, times: u32) {
         self.unchanged.set(times);
+    }
+
+    /// What `workflow_files` returns from now on.
+    pub fn set_workflow_files(&self, files: &[WorkflowFile]) {
+        *self.workflow_files.borrow_mut() = files.to_vec();
     }
 
     /// What `workflows` returns from now on: the text of each workflow file.
@@ -531,6 +541,10 @@ impl Git for FakeGit {
 
     fn workflows(&self, _worktree: &Worktree) -> Result<Vec<String>, PortError> {
         Ok(self.workflows.borrow().clone())
+    }
+
+    fn workflow_files(&self, _worktree: &Worktree) -> Result<Vec<WorkflowFile>, PortError> {
+        Ok(self.workflow_files.borrow().clone())
     }
 
     fn on_main(&self, _worktree: &Worktree, paths: &[String]) -> Result<Vec<String>, PortError> {

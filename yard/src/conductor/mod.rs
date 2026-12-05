@@ -15,6 +15,7 @@ mod path_filter;
 mod position;
 mod rounds;
 mod step;
+mod workflow_edit;
 
 pub use adopt::adopt;
 pub use drive::{Conductor, ConductorError, Config, Report, run_outcome};
@@ -23,3 +24,4 @@ pub use measure::{Full, Measured, measure};
 pub use position::{Derived, Facts, MergeRepair, Position, Shape, place, position};
 pub use rounds::{ALERT_AT, Rounds, STOP_AT};
 pub use step::{Outcome, ParkReason, ParkReport, Step, Wait};
+pub use workflow_edit::{WorkflowEdits, workflow_edits};
