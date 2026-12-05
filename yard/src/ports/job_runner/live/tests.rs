@@ -600,6 +600,17 @@ fn a_review_job_runs_through_delegate_and_its_findings_block_is_parsed() {
     assert!(!prompt.contains("{{"));
 }
 
+/// A verify that leaves a finding open carries the host's reading, which
+/// differs by host: the output with it cleared, after checking it was taken.
+fn without_reading(mut output: JobOutput) -> JobOutput {
+    if let JobOutput::Verify { open, reading, .. } = &mut output
+        && !open.is_empty()
+    {
+        assert!(reading.take().is_some(), "an open finding takes a reading");
+    }
+    output
+}
+
 #[test]
 fn a_verify_job_lists_the_findings_in_its_prompt_and_returns_the_open_ids() {
     let setup = Setup::new("verify");
@@ -612,8 +623,9 @@ fn a_verify_job_lists_the_findings_in_its_prompt_and_returns_the_open_ids() {
     assert_eq!(runner.wait(&job).unwrap(), JobState::Succeeded);
     let open = vec![FindingId(7)];
     assert_eq!(
-        runner.result(&job).unwrap().output,
+        without_reading(runner.result(&job).unwrap().output),
         JobOutput::Verify {
+            reading: None,
             open,
             new: vec![],
             surveyor: vec![],
@@ -1180,6 +1192,7 @@ fn every_block_kind_reads_a_status_line_with_no_trailing_newline() {
             JobKind::Verify,
             "```yard-verify\n{\"open\": [7]}\n```",
             JobOutput::Verify {
+                reading: None,
                 open: vec![FindingId(7)],
                 new: vec![],
                 surveyor: vec![],
@@ -1702,8 +1715,9 @@ fn an_existing_job_dirs_inputs_are_never_rewritten() {
     assert_eq!(runner.wait(&job).unwrap(), JobState::Succeeded);
     let open = vec![FindingId(7)];
     assert_eq!(
-        runner.result(&job).unwrap().output,
+        without_reading(runner.result(&job).unwrap().output),
         JobOutput::Verify {
+            reading: None,
             open,
             new: vec![],
             surveyor: vec![],
@@ -1881,6 +1895,7 @@ fn only_a_single_block_at_the_end_of_the_output_is_accepted() {
     let verify = |text: &str| parse_output(JobKind::Verify, text, &sent);
     let approve = Some(JobOutput::Review { findings: vec![] });
     let closed = Some(JobOutput::Verify {
+        reading: None,
         open: vec![],
         new: vec![],
         surveyor: vec![],
@@ -1985,6 +2000,7 @@ fn a_verify_adds_findings_and_holds_undecided_ones_for_surveyor() {
     assert_eq!(
         verify(block),
         Some(JobOutput::Verify {
+            reading: None,
             open: vec![FindingId(7)],
             new: vec!["a.rs:3: leaks".to_string()],
             surveyor: vec![FindingId(7)],
@@ -2146,6 +2162,7 @@ fn a_verify_names_preexisting_findings_it_was_sent_and_closes() {
     assert_eq!(
         verify("```yard-verify\n{\"open\": [8], \"preexisting\": [7]}\n```"),
         Some(JobOutput::Verify {
+            reading: None,
             open: vec![FindingId(8)],
             new: vec![],
             surveyor: vec![],
@@ -2178,6 +2195,7 @@ fn a_verify_changes_causes_of_findings_it_was_sent_and_names_defects_elsewhere()
              \"environment\"}, \"elsewhere\": [\"src/a.rs:3: leaks\"]}\n```"
         ),
         Some(JobOutput::Verify {
+            reading: None,
             open: vec![FindingId(7), FindingId(8)],
             new: vec![],
             surveyor: vec![],
@@ -3544,6 +3562,38 @@ fn an_environment_result_carries_the_reading_of_the_host_that_ran_it() {
                 assert!(read.contains("free disk"), "{read}");
             }
             false => assert_eq!(blocked.reading, None),
+        }
+    }
+}
+
+/// A verify that leaves a finding open carries the reading of the host that
+/// ran it, whether or not it names a cause: after an `environment` unpark the
+/// replacement verify omits the cause the finding keeps. One that leaves
+/// none open carries none.
+#[test]
+fn a_verify_that_leaves_a_finding_open_carries_the_host_reading() {
+    for (block, reading) in [
+        (
+            "{\"open\": [7], \"causes\": {\"7\": \"environment\"}}",
+            true,
+        ),
+        ("{\"open\": [7], \"causes\": {}}", true),
+        ("{\"open\": [], \"causes\": {}}", false),
+    ] {
+        let setup = Setup::new("verify-reading");
+        let runner = setup.runner();
+        let block = format!("```yard-verify\n{block}\n```");
+        setup.record("DONE", &block);
+        let job = runner
+            .start("t-3-verify-1-1", &setup.spec(JobKind::Verify))
+            .unwrap();
+        assert_eq!(runner.wait(&job).unwrap(), JobState::Succeeded);
+        let JobOutput::Verify { reading: read, .. } = runner.result(&job).unwrap().output else {
+            panic!("expected a verify output");
+        };
+        match reading {
+            true => assert!(read.unwrap().contains("free disk")),
+            false => assert_eq!(read, None),
         }
     }
 }

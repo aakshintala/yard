@@ -82,6 +82,10 @@ pub struct Facts {
     /// The findings an `unparked` ruling answered as `spec_gap`: they park
     /// the ticket no more.
     pub ruled: Vec<FindingId>,
+    /// The last verify's job, and the host reading its runner took when it
+    /// gave a finding the cause `environment`.
+    pub verify_job: Option<JobId>,
+    pub verify_reading: Option<String>,
     /// The findings surveyor settled. Settlement is final: a verify that
     /// names one, before or after, does not open it again.
     pub settled: Vec<FindingId>,
@@ -234,6 +238,22 @@ impl Facts {
                 self.causes
                     .iter()
                     .any(|(known, cause)| known == id && *cause == Cause::SpecGap)
+            })
+            .collect()
+    }
+
+    /// The open findings whose cause is `environment`: the host or a tool
+    /// failed, not the change. No fix is sent them; the ticket parks for the
+    /// tooling role, and its unpark runs the verify again (review-rounds.md,
+    /// section 1d).
+    pub fn environment_findings(&self) -> Vec<FindingId> {
+        self.open_findings
+            .iter()
+            .copied()
+            .filter(|id| {
+                self.causes
+                    .iter()
+                    .any(|(known, cause)| known == id && *cause == Cause::Environment)
             })
             .collect()
     }
@@ -561,11 +581,15 @@ impl Facts {
                     }
                 }
                 Event::Verified {
+                    job,
                     open,
                     surveyor,
                     causes,
+                    reading,
                     ..
                 } => {
+                    facts.verify_job = Some(*job);
+                    facts.verify_reading = reading.clone();
                     for (id, cause) in causes {
                         facts.set_cause(*id, *cause);
                     }
@@ -663,6 +687,22 @@ impl Facts {
                     ..
                 } => {
                     facts.lost.clear();
+                    // The repair of the host is done: the verify runs again
+                    // on the same fix, in place of the one that ran on the
+                    // broken host, so that one is not counted toward
+                    // `finding_stuck`.
+                    // Once only: a replacement verify that ended blocked
+                    // wrote no verdict, so the next unpark has none to undo.
+                    if last_park == Some(ParkReason::Environment)
+                        && !facts.environment_findings().is_empty()
+                        && !facts.fix_unverified
+                    {
+                        facts.fix_unverified = true;
+                        facts.left_open.retain_mut(|(_, count)| {
+                            *count -= 1;
+                            *count > 0
+                        });
+                    }
                     if ruling.is_some() {
                         facts.ruled.extend(findings.iter().copied());
                     }
@@ -877,6 +917,15 @@ pub fn place(shape: Shape, facts: &Facts, pr: Option<&PrRead>) -> Derived {
                     "questions no doc answers, for surveyor: {}",
                     facts.questions.join(" | ")
                 ),
+            ),
+            // A finding the host or a tool caused is no fix either: it waits
+            // on the tooling role's repair, then on the verify run again. It
+            // parks first: that verify decides whether a spec gap still
+            // stands, so the gap's taker is not asked about a broken host.
+            Step::Fix if !facts.environment_findings().is_empty() => park(
+                Step::Fix,
+                ParkReason::Environment,
+                environment_seen(facts, None, |_| None),
             ),
             // An unsettled question is no fix: it waits on a ruling before
             // any fix job starts, and is no round.
@@ -1127,6 +1176,32 @@ pub fn spec_gap_seen(
     lines.join("\n")
 }
 
+/// The finding lines of an `environment` park a verify's findings raise:
+/// `environment for <role>: [<id>] <first line of text>`, one line per open
+/// `environment` finding. As with [`spec_gap_seen`], the conductor adds the
+/// role and the text from the store, then what yard knows of the verify.
+pub fn environment_seen(
+    facts: &Facts,
+    role: Option<&str>,
+    first_line: impl Fn(FindingId) -> Option<String>,
+) -> String {
+    let lines: Vec<String> = facts
+        .environment_findings()
+        .into_iter()
+        .map(|id| {
+            let mut line = match role {
+                Some(role) => format!("environment for {role}: [{id}]"),
+                None => format!("environment: [{id}]"),
+            };
+            if let Some(text) = first_line(id) {
+                line.push_str(&format!(" {text}"));
+            }
+            line
+        })
+        .collect();
+    lines.join("\n")
+}
+
 fn ids(findings: &[FindingId]) -> String {
     let names: Vec<String> = findings.iter().map(FindingId::to_string).collect();
     names.join(", ")
@@ -1254,6 +1329,7 @@ mod tests {
         }];
         events.extend(shipped(&commit));
         events.push(Event::Verified {
+            reading: None,
             job: JobId(5),
             commit: sha(&commit),
             open: ids(open),
@@ -1389,6 +1465,7 @@ mod tests {
         assert_eq!(at(&events, None), Position::Run(Step::Verify));
 
         events.push(Event::Verified {
+            reading: None,
             job: JobId(5),
             commit: sha("c2"),
             open: Vec::new(),
@@ -1617,6 +1694,109 @@ mod tests {
             park(Step::Fix, ParkReason::SpecGap, "spec gap: [1]".to_string())
         );
         assert_eq!(derived.rounds.round, 1);
+    }
+
+    /// A verify of the fix of round `round` with no fix before it: what
+    /// the unpark of an `environment` park runs.
+    fn verified_again(round: u32, open: &[i64], causes: &[(i64, Cause)]) -> Event {
+        Event::Verified {
+            reading: None,
+            job: JobId(6),
+            commit: sha(&format!("f{round}")),
+            open: open.iter().copied().map(FindingId).collect(),
+            surveyor: Vec::new(),
+            causes: causes.iter().map(|(id, c)| (FindingId(*id), *c)).collect(),
+        }
+    }
+
+    #[test]
+    fn an_environment_finding_parks_before_any_fix_and_its_unpark_runs_the_verify_again() {
+        let mut events = up_to_review(&[1, 2]);
+        let mut round = round_open(1, &[1, 2], &[]);
+        if let Some(Event::Verified { causes, .. }) = round.last_mut() {
+            causes.insert(FindingId(1), Cause::Environment);
+        }
+        events.extend(round);
+        let derived = position(TicketKind::Task.into(), &events, None);
+        assert_eq!(
+            derived.position,
+            park(
+                Step::Fix,
+                ParkReason::Environment,
+                "environment: [1]".to_string()
+            )
+        );
+        // The park is no round: the next fix would be round 2.
+        assert_eq!(derived.rounds.round, 1);
+        events.push(parked(Step::Fix, ParkReason::Environment));
+        // A plain unpark after the repair runs the verify, not a fix.
+        events.push(unparked(None));
+        assert_eq!(at(&events, None), Position::Run(Step::Verify));
+        // That verify judged a broken host before: a finding it leaves open
+        // again, now as the change's, is not stuck, and goes to a fix.
+        events.push(verified_again(1, &[1, 2], &[(1, Cause::Implementation)]));
+        assert_eq!(at(&events, None), Position::Run(Step::Fix));
+        assert!(Facts::fold(&events).stuck().is_empty());
+    }
+
+    #[test]
+    fn an_environment_finding_parks_ahead_of_a_spec_gap_which_the_verify_run_again_decides() {
+        let mut events = up_to_review(&[1, 2]);
+        let mut round = round_open(1, &[1, 2], &[]);
+        if let Some(Event::Verified { causes, .. }) = round.last_mut() {
+            causes.insert(FindingId(1), Cause::Environment);
+            causes.insert(FindingId(2), Cause::SpecGap);
+        }
+        events.extend(round);
+        assert_eq!(
+            at(&events, None),
+            park(
+                Step::Fix,
+                ParkReason::Environment,
+                "environment: [1]".to_string()
+            )
+        );
+        events.push(parked(Step::Fix, ParkReason::Environment));
+        events.push(unparked(None));
+        assert_eq!(at(&events, None), Position::Run(Step::Verify));
+        // The verify closes the host's finding; the gap still stands.
+        events.push(verified_again(1, &[2], &[]));
+        assert_eq!(
+            at(&events, None),
+            park(Step::Fix, ParkReason::SpecGap, "spec gap: [2]".to_string())
+        );
+    }
+
+    #[test]
+    fn a_replacement_verify_that_ended_blocked_leaves_no_verdict_for_a_second_unpark_to_undo() {
+        // 1 survived a clean verify, then the verify on a broken host left
+        // it open: two verifies in a row, with the second one undone.
+        let mut events = up_to_review(&[1]);
+        events.extend(round_open(1, &[1], &[]));
+        let mut round = round_open(2, &[1], &[]);
+        if let Some(Event::Verified { causes, .. }) = round.last_mut() {
+            causes.insert(FindingId(1), Cause::Environment);
+        }
+        events.extend(round);
+        events.push(parked(Step::Fix, ParkReason::Environment));
+        events.push(unparked(None));
+        // The replacement verify exits BLOCKED environment: no verify.done.
+        events.push(parked(Step::Fix, ParkReason::Environment));
+        events.push(unparked(None));
+        assert_eq!(at(&events, None), Position::Run(Step::Verify));
+        // The replacement verify leaves 1 open again, now as the change's:
+        // the clean verify's count stands, so this is the second in a row.
+        events.push(verified_again(2, &[1], &[(1, Cause::Implementation)]));
+        assert_eq!(Facts::fold(&events).stuck(), vec![FindingId(1)]);
+    }
+
+    #[test]
+    fn a_bare_unpark_of_another_park_runs_no_verify() {
+        let mut events = up_to_review(&[1]);
+        events.extend(round_open(1, &[1], &[]));
+        events.push(parked(Step::Fix, ParkReason::Environment));
+        events.push(unparked(None));
+        assert_eq!(at(&events, None), Position::Run(Step::Fix));
     }
 
     #[test]
@@ -2353,6 +2533,7 @@ mod tests {
         let mut events = up_to_review(&[1]);
         events.extend(round(1));
         events.push(Event::Verified {
+            reading: None,
             job: JobId(6),
             commit: sha("f1"),
             open: Vec::new(),
@@ -2500,6 +2681,7 @@ mod tests {
         assert_eq!(Facts::fold(&events).fix_base, Some(sha("c1")));
         // 1 is fixed; 2 proposed a user-visible doc line.
         events.push(Event::Verified {
+            reading: None,
             job: JobId(5),
             commit: sha("c2"),
             open: vec![FindingId(2)],
@@ -2553,6 +2735,7 @@ mod tests {
             cause: Some(Cause::Disputed),
         });
         events.push(Event::Verified {
+            reading: None,
             job: JobId(5),
             commit: sha("c2"),
             open: vec![FindingId(1)],

@@ -260,6 +260,11 @@ pub enum Event {
         /// when it set none.
         #[serde(default, skip_serializing_if = "Causes::is_empty")]
         causes: Causes,
+        /// The host reading the verify's runner took when the verify gave a
+        /// finding the cause `environment`; the `environment` park shows it.
+        /// Absent otherwise.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reading: Option<String>,
     },
     /// A role settled open findings, held for surveyor or not; they are
     /// closed.
