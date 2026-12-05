@@ -7,7 +7,7 @@ use serde::Serialize;
 use serde_json::json;
 
 use super::decisions::DecisionKind;
-use super::tickets::{Hold, Moved, NewTicket, Ticket, TicketKind};
+use super::tickets::{Hold, Moved, NewTicket, PRIORITY_WHY_MAX, Ticket, TicketKind};
 use super::{Store, StoreError};
 use crate::types::{IssueNumber, Priority, TicketId, Tier, Timestamp};
 
@@ -27,6 +27,19 @@ pub struct FromLabels {
     pub low: Option<String>,
     /// A `fixes_main_labels` label: the ticket is marked `fixes_main`.
     pub fixes_main: Option<String>,
+}
+
+/// `label <name>`, the `why` of a priority or mark set from a label, cut on
+/// a character boundary to the longest `why` a priority takes: a long label
+/// must not make the store refuse the ticket.
+fn label_why(label: &str) -> String {
+    let mut why = format!("label {label}");
+    let mut end = why.len().min(PRIORITY_WHY_MAX);
+    while !why.is_char_boundary(end) {
+        end -= 1;
+    }
+    why.truncate(end);
+    why
 }
 
 /// Text the import carries from one comment: a ruling, or the plan.
@@ -206,15 +219,10 @@ impl Store {
     /// calls this on a ticket that already exists.
     pub fn set_from_labels(&self, id: TicketId, from: &FromLabels) -> Result<(), StoreError> {
         if let Some(label) = &from.low {
-            self.set_priority(
-                id,
-                Priority::Low,
-                IMPORT_BY,
-                Some(&format!("label {label}")),
-            )?;
+            self.set_priority(id, Priority::Low, IMPORT_BY, Some(&label_why(label)))?;
         }
         if let Some(label) = &from.fixes_main {
-            self.set_fixes_main(id, true, IMPORT_BY, Some(&format!("label {label}")))?;
+            self.set_fixes_main(id, true, IMPORT_BY, Some(&label_why(label)))?;
         }
         Ok(())
     }

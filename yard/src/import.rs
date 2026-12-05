@@ -144,6 +144,9 @@ pub struct Planned {
     pub title: String,
     /// The ticket the issue already has: the import writes nothing for it.
     pub existing: Option<TicketId>,
+    /// The priority and mark that ticket has now, as the dry run prints them:
+    /// a role or the owner may have changed what the labels set.
+    pub current: Option<String>,
     /// The process label the state came from.
     pub state: String,
     /// The blocking sentences read.
@@ -467,6 +470,28 @@ pub fn from_labels(import: &Import, labels: &[String]) -> FromLabels {
     }
 }
 
+/// `ticket`'s priority and mark as the dry run prints them, who set each
+/// and why: the second run writes neither, so this is what stays.
+fn current_priority(ticket: &crate::store::Ticket) -> String {
+    let set = |by: &Option<String>, why: &Option<String>| match (by, why) {
+        (Some(by), Some(why)) => format!(" (by {by}: {why})"),
+        (Some(by), None) => format!(" (by {by})"),
+        _ => String::new(),
+    };
+    let mut line = format!(
+        "priority: {}{}",
+        ticket.priority,
+        set(&ticket.priority_by, &ticket.priority_why)
+    );
+    if ticket.fixes_main {
+        line += &format!(
+            "; fixes main{}",
+            set(&ticket.fixes_main_by, &ticket.fixes_main_why)
+        );
+    }
+    line
+}
+
 /// Read the repo's open issues and decide every ticket. Writes nothing.
 pub fn plan(
     store: &Store,
@@ -519,6 +544,7 @@ pub fn plan(
                 issue: issue.number,
                 title: issue.title.clone(),
                 existing: Some(existing),
+                current: Some(current_priority(&store.ticket(existing)?)),
                 state: String::new(),
                 sentences: Vec::new(),
                 ticket: None,
@@ -798,6 +824,7 @@ pub fn plan(
             issue: issue.number,
             title: issue.title.clone(),
             existing: None,
+            current: None,
             state: imported_label.unwrap_or_default(),
             sentences: sentences_used,
             ticket: Some(ticket),
@@ -926,6 +953,9 @@ pub fn render(plan: &Plan) -> String {
         let Some(ticket) = &planned.ticket else {
             if let Some(existing) = planned.existing {
                 text += &format!("#{} {}: already {existing}\n", planned.issue, planned.title);
+                if let Some(current) = &planned.current {
+                    text += &format!("  {current}\n");
+                }
             }
             continue;
         };
@@ -1918,27 +1948,151 @@ then = { park = "owner" }
         assert!(named(&store, plain.id, "ticket.fixes_main").is_empty());
     }
 
+    /// The lines of the dry run's text under issue `number`'s heading, up to
+    /// the next heading (a line not indented).
+    fn section(text: &str, number: i64) -> Vec<String> {
+        let heading = format!("#{number} ");
+        let mut lines = text.lines().skip_while(|line| !line.starts_with(&heading));
+        let mut section: Vec<String> = lines.next().map(str::to_string).into_iter().collect();
+        section.extend(
+            lines
+                .take_while(|line| line.starts_with(' '))
+                .map(str::to_string),
+        );
+        section
+    }
+
     #[test]
     fn the_dry_run_prints_each_tickets_priority_and_mark() {
         let (store, _) = store();
         let report = run(&store, &priority_github(), &[], true);
-        let after = |issue: &str| {
-            let start = report.text.find(issue).unwrap();
-            report.text[start..].to_string()
+        let has = |number: i64, line: &str| section(&report.text, number).iter().any(|l| l == line);
+        let fixes = |number: i64| {
+            section(&report.text, number)
+                .iter()
+                .any(|l| l.contains("fixes main"))
         };
         assert!(
-            after("#30 ").contains("  priority: low (label after-0.1.0)\n"),
+            has(30, "  priority: low (label after-0.1.0)"),
             "{}",
             report.text
         );
+        assert!(!fixes(30), "{}", report.text);
         assert!(
-            after("#31 ").contains("  priority: normal; fixes main (label red-main)\n"),
+            has(31, "  priority: normal; fixes main (label red-main)"),
             "{}",
             report.text
         );
-        let plain = after("#32 ");
-        assert!(plain.contains("  priority: normal\n"), "{}", report.text);
-        assert!(!plain.contains("fixes main"), "{}", report.text);
+        assert!(has(32, "  priority: normal"), "{}", report.text);
+        assert!(!fixes(32), "{}", report.text);
+    }
+
+    #[test]
+    fn a_second_dry_run_prints_the_priority_and_mark_a_ticket_has_now() {
+        use crate::types::Priority;
+        let (store, _) = store();
+        let github = priority_github();
+        run(&store, &github, &[], false);
+        let later = ticket(&store, 30).id;
+        let fix = ticket(&store, 31).id;
+        let plain = ticket(&store, 32).id;
+        store
+            .set_priority(later, Priority::Normal, "flywheel", Some("now due"))
+            .unwrap();
+        store
+            .set_fixes_main(fix, true, "surveyor", Some("main again"))
+            .unwrap();
+        store
+            .set_priority(plain, Priority::Urgent, "owner", Some("needed"))
+            .unwrap();
+        let report = run(&store, &github, &[], true);
+        let lines = |number: i64| section(&report.text, number);
+        assert_eq!(
+            lines(30)[1..],
+            ["  priority: normal (by flywheel: now due)"],
+            "{}",
+            report.text
+        );
+        assert_eq!(
+            lines(31)[1..],
+            ["  priority: normal; fixes main (by surveyor: main again)"],
+            "{}",
+            report.text
+        );
+        assert_eq!(
+            lines(32)[1..],
+            ["  priority: urgent (by owner: needed)"],
+            "{}",
+            report.text
+        );
+    }
+
+    #[test]
+    fn an_issue_after_the_import_is_made_with_its_label_and_a_later_label_changes_nothing() {
+        use crate::types::Priority;
+        let (store, _) = store();
+        run(&store, &priority_github(), &[], false);
+        // The second read: #32 gained both labels, and #33 is new with one.
+        let github = FakeGitHub::new();
+        github.add_issue(issue(
+            30,
+            "Later",
+            &["ready-for-agent", "future-candidate", "after-0.1.0"],
+            "Later.",
+        ));
+        github.add_issue(issue(
+            31,
+            "Fix main",
+            &["ready-for-agent", "red-main", "bug"],
+            "Main is red.",
+        ));
+        github.add_issue(issue(
+            32,
+            "Plain",
+            &["ready-for-agent", "bug", "after-0.1.0", "red-main"],
+            "Plain.",
+        ));
+        github.add_issue(issue(
+            33,
+            "New",
+            &["ready-for-agent", "future-candidate"],
+            "New.",
+        ));
+        let events_before = store.events(ticket(&store, 32).id).unwrap().len();
+        let second = run(&store, &github, &[], false);
+        assert_eq!(second.made.len(), 1);
+        let new = ticket(&store, 33);
+        assert_eq!(new.priority, Priority::Low);
+        assert_eq!(new.priority_by.as_deref(), Some("import"));
+        assert_eq!(new.priority_why.as_deref(), Some("label future-candidate"));
+        let old = ticket(&store, 32);
+        assert_eq!(old.priority, Priority::Normal);
+        assert!(!old.fixes_main);
+        assert_eq!(store.events(old.id).unwrap().len(), events_before);
+    }
+
+    #[test]
+    fn a_label_too_long_for_a_why_is_cut_and_the_ticket_is_still_made() {
+        use crate::types::Priority;
+        let long = "\u{1F600}".repeat(50);
+        let mut cfg = config();
+        let import = &mut cfg.repos.get_mut(REPO).unwrap().import;
+        import.low_labels = vec![long.clone()];
+        import.fixes_main_labels = vec![long.clone()];
+        let github = FakeGitHub::new();
+        github.add_issue(issue(40, "Long", &["ready-for-agent", &long], "Long."));
+        let (store, _) = store();
+        let report = super::github(&store, &cfg, &github, REPO, &[], false, "surveyor").unwrap();
+        assert_eq!(report.made.len(), 1);
+        let made = ticket(&store, 40);
+        assert_eq!(made.priority, Priority::Low);
+        assert!(made.fixes_main);
+        for why in [made.priority_why.unwrap(), made.fixes_main_why.unwrap()] {
+            assert!(
+                why.len() <= 200 && why.starts_with("label \u{1F600}"),
+                "{why}"
+            );
+        }
     }
 
     #[test]
