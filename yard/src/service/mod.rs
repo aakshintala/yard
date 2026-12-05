@@ -251,6 +251,13 @@ pub trait Lanes: Send + Sync {
         Ok(Vec::new())
     }
 
+    /// Sync the repo's issues and tickets (`docs/design/move.md`, section
+    /// 5): read the issues changed since the last poll when `poll`, then
+    /// write yard's side to GitHub. Lanes with no GitHub sync nothing.
+    fn sync_issues(&self, _repo: &str, _poll: bool) -> Result<(), ConductorError> {
+        Ok(())
+    }
+
     /// Stop the ticket's unfinished jobs on this host through [`stop_jobs`],
     /// after yardd stopped the ticket, or only those under `keys`. Lanes
     /// that start no job of their own have none to stop.
@@ -664,6 +671,25 @@ impl Lanes for LiveLanes {
     fn main_failed(&self, repo: &str) -> Result<Vec<Check>, ConductorError> {
         let live = live_ports(&self.config, &self.yard, Some(repo), &self.tokens)?;
         Ok(live.github.base_failed(repo)?)
+    }
+
+    fn sync_issues(&self, repo: &str, poll: bool) -> Result<(), ConductorError> {
+        let store = Store::open_configured(&self.config, Arc::new(SystemClock))?
+            .with_held_tokens(self.tokens.clone());
+        let live = live_ports(&self.config, &self.yard, Some(repo), &self.tokens)?;
+        let store = &store;
+        let issued = move |word: &str| !matches!(store.token_by_hash(&actor::hash(word)), Ok(None));
+        let redactor = Redactor::from_config(&self.config, Box::new(issued));
+        let github = Redacting {
+            github: &live.github,
+            redactor: &redactor,
+        };
+        let clean = |text: &str| redactor.redact(text);
+        if poll {
+            crate::sync::poll(store, &self.config, &github, repo, &clean)?;
+        }
+        crate::sync::publish(store, &self.config, &github, repo, &clean)?;
+        Ok(())
     }
 
     fn adopt(

@@ -16,6 +16,7 @@ mod experiment;
 mod filings;
 mod github_calls;
 mod import;
+mod issue_sync;
 mod lessons;
 #[cfg(test)]
 mod migration_checks;
@@ -66,6 +67,7 @@ pub use events::EventRow;
 pub use experiment::{Miss, MissKind, SessionDay, SpecGapMiss};
 pub use github_calls::GithubCall;
 pub use import::{GATE_BODY, ImportedText, ImportedTicket, TicketNote};
+pub use issue_sync::Published;
 pub use lessons::{
     ALWAYS_HEADING, Lesson, LessonKind, Matched, NewLesson, SCOPE_FORMS, Scope, Subject,
     SubjectKind, Wake, always_part_len, render_always,
@@ -85,7 +87,8 @@ pub use parks::{
 pub use posts::{
     HEADLINE_MAX, MAIN_GREEN_HEADLINE, MAIN_RED_HEADLINE, NewPost, OWNER, Post, PostActivation,
     PostFilter, PostKind, QuestionBody, QuestionOption, Topic, Unstarted, check_headline,
-    closed_headline, fit_headline, post_activations, post_headline, red_main_title,
+    closed_headline, fit_headline, outside_comments_headline, post_activations, post_headline,
+    red_main_title,
 };
 pub use reach::{NewReach, Reach, ReachKind, RepoDecision, RepoDecisionState};
 pub use reviews::{Cause, Causes, Finding, FindingState, ReviewKind, Verdict};

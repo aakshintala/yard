@@ -2,7 +2,8 @@ use std::cell::{Cell, RefCell};
 
 use super::{
     BaseCi, Check, CheckState, FailedLog, GitHub, Issue, IssueClose, IssueComment, IssueState,
-    OpenPr, PrSnapshot, PrState, Rerun, Reruns, ReviewStatus, RunAttempt,
+    IssueWrite, NewIssue, OpenPr, PolledIssue, PrSnapshot, PrState, Rerun, Reruns, ReviewStatus,
+    RunAttempt,
 };
 use crate::ports::PortError;
 use crate::types::{CommitSha, IssueNumber, PrNumber};
@@ -30,6 +31,7 @@ pub struct FakeGitHub {
     merge_on_close: Cell<bool>,
     die_after_merge: Cell<bool>,
     die_after_rerun: Cell<bool>,
+    die_after_create: Cell<bool>,
     failed_tests: RefCell<Vec<(CommitSha, Vec<String>)>>,
     failed_logs: RefCell<Vec<(CommitSha, FailedLog)>>,
     reruns: RefCell<Vec<CommitSha>>,
@@ -43,6 +45,12 @@ pub struct FakeGitHub {
     issues: RefCell<Vec<Issue>>,
     issue_comments: RefCell<Vec<(IssueNumber, IssueComment)>>,
     issue_states: RefCell<Vec<(IssueNumber, IssueState)>>,
+    /// Who closed an issue, as GitHub names them.
+    closers: RefCell<Vec<(IssueNumber, String)>>,
+    /// When each issue last changed, by a count every change raises.
+    updated: RefCell<Vec<(IssueNumber, u64)>>,
+    changes: Cell<u64>,
+    issue_writes: RefCell<Vec<(IssueNumber, IssueWrite)>>,
 }
 
 fn failed(message: String) -> PortError {
@@ -69,6 +77,7 @@ impl FakeGitHub {
             merge_on_close: Cell::new(false),
             die_after_merge: Cell::new(false),
             die_after_rerun: Cell::new(false),
+            die_after_create: Cell::new(false),
             failed_tests: RefCell::new(Vec::new()),
             failed_logs: RefCell::new(Vec::new()),
             reruns: RefCell::new(Vec::new()),
@@ -81,18 +90,62 @@ impl FakeGitHub {
             issues: RefCell::new(Vec::new()),
             issue_comments: RefCell::new(Vec::new()),
             issue_states: RefCell::new(Vec::new()),
+            closers: RefCell::new(Vec::new()),
+            updated: RefCell::new(Vec::new()),
+            changes: Cell::new(0),
+            issue_writes: RefCell::new(Vec::new()),
         }
+    }
+
+    /// Mark `issue` changed now, as GitHub moves its `updated_at`.
+    fn touch(&self, issue: IssueNumber) {
+        let now = self.changes.get() + 1;
+        self.changes.set(now);
+        let mut updated = self.updated.borrow_mut();
+        updated.retain(|(n, _)| *n != issue);
+        updated.push((issue, now));
+    }
+
+    /// Change the issue as someone on GitHub would: its title, body, labels
+    /// or milestone.
+    pub fn edit_issue(&self, issue: IssueNumber, edit: impl FnOnce(&mut Issue)) {
+        if let Some(found) = self
+            .issues
+            .borrow_mut()
+            .iter_mut()
+            .find(|known| known.number == issue)
+        {
+            edit(found);
+        }
+        self.touch(issue);
+    }
+
+    /// The issue as GitHub shows it now.
+    pub fn issue(&self, issue: IssueNumber) -> Option<Issue> {
+        self.issues
+            .borrow()
+            .iter()
+            .find(|known| known.number == issue)
+            .cloned()
+    }
+
+    /// Every change yard wrote to an issue, oldest first.
+    pub fn issue_writes(&self) -> Vec<(IssueNumber, IssueWrite)> {
+        self.issue_writes.borrow().clone()
     }
 
     /// An issue `open_issues` lists, in the order added; once set closed,
     /// `closed_issues` lists it instead.
     pub fn add_issue(&self, issue: Issue) {
+        let number = issue.number;
         self.issues.borrow_mut().push(issue);
+        self.touch(number);
     }
 
     /// A comment on `issue`, after those added before.
     pub fn add_comment(&self, issue: IssueNumber, comment: IssueComment) {
         self.issue_comments.borrow_mut().push((issue, comment));
+        self.touch(issue);
     }
 
     /// The state `issue_state` reads for `issue`. An issue set closed leaves
@@ -100,6 +153,28 @@ impl FakeGitHub {
     pub fn set_issue_state(&self, issue: IssueNumber, state: IssueState) {
         self.issue_states.borrow_mut().retain(|(n, _)| *n != issue);
         self.issue_states.borrow_mut().push((issue, state));
+        self.touch(issue);
+    }
+
+    fn polled(&self, repo: &str, issue: Issue, at: u64) -> Result<PolledIssue, PortError> {
+        Ok(PolledIssue {
+            state: self.issue_state(repo, issue.number)?,
+            closed_by: self
+                .closers
+                .borrow()
+                .iter()
+                .rev()
+                .find(|(n, _)| *n == issue.number)
+                .map(|(_, login)| login.clone()),
+            issue,
+            updated_at: format!("{at:012}"),
+        })
+    }
+
+    /// `login` closes `issue` on GitHub.
+    pub fn close_by(&self, issue: IssueNumber, login: &str) {
+        self.closers.borrow_mut().push((issue, login.to_string()));
+        self.set_issue_state(issue, IssueState::Closed);
     }
 
     /// An open PR at `head` whose one check, `ci`, is in `state`, on the
@@ -241,6 +316,12 @@ impl FakeGitHub {
     /// pass that died after GitHub accepted it and before it was recorded.
     pub fn die_after_next_rerun(&self) {
         self.die_after_rerun.set(true);
+    }
+
+    /// Make the next `create_issue` file the issue and then fail, as a pass
+    /// that died after GitHub accepted it and before it recorded the number.
+    pub fn die_after_next_create_issue(&self) {
+        self.die_after_create.set(true);
     }
 
     /// Make the next `close_issue` fail, as a crash partway would.
@@ -471,6 +552,10 @@ impl GitHub for FakeGitHub {
         if !closed.iter().any(|(on, _)| *on == issue) {
             closed.push((issue, how));
         }
+        drop(closed);
+        if self.issue(issue).is_some() {
+            self.touch(issue);
+        }
         Ok(())
     }
 
@@ -639,6 +724,92 @@ impl GitHub for FakeGitHub {
             .filter(|(n, _)| *n == issue)
             .map(|(_, comment)| comment.clone())
             .collect())
+    }
+
+    /// The cursor is the change count, zero-padded so it sorts as text.
+    fn issues_since(&self, repo: &str, since: Option<&str>) -> Result<Vec<PolledIssue>, PortError> {
+        let mut changed: Vec<(u64, IssueNumber)> = self
+            .updated
+            .borrow()
+            .iter()
+            .map(|(issue, at)| (*at, *issue))
+            .filter(|(at, _)| since.is_none_or(|since| format!("{at:012}").as_str() >= since))
+            .collect();
+        changed.sort();
+        changed
+            .into_iter()
+            .filter_map(|(at, number)| Some((at, self.issue(number)?)))
+            .map(|(at, issue)| self.polled(repo, issue, at))
+            .collect()
+    }
+
+    fn polled_issue(&self, repo: &str, issue: IssueNumber) -> Result<PolledIssue, PortError> {
+        let at = self
+            .updated
+            .borrow()
+            .iter()
+            .find(|(n, _)| *n == issue)
+            .map(|(_, at)| *at);
+        match (self.issue(issue), at) {
+            (Some(found), Some(at)) => self.polled(repo, found, at),
+            _ => Err(failed(format!("#{issue}: GitHub answered 404"))),
+        }
+    }
+
+    fn create_issue(&self, new: &NewIssue) -> Result<IssueNumber, PortError> {
+        let number = IssueNumber(
+            self.issues
+                .borrow()
+                .iter()
+                .map(|issue| issue.number.0)
+                .max()
+                .unwrap_or(0)
+                + 1,
+        );
+        self.add_issue(Issue {
+            number,
+            title: new.title.clone(),
+            body: new.body.clone(),
+            labels: new.labels.clone(),
+            milestone: new.milestone.clone(),
+            author: "yard-agents[bot]".to_string(),
+        });
+        if self.die_after_create.replace(false) {
+            return Err(failed("the pass died after filing the issue".to_string()));
+        }
+        Ok(number)
+    }
+
+    fn write_issue(
+        &self,
+        _repo: &str,
+        issue: IssueNumber,
+        write: &IssueWrite,
+    ) -> Result<(), PortError> {
+        if self.issue(issue).is_none() {
+            return Err(failed(format!("#{issue}: GitHub answered 404")));
+        }
+        self.issue_writes.borrow_mut().push((issue, write.clone()));
+        self.edit_issue(issue, |found| {
+            if let Some(title) = &write.title {
+                found.title = title.clone();
+            }
+            if let Some(body) = &write.body {
+                found.body = body.clone();
+            }
+            found
+                .labels
+                .retain(|label| !write.remove_labels.contains(label));
+            for label in &write.add_labels {
+                if !found.labels.contains(label) {
+                    found.labels.push(label.clone());
+                }
+            }
+            if let Some(milestone) = &write.milestone {
+                found.milestone = milestone.clone();
+            }
+        });
+        Ok(())
     }
 
     fn issue_state(&self, _repo: &str, issue: IssueNumber) -> Result<IssueState, PortError> {

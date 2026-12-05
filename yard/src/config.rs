@@ -777,6 +777,10 @@ pub struct Repo {
     /// outside.
     #[serde(default)]
     pub team_logins: Vec<String>,
+    /// GitHub logins whose comment on a ticket's issue is a sighting: it
+    /// ends the ticket's `sighting` hold (move.md section 3).
+    #[serde(default)]
+    pub sighting_logins: Vec<String>,
     /// `[repos.<repo>.import]`: how `yard import github` maps an issue.
     #[serde(default)]
     pub import: Import,
@@ -1192,6 +1196,14 @@ pub struct GitHub {
     pub api: String,
     pub agents: App,
     pub reviewer: App,
+    /// Seconds between two reads of each configured repo's issues (move.md
+    /// section 5); 0 reads them on every tick.
+    #[serde(default = "default_issue_poll_secs")]
+    pub issue_poll_secs: u64,
+}
+
+fn default_issue_poll_secs() -> u64 {
+    300
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -2265,6 +2277,7 @@ mod tests {
             ci_labels: Vec::new(),
             only_label: None,
             team_logins: Vec::new(),
+            sighting_logins: Vec::new(),
             import: Import::default(),
         };
         let touches = |paths: &[&str]| {
