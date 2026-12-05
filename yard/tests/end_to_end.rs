@@ -81,10 +81,15 @@ impl World {
     }
 
     fn conductor(&self, holder: &str) -> Conductor<'_> {
+        self.conductor_over(holder, &self.jobs)
+    }
+
+    /// A conductor whose jobs start through `jobs`.
+    fn conductor_over<'a>(&'a self, holder: &str, jobs: &'a dyn JobRunner) -> Conductor<'a> {
         Conductor {
             store: &self.store,
             github: &self.github,
-            jobs: &self.jobs,
+            jobs,
             git: &self.git,
             config: Config {
                 holder: holder.to_string(),
@@ -10062,7 +10067,22 @@ fn a_job_whose_inputs_were_written_for_an_older_revision_is_discarded_not_starte
 fn each_job_starts_with_its_own_lane_token_and_every_one_dies_at_after_merge() {
     let world = World::new();
     let ticket = world.ticket(TicketKind::Task, &[]);
-    assert_eq!(world.run(ticket), done());
+    // The gate mints the token, once a start is let through.
+    let slots = yard::service::gate::BuildSlots::new(8);
+    let starts = yard::service::gate::Starts::default();
+    let gate = yard::service::gate::Gated {
+        jobs: &world.jobs,
+        slots: &slots,
+        starts: &starts,
+        apply_caps: &|| Ok(()),
+        store: &world.store,
+        holder: "lane-a",
+        lease: LEASE,
+        queue: LEASE / 2,
+        retry: LEASE,
+    };
+    let conductor = world.conductor_over("lane-a", &gate);
+    assert_eq!(conductor.run(ticket).unwrap(), done());
 
     let started = world.jobs.started();
     let tokens: Vec<String> = started

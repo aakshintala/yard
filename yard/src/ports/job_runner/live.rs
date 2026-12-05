@@ -255,6 +255,9 @@ impl LiveConfig {
 /// The name of the order file in a job dir.
 pub const ORDER: &str = "order.json";
 
+/// An empty file in the job dir of a job launched with a lane token.
+const TOKENED: &str = "tokened";
+
 pub struct LiveJobRunner {
     config: LiveConfig,
     /// Adds and removes the base run's worktrees under the clone's lock.
@@ -848,6 +851,15 @@ impl LiveJobRunner {
                 "a check with no check_tests has no base run".to_string(),
             ));
         };
+        // The check ran with a token this runner no longer holds (it
+        // restarted while the check ran, and tokens are never on disk): a
+        // rerun with none would fail to authenticate and blame the lane for
+        // a failure the base also has. Refuse it, so the start fails loudly.
+        if self.dir(key).join(TOKENED).exists() && self.lane_token(key).is_none() {
+            return Err(failed(format!(
+                "check {key} ran with a lane token this runner lost in a restart: its base run cannot run as the lane"
+            )));
+        }
         let lane = self.lane(key)?;
         self.write_base_inputs(base)?;
         let dir = self.dir(base);
@@ -981,7 +993,9 @@ impl LiveJobRunner {
             }
             _ => self.model_command(kind, &dir, order)?,
         };
-        if let Some(token) = &token {
+        // Only a check's token is kept, for its base run; a model job's runs
+        // with it in its environment and nothing remembers it.
+        if let (JobKind::Check, Some(token)) = (kind, &token) {
             let mut tokens = self.tokens.lock().unwrap_or_else(PoisonError::into_inner);
             tokens.insert(key.to_string(), token.clone());
         }
@@ -1120,7 +1134,12 @@ fn fill_inputs(temp: &Path, order: &Order) -> Result<(), PortError> {
     )
     .map_err(io_failed(&sent_path))?;
     let order_path = temp.join(ORDER);
-    // The token goes to the job's environment only, never to disk.
+    // The token goes to the job's environment only, never to disk; a marker
+    // says there was one, so a restarted runner knows it has lost it.
+    if order.token.is_some() {
+        let marker = temp.join(TOKENED);
+        fs::write(&marker, "").map_err(io_failed(&marker))?;
+    }
     let order = &Order {
         token: None,
         ..order.clone()

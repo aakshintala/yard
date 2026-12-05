@@ -3383,6 +3383,8 @@ fn a_model_job_gets_its_lane_token_in_its_environment_only() {
     );
     assert!(nowhere_under(&setup.root.join("state"), "yard_lane_secret"));
     assert!(!format!("{spec:?}").contains("yard_lane_secret"));
+    // Nothing in memory keeps a model job's token once it has ended.
+    assert!(runner.tokens.lock().unwrap().is_empty());
 
     let job = runner
         .start("t-3-review-1-2", &setup.spec(JobKind::Review))
@@ -3432,6 +3434,53 @@ fn a_base_run_gets_the_lane_token_of_its_check_in_its_environment_only() {
         }
         let order = fs::read_to_string(setup.root.join("state").join(key).join(ORDER)).unwrap();
         assert!(!order.contains("yard_lane_base"), "{order}");
+    }
+}
+
+/// A runner that restarted while a check ran has lost the check's lane token,
+/// which is never on disk. It starts no base run, which would run with none
+/// and could fail to authenticate; the wait fails and says why. A check
+/// launched with no token has nothing to lose, and its base run starts.
+#[test]
+fn a_restarted_runner_starts_no_base_run_for_a_check_whose_token_it_lost() {
+    for (name, token, lost) in [
+        ("lane-token-restart", Some("yard_lane_gone"), true),
+        ("lane-token-restart-none", None, false),
+    ] {
+        let setup = Setup::new(name);
+        let lane = setup.repo();
+        let mut config = setup.config();
+        config.check = setup.script(
+            "check.sh",
+            "echo 'test widgets::a ... FAILED'
+             exit 101
+",
+        );
+        config.check_tests = Some(config.check.clone());
+        let key = "t-3-check-1-1";
+        let spec = JobSpec {
+            token: token.map(|token| LaneToken(token.to_string())),
+            worktree: lane,
+            ..setup.spec(JobKind::Check)
+        };
+        let job = LiveJobRunner::new(config.clone())
+            .start(key, &spec)
+            .unwrap();
+        // A new runner: the first one's memory is gone.
+        let restarted = LiveJobRunner::new(config);
+        let waited = restarted.wait_for(&job, MINUTE);
+        let base = setup.root.join("state").join(base_key(key));
+        match lost {
+            true => {
+                let error = waited.unwrap_err().to_string();
+                assert!(error.contains("lost in a restart"), "{error}");
+                assert!(!base.join("lock").exists());
+            }
+            false => {
+                assert_eq!(waited.unwrap(), Some(JobState::Failed));
+                assert!(base.join("lock").exists());
+            }
+        }
     }
 }
 

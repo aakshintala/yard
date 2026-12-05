@@ -23,13 +23,11 @@ use crate::ports::github::{
     BaseCi, Check, CheckState, FailedLog, GitHub, IssueClose, OpenPr, PrRead, PrSnapshot, PrState,
     PrWait, Rerun, Reruns, ReviewStatus,
 };
-use crate::ports::job_runner::LaneToken;
 use crate::ports::job_runner::live::unusable as no_entry;
 use crate::ports::job_runner::{
     Blocked, BlockedKind, CheckEnd, CheckFailure, Description, JobHandle, JobKind, JobOutput,
     JobResult, JobRunner, JobSpec, JobState, MergeConflict, Usage,
 };
-use crate::service::actor;
 use crate::store::{
     Causes, DecisionKind, EventRow, Finding, Held, Job, NewPost, NewTicket, PostKind, ReviewKind,
     Store, StoreError, Ticket, TicketKind, Verdict, WIP_FAILED, WIP_SAVED,
@@ -166,17 +164,6 @@ impl<E: Into<ConductorError>> From<E> for Halt {
 
 /// The wait a rate limit from `port` is: GitHub's, which can be an outage,
 /// or `yardd`'s own hold of the call.
-/// A new lane token for a job of `ticket`, stored under `holder`'s live
-/// claim on it. The store keeps only its hash; the job gets the token.
-fn lane_token(store: &Store, ticket: TicketId, holder: &str) -> Result<LaneToken, ConductorError> {
-    let token = actor::generate(actor::Kind::Lane).map_err(|_| PortError::Failed {
-        port: "job_runner",
-        message: "no random bytes for a lane token".to_string(),
-    })?;
-    store.issue_lane_token(ticket, holder, &actor::hash(&token))?;
-    Ok(LaneToken(token))
-}
-
 fn limited(port: &str, wait: Duration) -> Wait {
     match port {
         "github" => Wait::RateLimited(wait),
@@ -3587,14 +3574,9 @@ impl Conductor<'_> {
     /// Start `job`, or, when it is the `no_block` retry of a job the runner
     /// can resume, resume that job's session with [`NO_BLOCK_ASK`]. A resume
     /// that cannot start falls back to a fresh start: still the one retry.
-    /// Each start carries a lane token minted for it under this conductor's
-    /// live claim, so a job after a park or a stop runs with a fresh one.
+    /// The gate mints each start's lane token once the start is let through,
+    /// so a start it queues or refuses leaves no token behind.
     fn start_or_resume(&self, spec: &JobSpec, job: &Job) -> Result<JobHandle, Halt> {
-        let token = lane_token(self.store, spec.ticket, &self.config.holder)?;
-        let spec = &JobSpec {
-            token: Some(token),
-            ..spec.clone()
-        };
         let from = self
             .store
             .jobs(spec.ticket)?
