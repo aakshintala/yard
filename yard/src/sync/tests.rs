@@ -540,25 +540,82 @@ fn an_issue_the_fence_passed_over_is_read_once_the_fence_goes() {
     assert_eq!(ticket.github_issue, Some(IssueNumber(1)));
 }
 
+/// A publish that dies after GitHub filed the issue, before the number is
+/// recorded.
+fn filed_and_lost(store: &Store, github: &FakeGitHub) -> TicketId {
+    let id = made_in_yard(store, "Public");
+    github.die_after_next_create_issue();
+    assert!(publish(store, &config(), github, REPO, &same).is_err());
+    assert_eq!(store.ticket(id).unwrap().github_issue, None);
+    assert_eq!(github.issue(IssueNumber(1)).unwrap().title, "Public");
+    id
+}
+
 #[test]
 fn an_issue_yard_filed_and_did_not_record_is_linked_not_imported() {
     let (store, _clock) = store();
     let github = FakeGitHub::new();
+    let id = filed_and_lost(&store, &github);
+    assert!(run_poll(&store, &github).made.is_empty());
+    assert_eq!(store.ticket(id).unwrap().github_issue, Some(IssueNumber(1)));
+    publish(&store, &config(), &github, REPO, &same).unwrap();
+    assert_eq!(store.list_tickets().unwrap().len(), 1);
+    assert_eq!(github.issue_writes().len(), 0);
+    // The filing line is not part of the ticket's text.
+    assert_eq!(store.ticket(id).unwrap().body, "Made in yard.");
+}
+
+#[test]
+fn a_retry_after_a_lost_filing_finds_the_issue_and_files_no_second() {
+    let (store, _clock) = store();
+    let github = FakeGitHub::new();
+    let id = filed_and_lost(&store, &github);
+    publish(&store, &config(), &github, REPO, &same).unwrap();
+    assert_eq!(store.ticket(id).unwrap().github_issue, Some(IssueNumber(1)));
+    assert!(github.issue(IssueNumber(2)).is_none());
+}
+
+#[test]
+fn an_issue_with_a_tickets_title_and_body_is_not_linked_to_it() {
+    let (store, _clock) = store();
+    let github = FakeGitHub::new();
     let id = made_in_yard(&store, "Public");
-    // The issue is on GitHub; yard stopped before it wrote the number down.
     github.add_issue(Issue {
         number: IssueNumber(7),
         title: "Public".into(),
         body: "Made in yard.".into(),
         labels: vec!["yard".into()],
         milestone: None,
-        author: "yard-agents[bot]".into(),
+        author: "stranger".into(),
     });
-    assert!(run_poll(&store, &github).made.is_empty());
-    assert_eq!(store.ticket(id).unwrap().github_issue, Some(IssueNumber(7)));
+    assert_eq!(run_poll(&store, &github).made.len(), 1);
+    assert_eq!(store.ticket(id).unwrap().github_issue, None);
+    // Nor with a filing line whose word is not the ticket's.
+    github.add_issue(Issue {
+        number: IssueNumber(8),
+        title: "Public".into(),
+        body: "Made in yard.\n\n<!-- yard-filing:00ff -->".into(),
+        labels: vec!["yard".into()],
+        milestone: None,
+        author: "stranger".into(),
+    });
+    assert_eq!(run_poll(&store, &github).made.len(), 1);
+    assert_eq!(store.ticket(id).unwrap().github_issue, None);
+}
+
+#[test]
+fn a_ticket_closed_before_its_issue_was_filed_gets_it_filed_and_closed() {
+    let (store, _clock) = store();
+    let github = FakeGitHub::new();
+    let id = made_in_yard(&store, "Public");
+    store.close_ticket(id).unwrap();
+    assert_eq!(store.ticket(id).unwrap().state, TicketState::Closed);
     publish(&store, &config(), &github, REPO, &same).unwrap();
-    assert_eq!(store.list_tickets().unwrap().len(), 1);
-    assert_eq!(github.issue_writes().len(), 0);
+    let number = store.ticket(id).unwrap().github_issue.unwrap();
+    assert_eq!(
+        github.closed_issues(),
+        vec![(number, IssueClose::NotPlanned)]
+    );
 }
 
 #[test]

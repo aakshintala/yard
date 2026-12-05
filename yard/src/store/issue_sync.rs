@@ -121,19 +121,55 @@ impl Store {
         Ok(())
     }
 
-    /// The open tickets of `repo` that want an issue and have none.
+    /// The tickets of `repo` that want an issue and have none. A ticket
+    /// closed before its issue was filed still wants it: the issue is filed
+    /// and closed, so GitHub has the record.
     pub fn issues_wanted(&self, repo: &str) -> Result<Vec<TicketId>, StoreError> {
         let mut statement = self.conn.prepare(
             "SELECT tickets.id FROM issue_published
              JOIN tickets ON tickets.id = issue_published.ticket_id
              WHERE tickets.repo = ?1 AND issue_published.title IS NULL
                AND tickets.github_issue IS NULL AND NOT tickets.internal
-               AND tickets.state != 'closed'
              ORDER BY tickets.id",
         )?;
         Ok(statement
             .query_map([repo], |row| Ok(TicketId(row.get(0)?)))?
             .collect::<Result<_, _>>()?)
+    }
+
+    /// The word written into the issue filed for `ticket`, if a filing was
+    /// started.
+    pub fn filing(&self, ticket: TicketId) -> Result<Option<String>, StoreError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT filing FROM issue_published WHERE ticket_id = ?1",
+                [ticket.0],
+                |row| row.get(0),
+            )
+            .optional()?
+            .flatten())
+    }
+
+    /// Keep `word` as the one written into `ticket`'s issue, before the
+    /// issue is filed.
+    pub fn set_filing(&self, ticket: TicketId, word: &str) -> Result<(), StoreError> {
+        self.conn.execute(
+            "UPDATE issue_published SET filing = ?2 WHERE ticket_id = ?1",
+            params![ticket.0, word],
+        )?;
+        Ok(())
+    }
+
+    /// The ticket of `repo` that wants an issue and whose filing word is
+    /// `word`.
+    pub fn wanted_by_filing(&self, repo: &str, word: &str) -> Result<Option<TicketId>, StoreError> {
+        for id in self.issues_wanted(repo)? {
+            if self.filing(id)?.as_deref() == Some(word) {
+                return Ok(Some(id));
+            }
+        }
+        Ok(None)
     }
 
     /// Record `issue` as `ticket`'s, with what was written to it, in one

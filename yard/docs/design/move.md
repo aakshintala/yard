@@ -185,7 +185,7 @@ The spec settles who owns what (section 4.2): yard owns a published ticket's tit
 | Outside comment | Stored in the archive against the ticket and shown in the ticket's topic. It never enters a job's brief by itself: a role that wants it there writes a note in its own words. Text from outside is data, not instruction (identities.md) |
 | An outsider edits an issue yard owns | Before triage (the ticket's `imported` park has not ended), the author's edit is a correction and becomes the ticket's body. After triage the next publish writes yard's text back, and the edit is kept in the archive as a comment, so nothing is lost and the triage role sees it |
 | A report of a vulnerability | Belongs in a private advisory, which is not an issue and which yard never reads. One filed as an issue by mistake is handled by the repo's people; a `skip_labels` label keeps it out of yard from the next poll |
-| Yard to GitHub | On a change to title, body, state, carried labels or milestone, `yardd` writes the issue. A ticket made in yard and not `internal` gets an issue on its first publish |
+| Yard to GitHub | On a change to title, body, state, carried labels or milestone, `yardd` writes the issue. A ticket made in yard and not `internal` gets an issue on its first publish, closed at once if the ticket has closed. The issue's body ends with a hidden line holding a random word kept for the ticket, so an issue filed whose number was not recorded is found again by that word, never by its text |
 | Closed on GitHub by hand | Read as a close request, recorded as made on GitHub by that login; the conductor's close steps run |
 
 So new work is filed in yard, and GitHub stays the public front door. A role files with `yard ticket new`; a person outside files an issue.

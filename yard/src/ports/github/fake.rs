@@ -31,6 +31,7 @@ pub struct FakeGitHub {
     merge_on_close: Cell<bool>,
     die_after_merge: Cell<bool>,
     die_after_rerun: Cell<bool>,
+    die_after_create: Cell<bool>,
     failed_tests: RefCell<Vec<(CommitSha, Vec<String>)>>,
     failed_logs: RefCell<Vec<(CommitSha, FailedLog)>>,
     reruns: RefCell<Vec<CommitSha>>,
@@ -76,6 +77,7 @@ impl FakeGitHub {
             merge_on_close: Cell::new(false),
             die_after_merge: Cell::new(false),
             die_after_rerun: Cell::new(false),
+            die_after_create: Cell::new(false),
             failed_tests: RefCell::new(Vec::new()),
             failed_logs: RefCell::new(Vec::new()),
             reruns: RefCell::new(Vec::new()),
@@ -314,6 +316,12 @@ impl FakeGitHub {
     /// pass that died after GitHub accepted it and before it was recorded.
     pub fn die_after_next_rerun(&self) {
         self.die_after_rerun.set(true);
+    }
+
+    /// Make the next `create_issue` file the issue and then fail, as a pass
+    /// that died after GitHub accepted it and before it recorded the number.
+    pub fn die_after_next_create_issue(&self) {
+        self.die_after_create.set(true);
     }
 
     /// Make the next `close_issue` fail, as a crash partway would.
@@ -766,6 +774,9 @@ impl GitHub for FakeGitHub {
             milestone: new.milestone.clone(),
             author: "yard-agents[bot]".to_string(),
         });
+        if self.die_after_create.replace(false) {
+            return Err(failed("the pass died after filing the issue".to_string()));
+        }
         Ok(number)
     }
 

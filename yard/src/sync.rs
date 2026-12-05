@@ -24,7 +24,7 @@ use crate::store::{
     ArchiveRow, Hold, NewPost, PostKind, Published, Store, StoreError, Ticket, TicketEdit,
     TicketState, YARDD, outside_comments_headline,
 };
-use crate::types::TicketId;
+use crate::types::{IssueNumber, TicketId};
 
 #[derive(Debug, thiserror::Error)]
 pub enum SyncError {
@@ -71,13 +71,15 @@ pub fn poll(
     let since = store.poll_since(repo, settings.only_label.as_deref())?;
     let issues = github.issues_since(repo, since.as_deref())?;
     let mut cursor = since;
-    for found in &issues {
+    for listed in &issues {
         if cursor
             .as_deref()
-            .is_none_or(|at| found.updated_at.as_str() > at)
+            .is_none_or(|at| listed.updated_at.as_str() > at)
         {
-            cursor = Some(found.updated_at.clone());
+            cursor = Some(listed.updated_at.clone());
         }
+        let (found, filing) = unmarked(listed);
+        let found = &found;
         let issue = &found.issue;
         let skipped = issue
             .labels
@@ -93,15 +95,14 @@ pub fn poll(
         }
         let id = match store.ticket_for_issue(repo, issue.number)? {
             Some(id) => id,
-            None if found.state == IssueState::Closed => {
-                let comments = github.issue_comments(repo, issue.number)?;
-                store.archive(&archive_rows(repo, issue, true, &comments))?;
-                continue;
-            }
-            None => {
-                if let Some(id) = filed_here(store, repo, issue, clean)? {
-                    id
-                } else {
+            None => match filed_here(store, repo, issue, filing.as_deref())? {
+                Some(id) => id,
+                None if found.state == IssueState::Closed => {
+                    let comments = github.issue_comments(repo, issue.number)?;
+                    store.archive(&archive_rows(repo, issue, true, &comments))?;
+                    continue;
+                }
+                None => {
                     let imported = polled_ticket(settings, repo, issue);
                     let Some(ticket) = store.import_ticket(&imported, &settings.import.triage)?
                     else {
@@ -111,7 +112,7 @@ pub fn poll(
                     polled.made.push(ticket.id);
                     ticket.id
                 }
-            }
+            },
         };
         if let Some(topic) = ticketed(store, settings, github, repo, id, found, clean)? {
             polled.topics.push(topic);
@@ -167,15 +168,7 @@ fn ticketed(
     if ticket.state == TicketState::Closed {
         // Reopened on GitHub: the ticket stays closed, so the issue does.
         if found.state == IssueState::Open && closed_issue(store, id)? {
-            let how = match store
-                .events(id)?
-                .iter()
-                .any(|event| event.name == "merge.done")
-            {
-                true => IssueClose::Completed,
-                false => IssueClose::NotPlanned,
-            };
-            github.close_issue(repo, issue.number, how)?;
+            github.close_issue(repo, issue.number, close_how(store, id)?)?;
         }
         return Ok(topic);
     }
@@ -222,23 +215,76 @@ fn fenced(settings: &Repo, labels: &[String]) -> bool {
 }
 
 /// An issue yard filed for a ticket of its own, whose number it did not
-/// record before it stopped: the ticket that wants an issue and has this
-/// one's text. Links them, so the issue is not a new ticket and the ticket
-/// is not given a second issue.
+/// record before it stopped: the issue carries the filing word of a ticket
+/// that wants an issue. Links them, so the issue is not a new ticket and
+/// the ticket is not given a second issue. Text alone never links: an
+/// outsider can copy a title and a body, not the word.
 fn filed_here(
     store: &Store,
     repo: &str,
     issue: &Issue,
-    clean: Clean<'_>,
+    filing: Option<&str>,
 ) -> Result<Option<TicketId>, SyncError> {
-    for id in store.issues_wanted(repo)? {
-        let ticket = store.ticket(id)?;
-        if clean(&ticket.title) == issue.title && clean(&ticket.body) == issue.body {
-            store.set_issue(id, issue.number, &published(&ticket))?;
-            return Ok(Some(id));
-        }
+    let Some(id) = filing
+        .map(|word| store.wanted_by_filing(repo, word))
+        .transpose()?
+        .flatten()
+    else {
+        return Ok(None);
+    };
+    store.set_issue(id, issue.number, &published(&store.ticket(id)?))?;
+    Ok(Some(id))
+}
+
+/// The line yard ends an issue's body with when it files the issue: an HTML
+/// comment, so GitHub does not show it, with the ticket's filing word.
+const MARK: &str = "<!-- yard-filing:";
+
+fn mark(body: &str, word: &str) -> String {
+    match body.is_empty() {
+        true => format!("{MARK}{word} -->"),
+        false => format!("{body}\n\n{MARK}{word} -->"),
     }
-    Ok(None)
+}
+
+/// `body` without the line [`mark`] added, and the word in it.
+fn split_mark(body: &str) -> (&str, Option<&str>) {
+    let Some(at) = body.rfind(MARK) else {
+        return (body, None);
+    };
+    let Some(word) = body[at + MARK.len()..].strip_suffix(" -->") else {
+        return (body, None);
+    };
+    if word.is_empty() || !word.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return (body, None);
+    }
+    let head = &body[..at];
+    let head = head
+        .strip_suffix("\n\n")
+        .or_else(|| head.strip_suffix("\r\n\r\n"))
+        .unwrap_or(head);
+    (head, Some(word))
+}
+
+/// `found` as yard reads it: without the filing line, and the word that
+/// line held.
+fn unmarked(found: &PolledIssue) -> (PolledIssue, Option<String>) {
+    let (body, word) = split_mark(&found.issue.body);
+    let mut found = found.clone();
+    found.issue.body = body.to_string();
+    (found, word.map(str::to_string))
+}
+
+/// A new filing word: 16 random bytes in hex.
+fn new_word() -> Result<String, SyncError> {
+    let mut bytes = [0_u8; 16];
+    ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut bytes).map_err(|_| {
+        SyncError::Port(PortError::Failed {
+            port: "github",
+            message: "no random bytes for a filing word".to_string(),
+        })
+    })?;
+    Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
 }
 
 /// An open ticket whose issue was closed on GitHub: a close request, made
@@ -267,6 +313,35 @@ fn close_from_github(store: &Store, id: TicketId, found: &PolledIssue) -> Result
         })
     })?;
     store.request_close(id, &name, &payload)?;
+    Ok(())
+}
+
+/// How the issue of a closed ticket closes: done if the ticket merged.
+fn close_how(store: &Store, id: TicketId) -> Result<IssueClose, SyncError> {
+    Ok(
+        match store
+            .events(id)?
+            .iter()
+            .any(|event| event.name == "merge.done")
+        {
+            true => IssueClose::Completed,
+            false => IssueClose::NotPlanned,
+        },
+    )
+}
+
+/// An issue just filed for `ticket`: closed at once when the ticket closed
+/// before its issue was filed.
+fn close_filed(
+    store: &Store,
+    github: &dyn GitHub,
+    repo: &str,
+    ticket: &Ticket,
+    issue: IssueNumber,
+) -> Result<(), SyncError> {
+    if ticket.state == TicketState::Closed {
+        github.close_issue(repo, issue, close_how(store, ticket.id)?)?;
+    }
     Ok(())
 }
 
@@ -418,6 +493,27 @@ pub fn publish(
     };
     for id in store.issues_wanted(repo)? {
         let ticket = store.ticket(id)?;
+        let word = match store.filing(id)? {
+            Some(word) => {
+                // An earlier filing may have reached GitHub without its
+                // number reaching the store: look for it before filing again.
+                let earlier = github
+                    .issues_since(repo, None)?
+                    .into_iter()
+                    .find(|polled| split_mark(&polled.issue.body).1 == Some(word.as_str()));
+                if let Some(earlier) = earlier {
+                    store.set_issue(id, earlier.issue.number, &published(&ticket))?;
+                    close_filed(store, github, repo, &ticket, earlier.issue.number)?;
+                    continue;
+                }
+                word
+            }
+            None => {
+                let word = new_word()?;
+                store.set_filing(id, &word)?;
+                word
+            }
+        };
         let mut labels = ticket.labels.clone();
         if let Some(label) = &settings.only_label
             && !labels.contains(label)
@@ -427,11 +523,12 @@ pub fn publish(
         let issue = github.create_issue(&NewIssue {
             repo: repo.to_string(),
             title: ticket.title.clone(),
-            body: ticket.body.clone(),
+            body: mark(&ticket.body, &word),
             labels,
             milestone: ticket.milestone.clone(),
         })?;
         store.set_issue(id, issue, &published(&ticket))?;
+        close_filed(store, github, repo, &ticket, issue)?;
     }
     for ticket in store.list_tickets()? {
         let Some(issue) = ticket.github_issue else {
@@ -450,7 +547,7 @@ pub fn publish(
         if before == now {
             continue;
         }
-        let remote = github.polled_issue(repo, issue)?;
+        let remote = unmarked(&github.polled_issue(repo, issue)?).0;
         if !fenced(settings, &remote.issue.labels) {
             continue;
         }
