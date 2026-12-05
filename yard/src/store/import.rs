@@ -301,14 +301,16 @@ mod tests {
             .unwrap();
         let error = store.decision_named("D-7-1").unwrap_err().to_string();
         assert!(
-            error.contains("more than one") && error.contains("D-1-1, D-2-1"),
+            error.contains("more than one")
+                && error
+                    .contains("D-1-1 on t-1 in example/widgets; D-2-1 on t-2 in example/widgets"),
             "{error}"
         );
         assert!(store.decision_named("D-9-9").is_err());
     }
 
     #[test]
-    fn a_ref_that_is_another_decisions_native_name_is_refused_not_guessed() {
+    fn a_native_name_wins_over_another_decisions_ref() {
         let (store, _) = store();
         // t-1's decision D-1-1 has the ref D-2-1; t-2 has its own D-2-1.
         let one = store
@@ -319,19 +321,13 @@ mod tests {
             .import_ticket(&imported(2, "D-9-9"), "surveyor")
             .unwrap()
             .unwrap();
-        let (one, two) = (one.id, two.id);
-        let error = store.decision_named("D-2-1").unwrap_err().to_string();
-        assert!(
-            error.contains("D-1-1") && error.contains("D-2-1") && error.contains("more than one"),
-            "{error}"
-        );
-        // The native names are always unique.
-        assert_eq!(store.decision_named("D-1-1").unwrap().ticket, Some(one));
-        assert_eq!(
-            store.decisions(two).unwrap()[0].name(),
-            "D-2-1",
-            "t-2's own decision is still named D-2-1"
-        );
+        // Ruling D-70-8: the D- name always wins.
+        let found = store.decision_named("D-2-1").unwrap();
+        assert_eq!(found.ticket, Some(two.id));
+        assert_eq!(found.reference.as_deref(), Some("D-9-9"));
+        assert_eq!(store.decision_named("D-1-1").unwrap().ticket, Some(one.id));
+        // t-2's ref still finds it, as no native name matches.
+        assert_eq!(store.decision_named("D-9-9").unwrap(), found);
     }
 
     #[test]
