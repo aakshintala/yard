@@ -1261,8 +1261,9 @@ fn triage_note(store: &Store, name: &str, subject: Subject) -> Result<Option<Pos
 /// the roles' charters shrink to fit their share, and a budget that cannot
 /// hold the instructions or the bare lines is an error. The other lists
 /// show every entry whole while they fit, then the later ones shortened,
-/// and leave out an entry only when even its short form does not fit, with
-/// a left-out line for the rest.
+/// taking each list in turn so none is starved by another, and leave out an
+/// entry only when even its short form does not fit, with a line in its
+/// list that says how many and what lists them.
 fn triage_subject(
     store: &Store,
     name: &str,
@@ -1290,12 +1291,10 @@ fn triage_subject(
     text += &instructions;
     let roles = role_entries(&triage.roles, rest / 2)?;
     let groups = triage_lines(store, note)?;
-    let total: usize = groups.iter().map(|group| group.entries.len().max(1)).sum();
-    let skipped_notice = |n: usize| match n {
+    let total: usize = groups.iter().map(|group| group.entries.len()).sum();
+    let skipped_notice = |group: &TriageGroup, n: usize| match n {
         0 => String::new(),
-        n => {
-            format!("{n} lines left out; `yard work list`, `yard read --for owner --open-topics`\n")
-        }
+        n => format!("{n} more left out; {}\n", group.more),
     };
     let shortened_notice = |n: usize| match n {
         0 => String::new(),
@@ -1304,44 +1303,41 @@ fn triage_subject(
              of work's threads\n"
         ),
     };
-    // The notices are reserved at their longest: every entry in each.
+    // Every heading is shown, and each notice is reserved at its longest:
+    // every entry in each.
+    let fixed: usize = groups
+        .iter()
+        .map(|group| group.heading.len() + skipped_notice(group, group.entries.len()).len())
+        .sum();
     let roles_len: usize = roles.iter().map(String::len).sum();
-    let notices = skipped_notice(total).len() + shortened_notice(total).len();
-    let room = budget.saturating_sub(text.len() + 1 + roles_len + notices);
-    // Every entry in its short form first, in order; one whose short form
+    let room =
+        budget.saturating_sub(text.len() + 1 + roles_len + fixed + shortened_notice(total).len());
+    // Every entry in its short form first, one list after another in turn,
+    // so no list is starved by an earlier one; an entry whose short form
     // does not fit is left out. Then the whole forms, in order, where the
     // room left holds the difference.
     let mut used = 0;
-    let mut skipped = 0;
-    let mut shown: Vec<(bool, Vec<Option<bool>>)> = Vec::new();
-    for group in &groups {
-        let mut forms = Vec::new();
-        let mut open = false;
-        for entry in &group.entries {
-            let cost = entry.short.len() + if open { 0 } else { group.heading.len() };
-            match used + cost <= room {
-                true => {
-                    used += cost;
-                    open = true;
-                    forms.push(Some(false));
-                }
-                false => {
-                    skipped += 1;
-                    forms.push(None);
-                }
+    let mut shown: Vec<Vec<Option<bool>>> = groups
+        .iter()
+        .map(|group| vec![None; group.entries.len()])
+        .collect();
+    let longest = groups
+        .iter()
+        .map(|group| group.entries.len())
+        .max()
+        .unwrap_or(0);
+    for n in 0..longest {
+        for (group, forms) in groups.iter().zip(&mut shown) {
+            if let Some(entry) = group.entries.get(n)
+                && used + entry.short.len() <= room
+            {
+                used += entry.short.len();
+                forms[n] = Some(false);
             }
         }
-        if group.entries.is_empty() {
-            open = used + group.heading.len() <= room;
-            match open {
-                true => used += group.heading.len(),
-                false => skipped += 1,
-            }
-        }
-        shown.push((open, forms));
     }
     let mut shortened = 0;
-    for (group, (_, forms)) in groups.iter().zip(&mut shown) {
+    for (group, forms) in groups.iter().zip(&mut shown) {
         for (entry, form) in group.entries.iter().zip(forms) {
             let more = entry.full.len() - entry.short.len();
             if form.is_none() || more == 0 {
@@ -1356,10 +1352,8 @@ fn triage_subject(
             }
         }
     }
-    for (group, (open, forms)) in groups.iter().zip(&shown) {
-        if *open {
-            text += &group.heading;
-        }
+    for (group, forms) in groups.iter().zip(&shown) {
+        text += &group.heading;
         for (entry, form) in group.entries.iter().zip(forms) {
             match form {
                 Some(true) => text += &entry.full,
@@ -1367,8 +1361,8 @@ fn triage_subject(
                 None => {}
             }
         }
+        text += &skipped_notice(group, forms.iter().filter(|form| form.is_none()).count());
     }
-    text += &skipped_notice(skipped);
     text += &shortened_notice(shortened);
     roles.iter().for_each(|line| text.push_str(line));
     text.push('\n');
@@ -1400,6 +1394,8 @@ impl TriageEntry {
 struct TriageGroup {
     heading: String,
     entries: Vec<TriageEntry>,
+    /// What lists the entries left out.
+    more: &'static str,
 }
 
 /// The roles' lines, each with its charter cut so that all fit in `room`
@@ -1447,6 +1443,7 @@ fn triage_lines(store: &Store, note: &Post) -> Result<Vec<TriageGroup>, BriefErr
             false => "### Pieces of work\n".to_string(),
         },
         entries: Vec::new(),
+        more: "`yard work list` shows each piece of work's scope and threads",
     };
     for current in &facts.works {
         let work = &current.work;
@@ -1489,6 +1486,7 @@ fn triage_lines(store: &Store, note: &Post) -> Result<Vec<TriageGroup>, BriefErr
                     ))
                 })
                 .collect(),
+            more: "`yard work list` shows every stream",
         });
     }
     if !facts.finished.is_empty() {
@@ -1504,6 +1502,7 @@ fn triage_lines(store: &Store, note: &Post) -> Result<Vec<TriageGroup>, BriefErr
                     ))
                 })
                 .collect(),
+            more: "`yard work list` shows every finished piece of work",
         });
     }
     let mut threads = TriageGroup {
@@ -1512,6 +1511,7 @@ fn triage_lines(store: &Store, note: &Post) -> Result<Vec<TriageGroup>, BriefErr
             false => "\n### The owner's other open threads\n".to_string(),
         },
         entries: Vec::new(),
+        more: "`yard read --for owner --open-topics` lists the owner's open threads",
     };
     for topic in &facts.threads {
         let root = &topic.root;
@@ -1748,7 +1748,7 @@ mod tests {
     }
 
     #[test]
-    fn a_triage_brief_keeps_every_role_and_every_entry_in_a_short_form_before_leaving_one_out() {
+    fn a_triage_brief_keeps_every_role_and_shares_its_room_between_the_lists_so_none_is_starved() {
         let (store, _) = store();
         let owner_note = |body: &str| NewPost {
             sender: "owner".to_string(),
@@ -1805,14 +1805,27 @@ mod tests {
             assert!(text.contains(&line), "{line}\n{text}");
         }
         assert!(text.trim_end().ends_with("[cut]"), "{text}");
-        // Every piece of work is listed, some shortened.
-        for n in 0..20 {
+        // The pieces of work and the owner's threads each get room: the
+        // first of each is listed, and each list says what it left out and
+        // what lists it.
+        for n in 0..10 {
             assert!(
                 text.contains(&format!("`work-{n}`: Piece {n}.")),
                 "{n}\n{text}"
             );
+            assert!(
+                text.contains(&format!("- P-{} (in `work-{n}`)", n + 1)),
+                "{n}\n{text}"
+            );
         }
-        assert!(text.contains("entries shortened to fit"), "{text}");
+        assert!(
+            text.contains("more left out; `yard work list` shows each piece of work"),
+            "{text}"
+        );
+        assert!(
+            text.contains("more left out; `yard read --for owner --open-topics`"),
+            "{text}"
+        );
         assert!(text.contains(triage.text.trim_end()));
 
         // Bare lines that cannot fit are an error, not a cut.
