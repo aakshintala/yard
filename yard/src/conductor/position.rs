@@ -128,10 +128,10 @@ pub struct Facts {
     /// The reason of the last park when it was one that ends a count (a
     /// merge refusal or a stuck finding), until an unpark releases it.
     pub held_park: Option<ParkReason>,
-    /// A `finding_stuck`, `round_limit` or `ci_failed` park released by an
-    /// unpark with a ruling, and no fix since: one fix round runs before
-    /// either brake parks again, and after `ci_failed` it runs in place of
-    /// the rerun. Cleared by the fix, or by CI passing.
+    /// A `finding_stuck`, `round_limit`, `ci_failed` or `surveyor` park
+    /// released by an unpark with a ruling, and no fix since: one fix round
+    /// runs before either brake parks again, and after `ci_failed` it runs
+    /// in place of the rerun. Cleared by the fix, or by CI passing.
     pub fix_owed: Option<ParkReason>,
     /// How many times GitHub refused the merge since the last
     /// `merge_refused` park.
@@ -189,10 +189,10 @@ pub struct Facts {
     /// since: a failure of that rerun parks, whatever the base shows.
     pub rerun_unchanged: bool,
     /// The ruling an `unparked` gave on a park a repair answers: a
-    /// check-step `job_failed` park whose check failed, or a
-    /// `merge_conflict` park past the claim. The repair job it starts names
-    /// that park and the ruling in its brief. Cleared by the next park or
-    /// by what ends the repair.
+    /// check-step `job_failed` park whose check failed, a `merge_conflict`
+    /// park past the claim, or a `surveyor` park. The repair or fix job it
+    /// starts names that park and the ruling in its brief. Cleared by the
+    /// next park or by what ends the repair.
     pub answering: Option<String>,
     /// A ruling released a `merge_conflict` park past the claim: current
     /// main is merged on top of the branch as it stands, and a conflict goes
@@ -860,7 +860,12 @@ impl Facts {
                     facts.parked_failure = facts.parked_failure_of(report);
                     last_park = Some(report.reason);
                     park_step = Some(report.step);
-                    facts.answering = None;
+                    // A fix a surveyor ruling started that parks before
+                    // `fix.done` is still that ruling's fix: the retry keeps
+                    // the section naming the park and the ruling.
+                    if facts.fix_owed != Some(ParkReason::Surveyor) {
+                        facts.answering = None;
+                    }
                     facts.settle_owed();
                     close_parked = facts.close_reason.is_some();
                     // So is one a blocked job ended: the repair's worktree
@@ -933,6 +938,9 @@ impl Facts {
                         && last_park == Some(ParkReason::JobFailed)
                         && failure.is_some();
                     facts.settle_owed();
+                    let surveyor_fix = (facts.fix_owed == Some(ParkReason::Surveyor))
+                        .then(|| facts.answering.take())
+                        .flatten();
                     facts.answering = None;
                     match (ruling, check_park) {
                         (None, true) => {
@@ -958,6 +966,14 @@ impl Facts {
                             facts.owed_failure = failure;
                             facts.answering = Some(ruling.clone());
                         }
+                        // A ruling on a `surveyor` park releases the held
+                        // findings it names from the hold: one fix round
+                        // runs, with the ruling in its brief (D-239-4).
+                        (Some(ruling), false) if last_park == Some(ParkReason::Surveyor) => {
+                            facts.surveyor.retain(|id| !findings.contains(id));
+                            facts.fix_owed = Some(ParkReason::Surveyor);
+                            facts.answering = Some(ruling.clone());
+                        }
                         _ => {}
                     }
                     let brakes = [
@@ -970,6 +986,12 @@ impl Facts {
                         && brakes.contains(&reason)
                     {
                         facts.fix_owed = Some(reason);
+                    }
+                    // The surveyor ruling's fix, parked and unparked before
+                    // it finished: still answering, unless a new ruling on
+                    // another park took its place.
+                    if facts.fix_owed == Some(ParkReason::Surveyor) && facts.answering.is_none() {
+                        facts.answering = ruling.clone().or(surveyor_fix);
                     }
                     match facts.held_park.take() {
                         Some(ParkReason::MergeRefused) => facts.merge_refusals = 0,
@@ -3643,6 +3665,72 @@ mod tests {
         });
         let green = pr_read("c2", PrState::Open, &[CheckState::Passed]);
         assert_eq!(at(&events, Some(&green)), Position::Run(Step::Merge));
+    }
+
+    /// A ruling on a `surveyor` park takes the findings it names out of the
+    /// hold and buys one fix round, with the ruling for its brief; a bare
+    /// unpark parks again (D-239-4).
+    #[test]
+    fn scratch_ruling_on_a_surveyor_park_buys_a_fix() {
+        let mut events = up_to_review(&[1, 2]);
+        events.push(Event::Fixed {
+            job: JobId(4),
+            commit: sha("c2"),
+            report: None,
+            round: 1,
+            findings: Vec::new(),
+            unclaimed: Vec::new(),
+            evidence_notes: Vec::new(),
+        });
+        events.extend(shipped("c2"));
+        events.push(Event::Verified {
+            unquoted: Vec::new(),
+            node: None,
+            reading: None,
+            job: JobId(5),
+            commit: sha("c2"),
+            open: vec![FindingId(2)],
+            surveyor: vec![FindingId(2)],
+            causes: Default::default(),
+        });
+        events.push(parked(Step::Fix, ParkReason::Surveyor));
+        let mut bare = events.clone();
+        bare.push(unparked(None));
+        assert!(matches!(
+            at(&bare, None),
+            Position::Park(ParkReport {
+                reason: ParkReason::Surveyor,
+                ..
+            })
+        ));
+
+        events.push(Event::Unparked {
+            by: "surveyor".to_string(),
+            ruling: Some("D-1-1".to_string()),
+            findings: vec![FindingId(2)],
+            not_a_gap: false,
+            causes: Default::default(),
+            ci_job: None,
+            waive_proof: false,
+        });
+        assert_eq!(at(&events, None), Position::Run(Step::Fix));
+        let facts = Facts::fold(&events);
+        assert!(facts.surveyor.is_empty());
+        assert_eq!(facts.fix_owed, Some(ParkReason::Surveyor));
+        assert_eq!(facts.answering.as_deref(), Some("D-1-1"));
+
+        // The fix parks before `fix.done` and is unparked bare: the retry is
+        // still the ruling's fix.
+        events.push(parked(Step::Fix, ParkReason::JobFailed));
+        assert_eq!(
+            Facts::fold(&events).answering.as_deref(),
+            Some("D-1-1"),
+            "a park before fix.done keeps the ruling"
+        );
+        events.push(unparked(None));
+        let facts = Facts::fold(&events);
+        assert_eq!(facts.fix_owed, Some(ParkReason::Surveyor));
+        assert_eq!(facts.answering.as_deref(), Some("D-1-1"));
     }
 
     /// Surveyor settles a held finding while a verify sent it is running;
