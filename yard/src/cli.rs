@@ -552,10 +552,16 @@ pub enum Command {
         #[command(subcommand)]
         command: ActivationCommand,
     },
-    /// Stop a ticket's running jobs. yardd only.
+    /// Stop a ticket's running jobs, move a job to other tools, or show a
+    /// job. yardd only.
     Job {
         #[command(subcommand)]
         command: JobCommand,
+    },
+    /// Deploy the tools repo to every worker. yardd only.
+    Tools {
+        #[command(subcommand)]
+        command: ToolsCommand,
     },
     /// Give up a lane host that will not return. yardd only.
     Host {
@@ -676,6 +682,41 @@ pub enum JobCommand {
         /// Why: recorded on `job.stopped` and sent to flywheel.
         #[arg(long)]
         why: String,
+    },
+    /// Move a running job to another tools version: the host's current one,
+    /// or `--to`. Appends `tools.changed` and reports to flywheel.
+    Retool {
+        /// The job's id.
+        job: i64,
+        /// The version to move to. Default: the host's current one.
+        #[arg(long)]
+        to: Option<String>,
+        /// Why: recorded on `tools.changed`.
+        #[arg(long)]
+        why: String,
+        /// Who moves it. Checked against the caller's token: it must be the
+        /// caller's own name. Default: the caller.
+        #[arg(long)]
+        by: Option<String>,
+    },
+    /// A job's record: its ticket, host, state and tools version.
+    Show {
+        /// The job's id.
+        job: i64,
+    },
+}
+
+#[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ToolsCommand {
+    /// Ask every worker to install the tools repo at `sha`, a commit on its
+    /// base branch, and make it the version new jobs start with.
+    Deploy {
+        sha: String,
+        /// Who deploys. Checked against the caller's token: it must be the
+        /// caller's own name. Default: the caller.
+        #[arg(long)]
+        by: Option<String>,
     },
 }
 
@@ -1928,7 +1969,8 @@ pub fn execute_store_on(
         } => lessons::miss(store, *post, kind, named(by)?, why),
         Command::Session { command } => lessons::session_command(command, store),
         Command::Activation { command } => activation_command(command, store, config),
-        Command::Job { .. } => Err(CliError::NeedsService("job stop")),
+        Command::Job { .. } => Err(CliError::NeedsService("job")),
+        Command::Tools { .. } => Err(CliError::NeedsService("tools deploy")),
         Command::Host { .. } => Err(CliError::NeedsService("host forget")),
         Command::Restart { .. } => Err(CliError::NeedsService("restart")),
         Command::Lane { .. } => Err(CliError::NeedsService("lane stop")),
@@ -2842,7 +2884,10 @@ pub fn by_of(command: &mut Command) -> Option<&mut Option<String>> {
             command: DecisionCommand::Record { by, .. },
         }
         | Command::Job {
-            command: JobCommand::Stop { by, .. },
+            command: JobCommand::Stop { by, .. } | JobCommand::Retool { by, .. },
+        }
+        | Command::Tools {
+            command: ToolsCommand::Deploy { by, .. },
         }
         | Command::Host {
             command: HostCommand::Forget { by, .. },
@@ -3653,6 +3698,9 @@ fn waiting_on(wait: &Wait) -> String {
         Wait::RateLimited(wait) => format!("GitHub's rate limit, for {}s", wait.as_secs()),
         Wait::Held(wait) => format!("yardd held the call, for {}s", wait.as_secs()),
         Wait::HostDown(host) => format!("the worker for {host} is not connected"),
+        Wait::NoTools(host) => {
+            format!("no tools version is installed on {host} yet: run `yard tools deploy <sha>`")
+        }
         Wait::PassRunning => "another pass over the ticket is running on this host".to_string(),
         Wait::Rerun => "CI was asked to rerun the failed jobs".to_string(),
         Wait::FailedRunNotDone => "a failed run still has jobs running".to_string(),

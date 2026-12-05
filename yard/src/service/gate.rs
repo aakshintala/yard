@@ -427,6 +427,10 @@ impl JobRunner for Gated<'_> {
         self.jobs.can_resume(job)
     }
 
+    fn tools(&self, job: &JobHandle) -> Option<crate::worker::protocol::JobTools> {
+        self.jobs.tools(job)
+    }
+
     /// Gated as a start is: a resume runs a model too.
     fn resume(
         &self,

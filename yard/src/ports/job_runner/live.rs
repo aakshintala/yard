@@ -320,7 +320,26 @@ pub struct Order {
     /// `YARD_TOKEN` and never written to the job dir.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub token: Option<LaneToken>,
+    /// The tools version the job runs with, as its host's runner chose it:
+    /// the job dir gets a [`TOOLS_LINK`] to it, and the job's `PATH`,
+    /// `YARD_TOOLS` and skills variables read through that link
+    /// (`docs/design/worker.md`, section 9). `None`: the job is unpinned.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tools: Option<OrderTools>,
 }
+
+/// The tools a job is pinned to: the version's dir, and the variables each
+/// harness on the host reads its skills dir from.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OrderTools {
+    pub dir: PathBuf,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skills: Vec<String>,
+}
+
+/// The link in a pinned job's dir to its tools version. A `yard job retool`
+/// replaces it whole.
+pub const TOOLS_LINK: &str = "tools";
 
 /// How long an order `yardd` sends stays valid.
 pub const START_WITHIN_SECS: u64 = 60;
@@ -547,6 +566,12 @@ impl LiveJobRunner {
             .as_deref()
             .ok_or_else(|| failed(format!("the order for a {kind} job names no model")))?;
         let prompt = dir.join("prompt.md");
+        // A pinned job runs the `delegate` its version holds, through its
+        // link, so a retool moves it too.
+        let delegate = match &order.tools {
+            Some(_) => dir.join(TOOLS_LINK).join("bin").join("delegate"),
+            None => self.config.delegate.clone(),
+        };
         let mut command = self.supervisor(dir);
         if let Some(limit) = order.job_timeout_ms {
             command.arg("--job-timeout-ms").arg(limit.to_string());
@@ -560,13 +585,13 @@ impl LiveJobRunner {
                     .arg("--cwd")
                     .arg(&order.worktree)
                     .arg("--")
-                    .arg(&self.config.delegate)
+                    .arg(&delegate)
                     .args(["resume", &id, "--model", model]);
             }
             None => {
                 command
                     .arg("--")
-                    .arg(&self.config.delegate)
+                    .arg(&delegate)
                     .args(["run", "--model", model, "--cwd"])
                     .arg(&order.worktree);
             }
@@ -578,7 +603,37 @@ impl LiveJobRunner {
         for (name, value) in &order.env {
             command.env(name, value);
         }
+        let skills = order.tools.as_ref().map_or(&[][..], |tools| &tools.skills);
+        self.tools_env(&mut command, dir, skills);
         Ok(command)
+    }
+
+    /// Point `command` at the tools of the job whose dir is `dir`, when it
+    /// has a [`TOOLS_LINK`]: `<link>/bin` first on `PATH`, `YARD_TOOLS` at the
+    /// link, no `.pyc` written into the version, and each of `skills` at
+    /// `<link>/skills`. Every path goes through the link, so a script a job
+    /// runs later finds the version the link names then.
+    fn tools_env(&self, command: &mut Command, dir: &Path, skills: &[String]) {
+        let link = dir.join(TOOLS_LINK);
+        if fs::symlink_metadata(&link).is_err() {
+            return;
+        }
+        let base = self
+            .config
+            .path
+            .clone()
+            .or_else(|| std::env::var_os("PATH"))
+            .unwrap_or_default();
+        let paths = std::iter::once(link.join("bin")).chain(std::env::split_paths(&base));
+        if let Ok(path) = std::env::join_paths(paths) {
+            command.env("PATH", path);
+        }
+        command
+            .env("YARD_TOOLS", &link)
+            .env("PYTHONDONTWRITEBYTECODE", "1");
+        for name in skills {
+            command.env(name, link.join("skills"));
+        }
     }
 
     /// The supervisor command for a check run in `cwd`: `/bin/sh` with `shell`
@@ -991,7 +1046,9 @@ impl LiveJobRunner {
             let script = format!("{tests} \"$@\"");
             let mut shell = vec!["-c".to_string(), script, "sh".to_string()];
             shell.extend(names.iter().cloned());
-            let command = self.check_command(base, &dir, &checkout, &shell);
+            let mut command = self.check_command(base, &dir, &checkout, &shell);
+            // The base run uses its check's tools.
+            self.tools_env(&mut command, &self.dir(key), &[]);
             let command = Self::with_lane_token(command, self.lane_token(key).as_ref());
             self.spawn_supervisor(&dir, command)?;
         }
@@ -1038,6 +1095,7 @@ impl LiveJobRunner {
             env: Vec::new(),
             start_within_secs: Some(START_WITHIN_SECS),
             token: spec.token.clone(),
+            tools: None,
         };
         if spec.kind == JobKind::Check {
             order.check = Some(self.check_order());
@@ -1117,7 +1175,9 @@ impl LiveJobRunner {
         let command = match (kind, &order.check) {
             (JobKind::Check, Some(check)) => {
                 let shell = ["-c".to_string(), check.check.clone()];
-                self.check_command_for(key, &dir, &order.worktree, &shell, check)
+                let mut command = self.check_command_for(key, &dir, &order.worktree, &shell, check);
+                self.tools_env(&mut command, &dir, &[]);
+                command
             }
             (JobKind::Check, None) => {
                 return Err(failed(format!("the order for check {key} has no check")));
@@ -1283,6 +1343,10 @@ fn fill_inputs(temp: &Path, order: &Order) -> Result<(), PortError> {
     };
     let text = serde_json::to_string(order).map_err(|e| failed(format!("an order: {e}")))?;
     fs::write(&order_path, text).map_err(io_failed(&order_path))?;
+    if let Some(tools) = &order.tools {
+        let link = temp.join(TOOLS_LINK);
+        std::os::unix::fs::symlink(&tools.dir, &link).map_err(io_failed(&link))?;
+    }
     if order.kind == JobKind::Check {
         let lane = order
             .worktree

@@ -14,6 +14,11 @@
 
 pub mod protocol;
 pub mod runner;
+pub mod tools;
+
+/// In a launch's error: the job's tools version is gone and was not
+/// installed again, so the job fails rather than run other tools.
+pub const TOOLS_GONE_AGAIN: &str = "could not be installed again";
 
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
@@ -30,7 +35,8 @@ use serde::Deserialize;
 use crate::ports::PortError;
 use crate::ports::job_runner::JobKind;
 use crate::ports::job_runner::live::LiveConfig;
-use protocol::{CallError, Ended, FILES, JobDirState, JobEntry, Message, VERSION};
+use protocol::{CallError, Ended, FILES, JobDirState, JobEntry, Message, TreeEntry, VERSION};
+use tools::Tools;
 
 /// Where the runner listens when the config names no `runner`.
 pub const RUNNER_SOCKET: &str = "/run/yard-runner/runner.sock";
@@ -97,6 +103,16 @@ pub struct WorkerConfig {
     /// so a lane cannot extend its own lease.
     #[serde(default)]
     pub lease: Option<PathBuf>,
+    /// Optional: where this host keeps its tools' versions, one dir each,
+    /// written by the worker (`docs/design/worker.md`, section 9). Absent,
+    /// or with no `[tools]` in yard.toml, each job starts unpinned.
+    #[serde(default)]
+    pub tools: Option<PathBuf>,
+    /// Optional: by harness, the environment variable that harness reads
+    /// its skills dir from. Each job's is set to `<its tools>/skills`. An
+    /// empty name says the harness has none: its jobs' skills are unpinned.
+    #[serde(default)]
+    pub skills: std::collections::BTreeMap<String, String>,
 }
 
 fn runner_socket() -> PathBuf {
@@ -132,6 +148,11 @@ pub enum WorkerError {
     },
     #[error("refusing to run unconfined: {0}")]
     Unconfined(String),
+    #[error(
+        "the runner's user can write {0}, under the tools dir: a job could change the tools \
+         every job runs (worker.md section 9)"
+    )]
+    ToolsWritable(PathBuf),
 }
 
 impl WorkerConfig {
@@ -162,6 +183,9 @@ impl WorkerConfig {
         }
         if let Some(lease) = &mut config.lease {
             *lease = base.join(&*lease);
+        }
+        if let Some(tools) = &mut config.tools {
+            *tools = base.join(&*tools);
         }
         if config.delegate.components().count() > 1 {
             config.delegate = base.join(&config.delegate);
@@ -313,6 +337,12 @@ pub struct Worker {
     /// waited for; [`HEARTBEAT`] and [`SILENCE`] but in tests.
     pub heartbeat: Duration,
     pub silence: Duration,
+    /// Whether this one-user host has said, once, that its jobs can change
+    /// their tools.
+    warned: AtomicBool,
+    /// Tests: treat the runner as another user, as on the box.
+    #[cfg(test)]
+    pub(crate) pretend_split: AtomicBool,
 }
 
 /// The worker's connection to its runner: one per connection to yardd, so
@@ -323,6 +353,9 @@ struct Link {
     alive: AtomicBool,
     /// Calls waiting on their reply, by the id the link gave them.
     pending: Mutex<std::collections::HashMap<u64, Sender<Message>>>,
+    /// The runner's user and group, when it is another user than the
+    /// worker's: the runner split of worker.md section 7.
+    split: Option<(u32, u32)>,
 }
 
 impl Link {
@@ -333,11 +366,16 @@ impl Link {
         ended: impl Fn(String, Ended) + Send + 'static,
     ) -> std::io::Result<Arc<Link>> {
         let stream = UnixStream::connect(path)?;
+        use std::os::fd::AsRawFd;
+        // SAFETY: geteuid cannot fail.
+        let own = unsafe { libc::geteuid() };
+        let split = runner::peer_ids(stream.as_raw_fd()).filter(|(uid, _)| *uid != own);
         let link = Arc::new(Link {
             writer: Mutex::new(stream.try_clone()?),
             next: AtomicU64::new(1),
             alive: AtomicBool::new(true),
             pending: Mutex::new(std::collections::HashMap::new()),
+            split,
         });
         let reading = link.clone();
         std::thread::spawn(move || {
@@ -440,6 +478,9 @@ impl Worker {
             beats: Mutex::new(std::collections::HashMap::new()),
             heartbeat: HEARTBEAT,
             silence: SILENCE,
+            warned: AtomicBool::new(false),
+            #[cfg(test)]
+            pretend_split: AtomicBool::new(false),
         })
     }
 
@@ -467,6 +508,7 @@ impl Worker {
             }
             match served {
                 Err(WorkerError::Refused(reason)) => return Err(WorkerError::Refused(reason)),
+                Err(error @ WorkerError::ToolsWritable(_)) => return Err(error),
                 Err(error) => eprintln!("yard worker: {error}"),
                 Ok(()) => eprintln!("yard worker: yardd closed the connection"),
             }
@@ -488,7 +530,7 @@ impl Worker {
         #[cfg(test)]
         tests::runner_for(&self.config);
         let worker = Arc::downgrade(self);
-        Link::connect(&self.config.runner, move |key, ended| {
+        let link = Link::connect(&self.config.runner, move |key, ended| {
             if let Some(worker) = worker.upgrade() {
                 worker.send(&Message::Finished { key, ended });
             }
@@ -496,7 +538,46 @@ impl Worker {
         .map_err(|source| WorkerError::Runner {
             path: self.config.runner.clone(),
             source,
-        })
+        })?;
+        self.check_tools(&link)?;
+        Ok(link)
+    }
+
+    /// The runner's user and group, when it runs as another user.
+    fn split(&self, link: &Link) -> Option<(u32, u32)> {
+        #[cfg(test)]
+        if self.pretend_split.load(Ordering::SeqCst) {
+            // SAFETY: neither call can fail.
+            return Some(unsafe { (libc::geteuid(), libc::getegid()) });
+        }
+        link.split
+    }
+
+    /// With the runner split, refuse to start when its user can write the
+    /// tools dir. A one-user host cannot keep its jobs off it: it says so
+    /// once. Either way, drop what an install the worker died in left.
+    fn check_tools(&self, link: &Link) -> Result<(), WorkerError> {
+        let Some(root) = &self.config.tools else {
+            return Ok(());
+        };
+        let tools = Tools::new(root);
+        tools.clean_staging();
+        match self.split(link) {
+            Some((uid, gid)) => match tools.writable_by(uid, gid) {
+                Some(path) => Err(WorkerError::ToolsWritable(path)),
+                None => Ok(()),
+            },
+            None => {
+                if !self.warned.swap(true, Ordering::SeqCst) {
+                    eprintln!(
+                        "yard worker: the runner runs as the worker's own user, so jobs on this \
+                         host can change their tools under {}",
+                        root.display()
+                    );
+                }
+                Ok(())
+            }
+        }
     }
 
     /// Register on `stream` and answer its calls until it drops. The calls
@@ -530,6 +611,12 @@ impl Worker {
             version: VERSION.to_string(),
             clones: self.config.clones.clone(),
             worktrees: self.config.worktrees.clone(),
+            pinned: self.config.tools.is_some(),
+            tools: self
+                .config
+                .tools
+                .as_ref()
+                .and_then(|root| Tools::new(root).current()),
             jobs,
         };
         writer
@@ -572,6 +659,7 @@ impl Worker {
             self.reload();
         }
         self.send_capacity(link);
+        self.gc_tools(link);
         self.heartbeats(number, link.clone());
         let reloads = self.reloads(number, link.clone());
         // A read that times out, after `silence` with no line, ends it.
@@ -778,7 +866,36 @@ impl Worker {
                     let spent = arrived.elapsed().as_secs_f64().ceil() as u64;
                     *within = within.saturating_sub(spent);
                 }
-                self.forward(link, Message::Launch { id, key, order })
+                self.launch(link, id, key, order)
+            }
+            Message::Tools {
+                sha,
+                n,
+                repo,
+                forbid,
+            } => {
+                let installed = self.install(link, &repo, &sha, Some(n), &forbid);
+                self.gc_tools(link);
+                match installed {
+                    Ok(version) => Message::ToolsOk { n, version },
+                    Err(reason) => {
+                        eprintln!("yard worker: installing tools {sha} for deploy {n}: {reason}");
+                        Message::ToolsFailed { n, sha, reason }
+                    }
+                }
+            }
+            Message::Retool { id, key, to } => {
+                if let Some(to) = &to
+                    && let Err(reason) = self.ensure(link, to)
+                {
+                    let error = failed(format!("retool {key}: {reason}"));
+                    Message::Error {
+                        id,
+                        error: CallError::from_port(&error),
+                    }
+                } else {
+                    self.forward(link, Message::Retool { id, key, to })
+                }
             }
             call @ (Message::Find { .. }
             | Message::Result { .. }
@@ -798,6 +915,131 @@ impl Worker {
             && *n == number
         {
             let _ = writer.write_all(message.line().as_bytes());
+        }
+    }
+
+    /// Forward a `launch`. One the runner refuses because the version the
+    /// job must run with is gone gets that version installed again and is
+    /// sent once more; when it cannot be, the error names the version.
+    fn launch(
+        &self,
+        link: &Link,
+        id: u64,
+        key: String,
+        order: crate::ports::job_runner::live::Order,
+    ) -> Message {
+        let call = || Message::Launch {
+            id,
+            key: key.clone(),
+            order: order.clone(),
+        };
+        let reply = self.forward(link, call());
+        let gone = match &reply {
+            Message::Error { error, .. } => error
+                .message
+                .split_once(runner::TOOLS_GONE)
+                .map(|(_, version)| version.trim().to_string()),
+            _ => None,
+        };
+        let Some(version) = gone else {
+            return reply;
+        };
+        match self.ensure(link, &version) {
+            Ok(()) => self.forward(link, call()),
+            Err(reason) => {
+                let error = failed(format!(
+                    "launch {key}: tools version {version} is gone and {TOOLS_GONE_AGAIN}: {reason}"
+                ));
+                Message::Error {
+                    id,
+                    error: CallError::from_port(&error),
+                }
+            }
+        }
+    }
+
+    /// Make sure `version` is installed: install it again from the tools
+    /// repo the last deploy named, with this host's `delegate`. A version
+    /// whose `delegate` differs from today's cannot be made again.
+    fn ensure(&self, link: &Link, version: &str) -> Result<(), String> {
+        let root = self
+            .config
+            .tools
+            .as_ref()
+            .ok_or("this host keeps no tools")?;
+        let tools = Tools::new(root);
+        if tools.has(version) {
+            return Ok(());
+        }
+        if !tools::valid_name(version) {
+            return Err(format!("{version:?} is not a tools version"));
+        }
+        let (repo, forbid) = tools.repo().ok_or("no tools repo recorded on this host")?;
+        let sha = tools::version_sha(version);
+        let made = self.install(link, &repo, sha, None, &forbid)?;
+        if made != version {
+            return Err(format!(
+                "{repo} at {sha} with this host's delegate is {made}: the delegate changed"
+            ));
+        }
+        Ok(())
+    }
+
+    /// Install the tools repo `repo` at `sha`, as deploy `n` when there is
+    /// one. On a split host the runner reads its clone and sends the tree;
+    /// on a one-user host the worker reads the clone itself.
+    fn install(
+        &self,
+        link: &Link,
+        repo: &str,
+        sha: &str,
+        n: Option<u64>,
+        forbid: &[String],
+    ) -> Result<String, String> {
+        let root = self
+            .config
+            .tools
+            .as_ref()
+            .ok_or("this host keeps no tools: worker.toml sets no `tools`")?;
+        let tree: Vec<TreeEntry> = match self.split(link) {
+            Some(_) => {
+                let call = Message::ToolsTree {
+                    id: 0,
+                    repo: repo.to_string(),
+                    sha: sha.to_string(),
+                };
+                let value = link.value(call).map_err(|e| e.to_string())?;
+                serde_json::from_value(value).map_err(|e| format!("the runner's tree: {e}"))?
+            }
+            None => tools::tree(&self.config.clones.join(repo), sha)?,
+        };
+        let delegate = tools::delegate_path(&self.config.delegate)
+            .ok_or_else(|| format!("no delegate at {}", self.config.delegate.display()))?;
+        let bytes = fs::read(&delegate).map_err(|e| format!("{}: {e}", delegate.display()))?;
+        Tools::new(root).install(repo, sha, n, &tree, &bytes, forbid)
+    }
+
+    /// Remove each version no pending or running job names, keeping
+    /// `current` and the newest few. Skipped when the runner cannot say
+    /// which jobs are which.
+    fn gc_tools(&self, link: &Link) {
+        let Some(root) = &self.config.tools else {
+            return;
+        };
+        let jobs = match self.jobs(link) {
+            Ok(jobs) => jobs,
+            Err(error) => {
+                eprintln!("yard worker: tools GC skipped, listing the runner's jobs: {error}");
+                return;
+            }
+        };
+        let in_use = jobs
+            .into_iter()
+            .filter(|job| matches!(job.state, JobDirState::Pending | JobDirState::Running))
+            .filter_map(|job| job.tools)
+            .collect();
+        for version in Tools::new(root).gc(&in_use) {
+            eprintln!("yard worker: removed tools version {version}, which no job runs");
         }
     }
 

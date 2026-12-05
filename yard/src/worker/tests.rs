@@ -80,6 +80,8 @@ pub(crate) fn worker_config(dir: &Path, yardd: &str, token: &str) -> WorkerConfi
         builds: None,
         runner: runner_socket_for(dir),
         lease: None,
+        tools: None,
+        skills: Default::default(),
     }
 }
 
@@ -249,6 +251,7 @@ fn check_order(lane: &Path) -> Order {
         env: Vec::new(),
         start_within_secs: Some(60),
         token: None,
+        tools: None,
     }
 }
 
@@ -401,6 +404,8 @@ fn register(dir: &Path, addr: &str) -> (TcpStream, Message) {
         clones: config.clones,
         worktrees: config.worktrees,
         jobs: Vec::new(),
+        pinned: false,
+        tools: None,
     };
     stream.write_all(message.line().as_bytes()).unwrap();
     let mut reader = BufReader::new(stream.try_clone().unwrap());
@@ -1924,7 +1929,12 @@ fn a_worker_never_gets_a_file_it_names_read_back_in_a_prompt() {
                 Message::Launch { id, key, order } => {
                     prompts.send(order.prompt.unwrap_or_default()).unwrap();
                     let handle = key.clone();
-                    Message::Started { id, key, handle }
+                    Message::Started {
+                        id,
+                        key,
+                        handle,
+                        tools: None,
+                    }
                 }
                 other => panic!("{other:?}"),
             };
@@ -2169,6 +2179,7 @@ impl ScriptedWorker {
                             id,
                             handle: key.clone(),
                             key,
+                            tools: None,
                         }
                     }
                     _ => continue,
@@ -2961,6 +2972,8 @@ fn register_raw(dir: &Path, addr: &str) -> FakeYardd {
         clones: config.clones,
         worktrees: config.worktrees,
         jobs: Vec::new(),
+        pinned: false,
+        tools: None,
     });
     worker
 }
@@ -4217,4 +4230,290 @@ fn a_job_launched_through_the_worker_and_runner_cannot_read_the_workers_token_or
         .args([&lane, &config.state, &config.check_tmp])
         .status();
     let _ = fs::remove_dir_all(&dir);
+}
+
+/// A tools repo `o/tools` in the worker's clones, and the commit of each
+/// `(hello's output, the skill's text)` in turn.
+fn tools_repo(dir: &Path, versions: &[(&str, &str)]) -> Vec<String> {
+    let clone = dir.join("worker/clones/o/tools");
+    fs::create_dir_all(clone.join("bin")).unwrap();
+    fs::create_dir_all(clone.join("skills")).unwrap();
+    git(&clone, &["init", "--quiet", "-b", "main"]);
+    for (key, value) in [
+        ("user.name", "yard test"),
+        ("user.email", "yard-test@example.invalid"),
+        ("commit.gpgsign", "false"),
+    ] {
+        git(&clone, &["config", key, value]);
+    }
+    let mut shas = Vec::new();
+    for (said, skill) in versions {
+        let hello = clone.join("bin/hello");
+        fs::write(&hello, format!("#!/bin/sh\necho {said}\n")).unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&hello, fs::Permissions::from_mode(0o755)).unwrap();
+        fs::write(clone.join("skills/s.md"), skill).unwrap();
+        git(&clone, &["add", "."]);
+        git(&clone, &["commit", "--quiet", "-m", said]);
+        let out = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&clone)
+            .args(["rev-parse", "HEAD"])
+            .output()
+            .unwrap();
+        shas.push(String::from_utf8_lossy(&out.stdout).trim().to_string());
+    }
+    shas
+}
+
+/// A worker that keeps tools under `<dir>/tools`, connected to a fake yardd.
+fn connected_pinned(
+    dir: &Path,
+) -> (
+    Arc<Worker>,
+    TcpListener,
+    FakeYardd,
+    std::thread::JoinHandle<()>,
+) {
+    fs::create_dir_all(dir.join("bin")).unwrap();
+    fs::write(dir.join("bin/delegate"), "#!/bin/sh\n").unwrap();
+    let tools = dir.join("tools");
+    connected_with(dir, 7200, move |worker| {
+        worker.config.tools = Some(tools);
+    })
+}
+
+/// Send deploy `n` of `sha` and wait for its answer.
+fn deploy(yardd: &mut FakeYardd, sha: &str, n: u64) -> Message {
+    yardd.send(&Message::Tools {
+        sha: sha.to_string(),
+        n,
+        repo: "o/tools".to_string(),
+        forbid: vec!["/home/".to_string()],
+    });
+    yardd.until("the deploy's answer", |line| match &line {
+        Message::ToolsOk { n: got, .. } | Message::ToolsFailed { n: got, .. } if *got == n => {
+            Some(line)
+        }
+        _ => None,
+    })
+}
+
+/// A check in `lane` that runs `hello` and reads its skill into
+/// `<name>.before`, waits for `<name>.go`, then does so again into
+/// `<name>.after`.
+fn pinned_check(lane: &Path, name: &str) -> Order {
+    let mut order = check_order(lane);
+    order.check.as_mut().unwrap().check = format!(
+        "{{ hello; cat \"$YARD_TOOLS/skills/s.md\"; }} > {name}.before; \
+         while [ ! -f {name}.go ]; do sleep 0.05; done; \
+         {{ hello; cat \"$YARD_TOOLS/skills/s.md\"; }} > {name}.after"
+    );
+    order
+}
+
+fn launched(yardd: &mut FakeYardd, id: u64, key: &str, order: Order) -> Message {
+    let launch = Message::Launch {
+        id,
+        key: key.to_string(),
+        order,
+    };
+    yardd.call(launch, id)
+}
+
+fn version_of(reply: &Message) -> String {
+    match reply {
+        Message::Started {
+            tools: Some(tools), ..
+        } => tools.version.clone(),
+        Message::ToolsOk { version, .. } => version.clone(),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// A job started before a deploy runs its own version's script and skill
+/// after it; one started after runs the new ones.
+#[test]
+fn a_job_keeps_the_tools_it_started_with_across_a_deploy() {
+    let dir = temp_dir("tools-pin");
+    let shas = tools_repo(&dir, &[("one", "skill one"), ("two", "skill two")]);
+    let lane = dir.join("lane");
+    fs::create_dir_all(&lane).unwrap();
+    let (_worker, _listener, mut yardd, _thread) = connected_pinned(&dir);
+
+    let v1 = version_of(&deploy(&mut yardd, &shas[0], 1));
+    let before = launched(&mut yardd, 1, "t-1-check-1000-1", pinned_check(&lane, "a"));
+    assert_eq!(version_of(&before), v1);
+    wait_until("job a to start", || lane.join("a.before").exists());
+
+    let v2 = version_of(&deploy(&mut yardd, &shas[1], 2));
+    assert_ne!(v1, v2);
+    let after = launched(&mut yardd, 2, "t-1-check-1000-2", pinned_check(&lane, "b"));
+    assert_eq!(version_of(&after), v2);
+    fs::write(lane.join("a.go"), "").unwrap();
+    fs::write(lane.join("b.go"), "").unwrap();
+    wait_until("both jobs to finish", || {
+        lane.join("a.after").exists() && lane.join("b.after").exists()
+    });
+    wait_until("both outputs", || {
+        !fs::read_to_string(lane.join("b.after")).unwrap().is_empty()
+    });
+    let read = |name: &str| fs::read_to_string(lane.join(name)).unwrap();
+    assert_eq!(
+        read("a.after"),
+        "one\nskill one",
+        "the deploy reached a running job"
+    );
+    assert_eq!(read("b.after"), "two\nskill two");
+    yardd.drop_connection();
+}
+
+/// `retool` moves a running job's link, so its next script is the new one.
+#[test]
+fn retool_moves_a_running_job_to_the_current_version() {
+    let dir = temp_dir("tools-retool");
+    let shas = tools_repo(&dir, &[("one", "skill one"), ("two", "skill two")]);
+    let lane = dir.join("lane");
+    fs::create_dir_all(&lane).unwrap();
+    let (_worker, _listener, mut yardd, _thread) = connected_pinned(&dir);
+    let v1 = version_of(&deploy(&mut yardd, &shas[0], 1));
+    let key = "t-1-check-1000-1";
+    launched(&mut yardd, 1, key, pinned_check(&lane, "a"));
+    wait_until("the job to start", || lane.join("a.before").exists());
+    let v2 = version_of(&deploy(&mut yardd, &shas[1], 2));
+    let retool = Message::Retool {
+        id: 2,
+        key: key.to_string(),
+        to: None,
+    };
+    match yardd.call(retool, 2) {
+        Message::Reply { ok, .. } => {
+            assert_eq!(ok, serde_json::json!({"from": v1, "to": v2}));
+        }
+        other => panic!("{other:?}"),
+    }
+    fs::write(lane.join("a.go"), "").unwrap();
+    wait_until("the job to finish", || {
+        fs::read_to_string(lane.join("a.after")).is_ok_and(|text| !text.is_empty())
+    });
+    assert_eq!(
+        fs::read_to_string(lane.join("a.after")).unwrap(),
+        "two\nskill two"
+    );
+    // A version that is not installed and cannot be made is refused.
+    let retool = Message::Retool {
+        id: 3,
+        key: key.to_string(),
+        to: Some("0000000000ff-00000000".to_string()),
+    };
+    assert!(matches!(yardd.call(retool, 3), Message::Error { .. }));
+    yardd.drop_connection();
+}
+
+/// A resume whose version GC or a person removed gets it installed again;
+/// one whose version cannot be made again fails, naming it.
+#[test]
+fn a_resume_whose_version_is_gone_gets_it_again_or_fails_naming_it() {
+    let dir = temp_dir("tools-gone");
+    let shas = tools_repo(&dir, &[("one", "skill one")]);
+    let (worker, _listener, mut yardd, _thread) = connected_pinned(&dir);
+    let v1 = version_of(&deploy(&mut yardd, &shas[0], 1));
+    let tools = tools::Tools::new(worker.config.tools.as_ref().unwrap());
+    // The ended job the resume continues, pinned to v1.
+    let from = "t-1-build-1000-1";
+    let from_dir = worker.config.state.join(from);
+    fs::create_dir_all(&from_dir).unwrap();
+    std::os::unix::fs::symlink(tools.dir(&v1), from_dir.join("tools")).unwrap();
+    let resume = |worktree: &Path| Order {
+        kind: JobKind::Build,
+        model: Some("m".to_string()),
+        prompt: Some("go on".to_string()),
+        check: None,
+        resume: Some(from.to_string()),
+        ..check_order(worktree)
+    };
+
+    fs::remove_dir_all(tools.dir(&v1)).unwrap();
+    let reply = launched(&mut yardd, 1, "t-1-build-1000-2", resume(&dir));
+    assert!(tools.has(&v1), "the gone version was not installed again");
+    if let Message::Error { error, .. } = &reply {
+        assert!(!error.message.contains(runner::TOOLS_GONE), "{error:?}");
+    }
+
+    // The delegate changed since: v1 cannot be made again.
+    fs::remove_dir_all(tools.dir(&v1)).unwrap();
+    fs::write(dir.join("bin/delegate"), "#!/bin/sh\n# newer\n").unwrap();
+    match launched(&mut yardd, 2, "t-1-build-1000-3", resume(&dir)) {
+        Message::Error { error, .. } => {
+            assert!(error.message.contains(&v1), "{error:?}");
+            assert!(
+                error.message.contains("could not be installed again"),
+                "{error:?}"
+            );
+        }
+        other => panic!("{other:?}"),
+    }
+    yardd.drop_connection();
+}
+
+/// A deploy whose `bin/` holds a forbidden string fails, and `current`
+/// stays.
+#[test]
+fn a_deploy_with_a_forbidden_string_fails_and_current_stays() {
+    let dir = temp_dir("tools-forbid");
+    let shas = tools_repo(&dir, &[("one", "s"), ("/home/x", "s")]);
+    let (worker, _listener, mut yardd, _thread) = connected_pinned(&dir);
+    let v1 = version_of(&deploy(&mut yardd, &shas[0], 1));
+    match deploy(&mut yardd, &shas[1], 2) {
+        Message::ToolsFailed { reason, sha, .. } => {
+            assert_eq!(sha, shas[1]);
+            assert!(reason.contains("bin/hello"), "{reason}");
+        }
+        other => panic!("{other:?}"),
+    }
+    let tools = tools::Tools::new(worker.config.tools.as_ref().unwrap());
+    assert_eq!(tools.current().unwrap().version, v1);
+    yardd.drop_connection();
+}
+
+/// A worker registers with the version its `current` names.
+#[test]
+fn register_names_the_current_version() {
+    let dir = temp_dir("tools-register");
+    let shas = tools_repo(&dir, &[("one", "s")]);
+    let (worker, listener, mut yardd, thread) = connected_pinned(&dir);
+    let v1 = version_of(&deploy(&mut yardd, &shas[0], 4));
+    yardd.drop_connection();
+    thread.join().unwrap();
+    let serving = worker.clone();
+    let _again = std::thread::spawn(move || drop(serving.connect_once()));
+    let (yardd, register) = accept_with(&listener, 7200, Vec::new());
+    match register {
+        Message::Register { pinned, tools, .. } => {
+            assert!(pinned);
+            assert_eq!(tools, Some(protocol::ToolsAt { version: v1, n: 4 }));
+        }
+        other => panic!("{other:?}"),
+    }
+    yardd.drop_connection();
+}
+
+/// With the runner split, a tools dir the runner's user can write stops
+/// the worker's start, naming it.
+#[test]
+fn a_tools_dir_the_runner_can_write_fails_a_split_workers_start() {
+    let dir = temp_dir("tools-writable");
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap().to_string();
+    let mut config = worker_config(&dir, &addr, RIGHT);
+    let tools = dir.join("tools");
+    fs::create_dir_all(&tools).unwrap();
+    config.tools = Some(tools.clone());
+    let worker = Worker::new(config).unwrap();
+    worker.pretend_split.store(true, Ordering::SeqCst);
+    let worker = Arc::new(worker);
+    match worker.run() {
+        Err(WorkerError::ToolsWritable(path)) => assert_eq!(path, tools),
+        other => panic!("{other:?}"),
+    }
 }

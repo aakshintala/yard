@@ -261,6 +261,13 @@ A version is a commit of the tools' repo with the `delegate` program of that mom
 
 A brief names a tool by its name on `PATH`, or under `$YARD_TOOLS`, never by a path in a home directory.
 
+As built (D-213-1):
+- The check that the lane's user cannot write `tools` runs only when the worker and runner are split (section 7): the worker compares the runner's uid and gid, read from its socket, with the tree's owners and modes. On a one-user host the worker and its jobs are one user, so a job can change its tools; the worker logs that once at its start. The pin still holds against a deploy, which is what this section is for; it does not hold against the job itself.
+- With the split, the worker asks the runner for the commit's files (`tools_tree`, a git call in the runner's clone of the tools' repo) and installs from what comes back. On a one-user host the worker reads its own clone.
+- With no `[tools]`, or no `tools` in `worker.toml`, a job starts unpinned and its record has no version. With `[tools]` set and a host that keeps tools but holds no version yet, a launch there waits, and the wait names `yard tools deploy`.
+- A harness's skills directory is pointed at the job's version through the harness's own per-job environment variable or config directory, named per harness under `[skills]` in `worker.toml`, never by a link in a shared home. A harness with neither is listed there with an empty value: its jobs start, their records say their skills are unpinned, and the deploy note names it.
+- The job's link lives in the job's directory under `state`, which the runner writes. On a split host the lane's user can therefore move its own link; the version directories it points at stay unwritable to it. `tools.wanted` and the deploy's note are rows of `tools_wanted` and `tools_deployed`, not ticket events: a deploy by `yard tools deploy` has no ticket. `tools.changed` is a ticket event.
+
 How a version gets there. No role session is needed, and no role logs in to a lane host.
 
 - On `merge.done` of a ticket in `[tools] repo`, in that transaction, or on `yard tools deploy <sha>` by a role for a merge made outside yard or for a new `delegate` program, `yardd` appends `tools.wanted` {`sha`, `n`}, where `n` counts up. A commit that is not on the repo's base branch is refused.

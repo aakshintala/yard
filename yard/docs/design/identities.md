@@ -43,6 +43,9 @@ Rejected: one token per host shared by its lanes (a lane could then post as any 
 | `unpark --ruling`, `--body`, `--ci-job`, `--waive-proof` | | yes | yes | yes | yes | | | |
 | `unpark --model` (models.md) | | yes | yes | yes | yes | | | |
 | `job cancel` | | yes | yes | yes | yes | | | |
+| `job retool` (worker.md, section 9; `--why` required, a `report` to flywheel when another name runs it) | yes | yes | yes | yes | yes | | | |
+| `job show` | yes | yes | yes | yes | yes | | | |
+| `tools deploy` (worker.md, section 9; no grant) | | yes | yes | yes | yes | | | |
 | `host forget` (worker.md) | | yes | yes | yes | yes | | | |
 | `caps` (repos.md) | | yes | yes | yes | yes | | | |
 | `cache clear` (repos.md) | | yes | yes | yes | yes | | | |

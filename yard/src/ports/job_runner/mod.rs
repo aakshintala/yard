@@ -548,6 +548,14 @@ pub trait JobRunner {
         Ok(None)
     }
 
+    /// The tools version the started job `job` runs with, and the harnesses
+    /// on its host whose skills it does not pin, when its runner pins tools
+    /// (`docs/design/worker.md`, section 9); `None` for an unpinned job.
+    fn tools(&self, job: &JobHandle) -> Option<crate::worker::protocol::JobTools> {
+        let _ = job;
+        None
+    }
+
     /// Whether the ended job `job` can be resumed: its session kept, so a
     /// new prompt reaches the same model with what it already did.
     fn can_resume(&self, job: &JobHandle) -> bool {

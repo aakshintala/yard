@@ -323,6 +323,17 @@ pub trait Git {
     /// ticket's change (review-rounds.md, section 1f).
     fn exists_on_base(&self, repo: &str, path: &str) -> Result<bool, PortError>;
 
+    /// Whether `commit` is on the repo's base branch: fetches the base into
+    /// the repo's clone first (`yard tools deploy`).
+    fn commit_on_base(&self, repo: &str, commit: &str) -> Result<bool, PortError> {
+        Err(PortError::Failed {
+            port: "git",
+            message: format!(
+                "{repo}: whether {commit} is on the base branch is read in yardd's own clone"
+            ),
+        })
+    }
+
     /// Whether the worktree's head holds a commit that main, as the clone
     /// last fetched it (`origin/<main>`), lacks: the branch has something to
     /// push and review. No fetch.

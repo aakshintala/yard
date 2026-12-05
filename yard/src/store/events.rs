@@ -43,6 +43,12 @@ impl Store {
         payload: &Value,
     ) -> Result<EventRow, StoreError> {
         self.ticket(ticket)?;
+        // A merge into the tools repo asks for its deploy in the same
+        // transaction as `merge.done` (`docs/design/worker.md`, section 9).
+        let tx = match name == "merge.done" && self.tools_repo.is_some() {
+            true => self.join()?,
+            false => None,
+        };
         // A park gets its taker in `for`, and its topic, here: every park,
         // whoever writes it, has one (`docs/design/parks.md`, section 2).
         let mut payload = payload.clone();
@@ -62,7 +68,11 @@ impl Store {
             at,
         };
         self.after_append(&row, after)?;
+        self.want_merged_tools(ticket, name, &row.payload)?;
         self.fire_on_event(&row)?;
+        if let Some(tx) = tx {
+            tx.commit()?;
+        }
         Ok(row)
     }
 

@@ -421,6 +421,29 @@ impl Store {
         Ok(job)
     }
 
+    /// Job `id`, its ticket and the host its run is on.
+    pub fn job_placed(&self, id: JobId) -> Result<Option<(Job, TicketId, String)>, StoreError> {
+        let placed = self
+            .conn
+            .query_row(
+                &format!(
+                    "SELECT {JOB_COLUMNS}, runs.ticket_id, runs.host FROM jobs
+                     JOIN runs ON runs.id = jobs.run_id WHERE jobs.id = ?1"
+                ),
+                [id.0],
+                |row| {
+                    let width = row.as_ref().column_count();
+                    Ok((
+                        job_from(row)?,
+                        TicketId(row.get(width - 2)?),
+                        row.get::<_, String>(width - 1)?,
+                    ))
+                },
+            )
+            .optional()?;
+        Ok(placed)
+    }
+
     /// The ticket's jobs that have not ended, of any kind and run, oldest first.
     pub fn unfinished_jobs(&self, ticket: TicketId) -> Result<Vec<Job>, StoreError> {
         let mut statement = self.conn.prepare(&format!(

@@ -25,8 +25,9 @@ use super::{Lanes, Shared, holder};
 use crate::cli::{
     ActivationCommand, CliError, Command, CommitmentCommand, DecisionCommand, DiagnoseCommand,
     HostCommand, ImportCommand, JobCommand, LaneCommand, LessonCommand, Output, Pace, ParkCommand,
-    RestartCommand, SessionCommand, TicketCommand, TopicCommand, WorkCommand, adopted,
-    execute_store_on, named, outcome, record_lane_stop, set_by, stop_jobs, stop_why, wait_output,
+    RestartCommand, SessionCommand, TicketCommand, ToolsCommand, TopicCommand, WorkCommand,
+    adopted, execute_store_on, named, outcome, record_lane_stop, set_by, stop_jobs, stop_why,
+    wait_output,
 };
 use crate::conductor::ParkReason;
 use crate::config::{Config, Enforce};
@@ -502,6 +503,32 @@ impl Server {
                 stop_jobs(&store, *ticket, by, why, state, &|key| {
                     self.lanes.stop_job(*ticket, key)
                 })
+            }
+            Command::Job {
+                command: JobCommand::Retool { job, to, why, by },
+            } => {
+                let store = Store::open_configured(&self.config, self.clock.clone())?;
+                super::tools::retool(
+                    &store,
+                    &self.config,
+                    &self.shared.workers,
+                    crate::types::JobId(*job),
+                    to.as_deref(),
+                    why,
+                    named(by)?,
+                )
+            }
+            Command::Job {
+                command: JobCommand::Show { job },
+            } => {
+                let store = Store::open_configured(&self.config, self.clock.clone())?;
+                super::tools::show(&store, crate::types::JobId(*job))
+            }
+            Command::Tools {
+                command: ToolsCommand::Deploy { sha, by },
+            } => {
+                let store = Store::open_configured(&self.config, self.clock.clone())?;
+                super::tools::deploy(&store, &self.config, &*self.lanes, sha, named(by)?)
             }
             Command::Host {
                 command: HostCommand::Forget { host, by },
@@ -1064,6 +1091,7 @@ fn names_a_path(command: &Command) -> Option<&'static str> {
         | Command::Session { .. }
         | Command::Activation { .. }
         | Command::Job { .. }
+        | Command::Tools { .. }
         | Command::Host { .. }
         | Command::Restart { .. }
         | Command::Lane { .. }
@@ -1124,7 +1152,10 @@ fn claimed_name(command: &Command) -> Option<&str> {
         }
         | Command::Pause { by, .. }
         | Command::Job {
-            command: JobCommand::Stop { by, .. },
+            command: JobCommand::Stop { by, .. } | JobCommand::Retool { by, .. },
+        }
+        | Command::Tools {
+            command: ToolsCommand::Deploy { by, .. },
         }
         | Command::Host {
             command: HostCommand::Forget { by, .. },

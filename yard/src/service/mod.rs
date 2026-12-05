@@ -16,6 +16,7 @@ mod lines;
 pub mod owner;
 pub mod server;
 pub mod tokens;
+pub mod tools;
 pub mod workers;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -319,6 +320,16 @@ pub trait Lanes: Send + Sync {
     /// own clone after a fetch (`yard unpark --not-a-gap`).
     fn exists_on_base(&self, repo: &str, path: &str) -> Result<bool, ConductorError> {
         let _ = (repo, path);
+        Err(ConductorError::Port(PortError::Failed {
+            port: "git",
+            message: "this yardd has no git, so cannot read the base branch".to_string(),
+        }))
+    }
+
+    /// Whether `commit` is on `repo`'s base branch, read in this box's own
+    /// clone after a fetch (`yard tools deploy`).
+    fn commit_on_base(&self, repo: &str, commit: &str) -> Result<bool, ConductorError> {
+        let _ = (repo, commit);
         Err(ConductorError::Port(PortError::Failed {
             port: "git",
             message: "this yardd has no git, so cannot read the base branch".to_string(),
@@ -691,6 +702,11 @@ impl Lanes for LiveLanes {
         Ok(live.git.exists_on_base(repo, path)?)
     }
 
+    fn commit_on_base(&self, repo: &str, commit: &str) -> Result<bool, ConductorError> {
+        let live = live_ports(&self.config, &self.yard, Some(repo), &self.tokens)?;
+        Ok(live.git.commit_on_base(repo, commit)?)
+    }
+
     fn branch_head(
         &self,
         repo: &str,
@@ -1036,6 +1052,11 @@ pub fn main() -> Result<(), ServiceError> {
     }
     drop(store);
     let workers = shared.workers.clone();
+    if config.tools.is_some() {
+        workers.set_pinning(true);
+        let deployer = tools::Deployer::new(config.clone(), workers.clone());
+        std::thread::spawn(move || deployer.run());
+    }
     let lanes: Arc<dyn Lanes> = Arc::new(LiveLanes {
         config: config.clone(),
         yard: yard.clone(),

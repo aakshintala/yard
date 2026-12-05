@@ -661,6 +661,7 @@ mod tests {
             redactor: None,
             held: None,
             branch_heads: None,
+            tools_repo: None,
         };
         old.migrate_with(&before).unwrap();
         old.conn

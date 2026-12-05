@@ -251,6 +251,19 @@ worker_token_days = 30
 # places threads beside the owner. A configured role.
 # triage = "surveyor"
 
+# Optional: the tools' repo. Each worker with a `tools` directory installs a
+# version per merge to it, and each job keeps the version it started with
+# (docs/design/worker.md, section 9). Absent, jobs start unpinned.
+# [tools]
+# One of [repos].
+# repo = "example/widgets"
+# The roles a deploy's note and a failed install's alert go to. Default:
+# every role.
+# notify = ["switchyard", "flywheel"]
+# Strings no file under a version's bin/ may hold, such as a home directory
+# a script would reach its siblings through. Default none.
+# forbid = ["/home/"]
+
 # Optional: the roles, one [roles.<name>] table each. The table names are
 # the roles: the names `yard status --role` takes and the console lists.
 # A name is lowercase letters, digits, - and _, and not owner, admin, all or yardd.

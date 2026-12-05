@@ -33,6 +33,8 @@ mod service;
 mod slots;
 mod tickets;
 mod tokens;
+mod tools;
+pub use tools::{JobOnTools, ToolsWanted};
 mod workflow_edits;
 mod works;
 
@@ -319,6 +321,8 @@ pub struct Store {
     /// How yardd reads a remote branch's head with its own token, to
     /// release a `workflow_edit` park: none in a store opened elsewhere.
     branch_heads: Option<workflow_edits::BranchHeads>,
+    /// The tools repo (`[tools] repo`): a merge into it asks for a deploy.
+    tools_repo: Option<String>,
 }
 
 impl Store {
@@ -368,7 +372,8 @@ impl Store {
         let store = Store::open_backed_up(&config.database, clock, &config.service.backup_dir)?
             .try_with_routing(config.park_routing())?
             .with_environment_hints(config)
-            .with_redactor(crate::ports::github::redact::Known::from_config(config));
+            .with_redactor(crate::ports::github::redact::Known::from_config(config))
+            .with_tools_repo(config.tools.as_ref().map(|tools| tools.repo.clone()));
         store.route_backfilled()?;
         Ok(store)
     }
@@ -400,6 +405,7 @@ impl Store {
             redactor: None,
             held: None,
             branch_heads: None,
+            tools_repo: None,
         };
         store.migrate()?;
         Ok(store)
@@ -900,6 +906,7 @@ mod tests {
             redactor: None,
             held: None,
             branch_heads: None,
+            tools_repo: None,
         };
         store
             .conn
@@ -1222,6 +1229,7 @@ mod tests {
             redactor: None,
             held: None,
             branch_heads: None,
+            tools_repo: None,
         };
         let list = [
             ("0001_a", "CREATE TABLE a (x INTEGER);"),

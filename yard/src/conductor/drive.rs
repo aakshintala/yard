@@ -449,6 +449,12 @@ impl Conductor<'_> {
                             on: Wait::HostDown(host),
                         }
                     }
+                    Err(Halt::Error(ConductorError::Port(PortError::NoTools { host }))) => {
+                        Outcome::Wait {
+                            step,
+                            on: Wait::NoTools(host),
+                        }
+                    }
                     Err(Halt::Error(error)) => return Err(error),
                 },
             };
@@ -556,7 +562,7 @@ impl Conductor<'_> {
             }
             // A pass that did not reach GitHub says nothing of an outage.
             Outcome::Wait {
-                on: Wait::HostDown(_) | Wait::PassRunning | Wait::Held(_),
+                on: Wait::HostDown(_) | Wait::NoTools(_) | Wait::PassRunning | Wait::Held(_),
                 ..
             } => {}
             // A pass that waited on an outage and gets past it saw GitHub
@@ -582,6 +588,7 @@ impl Conductor<'_> {
             Outcome::Wait {
                 on: Wait::RateLimited(_)
                     | Wait::HostDown(_)
+                    | Wait::NoTools(_)
                     | Wait::PassRunning
                     | Wait::PrNotRead
                     | Wait::Pr(_),
@@ -3549,10 +3556,14 @@ impl Conductor<'_> {
                         self.store.finish_job(job.id, JobState::Failed, log, None)?;
                         continue;
                     };
-                    self.start_or_resume(&started, &job)?
+                    self.start_or_resume(step, &started, &job)?
                 }
             };
             self.store.set_job_handle(job.id, &handle.0)?;
+            if let Some(tools) = self.jobs.tools(&handle) {
+                self.store
+                    .set_job_tools(job.id, &tools.version, &tools.unpinned)?;
+            }
             break (job, handle);
         };
         let job = job.id;
@@ -3700,7 +3711,7 @@ impl Conductor<'_> {
     /// that cannot start falls back to a fresh start: still the one retry.
     /// The gate mints each start's lane token once the start is let through,
     /// so a start it queues or refuses leaves no token behind.
-    fn start_or_resume(&self, spec: &JobSpec, job: &Job) -> Result<JobHandle, Halt> {
+    fn start_or_resume(&self, step: Step, spec: &JobSpec, job: &Job) -> Result<JobHandle, Halt> {
         let from = self
             .store
             .jobs(spec.ticket)?
@@ -3723,6 +3734,19 @@ impl Conductor<'_> {
         if let Some(from) = resumable.filter(|from| self.jobs.can_resume(from)) {
             match self.jobs.resume(&job.key, &from, spec, NO_BLOCK_ASK) {
                 Ok(handle) => return Ok(handle),
+                // A resume runs with the tools its session started with: when
+                // they are gone and could not be installed again, a fresh
+                // start would change them under the session's history.
+                Err(PortError::Failed { message, .. })
+                    if message.contains(crate::worker::TOOLS_GONE_AGAIN) =>
+                {
+                    return Err(Halt::Park(ParkReport {
+                        step,
+                        reason: ParkReason::JobFailed,
+                        seen: message,
+                        logs: Vec::new(),
+                    }));
+                }
                 Err(PortError::Failed { .. } | PortError::NotImplemented { .. }) => {}
                 Err(error) => return Err(error.into()),
             }

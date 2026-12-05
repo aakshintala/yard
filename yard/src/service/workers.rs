@@ -185,11 +185,16 @@ impl Listener {
         });
         // The place is held until the token is proven or the peer is
         // refused and closed.
-        let (host, jobs) = match read_message(&mut reader, MAX_REGISTER) {
+        let (host, jobs, pinned, tools) = match read_message(&mut reader, MAX_REGISTER) {
             Ok(Some(message)) => match self.check(&message) {
                 Ok(host) => match message {
-                    Message::Register { jobs, .. } => (host, jobs),
-                    _ => (host, Vec::new()),
+                    Message::Register {
+                        jobs,
+                        pinned,
+                        tools,
+                        ..
+                    } => (host, jobs, pinned, tools),
+                    _ => (host, Vec::new(), false, None),
                 },
                 Err(refusal) => {
                     eprintln!("yardd: refused a worker: {}", refusal.detail);
@@ -211,6 +216,8 @@ impl Listener {
             return;
         }
         let connection = Arc::new(Connection::new(&host, writer));
+        // The deployer sends a worker that registers behind the newest deploy.
+        connection.set_tools(pinned, tools);
         let refuse = |reason: String| {
             let _ = connection.send(&Message::Refused { reason });
             connection.close();
@@ -537,6 +544,8 @@ mod tests {
             clones: PathBuf::from("clones"),
             worktrees: PathBuf::from("worktrees"),
             jobs: Vec::new(),
+            pinned: false,
+            tools: None,
         };
         stream.write_all(message.line().as_bytes()).unwrap();
         let mut line = String::new();
@@ -559,8 +568,11 @@ mod tests {
                 .map(|key| JobEntry {
                     key: key.to_string(),
                     state: JobDirState::Running,
+                    tools: None,
                 })
                 .collect(),
+            pinned: false,
+            tools: None,
         };
         let mut stream = TcpStream::connect(&addr).unwrap();
         stream
@@ -670,6 +682,8 @@ mod tests {
             clones: PathBuf::from("clones"),
             worktrees: PathBuf::from("worktrees"),
             jobs: Vec::new(),
+            pinned: false,
+            tools: None,
         };
         let checking: Vec<TcpStream> = (0..MAX_UNREGISTERED)
             .map(|_| {

@@ -315,7 +315,13 @@ pub fn authorize(
         Command::Job { .. } => match who {
             Owner | Admin => Ok(()),
             _ if role => Ok(()),
-            _ => refuse("stop a ticket's jobs"),
+            _ => refuse("stop, move or show a ticket's jobs"),
+        },
+        // Any role may deploy the tools it uses; no grant.
+        Command::Tools { .. } => match who {
+            Admin => Ok(()),
+            _ if role => Ok(()),
+            _ => refuse("deploy tools"),
         },
         // A host failed, not a change: switchyard takes the park, and any
         // role may give the host up once its lease has ended.
@@ -531,6 +537,7 @@ pub fn always_applied(command: &Command) -> bool {
         Command::Token { .. }
             | Command::Owner { .. }
             | Command::Job { .. }
+            | Command::Tools { .. }
             | Command::Host { .. }
             | Command::Restart { .. }
             | Command::Lane { .. }
@@ -846,6 +853,11 @@ mod tests {
         );
         row(&["job", "stop", "t-1", "--why", "W"], &facts, "yyyyy----");
         row(&["job", "cancel", "t-1", "--why", "W"], &facts, "yyyyy----");
+        // A lane may not move its own job to other tools.
+        row(&["job", "retool", "4", "--why", "W"], &facts, "yyyyy----");
+        row(&["job", "show", "4"], &facts, "yyyyy----");
+        row(&["tools", "deploy", "abc123"], &facts, "-yyyy----");
+        assert!(always_applied(&command(&["tools", "deploy", "abc123"])));
         assert!(always_applied(&command(&[
             "job", "stop", "t-1", "--why", "W"
         ])));
