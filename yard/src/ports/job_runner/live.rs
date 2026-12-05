@@ -85,9 +85,12 @@ const START_SCCACHE: &str =
 
 /// The rustc wrapper cargo uses in `cwd`, from the environment `env` gives
 /// and then the cargo config files, nearest first: those in `cwd` and its
-/// ancestors, then the one in cargo's home. `None` when none names one, or
-/// the nearest one that names it leaves it empty.
-fn rustc_wrapper(cwd: &Path, env: impl Fn(&str) -> Option<OsString>) -> Option<String> {
+/// ancestors, then the one in cargo's home. In each `.cargo` directory cargo
+/// reads `config` when it exists and `config.toml` only otherwise. A wrapper
+/// from a config file that has a path separator and is relative is made
+/// absolute against the directory above that `.cargo`, as cargo does. `None`
+/// when none names one, or the nearest one that names it leaves it empty.
+fn rustc_wrapper(cwd: &Path, env: &impl Fn(&str) -> Option<OsString>) -> Option<String> {
     for name in ["RUSTC_WRAPPER", "CARGO_BUILD_RUSTC_WRAPPER"] {
         if let Some(value) = env(name) {
             return Some(value.to_string_lossy().into_owned()).filter(|value| !value.is_empty());
@@ -98,19 +101,59 @@ fn rustc_wrapper(cwd: &Path, env: impl Fn(&str) -> Option<OsString>) -> Option<S
         .or_else(|| env("HOME").map(|home| Path::new(&home).join(".cargo")));
     let dirs = cwd.ancestors().map(|dir| dir.join(".cargo")).chain(home);
     for dir in dirs {
-        for file in ["config.toml", "config"] {
-            let Ok(text) = fs::read_to_string(dir.join(file)) else {
-                continue;
-            };
-            let Ok(config) = text.parse::<toml::Table>() else {
-                continue;
-            };
-            let wrapper = config
-                .get("build")
-                .and_then(|build| build.get("rustc-wrapper"))
-                .and_then(toml::Value::as_str);
-            if let Some(wrapper) = wrapper {
-                return Some(wrapper.to_string()).filter(|wrapper| !wrapper.is_empty());
+        let file = dir.join("config");
+        let file = if file.exists() {
+            file
+        } else {
+            dir.join("config.toml")
+        };
+        let Ok(text) = fs::read_to_string(&file) else {
+            continue;
+        };
+        let Ok(config) = text.parse::<toml::Table>() else {
+            continue;
+        };
+        let wrapper = config
+            .get("build")
+            .and_then(|build| build.get("rustc-wrapper"))
+            .and_then(toml::Value::as_str);
+        if let Some(wrapper) = wrapper {
+            let path = Path::new(wrapper);
+            let from = dir.parent().filter(|_| {
+                path.is_relative() && path.components().count() > 1 && !wrapper.is_empty()
+            });
+            return Some(match from {
+                Some(from) => from.join(path).to_string_lossy().into_owned(),
+                None => wrapper.to_string(),
+            })
+            .filter(|wrapper| !wrapper.is_empty());
+        }
+    }
+    None
+}
+
+/// The sccache a check run in `cwd` may use: the one `rustc_wrapper` names for
+/// `cwd`, or for any directory under it with a `.cargo` of its own, since the
+/// check's shell may `cd` there before it runs cargo. Hidden directories are
+/// not searched.
+fn sccache_wrapper(cwd: &Path, env: &impl Fn(&str) -> Option<OsString>) -> Option<String> {
+    let is_sccache = |wrapper: &String| Path::new(wrapper).file_name() == Some("sccache".as_ref());
+    let mut dirs = vec![cwd.to_path_buf()];
+    while let Some(dir) = dirs.pop() {
+        if (dir == cwd || dir.join(".cargo").is_dir())
+            && let Some(wrapper) = rustc_wrapper(&dir, env).filter(is_sccache)
+        {
+            return Some(wrapper);
+        }
+        let Ok(entries) = fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            let is_dir = entry.file_type().is_ok_and(|kind| kind.is_dir());
+            if is_dir && !name.starts_with('.') && name != "target" {
+                dirs.push(entry.path());
             }
         }
     }
@@ -530,9 +573,7 @@ impl LiveJobRunner {
         // shared server is started first under the parent of every run's
         // `TMPDIR`. One already running refuses, and the run's cargo uses it.
         // The server is shared: it is never stopped here.
-        if let Some(wrapper) = rustc_wrapper(cwd, |name| env.get(name).cloned())
-            .filter(|wrapper| Path::new(wrapper).file_name() == Some("sccache".as_ref()))
-        {
+        if let Some(wrapper) = sccache_wrapper(cwd, &|name| env.get(name).cloned()) {
             command
                 .args(["-c", START_SCCACHE, "sh"])
                 .arg(&self.config.check_tmp)
