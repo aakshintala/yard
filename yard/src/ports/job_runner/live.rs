@@ -1917,6 +1917,7 @@ fn parse(kind: JobKind, text: &str, sent: &[FindingId]) -> Result<JobOutput, Unp
                 .any(|id| open.contains(id) || causes.iter().any(|(named, _)| named == id));
             match known && once && held && apart {
                 true => Ok(JobOutput::Verify {
+                    reading: None,
                     open,
                     new: parsed.new,
                     surveyor,
@@ -2337,7 +2338,20 @@ impl JobRunner for LiveJobRunner {
         let output = match record_state(kind, record, &sent) {
             JobState::Succeeded if timed_out.is_none() => record
                 .and_then(text)
-                .and_then(|t| parse_output(kind, t, &sent)),
+                .and_then(|t| parse_output(kind, t, &sent))
+                .map(|mut output| {
+                    // Read here, on the host that ran the verify, as for a
+                    // blocked job: the `environment` park it leads to shows it.
+                    // A finding the verify leaves open may keep a cause an
+                    // earlier verify gave it (the verify omits it from
+                    // `causes`), so any open finding takes the reading.
+                    if let JobOutput::Verify { open, reading, .. } = &mut output
+                        && !open.is_empty()
+                    {
+                        *reading = Some(host_reading(&self.config.worktrees));
+                    }
+                    output
+                }),
             JobState::Failed if timed_out.is_none() => record
                 .and_then(text)
                 .and_then(Blocked::parse)

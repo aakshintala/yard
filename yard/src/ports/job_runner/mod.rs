@@ -297,6 +297,12 @@ pub enum JobOutput {
         /// ticket.
         #[serde(default)]
         elsewhere: Vec<String>,
+        /// When the verify leaves a finding open (it may be one whose cause
+        /// is `environment`, given by an earlier verify): memory, swap and
+        /// disk as the host that ran the verify read them when it ended, so a
+        /// worker's reading is the worker's. Absent when none is open.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reading: Option<String>,
     },
     /// A question pass: one entry per question no doc answers, and its
     /// `DESCRIPTION:` line: which of the ticket's two opening parts it found
