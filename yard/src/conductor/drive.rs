@@ -2714,6 +2714,8 @@ impl Conductor<'_> {
         // The newest fix job started on `main`: running, it is waited on;
         // finished, it is judged, unless its failure was a refusal whose retry
         // is recorded and has not started yet: that retry is still to run.
+        // A job ended before the runner started it (a restart while it waited
+        // for a slot) ran nothing: a new job runs in its place.
         let newest = self
             .store
             .jobs(ticket.id)?
@@ -2722,7 +2724,7 @@ impl Conductor<'_> {
             .take_while(|job| pending.after_job.is_none_or(|after| job.id > after))
             .find(|job| job.kind == JobKind::Fix && job.commit.as_ref() == Some(main));
         let finished = match newest {
-            Some(job) if job.state.is_some() => {
+            Some(job) if job.state.is_some() && !job.never_started() => {
                 let events = self.events(ticket.id)?;
                 let retry_pending = events.iter().any(
                     |event| matches!(event, Event::JobRetried { job: id, .. } if *id == job.id),
@@ -3382,7 +3384,7 @@ impl Conductor<'_> {
                 ..
             }) => {
                 let why = no_entry(spec.kind, spec.tier, &skipped);
-                let log = format!("not started: {why}");
+                let log = format!("{}{why}", crate::store::NOT_STARTED);
                 self.store
                     .end_unstarted_job(self.held(spec.ticket), &job.key, &log)?;
                 return Err(Halt::Wait(step, Wait::NoModel(why)));

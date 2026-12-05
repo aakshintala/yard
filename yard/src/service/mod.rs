@@ -43,7 +43,7 @@ use crate::ports::github::{BaseCi, Check, GitHub};
 use crate::ports::job_runner::live::LiveJobRunner;
 use crate::ports::job_runner::remote::{RemoteJobRunner, Workers};
 use crate::ports::job_runner::{JobHandle, JobRunner, Usage};
-use crate::store::{EventRow, Store, StoreError, UnfinishedJob};
+use crate::store::{EventRow, NOT_STARTED, Store, StoreError, UnfinishedJob};
 use crate::types::TicketId;
 use crate::worker::protocol::{JobDirState, JobEntry};
 
@@ -483,6 +483,7 @@ pub fn reserve_unfinished(
             .then(|| JobHandle(key.to_string()))),
         None => jobs.find(key),
     };
+    let restarted = format!("{NOT_STARTED}yardd restarted before the job began");
     for job in store.unfinished_jobs_on(host)? {
         let ended = if dispatcher::stopped(&store.events(job.ticket)?).is_some() {
             STOPPED
@@ -492,7 +493,7 @@ pub fn reserve_unfinished(
             }
             continue;
         } else {
-            "not started: yardd restarted before the job began"
+            &restarted
         };
         match slots
             .stop(jobs, &job.key)
