@@ -98,8 +98,8 @@ pub use runs::{Job, NOT_STARTED, Run, Spent, TokenSum};
 pub use service::{BrakeSpend, JobCostMedians, MainChange, RepoSpends, Spend, UnfinishedJob};
 pub use slots::Caps;
 pub use tickets::{
-    Effective, Hold, Moved, NewTicket, PRIORITY_WHY_MAX, TICKET_BODY_CHANGED, TICKET_EDITED,
-    TICKET_FIXES_MAIN, Ticket, TicketEdit, TicketKind, TicketState, UNKNOWN_FILER,
+    Effective, Hold, Milestones, Moved, NewTicket, PRIORITY_WHY_MAX, TICKET_BODY_CHANGED,
+    TICKET_EDITED, TICKET_FIXES_MAIN, Ticket, TicketEdit, TicketKind, TicketState, UNKNOWN_FILER,
 };
 pub use tokens::{NewToken, Revoke, Token};
 pub use triage::{TriageFacts, Untriaged, WorkFacts};

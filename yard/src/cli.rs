@@ -1882,6 +1882,7 @@ pub fn live_ports(
         ci_labels: Vec::new(),
         only_label: None,
         team_logins: Vec::new(),
+        milestones: Vec::new(),
         import: crate::config::Import::default(),
         lanes: None,
         builds: None,
@@ -3642,7 +3643,7 @@ fn ticket_command(
             hold(store, *ticket, until.as_deref(), *sighting, issue, *clear)?;
             show(store, *ticket)
         }
-        TicketCommand::Ready => ready(store.ready_ordered()?),
+        TicketCommand::Ready => ready(store.ready_ordered(&config.milestones())?),
         TicketCommand::Close { ticket, note, by } => {
             let event = Event::CloseRequested {
                 reason: note.clone(),

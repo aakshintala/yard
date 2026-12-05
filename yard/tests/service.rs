@@ -1382,7 +1382,10 @@ fn a_marked_ticket_is_urgent_first_only_while_main_is_red() {
     let mut world = World::new("fixes-order");
     world.pending_ci();
     let ready = |world: &World| -> Vec<(TicketId, String)> {
-        let ordered = world.store.ready_ordered().unwrap();
+        let ordered = world
+            .store
+            .ready_ordered(&yard::store::Milestones::new())
+            .unwrap();
         ordered
             .into_iter()
             .map(|(ticket, effective)| (ticket.id, effective.level.to_string()))
