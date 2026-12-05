@@ -4515,6 +4515,71 @@ mod tests {
         assert_eq!((started(JobKind::Fix), started(JobKind::Verify)), (1, 2));
     }
 
+    /// A ruling on an `environment` park answers the host's repair, not a
+    /// spec gap the same verify left open: the verify that runs after it
+    /// decides whether the gap stands, and a gap that does parks for its
+    /// taker instead of starting a fix.
+    #[test]
+    fn a_ruling_on_an_environment_park_does_not_answer_a_spec_gap() {
+        let world = World::new("environment-ruling");
+        world.new_ticket("Work", &[]);
+        let review = JobOutput::Review {
+            findings: vec![
+                ("the widget test fails".to_string(), Cause::Implementation),
+                ("the unit is unsettled".to_string(), Cause::Implementation),
+            ],
+        };
+        world
+            .jobs
+            .script(JobKind::Review, JobState::Succeeded, review);
+        let verify = |open: Vec<FindingId>, causes| JobOutput::Verify {
+            reading: None,
+            open,
+            new: Vec::new(),
+            surveyor: Vec::new(),
+            preexisting: Vec::new(),
+            causes,
+            elsewhere: Vec::new(),
+        };
+        world.jobs.script(
+            JobKind::Verify,
+            JobState::Succeeded,
+            verify(
+                vec![FindingId(1), FindingId(2)],
+                vec![
+                    (FindingId(1), Cause::Environment),
+                    (FindingId(2), Cause::SpecGap),
+                ],
+            ),
+        );
+        let park = drive(&world);
+        assert_eq!(park.value["report"]["reason"], "environment");
+
+        world
+            .yard(&[
+                "unpark",
+                "t-1",
+                "--by",
+                "switchyard",
+                "--ruling",
+                "The host is repaired.",
+            ])
+            .unwrap();
+        let record = world.store.events(TicketId(1)).unwrap();
+        // An empty list is left out of the payload.
+        let named = &record.last().unwrap().payload["findings"];
+        assert!(named.as_array().is_none_or(Vec::is_empty), "{named}");
+
+        world.jobs.script(
+            JobKind::Verify,
+            JobState::Succeeded,
+            verify(vec![FindingId(2)], Vec::new()),
+        );
+        let again = drive(&world);
+        assert_eq!(again.code, EXIT_PARK, "{}", again.text);
+        assert_eq!(again.value["report"]["reason"], "spec_gap");
+    }
+
     /// `yard unpark --ruling <text> --body <file>` replaces the ticket's
     /// body in the ruling's transaction, keeping the old one in
     /// `ticket.body_changed`, and the next review brief is built from the

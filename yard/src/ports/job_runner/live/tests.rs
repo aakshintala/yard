@@ -599,6 +599,17 @@ fn a_review_job_runs_through_delegate_and_its_findings_block_is_parsed() {
     assert!(!prompt.contains("{{"));
 }
 
+/// A verify that leaves a finding open carries the host's reading, which
+/// differs by host: the output with it cleared, after checking it was taken.
+fn without_reading(mut output: JobOutput) -> JobOutput {
+    if let JobOutput::Verify { open, reading, .. } = &mut output
+        && !open.is_empty()
+    {
+        assert!(reading.take().is_some(), "an open finding takes a reading");
+    }
+    output
+}
+
 #[test]
 fn a_verify_job_lists_the_findings_in_its_prompt_and_returns_the_open_ids() {
     let setup = Setup::new("verify");
@@ -611,7 +622,7 @@ fn a_verify_job_lists_the_findings_in_its_prompt_and_returns_the_open_ids() {
     assert_eq!(runner.wait(&job).unwrap(), JobState::Succeeded);
     let open = vec![FindingId(7)];
     assert_eq!(
-        runner.result(&job).unwrap().output,
+        without_reading(runner.result(&job).unwrap().output),
         JobOutput::Verify {
             reading: None,
             open,
@@ -1700,7 +1711,7 @@ fn an_existing_job_dirs_inputs_are_never_rewritten() {
     assert_eq!(runner.wait(&job).unwrap(), JobState::Succeeded);
     let open = vec![FindingId(7)];
     assert_eq!(
-        runner.result(&job).unwrap().output,
+        without_reading(runner.result(&job).unwrap().output),
         JobOutput::Verify {
             reading: None,
             open,
@@ -3535,14 +3546,23 @@ fn an_environment_result_carries_the_reading_of_the_host_that_ran_it() {
     }
 }
 
-/// A verify that gives a finding the cause `environment` carries the reading
-/// of the host that ran it; one that gives no such cause carries none.
+/// A verify that leaves a finding open carries the reading of the host that
+/// ran it, whether or not it names a cause: after an `environment` unpark the
+/// replacement verify omits the cause the finding keeps. One that leaves
+/// none open carries none.
 #[test]
-fn a_verify_that_blames_the_environment_carries_the_host_reading() {
-    for (causes, reading) in [("{\"7\": \"environment\"}", true), ("{}", false)] {
+fn a_verify_that_leaves_a_finding_open_carries_the_host_reading() {
+    for (block, reading) in [
+        (
+            "{\"open\": [7], \"causes\": {\"7\": \"environment\"}}",
+            true,
+        ),
+        ("{\"open\": [7], \"causes\": {}}", true),
+        ("{\"open\": [], \"causes\": {}}", false),
+    ] {
         let setup = Setup::new("verify-reading");
         let runner = setup.runner();
-        let block = format!("```yard-verify\n{{\"open\": [7], \"causes\": {causes}}}\n```");
+        let block = format!("```yard-verify\n{block}\n```");
         setup.record("DONE", &block);
         let job = runner
             .start("t-3-verify-1-1", &setup.spec(JobKind::Verify))

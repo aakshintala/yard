@@ -1018,10 +1018,12 @@ fn names_a_path(command: &Command) -> Option<&'static str> {
             .as_ref()
             .filter(|path| path.as_os_str() != "-")
             .map(|_| "text_file"),
-        Command::Unpark { ruling_file, .. } => ruling_file
-            .as_ref()
-            .filter(|path| path.as_os_str() != "-")
-            .map(|_| "ruling_file"),
+        Command::Unpark {
+            ruling_file, body, ..
+        } => [(ruling_file, "ruling_file"), (body, "body")]
+            .into_iter()
+            .find(|(path, _)| path.as_ref().is_some_and(|path| path.as_os_str() != "-"))
+            .map(|(_, field)| field),
         Command::Import {
             command: ImportCommand::Github { parks, .. },
         } => parks

@@ -688,8 +688,11 @@ impl Facts {
                     // on the same fix, in place of the one that ran on the
                     // broken host, so that one is not counted toward
                     // `finding_stuck`.
+                    // Once only: a replacement verify that ended blocked
+                    // wrote no verdict, so the next unpark has none to undo.
                     if last_park == Some(ParkReason::Environment)
                         && !facts.environment_findings().is_empty()
+                        && !facts.fix_unverified
                     {
                         facts.fix_unverified = true;
                         facts.left_open.retain_mut(|(_, count)| {
@@ -1753,6 +1756,29 @@ mod tests {
             at(&events, None),
             park(Step::Fix, ParkReason::SpecGap, "spec gap: [2]".to_string())
         );
+    }
+
+    #[test]
+    fn a_replacement_verify_that_ended_blocked_leaves_no_verdict_for_a_second_unpark_to_undo() {
+        // 1 survived a clean verify, then the verify on a broken host left
+        // it open: two verifies in a row, with the second one undone.
+        let mut events = up_to_review(&[1]);
+        events.extend(round_open(1, &[1], &[]));
+        let mut round = round_open(2, &[1], &[]);
+        if let Some(Event::Verified { causes, .. }) = round.last_mut() {
+            causes.insert(FindingId(1), Cause::Environment);
+        }
+        events.extend(round);
+        events.push(parked(Step::Fix, ParkReason::Environment));
+        events.push(unparked(None));
+        // The replacement verify exits BLOCKED environment: no verify.done.
+        events.push(parked(Step::Fix, ParkReason::Environment));
+        events.push(unparked(None));
+        assert_eq!(at(&events, None), Position::Run(Step::Verify));
+        // The replacement verify leaves 1 open again, now as the change's:
+        // the clean verify's count stands, so this is the second in a row.
+        events.push(verified_again(2, &[1], &[(1, Cause::Implementation)]));
+        assert_eq!(Facts::fold(&events).stuck(), vec![FindingId(1)]);
     }
 
     #[test]

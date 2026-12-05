@@ -309,7 +309,15 @@ impl Store {
             .iter()
             .map(Event::from_row)
             .collect::<Result<Vec<_>, _>>()?;
-        let findings = crate::conductor::Facts::fold(&events).spec_gaps();
+        let facts = crate::conductor::Facts::fold(&events);
+        // A ruling on an `environment` park, which a verify's findings raise
+        // ahead of a spec gap, answers the repair of the host: the verify
+        // that runs after it decides whether a gap still stands and asks its
+        // taker then (review-rounds.md, section 1d).
+        let findings = match facts.environment_findings().is_empty() {
+            true => facts.spec_gaps(),
+            false => Vec::new(),
+        };
         let decision = self.insert_decision(ticket, kind, ruling, doc, Some(by), None)?;
         if let Some(body) = body {
             self.change_body(ticket, body, &decision.name(), by)?;

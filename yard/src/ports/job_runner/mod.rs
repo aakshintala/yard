@@ -277,9 +277,10 @@ pub enum JobOutput {
         /// ticket.
         #[serde(default)]
         elsewhere: Vec<String>,
-        /// When the verify gave a finding the cause `environment`: memory,
-        /// swap and disk as the host that ran the verify read them when it
-        /// ended, so a worker's reading is the worker's. Absent otherwise.
+        /// When the verify leaves a finding open (it may be one whose cause
+        /// is `environment`, given by an earlier verify): memory, swap and
+        /// disk as the host that ran the verify read them when it ended, so a
+        /// worker's reading is the worker's. Absent when none is open.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reading: Option<String>,
     },

@@ -2152,10 +2152,11 @@ impl JobRunner for LiveJobRunner {
                 .map(|mut output| {
                     // Read here, on the host that ran the verify, as for a
                     // blocked job: the `environment` park it leads to shows it.
-                    if let JobOutput::Verify {
-                        causes, reading, ..
-                    } = &mut output
-                        && causes.iter().any(|(_, cause)| *cause == Cause::Environment)
+                    // A finding the verify leaves open may keep a cause an
+                    // earlier verify gave it (the verify omits it from
+                    // `causes`), so any open finding takes the reading.
+                    if let JobOutput::Verify { open, reading, .. } = &mut output
+                        && !open.is_empty()
                     {
                         *reading = Some(host_reading(&self.config.worktrees));
                     }

@@ -2412,6 +2412,33 @@ fn a_request_naming_a_path_is_refused_and_the_file_is_not_read() {
     assert!(world.store.list_tickets().unwrap().is_empty());
 }
 
+#[test]
+fn an_unpark_naming_a_body_path_is_refused_and_the_file_is_not_read() {
+    let world = World::new("unpark-body-path");
+    let secret = world.dir.join("secret.pem");
+    std::fs::write(&secret, "not for the socket").unwrap();
+    let raw = json!({
+        "command": {"unpark": {
+            "ticket": "t-1",
+            "by": null,
+            "ruling": "Host repaired.",
+            "ruling_file": null,
+            "doc": null,
+            "body": secret,
+            "overrides": false,
+            "decision": null,
+            "ran": false,
+            "ran_as": null,
+        }},
+        "stdin": "",
+    });
+    let request: Request = serde_json::from_value(raw).unwrap();
+    match world.server().answer(&request) {
+        Response::Error(error) => assert!(error.contains("body names a path"), "{error}"),
+        Response::Ok(output) => panic!("answered: {}", output.value),
+    }
+}
+
 /// `yard run` through yardd, as the server answers it.
 fn run_through(world: &World, ticket: &str) -> Result<Output, String> {
     let cli = Cli::try_parse_from(["yard", "--config", "c", "run", ticket]).unwrap();
