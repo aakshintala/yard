@@ -77,6 +77,11 @@ pub enum Wait {
     FailedRunNotDone,
     /// No entry of the step's model list may run, for the reasons given.
     NoModel(String),
+    /// Main of the ticket's repo is red and what failed is main's: the
+    /// head's failed checks all fail on main, or a check repair ended
+    /// `BLOCKED main_red`. Holds the checks that fail on main. The ticket
+    /// goes on once main is green (`docs/design/order.md`, section 4).
+    MainRed(String),
 }
 
 /// Why the conductor left the common path.
@@ -139,6 +144,19 @@ pub enum ParkReason {
     /// `yard host forget` gave up the host the ticket was placed on: its
     /// worktree went with the host, not with the change.
     HostLost,
+    /// An open finding's cause is `spec_gap`: the ticket or a design
+    /// document does not settle what is right, so no fix runs until the
+    /// filer rules with `yard unpark --ruling`.
+    SpecGap,
+}
+
+impl ParkReason {
+    /// Unparking it means a role ruled: `yard unpark` refuses to release it
+    /// without `--ruling`. `cause_not_found` and `no_ci_job` join it when
+    /// they exist (review-rounds.md, section 1g).
+    pub fn needs_ruling(self) -> bool {
+        matches!(self, ParkReason::SpecGap)
+    }
 }
 
 /// The short report the conductor writes when it stops a ticket: the step,

@@ -2240,6 +2240,7 @@ fn a_questions_job_ending_needing_context_parks_by_what_it_wrote() {
                 deep_paths: Vec::new(),
                 ci_start: Duration::from_secs(900),
                 required_checks: Vec::new(),
+                main_checks: Vec::new(),
                 waits: Default::default(),
                 environment_hints: Vec::new(),
                 docs: Default::default(),
@@ -3132,6 +3133,37 @@ fn a_resume_runs_delegate_resume_on_the_first_jobs_session() {
     runner.start("t-3-review-1-8", &spec).unwrap();
     wait_for_file(&setup.root.join("state/t-3-review-1-8/exit"));
     assert_eq!(fs::read_to_string(setup.bin("run-3.cmd")).unwrap(), "run\n");
+}
+
+/// O6: a build or fix that ends blocked on a red main says what fails there; a block
+/// for another reason, or the line not last, is an ordinary failure.
+#[test]
+fn a_build_that_ends_blocked_on_a_red_main_says_what_fails() {
+    let setup = Setup::new("main-red");
+    let runner = setup.runner();
+    setup.record("BLOCKED", "unused");
+    let text = "The check fails as main does.\n\nSTATUS: BLOCKED main_red: ci fails on main\n";
+    let record = serde_json::json!({
+        "status": "BLOCKED",
+        "result": { "status": "BLOCKED", "text": text },
+    });
+    fs::write(setup.bin("record.json"), record.to_string()).unwrap();
+    let job = runner
+        .start("t-3-build-1-1", &setup.spec(JobKind::Build))
+        .unwrap();
+    wait_for_file(&setup.root.join("state/t-3-build-1-1/exit"));
+    assert_eq!(
+        runner.wait_for(&job, MINUTE).unwrap(),
+        Some(JobState::Failed)
+    );
+    assert_eq!(
+        runner.result(&job).unwrap().output,
+        JobOutput::MainRed {
+            what: "ci fails on main".to_string()
+        }
+    );
+    assert_eq!(main_red("STATUS: BLOCKED no tool\n"), None);
+    assert_eq!(main_red("STATUS: BLOCKED main_red: x\nmore\n"), None);
 }
 
 /// H2: a job that ended done with no block, or one that does not parse,

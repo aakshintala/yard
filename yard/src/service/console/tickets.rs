@@ -389,12 +389,16 @@ pub(super) fn park_reason(reason: ParkReason) -> &'static str {
         ParkReason::Environment => "the machine or a tool failed",
         ParkReason::Denied => "a guard refused a command",
         ParkReason::HostLost => "its host was forgotten",
+        ParkReason::SpecGap => "waiting on a ruling the ticket does not settle",
     }
 }
 
 /// An edge wait: the ticket waits on a role or the owner, not on a repair.
 fn edge(reason: ParkReason) -> bool {
-    matches!(reason, ParkReason::Questions | ParkReason::Surveyor)
+    matches!(
+        reason,
+        ParkReason::Questions | ParkReason::Surveyor | ParkReason::SpecGap
+    )
 }
 
 fn position(read: &Read) -> (String, &'static str) {
@@ -534,7 +538,13 @@ fn step_text(event: &Event) -> Option<String> {
         },
         Event::CheckLost { .. } => "Local check lost: running it again".to_string(),
         Event::CheckRepaired { .. } => "Check repaired".to_string(),
+        Event::CheckMainRed { .. } => {
+            "Local check fails as main does: waiting for main".to_string()
+        }
         Event::WorktreeMoved { .. } => "A commit by hand found in the worktree".to_string(),
+        Event::WorktreeRerooted { .. } => {
+            "Worktree made again on this host from the pushed branch".to_string()
+        }
         Event::Pushed { .. } => "Pushed".to_string(),
         Event::HeadAdopted { by, .. } => format!("Head pushed by hand adopted by {by}"),
         Event::PrOpened { pr } => format!("PR #{} opened", pr.0),

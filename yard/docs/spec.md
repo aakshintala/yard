@@ -115,7 +115,7 @@ Alerts and brakes:
 - Round 4 raises an alert to the roles and the lane keeps working. The alert repeats on each later round.
 - At round 6 the conductor stops the ticket unless a role has acknowledged. (fiber#4675 ran 17 rounds.) Measure rounds per merged ticket, then tune.
 - The conductor also stops a ticket whose cost passes three times the upper median cost of merged tickets in its repo.
-- On a red CI run for a merge commit on main, the conductor stops launching and holds merges (#20); the revert PR and the alert are not built. (Main sat red at 33edf05c until fiber#5269.)
+- On a red CI run for a merge commit on main, the conductor holds merges (#20) and work goes on: launches do not stop (`docs/design/order.md`, section 4). The revert PR is not built. (Main sat red at 33edf05c until fiber#5269.)
 - The conductor logs every GitHub call, so calls per ticket can be measured.
 
 ### 4.5 Reviews
@@ -123,7 +123,7 @@ Alerts and brakes:
 - One review job covers the Standards and Spec axes, following the `code-review` skill. The test-reliability rules appear once. With fences gone, this review judges whether the diff stays within the ticket's scope.
 - A behaviour review runs on every PR. Every finding blocks: the lane fixes it or refutes it with evidence, and a scoped verify judges. No ruling is needed to close a refutation.
 - A behaviour finding blocks only when the PR introduced or changed that behaviour; the scoped verify decides that too. Older defects are filed as tickets.
-- An `UNDECIDED` row closes when the lane proposes the answer as a doc line in the same PR. If the answer changes what a user sees, it goes to surveyor and holds the merge; surveyor sends it to the owner when no doc, ADR or decision settles it. If it is internal, the review judges the doc line against the code.
+- A `spec_gap` finding parks for the role that filed the ticket, which rules with `yard unpark --ruling`.
 - Reviews come from a different model family than the author.
 - Question pass: on every ticket at claim, a job lists every question no doc answers; surveyor settles them, sending user-visible ones to the owner. It passes straight through when it finds nothing. (fiber#4584 and fiber#688 churned on questions nobody asked up front.) The conductor logs how often it finds something. `plan-check` stays inside planning, and the `needs-plan` label means only that a plan is needed.
 - A standing architecture review runs on a cadence, reads whole modules, starts with the most-edited ones, files tickets through surveyor and blocks nothing. There is no line-count gate.

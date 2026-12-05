@@ -1,0 +1,9 @@
+# Every job on this host runs in this slice, under yard-runner.service.
+# Install steps: deploy/INSTALL.md. See docs/design/worker.md section 7.
+[Unit]
+Description=yard lanes: every job on this host
+
+[Slice]
+MemoryHigh=70%
+MemoryMax=80%
+CPUWeight=50

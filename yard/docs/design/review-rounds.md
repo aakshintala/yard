@@ -126,14 +126,14 @@ A `spec_gap` finding parks the ticket at once. Fix rounds cannot repair a ticket
 | Step | `fix`, before the fix job starts: the park is not a round |
 | `seen` | `spec gap for <role>: [<id>] <first line of text>`, one per finding |
 | Who is asked | The role that filed the ticket, from the new column `tickets.filed_by` (migration `<stamp>_ticket_filed_by.sql`, NULL for tickets filed before it). `yard ticket new` sets it from the actor. When it is NULL, `owner`, `yardd` or not a configured role, surveyor is asked, as owner of triage (spec 4.2) |
-| How it is asked | A `park` activation of that role (roles.md section 3), whatever its `parks` list holds. Until activations exist (roles.md R5), `yardd` posts an `alert` from `yardd` to that role with the ticket and the `seen` text |
+| How it is asked | A `park` activation of that role (roles.md section 3), whatever its `parks` list holds: `spec_gap` ignores a `parks` override when the park's taker is chosen. Until activations exist (roles.md R5), `yardd` posts an `alert` from `yardd` to that role with the ticket and the `seen` text |
 
 The role's moves:
 
 | Move | Command | Effect |
 |---|---|---|
 | Rule | `yard unpark <ticket> --ruling <text> [--doc <path>]` | Records `<text>` as a `role` decision (`D-<ticket>-<n>`) and appends `unparked` with `ruling` (the decision's name) and `findings` (the `spec_gap` ids it answers), in one transaction. The finding stays open with cause `spec_gap`; the next fix job gets the decision in its Amendments and implements it, and the verify closes it as usual |
-| The reviewer is wrong | `yard settle <ticket> <finding> --text <why>` (needs #85) | Closes the finding as `disputed` |
+| The reviewer is wrong | `yard settle <ticket> <finding> --text <why>` (needs #85) | Closes the finding as `disputed`; when no unanswered `spec_gap` finding is left, it also releases the park |
 | The ticket is wrong | `yard ticket close <ticket> --reason <why>` | As today; the role files the corrected ticket |
 
 `UNDECIDED:` findings. Every finding the review would have started with `UNDECIDED:` is now a `spec_gap` finding, so the doc-line path of spec 4.5 and contracts.md Reviews is not reached by new findings. A lane's proposed doc line was a ruling no role made; the `spec_gap` park replaces it with a ruling a role records. The `surveyor` field of `verify.done`, `ParkReason::Surveyor` and the `UNDECIDED:` prefix stay readable for records from before this design, and are removed in a later ticket once no open ticket holds one. Internal `spec_gap` findings park too (Decided, 1).

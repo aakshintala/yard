@@ -1290,7 +1290,7 @@ pub fn red_main_title(repo: &str) -> String {
 }
 
 /// The headline of `yardd`'s alert that a repo's main is red.
-pub const MAIN_RED_HEADLINE: &str = "Main is red, so new work is held";
+pub const MAIN_RED_HEADLINE: &str = "Main is red, so merges are held";
 
 /// The headline of `yardd`'s post that a repo's main is green again.
 pub const MAIN_GREEN_HEADLINE: &str = "Main is green again";
