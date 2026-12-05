@@ -67,6 +67,9 @@ const CACHE_READ_TOKENS: &str = "/result/usage/cacheReadTokens";
 const CACHE_WRITE_TOKENS: &str = "/result/usage/cacheWriteTokens";
 const COST_USD: &str = "/result/costUsd";
 const COST_ESTIMATED: &str = "/result/costEstimated";
+/// The total a job still running has used so far: `delegate watch` prints
+/// the record with this field on its timeout exit.
+const PROGRESS_TOKENS: &str = "/progress/tokensSoFar";
 
 /// `delegate watch` exits 0 when every job has ended and 1 when `--timeout`
 /// ran out with a job still `RUNNING`. Any other code is an error.
@@ -90,7 +93,7 @@ const STOP_WAIT: Duration = Duration::from_secs(2);
 /// first, which says whether a job that did not end is still running.
 /// Of these, the cache counts and the cost are optional: a record without
 /// them, or with one that is malformed, leaves that field unknown.
-pub const RECORD_FIELDS: [&str; 8] = [
+pub const RECORD_FIELDS: [&str; 9] = [
     STATUS,
     TEXT,
     INPUT_TOKENS,
@@ -99,6 +102,7 @@ pub const RECORD_FIELDS: [&str; 8] = [
     CACHE_WRITE_TOKENS,
     COST_USD,
     COST_ESTIMATED,
+    PROGRESS_TOKENS,
 ];
 
 /// The fenced block a review job ends with:
@@ -224,6 +228,10 @@ pub struct Order {
     /// this job resumes with `prompt`, instead of starting a new session.
     #[serde(default)]
     pub resume: Option<String>,
+    /// Variables set in a model job's environment: `YARD_ACTIVATION` for
+    /// an activation.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub env: Vec<(String, String)>,
     /// How long the order stays valid, in seconds, counted by the worker
     /// from the moment its `launch` arrived: one not started by then starts
     /// nothing (`docs/design/worker.md` section 5). `None`, in older orders:
@@ -456,6 +464,9 @@ impl LiveJobRunner {
             command.env("PATH", path);
         }
         self.git_env(&mut command);
+        for (name, value) in &order.env {
+            command.env(name, value);
+        }
         Ok(command)
     }
 
@@ -900,10 +911,27 @@ impl LiveJobRunner {
             check: None,
             job_timeout_ms: None,
             resume: None,
+            env: Vec::new(),
             start_within_secs: Some(START_WITHIN_SECS),
         };
         if spec.kind == JobKind::Check {
             order.check = Some(self.check_order());
+            return Ok(order);
+        }
+        // An activation's model is its role's, and its prompt the brief
+        // `yardd` built: no list, no template.
+        if spec.kind == JobKind::Activation {
+            let job = spec
+                .activation
+                .as_ref()
+                .ok_or_else(|| failed("an activation job names no activation".to_string()))?;
+            order.model = Some(job.model.clone());
+            order.prompt = Some(spec.brief.clone());
+            order.job_timeout_ms = Some(job.timeout_ms);
+            order.env = vec![
+                ("YARD_ACTIVATION".to_string(), job.id.to_string()),
+                ("YARD_TOKEN".to_string(), job.token.clone()),
+            ];
             return Ok(order);
         }
         order.model = Some(self.model(spec)?);
@@ -1961,6 +1989,31 @@ impl JobRunner for LiveJobRunner {
         }
         let sent = self.sent_for(kind, key)?;
         Ok(Some(record_state(kind, watched.record.as_ref(), &sent)))
+    }
+
+    /// A model job's total so far, from the record `delegate watch` prints
+    /// on its timeout exit while the job runs, or the final one when it has
+    /// ended. `None` for a check, a job with no `delegate` id yet and a
+    /// record that gives none.
+    fn reported_tokens(&self, job: &JobHandle) -> Result<Option<u64>, PortError> {
+        let key = job.0.as_str();
+        check_key(key)?;
+        if self.kind(key)? == JobKind::Check {
+            return Ok(None);
+        }
+        let Some(id) = self.delegate_id(key)? else {
+            return Ok(None);
+        };
+        let out = self.watch_once(&id, "1")?;
+        let record = watched(&out.stdout).record;
+        match (out.status.code(), record) {
+            (Some(0), Some(record)) => Ok(tokens(&record).ok().flatten()),
+            (Some(WATCH_TIMED_OUT), Some(record)) => {
+                Ok(record.pointer(PROGRESS_TOKENS).and_then(Value::as_u64))
+            }
+            (Some(0 | WATCH_TIMED_OUT), None) => Ok(None),
+            _ => Err(watch_error(&id, &out)),
+        }
     }
 
     fn result(&self, job: &JobHandle) -> Result<JobResult, PortError> {

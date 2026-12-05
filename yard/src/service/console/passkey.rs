@@ -277,11 +277,24 @@ impl Console {
     /// Whether a write to `path` is one-use: an answer to a question whose
     /// `keep_list` is set, and every write that is not a reply, a close, a
     /// note or an answer (the buttons, pause and resume). An answer that
-    /// names no question is left to the write to refuse.
-    fn signed_tier(store: &Store, path: &str) -> Result<bool, StoreError> {
+    /// names no question is left to the write to refuse. Opening a stream
+    /// is one-use; opening a piece of work, a thread, placing and muting
+    /// are not.
+    fn signed_tier(store: &Store, path: &str, body: &[u8]) -> Result<bool, StoreError> {
         let id = match Target::of(path) {
-            Some(Target::Reply(_) | Target::Close(_) | Target::Note(_) | Target::Retract(_)) => {
-                return Ok(false);
+            Some(
+                Target::Reply(_)
+                | Target::Close(_)
+                | Target::Note(_)
+                | Target::Retract(_)
+                | Target::Open
+                | Target::Place(_)
+                | Target::Mute(_),
+            ) => return Ok(false),
+            // A body that does not parse is left to the write to refuse.
+            Some(Target::Works) => {
+                return Ok(serde_json::from_slice::<serde_json::Value>(body)
+                    .is_ok_and(|works| works["stream"] == serde_json::Value::Bool(true)));
             }
             Some(Target::Unpark(_) | Target::ParkMove(_)) => return Ok(true),
             Some(Target::Answer(id)) => id,
@@ -290,9 +303,19 @@ impl Console {
         let Ok(id) = id.parse::<i64>() else {
             return Ok(false);
         };
+        let keep_list = |post: &crate::store::Post| {
+            post.kind == PostKind::Question
+                && QuestionBody::parse(&post.body).is_ok_and(|q| q.keep_list)
+        };
+        // A question inside a thread carries its own `keep_list`.
+        match store.post(id) {
+            Ok(post) if post.kind == PostKind::Question => return Ok(keep_list(&post)),
+            Ok(_) => {}
+            Err(StoreError::NoPost(_)) => return Ok(false),
+            Err(error) => return Err(error),
+        }
         match store.topic(id) {
-            Ok(topic) => Ok(topic.root.kind == PostKind::Question
-                && QuestionBody::parse(&topic.root.body).is_ok_and(|q| q.keep_list)),
+            Ok(topic) => Ok(keep_list(&topic.root)),
             Err(StoreError::NoPost(_) | StoreError::NotInTopic(_)) => Ok(false),
             Err(error) => Err(error),
         }
@@ -318,7 +341,7 @@ impl Console {
         let (Some(session), Some(session_hash)) = (session, session_hash) else {
             return Err(sign_in("sign in with your passkey"));
         };
-        if !Self::signed_tier(&store, request.path)? {
+        if !Self::signed_tier(&store, request.path, request.body)? {
             return Ok(Admitted {
                 label: session.label,
                 session_hash,

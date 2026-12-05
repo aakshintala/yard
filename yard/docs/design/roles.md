@@ -90,13 +90,15 @@ Each role has an area, and the authority file names them. Who ratifies a major d
 
 | Role | Area |
 |---|---|
-| flywheel | Process and the health of the factory it operates: what runs next and what is stuck; a ticket that is not converging (past its round cap, parked too long, failing again, too big); retiring a lane and clearing what it left held; merging; the pipeline's rules, short of loosening a guard; the briefs lanes and reviewers get; which model does which job, and quota; the base branch and CI, including stopping new launches while the base branch is red; the factory's figures; the stand-up (section 4) |
+| flywheel | Process and the health of the factory it operates: the order tickets run in (a ticket's priority, holds and host marks, and the hosts' caps) and what is stuck; a ticket that is not converging (past its round cap, parked too long, failing again, too big); the ruling at a merge park; the pipeline's rules, short of loosening a guard; the briefs lanes and reviewers get; which model does which job, and quota; the base branch and CI, including marking the fix for a red base branch and holding a ticket that should not start on one (order.md section 4); the factory's figures; the stand-up (section 4) |
 | surveyor | What is built and how it is designed: design documents and the repo's docs; what a ticket asks for, its labels and its triage; rulings on what a document requires and on its gaps |
 | switchyard | The tools and the machines. It also runs the lanes of its own repos by its own rules |
 
+An area is stated in yard's terms. `yardd` fills a free lane, merges a ticket whose merge rule holds, holds merges onto a red base branch, and ends a ticket's claim at its merge or close, so none of these is a role's duty. Rejected: carrying over the earlier tools' duties of filling each slot by hand, retiring a lane, and stopping launches while the base branch is red; the first two are `yardd`'s work, and order.md section 4 rejects the third.
+
 The line between flywheel and surveyor: a fix that changes how work moves is flywheel's, and a fix that changes what the work is, is surveyor's. When one stalled ticket needs both, flywheel decides and tags surveyor for the design part. Four cases the line alone leaves open:
 
-- What runs next. Flywheel picks the next ticket without asking surveyor. It tags surveyor only when the pick turns on what a ticket asks for, such as whether a ticket is done or whether two tickets overlap in design.
+- What runs next. `yardd` starts tickets from the ready list in order.md's order. Flywheel changes that order, by a priority, a hold or a host mark, without asking surveyor. It tags surveyor only when the change turns on what a ticket asks for, such as whether a ticket is done or whether two tickets overlap in design.
 - A split. Flywheel may split a ticket by file. A split that moves part of a document's requirement to a later ticket is surveyor's.
 - A finding out of scope. Flywheel may close a finding as out of scope when the ticket's body or an earlier ruling already puts it elsewhere, naming that ruling. A scope call no ruling has made is surveyor's.
 - A brief and a document. A brief points at a document's section, or quotes it word for word with its path. It never paraphrases. Flywheel adds, drops or re-points such a line alone. A change to what the line requires is a change to the document, made there as a `repo` decision or a document change, never in the brief. Rejected: letting a brief restate a document with surveyor's ratification; the restated line goes stale when the document changes, and a brief could loosen a document unseen.
@@ -450,7 +452,7 @@ An `unsettled`, `timeout` or `failed` activation is started once more, fresh, wi
 
 ### Rules for starts and stops
 
-- The daily cap. `max_tokens_per_day` counts a UTC day. It sums the tokens each ended activation's job reported, the last figure each running one reported, and the tokens of the jobs they delegated (below). A job that reports no usage counts 0 and its end event carries `usage: "unknown"`.
+- The daily cap. `max_tokens_per_day` counts a UTC day. It sums the tokens each ended activation's job reported, the last figure each running one reported, and the tokens of the jobs they delegated (below). A job that reports no usage counts 0 in the cap, and the activation's end record, the `activations` row that `yard activation show` prints, carries `usage: "unknown"` with `tokens` null, never 0; the end writes no ticket event, since an activation may have no ticket.
 - A start the cap blocks stays `queued` and starts when the day turns, in the order queued. `owner` gets one alert per role per day, at the first blocked start, with the tokens used and the cap. A start from a `note` the owner wrote is never blocked by the cap.
 - `yard activation stop` ends an activation with reason `stopped`. It starts no restart and posts no alert; the next event on the subject starts an activation as usual. `timeout` means only that `activation_max_minutes` passed.
 - A park starts one activation, kind `park`. The park topic that parks.md opens in the same transaction starts nothing: it belongs to that activation's session, and a later post in it while the ticket is parked is an event on the park subject, never a `topic` activation.
@@ -501,7 +503,7 @@ Table `activations`:
 | `resumes` | The session's earlier activation that this one follows, or NULL. Set whether the harness session was resumed or, with a job that cannot be resumed, a fresh one was started; `resumed` (0 or 1) says which |
 | `state` | `queued`, `running`, `ended` |
 | `end_reason` | As above |
-| `key`, `handle` | The job runner's key (`activation:<role>:<id>`) and handle |
+| `key`, `handle` | The job runner's key (`t-0-activation-<queued_at ms>-<id>`: a worker takes a launch only under a `t-<ticket>-<kind>-<ms>-<id>` key, and an activation belongs to no ticket) and handle |
 | `model`, `family` | As recorded on jobs |
 | `brief_bytes`, `stable_bytes`, `stable_hash` | Brief size, size of the stable part, SHA-256 of the stable part |
 | `lessons_applied`, `lessons_left_out` | Ids of the lessons rendered into its brief, and of the matched lessons cut by the budget (section 2c) |
@@ -708,7 +710,7 @@ A topic is one thing whether it takes two replies or a design session of hours. 
 | Rule | Detail |
 |---|---|
 | Attach | `yard topic attach <id> --by <role>` from the live session; `yard topic attach --new --to owner --kind note --text ...` opens one first. Stores `topics_attached` (`topic_id`, `role`, `since`, `heartbeat_at`) |
-| While attached | `yardd` starts no activation for that topic. The console shows it as in progress, with the role |
+| While attached | `yardd` starts no activation for that topic, and `yard activation start` on it is refused. The console shows it as in progress, with the role |
 | Posts | The session posts each decision into the topic as it is made (`yard post --kind reply --reply-to <id>`), and open items as new topics |
 | Detach | `yard topic detach <id> --by <role>`, or no heartbeat for `attach_stale_secs` (default 900; `yard topic attach` repeats as the heartbeat). The topic is then an ordinary open topic and a later reply starts an activation |
 | Close | Closing the topic detaches it |

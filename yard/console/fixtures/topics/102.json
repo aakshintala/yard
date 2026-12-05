@@ -2,28 +2,50 @@
   "at": 1796200000000,
   "closed_at": null,
   "closed_by": null,
+  "continued_in": [],
+  "continues": null,
   "from": "owner",
+  "headline": null,
   "id": 102,
   "keep_list": false,
   "kind": "note",
   "label": "fiber",
   "last": "Why is t-58 behind t-56? It is fiber and touches nothing in the dispatcher.",
   "last_at": 1796200000000,
-  "live_session": false,
-  "owes": "flywheel",
+  "last_from": "owner",
+  "last_id": 102,
+  "members": [
+    "flywheel",
+    "owner"
+  ],
+  "muted": false,
+  "owes": [
+    "flywheel"
+  ],
   "posts": [
     {
+      "answered": null,
       "at": 1796200000000,
+      "cc": [],
+      "headline": null,
       "id": 102,
       "kind": "note",
+      "question": null,
+      "reply_to": null,
       "sender": "owner",
-      "text": "Why is t-58 behind t-56? It is fiber and touches nothing in the dispatcher."
+      "tags": [],
+      "text": "Why is t-58 behind t-56? It is fiber and touches nothing in the dispatcher.",
+      "to": null
     }
   ],
   "question": null,
+  "reading": [],
   "replies": 0,
+  "sightings_7d": null,
   "state": "open",
+  "summary": null,
   "ticket": "t-58",
   "title": "Why is t-58 behind t-56? It is fiber and touches nothing in the dispatcher.",
-  "to": "flywheel"
+  "to": "flywheel",
+  "work": null
 }

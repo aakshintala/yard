@@ -231,6 +231,7 @@ impl Runner {
             } => (id, self.launch(peer, &key, &order, token, arrived)),
             Message::Find { id, key } => (id, self.find(&key)),
             Message::Result { id, key } => (id, self.result(&key)),
+            Message::Tokens { id, key } => (id, self.tokens(&key)),
             Message::Fetch {
                 id,
                 key,
@@ -532,6 +533,16 @@ impl Runner {
         let found = self.live(key).find(key)?;
         Ok(Answer::Value(
             found.map_or(serde_json::Value::Null, |h| h.0.into()),
+        ))
+    }
+
+    /// What the job under `key` has reported so far, or null.
+    fn tokens(&self, key: &str) -> Result<Answer, PortError> {
+        let reported = self
+            .live(key)
+            .reported_tokens(&JobHandle(key.to_string()))?;
+        Ok(Answer::Value(
+            reported.map_or(serde_json::Value::Null, Into::into),
         ))
     }
 

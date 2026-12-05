@@ -5,6 +5,7 @@ use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde::Serialize;
 use serde_json::Value;
 
+use super::commitments::YARDD;
 use super::{Store, StoreError};
 use crate::config::DEFAULT_ROLES;
 use crate::types::{TicketId, Timestamp};
@@ -153,6 +154,56 @@ impl Store {
         Ok(token)
     }
 
+    /// Insert the token of a running activation: identity `role:<role>`,
+    /// bound to the activation by `tokens.activation_id`. It is valid only
+    /// while that activation is `running` ([`Store::token_used`]) and is
+    /// revoked when it ends (roles.md section 7).
+    pub fn issue_activation_token(
+        &self,
+        activation: i64,
+        role: &str,
+        hash: &str,
+        expires_at: Timestamp,
+    ) -> Result<Token, StoreError> {
+        let tx = self.transaction()?;
+        let new = NewToken {
+            identity: format!("role:{role}"),
+            hash: hash.to_string(),
+            scope: serde_json::json!({}),
+            bind_uid: None,
+            ticket: None,
+            claim_gen: None,
+            expires_at: Some(expires_at),
+        };
+        let token = self.insert_token(&tx, &new, None)?;
+        tx.execute(
+            "UPDATE tokens SET activation_id = ?2 WHERE id = ?1",
+            params![token.id, activation],
+        )?;
+        audit(&tx, YARDD, "token.issue", &subject(&token), self.now())?;
+        tx.commit()?;
+        Ok(token)
+    }
+
+    /// Revoke the live tokens of activation `activation`, each with a
+    /// `token.revoke` audit row. For the caller's transaction.
+    pub(super) fn revoke_activation_tokens(&self, activation: i64) -> Result<(), StoreError> {
+        let now = self.now();
+        let mut statement = self.conn.prepare(&format!(
+            "UPDATE tokens SET revoked_at = ?2, revoked_by = ?3
+             WHERE activation_id = ?1 AND revoked_at IS NULL
+             RETURNING {COLUMNS}"
+        ))?;
+        let revoked: Vec<Token> = statement
+            .query_map(params![activation, now.0, YARDD], token_from)?
+            .collect::<Result<_, _>>()?;
+        drop(statement);
+        for token in &revoked {
+            audit(&self.conn, YARDD, "token.revoke", &subject(token), now)?;
+        }
+        Ok(())
+    }
+
     /// The token whose hash is `hash`, live or not. The index finds the
     /// row; the stored digest is then compared with `hash` in constant time,
     /// so the answer does not depend on how much of the digest matched.
@@ -183,6 +234,10 @@ impl Store {
                 "UPDATE tokens SET last_used_at = ?2, last_used_from = ?3
                  WHERE id = ?1 AND revoked_at IS NULL
                    AND (expires_at IS NULL OR expires_at > ?2)
+                   AND (activation_id IS NULL OR EXISTS (
+                        SELECT 1 FROM activations
+                        WHERE activations.id = tokens.activation_id
+                          AND activations.state = 'running'))
                  RETURNING identity",
                 params![id, now.0, from],
                 |row| row.get::<_, String>(0),

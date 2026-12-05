@@ -23,12 +23,13 @@ use crate::config::Config;
 use crate::dispatcher;
 use crate::ports::clock::SystemClock;
 use crate::ports::github::live::TokenCache;
+use crate::ports::job_runner::JobKind;
 use crate::ports::job_runner::remote::{Connection, RemoteJobRunner};
 
 use crate::store::{Store, StoreError, TicketState};
 use crate::types::TicketId;
-use crate::worker::key_ticket;
 use crate::worker::protocol::{GitCall, JobDirState, JobEntry, Message, VERSION};
+use crate::worker::{key_kind, key_ticket};
 
 /// How long a failed reservation waits before it tries again.
 const RESERVE_RETRY: Duration = Duration::from_secs(2);
@@ -292,6 +293,11 @@ impl Listener {
             if !matches!(job.state, JobDirState::Running | JobDirState::Pending) {
                 continue;
             }
+            // An activation belongs to no ticket: the engine ends it, at its
+            // limit or on a stop, so a register never stops it for ticket 0.
+            if key_kind(&job.key) == Some(JobKind::Activation) {
+                continue;
+            }
             let ticket = key_ticket(&job.key).and_then(|ticket| ticket.parse::<TicketId>().ok());
             let keep = match ticket {
                 Some(ticket) => match store.ticket(ticket) {
@@ -538,6 +544,47 @@ mod tests {
         let mut line = String::new();
         BufReader::new(stream).read_line(&mut line).unwrap();
         line
+    }
+
+    /// A register that lists `keys` as running jobs: the keys the answer
+    /// tells the worker to stop.
+    fn stopped_of(name: &str, keys: &[&str]) -> Vec<String> {
+        let (dir, addr) = listening(name, TOKEN);
+        let message = Message::Register {
+            host: "lane-host".to_string(),
+            token: TOKEN.to_string(),
+            version: VERSION.to_string(),
+            clones: PathBuf::from("clones"),
+            worktrees: PathBuf::from("worktrees"),
+            jobs: keys
+                .iter()
+                .map(|key| JobEntry {
+                    key: key.to_string(),
+                    state: JobDirState::Running,
+                })
+                .collect(),
+        };
+        let mut stream = TcpStream::connect(&addr).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
+        stream.write_all(message.line().as_bytes()).unwrap();
+        let mut line = String::new();
+        BufReader::new(stream).read_line(&mut line).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        match serde_json::from_str::<Message>(&line).unwrap() {
+            Message::Registered { stop, .. } => stop,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_register_stops_a_job_of_no_ticket_but_not_a_running_activation() {
+        let stop = stopped_of(
+            "activation-keep",
+            &["t-0-activation-1000-9", "t-0-build-1000-1"],
+        );
+        assert_eq!(stop, ["t-0-build-1000-1"]);
     }
 
     #[test]

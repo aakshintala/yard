@@ -12,6 +12,7 @@
     )
 )]
 
+pub mod activations;
 pub mod brief;
 pub mod cli;
 pub mod conductor;

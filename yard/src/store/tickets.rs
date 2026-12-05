@@ -483,6 +483,7 @@ impl Store {
                 [ticket.id.0, blocker.0],
             )?;
         }
+        self.activate_on_new_ticket(&ticket)?;
         Ok(ticket)
     }
 

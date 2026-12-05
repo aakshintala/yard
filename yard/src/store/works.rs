@@ -179,9 +179,9 @@ impl Store {
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7)",
             params![
                 new.slug,
-                new.name,
+                new.name.trim(),
                 kind.word(),
-                new.scope,
+                new.scope.trim(),
                 by,
                 new.keeper,
                 at
@@ -297,6 +297,15 @@ impl Store {
                     row.get(0)
                 })?;
         id.map(|id| self.work_by_id(id)).transpose()
+    }
+
+    /// The key the root `root` was posted with in a stream, if any.
+    pub fn key_of(&self, root: i64) -> Result<Option<String>, StoreError> {
+        Ok(self
+            .conn
+            .query_row("SELECT key FROM posts WHERE id = ?1", [root], |row| {
+                row.get(0)
+            })?)
     }
 
     /// Place the open topic `id` is in into the piece of work or stream

@@ -247,6 +247,7 @@ fn check_order(lane: &Path) -> Order {
         }),
         job_timeout_ms: None,
         resume: None,
+        env: Vec::new(),
         start_within_secs: Some(60),
     }
 }
@@ -599,6 +600,7 @@ fn the_real_remote_adapters_send_the_lane_token_the_job_and_the_conductors_git_u
         conflict: None,
         merge_review: None,
         docs: String::new(),
+        activation: None,
     };
     lane.jobs.start("t-1-check-1000-1", &spec).unwrap();
     let fill = worktree.path.join("fill.txt");
@@ -686,6 +688,15 @@ fn a_cancel_before_launch_tombstones_the_key_and_one_after_stops_the_job() {
         key: key.clone(),
     };
     match yardd.call(running, 6) {
+        Message::Reply { ok, .. } => assert!(ok.is_null(), "{ok}"),
+        other => panic!("{other:?}"),
+    }
+    // A check reports no tokens: null, not an error.
+    let tokens = Message::Tokens {
+        id: 7,
+        key: key.clone(),
+    };
+    match yardd.call(tokens, 7) {
         Message::Reply { ok, .. } => assert!(ok.is_null(), "{ok}"),
         other => panic!("{other:?}"),
     }
@@ -1560,6 +1571,60 @@ fn runner_whose_result_is(answer: fn(u64) -> Message) -> RemoteJobRunner {
     }
 }
 
+/// An activation's cap counts a running job's tokens so far: the remote
+/// runner asks the job's worker, and reads null as none reported.
+#[test]
+fn a_remote_runner_asks_the_worker_for_a_running_jobs_tokens() {
+    use crate::ports::job_runner::remote::Connection;
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    let (server, _) = listener.accept().unwrap();
+    let connection = Arc::new(Connection::new("lane-host", client.try_clone().unwrap()));
+    let receiving = connection.clone();
+    std::thread::spawn(move || {
+        let mut reader = BufReader::new(client);
+        while let Ok(Some(message)) = read(&mut reader) {
+            receiving.receive(message);
+        }
+    });
+    let mut replies = server.try_clone().unwrap();
+    std::thread::spawn(move || {
+        let mut reader = BufReader::new(server);
+        while let Ok(Some(Message::Tokens { id, key })) = read(&mut reader) {
+            let ok = match key.ends_with("-1") {
+                true => serde_json::json!(4321),
+                false => serde_json::Value::Null,
+            };
+            replies
+                .write_all(Message::Reply { id, ok }.line().as_bytes())
+                .unwrap();
+        }
+    });
+    let workers = Arc::new(Workers::default());
+    assert!(workers.insert(connection));
+    let dir = temp_dir("remote-tokens");
+    let runner = RemoteJobRunner {
+        workers,
+        host: "lane-host".to_string(),
+        lane_token: crate::ports::job_runner::remote::no_lane_token(),
+        policy: LiveJobRunner::new(worker_config(&dir, "127.0.0.1:1", RIGHT).live()),
+    };
+    let job = |key: &str| JobHandle(key.to_string());
+    assert_eq!(
+        runner
+            .reported_tokens(&job("t-0-activation-1000-1"))
+            .unwrap(),
+        Some(4321)
+    );
+    assert_eq!(
+        runner
+            .reported_tokens(&job("t-0-activation-1000-2"))
+            .unwrap(),
+        None
+    );
+}
+
 #[test]
 fn with_no_worker_connected_a_wait_lasts_its_timeout_and_a_connection_ends_it() {
     let job = JobHandle("t-1-build-1000-1".to_string());
@@ -2084,6 +2149,7 @@ fn a_worker_never_gets_a_file_it_names_read_back_in_a_prompt() {
         }),
         conflict: None,
         merge_review: None,
+        activation: None,
         docs: String::new(),
     };
     runner.start("t-1-build-1001-2", &spec).unwrap();
@@ -2422,6 +2488,7 @@ fn a_worker_with_no_builds_that_connects_as_a_build_starts_launches_nothing() {
             repair: None,
             conflict: None,
             merge_review: None,
+            activation: None,
             docs: String::new(),
         };
         let case = format!("reconnect: {reconnect}");

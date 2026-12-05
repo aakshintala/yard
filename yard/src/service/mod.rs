@@ -274,6 +274,16 @@ pub trait Lanes: Send + Sync {
         }))
     }
 
+    /// The job runner activations start on: `[service] host`'s
+    /// (`docs/design/roles.md`, section 3). Lanes that start no job have
+    /// none.
+    fn activation_jobs(&self) -> Result<Box<dyn JobRunner>, PortError> {
+        Err(PortError::Failed {
+            port: "job_runner",
+            message: "this yardd runs no jobs, so starts no activation".to_string(),
+        })
+    }
+
     /// The ticket's worktree's head and uncommitted paths on its host, read
     /// before `yard job stop` stops its jobs. `None` when it has none, or
     /// for lanes with no worktrees.
@@ -642,6 +652,16 @@ impl Lanes for LiveLanes {
             None => self.git(&host, live.git)?,
         };
         crate::conductor::adopt(&store, &*git, &live.github, ticket, by, note)
+    }
+
+    fn activation_jobs(&self) -> Result<Box<dyn JobRunner>, PortError> {
+        let live = live_ports(&self.config, &self.yard, None, &self.tokens).map_err(|error| {
+            PortError::Failed {
+                port: "job_runner",
+                message: error.to_string(),
+            }
+        })?;
+        self.jobs(&self.config.service.host, live.jobs)
     }
 
     fn worktree_state(
