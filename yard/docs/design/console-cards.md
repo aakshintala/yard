@@ -67,7 +67,7 @@ Everything after that is the board as it stands. The answer closes the question 
 
 The owner may still answer in words: a reply in the thread, as now. The question stays open until it is answered or the thread is closed. The self-improvement run reads "answered a card's question in words" per role as a sign the card did not fit.
 
-After an answer the card is drawn read-only with the submitted values and the button named by `source` marked. An answer given any other way a question is answered today (an `answer` post, an answer a role records in the owner's words) carries no `card_answer`; the card is then drawn read-only with its starting values and no button marked.
+After an answer the card is drawn read-only with the submitted values and the button named by `source` marked. A card adds no command for answering. The one other way a question to the owner is answered stays as it is: a role records what the owner said in a session, with `yard answer --owner-said` on a ticket's question or `yard decision record --owner-said` with the question as subject (identities.md section 4a). Such an answer carries no `card_answer`; the card is then drawn read-only with its starting values and no button marked.
 
 Rejected: a card that takes many presses, or that the role updates in place. Both need state outside posts, and "no post is edited" is what lets a signed answer mean one thing. A role that wants a second round posts a second card.
 
@@ -204,7 +204,7 @@ Depends on nothing. Done when:
 - [ ] `yard read` prints the text form; the reads above carry `card`, `card_text` and `card_answer`, and the fixtures hold them.
 - [ ] `POST /api/questions/{id}/answer` with `source` and `values` writes the answer and `card_answer` by the four steps, `changed` and `signed` included; each 400 has a test, the 48 KB bound included; `action` and `context` come from the stored card when the request sends others.
 - [ ] A `keep_list` question with a card takes the same tier as one without.
-- [ ] A question with a card answered by a path that exists today is answered and closed as now, with `card_answer` null.
+- [ ] A question with a card that a role answers with `yard answer --owner-said` or `yard decision record --owner-said` is answered as now, with `card_answer` null; closing its thread works as for any question.
 
 ### 3. The page in React: the toolchain and one column
 
