@@ -6574,7 +6574,9 @@ fn a_plain_unpark_on_a_conflict_park_whose_head_passed_the_check_is_unchanged() 
     };
     assert_eq!(report.reason, ParkReason::MergeConflict);
     assert!(
-        report.seen.contains("main is already merged into the branch"),
+        report
+            .seen
+            .contains("main is already merged into the branch"),
         "{}",
         report.seen
     );
