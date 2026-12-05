@@ -1,9 +1,10 @@
 //! Where a ticket is, worked out from its event record and one read of its PR.
 //! Pure: no clock, no store, no network.
 
-use super::event::Event;
+use super::event::{Event, default_review_node};
 use super::evidence::Note as EvidenceNote;
 use super::measure::Full;
+use super::pipeline::Pipeline;
 use super::rounds::Rounds;
 use super::step::{ParkReason, ParkReport, Step, Wait};
 use crate::ports::git::Worktree;
@@ -33,6 +34,13 @@ pub struct Facts {
     /// The record holds a `diagnose.again`: the diagnosis that follows it
     /// runs on the `diagnose` step's `deep` list, and no role may ask again.
     pub diagnosed_again: bool,
+    /// The last diagnosis confirmed a cause that fails only where the local
+    /// check does not run (`local: false`), and no role has waived its
+    /// proof since: the fix merges only once a CI job proves it.
+    pub proof_needed: bool,
+    /// The CI job that proves the fix: the diagnosis's `ci_job`, or the one
+    /// a role named with `yard unpark --ci-job` since.
+    pub ci_job: Option<String>,
     /// The newest commit on the branch: the build's, then each fix's or
     /// main merge's.
     pub head: Option<CommitSha>,
@@ -68,6 +76,13 @@ pub struct Facts {
     /// The kinds of review recorded: the first review is done once both the
     /// code (Standards and Spec) and the behaviour review are.
     pub reviewed: Vec<ReviewKind>,
+    /// The `review` nodes recorded as done, by name: one entry per review of
+    /// a code or behaviour kind, the node it names or the default
+    /// pipeline's of that kind.
+    pub reviewed_nodes: Vec<String>,
+    /// The `review` node each finding was raised under, with a verify's new
+    /// findings under the node it was the job of.
+    pub raised_under: Vec<(String, FindingId)>,
     pub open_findings: Vec<FindingId>,
     /// Of the open findings, the `UNDECIDED` ones the last verify held for
     /// surveyor. The merge waits on them.
@@ -246,6 +261,17 @@ impl Facts {
         }
     }
 
+    /// The fix needs a CI job's proof and none is named: the ticket parks
+    /// with `no_ci_job` at `diagnose` (review-rounds.md, section 2c).
+    pub fn no_ci_job(&self) -> bool {
+        self.proof_needed && self.ci_job.is_none()
+    }
+
+    /// The CI job whose `success` on the head proves the fix, when one must.
+    pub fn proof_job(&self) -> Option<&str> {
+        self.ci_job.as_deref().filter(|_| self.proof_needed)
+    }
+
     /// The open findings whose cause is `spec_gap` that no ruling has
     /// answered: the fix waits on a ruling (review-rounds.md, section 1d).
     pub fn spec_gaps(&self) -> Vec<FindingId> {
@@ -275,6 +301,22 @@ impl Facts {
                     .any(|(known, cause)| known == id && *cause == Cause::Environment)
             })
             .collect()
+    }
+
+    /// No review has read the head: every `review` node runs again.
+    fn clear_reviews(&mut self) {
+        self.reviewed.clear();
+        self.reviewed_nodes.clear();
+    }
+
+    /// Record `node` as the one that raised each of `findings` it has not
+    /// already raised under another.
+    fn raise(&mut self, node: &str, findings: &[FindingId]) {
+        for id in findings {
+            if !self.raised_under.iter().any(|(_, known)| known == id) {
+                self.raised_under.push((node.to_string(), *id));
+            }
+        }
     }
 
     /// Record `cause` as `finding`'s current cause.
@@ -352,6 +394,14 @@ impl Facts {
                     facts.diagnosis = Some(report.clone());
                     facts.verdict = verdict.clone();
                     facts.cause_ruled = false;
+                    (facts.proof_needed, facts.ci_job) = match verdict {
+                        Some(Diagnosis::Confirmed {
+                            local: false,
+                            ci_job,
+                            ..
+                        }) => (true, ci_job.clone()),
+                        _ => (false, None),
+                    };
                 }
                 // The diagnosis runs again: the one before it stands no more.
                 Event::DiagnoseAgain { .. } => {
@@ -359,6 +409,8 @@ impl Facts {
                     facts.verdict = None;
                     facts.cause_ruled = false;
                     facts.diagnosed_again = true;
+                    facts.proof_needed = false;
+                    facts.ci_job = None;
                 }
                 Event::Built { commit, .. } => {
                     facts.rerun_unchanged = false;
@@ -407,7 +459,7 @@ impl Facts {
                     // of main before a rerun) is code no review read, so
                     // both run again, as after a commit by hand.
                     if !facts.fix_unverified {
-                        facts.reviewed.clear();
+                        facts.clear_reviews();
                     }
                 }
                 Event::WorktreeMoved { commit } => {
@@ -421,7 +473,7 @@ impl Facts {
                     // fix waiting on its verify needs none: the verify's
                     // diff, from the fix base to the head, holds the move.
                     if !facts.fix_unverified {
-                        facts.reviewed.clear();
+                        facts.clear_reviews();
                     }
                 }
                 Event::Pushed { commit } => {
@@ -442,7 +494,7 @@ impl Facts {
                     facts.ci_passed = None;
                     facts.pushed = Some(commit.clone());
                     facts.pushed_all.push(commit.clone());
-                    facts.reviewed.clear();
+                    facts.clear_reviews();
                 }
                 Event::PrOpened { pr } => facts.pr = Some(*pr),
                 Event::CiPassed { commit } => {
@@ -512,7 +564,7 @@ impl Facts {
                     }
                     match full {
                         Some(_) => {
-                            facts.reviewed.clear();
+                            facts.clear_reviews();
                             facts.resolution.clear();
                         }
                         None => facts.resolution.push(MergeResolved {
@@ -566,6 +618,7 @@ impl Facts {
                     findings,
                     kind,
                     causes,
+                    node,
                     ..
                 } => {
                     if *kind == ReviewKind::Merge {
@@ -574,7 +627,12 @@ impl Facts {
                     for (id, cause) in findings.iter().zip(causes) {
                         facts.set_cause(*id, *cause);
                     }
+                    let node = node.as_deref().unwrap_or(default_review_node(*kind));
                     facts.reviewed.push(*kind);
+                    if matches!(kind, ReviewKind::Code | ReviewKind::Behaviour) {
+                        facts.reviewed_nodes.push(node.to_string());
+                    }
+                    facts.raise(node, findings);
                     facts.open_findings.extend(findings.iter().copied());
                 }
                 Event::Fixed {
@@ -618,8 +676,10 @@ impl Facts {
                     surveyor,
                     causes,
                     reading,
+                    node,
                     ..
                 } => {
+                    facts.raise(node.as_deref().unwrap_or("code_review"), open);
                     facts.verify_job = Some(*job);
                     facts.verify_reading = reading.clone();
                     for (id, cause) in causes {
@@ -716,9 +776,19 @@ impl Facts {
                     ruling,
                     findings,
                     causes,
+                    ci_job,
+                    waive_proof,
                     ..
                 } => {
                     facts.lost.clear();
+                    // A role named the CI job that proves the fix, or
+                    // waived the proof (review-rounds.md, section 2c).
+                    if let Some(job) = ci_job {
+                        facts.ci_job = Some(job.clone());
+                    }
+                    if *waive_proof {
+                        facts.proof_needed = false;
+                    }
                     // The repair of the host is done: the verify runs again
                     // on the same fix, in place of the one that ran on the
                     // broken host, so that one is not counted toward
@@ -819,7 +889,7 @@ pub struct Shape {
 
 impl Shape {
     /// Whether the ticket gets the diagnose step before its build.
-    fn diagnoses(self) -> bool {
+    pub(super) fn diagnoses(self) -> bool {
         self.kind == TicketKind::Bug || self.diagnose_first
     }
 
@@ -828,9 +898,12 @@ impl Shape {
         self.rounds_before + facts.fixes
     }
 
-    /// The next round, about to start.
+    /// The next round, about to start, under the limit of the pipeline's
+    /// rounds node.
     fn starting(self, facts: &Facts) -> Rounds {
-        Rounds::starting(self.round(facts) + 1, facts.acknowledged)
+        Pipeline::default_pipeline()
+            .rounds_limit()
+            .starting(self.round(facts) + 1, facts.acknowledged)
     }
 }
 
@@ -958,6 +1031,15 @@ pub fn place(shape: Shape, facts: &Facts, pr: Option<&PrRead>) -> Derived {
                 ParkReason::CauseNotFound,
                 format!("no cause found; ruled out: {}", ruled_out.join(" | ")),
             ),
+            // A bug that shows only where the local check does not run
+            // builds once a CI job can prove its fix there, or a role
+            // waives the proof.
+            Step::Diagnose if facts.no_ci_job() => park(
+                Step::Diagnose,
+                ParkReason::NoCiJob,
+                "reproduces only where the local check does not run; no CI job runs there"
+                    .to_string(),
+            ),
             // A finding the host or a tool caused is no fix either: it waits
             // on the tooling role's repair, then on the verify run again. It
             // parks first: that verify decides whether a spec gap still
@@ -1006,7 +1088,7 @@ pub fn place(shape: Shape, facts: &Facts, pr: Option<&PrRead>) -> Derived {
                 if rounds.stop {
                     park(
                         Step::Fix,
-                        ParkReason::RoundLimit,
+                        Pipeline::default_pipeline().rounds_limit().reason,
                         format!(
                             "round {} would start and no role has acknowledged; open findings: {}",
                             rounds.round,
@@ -1023,40 +1105,11 @@ pub fn place(shape: Shape, facts: &Facts, pr: Option<&PrRead>) -> Derived {
     Derived { position, rounds }
 }
 
-/// The first step the record does not show as done. Check, push and wait-CI
-/// are keyed on the head commit, so each new commit goes through them again.
+/// The first step the record does not show as done: the walk of the default
+/// pipeline. Check, push and wait-CI are keyed on the head commit, so each
+/// new commit goes through them again.
 pub(super) fn next_step(shape: Shape, facts: &Facts) -> Step {
-    if facts.worktree.is_none() {
-        Step::Claim
-    } else if !facts.questions_asked || (!facts.questions.is_empty() && !facts.questions_answered) {
-        Step::Questions
-    } else if facts.head.is_none() {
-        if shape.diagnoses() && (facts.diagnosis.is_none() || facts.cause_not_found().is_some()) {
-            Step::Diagnose
-        } else {
-            Step::Build
-        }
-    } else if facts.checked != facts.head {
-        Step::Check
-    } else if facts.pushed != facts.head {
-        Step::Push
-    } else if facts.pr.is_none() {
-        Step::OpenPr
-    } else if facts.ci_passed != facts.head {
-        Step::WaitCi
-    } else if !REVIEWS.iter().all(|kind| facts.reviewed.contains(kind))
-        || !facts.resolution.is_empty()
-    {
-        Step::Review
-    } else if facts.fix_unverified {
-        // A fix is verified before anything merges, even when a role settled
-        // the last open finding while the fix ran.
-        Step::Verify
-    } else if facts.open_findings.is_empty() {
-        Step::Merge
-    } else {
-        Step::Fix
-    }
+    Pipeline::default_pipeline().walk(shape, facts)
 }
 
 /// The PR as read, or the wait at `step` when the read is absent or says
@@ -1088,9 +1141,46 @@ pub const MERGE_REFUSALS: u32 = 5;
 fn judge_ci(facts: &Facts, pr: Option<&PrRead>) -> Position {
     match trusted(Step::WaitCi, pr) {
         Ok(snapshot) if snapshot.conflicting => Position::Run(Step::MergeMain),
-        Ok(snapshot) => judge_checks(Step::WaitCi, facts, snapshot),
+        Ok(snapshot) => match judge_checks(Step::WaitCi, facts, snapshot) {
+            Position::Run(Step::WaitCi) => proven(facts, snapshot),
+            position => position,
+        },
         Err(wait) => wait,
     }
+}
+
+/// A green read at the CI wait, when the fix needs a CI job's proof: the
+/// named check must have ended `success` on the head. `skipped` and
+/// `neutral` count as not failed, but prove nothing; nor does a check the
+/// read lacks, as for a job that runs only after merge. Either parks with
+/// `no_ci_job` (review-rounds.md, section 2c).
+fn proven(facts: &Facts, snapshot: &PrSnapshot) -> Position {
+    let Some(job) = facts.proof_job() else {
+        return Position::Run(Step::WaitCi);
+    };
+    // Check runs only: a status has no conclusion. Several may carry the name,
+    // and one `success` among them proves the fix whatever order GitHub gives.
+    let named = || {
+        snapshot
+            .checks
+            .iter()
+            .filter(|check| check.name == job)
+            .filter_map(|check| check.conclusion.as_deref())
+    };
+    let conclusion = named().find(|&c| c == "success").or_else(|| named().next());
+    if conclusion == Some("success") {
+        return Position::Run(Step::WaitCi);
+    }
+    let head = facts.pushed.as_ref().unwrap_or(&snapshot.head);
+    let sha: String = head.0.chars().take(7).collect();
+    park(
+        Step::WaitCi,
+        ParkReason::NoCiJob,
+        format!(
+            "the fix's proof, CI job {job}, did not succeed on {sha} ({})",
+            conclusion.unwrap_or("absent")
+        ),
+    )
 }
 
 /// The read shows a failed check.
@@ -1273,6 +1363,7 @@ mod tests {
     use std::path::PathBuf;
 
     use super::*;
+    use crate::conductor::pipeline::Pipeline;
     use crate::ports::github::{Check, PrWait};
     use crate::store::Cause;
     use crate::types::{JobId, ReviewId, TicketId};
@@ -1313,6 +1404,7 @@ mod tests {
 
     fn review(kind: ReviewKind, findings: &[i64]) -> Event {
         Event::Reviewed {
+            node: None,
             job: JobId(3),
             review: ReviewId(1),
             commit: sha("c1"),
@@ -1369,6 +1461,7 @@ mod tests {
         }];
         events.extend(shipped(&commit));
         events.push(Event::Verified {
+            node: None,
             reading: None,
             job: JobId(5),
             commit: sha(&commit),
@@ -1394,6 +1487,7 @@ mod tests {
             }),
             queued: false,
             platform: None,
+            conclusion: state.conclusion(),
         });
         PrRead::Ready(PrSnapshot {
             head: sha(head),
@@ -1577,6 +1671,8 @@ mod tests {
             findings: Vec::new(),
             not_a_gap: false,
             causes: crate::store::Causes::new(),
+            ci_job: None,
+            waive_proof: false,
         });
         assert_eq!(bug(&ruled), Position::Run(Step::Build));
 
@@ -1590,11 +1686,216 @@ mod tests {
             findings: Vec::new(),
             not_a_gap: false,
             causes: crate::store::Causes::new(),
+            ci_job: None,
+            waive_proof: false,
         });
         assert_eq!(bug(&events), Position::Run(Step::Diagnose));
         assert!(Facts::fold(&events).diagnosed_again);
         events.push(diagnosed(2, not_found("the parser")));
         assert_eq!(bug(&events), stop);
+    }
+
+    /// A confirmed cause that fails only where the local check does not
+    /// run, with the CI job that runs there, or `null`.
+    fn platform_only(ci_job: Option<&str>) -> Event {
+        diagnosed(
+            1,
+            Diagnosis::Confirmed {
+                file: "src/a.rs".to_string(),
+                line: 4,
+                test: Some("a::on_macos".to_string()),
+                command: None,
+                local: false,
+                ci_job: ci_job.map(str::to_string),
+            },
+        )
+    }
+
+    /// A role's unpark naming a CI job, or waiving the proof.
+    fn unparked_proof(ci_job: Option<&str>, waive_proof: bool) -> Event {
+        Event::Unparked {
+            by: "surveyor".to_string(),
+            ruling: Some("D-1-1".to_string()),
+            findings: Vec::new(),
+            not_a_gap: false,
+            causes: crate::store::Causes::new(),
+            ci_job: ci_job.map(str::to_string),
+            waive_proof,
+        }
+    }
+
+    /// A green read of `c1` with check `ci` and each named check, ended
+    /// with its conclusion.
+    fn read_with(named: &[(&str, &str)]) -> PrRead {
+        let mut read = pr_read("c1", PrState::Open, &[CheckState::Passed]);
+        let PrRead::Ready(snapshot) = &mut read else {
+            unreachable!()
+        };
+        for (name, conclusion) in named {
+            snapshot.checks.push(Check {
+                name: name.to_string(),
+                state: CheckState::Passed,
+                run: None,
+                queued: false,
+                platform: None,
+                conclusion: Some(conclusion.to_string()),
+            });
+        }
+        read
+    }
+
+    /// review-rounds.md section 2c: `local: false` with `ci_job` null parks
+    /// with `no_ci_job` at `diagnose`; naming a job or waiving the proof
+    /// sends the ticket to build. A local reproduction needs no CI job.
+    #[test]
+    fn a_platform_only_cause_with_no_ci_job_parks_at_diagnose() {
+        let bug = |events: &[Event]| position(TicketKind::Bug.into(), events, None).position;
+        let mut events = vec![claimed(), asked(&[]), platform_only(None)];
+        assert_eq!(
+            bug(&events),
+            park(
+                Step::Diagnose,
+                ParkReason::NoCiJob,
+                "reproduces only where the local check does not run; no CI job runs there"
+                    .to_string(),
+            )
+        );
+        events.push(parked(Step::Diagnose, ParkReason::NoCiJob));
+        for unpark in [
+            unparked_proof(Some("check-macos"), false),
+            unparked_proof(None, true),
+        ] {
+            let mut released = events.clone();
+            released.push(unpark);
+            assert_eq!(bug(&released), Position::Run(Step::Build));
+        }
+        let named = Facts::fold(&[
+            platform_only(None),
+            unparked_proof(Some("check-macos"), false),
+        ]);
+        assert_eq!(named.proof_job(), Some("check-macos"));
+        // A plain ruling changes nothing about the proof.
+        events.push(unparked_proof(None, false));
+        assert!(matches!(
+            bug(&events),
+            Position::Park(ParkReport {
+                reason: ParkReason::NoCiJob,
+                ..
+            })
+        ));
+    }
+
+    /// review-rounds.md section 2c: at the CI wait, a green read proves the
+    /// fix only when the named check ended `success` on the head; absent,
+    /// `skipped` or `neutral` parks with `no_ci_job`. A waived proof, or a
+    /// job a role named since, decides it instead.
+    #[test]
+    fn a_platform_only_fix_waits_on_its_ci_job_succeeding() {
+        let mut events = vec![
+            claimed(),
+            asked(&[]),
+            platform_only(Some("check-macos")),
+            Event::Built {
+                job: JobId(1),
+                commit: sha("c1abcdef99"),
+            },
+            Event::Checked {
+                job: JobId(2),
+                commit: sha("c1abcdef99"),
+            },
+            Event::Pushed {
+                commit: sha("c1abcdef99"),
+            },
+            Event::PrOpened { pr: PrNumber(5) },
+        ];
+        let bug = |events: &[Event], read: &PrRead| {
+            position(TicketKind::Bug.into(), events, Some(read)).position
+        };
+        let stop = |conclusion: &str| {
+            park(
+                Step::WaitCi,
+                ParkReason::NoCiJob,
+                format!(
+                    "the fix's proof, CI job check-macos, did not succeed on c1abcde ({conclusion})"
+                ),
+            )
+        };
+        assert_eq!(bug(&events, &read_with(&[])), stop("absent"));
+        for conclusion in ["skipped", "neutral"] {
+            let read = read_with(&[("check-macos", conclusion)]);
+            assert_eq!(bug(&events, &read), stop(conclusion));
+        }
+        let proven = read_with(&[("check-macos", "success")]);
+        assert_eq!(bug(&events, &proven), Position::Run(Step::WaitCi));
+        // Two check runs of the name: one `success` proves it, in either order.
+        for order in [["skipped", "success"], ["success", "skipped"]] {
+            let read = read_with(&[("check-macos", order[0]), ("check-macos", order[1])]);
+            assert_eq!(
+                bug(&events, &read),
+                Position::Run(Step::WaitCi),
+                "{order:?}"
+            );
+        }
+        // A status of the name has no conclusion and proves nothing.
+        let mut status = read_with(&[]);
+        if let PrRead::Ready(snapshot) = &mut status {
+            snapshot.checks.push(Check {
+                name: "check-macos".to_string(),
+                state: CheckState::Passed,
+                run: None,
+                queued: false,
+                platform: None,
+                conclusion: None,
+            });
+        }
+        assert_eq!(bug(&events, &status), stop("absent"));
+        // A failed check is a CI failure as before, not a missing proof.
+        let mut failed = read_with(&[]);
+        if let PrRead::Ready(snapshot) = &mut failed {
+            snapshot.checks.push(Check {
+                name: "check-macos".to_string(),
+                state: CheckState::Failed,
+                run: None,
+                queued: false,
+                platform: None,
+                conclusion: Some("failure".to_string()),
+            });
+        }
+        assert_eq!(bug(&events, &failed), Position::Run(Step::RerunCi));
+
+        events.push(parked(Step::WaitCi, ParkReason::NoCiJob));
+        // Waived: the green read without the job is enough.
+        let mut waived = events.clone();
+        waived.push(unparked_proof(None, true));
+        assert_eq!(bug(&waived, &read_with(&[])), Position::Run(Step::WaitCi));
+        // Named anew: that job is the proof from then on.
+        events.push(unparked_proof(Some("check-arm"), false));
+        let read = read_with(&[("check-macos", "success")]);
+        assert_eq!(
+            bug(&events, &read),
+            park(
+                Step::WaitCi,
+                ParkReason::NoCiJob,
+                "the fix's proof, CI job check-arm, did not succeed on c1abcde (absent)"
+                    .to_string(),
+            )
+        );
+        let read = read_with(&[("check-arm", "success")]);
+        assert_eq!(bug(&events, &read), Position::Run(Step::WaitCi));
+        // A local reproduction needs no CI job's proof.
+        events[2] = diagnosed(
+            1,
+            Diagnosis::Confirmed {
+                file: "src/a.rs".to_string(),
+                line: 4,
+                test: Some("a::fails".to_string()),
+                command: None,
+                local: true,
+                ci_job: None,
+            },
+        );
+        events.truncate(7);
+        assert_eq!(bug(&events, &read_with(&[])), Position::Run(Step::WaitCi));
     }
 
     #[test]
@@ -1616,6 +1917,7 @@ mod tests {
         assert_eq!(at(&events, None), Position::Run(Step::Verify));
 
         events.push(Event::Verified {
+            node: None,
             reading: None,
             job: JobId(5),
             commit: sha("c2"),
@@ -1781,6 +2083,7 @@ mod tests {
         let mut events = up_to_review(&[]);
         let code = events.len() - 2;
         events[code] = Event::Reviewed {
+            node: None,
             job: JobId(3),
             review: ReviewId(1),
             commit: sha("c1"),
@@ -1798,6 +2101,8 @@ mod tests {
             findings: findings.iter().copied().map(FindingId).collect(),
             not_a_gap: false,
             causes: Default::default(),
+            ci_job: None,
+            waive_proof: false,
         }
     }
 
@@ -1851,6 +2156,7 @@ mod tests {
     /// the unpark of an `environment` park runs.
     fn verified_again(round: u32, open: &[i64], causes: &[(i64, Cause)]) -> Event {
         Event::Verified {
+            node: None,
             reading: None,
             job: JobId(6),
             commit: sha(&format!("f{round}")),
@@ -1976,6 +2282,8 @@ mod tests {
             findings: Vec::new(),
             not_a_gap: false,
             causes: Default::default(),
+            ci_job: None,
+            waive_proof: false,
         });
         assert_eq!(at(&events, None), Position::Run(Step::Fix));
         events.extend(round_open(3, &[1], &[]));
@@ -2046,6 +2354,8 @@ mod tests {
             findings: Vec::new(),
             not_a_gap: false,
             causes: Default::default(),
+            ci_job: None,
+            waive_proof: false,
         }
     }
 
@@ -2266,6 +2576,28 @@ mod tests {
         }
     }
 
+    /// repos.md section 4: a head is green only once every required check is
+    /// present and passed. One passed check with a required one missing waits.
+    #[test]
+    fn a_head_with_one_passed_check_and_a_required_one_missing_waits() {
+        let events = waiting_for_ci();
+        let PrRead::Ready(mut snapshot) = pr_read("c1", PrState::Open, &[CheckState::Passed])
+        else {
+            unreachable!()
+        };
+        let ready = PrRead::Ready(snapshot.clone());
+        assert_eq!(at(&events, Some(&ready)), Position::Run(Step::WaitCi));
+        snapshot.expect(&["check-0".to_string(), "late".to_string()]);
+        let pr = PrRead::Ready(snapshot);
+        assert_eq!(
+            at(&events, Some(&pr)),
+            Position::Wait {
+                step: Step::WaitCi,
+                on: Wait::ChecksPending
+            }
+        );
+    }
+
     #[test]
     fn a_failed_check_is_rerun_once_then_parks_and_names_the_check() {
         let mut events = waiting_for_ci();
@@ -2436,6 +2768,8 @@ mod tests {
             findings: Vec::new(),
             not_a_gap: false,
             causes: Default::default(),
+            ci_job: None,
+            waive_proof: false,
         });
         assert_eq!(at(&events, Some(&green)), Position::Run(Step::Merge));
     }
@@ -2672,6 +3006,8 @@ mod tests {
             findings: Vec::new(),
             not_a_gap: false,
             causes: Default::default(),
+            ci_job: None,
+            waive_proof: false,
         });
         assert_eq!(
             at(&events, Some(&conflicting())),
@@ -2684,6 +3020,7 @@ mod tests {
         let mut events = up_to_review(&[1]);
         events.extend(round(1));
         events.push(Event::Verified {
+            node: None,
             reading: None,
             job: JobId(6),
             commit: sha("f1"),
@@ -2832,6 +3169,7 @@ mod tests {
         assert_eq!(Facts::fold(&events).fix_base, Some(sha("c1")));
         // 1 is fixed; 2 proposed a user-visible doc line.
         events.push(Event::Verified {
+            node: None,
             reading: None,
             job: JobId(5),
             commit: sha("c2"),
@@ -2886,6 +3224,7 @@ mod tests {
             cause: Some(Cause::Disputed),
         });
         events.push(Event::Verified {
+            node: None,
             reading: None,
             job: JobId(5),
             commit: sha("c2"),
@@ -2958,6 +3297,7 @@ mod tests {
 
         for kind in [ReviewKind::Code, ReviewKind::Behaviour] {
             events.push(Event::Reviewed {
+                node: None,
                 job: JobId(6),
                 review: ReviewId(2),
                 commit: sha("x9"),
@@ -3018,6 +3358,8 @@ mod tests {
             findings: Vec::new(),
             not_a_gap: false,
             causes: Default::default(),
+            ci_job: None,
+            waive_proof: false,
         });
         assert_eq!(at(&events, None), Position::Run(Step::OpenPr));
     }
@@ -3047,6 +3389,8 @@ mod tests {
             findings: Vec::new(),
             not_a_gap: false,
             causes: Default::default(),
+            ci_job: None,
+            waive_proof: false,
         });
         assert_eq!(at(&events, None), Position::Run(Step::Push));
         // A fourth push after the unpark starts a new run of one.
@@ -3109,5 +3453,239 @@ mod tests {
             });
         }
         assert_eq!(reason(at(&events, None)), None);
+    }
+
+    // The pipeline: the walk, its node events and its merge guard.
+
+    fn fix_only(number: u32) -> Event {
+        round(number).remove(0)
+    }
+
+    /// The record as stored rows, each name and payload as `to_record` writes.
+    fn rows(events: &[Event]) -> Vec<crate::store::EventRow> {
+        events
+            .iter()
+            .enumerate()
+            .map(|(seq, event)| {
+                let (name, payload) = event.to_record().unwrap();
+                crate::store::EventRow {
+                    seq: seq as i64 + 1,
+                    ticket: TicketId(1),
+                    name,
+                    payload,
+                    at: crate::types::Timestamp(0),
+                }
+            })
+            .collect()
+    }
+
+    fn read(rows: &[crate::store::EventRow]) -> Vec<Event> {
+        rows.iter()
+            .map(|row| Event::from_row(row).unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn a_record_written_before_node_events_folds_to_the_same_position() {
+        use serde_json::json;
+        // A ticket's record as stored before events carried `node` and
+        // `outcome`: built, shipped, reviewed with a finding, fixed, and the
+        // fix checked, pushed and green.
+        let stored = [
+            (
+                "claim.done",
+                json!({"holder": "run@m1", "worktree": {"path": "worktrees/t-1", "branch": "yard/t-1"}}),
+            ),
+            (
+                "job.model_picked",
+                json!({"job": 9, "model": "m", "provider": "p"}),
+            ),
+            ("questions.done", json!({"job": 9, "questions": []})),
+            ("build.done", json!({"job": 1, "commit": "c1"})),
+            ("check.done", json!({"job": 2, "commit": "c1"})),
+            ("push.done", json!({"commit": "c1"})),
+            ("open_pr.done", json!({"pr": 5})),
+            ("wait_ci.done", json!({"commit": "c1"})),
+            (
+                "review.done",
+                json!({"job": 3, "review": 1, "commit": "c1", "findings": [3], "kind": "code", "causes": ["implementation"]}),
+            ),
+            (
+                "review.done",
+                json!({"job": 4, "review": 2, "commit": "c1", "findings": [], "kind": "behaviour"}),
+            ),
+            (
+                "fix.done",
+                json!({"job": 5, "commit": "f1", "round": 1, "findings": [3]}),
+            ),
+            ("check.done", json!({"job": 6, "commit": "f1"})),
+            ("push.done", json!({"commit": "f1"})),
+            ("wait_ci.done", json!({"commit": "f1"})),
+        ];
+        let old: Vec<crate::store::EventRow> = stored
+            .iter()
+            .enumerate()
+            .map(|(seq, (name, payload))| crate::store::EventRow {
+                seq: seq as i64 + 1,
+                ticket: TicketId(1),
+                name: name.to_string(),
+                payload: payload.clone(),
+                at: crate::types::Timestamp(0),
+            })
+            .collect();
+        let events = read(&old);
+        let derived = position(TicketKind::Task.into(), &events, None);
+        assert_eq!(derived.position, Position::Run(Step::Verify));
+        assert_eq!(derived.rounds, Rounds::during(1));
+        // Written now, with `node` and `outcome`, the record folds the same.
+        let marked = rows(&events);
+        assert!(marked.iter().all(|row| row.name == "job.model_picked"
+            || row.name == "claim.done"
+            || row.payload.get("node").is_some()));
+        assert_eq!(read(&marked), events);
+        // Each prefix of the old record is where today's order puts it.
+        let steps: Vec<Step> = (1..=old.len())
+            .map(|n| next_step(TicketKind::Task.into(), &Facts::fold(&read(&old[..n]))))
+            .collect();
+        assert_eq!(
+            steps,
+            [
+                Step::Questions,
+                Step::Questions,
+                Step::Build,
+                Step::Check,
+                Step::Push,
+                Step::OpenPr,
+                Step::WaitCi,
+                Step::Review,
+                Step::Review,
+                Step::Fix,
+                Step::Check,
+                Step::Push,
+                Step::WaitCi,
+                Step::Verify,
+            ]
+        );
+    }
+
+    #[test]
+    fn a_fix_that_ended_question_is_not_a_round() {
+        let mut events = up_to_review(&[1]);
+        events.extend(round(1));
+        let mut stored = rows(&events);
+        let before = position(TicketKind::Task.into(), &read(&stored), None);
+        assert_eq!(before.rounds, Rounds::starting(2, false));
+        let mut asked = rows(&[fix_only(2)]).remove(0);
+        asked.payload["outcome"] = serde_json::json!("question");
+        stored.push(asked);
+        let after = position(TicketKind::Task.into(), &read(&stored), None);
+        assert_eq!(after.position, Position::Run(Step::Fix));
+        assert_eq!(after.rounds, Rounds::starting(2, false));
+    }
+
+    #[test]
+    fn rounds_before_count_toward_the_rounds_node_s_limit() {
+        let shape = Shape {
+            kind: TicketKind::Task,
+            diagnose_first: false,
+            rounds_before: 3,
+        };
+        let derived = position(shape, &up_to_review(&[1]), None);
+        assert_eq!(derived.position, Position::Run(Step::Fix));
+        assert_eq!(derived.rounds, Rounds::starting(4, false));
+        assert!(derived.rounds.alert);
+        let shape = Shape {
+            rounds_before: 5,
+            ..shape
+        };
+        assert_eq!(
+            reason(position(shape, &up_to_review(&[1]), None).position),
+            Some(ParkReason::RoundLimit)
+        );
+    }
+
+    fn walked(pipeline: &Pipeline, events: &[Event]) -> Step {
+        pipeline.walk(TicketKind::Task.into(), &Facts::fold(events))
+    }
+
+    /// The default with `edit` applied to the node named `name`.
+    fn edited(name: &str, edges: &[(&str, &str)]) -> Pipeline {
+        let mut pipeline = Pipeline::default_pipeline().clone();
+        let node = pipeline.nodes.iter_mut().find(|n| n.name == name).unwrap();
+        node.edges = edges
+            .iter()
+            .map(|(outcome, to)| (outcome.to_string(), to.to_string()))
+            .collect();
+        pipeline
+    }
+
+    #[test]
+    fn a_fix_round_reaches_the_verify_by_the_edges_of_the_first_review() {
+        let default = Pipeline::default_pipeline();
+        let mut events = up_to_review(&[3]);
+        assert_eq!(walked(default, &events), Step::Fix);
+        events.push(fix_only(1));
+        // The fix's commit goes through check, push and CI by the same edges.
+        assert_eq!(walked(default, &events), Step::Check);
+        events.extend(shipped("f1"));
+        // Then back at the review node, whose job after a fix is its verify.
+        assert_eq!(walked(default, &events), Step::Verify);
+        // The verify is the review node's: a pipeline with a second review
+        // node in place of the first runs it there, by the same edges.
+        let mut renamed = Pipeline::default_pipeline().clone();
+        for node in &mut renamed.nodes {
+            for (_, to) in &mut node.edges {
+                if to == "code_review" {
+                    *to = "second_review".to_string();
+                }
+            }
+            if node.name == "code_review" {
+                node.name = "second_review".to_string();
+            }
+        }
+        // A record of that pipeline names its node.
+        let mut written = events.clone();
+        for event in &mut written {
+            if let Event::Reviewed {
+                node,
+                kind: ReviewKind::Code,
+                ..
+            } = event
+            {
+                *node = Some("second_review".to_string());
+            }
+        }
+        assert_eq!(walked(&renamed, &written), Step::Verify);
+    }
+
+    #[test]
+    fn a_merge_is_not_made_with_an_open_finding_whatever_the_edges() {
+        let to_merge = edited(
+            "behaviour_review",
+            &[("approved", "merge"), ("findings", "merge")],
+        );
+        let mut events = up_to_review(&[3]);
+        assert_eq!(walked(&to_merge, &events), Step::Fix);
+        events.extend(round_open(1, &[3], &[]));
+        assert_eq!(walked(&to_merge, &events), Step::Fix);
+        // A fix not yet verified does not merge either.
+        events.push(fix_only(2));
+        events.extend(shipped("f2"));
+        assert_eq!(walked(&to_merge, &events), Step::Verify);
+        // And a pipeline whose build leads straight to merge still checks,
+        // ships and reviews first.
+        let rushed = edited("build", &[("done", "merge")]);
+        let built = vec![
+            claimed(),
+            asked(&[]),
+            Event::Built {
+                job: JobId(1),
+                commit: sha("c1"),
+            },
+        ];
+        assert_eq!(walked(&rushed, &built), Step::Check);
+        let mut green = up_to_review(&[]);
+        green.truncate(green.len() - 2);
+        assert_eq!(walked(&rushed, &green), Step::Review);
     }
 }
