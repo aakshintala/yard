@@ -6,7 +6,7 @@ use crate::conductor::ParkReason;
 use crate::config::Config;
 use crate::dispatcher;
 use crate::ports::job_runner::Usage;
-use crate::store::{EventRow, NewPost, PostKind, Store, StoreError, TicketState};
+use crate::store::{EventRow, NewPost, PostKind, REVIEW_WORKER, Store, StoreError, TicketState};
 use crate::types::TicketId;
 
 use super::{Shared, holder};
@@ -64,6 +64,21 @@ pub fn down_since(
     Ok((!placed_on(store, host)?.is_empty()).then(|| shared.workers.started()))
 }
 
+/// When the review worker went down, as [`down_since`] for a host: `None`
+/// before `yard review trust-on` or while it is connected, and from
+/// `yardd`'s start while it has not connected since (D-63-1, item 2).
+pub fn review_down_since(store: &Store, shared: &Shared) -> Result<Option<i64>, StoreError> {
+    if !store.review_trusted()? || shared.workers.get(REVIEW_WORKER).is_some() {
+        return Ok(None);
+    }
+    Ok(Some(
+        shared
+            .workers
+            .down_since(REVIEW_WORKER)
+            .unwrap_or_else(|| shared.workers.started()),
+    ))
+}
+
 /// When `host`'s lease ends in `yardd`'s view, in ms since the epoch:
 /// `worker_lease_secs` after the last ack it sent, or after `yardd` started
 /// when it sent none since (D-59-1).
@@ -83,8 +98,14 @@ pub fn alerting(config: &Config, down_since: Option<i64>, now: i64) -> bool {
 /// Post and log one alert for each host down past `host_alert_secs`, once
 /// per time it went down.
 pub fn alert_down(store: &Store, config: &Config, shared: &Shared, now: i64) {
-    for host in config.hosts.keys() {
-        let since = match down_since(store, config, shared, host) {
+    let review = REVIEW_WORKER.to_string();
+    let hosts = config.hosts.keys().chain(std::iter::once(&review));
+    for host in hosts {
+        let since = match host == &review {
+            true => review_down_since(store, shared),
+            false => down_since(store, config, shared, host),
+        };
+        let since = match since {
             Ok(since) => since,
             Err(error) => {
                 eprintln!("yardd: reading whether {host} is down: {error}");
@@ -98,11 +119,18 @@ pub fn alert_down(store: &Store, config: &Config, shared: &Shared, now: i64) {
         if shared.lock().down_alerted.get(host) == Some(&since) {
             continue;
         }
-        let body = format!(
-            "Host {host} has had no worker for over {} s (down since {since} ms since the \
-             epoch). If it will not return, `yard host forget {host}` parks its tickets.",
-            config.service.host_alert_secs
-        );
+        let body = match host == &review {
+            true => format!(
+                "The review worker has not been connected for over {} s (down since {since} \
+                 ms since the epoch). Reviews and verifies wait until it connects.",
+                config.service.host_alert_secs
+            ),
+            false => format!(
+                "Host {host} has had no worker for over {} s (down since {since} ms since the \
+                 epoch). If it will not return, `yard host forget {host}` parks its tickets.",
+                config.service.host_alert_secs
+            ),
+        };
         eprintln!("yardd: alert: {body}");
         let posted = store.new_post(&NewPost {
             sender: "yardd".to_string(),

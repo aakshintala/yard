@@ -9,6 +9,8 @@
 //! | `github` | GitHub not answering | switchyard, and flywheel as well |
 //! | `github:<repo>` | GitHub not answering for the repo | owner |
 //! | `host:<name>` | the host's worker not connected | switchyard |
+//! | `host:<name>:disk` | the host's disk under its floor, with work waiting | switchyard |
+//! | `host:<name>:memory` | the host's memory under its floor, with work waiting | switchyard |
 //! | `main:<repo>` | the repo's main red | flywheel |
 //! | `ci:<repo>` | a ticket's head checks past `[waits] ci_minutes` | switchyard |
 //! | `ci-queued:<repo>` | a required check queued past `ci_minutes` | owner |
@@ -66,10 +68,16 @@ fn alert_body(name: &str, minutes: i64, tickets: usize, detail: Option<&str>) ->
             "GitHub has not answered calls for {what} for {minutes} minutes; \
              {tickets} tickets wait."
         ),
-        "host" => format!(
-            "The worker for {what} has not been connected for {minutes} minutes; \
-             {tickets} tickets wait on it."
-        ),
+        "host" => match what.rsplit_once(':') {
+            Some((host, limit)) => format!(
+                "{host} has been past its {limit} floor for {minutes} minutes, \
+                 taking no ticket and starting no build; {tickets} tickets wait on it."
+            ),
+            None => format!(
+                "The worker for {what} has not been connected for {minutes} minutes; \
+                 {tickets} tickets wait on it."
+            ),
+        },
         "main" => format!(
             "Main of {what} has been red for {minutes} minutes; {tickets} tickets wait on it."
         ),
@@ -96,7 +104,10 @@ fn clearing_note(name: &str, minutes: i64) -> String {
     let what = match kind {
         "github" if what.is_empty() => "The GitHub outage".to_string(),
         "github" => format!("The GitHub outage on {what}"),
-        "host" => format!("The worker for {what} is connected again: its absence"),
+        "host" => match what.rsplit_once(':') {
+            Some((host, limit)) => format!("{host} is back within its {limit} floor: the wait"),
+            None => format!("The worker for {what} is connected again: its absence"),
+        },
         "main" => format!("Main of {what} is green again: the red main"),
         "ci" => format!("The CI wait on {what}"),
         "ci-queued" => format!("The queued CI job on {what}"),

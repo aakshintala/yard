@@ -2,9 +2,12 @@
   "commitments": [
     {
       "fired_at": null,
+      "fires": 0,
       "id": "C-4",
+      "repeat": false,
       "state": "open",
       "text": "file the git watcher follow-up",
+      "tokens": 0,
       "trigger": "ticket:t-58:merged"
     }
   ],

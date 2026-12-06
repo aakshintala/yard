@@ -12,7 +12,14 @@ Requires=yard-runner.service
 Type=simple
 User=yard-worker
 Group=yard-worker
+# yardd's socket is 0660, group yard-clients: the worker reaches it. Its
+# token file, worker.toml's token_file, is owner yard-worker and mode 0400,
+# so the runner, which shares the group yard-worker, cannot read it.
+SupplementaryGroups=yard-clients
 Environment=YARD_WORKER_CONFIG=/etc/yard/worker.toml
+# The worker pushes from its own bare repositories (worker.toml's bare), and
+# git there asks `yard credential` for each GitHub token, which reads this.
+Environment=YARD_CONFIG=/etc/yard/yard.toml
 ExecStart=/usr/local/bin/yard worker
 Restart=always
 RestartSec=5

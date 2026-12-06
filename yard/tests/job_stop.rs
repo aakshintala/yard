@@ -149,6 +149,7 @@ impl World {
                 environment_hints: Vec::new(),
                 docs: Default::default(),
                 merge: Default::default(),
+                receipt_days: 0,
             },
         };
         conductor.run(ticket).unwrap().outcome
@@ -316,6 +317,9 @@ fn a_build_that_never_ends_parks_with_job_failed_after_the_timeout() {
     }
     let jobs = LiveJobRunner::new(LiveConfig {
         lease: None,
+        credential_config: None,
+        url: None,
+        token: None,
         yard: env!("CARGO_BIN_EXE_yard").into(),
         delegate,
         path: None,
@@ -330,7 +334,10 @@ fn a_build_that_never_ends_parks_with_job_failed_after_the_timeout() {
         check_tmp: root.join("tmp"),
         check_env: Vec::new(),
         check_timeout: Duration::from_secs(60),
+        base_timeout: Duration::from_secs(60),
+        failed_test_pattern: None,
         job_timeout: Some(Duration::from_secs(60)),
+        harness: Default::default(),
     });
     let ticket = world.ticket();
 

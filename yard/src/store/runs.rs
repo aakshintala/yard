@@ -58,6 +58,21 @@ pub struct Job {
     pub ended_at: Option<Timestamp>,
 }
 
+/// The start of the log of a job ended before the runner started it: a
+/// restart while it waited for a slot, the spend brake, or no model to pick.
+pub const NOT_STARTED: &str = "not started: ";
+
+impl Job {
+    /// Whether the job was ended before the runner started it. It ran
+    /// nothing, so it says nothing about the work: a reader that judges a
+    /// finished job runs a new one in its place.
+    pub fn never_started(&self) -> bool {
+        self.log
+            .as_deref()
+            .is_some_and(|log| log.starts_with(NOT_STARTED))
+    }
+}
+
 /// What a ticket's jobs used, as the sum of the values they recorded. A
 /// figure is partial when fewer than `jobs` gave it.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -162,7 +177,8 @@ pub(super) struct Pending {
 const JOB_COLUMNS: &str = "jobs.id, run_id, kind, key, handle, state, log, tokens,
                            jobs.started_at, jobs.ended_at, model, family, commit_sha,
                            provider, input_tokens, output_tokens, cache_read_tokens,
-                           cache_write_tokens, cost_usd, cost_estimated, jobs.tier";
+                           cache_write_tokens, cost_usd, cost_estimated, jobs.tier,
+                           session_id, harness, harness_version, model_reported, retries";
 
 fn job_from(row: &Row<'_>) -> rusqlite::Result<Job> {
     Ok(Job {
@@ -190,6 +206,14 @@ fn job_from(row: &Row<'_>) -> rusqlite::Result<Job> {
             cache_write_tokens: count(row, 17)?,
             cost_usd: row.get(18)?,
             cost_estimated: row.get(19)?,
+            session_id: row.get(21)?,
+            harness: row.get(22)?,
+            harness_version: row.get(23)?,
+            model_reported: row.get(24)?,
+            retries: row.get(25)?,
+            // The jobs table keeps neither: a ticket's spend sums its jobs.
+            cost_per_session: None,
+            duration_ms: None,
         },
         tier: match row.get::<_, Option<String>>(20)? {
             Some(_) => Some(parsed(row, 20)?),
@@ -365,6 +389,22 @@ impl Store {
         Ok(family)
     }
 
+    /// The model recorded on the ticket's latest build job: the spend brake
+    /// compares the ticket with merged tickets built on the same model.
+    pub fn build_model(&self, ticket: TicketId) -> Result<Option<String>, StoreError> {
+        let model = self
+            .conn
+            .query_row(
+                "SELECT model FROM jobs JOIN runs ON runs.id = jobs.run_id
+                 WHERE runs.ticket_id = ?1 AND kind = ?2 AND model IS NOT NULL
+                 ORDER BY jobs.id DESC LIMIT 1",
+                params![ticket.0, text(&JobKind::Build)?],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(model)
+    }
+
     /// The families recorded on the ticket's build and fix jobs: the models
     /// that wrote its change. Sorted, each once.
     pub fn author_families(&self, ticket: TicketId) -> Result<Vec<String>, StoreError> {
@@ -421,6 +461,29 @@ impl Store {
         Ok(job)
     }
 
+    /// Job `id`, its ticket and the host its run is on.
+    pub fn job_placed(&self, id: JobId) -> Result<Option<(Job, TicketId, String)>, StoreError> {
+        let placed = self
+            .conn
+            .query_row(
+                &format!(
+                    "SELECT {JOB_COLUMNS}, runs.ticket_id, runs.host FROM jobs
+                     JOIN runs ON runs.id = jobs.run_id WHERE jobs.id = ?1"
+                ),
+                [id.0],
+                |row| {
+                    let width = row.as_ref().column_count();
+                    Ok((
+                        job_from(row)?,
+                        TicketId(row.get(width - 2)?),
+                        row.get::<_, String>(width - 1)?,
+                    ))
+                },
+            )
+            .optional()?;
+        Ok(placed)
+    }
+
     /// The ticket's jobs that have not ended, of any kind and run, oldest first.
     pub fn unfinished_jobs(&self, ticket: TicketId) -> Result<Vec<Job>, StoreError> {
         let mut statement = self.conn.prepare(&format!(
@@ -431,6 +494,15 @@ impl Store {
             .query_map([ticket.0], job_from)?
             .collect::<Result<_, _>>()?;
         Ok(jobs)
+    }
+
+    /// How many jobs that have not ended started before `before`.
+    pub fn jobs_running_since(&self, before: Timestamp) -> Result<i64, StoreError> {
+        Ok(self.conn.query_row(
+            "SELECT COUNT(*) FROM jobs WHERE state IS NULL AND started_at < ?1",
+            [before.0],
+            |row| row.get(0),
+        )?)
     }
 
     /// Append the event `event` makes for `job` of `ticket` unless the job
@@ -484,7 +556,9 @@ impl Store {
         self.conn.execute(
             "UPDATE jobs SET state = ?2, log = ?3, tokens = ?4, ended_at = ?5,
                  input_tokens = ?6, output_tokens = ?7, cache_read_tokens = ?8,
-                 cache_write_tokens = ?9, cost_usd = ?10, cost_estimated = ?11
+                 cache_write_tokens = ?9, cost_usd = ?10, cost_estimated = ?11,
+                 session_id = ?12, harness = ?13, harness_version = ?14,
+                 model_reported = ?15, retries = ?16
              WHERE id = ?1",
             params![
                 job.0,
@@ -498,6 +572,11 @@ impl Store {
                 stored(usage.cache_write_tokens),
                 usage.cost_usd,
                 usage.cost_estimated,
+                usage.session_id,
+                usage.harness,
+                usage.harness_version,
+                usage.model_reported,
+                usage.retries,
             ],
         )?;
         Ok(())
@@ -717,13 +796,19 @@ mod tests {
             cache_write_tokens: Some(173_988),
             cost_usd: Some(4.23),
             cost_estimated: Some(false),
+            session_id: Some("4aa8b2ac-3012-4e9c-aa62-f2bdd8cde647".to_string()),
+            harness: Some("claude".to_string()),
+            harness_version: Some("2.1.337".to_string()),
+            model_reported: Some("claude-haiku-5-5".to_string()),
+            retries: Some(1),
+            ..Usage::default()
         };
         let some = Usage {
             input_tokens: Some(3),
             output_tokens: Some(4),
             ..Usage::default()
         };
-        for usage in [all, some] {
+        for usage in [all.clone(), some.clone()] {
             let job = store.new_job(run, id, JobKind::Build).unwrap().id;
             let tokens = Some(usage.input_tokens.unwrap() + usage.output_tokens.unwrap());
             store
@@ -738,6 +823,8 @@ mod tests {
         assert_eq!(jobs[1].usage.cache_read_tokens, None);
         assert_eq!(jobs[1].usage.cost_usd, None);
         assert_eq!(jobs[1].usage.cost_estimated, None);
+        assert_eq!(jobs[1].usage.session_id, None);
+        assert_eq!(jobs[1].usage.retries, None);
     }
 
     #[test]
@@ -752,6 +839,7 @@ mod tests {
             cache_write_tokens: Some(173_988),
             cost_usd: Some(4.0),
             cost_estimated: Some(true),
+            ..Usage::default()
         };
         let bare = Usage {
             input_tokens: Some(6),

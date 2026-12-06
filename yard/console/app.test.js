@@ -6,6 +6,7 @@ const path = require("node:path");
 const assert = require("node:assert/strict");
 
 const src = fs.readFileSync(path.join(__dirname, "app.js"), "utf8");
+const markdownSrc = fs.readFileSync(path.join(__dirname, "vendor", "markdown-it.min.js"), "utf8");
 
 /* A page whose elements are made on first use, one per selector. `touch`: a coarse pointer, as a phone has. */
 function boot({ fixtures, fetch, get, hash = "", wide = false, touch = false }) {
@@ -32,6 +33,7 @@ function boot({ fixtures, fetch, get, hash = "", wide = false, touch = false }) 
     navigator: { credentials: { get: get || (async () => ({ toJSON: () => ({ id: "cred" }) })) } },
     localStorage: { getItem: k => store.get(k) ?? null, setItem: (k, v) => store.set(k, v), removeItem: k => store.delete(k) }
   });
+  vm.runInContext(markdownSrc, ctx);   // index.html loads it before app.js
   vm.runInContext(src, ctx);
   const run = code => vm.runInContext(code, ctx);
   booted.push(run);
@@ -515,7 +517,7 @@ async function at(hash, opts = {}) {
   return page;
 }
 /* A live yardd over the thread fixtures that records each POST as [path, body, signed]. */
-const apiFixture = n => n === "nav" ? "nav.json" : /^topics\/\d+$/.test(n) ? `threads/${n.slice(7)}.json` : n.startsWith("topics?") ? "threads.json" : `${n}.json`;
+const apiFixture = n => n === "nav" ? "nav.json" : /^topics\/\d+$/.test(n) ? `threads/${n.slice(7)}.json` : n.startsWith("topics?") ? "threads.json" : `${n.split("?")[0]}.json`;
 function live(posts, reply = () => ({ ok: true, text: "done", topic: 99 })) {
   return async (url, opt) => {
     const u = String(url).replace("https://yard.example/", "");
@@ -555,15 +557,17 @@ test("the fixtures cover every case the screen draws", () => {
 test("Needs you: rows that need the owner first, then yours, then Muted at the foot; a muted thread the owner owes is lifted back", async () => {
   const page = await at("#needs");
   const html = page.el("#list").innerHTML;
-  const [owed60, owed1, owed10, owed90, rest70, rest30, muted75] = order(html, [60, 1, 10, 90, 70, 30, 75]);
+  const [owed60, owed1, owed10, rest90, rest70, rest30, muted75] = order(html, [60, 1, 10, 90, 70, 30, 75]);
   const yours = html.indexOf("Yours, nothing needed"), muted = html.indexOf("<h2>Muted</h2>");
-  assert.ok(Math.max(owed60, owed1, owed10, owed90) < yours && yours < Math.min(rest70, rest30) && Math.max(rest70, rest30) < muted && muted < muted75, html);
+  assert.ok(Math.max(owed60, owed1, owed10) < yours && yours < Math.min(rest90, rest70, rest30) && Math.max(rest90, rest70, rest30) < muted && muted < muted75, html);
+  // A role's plain reply to the owner's note asks nothing: the thread is under "Yours" and unread.
+  assert.match(html, /class="t[^"]* unread" data-open="topic" data-id="90"/);
   assert.doesNotMatch(html, /data-row="50"/, "a stream's thread stays out of the default list");
   assert.match(html, /class="trow is-muted" data-row="60"/);
   // Colour is never the only mark: each row that needs the owner says so in words.
-  assert.equal((html.match(/class="needs-tag">Needs you\.</g) || []).length, 4);
-  assert.match(page.el("#nav").innerHTML, /4<span class="sr"> need you<\/span>/);
-  assert.equal(page.document.title, "(4) Yard");
+  assert.equal((html.match(/class="needs-tag">Needs you\.</g) || []).length, 3);
+  assert.match(page.el("#nav").innerHTML, /3<span class="sr"> need you<\/span>/);
+  assert.equal(page.document.title, "(3) Yard");
 });
 
 test("a muted thread shows no unread mark; opening a thread clears its own", async () => {
@@ -591,6 +595,7 @@ test("a thread draws each kind of post: headline and detail, events, a quote, ta
   const page = await at("#w/fiber-cutover/topic/30");
   const html = page.el("#thread").innerHTML;
   assert.match(html, /<p class="event" id="post-31">Surveyor put this in Fiber cutover and added flywheel\.<\/p>/);
+  assert.match(html, /<p class="event" id="post-33">Flywheel recorded your answer: &quot;Install it on the box\.\nThen restart[^<]*within the hour, stop it\.&quot;<\/p>/, "an event shows its whole text, not its cut headline");
   assert.match(html, /<p class="head">The box can take the queue/);
   assert.match(html, /<summary><span class="more">Show the detail<\/span>/);
   assert.match(html, /<div class="quote">Flywheel: The box can take the queue/);
@@ -632,6 +637,131 @@ test("every request the page makes goes to its own origin", async () => {
   page.go("dm/coordinator"); await settle();
   assert.ok(urls.length > 3);
   assert.ok(urls.every(u => !/^[a-z]+:/.test(u) || u.startsWith("https://yard.example/")), urls.join(" "));
+});
+
+/* ---------- Markdown in the page (console-cards.md) ---------- */
+const postOf = (html, id) => { const at = html.indexOf(`id="post-${id}"`); return html.slice(at, html.indexOf('id="post-', at + 10)); };
+
+test("a post's detail draws Markdown: a table, a nested list, a fenced block and a link", async () => {
+  const page = await at("#needs/topic/10");
+  const p = postOf(page.el("#thread").innerHTML, 14);
+  assert.match(p, /<p class="head">Written up as a design change\./, "the headline stays plain text");
+  assert.match(p, /<div class="body"><div class="md">[\s\S]*<table>\s*<thead>\s*<tr>\s*<th>Role<\/th>/);
+  assert.match(p, /<ul>\s*<li>Changed\s*<ul>\s*<li>identities\.md, section 4<\/li>/);
+  assert.match(p, /<pre><code>yard decision record --owner-said D-118-2 --text &quot;Keep the touch off/);
+  assert.match(p, /<a href="https:\/\/example\.com\/pull\/118" target="_blank" rel="noopener noreferrer">https:\/\/example\.com\/pull\/118<\/a>/);
+});
+
+test("raw HTML, an image, a javascript: link and a data: link draw no element of their own and load nothing", async () => {
+  const urls = [];
+  const page = boot({ fixtures: true, fetch: async url => { urls.push(String(url)); return fromFixtures(url); }, hash: "#needs/topic/10", wide: true });
+  await settle();
+  const p = postOf(page.el("#thread").innerHTML, 12);
+  assert.doesNotMatch(p, /<img|<script|<iframe|<object|<embed|<source|<video|<audio/i);
+  assert.doesNotMatch(p, /href="(javascript|data):/i);
+  assert.match(p, /&lt;img src=&quot;/);
+  assert.match(p, /!<a href="https:\/\/example\.invalid\/d\.png" target="_blank" rel="noopener noreferrer">a diagram<\/a>/, "an image is drawn as its link");
+  assert.match(p, /\[run it\]\(javascript:alert\(1\)\)/, "a javascript: link stays text");
+  assert.match(p, /\[open it\]\(data:text\/html,hi\)/, "a data: link stays text");
+  assert.equal((p.match(/<a /g) || []).length, 2, "only the two https links are links");
+  assert.ok(urls.every(u => !/example\.invalid|^[a-z]+:/i.test(u)), urls.join(" "));
+});
+
+test("Markdown keeps a single newline as a break and links a bare URL and #<id>, but not #<id> in code", async () => {
+  const page = boot({ fixtures: true, fetch: down });
+  await tick();
+  const md = (text, ids) => page.run(`mdHtml(${JSON.stringify(text)}, new Set(${JSON.stringify(ids || [])}))`);
+  assert.match(md("one\ntwo"), /<p>one<br>\s*two<\/p>/);
+  assert.match(md("see http://example.com/a and https://example.com/b."), /<a href="http:\/\/example\.com\/a" target="_blank" rel="noopener noreferrer">[\s\S]*<a href="https:\/\/example\.com\/b" target="_blank" rel="noopener noreferrer">https:\/\/example\.com\/b<\/a>\./);
+  assert.match(md("Same as #50.", [50]), /Same as <a href="#post-50" data-post="50">#50<\/a>\./);
+  page.run(`state.view = "w/eval"`);
+  assert.match(md("#51 first\n(#52) then"), /<a href="#w\/eval\/topic\/51" data-post="51">#51<\/a> first<br>\s*\(<a href="#w\/eval\/topic\/52" data-post="52">#52<\/a>\)/);
+  const code = md("`#50` and\n\n```\n#51\n```", [50, 51]);
+  assert.doesNotMatch(code, /data-post/);
+  assert.match(code, /<code>#50<\/code>/);
+  assert.doesNotMatch(md("a#50 and [x #50](https://example.com/)", [50]), /data-post/, "not inside a word or a link");
+  assert.match(md("~~gone~~ **bold**\n\n> quoted\n\n# Head\n\n---"), /<s>gone<\/s> <strong>bold<\/strong>[\s\S]*<blockquote>[\s\S]*<h1>Head<\/h1>\s*<hr>/);
+  assert.doesNotMatch(md("<mailto:a@example.com> www.example.com a@example.com [x](/relative) [y](#here)"), /<a /, "only http and https are links");
+});
+
+test("a #<id> inside emphasis links, judged by the visible text before it", async () => {
+  const page = boot({ fixtures: true, fetch: down });
+  await tick();
+  const md = text => page.run(`mdHtml(${JSON.stringify(text)}, new Set([50]))`);
+  const ref = `<a href="#post-50" data-post="50">#50</a>`;
+  assert.match(md("**#50**"), new RegExp(`<strong>${ref}</strong>`));
+  assert.match(md("*#50* and ~~#50~~"), new RegExp(`<em>${ref}</em> and <s>${ref}</s>`));
+  assert.match(md("See **#50** and (*#50*)"), new RegExp(`See <strong>${ref}</strong> and \\(<em>${ref}</em>\\)`));
+  assert.match(md("one\n**#50**"), new RegExp(`one<br>\\s*<strong>${ref}</strong>`));
+  assert.doesNotMatch(md("**a**#50 and `x`#50 and **a#50**"), /data-post/, "text before it, in or out of emphasis, makes it part of a word");
+  assert.doesNotMatch(md("**`#50`**"), /data-post/, "not in code");
+});
+
+test("a report's full body in the role sheet draws Markdown, and a done-when item does too", async () => {
+  const page = boot({ fixtures: true, fetch: down });
+  await tick();
+  const role = { ...fixture("roles/flywheel.json") };
+  role.posts = [{ at: 1, decision: null, id: 3, kind: "report", lines: ["Merged **t-56**", "", "```", "yard card check", "```", "", "[the PR](https://example.com/pull/56)"], sender: "flywheel", ticket: "t-56" }];
+  const rv = page.run(`roleView(${JSON.stringify(role)}, { topics: [] })`);
+  assert.match(rv, /<div class="md"><p>Merged <strong>t-56<\/strong><\/p>\s*<pre><code>yard card check\n<\/code><\/pre>/);
+  assert.match(rv, /<a href="https:\/\/example\.com\/pull\/56" target="_blank" rel="noopener noreferrer">the PR<\/a>/);
+  assert.doesNotMatch(rv, /<li>Merged/, "not one list item per line");
+  page.run(`state.open = { kind: "t", id: "t-44" }`);
+  const t = { ...fixture("tickets/t-44.json"), done_when: ["Run `yard card check` and **pass**", "See [docs](https://example.com/d)"] };
+  const tv = page.run(`ticketView(${JSON.stringify(t)}, [{ topics: [] }, { topics: [], next_before: null }])`);
+  assert.match(tv, /<li><div class="md"><p>Run <code>yard card check<\/code> and <strong>pass<\/strong><\/p>\s*<\/div><\/li>/);
+  assert.match(tv, /<li><div class="md"><p>See <a href="https:\/\/example\.com\/d" target="_blank" rel="noopener noreferrer">docs<\/a><\/p>/);
+});
+
+test("a question draws its context, For, Against and recommendation as Markdown; a headline and an option label stay text", async () => {
+  const page = boot({ fixtures: true, fetch: down });
+  await tick();
+  const p = { id: 7, at: 1, sender: "design", kind: "question", to: "owner", text: "**Ship** it?", headline: "**Ship** it?", tags: [], cc: [], reply_to: null, answered: null,
+    question: { context: ["See `yard read`"], recommendation: "A: **now**", options: [{ key: "A", label: "**x**", recommended: true, for: ["It is *fast*"], against: ["- one\n- two"] }] } };
+  const html = page.run(`questionHtml(${JSON.stringify(p)}, { id: null }, { posts: [], ids: new Set() })`);
+  assert.match(html, /<p class="head">\*\*Ship\*\* it\?<\/p>/);
+  assert.match(html, /<b>\*\*x\*\*<\/b>/, "an option label shows its asterisks");
+  assert.match(html, /<li><div class="md"><p>See <code>yard read<\/code><\/p>/);
+  assert.match(html, /<div class="pro md"><p>For: It is <em>fast<\/em><\/p>/);
+  assert.match(html, /<div class="con md"><p>Against:<\/p><ul>\s*<li>one<\/li>/);
+  assert.match(html, /<div class="recw md"><p>A: <strong>now<\/strong><\/p>/);
+});
+
+test("the owner's post, a ticket's body and every full decision text draw Markdown; a title and an event line do not", async () => {
+  const page = boot({ fixtures: true, fetch: down });
+  await tick();
+  const ctx = `{ posts: [], ids: new Set() }`;
+  const post = extra => JSON.stringify({ id: 9, at: 1, sender: "owner", kind: "reply", text: "**yes**\nnow", headline: null, tags: [], cc: [], reply_to: null, question: null, answered: null, to: null, ...extra });
+  assert.match(page.run(`postHtml(${post()}, ${ctx})`), /<div class="bubble"><div class="md"><p><strong>yes<\/strong><br>\s*now<\/p>/);
+  assert.match(page.run(`postHtml(${post({ sender: "yardd", kind: "event" })}, ${ctx})`), /<p class="event" id="post-9">\*\*yes\*\*\nnow<\/p>/);
+  assert.match(page.run(`postHtml(${post({ kind: "closed" })}, ${ctx})`), /“\*\*yes\*\*\nnow”/);
+  page.run(`state.open = { kind: "t", id: "t-44" }`);
+  const t = { ...fixture("tickets/t-44.json"), title: "**T**", problem: "A `b`", after: "- c", intro: null };
+  t.decisions = [{ ...t.decisions[0], text: "Use *this*", replaced_by: null }];
+  const tv = page.run(`ticketView(${JSON.stringify(t)}, [{ topics: [] }, { topics: [], next_before: null }])`);
+  assert.match(tv, /<div class="qtitle">\*\*T\*\*<\/div>/);
+  assert.match(tv, /Problem<\/h3><div class="md"><p>A <code>b<\/code><\/p>/);
+  assert.match(tv, /After this<\/h3><div class="md"><ul>/);
+  assert.match(tv, /<div class="dtext md"><p>Use <em>this<\/em><\/p>/);
+  const intro = page.run(`ticketView(${JSON.stringify({ ...t, problem: null, after: null, intro: "**why**" })}, [{ topics: [] }, { topics: [], next_before: null }])`);
+  assert.match(intro, /What it is for<\/h3><div class="md"><p><strong>why<\/strong><\/p>/);
+  const role = { ...fixture("roles/flywheel.json") };
+  role.repo_decisions = [{ ...role.repo_decisions[0], text: "Rule: `x`" }];
+  role.posts = [{ at: 1, decision: { id: "D-1-1", ratified_at: null, ratified_by: null }, id: 3, kind: "decision", lines: ["D-1-1: hold **t-56**"], sender: "flywheel", ticket: "t-56" }];
+  const rv = page.run(`roleView(${JSON.stringify(role)}, { topics: [] })`);
+  assert.match(rv, /<div class="md"><p>Rule: <code>x<\/code><\/p>/);
+  assert.match(rv, /<div class="md"><p>D-1-1: hold <strong>t-56<\/strong><\/p>/);
+  const sys = { ...fixture("system.json") };
+  sys.recorded_answers = [{ ...sys.recorded_answers[0], text: "Yes, *ship*" }];
+  const sv = page.run(`systemHtml(${JSON.stringify(sys)})`);
+  assert.match(sv, /<div class="said md"><p>Yes, <em>ship<\/em><\/p>/);
+  assert.match(sv, /aria-label="Not what I said: Yes, \*ship\*"/);
+});
+
+test("the vendored parser makes no request of its own", () => {
+  assert.doesNotMatch(markdownSrc, /\bfetch\(|XMLHttpRequest|sendBeacon|WebSocket|EventSource|importScripts|new Image\b/);
+  const html = fs.readFileSync(path.join(__dirname, "index.html"), "utf8");
+  assert.ok(html.indexOf('src="vendor/markdown-it.min.js"') < html.indexOf('src="app.js"'), "the parser loads before app.js");
 });
 
 test("a question card answers with one press and a confirm; the selected option pressed again deselects", async () => {
@@ -957,11 +1087,17 @@ test("System shows the cards, today's merges from nav, and held workers at the t
   const page = await liveAt("#system", []);
   const html = page.el("#thread").innerHTML;
   for (const h of ["Today", "Main branch", "Workers", "Subscriptions", "Store", "Answers recorded for you", "Controls"]) assert.match(html, new RegExp(`<h3>${h}</h3>`));
-  assert.match(html, /<p class="big">31<\/p><p>merged\.<\/p>/, "merged_today from nav; merging is not served yet, so its words are left out");
+  assert.match(html, /<p class="big">31<\/p><p>merged\. 1 is merging now, 2 are waiting on CI\.<\/p>/, "merged_today from nav, merging from system");
+  assert.match(html, /<dt>Stuck over an hour<\/dt><dd class="bad">1<\/dd>/);
+  assert.match(html, /<dt>On you<\/dt><dd>1<\/dd><dt>On a role<\/dt><dd>1<\/dd><dt>On a blocker<\/dt><dd>1<\/dd>/);
   assert.match(html, /2 tickets are waiting on someone and still holding a worker\./);
   assert.ok(html.indexOf('class="held"') < html.indexOf("<h2>System</h2>"), "the held line is at the top");
   assert.match(html, /Yard: Red for 12 minutes today/);
-  assert.doesNotMatch(html, /Waiting on someone|Stuck over an hour|Yard is paused/, "unserved cards and a running yard's banner are absent");
+  assert.doesNotMatch(html, /Yard is paused/, "a running yard has no banner");
+  const unserved = await systemAt(j => { delete j.merging; delete j.stuck; delete j.waiting; });
+  const bare = unserved.el("#thread").innerHTML;
+  assert.match(bare, /<p class="big">31<\/p><p>merged\.<\/p>/, "a card or line whose field is not served is left out");
+  assert.doesNotMatch(bare, /Waiting on someone|Stuck over an hour/);
   const one = await systemAt(j => { j.hosts[0].lanes_held_parked = 1; });
   assert.match(one.el("#thread").innerHTML, /1 ticket is waiting on someone and still holding a worker\./);
   const none = await systemAt(j => { j.hosts.forEach(h => { h.lanes_held_parked = 0; }); });
@@ -973,7 +1109,8 @@ test("System states each role with no daily budget whose posts started nothing, 
   const html = page.el("#thread").innerHTML;
   assert.match(html, /Design has no daily budget: 3 posts to it since \d\d:\d\d started nothing\./);
   assert.ok(html.indexOf("no daily budget") < html.indexOf("<h2>System</h2>"), "the line is at the top");
-  const one = await systemAt(j => { j.trouble = [{ role: "flywheel", count: 1, since: 1796205000000 }]; });
+  assert.match(html, /Surveyor has not placed <a href="#system\/topic\/430">a thread you started at \d\d:\d\d<\/a> or brought anyone in\./);
+  const one = await systemAt(j => { j.trouble = [{ kind: "unstarted", role: "flywheel", count: 1, since: 1796205000000, topic: null }]; });
   assert.match(one.el("#thread").innerHTML, /Flywheel has no daily budget: 1 post to it since/);
   const none = await systemAt(j => { j.trouble = []; });
   assert.doesNotMatch(none.el("#thread").innerHTML, /no daily budget/);
@@ -1001,7 +1138,7 @@ test("System reads merging, stuck and waiting when served, and counts waiting by
       { ticket: "t-10", title: "Keys", kind: "blocker", on: "t-3", since: 1796210000000 }];
   });
   const html = page.el("#thread").innerHTML;
-  assert.match(html, /merged\. 4 are merging now, 9 are waiting their turn\./);
+  assert.match(html, /merged\. 4 are merging now, 9 are waiting on CI\./);
   assert.match(html, /<dt>Stuck over an hour<\/dt><dd class="bad">1<\/dd>/);
   assert.match(html, /<dt>On you<\/dt><dd>1<\/dd><dt>On a role<\/dt><dd>1<\/dd><dt>On a blocker<\/dt><dd>2<\/dd>/);
   assert.match(html, /Lane cap<\/a>: on flywheel/);
@@ -1012,7 +1149,7 @@ test("Answers recorded for you lists each with its words, who and when; Not what
   const posts = [];
   const page = await liveAt("#system", posts);
   const html = page.el("#thread").innerHTML;
-  assert.match(html, /<q>Yes, ship it without the flag\.<\/q><p>Recorded by Surveyor, said \d\d:\d\d\./);
+  assert.match(html, /<div class="said md"><p>Yes, ship it without the flag\.<\/p>\s*<\/div><p>Recorded by Surveyor, said \d\d:\d\d\./);
   assert.ok(html.indexOf("ship it without") < html.indexOf("Use the second disk"), "newest first, as served");
   assert.match(html, /data-retract="D-118-2"/);
   assert.doesNotMatch(html, /data-retract="D-P412-1"/, "a retracted answer offers no second retract");
@@ -1296,7 +1433,7 @@ test("a decision row puts its text first, then who and when; a replaced one wait
   page.run(`state.open = { kind: "t", id: "t-44" }`);
   const html = page.run(`ticketView(${JSON.stringify(fixture("tickets/t-44.json"))}, [{ topics: [] }, { topics: [], next_before: null }])`);
   const [live, hidden] = html.split('<details class="replaced">');
-  assert.match(live, /<div class="dtext">Replay sends events oldest first, one batch per 500 events\.<\/div>\s*<div class="meta">flywheel, ratified by switchyard, /);
+  assert.match(live, /<div class="dtext md"><p>Replay sends events oldest first, one batch per 500 events\.<\/p>\s*<\/div>\s*<div class="meta">flywheel, ratified by switchyard, /);
   assert.match(live, /D-44-3/);
   assert.doesNotMatch(live, /one batch per 200 events/);
   assert.match(hidden, /<summary>Show replaced \(1\)<\/summary>[\s\S]*one batch per 200 events[\s\S]*replaced by D-44-3/);
@@ -1306,7 +1443,7 @@ test("a decision row puts its text first, then who and when; a replaced one wait
 test("System spans both right columns as a set of cards; the activity fixture has no CI rows and ?all=1 has them", async () => {
   const page = await at("#system");
   assert.equal(page.el("#app").dataset.view, "pane");
-  assert.match(page.el("#thread").innerHTML, /^<div class="screen">(<p class="held">[^<]*<\/p>)*<h2>System<\/h2>(<p class="lede">[^<]*<\/p>)?<div class="sysgrid">/);
+  assert.match(page.el("#thread").innerHTML, /^<div class="screen">(<p class="held">([^<]|<a [^>]*>[^<]*<\/a>)*<\/p>)*<h2>System<\/h2>(<p class="lede">[^<]*<\/p>)?<div class="sysgrid">/);
   const act = fixture("activity.json"), all = fixture("activity-all.json");
   assert.ok(!act.items.some(a => a.kind === "ci"));
   assert.ok(act.items.some(a => a.kind === "main"));
@@ -1426,6 +1563,18 @@ test("Escape with the sign-in dialog open leaves the open thread alone", async (
   console.log(`app.test.js: ${cases.length} cases pass`);
 })();
 
+test("the role sheet shows each day's activations beside the long session's recorded day", async () => {
+  const page = boot({ fixtures: true, fetch: down });
+  const read = name => JSON.parse(fs.readFileSync(path.join(__dirname, `fixtures/roles/${name}.json`), "utf8"));
+  const html = page.run(`roleView(${JSON.stringify(read("flywheel"))}, { topics: [] }, ${JSON.stringify(read("flywheel/activations"))})`);
+  assert.match(html, /Usage, last 7 days/);
+  assert.match(html, /2026-12-02<\/span><span class="meta">2 activations · misses 1 by itself, 1 by others/);
+  assert.match(html, /Activations: in 8 · cache read 108,073 · cache write 25,027 · out 3,619 · wall 13 min/);
+  assert.match(html, /Long session: in 412 · cache read 9,830,000 · cache write 402,000 · out 61,400 · wall 360 min · 37 turns/);
+  assert.match(html, /2026-12-01<\/span><span class="meta">0 activations[^]*?Long session: not recorded/);
+  assert.match(page.run(`roleView(${JSON.stringify(read("flywheel"))}, { topics: [] }, undefined)`), /Usage, last 7 days/);
+});
+
 test("the role sheet lists the role's live repo decisions and marks a lapsed one", async () => {
   const page = boot({ fixtures: true, fetch: down });
   const role = JSON.parse(fs.readFileSync(path.join(__dirname, "fixtures/roles/flywheel.json"), "utf8"));
@@ -1434,4 +1583,57 @@ test("the role sheet lists the role's live repo decisions and marks a lapsed one
   assert.match(html, /<span class="id">P-1<\/span><span class="tag red">lapsed<\/span>/);
   assert.match(html, /<span class="tag amber">pending<\/span>/);
   assert.match(html, /docs\/design\/worker\.md · t-59/);
+});
+
+test("the role sheet lists commitments, a repeating one with its fires and tokens", async () => {
+  const page = boot({ fixtures: true, fetch: down });
+  const role = JSON.parse(fs.readFileSync(path.join(__dirname, "fixtures/roles/flywheel.json"), "utf8"));
+  const html = page.run(`roleView(${JSON.stringify(role)}, { topics: [] })`);
+  assert.match(html, /<span class="id">C-2<\/span><span class="tag amber">fired<\/span><span class="meta">ticket:t-58:parked<\/span>/);
+  assert.match(html, /<span class="id">C-5<\/span><span class="tag ">open<\/span><span class="meta">ticket:\*:parked:questions · repeats · fired 1 time · 0 tokens<\/span>/);
+});
+
+test("System shows each role's misses by the role and by others, over its last 7 days", async () => {
+  const page = await liveAt("#system", []);
+  const html = page.el("#thread").innerHTML;
+  assert.match(html, /<h3>Misses marked, last 7 days<\/h3><table><thead><tr><th>Role<\/th><th>By the role<\/th><th>By others<\/th><\/tr><\/thead>/);
+  assert.match(html, /<td>Flywheel<\/td><td>1<\/td><td>1<\/td>/);
+  assert.match(html, /<td>Surveyor<\/td><td>0<\/td><td>0<\/td>/);
+});
+
+/* ---------- the quote line (console-cards.md, A quoted post in Direct; P-781) ---------- */
+const quoted = html => (html.match(/<div class="quote">[^<]*<\/div>/g) || []);
+
+test("a role's thread reply shows no quote line, the owner's Reply does, wherever the target sits", async () => {
+  const page = await at("#w/fiber-cutover/topic/30");
+  const t = { id: 60, posts: [
+    post({ id: 60, kind: "note", sender: "owner", text: "Root note" }),
+    post({ id: 61, headline: "First", text: "First", reply_to: 60 }),                 // role, the root
+    post({ id: 62, headline: "Second", text: "Second", reply_to: 61 }),               // role, directly above
+    post({ id: 63, kind: "event", sender: "yardd", text: "flywheel added by design" }),
+    post({ id: 64, headline: "Third", text: "Third", reply_to: 62 }),                 // role, above past an event
+    post({ id: 65, headline: "Fourth", text: "Fourth", reply_to: 62 }),               // role, earlier, a real post between
+    post({ id: 66, sender: "owner", text: "Mine", reply_to: 60 }),                    // owner, the root
+    post({ id: 67, sender: "owner", text: "Mine too", reply_to: 66 }),                // owner, directly above
+    post({ id: 68, sender: "owner", text: "Mine again", reply_to: 62 }),              // owner, earlier
+  ] };
+  const html = id => page.run(`(() => { const t = ${JSON.stringify(t)}; return postHtml(t.posts.find(p => p.id === ${id}), threadCtx(t)); })()`);
+  for (const id of [61, 62, 64, 65]) assert.deepEqual(quoted(html(id)), [], `post ${id} shows no quote`);
+  assert.deepEqual(quoted(html(66)), ['<div class="quote">You: Root note</div>']);
+  assert.deepEqual(quoted(html(67)), ['<div class="quote">You: Mine</div>']);
+  assert.deepEqual(quoted(html(68)), ['<div class="quote">Design: Second</div>']);
+});
+
+test("in Direct a role's reply shows no quote line, the owner's Reply does", async () => {
+  const page = await liveAt("#dm/coordinator", []);
+  const dm = (o) => post({ topic: 70, state: "open", sender: "coordinator", ...o });
+  const posts = [
+    dm({ id: 70, kind: "note", sender: "owner", text: "Root" }),
+    dm({ id: 71, headline: "Above", text: "Above", reply_to: 70 }),                  // role, its root
+    dm({ id: 72, sender: "owner", text: "Mine", reply_to: 70 }),                     // owner, the root
+    dm({ id: 73, headline: "Later", text: "Later", reply_to: 71 }),                  // role, earlier
+    dm({ id: 74, sender: "owner", text: "Mine too", reply_to: 73 }),                 // owner, directly above
+  ];
+  page.run(`data["direct/coordinator"] = { ...data["direct/coordinator"], posts: ${JSON.stringify(posts)} }; renderPane()`);
+  assert.deepEqual(quoted(page.el("#dm-posts").innerHTML), ['<div class="quote">You: Root</div>', '<div class="quote">Coordinator: Later</div>']);
 });

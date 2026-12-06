@@ -1,0 +1,1 @@
+claude -p --output-format stream-json --verbose --model no-such-model --permission-mode auto --session-id a746fe8a-b3c2-4f6b-abf9-8370dee28e85 

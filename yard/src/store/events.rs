@@ -43,6 +43,19 @@ impl Store {
         payload: &Value,
     ) -> Result<EventRow, StoreError> {
         self.ticket(ticket)?;
+        // A merge into the tools repo asks for its deploy in the same
+        // transaction as `merge.done` (`docs/design/worker.md`, section 9).
+        let tx = match name == "merge.done" && self.tools_repo.is_some() {
+            true => self.join()?,
+            false => None,
+        };
+        // A review record carries its real actor, and only the review worker,
+        // or admin for a record that never counts, may write one (identities.md
+        // ticket 6).
+        if super::is_review_record(name) {
+            super::may_write_review_record(super::record_actor(payload))
+                .map_err(|reason| StoreError::Refused { ticket, reason })?;
+        }
         // A park gets its taker in `for`, and its topic, here: every park,
         // whoever writes it, has one (`docs/design/parks.md`, section 2).
         let mut payload = payload.clone();
@@ -62,7 +75,11 @@ impl Store {
             at,
         };
         self.after_append(&row, after)?;
+        self.want_merged_tools(ticket, name, &row.payload)?;
         self.fire_on_event(&row)?;
+        if let Some(tx) = tx {
+            tx.commit()?;
+        }
         Ok(row)
     }
 

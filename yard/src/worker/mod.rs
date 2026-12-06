@@ -14,6 +14,11 @@
 
 pub mod protocol;
 pub mod runner;
+pub mod tools;
+
+/// In a launch's error: the job's tools version is gone and was not
+/// installed again, so the job fails rather than run other tools.
+pub const TOOLS_GONE_AGAIN: &str = "could not be installed again";
 
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
@@ -28,9 +33,15 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use serde::Deserialize;
 
 use crate::ports::PortError;
-use crate::ports::job_runner::JobKind;
-use crate::ports::job_runner::live::LiveConfig;
-use protocol::{CallError, Ended, FILES, JobDirState, JobEntry, Message, VERSION};
+use crate::ports::git::live::LiveGit;
+use crate::ports::git::{closed_ref, wip_ref};
+use crate::ports::job_runner::live::{Harnesses, LiveConfig};
+use crate::ports::job_runner::{self, JobKind};
+use crate::types::TicketId;
+use protocol::{
+    CallError, Ended, FILES, GitCall, JobDirState, JobEntry, Message, TreeEntry, VERSION,
+};
+use tools::Tools;
 
 /// Where the runner listens when the config names no `runner`.
 pub const RUNNER_SOCKET: &str = "/run/yard-runner/runner.sock";
@@ -58,7 +69,9 @@ fn epoch_ms(at: SystemTime) -> u128 {
         .map_or(0, |since| since.as_millis())
 }
 
-/// `worker.toml`. Every key but `lanes` and `builds` is required and an
+/// `worker.toml`. Every key but `url`, `lanes`, `builds`, `only_marked`,
+/// `runner`, `lease`, `bare`, `disks`, `min_avail_mem_pct`,
+/// `max_mem_pressure`, `check_env` and `refuse_harness` is required and an
 /// unknown key is an error. A relative path is read against the file's
 /// directory.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -88,6 +101,11 @@ pub struct WorkerConfig {
     pub lanes: Option<u32>,
     #[serde(default)]
     pub builds: Option<u32>,
+    /// Optional: this host takes only tickets marked `host:<host>` whose
+    /// text came from inside the team (identities.md section 3). Default
+    /// false.
+    #[serde(default)]
+    pub only_marked: bool,
     /// Optional: the runner's socket, [`RUNNER_SOCKET`] when absent.
     #[serde(default = "runner_socket")]
     pub runner: PathBuf,
@@ -97,6 +115,74 @@ pub struct WorkerConfig {
     /// so a lane cannot extend its own lease.
     #[serde(default)]
     pub lease: Option<PathBuf>,
+    /// Optional: where this host keeps its tools' versions, one dir each,
+    /// written by the worker (`docs/design/worker.md`, section 9). Absent,
+    /// or with no `[tools]` in yard.toml, each job starts unpinned.
+    #[serde(default)]
+    pub tools: Option<PathBuf>,
+    /// Optional: by harness, the environment variable that harness reads
+    /// its skills dir from. Each job's is set to `<its tools>/skills`. An
+    /// empty name says the harness has none: its jobs' skills are unpinned.
+    #[serde(default)]
+    pub skills: std::collections::BTreeMap<String, String>,
+    /// Optional: harness names this host runs no job on, whichever path the
+    /// harness takes (`docs/design/harness.md`, section 1). yard reads
+    /// nothing of `delegate`'s own settings: whoever sets a harness to
+    /// `builtin` writes the host's refusals here first. Default none.
+    #[serde(default)]
+    pub refuse_harness: Vec<String>,
+    /// Optional: the disks a build writes to besides the lanes disk, each
+    /// with its floor (`docs/design/repos.md`, section 5). The lanes disk,
+    /// `worktrees`, is guarded at 20 GB unless an entry names it.
+    #[serde(default)]
+    pub disks: Vec<crate::gauges::DiskFloor>,
+    /// Optional: the floor on available memory, in percent. Default 10.
+    #[serde(default = "crate::gauges::default_min_avail_mem_pct")]
+    pub min_avail_mem_pct: u32,
+    /// Optional: the ceiling on memory pressure, Linux only. Default none.
+    #[serde(default)]
+    pub max_mem_pressure: Option<u32>,
+    /// Optional: environment entries a check on this host gets, appended
+    /// after the ones the repo's order brings: a name the check inherits, or
+    /// `NAME=value`, which sets it and so overrides the repo's.
+    #[serde(default)]
+    pub check_env: Vec<String>,
+    /// Optional: `yardd`'s network API, as `https://<host>` or `http://` to
+    /// a loopback address. Set on a host other than `yardd`'s: each job and
+    /// each git command runs with it as `YARD_URL`, the lane's token as
+    /// `YARD_TOKEN`, and no yard config path.
+    #[serde(default, deserialize_with = "api_url")]
+    pub url: Option<String>,
+    /// Optional: `true` for the review worker (identities.md ticket 6). It
+    /// registers with `scope.review` under a `worker:review` token, asks
+    /// `url`, or else `socket`, for each review's fetch token, and its runner fetches each
+    /// review's head into a checkout under `worktrees`.
+    #[serde(default)]
+    pub review: bool,
+    /// Optional, review worker only: `yardd`'s socket, which the worker asks
+    /// for each fetch token when `url` is unset. The worker's user is in the
+    /// socket's group; its runner's is not.
+    #[serde(default)]
+    pub socket: Option<PathBuf>,
+    /// Optional: where a review runner fetches a repo from, as
+    /// `<remote>/<owner>/<name>`. Default `https://github.com`.
+    #[serde(default)]
+    pub remote: Option<String>,
+    /// Optional: the directory of the worker's own bare repositories, one
+    /// per repo, which every push and remote delete goes from; `bare` in the
+    /// lease's directory (`<state>/bare` when `lease` is unset) when absent.
+    /// The worker makes it at start, mode 0700, and refuses to start when it
+    /// is another user's or open to others (identities.md, ticket 16).
+    #[serde(default)]
+    pub bare: Option<PathBuf>,
+}
+
+fn api_url<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<String>, D::Error> {
+    use serde::de::Error;
+    let url = String::deserialize(deserializer)?;
+    crate::config::check_url(&url)
+        .map_err(|message| D::Error::custom(format!("url: {message}")))?;
+    Ok(Some(url))
 }
 
 fn runner_socket() -> PathBuf {
@@ -132,6 +218,18 @@ pub enum WorkerError {
     },
     #[error("refusing to run unconfined: {0}")]
     Unconfined(String),
+    #[error(
+        "the runner's user can write {0}, under the tools dir: a job could change the tools \
+         every job runs (worker.md section 9)"
+    )]
+    ToolsWritable(PathBuf),
+    #[error(
+        "cannot tell whether the runner's user can write the tools dir {0}: {1} (worker.md \
+         section 9)"
+    )]
+    ToolsUnchecked(PathBuf, String),
+    #[error("the worker's bare repositories {path}: {message}")]
+    Bare { path: PathBuf, message: String },
 }
 
 impl WorkerConfig {
@@ -163,10 +261,32 @@ impl WorkerConfig {
         if let Some(lease) = &mut config.lease {
             *lease = base.join(&*lease);
         }
+        if let Some(tools) = &mut config.tools {
+            *tools = base.join(&*tools);
+        }
+        if let Some(bare) = &mut config.bare {
+            *bare = base.join(&*bare);
+        }
+        if let Some(socket) = &mut config.socket {
+            *socket = base.join(&*socket);
+        }
+        for disk in &mut config.disks {
+            disk.path = base.join(&disk.path);
+        }
         if config.delegate.components().count() > 1 {
             config.delegate = base.join(&config.delegate);
         }
         Ok(config)
+    }
+
+    /// What this host reads of its disks and memory now.
+    pub fn gauges(&self) -> crate::gauges::Gauges {
+        crate::gauges::Guards {
+            disks: self.disks.clone(),
+            min_avail_mem_pct: self.min_avail_mem_pct,
+            max_mem_pressure: self.max_mem_pressure,
+        }
+        .read(&self.worktrees)
     }
 
     /// The live job runner's config with no repo's check settings: an order
@@ -188,8 +308,30 @@ impl WorkerConfig {
             check_tmp: self.check_tmp.clone(),
             check_env: Vec::new(),
             check_timeout: Duration::ZERO,
+            base_timeout: Duration::ZERO,
+            failed_test_pattern: None,
             job_timeout: None,
+            harness: Harnesses {
+                refuse: self.refuse_harness.clone(),
+                ..Harnesses::default()
+            },
+            credential_config: None,
+            url: self.url.clone(),
+            token: None,
         }
+    }
+
+    /// The host's own git, as a `git` call runs it: its credential helper
+    /// and `yardd`'s address, and `token` as the `YARD_TOKEN` of each git
+    /// process it starts, which is how a fetch authenticates on a host whose
+    /// clones keep no credential. The token lives in that process's
+    /// environment alone.
+    pub(crate) fn host_git(&self, token: Option<&str>) -> crate::ports::git::live::LiveGit {
+        let mut git = crate::ports::git::live::LiveGit::new(&self.clones, &self.worktrees);
+        git.yard = Some(self.yard.clone());
+        git.url = self.url.clone();
+        git.token = token.map(str::to_string);
+        git
     }
 
     /// The host's lease: the time, in ms since the epoch, after which no
@@ -200,6 +342,91 @@ impl WorkerConfig {
             .clone()
             .unwrap_or_else(|| self.state.join("lease"))
     }
+
+    /// The root of the worker's bare repositories: `bare`, else `bare` in
+    /// the directory of the lease, which is `state` when `lease` is unset.
+    /// The lease's directory is one the worker writes, so an existing
+    /// `worker.toml` whose `state` is the runner's, and that sets `lease` as
+    /// INSTALL.md says, starts unchanged.
+    pub fn bare(&self) -> PathBuf {
+        self.bare.clone().unwrap_or_else(|| {
+            let lease = self.lease();
+            lease
+                .parent()
+                .filter(|dir| !dir.as_os_str().is_empty())
+                .unwrap_or(&self.state)
+                .join("bare")
+        })
+    }
+}
+
+/// Make the root of the worker's bare repositories at `path`, mode 0700,
+/// when it is not there; refuse one that is another user's or that any other
+/// user may enter, and one under a directory that another user could write
+/// to: a lane that could write there could plant what the worker's push runs
+/// with its token, or rename the directory and put its own in its place.
+pub fn bare_root(path: &Path) -> Result<(), WorkerError> {
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
+    let error = |message: String| WorkerError::Bare {
+        path: path.to_path_buf(),
+        message: format!(
+            "{message}; set `bare` in worker.toml to a directory only the worker's user can write"
+        ),
+    };
+    // SAFETY: geteuid cannot fail.
+    let own = unsafe { libc::geteuid() };
+    match fs::symlink_metadata(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            if let Some(parent) = path.parent() {
+                fs::create_dir_all(parent).map_err(|e| error(e.to_string()))?;
+            }
+            fs::DirBuilder::new()
+                .mode(0o700)
+                .create(path)
+                .map_err(|e| error(e.to_string()))?;
+            // The umask may have narrowed the mode; nothing widens it.
+            fs::set_permissions(path, fs::Permissions::from_mode(0o700))
+                .map_err(|e| error(e.to_string()))?;
+        }
+        Err(e) => return Err(error(e.to_string())),
+        Ok(meta) => {
+            let mode = meta.mode() & 0o7777;
+            if !meta.is_dir() {
+                return Err(error("not a directory".to_string()));
+            } else if meta.uid() != own {
+                return Err(error(format!(
+                    "owned by uid {}, not the worker's {own}",
+                    meta.uid()
+                )));
+            } else if mode & 0o077 != 0 {
+                return Err(error(format!("mode {mode:04o}, wider than 0700")));
+            }
+        }
+    }
+    // Every directory above it, symlinks resolved: whoever can write one can
+    // rename the one below it and put a repository of their own there. One
+    // that others can write is safe only with the sticky bit, which stops
+    // them renaming what is not theirs, and then the entry below it must be
+    // the worker's or root's.
+    let real = fs::canonicalize(path).map_err(|e| error(e.to_string()))?;
+    for dir in real.ancestors().skip(1) {
+        let meta = fs::metadata(dir).map_err(|e| error(format!("{}: {e}", dir.display())))?;
+        let mode = meta.mode() & 0o7777;
+        if meta.uid() != own && meta.uid() != 0 {
+            return Err(error(format!(
+                "{} is owned by uid {}, who could replace it",
+                dir.display(),
+                meta.uid()
+            )));
+        }
+        if mode & 0o022 != 0 && mode & 0o1000 == 0 {
+            return Err(error(format!(
+                "{} is mode {mode:04o}: another user could rename the directory below it",
+                dir.display()
+            )));
+        }
+    }
+    Ok(())
 }
 
 /// Whether the model job in `dir`, whose `delegate run` ended well, still
@@ -283,8 +510,9 @@ pub struct Worker {
     config: WorkerConfig,
     /// The file the config came from, reread on `SIGHUP`; none in tests.
     path: Option<PathBuf>,
-    /// The ceilings `capacity` sends: the config's, as last read.
-    ceiling: Mutex<(Option<u32>, Option<u32>)>,
+    /// The ceilings and `only_marked` that `capacity` sends: the config's,
+    /// as last read.
+    ceiling: Mutex<(Option<u32>, Option<u32>, bool)>,
     /// Raised by `SIGHUP`: the worker rereads its config's ceilings and sends
     /// a fresh `capacity`, at once or as its next connection's first.
     hup: Arc<AtomicBool>,
@@ -313,6 +541,17 @@ pub struct Worker {
     /// waited for; [`HEARTBEAT`] and [`SILENCE`] but in tests.
     pub heartbeat: Duration,
     pub silence: Duration,
+    /// Whether this one-user host has said, once, that its jobs can change
+    /// their tools.
+    warned: AtomicBool,
+    /// Held shared by each call that picks a tools version for a job (a
+    /// `launch`, a `retool`), and exclusively by the GC from the moment it
+    /// lists the jobs until it has removed what none names, so a version
+    /// the GC found unused is not taken by a job started meanwhile.
+    tools_gate: std::sync::RwLock<()>,
+    /// Tests: treat the runner as another user, as on the box.
+    #[cfg(test)]
+    pub(crate) pretend_split: AtomicBool,
 }
 
 /// The worker's connection to its runner: one per connection to yardd, so
@@ -323,6 +562,9 @@ struct Link {
     alive: AtomicBool,
     /// Calls waiting on their reply, by the id the link gave them.
     pending: Mutex<std::collections::HashMap<u64, Sender<Message>>>,
+    /// The runner's user and group, when it is another user than the
+    /// worker's: the runner split of worker.md section 7.
+    split: Option<(u32, u32)>,
 }
 
 impl Link {
@@ -330,21 +572,26 @@ impl Link {
     /// `ended`; each reply to the call waiting on it.
     fn connect(
         path: &Path,
-        ended: impl Fn(String, Ended) + Send + 'static,
+        ended: impl Fn(&Arc<Link>, String, Ended) + Send + 'static,
     ) -> std::io::Result<Arc<Link>> {
         let stream = UnixStream::connect(path)?;
+        use std::os::fd::AsRawFd;
+        // SAFETY: geteuid cannot fail.
+        let own = unsafe { libc::geteuid() };
+        let split = runner::peer_ids(stream.as_raw_fd()).filter(|(uid, _)| *uid != own);
         let link = Arc::new(Link {
             writer: Mutex::new(stream.try_clone()?),
             next: AtomicU64::new(1),
             alive: AtomicBool::new(true),
             pending: Mutex::new(std::collections::HashMap::new()),
+            split,
         });
         let reading = link.clone();
         std::thread::spawn(move || {
             let mut reader = BufReader::new(stream);
             while let Ok(Some(message)) = read(&mut reader) {
                 match message {
-                    Message::Ended { key, ended: how } => ended(key, how),
+                    Message::Ended { key, ended: how } => ended(&reading, key, how),
                     reply => {
                         let waiting = reply.id().and_then(|id| reading.lock_pending().remove(&id));
                         if let Some(sent) = waiting {
@@ -418,6 +665,7 @@ impl Link {
 
 impl Worker {
     pub fn new(config: WorkerConfig) -> Result<Worker, WorkerError> {
+        bare_root(&config.bare())?;
         let token =
             fs::read_to_string(&config.token_file).map_err(|source| WorkerError::Token {
                 path: config.token_file.clone(),
@@ -426,7 +674,7 @@ impl Worker {
         Ok(Worker {
             token: token.trim().to_string(),
             path: None,
-            ceiling: Mutex::new((config.lanes, config.builds)),
+            ceiling: Mutex::new((config.lanes, config.builds, config.only_marked)),
             hup: Arc::new(AtomicBool::new(false)),
             config,
             live: AtomicU64::new(0),
@@ -440,6 +688,10 @@ impl Worker {
             beats: Mutex::new(std::collections::HashMap::new()),
             heartbeat: HEARTBEAT,
             silence: SILENCE,
+            warned: AtomicBool::new(false),
+            tools_gate: std::sync::RwLock::new(()),
+            #[cfg(test)]
+            pretend_split: AtomicBool::new(false),
         })
     }
 
@@ -467,6 +719,7 @@ impl Worker {
             }
             match served {
                 Err(WorkerError::Refused(reason)) => return Err(WorkerError::Refused(reason)),
+                Err(error @ WorkerError::ToolsWritable(_)) => return Err(error),
                 Err(error) => eprintln!("yard worker: {error}"),
                 Ok(()) => eprintln!("yard worker: yardd closed the connection"),
             }
@@ -488,15 +741,62 @@ impl Worker {
         #[cfg(test)]
         tests::runner_for(&self.config);
         let worker = Arc::downgrade(self);
-        Link::connect(&self.config.runner, move |key, ended| {
+        let link = Link::connect(&self.config.runner, move |link, key, ended| {
             if let Some(worker) = worker.upgrade() {
-                worker.send(&Message::Finished { key, ended });
+                worker.send(&Message::Finished {
+                    key: key.clone(),
+                    ended,
+                });
+                // The version this job held may be free now. Its own thread:
+                // the reader of this link is what answers the GC's calls.
+                let link = link.clone();
+                std::thread::spawn(move || worker.gc_tools(&link, Some(&key)));
             }
         })
         .map_err(|source| WorkerError::Runner {
             path: self.config.runner.clone(),
             source,
-        })
+        })?;
+        self.check_tools(&link)?;
+        Ok(link)
+    }
+
+    /// The runner's user and group, when it runs as another user.
+    fn split(&self, link: &Link) -> Option<(u32, u32)> {
+        #[cfg(test)]
+        if self.pretend_split.load(Ordering::SeqCst) {
+            // SAFETY: neither call can fail.
+            return Some(unsafe { (libc::geteuid(), libc::getegid()) });
+        }
+        link.split
+    }
+
+    /// With the runner split, refuse to start when its user can write the
+    /// tools dir. A one-user host cannot keep its jobs off it: it says so
+    /// once. Either way, drop what an install the worker died in left.
+    fn check_tools(&self, link: &Link) -> Result<(), WorkerError> {
+        let Some(root) = &self.config.tools else {
+            return Ok(());
+        };
+        let tools = Tools::new(root);
+        tools.clean_staging();
+        match self.split(link) {
+            Some((uid, gid)) => match tools.writable_by(uid, &tools::groups_of(uid, gid)) {
+                Ok(Some(path)) => Err(WorkerError::ToolsWritable(path)),
+                Ok(None) => Ok(()),
+                Err(reason) => Err(WorkerError::ToolsUnchecked(root.clone(), reason)),
+            },
+            None => {
+                if !self.warned.swap(true, Ordering::SeqCst) {
+                    eprintln!(
+                        "yard worker: the runner runs as the worker's own user, so jobs on this \
+                         host can change their tools under {}",
+                        root.display()
+                    );
+                }
+                Ok(())
+            }
+        }
     }
 
     /// Register on `stream` and answer its calls until it drops. The calls
@@ -530,7 +830,16 @@ impl Worker {
             version: VERSION.to_string(),
             clones: self.config.clones.clone(),
             worktrees: self.config.worktrees.clone(),
+            pinned: self.config.tools.is_some(),
+            tools: self
+                .config
+                .tools
+                .as_ref()
+                .and_then(|root| Tools::new(root).current()),
             jobs,
+            scope: protocol::Scope {
+                review: self.config.review,
+            },
         };
         writer
             .write_all(register.line().as_bytes())
@@ -572,6 +881,7 @@ impl Worker {
             self.reload();
         }
         self.send_capacity(link);
+        self.gc_tools(link, None);
         self.heartbeats(number, link.clone());
         let reloads = self.reloads(number, link.clone());
         // A read that times out, after `silence` with no line, ends it.
@@ -676,7 +986,8 @@ impl Worker {
     /// Send this host's ceiling and the repos it has clones of. The clones
     /// are the runner's user's: the runner lists them.
     fn send_capacity(&self, link: &Link) {
-        let (lanes, builds) = *self.ceiling.lock().unwrap_or_else(PoisonError::into_inner);
+        let (lanes, builds, only_marked) =
+            *self.ceiling.lock().unwrap_or_else(PoisonError::into_inner);
         let repos = link
             .value(Message::Repos { id: 0 })
             .and_then(|listed| {
@@ -691,11 +1002,14 @@ impl Worker {
             lanes,
             builds,
             repos,
+            only_marked,
+            refuse_harness: self.config.refuse_harness.clone(),
+            check_env: self.config.check_env.clone(),
         });
     }
 
-    /// Reread the config's ceilings: on a `SIGHUP`, from the file it came
-    /// from. Other keys take a restart. A config that no longer loads keeps
+    /// Reread the config's ceilings and `only_marked`: on a `SIGHUP`, from
+    /// the file it came from. Other keys take a restart. A config that no longer loads keeps
     /// the ceilings it had.
     fn reload(&self) {
         let Some(path) = &self.path else {
@@ -704,7 +1018,7 @@ impl Worker {
         match WorkerConfig::load(path) {
             Ok(config) => {
                 *self.ceiling.lock().unwrap_or_else(PoisonError::into_inner) =
-                    (config.lanes, config.builds);
+                    (config.lanes, config.builds, config.only_marked);
             }
             Err(error) => eprintln!("yard worker: rereading the config: {error}"),
         }
@@ -725,14 +1039,19 @@ impl Worker {
         })
     }
 
-    /// A heartbeat every [`HEARTBEAT`] while connection `number` is live,
-    /// each with the time it went, for its ack to renew the lease from.
+    /// A heartbeat as the connection opens, then one every [`HEARTBEAT`]
+    /// while connection `number` is live, each with the time it went, for
+    /// its ack to renew the lease from. The first goes at once so yardd has
+    /// the host's reading of its disks and memory before it places a ticket
+    /// there (`docs/design/repos.md`, section 5).
     fn heartbeats(self: &Arc<Worker>, number: u64, link: Arc<Link>) {
         let worker = self.clone();
         std::thread::spawn(move || {
             let mut seq = 0;
             loop {
-                std::thread::sleep(worker.heartbeat);
+                if seq > 0 {
+                    std::thread::sleep(worker.heartbeat);
+                }
                 if worker.live.load(Ordering::SeqCst) != number {
                     return;
                 }
@@ -753,8 +1072,13 @@ impl Worker {
                     .iter()
                     .filter(|job| job.state == JobDirState::Running)
                     .count() as u32;
+                let gauges = Some(worker.config.gauges());
                 worker.lock_beats().insert(seq, SystemTime::now());
-                worker.send(&Message::Heartbeat { seq, running });
+                worker.send(&Message::Heartbeat {
+                    seq,
+                    running,
+                    gauges,
+                });
             }
         });
     }
@@ -773,14 +1097,111 @@ impl Worker {
     /// runs past the one yardd's order set.
     fn call(&self, number: u64, link: &Link, message: Message, arrived: Instant) {
         let message = match message {
-            Message::Launch { id, key, mut order } => {
+            Message::Launch {
+                id,
+                key,
+                mut order,
+                token,
+            } => {
                 if let Some(within) = order.start_within_secs.as_mut() {
                     let spent = arrived.elapsed().as_secs_f64().ceil() as u64;
                     *within = within.saturating_sub(spent);
                 }
-                self.forward(link, Message::Launch { id, key, order })
+                if let Err(error) = self.fetch_token(&mut order) {
+                    let error = CallError::from_port(&error);
+                    self.answer(number, Message::Error { id, error });
+                    return;
+                }
+                self.launch(link, id, key, order, token)
+            }
+            Message::Tools {
+                sha,
+                n,
+                repo,
+                forbid,
+            } => {
+                let installed = self.install(link, &repo, &sha, Some(n), &forbid);
+                self.gc_tools(link, None);
+                match installed {
+                    Ok(version) => Message::ToolsOk { n, version },
+                    Err(reason) => {
+                        eprintln!("yard worker: installing tools {sha} for deploy {n}: {reason}");
+                        Message::ToolsFailed { n, sha, reason }
+                    }
+                }
+            }
+            Message::Retool { id, key, to } => {
+                let _picking = self
+                    .tools_gate
+                    .read()
+                    .unwrap_or_else(PoisonError::into_inner);
+                if let Some(to) = &to
+                    && let Err(reason) = self.ensure(link, to)
+                {
+                    let error = failed(format!("retool {key}: {reason}"));
+                    Message::Error {
+                        id,
+                        error: CallError::from_port(&error),
+                    }
+                } else {
+                    self.forward(link, Message::Retool { id, key, to })
+                }
+            }
+            Message::Git {
+                id,
+                ticket,
+                base_branch,
+                call,
+                token,
+            } if call.writes() => {
+                let written = self.write(link, ticket, &base_branch, call, token);
+                match written {
+                    Ok(ok) => Message::Reply { id, ok },
+                    Err(error) => Message::Error {
+                        id,
+                        error: CallError::from_port(&error),
+                    },
+                }
+            }
+            call @ Message::Git {
+                call:
+                    GitCall::WorktreeOn { .. }
+                    | GitCall::Locate {
+                        branch: Some(_), ..
+                    },
+                ..
+            } => {
+                let imported = match &call {
+                    Message::Git {
+                        ticket,
+                        call:
+                            GitCall::WorktreeOn { branch, .. }
+                            | GitCall::Locate {
+                                branch: Some(branch),
+                                ..
+                            },
+                        ..
+                    } if *branch != format!("yard/{ticket}") => Some((*ticket, branch.clone())),
+                    _ => None,
+                };
+                let reply = self.forward(link, call);
+                // yardd's word on which remote branch the ticket took, kept
+                // where a lane cannot write: a push goes only there.
+                if let (Some((ticket, branch)), Message::Reply { .. }) = (imported, &reply)
+                    && let Err(error) = self.record_imported(ticket, &branch)
+                {
+                    return self.answer(
+                        number,
+                        Message::Error {
+                            id: reply.id().unwrap_or_default(),
+                            error: CallError::from_port(&error),
+                        },
+                    );
+                }
+                reply
             }
             call @ (Message::Find { .. }
+            | Message::ToolsOf { .. }
             | Message::Result { .. }
             | Message::Tokens { .. }
             | Message::Fetch { .. }
@@ -792,12 +1213,417 @@ impl Worker {
                 return;
             }
         };
-        // A reply goes back on the connection that carried the call.
+        self.answer(number, message);
+    }
+
+    /// A reply goes back on the connection that carried the call.
+    fn answer(&self, number: u64, message: Message) {
         let mut held = self.lock_writer();
         if let Some((n, writer)) = held.as_mut()
             && *n == number
         {
             let _ = writer.write_all(message.line().as_bytes());
+        }
+    }
+
+    /// Forward a `launch`. One the runner refuses because the version the
+    /// job must run with is gone gets that version installed again and is
+    /// sent once more; when it cannot be, the error names the version.
+    fn launch(
+        &self,
+        link: &Link,
+        id: u64,
+        key: String,
+        order: crate::ports::job_runner::live::Order,
+        token: Option<String>,
+    ) -> Message {
+        let call = || Message::Launch {
+            id,
+            key: key.clone(),
+            order: order.clone(),
+            token: token.clone(),
+        };
+        let _picking = self
+            .tools_gate
+            .read()
+            .unwrap_or_else(PoisonError::into_inner);
+        let reply = self.forward(link, call());
+        let gone = match &reply {
+            Message::Error { error, .. } => error
+                .message
+                .split_once(runner::TOOLS_GONE)
+                .map(|(_, version)| version.trim().to_string()),
+            _ => None,
+        };
+        let Some(version) = gone else {
+            return reply;
+        };
+        match self.ensure(link, &version) {
+            Ok(()) => self.forward(link, call()),
+            Err(reason) => {
+                let error = failed(format!(
+                    "launch {key}: tools version {version} is gone and {TOOLS_GONE_AGAIN}: {reason}"
+                ));
+                Message::Error {
+                    id,
+                    error: CallError::from_port(&error),
+                }
+            }
+        }
+    }
+
+    /// Make sure `version` is installed: install it again from the tools
+    /// repo the last deploy named, with this host's `delegate`. A version
+    /// whose `delegate` differs from today's cannot be made again.
+    fn ensure(&self, link: &Link, version: &str) -> Result<(), String> {
+        let root = self
+            .config
+            .tools
+            .as_ref()
+            .ok_or("this host keeps no tools")?;
+        let tools = Tools::new(root);
+        if tools.has(version) {
+            return Ok(());
+        }
+        if !tools::valid_name(version) {
+            return Err(format!("{version:?} is not a tools version"));
+        }
+        let (repo, forbid) = tools.repo().ok_or("no tools repo recorded on this host")?;
+        let sha = tools::version_sha(version);
+        let made = self.install(link, &repo, sha, None, &forbid)?;
+        if made != version {
+            return Err(format!(
+                "{repo} at {sha} with this host's delegate is {made}: the delegate changed"
+            ));
+        }
+        Ok(())
+    }
+
+    /// Install the tools repo `repo` at `sha`, as deploy `n` when there is
+    /// one. On a split host the runner reads its clone and sends the tree;
+    /// on a one-user host the worker reads the clone itself.
+    fn install(
+        &self,
+        link: &Link,
+        repo: &str,
+        sha: &str,
+        n: Option<u64>,
+        forbid: &[String],
+    ) -> Result<String, String> {
+        let root = self
+            .config
+            .tools
+            .as_ref()
+            .ok_or("this host keeps no tools: worker.toml sets no `tools`")?;
+        let tree: Vec<TreeEntry> = match self.split(link) {
+            Some(_) => {
+                // A GitHub token for the runner's one fetch, got here from
+                // `yardd` with the worker's own: the runner holds none, the
+                // worker's own never leaves this process, and `yardd`'s
+                // `tools` carries none.
+                let call = Message::ToolsTree {
+                    id: 0,
+                    repo: repo.to_string(),
+                    sha: sha.to_string(),
+                    github_token: Some(crate::ports::job_runner::LaneToken(
+                        self.github_token(repo)?,
+                    )),
+                };
+                let value = link.value(call).map_err(|e| e.to_string())?;
+                serde_json::from_value(value).map_err(|e| format!("the runner's tree: {e}"))?
+            }
+            None => tools::tree_of(
+                &self.config.host_git(Some(&self.token)),
+                &self.config.clones,
+                repo,
+                sha,
+            )?,
+        };
+        let delegate = tools::delegate_path(&self.config.delegate)
+            .ok_or_else(|| format!("no delegate at {}", self.config.delegate.display()))?;
+        let bytes = fs::read(&delegate).map_err(|e| format!("{}: {e}", delegate.display()))?;
+        Tools::new(root).install(repo, sha, n, &tree, &bytes, forbid)
+    }
+
+    /// A 1-hour GitHub token for `repo` from `yardd`, limited to reading
+    /// the repo's contents (`yard gh-token --read-only`): what a lane's own
+    /// git call gets, and all a fetch needs. The worker's own token is in
+    /// this one process's environment; the worker's own GitHub set, which
+    /// writes, is never asked for, since the token goes to the runner where
+    /// jobs run.
+    fn github_token(&self, repo: &str) -> Result<String, String> {
+        use std::process::{Command, Stdio};
+        let mut command = Command::new(&self.config.yard);
+        command
+            .args(["gh-token", "--read-only", "--repo", repo])
+            .env("YARD_TOKEN", &self.token)
+            .env_remove("YARD_GIT_TOKEN")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        if let Some(url) = &self.config.url {
+            command.env("YARD_URL", url).env_remove("YARD_CONFIG");
+        }
+        let output = command
+            .output()
+            .map_err(|e| format!("{}: {e}", self.config.yard.display()))?;
+        let token = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        match (output.status.success(), token.is_empty()) {
+            (true, false) => Ok(token),
+            _ => Err(format!(
+                "yardd gave no GitHub token for {repo}: {}",
+                String::from_utf8_lossy(&output.stderr).trim()
+            )),
+        }
+    }
+
+    /// Remove each version no pending or running job names, keeping
+    /// `current` and the newest few, and install again each version such a
+    /// job names that is gone. `ended` is a job that just ended, which no
+    /// longer counts whatever its dir says yet. Holds [`Worker::tools_gate`]
+    /// throughout. Skipped when the runner cannot say which jobs are which.
+    fn gc_tools(&self, link: &Link, ended: Option<&str>) {
+        let Some(root) = &self.config.tools else {
+            return;
+        };
+        let _alone = self
+            .tools_gate
+            .write()
+            .unwrap_or_else(PoisonError::into_inner);
+        let jobs = match self.jobs(link) {
+            Ok(jobs) => jobs,
+            Err(error) => {
+                eprintln!("yard worker: tools GC skipped, listing the runner's jobs: {error}");
+                return;
+            }
+        };
+        let counting: Vec<&JobEntry> = jobs
+            .iter()
+            .filter(|job| matches!(job.state, JobDirState::Pending | JobDirState::Running))
+            .filter(|job| Some(job.key.as_str()) != ended)
+            .collect();
+        let in_use: std::collections::HashSet<String> = counting
+            .iter()
+            .filter_map(|job| job.tools.clone())
+            .collect();
+        let running: Vec<String> = counting.iter().map(|job| job.key.clone()).collect();
+        let running_on: std::collections::HashMap<&str, &str> = counting
+            .iter()
+            .filter_map(|job| Some((job.key.as_str(), job.tools.as_deref()?)))
+            .collect();
+        let tools = Tools::new(root);
+        // A version a job runs that is gone and cannot be made again: each
+        // job on it is failed, with the version named, rather than left
+        // running on a dangling link.
+        for version in &in_use {
+            if tools.has(version) {
+                continue;
+            }
+            let Err(reason) = self.ensure(link, version) else {
+                continue;
+            };
+            let note = format!("tools version {version} is gone and {TOOLS_GONE_AGAIN}: {reason}");
+            eprintln!("yard worker: {note}");
+            for key in &running {
+                if running_on.get(key.as_str()) != Some(&version.as_str()) {
+                    continue;
+                }
+                let failed = link.value(Message::Fail {
+                    id: 0,
+                    key: key.clone(),
+                    note: note.clone(),
+                });
+                if let Err(error) = failed {
+                    eprintln!("yard worker: failing {key}, which runs tools {version}: {error}");
+                }
+            }
+        }
+        for version in tools.gc(&in_use) {
+            eprintln!("yard worker: removed tools version {version}, which no job runs");
+        }
+    }
+
+    /// For the review worker, the order with the fetch token its runner
+    /// fetches the head with: a 1-hour `contents` read token for the repo,
+    /// asked of `yardd` with this worker's own token, which `yardd` gives
+    /// only for a repo it sent a review or verify job of (identities.md
+    /// ticket 6). The review worker takes only review orders, and a lane
+    /// host's worker none.
+    fn fetch_token(&self, order: &mut job_runner::live::Order) -> Result<(), PortError> {
+        let review = match (self.config.review, order.review.as_mut()) {
+            (false, None) => return Ok(()),
+            (true, Some(review)) => review,
+            (true, None) => {
+                return Err(failed(
+                    "the review worker takes only an order with a head to fetch".to_string(),
+                ));
+            }
+            (false, Some(_)) => {
+                return Err(failed(
+                    "a lane host's worker takes no review order".to_string(),
+                ));
+            }
+        };
+        let issued = fetch_token_from(&self.config, &self.token, &review.repo)?;
+        review.fetch_token = Some(job_runner::LaneToken(issued));
+        Ok(())
+    }
+
+    /// Where the branch yardd imported `ticket` on is kept: the worker's own
+    /// root, which no lane can write.
+    fn imported_file(&self, ticket: TicketId) -> PathBuf {
+        self.config
+            .bare()
+            .join(".imported")
+            .join(ticket.to_string())
+    }
+
+    fn record_imported(&self, ticket: TicketId, branch: &str) -> Result<(), PortError> {
+        let file = self.imported_file(ticket);
+        // Written whole under another name and renamed over the file, so a
+        // crash leaves the old value or the new one, never a prefix of it.
+        let temp = file.with_extension("tmp");
+        let written = file
+            .parent()
+            .map_or(Ok(()), fs::create_dir_all)
+            .and_then(|()| fs::write(&temp, branch))
+            .and_then(|()| fs::rename(&temp, &file));
+        written.map_err(|e| PortError::Failed {
+            port: "git",
+            message: format!("{}: {e}", file.display()),
+        })
+    }
+
+    /// The branch yardd imported `ticket` on, if it did.
+    fn imported(&self, ticket: TicketId) -> Option<String> {
+        let text = fs::read_to_string(self.imported_file(ticket)).ok()?;
+        Some(text.trim().to_string()).filter(|branch| !branch.is_empty())
+    }
+
+    /// A `git` call that writes to the remote: a push, a save or a delete.
+    /// The runner, with the lane's token, writes the commit to send as a
+    /// bundle; this process fetches it into its own bare repository and
+    /// pushes from there with its own token, so no git that holds a token
+    /// that can write runs where a lane can write (identities.md, ticket 16).
+    /// A delete needs nothing of the lane's.
+    fn write(
+        &self,
+        link: &Link,
+        ticket: TicketId,
+        base_branch: &str,
+        call: GitCall,
+        token: Option<String>,
+    ) -> Result<serde_json::Value, PortError> {
+        use crate::ports::git::live::bundle::{Bundled, Outgoing, PushTo, repo_of};
+        let git_failed = |message: String| PortError::Failed {
+            port: "git",
+            message,
+        };
+        let json = |value: Result<serde_json::Value, serde_json::Error>| {
+            value.map_err(|e| git_failed(e.to_string()))
+        };
+        let own = format!("yard/{ticket}");
+        let bundle = |repo: &str, outgoing: Outgoing| -> Result<Option<Bundled>, PortError> {
+            let call = GitCall::Bundle {
+                repo: repo.to_string(),
+                outgoing,
+            };
+            let message = Message::Git {
+                id: 0,
+                ticket,
+                base_branch: base_branch.to_string(),
+                call,
+                token: token.clone(),
+            };
+            match link.call(message)? {
+                Message::Reply { ok, .. } => serde_json::from_value(ok)
+                    .map_err(|e| git_failed(format!("the runner's bundle: {e}"))),
+                Message::Error { error, .. } => Err(error.into_port("git")),
+                other => Err(git_failed(format!(
+                    "unexpected reply from the runner: {other:?}"
+                ))),
+            }
+        };
+        let worktree_repo = |worktree: &crate::ports::git::Worktree| {
+            if worktree.branch != own {
+                return Err(git_failed(format!(
+                    "worktree {} is on {}, not {ticket}'s branch",
+                    worktree.path.display(),
+                    worktree.branch
+                )));
+            }
+            repo_of(&self.config.worktrees, worktree, ticket)
+        };
+        let mut bare = LiveGit::new(self.config.bare(), self.config.bare());
+        bare.main = base_branch.to_string();
+        bare.yard = Some(self.config.yard.clone());
+        bare.url = self.config.url.clone();
+        bare.token = Some(self.token.clone());
+        // Everything the runner's bundle call and the push need checking runs
+        // once the repository's lock is held (`push_bundled`): a push that
+        // waited behind another ticket's finds, after the wait, its
+        // connection gone or its ticket closed, and goes nowhere.
+        let pushed =
+            |repo: &str, outgoing: Outgoing, to: &dyn Fn(&Bundled) -> Result<PushTo, PortError>| {
+                bare.push_bundled(repo, ticket, || {
+                    if !link.is_alive() {
+                        return Err(git_failed(format!(
+                            "git for {ticket}: the connection that sent it has dropped"
+                        )));
+                    }
+                    let Some(bundled) = bundle(repo, outgoing)? else {
+                        return Ok(None);
+                    };
+                    let to = to(&bundled)?;
+                    Ok(Some((bundled, to)))
+                })
+            };
+        // A lane writes its worktree's config, so where its branch tracks is
+        // checked against what yardd said: the branch it imported the ticket
+        // on, or the ticket's own.
+        let branch_to = |bundled: &Bundled| -> Result<PushTo, PortError> {
+            match (self.imported(ticket), bundled.target.as_deref()) {
+                (Some(imported), _) => Ok(PushTo::Imported(imported)),
+                (None, None) => Ok(PushTo::Branch(own.clone())),
+                (None, Some(target)) if target == own => Ok(PushTo::Branch(own.clone())),
+                (None, Some(target)) => Err(git_failed(format!(
+                    "{ticket}'s branch tracks {target}, which yardd never imported it on: \
+                     refusing to push there"
+                ))),
+            }
+        };
+        let forced = |reference: String| move |_: &Bundled| Ok(PushTo::Forced(reference.clone()));
+        let missing = || git_failed(format!("{ticket} has no worktree to push"));
+        // As the runner does for its calls: nothing a dropped connection
+        // carried starts.
+        if !link.is_alive() {
+            return Err(git_failed(format!(
+                "git for {ticket}: the connection that sent it has dropped"
+            )));
+        }
+        match call {
+            GitCall::Push { worktree } => {
+                let repo = worktree_repo(&worktree)?;
+                let pushed = pushed(&repo, Outgoing::Head, &branch_to)?;
+                json(serde_json::to_value(pushed.ok_or_else(missing)?))
+            }
+            GitCall::SaveWip { worktree } => {
+                let repo = worktree_repo(&worktree)?;
+                let to = forced(wip_ref(&own));
+                let saved = pushed(&repo, Outgoing::Wip, &to)?;
+                json(serde_json::to_value(saved.ok_or_else(missing)?))
+            }
+            GitCall::SaveClosed { repo } => {
+                let to = forced(closed_ref(ticket));
+                json(serde_json::to_value(pushed(&repo, Outgoing::Closed, &to)?))
+            }
+            GitCall::DeleteBranch { repo, imported } => json(serde_json::to_value(
+                bare.delete_bare_branch(&repo, ticket, imported.as_deref())?,
+            )),
+            GitCall::DeleteClosed { repo } => json(serde_json::to_value(
+                bare.delete_bare_closed(&repo, ticket)?,
+            )),
+            other => Err(git_failed(format!("not a write: {other:?}"))),
         }
     }
 
@@ -809,6 +1635,34 @@ impl Worker {
             error: CallError::from_port(&error),
         })
     }
+}
+
+/// A 1-hour `contents` read token for `repo`, asked of `yardd` with the
+/// review worker's own `token`: by the network API at `config.url` when it is
+/// set, else on the socket `config.socket` names, which a review worker with
+/// no network API uses (identities.md section 1).
+fn fetch_token_from(config: &WorkerConfig, token: &str, repo: &str) -> Result<String, PortError> {
+    let request = crate::service::server::Request {
+        command: crate::cli::Command::GhToken {
+            repo: repo.to_string(),
+            workflows: false,
+            read_only: false,
+        },
+        stdin: String::new(),
+        token: Some(token.to_string()),
+    };
+    let issued = match (&config.url, &config.socket) {
+        (Some(url), _) => crate::service::server::ask_url(url, &request),
+        (None, Some(socket)) => crate::service::server::ask(socket, &request),
+        (None, None) => {
+            return Err(failed(
+                "the review worker has neither `socket` nor `url` to ask for its fetch token"
+                    .to_string(),
+            ));
+        }
+    }
+    .map_err(|error| failed(format!("the fetch token for {repo}: {error}")))?;
+    Ok(issued.text.trim().to_string())
 }
 
 /// Stop the job `key` that `registered.stop` names. A check's base run
@@ -910,7 +1764,11 @@ pub fn cli(args: impl IntoIterator<Item = std::ffi::OsString>) -> Result<(), Wor
         .output()
         .map_err(|e| WorkerError::Git(format!("git --version: {e}")))?;
     git_new_enough(&String::from_utf8_lossy(&version.stdout)).map_err(WorkerError::Git)?;
-    let mut worker = Worker::new(WorkerConfig::load(&args.config)?)?;
+    let config = WorkerConfig::load(&args.config)?;
+    LiveGit::new(&config.clones, &config.worktrees)
+        .check_host_identity()
+        .map_err(|e| WorkerError::Git(e.to_string()))?;
+    let mut worker = Worker::new(config)?;
     worker.path = Some(args.config);
     let _ = HUP.set(worker.hup.clone());
     // SAFETY: the handler only stores to an atomic.
@@ -947,4 +1805,4 @@ pub fn git_new_enough(version: &str) -> Result<(), String> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

@@ -255,12 +255,16 @@ fn thread_reads_have_every_field_of_the_screens_fixtures() {
         &format!("/api/topics/{direct}/close"),
         json!({"text": "Thanks."}),
     );
-    ok(
+    let more = ok(
         &world,
         &phone,
         "/api/topics",
         json!({"text": "One more.", "to": "flywheel", "continues": direct}),
-    );
+    )["topic"]
+        .as_i64()
+        .unwrap();
+    // Flywheel has it: the reads show its pick-up and its activity.
+    world.store.pick_up("flywheel", &[more]).unwrap();
     // yardd's alert and a general thread the owner muted.
     world
         .store
@@ -359,7 +363,8 @@ fn nav_counts_works_general_and_direct_and_states_the_system() {
     reply(&world, "flywheel", mine, "Looked.");
     let nav = json_of(&world, "/api/nav");
     assert_eq!(nav["works"][0]["waiting"], true);
-    assert_eq!(nav["works"][0]["needs_you"], 2);
+    // A plain reply to the owner asks it nothing.
+    assert_eq!(nav["works"][0]["needs_you"], 1);
     // A piece of work with no open thread is not waiting.
     assert_eq!(nav["works"][1]["slug"], "quiet");
     assert_eq!(
@@ -380,7 +385,7 @@ fn nav_counts_works_general_and_direct_and_states_the_system() {
     assert_eq!(nav["works"][2]["kind"], "stream");
     assert_eq!(nav["works"][2]["keeper"], "switchyard");
     assert_eq!(nav["works"][2]["open"], 1);
-    assert_eq!(nav["needs_you"], 2);
+    assert_eq!(nav["needs_you"], 1);
 
     // General and Direct.
     let general = ok(
@@ -415,7 +420,15 @@ fn nav_counts_works_general_and_direct_and_states_the_system() {
     )["topic"]
         .as_i64()
         .unwrap();
-    reply(&world, "flywheel", direct, "Hello.");
+    // A tag of the owner makes it owe; a plain reply would not.
+    let hello = NewPost {
+        addressee: None,
+        ..post("flywheel", "all", PostKind::Reply, Some(direct), "Hello.")
+    };
+    world
+        .store
+        .new_post_tagged(&hello, &["owner".to_string()], &[])
+        .unwrap();
     let nav = json_of(&world, "/api/nav");
     assert_eq!(nav["general"], json!({"open": 1, "needs_you": 0}));
     let rows: Vec<&Value> = nav["direct"].as_array().unwrap().iter().collect();
@@ -427,7 +440,7 @@ fn nav_counts_works_general_and_direct_and_states_the_system() {
             &json!({"role": "switchyard", "needs_you": 0, "reading": false}),
         ]
     );
-    assert_eq!(nav["needs_you"], 3);
+    assert_eq!(nav["needs_you"], 2);
 
     // The system dot: running, paused, then trouble for a condition and
     // for yardd's alert, which a role's alert does not make.
@@ -461,7 +474,7 @@ fn nav_counts_works_general_and_direct_and_states_the_system() {
     let nav = json_of(&world, "/api/nav");
     assert_eq!(nav["system"]["state"], "trouble");
     // Each alert root counts once.
-    assert_eq!(nav["needs_you"], 5);
+    assert_eq!(nav["needs_you"], 4);
     let needs = json_of(&world, "/api/needs-you");
     assert!(needs["alerts"].as_array().unwrap().is_empty(), "{needs}");
     world.store.close_topic(alert, "owner", None).unwrap();
@@ -789,7 +802,7 @@ fn starting_a_thread_refuses_what_its_row_refuses_and_continues_both_ways() {
         &phone,
         open,
         json!({"text": "Hi.", "to": "nobody"}),
-        "404",
+        "400",
     );
     refused(
         &world,
@@ -951,6 +964,51 @@ fn place_moves_a_thread_and_refuses_what_its_row_refuses() {
         json!({"text": ""}),
     );
     refused(&world, &phone, &place, json!({"work": "eval"}), "409");
+}
+
+#[test]
+fn a_thread_started_with_no_role_is_triaged_and_is_trouble_after_an_hour_until_placed() {
+    let (world, phone) = enrolled_with("threads-triage", false);
+    let start = |body: Value| {
+        ok(&world, &phone, "/api/topics", body)["topic"]
+            .as_i64()
+            .unwrap()
+    };
+    let id = start(json!({"text": "Where does this go?"}));
+    let tagged = start(json!({"text": "Ask flywheel", "tags": ["flywheel"]}));
+    let direct = start(json!({"text": "Just you", "to": "flywheel"}));
+    assert!(world.store.is_triage_note(id).unwrap());
+    assert!(!world.store.is_triage_note(direct).unwrap());
+    let at = world.store.post(id).unwrap().at.0;
+    world.clock.advance(std::time::Duration::from_secs(3600));
+    let untriaged = |trouble: &Value| -> Vec<Value> {
+        trouble
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|t| t["kind"] == "untriaged")
+            .cloned()
+            .collect()
+    };
+    let trouble = json_of(&world, "/api/system")["trouble"].clone();
+    let expected =
+        json!({"kind": "untriaged", "role": "surveyor", "count": 1, "since": at, "topic": id});
+    assert_eq!(untriaged(&trouble)[0], expected, "{trouble}");
+    assert!(
+        untriaged(&trouble).iter().all(|t| t["topic"] != tagged),
+        "{trouble}"
+    );
+    ok(
+        &world,
+        &phone,
+        &format!("/api/topics/{id}/place"),
+        json!({"general": true}),
+    );
+    let trouble = json_of(&world, "/api/system")["trouble"].clone();
+    assert!(
+        untriaged(&trouble).iter().all(|t| t["topic"] != id),
+        "{trouble}"
+    );
 }
 
 #[test]
@@ -1145,21 +1203,54 @@ fn work_and_all_combine_and_a_non_stream_work_lists_only_the_owners_threads_with
 }
 
 #[test]
-fn a_summary_counts_no_event_and_sightings_count_the_posts_written_with_the_key() {
+fn a_summary_counts_no_event_and_sightings_count_a_keyed_thread_s_role_posts_in_7_days() {
     let (world, phone) = enrolled_with("threads-events", false);
     open_work(&world, "flaky-tests", Some("switchyard"));
     let keyed = placed(
         &world,
-        "owner",
         "switchyard",
+        "flywheel",
         "flaky-tests",
         Some("t1"),
         "t1 failed.",
     );
-    reply(&world, "switchyard", keyed, "Seen it.");
+    let unkeyed = placed(
+        &world,
+        "switchyard",
+        "flywheel",
+        "flaky-tests",
+        None,
+        "Something failed.",
+    );
+    reply(&world, "switchyard", keyed, "Seen again.");
+    // The owner's reply is no sighting.
     reply(&world, "owner", keyed, "Look again.");
     let seen = |id: i64| json_of(&world, &format!("/api/topics/{id}"))["sightings_7d"].clone();
-    assert_eq!(seen(keyed), 1);
+    let in_list = |id: i64| {
+        json_of(&world, "/api/topics?work=flaky-tests")["topics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|topic| topic["id"] == json!(id))
+            .unwrap()["sightings_7d"]
+            .clone()
+    };
+    assert_eq!((seen(keyed), in_list(keyed)), (json!(2), json!(2)));
+    // A stream's thread without a key counts none.
+    assert_eq!(seen(unkeyed), Value::Null);
+    // The owner's keyed root is no sighting: with no role post it counts
+    // none, and with one role reply it counts that reply alone.
+    let owned = placed(
+        &world,
+        "owner",
+        "switchyard",
+        "flaky-tests",
+        Some("t2"),
+        "Check t2.",
+    );
+    assert_eq!((seen(owned), in_list(owned)), (json!(0), json!(0)));
+    reply(&world, "switchyard", owned, "t2 failed.");
+    assert_eq!((seen(owned), in_list(owned)), (json!(1), json!(1)));
 
     let note = ok(
         &world,
@@ -1186,6 +1277,8 @@ fn a_summary_counts_no_event_and_sightings_count_the_posts_written_with_the_key(
         read["posts"].as_array().unwrap().last().unwrap()["kind"],
         "event"
     );
+    // A thread outside a stream counts none.
+    assert_eq!(read["sightings_7d"], Value::Null);
     assert_eq!(
         (&read["replies"], &read["last_from"]),
         (&json!(2), &json!("flywheel"))
@@ -1202,6 +1295,13 @@ fn a_summary_counts_no_event_and_sightings_count_the_posts_written_with_the_key(
         (&row["replies"], &row["last_from"]),
         (&json!(2), &json!("flywheel"))
     );
+
+    // 8 days on, the root and the first reply are out of the window.
+    world
+        .clock
+        .advance(std::time::Duration::from_secs(8 * 24 * 3600));
+    reply(&world, "flywheel", keyed, "Seen a third time.");
+    assert_eq!((seen(keyed), in_list(keyed)), (json!(1), json!(1)));
 }
 
 #[test]
@@ -1249,4 +1349,305 @@ fn works_refuses_a_field_the_trim_would_have_let_through() {
     ] {
         refused(&world, &phone, "/api/works", bad, "400");
     }
+}
+
+#[test]
+fn a_roles_plain_reply_asks_the_owner_nothing_and_a_question_or_an_alert_does() {
+    let (world, phone) = enrolled_with("threads-who-owes", false);
+    let needs_you = || json_of(&world, "/api/nav")["needs_you"].clone();
+    let listed = |id: i64| ids(&json_of(&world, "/api/needs-you")).contains(&id);
+    let note = ok(
+        &world,
+        &phone,
+        "/api/topics",
+        json!({"text": "Status?", "to": "flywheel"}),
+    )["topic"]
+        .as_i64()
+        .unwrap();
+    assert_eq!(needs_you(), 0);
+
+    // A plain reply: nothing owed, but the newest post is the role's, so the
+    // page shows the thread unread under "Yours, nothing needed".
+    let looked = reply(&world, "flywheel", note, "Two lanes running.");
+    assert_eq!(needs_you(), 0);
+    assert!(!listed(note));
+    let row = json_of(&world, "/api/topics");
+    let row = row["topics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["id"] == json!(note))
+        .unwrap();
+    assert_eq!(
+        (&row["owes"], &row["last_id"], &row["last_from"]),
+        (&json!([]), &json!(looked), &json!("flywheel"))
+    );
+    // Reading it adds nothing.
+    json_of(&world, &format!("/api/topics/{note}"));
+    assert_eq!(needs_you(), 0);
+
+    // A question in the same thread holds it in Needs you through replies
+    // and reads, until it is answered.
+    let asked = world
+        .store
+        .new_post(&post(
+            "flywheel",
+            "owner",
+            PostKind::Question,
+            Some(note),
+            &question("Go?"),
+        ))
+        .unwrap()
+        .id;
+    assert_eq!(needs_you(), 1);
+    assert!(listed(note));
+    reply(&world, "flywheel", note, "Also, t-3 merged.");
+    json_of(&world, &format!("/api/topics/{note}"));
+    assert_eq!(needs_you(), 1);
+    ok(
+        &world,
+        &phone,
+        &format!("/api/questions/{asked}/answer"),
+        json!({"option": "A"}),
+    );
+    assert_eq!(needs_you(), 0);
+    assert_eq!(
+        json_of(&world, &format!("/api/topics/{note}"))["state"],
+        "open"
+    );
+
+    // An alert to the owner is owed (D-193-1), listed once, and ends when the
+    // owner next writes in it.
+    let alert = world
+        .store
+        .new_post(&post(
+            "flywheel",
+            "owner",
+            PostKind::Alert,
+            None,
+            "Main broke.",
+        ))
+        .unwrap()
+        .id;
+    assert_eq!(needs_you(), 1);
+    assert!(listed(alert));
+    let alerts = json_of(&world, "/api/needs-you")["alerts"].clone();
+    assert!(!alerts.to_string().contains("Main broke."), "{alerts}");
+    reply(&world, "flywheel", alert, "Looking.");
+    assert_eq!(needs_you(), 1);
+    ok(
+        &world,
+        &phone,
+        &format!("/api/topics/{alert}/reply"),
+        json!({"text": "Thanks."}),
+    );
+    assert_eq!(needs_you(), 0);
+}
+
+#[test]
+fn unarchive_reopens_a_thread_into_the_lists_it_was_in_and_refuses_an_open_one() {
+    let (world, phone) = enrolled_with("threads-reopen", false);
+    open_work(&world, "eval", None);
+    let id = placed(&world, "owner", "surveyor", "eval", None, "Is eval green?");
+    reply(&world, "surveyor", id, "Checking.");
+    ok(
+        &world,
+        &phone,
+        &format!("/api/topics/{id}/mute"),
+        json!({"muted": true}),
+    );
+    let reopen = format!("/api/topics/{id}/reopen");
+    refused(&world, &phone, &reopen, json!({}), "409");
+    let (_, open) = write(&world, &phone, &reopen, &json!({}));
+    assert_eq!(open["error"], "open", "{open}");
+    ok(
+        &world,
+        &phone,
+        &format!("/api/topics/{id}/close"),
+        json!({}),
+    );
+    assert!(ids(&json_of(&world, "/api/topics?work=eval")).is_empty());
+    assert_eq!(ids(&json_of(&world, "/api/topics?state=closed")), [id]);
+    refused(&world, &phone, &reopen, json!({"why": "x"}), "400");
+    refused(&world, &phone, "/api/topics/9999/reopen", json!({}), "404");
+    let done = ok(&world, &phone, &reopen, json!({}));
+    assert_eq!(done["text"], "Unarchived");
+    // Back in its list, muted, with nothing owed.
+    let list = json_of(&world, "/api/topics?work=eval");
+    assert_eq!(ids(&list), [id]);
+    assert_eq!(list["topics"][0]["muted"], true);
+    assert_eq!(list["topics"][0]["owes"], json!([]));
+    assert!(ids(&json_of(&world, "/api/topics?state=closed")).is_empty());
+    let thread = json_of(&world, &format!("/api/topics/{id}"));
+    assert_eq!(thread["state"], "open");
+    assert_eq!(thread["closed_at"], Value::Null);
+    let kinds: Vec<&str> = thread["posts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|post| post["kind"].as_str().unwrap())
+        .collect();
+    assert_eq!(&kinds[kinds.len() - 2..], ["closed", "event"]);
+    assert_eq!(
+        thread["posts"].as_array().unwrap().last().unwrap()["text"],
+        "The owner unarchived this thread"
+    );
+    refused(&world, &phone, &reopen, json!({}), "409");
+}
+
+#[test]
+fn a_rename_stores_the_title_writes_the_event_and_changes_every_read() {
+    let (world, phone) = enrolled_with("threads-rename", false);
+    let first = ok(
+        &world,
+        &phone,
+        "/api/topics",
+        json!({"text": "Old name.\nMore words.", "to": "flywheel"}),
+    )["topic"]
+        .as_i64()
+        .unwrap();
+    let path = format!("/api/topics/{first}/title");
+    let reply = ok(&world, &phone, &path, json!({"title": "  New name  "}));
+    assert_eq!(reply["ok"], true, "{reply}");
+
+    let thread = json_of(&world, &format!("/api/topics/{first}"));
+    assert_eq!(thread["title"], "New name");
+    let event = thread["posts"].as_array().unwrap().last().unwrap().clone();
+    assert_eq!(
+        (&event["kind"], &event["sender"]),
+        (&json!("event"), &json!("yardd"))
+    );
+    assert_eq!(
+        event["text"],
+        "The owner renamed this thread from Old name."
+    );
+    assert_eq!(
+        thread["posts"][0]["text"], "Old name.\nMore words.",
+        "posts stay as written"
+    );
+    let listed = json_of(&world, "/api/topics?all=1");
+    let row = listed["topics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == first)
+        .unwrap()
+        .clone();
+    assert_eq!(row["title"], "New name");
+
+    // A role renames a thread it is a member of; its event names it.
+    let event = world
+        .store
+        .rename_topic(first, "flywheel", "Newer name")
+        .unwrap();
+    assert_eq!(event.body, "Flywheel renamed this thread from New name");
+    assert_eq!(world.store.topic(first).unwrap().title(), "Newer name");
+    // A role that is not a member is refused.
+    assert!(
+        world
+            .store
+            .rename_topic(first, "switchyard", "Mine")
+            .is_err()
+    );
+
+    // The bounds: empty, over 120 bytes, more than one line.
+    for title in ["   ", &"x".repeat(121), "one\ntwo"] {
+        let (code, value) = write(&world, &phone, &path, &json!({ "title": title }));
+        assert_eq!((code.as_str(), &value["error"]), ("400", &json!("title")));
+    }
+    ok(&world, &phone, &path, json!({"title": "x".repeat(120)}));
+
+    // A closed topic is refused, and nothing changes.
+    ok(
+        &world,
+        &phone,
+        &format!("/api/topics/{first}/close"),
+        json!({"text": ""}),
+    );
+    let before = world.store.topic(first).unwrap();
+    let (code, value) = write(&world, &phone, &path, &json!({"title": "Late"}));
+    assert_eq!((code.as_str(), &value["error"]), ("409", &json!("closed")));
+    assert_eq!(world.store.topic(first).unwrap(), before);
+}
+
+#[test]
+fn starting_a_thread_to_several_roles_tags_each_and_each_owes() {
+    let (world, phone) = enrolled_with("threads-several", false);
+    let open = "/api/topics";
+    let posts = || {
+        world
+            .store
+            .posts_since(crate::types::Timestamp(0))
+            .unwrap()
+            .len()
+    };
+
+    // An unknown name in the list, and an empty list: nothing is written.
+    let before = posts();
+    refused(
+        &world,
+        &phone,
+        open,
+        json!({"text": "Hi.", "to": ["flywheel", "nobody"]}),
+        "400",
+    );
+    refused(
+        &world,
+        &phone,
+        open,
+        json!({"text": "Hi.", "to": []}),
+        "400",
+    );
+    refused(
+        &world,
+        &phone,
+        open,
+        json!({"text": "Hi.", "to": ["flywheel", "switchyard"], "work": "eval"}),
+        "400",
+    );
+    assert_eq!(posts(), before);
+
+    // Two roles, one named twice: addressed to `all`, each tagged once and
+    // each owes. It is in no role's Direct view.
+    let reply = ok(
+        &world,
+        &phone,
+        open,
+        json!({"text": "Both of you?", "to": ["flywheel", "switchyard", "flywheel"]}),
+    );
+    assert_eq!(reply["text"], "Thread started with flywheel, switchyard");
+    let several = reply["topic"].as_i64().unwrap();
+    let thread = json_of(&world, &format!("/api/topics/{several}"));
+    assert_eq!(thread["to"], "all");
+    assert_eq!(thread["owes"], json!(["flywheel", "switchyard"]));
+    assert_eq!(
+        thread["members"],
+        json!(["flywheel", "owner", "switchyard"]),
+        "{thread}"
+    );
+    assert_eq!(world.store.post(several).unwrap().tags.len(), 2);
+    for role in ["flywheel", "switchyard"] {
+        let direct = json_of(&world, &format!("/api/direct/{role}"));
+        assert!(
+            direct["posts"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|post| post["topic"] != several),
+            "{direct}"
+        );
+    }
+
+    // A list of one is the string form: addressed to that role.
+    let one = ok(
+        &world,
+        &phone,
+        open,
+        json!({"text": "Just you.", "to": ["flywheel"]}),
+    )["topic"]
+        .as_i64()
+        .unwrap();
+    let thread = json_of(&world, &format!("/api/topics/{one}"));
+    assert_eq!(thread["to"], "flywheel");
+    assert_eq!(thread["owes"], json!(["flywheel"]));
 }

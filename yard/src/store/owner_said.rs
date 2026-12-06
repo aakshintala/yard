@@ -11,7 +11,8 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 use super::{
-    Decision, DecisionKind, EventRow, NewPost, Post, PostKind, Store, StoreError, YARDD, parsed,
+    Decision, DecisionKind, EventRow, NewPost, OwnerAnswer, Post, PostKind, Store, StoreError,
+    YARDD, parsed,
 };
 use crate::conductor::{Event, ParkReason, ParkReport, Step};
 use crate::types::{TicketId, Timestamp};
@@ -46,7 +47,12 @@ pub struct SessionAnswer {
 
 /// The owner answers on a ticket: console answers with whether each holds,
 /// and the live answers recorded in session.
-pub type TicketOwnerAnswers = (Vec<(Post, bool)>, Vec<SessionAnswer>);
+pub type TicketOwnerAnswers = (Vec<OwnerAnswer>, Vec<SessionAnswer>);
+
+/// The owner answers on a topic: console answers with whether each holds,
+/// and the live answers recorded in session, each with when and in which
+/// row it was recorded.
+pub type TopicOwnerAnswers = (Vec<OwnerAnswer>, Vec<(SessionAnswer, (Timestamp, i64))>);
 
 /// What a retraction did.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -195,37 +201,42 @@ impl Store {
     }
 
     /// The decision named `D-<ticket>-<n>` or `D-P<topic>-<n>`, or the one
-    /// imported with `name` as its `ref` (move.md section 3). A name that
-    /// would name two decisions is refused, listing each one's own name: a
-    /// ref that is also another decision's native name, or the ref of
-    /// decisions on more than one ticket, in one repo or in two. The caller
+    /// imported with `name` as its `ref` (move.md section 3). A native name
+    /// always wins, even when another decision carries it as its `ref`
+    /// (ruling D-70-8). A name that otherwise matches more than one decision
+    /// is refused, listing each match's own name, ticket and repo; the caller
     /// then names one as `D-<ticket>-<n>`, which is always unique, so a
     /// command never acts on the wrong decision.
     pub fn decision_named(&self, name: &str) -> Result<Decision, StoreError> {
-        let native = match self.decision_by_name(name) {
-            Ok(decision) => Some(decision),
-            Err(StoreError::OwnerSaid(_)) => None,
+        match self.decision_by_name(name) {
+            // Only the canonical spelling is a native name: `D-02-1` parses
+            // as ticket 2 but is not the text `D-2-1`.
+            Ok(decision) if decision.name() == name => return Ok(decision),
+            Ok(_) | Err(StoreError::OwnerSaid(_)) => {}
             Err(other) => return Err(other),
-        };
+        }
         let mut found =
             self.select_decisions("WHERE ref = ?1 ORDER BY ticket_id, n", params![name])?;
-        // A decision whose ref is its own native name is not a second one.
-        found.retain(|decision| Some(decision) != native.as_ref());
-        match (native, found.len()) {
-            (Some(native), 0) => Ok(native),
-            (None, 0) => Err(StoreError::OwnerSaid(format!(
+        match found.len() {
+            0 => Err(StoreError::OwnerSaid(format!(
                 "no decision is named {name}"
             ))),
-            (None, 1) => Ok(found.remove(0)),
-            (native, _) => {
-                let names: Vec<String> = native
-                    .iter()
-                    .chain(&found)
-                    .map(|decision| decision.name())
-                    .collect();
+            1 => Ok(found.remove(0)),
+            _ => {
+                let mut matches = Vec::with_capacity(found.len());
+                for decision in &found {
+                    matches.push(match decision.ticket {
+                        Some(ticket) => format!(
+                            "{} on {ticket} in {}",
+                            decision.name(),
+                            self.ticket(ticket)?.repo
+                        ),
+                        None => format!("{} on no ticket", decision.name()),
+                    });
+                }
                 Err(StoreError::OwnerSaid(format!(
                     "{name} names more than one decision ({}): name one as D-<ticket>-<n>",
-                    names.join(", ")
+                    matches.join("; ")
                 )))
             }
         }
@@ -376,6 +387,10 @@ impl Store {
             &[],
             Some(&recorded_answer_headline(text)),
         )?;
+        if let Some(root) = &root {
+            let body = format!("{} recorded your answer: \"{text}\"", said.recorded_by);
+            self.topic_event(root, None, body)?;
+        }
         Ok(decision)
     }
 
@@ -405,7 +420,18 @@ impl Store {
             params![ticket, decision.topic, said.0, own_id],
             |row| row.get(0),
         )?;
-        Ok(!later_session)
+        if later_session {
+            return Ok(false);
+        }
+        // The owner's note on a console unpark is an owner answer said when
+        // it was recorded, on its ticket.
+        let later_note: bool = self.conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM decisions
+             WHERE kind = 'owner' AND ?1 IS NOT NULL AND ticket_id = ?1 AND at > ?2)",
+            params![ticket, said.0],
+            |row| row.get(0),
+        )?;
+        Ok(!later_note)
     }
 
     /// The console answers the owner gave on `decision`'s subject after the
@@ -436,28 +462,40 @@ impl Store {
                 params![decision.ticket.map(|t| t.0), decision.topic, said.0],
                 super::posts::row_post,
             )?
-            .collect::<Result<_, _>>()?;
-        Ok(posts)
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut holding = Vec::new();
+        for post in posts {
+            if self.console_answer_holds(&post)? {
+                holding.push(post);
+            }
+        }
+        Ok(holding)
     }
 
-    /// Whether the console answer `post` holds on its subject: no live
-    /// answer in session said at or after it replaces it, on its topic or
-    /// on the ticket its question names.
+    /// Whether the console answer `post` holds on its subject: no later
+    /// console answer, no owner note on a console unpark said after it, and
+    /// no live answer in session said at or after it replaces it, on its
+    /// topic or on the ticket its question names.
     pub fn console_answer_holds(&self, post: &Post) -> Result<bool, StoreError> {
+        let ticket = post
+            .topic
+            .map(|topic| self.topic(topic))
+            .transpose()?
+            .and_then(|topic| topic.root.ticket)
+            .map(|t| t.0);
         let replaced: bool = self.conn.query_row(
             "SELECT EXISTS (SELECT 1 FROM decisions d
-             WHERE d.kind = 'owner_session' AND d.retracted_at IS NULL AND d.said_at >= ?1
-               AND ((?2 IS NOT NULL AND d.topic = ?2)
-                    OR (?3 IS NOT NULL AND d.ticket_id = ?3)))",
-            params![
-                post.at.0,
-                post.topic,
-                post.topic
-                    .map(|topic| self.topic(topic))
-                    .transpose()?
-                    .and_then(|topic| topic.root.ticket)
-                    .map(|t| t.0)
-            ],
+                 WHERE d.kind = 'owner_session' AND d.retracted_at IS NULL AND d.said_at >= ?1
+                   AND ((?2 IS NOT NULL AND d.topic = ?2)
+                        OR (?3 IS NOT NULL AND d.ticket_id = ?3)))
+             OR EXISTS (SELECT 1 FROM decisions d
+                 WHERE d.kind = 'owner' AND ?3 IS NOT NULL AND d.ticket_id = ?3 AND d.at > ?1)
+             OR EXISTS (SELECT 1 FROM posts a JOIN posts q ON q.id = a.topic
+                 WHERE a.sender = 'owner' AND a.kind = 'answer' AND a.id != ?4
+                   AND (a.at > ?1 OR (a.at = ?1 AND a.id > ?4))
+                   AND ((?2 IS NOT NULL AND a.topic = ?2)
+                        OR (?3 IS NOT NULL AND q.ticket = ?3)))",
+            params![post.at.0, post.topic, ticket, post.id],
             |row| row.get(0),
         )?;
         Ok(!replaced)
@@ -514,11 +552,10 @@ impl Store {
         let posts: Vec<Post> = statement
             .query_map([ticket.0], super::posts::row_post)?
             .collect::<Result<_, _>>()?;
-        let mut console = Vec::new();
-        for post in posts {
-            let holds = self.console_answer_holds(&post)?;
-            console.push((post, holds));
-        }
+        let console = posts
+            .into_iter()
+            .map(|post| self.owner_answer_of(post))
+            .collect::<Result<_, _>>()?;
         let session = self
             .decisions(ticket)?
             .into_iter()
@@ -530,6 +567,43 @@ impl Store {
                 Ok(SessionAnswer { decision, holds })
             })
             .collect::<Result<_, StoreError>>()?;
+        Ok((console, session))
+    }
+
+    /// Every owner answer on the topic of post `post`, whoever asked and
+    /// whichever role recorded it, each with whether it holds: the console
+    /// answers in the topic, and the live answers recorded in session on
+    /// it, each of those with when and in which row it was recorded. What
+    /// `yard read --decisions --topic` lists.
+    pub fn topic_owner_answers(&self, post: i64) -> Result<TopicOwnerAnswers, StoreError> {
+        let root = self.topic_root(post)?.id;
+        let mut statement = self.conn.prepare(&format!(
+            "SELECT {} FROM posts WHERE sender = 'owner' AND kind = 'answer' AND topic = ?1
+             ORDER BY id",
+            super::posts::COLUMNS
+        ))?;
+        let posts: Vec<Post> = statement
+            .query_map([root], super::posts::row_post)?
+            .collect::<Result<_, _>>()?;
+        let console = posts
+            .into_iter()
+            .map(|post| self.owner_answer_of(post))
+            .collect::<Result<_, _>>()?;
+        let mut statement = self.conn.prepare(&format!(
+            "SELECT {COLUMNS}, id FROM decisions
+             WHERE kind = 'owner_session' AND retracted_at IS NULL AND topic = ?1
+             ORDER BY id"
+        ))?;
+        let rows: Vec<(Decision, Timestamp, i64)> = statement
+            .query_map([root], |row| {
+                Ok((row_decision(row)?, Timestamp(row.get(12)?), row.get(15)?))
+            })?
+            .collect::<Result<_, _>>()?;
+        let mut session = Vec::new();
+        for (decision, at, id) in rows {
+            let holds = self.owner_answer_holds(&decision)?;
+            session.push((SessionAnswer { decision, holds }, (at, id)));
+        }
         Ok((console, session))
     }
 
@@ -663,6 +737,14 @@ impl Store {
             &[],
             Some(RETRACTED_HEADLINE),
         )?;
+        if let Some(topic) = decision.topic {
+            let root = self.post(topic)?;
+            let body = format!(
+                "You retracted the answer {} recorded",
+                decision.recorded_by.as_deref().unwrap_or_default()
+            );
+            self.topic_event(&root, None, body)?;
+        }
         let decision = self.decision_named(name)?;
         if let Some(tx) = tx {
             tx.commit()?;
@@ -816,6 +898,72 @@ mod tests {
             .map(|a| (a.decision.name(), a.holds))
             .collect();
         assert_eq!(holds, [("D-1-1".into(), false), ("D-1-2".into(), true)]);
+    }
+
+    /// The `event` posts in the topic of `root`, as their bodies.
+    fn events_in(store: &Store, root: i64) -> Vec<String> {
+        let topic = store.topic(root).unwrap();
+        let posts = topic.replies.into_iter();
+        posts
+            .filter(|post| post.kind == PostKind::Event)
+            .map(|post| {
+                assert_eq!((post.sender.as_str(), post.topic), (YARDD, Some(root)));
+                post.body
+            })
+            .collect()
+    }
+
+    /// A record with a topic writes an `event` there that makes no one owe;
+    /// one without a topic writes none anywhere. A retraction writes its own.
+    #[test]
+    fn a_record_with_a_topic_and_its_retraction_each_write_an_event_in_it() {
+        let (store, _clock) = store();
+        let id = ticket(&store, "one", &[]).id;
+        store
+            .record_owner_said(&said(Some(id), None, store.now()))
+            .unwrap();
+        let none = store.posts_since(Timestamp(0)).unwrap();
+        assert!(
+            none.iter().all(|post| post.kind != PostKind::Event),
+            "{none:?}"
+        );
+
+        let asked = question(&store, Some(id));
+        let owes = store.topic(asked).unwrap().owes;
+        let decision = store
+            .record_owner_said(&said(None, Some(asked), store.now()))
+            .unwrap();
+        assert_eq!(
+            events_in(&store, asked),
+            ["surveyor recorded your answer: \"Yes, install it.\""]
+        );
+        assert_eq!(store.topic(asked).unwrap().owes, owes);
+
+        store.retract_decision(&decision.name(), "owner").unwrap();
+        assert_eq!(
+            events_in(&store, asked)[1..],
+            ["You retracted the answer surveyor recorded"]
+        );
+        assert_eq!(store.topic(asked).unwrap().owes, owes);
+    }
+
+    /// `yard answer --owner-said` with a topic writes the same `event`.
+    #[test]
+    fn an_answer_recorded_with_a_topic_writes_the_event_too() {
+        let (store, _clock) = store();
+        let id = ticket(&store, "one", &[]).id;
+        let asked = question(&store, Some(id));
+        let park = json!({"step": "questions", "reason": "questions", "seen": "q", "logs": []});
+        store.append_event(id, "parked", &park).unwrap();
+        let mut words = said(Some(id), Some(asked), store.now());
+        words.recorded_by = "flywheel";
+        store
+            .record_owner_answer(&words, |_| Ok(vec![]), |_| vec![])
+            .unwrap();
+        assert_eq!(
+            events_in(&store, asked),
+            ["flywheel recorded your answer: \"Yes, install it.\""]
+        );
     }
 
     /// A record on a topic that names no ticket is named by the topic.
@@ -1081,6 +1229,71 @@ mod tests {
         assert_eq!(answers.len(), 1);
         assert!(!answers[0].holds);
         assert!(!store.console_answer_holds(&answers[0].post).unwrap());
+    }
+
+    /// Two console answers that disagree on one subject, a topic or a
+    /// ticket: the later holds and the earlier is replaced.
+    #[test]
+    fn of_two_console_answers_on_one_subject_the_later_holds() {
+        let (store, clock) = store();
+        let id = ticket(&store, "one", &[]).id;
+        let first_question = question(&store, Some(id));
+        let second_question = question(&store, Some(id));
+        console_answer(&store, second_question);
+        clock.advance(Duration::from_secs(60));
+        console_answer(&store, first_question);
+        let (console, _) = store.ticket_owner_answers(id).unwrap();
+        let holds: Vec<bool> = console.iter().map(|answer| answer.holds).collect();
+        assert_eq!(holds, [false, true], "two questions on one ticket");
+
+        // Two answers in one topic: the root question's answer, later, holds.
+        let root = question(&store, None);
+        let nested = store
+            .new_post(&NewPost {
+                sender: "surveyor".into(),
+                addressee: Some("owner".into()),
+                kind: PostKind::Question,
+                ticket: None,
+                reply_to: Some(root),
+                body: store.post(root).unwrap().body,
+            })
+            .unwrap()
+            .id;
+        console_answer(&store, nested);
+        clock.advance(Duration::from_secs(60));
+        console_answer(&store, root);
+        let (console, _) = store.topic_owner_answers(root).unwrap();
+        let holds: Vec<bool> = console.iter().map(|answer| answer.holds).collect();
+        assert_eq!(holds, [false, true], "nested question and its root");
+    }
+
+    /// The owner's note on a console unpark is an owner answer said when it
+    /// was recorded: it replaces an earlier answer in session on its ticket.
+    #[test]
+    fn an_owner_note_on_an_unpark_replaces_an_earlier_answer_in_session() {
+        let (store, clock) = store();
+        let id = ticket(&store, "one", &[]).id;
+        let park = json!({"step": "fix", "reason": "ci_failed", "seen": "", "logs": []});
+        store.append_event(id, "parked", &park).unwrap();
+        let session = store
+            .record_owner_said(&said(Some(id), None, store.now()))
+            .unwrap();
+        assert!(store.owner_answer_holds(&session).unwrap());
+        clock.advance(Duration::from_secs(60));
+        store
+            .unpark_with_ruling(
+                id,
+                DecisionKind::Owner,
+                "owner",
+                "No, stop.",
+                None,
+                None,
+                false,
+                None,
+                || Ok(()),
+            )
+            .unwrap();
+        assert!(!store.owner_answer_holds(&session).unwrap());
     }
 
     /// A role that asked about a ticket reads an answer another role

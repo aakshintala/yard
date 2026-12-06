@@ -1,0 +1,5 @@
+home "" 0 0 1100 720 bg=#e0e0e0 ink=#202020
+- "Home" 16 14 921 21 bg=#e0e0e0 ink=#202020
+home-origin "https://yard.example.ts.net" 945 18 139 12 bg=#e0e0e0 ink=#808080
+needs-you "Needs you: 3" 16 56 1068 20 bg=#e0e0e0 ink=#202020
+- "Merged today: 31" 16 82 1068 20 bg=#e0e0e0 ink=#606060

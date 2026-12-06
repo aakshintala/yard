@@ -22,8 +22,9 @@ pub enum LessonCommand {
         /// command, quirk or fact. A command lesson holds a code span.
         #[arg(long, value_parser = parse_lesson_kind)]
         kind: LessonKind,
-        /// always, repo:<owner/name>, tool:<name>, kind:<subject kind> or
-        /// ticket:<id>; repeat for each. always stands alone.
+        /// always, repo:<owner/name>, tool:<name>, kind:<subject kind>,
+        /// park:<reason> or ticket:<id>; repeat for each. always stands
+        /// alone.
         #[arg(long, required = true)]
         scope: Vec<String>,
         /// What it was learned from: P-<post>, E-<event seq> or M-<miss>.
@@ -100,6 +101,9 @@ pub enum SessionCommand {
         wall_ms: i64,
         #[arg(long)]
         turns: i64,
+        /// The day's cost in USD as the transcript reports it.
+        #[arg(long = "cost", alias = "cost-usd")]
+        cost_usd: Option<f64>,
         /// Who records it. Default: the caller.
         #[arg(long)]
         by: Option<String>,
@@ -271,6 +275,7 @@ pub(super) fn session_command(command: &SessionCommand, store: &Store) -> Result
         tokens_out,
         wall_ms,
         turns,
+        cost_usd,
         by,
     } = command;
     let recorded = store.record_session_day(&SessionDay {
@@ -282,11 +287,16 @@ pub(super) fn session_command(command: &SessionCommand, store: &Store) -> Result
         tokens_out: *tokens_out,
         wall_ms: *wall_ms,
         turns: *turns,
+        cost_usd: *cost_usd,
         recorded_by: super::named(by)?.to_string(),
         recorded_at: Timestamp(0),
     })?;
+    let cost = match recorded.cost_usd {
+        Some(cost) => format!("\t${cost:.2}"),
+        None => String::new(),
+    };
     let text = format!(
-        "{}\t{}\tin {}\tcache read {}\tcache write {}\tout {}\twall {} ms\t{} turns",
+        "{}\t{}\tin {}\tcache read {}\tcache write {}\tout {}\twall {} ms\t{} turns{cost}",
         recorded.role,
         recorded.day,
         recorded.tokens_in,

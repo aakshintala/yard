@@ -237,6 +237,10 @@ pub trait Git {
     /// merge in progress and any uncommitted change to a tracked file.
     fn reset(&self, worktree: &Worktree, to: &CommitSha) -> Result<(), PortError>;
 
+    /// The git tree `commit` points at: its files, whatever commit holds
+    /// them.
+    fn tree(&self, worktree: &Worktree, commit: &CommitSha) -> Result<String, PortError>;
+
     /// The parents of `commit`, first parent first.
     fn parents(&self, worktree: &Worktree, commit: &CommitSha)
     -> Result<Vec<CommitSha>, PortError>;
@@ -290,6 +294,12 @@ pub trait Git {
     /// --shortstat` gives it: files changed, lines added and removed.
     fn diff_stat(&self, worktree: &Worktree) -> Result<String, PortError>;
 
+    /// What the branch holds, committed or not, for a job sent to finish an
+    /// earlier one's work: `git status --short`, then the diff from where
+    /// the branch left main to the files as they stand, then the text of each
+    /// untracked file. Cut at 60 KiB.
+    fn uncommitted(&self, worktree: &Worktree) -> Result<String, PortError>;
+
     /// The paths the ticket's branch changes against main: the files its pull
     /// request's diff holds, whichever commits made them.
     fn changed_paths(&self, worktree: &Worktree) -> Result<Vec<String>, PortError>;
@@ -316,12 +326,36 @@ pub trait Git {
     /// (`origin/<main>`), in their order. No fetch.
     fn on_main(&self, worktree: &Worktree, paths: &[String]) -> Result<Vec<String>, PortError>;
 
+    /// Whether file `path` at `commit` holds a line equal to `line`, both
+    /// trimmed of whitespace at both ends: a Verifier's quote of the line
+    /// that still shows a finding (D-203-1). A path the commit lacks, or
+    /// that names no file, holds none; a commit the worktree cannot read is
+    /// an error. No fetch.
+    fn has_line(
+        &self,
+        worktree: &Worktree,
+        commit: &CommitSha,
+        path: &str,
+        line: &str,
+    ) -> Result<bool, PortError>;
+
     /// Whether `path` is a file on the repo's base branch: fetches the base
     /// into the repo's clone first, then reads `origin/<main>`. A file only
     /// on a lane's branch is not there. `yard unpark --not-a-gap` asks it,
     /// so the document a ruling points at settled the question before the
     /// ticket's change (review-rounds.md, section 1f).
     fn exists_on_base(&self, repo: &str, path: &str) -> Result<bool, PortError>;
+
+    /// Whether `commit` is on the repo's base branch: fetches the base into
+    /// the repo's clone first (`yard tools deploy`).
+    fn commit_on_base(&self, repo: &str, commit: &str) -> Result<bool, PortError> {
+        Err(PortError::Failed {
+            port: "git",
+            message: format!(
+                "{repo}: whether {commit} is on the base branch is read in yardd's own clone"
+            ),
+        })
+    }
 
     /// Whether the worktree's head holds a commit that main, as the clone
     /// last fetched it (`origin/<main>`), lacks: the branch has something to
@@ -372,4 +406,22 @@ pub trait Git {
     /// Delete [`closed_ref`] from the remote. A ref already gone is deleted
     /// with success.
     fn delete_closed(&self, repo: &str, ticket: TicketId) -> Result<(), PortError>;
+
+    /// Put `saved`, the ticket's head saved under the [`wip_ref`] of its own
+    /// branch, on the remote branch `branch`, from the repo's clone and with
+    /// no worktree (move.md section 8). Never forces: a branch that holds
+    /// `saved` already is left alone and gives false, and one that has moved
+    /// past it on another path fails. True when it pushed.
+    fn push_saved(
+        &self,
+        _repo: &str,
+        _ticket: TicketId,
+        _saved: &CommitSha,
+        _branch: &str,
+    ) -> Result<bool, PortError> {
+        Err(PortError::Failed {
+            port: "git",
+            message: "this git adapter cannot push a saved head".to_string(),
+        })
+    }
 }

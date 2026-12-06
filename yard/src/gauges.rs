@@ -1,0 +1,494 @@
+//! Host guards (`docs/design/repos.md`, section 5): what a host reads of its
+//! own disks and memory, and the floors past which it takes no new ticket
+//! and starts no build. A worker reads them for its heartbeat; `yardd` reads
+//! them itself for a host that runs in process.
+
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+/// The lanes disk's floor when no `[[disks]]` entry names it, in GB.
+pub const LANES_DISK_MIN_FREE_GB: u64 = 20;
+
+/// The default floor on available memory, in percent of the host's memory.
+pub const MIN_AVAIL_MEM_PCT: u32 = 10;
+
+pub fn default_min_avail_mem_pct() -> u32 {
+    MIN_AVAIL_MEM_PCT
+}
+
+/// One `[[disks]]` entry: a disk a build writes to and its floor.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DiskFloor {
+    pub path: PathBuf,
+    pub min_free_gb: u64,
+}
+
+/// The floors a host keeps, from `worker.toml` or, for a host that runs in
+/// process, its `[hosts.<name>]`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Guards {
+    pub disks: Vec<DiskFloor>,
+    pub min_avail_mem_pct: u32,
+    /// The ceiling on the 60-second `some` memory pressure, Linux only.
+    pub max_mem_pressure: Option<u32>,
+}
+
+/// What a host read of itself, sent in each heartbeat.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Gauges {
+    /// Each guarded disk's free space; the first is the lanes disk. A disk
+    /// that could not be read is kept, marked `unreadable`, and counts as
+    /// past its floor.
+    pub disks: Vec<DiskGauge>,
+    /// The host's memory and what a new process can have, in MB; `None`
+    /// when it could not be read.
+    #[serde(default)]
+    pub memory: Option<Memory>,
+    /// The 60-second `some` average of `/proc/pressure/memory`, rounded up
+    /// so a ceiling the average is over is never read as met; Linux only.
+    #[serde(default)]
+    pub mem_pressure: Option<u32>,
+    pub min_avail_mem_pct: u32,
+    #[serde(default)]
+    pub max_mem_pressure: Option<u32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DiskGauge {
+    pub path: String,
+    pub free_gb: u64,
+    pub min_free_gb: u64,
+    /// Whether this is the lanes disk, the one a build's directory is on.
+    #[serde(default)]
+    pub lanes: bool,
+    /// The disk could not be read, so its `free_gb` is not known: it is past
+    /// its floor until it reads again.
+    #[serde(default)]
+    pub unreadable: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Memory {
+    pub total_mb: u64,
+    pub avail_mb: u64,
+}
+
+/// A guard a host can be past: each is its own wait condition,
+/// `host:<name>:disk` or `host:<name>:memory`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Limit {
+    Disk,
+    Memory,
+}
+
+impl Limit {
+    pub const ALL: [Limit; 2] = [Limit::Disk, Limit::Memory];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Limit::Disk => "disk",
+            Limit::Memory => "memory",
+        }
+    }
+
+    /// The wait condition this limit on `host` opens.
+    pub fn condition(self, host: &str) -> String {
+        format!("host:{host}:{}", self.name())
+    }
+}
+
+impl Memory {
+    pub fn avail_pct(&self) -> u32 {
+        match self.total_mb {
+            0 => 100,
+            total => (self.avail_mb.saturating_mul(100) / total) as u32,
+        }
+    }
+}
+
+impl Gauges {
+    /// The available memory a host keeps free, in MB.
+    pub fn floor_mb(&self) -> u64 {
+        self.memory.map_or(0, |memory| {
+            memory
+                .total_mb
+                .saturating_mul(u64::from(self.min_avail_mem_pct))
+                / 100
+        })
+    }
+
+    /// The lanes disk, when it was read.
+    pub fn lanes_disk(&self) -> Option<&DiskGauge> {
+        self.disks.iter().find(|disk| disk.lanes)
+    }
+
+    /// Why the host is past `limit`, or `None` while it is not.
+    pub fn passed(&self, limit: Limit) -> Option<String> {
+        match limit {
+            Limit::Disk => {
+                let low: Vec<String> = self
+                    .disks
+                    .iter()
+                    .filter(|disk| disk.unreadable || disk.free_gb < disk.min_free_gb)
+                    .map(|disk| match disk.unreadable {
+                        true => format!("{} could not be read", disk.path),
+                        false => format!(
+                            "{} has {} GB free, under its {} GB floor",
+                            disk.path, disk.free_gb, disk.min_free_gb
+                        ),
+                    })
+                    .collect();
+                (!low.is_empty()).then(|| low.join("; "))
+            }
+            Limit::Memory => {
+                let mut why = Vec::new();
+                if let Some(memory) = self.memory
+                    && memory.avail_pct() < self.min_avail_mem_pct
+                {
+                    why.push(format!(
+                        "{}% of memory is available, under the {}% floor",
+                        memory.avail_pct(),
+                        self.min_avail_mem_pct
+                    ));
+                }
+                if let (Some(pressure), Some(most)) = (self.mem_pressure, self.max_mem_pressure)
+                    && pressure > most
+                {
+                    why.push(format!(
+                        "memory pressure is {pressure}, over the {most} ceiling"
+                    ));
+                }
+                (!why.is_empty()).then(|| why.join("; "))
+            }
+        }
+    }
+}
+
+impl Guards {
+    /// The guarded disks, the lanes disk first: the entry that names
+    /// `lanes`, else `lanes` at [`LANES_DISK_MIN_FREE_GB`].
+    pub fn disks(&self, lanes: &Path) -> Vec<DiskFloor> {
+        let mut disks = self.disks.clone();
+        match disks.iter().position(|disk| disk.path == lanes) {
+            Some(at) => {
+                let disk = disks.remove(at);
+                disks.insert(0, disk);
+            }
+            None => disks.insert(
+                0,
+                DiskFloor {
+                    path: lanes.to_path_buf(),
+                    min_free_gb: LANES_DISK_MIN_FREE_GB,
+                },
+            ),
+        }
+        disks
+    }
+
+    /// Read this host's disks and memory now, `lanes` being the lanes disk.
+    pub fn read(&self, lanes: &Path) -> Gauges {
+        let disks = self
+            .disks(lanes)
+            .into_iter()
+            .enumerate()
+            .map(|(at, disk)| {
+                let free = free_gb(&disk.path);
+                DiskGauge {
+                    path: disk.path.display().to_string(),
+                    free_gb: free.unwrap_or(0),
+                    min_free_gb: disk.min_free_gb,
+                    lanes: at == 0,
+                    unreadable: free.is_none(),
+                }
+            })
+            .collect();
+        Gauges {
+            disks,
+            memory: memory(),
+            mem_pressure: pressure(),
+            min_avail_mem_pct: self.min_avail_mem_pct,
+            max_mem_pressure: self.max_mem_pressure,
+        }
+    }
+}
+
+/// Free space on the disk holding `path`, in whole GB, as an unprivileged
+/// process can use it. A path not made yet is read at its nearest parent
+/// that exists, the disk it will be made on; any other failure is `None`.
+fn free_gb(path: &Path) -> Option<u64> {
+    use std::os::unix::ffi::OsStrExt;
+    let mut probe = path;
+    let stat = loop {
+        let c_path = std::ffi::CString::new(probe.as_os_str().as_bytes()).ok()?;
+        let mut stat: libc::statvfs = unsafe { std::mem::zeroed() };
+        // SAFETY: `c_path` is a NUL-terminated string and `stat` a writable
+        // statvfs the call fills.
+        if unsafe { libc::statvfs(c_path.as_ptr(), &mut stat) } == 0 {
+            break stat;
+        }
+        if std::io::Error::last_os_error().kind() != std::io::ErrorKind::NotFound {
+            return None;
+        }
+        probe = probe
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())?;
+    };
+    let bytes = (stat.f_bavail as u64).saturating_mul(stat.f_frsize as u64);
+    Some(bytes / 1_000_000_000)
+}
+
+#[cfg(target_os = "linux")]
+fn memory() -> Option<Memory> {
+    parse_meminfo(&std::fs::read_to_string("/proc/meminfo").ok()?)
+}
+
+#[cfg(target_os = "macos")]
+fn memory() -> Option<Memory> {
+    use std::process::Command;
+    let total = Command::new("sysctl")
+        .args(["-n", "hw.memsize"])
+        .output()
+        .ok()?;
+    let total: u64 = String::from_utf8_lossy(&total.stdout).trim().parse().ok()?;
+    let pages = Command::new("vm_stat").output().ok()?;
+    let avail = parse_vm_stat(&String::from_utf8_lossy(&pages.stdout))?;
+    Some(Memory {
+        total_mb: total / 1_000_000,
+        avail_mb: avail / 1_000_000,
+    })
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+fn memory() -> Option<Memory> {
+    None
+}
+
+#[cfg(target_os = "linux")]
+fn pressure() -> Option<u32> {
+    parse_pressure(&std::fs::read_to_string("/proc/pressure/memory").ok()?)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn pressure() -> Option<u32> {
+    None
+}
+
+/// `MemTotal` and `MemAvailable` from `/proc/meminfo`: available, not free,
+/// memory, since a host that caches files shows little free while builds
+/// still fit.
+pub fn parse_meminfo(text: &str) -> Option<Memory> {
+    let field = |name: &str| -> Option<u64> {
+        let line = text.lines().find(|line| line.starts_with(name))?;
+        let kb: u64 = line[name.len()..]
+            .trim_start_matches(':')
+            .split_whitespace()
+            .next()?
+            .parse()
+            .ok()?;
+        Some(kb * 1024 / 1_000_000)
+    };
+    Some(Memory {
+        total_mb: field("MemTotal")?,
+        avail_mb: field("MemAvailable")?,
+    })
+}
+
+/// The bytes a new process can have from `vm_stat`'s output: the free,
+/// inactive and speculative pages times the page size.
+pub fn parse_vm_stat(text: &str) -> Option<u64> {
+    let page: u64 = text
+        .lines()
+        .next()?
+        .split("page size of ")
+        .nth(1)?
+        .split_whitespace()
+        .next()?
+        .parse()
+        .ok()?;
+    let pages = |name: &str| -> Option<u64> {
+        let line = text.lines().find(|line| line.starts_with(name))?;
+        line.split(':')
+            .nth(1)?
+            .trim()
+            .trim_end_matches('.')
+            .parse()
+            .ok()
+    };
+    let free = pages("Pages free")?;
+    let inactive = pages("Pages inactive")?;
+    let speculative = pages("Pages speculative").unwrap_or(0);
+    Some((free + inactive + speculative).saturating_mul(page))
+}
+
+/// The `some` line's `avg60` from `/proc/pressure/memory`, rounded up: the
+/// ceiling is a whole number, and an average over it is over it.
+pub fn parse_pressure(text: &str) -> Option<u32> {
+    let line = text.lines().find(|line| line.starts_with("some "))?;
+    let avg = line
+        .split_whitespace()
+        .find_map(|field| field.strip_prefix("avg60="))?;
+    let avg: f64 = avg.parse().ok()?;
+    Some(avg.ceil() as u32)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn gauges(avail_mb: u64) -> Gauges {
+        Gauges {
+            disks: Vec::new(),
+            memory: Some(Memory {
+                total_mb: 30_000,
+                avail_mb,
+            }),
+            mem_pressure: None,
+            min_avail_mem_pct: 10,
+            max_mem_pressure: None,
+        }
+    }
+
+    /// Linux: a host whose page cache took all free memory still takes
+    /// work while `MemAvailable` is above the floor.
+    #[test]
+    fn free_memory_zero_with_available_memory_above_the_floor_is_not_past_the_limit() {
+        let meminfo = "MemTotal:       30000000 kB\nMemFree:               0 kB\n\
+                       MemAvailable:   12000000 kB\nCached:         11000000 kB\n";
+        let memory = parse_meminfo(meminfo).unwrap();
+        assert_eq!(memory.total_mb, 30_720);
+        assert_eq!(memory.avail_mb, 12_288);
+        let mut read = gauges(0);
+        read.memory = Some(memory);
+        assert_eq!(read.passed(Limit::Memory), None);
+    }
+
+    /// macOS: no free pages, many inactive ones: available is above the
+    /// floor.
+    #[test]
+    fn vm_stat_counts_free_inactive_and_speculative_pages() {
+        let text = "Mach Virtual Memory Statistics: (page size of 16384 bytes)\n\
+                    Pages free:                                   0.\n\
+                    Pages active:                            500000.\n\
+                    Pages inactive:                          400000.\n\
+                    Pages speculative:                        10000.\n\
+                    Pages throttled:                              0.\n";
+        let avail = parse_vm_stat(text).unwrap();
+        assert_eq!(avail, 410_000 * 16_384);
+        let mut read = gauges(0);
+        read.memory = Some(Memory {
+            total_mb: 32_000,
+            avail_mb: avail / 1_000_000,
+        });
+        assert_eq!(read.passed(Limit::Memory), None);
+    }
+
+    #[test]
+    fn available_memory_under_the_floor_or_pressure_over_the_ceiling_is_past_the_limit() {
+        assert!(gauges(2_000).passed(Limit::Memory).is_some());
+        assert!(gauges(3_000).passed(Limit::Memory).is_none());
+        let mut pressed = gauges(20_000);
+        pressed.mem_pressure = parse_pressure(
+            "some avg10=50.00 avg60=41.60 avg300=10.00 total=1\n\
+             full avg10=0.00 avg60=0.00 avg300=0.00 total=0\n",
+        );
+        assert_eq!(pressed.mem_pressure, Some(42));
+        assert!(pressed.passed(Limit::Memory).is_none());
+        pressed.max_mem_pressure = Some(40);
+        assert!(pressed.passed(Limit::Memory).is_some());
+    }
+
+    /// 40.4 is over a ceiling of 40, and 40.00 is not.
+    #[test]
+    fn pressure_just_over_the_ceiling_is_past_the_limit() {
+        let text = |avg: &str| format!("some avg10=0.00 avg60={avg} avg300=0.00 total=1\n");
+        let mut read = gauges(20_000);
+        read.max_mem_pressure = Some(40);
+        read.mem_pressure = parse_pressure(&text("40.40"));
+        assert!(read.passed(Limit::Memory).is_some());
+        read.mem_pressure = parse_pressure(&text("40.00"));
+        assert!(read.passed(Limit::Memory).is_none());
+    }
+
+    /// A disk statvfs cannot read is kept in the reading and is past its
+    /// floor; a path not made yet reads at its parent.
+    #[test]
+    fn a_disk_that_cannot_be_read_is_past_the_disk_limit() {
+        let guards = Guards {
+            disks: vec![DiskFloor {
+                path: PathBuf::from("/proc/self/no-such-entry/\0bad"),
+                min_free_gb: 1,
+            }],
+            min_avail_mem_pct: 10,
+            max_mem_pressure: None,
+        };
+        let lanes = std::env::temp_dir()
+            .join("yard-gauges-not-made-yet")
+            .join("worktrees");
+        let read = guards.read(&lanes);
+        assert_eq!(read.disks.len(), 2);
+        assert!(!read.disks[0].unreadable, "{:?}", read.disks[0]);
+        assert!(read.disks[1].unreadable);
+        let why = read.passed(Limit::Disk).unwrap();
+        assert!(why.contains("could not be read"), "{why}");
+    }
+
+    #[test]
+    fn the_lanes_disk_is_first_at_its_default_floor_unless_an_entry_names_it() {
+        let lanes = Path::new("/w");
+        let other = DiskFloor {
+            path: PathBuf::from("/cache"),
+            min_free_gb: 5,
+        };
+        let guards = Guards {
+            disks: vec![other.clone()],
+            min_avail_mem_pct: 10,
+            max_mem_pressure: None,
+        };
+        let disks = guards.disks(lanes);
+        assert_eq!(disks[0].path, lanes);
+        assert_eq!(disks[0].min_free_gb, LANES_DISK_MIN_FREE_GB);
+        assert_eq!(disks[1], other);
+        let named = Guards {
+            disks: vec![
+                other.clone(),
+                DiskFloor {
+                    path: lanes.to_path_buf(),
+                    min_free_gb: 50,
+                },
+            ],
+            ..guards
+        };
+        let disks = named.disks(lanes);
+        assert_eq!(disks.len(), 2);
+        assert_eq!((disks[0].path.as_path(), disks[0].min_free_gb), (lanes, 50));
+    }
+
+    #[test]
+    fn a_disk_under_its_floor_is_past_the_disk_limit() {
+        let mut read = gauges(20_000);
+        read.disks = vec![DiskGauge {
+            path: "/w".to_string(),
+            free_gb: 19,
+            min_free_gb: 20,
+            lanes: true,
+            unreadable: false,
+        }];
+        assert!(read.passed(Limit::Disk).unwrap().contains("19 GB free"));
+        read.disks[0].free_gb = 20;
+        assert_eq!(read.passed(Limit::Disk), None);
+    }
+
+    #[test]
+    fn this_host_reads_its_own_disk() {
+        let guards = Guards {
+            disks: Vec::new(),
+            min_avail_mem_pct: 10,
+            max_mem_pressure: None,
+        };
+        let read = guards.read(&std::env::temp_dir());
+        assert_eq!(read.disks.len(), 1);
+        assert!(read.disks[0].lanes);
+    }
+}

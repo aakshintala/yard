@@ -1,0 +1,275 @@
+# The Yard app: Mac and iPhone
+
+`console-api.md` is the console's contract and stands. This page adds a second client of it: a native app for the Mac and the iPhone, in one Rust codebase. The page in the browser stays, as the place a layout is tried first and as the fallback.
+
+This replaces two lines of `console-cards.md`: that the app waits until the screens are settled, and that its toolkit is not chosen.
+
+## Decisions
+
+| Decision | Rejected, and why |
+|---|---|
+| One codebase for both platforms, on the Rune toolkit (`anomalyco/rune`) | SwiftUI: every build and check needs a Mac, and an agent cannot drive it to check its own work. Two front ends, one per platform: each screen is built and kept twice |
+| The platform code is Rust too. A Swift shell around the app is the fallback for a platform call that cannot be reached from Rust | A Swift shell from the start: a second language and an Xcode project to keep in step with a toolkit that changes daily. A prototype reached the push address, the badge and the passkey call from Rust alone |
+| The whole app is ticketed now, the conversation core first. The owner starts using it at the point marked in the ticket list | Building everything before any use: weeks on screens opened rarely, with no use to steer them |
+| Installed directly from the Mac, signed for development. No store, no TestFlight | TestFlight: an upload for each build, and a store-signed build cannot use a passkey for a console that only the tailnet reaches (Sign-in) |
+| Signs in with the console's passkey | A pairing scheme with a key per device: more to build, and needed only if the app is ever handed to someone through a store |
+| A native notification names the role and nothing else, and has no buttons | The thread's title in it: the push service reads what a native notification says. Encrypting it is a later ticket (19), and brings the title and the buttons |
+| App tickets are normal priority and never queue ahead of other work | |
+
+The Mac is the owner's main device: several threads in view, the keyboard, long replies. The iPhone is for what needs the owner, short replies and notifications. Both are built from the same parts, and each ticket covers both unless it says otherwise.
+
+## What is fixed and what is not
+
+The app draws what the page draws, by `console-api.md` and its amendments. A screen's layout is decided on the page and in that document; this one never restates it. Where the app cannot do what the page does, the ticket says so and the difference is recorded here.
+
+A change to what a screen shows is made in `console-api.md` and reaches both clients. The app adds no endpoint of its own except the three under Server.
+
+## The toolkit
+
+Rune has no release. The app pins one commit of its `dev` branch, with the patch entries Rune's README lists at the same commit. A bump of the pin is its own pull request, never mixed with a change to the app.
+
+What Rune gives: windows, drawing, layout, text entry through the system keyboard, Markdown with code highlighting, a virtualised list, a split view and sidebar, menus, dialogs, Keychain storage, incoming links, and a way to render a screen with no window and to replay input in a real one.
+
+What it does not, and the app builds:
+
+| Gap | Where it is built |
+|---|---|
+| The push address, notifications and the badge on iPhone | `platform`, ticket 9 |
+| Passkeys | `platform`, ticket 3 |
+| An HTTP client, and pictures loaded from the console | ticket 1, ticket 13 |
+| A back stack, sheets, swipe actions and pull to refresh on iPhone | tickets 4, 11 |
+| A conversation view that stays at the newest post | ticket 6 |
+| Dates and times in the device's zone | ticket 1 |
+| Kit components that follow the device's text size | ticket 16 |
+
+A gap Rune should own is raised with Rune as an issue; Rune takes no pull requests. An issue is public and goes out under the owner's name, so its text is shown to the owner first. The app never waits on one.
+
+The push address is the one place the app changes Rune from outside: iOS delivers it only to the application's delegate, which is Rune's and has no method for it, so the app adds the two methods to that class once the first frame has run. It breaks if Rune renames the class or implements either method. The app checks for both at start and says so in its log and on its Notifications sheet, and the bump of a pin runs the check.
+
+## Where the code lives
+
+- `app/` at the root of the repository, a Cargo workspace of its own, so building `yardd` never builds Rune.
+- `app/src/platform/` holds every call to an Apple API. The rest of the app is plain Rust and builds on Linux and on the Mac, so an app ticket runs on any lane host.
+- The app speaks JSON to `yardd` and shares no crate with it. The contract is the document.
+- Nothing that names a person, a team, a device or a host is committed. The console's address is typed at first launch. Signing settings are a file outside the repository (Install).
+
+## How it is checked
+
+- Every screen has a test that renders it with no window from the console's fixtures and compares the result. A test that presses, types or scrolls replays that input with no window too. These run on any lane host, Mac or Linux, and in CI, and they are the whole of what a lane must pass.
+- No done-when line needs a real window from a lane: a lane's shell may have no screen to open one on. A real window is looked at in an owner step, or by a role in its own session.
+- The repository's check command covers `app/` as well as `yard/`, so a lane's gate compiles and tests the app. The CI job for `app/` runs on every pull request, ends early when nothing under `app/` changed, and is a required check.
+- Nothing can press a control on an iPhone or in its simulator from a script. Each ticket that needs a hand on the phone names an owner step, and parks for it.
+
+## Sign-in
+
+The app signs in with the passkey the console already holds. Reads need no sign-in, as on the page.
+
+- The app asks `POST /auth/login/options`, has the device produce the assertion, and posts it as the page does. A signed write uses `POST /auth/challenge` the same way.
+- `yardd` answers a sign-in from the app with a session token. The app keeps it in the Keychain and sends it as `Authorization: Bearer`. A request that carries one is not held to the `Origin` rule, which exists for browsers; every other rule on a write stands.
+- A device lets an app use a passkey for a site only when the site names the app. `yardd` serves `/.well-known/apple-app-site-association`, listing the identifiers in `[console] app_ids`, a kept setting with no default.
+- That file is normally fetched through the platform maker's servers, which cannot reach a console on a tailnet. The app's entitlement names the console's host with `?mode=developer`, which makes the device fetch it directly. Apple's documentation: "only apps that you sign with a development profile can use developer mode, and users must opt-in on any device they use." This is why the app is installed signed for development.
+- The device must be on the tailnet to fetch that file and to sign in. A notification still arrives off it, since the push service is not on the tailnet.
+- Both capabilities the app needs, push and associated domains, need a paid Apple developer membership; a free team has neither.
+- Not confirmed, and ticket 3 confirms each first: that the Mac behaves as the iPhone does here (its developer mode is switched on with `swcutil developer-mode`, which needs an administrator); what origin the device writes into the assertion; and whether an associated domain may name a port. If it may not, the file is served on port 443 of the console's host.
+
+Rejected: opening the console's sign-in page inside the app. A passkey prompt in an embedded page is the same check, with a web view added.
+
+## Install
+
+- A script builds the app, signs it and installs it: on the Mac into Applications, on the iPhone over the cable or the network. It reads the team, the bundle identifier, the profile and the console's host from a settings file outside the repository.
+- Signing uses the owner's certificate and may stop on a Keychain prompt, so running the script is the owner's step until the owner says a role may. No lane signs.
+- The script's first act is a preflight: the Rust targets for iOS and the simulator, the toolchain's version, and the settings file. It says what is missing and how to add it.
+- The iPhone needs Developer Mode on and, under Developer in Settings, Associated Domains Development; the Mac needs its own developer mode for associated domains. The profile lasts a year. The app shows the day its profile ends on its About sheet, and from 14 days before on Home.
+- The first install on each device is an owner step: registering the device, the app identifier with push and associated domains, and the profile.
+
+## Notifications
+
+`console-api.md`, Amendment 2026-12-05 (9), decides what is sent and when. The app is one more kind of device under it.
+
+| Item | In the app |
+|---|---|
+| Words | The role's name, and "needs you" or "wants to run a command". Never the thread's title, the post's text or the command |
+| Opening | A press opens the thread |
+| Buttons | None. Allow and Deny are pressed on the card, in the app |
+| Badge | The Needs you count, on the icon |
+| On the Mac | The same, through the Mac's notification centre |
+
+`yardd` sends to Apple's push service with a key the owner places in its key directory: `[console] apns_key_file`, `apns_key_id`, `apns_team_id` and `apns_topic`, kept settings with no default. Apple's two push hosts join `[console] push_hosts`.
+
+A device registered at development signing has an address only Apple's sandbox push host accepts, so a subscription records its `environment` and `yardd` picks the host by it.
+
+The key is a credential. `yardd` does not load a key file that its group or others can read, and says so on System; the key and the tokens signed with it appear in no log, read or event; a signed token is renewed between 20 and 60 minutes after it was made.
+
+A device that holds both the installed page and the app would be sent each notification twice, and `yardd` cannot tell that two subscriptions are one device. When notifications are turned on in the app, its sheet lists the devices and says to remove the page's entry for this one.
+
+## Server
+
+| Where | Change |
+|---|---|
+| `/auth/login` | Answers a request that asks for one with a session token; `Authorization: Bearer` is accepted wherever the session cookie is |
+| `GET /.well-known/apple-app-site-association` | The `webcredentials` list from `[console] app_ids`, as `application/json` with no redirect; 404 while it is unset |
+| `POST /api/push/subscriptions` | Takes `{"kind": "apns", "token", "environment", "label"}` beside the Web Push form; `environment` is `sandbox` or `production` |
+| Config | `[console] app_ids`, `apns_key_file`, `apns_key_id`, `apns_team_id`, `apns_topic`: kept settings |
+
+## Tickets
+
+Each app ticket needs the console ticket whose screen it draws to be merged, since that ticket builds the reads and writes. Those edges are named per ticket.
+
+### 1. The app starts
+
+Depends on nothing. Done when:
+- [ ] `app/` is its own workspace with Rune pinned to one commit. A CI job builds it and runs its tests on Linux with no window on every pull request, and ends early when nothing under `app/` changed.
+- [ ] Install steps, named in the PR for whoever runs the yard: the repository's check command gains `app/`, and the CI job joins the required checks.
+- [ ] The typed address: a bare host is read as `https://`, `http://` is refused, and only the origin is kept. It is kept once `GET <origin>/api/nav` answers 200 with the nav read within 10 seconds; otherwise the field stays with "Could not reach Yard at <origin>" or "That address did not answer as Yard". On a later launch home opens at once, and when its read fails it shows "Try again" and "Change address"; a kept address is replaced only by one that passes (tests).
+- [ ] The PR reports the cold build time and the size of the build directory, on the Mac and on Linux, and lists the system packages Rune needs on a Linux host. Installing them on a lane host needs an administrator and is an install step; the CI job installs its own.
+- [ ] A client reads `GET /api/nav` and one thread from a console address, with tests against the console's fixtures; times draw in the device's zone.
+- [ ] The app opens a window on the Mac and in the iPhone simulator showing the address field at first launch and a placeholder Home after it (rendered tests; a note in the PR with a screenshot of each).
+- [ ] Run scripts for the Mac and the simulator, and a README of the app's layout and how to check a screen.
+
+### 2. Server: a session for the app
+
+Depends on nothing. Done when:
+- [ ] A sign-in that asks for a token gets one; `Authorization: Bearer` works wherever the cookie does, and such a request is not refused for its `Origin` (tests). A request with neither is refused as today.
+- [ ] `GET /.well-known/apple-app-site-association` lists `[console] app_ids`, and is 404 while unset (tests).
+
+### 3. Sign-in with the passkey
+
+Depends on 1, 2, 8. Done when:
+- [ ] A note in the PR states what the Mac and the iPhone do: whether the developer mode of an associated domain works on each, whether the entry may name a port, and the origin in the assertion. Built only where it matches; if the Mac differs, the ticket stops and says so.
+- [ ] Owner step: the owner signs in on each device once.
+- [ ] The app signs in, keeps the token in the Keychain, sends it on writes, and shows the sign-in sheet on 401 `sign_in` (tests with a fake authenticator behind `platform`).
+- [ ] A signed write asks for a fresh assertion (test).
+
+### 4. Home
+
+Depends on 1, and console ticket 29. Done when:
+- [ ] Home draws the Needs you card, Roles and Channels, with the bottom bar on iPhone and the same parts as the left column on the Mac, by Amendment (5) (rendered tests at 390 points wide and at 1200). On the Mac the window is two columns with a rail for the open thread, by Amendment 2026-12-06 (10) of `console-api.md`.
+- [ ] A row opens its channel, role page or thread; iPhone has a back stack with the edge swipe; the Mac keeps the list beside the thread.
+- [ ] A role's mark is drawn; pull to refresh on iPhone; the lists refresh on the page's schedule.
+
+### 5. A channel and a role's page
+
+Depends on 4, and console tickets 30 and 31. Done when:
+- [ ] One entry per thread with its reply line, the "needs you" tag and the button for threads with new replies (rendered tests). A done thread is drawn once console ticket 38 has merged.
+- [ ] The box at the foot starts a thread, with the role list as a multi-select.
+
+### 6. A thread
+
+Depends on 5, and console ticket 33 and cards ticket 2. Done when:
+- [ ] Posts draw in the one layout, with Markdown, day lines, grouping and ticks; a wide table and a long code line scroll inside the post (rendered tests over the fixtures).
+- [ ] The view stays at the newest post while the owner is there, keeps its place while the owner reads back, and loads older posts on reaching the top (tests).
+- [ ] The reply box sends; it grows to eight lines; on iPhone it sits above the keyboard; a draft survives leaving the thread.
+- [ ] On the Mac the thread opens in the rail beside the channel and keeps its place while another channel is picked; under 1100 points wide it covers the main column (rendered tests at 1200 and 1000).
+- [ ] Owner step: typing, autocorrect and dictation in the reply box on the iPhone and the Mac.
+
+### 7. Cards
+
+Depends on 3, 6, and console tickets 34 and 35 and cards ticket 3. Done when:
+- [ ] A question's card, a confirm card and a permission card draw and answer as on the page, each with its answered and expired states (rendered tests; tests of each write).
+- [ ] A card of a version the app does not draw shows its text form.
+
+**The owner starts using the app here**, on both devices: ticket 7 needs sign-in, which needs the install.
+
+The order after that: pictures (13) and files (21) first, then acting on a thread, System and hidden channels, the ticket screen (23), Settings (22), the Mac's own, search (20), the rest of the page and keeping up with Rune. Notifications (9, 10, 14) come after those: a notification only has to prompt the owner to open the app. Reading aloud and text size (16) and encrypted notifications (19) are last.
+
+### 8. Install on the Mac and the iPhone
+
+Depends on 1. Done when:
+- [ ] One script builds, signs and installs for each platform from a settings file outside the repository; the repository holds an example of the file with no real value in it (test that the script refuses the example).
+- [ ] The About sheet shows the version, the commit and the day the profile ends; Home warns from 14 days before.
+- [ ] Owner step, from a step list in the PR: the paid membership, the device, the identifier with push and associated domains, the profile, Developer Mode and the two associated-domain switches, then the first install.
+
+### 9. Notifications in the app
+
+Depends on 3, 8, 10. Done when:
+- [ ] The app asks permission from a press, registers its push address and sends it to the console; at start it checks that Rune's delegate can still take the two methods and says so where it cannot (tests behind `platform`).
+- [ ] A notification shows the role's name and one of the two fixed lines; a press opens its thread, with the app running, in the background and closed.
+- [ ] The badge follows the Needs you count, with the app open and, from the notification's own count, with it closed. The sheet lists the devices and says to remove the page's entry for this one.
+- [ ] Owner step: one notification of each kind on the iPhone and the Mac.
+
+### 10. Server: sending to Apple's push service
+
+Depends on console ticket 36. Done when:
+- [ ] `yardd` sends to an `apns` subscription with the key from `[console] apns_key_file`, under every rule of Amendment (9), to the host its `environment` names. The payload holds the role's name, one of the two fixed lines, the thread's id and the Needs you count as the badge, and nothing else (tests against a fake push service).
+- [ ] A key file readable by its group or others is not loaded; a token is renewed inside 20 to 60 minutes (tests).
+- [ ] Nothing is sent, and the Notifications sheet says why, while a key setting is unset. The key appears in no read, log or event (tests).
+
+### 11. Acting on a thread
+
+Depends on 6, and console tickets 26, 27, 28 and 38. Done when:
+- [ ] Swipe left marks a thread Done and right mutes on iPhone, with the 8-second Undo; a long press, and a right click on the Mac, offer both.
+- [ ] More holds Rename, Move, Summarise, Mute and Done, as a sheet on iPhone and a menu on the Mac (tests of each write). A done thread is drawn in its channel and reopened by a reply, by console ticket 38.
+
+### 12. System and hidden channels
+
+Depends on 4, and console tickets 39 and 46. Done when:
+- [ ] The System page as the page draws it after console ticket 46: the sentence, the tiles, Working on, Today, Machines, the queue, and Pause in the head; Hide on a channel, the Hidden channels list and "Show in sidebar" (rendered tests).
+
+### 13. Pictures
+
+Depends on 4, and console ticket 32. Done when:
+- [ ] A role's and the owner's picture load from the console, are kept between launches by their hash, and fall back to the mark (tests).
+- [ ] The owner sets and clears their picture from the app.
+
+### 14. Notification settings and devices
+
+Depends on 9. Done when:
+- [ ] The Notifications sheet holds the four switches, lists and removes devices, and sends a test (tests).
+
+### 15. The Mac's own
+
+Depends on 7. Done when:
+- [ ] A menu bar with the standard items and a shortcut for each of: new thread, next and previous thread, next thread that needs the owner, reply, done, find in thread. The window remembers its size and place.
+- [ ] The app keeps running with its window closed and shows the Needs you count on its Dock icon.
+
+### 16. Reading aloud and text size
+
+Depends on 7. Done when:
+- [ ] Every control has a name and a role in the accessibility tree; a test walks the tree of each screen and fails on an unnamed control.
+- [ ] Text follows the device's text size at each step up to the largest, with no clipped control (rendered tests at three sizes).
+- [ ] Owner step: one pass with VoiceOver on each device.
+
+### 17. The rest of the page
+
+Depends on 12. Done when:
+- [ ] A list in the PR names every screen and control of the page, each marked as in the app or as left out with its reason; whatever is neither is built here.
+
+### 18. Keeping up with Rune
+
+Depends on 1. Done when:
+- [ ] A script bumps the pin, builds for each platform, runs the tests and, once ticket 9 has merged, its start check. It writes what changed in the rendered screens and a summary of what changed in Rune between the two commits, for the bump's pull request; a README says when to run it.
+
+### 19. Encrypted notifications, with the title and buttons
+
+Depends on 9, 10. Done when:
+- [ ] A note in the PR states whether a notification extension can be built for the app, in Rust or as the Swift fallback. Built only if it can; otherwise the ticket stops and says so.
+- [ ] `yardd` encrypts the thread's title to a key the device registered, and the extension shows it; where it cannot, the role-only line shows.
+- [ ] A permission card's notification has "Allow once" and "Deny", each needing the device unlocked, and each writes the answer (tests; an owner step on the iPhone).
+
+### 20. Search
+
+Depends on 6, and console ticket 41. Done when:
+- [ ] Search opens from the row at the top of Home on iPhone, and from the left column and Command-K on the Mac, with the three chips of Amendment 2026-12-06 (11) of `console-api.md` (rendered tests at 390 points wide and at 1200).
+- [ ] A thread's row and a ticket's row are drawn as ruled; opening a thread goes to the first match, marks the words and steps through matches; on the Mac it opens in the rail (tests).
+- [ ] The app asks 200 ms after the last key and drops an older answer (test).
+
+### 21. Files on a post
+
+Depends on 13, and console ticket 43. Done when:
+- [ ] An image on a post draws within the bounds of Amendment 2026-12-06 (12) of `console-api.md`, reserves its space, and opens at full size with pinch to zoom on iPhone (rendered tests).
+- [ ] Another kind draws as a row; a press opens the viewer's address in the system's browser (test of the address; the opening behind `platform`).
+- [ ] The reply box and the new-thread box attach a photo, a file and a pasted image, on iPhone from the photo library and the Files picker and on the Mac by a picker, paste and a drop on the window (tests of the upload; the pickers behind `platform`).
+
+### 22. Settings
+
+Depends on 14, and console ticket 47. Done when:
+- [ ] The Settings screen of console-api.md Amendment (13), reached from the gear on home and, on the Mac, from "Settings…" in the app's menu on Command-comma; each row opens its screen, and Notifications is the sheet of ticket 14 (rendered tests).
+- [ ] An operating setting is set and cleared from the app; the stopping controls ask before they act (tests).
+- [ ] The foot holds the app's version beside the server's, and "Change address", which opens the address field of ticket 1.
+
+### 23. The ticket screen
+
+Depends on 6, and console ticket 48. Done when:
+- [ ] The ticket screen of console-api.md Amendment (13): the head, what it is for, the journey, the decisions and the two controls, for each fixture (rendered tests).
+- [ ] A ticket id in a post, a row of System and a search result each open it; "Pull request" and the issue open in the system's browser.
+

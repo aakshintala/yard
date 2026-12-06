@@ -67,6 +67,10 @@ pub enum Wait {
     /// The worker of the named host is not connected. Like a rate limit, it
     /// does not count toward `pass_failed`.
     HostDown(String),
+    /// `[tools]` is set and the named host has no tools version yet: a job
+    /// would start unpinned. Like `HostDown`, not a failure; a
+    /// `yard tools deploy` ends it.
+    NoTools(String),
     /// Another pass over the ticket holds its pass lock on this host.
     PassRunning,
     /// CI was asked to rerun the failed jobs, and the PR still shows the
@@ -86,6 +90,10 @@ pub enum Wait {
     /// `BLOCKED main_red`. Holds the checks that fail on main. The ticket
     /// goes on once main is green (`docs/design/order.md`, section 4).
     MainRed(String),
+    /// A ruling's merge of main found main already in the branch and the
+    /// check passed on it, yet GitHub still reports the PR as conflicting:
+    /// its read is stale, so the PR is read again, not parked on.
+    StaleConflict,
 }
 
 /// Why the conductor left the common path.
@@ -162,15 +170,53 @@ pub enum ParkReason {
     /// once more on a larger model with `yard diagnose again`, or closes
     /// the ticket (`docs/design/review-rounds.md`, section 2b).
     CauseNotFound,
+    /// The bug reproduces only where the local check does not run, and no
+    /// CI job on the pull request proves the fix there: the diagnosis named
+    /// none, or the named one did not succeed on the head. A role names
+    /// one with `yard unpark --ci-job`, waives the proof with
+    /// `--waive-proof`, or closes the ticket
+    /// (`docs/design/review-rounds.md`, section 2c).
+    NoCiJob,
 }
 
 impl ParkReason {
+    /// Every reason, in declaration order. The test
+    /// `every_park_reason_is_listed` (store/lessons.rs) fails when a new one is left out.
+    pub const ALL: [ParkReason; 24] = [
+        ParkReason::JobFailed,
+        ParkReason::MergeConflict,
+        ParkReason::CiFailed,
+        ParkReason::CiMissing,
+        ParkReason::PrClosed,
+        ParkReason::RoundLimit,
+        ParkReason::Questions,
+        ParkReason::Surveyor,
+        ParkReason::HeadMoved,
+        ParkReason::PassFailed,
+        ParkReason::MergeRefused,
+        ParkReason::NoProgress,
+        ParkReason::NothingBuilt,
+        ParkReason::FindingStuck,
+        ParkReason::BranchMissing,
+        ParkReason::Stopped,
+        ParkReason::Imported,
+        ParkReason::Environment,
+        ParkReason::Denied,
+        ParkReason::HostLost,
+        ParkReason::WorkflowEdit,
+        ParkReason::SpecGap,
+        ParkReason::CauseNotFound,
+        ParkReason::NoCiJob,
+    ];
+
     /// Unparking it means a role ruled: `yard unpark` refuses to release it
-    /// without `--ruling`. `no_ci_job` joins it when it exists
-    /// (review-rounds.md, section 1g). `yard diagnose again` releases a
-    /// `cause_not_found` park with no ruling, once.
+    /// without `--ruling` (review-rounds.md, section 1g). `yard diagnose
+    /// again` releases a `cause_not_found` park with no ruling, once.
     pub fn needs_ruling(self) -> bool {
-        matches!(self, ParkReason::SpecGap | ParkReason::CauseNotFound)
+        matches!(
+            self,
+            ParkReason::SpecGap | ParkReason::CauseNotFound | ParkReason::NoCiJob
+        )
     }
 }
 
