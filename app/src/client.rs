@@ -9,7 +9,7 @@ use serde::de::DeserializeOwned;
 /// Every read gives up after this long.
 pub const LIMIT: Duration = Duration::from_secs(10);
 
-/// An HTTP answer: its status and body.
+/// An HTTP answer: its status and body (empty when the body could not be read).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Answer {
     pub status: u16,
@@ -32,6 +32,9 @@ impl Http {
     pub fn new() -> Http {
         let config = ureq::Agent::config_builder()
             .timeout_global(Some(LIMIT))
+            // The origin asked is the origin read: a redirect is an answer that is not Yard.
+            .max_redirects(0)
+            .max_redirects_will_error(false)
             .http_status_as_error(false)
             .build();
         Http(config.into())
@@ -53,7 +56,9 @@ impl Fetch for Http {
             .call()
             .map_err(|_| NoAnswer)?;
         let status = res.status().as_u16();
-        let body = res.body_mut().read_to_string().map_err(|_| NoAnswer)?;
+        // A body that is not UTF-8, is too long or is cut short is still an answer, and not a
+        // read of the nav: it comes back empty.
+        let body = res.body_mut().read_to_string().unwrap_or_default();
         Ok(Answer { status, body })
     }
 }
@@ -147,6 +152,69 @@ mod tests {
     use crate::fixtures::{self, Fake};
 
     const ORIGIN: &str = "https://yard.example.ts.net";
+
+    /// A server on this machine that gives every connection `response`, byte for byte, and
+    /// closes it. Returns its origin.
+    fn serve(response: Vec<u8>) -> String {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for mut conn in listener.incoming().flatten() {
+                let mut buf = [0; 4096];
+                let _ = conn.read(&mut buf);
+                let _ = conn.write_all(&response);
+            }
+        });
+        origin
+    }
+
+    fn json_200(body: &str) -> Vec<u8> {
+        format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )
+        .into_bytes()
+    }
+
+    #[test]
+    fn a_redirect_is_not_followed() {
+        let target = serve(json_200(fixtures::NAV));
+        let redirect = serve(
+            format!(
+                "HTTP/1.1 302 Found\r\nLocation: {target}/api/nav\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            )
+            .into_bytes(),
+        );
+        assert!(
+            nav(&Http::new(), &target).is_ok(),
+            "the target serves the nav"
+        );
+        assert_eq!(nav(&Http::new(), &redirect), Err(ReadError::NotYard));
+    }
+
+    #[test]
+    fn a_body_that_cannot_be_read_is_an_answer_that_is_not_yard() {
+        let mut not_utf8 =
+            b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\n".to_vec();
+        not_utf8.extend([0xff, 0xfe, 0xfd, 0xfc]);
+        let cut_short =
+            b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\nConnection: close\r\n\r\n{\"needs".to_vec();
+        for response in [not_utf8, cut_short] {
+            assert_eq!(nav(&Http::new(), &serve(response)), Err(ReadError::NotYard));
+        }
+    }
+
+    #[test]
+    fn a_closed_port_is_no_answer() {
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let origin = format!("http://127.0.0.1:{port}");
+        assert_eq!(nav(&Http::new(), &origin), Err(ReadError::NoAnswer));
+    }
 
     #[test]
     fn nav_reads_the_fixture() {

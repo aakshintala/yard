@@ -14,6 +14,8 @@ pub fn origin(typed: &str) -> Result<String, &'static str> {
         None => typed,
     };
     let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    // An origin holds no sign-in: anything up to the last `@` is dropped.
+    let authority = authority.rsplit('@').next().unwrap_or("");
     if authority.is_empty() || authority.contains(char::is_whitespace) {
         return Err("That is not an address");
     }
@@ -70,6 +72,19 @@ mod tests {
             origin("yard.example.ts.net#top"),
             Ok("https://yard.example.ts.net".into())
         );
+    }
+
+    #[test]
+    fn a_sign_in_in_the_address_is_dropped() {
+        assert_eq!(
+            origin("https://User:PaSs@Yard.Example.ts.net:8443/t/1"),
+            Ok("https://yard.example.ts.net:8443".into())
+        );
+        assert_eq!(
+            origin("user@yard.example.ts.net"),
+            Ok("https://yard.example.ts.net".into())
+        );
+        assert_eq!(origin("https://user:pw@/x"), Err("That is not an address"));
     }
 
     #[test]

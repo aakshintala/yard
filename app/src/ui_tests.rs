@@ -2,11 +2,14 @@
 //! drawing kept in `screens/`. `UPDATE_SCREENS=1 cargo test` rewrites the kept drawings.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use rune::prefs::Prefs;
-use rune::{Env, Runtime, TextEdit};
+use rune::{Env, Key, KeyEvent, Mods, Runtime};
 
+use crate::client::{Answer, Fetch, NoAnswer};
 use crate::fixtures::Fake;
 use crate::ui::{self, Read, Screen, State};
 
@@ -58,14 +61,30 @@ fn home_settled(st: &State) -> bool {
     !matches!(&st.screen, Screen::Home(h) if matches!(h.read, Read::Loading))
 }
 
-fn type_address(rt: &mut Runtime<State>, typed: &str) {
-    let typed = typed.to_owned();
-    rt.update(move |st, _| {
-        if let Screen::Field(f) = &mut st.screen {
-            f.edit = TextEdit::new(typed);
-        }
+fn press(rt: &mut Runtime<State>, key: Key) {
+    rt.key(KeyEvent {
+        key,
+        mods: Mods::default(),
     });
     rt.frame(1.0 / 60.0);
+}
+
+/// Types into the address field as a person does: presses it, deletes what it holds, and
+/// sends each character as a key.
+fn type_address(rt: &mut Runtime<State>, typed: &str) {
+    rt.click("address");
+    rt.frame(1.0 / 60.0);
+    let held = read(rt, |st| match &st.screen {
+        Screen::Field(f) => f.edit.text.chars().count(),
+        Screen::Home(_) => 0,
+    });
+    press(rt, Key::End);
+    for _ in 0..held {
+        press(rt, Key::Backspace);
+    }
+    for c in typed.chars() {
+        press(rt, Key::Text(c.to_string()));
+    }
 }
 
 fn texts(rt: &Runtime<State>) -> Vec<String> {
@@ -81,9 +100,39 @@ fn has(rt: &Runtime<State>, key: &str) -> bool {
     rt.find(key).is_some()
 }
 
-/// The drawing of a screen: each keyed element of the app and each text, with where it sits,
-/// in tree order.
-fn drawing(rt: &Runtime<State>) -> String {
+/// The colour of the pixels in `rect` (points) that is most common, and the one furthest from
+/// it, each as `#rrggbb` rounded to steps of 0x20 so that the edge of a glyph, which differs by
+/// a shade between rasterisers, does not show. Text drawn in the colour of what is behind it has
+/// the same colour for both.
+fn colours(w: u32, h: u32, rgba: &[u8], scale: f32, rect: [f32; 4]) -> String {
+    let [x, y, rw, rh] = rect.map(|v| v * scale);
+    let (x0, y0) = (x.floor().max(0.0) as u32, y.floor().max(0.0) as u32);
+    let (x1, y1) = (
+        ((x + rw).ceil() as u32).min(w),
+        ((y + rh).ceil() as u32).min(h),
+    );
+    let mut seen: std::collections::BTreeMap<[u8; 3], u32> = Default::default();
+    for py in y0..y1 {
+        for px in x0..x1 {
+            let i = ((py * w + px) * 4) as usize;
+            *seen.entry([rgba[i], rgba[i + 1], rgba[i + 2]]).or_default() += 1;
+        }
+    }
+    let Some((&bg, _)) = seen.iter().max_by_key(|(_, n)| **n) else {
+        return "empty".into();
+    };
+    let apart = |c: &[u8; 3]| -> i32 { (0..3).map(|i| (c[i] as i32 - bg[i] as i32).abs()).sum() };
+    let ink = seen.keys().max_by_key(|c| apart(c)).copied().unwrap_or(bg);
+    let hex = |c: [u8; 3]| {
+        let [r, g, b] = c.map(|v| (v as u32 + 0x10).min(0xff) & !0x1f);
+        format!("#{r:02x}{g:02x}{b:02x}")
+    };
+    format!("bg={} ink={}", hex(bg), hex(ink))
+}
+
+/// The drawing of a screen: each keyed element of the app and each text, with where it sits and
+/// the colours rendered there, in tree order.
+fn drawing(rt: &mut Runtime<State>) -> String {
     const KEYS: &[&str] = &[
         "field",
         "address",
@@ -97,6 +146,18 @@ fn drawing(rt: &Runtime<State>) -> String {
         "try-again",
         "change-address",
     ];
+    let screen = rt
+        .elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some("screen"))
+        .expect("the screen is keyed")
+        .rect;
+    let (w, h, rgba) = rt
+        .capture_subtree_pixels("screen")
+        .expect("the screen renders with no window")
+        .to_rgba()
+        .expect("the render has pixels");
+    let scale = w as f32 / screen[2];
     let mut out = String::new();
     for e in rt.elements().into_iter().filter(|e| !e.exiting) {
         let key = e.key.as_deref().filter(|k| KEYS.contains(k));
@@ -104,11 +165,12 @@ fn drawing(rt: &Runtime<State>) -> String {
         if key.is_none() && text.is_none() {
             continue;
         }
-        let [x, y, w, h] = e.rect.map(f32::round);
+        let [x, y, rw, rh] = e.rect.map(f32::round);
         out += &format!(
-            "{} {:?} {x} {y} {w} {h}",
+            "{} {:?} {x} {y} {rw} {rh} {}",
             key.unwrap_or("-"),
-            text.unwrap_or("")
+            text.unwrap_or(""),
+            colours(w, h, &rgba, scale, e.rect)
         );
         if let Some(label) = &e.label {
             out += &format!(" label={label:?}");
@@ -118,10 +180,16 @@ fn drawing(rt: &Runtime<State>) -> String {
     out
 }
 
-fn compare(rt: &Runtime<State>, name: &str) {
+fn compare(rt: &mut Runtime<State>, name: &str) {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("screens")
         .join(format!("{name}.txt"));
+    // Let what fades in finish, so the drawing holds the colours the screen settles on.
+    for _ in 0..60 {
+        if !rt.frame(1.0 / 60.0) && rt.wake_deadline().is_none() {
+            break;
+        }
+    }
     let now = drawing(rt);
     if std::env::var_os("UPDATE_SCREENS").is_some() {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -140,10 +208,10 @@ fn compare(rt: &Runtime<State>, name: &str) {
 #[test]
 fn first_launch_shows_the_field() {
     for (size, name) in [(PHONE, "field-phone"), (MAC, "field-mac")] {
-        let rt = runtime(&Arc::new(Fake::console()), Prefs::memory(), size);
+        let mut rt = runtime(&Arc::new(Fake::console()), Prefs::memory(), size);
         assert!(has(&rt, "address") && has(&rt, "connect"));
         assert!(!has(&rt, "home"));
-        compare(&rt, name);
+        compare(&mut rt, name);
     }
 }
 
@@ -158,7 +226,7 @@ fn a_good_origin_is_kept_and_home_shows() {
         assert_eq!(read(&mut rt, State::kept).as_deref(), Some(KEPT));
         assert!(has(&rt, "home"), "{:?}", texts(&rt));
         assert!(texts(&rt).contains(&"Needs you: 3".to_owned()));
-        compare(&rt, name);
+        compare(&mut rt, name);
     }
     assert!(
         fake.asked()
@@ -179,7 +247,7 @@ fn http_is_refused_at_the_field() {
     assert!(texts(&rt).contains(&"The address must start with https".to_owned()));
     assert!(fake.asked().is_empty(), "nothing is fetched");
     assert_eq!(read(&mut rt, State::kept), None);
-    compare(&rt, "field-http-phone");
+    compare(&mut rt, "field-http-phone");
 }
 
 #[test]
@@ -194,7 +262,7 @@ fn no_answer_stays_on_the_field() {
         "what was typed stays"
     );
     assert_eq!(read(&mut rt, State::kept), None);
-    compare(&rt, "field-no-answer-phone");
+    compare(&mut rt, "field-no-answer-phone");
 }
 
 #[test]
@@ -231,7 +299,7 @@ fn home_that_cannot_read_offers_try_again_and_change_address() {
     rt.update(|st, _| ui::refresh(st));
     until(&mut rt, home_settled);
     assert!(texts(&rt).contains(&format!("Could not reach Yard at {KEPT}")));
-    compare(&rt, "home-failed-phone");
+    compare(&mut rt, "home-failed-phone");
 
     fake.come_back();
     rt.click("try-again");
@@ -270,16 +338,136 @@ fn a_changed_origin_that_fails_leaves_the_kept_one() {
     assert!(has(&rt, "home"));
 }
 
-#[test]
-fn an_answer_to_an_older_read_changes_nothing() {
-    let fake = Arc::new(Fake::console());
-    let mut rt = runtime(&fake, kept(KEPT), PHONE);
-    rt.update(|st, _| ui::refresh(st));
-    // The field opens before the read lands: the read's answer must not touch it.
-    rt.update(|st, _| ui::change_address(st));
-    for _ in 0..20 {
-        rt.frame(1.0 / 60.0);
-        std::thread::sleep(Duration::from_millis(5));
+/// A console whose first read waits at a gate, and answers nothing once let through; every
+/// later read is answered at once from the fixtures.
+struct GatedFirst {
+    reads: AtomicUsize,
+    open: Mutex<bool>,
+    opened: Condvar,
+}
+
+impl GatedFirst {
+    fn new() -> GatedFirst {
+        GatedFirst {
+            reads: AtomicUsize::new(0),
+            open: Mutex::new(false),
+            opened: Condvar::new(),
+        }
     }
+
+    fn let_through(&self) {
+        *self.open.lock().unwrap() = true;
+        self.opened.notify_all();
+    }
+
+    fn reads(&self) -> usize {
+        self.reads.load(Ordering::SeqCst)
+    }
+}
+
+impl Fetch for GatedFirst {
+    fn get(&self, url: &str) -> Result<Answer, NoAnswer> {
+        if self.reads.fetch_add(1, Ordering::SeqCst) > 0 {
+            return Fake::console().get(url);
+        }
+        let open = self.open.lock().unwrap();
+        let (_open, timeout) = self
+            .opened
+            .wait_timeout_while(open, Duration::from_secs(10), |open| !*open)
+            .unwrap();
+        assert!(!timeout.timed_out(), "the gate was never opened");
+        Err(NoAnswer)
+    }
+}
+
+#[test]
+fn an_answer_to_an_older_read_does_not_replace_a_newer_one() {
+    let gate = Arc::new(GatedFirst::new());
+    let mut rt =
+        ui::app(Arc::clone(&gate) as _, kept(KEPT)).headless_runtime(PHONE, Env::new(false, 2.0));
+    rt.frame(0.0);
+    // The first read is held at the gate; the second is answered at once.
+    rt.update(|st, _| ui::refresh(st));
+    rt.update(|st, _| ui::refresh(st));
+    until(&mut rt, |st| st.landed == 1);
+    assert!(has(&rt, "needs-you"), "the newer read is shown");
+    // Let the older read, which found no answer, land after it.
+    gate.let_through();
+    until(&mut rt, |st| st.landed == 2);
+    assert_eq!(gate.reads(), 2);
+    assert!(has(&rt, "needs-you"), "{:?}", texts(&rt));
+    assert!(!has(&rt, "home-error"));
+}
+
+#[test]
+fn an_answer_to_a_read_made_before_the_field_opened_changes_nothing() {
+    let gate = Arc::new(GatedFirst::new());
+    let mut rt =
+        ui::app(Arc::clone(&gate) as _, kept(KEPT)).headless_runtime(PHONE, Env::new(false, 2.0));
+    rt.frame(0.0);
+    rt.update(|st, _| ui::refresh(st));
+    rt.update(|st, _| ui::change_address(st));
+    rt.frame(1.0 / 60.0);
+    gate.let_through();
+    until(&mut rt, |st| st.landed == 1);
     assert!(has(&rt, "address") && !has(&rt, "home"));
+}
+
+#[test]
+fn a_typed_address_reaches_the_field() {
+    let mut rt = runtime(&Arc::new(Fake::console()), Prefs::memory(), PHONE);
+    type_address(&mut rt, "yard.example.ts.net");
+    assert!(texts(&rt).contains(&"yard.example.ts.net".to_owned()));
+    // Typing again replaces what is held.
+    type_address(&mut rt, "other.example.ts.net");
+    assert!(texts(&rt).contains(&"other.example.ts.net".to_owned()));
+    assert!(!texts(&rt).contains(&"yard.example.ts.net".to_owned()));
+}
+
+#[test]
+fn enter_in_the_field_connects() {
+    let mut rt = runtime(&Arc::new(Fake::console()), Prefs::memory(), PHONE);
+    type_address(&mut rt, "yard.example.ts.net");
+    press(&mut rt, Key::Enter);
+    until(&mut rt, field_settled);
+    assert_eq!(read(&mut rt, State::kept).as_deref(), Some(KEPT));
+    assert!(has(&rt, "home"));
+}
+
+/// Settings that cannot be saved: a file stands where their folder should be.
+fn unsavable(tag: &str) -> (Prefs, std::path::PathBuf) {
+    let dir = std::env::temp_dir().join(format!("yard-app-{tag}-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let blocker = dir.join("blocker");
+    std::fs::write(&blocker, "").unwrap();
+    (Prefs::at(blocker.join("prefs.json")), dir)
+}
+
+#[test]
+fn an_address_that_cannot_be_saved_is_not_kept_and_the_field_stays() {
+    let (prefs, dir) = unsavable("first");
+    let mut rt = runtime(&Arc::new(Fake::console()), prefs, PHONE);
+    type_address(&mut rt, "yard.example.ts.net");
+    rt.click("connect");
+    until(&mut rt, field_settled);
+    assert!(texts(&rt).contains(&"Could not save the address".to_owned()));
+    assert!(has(&rt, "address") && !has(&rt, "home"));
+    assert_eq!(read(&mut rt, State::kept), None);
+    std::fs::remove_dir_all(dir).ok();
+}
+
+#[test]
+fn a_changed_address_that_cannot_be_saved_leaves_the_kept_one() {
+    let (mut prefs, dir) = unsavable("changed");
+    // Prefs holds a value that failed to save for the run: this stands for the kept origin.
+    prefs.set("origin", KEPT).unwrap_err();
+    let mut rt = runtime(&Arc::new(Fake::console()), prefs, PHONE);
+    rt.update(|st, _| ui::change_address(st));
+    rt.frame(1.0 / 60.0);
+    type_address(&mut rt, "other.example.ts.net");
+    rt.click("connect");
+    until(&mut rt, field_settled);
+    assert!(texts(&rt).contains(&"Could not save the address".to_owned()));
+    assert_eq!(read(&mut rt, State::kept).as_deref(), Some(KEPT));
+    std::fs::remove_dir_all(dir).ok();
 }

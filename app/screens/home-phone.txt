@@ -1,5 +1,5 @@
-home "" 0 0 390 844
-- "Home" 16 14 211 21
-home-origin "https://yard.example.ts.net" 235 18 139 12
-needs-you "Needs you: 3" 16 56 358 20
-- "Merged today: 31" 16 82 358 20
+home "" 0 0 390 844 bg=#e0e0e0 ink=#202020
+- "Home" 16 14 211 21 bg=#e0e0e0 ink=#202020
+home-origin "https://yard.example.ts.net" 235 18 139 12 bg=#e0e0e0 ink=#808080
+needs-you "Needs you: 3" 16 56 358 20 bg=#e0e0e0 ink=#202020
+- "Merged today: 31" 16 82 358 20 bg=#e0e0e0 ink=#606060

@@ -22,6 +22,9 @@ pub struct State {
     handle: Option<AppHandle<State>>,
     /// Bumped by every read; an answer to an older one changes nothing.
     attempt: u64,
+    /// Reads whose answer has arrived, stale or not; lets a test wait for one.
+    #[cfg(test)]
+    pub landed: u32,
     pub screen: Screen,
 }
 
@@ -70,6 +73,8 @@ impl State {
             prefs,
             handle,
             attempt: 0,
+            #[cfg(test)]
+            landed: 0,
             screen,
         }
     }
@@ -105,9 +110,17 @@ fn checked(st: &mut State, origin: String, answer: Result<Nav, ReadError>) {
     field.checking = false;
     match answer {
         Ok(nav) => {
+            let before: Option<String> = st.prefs.get(ORIGIN);
             if let Err(e) = st.prefs.set(ORIGIN, &origin) {
-                // Still kept for this run.
+                // Prefs holds a value that failed to save for this run: put the old one back, so
+                // the kept origin is the one that will still be there at the next launch.
                 eprintln!("yard: {e}");
+                let _ = match before {
+                    Some(old) => st.prefs.set(ORIGIN, &old),
+                    None => st.prefs.remove(ORIGIN),
+                };
+                field.error = Some("Could not save the address".into());
+                return;
             }
             st.screen = Screen::Home(Home {
                 origin,
@@ -157,6 +170,10 @@ fn read_nav(st: &mut State, origin: String, done: fn(&mut State, String, Result<
     let spawned = rune::task::spawn("read nav", move || {
         let answer = client::nav(&*fetch, &work_origin);
         handle.update(move |st, _| {
+            #[cfg(test)]
+            {
+                st.landed += 1;
+            }
             if st.attempt == attempt {
                 done(st, work_origin, answer);
             }
@@ -302,6 +319,7 @@ pub fn view(st: &State, cx: &mut Cx<State>) -> El {
         Screen::Home(home) => home_view(home, &k),
     };
     let body = col()
+        .key("screen")
         .w_full()
         .h_full()
         .pt(top)
