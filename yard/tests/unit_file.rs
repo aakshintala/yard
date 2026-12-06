@@ -372,6 +372,9 @@ fn the_mac_is_started_by_hand_with_a_config_that_parses_and_no_plist_ships() {
     assert!(at("mkdir -p ~/yard/clones/owner") < at("clone https://github.com/owner/name.git"));
     // The lease can be written by a job on the Mac, and the guide says so.
     assert!(section.contains("outlives a lost worker"));
+    assert!(section.contains(
+        "the lease is a timer for an honest job and not a control. The box's two users make it binding there."
+    ));
     let toml = section
         .split("```toml\n")
         .filter_map(|block| block.split_once("```").map(|(body, _)| body))

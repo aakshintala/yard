@@ -329,6 +329,8 @@ On the box, `yard status` lists `mac` as connected. Mark a ticket for it with `y
 
 To restart the worker, stop it with Ctrl-C and run the same command again. Each job runs in its own session, so it keeps running. The new worker reports the job to `yardd` when it registers, and its pass waits on it as before. Restart the runner the same way. While the worker is down, no new job starts on the Mac. A job stops by itself once the host's lease ends (`[service] worker_lease_secs`), but only for a job that does not touch the lease: it is a file in the owner's account at `~/yard/jobs/lease`, which every job there can write, and the Mac has no second user to keep it from them (`docs/design/worker.md`, section 5). A job that rewrites it outlives a lost worker. The rules above, marked tickets only and no outside text, are what bound that.
 
+On the Mac a job runs as the worker's user and can write the lease file, so the lease is a timer for an honest job and not a control. The box's two users make it binding there.
+
 ## Logs
 
 - yardd: `journalctl -u yardd`.

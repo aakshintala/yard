@@ -416,6 +416,73 @@ fn a_wrong_token_is_refused_and_other_roots_are_not() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+/// The Mac's `worker.toml` as INSTALL.md section 11 gives it, pointed at a
+/// test listener, registers with the token `yardd issue` makes (the same
+/// string `yard credential` sends to the network API as `YARD_TOKEN`), and
+/// yardd then hears that the host takes only marked tickets. A different
+/// token of the same shape is refused.
+#[test]
+fn the_macs_documented_worker_toml_registers_with_an_issued_token_and_takes_only_marked_tickets() {
+    const ISSUED: &str = "yard_worker_testtokenforthemac0123456789";
+    let dir = temp_dir("mac-register");
+    let shared = Arc::new(Shared::new(1));
+    let (config, addr) = listen(&dir, shared.clone());
+    // yardd's file for the host holds the issued token.
+    let yardd_file = config.hosts["lane-host"].worker_token.clone().unwrap();
+    fs::write(&yardd_file, format!("{ISSUED}\n")).unwrap();
+
+    let doc = fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("deploy/INSTALL.md"))
+        .unwrap();
+    let section = &doc[doc.find("## 11. The Mac as a second lane host").unwrap()..];
+    let text = section
+        .split("```toml\n")
+        .filter_map(|block| block.split_once("```").map(|(body, _)| body))
+        .find(|body| body.starts_with("yardd = "))
+        .unwrap()
+        .replacen("100.64.0.1:7879", &addr, 1)
+        .replacen("host = \"mac\"", "host = \"lane-host\"", 1);
+    let mut mac = WorkerConfig::parse(&text, &dir).unwrap();
+    // The one file the Mac's git (`YARD_TOKEN="$(cat ~/yard/worker.token)"`)
+    // and its worker both read.
+    assert!(doc.contains("YARD_TOKEN=\"$(cat ~/yard/worker.token)\""));
+    assert_eq!(mac.token_file, dir.join("worker.token"));
+    fs::write(&mac.token_file, format!("{ISSUED}\n")).unwrap();
+    // The paths a test host has, not the Mac's.
+    let local = worker_config(&dir, &addr, ISSUED);
+    mac.yard = local.yard;
+    mac.delegate = local.delegate;
+    mac.runner = local.runner;
+    mac.disks = local.disks;
+    mac.bare = local.bare;
+    let worker = Arc::new(Worker::new(mac).unwrap());
+    let serving = worker.clone();
+    std::thread::spawn(move || serving.connect_once());
+    wait_until("the Mac's worker to register", || {
+        worker.live.load(Ordering::SeqCst) != 0
+    });
+    wait_until("yardd to hear the host takes only marked tickets", || {
+        crate::dispatcher::only_marked(&config, &shared, "lane-host")
+            && shared
+                .workers
+                .get("lane-host")
+                .and_then(|connection| connection.capacity())
+                .is_some_and(|capacity| capacity.only_marked)
+    });
+
+    let other = Arc::new(
+        Worker::new(worker_config(
+            &dir,
+            &addr,
+            "yard_worker_anotherissuedtoken0123456789",
+        ))
+        .unwrap(),
+    );
+    match other.connect_once() {
+        Err(WorkerError::Refused(reason)) => assert_eq!(reason, "refused"),
+        other => panic!("not refused: {other:?}"),
+    }
+}
+
 /// Connect to `addr` and send a `register` for `lane-host`; return yardd's
 /// first reply. The stream is returned so the caller decides when it closes.
 fn register(dir: &Path, addr: &str) -> (TcpStream, Message) {
