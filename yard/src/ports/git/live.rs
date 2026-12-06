@@ -52,6 +52,10 @@ pub struct LiveGit {
     /// The lane's token, as `YARD_TOKEN` (beside `url` when there is one);
     /// never a worker's own.
     pub token: Option<String>,
+    /// A GitHub token for the one fetch of a tools commit, as
+    /// `YARD_GIT_TOKEN` in each git process this adapter starts: `yard
+    /// credential` answers git with it and asks `yardd` for nothing.
+    pub github_token: Option<String>,
 }
 
 /// The `yard` CLI that git's credential helper runs. yardd wires the
@@ -88,6 +92,7 @@ impl LiveGit {
             yard: None,
             url: None,
             token: None,
+            github_token: None,
         }
     }
 
@@ -164,6 +169,12 @@ impl LiveGit {
         if self.url.is_some() || self.token.is_some() {
             env.push(("YARD_TOKEN", self.token.as_ref().map(OsString::from)));
         }
+        // Always set or removed, so a job's own value never reaches the
+        // helper of a call that carries none.
+        env.push((
+            "YARD_GIT_TOKEN",
+            self.github_token.as_ref().map(OsString::from),
+        ));
         Ok(env)
     }
 

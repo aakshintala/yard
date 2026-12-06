@@ -1268,13 +1268,17 @@ impl Worker {
             .ok_or("this host keeps no tools: worker.toml sets no `tools`")?;
         let tree: Vec<TreeEntry> = match self.split(link) {
             Some(_) => {
-                // The worker's own token, for the runner's one fetch: the
-                // runner holds none, and `yardd`'s `tools` carries none.
+                // A GitHub token for the runner's one fetch, got here from
+                // `yardd` with the worker's own: the runner holds none, the
+                // worker's own never leaves this process, and `yardd`'s
+                // `tools` carries none.
                 let call = Message::ToolsTree {
                     id: 0,
                     repo: repo.to_string(),
                     sha: sha.to_string(),
-                    token: Some(crate::ports::job_runner::LaneToken(self.token.clone())),
+                    github_token: Some(crate::ports::job_runner::LaneToken(
+                        self.github_token(repo)?,
+                    )),
                 };
                 let value = link.value(call).map_err(|e| e.to_string())?;
                 serde_json::from_value(value).map_err(|e| format!("the runner's tree: {e}"))?
@@ -1290,6 +1294,49 @@ impl Worker {
             .ok_or_else(|| format!("no delegate at {}", self.config.delegate.display()))?;
         let bytes = fs::read(&delegate).map_err(|e| format!("{}: {e}", delegate.display()))?;
         Tools::new(root).install(repo, sha, n, &tree, &bytes, forbid)
+    }
+
+    /// A 1-hour GitHub token for `repo` from `yardd`, asked as git's
+    /// credential helper does, with the worker's token in this one process's
+    /// environment.
+    fn github_token(&self, repo: &str) -> Result<String, String> {
+        use std::io::Write;
+        use std::process::{Command, Stdio};
+        let mut command = Command::new(&self.config.yard);
+        command
+            .args(["credential", "get"])
+            .env("YARD_TOKEN", &self.token)
+            .env_remove("YARD_GIT_TOKEN")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        if let Some(url) = &self.config.url {
+            command.env("YARD_URL", url).env_remove("YARD_CONFIG");
+        }
+        let mut child = command
+            .spawn()
+            .map_err(|e| format!("{}: {e}", self.config.yard.display()))?;
+        if let Some(mut stdin) = child.stdin.take() {
+            let request = format!("protocol=https\nhost=github.com\npath={repo}.git\n\n");
+            stdin
+                .write_all(request.as_bytes())
+                .map_err(|e| format!("asking yardd for a GitHub token: {e}"))?;
+        }
+        let output = child
+            .wait_with_output()
+            .map_err(|e| format!("asking yardd for a GitHub token: {e}"))?;
+        let text = String::from_utf8_lossy(&output.stdout);
+        let token = text
+            .lines()
+            .find_map(|line| line.strip_prefix("password="))
+            .filter(|token| !token.is_empty());
+        match (output.status.success(), token) {
+            (true, Some(token)) => Ok(token.to_string()),
+            _ => Err(format!(
+                "yardd gave no GitHub token for {repo}: {}",
+                String::from_utf8_lossy(&output.stderr).trim()
+            )),
+        }
     }
 
     /// Remove each version no pending or running job names, keeping

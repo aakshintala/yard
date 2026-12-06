@@ -5580,7 +5580,8 @@ fn a_tools_dir_the_runner_can_write_fails_a_split_workers_start() {
 }
 
 /// `o/tools`'s clone and its `origin`, a bare repo that refuses an upload
-/// unless `YARD_TOKEN` is `token`: git runs the command the clone names as
+/// unless `YARD_TOKEN` or `YARD_GIT_TOKEN` is `token` (and logs `YARD_TOKEN` to
+/// `upload-pack.log` in `dir`): git runs the command the clone names as
 /// `uploadpack` in the fetch's own environment. `origin` gets a second
 /// commit the clone lacks; returns the clone's own commit and that one.
 fn tools_origin_that_wants_a_token(dir: &Path, token: &str) -> (String, String) {
@@ -5635,8 +5636,11 @@ fn tools_origin_that_wants_a_token(dir: &Path, token: &str) -> (String, String) 
     fs::write(
         &guard,
         format!(
-            "#!/bin/sh\n[ \"$YARD_TOKEN\" = {token:?} ] || {{ echo 'refused: not signed in' >&2; exit 1; }}\n\
-             exec git upload-pack \"$@\"\n"
+            "#!/bin/sh\necho \"YARD_TOKEN=[$YARD_TOKEN]\" >> {log:?}\n\
+             [ \"$YARD_TOKEN\" = {token:?} ] || [ \"$YARD_GIT_TOKEN\" = {token:?} ] \
+             || {{ echo 'refused: not signed in' >&2; exit 1; }}\n\
+             exec git upload-pack \"$@\"\n",
+            log = dir.join("upload-pack.log")
         ),
     )
     .unwrap();
@@ -5709,9 +5713,11 @@ fn a_commit_the_clone_lacks_is_fetched_through_the_hosts_authenticated_git() {
 }
 
 /// On a split host the runner reads its own clone, and fetches with the
-/// token the worker sends in that one call: without it the origin refuses.
+/// GitHub token the worker sends in that one call: without it the origin
+/// refuses. It reaches the git process as `YARD_GIT_TOKEN`, never as a `yard`
+/// token: the runner holds none of the worker's.
 #[test]
-fn the_runner_fetches_a_missing_tools_commit_with_the_workers_token_for_that_call_only() {
+fn the_runner_fetches_a_missing_tools_commit_with_the_github_token_of_that_call_only() {
     let dir = temp_dir("tools-fetch-runner");
     let (_, new) = tools_origin_that_wants_a_token(&dir, RIGHT);
     let runner = runner::Runner::new(worker_config(&dir, "127.0.0.1:1", RIGHT));
@@ -5728,6 +5734,13 @@ fn the_runner_fetches_a_missing_tools_commit_with_the_workers_token_for_that_cal
     assert!(tree(Some(RIGHT)).is_ok());
     // Nothing the runner wrote holds it.
     assert!(files_holding(&dir.join("worker"), RIGHT).is_empty());
+    let seen = fs::read_to_string(dir.join("upload-pack.log")).unwrap();
+    assert!(seen.lines().count() >= 3, "{seen}");
+    // The token the fetch was given is `YARD_GIT_TOKEN`, not `YARD_TOKEN`.
+    assert!(
+        !seen.contains(RIGHT),
+        "it reached the fetch as a `yard` token: {seen}"
+    );
 }
 
 /// With no `[tools]` in yard.toml (the order's `pin_tools` is false) a job
@@ -5863,6 +5876,64 @@ fn a_version_goes_when_the_last_job_on_it_ends() {
     wait_until("the version to go with its last job", || !tools.has(&v1));
     assert_eq!(tools.versions().len(), 3);
     yardd.drop_connection();
+}
+
+/// A check's base run goes on after its check's shell has ended and runs
+/// through the check's link: the runner lists it on the check's version, so
+/// the GC does not remove that version under it.
+#[test]
+fn a_base_run_counts_as_a_job_on_its_checks_version() {
+    let dir = temp_dir("tools-base-job");
+    let runner = runner::Runner::new(worker_config(&dir, "127.0.0.1:1", RIGHT));
+    let state = &runner.config.state;
+    let check = state.join("t-1-check-1000-1");
+    fs::create_dir_all(&check).unwrap();
+    std::os::unix::fs::symlink(dir.join("tools/v1"), check.join("tools")).unwrap();
+    // The check's shell has ended; its base run has begun.
+    fs::write(check.join("exit"), "1").unwrap();
+    fs::write(check.join("lock"), "1").unwrap();
+    let base = state.join("t-1-check-1000-1-base");
+    fs::create_dir_all(&base).unwrap();
+    fs::write(base.join("lock"), "1").unwrap();
+    let jobs = runner.jobs();
+    let entry = |key: &str| jobs.iter().find(|job| job.key == key).unwrap();
+    assert_eq!(entry("t-1-check-1000-1").state, JobDirState::Ended);
+    let base = entry("t-1-check-1000-1-base");
+    assert_eq!(base.state, JobDirState::Running);
+    assert_eq!(base.tools.as_deref(), Some("v1"));
+}
+
+/// A model job on a host whose `worker.toml` has no `[skills]` reads its
+/// harness's live skills dir: its record says so. A check has no harness, and
+/// a host that lists its harnesses names only the ones with no variable.
+#[test]
+fn a_host_with_no_skills_table_reports_its_model_jobs_skills_unpinned() {
+    let dir = temp_dir("tools-skills-unpinned");
+    let state = |config: &WorkerConfig, key: &str, kind: &str| {
+        let job = config.state.join(key);
+        fs::create_dir_all(&job).unwrap();
+        fs::write(job.join("kind"), kind).unwrap();
+        std::os::unix::fs::symlink(dir.join("tools/v1"), job.join("tools")).unwrap();
+    };
+    let mut config = worker_config(&dir, "127.0.0.1:1", RIGHT);
+    state(&config, "t-1-build-1000-1", "build");
+    state(&config, "t-1-check-1000-1", "check");
+    let unpinned = |config: &WorkerConfig, key: &str| {
+        runner::Runner::new(config.clone())
+            .job_tools(key)
+            .unwrap()
+            .unpinned
+    };
+    assert_eq!(
+        unpinned(&config, "t-1-build-1000-1"),
+        [runner::NO_SKILLS_TABLE]
+    );
+    assert!(unpinned(&config, "t-1-check-1000-1").is_empty());
+    config
+        .skills
+        .insert("one".to_string(), "ONE_DIR".to_string());
+    config.skills.insert("two".to_string(), String::new());
+    assert_eq!(unpinned(&config, "t-1-build-1000-1"), ["two"]);
 }
 
 /// A launch picking a version holds the gate the GC takes exclusively from

@@ -548,16 +548,17 @@ pub enum Message {
     /// Worker to its runner, where the runner is another user: the tree of
     /// `repo` at `sha`, read from the runner's clone. The reply carries a
     /// `[TreeEntry]`. A commit the clone lacks is fetched by the runner's
-    /// git with `token` as `YARD_TOKEN` in that one git process's
-    /// environment (the helper every yard git command runs asks `yardd` for
-    /// GitHub's token with it): never written to disk or sent on, and never
-    /// in the `tools` message of `yardd`.
+    /// git with `github_token`, a 1-hour GitHub token for `repo` that the
+    /// worker got from `yardd` itself, as `YARD_GIT_TOKEN` in that one git
+    /// process's environment (the helper every yard git command runs
+    /// answers git with it): never the worker's own token, never written to
+    /// disk or sent on, and never in the `tools` message of `yardd`.
     ToolsTree {
         id: u64,
         repo: String,
         sha: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        token: Option<crate::ports::job_runner::LaneToken>,
+        github_token: Option<crate::ports::job_runner::LaneToken>,
     },
     /// Worker to its runner: end the job under `key` as failed, with `note`
     /// in its log. The worker sends it for a job whose tools version is gone
@@ -720,14 +721,14 @@ mod tests {
             },
             "tools_failed",
         );
-        let token = Some(crate::ports::job_runner::LaneToken(
+        let github_token = Some(crate::ports::job_runner::LaneToken(
             "worker-secret".to_string(),
         ));
         let tree = Message::ToolsTree {
             id: 4,
             repo,
             sha,
-            token,
+            github_token,
         };
         assert!(!format!("{tree:?}").contains("worker-secret"));
         assert_eq!(tree.id(), Some(4));

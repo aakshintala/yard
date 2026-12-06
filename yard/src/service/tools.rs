@@ -4,7 +4,7 @@
 //! every host answered or after [`NOTE_AFTER`].
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use crate::config::Config;
@@ -287,16 +287,22 @@ fn note(
         .filter_map(|answer| answer.as_ref().ok())
         .map(|version| suffix(version))
         .collect();
-    let old: BTreeSet<String> = round
-        .before
-        .values()
-        .map(|version| suffix(version))
+    // Whether `delegate` changed is read host by host: each host's new hash
+    // against its own old one. Two hosts whose hashes swapped have the same
+    // sets before and after and both changed.
+    let compared: Vec<bool> = round
+        .answered
+        .iter()
+        .filter_map(|(host, answer)| {
+            let new = suffix(answer.as_ref().ok()?);
+            Some(new != suffix(round.before.get(host)?))
+        })
         .collect();
-    lines.push(match (new.is_empty(), old.is_empty()) {
+    lines.push(match (new.is_empty(), compared.is_empty()) {
         (true, _) => "delegate: no host installed it.".to_string(),
         (_, true) => "delegate: no earlier version to compare.".to_string(),
-        _ if new == old => "delegate: unchanged.".to_string(),
-        _ => "delegate: changed.".to_string(),
+        _ if compared.contains(&true) => "delegate: changed.".to_string(),
+        _ => "delegate: unchanged.".to_string(),
     });
     lines.push(match (waiting, superseded) {
         ([], _) => "Every host answered.".to_string(),
@@ -312,10 +318,12 @@ fn note(
     });
     // A job is on an older version when its version is not the one its host
     // installed for this deploy. On a host that has not answered that is not
-    // known: its job is older when it was not made from this commit, or,
-    // when the hosts that did answer installed another `delegate` than the
-    // job's, when it holds the old one (a redeploy of the same commit with a
-    // new `delegate` is a new version of the same commit).
+    // known: its job is older when it was not made from this commit, or when
+    // no host has said which `delegate` the commit now has, or the hosts that
+    // did answer installed another one than the job's (a redeploy of the
+    // same commit with a new `delegate` is a new version of the same commit,
+    // and a silent host may have the new one by now: its job is listed, not
+    // passed over).
     let older: Vec<_> = store
         .unfinished_pinned_jobs()?
         .into_iter()
@@ -323,7 +331,8 @@ fn note(
             Some(Ok(version)) => &job.version != version,
             _ => {
                 !job.version.starts_with(short)
-                    || (!new.is_empty() && !new.contains(&suffix(&job.version)))
+                    || new.is_empty()
+                    || !new.contains(&suffix(&job.version))
             }
         })
         .collect();
@@ -366,6 +375,14 @@ pub fn deploy(
             "yard.toml has no [tools], so nothing deploys".to_string(),
         ));
     };
+    // The whole hash: an abbreviation names a version by its own few
+    // characters, so the same commit deployed by its full hash later would
+    // be another version, and a short one can be ambiguous in a host's clone.
+    if !matches!(sha.len(), 40 | 64) || !sha.chars().all(|c| c.is_ascii_hexdigit()) {
+        return Err(CliError::Service(format!(
+            "{sha:?} is not a full commit hash: give all 40 hex characters"
+        )));
+    }
     if !lanes.commit_on_base(&tools.repo, sha)? {
         return Err(CliError::Service(format!(
             "{sha} is not on {}'s base branch: deploy a merged commit",
@@ -395,6 +412,10 @@ pub fn retool(
     by: &str,
 ) -> Result<crate::cli::Output, crate::cli::CliError> {
     use crate::cli::CliError;
+    // One move at a time, from the read of the job's record to its commit:
+    // two overlapping would move the link in one order and record in the
+    // other, so the record and the events would not say where the link is.
+    let _moving = MOVING.lock().unwrap_or_else(PoisonError::into_inner);
     let (job, ticket, host) = store
         .job_placed(job)?
         .ok_or_else(|| CliError::Service(format!("no job {}", job.0)))?;
@@ -473,6 +494,9 @@ pub fn retool(
         format!("job {} moved from tools {from} to {to}", job.id.0),
     ))
 }
+
+/// Held by [`retool`] from its read of a job's record to its commit.
+static MOVING: Mutex<()> = Mutex::new(());
 
 const FLYWHEEL: &str = "flywheel";
 
@@ -994,6 +1018,147 @@ mod tests {
         assert_eq!(store.job_tools(job.id).unwrap().unwrap().0, to);
     }
 
+    /// Two retools of one job run one after the other: the second reads the
+    /// record the first wrote, so the events chain and the record names the
+    /// version the link is on. Each runs on a connection to the store of its
+    /// own, as each request of `yardd` does.
+    #[test]
+    fn two_retools_of_one_job_do_not_overlap() {
+        use crate::ports::clock::fake::FakeClock;
+        let mut config = config();
+        config.roles = Some(std::collections::BTreeMap::new());
+        let path = std::env::temp_dir().join(format!("yard-retool-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let clock = Arc::new(FakeClock::new(Timestamp(1_000)));
+        let open = || Store::open(&path, clock.clone()).unwrap();
+        let store = open();
+        let ticket = store.new_ticket(&testing::new_ticket("lane", &[])).unwrap();
+        let run = store.start_run(ticket.id, &host(&config)).unwrap();
+        let job = store
+            .new_job(run, ticket.id, crate::ports::job_runner::JobKind::Build)
+            .unwrap();
+        store
+            .set_job_tools(job.id, "aaaaaaaaaaaa-11111111", &[])
+            .unwrap();
+        let workers = Arc::new(Workers::default());
+        let (connection, mut worker) = connect(&workers, &host(&config));
+        let (v2, v3) = ("bbbbbbbbbbbb-22222222", "cccccccccccc-33333333");
+        let mut asked = Vec::new();
+        let answer = |worker: &mut BufReader<TcpStream>| {
+            let Message::Retool { id, to, .. } = read(worker) else {
+                panic!("not a retool");
+            };
+            let ok = serde_json::json!({"from": "?", "to": to});
+            connection.receive(Message::Reply { id, ok });
+            to
+        };
+        std::thread::scope(|scope| {
+            let run = |to: &'static str| {
+                let (config, workers, job) = (&config, &workers, job.id);
+                let store = open();
+                scope.spawn(move || {
+                    retool(&store, config, workers, job, Some(to), "why", "surveyor").unwrap();
+                })
+            };
+            run(v2);
+            // The first is with the worker; the second is held until it is
+            // answered, so nothing else reaches the worker meanwhile.
+            let first = read(&mut worker);
+            run(v3);
+            std::thread::sleep(Duration::from_millis(300));
+            worker
+                .get_ref()
+                .set_read_timeout(Some(Duration::from_millis(300)))
+                .unwrap();
+            let mut line = String::new();
+            assert!(worker.read_line(&mut line).is_err(), "{line}");
+            worker.get_ref().set_read_timeout(None).unwrap();
+            let Message::Retool { id, to, .. } = first else {
+                panic!("not a retool");
+            };
+            asked.push(to.clone());
+            connection.receive(Message::Reply {
+                id,
+                ok: serde_json::json!({"from": "?", "to": to}),
+            });
+            asked.push(answer(&mut worker));
+        });
+        assert_eq!(asked, [Some(v2.to_string()), Some(v3.to_string())]);
+        let changed: Vec<_> = store
+            .events(ticket.id)
+            .unwrap()
+            .into_iter()
+            .filter(|event| event.name == "tools.changed")
+            .map(|event| {
+                let text = |key: &str| event.payload[key].as_str().unwrap().to_string();
+                (text("from"), text("to"))
+            })
+            .collect();
+        let first = "aaaaaaaaaaaa-11111111".to_string();
+        assert_eq!(
+            changed,
+            [(first, v2.to_string()), (v2.to_string(), v3.to_string())]
+        );
+        assert_eq!(store.job_tools(job.id).unwrap().unwrap().0, v3);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// Hosts whose `delegate` hashes swapped between deploys have the same
+    /// sets before and after: the note still says it changed, on both.
+    #[test]
+    fn swapped_delegate_hashes_on_two_hosts_are_a_change() {
+        let (config, store) = (config(), merged());
+        let wanted = store.newest_tools().unwrap().unwrap();
+        let short = &SHA[..12];
+        let answered = |a: &str, b: &str| {
+            let mut round = Round::new(wanted.n, Instant::now());
+            for (host, hash) in [("one", a), ("two", b)] {
+                round
+                    .answered
+                    .insert(host.to_string(), Ok(format!("{short}-{hash}")));
+            }
+            round
+        };
+        let mut round = answered("22222222", "11111111");
+        round.before = BTreeMap::from([
+            ("one".to_string(), format!("{short}-11111111")),
+            ("two".to_string(), format!("{short}-22222222")),
+        ]);
+        let pr: PrText = Box::new(|_, _, _| None);
+        let text = note(&store, &pr, &wanted, &round, &[], None).unwrap();
+        assert!(text.contains("delegate: changed."), "{text}");
+        let mut same = answered("11111111", "22222222");
+        same.before = round.before.clone();
+        let text = note(&store, &pr, &wanted, &same, &[], None).unwrap();
+        assert!(text.contains("delegate: unchanged."), "{text}");
+        let _ = config;
+    }
+
+    /// No host answered a redeploy of the commit a silent host's job runs:
+    /// nobody can say its `delegate` is the new one, so the job is listed.
+    #[test]
+    fn a_silent_hosts_job_on_the_commit_is_listed_when_no_host_answered() {
+        let (config, store) = (config(), merged());
+        let ticket = store.new_ticket(&testing::new_ticket("lane", &[])).unwrap();
+        let run = store.start_run(ticket.id, "silent-host").unwrap();
+        let job = store
+            .new_job(run, ticket.id, crate::ports::job_runner::JobKind::Build)
+            .unwrap();
+        store
+            .set_job_tools(job.id, &format!("{}-11111111", &SHA[..12]), &[])
+            .unwrap();
+        let workers = Arc::new(Workers::default());
+        let mut deployer = Deployer::new(config, workers).with_pr_text(github());
+        let start = Instant::now();
+        deployer.pass(&store, start).unwrap();
+        deployer.pass(&store, start + NOTE_AFTER).unwrap();
+        let body = &store.posts_since(Timestamp(0)).unwrap()[0].body;
+        assert!(
+            body.contains(&format!("job {} on ticket", job.id.0)),
+            "{body}"
+        );
+    }
+
     #[test]
     fn tools_failed_is_an_alert() {
         let (config, store) = (config(), merged());
@@ -1058,6 +1223,10 @@ mod tests {
                 .contains("not on example/widgets's base branch"),
             "{refused}"
         );
+        assert_eq!(store.newest_tools().unwrap(), None);
+        // An abbreviation is refused before the base branch is asked.
+        let short = deploy(&store, &config, &Base(true), &SHA[..11], "surveyor").unwrap_err();
+        assert!(short.to_string().contains("full commit hash"), "{short}");
         assert_eq!(store.newest_tools().unwrap(), None);
         deploy(&store, &config, &Base(true), SHA, "surveyor").unwrap();
         let wanted = store.newest_tools().unwrap().unwrap();

@@ -3566,10 +3566,42 @@ fn a_pinned_jobs_timeout_cancels_it_with_the_hosts_delegate_not_its_versions() {
 
 /// A pinned job's dir is the runner's alone to write, with a `scratch` dir
 /// for the job (D-213-4): the link to its tools sits where a job cannot move
-/// it.
+/// it. The umask is process-wide and the tests run in threads, so each umask
+/// is tried in a process of its own: this test starts the test binary on
+/// [`job_dir_modes_under_the_umask_of_the_environment`] once per umask.
 #[test]
 fn a_job_dir_is_the_runners_to_write_with_a_scratch_dir_for_the_job() {
+    let exe = std::env::current_exe().unwrap();
+    // Test names leave out the crate's own name.
+    let module = module_path!().split_once("::").unwrap().1;
+    let child = format!("{module}::job_dir_modes_under_the_umask_of_the_environment");
+    // A umask that would leave the job dir to its owner alone, or open.
+    for umask in ["077", "000"] {
+        let out = Command::new(&exe)
+            .args(["--exact", child.as_str(), "--test-threads=1"])
+            .env(UMASK_CHILD, umask)
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success(), "umask {umask}: {text}");
+        assert!(
+            text.contains("1 passed"),
+            "umask {umask} ran nothing: {text}"
+        );
+    }
+}
+
+/// What the test above sets in the child it starts: the umask, in octal.
+const UMASK_CHILD: &str = "YARD_TEST_UMASK_CHILD";
+
+/// The child of the test above. Without [`UMASK_CHILD`] it passes at once.
+#[test]
+fn job_dir_modes_under_the_umask_of_the_environment() {
     use std::os::unix::fs::MetadataExt;
+    let Ok(umask) = std::env::var(UMASK_CHILD) else {
+        return;
+    };
+    let umask = u32::from_str_radix(&umask, 8).unwrap();
     let setup = Setup::new("job-dir-modes");
     let version = setup.root.join("tools/v1");
     fs::create_dir_all(version.join("bin")).unwrap();
@@ -3582,22 +3614,16 @@ fn a_job_dir_is_the_runners_to_write_with_a_scratch_dir_for_the_job() {
         dir: version.clone(),
         skills: Vec::new(),
     });
-    // A umask that would leave the job dir to its owner alone, or open.
-    for umask in [0o077, 0o000] {
-        // SAFETY: umask takes an integer and cannot fail.
-        let before = unsafe { libc::umask(umask) };
-        let runner = setup.runner();
-        let key = format!("t-3-build-1-{umask}");
-        let written = runner.write_order(&key, &order);
-        // SAFETY: as above.
-        unsafe { libc::umask(before) };
-        written.unwrap();
-        let dir = setup.root.join("state").join(&key);
-        let mode = |path: &Path| fs::metadata(path).unwrap().mode() & 0o7777;
-        assert_eq!(mode(&dir), 0o755, "umask {umask:o}: the job dir");
-        assert_eq!(mode(&dir.join("scratch")), 0o777, "umask {umask:o}");
-        assert_eq!(fs::read_link(dir.join("tools")).unwrap(), version);
-    }
+    // SAFETY: umask takes an integer and cannot fail; this process runs this
+    // test alone.
+    unsafe { libc::umask(umask as libc::mode_t) };
+    let key = "t-3-build-1-1";
+    setup.runner().write_order(key, &order).unwrap();
+    let dir = setup.root.join("state").join(key);
+    let mode = |path: &Path| fs::metadata(path).unwrap().mode() & 0o7777;
+    assert_eq!(mode(&dir), 0o755, "umask {umask:o}: the job dir");
+    assert_eq!(mode(&dir.join("scratch")), 0o777, "umask {umask:o}");
+    assert_eq!(fs::read_link(dir.join("tools")).unwrap(), version);
 }
 
 /// With a lane user other than the runner's (`YARD_TEST_LANE_USER`, with

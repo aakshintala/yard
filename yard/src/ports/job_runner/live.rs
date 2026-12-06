@@ -361,6 +361,9 @@ pub struct OrderTools {
 /// replaces it whole.
 pub const TOOLS_LINK: &str = "tools";
 
+/// What a check's base run's key adds to the check's.
+pub const BASE_SUFFIX: &str = "-base";
+
 /// The dir in a job dir that a job may write: anything the runner hands a
 /// job to write goes here, never to the job dir itself.
 pub const SCRATCH: &str = "scratch";
@@ -1523,7 +1526,7 @@ fn fill_inputs(temp: &Path, order: &Order) -> Result<(), PortError> {
 
 /// The key of a failed check's base run.
 fn base_key(key: &str) -> String {
-    format!("{key}-base")
+    format!("{key}{BASE_SUFFIX}")
 }
 
 fn watched(stdout: &[u8]) -> Watched {

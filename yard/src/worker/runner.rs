@@ -42,7 +42,7 @@ use crate::ports::PortError;
 use crate::ports::git::Git;
 use crate::ports::git::live::LiveGit;
 use crate::ports::job_runner::live::{
-    LiveConfig, LiveJobRunner, ORDER, Order, OrderTools, TOOLS_LINK, Tokens, check_key,
+    BASE_SUFFIX, LiveConfig, LiveJobRunner, ORDER, Order, OrderTools, TOOLS_LINK, Tokens, check_key,
 };
 use crate::ports::job_runner::supervise::{STOPPED, lease_past};
 use crate::ports::job_runner::{JobHandle, JobKind, JobRunner};
@@ -50,6 +50,10 @@ use crate::types::TicketId;
 
 /// How long `watch` gives a job dir's supervisor to take its lock.
 const LOCK_WAIT: Duration = Duration::from_secs(10);
+
+/// What a deploy note names as unpinned for a model job on a host whose
+/// `worker.toml` has no `[skills]`: no harness has a per-job skills dir.
+pub const NO_SKILLS_TABLE: &str = "every harness (worker.toml has no [skills])";
 
 /// What a launch's error starts its reason with when the tools version the
 /// job must run with is not on the host: the worker installs it again and
@@ -282,8 +286,8 @@ impl Runner {
                 id,
                 repo,
                 sha,
-                token,
-            } => (id, self.tools_tree(&repo, &sha, token)),
+                github_token,
+            } => (id, self.tools_tree(&repo, &sha, github_token)),
             Message::Fail { id, key, note } => (id, self.fail(&key, &note)),
             Message::Retool { id, key, to } => (id, self.retool(&key, to.as_deref())),
             other => {
@@ -328,7 +332,13 @@ impl Runner {
                     (false, true) => JobDirState::Running,
                     (false, false) => JobDirState::Pending,
                 };
-                let tools = link_version(&dir);
+                // A check's base run has no link of its own: it runs through
+                // its check's, which ended when the check's shell did, so the
+                // version is the check's for as long as the base run goes on.
+                let tools = link_version(&dir).or_else(|| {
+                    let parent = key.strip_suffix(BASE_SUFFIX)?;
+                    link_version(&self.config.state.join(parent))
+                });
                 Some(JobEntry { key, state, tools })
             })
             .collect();
@@ -497,15 +507,24 @@ impl Runner {
     }
 
     /// The tools the job under `key` runs with, as its link names them.
-    fn job_tools(&self, key: &str) -> Option<JobTools> {
-        let version = link_version(&self.config.state.join(key))?;
-        let unpinned = self
+    pub(crate) fn job_tools(&self, key: &str) -> Option<JobTools> {
+        let dir = self.config.state.join(key);
+        let version = link_version(&dir)?;
+        let mut unpinned: Vec<String> = self
             .config
             .skills
             .iter()
             .filter(|(_, name)| name.is_empty())
             .map(|(harness, _)| harness.clone())
             .collect();
+        // A host with no `[skills]` maps no harness's skills dir, so a model
+        // job there reads its harness's live one: said, not left silent. A
+        // check has no harness.
+        let model_job = fs::read_to_string(dir.join("kind"))
+            .is_ok_and(|kind| !kind.trim().is_empty() && kind.trim() != JobKind::Check.to_string());
+        if model_job && self.config.skills.is_empty() {
+            unpinned.push(NO_SKILLS_TABLE.to_string());
+        }
         Some(JobTools { version, unpinned })
     }
 
@@ -515,7 +534,7 @@ impl Runner {
         &self,
         repo: &str,
         sha: &str,
-        token: Option<crate::ports::job_runner::LaneToken>,
+        github_token: Option<crate::ports::job_runner::LaneToken>,
     ) -> Result<Answer, PortError> {
         let parts: Vec<&str> = repo.split('/').collect();
         let named = parts.len() == 2 && parts.iter().all(|p| tools::valid_name(p) && *p != "..");
@@ -524,9 +543,10 @@ impl Runner {
                 "tools tree: {repo}@{sha} is not a repo and commit"
             )));
         }
-        let git = self
-            .config
-            .host_git(token.as_ref().map(|token| token.0.as_str()));
+        // The one token of the call, for the fetch alone: the runner holds
+        // no `yard` token of the worker's.
+        let mut git = self.config.host_git(None);
+        git.github_token = github_token.map(|token| token.0);
         let tree = tools::tree_of(&git, &self.config.clones, repo, sha).map_err(failed)?;
         serde_json::to_value(tree)
             .map(Answer::Value)

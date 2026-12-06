@@ -1695,7 +1695,13 @@ pub fn run(cli: &Cli) -> Result<Output, CliError> {
     // git runs the helper; it reads git's request and asks yardd itself.
     if let Command::Credential { action } = &cli.command {
         let config = cli.config.as_deref().map(Config::load).transpose()?;
-        return credential_helper(action, config.as_ref(), &env_token, &mut std::io::stdin());
+        return credential_helper(
+            action,
+            config.as_ref(),
+            &env_token,
+            &env_git_token,
+            &mut std::io::stdin(),
+        );
     }
     // Built into this binary: no store or yardd is needed to print it.
     if let Command::Pipeline { command } = &cli.command {
@@ -1805,6 +1811,7 @@ fn credential_helper(
     action: &str,
     config: Option<&Config>,
     env_token: &dyn Fn() -> Option<String>,
+    held: &dyn Fn() -> Option<String>,
     input: &mut dyn std::io::Read,
 ) -> Result<Output, CliError> {
     let mut text = String::new();
@@ -1812,6 +1819,12 @@ fn credential_helper(
         .read_to_string(&mut text)
         .map_err(|error| CliError::Usage(format!("reading git's request: {error}")))?;
     let gh_token = |repo: &str| {
+        // A GitHub token the caller already holds, for one git process (a
+        // tools fetch the worker's runner makes): it asks `yardd` for none,
+        // so no `yard` token is in that process.
+        if let Some(held) = held().filter(|token| !token.is_empty()) {
+            return Ok(held);
+        }
         let request = Request {
             command: Command::GhToken {
                 repo: repo.to_string(),
@@ -1823,6 +1836,12 @@ fn credential_helper(
         Ok(send(config, &request)?.text)
     };
     credential(action, &text, config.map(|config| &config.repos), &gh_token)
+}
+
+/// `YARD_GIT_TOKEN` from the environment, if set: a GitHub token held for
+/// one git process.
+fn env_git_token() -> Option<String> {
+    std::env::var("YARD_GIT_TOKEN").ok()
 }
 
 /// `YARD_TOKEN` from the environment, if set. Passed as a function so the
@@ -8060,17 +8079,52 @@ esac
             ),
             ("get", "protocol=https\nhost=github.com\n"),
         ] {
-            let output =
-                credential_helper(action, Some(&config), &env_token, &mut request.as_bytes())
-                    .unwrap();
+            let output = credential_helper(
+                action,
+                Some(&config),
+                &env_token,
+                &|| None,
+                &mut request.as_bytes(),
+            )
+            .unwrap();
             assert_eq!(output.text, "", "{action} {request}");
         }
         assert_eq!(lookups.get(), 0, "an ignored request read the environment");
         let request = "protocol=https\nhost=github.com\npath=example/widgets\n";
-        let error = credential_helper("get", Some(&config), &env_token, &mut request.as_bytes())
-            .unwrap_err();
+        let error = credential_helper(
+            "get",
+            Some(&config),
+            &env_token,
+            &|| None,
+            &mut request.as_bytes(),
+        )
+        .unwrap_err();
         assert!(error.to_string().contains("missing.token"), "{error}");
         assert_eq!(lookups.get(), 1);
+    }
+
+    /// A GitHub token held for one git process (a tools fetch the runner
+    /// makes) is the helper's answer, and it asks `yardd` for nothing: with
+    /// no `YARD_TOKEN` and a config naming a token file that is not there,
+    /// the request would otherwise fail.
+    #[test]
+    fn the_credential_helper_answers_with_a_github_token_it_is_given() {
+        let text = testing::text("yard.db").replacen(
+            "# token_file = \"surveyor.token\"",
+            "token_file = \"missing.token\"",
+            1,
+        );
+        let config = Config::parse(&text, Path::new("etc")).unwrap();
+        let request = "protocol=https\nhost=github.com\npath=example/widgets.git\n\n";
+        let output = credential_helper(
+            "get",
+            Some(&config),
+            &|| panic!("the helper asked for a `yard` token"),
+            &|| Some("ghs_held".to_string()),
+            &mut request.as_bytes(),
+        )
+        .unwrap();
+        assert_eq!(output.text, "username=x-access-token\npassword=ghs_held\n");
     }
 
     #[test]

@@ -215,6 +215,13 @@ impl Tools {
         delegate: &[u8],
         forbid: &[String],
     ) -> Result<String, String> {
+        // A version is named by the first 12 characters of the commit, so a
+        // shorter abbreviation would name it differently from the full hash.
+        if sha.len() < 12 || !sha.chars().all(|c| c.is_ascii_hexdigit()) {
+            return Err(format!(
+                "{sha:?} is not a commit hash of at least 12 hex characters"
+            ));
+        }
         let _held = INSTALL.lock().unwrap_or_else(PoisonError::into_inner);
         let version = version_name(sha, delegate);
         let io = |what: &Path, e: std::io::Error| format!("{}: {e}", what.display());
@@ -390,6 +397,7 @@ impl Tools {
         };
         let root = fs::canonicalize(&self.root)
             .map_err(|e| format!("{}: cannot be resolved: {e}", self.root.display()))?;
+        let root_dir = root.clone();
         let mut stack = vec![root];
         while let Some(path) = stack.pop() {
             let meta =
@@ -411,6 +419,27 @@ impl Tools {
                 let entries =
                     fs::read_dir(&path).map_err(|e| format!("{}: {e}", path.display()))?;
                 stack.extend(entries.flatten().map(|entry| entry.path()));
+            }
+        }
+        // Every dir above the root, as written and as resolved: whoever can
+        // write one can rename what is below it and put a tools dir of its
+        // own there. A dir others can write is no risk with the sticky bit,
+        // which stops them renaming what is not theirs.
+        let written =
+            std::path::absolute(&self.root).map_err(|e| format!("{}: {e}", self.root.display()))?;
+        for start in [&written, &root_dir] {
+            for below in start.ancestors() {
+                let Some(dir) = below.parent().filter(|dir| !dir.as_os_str().is_empty()) else {
+                    continue;
+                };
+                let meta = fs::metadata(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+                let entry =
+                    fs::symlink_metadata(below).map_err(|e| format!("{}: {e}", below.display()))?;
+                let sticky = meta.mode() & 0o1000 != 0;
+                let theirs = meta.uid() == uid || entry.uid() == uid;
+                if writable(&meta) && (!sticky || theirs) {
+                    return Ok(Some(dir.to_path_buf()));
+                }
             }
         }
         Ok(None)
@@ -734,6 +763,23 @@ mod tests {
         assert_eq!(fs::read(dir.join("bin/delegate")).unwrap(), b"delegate");
         assert_eq!(tools.current().unwrap().version, version);
         assert_eq!(tools.repo().unwrap().0, "o/t");
+    }
+
+    #[test]
+    fn an_abbreviation_shorter_than_a_version_name_is_refused() {
+        let tools = Tools::new(&temp("short-sha"));
+        let entries = [entry("bin/x", "100755", "x")];
+        let refused = tools
+            .install("o/t", "abc1234", Some(1), &entries, b"d", &[])
+            .unwrap_err();
+        assert!(refused.contains("at least 12"), "{refused}");
+        assert!(tools.versions().is_empty());
+        // 12 or more name the same version the full hash does.
+        let full = "0123456789abcdef0123456789abcdef01234567";
+        let named = tools
+            .install("o/t", &full[..12], Some(1), &entries, b"d", &[])
+            .unwrap();
+        assert_eq!(named, version_name(full, b"d"));
     }
 
     #[test]
@@ -1228,6 +1274,50 @@ mod tests {
         // A root that is not there is an error, not a clean bill.
         let gone = Tools::new(&real.join("missing"));
         assert!(gone.writable_by(uid, &[gid]).is_err());
+    }
+
+    /// A tools root the user cannot write, in a dir it can, is replaceable
+    /// whole: the user renames the root and puts its own there. So is a link
+    /// to the root, and a dir above the link's target. The sticky bit makes
+    /// a dir others write safe for an entry that is not theirs.
+    #[test]
+    fn writable_by_refuses_a_root_whose_parent_a_user_can_write() {
+        let outer = temp("above");
+        let tools = Tools::new(&outer.join("tools"));
+        fs::create_dir_all(tools.root()).unwrap();
+        // SAFETY: the call cannot fail.
+        let uid = unsafe { libc::geteuid() };
+        let other = uid.wrapping_add(1);
+        let groups = [u32::MAX];
+        let canon = |found: Option<PathBuf>| found.map(|dir| fs::canonicalize(dir).unwrap());
+        let mode = |dir: &Path, bits: u32| {
+            fs::set_permissions(dir, fs::Permissions::from_mode(bits)).unwrap();
+        };
+        mode(tools.root(), 0o755);
+        mode(&outer, 0o755);
+        assert_eq!(tools.writable_by(other, &groups).unwrap(), None);
+        // Others can write the parent: they can rename the root.
+        mode(&outer, 0o777);
+        let found = canon(tools.writable_by(other, &groups).unwrap());
+        assert_eq!(found, Some(fs::canonicalize(&outer).unwrap()));
+        // Sticky: they cannot rename what is not theirs.
+        mode(&outer, 0o1777);
+        assert_eq!(tools.writable_by(other, &groups).unwrap(), None);
+        // A group the user is in can write the parent.
+        mode(&outer, 0o775);
+        let outer_gid = fs::metadata(&outer).unwrap().gid();
+        let found = canon(tools.writable_by(other, &[outer_gid]).unwrap());
+        assert_eq!(found, Some(fs::canonicalize(&outer).unwrap()));
+        // A root that is a link: the dir holding the link can replace it.
+        mode(&outer, 0o755);
+        let linked = temp("above-link");
+        let link = linked.join("tools");
+        std::os::unix::fs::symlink(tools.root(), &link).unwrap();
+        mode(&linked, 0o777);
+        let found = canon(Tools::new(&link).writable_by(other, &groups).unwrap());
+        assert_eq!(found, Some(fs::canonicalize(&linked).unwrap()));
+        mode(&linked, 0o755);
+        mode(&outer, 0o755);
     }
 
     #[test]
