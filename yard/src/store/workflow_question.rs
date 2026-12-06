@@ -7,6 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use yaml_rust2::{Yaml, YamlLoader};
 
+use super::posts::HEADLINE_MAX;
 use super::{QuestionBody, QuestionDiff, QuestionOption};
 use crate::conductor::WorkflowChange;
 use crate::types::TicketId;
@@ -83,7 +84,7 @@ pub(super) fn permissions_question(
     QuestionBody {
         topic: repo.to_string(),
         keep_list: true,
-        title: format!("{title} ({id}): a workflow's permissions change"),
+        title: question_title(title, id),
         context,
         options,
         recommendation,
@@ -103,6 +104,22 @@ pub(super) fn permissions_question(
             })
             .collect(),
     }
+}
+
+/// "<ticket title> (t-N): a workflow's permissions change", with the ticket's
+/// title cut so the whole stays within a headline and keeps the ticket id.
+fn question_title(title: &str, id: TicketId) -> String {
+    let suffix = format!(" ({id}): a workflow's permissions change");
+    let line = title.trim().replace(['\r', '\n'], " ");
+    let room = HEADLINE_MAX.saturating_sub(suffix.len());
+    if line.len() <= room {
+        return format!("{line}{suffix}");
+    }
+    let mut end = room.saturating_sub("…".len());
+    while !line.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}…{suffix}", line[..end].trim_end())
 }
 
 /// What the change widens, over every file.
@@ -136,6 +153,14 @@ impl Widens {
 /// the change in words.
 fn file_context(change: &WorkflowChange, widens: &mut Widens) -> String {
     let path = &change.path;
+    // A file whose permissions stay as they were has nothing to compare; its
+    // diff is under "The whole change".
+    if !change.permissions {
+        return match change.after {
+            Some(_) => format!("**{path}**\n\nIts permissions are unchanged."),
+            None => format!("**{path}**\n\nFile removed."),
+        };
+    }
     let read = |text: &Option<String>| text.as_deref().map(Workflow::parse).transpose();
     let (before, after) = match (read(&change.before), read(&change.after)) {
         (Ok(before), Ok(after)) => (before, after),
@@ -289,6 +314,32 @@ enum Level {
 }
 
 impl Level {
+    /// The level `scope` takes in a mapping, or `None` when GitHub does not
+    /// document it for that scope: `id-token` has no `read`, `models` no
+    /// `write`.
+    fn parse_for(scope: &str, word: &str) -> Option<Level> {
+        let level = Level::parse(word)?;
+        (level <= Level::ceiling(scope) && !(scope == "id-token" && level == Level::Read))
+            .then_some(level)
+    }
+
+    /// The most `scope` can be granted.
+    fn ceiling(scope: &str) -> Level {
+        match scope {
+            "models" => Level::Read,
+            _ => Level::Write,
+        }
+    }
+
+    /// What `read-all` or `write-all` (`all`) grants `scope`: the most it
+    /// supports up to `all`.
+    fn granted(scope: &str, all: Level) -> Level {
+        match (scope, all) {
+            ("id-token", Level::Read) => Level::None,
+            _ => all.min(Level::ceiling(scope)),
+        }
+    }
+
     fn parse(word: &str) -> Option<Level> {
         match word {
             "none" => Some(Level::None),
@@ -335,7 +386,7 @@ impl Block {
                 .iter()
                 .map(|(scope, level)| {
                     let scope = scope.as_str().filter(|scope| SCOPES.contains(scope))?;
-                    Some((scope.to_string(), Level::parse(level.as_str()?)?))
+                    Some((scope.to_string(), Level::parse_for(scope, level.as_str()?)?))
                 })
                 .collect::<Option<Vec<_>>>()
                 .map(Block::Map),
@@ -345,7 +396,10 @@ impl Block {
 
     fn scopes(&self) -> BTreeMap<String, Level> {
         match self {
-            Block::All(level) => SCOPES.iter().map(|s| (s.to_string(), *level)).collect(),
+            Block::All(level) => SCOPES
+                .iter()
+                .map(|s| (s.to_string(), Level::granted(s, *level)))
+                .collect(),
             Block::Map(scopes) => scopes.iter().cloned().collect(),
         }
     }
@@ -388,8 +442,7 @@ impl Workflow {
             .map(|value| Block::parse(value).ok_or(()))
             .transpose()?;
         let jobs = match root.get(&key("jobs")) {
-            None => Vec::new(),
-            Some(Yaml::Hash(jobs)) => jobs
+            Some(Yaml::Hash(jobs)) if !jobs.is_empty() => jobs
                 .iter()
                 .map(|(name, job)| {
                     let name = name.as_str().ok_or(())?.to_string();
@@ -403,7 +456,8 @@ impl Workflow {
                     Ok((name, block))
                 })
                 .collect::<Result<_, ()>>()?,
-            Some(_) => return Err(()),
+            // GitHub requires a `jobs` section with at least one job.
+            _ => return Err(()),
         };
         Ok(Workflow { top, jobs })
     }
@@ -499,6 +553,7 @@ mod tests {
             path: PATH.to_string(),
             before: before.map(str::to_string),
             after: after.map(str::to_string),
+            permissions: true,
         }
     }
 
@@ -688,6 +743,134 @@ mod tests {
         assert_eq!(question.context[1], "Nothing is widened.");
         let question = ask(Some(&all), Some(&all.replace("read-all", "write-all")));
         assert!(question.context[0].contains("- contents goes from read to write"));
+    }
+
+    #[test]
+    fn a_level_github_does_not_support_for_a_scope_cannot_be_told() {
+        let write = APP.replace("contents: read", "id-token: write");
+        let read = write.replace("id-token: write", "id-token: read");
+        let question = ask(Some(&write), Some(&read));
+        assert!(
+            question.context[1].starts_with("Cannot tell"),
+            "{:?}",
+            question.context
+        );
+        assert!(!approve_recommended(&question));
+        let models = APP.replace("contents: read", "models: write");
+        let question = ask(Some(APP), Some(&models));
+        assert!(
+            question.context[1].starts_with("Cannot tell"),
+            "{:?}",
+            question.context
+        );
+        // The levels GitHub does support still read.
+        let ok = APP.replace("contents: read", "id-token: write\n  models: read");
+        let question = ask(Some(APP), Some(&ok));
+        assert!(
+            question.context[1].starts_with("Widens:"),
+            "{:?}",
+            question.context
+        );
+    }
+
+    #[test]
+    fn read_all_and_write_all_grant_only_what_a_scope_supports() {
+        let read = Workflow::parse(&APP.replace(
+            "permissions:\n  contents: read\n",
+            "permissions: read-all\n",
+        ))
+        .unwrap();
+        let Some(Access::Scopes(scopes)) = read.access("build") else {
+            panic!("scopes");
+        };
+        assert_eq!(scopes["id-token"], Level::None);
+        assert_eq!(scopes["models"], Level::Read);
+        assert_eq!(scopes["contents"], Level::Read);
+        let write = Workflow::parse(&APP.replace(
+            "permissions:\n  contents: read\n",
+            "permissions: write-all\n",
+        ))
+        .unwrap();
+        let Some(Access::Scopes(scopes)) = write.access("build") else {
+            panic!("scopes");
+        };
+        assert_eq!(scopes["id-token"], Level::Write);
+        assert_eq!(scopes["models"], Level::Read);
+        assert_eq!(scopes["issues"], Level::Write);
+    }
+
+    #[test]
+    fn a_workflow_with_no_jobs_cannot_be_read() {
+        let none = "name: app\non: push\npermissions:\n  contents: read\n";
+        let question = ask(Some(none), Some(&none.replace("read", "write")));
+        assert!(
+            question.context[1].starts_with("Cannot tell"),
+            "{:?}",
+            question.context
+        );
+        assert!(!approve_recommended(&question));
+        let empty = format!("{none}jobs: {{}}\n");
+        assert!(Workflow::parse(&empty).is_err());
+    }
+
+    #[test]
+    fn every_changed_file_has_its_diff_not_only_the_one_that_asks() {
+        let asks = change(Some(APP), Some(&APP.replace("read", "none")));
+        let steps = WorkflowChange {
+            path: ".github/workflows/ci.yml".to_string(),
+            before: Some(APP.to_string()),
+            after: Some(APP.replace("swift build", "swift test")),
+            permissions: false,
+        };
+        let gone = WorkflowChange {
+            path: ".github/workflows/old.yml".to_string(),
+            before: Some(APP.to_string()),
+            after: None,
+            permissions: false,
+        };
+        let question = permissions_question("T", TicketId(1), "yard", &[asks, steps, gone], 200);
+        let paths: Vec<_> = question.diffs.iter().map(|d| d.path.as_str()).collect();
+        assert_eq!(
+            paths,
+            [
+                PATH,
+                ".github/workflows/ci.yml",
+                ".github/workflows/old.yml"
+            ]
+        );
+        assert!(
+            question.diffs[1]
+                .text
+                .contains("+      - run: swift test\n")
+        );
+        assert!(question.diffs[2].text.contains("-name: app\n"));
+        assert!(
+            question.context[1].contains("ci.yml") && question.context[1].contains("unchanged")
+        );
+        assert!(question.context[2].contains("File removed."));
+        assert_eq!(question.context[3], "Nothing is widened.");
+    }
+
+    #[test]
+    fn a_long_ticket_title_is_cut_and_the_ticket_id_stays_in_the_headline() {
+        let long = "word ".repeat(60);
+        let question = permissions_question(
+            &long,
+            TicketId(293),
+            "yard",
+            &[change(None, Some(APP))],
+            200,
+        );
+        assert!(question.title.len() <= HEADLINE_MAX, "{}", question.title);
+        assert!(
+            question
+                .title
+                .ends_with("(t-293): a workflow's permissions change")
+        );
+        assert_eq!(
+            super::super::posts::fit_headline(&question.title),
+            question.title
+        );
     }
 
     #[test]
