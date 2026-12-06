@@ -1791,11 +1791,12 @@ A push that changes a workflow's `permissions:` asks the owner (identities.md se
 | Part | Rule |
 |---|---|
 | Title | "<Ticket title>: a workflow's permissions change" |
-| What changed | For each changed workflow file, its path, then the `permissions:` it had and the `permissions:` it will have, as two short blocks: the workflow's own and each job's that differs. "New file" or "File removed" stands in for the side that is absent, and "none set" for a file with no `permissions:` key, with the line "GitHub then gives the repository's default" |
-| In words | One line per scope that differs: "<scope> is added with read", "<scope> is added with write", "<scope> goes from read to write", "<scope> goes from write to read", "<scope> is removed". A change that ends with no `permissions:` key where there was one reads "The limits are removed" |
-| What it widens | One line: "Nothing is widened." when every line is a removal or a step from write to read; otherwise "Widens: <scopes>". A new file counts each of its scopes as added |
+| What is compared | What each job may do, before and after. A job with its own `permissions:` has exactly that block; a job without one has the workflow's block; where neither is set the job has the repository's default, which the card calls "the repository's default" and treats as write on every scope, since `yardd` does not know it. Inside a block a scope not listed is none. `read-all`, `write-all` and `{}` are read as GitHub reads them |
+| What changed | For each changed workflow file, its path, then the `permissions:` it had and the `permissions:` it will have, as two short blocks: the workflow's own and each job's that has one. "New file" or "File removed" stands in for the side that is absent. "None set" stands for a workflow with no `permissions:` key, with the line "Jobs without their own block then get the repository's default"; a job with no key is not listed, because it takes the workflow's |
+| In words | One line per job and scope whose access differs: "<scope> is added with read", "<scope> is added with write", "<scope> goes from read to write", "<scope> goes from write to read", "<scope> is removed". When every job changes alike the job's name is left off. A job that moves to the repository's default reads "<job> falls back to the repository's default, which may allow writes"; one that moves off it reads "<job> is limited to <block>" |
+| What it widens | One line: "Nothing is widened." when no job gains access: every line is a removal, a step from write to read, or a move off the repository's default. Otherwise "Widens: <scopes>", or "Widens: the repository's default" for a job that falls back to it. A new file counts each scope of each job as added. A removed `permissions:` key is a widening, never a removal |
 | A recommendation | "Approve" is recommended only when nothing is widened. For anything else the card recommends nothing: what a workflow may do is the owner's to weigh |
-| Links | The file at the parked commit, and the comparison with the base branch |
+| The whole change | After those lines, under "The whole change", each changed workflow file's diff against the base branch as a code block, cut at `console.workflow_diff_max_lines` lines a file with "<n> more lines" after it. `yardd` holds both sides from the compare that parked the push. The card carries no link to GitHub: the commit is not pushed while the question is open, and may be on the lane's host only |
 | Left out | The ticket's body, the job's output and the park's `seen` text. The card holds the change and nothing the owner has to dig through to find it |
 
 ### A reply to `yardd`
@@ -1813,6 +1814,6 @@ A push that changes a workflow's `permissions:` asks the owner (identities.md se
 |---|---|
 | The `permissions:` question (identities.md section 5, ticket 11) | Its text is built by the rules above |
 | `POST /api/topics/{id}/reply` | In a thread rooted by `yardd`, the reply's addressee is chosen as above |
-| settings.md | Rows for `console.yardd_replies_to`, and for `console.quota_warn_pct` of Amendment (13) |
+| settings.md | Rows for `console.yardd_replies_to` and `console.workflow_diff_max_lines`, and for `console.quota_warn_pct` of Amendment (13) |
 
 No new ticket: the bug ticket filed for this carries these rules as its done-when.
