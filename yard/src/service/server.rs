@@ -1117,7 +1117,8 @@ fn names_a_path(command: &Command) -> Option<&'static str> {
         | Command::Lane { .. }
         | Command::GhToken { .. }
         | Command::Credential { .. }
-        | Command::Pipeline { .. } => None,
+        | Command::Pipeline { .. }
+        | Command::Check { .. } => None,
     }
 }
 
@@ -1616,9 +1617,13 @@ pub(crate) mod tests {
             Command::new("git")
                 .args(args)
                 .current_dir(&dir)
+                .env("GIT_ALLOW_PROTOCOL", "file:http")
                 .env("GIT_TERMINAL_PROMPT", "0")
                 .env("GIT_CONFIG_NOSYSTEM", "1")
                 .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                // The lane host may allow `file:https` only; this test's
+                // server is plain http on loopback.
+                .env_remove("GIT_ALLOW_PROTOCOL")
                 .env("GIT_AUTHOR_NAME", "lane")
                 .env("GIT_AUTHOR_EMAIL", "lane@example.test")
                 .env("GIT_COMMITTER_NAME", "lane")
