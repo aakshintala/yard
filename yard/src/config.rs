@@ -1603,6 +1603,18 @@ impl Models {
             .as_deref()
     }
 
+    /// Whether an entry of any step's list, at any tier, carries `harness`:
+    /// a `not-harness:` mark naming no such entry is refused (move.md
+    /// section 9).
+    pub fn carries_harness(&self, harness: &str) -> bool {
+        self.steps().iter().any(|(_, step)| {
+            Tier::ALL
+                .iter()
+                .flat_map(|tier| step.get(*tier))
+                .any(|entry| entry.harness.as_deref() == Some(harness))
+        })
+    }
+
     /// Every step, by its key.
     fn steps(&self) -> [(&'static str, &Step); 7] {
         [
@@ -1743,7 +1755,7 @@ pub struct Model {
     #[serde(default)]
     pub display: Option<String>,
     /// The program the job's model runs in, `[a-z][a-z0-9-]*`. Read by the
-    /// `not-harness:<name>` mark only (move.md), which is not built yet.
+    /// `not-harness:<name>` mark only (move.md section 9).
     #[serde(default, deserialize_with = "harness_name")]
     pub harness: Option<String>,
 }

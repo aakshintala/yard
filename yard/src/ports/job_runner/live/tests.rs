@@ -95,6 +95,7 @@ impl Setup {
 
     fn config(&self) -> LiveConfig {
         let model = |name: &str, effort: Option<&str>| Model {
+            harness: None,
             model: name.to_string(),
             effort: effort.map(str::to_string),
             family: name.to_string(),
@@ -282,6 +283,7 @@ impl Setup {
             cause: Cause::TestGap,
         };
         JobSpec {
+            not_harness: Vec::new(),
             head: None,
             token: None,
             ticket: TicketId(3),
@@ -2322,11 +2324,124 @@ fn the_family_rules_are_against_the_recorded_authors() {
 /// An entry of `family` named `model`.
 fn entry(model: &str, family: &str) -> Model {
     Model {
+        harness: None,
         model: model.to_string(),
         effort: None,
         family: family.to_string(),
         provider: format!("p-{family}"),
     }
+}
+
+/// An entry of `family` named `model` whose `harness` is `harness`.
+fn harnessed_entry(model: &str, family: &str, harness: &str) -> Model {
+    Model {
+        harness: Some(harness.to_string()),
+        ..entry(model, family)
+    }
+}
+
+/// move.md section 9: a ticket marked `not-harness:<name>` skips each entry
+/// whose `harness` is that name, for every job kind, reviews and verifies
+/// included, and the job starts on the entry the pick took. With every
+/// entry skipped nothing is chosen, and that is no host's harness gap.
+#[test]
+fn a_not_harness_mark_skips_that_harnesses_entries_for_every_kind() {
+    let setup = Setup::new("not-harness");
+    let mut config = setup.config();
+    let list = vec![
+        harnessed_entry("example/a-1", "a", "fiber"),
+        harnessed_entry("example/b-1", "b", "codex"),
+    ];
+    for kind in [JobKind::Build, JobKind::Review, JobKind::Verify] {
+        config.models.insert((kind, Tier::Normal), list.clone());
+    }
+    let runner = LiveJobRunner::new(config);
+    for kind in [JobKind::Build, JobKind::Review, JobKind::Verify] {
+        let mut spec = setup.spec(kind);
+        spec.authors.clear();
+        assert_eq!(
+            runner.pick(&spec).unwrap().chosen.unwrap().model,
+            "example/a-1"
+        );
+        spec.not_harness = vec!["fiber".to_string()];
+        let pick = runner.pick(&spec).unwrap();
+        assert_eq!(pick.chosen.unwrap().model, "example/b-1", "{kind}");
+        assert_eq!(
+            pick.skipped,
+            [(
+                "example/a-1".to_string(),
+                "the ticket is marked not-harness:fiber".to_string()
+            )]
+        );
+        assert!(!pick.harness_gap);
+        assert_eq!(
+            runner.prepare(&spec).unwrap().model.as_deref(),
+            Some("example/b-1")
+        );
+        spec.not_harness = vec!["codex".to_string(), "fiber".to_string()];
+        let pick = runner.pick(&spec).unwrap();
+        assert_eq!(pick.chosen, None);
+        assert_eq!(pick.skipped.len(), 2);
+        // The marks leave nothing, and the host refused none: still a gap
+        // for a ticket marked for a host (D-164-1).
+        assert!(pick.harness_gap);
+    }
+}
+
+/// A fix whose build's family has an entry the ticket's marks pass over takes
+/// the next entry of another family instead of waiting for the first.
+#[test]
+fn a_fix_does_not_wait_for_a_build_family_entry_the_marks_pass_over() {
+    let setup = Setup::new("not-harness-fix");
+    let mut config = setup.config();
+    let list = vec![
+        harnessed_entry("example/a-1", "a", "fiber"),
+        harnessed_entry("example/b-1", "b", "codex"),
+    ];
+    config.models.insert((JobKind::Fix, Tier::Normal), list);
+    let runner = LiveJobRunner::new(config);
+    let mut spec = setup.spec(JobKind::Fix);
+    spec.authors.clear();
+    spec.builder = Some("a".to_string());
+    assert_eq!(
+        runner.pick(&spec).unwrap().chosen.unwrap().model,
+        "example/a-1"
+    );
+    spec.not_harness = vec!["fiber".to_string()];
+    let pick = runner.pick(&spec).unwrap();
+    assert_eq!(pick.chosen.unwrap().model, "example/b-1");
+    assert!(!pick.harness_gap);
+}
+
+/// D-164-1: a host that refuses a harness, with the ticket's marks taking
+/// the rest, can run no harness entry of the step; an entry left for
+/// another reason (a family rule) is no harness gap.
+#[test]
+fn a_host_refusal_with_the_marks_taking_the_rest_is_a_harness_gap() {
+    let setup = Setup::new("harness-gap");
+    let mut config = setup.harnessed(Via::Delegate, &["claude"]);
+    // `example/` is served by `claude`, which this host refuses.
+    let list = vec![
+        entry("example/a-1", "a"),
+        harnessed_entry("other/b-1", "b", "fiber"),
+    ];
+    config.models.insert((JobKind::Review, Tier::Normal), list);
+    let runner = LiveJobRunner::new(config);
+    let mut spec = setup.spec(JobKind::Review);
+    spec.authors.clear();
+    let pick = runner.pick(&spec).unwrap();
+    assert_eq!(pick.chosen.unwrap().model, "other/b-1");
+    assert!(!pick.harness_gap);
+    spec.not_harness = vec!["fiber".to_string()];
+    let pick = runner.pick(&spec).unwrap();
+    assert_eq!(pick.chosen, None);
+    assert!(pick.harness_gap);
+    // The family rule, not the harness, takes the entry left.
+    spec.not_harness.clear();
+    spec.authors = vec!["b".to_string()];
+    let pick = runner.pick(&spec).unwrap();
+    assert_eq!(pick.chosen, None);
+    assert!(!pick.harness_gap);
 }
 
 /// A review skips an entry of the build's family and takes the next; the

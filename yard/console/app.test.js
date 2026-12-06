@@ -9,7 +9,7 @@ const src = fs.readFileSync(path.join(__dirname, "app.js"), "utf8");
 const markdownSrc = fs.readFileSync(path.join(__dirname, "vendor", "markdown-it.min.js"), "utf8");
 
 /* A page whose elements are made on first use, one per selector. `touch`: a coarse pointer, as a phone has. */
-function boot({ fixtures, fetch, get, hash = "", wide = false, touch = false }) {
+function boot({ fixtures, fetch, get, hash = "", wide = false, touch = false, now = null }) {
   const els = {}, listeners = {}, winListeners = {}, store = new Map(), timeouts = [];   // timeouts: each AbortSignal.timeout asked for, to fire by hand
   let isWide = wide;
   const classes = () => { const set = new Set(); return { set, toggle(c, on) { (on === undefined ? !set.has(c) : on) ? set.add(c) : set.delete(c); }, contains: c => set.has(c) }; };
@@ -24,7 +24,7 @@ function boot({ fixtures, fetch, get, hash = "", wide = false, touch = false }) 
     addEventListener: (n, f) => { listeners[n] = f; }
   };
   const ctx = vm.createContext({
-    document, URLSearchParams, JSON, Promise, Date, setTimeout, clearTimeout, console, TextEncoder,
+    document, URLSearchParams, JSON, Promise, Date: now == null ? Date : class extends Date { constructor(...a) { super(...(a.length ? a : [now])); } static now() { return now; } }, setTimeout, clearTimeout, console, TextEncoder,
     location: { search: fixtures ? "?fixtures=1" : "", hash, href: "https://yard.example/" },
     window: { addEventListener: (n, f) => { winListeners[n] = f; }, scrollTo() {}, matchMedia: q => ({ matches: /pointer/.test(q) ? touch : isWide }) },
     setInterval() {}, fetch, URL, btoa, AbortSignal: { timeout: ms => { const c = new AbortController(); timeouts.push({ ms, abort: () => c.abort(new Error("timed out")) }); return c.signal; } },
@@ -41,7 +41,8 @@ function boot({ fixtures, fetch, get, hash = "", wide = false, touch = false }) 
   const key = (k, mods = {}) => { const e = { key: k, prevented: false, preventDefault() { this.prevented = true; }, ...mods }; listeners.keydown(e); return e; };
   const go = h => { ctx.location.hash = h; winListeners.hashchange(); };
   const resize = w => { isWide = w; winListeners.resize(); };
-  return { el, run, click, key, go, ctx, resize, timeouts, input: (target, data) => listeners.input({ target, data }), change: target => listeners.change({ target }), document, store };
+  const fire = (name, e) => { const ev = { prevented: false, preventDefault() { this.prevented = true; }, ...e }; listeners[name](ev); return ev; };
+  return { el, run, click, key, go, ctx, resize, timeouts, fire, input: (target, data) => listeners.input({ target, data }), change: target => listeners.change({ target }), document, store };
 }
 const booted = [];
 const tick = () => new Promise(r => setTimeout(r, 0));
@@ -741,6 +742,17 @@ test("a question's diffs draw under The whole change, cut at shown lines with th
   assert.doesNotMatch(page.run(`questionHtml(${JSON.stringify(none)}, { id: null }, { posts: [], ids: new Set() })`), /The whole change/);
 });
 
+test("on a question with a whole change, the answer buttons follow the change", async () => {
+  const page = boot({ fixtures: true, fetch: down });
+  await tick();
+  const opt = k => ({ key: k, label: "L" + k, for: [], against: [], recommended: false });
+  const p = { id: 9, at: 1, sender: "yardd", kind: "question", to: "owner", text: "T", headline: "T", tags: [], cc: [], reply_to: null, answered: null,
+    question: { context: [], recommendation: "R", options: [opt("A"), opt("B")], diffs: [{ path: "w.yml", text: "+a\n", shown: 1 }] } };
+  const t = { state: "open", owes: ["owner"], posts: [p] };
+  const html = page.run(`questionHtml(${JSON.stringify(p)}, ${JSON.stringify(t)}, { thread: ${JSON.stringify(t)}, posts: [], ids: new Set() })`);
+  assert.match(html, /The whole change[\s\S]*<div class="picks"[\s\S]*<button type="button" class="reply"/, "the change, then the buttons, then Reply");
+});
+
 test("the owner's post, a ticket's body and every full decision text draw Markdown; a title and an event line do not", async () => {
   const page = boot({ fixtures: true, fetch: down });
   await tick();
@@ -783,7 +795,7 @@ test("a question card answers with one press and a confirm; the selected option 
   const page = await liveAt("#needs/topic/1", posts);
   assert.match(page.el("#thread").innerHTML, /data-pick="A" data-q="1" aria-pressed="false"/);
   await page.click({ dataset: { pick: "A", q: "1" } });
-  assert.match(page.el(".ctop").innerHTML, /data-pick="A" data-q="1" aria-pressed="true"/);
+  assert.match(page.el("#posts").innerHTML, /data-pick="A" data-q="1" aria-pressed="true"/);
   assert.equal(page.el("[data-send]").textContent, "Send answer");
   await page.click({ dataset: { pick: "A", q: "1" } });
   assert.equal(page.el("[data-send]").textContent, "Send");
@@ -813,7 +825,7 @@ test("a question inside a thread is answered by its own id", async () => {
 test("Reply on a post quotes it, and the reply carries reply_to", async () => {
   const posts = [];
   const page = await liveAt("#needs/topic/10", posts);
-  assert.match(page.el("#thread").innerHTML, /<button type="button" class="reply" data-sel="12" aria-pressed="false" aria-label="Reply to Design, [0-9:]+">Reply<\/button>/);
+  assert.match(page.el("#thread").innerHTML, /<button type="button" class="reply" data-sel="12" aria-pressed="false" aria-label="Reply to Design, [A-Za-z0-9: ]+">Reply<\/button>/);
   await page.click({ dataset: { sel: "12" } });
   assert.match(page.el(".ctop").innerHTML, /Replying to Design: The touch only stops an agent/);
   box(page, 10, "Why not both?");
@@ -832,7 +844,7 @@ test("typing @ opens the picker; tags show who will start before Send and go out
   assert.match(page.el(".ctop").innerHTML, /<ul class="picker" aria-label="Bring a role in">[\s\S]*data-tag="design"[\s\S]*data-cc="design"/);
   await page.click({ dataset: { tag: "design" } });
   assert.equal(ta.value, "@design ");
-  assert.doesNotMatch(page.el(".ctop").innerHTML, /class="picker"/);
+  assert.match(page.el(".ctop").innerHTML, /class="picker"[\s\S]*data-tag="design" aria-pressed="true"/, "the list stays open: each row is a toggle");
   assert.match(page.el(".cfoot").innerHTML, /Sending starts a session for Design\./);
   await page.click({ dataset: { tag: "flywheel" } });
   await page.click({ dataset: { cc: "switchyard" } });
@@ -886,7 +898,7 @@ test("Mute and Unmute are one control on each row and in the header", async () =
   assert.deepEqual(posts, [["api/topics/75/mute", { muted: false }, false], ["api/topics/10/mute", { muted: true }, false]]);
 });
 
-test("New thread is an empty thread with two chips, at most one set, and sends what was picked", async () => {
+test("New thread is an empty thread with two chips, a piece of work or roles, and sends what was picked", async () => {
   const posts = [];
   const page = await liveAt("#w/eval/new/thread", posts);
   let html = page.el("#thread").innerHTML;
@@ -894,9 +906,8 @@ test("New thread is an empty thread with two chips, at most one set, and sends w
   assert.match(page.el(".ctop").innerHTML, /data-menu="work"[^>]*>Piece of work: Eval</);   // nav named it after the form was drawn: a poll updates the chip, not the form
   assert.match(html, /data-menu="role"[^>]*>Role</);
   await page.click({ dataset: { ntrole: "design" } });
-  html = page.el("#thread").innerHTML;
-  assert.match(html, /data-menu="work" aria-haspopup="true" aria-expanded="false" disabled>Piece of work</);
-  assert.match(html, /Sending starts a session for Design\. A thread to one role has no piece of work\./);
+  assert.match(page.el(".ctop").innerHTML, /data-menu="work" aria-haspopup="true" aria-expanded="false" disabled>Piece of work</);
+  assert.match(page.el(".cfoot").innerHTML, /Sending starts a session for Design\. A thread to one role has no piece of work\./);
   await page.click({ dataset: { ntwork: "identities" } });
   html = page.el("#thread").innerHTML;
   assert.match(html, />Piece of work: Identities</);
@@ -1317,7 +1328,7 @@ test("a card naming a role to ask offers Ask <role>, which starts a thread to it
   assert.doesNotMatch(page.run(`postHtml(${JSON.stringify({ ...card, sender: "surveyor" })}, { posts: [], ids: new Set() })`), /data-ask=/);
   await page.click({ dataset: { ask: "flywheel", asked: "Builder failed twice" } });
   page.go(page.ctx.location.hash); await settle();
-  assert.equal(page.run("state.nt.role"), "flywheel");
+  assert.deepEqual([...page.run("state.nt.roles")], ["flywheel"]);
   assert.equal(page.run(`draft.get("new")`), "> Builder failed twice\n\n");
   assert.match(page.ctx.location.hash, /new\/thread$/);
 });
@@ -1708,6 +1719,243 @@ test("in Direct a role's reply shows no quote line, the owner's Reply does", asy
   ];
   page.run(`data["direct/coordinator"] = { ...data["direct/coordinator"], posts: ${JSON.stringify(posts)} }; renderPane()`);
   assert.deepEqual(quoted(page.el("#dm-posts").innerHTML), ['<div class="quote">You: Root</div>', '<div class="quote">Coordinator: Later</div>']);
+});
+
+/* ---------- Console 28: the thread and its rows on the phone ---------- */
+async function phoneAt(hash, posts) {
+  const page = boot({ fixtures: false, fetch: live(posts), hash, wide: false, touch: true });
+  await settle();
+  return page;
+}
+const phoneCss = () => { const css = fs.readFileSync(path.join(__dirname, "app.css"), "utf8"); return [css.slice(0, css.indexOf("@media (max-width: 899px)")), css.slice(css.indexOf("@media (max-width: 899px)"))]; };
+
+test("at 390px a thread's header holds Back, the title and More; More's sheet holds the five actions and each works", async () => {
+  const [, phone] = phoneCss();
+  assert.match(phone, /\.thread > header \.tools \{ display: none; \}/, "the header's controls are hidden under 900px");
+  assert.match(phone, /\.sum\.more \{ display: inline-flex;/, "More shows under 900px");
+  assert.match(phoneCss()[0], /\.sum\.more, \.swipe, \.rowmenu \{ display: none; \}/, "and not from 900px");
+  const hidden = [...fs.readFileSync(path.join(__dirname, "app.css"), "utf8").matchAll(/([^{}]+)\{[^}]*display: none/g)].flatMap(m => m[1].split(",").map(x => x.trim()));
+  assert.ok(!hidden.includes(".more"), "no rule hides every .more: the detail's \"Show the detail\" label is one");
+  const posts = [];
+  const page = await phoneAt("#needs/topic/10", posts);
+  const head = page.el("#thread").innerHTML.match(/<header>[\s\S]*?<\/header>/)[0];
+  assert.match(head, /data-back[\s\S]*id="thread-title">Touch ID[\s\S]*<button type="button" class="sum more" data-more="10" aria-haspopup="dialog">More<\/button><\/header>/);
+  const more = async () => { await page.click({ dataset: { more: "10" } }); assert.equal(page.el("#sheet").open, true); return page.el("#sheet-body").innerHTML; };
+  const sheet = await more();
+  const actions = [...sheet.matchAll(/<button [^>]*>([\s\S]*?)<\/button>/g)].map(m => m[1].replace(/<[^>]+>/g, "").replace("✓", "").trim());
+  assert.deepEqual(actions, ["Rename", "Move", "Summarise", "Mute", "Done", "Cancel"]);
+  // Rename: a sheet with the title, sent as one line.
+  await page.click({ dataset: { rename: "10" } });
+  assert.match(page.el("#sheet-body").innerHTML, /<label for="rn-title">Title<\/label><input type="text" id="rn-title" value="Touch ID/);
+  page.el("#rn-title").value = "  ";
+  await page.click({ dataset: { sheet: "ok" }, disabled: false });
+  assert.deepEqual(posts, [], "an empty title is not sent");
+  page.el("#rn-title").value = "x".repeat(121);
+  await page.click({ dataset: { sheet: "ok" }, disabled: false });
+  assert.deepEqual(posts, [], "a title over 120 bytes is not sent");
+  page.el("#rn-title").value = "  Touch only at sign-in ";
+  await page.click({ dataset: { sheet: "ok" }, disabled: false });
+  assert.deepEqual(posts.splice(0), [["api/topics/10/title", { title: "Touch only at sign-in" }, false]]);
+  // Move: the move sheet takes the More sheet's place.
+  await more();
+  await page.click({ dataset: { move: "10" } });
+  assert.match(page.el("#sheet-body").innerHTML, /Move to a piece of work/);
+  page.el('input[name="pick"]:checked').value = "eval";
+  await page.click({ dataset: { sheet: "ok" }, disabled: false });
+  assert.deepEqual(posts.splice(0), [["api/topics/10/place", { work: "eval" }, false]]);
+  // Summarise, Mute and Done: one press each, and the sheet closes.
+  for (const [ds, want] of [[{ sum: "10" }, ["api/topics/10/summary", {}, false]], [{ mute: "10", muted: "false" }, ["api/topics/10/mute", { muted: true }, false]], [{ done: "10" }, ["api/topics/10/close", {}, false]]]) {
+    await more();
+    await page.click({ dataset: ds });
+    assert.equal(page.el("#sheet").open, false, JSON.stringify(ds));
+    assert.deepEqual(posts.splice(0), [want]);
+  }
+  // Done leaves a line with Undo for 8 seconds; Undo reopens.
+  const waits = [], realSet = page.ctx.setTimeout;
+  page.ctx.setTimeout = (f, ms) => { waits.push(ms); return 1; };
+  await more();
+  await page.click({ dataset: { done: "10" } });
+  posts.splice(0);
+  assert.match(page.el("#toast").innerHTML, /^Done <button type="button" class="undo" data-undo="10">Undo<\/button>$/);
+  assert.equal(waits[waits.length - 1], 8000);
+  page.ctx.setTimeout = realSet;
+  await page.click({ dataset: { undo: "10" } });
+  assert.deepEqual(posts.splice(0), [["api/topics/10/reopen", {}, false]]);
+});
+
+test("answer buttons are in the question's card and nothing is pinned above the reply box; an answered card shows the answer", async () => {
+  const page = await phoneAt("#needs/topic/10", []);
+  const html = page.el("#thread").innerHTML, card = html.match(/<section class="question[\s\S]*?<\/section>/)[0];
+  assert.match(card, /<\/div><div class="picks" role="group" aria-label="Your answer"><button type="button" class="pick" data-pick="A" data-q="18"[\s\S]*data-pick="B" data-q="18"[\s\S]*<\/div><button type="button" class="reply"/, "after the card's last line");
+  const ctop = html.match(/<div class="ctop">([\s\S]*?)<\/div>\s*<div class="row">/)[1];
+  assert.doesNotMatch(ctop, /data-pick|Answer/, "nothing above the reply box");
+  await page.click({ dataset: { pick: "B", q: "18" } });
+  assert.match(page.el("#posts").innerHTML, /data-pick="B" data-q="18" aria-pressed="true"/);
+  assert.doesNotMatch(page.el(".ctop").innerHTML, /data-pick/);
+  const answered = (await phoneAt("#w/fiber-cutover/topic/30", [])).el("#thread").innerHTML.match(/<section class="question[\s\S]*?<\/section>/)[0];
+  assert.match(answered, /<p class="answered"><b>Switchyard's answer:<\/b> A, Move now with 2 workers<\/p>/);
+  assert.doesNotMatch(answered, /data-pick/);
+});
+
+test("under 900px a row has no buttons of its own: it swipes left to Done and right to Mute, and a long press gives both", async () => {
+  const [wideCss, phone] = phoneCss();
+  assert.match(phone, /\.rowacts \{ display: none; \}/, "no icon buttons on a row under 900px");
+  assert.match(wideCss, /\.trow:hover \.rowacts, \.trow:focus-within \.rowacts \{ opacity: 1; \}/, "from 900px they show on hover and focus");
+  const posts = [];
+  const page = await phoneAt("#needs", posts);
+  const row10 = page.el("#list").innerHTML.match(/<div class="trow[^"]*" data-row="10">[\s\S]*?<\/span><\/div>/)[0];
+  assert.match(row10, /<span class="swipe" aria-hidden="true"><button type="button" class="sw mute" tabindex="-1" data-mute="10" data-muted="false">Mute<\/button><button type="button" class="sw done" tabindex="-1" data-done="10"><span>✓<\/span> Done<\/button><\/span>/);
+  const row = id => { const t = { style: {} }; return { dataset: { row: String(id) }, offsetWidth: 390, querySelector: () => t, t }; };
+  const swipe = (r, dx, dy = 0) => {
+    const target = { closest: sel => sel === ".trow" ? r : null };
+    page.fire("touchstart", { target, touches: [{ clientX: 200, clientY: 100 }] });
+    const moves = [page.fire("touchmove", { target, touches: [{ clientX: 200 + dx / 2, clientY: 100 + dy / 2 }] }), page.fire("touchmove", { target, touches: [{ clientX: 200 + dx, clientY: 100 + dy }] })];
+    return { moves, end: page.fire("touchend", { target }) };
+  };
+  // A full swipe left is Done, a full swipe right is Mute; Unmute on a muted row.
+  swipe(row(10), -300); await settle();
+  swipe(row(10), 300); await settle();
+  swipe(row(75), 300); await settle();
+  assert.deepEqual(posts.splice(0), [["api/topics/10/close", {}, false], ["api/topics/10/mute", { muted: true }, false], ["api/topics/75/mute", { muted: false }, false]]);
+  // A shorter swipe uncovers the action and does nothing yet; the uncovered button does it.
+  const r = row(10), s = swipe(r, -80);
+  assert.equal(r.dataset.swiped, "done");
+  assert.equal(r.t.style.transform, "translateX(-96px)");
+  assert.ok(s.moves[1].prevented && s.end.prevented, "a sideways swipe neither scrolls nor opens the thread");
+  assert.deepEqual(posts, []);
+  await page.click({ dataset: { done: "10" } });
+  assert.deepEqual(posts.splice(0), [["api/topics/10/close", {}, false]]);
+  assert.equal(swipe(row(10), 80).moves.length, 2);
+  // A mostly vertical move is a scroll.
+  const v = row(10), vs = swipe(v, 20, 120);
+  assert.equal(v.dataset.swiped, undefined);
+  assert.ok(!vs.moves[1].prevented && !vs.end.prevented);
+  assert.deepEqual(posts, []);
+  // Under 900px the row's actions are also one button a keyboard or screen reader reaches; it opens the same sheet.
+  assert.match(row10, /<button type="button" class="rowmenu" data-rowmenu="10" aria-haspopup="dialog">Actions for [^<]+<\/button><span class="swipe"/);
+  assert.match(phone, /\.rowmenu \{ display: block;[^}]*clip-path: inset\(50%\);/, "clipped away, not display: none, so it can take focus");
+  assert.match(phone, /\.rowmenu:focus \{[^}]*clip-path: none;/, "and drawn while it has focus");
+  await page.click({ dataset: { rowmenu: "10" } });
+  assert.equal(page.el("#sheet").open, true);
+  assert.match(page.el("#sheet-body").innerHTML, /data-mute="10" data-muted="false">Mute<\/button><button type="button" class="new" data-done="10">/);
+  page.el("#sheet").close();
+  // A phone that interrupts a swipe puts the row back where it was.
+  const cancelled = row(10), cs = { closest: sel => sel === ".trow" ? cancelled : null };
+  page.fire("touchstart", { target: cs, touches: [{ clientX: 200, clientY: 100 }] });
+  page.fire("touchmove", { target: cs, touches: [{ clientX: 150, clientY: 100 }] });
+  page.fire("touchmove", { target: cs, touches: [{ clientX: 100, clientY: 100 }] });
+  assert.equal(cancelled.t.style.transform, "translateX(-100px)");
+  page.fire("touchcancel", {});
+  assert.equal(cancelled.t.style.transform, "", "no stray offset");
+  assert.equal(cancelled.dataset.swiped, undefined);
+  // A long press opens both actions as a sheet, and the lifted finger opens nothing.
+  page.run("SWIPE.hold = 1");
+  const target = { closest: sel => sel === ".trow" ? row(10) : null };
+  const timers = [], realSet = page.ctx.setTimeout;
+  page.ctx.setTimeout = (f, ms) => { timers.push([f, ms]); return timers.length; };
+  page.fire("touchstart", { target, touches: [{ clientX: 200, clientY: 100 }] });
+  page.ctx.setTimeout = realSet;
+  assert.equal(page.el("#sheet").open, false, "nothing opens before the hold time");
+  timers.find(([, ms]) => ms === 1)[0]();   // the hold timer, run by hand
+  assert.equal(page.el("#sheet").open, true);
+  assert.match(page.el("#sheet-body").innerHTML, /data-mute="10" data-muted="false">Mute<\/button><button type="button" class="new" data-done="10"><span aria-hidden="true">✓<\/span> Done<\/button>/);
+  assert.ok(page.fire("touchend", { target }).prevented);
+  await page.click({ dataset: { mute: "10", muted: "false" } });
+  assert.equal(page.el("#sheet").open, false);
+  assert.deepEqual(posts.splice(0), [["api/topics/10/mute", { muted: true }, false]]);
+});
+
+test("the role control toggles rows, reads the roles picked and sends each of them", async () => {
+  const posts = [];
+  const page = await liveAt("#general/new/thread", posts);
+  await page.click({ dataset: { menu: "role" } });
+  const picker = () => page.el(".ctop").innerHTML;
+  const chip = () => picker().match(/data-menu="role"[^>]*>([^<]*)</)[1];
+  assert.match(picker(), /data-ntrole="design" aria-pressed="false"/);
+  await page.click({ dataset: { ntrole: "design" } });
+  await page.click({ dataset: { ntrole: "flywheel" } });
+  assert.match(picker(), /<ul class="picker" aria-label="Roles">/, "the list stays open while roles are picked");
+  assert.match(picker(), /data-ntrole="flywheel" aria-pressed="true"[\s\S]*data-ntrole="design" aria-pressed="true"/);
+  assert.equal(chip(), "Roles: Design and Flywheel");
+  await page.click({ dataset: { ntrole: "surveyor" } });
+  assert.equal(chip(), "3 roles");
+  await page.click({ dataset: { ntrole: "surveyor" } });
+  assert.match(picker(), /data-ntrole="surveyor" aria-pressed="false"/, "a second press unselects");
+  assert.match(page.el(".cfoot").innerHTML, /Sending starts a session for Design and Flywheel\./);
+  box(page, "new", "Both of you, please");
+  await page.click({ dataset: { send: "new" }, disabled: false });
+  assert.deepEqual(posts.splice(0), [["api/topics", { text: "Both of you, please", work: null, to: ["design", "flywheel"], tags: [], cc: [], continues: null }, false]]);
+  // One role goes as its name; "Nobody yet" clears the list.
+  assert.equal(page.ctx.location.hash, "general/topic/99");
+  page.go("general"); await settle();
+  page.go("general/new/thread"); await settle();
+  await page.click({ dataset: { ntrole: "design" } });
+  assert.equal(chip(), "Role: Design");
+  await page.click({ dataset: { ntrole: "" } });
+  assert.equal(chip(), "Role");
+  await page.click({ dataset: { ntrole: "coordinator" } });
+  box(page, "new", "Just you");
+  await page.click({ dataset: { send: "new" }, disabled: false });
+  assert.deepEqual(posts.splice(0).map(p => p[1].to), ["coordinator"]);
+  // On a reply, the same control opens the list, its rows are toggles that stay open, and it reads the names picked.
+  page.go("needs/topic/10"); await settle();
+  assert.match(page.el("#thread").innerHTML, /<button type="button" class="pick" data-menu="tag" aria-haspopup="true" aria-expanded="false">Role<\/button>/);
+  await page.click({ dataset: { menu: "tag" } });
+  assert.match(picker(), /<ul class="picker" aria-label="Bring a role in">/);
+  const tagChip = () => picker().match(/data-menu="tag"[^>]*>([^<]*)</)[1];
+  await page.click({ dataset: { tag: "design" } });
+  await page.click({ dataset: { tag: "flywheel" } });
+  assert.match(picker(), /<ul class="picker"/, "the list stays open while roles are picked");
+  assert.match(picker(), /data-tag="flywheel" aria-pressed="true"[\s\S]*data-tag="design" aria-pressed="true"/);
+  assert.equal(tagChip(), "Roles: Design and Flywheel");
+  await page.click({ dataset: { tag: "surveyor" } });
+  assert.equal(tagChip(), "3 roles");
+  await page.click({ dataset: { tag: "surveyor" } });
+  assert.match(picker(), /data-tag="surveyor" aria-pressed="false"/, "a second press unselects");
+  box(page, 10, "Both of you");
+  await page.click({ dataset: { send: "10" }, disabled: false });
+  assert.deepEqual(posts.splice(0).map(p => p[1].tags), [["design", "flywheel"]], "every role picked is sent");
+  // Typing @ still opens the list.
+  page.go("needs/topic/10"); await settle();
+  page.input(box(page, 10, "@"), "@");
+  await page.click({ dataset: { tag: "design" } });
+  assert.match(picker(), /data-tag="design" aria-pressed="true"/);
+  await page.click({ dataset: { tag: "design" } });
+  assert.equal(page.run("state.tags.length"), 0);
+});
+
+test("wording: You're next, and no line saying replies take minutes", async () => {
+  const page = await at("#needs/topic/1");
+  assert.match(page.el("#thread").innerHTML, /Eval\. You, coordinator\. You're next\./);
+  assert.doesNotMatch(page.el("#thread").innerHTML, /You is next|Replies take a few minutes/);
+  assert.doesNotMatch(src, /Replies take a few minutes/);
+  assert.match(page.run(`whereHtml(Object.assign({}, data["topics/1"], { owes: ["owner", "design"] }))`), /You and design are next\./);
+});
+
+test("under 900px a role's post and the owner's post read at one size, and code keeps its size", () => {
+  const [wideCss, phone] = phoneCss();
+  assert.match(wideCss, /\.mine \.bubble \{[^}]*font-size: 17px;/);
+  assert.match(phone, /\.post \.head, \.post \.body \{ font-size: 17px; \}/);
+  assert.match(phone, /\.post \.body \.md code \{ font-size: 13\.2px; \}/, ".88 of the 15px body it had");
+  assert.match(wideCss, /\.head \{ margin: 1px 0 0; font-size: 18px;/, "from 900px nothing changes");
+});
+
+test("a time from an earlier day shows the weekday, then the date, then the year: calendar days, not hours", async () => {
+  const page = boot({ fixtures: true, fetch: down });
+  const now = new Date(2026, 11, 6, 9, 0).getTime();   // Sunday 6 Dec 2026
+  const when = (y, m, d, h, min, at = now) => page.run(`when(${new Date(y, m, d, h, min).getTime()}, ${at})`);
+  assert.equal(when(2026, 11, 6, 4, 10), "04:10");
+  assert.equal(when(2026, 11, 5, 23, 50, new Date(2026, 11, 6, 0, 30).getTime()), "Sat 23:50", "40 minutes ago, yesterday");
+  assert.equal(when(2026, 11, 4, 4, 10), "Fri 04:10");
+  assert.equal(when(2026, 10, 30, 4, 10), "Mon 04:10", "six days back");
+  assert.equal(when(2026, 10, 29, 4, 10), "29 Nov 04:10", "this weekday last week is a date");
+  assert.equal(when(2026, 10, 28, 4, 10), "28 Nov 04:10");
+  assert.equal(when(2026, 0, 3, 4, 10), "3 Jan 04:10", "no leading zero");
+  assert.equal(when(2025, 10, 28, 4, 10), "28 Nov 2025");
+  assert.equal(when(2025, 11, 31, 23, 0, new Date(2026, 0, 1, 1, 0).getTime()), "Wed 23:00", "yesterday across the new year");
+  const p = await at("#needs/topic/10", { now: Date.UTC(2026, 11, 5, 12, 0) });   // a clock fixed after every fixture time, so the day shown does not depend on today's date
+  assert.match(p.el("#thread").innerHTML, /<b>Design<\/b> [A-Z][a-z]{2} \d\d:\d\d|<b>Design<\/b> \d{1,2} [A-Z][a-z]{2} \d\d:\d\d/, "a post from an earlier day shows its day");
+  assert.match(p.el("#list").innerHTML, /<time>([A-Z][a-z]{2} |\d{1,2} [A-Z][a-z]{2} )\d\d:\d\d<\/time>/, "and so does a row");
 });
 
 test("the owner's post shows a grey tick, a filled blue one when picked up by all, and a label naming each role and time", async () => {
