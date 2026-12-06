@@ -943,11 +943,17 @@ impl JobRunner for RemoteJobRunner {
         {
             exit.clone_from(&ended.exit);
         }
+        let errors = ended
+            .files
+            .iter()
+            .any(|file| file.name == "stderr")
+            .then(|| dir.join("stderr").display().to_string());
         Ok(JobResult {
             log: dir.join(&ended.log).display().to_string(),
             tokens: ended.tokens,
             usage: ended.usage,
             output,
+            errors,
         })
     }
 }

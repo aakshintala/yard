@@ -4316,6 +4316,7 @@ fn run_pass(
             required_checks,
             main_checks,
             waits: env.config.waits,
+            quota: env.config.quota.clone(),
             environment_hints,
             docs,
             merge,
@@ -4379,6 +4380,10 @@ fn waiting_on(wait: &Wait) -> String {
         Wait::Rerun => "CI was asked to rerun the failed jobs".to_string(),
         Wait::FailedRunNotDone => "a failed run still has jobs running".to_string(),
         Wait::NoModel(why) => why.clone(),
+        Wait::Quota(kind, out) => format!(
+            "no entry of the {kind} list may run on quota: {}",
+            out.join(", ")
+        ),
         Wait::StaleConflict => {
             "GitHub still reports a conflict with main that is already merged".to_string()
         }
@@ -8508,6 +8513,7 @@ esac
         let repo = &config.repos["example/widgets"];
         assert_eq!(repo.check_timeout_secs, Some(5400));
         let spec = JobSpec {
+            quota: Default::default(),
             not_harness: Vec::new(),
             token: None,
             ticket: TicketId(1),
@@ -11044,6 +11050,38 @@ mod brief_posts {
                 .unwrap();
             assert!(activation.contains(&format!("| `{kind}` |")), "{kind}");
         }
+    }
+
+    /// The rehearsal's two post commands (INSTALL.md, "Rehearsing the
+    /// switch") pass the parser and the headline rules, with a body that
+    /// runs past one line, and the first opens a topic the second replies
+    /// to: a `report` opens none, and a reply to it is refused.
+    #[test]
+    fn the_install_documents_rehearsal_posts_pass_the_parser_and_open_a_topic() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("deploy/INSTALL.md");
+        let text = std::fs::read_to_string(path).unwrap();
+        let lines: Vec<String> = post_lines(&text)
+            .into_iter()
+            .map(|line| {
+                line.replace("<role>", "surveyor")
+                    .replace("<owner>/<name>", "example/widgets")
+                    .replace("<ticket>", "t-167")
+                    .replace("<post id>", "7")
+                    .replace("$scratch", "/tmp/scratch")
+            })
+            .collect();
+        assert_eq!(lines.len(), 2, "{lines:#?}");
+        for line in &lines {
+            if let Err(why) = check(line) {
+                panic!("{line}\n{why}");
+            }
+        }
+        assert!(lines[0].contains("--kind note"), "{}", lines[0]);
+        assert!(
+            lines[1].contains("--kind reply --reply-to 7"),
+            "{}",
+            lines[1]
+        );
     }
 
     #[test]
