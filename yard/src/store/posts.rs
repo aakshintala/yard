@@ -2805,6 +2805,7 @@ mod tests {
             hints: Default::default(),
             redactor: None,
             held: None,
+            only_marked: Default::default(),
             branch_heads: None,
             activation: None,
         };
@@ -2853,6 +2854,7 @@ mod tests {
             hints: Default::default(),
             redactor: None,
             held: None,
+            only_marked: Default::default(),
             branch_heads: None,
             activation: None,
         };
@@ -3385,6 +3387,7 @@ mod thread_tests {
             hints: Default::default(),
             redactor: None,
             held: None,
+            only_marked: Default::default(),
             branch_heads: None,
             activation: None,
         };
@@ -3427,6 +3430,7 @@ mod thread_tests {
             hints: Default::default(),
             redactor: None,
             held: None,
+            only_marked: Default::default(),
             branch_heads: None,
             activation: None,
         };

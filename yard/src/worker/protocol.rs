@@ -356,11 +356,14 @@ pub enum Message {
     },
     /// worker: this host's own ceiling, after `registered` and again after
     /// the worker rereads its config (`SIGHUP`). `None` is no ceiling;
-    /// `repos` are the `owner/name` clones present.
+    /// `repos` are the `owner/name` clones present. `only_marked`: the host
+    /// takes only tickets marked for it (identities.md section 3).
     Capacity {
         lanes: Option<u32>,
         builds: Option<u32>,
         repos: Vec<String>,
+        #[serde(default)]
+        only_marked: bool,
         /// The harnesses the host runs no job on; empty from an older
         /// worker.
         #[serde(default)]
@@ -803,6 +806,7 @@ mod tests {
             lanes: Some(2),
             builds: None,
             repos: vec!["owner/name".to_string()],
+            only_marked: true,
             refuse_harness: vec!["claude".to_string()],
             check_env: vec!["CARGO_BUILD_JOBS=2".to_string()],
         };
