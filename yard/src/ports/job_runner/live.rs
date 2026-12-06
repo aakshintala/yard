@@ -57,7 +57,7 @@ use super::{
 use crate::config::{Harness, Via};
 use crate::ports::PortError;
 use crate::ports::git::live::LiveGit;
-use crate::ports::github::failed_tests;
+use crate::ports::github::{FailedTestPattern, failed_tests};
 use crate::store::{Cause, Finding, TicketKind};
 use crate::types::{FindingId, TicketId, Tier};
 
@@ -278,6 +278,11 @@ pub struct LiveConfig {
     pub check_env: Vec<String>,
     /// How long a check may run before it is killed and fails.
     pub check_timeout: Duration,
+    /// How long a failed check's base run may run before it is killed.
+    pub base_timeout: Duration,
+    /// The repo's `failed_test_pattern`: a regex whose first group names a
+    /// failed test in the check's log. `None`: the libtest line.
+    pub failed_test_pattern: Option<String>,
     /// How long a model job may run before it is cancelled and fails: `None`
     /// for no limit. A worker sets none: each order brings its own.
     pub job_timeout: Option<Duration>,
@@ -413,6 +418,12 @@ pub struct CheckOrder {
     pub base_branch: String,
     pub check_timeout_ms: u64,
     pub check_env: Vec<String>,
+    /// The base run's timeout. Absent, in older orders: the check's.
+    #[serde(default)]
+    pub base_timeout_ms: Option<u64>,
+    /// The repo's `failed_test_pattern`. Absent: the libtest line.
+    #[serde(default)]
+    pub failed_test_pattern: Option<String>,
 }
 
 impl LiveConfig {
@@ -423,6 +434,9 @@ impl LiveConfig {
         self.base_branch = check.base_branch.clone();
         self.check_timeout = Duration::from_millis(check.check_timeout_ms);
         self.check_env = check.check_env.clone();
+        self.base_timeout =
+            Duration::from_millis(check.base_timeout_ms.unwrap_or(check.check_timeout_ms));
+        self.failed_test_pattern = check.failed_test_pattern.clone();
         self
     }
 }
@@ -754,14 +768,18 @@ impl LiveJobRunner {
     /// The supervisor command for a check run in `cwd`: `/bin/sh` with `shell`
     /// as its arguments, a clean environment and a per-job `TMPDIR` the
     /// supervisor makes and removes.
-    fn check_command(
+    /// A base run's command: this runner's check settings, under the base
+    /// run's own timeout.
+    fn base_command(
         &self,
         key: &str,
         dir: &Path,
         cwd: &Path,
         shell: &[String],
     ) -> Result<Command, PortError> {
-        self.check_command_for(key, dir, cwd, shell, &self.check_order())
+        let mut order = self.check_order();
+        order.check_timeout_ms = order.base_timeout_ms.unwrap_or(order.check_timeout_ms);
+        self.check_command_for(key, dir, cwd, shell, &order)
     }
 
     fn check_command_for(
@@ -1120,7 +1138,12 @@ impl LiveJobRunner {
     /// The tests a check's log names as failed. Empty when it has no log.
     fn check_failed(&self, key: &str) -> Result<Vec<String>, PortError> {
         let log = read(&self.dir(key).join("stdout"))?.unwrap_or_default();
-        Ok(failed_tests(&log))
+        match &self.config.failed_test_pattern {
+            Some(pattern) => Ok(FailedTestPattern::new(pattern)
+                .map_err(failed)?
+                .failed_tests(&log)),
+            None => Ok(failed_tests(&log)),
+        }
     }
 
     /// The inputs of a check's base run, written once.
@@ -1221,7 +1244,7 @@ impl LiveJobRunner {
             let script = format!("{tests} \"$@\"");
             let mut shell = vec!["-c".to_string(), script, "sh".to_string()];
             shell.extend(names.iter().cloned());
-            let command = self.check_command(base, &dir, &checkout, &shell)?;
+            let command = self.base_command(base, &dir, &checkout, &shell)?;
             let command = Self::with_lane_token(command, self.lane_token(key).as_ref());
             self.spawn_supervisor(&dir, command)?;
         }
@@ -1248,6 +1271,10 @@ impl LiveJobRunner {
             base_branch: config.base_branch.clone(),
             check_timeout_ms: u64::try_from(config.check_timeout.as_millis()).unwrap_or(u64::MAX),
             check_env: config.check_env.clone(),
+            base_timeout_ms: Some(
+                u64::try_from(config.base_timeout.as_millis()).unwrap_or(u64::MAX),
+            ),
+            failed_test_pattern: config.failed_test_pattern.clone(),
         }
     }
 
@@ -1331,7 +1358,7 @@ impl LiveJobRunner {
             let section = repair_section(&section, failure, &output);
             spec.brief = format!("{}\n\n{}", spec.brief, section);
         }
-        order.prompt = Some(fill(&template, &spec));
+        order.prompt = Some(fill(&template, &spec, &self.config.base_branch));
         Ok(order)
     }
 
@@ -1909,7 +1936,8 @@ fn check_output(state: &Path, log: &str) -> String {
         .unwrap_or_else(|error| format!("(the log cannot be read: {error})"))
 }
 
-fn fill(template: &str, spec: &JobSpec) -> String {
+/// `base` is the repo's base branch, the value of `{{base}}`.
+fn fill(template: &str, spec: &JobSpec, base: &str) -> String {
     let findings: String = spec
         .findings
         .iter()
@@ -1944,6 +1972,7 @@ fn fill(template: &str, spec: &JobSpec) -> String {
         let value = [
             ("{{ticket}}", ticket.as_str()),
             ("{{main}}", main.as_str()),
+            ("{{base}}", base),
             ("{{files}}", files.as_str()),
             ("{{findings}}", findings.as_str()),
             ("{{docs}}", spec.docs.as_str()),

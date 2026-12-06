@@ -1,6 +1,6 @@
 # Review {{ticket}}
 
-You are reviewing the change on this branch against `main`. You only answer: do not edit any file, commit, push or comment on GitHub. Do not delegate further.
+You are reviewing the change on this branch against `origin/{{base}}`. You only answer: do not edit any file, commit, push or comment on GitHub. Do not delegate further.
 
 Review on two axes, following the `code-review` skill:
 - Standards: does the code follow this repo's documented standards? Tests must be reliable: no sleeps standing in for a condition, no dependence on the network, the clock or test order.
