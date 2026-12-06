@@ -4742,6 +4742,8 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("yard-cli-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
+        // A check run under `dir` must not start the machine's sccache.
+        crate::ports::job_runner::live::no_rustc_wrapper(&dir);
         dir
     }
 

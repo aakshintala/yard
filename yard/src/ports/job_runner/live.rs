@@ -139,6 +139,22 @@ fn rustc_wrapper(cwd: &Path, env: &impl Fn(&str) -> Option<OsString>) -> Option<
     None
 }
 
+/// Write a cargo config with an empty rustc wrapper into `root`. Every cargo
+/// config search from a directory under `root` stops there, so no check a
+/// test runs under `root` finds the machine's own sccache in
+/// `~/.cargo/config.toml` and starts the shared server under a `TMPDIR` the
+/// test deletes. `RUSTC_WRAPPER` is not one of `CHECK_ENV`, so a check sees
+/// it only when the test's `check_env` names it.
+#[cfg(test)]
+pub(crate) fn no_rustc_wrapper(root: &Path) {
+    fs::create_dir_all(root.join(".cargo")).unwrap();
+    fs::write(
+        root.join(".cargo/config.toml"),
+        "[build]\nrustc-wrapper = \"\"\n",
+    )
+    .unwrap();
+}
+
 /// The sccache a check run in `cwd` may use: the one `rustc_wrapper` names for
 /// `cwd`, or for any directory under it with a `.cargo` of its own, since the
 /// check's shell may `cd` there before it runs cargo. Hidden directories are
@@ -925,7 +941,11 @@ impl LiveJobRunner {
         // it ends, which would break every later build on the machine, so the
         // shared server is started first under the parent of every run's
         // `TMPDIR`. One already running refuses, and the run's cargo uses it.
-        // The server is shared: it is never stopped here.
+        // The server is shared: it is never stopped here. Tests must not use
+        // the real wrapper: a test's `check_tmp` is inside a temp dir it
+        // deletes, so a test that starts the server here breaks every later
+        // build on the machine. Each test that runs a check puts
+        // `no_rustc_wrapper` at the root of its temp dir.
         if let Some(wrapper) = sccache_wrapper(cwd, &|name| env.get(name).cloned()) {
             command
                 .args(["-c", START_SCCACHE, "sh"])
