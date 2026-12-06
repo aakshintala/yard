@@ -114,8 +114,8 @@ pub fn pause_reason(reason: Option<&str>) -> Result<Option<String>, String> {
     Ok(Some(reason.to_string()))
 }
 
-/// The service's state. It is not stored: a restart resumes launching and
-/// rereads main's CI.
+/// The service's state. Only the pause is stored, so a restart keeps it
+/// (`docs/design/settings.md`); a restart rereads main's CI.
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct State {
     /// Launching is paused: no pass starts until it is resumed.
@@ -208,6 +208,39 @@ impl State {
         self.pause_reason = None;
         self.paused_by = None;
         self.paused_since = None;
+    }
+
+    /// When a pause given at `now` is paused since: the first pause's time
+    /// while it lasts.
+    pub fn pause_since(&self, now: crate::types::Timestamp) -> crate::types::Timestamp {
+        self.paused_since.filter(|_| self.paused).unwrap_or(now)
+    }
+
+    /// Store a pause for `by`, holding `reason`, then pause launching: the
+    /// stored pause is what a restarted `yardd` starts paused with.
+    pub fn pause_stored(
+        &mut self,
+        store: &Store,
+        by: String,
+        reason: Option<String>,
+        now: crate::types::Timestamp,
+    ) -> Result<(), StoreError> {
+        let since = self.pause_since(now);
+        store.set_pause(&crate::store::Pause {
+            by: by.clone(),
+            reason: reason.clone(),
+            since,
+        })?;
+        self.pause(by, reason, since);
+        Ok(())
+    }
+
+    /// Take up the pause `store` holds, as `yardd` does at start.
+    pub fn restore_pause(&mut self, store: &Store) -> Result<(), StoreError> {
+        if let Some(pause) = store.pause()? {
+            self.pause(pause.by, pause.reason, pause.since);
+        }
+        Ok(())
     }
 }
 
@@ -1160,6 +1193,9 @@ pub fn main() -> Result<(), ServiceError> {
     shared.lock().keys = keys;
     let clock: Arc<dyn Clock> = Arc::new(SystemClock);
     let store = Store::open_configured(&config, clock.clone())?;
+    // A pause given before a restart still holds: nothing launches until
+    // `yard resume`.
+    shared.lock().restore_pause(&store)?;
     // A host whose jobs run in a worker is reserved once its worker first
     // registers; until then nothing launches there. Startup never waits on it.
     reserve_at_start(&config, &store, &shared, &|| {

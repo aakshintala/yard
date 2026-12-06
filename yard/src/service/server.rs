@@ -472,12 +472,12 @@ impl Server {
                 let same = state.paused
                     && state.pause_reason == reason
                     && state.paused_by.as_deref() == Some(actor.as_str());
+                let store = Store::open_configured(&self.config, self.clock.clone())?
+                    .with_held_tokens(self.shared.tokens.clone());
                 if !same {
-                    let store = Store::open_configured(&self.config, self.clock.clone())?
-                        .with_held_tokens(self.shared.tokens.clone());
                     store.action_post(&actor, None, &super::pause_line(reason.as_deref()))?;
                 }
-                state.pause(actor, reason, self.clock.now());
+                state.pause_stored(&store, actor, reason, self.clock.now())?;
                 drop(state);
                 self.status()
             }
@@ -506,6 +506,7 @@ impl Server {
                             ),
                         })?;
                     }
+                    store.clear_pause()?;
                 }
                 state.resume();
                 drop(state);

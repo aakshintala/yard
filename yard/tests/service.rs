@@ -1001,6 +1001,38 @@ fn pause_holds_its_reason_until_resume() {
     assert!(matches!(refused, Response::Error(_)));
 }
 
+/// Settings ticket 4: a restarted `yardd` is still paused, with its reason,
+/// who and since; `yard resume` clears the stored pause.
+#[test]
+fn a_pause_outlives_a_restart_until_resume() {
+    let world = World::new("pause-restart");
+    let since = world.store.now();
+    world.ask(&["pause", "--by", "flywheel", "--reason", "box upgrade"]);
+    world.clock.advance(Duration::from_secs(60));
+    // A repeat keeps the first pause's since.
+    world.ask(&["pause", "--by", "flywheel", "--reason", "box upgrade"]);
+
+    // A restart: a new process's state, read from the same store.
+    let restarted = Shared::new(1);
+    restarted.lock().restore_pause(&world.store).unwrap();
+    {
+        let state = restarted.lock();
+        assert!(state.paused);
+        assert_eq!(state.pause_reason.as_deref(), Some("box upgrade"));
+        assert_eq!(state.paused_by.as_deref(), Some("flywheel"));
+        assert_eq!(state.paused_since, Some(since));
+    }
+
+    world.ask(&["resume", "--why", "upgrade done"]);
+    let restarted = Shared::new(1);
+    restarted.lock().restore_pause(&world.store).unwrap();
+    let state = restarted.lock();
+    assert!(!state.paused);
+    assert_eq!(state.paused_by, None);
+    assert_eq!(state.pause_reason, None);
+    assert_eq!(state.paused_since, None);
+}
+
 #[test]
 fn a_cli_pause_reports_its_by_or_admin_as_who_paused() {
     let world = World::new("pause-by");
