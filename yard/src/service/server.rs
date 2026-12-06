@@ -564,7 +564,15 @@ impl Server {
                 };
                 let store = Store::open_configured(&self.config, self.clock.clone())?
                     .with_held_tokens(self.shared.tokens.clone());
-                let handoff = store.end_job_with_form(lane, job, outcome, &request.stdin)?;
+                // The job the caller's token was minted for, when it names one.
+                let token_job = match &caller.token {
+                    super::actor::Presented::Valid(row) => {
+                        row.scope.get("job").and_then(|job| job.as_str())
+                    }
+                    _ => None,
+                };
+                let handoff =
+                    store.end_job_with_form(lane, token_job, job, outcome, &request.stdin)?;
                 Ok(Output {
                     value: serde_json::json!({
                         "job": handoff.job.0,

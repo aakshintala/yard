@@ -34,7 +34,7 @@ enum Shape {
     Text,
     /// One of the words given.
     Word(&'static [&'static str]),
-    /// Any JSON; each string in it is leak-scanned.
+    /// Any JSON; each string and object key in it is leak-scanned.
     Json,
     /// `{"kind": ..., "details": ...}`, with `command`, `cwd` and `refused`
     /// for a `denied`.
@@ -319,6 +319,16 @@ fn blocked_faults(value: &Value) -> Vec<String> {
         Some(details) if !details.trim().is_empty() => {}
         _ => faults.push("`blocked.details`: required, a string".to_string()),
     }
+    if map.get("kind").and_then(Value::as_str) == Some("denied") {
+        for key in ["command", "cwd", "refused"] {
+            match map.get(key).and_then(Value::as_str) {
+                Some(text) if !text.trim().is_empty() => {}
+                _ => faults.push(format!(
+                    "`blocked.{key}`: required with kind denied, a string"
+                )),
+            }
+        }
+    }
     for key in map.keys() {
         if !["kind", "details", "command", "cwd", "refused"].contains(&key.as_str()) {
             faults.push(format!("`blocked.{key}`: not a field of `blocked`"));
@@ -380,14 +390,17 @@ fn handoff_from(row: &rusqlite::Row<'_>) -> rusqlite::Result<Handoff> {
 
 impl Store {
     /// `yard job end`: the job started under `key` ends with `outcome` and
-    /// `form`, checked against its node's form. Refused, with one line per
-    /// fault, for a job that is not `lane`'s, one that has ended, one that
-    /// already recorded a handoff, and a form that does not pass. On
+    /// `form`, checked against its node's form. `token_job` is the job the
+    /// caller's token names. Refused, with one line per fault, for a token
+    /// that names no job or another one, a job that is not `lane`'s, one
+    /// that has ended, one that already recorded a handoff, and a form that
+    /// does not pass. On
     /// success the form, every string leak-scanned, is stored in `handoffs`
     /// and `job.ended` is appended, in one transaction.
     pub fn end_job_with_form(
         &self,
         lane: TicketId,
+        token_job: Option<&str>,
         key: &str,
         outcome: &str,
         form_text: &str,
@@ -396,6 +409,19 @@ impl Store {
             ticket: lane,
             reason,
         };
+        match token_job {
+            Some(own) if own == key => {}
+            Some(own) => {
+                return Err(refuse(format!(
+                    "this token is job {own}'s, not job {key}'s: a job ends only itself"
+                )));
+            }
+            None => {
+                return Err(refuse(
+                    "this token names no job: only the job's own token ends it".to_string(),
+                ));
+            }
+        }
         let tx = self.transaction()?;
         let found: Option<(i64, TicketId, String, Option<String>)> = self
             .conn
@@ -507,7 +533,7 @@ impl Store {
             }
             Value::Object(map) => Value::Object(
                 map.into_iter()
-                    .map(|(key, item)| (key, self.scanned(item)))
+                    .map(|(key, item)| (self.redacted(&key), self.scanned(item)))
                     .collect(),
             ),
             other => other,
@@ -549,7 +575,9 @@ mod tests {
         let (store, _) = store();
         let (ticket, job, key) = running(&store, "work");
 
-        let handoff = store.end_job_with_form(ticket, &key, "done", GOOD).unwrap();
+        let handoff = store
+            .end_job_with_form(ticket, Some(&key), &key, "done", GOOD)
+            .unwrap();
 
         assert_eq!(handoff.node, "build");
         assert_eq!(handoff.outcome, "done");
@@ -570,9 +598,11 @@ mod tests {
     fn a_second_call_is_refused() {
         let (store, _) = store();
         let (ticket, _, key) = running(&store, "work");
-        store.end_job_with_form(ticket, &key, "done", GOOD).unwrap();
+        store
+            .end_job_with_form(ticket, Some(&key), &key, "done", GOOD)
+            .unwrap();
 
-        let reason = refusal(store.end_job_with_form(ticket, &key, "done", GOOD));
+        let reason = refusal(store.end_job_with_form(ticket, Some(&key), &key, "done", GOOD));
 
         assert!(reason.contains("already recorded"), "{reason}");
         let ended = store.events(ticket).unwrap();
@@ -585,13 +615,13 @@ mod tests {
         let (mine, job, key) = running(&store, "mine");
         let (other, _, _) = running(&store, "other");
 
-        let reason = refusal(store.end_job_with_form(other, &key, "done", GOOD));
+        let reason = refusal(store.end_job_with_form(other, Some(&key), &key, "done", GOOD));
         assert!(reason.contains("not this lane's"), "{reason}");
 
         store
             .finish_job(job, crate::ports::job_runner::JobState::Failed, "log", None)
             .unwrap();
-        let reason = refusal(store.end_job_with_form(mine, &key, "done", GOOD));
+        let reason = refusal(store.end_job_with_form(mine, Some(&key), &key, "done", GOOD));
         assert!(reason.contains("has ended"), "{reason}");
         assert_eq!(store.handoff(job).unwrap(), None);
     }
@@ -650,6 +680,16 @@ mod tests {
                 "`blocked.details`: required, a string",
             ),
             (
+                "blocked",
+                r#"{"blocked": {"kind": "denied", "details": "x", "command": "rm"}}"#,
+                "`blocked.cwd`: required with kind denied, a string",
+            ),
+            (
+                "blocked",
+                r#"{"blocked": {"kind": "denied", "details": "x", "command": "rm", "cwd": "/w"}}"#,
+                "`blocked.refused`: required with kind denied, a string",
+            ),
+            (
                 "approved",
                 GOOD,
                 "outcome `approved`: the build form ends with done, question, blocked",
@@ -658,7 +698,7 @@ mod tests {
         for (outcome, form, fault) in cases {
             let (store, _) = store();
             let (ticket, job, key) = running(&store, "work");
-            let reason = refusal(store.end_job_with_form(ticket, &key, outcome, form));
+            let reason = refusal(store.end_job_with_form(ticket, Some(&key), &key, outcome, form));
             assert!(
                 reason.lines().any(|line| line == fault),
                 "{fault}: {reason}"
@@ -672,9 +712,9 @@ mod tests {
         let (store, _) = store();
         let (ticket, _, key) = running(&store, "work");
         let big = format!(r#"{{"changed": "{}"}}"#, "x".repeat(MAX_FORM_BYTES));
-        let reason = refusal(store.end_job_with_form(ticket, &key, "done", &big));
+        let reason = refusal(store.end_job_with_form(ticket, Some(&key), &key, "done", &big));
         assert!(reason.contains("at most 16384"), "{reason}");
-        let reason = refusal(store.end_job_with_form(ticket, &key, "done", "[1]"));
+        let reason = refusal(store.end_job_with_form(ticket, Some(&key), &key, "done", "[1]"));
         assert_eq!(reason, "the form is not a JSON object");
     }
 
@@ -686,15 +726,16 @@ mod tests {
                            "checked": "docs/spec.md 4.4"}"#;
         assert!(
             store
-                .end_job_with_form(ticket, &key, "question", question)
+                .end_job_with_form(ticket, Some(&key), &key, "question", question)
                 .is_ok()
         );
         let (ticket, _, key) = running(&store, "other");
         let blocked = r#"{"blocked": {"kind": "denied", "details": "rm -rf target",
-                          "command": "rm -rf target"}}"#;
+                          "command": "rm -rf target", "cwd": "/work/t-1",
+                          "refused": "denied by the guard"}}"#;
         assert!(
             store
-                .end_job_with_form(ticket, &key, "blocked", blocked)
+                .end_job_with_form(ticket, Some(&key), &key, "blocked", blocked)
                 .is_ok()
         );
     }
@@ -714,11 +755,49 @@ mod tests {
             "left_out": "", "weakened": "none",
             "traps": "LANE-HOST is slow"
         }"#;
-        store.end_job_with_form(ticket, &key, "done", form).unwrap();
+        store
+            .end_job_with_form(ticket, Some(&key), &key, "done", form)
+            .unwrap();
         let stored = store.handoff(job).unwrap().unwrap();
         assert_eq!(stored.text("changed"), "- Used [redacted] on [host]");
         assert_eq!(stored.text("check"), "- read ~/notes");
         assert_eq!(stored.text("traps"), "[host] is slow");
+    }
+
+    #[test]
+    fn a_token_naming_another_job_or_none_is_refused() {
+        let (store, _) = store();
+        let ticket = ticket(&store, "work", &[]).id;
+        let run = store.start_run(ticket, "test-host").unwrap();
+        let first = store.new_job(run, ticket, JobKind::Build).unwrap();
+        let later = store.new_job(run, ticket, JobKind::Build).unwrap();
+
+        // The first job's token, with the later job's key.
+        let reason =
+            refusal(store.end_job_with_form(ticket, Some(&first.key), &later.key, "done", GOOD));
+        assert!(reason.contains("a job ends only itself"), "{reason}");
+        let reason = refusal(store.end_job_with_form(ticket, None, &later.key, "done", GOOD));
+        assert!(reason.contains("names no job"), "{reason}");
+        assert_eq!(store.handoff(first.id).unwrap(), None);
+        assert_eq!(store.handoff(later.id).unwrap(), None);
+    }
+
+    #[test]
+    fn a_known_token_as_a_key_inside_a_json_field_is_scanned() {
+        let (store, _) = store();
+        let store = store.with_redactor(Known::new(
+            vec!["ghp_loadedsecret1234".to_string()],
+            None,
+            Vec::new(),
+        ));
+        let (ticket, job, _) = running(&store, "work");
+        let form = json!({"evidence": {"ghp_loadedsecret1234": ["ghp_loadedsecret1234"]}});
+        store
+            .insert_handoff(job, ticket, "fix", "done", &form)
+            .unwrap();
+        let stored = store.handoff(job).unwrap().unwrap().form.to_string();
+        assert!(!stored.contains("ghp_loadedsecret1234"), "{stored}");
+        assert!(stored.contains("[redacted]"), "{stored}");
     }
 
     #[test]

@@ -57,7 +57,11 @@ impl World {
             dir,
             clock,
             github: FakeGitHub::new(),
-            jobs: FakeJobRunner::new(),
+            jobs: {
+                let jobs = FakeJobRunner::new();
+                jobs.through_tool();
+                jobs
+            },
             git: FakeGit::new(),
         }
     }
@@ -112,7 +116,7 @@ impl World {
         let open = self.opener();
         self.jobs.on_start(kind, move |key| {
             open()
-                .end_job_with_form(ticket, key, outcome, &form)
+                .end_job_with_form(ticket, Some(key), key, outcome, &form)
                 .unwrap();
         });
     }
@@ -130,11 +134,11 @@ impl World {
 fn a_build_that_records_done_passes_to_the_check_with_no_status_line() {
     let world = World::new("done");
     let ticket = world.ticket();
-    // The runner reads no `STATUS:` line, so it calls the job failed.
+    // No `STATUS:` line in the text, as the brief no longer asks for one.
     let text = "I made the widget refuse a fourth item.\n";
     world
         .jobs
-        .script_text(JobKind::Build, JobState::Failed, JobOutput::None, text);
+        .script_text(JobKind::Build, JobState::Succeeded, JobOutput::None, text);
     world.ends_with(
         JobKind::Build,
         ticket,
@@ -161,10 +165,10 @@ fn a_build_that_ends_with_no_result_gets_one_more_turn_then_fails() {
     let world = World::new("noresult");
     let ticket = world.ticket();
     for _ in 0..2 {
-        let (failed, none) = (JobState::Failed, JobOutput::None);
+        let (ended, none) = (JobState::Succeeded, JobOutput::None);
         world
             .jobs
-            .script_text(JobKind::Build, failed, none, "I stopped.\n");
+            .script_text(JobKind::Build, ended, none, "I stopped.\n");
     }
 
     let report = world.run(ticket);
@@ -199,10 +203,10 @@ fn a_build_that_ends_with_no_result_then_records_done_goes_on() {
     let world = World::new("secondturn");
     let ticket = world.ticket();
     for _ in 0..2 {
-        let (failed, none) = (JobState::Failed, JobOutput::None);
+        let (ended, none) = (JobState::Succeeded, JobOutput::None);
         world
             .jobs
-            .script_text(JobKind::Build, failed, none, "I stopped.\n");
+            .script_text(JobKind::Build, ended, none, "I stopped.\n");
     }
     // The first build records nothing; the second records `done`.
     world.jobs.on_start(JobKind::Build, |_| {});
@@ -225,7 +229,7 @@ fn a_build_that_asks_a_question_parks_with_it() {
     let ticket = world.ticket();
     world.jobs.script_text(
         JobKind::Build,
-        JobState::Failed,
+        JobState::Succeeded,
         JobOutput::None,
         "Asking.\n",
     );
@@ -252,7 +256,7 @@ fn the_description_holds_the_check_repairs_four_fields() {
     let ticket = world.ticket();
     world.jobs.script_text(
         JobKind::Build,
-        JobState::Failed,
+        JobState::Succeeded,
         JobOutput::None,
         "Built.\n",
     );
@@ -308,4 +312,70 @@ fn the_description_holds_the_check_repairs_four_fields() {
         .collect();
     assert!(at.windows(2).all(|pair| pair[0] < pair[1]), "{body}");
     assert!(!body.contains("The build's change."), "{body}");
+}
+
+#[test]
+fn a_build_that_ends_with_status_done_and_no_result_gets_one_more_turn() {
+    let world = World::new("statusdone");
+    let ticket = world.ticket();
+    // The runner calls the job succeeded: its text ends `STATUS: DONE`.
+    for _ in 0..2 {
+        world.jobs.script_text(
+            JobKind::Build,
+            JobState::Succeeded,
+            JobOutput::None,
+            "Built it.\n\nSTATUS: DONE\n",
+        );
+    }
+
+    let report = world.run(ticket);
+
+    let Outcome::Park(park) = report.outcome else {
+        panic!("expected a park: {report:?}");
+    };
+    assert_eq!(park.reason, ParkReason::JobFailed);
+    assert!(park.seen.contains("no result recorded"), "{}", park.seen);
+    assert_eq!(world.started(JobKind::Build), 2);
+    assert_eq!(world.started(JobKind::Check), 0);
+}
+
+#[test]
+fn a_build_that_records_done_and_then_times_out_fails() {
+    let world = World::new("timeout");
+    let ticket = world.ticket();
+    let text = "Working.\nyard: the job ran past its timeout of 14400 s and was cancelled\n";
+    world
+        .jobs
+        .script_text(JobKind::Build, JobState::Failed, JobOutput::None, text);
+    world.ends_with(JobKind::Build, ticket, "done", done_form("- A change."));
+
+    let report = world.run(ticket);
+
+    let Outcome::Park(park) = report.outcome else {
+        panic!("expected a park: {report:?}");
+    };
+    assert_eq!(park.reason, ParkReason::JobFailed);
+    assert_eq!(world.started(JobKind::Build), 1);
+    assert_eq!(world.started(JobKind::Check), 0);
+}
+
+#[test]
+fn a_build_whose_harness_failed_follows_the_failure_rules_not_the_extra_turn() {
+    let world = World::new("harness");
+    let ticket = world.ticket();
+    world.jobs.script_text(
+        JobKind::Build,
+        JobState::Failed,
+        JobOutput::None,
+        "the backend errored\n",
+    );
+
+    let report = world.run(ticket);
+
+    let Outcome::Park(park) = report.outcome else {
+        panic!("expected a park: {report:?}");
+    };
+    assert_eq!(park.reason, ParkReason::JobFailed);
+    assert!(!park.seen.contains("no result recorded"), "{}", park.seen);
+    assert_eq!(world.started(JobKind::Build), 1);
 }

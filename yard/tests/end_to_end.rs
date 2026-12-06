@@ -1066,12 +1066,9 @@ fn parked_seens(world: &World, ticket: TicketId) -> Vec<String> {
 fn a_job_failed_park_whose_text_matches_an_environment_hint_records_the_hint() {
     let world = World::new();
     let ticket = world.ticket(TicketKind::Task, &[]);
-    // A build with no result recorded, then its one more turn.
-    for _ in 0..2 {
-        world
-            .jobs
-            .script(JobKind::Build, JobState::Failed, JobOutput::None);
-    }
+    world
+        .jobs
+        .script(JobKind::Build, JobState::Failed, JobOutput::None);
     let conductor = hinted_conductor(&world, &[("build", "rerun it outside the session")]);
     let Outcome::Park(report) = conductor.run(ticket).unwrap().outcome else {
         panic!("expected a park");
@@ -6321,13 +6318,10 @@ fn a_fix_committed_before_the_pass_died_is_pushed_and_verified() {
 fn a_build_committed_before_the_pass_died_is_pushed() {
     let world = World::new();
     let ticket = world.ticket(TicketKind::Task, &[]);
-    // The first build job ends without `build.done`, and so does its one
-    // more turn: the pass stops there.
-    for _ in 0..2 {
-        world
-            .jobs
-            .script(JobKind::Build, JobState::Failed, JobOutput::None);
-    }
+    // The first build job ends without `build.done`: the pass stops there.
+    world
+        .jobs
+        .script(JobKind::Build, JobState::Failed, JobOutput::None);
     let died = drive(&world, ticket);
     assert!(matches!(died, Outcome::Park(_)), "{died:?}");
     assert!(!world.record(ticket).contains(&"build.done".to_string()));
@@ -8611,10 +8605,11 @@ fn a_review_whose_record_was_lost_is_not_run_a_second_time() {
 fn a_failed_build_whose_park_was_lost_parks_after_its_one_more_turn() {
     let world = World::new();
     let ticket = world.ticket(TicketKind::Task, &[]);
+    world.jobs.through_tool();
     for _ in 0..2 {
         world
             .jobs
-            .script(JobKind::Build, JobState::Failed, JobOutput::None);
+            .script(JobKind::Build, JobState::Succeeded, JobOutput::None);
     }
 
     lose_claim_after(&world, ticket, JobKind::Build);

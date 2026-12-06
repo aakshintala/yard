@@ -37,11 +37,19 @@ pub struct FakeJobRunner {
     held: std::cell::Cell<bool>,
     on_start: RefCell<HashMap<JobKind, VecDeque<OnStart>>>,
     check_command: RefCell<Option<Vec<String>>>,
+    through_tool: std::cell::Cell<bool>,
 }
 
 impl FakeJobRunner {
+    /// Say that this runner's jobs can run `yard job end`, as a live
+    /// runner's do: a build must then record its result through it.
+    pub fn through_tool(&self) {
+        self.through_tool.set(true);
+    }
+
     pub fn new() -> FakeJobRunner {
         FakeJobRunner {
+            through_tool: std::cell::Cell::new(false),
             scripted: RefCell::new(HashMap::new()),
             jobs: RefCell::new(Vec::new()),
             keys: RefCell::new(Vec::new()),
@@ -262,6 +270,10 @@ fn default_output(kind: JobKind) -> JobOutput {
 }
 
 impl JobRunner for FakeJobRunner {
+    fn ends_through_tool(&self) -> bool {
+        self.through_tool.get()
+    }
+
     fn check_command(&self) -> Option<Vec<String>> {
         self.check_command.borrow().clone()
     }

@@ -6419,11 +6419,7 @@ mod tests {
     fn parked_on_failed(name: &str, kind: JobKind) -> World {
         let world = World::new(name);
         world.new_ticket("Work", &[]);
-        // A build that ends with no result has one more turn.
-        let turns = if kind == JobKind::Build { 2 } else { 1 };
-        for _ in 0..turns {
-            world.jobs.script(kind, JobState::Failed, JobOutput::None);
-        }
+        world.jobs.script(kind, JobState::Failed, JobOutput::None);
         let park = drive(&world);
         assert_eq!(park.code, EXIT_PARK, "{}", park.text);
         assert_eq!(park.value["report"]["reason"], "job_failed");
@@ -6558,13 +6554,12 @@ mod tests {
             .into_iter()
             .filter(|spec| spec.kind == JobKind::Build)
             .collect();
-        // The first build and its one more turn, then the one after the unpark.
-        assert_eq!(builds.len(), 3);
-        assert!(!builds[1].brief.contains(NOTE));
+        assert_eq!(builds.len(), 2);
+        assert!(!builds[0].brief.contains(NOTE));
         assert!(
-            builds[2].brief.contains(&format!("- D-1-1: {NOTE}")),
+            builds[1].brief.contains(&format!("- D-1-1: {NOTE}")),
             "{}",
-            builds[2].brief
+            builds[1].brief
         );
         let body = &world.github.opened()[0].body;
         assert!(
