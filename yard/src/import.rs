@@ -375,16 +375,29 @@ fn rulings(settings: &Settings<'_>, comments: &[IssueComment]) -> Vec<Ruling> {
     };
     let mut found: Vec<Ruling> = Vec::new();
     for comment in comments {
-        let Some(id) = pattern.captures(&comment.body).and_then(|c| c.get(1)) else {
-            continue;
-        };
-        // A ruling given again under the same id replaces the earlier one.
-        found.retain(|earlier| earlier.id != id.as_str());
-        found.push(Ruling {
-            id: id.as_str().to_string(),
-            text: comment.body[id.start()..].to_string(),
-            comment: comment.clone(),
-        });
+        let mut ids: Vec<regex::Match<'_>> = pattern
+            .captures_iter(&comment.body)
+            .filter_map(|captured| captured.get(1))
+            .collect();
+        // One ruling to a comment, but an export's comment holds every
+        // decision of its ticket, last: each runs to the next.
+        match crate::export::decisions_from(&comment.body) {
+            Some(from) => ids.retain(|id| id.start() >= from),
+            None => ids.truncate(1),
+        }
+        for (index, id) in ids.iter().enumerate() {
+            let text = match ids.get(index + 1) {
+                Some(next) => comment.body[id.start()..next.start()].trim_end(),
+                None => &comment.body[id.start()..],
+            };
+            // A ruling given again under the same id replaces the earlier one.
+            found.retain(|earlier| earlier.id != id.as_str());
+            found.push(Ruling {
+                id: id.as_str().to_string(),
+                text: text.to_string(),
+                comment: comment.clone(),
+            });
+        }
     }
     found
 }

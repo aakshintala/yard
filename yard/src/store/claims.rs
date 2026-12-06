@@ -312,6 +312,35 @@ impl Store {
         Ok(renewed)
     }
 
+    /// Extend `claim` to `lease` from now, only while it is still live and
+    /// still the ticket's claim: the same holder and generation. False, and
+    /// nothing changed, when it lapsed or another claim replaced it.
+    pub fn renew_own_claim(&self, claim: &Claim, lease: Duration) -> Result<bool, StoreError> {
+        let now = self.now();
+        let changed = self.conn.execute(
+            "UPDATE claims SET expires_at = ?5
+             WHERE ticket_id = ?1 AND holder = ?2 AND gen = ?3 AND expires_at > ?4",
+            params![
+                claim.ticket.0,
+                claim.holder,
+                claim.generation,
+                now.0,
+                now.plus(lease).0
+            ],
+        )?;
+        Ok(changed == 1)
+    }
+
+    /// Give up `claim`, matched on holder and generation: a later claim by the
+    /// same or another holder stays.
+    pub fn release_own_claim(&self, claim: &Claim) -> Result<(), StoreError> {
+        self.conn.execute(
+            "DELETE FROM claims WHERE ticket_id = ?1 AND holder = ?2 AND gen = ?3",
+            params![claim.ticket.0, claim.holder, claim.generation],
+        )?;
+        Ok(())
+    }
+
     /// Give up `holder`'s claim. Does nothing when `holder` has none.
     pub fn release_claim(&self, ticket: TicketId, holder: &str) -> Result<(), StoreError> {
         self.conn.execute(
