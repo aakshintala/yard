@@ -593,6 +593,7 @@ test("a thread draws each kind of post: headline and detail, events, a quote, ta
   const page = await at("#w/fiber-cutover/topic/30");
   const html = page.el("#thread").innerHTML;
   assert.match(html, /<p class="event" id="post-31">Surveyor put this in Fiber cutover and added flywheel\.<\/p>/);
+  assert.match(html, /<p class="event" id="post-33">Flywheel recorded your answer: &quot;Install it on the box\.\nThen restart[^<]*within the hour, stop it\.&quot;<\/p>/, "an event shows its whole text, not its cut headline");
   assert.match(html, /<p class="head">The box can take the queue/);
   assert.match(html, /<summary><span class="more">Show the detail<\/span>/);
   assert.match(html, /<div class="quote">Flywheel: The box can take the queue/);
@@ -959,11 +960,17 @@ test("System shows the cards, today's merges from nav, and held workers at the t
   const page = await liveAt("#system", []);
   const html = page.el("#thread").innerHTML;
   for (const h of ["Today", "Main branch", "Workers", "Subscriptions", "Store", "Answers recorded for you", "Controls"]) assert.match(html, new RegExp(`<h3>${h}</h3>`));
-  assert.match(html, /<p class="big">31<\/p><p>merged\.<\/p>/, "merged_today from nav; merging is not served yet, so its words are left out");
+  assert.match(html, /<p class="big">31<\/p><p>merged\. 1 is merging now, 2 are waiting on CI\.<\/p>/, "merged_today from nav, merging from system");
+  assert.match(html, /<dt>Stuck over an hour<\/dt><dd class="bad">1<\/dd>/);
+  assert.match(html, /<dt>On you<\/dt><dd>1<\/dd><dt>On a role<\/dt><dd>1<\/dd><dt>On a blocker<\/dt><dd>1<\/dd>/);
   assert.match(html, /2 tickets are waiting on someone and still holding a worker\./);
   assert.ok(html.indexOf('class="held"') < html.indexOf("<h2>System</h2>"), "the held line is at the top");
   assert.match(html, /Yard: Red for 12 minutes today/);
-  assert.doesNotMatch(html, /Waiting on someone|Stuck over an hour|Yard is paused/, "unserved cards and a running yard's banner are absent");
+  assert.doesNotMatch(html, /Yard is paused/, "a running yard has no banner");
+  const unserved = await systemAt(j => { delete j.merging; delete j.stuck; delete j.waiting; });
+  const bare = unserved.el("#thread").innerHTML;
+  assert.match(bare, /<p class="big">31<\/p><p>merged\.<\/p>/, "a card or line whose field is not served is left out");
+  assert.doesNotMatch(bare, /Waiting on someone|Stuck over an hour/);
   const one = await systemAt(j => { j.hosts[0].lanes_held_parked = 1; });
   assert.match(one.el("#thread").innerHTML, /1 ticket is waiting on someone and still holding a worker\./);
   const none = await systemAt(j => { j.hosts.forEach(h => { h.lanes_held_parked = 0; }); });
@@ -1004,7 +1011,7 @@ test("System reads merging, stuck and waiting when served, and counts waiting by
       { ticket: "t-10", title: "Keys", kind: "blocker", on: "t-3", since: 1796210000000 }];
   });
   const html = page.el("#thread").innerHTML;
-  assert.match(html, /merged\. 4 are merging now, 9 are waiting their turn\./);
+  assert.match(html, /merged\. 4 are merging now, 9 are waiting on CI\./);
   assert.match(html, /<dt>Stuck over an hour<\/dt><dd class="bad">1<\/dd>/);
   assert.match(html, /<dt>On you<\/dt><dd>1<\/dd><dt>On a role<\/dt><dd>1<\/dd><dt>On a blocker<\/dt><dd>2<\/dd>/);
   assert.match(html, /Lane cap<\/a>: on flywheel/);

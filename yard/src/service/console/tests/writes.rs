@@ -884,6 +884,11 @@ fn a_pause_from_the_console_reports_the_owner_and_each_press_is_an_action_post()
     assert_eq!(code, "200", "{value}");
     let system = json_of(&get(world.addr, "/api/system"));
     assert_eq!(system["launching"]["paused_by"], "owner", "{system}");
+    assert_eq!(
+        system["launching"]["since"],
+        world.store.now().0,
+        "{system}"
+    );
 
     // A resume refused for its reason took no effect, so it is no post.
     let (code, _) = press(&world, &phone, "/api/actions/resume", "{}");
@@ -897,6 +902,7 @@ fn a_pause_from_the_console_reports_the_owner_and_each_press_is_an_action_post()
     assert_eq!(code, "200", "{value}");
     let system = json_of(&get(world.addr, "/api/system"));
     assert_eq!(system["launching"]["paused_by"], Value::Null, "{system}");
+    assert_eq!(system["launching"]["since"], Value::Null, "{system}");
 
     let posts = actions(&world);
     let lines: Vec<&str> = posts.iter().map(|post| post.body.as_str()).collect();
