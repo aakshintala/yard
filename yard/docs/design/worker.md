@@ -210,14 +210,11 @@ The reasons are a closed list in code. A refusal `yardd` gains later gets a name
 | `main_red` | A merge held while main is red | `Wait::MainRed` |
 | `merge` | GitHub refused the merge for another reason | `Wait::MergeRefused` |
 | `own_limit` | `yardd`'s own limit on a port | `Wait::Held` |
-
-`Wait::Held` is given for four limits today or by section 6a: a port's limit, every build slot taken, a merge held while main is red, and a full job cap. It gains a field naming which, and maps to `own_limit`, `build_slot`, `main_red` or `job_cap` by it.
-
-| Reason | The limit | Today's source |
-|---|---|---|
 | `no_model` | No model on the step's list can be used | `Wait::NoModel` |
 | `pass` | Another pass of the ticket is still running | `Wait::PassRunning` |
 | `tick` | Nothing refused it: it waits for the dispatcher's next tick | the dispatcher |
+
+`Wait::Held` is given for four limits today or by section 6a: a port's limit, every build slot taken, a merge held while main is red, and a full job cap. It gains a field naming which, and maps to `own_limit`, `build_slot`, `main_red` or `job_cap` by it.
 
 Where it is read:
 
