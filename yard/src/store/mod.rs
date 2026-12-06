@@ -201,6 +201,8 @@ pub enum StoreError {
     NotInTopic(i64),
     #[error("topic {0} is closed")]
     TopicClosed(i64),
+    #[error("topic {0} is open: only a closed topic is reopened")]
+    TopicOpen(i64),
     #[error("{name} is not a party to topic {topic}, so cannot write in it")]
     NotAParty { name: String, topic: i64 },
     #[error(
