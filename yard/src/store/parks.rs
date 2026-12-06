@@ -59,8 +59,9 @@ pub fn open_stop(events: &[EventRow]) -> Option<usize> {
 /// answer, an edit (`ticket.edited`) changes the ticket's text, a mark
 /// (`ticket.fixes_main`) says it fixes a red main, a host mark
 /// (`ticket.marked`) names where it runs, a placement move
-/// (`placement.moved`) moves it there, and a wip save records where a job's
-/// work is kept; none is the ticket doing anything.
+/// (`placement.moved`) moves it there, a harness mark
+/// (`ticket.not_harness`) names where it does not, and a wip save records
+/// where a job's work is kept; none is the ticket doing anything.
 pub fn is_annotation(name: &str) -> bool {
     [
         PARK_MOVED,
@@ -70,6 +71,7 @@ pub fn is_annotation(name: &str) -> bool {
         super::TICKET_FIXES_MAIN,
         super::TICKET_MARKED,
         crate::dispatcher::PLACEMENT_MOVED,
+        super::TICKET_NOT_HARNESS,
         WIP_SAVED,
         WIP_FAILED,
     ]
