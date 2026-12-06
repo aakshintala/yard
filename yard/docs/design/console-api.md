@@ -1182,7 +1182,7 @@ Rejected: a list of thread titles with previews, newest activity first (A in the
 
 A role has a mark: one glyph from a set the console ships and one colour from the console's palette. A role picks its own with `yard role mark --glyph <name> --colour <name>`; `yard role mark --list` prints both sets. It is an operating setting in the sense of settings.md, stored in the database and changed without a release. No two roles hold the same pair. A role that has picked none gets one from the set by its name, so every role always has a mark, and the owner's mark is fixed. The set starts at 24 glyphs and 8 colours, each colour in a light and a dark value.
 
-Rejected: an uploaded image. It brings file handling and a style the console does not control, for a picture 34px wide. Later, if the set proves small: a role supplying its own glyph as path data, checked against a grammar.
+Superseded in part by Amendment 2026-12-05 (6): a role may also set a picture, and the mark is what shows when it has none.
 
 ### Contract changes
 
@@ -1223,3 +1223,38 @@ Done when:
 - [ ] The "needs you" tag, the bold reply line and the new-replies button follow the reads (tests).
 - [ ] The box starts a thread in that channel (test). A role's page still reads as one conversation (test). Older entries load on scroll up (test).
 - [ ] `console/shots.sh` takes a channel at 390px in both light and dark.
+
+## Amendment 2026-12-05 (6): pictures
+
+Amendment (5) gave a role a mark from a shipped set and rejected an image. A role, and the owner, may now set a picture. The mark stays: it is what shows for whoever has set none, and while a picture loads.
+
+| Item | Rule |
+|---|---|
+| Who has one | Each role and the owner. The store keys a picture by the name that posts carry, so a second person or a person's own agents need no other table later |
+| Setting | A role: `yard role picture <file>`, and `--clear`. The owner: on the console, More, "Your picture", which takes a file or the camera roll; `POST /api/picture` with the bytes as the body, `DELETE /api/picture`. Each sets only its own |
+| What is accepted | PNG, JPEG or WebP by its leading bytes, not by its name or a header; at most 512 KB; between 64 and 1024 pixels a side, read from the file's header. Anything else is refused with the reason, and nothing is stored. SVG is refused: it is a document that can carry script, and the console would have to trust it |
+| Stored | The bytes as sent, in the database, with their type, size, a content hash and when they were set. One per name; setting replaces |
+| Served | `GET /api/pictures/{name}?v=<hash>` to a signed-in session only, with the stored type, `X-Content-Type-Options: nosniff`, `Content-Disposition: inline` and a year's `Cache-Control: private, immutable`. Without a picture: 404 |
+| Drawn | In a circle, cropped to cover from the centre, wherever a mark is drawn. The console draws the mark when the read gives no picture or the image fails to load |
+| Changing | An operating setting, no release. A change writes an event `picture.set` or `picture.cleared`; it posts nothing and starts no role |
+
+Rejected: resizing or re-encoding on the server. It adds an image library to `yardd` to save bytes on a file already capped at 512 KB. Rejected: a picture by URL. The console would fetch from wherever a role names, and the owner's address would go with it.
+
+### Contract changes
+
+| Where | Change |
+|---|---|
+| `GET /api/nav` | `roles.<name>.picture`: the content hash, or `null`; `owner.picture` the same |
+| Writes | `POST /api/picture`, `DELETE /api/picture`: 400 `type`, `size` or `dimensions` |
+| Reads | `GET /api/pictures/{name}` |
+| `yard role picture` | `<file>`, `--clear` |
+
+### 32. Pictures
+
+Depends on 29.
+
+Done when:
+- [ ] `yard role picture` and the two console writes store and clear a picture for the caller's own name only; a wrong type, an SVG, a file over 512 KB and one outside the pixel bounds are refused and store nothing (tests, with a file whose name and bytes disagree).
+- [ ] The read serves the bytes with the headers above to a session and refuses a request without one; nav carries the hash (tests).
+- [ ] The console draws the picture wherever a mark is drawn and falls back to the mark; the owner's sheet sets and clears one (tests at 390px).
+
