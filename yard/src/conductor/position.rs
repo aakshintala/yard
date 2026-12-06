@@ -438,14 +438,17 @@ impl Facts {
                 | Event::FindingsSettled { .. }
                 | Event::CloseRequested { .. }
                 | Event::RoundsAcknowledged { .. }
-                | Event::JobStopped { .. } => facts.unparked,
+                | Event::JobStopped { .. }
+                | Event::JobEnded { .. } => facts.unparked,
                 _ => false,
             };
             let head = facts.head.clone();
             match event {
                 // A pick comes before every model job, so it would break any run.
-                // A wip save follows every job, so it would break any run too.
+                // A wip save follows every job, so it would break any run too,
+                // and so would the end a job records through `yard job end`.
                 Event::Other { name, .. } if crate::store::is_wip(name) => {}
+                Event::JobEnded { .. } => {}
                 Event::Parked(_) | Event::JobModelPicked { .. } | Event::JobStarted { .. } => {
                     if matches!(event, Event::Parked(_)) {
                         facts.stop_pending = None;
@@ -874,7 +877,9 @@ impl Facts {
                 Event::JobRetried {
                     kind, commit, rule, ..
                 } => facts.retried.push((*kind, commit.clone(), rule.clone())),
-                Event::JobModelPicked { .. } | Event::JobStarted { .. } => {}
+                Event::JobModelPicked { .. }
+                | Event::JobStarted { .. }
+                | Event::JobEnded { .. } => {}
                 Event::JobStopped { job, by, .. } => {
                     facts.stopped.push((*job, by.clone()));
                     facts.stop_pending = Some(by.clone());

@@ -608,6 +608,12 @@ pub enum Command {
         #[command(subcommand)]
         command: ImportCommand,
     },
+    /// Send a repo's open tickets back to their issues for the old tools
+    /// (`docs/design/move.md`, section 8).
+    Export {
+        #[command(subcommand)]
+        command: ExportCommand,
+    },
     /// Search and read the closed issues and comments the import archived
     /// (`docs/design/move.md`, section 3). Read-only; never a ticket.
     Archive {
@@ -666,6 +672,24 @@ pub enum PipelineCommand {
     Show {
         /// The pipeline. Default: `default`.
         name: Option<String>,
+    },
+}
+
+#[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ExportCommand {
+    /// For each open ticket of the repo: push its saved head to its branch,
+    /// write its blockers, park, decisions and notes as one comment on its
+    /// issue, and put back a process label the old tools read. Refuses, and
+    /// writes nothing, while any ticket runs or any state has no label. A
+    /// second run edits the same comments.
+    Github {
+        /// The repo, `owner/name`, as the config names it.
+        repo: String,
+        /// The role exporting. Checked against the caller's token. Default:
+        /// the caller.
+        #[arg(long)]
+        by: Option<String>,
     },
 }
 
@@ -737,6 +761,22 @@ pub enum JobCommand {
         /// Why: recorded on `job.stopped` and sent to flywheel.
         #[arg(long)]
         why: String,
+    },
+    /// End the job you are running with an outcome and its handoff form, a
+    /// JSON file (`docs/design/pipeline.md`, sections 2 and 3). yardd checks
+    /// the form against the job's node and stores it, or refuses with one
+    /// line per fault: correct the file and run it again. It runs once per
+    /// job, and only for the lane's own job.
+    End {
+        /// `done`, `question` or `blocked` for an author's job.
+        outcome: String,
+        /// The form, a JSON file; `-` reads it from stdin.
+        #[arg(long, required = true)]
+        form: Option<PathBuf>,
+        /// The job, by the key it was started under. Default: `YARD_JOB`,
+        /// which yard sets in every model job's environment.
+        #[arg(long, env = "YARD_JOB")]
+        job: String,
     },
 }
 
@@ -826,12 +866,19 @@ pub enum CommitmentCommand {
         /// ticket:<id>:closed, ticket:<id>:merged, ticket:<id>:parked,
         /// ticket:<id>:parked:<reason>, post:<kind>, post:<kind>:<ticket>,
         /// topic:<id>:closed, at:<YYYY-MM-DDTHH:MMZ> (UTC), or in:<n>m,
-        /// in:<n>h, in:<n>d (stored as at:).
+        /// in:<n>h, in:<n>d (stored as at:). With --repeat: ticket:*:new,
+        /// ticket:*:closed, ticket:*:merged, ticket:*:parked[:<reason>],
+        /// post:<kind> (not post:due), every:<n>h or every:<n>d.
         #[arg(long)]
         when: String,
         /// What to do when it fires, at most 400 bytes.
         #[arg(long)]
         then: String,
+        /// Fire on every match and stay open until dropped. Needs the
+        /// role's max_tokens_per_day; every: is at least 1 hour; at most
+        /// 10 per role.
+        #[arg(long)]
+        repeat: bool,
     },
     /// Print commitments, oldest first. Default: open and fired.
     List {
@@ -949,6 +996,23 @@ pub enum TicketCommand {
     },
     /// Print the ready list: open tickets with no open blocker and no live claim.
     Ready,
+    /// Send a ticket back to the old tools (`docs/design/move.md`, section
+    /// 6): its saved head pushed to its branch, one comment on its issue with
+    /// its blockers, park, decisions and notes, a process label put back and
+    /// the trial label taken off. Then the ticket closes, reason `returned`;
+    /// its issue stays open. Refused on a running ticket and one with no
+    /// issue.
+    Return {
+        #[arg(value_parser = parse_ticket)]
+        ticket: TicketId,
+        /// Why it goes back. Written into the comment.
+        #[arg(long, value_parser = parse_why)]
+        why: String,
+        /// The role sending it back. Checked against the caller's token: it
+        /// must be the caller's own name. Default: the caller.
+        #[arg(long)]
+        by: Option<String>,
+    },
     /// Ask for a ticket to close with no merge, and drop any claim on it.
     /// The next `yard run` posts the note on the issue and closes it.
     Close {
@@ -1262,6 +1326,13 @@ fn parse_note(text: &str) -> Result<String, String> {
     }
 }
 
+fn parse_why(text: &str) -> Result<String, String> {
+    match text.trim().is_empty() {
+        true => Err("--why is blank".to_string()),
+        false => Ok(text.to_string()),
+    }
+}
+
 fn parse_kind(text: &str) -> Result<TicketKind, serde_json::Error> {
     serde_json::from_value(Value::String(text.to_string()))
 }
@@ -1561,6 +1632,8 @@ pub enum CliError {
     Usage(String),
     #[error(transparent)]
     Import(#[from] crate::import::ImportError),
+    #[error(transparent)]
+    Export(#[from] crate::export::ExportError),
 }
 
 /// What a command prints, and the exit code.
@@ -1854,6 +1927,9 @@ pub(crate) fn request(command: &Command) -> Result<Request, CliError> {
             command: TicketCommand::Edit { body_file, .. },
         } => Some(body_file),
         Command::Answer { text_file, .. } | Command::Post { text_file, .. } => Some(text_file),
+        Command::Job {
+            command: JobCommand::End { form, .. },
+        } => Some(form),
         Command::Unpark {
             ruling,
             ruling_file,
@@ -1972,8 +2048,10 @@ pub fn live_ports(
         ci_labels: Vec::new(),
         only_label: None,
         team_logins: Vec::new(),
+        sighting_logins: Vec::new(),
         milestones: Vec::new(),
         import: crate::config::Import::default(),
+        export: crate::config::Export::default(),
         lanes: None,
         builds: None,
         build_mem_gb: 0,
@@ -2078,6 +2156,10 @@ pub fn execute(command: &Command, env: &Env<'_>, stdin: &mut dyn Read) -> Result
         Command::Import { command } => {
             import_command(command, env.store, env.config, env.github, stdin)
         }
+        Command::Export { .. }
+        | Command::Ticket {
+            command: TicketCommand::Return { .. },
+        } => move_out(command, env.store, env.config, env.git, env.github),
         command => {
             let on_base = |repo: &str, path: &str| -> Result<bool, CliError> {
                 Ok(env
@@ -2085,9 +2167,96 @@ pub fn execute(command: &Command, env: &Env<'_>, stdin: &mut dyn Read) -> Result
                     .exists_on_base(repo, path)
                     .map_err(ConductorError::from)?)
             };
-            execute_store_on(command, env.store, env.config, stdin, &|| Ok(()), &on_base)
+            let made =
+                execute_store_on(command, env.store, env.config, stdin, &|| Ok(()), &on_base)?;
+            match command {
+                Command::Ticket {
+                    command: TicketCommand::New(new),
+                } => with_issue(env.store, new, made, || file_issues(env, &new.repo)),
+                _ => Ok(made),
+            }
         }
     }
+}
+
+/// File the issues the repo's new tickets want, through the redactor, as
+/// yardd's tick does.
+fn file_issues(env: &Env<'_>, repo: &str) -> Result<(), String> {
+    let store = env.store;
+    let issued = move |word: &str| {
+        !matches!(
+            store.token_by_hash(&crate::service::actor::hash(word)),
+            Ok(None)
+        )
+    };
+    let redactor = Redactor::from_config(env.config, Box::new(issued));
+    let github = Redacting {
+        github: env.github,
+        redactor: &redactor,
+    };
+    let clean = |text: &str| github.clean(text);
+    crate::sync::publish(store, env.config, &github, repo, &clean)
+        .map_err(|error| error.to_string())
+}
+
+/// After `yard ticket new`: the ticket's issue is filed now, unless the
+/// ticket is `--internal` or has one (`docs/design/move.md`, section 5).
+/// `file` files the issues the repo wants. When it fails the ticket still
+/// wants its issue, which yardd's next tick files, and the command says so
+/// on stderr: the ticket exists, and a retry would make a second one.
+pub fn with_issue(
+    store: &Store,
+    new: &NewArgs,
+    made: Output,
+    file: impl FnOnce() -> Result<(), String>,
+) -> Result<Output, CliError> {
+    if new.internal {
+        return Ok(made);
+    }
+    let id: TicketId = serde_json::from_value(made.value["id"].clone())?;
+    if store.ticket(id)?.github_issue.is_some() {
+        return Ok(made);
+    }
+    let mut made = made;
+    if let Err(error) = file() {
+        made.notes.push(format!(
+            "{id}: its issue is not filed yet ({error}); yardd files it on its next tick"
+        ));
+        return Ok(made);
+    }
+    let ticket = store.ticket(id)?;
+    if ticket.github_issue.is_none() {
+        made.notes.push(format!(
+            "{id}: its issue is not filed yet; yardd files it on its next tick"
+        ));
+    }
+    Ok(Output {
+        value: serde_json::to_value(&ticket)?,
+        text: ticket_line(&ticket),
+        ..made
+    })
+}
+
+/// `yard export github` and `yard ticket return` (move.md sections 6 and
+/// 8), through `git` on the repo's clone and `github`.
+pub fn move_out(
+    command: &Command,
+    store: &Store,
+    config: &Config,
+    git: &dyn Git,
+    github: &dyn GitHub,
+) -> Result<Output, CliError> {
+    let report = match command {
+        Command::Export {
+            command: ExportCommand::Github { repo, .. },
+        } => crate::export::github(store, config, git, github, repo)?,
+        Command::Ticket {
+            command: TicketCommand::Return { ticket, why, by },
+        } => crate::export::return_ticket(store, config, git, github, *ticket, why, named(by)?)?,
+        _ => return Err(CliError::Usage("not an export or a return".to_string())),
+    };
+    let text = report.text.trim_end().to_string();
+    Output::new(report, text)
 }
 
 /// `yard import github`. Park files come from the directory named, or, for
@@ -2182,7 +2351,12 @@ pub fn execute_store_on(
         } => lessons::miss(store, *post, kind, named(by)?, why),
         Command::Session { command } => lessons::session_command(command, store),
         Command::Activation { command } => activation_command(command, store, config),
-        Command::Job { .. } => Err(CliError::NeedsService("job stop")),
+        Command::Job {
+            command: JobCommand::Stop { .. },
+        } => Err(CliError::NeedsService("job stop")),
+        Command::Job {
+            command: JobCommand::End { .. },
+        } => Err(CliError::NeedsService("job end")),
         Command::Host { .. } => Err(CliError::NeedsService("host forget")),
         Command::Review { .. } => Err(CliError::NeedsService("review trust-on")),
         Command::Restart { .. } => Err(CliError::NeedsService("restart")),
@@ -2205,6 +2379,7 @@ pub fn execute_store_on(
         Command::Run { .. } => Err(CliError::NeedsService("run")),
         Command::Adopt { .. } => Err(CliError::NeedsService("adopt")),
         Command::Import { .. } => Err(CliError::NeedsService("import")),
+        Command::Export { .. } => Err(CliError::NeedsService("export")),
         Command::Pause { .. } => Err(CliError::NeedsService("pause")),
         Command::Resume { .. } => Err(CliError::NeedsService("resume")),
         Command::Caps { .. } => Err(CliError::NeedsService("caps")),
@@ -3126,6 +3301,9 @@ pub fn by_of(command: &mut Command) -> Option<&mut Option<String>> {
         | Command::Import {
             command: ImportCommand::Github { by, .. },
         }
+        | Command::Export {
+            command: ExportCommand::Github { by, .. },
+        }
         | Command::Answer { by, .. }
         | Command::Settle { by, .. }
         | Command::Decision {
@@ -3143,6 +3321,7 @@ pub fn by_of(command: &mut Command) -> Option<&mut Option<String>> {
         | Command::Ticket {
             command:
                 TicketCommand::Close { by, .. }
+                | TicketCommand::Return { by, .. }
                 | TicketCommand::Tier { by, .. }
                 | TicketCommand::Edit { by, .. }
                 | TicketCommand::Priority { by, .. }
@@ -3607,9 +3786,24 @@ fn commitment_command(
     config: &Config,
 ) -> Result<Output, CliError> {
     let commitment = match command {
-        CommitmentCommand::Add { role, when, then } => {
-            let cap = config.role(role).commitments_cap;
-            store.add_commitment(role, when, then, cap)?
+        CommitmentCommand::Add {
+            role,
+            when,
+            then,
+            repeat,
+        } => {
+            let role_config = config.role(role);
+            let cap = role_config.commitments_cap;
+            match repeat {
+                true => store.add_repeating_commitment(
+                    role,
+                    when,
+                    then,
+                    cap,
+                    role_config.max_tokens_per_day,
+                )?,
+                false => store.add_commitment(role, when, then, cap)?,
+            }
         }
         CommitmentCommand::List { role, state } => {
             let states: &[CommitmentState] = match state.as_deref() {
@@ -3648,13 +3842,17 @@ fn commitment_command(
 }
 
 /// One commitment: `C-<id>`, role, state, trigger and the text escaped,
-/// tab-separated.
+/// tab-separated. A repeating one's state reads `open, repeats, fired <n>`.
 fn commitment_line(commitment: &Commitment) -> String {
+    let mut state = word(&commitment.state).unwrap_or_default();
+    if commitment.repeat {
+        state = format!("{state}, repeats, fired {}", commitment.fires);
+    }
     format!(
         "{}\t{}\t{}\t{}\t{}",
         commitment.name(),
         commitment.role,
-        word(&commitment.state).unwrap_or_default(),
+        state,
         commitment.trigger,
         escape(&commitment.text)
     )
@@ -3746,6 +3944,7 @@ fn ticket_command(
             show(store, *ticket)
         }
         TicketCommand::Ready => ready(store.ready_ordered(&config.milestones())?),
+        TicketCommand::Return { .. } => Err(CliError::NeedsService("ticket return")),
         TicketCommand::Close { ticket, note, by } => {
             let event = Event::CloseRequested {
                 reason: note.clone(),
@@ -7132,7 +7331,7 @@ mod tests {
             first,
             json!({
                 "id": "t-1",
-                "github_issue": null,
+                "github_issue": 1,
                 "repo": "example/widgets",
                 "title": "First",
                 "body": "",
@@ -7179,6 +7378,18 @@ mod tests {
         assert_eq!(second["kind"], "sweep");
         assert_eq!(second["internal"], true);
         assert_eq!(second["github_issue"], 12);
+        // The first got its issue when the command ran; the second is
+        // internal and has the one it named.
+        assert!(
+            world
+                .store
+                .issues_wanted("example/widgets")
+                .unwrap()
+                .is_empty()
+        );
+        let filed = world.github.issue(IssueNumber(1)).unwrap();
+        assert_eq!(filed.title, "First");
+        assert!(world.github.issue(IssueNumber(2)).is_none());
 
         let shown = world.yard(&["ticket", "show", "t-2"]).unwrap();
         assert_eq!(shown.value["body"], "Sweep the lot.");
@@ -7229,6 +7440,51 @@ mod tests {
             .yard(&[&missing[..], &["no-such-file"]].concat())
             .unwrap_err();
         assert!(error.to_string().starts_with("body: "), "{error}");
+    }
+
+    #[test]
+    fn a_failed_issue_filing_leaves_the_ticket_made_and_says_so() {
+        let world = World::new("new-unfiled");
+        let args = [
+            "yard",
+            "--config",
+            "unused.toml",
+            "ticket",
+            "new",
+            "--repo",
+            "example/widgets",
+            "--title",
+            "Unfiled",
+        ];
+        let cli = Cli::try_parse_from(args).unwrap();
+        let Command::Ticket {
+            command: TicketCommand::New(new),
+        } = &cli.command
+        else {
+            panic!("not a ticket new");
+        };
+        let made = execute_store_on(
+            &cli.command,
+            &world.store,
+            &world.config,
+            &mut "".as_bytes(),
+            &|| Ok(()),
+            &|_, _| Ok(true),
+        )
+        .unwrap();
+        let told = with_issue(
+            &world.store,
+            new,
+            made,
+            || Err("GitHub is down".to_string()),
+        )
+        .unwrap();
+        assert_eq!(told.value["github_issue"], Value::Null);
+        assert!(told.notes[0].contains("GitHub is down"), "{:?}", told.notes);
+        assert_eq!(
+            world.store.issues_wanted("example/widgets").unwrap(),
+            vec![TicketId(1)]
+        );
     }
 
     #[test]
@@ -8795,6 +9051,45 @@ esac
         assert_eq!(all.value.as_array().unwrap().len(), 3);
         let live = world.yard(&["commitment", "list"]).unwrap();
         assert_eq!(live.value.as_array().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn add_repeat_reads_the_roles_budget_and_list_shows_its_fires() {
+        let mut world = World::new("repeat");
+        world.config.roles.get_or_insert_default().insert(
+            "flywheel".to_string(),
+            crate::config::Role {
+                max_tokens_per_day: Some(1_000_000),
+                ..crate::config::Role::default()
+            },
+        );
+        let add = |role: &str| {
+            world.yard(&[
+                "commitment",
+                "add",
+                "--role",
+                role,
+                "--when",
+                "ticket:*:new",
+                "--then",
+                "triage it",
+                "--repeat",
+            ])
+        };
+        let refused = add("surveyor").unwrap_err();
+        assert!(
+            refused.to_string().contains("no max_tokens_per_day"),
+            "{refused}"
+        );
+        add("flywheel").unwrap();
+        world.new_ticket("one", &[]);
+        let listed = world.yard(&["commitment", "list"]).unwrap();
+        assert_eq!(
+            listed.text,
+            "C-1\tflywheel\topen, repeats, fired 1\tticket:*:new\ttriage it"
+        );
+        let done = world.yard(&["commitment", "done", "C-1"]).unwrap_err();
+        assert!(done.to_string().contains("commitment drop"), "{done}");
     }
 
     #[test]

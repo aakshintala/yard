@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::ports::job_runner::JobKind;
 use crate::types::Tier;
@@ -846,6 +846,10 @@ pub struct Repo {
     /// outside.
     #[serde(default)]
     pub team_logins: Vec<String>,
+    /// GitHub logins whose comment on a ticket's issue is a sighting: it
+    /// ends the ticket's `sighting` hold (move.md section 3).
+    #[serde(default)]
+    pub sighting_logins: Vec<String>,
     /// The repo's milestones in release order (order.md section 3). Within
     /// a priority level a ready ticket in an earlier one starts first; one
     /// with no milestone, or one not listed, starts after every listed one.
@@ -855,6 +859,10 @@ pub struct Repo {
     /// `[repos.<repo>.import]`: how `yard import github` maps an issue.
     #[serde(default)]
     pub import: Import,
+    /// `[repos.<repo>.export]`: the process label `yard export github` and
+    /// `yard ticket return` put back for a ticket's state (move.md section 8).
+    #[serde(default)]
+    pub export: Export,
     /// Optional: this repo's most lanes on any one host, under the host's
     /// own cap (repos.md section 5). Unset, it may use the whole host.
     #[serde(default)]
@@ -878,6 +886,46 @@ pub struct Repo {
 
 fn default_receipt_days() -> u32 {
     3
+}
+
+/// `[repos.<repo>.export]` (move.md section 8).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Export {
+    /// One process label per state. The import's map is many to one, so it
+    /// cannot be read backwards.
+    #[serde(default)]
+    pub state: BTreeMap<ExportState, String>,
+}
+
+/// The coarse state an export compares: never the taker (D-166-1, item 2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ExportState {
+    Ready,
+    Blocked,
+    Parked,
+}
+
+impl ExportState {
+    pub fn word(self) -> &'static str {
+        match self {
+            ExportState::Ready => "ready",
+            ExportState::Blocked => "blocked",
+            ExportState::Parked => "parked",
+        }
+    }
+}
+
+impl ImportState {
+    /// The coarse state this import entry gives.
+    pub fn coarse(&self) -> ExportState {
+        match self {
+            ImportState::Word(StateWord::Ready) => ExportState::Ready,
+            ImportState::Word(StateWord::Blocked) => ExportState::Blocked,
+            ImportState::Park { .. } => ExportState::Parked,
+        }
+    }
 }
 
 /// `[repos.<repo>.import]` (move.md section 3).
@@ -1320,6 +1368,14 @@ pub struct GitHub {
     pub api: String,
     pub agents: App,
     pub reviewer: App,
+    /// Seconds between two reads of each configured repo's issues (move.md
+    /// section 5); 0 reads them on every tick.
+    #[serde(default = "default_issue_poll_secs")]
+    pub issue_poll_secs: u64,
+}
+
+fn default_issue_poll_secs() -> u64 {
+    300
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -2521,8 +2577,10 @@ mod tests {
             ci_labels: Vec::new(),
             only_label: None,
             team_logins: Vec::new(),
+            sighting_logins: Vec::new(),
             milestones: Vec::new(),
             import: Import::default(),
+            export: Export::default(),
             lanes: None,
             builds: None,
             build_mem_gb: 0,

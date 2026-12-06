@@ -138,6 +138,11 @@ fn the_worker_unit_requires_the_runner_and_starts_after_it() {
         "{service:?}"
     );
     assert!(service.contains(&"ExecStart=/usr/local/bin/yard worker".to_string()));
+    // Its bare repositories' git asks `yard credential`, which reads this.
+    assert!(
+        service.contains(&"Environment=YARD_CONFIG=/etc/yard/yard.toml".to_string()),
+        "{service:?}"
+    );
 }
 
 /// The runner runs as the lane user in the lanes slice, and checks at start
@@ -268,6 +273,8 @@ fn the_install_keeps_jobs_off_yardds_user_and_checks_the_paths() {
         "install -m 600 -o yard -g yard <token-file> /etc/yard/yardd-worker.token",
         "## 10. Paths, owners and modes",
         "| `/etc/yard/worker.token`: the worker's token | `token_file` in `worker.toml` | `yard-worker` | 0400 |",
+        "| `/var/lib/yard-worker/bare`: the worker's bare repositories | `bare` in `worker.toml` | `yard-worker` | 0700 |",
+        "bare = \"/var/lib/yard-worker/bare\"",
         "sudo yard check-perms --config /etc/yard/yard.toml --worker-config /etc/yard/worker.toml",
         "for user in yard yard-worker yard-lane; do sudo usermod -aG yard-clients \"$user\"; done",
         "deploy/systemd/yardd.service.d/socket-group.conf /etc/systemd/system/yardd.service.d/",

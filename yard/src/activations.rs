@@ -835,6 +835,104 @@ mod tests {
         assert_eq!(h.row(row.id).end_reason, Some(EndReason::Settled));
     }
 
+    /// A fire of a repeating commitment settles on a clean exit, fails on a
+    /// failed job, leaves the commitment open, and its tokens add up.
+    #[test]
+    fn a_repeating_fire_settles_on_a_clean_exit_and_counts_its_tokens() {
+        let h = harness("");
+        h.jobs.use_usage(crate::ports::job_runner::Usage {
+            input_tokens: Some(10),
+            output_tokens: Some(2),
+            cache_read_tokens: Some(100),
+            cache_write_tokens: Some(20),
+            ..Default::default()
+        });
+        let commitment = h
+            .store
+            .add_repeating_commitment(ROLE, "ticket:*:merged", "read the diff", 30, Some(1))
+            .unwrap();
+        let t1 = ticket(&h.store, "one", &[]).id;
+        h.store.append_event(t1, "merge.done", &json!({})).unwrap();
+        let [first] = h.tick().try_into().unwrap();
+        h.tick();
+        assert_eq!(h.row(first).end_reason, Some(EndReason::Settled));
+        assert!(h.row(first).subject.starts_with("due:F-"));
+
+        let t2 = ticket(&h.store, "two", &[]).id;
+        h.store.append_event(t2, "merge.done", &json!({})).unwrap();
+        h.jobs
+            .script(JobKind::Activation, JobState::Failed, JobOutput::None);
+        let [second] = h.tick().try_into().unwrap();
+        h.tick();
+        assert_eq!(h.row(second).end_reason, Some(EndReason::Failed));
+
+        let open = h.store.commitment(commitment.id).unwrap();
+        assert_eq!(open.state, crate::store::CommitmentState::Open);
+        assert_eq!(open.fires, 2);
+        assert_eq!(h.store.commitment_tokens(&open).unwrap(), 2 * 132);
+    }
+
+    /// Two matches of one repeating trigger before the role starts are two
+    /// activations: each keeps its ticket and its match, and a brief asks for
+    /// no `done`, which is refused for a repeating commitment.
+    #[test]
+    fn two_matches_of_a_repeating_trigger_before_it_starts_are_two_activations() {
+        let h = harness("");
+        h.jobs.use_usage(crate::ports::job_runner::Usage {
+            input_tokens: Some(10),
+            output_tokens: Some(2),
+            cache_read_tokens: Some(100),
+            cache_write_tokens: Some(20),
+            ..Default::default()
+        });
+        let commitment = h
+            .store
+            .add_repeating_commitment(ROLE, "ticket:*:new", "read the ticket", 30, Some(1))
+            .unwrap();
+        let t1 = ticket(&h.store, "one", &[]).id;
+        let t2 = ticket(&h.store, "two", &[]).id;
+        let [first, second]: [_; 2] = h.rows().try_into().unwrap();
+        assert_ne!(first.subject, second.subject);
+        assert_eq!((first.ticket, second.ticket), (Some(t1), Some(t2)));
+        h.tick();
+        h.tick();
+        let started = h.jobs.started();
+        assert_eq!(started.len(), 2);
+        for (job, ticket) in started.iter().zip([t1, t2]) {
+            assert!(
+                job.brief.contains(&format!("new ticket: {ticket}")),
+                "{}",
+                job.brief
+            );
+            assert!(
+                !job.brief
+                    .contains(&format!("yard commitment done C-{}", commitment.id))
+            );
+            assert!(job.brief.contains("`yard commitment done` is refused"));
+        }
+        let open = h.store.commitment(commitment.id).unwrap();
+        assert_eq!(h.store.commitment_tokens(&open).unwrap(), 2 * 132);
+    }
+
+    /// An `every:` fire has no match; its brief also asks for no `done`.
+    #[test]
+    fn an_every_fire_brief_does_not_ask_for_done() {
+        let h = harness("");
+        let commitment = h
+            .store
+            .add_repeating_commitment(ROLE, "every:1h", "look at the queue", 30, Some(1))
+            .unwrap();
+        h.clock.advance(Duration::from_secs(3_600));
+        h.store.fire_due().unwrap();
+        h.tick();
+        let brief = &h.jobs.started()[0].brief;
+        assert!(!brief.contains(&format!("yard commitment done C-{}", commitment.id)));
+        assert!(
+            brief.contains("`yard commitment done` is refused"),
+            "{brief}"
+        );
+    }
+
     #[test]
     fn a_reply_in_an_attached_topic_starts_nothing_until_the_heartbeat_is_stale() {
         let h = harness("attach_stale_secs = 60");

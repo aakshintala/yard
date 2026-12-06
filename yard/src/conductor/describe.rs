@@ -18,6 +18,10 @@ pub struct Parts<'a> {
     /// The `CHANGED:` and `CHECK:` blocks, each from the latest job that gave one.
     pub changed: Option<Vec<String>>,
     pub check: Option<Vec<String>>,
+    /// The newest author handoff's `left_out` and `weakened`: `None` when
+    /// it left nothing out or weakened no test (`none`).
+    pub left_out: Option<Vec<String>>,
+    pub weakened: Option<Vec<String>>,
     /// Each role decision as its list line.
     pub decisions: Vec<String>,
     /// Each finding's latest `EVIDENCE` block: the finding, the fix job
@@ -52,6 +56,12 @@ pub fn render(parts: &Parts<'_>) -> String {
     }
     if let Some(lines) = &parts.check {
         sections.push(format!("## How to check\n\n{}", list(lines)));
+    }
+    if let Some(lines) = &parts.left_out {
+        sections.push(format!("## Left out\n\n{}", list(lines)));
+    }
+    if let Some(lines) = &parts.weakened {
+        sections.push(format!("## Weakened tests\n\n{}", list(lines)));
     }
     if let Some(done) = section(parts.ticket_body, "Done when") {
         sections.push(format!("## Done when\n\n{done}"));
@@ -273,6 +283,8 @@ mod tests {
             ticket_body: TICKET,
             changed: Some(vec!["The widget holds three.".to_string()]),
             check: Some(vec!["`cargo test widget`: 3 pass".to_string()]),
+            left_out: Some(vec!["The four-item case.".to_string()]),
+            weakened: Some(vec!["`widget_full` asserts less.".to_string()]),
             decisions: vec!["- D-1-1 (surveyor): keep it".to_string()],
             evidence: vec![(
                 FindingId(454),
@@ -288,6 +300,8 @@ mod tests {
             "## After this\n\nIt works.",
             "## What changed\n\n- The widget holds three.",
             "## How to check\n\n- `cargo test widget`: 3 pass",
+            "## Left out\n\n- The four-item case.",
+            "## Weakened tests\n\n- `widget_full` asserts less.",
             "## Done when\n\n- [ ] a test",
             "## Decisions\n\n- D-1-1 (surveyor): keep it",
             "## Evidence\n\n",

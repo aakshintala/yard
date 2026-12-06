@@ -21,7 +21,11 @@ use super::{
 use crate::ports::PortError;
 use crate::types::{CommitSha, TicketId};
 
+pub mod bundle;
+
 const REMOTE: &str = "origin";
+/// The most bytes of the branch's work [`GitPort::uncommitted`] gives.
+const UNCOMMITTED_MAX: usize = 60 * 1024;
 
 /// What `commit` says when the job left nothing to commit.
 pub const NOTHING_TO_COMMIT: &str = "nothing to commit";
@@ -461,6 +465,53 @@ impl LiveGit {
             return Err(gone());
         }
         Err(push.failure(&args))
+    }
+
+    /// The commit [`Git::save_wip`] saves: the head when the worktree holds
+    /// nothing uncommitted, else a commit of its files on top of the head.
+    fn wip_commit(&self, worktree: &Worktree) -> Result<CommitSha, PortError> {
+        let path = &worktree.path;
+        let head = self.head(path)?;
+        let status = self.git(path, &["status", "--porcelain", "--untracked-files=all"])?;
+        Ok(match status.is_empty() {
+            true => head,
+            false => {
+                // A temporary index in the worktree's own git dir, so the
+                // worktree's index is never touched.
+                let dir = PathBuf::from(self.git(path, &["rev-parse", "--absolute-git-dir"])?);
+                let index = dir.join("yard-wip-index");
+                let _ = fs::remove_file(&index);
+                let env = [("GIT_INDEX_FILE", index.as_os_str())];
+                // Starts from the worktree's own index, not the head: a file
+                // the job force-added past `.gitignore` is in it, and
+                // `add --all` alone would leave it out.
+                let real = PathBuf::from(self.git(
+                    path,
+                    &["rev-parse", "--path-format=absolute", "--git-path", "index"],
+                )?);
+                let started = match fs::copy(&real, &index) {
+                    Ok(_) => Ok(String::new()),
+                    Err(_) => self.git_env(path, &["read-tree", "HEAD"], &env),
+                };
+                let made = started
+                    .and_then(|_| self.git_env(path, &["add", "--all"], &env))
+                    .and_then(|_| self.git_env(path, &["write-tree"], &env))
+                    .and_then(|tree| {
+                        let message = format!("{WIP_SUBJECT}\n\n{WIP_TRAILER}");
+                        let args = ["commit-tree", &tree, "-p", &head.0, "-m", &message];
+                        self.git(path, &args)
+                    });
+                let _ = fs::remove_file(&index);
+                CommitSha(made?)
+            }
+        })
+    }
+
+    /// The commit [`Git::save_closed`] saves: the worktree's files as they
+    /// stand, on top of its head.
+    fn closed_commit(&self, worktree: &Worktree, ticket: TicketId) -> Result<CommitSha, PortError> {
+        let message = format!("yard: {ticket} as it stood when it was closed");
+        self.snapshot(&worktree.path, &message)
     }
 
     /// The paths of the uncommitted files in the worktree at `dir`, untracked
@@ -1567,45 +1618,11 @@ impl Git for LiveGit {
     }
 
     fn save_wip(&self, worktree: &Worktree) -> Result<CommitSha, PortError> {
-        let path = &worktree.path;
-        let head = self.head(path)?;
-        let status = self.git(path, &["status", "--porcelain", "--untracked-files=all"])?;
-        let commit = match status.is_empty() {
-            true => head,
-            false => {
-                // A temporary index in the worktree's own git dir, so the
-                // worktree's index is never touched.
-                let dir = PathBuf::from(self.git(path, &["rev-parse", "--absolute-git-dir"])?);
-                let index = dir.join("yard-wip-index");
-                let _ = fs::remove_file(&index);
-                let env = [("GIT_INDEX_FILE", index.as_os_str())];
-                // Starts from the worktree's own index, not the head: a file
-                // the job force-added past `.gitignore` is in it, and
-                // `add --all` alone would leave it out.
-                let real = PathBuf::from(self.git(
-                    path,
-                    &["rev-parse", "--path-format=absolute", "--git-path", "index"],
-                )?);
-                let started = match fs::copy(&real, &index) {
-                    Ok(_) => Ok(String::new()),
-                    Err(_) => self.git_env(path, &["read-tree", "HEAD"], &env),
-                };
-                let made = started
-                    .and_then(|_| self.git_env(path, &["add", "--all"], &env))
-                    .and_then(|_| self.git_env(path, &["write-tree"], &env))
-                    .and_then(|tree| {
-                        let message = format!("{WIP_SUBJECT}\n\n{WIP_TRAILER}");
-                        let args = ["commit-tree", &tree, "-p", &head.0, "-m", &message];
-                        self.git(path, &args)
-                    });
-                let _ = fs::remove_file(&index);
-                CommitSha(made?)
-            }
-        };
+        let commit = self.wip_commit(worktree)?;
         let _clone = self.lock_clone_of(worktree)?;
         // Forced: a save of uncommitted work is replaced by the next one.
         let refspec = format!("+{}:{}", commit.0, wip_ref(&worktree.branch));
-        self.git(path, &["push", "--quiet", REMOTE, &refspec])?;
+        self.git(&worktree.path, &["push", "--quiet", REMOTE, &refspec])?;
         Ok(commit)
     }
 
@@ -1933,6 +1950,39 @@ impl Git for LiveGit {
         })
     }
 
+    fn uncommitted(&self, worktree: &Worktree) -> Result<String, PortError> {
+        let main = format!("refs/remotes/{REMOTE}/{}", self.main);
+        // The branch's work whether or not it was committed: the diff runs
+        // from where the branch left main to the files as they stand.
+        let base = self
+            .git(&worktree.path, &["merge-base", main.as_str(), "HEAD"])
+            .unwrap_or_else(|_| "HEAD".to_string());
+        let status = self.git(&worktree.path, &["status", "--short"])?;
+        let diff = self.git(&worktree.path, &["diff", base.as_str()])?;
+        let mut text = format!("{status}\n\n{diff}");
+        let args = ["ls-files", "--others", "--exclude-standard", "-z"];
+        let output = self.run(&worktree.path, &args)?;
+        if !output.success {
+            return Err(output.failure(&args));
+        }
+        for path in output.stdout.split('\0').filter(|path| !path.is_empty()) {
+            // A file that is not text, or cannot be read, is named by the
+            // status above and not shown.
+            if let Ok(content) = fs::read_to_string(worktree.path.join(path)) {
+                text.push_str(&format!("\n\nnew file {path}:\n{content}"));
+            }
+        }
+        if text.len() > UNCOMMITTED_MAX {
+            let mut end = UNCOMMITTED_MAX;
+            while !text.is_char_boundary(end) {
+                end -= 1;
+            }
+            text.truncate(end);
+            text.push_str("\n\n[cut: run `git diff` for the rest]");
+        }
+        Ok(text.trim().to_string())
+    }
+
     fn changed_paths(&self, worktree: &Worktree) -> Result<Vec<String>, PortError> {
         let main = format!("refs/remotes/{REMOTE}/{}...HEAD", self.main);
         // `-z`: each path is written as stored, with no quoting for non-ASCII,
@@ -2255,8 +2305,7 @@ impl Git for LiveGit {
         if !worktree.path.exists() {
             return Ok(None);
         }
-        let message = format!("yard: {ticket} as it stood when it was closed");
-        let commit = self.snapshot(&worktree.path, &message)?;
+        let commit = self.closed_commit(&worktree, ticket)?;
         let _clone = self.lock_clone_of(&worktree)?;
         // The ref is yard's own: a second close replaces what a first one
         // that failed later left there.
@@ -2279,6 +2328,61 @@ impl Git for LiveGit {
             return Err(error);
         }
         Ok(())
+    }
+
+    fn push_saved(
+        &self,
+        repo: &str,
+        ticket: TicketId,
+        saved: &CommitSha,
+        branch: &str,
+    ) -> Result<bool, PortError> {
+        let relative = repo_path(repo)?;
+        let clone = self.clones.join(&relative);
+        let _clone = self.lock_clone(&relative)?;
+        let wip = wip_ref(&self.located(&relative, ticket).branch);
+        // A clone does not bring the wip ref: fetch it by name.
+        self.git(
+            &clone,
+            &["fetch", "--quiet", REMOTE, &format!("+{wip}:{wip}")],
+        )?;
+        let reference = format!("refs/heads/{branch}");
+        if !self
+            .git(&clone, &["ls-remote", "--heads", REMOTE, &reference])?
+            .is_empty()
+        {
+            let tracking = format!("refs/remotes/{REMOTE}/{branch}");
+            self.git(
+                &clone,
+                &[
+                    "fetch",
+                    "--quiet",
+                    REMOTE,
+                    &format!("+{reference}:{tracking}"),
+                ],
+            )?;
+            let tip = self.git(&clone, &["rev-parse", &format!("{tracking}^{{commit}}")])?;
+            let saved_commit =
+                self.git(&clone, &["rev-parse", &format!("{}^{{commit}}", saved.0)])?;
+            if tip == saved_commit {
+                return Ok(false);
+            }
+            // A branch past the saved head is not one that holds it as its
+            // head: say so, and write nothing.
+            if self.contains(&clone, &saved.0, &tracking)? {
+                return Err(PortError::Failed {
+                    port: "git",
+                    message: format!(
+                        "branch {branch} has moved past the saved head {}: it is not moved back",
+                        saved.0
+                    ),
+                });
+            }
+        }
+        // No `+`: a branch that moved on another path refuses the push.
+        let refspec = format!("{}:{reference}", saved.0);
+        self.git(&clone, &["push", "--quiet", REMOTE, &refspec])?;
+        Ok(true)
     }
 }
 
@@ -3276,6 +3380,27 @@ mod tests {
             panic!("{located:?}")
         };
         assert_eq!(commit, pushed);
+    }
+
+    #[test]
+    fn the_branch_work_shows_its_commits_and_new_files() {
+        let sandbox = Sandbox::new();
+        let (worktree, _) = dirty(&sandbox);
+        let text = Git::uncommitted(&sandbox.git, &worktree).unwrap();
+        // The commit, the change to a tracked file and the new file's text.
+        assert!(text.contains("+one"), "{text}");
+        assert!(text.contains("+changed"), "{text}");
+        assert!(text.contains("new file untracked:\ntwo"), "{text}");
+        assert!(!text.contains("ignored"), "{text}");
+        // A clean worktree with a commit is not `Nothing`.
+        let clean = sandbox.git.worktree(REPO, TicketId(8)).unwrap();
+        sandbox.write(&clean.path, "kept", "kept\n");
+        sandbox.git.commit(&clean, "t-8: work").unwrap();
+        assert!(
+            Git::uncommitted(&sandbox.git, &clean)
+                .unwrap()
+                .contains("+kept")
+        );
     }
 
     #[test]
@@ -4803,6 +4928,48 @@ mod tests {
         let remote = sandbox.root.join("remote.git");
         let branches = sandbox.run(&remote, &["branch", "--list", "yard/t-7"]);
         assert_eq!(branches, "");
+    }
+
+    /// The saved head goes to the named branch; a branch that holds it as
+    /// its head is left alone, and one that has moved past it is not moved
+    /// back and not reported as holding it.
+    #[test]
+    fn a_saved_head_goes_to_its_branch_and_a_branch_past_it_is_refused() {
+        let sandbox = Sandbox::new();
+        let worktree = sandbox.git.worktree(REPO, TICKET).unwrap();
+        sandbox.write(&worktree.path, "work", "one\n");
+        let head = sandbox.git.commit(&worktree, "t-7: work").unwrap();
+        let saved = sandbox.git.save_wip(&worktree).unwrap();
+        assert_eq!(saved, head);
+
+        assert!(
+            sandbox
+                .git
+                .push_saved(REPO, TICKET, &saved, "fix/out")
+                .unwrap()
+        );
+        assert_eq!(sandbox.remote_head("fix/out"), saved.0);
+        assert!(
+            !sandbox
+                .git
+                .push_saved(REPO, TICKET, &saved, "fix/out")
+                .unwrap()
+        );
+
+        // Someone pushes on top of it.
+        sandbox.write(&worktree.path, "more", "two\n");
+        let past = sandbox.git.commit(&worktree, "t-7: more").unwrap();
+        sandbox.run(
+            &worktree.path,
+            &["push", "origin", "HEAD:refs/heads/fix/out"],
+        );
+        let error = sandbox
+            .git
+            .push_saved(REPO, TICKET, &saved, "fix/out")
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("moved past the saved head"), "{error}");
+        assert_eq!(sandbox.remote_head("fix/out"), past.0);
     }
 
     /// A dirty worktree's save is one commit on the head holding its files,

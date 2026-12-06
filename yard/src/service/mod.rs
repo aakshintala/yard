@@ -28,7 +28,7 @@ use std::time::Duration;
 use clap::Parser;
 use serde::Serialize;
 
-use crate::cli::live_ports;
+use crate::cli::{LivePorts, live_ports as direct_ports};
 use crate::conductor::{self, Conductor, ConductorError, Report};
 use crate::config::{Config, ConfigError};
 use crate::dispatcher::{self, Dispatcher};
@@ -279,6 +279,9 @@ impl Shared {
 
 /// What the service runs passes and reads main through. The live one wires
 /// the real adapters from the config; tests use the fakes.
+/// The live git and GitHub [`Lanes::move_ports`] gives.
+pub type MovePorts = (Box<dyn Git>, Box<dyn crate::ports::github::GitHub>);
+
 pub trait Lanes: Send + Sync {
     /// Run one conductor pass over the ticket on this host, through
     /// [`run_pass`].
@@ -291,6 +294,13 @@ pub trait Lanes: Send + Sync {
     /// the alert of a red main. None where they cannot be read.
     fn main_failed(&self, _repo: &str) -> Result<Vec<Check>, ConductorError> {
         Ok(Vec::new())
+    }
+
+    /// Sync the repo's issues and tickets (`docs/design/move.md`, section
+    /// 5): read the issues changed since the last poll when `poll`, then
+    /// write yard's side to GitHub. Lanes with no GitHub sync nothing.
+    fn sync_issues(&self, _repo: &str, _poll: bool) -> Result<(), ConductorError> {
+        Ok(())
     }
 
     /// Stop the ticket's unfinished jobs on this host through [`stop_jobs`],
@@ -312,6 +322,17 @@ pub trait Lanes: Send + Sync {
         Err(ConductorError::Port(PortError::Failed {
             port: "job_runner",
             message: format!("this yardd runs no jobs, so cannot stop {key}"),
+        }))
+    }
+
+    /// Live git and GitHub for the repo, as `yard export github` and
+    /// `yard ticket return` write them (move.md sections 6 and 8): git on
+    /// this box's clone, pushing with yard's credentials. Lanes with no
+    /// live adapters have none.
+    fn move_ports(&self, repo: &str) -> Result<MovePorts, ConductorError> {
+        Err(ConductorError::Port(PortError::Failed {
+            port: "git",
+            message: format!("this yardd has no live adapters to write {repo} with"),
         }))
     }
 
@@ -758,6 +779,11 @@ impl Lanes for LiveLanes {
         stop_jobs(&store, host, shared, &routed, ticket, keys)
     }
 
+    fn move_ports(&self, repo: &str) -> Result<MovePorts, ConductorError> {
+        let live = live_ports(&self.config, &self.yard, Some(repo), &self.tokens)?;
+        Ok((Box::new(live.git), Box::new(live.github)))
+    }
+
     fn main_ci(&self, repo: &str) -> Result<BaseCi, ConductorError> {
         let live = live_ports(&self.config, &self.yard, Some(repo), &self.tokens)?;
         Ok(live.github.base_ci(repo)?)
@@ -766,6 +792,25 @@ impl Lanes for LiveLanes {
     fn main_failed(&self, repo: &str) -> Result<Vec<Check>, ConductorError> {
         let live = live_ports(&self.config, &self.yard, Some(repo), &self.tokens)?;
         Ok(live.github.base_failed(repo)?)
+    }
+
+    fn sync_issues(&self, repo: &str, poll: bool) -> Result<(), ConductorError> {
+        let store = Store::open_configured(&self.config, Arc::new(SystemClock))?
+            .with_held_tokens(self.tokens.clone());
+        let live = live_ports(&self.config, &self.yard, Some(repo), &self.tokens)?;
+        let store = &store;
+        let issued = move |word: &str| !matches!(store.token_by_hash(&actor::hash(word)), Ok(None));
+        let redactor = Redactor::from_config(&self.config, Box::new(issued));
+        let github = Redacting {
+            github: &live.github,
+            redactor: &redactor,
+        };
+        let clean = |text: &str| github.clean(text);
+        if poll {
+            crate::sync::poll(store, &self.config, &github, repo, &clean)?;
+        }
+        crate::sync::publish(store, &self.config, &github, repo, &clean)?;
+        Ok(())
     }
 
     fn adopt(
@@ -910,6 +955,21 @@ pub fn lane_token_from(config: &Config, tokens: &LaneTokens) -> LaneToken {
             }
         })?;
         tokens.for_ticket(&store, ticket)
+    })
+}
+
+/// [`direct_ports`] for `yardd`, whose jobs get a lane token and so end
+/// through `yard job end`.
+fn live_ports(
+    config: &Config,
+    yard: &Path,
+    repo: Option<&str>,
+    tokens: &TokenCache,
+) -> Result<LivePorts, StoreError> {
+    let live = direct_ports(config, yard, repo, tokens)?;
+    Ok(LivePorts {
+        jobs: live.jobs.through_tool(),
+        ..live
     })
 }
 

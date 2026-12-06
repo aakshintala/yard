@@ -8,7 +8,7 @@
 use crate::config::{ASK_MAX_BYTES, PREAMBLE_MAX_BYTES, Role};
 use crate::store::{
     ALWAYS_HEADING, Commitment, CommitmentState, Decision, DecisionKind, EarlierActivation, Lesson,
-    Matched, OwnerAnswer, Post, RepoDecision, Store, StoreError, Subject, SubjectKind,
+    Matched, OwnerAnswer, Post, RepoDecision, Store, StoreError, Subject, SubjectKind, Wake,
     always_part_len, render_always,
 };
 use crate::types::{TicketId, Timestamp};
@@ -235,7 +235,15 @@ pub fn build(
     parts.push(hold(factory(store, name, role, &about)?));
     parts.push(match note {
         Some(_) => triage_ask(subject),
-        None => ask(subject, &about),
+        None => {
+            let repeating = subject.kind == SubjectKind::Due
+                && match (subject.wake, subject.id) {
+                    (Some(Wake::Fire), _) => true,
+                    (None, Some(id)) => store.commitment(id)?.repeat,
+                    _ => false,
+                };
+            ask(subject, &about, repeating)
+        }
     });
     Ok(Brief {
         parts,
@@ -534,7 +542,7 @@ fn post_entry(post: &Post, new_since: Option<Timestamp>) -> String {
         post.addressee,
         when(post.at)
     );
-    format!("{head}{}\n\n", post.body.trim_end())
+    format!("{head}{}\n\n", post.brief_body().trim_end())
 }
 
 /// An entry ending in a blank line, cut to `max` bytes when it is longer.
@@ -1549,7 +1557,7 @@ fn triage_ask(subject: Subject) -> Part {
     part
 }
 
-fn ask(subject: Subject, about: &About) -> Part {
+fn ask(subject: Subject, about: &About, repeating: bool) -> Part {
     let id = subject.id.unwrap_or_default();
     let ticket = about
         .ticket
@@ -1566,6 +1574,16 @@ fn ask(subject: Subject, about: &About) -> Part {
         SubjectKind::Park => format!(
             "Settle the park E-{id}{ticket}: answer, settle or unpark it, or post why it stays \
              parked. Stop once it runs again or you wait on someone."
+        ),
+        // A repeating commitment stays open through its fires: `done` is
+        // refused, and a clean exit settles the fire.
+        SubjectKind::Due if repeating => format!(
+            "A repeating commitment of yours fired ({}){ticket}: do what its `due` post asks. \
+             Stop once you have acted, or when it needs nothing: a clean exit settles this fire \
+             and the commitment stays open. To end the commitment run \
+             `yard commitment drop C-<n> --why <reason>`, with the C-<n> in the post; \
+             `yard commitment done` is refused for it.",
+            subject.written_id().unwrap_or_default()
         ),
         SubjectKind::Due if subject.wake.is_some() => format!(
             "A `wake_on` trigger of yours matched {}{ticket}: do what your charter asks of it. \

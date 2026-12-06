@@ -762,10 +762,6 @@ impl Runner {
                 GitCall::CurrentHead { worktree } => {
                     json(serde_json::to_value(git.current_head(&worktree)?))
                 }
-                GitCall::Push { worktree } => json(serde_json::to_value(git.push(&worktree)?)),
-                GitCall::SaveWip { worktree } => {
-                    json(serde_json::to_value(git.save_wip(&worktree)?))
-                }
                 GitCall::MergeMain { worktree } => {
                     json(serde_json::to_value(git.merge_main(&worktree)?))
                 }
@@ -819,6 +815,9 @@ impl Runner {
                 GitCall::DiffStat { worktree } => {
                     json(serde_json::to_value(git.diff_stat(&worktree)?))
                 }
+                GitCall::Uncommitted { worktree } => {
+                    json(serde_json::to_value(git.uncommitted(&worktree)?))
+                }
                 GitCall::OnMain { worktree, paths } => {
                     json(serde_json::to_value(git.on_main(&worktree, &paths)?))
                 }
@@ -845,16 +844,20 @@ impl Runner {
                 GitCall::RemoveWorktree { repo } => {
                     json(serde_json::to_value(git.remove_worktree(&repo, ticket)?))
                 }
-                GitCall::DeleteBranch { repo, imported } => json(serde_json::to_value(
-                    git.delete_branch(&repo, ticket, imported.as_deref())?,
-                )),
                 GitCall::State { repo } => json(serde_json::to_value(git.state(&repo, ticket)?)),
-                GitCall::SaveClosed { repo } => {
-                    json(serde_json::to_value(git.save_closed(&repo, ticket)?))
+                GitCall::Bundle { repo, outgoing } => {
+                    json(serde_json::to_value(git.bundle(&repo, ticket, outgoing)?))
                 }
-                GitCall::DeleteClosed { repo } => {
-                    json(serde_json::to_value(git.delete_closed(&repo, ticket)?))
-                }
+                // Every write to the remote goes from the worker's own
+                // repository, never from here, where a lane can write.
+                GitCall::Push { .. }
+                | GitCall::SaveWip { .. }
+                | GitCall::DeleteBranch { .. }
+                | GitCall::SaveClosed { .. }
+                | GitCall::DeleteClosed { .. } => Err(git_failed(format!(
+                    "git for {name}: the runner pushes nothing; the worker pushes \
+                     from its own repository"
+                ))),
             }
         })??;
         Ok(Answer::Value(value))

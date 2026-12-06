@@ -7023,6 +7023,40 @@ fn a_lane_token_is_refused_placing_a_thread_and_a_non_keeper_role_places_it() {
     assert_eq!(placed.text, "Moved from Flakes to Console by switchyard");
 }
 
+/// roles.md sections 4 and 9: a role marks a miss on its own post with its
+/// own token, recorded with itself as `by`, which the per-day counts split
+/// from the misses others mark.
+#[test]
+fn under_on_a_role_marks_a_miss_on_its_own_post_with_its_own_token() {
+    let world = enforcing("on-own-miss", "on");
+    let post = world
+        .store
+        .new_post(&yard::store::NewPost {
+            sender: "surveyor".to_string(),
+            addressee: Some("owner".to_string()),
+            kind: yard::store::PostKind::Note,
+            ticket: None,
+            reply_to: None,
+            body: "t-4 is done".to_string(),
+        })
+        .unwrap();
+    let surveyor = role_token(&world, "surveyor");
+    let id = format!("P-{}", post.id);
+    let args = ["miss", &id, "--kind", "commitment", "--why", "it was not"];
+    let marked = ask_as(&world, &args, role_uid(), Some(&surveyor));
+    assert!(matches!(marked, Response::Ok(_)), "{marked:?}");
+    let others = ["miss", &id, "--kind", "context", "--why", "missed t-3"];
+    let marked = ask_as(&world, &others, own(), None);
+    assert!(matches!(marked, Response::Ok(_)), "{marked:?}");
+    let [day] = world
+        .store
+        .miss_days("surveyor", yard::types::Timestamp(0))
+        .unwrap()
+        .try_into()
+        .unwrap();
+    assert_eq!((day.misses_by_role, day.misses_by_others), (1, 1));
+}
+
 /// Roles ticket R6, D-170-1: a post written with a running activation's
 /// token is stamped with that activation, and `yard activation cost`
 /// counts the role's stamped notes that reply to nothing.
@@ -7148,6 +7182,56 @@ fn a_stopped_lanes_token_is_refused_before_its_lease_ends_and_the_next_lane_gets
     assert_ne!(fresh, old);
     assert!(matches!(write(&world, &fresh), Response::Ok(_)));
     assert_eq!(refusal(write(&world, &old)), "unauthorized");
+}
+
+/// `yard job end` takes the key of the job the caller's token was minted for
+/// and no other: a token kept from an earlier job ends no later one.
+#[test]
+fn a_lane_token_ends_only_the_job_it_was_minted_for() {
+    let world = enforcing("job-end-token", "on");
+    let a = world.ticket("a", TicketKind::Task);
+    let holder = "run@lane-host";
+    world
+        .store
+        .claim(a, holder, Duration::from_secs(3600))
+        .unwrap();
+    let run = world.store.start_run(a, "lane-host").unwrap();
+    let first = world
+        .store
+        .new_job(run, a, yard::ports::job_runner::JobKind::Build)
+        .unwrap();
+    let later = world
+        .store
+        .new_job(run, a, yard::ports::job_runner::JobKind::Build)
+        .unwrap();
+    let mint = |token: &str, key: &str| {
+        let hash = yard::service::actor::hash(token);
+        world.store.issue_job_token(a, holder, &hash, key).unwrap();
+        token.to_string()
+    };
+    let old = mint("yard_lane_first", &first.key);
+    let own_token = mint("yard_lane_later", &later.key);
+    let form = r#"{"changed": "- A change.", "check": "- `cargo test`: passes",
+                   "left_out": "", "weakened": "none"}"#;
+    let end = |token: &str, job: &str| {
+        let args = ["job", "end", "done", "--form", "-", "--job", job];
+        let cli = Cli::try_parse_from(["yard", "--config", "c"].iter().chain(&args)).unwrap();
+        let request = Request {
+            command: cli.command,
+            stdin: form.to_string(),
+            token: Some(token.to_string()),
+        };
+        world.server().answer_from(&request, own() + 3)
+    };
+
+    // The first job's token, with the later job's key: refused, nothing
+    // recorded, so the later job can still end itself.
+    let error = refusal(end(&old, &later.key));
+    assert!(error.contains("a job ends only itself"), "{error}");
+    assert_eq!(world.store.handoff(later.id).unwrap(), None);
+    let recorded = end(&own_token, &later.key);
+    assert!(matches!(recorded, Response::Ok(_)), "{recorded:?}");
+    assert!(world.store.handoff(later.id).unwrap().is_some());
 }
 
 /// D-159-1 under the migration modes: a revoked lane token is refused as

@@ -34,6 +34,7 @@ use crate::config::{Config, Enforce};
 use crate::dispatcher::{self, admit, held_and_running, lanes_in_use, parked, pass};
 use crate::ports::clock::Clock;
 use crate::ports::github::live::{GhToken, TokenCache};
+use crate::ports::github::redact::{Redacting, Redactor};
 use crate::store::{Store, StoreError, TicketState};
 use crate::types::TicketId;
 
@@ -423,6 +424,34 @@ impl Server {
                     &mut request.stdin.as_bytes(),
                 )
             }
+            // move.md sections 6 and 8: written through the box's clone and
+            // the agents App, with what the redactor keeps out of a PR body
+            // kept out of the comment too.
+            Command::Export { .. }
+            | Command::Ticket {
+                command: TicketCommand::Return { .. },
+            } => {
+                let store = Store::open_configured(&self.config, self.clock.clone())?
+                    .with_held_tokens(self.shared.tokens.clone());
+                let repo = match &request.command {
+                    Command::Ticket {
+                        command: TicketCommand::Return { ticket, .. },
+                    } => store.ticket(*ticket)?.repo,
+                    Command::Export {
+                        command: crate::cli::ExportCommand::Github { repo, .. },
+                    } => repo.clone(),
+                    _ => unreachable!("matched above"),
+                };
+                let (git, github) = self.lanes.move_ports(&repo)?;
+                let issued =
+                    |word: &str| !matches!(store.token_by_hash(&actor::hash(word)), Ok(None));
+                let redactor = Redactor::from_config(&self.config, Box::new(issued));
+                let github = Redacting {
+                    github: &*github,
+                    redactor: &redactor,
+                };
+                crate::cli::move_out(&request.command, &store, &self.config, &*git, &github)
+            }
             Command::Pause { reason, by } => {
                 let reason = super::pause_reason(reason.as_deref()).map_err(CliError::Usage)?;
                 let actor = by.clone().unwrap_or_else(|| "admin".to_string());
@@ -525,6 +554,38 @@ impl Server {
                 })
             }
             Command::Status { role: None, .. } => self.status(),
+            Command::Job {
+                command: JobCommand::End { outcome, job, .. },
+            } => {
+                let name = caller.actor.name();
+                let Some(lane) = name.strip_prefix("lane:").and_then(|t| t.parse().ok()) else {
+                    return Err(CliError::Service(format!(
+                        "{name} may not end a job: only the lane running it does"
+                    )));
+                };
+                let store = Store::open_configured(&self.config, self.clock.clone())?
+                    .with_held_tokens(self.shared.tokens.clone());
+                // The job the caller's token was minted for, when it names one.
+                let token_job = match &caller.token {
+                    super::actor::Presented::Valid(row) => {
+                        row.scope.get("job").and_then(|job| job.as_str())
+                    }
+                    _ => None,
+                };
+                let handoff =
+                    store.end_job_with_form(lane, token_job, job, outcome, &request.stdin)?;
+                Ok(Output {
+                    value: serde_json::json!({
+                        "job": handoff.job.0,
+                        "handoff": handoff.id,
+                        "outcome": handoff.outcome,
+                    }),
+                    text: "recorded".to_string(),
+                    code: 0,
+                    raw: false,
+                    notes: Vec::new(),
+                })
+            }
             Command::Job {
                 command: JobCommand::Stop { ticket, by, why },
             } => {
@@ -699,6 +760,25 @@ impl Server {
                             &pushed,
                             &guard,
                         )
+                    }
+                    // A ticket made in yard gets its issue before the
+                    // command returns (`docs/design/move.md`, section 5).
+                    Command::Ticket {
+                        command: TicketCommand::New(new),
+                    } => {
+                        let made = execute_store_on(
+                            command,
+                            &store,
+                            &self.config,
+                            stdin,
+                            &guard,
+                            &on_base,
+                        )?;
+                        crate::cli::with_issue(&store, new, made, || {
+                            self.lanes
+                                .sync_issues(&new.repo, false)
+                                .map_err(|error| error.to_string())
+                        })
                     }
                     _ => execute_store_on(command, &store, &self.config, stdin, &guard, &on_base),
                 }
@@ -1088,6 +1168,7 @@ fn names_a_path(command: &Command) -> Option<&'static str> {
             | TicketCommand::Hold { .. }
             | TicketCommand::Ready
             | TicketCommand::Close { .. }
+            | TicketCommand::Return { .. }
             | TicketCommand::Tier { .. }
             | TicketCommand::Priority { .. }
             | TicketCommand::FixesMain { .. }
@@ -1110,7 +1191,14 @@ fn names_a_path(command: &Command) -> Option<&'static str> {
             .as_ref()
             .filter(|path| path.as_os_str() != "-")
             .map(|_| "parks"),
+        Command::Job {
+            command: JobCommand::End { form, .. },
+        } => form
+            .as_ref()
+            .filter(|path| path.as_os_str() != "-")
+            .map(|_| "form"),
         Command::Claim { .. }
+        | Command::Export { .. }
         | Command::Decision { .. }
         | Command::Settle { .. }
         | Command::Run { .. }
@@ -1206,6 +1294,9 @@ fn claimed_name(command: &Command) -> Option<&str> {
         | Command::Import {
             command: ImportCommand::Github { by, .. },
         }
+        | Command::Export {
+            command: crate::cli::ExportCommand::Github { by, .. },
+        }
         | Command::Answer { by, .. }
         | Command::Settle { by, .. }
         | Command::Decision {
@@ -1224,6 +1315,7 @@ fn claimed_name(command: &Command) -> Option<&str> {
         | Command::Ticket {
             command:
                 TicketCommand::Close { by, .. }
+                | TicketCommand::Return { by, .. }
                 | TicketCommand::Tier { by, .. }
                 | TicketCommand::Edit { by, .. }
                 | TicketCommand::Priority { by, .. }
@@ -1650,6 +1742,9 @@ pub(crate) mod tests {
                 .current_dir(&dir)
                 .env("GIT_ALLOW_PROTOCOL", "file:http")
                 .env("GIT_TERMINAL_PROMPT", "0")
+                // The test server speaks plain http; a lane's own environment
+                // allows only file and https.
+                .env("GIT_ALLOW_PROTOCOL", "file:http")
                 .env("GIT_CONFIG_NOSYSTEM", "1")
                 .env("GIT_CONFIG_GLOBAL", "/dev/null")
                 // The lane host may allow `file:https` only; this test's

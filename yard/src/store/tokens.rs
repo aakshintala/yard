@@ -402,6 +402,29 @@ impl Store {
         holder: &str,
         hash: &str,
     ) -> Result<Token, StoreError> {
+        self.issue_lane_token_scoped(ticket, holder, hash, Value::Object(Default::default()))
+    }
+
+    /// [`Store::issue_lane_token`] for the job started under `job`: the
+    /// token's scope names it, and `yard job end` takes no other job's key
+    /// from it.
+    pub fn issue_job_token(
+        &self,
+        ticket: TicketId,
+        holder: &str,
+        hash: &str,
+        job: &str,
+    ) -> Result<Token, StoreError> {
+        self.issue_lane_token_scoped(ticket, holder, hash, serde_json::json!({ "job": job }))
+    }
+
+    fn issue_lane_token_scoped(
+        &self,
+        ticket: TicketId,
+        holder: &str,
+        hash: &str,
+        scope: Value,
+    ) -> Result<Token, StoreError> {
         let tx = self.join()?;
         let now = self.now();
         let generation: Option<i64> = self
@@ -421,7 +444,7 @@ impl Store {
         let new = NewToken {
             identity: format!("lane:{ticket}"),
             hash: hash.to_string(),
-            scope: Value::Object(Default::default()),
+            scope,
             bind_uid: None,
             ticket: Some(ticket),
             claim_gen: Some(generation),
@@ -736,6 +759,20 @@ mod tests {
 
     fn works(store: &Store, id: i64) -> bool {
         store.token_used(id, "socket:1").unwrap()
+    }
+
+    #[test]
+    fn a_job_token_names_its_job_in_its_scope() {
+        let (store, _) = store();
+        let t = crate::store::testing::ticket(&store, "a", &[]).id;
+        store.claim(t, "run@box", LEASE).unwrap();
+        let job = store
+            .issue_job_token(t, "run@box", "h1", "t-1-build-1")
+            .unwrap();
+        let plain = store.issue_lane_token(t, "run@box", "h2").unwrap();
+        assert_eq!(job.scope, serde_json::json!({"job": "t-1-build-1"}));
+        assert_eq!(plain.scope, serde_json::json!({}));
+        assert_eq!(job.ticket, Some(t));
     }
 
     #[test]

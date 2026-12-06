@@ -85,6 +85,8 @@ pub struct Dispatcher {
     passes: Vec<JoinHandle<()>>,
     /// When the last backup was made, on the clock's monotonic reading.
     last_backup: Option<Duration>,
+    /// When each repo's issues were last polled, on the same clock.
+    last_poll: HashMap<String, Duration>,
     /// Where the once-per-ticket "placed nowhere" line goes; stderr unless a
     /// test takes it.
     unplaced_log: Box<dyn Fn(&str) + Send>,
@@ -117,6 +119,7 @@ impl Dispatcher {
             shared,
             passes: Vec::new(),
             last_backup: None,
+            last_poll: HashMap::new(),
             unplaced_log: Box::new(|line| eprintln!("{line}")),
         })
     }
@@ -163,6 +166,7 @@ impl Dispatcher {
             eprintln!("yardd: releasing idle condition holders: {error}");
         }
         self.read_main();
+        self.sync_issues();
         self.read_hosts();
         if let Err(error) = self
             .store
@@ -230,6 +234,26 @@ impl Dispatcher {
                 });
             if let Err(error) = deleted {
                 eprintln!("yardd: deleting {ticket}'s saved work: {error}");
+            }
+        }
+    }
+
+    /// Sync each repo's issues and tickets, polling the issues every
+    /// `[github] issue_poll_secs` (`docs/design/move.md`, section 5). A
+    /// poll that fails is tried again when the next one is due.
+    fn sync_issues(&mut self) {
+        let every = Duration::from_secs(self.config.github.issue_poll_secs);
+        let now = self.clock.monotonic();
+        for repo in self.config.repos.keys() {
+            let poll = self
+                .last_poll
+                .get(repo)
+                .is_none_or(|last| now >= *last + every);
+            if poll {
+                self.last_poll.insert(repo.clone(), now);
+            }
+            if let Err(error) = self.lanes.sync_issues(repo, poll) {
+                eprintln!("yardd: syncing the issues of {repo}: {error}");
             }
         }
     }

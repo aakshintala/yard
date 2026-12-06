@@ -515,7 +515,7 @@ async function at(hash, opts = {}) {
   return page;
 }
 /* A live yardd over the thread fixtures that records each POST as [path, body, signed]. */
-const apiFixture = n => n === "nav" ? "nav.json" : /^topics\/\d+$/.test(n) ? `threads/${n.slice(7)}.json` : n.startsWith("topics?") ? "threads.json" : `${n}.json`;
+const apiFixture = n => n === "nav" ? "nav.json" : /^topics\/\d+$/.test(n) ? `threads/${n.slice(7)}.json` : n.startsWith("topics?") ? "threads.json" : `${n.split("?")[0]}.json`;
 function live(posts, reply = () => ({ ok: true, text: "done", topic: 99 })) {
   return async (url, opt) => {
     const u = String(url).replace("https://yard.example/", "");
@@ -1456,4 +1456,20 @@ test("the role sheet lists the role's live repo decisions and marks a lapsed one
   assert.match(html, /<span class="id">P-1<\/span><span class="tag red">lapsed<\/span>/);
   assert.match(html, /<span class="tag amber">pending<\/span>/);
   assert.match(html, /docs\/design\/worker\.md · t-59/);
+});
+
+test("the role sheet lists commitments, a repeating one with its fires and tokens", async () => {
+  const page = boot({ fixtures: true, fetch: down });
+  const role = JSON.parse(fs.readFileSync(path.join(__dirname, "fixtures/roles/flywheel.json"), "utf8"));
+  const html = page.run(`roleView(${JSON.stringify(role)}, { topics: [] })`);
+  assert.match(html, /<span class="id">C-2<\/span><span class="tag amber">fired<\/span><span class="meta">ticket:t-58:parked<\/span>/);
+  assert.match(html, /<span class="id">C-5<\/span><span class="tag ">open<\/span><span class="meta">ticket:\*:parked:questions · repeats · fired 1 time · 0 tokens<\/span>/);
+});
+
+test("System shows each role's misses by the role and by others, over its last 7 days", async () => {
+  const page = await liveAt("#system", []);
+  const html = page.el("#thread").innerHTML;
+  assert.match(html, /<h3>Misses marked, last 7 days<\/h3><table><thead><tr><th>Role<\/th><th>By the role<\/th><th>By others<\/th><\/tr><\/thead>/);
+  assert.match(html, /<td>Flywheel<\/td><td>1<\/td><td>1<\/td>/);
+  assert.match(html, /<td>Surveyor<\/td><td>0<\/td><td>0<\/td>/);
 });

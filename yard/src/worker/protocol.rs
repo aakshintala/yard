@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::ports::PortError;
 use crate::ports::git::Worktree;
+use crate::ports::git::live::bundle::Outgoing;
 use crate::ports::job_runner::live::Order;
 use crate::ports::job_runner::{JobKind, JobOutput, JobState, Usage};
 use crate::types::{CommitSha, TicketId};
@@ -173,6 +174,9 @@ pub enum GitCall {
     DiffStat {
         worktree: Worktree,
     },
+    Uncommitted {
+        worktree: Worktree,
+    },
     OnMain {
         worktree: Worktree,
         paths: Vec<String>,
@@ -208,6 +212,14 @@ pub enum GitCall {
     DeleteClosed {
         repo: String,
     },
+    /// Between the worker and its runner alone: write the commit a push or a
+    /// save sends as a bundle, for the worker to push from its own
+    /// repository (identities.md, ticket 16). The runner answers
+    /// `Option<Bundled>` and pushes nothing.
+    Bundle {
+        repo: String,
+        outgoing: Outgoing,
+    },
 }
 
 impl GitCall {
@@ -234,6 +246,7 @@ impl GitCall {
             | GitCall::Workflows { worktree }
             | GitCall::WorkflowFiles { worktree }
             | GitCall::DiffStat { worktree }
+            | GitCall::Uncommitted { worktree }
             | GitCall::OnMain { worktree, .. }
             | GitCall::HasLine { worktree, .. }
             | GitCall::AheadOfMain { worktree }
@@ -245,8 +258,22 @@ impl GitCall {
             | GitCall::DeleteBranch { .. }
             | GitCall::State { .. }
             | GitCall::SaveClosed { .. }
-            | GitCall::DeleteClosed { .. } => None,
+            | GitCall::DeleteClosed { .. }
+            | GitCall::Bundle { .. } => None,
         }
+    }
+
+    /// Whether the call writes to the remote: the worker makes these from
+    /// its own repository, never the runner.
+    pub fn writes(&self) -> bool {
+        matches!(
+            self,
+            GitCall::Push { .. }
+                | GitCall::SaveWip { .. }
+                | GitCall::DeleteBranch { .. }
+                | GitCall::SaveClosed { .. }
+                | GitCall::DeleteClosed { .. }
+        )
     }
 
     /// Whether the call is one of those a closed ticket still takes: the
@@ -261,6 +288,10 @@ impl GitCall {
                 | GitCall::DeleteBranch { .. }
                 | GitCall::SaveClosed { .. }
                 | GitCall::DeleteClosed { .. }
+                | GitCall::Bundle {
+                    outgoing: Outgoing::Closed,
+                    ..
+                }
         )
     }
 }

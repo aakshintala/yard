@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use serde_json::Value;
 
-use super::{EventRow, Held, OWNER, Store, StoreError, parsed, text};
+use super::{Claim, EventRow, Held, OWNER, Store, StoreError, parsed, text};
 use crate::types::{IssueNumber, Priority, TicketId, Tier, Timestamp};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -141,6 +141,14 @@ pub struct Effective {
 /// The event `yard ticket edit` appends: `ticket`, `by`, `revision` (the
 /// one the edit made) and the `title` and `body` it replaced.
 pub const TICKET_EDITED: &str = "ticket.edited";
+
+/// The close reason of a ticket sent back to the old tools (move.md
+/// section 6, D-166-1).
+pub const RETURNED: &str = "returned";
+
+/// The event `yard ticket return` appends beside its `close.requested`:
+/// `by`, `why` and the process label it put back.
+pub const TICKET_RETURNED: &str = "ticket.returned";
 
 /// The event `yard unpark --ruling <text> --body <file>` appends: `ticket`,
 /// `old` (the body it replaced), `ruling` (the decision's name), `by` and
@@ -492,6 +500,12 @@ impl Store {
                 [ticket.id.0, blocker.0],
             )?;
         }
+        // Made in yard and not internal: it gets an issue on the next sync
+        // (`docs/design/move.md`, section 5).
+        if !ticket.internal && ticket.github_issue.is_none() {
+            self.want_issue(ticket.id)?;
+        }
+        self.fire_on_new_ticket(&ticket)?;
         self.activate_on_new_ticket(&ticket)?;
         Ok(ticket)
     }
@@ -1212,6 +1226,51 @@ impl Store {
         let tx = self.transaction()?;
         let unblocked = self.close(id)?;
         // No `after_merge.done` follows, so `closed` commitments fire too.
+        self.fire_on_close(id, false)?;
+        tx.commit()?;
+        Ok(unblocked)
+    }
+
+    /// Close an open ticket sent back to the old tools, in one transaction:
+    /// a `close.requested` with reason [`RETURNED`], which ends its park, a
+    /// [`TICKET_RETURNED`] naming `why` and `label`, `claim` dropped and the
+    /// ticket closed. `claim` must still be the ticket's live claim, matched
+    /// on holder and generation, or this fails with [`StoreError::ClaimLost`]
+    /// and writes nothing; another holder's claim is never deleted. None of the conductor's close steps run: the issue,
+    /// the PR and the branch stay. Returns the tickets this unblocks.
+    pub fn close_returned(
+        &self,
+        id: TicketId,
+        claim: &Claim,
+        by: &str,
+        why: &str,
+        label: &str,
+    ) -> Result<Vec<TicketId>, StoreError> {
+        let tx = self.transaction()?;
+        if self.ticket(id)?.state == TicketState::Closed {
+            return Err(StoreError::Closed(id));
+        }
+        let own = tx.query_row(
+            "SELECT EXISTS (SELECT 1 FROM claims
+             WHERE ticket_id = ?1 AND holder = ?2 AND gen = ?3 AND expires_at > ?4)",
+            params![id.0, claim.holder, claim.generation, self.now().0],
+            |row| row.get::<_, bool>(0),
+        )?;
+        if claim.ticket != id || !own {
+            return Err(StoreError::ClaimLost {
+                ticket: id,
+                holder: claim.holder.clone(),
+            });
+        }
+        let close = serde_json::json!({ "reason": RETURNED, "by": by });
+        self.append_event(id, "close.requested", &close)?;
+        let returned = serde_json::json!({ "by": by, "why": why, "label": label });
+        self.append_event(id, TICKET_RETURNED, &returned)?;
+        tx.execute(
+            "DELETE FROM claims WHERE ticket_id = ?1 AND holder = ?2 AND gen = ?3",
+            params![id.0, claim.holder, claim.generation],
+        )?;
+        let unblocked = self.close(id)?;
         self.fire_on_close(id, false)?;
         tx.commit()?;
         Ok(unblocked)

@@ -398,6 +398,10 @@ pub struct LiveJobRunner {
     /// The lane token each launched check was given, by key, so its base run
     /// gets the same one. Held in memory only: never written to the job dir.
     tokens: Tokens,
+    /// Whether the jobs it starts can run `yard job end`: set for `yardd`,
+    /// whose jobs get a lane token. A `--direct` run has no service to take
+    /// the call.
+    through_tool: bool,
 }
 
 /// Lane tokens in memory, by job key.
@@ -469,7 +473,14 @@ impl LiveJobRunner {
             git,
             setups: Mutex::new(HashMap::new()),
             tokens: Tokens::default(),
+            through_tool: false,
         }
+    }
+
+    /// This runner for `yardd`: its jobs end through `yard job end`.
+    pub fn through_tool(mut self) -> LiveJobRunner {
+        self.through_tool = true;
+        self
     }
 
     /// This runner sharing `tokens` with others, so a runner made to wait on a
@@ -1230,11 +1241,15 @@ impl LiveJobRunner {
         }
         // An activation's token is in its order's environment: no lane
         // token to set, and none to remove.
-        let command = if kind == JobKind::Activation {
+        let mut command = if kind == JobKind::Activation {
             command
         } else {
             Self::with_lane_token(command, token.as_ref())
         };
+        // A model job names itself to `yard job end` by its key.
+        if !matches!(kind, JobKind::Activation | JobKind::Check) {
+            command.env("YARD_JOB", key);
+        }
         self.spawn_supervisor(&dir, command)?;
         Ok(JobHandle(key.to_string()))
     }
@@ -2303,6 +2318,10 @@ impl JobRunner for LiveJobRunner {
 
     /// A job exists once its supervisor, or a stop, has taken the job dir's
     /// lock.
+    fn ends_through_tool(&self) -> bool {
+        self.through_tool
+    }
+
     fn can_resume(&self, job: &JobHandle) -> bool {
         self.resumable_id(&job.0).is_ok()
     }
