@@ -174,6 +174,9 @@ pub enum GitCall {
     DiffStat {
         worktree: Worktree,
     },
+    Uncommitted {
+        worktree: Worktree,
+    },
     OnMain {
         worktree: Worktree,
         paths: Vec<String>,
@@ -243,6 +246,7 @@ impl GitCall {
             | GitCall::Workflows { worktree }
             | GitCall::WorkflowFiles { worktree }
             | GitCall::DiffStat { worktree }
+            | GitCall::Uncommitted { worktree }
             | GitCall::OnMain { worktree, .. }
             | GitCall::HasLine { worktree, .. }
             | GitCall::AheadOfMain { worktree }

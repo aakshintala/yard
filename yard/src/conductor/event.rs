@@ -408,6 +408,15 @@ pub enum Event {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         uncommitted: Vec<String>,
     },
+    /// `yard job end`: the job `job` recorded `outcome` with its form, the
+    /// handoff `handoff` (`docs/design/pipeline.md`, section 2). Appended by
+    /// the lane while the job runs, not by the conductor.
+    #[serde(rename = "job.ended")]
+    JobEnded {
+        job: JobId,
+        outcome: String,
+        handoff: i64,
+    },
     /// A close with no merge saved the worktree as it stood, uncommitted
     /// files included, as `commit` under `reference` on the remote, before
     /// anything was removed. `yardd` deletes the ref 30 days on.
@@ -583,7 +592,11 @@ impl Event {
                 if !matches!(row.name.as_str(), "review.done" | "verify.done") {
                     fields.remove("node");
                 }
-                fields.remove("outcome")
+                // `job.ended` carries its own `outcome` as a field.
+                match row.name.as_str() {
+                    "job.ended" => None,
+                    _ => fields.remove("outcome"),
+                }
             }
             _ => None,
         };

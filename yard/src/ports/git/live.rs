@@ -24,6 +24,8 @@ use crate::types::{CommitSha, TicketId};
 pub mod bundle;
 
 const REMOTE: &str = "origin";
+/// The most bytes of the branch's work [`GitPort::uncommitted`] gives.
+const UNCOMMITTED_MAX: usize = 60 * 1024;
 
 /// What `commit` says when the job left nothing to commit.
 pub const NOTHING_TO_COMMIT: &str = "nothing to commit";
@@ -1948,6 +1950,39 @@ impl Git for LiveGit {
         })
     }
 
+    fn uncommitted(&self, worktree: &Worktree) -> Result<String, PortError> {
+        let main = format!("refs/remotes/{REMOTE}/{}", self.main);
+        // The branch's work whether or not it was committed: the diff runs
+        // from where the branch left main to the files as they stand.
+        let base = self
+            .git(&worktree.path, &["merge-base", main.as_str(), "HEAD"])
+            .unwrap_or_else(|_| "HEAD".to_string());
+        let status = self.git(&worktree.path, &["status", "--short"])?;
+        let diff = self.git(&worktree.path, &["diff", base.as_str()])?;
+        let mut text = format!("{status}\n\n{diff}");
+        let args = ["ls-files", "--others", "--exclude-standard", "-z"];
+        let output = self.run(&worktree.path, &args)?;
+        if !output.success {
+            return Err(output.failure(&args));
+        }
+        for path in output.stdout.split('\0').filter(|path| !path.is_empty()) {
+            // A file that is not text, or cannot be read, is named by the
+            // status above and not shown.
+            if let Ok(content) = fs::read_to_string(worktree.path.join(path)) {
+                text.push_str(&format!("\n\nnew file {path}:\n{content}"));
+            }
+        }
+        if text.len() > UNCOMMITTED_MAX {
+            let mut end = UNCOMMITTED_MAX;
+            while !text.is_char_boundary(end) {
+                end -= 1;
+            }
+            text.truncate(end);
+            text.push_str("\n\n[cut: run `git diff` for the rest]");
+        }
+        Ok(text.trim().to_string())
+    }
+
     fn changed_paths(&self, worktree: &Worktree) -> Result<Vec<String>, PortError> {
         let main = format!("refs/remotes/{REMOTE}/{}...HEAD", self.main);
         // `-z`: each path is written as stored, with no quoting for non-ASCII,
@@ -3345,6 +3380,27 @@ mod tests {
             panic!("{located:?}")
         };
         assert_eq!(commit, pushed);
+    }
+
+    #[test]
+    fn the_branch_work_shows_its_commits_and_new_files() {
+        let sandbox = Sandbox::new();
+        let (worktree, _) = dirty(&sandbox);
+        let text = Git::uncommitted(&sandbox.git, &worktree).unwrap();
+        // The commit, the change to a tracked file and the new file's text.
+        assert!(text.contains("+one"), "{text}");
+        assert!(text.contains("+changed"), "{text}");
+        assert!(text.contains("new file untracked:\ntwo"), "{text}");
+        assert!(!text.contains("ignored"), "{text}");
+        // A clean worktree with a commit is not `Nothing`.
+        let clean = sandbox.git.worktree(REPO, TicketId(8)).unwrap();
+        sandbox.write(&clean.path, "kept", "kept\n");
+        sandbox.git.commit(&clean, "t-8: work").unwrap();
+        assert!(
+            Git::uncommitted(&sandbox.git, &clean)
+                .unwrap()
+                .contains("+kept")
+        );
     }
 
     #[test]
