@@ -1258,3 +1258,29 @@ Done when:
 - [ ] The read serves the bytes with the headers above to a session and refuses a request without one; nav carries the hash (tests).
 - [ ] The console draws the picture wherever a mark is drawn and falls back to the mark; the owner's sheet sets and clears one (tests at 390px).
 
+
+## Amendment 2026-12-05 (7): one layout for every post
+
+The thread drew the owner's posts as bubbles on the right and a role's posts flat on the left. Every post is now drawn the same way, whoever wrote it. Sketch: `console-thread-sketch.html`.
+
+| Part | Rule |
+|---|---|
+| A post | The writer's picture or mark, the name, the time, then the text at full width. The owner's name reads "You". Consecutive posts by one writer within five minutes show the picture and name once |
+| The tick | On the owner's posts, beside the time: grey when stored, blue when picked up by every role that owes (ticket 25). It is no longer under a bubble |
+| A question | A card under the asking post's text, edged in yellow while the owner owes: the question, the recommendation, and the answers as buttons, each with its one-line consequence (ticket 28). Answered, the edge goes and the card shows the answer chosen |
+| Header | Back, the title, a line with the channel and the members, and More (ticket 28) |
+| Days | A line for each day between posts |
+| Activity | The activity line of ticket 25 sits after the last post |
+| Colour | As on home: yellow for what the owner owes, the marks, and nothing else. An event line is small and grey, centred |
+
+Rejected: bubbles for the owner's posts. They make the owner's posts easy to find, and they assume two sides. A channel may come to hold more than one person, a long post or a table is squeezed into part of the width, and the channel page already draws the owner's thread starters like everyone else's.
+
+### 33. One layout for every post
+
+Depends on 28, 25 and 29.
+
+Done when:
+- [ ] A post by the owner and a post by a role are drawn by the same code path, with picture or mark, name, time and full-width text; posts by one writer within five minutes group (test).
+- [ ] The tick is beside the time on the owner's posts in both states (test).
+- [ ] A question card shows the yellow edge while owed and the chosen answer after (test).
+- [ ] Day lines, the header line and the activity line are placed as ruled (test). `console/shots.sh` takes a thread at 390px in light and dark.
