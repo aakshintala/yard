@@ -63,6 +63,11 @@ pub struct Config {
     /// How long a wait lasts before the owner hears of it.
     #[serde(default)]
     pub waits: Waits,
+    /// What a job's output shows of a provider's limit, and how long a
+    /// provider that refused a job stays out (`docs/design/models.md`,
+    /// section 2).
+    #[serde(default)]
+    pub quota: Quota,
     /// When a park nobody acts on reaches the owner.
     #[serde(default)]
     pub parks: Parks,
@@ -122,6 +127,92 @@ impl Default for Waits {
             alert_after_minutes: default_alert_after_minutes(),
             ci_minutes: default_ci_minutes(),
         }
+    }
+}
+
+/// `[quota]` (`docs/design/models.md`, section 2): the limit messages a
+/// failed job's output is matched against, and how long a provider whose
+/// message gives no reset stays `depleted`.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Quota {
+    /// Regular expressions tried for every provider. A capture group named
+    /// `reset` holds the epoch time the limit resets, in seconds.
+    #[serde(default)]
+    pub limit_patterns: Vec<String>,
+    /// Minutes a provider stays `depleted` when its message gives no reset.
+    #[serde(default = "default_backoff_minutes")]
+    pub backoff_minutes: u32,
+    /// `[quota.providers.<name>]`, by provider name.
+    #[serde(default)]
+    pub providers: BTreeMap<String, QuotaProvider>,
+}
+
+/// `[quota.providers.<name>]`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct QuotaProvider {
+    /// Regular expressions tried for this provider as well as `[quota]`'s.
+    #[serde(default)]
+    pub limit_patterns: Vec<String>,
+}
+
+impl Default for Quota {
+    fn default() -> Quota {
+        Quota {
+            limit_patterns: Vec::new(),
+            backoff_minutes: default_backoff_minutes(),
+            providers: BTreeMap::new(),
+        }
+    }
+}
+
+fn default_backoff_minutes() -> u32 {
+    30
+}
+
+impl Quota {
+    /// Every pattern, each compiled once: a pattern that does not compile
+    /// is named in the error, and fails config load.
+    fn check(&self) -> Result<(), String> {
+        let providers = self.providers.iter().flat_map(|(name, provider)| {
+            let at = format!("[quota.providers.{name}]");
+            provider.limit_patterns.iter().map(move |p| (at.clone(), p))
+        });
+        let all = self
+            .limit_patterns
+            .iter()
+            .map(|p| ("[quota]".to_string(), p))
+            .chain(providers);
+        for (at, pattern) in all {
+            regex::Regex::new(pattern)
+                .map_err(|error| format!("{at} limit_patterns {pattern:?}: {error}"))?;
+        }
+        Ok(())
+    }
+
+    /// When the failed job's `output`, run on `provider`, shows that
+    /// provider's limit: `Some` of the reset time, in epoch milliseconds,
+    /// the first matching pattern captured as `reset` (epoch seconds), or
+    /// `Some(None)` when it captured none. `None` when no pattern matches.
+    pub fn limit(&self, provider: &str, output: &str) -> Option<Option<i64>> {
+        let own = self
+            .providers
+            .get(provider)
+            .map(|provider| provider.limit_patterns.as_slice())
+            .unwrap_or_default();
+        self.limit_patterns
+            .iter()
+            .chain(own)
+            .filter_map(|pattern| regex::Regex::new(pattern).ok())
+            .find_map(|pattern| {
+                let found = pattern.captures(output)?;
+                let reset = found
+                    .name("reset")
+                    .and_then(|reset| reset.as_str().trim().parse::<i64>().ok())
+                    .map(|secs| secs.saturating_mul(1000));
+                Some(reset)
+            })
     }
 }
 
@@ -1597,6 +1688,20 @@ impl Models {
             .as_deref()
     }
 
+    /// The list of a `kind` job, by tier; `None` for a kind with none.
+    pub fn of(&self, kind: JobKind) -> Option<&Step> {
+        Some(match kind {
+            JobKind::Diagnose => &self.diagnose,
+            JobKind::Build => &self.build,
+            JobKind::Review => &self.review,
+            JobKind::Behaviour => &self.behaviour,
+            JobKind::Questions => &self.questions,
+            JobKind::Fix => &self.fix,
+            JobKind::Verify => &self.verify,
+            _ => return None,
+        })
+    }
+
     /// Whether an entry of any step's list, at any tier, carries `harness`:
     /// a `not-harness:` mark naming no such entry is refused (move.md
     /// section 9).
@@ -2156,6 +2261,7 @@ impl Config {
             .models
             .check_families()
             .map_err(serde::de::Error::custom)?;
+        config.quota.check().map_err(serde::de::Error::custom)?;
         if config.parks.absent_minutes == 0 {
             return Err(serde::de::Error::custom(
                 "[parks] absent_minutes is 0: it is at least 1",
@@ -2430,6 +2536,32 @@ pub(crate) mod testing {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A limit pattern that does not compile fails config load, naming
+    /// it; patterns that compile load, with the backoff's default.
+    #[test]
+    fn a_limit_pattern_that_does_not_compile_fails_config_load() {
+        let dir = Path::new("/tmp");
+        let good = format!(
+            "{}\n[quota]\nlimit_patterns = [\"limit (?P<reset>\\\\d+)\"]\n\
+             [quota.providers.p1]\nlimit_patterns = [\"rate limited\"]\n",
+            testing::text("yard.db")
+        );
+        let config = Config::parse(&good, dir).unwrap();
+        assert_eq!(config.quota.backoff_minutes, 30);
+        assert_eq!(config.quota.limit("p1", "rate limited, sorry"), Some(None));
+        assert_eq!(config.quota.limit("p1", "limit 60"), Some(Some(60_000)));
+        assert_eq!(config.quota.limit("p2", "rate limited"), None);
+        let bad = format!(
+            "{}\n[quota.providers.p1]\nlimit_patterns = [\"limit (\"]\n",
+            testing::text("yard.db")
+        );
+        let error = Config::parse(&bad, dir).unwrap_err().to_string();
+        assert!(
+            error.contains("[quota.providers.p1] limit_patterns"),
+            "{error}"
+        );
+    }
 
     /// Every `wake_on` form the example names, its own line included,
     /// parses.

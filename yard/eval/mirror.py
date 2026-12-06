@@ -3,7 +3,7 @@
 
   mirror.py make     make a pair's two mirrors from one pinned commit, with closed placeholders
   mirror.py check    the pair's first checks: green on both, same required checks, a shared cache key
-  mirror.py file     file the pair's ticket on both mirrors; a setup fault unless it is issue NN on both
+  mirror.py file     file the pair's ticket (the draw's NN.md) on both mirrors; a setup fault unless it is issue NN on both
   mirror.py archive  archive a pair's two mirrors
 
 Nothing here deletes a mirror: every `gh` call goes through `gh()`, which refuses
@@ -284,7 +284,7 @@ def cmd_file(cfg, args):
     """Files the frozen ticket on both mirrors, then holds only if issue NN is open on
     both and carries the ticket's title (section 3). Filing again is a no-op."""
     n = int(args.pair)
-    with open(args.issue) as f:
+    with open(os.path.join(args.dir, "%s.md" % args.pair)) as f:
         title, _, body = f.read().partition("\n")
     title = title.lstrip("# ").strip()
     body = body.strip("\n")
@@ -325,7 +325,7 @@ def main(argv=None):
         if name == "make":
             s.add_argument("--git-base", default="https://github.com/")
         if name == "file":
-            s.add_argument("--issue", required=True, help="the frozen issue: its title on the first line")
+            s.add_argument("--dir", required=True, help="the draw's directory, holding the frozen issue NN.md: its title on the first line")
     args = p.parse_args(argv)
     cfg = load_config(args.config)
     try:

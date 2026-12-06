@@ -128,10 +128,48 @@ pub struct JobSpec {
     /// Minted by yardd as the job starts, under the ticket's live claim;
     /// `None` until then.
     pub token: Option<LaneToken>,
+    /// What the quota readings say as the job starts
+    /// (`docs/design/models.md`, section 3). Empty when no reading is
+    /// stored.
+    pub quota: QuotaView,
     /// The commit the job is for, when the step names one: the head a
     /// review or verify judges. The review worker fetches it into a
     /// checkout of its own (identities.md ticket 6). `None` otherwise.
     pub head: Option<crate::types::CommitSha>,
+}
+
+/// The quota readings as a pick reads them.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct QuotaView {
+    /// The providers that may not run, each with why: `<provider>
+    /// depleted until <time>`.
+    pub out: std::collections::BTreeMap<String, String>,
+    /// The providers known to have room (`healthy` or `warning`): their
+    /// entries are tried before those of providers with no reading.
+    pub known: std::collections::BTreeSet<String>,
+    /// The entries (`<model>[:<effort>]`) this logical job has already
+    /// started on in the pass, each of which failed on a limit: a quota
+    /// retry never takes one again, so the retries are bounded by the
+    /// list's length whatever the readings say (section 3).
+    pub tried: std::collections::BTreeSet<String>,
+    /// The entry the failed job before this one ran on, when that job never
+    /// reached a model and this is its one retry: the retry starts on the
+    /// same entry, whatever the readings say now (section 3).
+    pub same: Option<String>,
+}
+
+impl QuotaView {
+    /// Why a quota retry passes over `entry`.
+    pub fn tried_why(entry: &str) -> String {
+        format!("{entry} hit its limit on this job")
+    }
+
+    /// Whether `why`, the reason an entry was passed over, is one quota
+    /// gives: its provider is out, or this job already hit its limit on it.
+    pub fn gives(&self, why: &str) -> bool {
+        self.out.values().any(|out| out == why)
+            || self.tried.iter().any(|entry| Self::tried_why(entry) == why)
+    }
 }
 
 /// A lane token, on its way to a job's environment. Its `Debug` never
@@ -230,6 +268,11 @@ pub struct JobResult {
     #[serde(default)]
     pub usage: Usage,
     pub output: JobOutput,
+    /// Where the harness's own error output is, when the job has any: read
+    /// only to tell a provider's limit message (`docs/design/models.md`,
+    /// section 2), never shown as the job's text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub errors: Option<String>,
 }
 
 /// What a question pass's `DESCRIPTION:` line says of a ticket's two
