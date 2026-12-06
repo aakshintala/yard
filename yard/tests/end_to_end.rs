@@ -6650,8 +6650,9 @@ fn a_review_skips_the_builds_family_and_a_fix_keeps_it() {
     );
 }
 
-/// With no entry the family rules allow, the pass waits at the step, naming
-/// why: no park, and no job left unfinished.
+/// With no entry the family rules allow, the pass waits on `quota:<step>`
+/// (models.md section 4; F-1210, F-1215), naming the families that wrote the
+/// change: no park, and no job left unfinished.
 #[test]
 fn a_list_the_family_rules_leave_empty_is_a_wait_not_a_park() {
     let world = World::new();
@@ -6665,17 +6666,18 @@ fn a_list_the_family_rules_leave_empty_is_a_wait_not_a_park() {
 
     let outcome = drive(&world, ticket);
     let Outcome::Wait {
-        on: Wait::NoModel(why),
+        on: Wait::Quota(JobKind::Review, out),
         ..
     } = &outcome
     else {
         panic!("{outcome:?}");
     };
-    assert!(
-        why.contains(
-            "no entry of the review list at tier normal is usable: a-2 (family a wrote the change)"
-        ),
-        "{why}"
+    assert_eq!(out, &["family a wrote the change".to_string()]);
+    assert_eq!(holders_of(&world, "quota:review"), Some(vec![ticket]));
+    let open = world.store.open_conditions().unwrap();
+    assert_eq!(
+        open[0].detail.as_deref(),
+        Some("Out: family a wrote the change.")
     );
     assert!(!world.record(ticket).contains(&"parked".to_string()));
     let jobs = world.store.jobs(ticket).unwrap();
@@ -12426,6 +12428,113 @@ fn a_hub_refusal_is_retried_once_on_the_same_model() {
     );
     let reading = world.store.quota_readings().unwrap();
     assert_eq!(reading.len(), 1, "{reading:?}");
+}
+
+/// F-1209, F-1213: a quota retry never takes an entry the job already hit a
+/// limit on. With no backoff the reading never keeps the entry out, so the
+/// bound is the list's length: one entry is started once, and the pass waits.
+#[test]
+fn a_limit_with_no_backoff_does_not_start_the_same_entry_again() {
+    let world = World::new();
+    world
+        .jobs
+        .use_list(JobKind::Build, Tier::Normal, vec![entry("a-1", "a")]);
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    hits_limit(&world, JobKind::Build, "usage limit reached\n");
+    let mut conductor = with_limits(&world);
+    conductor.config.quota.backoff_minutes = 0;
+
+    let outcome = conductor.run(ticket).unwrap().outcome;
+
+    let Outcome::Wait {
+        step: Step::Build,
+        on: Wait::Quota(JobKind::Build, out),
+    } = &outcome
+    else {
+        panic!("expected a quota wait at the build: {outcome:?}");
+    };
+    assert_eq!(out, &["a-1 hit its limit on this job".to_string()]);
+    assert_eq!(models_of(&world, ticket, JobKind::Build), ["a-1"]);
+    assert_eq!(retry_rules(&world, ticket), ["quota"]);
+    assert!(!world.record(ticket).contains(&"parked".to_string()));
+    // The next pass is a new job: it may start the entry again.
+    assert_eq!(conductor.run(ticket).unwrap().outcome, Outcome::Done);
+    assert_eq!(models_of(&world, ticket, JobKind::Build), ["a-1", "a-1"]);
+}
+
+/// The same with two entries: each is started once, in list order, and the
+/// pass then waits though both readings have already lapsed.
+#[test]
+fn a_limit_on_every_entry_with_no_backoff_ends_after_the_list_s_length() {
+    let world = World::new();
+    let list = vec![entry("a-1", "a"), entry("b-1", "b")];
+    world.jobs.use_list(JobKind::Build, Tier::Normal, list);
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    hits_limit(&world, JobKind::Build, "usage limit reached\n");
+    hits_limit(&world, JobKind::Build, "usage limit reached\n");
+    let mut conductor = with_limits(&world);
+    conductor.config.quota.backoff_minutes = 0;
+
+    let outcome = conductor.run(ticket).unwrap().outcome;
+
+    assert!(
+        matches!(
+            outcome,
+            Outcome::Wait {
+                on: Wait::Quota(JobKind::Build, _),
+                ..
+            }
+        ),
+        "{outcome:?}"
+    );
+    assert_eq!(models_of(&world, ticket, JobKind::Build), ["a-1", "b-1"]);
+    assert_eq!(retry_rules(&world, ticket), ["quota", "quota"]);
+}
+
+/// F-1211: tickets waiting on different providers under one `quota:<step>`
+/// are all named by its alert, whichever waited last.
+#[test]
+fn a_quota_wait_names_the_providers_of_every_ticket_that_holds_it() {
+    let world = World::new();
+    world
+        .jobs
+        .use_list(JobKind::Build, Tier::Small, vec![entry("s-1", "s")]);
+    world
+        .jobs
+        .use_list(JobKind::Build, Tier::Deep, vec![entry("d-1", "d")]);
+    let later = Timestamp(10_000_000);
+    world.store.quota_depleted("p-s", later).unwrap();
+    world.store.quota_depleted("p-d", later).unwrap();
+    let small = world.ticket(TicketKind::Task, &[]);
+    let deep = world.ticket(TicketKind::Task, &[]);
+    world
+        .store
+        .set_tier(small, Tier::Small, "surveyor")
+        .unwrap();
+    world.store.set_tier(deep, Tier::Deep, "surveyor").unwrap();
+
+    let conductor = with_limits(&world);
+    conductor.run(small).unwrap();
+    conductor.run(deep).unwrap();
+    conductor.run(small).unwrap();
+
+    assert_eq!(holders_of(&world, "quota:build"), Some(vec![small, deep]));
+    let open = world.store.open_conditions().unwrap();
+    let detail = open[0].detail.as_deref().unwrap();
+    assert!(detail.contains("p-s depleted until"), "{detail}");
+    assert!(detail.contains("p-d depleted until"), "{detail}");
+
+    // A provider that is back leaves the sentence, and the other stays.
+    world.clock.step(later);
+    world
+        .store
+        .quota_depleted("p-d", Timestamp(20_000_000))
+        .unwrap();
+    conductor.run(deep).unwrap();
+    let open = world.store.open_conditions().unwrap();
+    let detail = open[0].detail.as_deref().unwrap();
+    assert!(!detail.contains("p-s depleted"), "{detail}");
+    assert!(detail.contains("p-d depleted until"), "{detail}");
 }
 
 /// The fake runner as a pass sees it once review trust is on: each review

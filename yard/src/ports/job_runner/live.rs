@@ -52,7 +52,8 @@ use super::reading::host_reading;
 use super::supervise::{self, LOCKED, STOPPED, TIMED_OUT};
 use super::{
     Blocked, BlockedKind, CheckEnd, CheckFailure, Description, Diagnosis, JobHandle, JobKind,
-    JobModel, JobOutput, JobResult, JobRunner, JobSpec, JobState, LaneToken, Pick, Quote, Usage,
+    JobModel, JobOutput, JobResult, JobRunner, JobSpec, JobState, LaneToken, Pick, QuotaView,
+    Quote, Usage,
 };
 use crate::config::{Harness, Via};
 use crate::ports::PortError;
@@ -2591,14 +2592,28 @@ pub fn pick_from(list: &[Model], spec: &JobSpec) -> Pick {
         spec.kind,
         JobKind::Review | JobKind::Behaviour | JobKind::Verify
     );
+    let quota = &spec.quota;
+    // Quota's own reason an entry may not run: its provider is out, or this
+    // job already hit its limit on it.
+    let quota_bar = |entry: &Model| {
+        quota.out.get(&entry.provider).cloned().or_else(|| {
+            let name = entry.name();
+            quota
+                .tried
+                .contains(&name)
+                .then(|| QuotaView::tried_why(&name))
+        })
+    };
+    // The build's family is a preference only while the list has an entry of
+    // it that may run: with every one out, a fix takes another family
+    // (section 3).
     let builder = match spec.kind {
-        JobKind::Fix => spec
-            .builder
-            .as_ref()
-            .filter(|family| list.iter().any(|entry| &entry.family == *family)),
+        JobKind::Fix => spec.builder.as_ref().filter(|family| {
+            list.iter()
+                .any(|entry| &entry.family == *family && quota_bar(entry).is_none())
+        }),
         _ => None,
     };
-    let quota = &spec.quota;
     let listed: Vec<(String, String)> = list
         .iter()
         .map(|entry| (entry.model.clone(), entry.provider.clone()))
@@ -2607,13 +2622,11 @@ pub fn pick_from(list: &[Model], spec: &JobSpec) -> Pick {
     let barred: Vec<Option<String>> = list
         .iter()
         .map(|entry| match builder {
-            _ if reviews && spec.authors.contains(&entry.family) => {
-                Some(format!("family {} wrote the change", entry.family))
-            }
+            _ if reviews && spec.authors.contains(&entry.family) => Some(family_why(&entry.family)),
             Some(family) if *family != entry.family => {
                 Some(format!("not the build's family {family}"))
             }
-            _ => quota.out.get(&entry.provider).cloned(),
+            _ => quota_bar(entry),
         })
         .collect();
     let may = |i: &usize| barred[*i].is_none();
@@ -2645,6 +2658,12 @@ pub fn pick_from(list: &[Model], spec: &JobSpec) -> Pick {
         skipped,
         list: listed,
     }
+}
+
+/// Why an entry of a family that wrote the change may not run a review,
+/// behaviour or verify job.
+pub fn family_why(family: &str) -> String {
+    format!("family {family} wrote the change")
 }
 
 /// Why no entry of a step's list may run: each entry and the rule that

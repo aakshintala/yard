@@ -113,7 +113,7 @@ When a job is about to start, `yardd` walks the step's list in order and takes t
 
 The pick is recorded on the job's row (`model`, `family`, `provider`, as today plus `provider`) and as `job.model_picked` with the entries passed over and why. A pick that is not the first entry is a fallback, and section 5 counts them.
 
-A job that fails on a limit is started again by a fresh pick over the whole list: the first entry that passes and that this job has not yet tried, wherever it sits, since an `unknown` entry ranked behind the one that just failed may be earlier in the list. It is recorded as `job.retried` with `rule` `quota`, and is bounded by the list's length.
+A job that fails on a limit is started again by a fresh pick over the whole list: the first entry that passes and that this job has not yet tried, wherever it sits, since an `unknown` entry ranked behind the one that just failed may be earlier in the list. It is recorded as `job.retried` with `rule` `quota`, and is bounded by the list's length: an entry the pass has already started this job on is not taken again, whatever its reading says (with `backoff_minutes` at 0 it would be eligible at once). When every entry has been tried or is out, the pass waits on `quota:<step>`; the next pass starts over.
 
 The retry that exists stays as it is: a job that failed without reaching a model for another reason, such as a hub that refused the prompt, is started once more on the same model (contracts.md). The two are counted apart, so a quota move does not use up that retry and that retry does not move the job along the list.
 
@@ -146,10 +146,10 @@ Rejected: picking by price across the whole list each time. The list's order alr
 
 | Case | What happens |
 |---|---|
-| No entry passes, for a ticket in flight | The pass ends as a wait on `quota:<step>` (parks.md section 1). No park, no `pass_failed` count, no lane held past the wait |
-| No entry passes for a ready ticket's first step | The dispatcher does not launch it, and lanes stay free. No pass runs, so the dispatcher itself opens `quota:<step>` when it skips the first such ticket, counts the ready tickets it skips for that reason, and closes the condition on the tick where none is skipped and no ticket in flight waits on it |
+| No entry passes, for a ticket in flight | The pass ends as a wait on `quota:<step>` (parks.md section 1). No park, no `pass_failed` count, no lane held past the wait: the ticket keeps its claim but counts against no host's lane cap while it waits, and takes a lane again through admission when its pass starts |
+| No entry passes for a ready ticket's first step (the first job its record puts next: its questions, its diagnosis or its build, not a later one) | The dispatcher does not launch it, and lanes stay free. No pass runs, so the dispatcher itself opens `quota:<step>` when it skips the first such ticket, counts the ready tickets it skips for that reason, and closes the condition on the tick where none is skipped and no ticket in flight waits on it |
 | The alert | One `alert` to flywheel when a `quota:<step>` condition has been open `[waits] alert_after_minutes`, naming the providers, their status and reset times, and how many tickets wait. A clearing `note` when it ends |
-| A review with no family left | The same wait. Its alert says which families the ticket's author jobs used, since the cure may be a list entry, not time |
+| A review with no family left | The same wait. Its alert says which families the ticket's author jobs used, since the cure may be a list entry, not time. The condition names every holder's reasons, not the last pass's |
 
 Yard spends only what the configured subscriptions hold. It never turns on a provider's paid overage and never falls back to a pay-per-token key; a list entry that would do either is the config author's choice, made where the owner can read it.
 

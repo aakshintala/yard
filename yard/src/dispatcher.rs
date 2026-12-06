@@ -513,15 +513,17 @@ impl Dispatcher {
 
     /// Keep each `quota:<step>` condition (`docs/design/models.md`, section
     /// 4) from this tick's launch: its holders are the ready tickets it kept
-    /// from launching, `skipped`, and those in flight that a pass left
-    /// waiting on it. Opened by the first ticket skipped; closed, with the
-    /// clearing note when it alerted, on the tick where none is.
+    /// from launching, `skipped`, and those in flight, or at work now, that a
+    /// pass left waiting on it. What it names is every holder's providers,
+    /// not the last to write. Opened by the first ticket skipped; closed,
+    /// with the clearing note when it alerted, on the tick where none is.
     fn keep_quota(
         &self,
         skipped: &BTreeMap<String, (Vec<TicketId>, Vec<String>)>,
         in_flight: &BTreeSet<TicketId>,
     ) -> Result<(), StoreError> {
         let open = self.store.open_conditions()?;
+        let still_out = self.store.quota_view()?.out;
         let mut names: BTreeSet<String> = open
             .iter()
             .filter(|open| open.name.starts_with("quota:"))
@@ -536,26 +538,30 @@ impl Dispatcher {
                 .map_or((&[][..], &[][..]), |(_, (ids, out))| {
                     (ids.as_slice(), out.as_slice())
                 });
-            let waiting = open.iter().find(|open| open.name == name);
-            let mut holders: Vec<TicketId> = waiting
-                .map(|open| open.tickets.clone())
-                .unwrap_or_default()
-                .into_iter()
-                .filter(|id| in_flight.contains(id))
-                .collect();
-            holders.extend(ready.iter().copied());
-            if holders.is_empty() {
-                self.store.condition_close(&name)?;
-                continue;
-            }
-            let detail = match out.is_empty() {
-                true => waiting.and_then(|open| open.detail.clone()),
-                false => Some(format!("Out: {}.", out.join("; "))),
-            };
-            self.store
-                .condition_set(&name, &holders, detail.as_deref())?;
+            // One transaction reads the holders it keeps: a pass that holds
+            // the condition between the snapshot above and this write is
+            // neither dropped nor closed over.
+            self.store.condition_keep(
+                &name,
+                ready,
+                |id| in_flight.contains(&id) || self.at_work(id),
+                |named| crate::store::quota_detail(named, out, &still_out),
+            )?;
         }
         Ok(())
+    }
+
+    /// Whether `id` has a pass running now or holds a claim on a host: it
+    /// was not in this tick's snapshot of the held tickets, but it is no
+    /// ticket that went away, so a condition it holds keeps it. A read that
+    /// fails says yes.
+    fn at_work(&self, id: TicketId) -> bool {
+        self.shared.lock().running.contains(&id)
+            || self.config.hosts.keys().any(|host| {
+                self.store
+                    .held_by(&holder(host))
+                    .map_or(true, |held| held.contains(&id))
+            })
     }
 
     /// Read the disks and memory of each host that runs in this process,
@@ -827,6 +833,16 @@ impl Dispatcher {
                     unplaced.insert(id, (ticket.repo.clone(), why));
                 }
                 continue;
+            }
+            // A ready ticket skipped on an earlier tick held `quota:<step>`
+            // for want of a launch: it launches now, so it holds nothing,
+            // before its pass can hold the condition again for its own wait.
+            if !in_flight.contains(&id) {
+                for name in self.store.conditions_held(id)? {
+                    if name.starts_with("quota:") {
+                        self.store.condition_release(&name, id)?;
+                    }
+                }
             }
             if self.start(id) {
                 launched.push(id);
@@ -1544,8 +1560,9 @@ enum Standing {
     /// and takes no lane.
     Parked,
     /// An unpark followed its last park or spend stop and no run has
-    /// started since, whatever else was recorded after the unpark: it needs
-    /// a lane, and takes none until its pass starts.
+    /// started since, whatever else was recorded after the unpark, or it
+    /// holds a `quota:<step>` condition its last pass left it waiting on: it
+    /// needs a lane, and takes none until its pass starts.
     Waiting,
 }
 
@@ -1564,6 +1581,17 @@ fn standing(store: &Store, id: TicketId) -> Result<Standing, StoreError> {
         });
     match unpark {
         Some(unpark) if !store.ran_after(id, unpark.seq)? => Ok(Standing::Waiting),
+        // A pass that waited on `quota:<step>` gave its lane up with it: the
+        // ticket takes one again through admission when its pass starts
+        // (`docs/design/models.md`, section 4). Holding the condition ends
+        // when a pass goes past the wait.
+        _ if store
+            .conditions_held(id)?
+            .iter()
+            .any(|name| name.starts_with("quota:")) =>
+        {
+            Ok(Standing::Waiting)
+        }
         _ => Ok(Standing::Taking),
     }
 }
@@ -1779,11 +1807,12 @@ pub fn pass(
     result
 }
 
-/// The first of a ready ticket's next model steps whose list, at the
-/// ticket's tier, has no entry quota lets run, with why each provider is
-/// out: from where its record puts it up to its build, so a ticket that
-/// could ask its questions but not build holds no lane. `None` when every
-/// one of them has an entry that may run.
+/// Whether a ready ticket's first job has no entry quota lets run, with why
+/// each provider is out: the first job its record puts next (its questions,
+/// its diagnosis or its build), at the ticket's tier. A job after it is not
+/// judged here: a ticket that can ask its questions asks them, and its
+/// build waits on its own pass. `None` when the first job has an entry that
+/// may run.
 fn out_of_quota(
     config: &Config,
     quota: &crate::ports::job_runner::QuotaView,
@@ -1802,29 +1831,22 @@ fn out_of_quota(
         Position::Run(step) | Position::Wait { step, .. } => step,
         _ => return None,
     };
-    let diagnoses = ticket.kind == TicketKind::Bug || ticket.diagnose_first;
-    let kinds: &[JobKind] = match step {
-        Step::Claim | Step::Questions if diagnoses => {
-            &[JobKind::Questions, JobKind::Diagnose, JobKind::Build]
-        }
-        Step::Claim | Step::Questions => &[JobKind::Questions, JobKind::Build],
-        Step::Diagnose => &[JobKind::Diagnose, JobKind::Build],
-        Step::Build => &[JobKind::Build],
-        _ => &[],
+    let kind = match step {
+        Step::Claim | Step::Questions => JobKind::Questions,
+        Step::Diagnose => JobKind::Diagnose,
+        Step::Build => JobKind::Build,
+        _ => return None,
     };
-    let tier = facts.tier(ticket.tier);
-    kinds.iter().find_map(|kind| {
-        let list = config.models.of(*kind)?.get(tier);
-        let mut out: Vec<String> = Vec::new();
-        for entry in list {
-            match quota.out.get(&entry.provider()) {
-                Some(why) if !out.contains(why) => out.push(why.clone()),
-                Some(_) => {}
-                None => return None,
-            }
+    let list = config.models.of(kind)?.get(facts.tier(ticket.tier));
+    let mut out: Vec<String> = Vec::new();
+    for entry in list {
+        match quota.out.get(&entry.provider()) {
+            Some(why) if !out.contains(why) => out.push(why.clone()),
+            Some(_) => {}
+            None => return None,
         }
-        Some((*kind, out))
-    })
+    }
+    Some((kind, out))
 }
 
 /// What to tell the operator when a pass ended in [`Wait::NoModel`]: the
@@ -2487,6 +2509,18 @@ mod tests {
         config
     }
 
+    /// `id`'s record as it stands once its questions are done: its next job
+    /// is its build.
+    fn at_build(store: &Store, id: TicketId) {
+        let claimed = json!({
+            "holder": "earlier",
+            "worktree": {"path": "worktrees/earlier", "branch": "yard/earlier"},
+        });
+        store.append_event(id, "claim.done", &claimed).unwrap();
+        let asked = json!({"job": 9, "questions": []});
+        store.append_event(id, "questions.done", &asked).unwrap();
+    }
+
     /// The `quota:` alerts and clearing notes `yardd` has posted.
     fn quota_posts(store: &Store) -> Vec<crate::store::Post> {
         let posts = store.posts_since(Timestamp(0)).unwrap();
@@ -2507,6 +2541,9 @@ mod tests {
         let ids: Vec<TicketId> = (0..20)
             .map(|n| ticket(&store, &format!("t{n}"), &[]).id)
             .collect();
+        for id in &ids {
+            at_build(&store, *id);
+        }
         store
             .quota_depleted("p-build", Timestamp(1_000 + 3 * 60 * 60_000))
             .unwrap();
@@ -2556,6 +2593,9 @@ mod tests {
         let ids: Vec<TicketId> = (0..20)
             .map(|n| ticket(&store, &format!("t{n}"), &[]).id)
             .collect();
+        for id in &ids {
+            at_build(&store, *id);
+        }
         let backoff = u64::from(config.quota.backoff_minutes) * 60;
         let reset = Timestamp(1_000).plus(Duration::from_secs(backoff + 15 * 60));
         store.quota_depleted("p-build", reset).unwrap();
@@ -2586,6 +2626,88 @@ mod tests {
         assert_eq!(posts.len(), 2, "{posts:?}");
         assert_eq!(posts[1].kind, crate::store::PostKind::Note);
         assert_eq!(posts[1].reply_to, Some(posts[0].id));
+    }
+
+    /// models.md section 4 (F-1207): a ticket whose pass left it waiting on
+    /// `quota:<step>` takes no lane while it waits, so on a one-lane host
+    /// another ticket whose models have quota runs; when the quota is back
+    /// it takes a lane through admission again.
+    #[test]
+    fn a_ticket_waiting_on_quota_holds_no_lane_against_the_cap() {
+        let config = one_build_entry(config("quota-lane"), 1);
+        let fake = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
+        let clock: Arc<dyn Clock> = fake.clone();
+        let store = Store::open(&config.database, clock.clone()).unwrap();
+        let waiting = ticket(&store, "waits", &[]).id;
+        let other = ticket(&store, "runs", &[]).id;
+        at_build(&store, waiting);
+        let me = holder(&config.service.host);
+        store
+            .claim(waiting, &me, Duration::from_secs(3600))
+            .unwrap();
+        store.condition_hold("quota:review", waiting).unwrap();
+        let shared = Arc::new(Shared::new(1));
+        // The pass that left it waiting has backed off, as a wait does.
+        let later = clock.monotonic() + Duration::from_secs(600);
+        shared.lock().not_before.insert(waiting, later);
+        let mut dispatcher =
+            Dispatcher::new(config.clone(), clock, Arc::new(Failing), shared).unwrap();
+
+        let held = store.held_by(&me).unwrap();
+        assert_eq!(held, [waiting]);
+        assert!(!takes_lane(&store, waiting).unwrap());
+        let launched = dispatcher.tick().unwrap();
+        dispatcher.settle();
+
+        assert_eq!(launched, [other]);
+    }
+
+    /// models.md section 4 (F-1214): the check on a ready ticket is for its
+    /// first job. With the build's provider out and the questions' not, the
+    /// ticket runs its questions, and no `quota:build` opens.
+    #[test]
+    fn a_ready_ticket_whose_questions_have_quota_runs_though_its_build_has_none() {
+        let config = one_build_entry(config("quota-first"), 4);
+        let clock: Arc<dyn Clock> =
+            Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
+        let store = Store::open(&config.database, clock.clone()).unwrap();
+        let id = ticket(&store, "a", &[]).id;
+        store
+            .quota_depleted("p-build", Timestamp(1_000 + 3 * 60 * 60_000))
+            .unwrap();
+        let shared = Arc::new(Shared::new(4));
+        let mut dispatcher =
+            Dispatcher::new(config.clone(), clock, Arc::new(Failing), shared).unwrap();
+
+        assert_eq!(dispatcher.tick().unwrap(), [id]);
+        dispatcher.settle();
+        assert!(store.open_conditions().unwrap().is_empty());
+    }
+
+    /// models.md section 4 (F-1216): the dispatcher keeps a holder whose
+    /// pass is at work though this tick's snapshot of the held tickets did
+    /// not have it, and drops one with no pass and no claim.
+    #[test]
+    fn keeping_quota_does_not_drop_a_holder_a_pass_added_after_the_snapshot() {
+        let config = one_build_entry(config("quota-keep"), 4);
+        let clock: Arc<dyn Clock> =
+            Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
+        let store = Store::open(&config.database, clock.clone()).unwrap();
+        let running = ticket(&store, "running", &[]).id;
+        let gone = ticket(&store, "gone", &[]).id;
+        store.condition_hold("quota:build", running).unwrap();
+        store.condition_hold("quota:build", gone).unwrap();
+        let shared = Arc::new(Shared::new(4));
+        shared.lock().running.insert(running);
+        let dispatcher = Dispatcher::new(config, clock, Arc::new(Failing), shared).unwrap();
+
+        dispatcher
+            .keep_quota(&BTreeMap::new(), &BTreeSet::new())
+            .unwrap();
+
+        let open = store.open_conditions().unwrap();
+        assert_eq!(open.len(), 1, "{open:?}");
+        assert_eq!(open[0].tickets, [running]);
     }
 
     /// Every pass ends in a `NoModel` wait for the same reason.

@@ -728,9 +728,15 @@ impl Conductor<'_> {
                 ..
             } => {
                 let name = format!("quota:{kind}");
-                self.store.condition_hold(&name, ticket)?;
-                let detail = format!("Out: {}.", out.join("; "));
-                self.store.condition_detail(&name, Some(&detail))?;
+                // The condition names every holder's providers, not the last
+                // writer's: this pass's join the ones already named.
+                let still_out = self.store.quota_view()?.out;
+                self.store.condition_keep(
+                    &name,
+                    &[ticket],
+                    |_| true,
+                    |named| crate::store::quota_detail(named, out, &still_out),
+                )?;
                 Some(name)
             }
             // A pass that never reached a job says nothing of quota.
@@ -3754,14 +3760,24 @@ impl Conductor<'_> {
                 let log = format!("{}{why}", crate::store::NOT_STARTED);
                 self.store
                     .end_unstarted_job(self.held(spec.ticket), &job.key, &log)?;
-                // An entry quota keeps out makes it a wait on quota
-                // (`docs/design/models.md`, section 4); one the family rules
-                // alone leave empty is not.
-                let out = spec.quota.out.values();
-                let out: Vec<String> = out
-                    .filter(|why| skipped.iter().any(|(_, skipped)| skipped == *why))
-                    .cloned()
-                    .collect();
+                // An entry quota keeps out, or a review's family rule does,
+                // makes it a wait on quota (`docs/design/models.md`, section
+                // 4): a review with no family left waits as one with no
+                // provider left, and its alert names the families.
+                let reviews = matches!(
+                    spec.kind,
+                    JobKind::Review | JobKind::Behaviour | JobKind::Verify
+                );
+                let mut out: Vec<String> = Vec::new();
+                for (_, why) in &skipped {
+                    let family = reviews
+                        && spec.authors.iter().any(|family| {
+                            *why == crate::ports::job_runner::live::family_why(family)
+                        });
+                    if (family || spec.quota.gives(why)) && !out.contains(why) {
+                        out.push(why.clone());
+                    }
+                }
                 let wait = match out.is_empty() {
                     true => Wait::NoModel(why),
                     false => Wait::Quota(spec.kind, out),
@@ -3912,6 +3928,7 @@ impl Conductor<'_> {
         if kind != JobKind::Check {
             filled.docs = self.docs(spec.ticket, kind)?;
             filled.quota = self.store.quota_view()?;
+            filled.quota.tried = self.quota_tried(spec.ticket, run, kind)?;
         }
         // The head the job judges: a review runner fetches it by itself.
         filled.head = on.cloned();
@@ -4144,6 +4161,34 @@ impl Conductor<'_> {
             }
         }
         Ok((job, state, result, retried.is_some()))
+    }
+
+    /// The entries this pass has already started a `kind` job on that failed
+    /// on a limit and were retried under rule `quota`: the job's retries
+    /// never take one again (`docs/design/models.md`, section 3), so they
+    /// end after the list's length. Read from the record, so a pass that
+    /// died and came back keeps them; the next pass begins with none.
+    fn quota_tried(
+        &self,
+        ticket: TicketId,
+        run: RunId,
+        kind: JobKind,
+    ) -> Result<std::collections::BTreeSet<String>, Halt> {
+        let retried: std::collections::BTreeSet<JobId> = self
+            .events(ticket)?
+            .into_iter()
+            .filter_map(|event| match event {
+                Event::JobRetried { job, rule, .. } if rule == QUOTA => Some(job),
+                _ => None,
+            })
+            .collect();
+        Ok(self
+            .store
+            .jobs(ticket)?
+            .into_iter()
+            .filter(|job| job.run == run && job.kind == kind && retried.contains(&job.id))
+            .filter_map(|job| job.model)
+            .collect())
     }
 
     /// Whether the failed `job` hit its provider's limit: its output matches

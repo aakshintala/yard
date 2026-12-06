@@ -231,6 +231,45 @@ impl Store {
         Ok(())
     }
 
+    /// Keep condition `name` for a reader that sees only some of its
+    /// holders, in one transaction that reads the holders it keeps: those
+    /// now holding it for which `keeps` is true, and `add`, are the holders
+    /// left, and `detail` is given what the condition names and returns what
+    /// it names now. A pass that holds the condition while this runs is read
+    /// in the transaction or writes after it, so its hold is never replaced
+    /// with a stale snapshot; no holder left closes it. Nothing is opened for
+    /// no holder.
+    pub fn condition_keep(
+        &self,
+        name: &str,
+        add: &[TicketId],
+        keeps: impl Fn(TicketId) -> bool,
+        detail: impl FnOnce(Option<&str>) -> Option<String>,
+    ) -> Result<(), StoreError> {
+        self.joined(|| {
+            let open = self
+                .open_conditions()?
+                .into_iter()
+                .find(|open| open.name == name);
+            let mut holders: Vec<TicketId> = open
+                .iter()
+                .flat_map(|open| open.tickets.iter().copied())
+                .filter(|id| keeps(*id))
+                .collect();
+            for id in add {
+                if !holders.contains(id) {
+                    holders.push(*id);
+                }
+            }
+            if holders.is_empty() {
+                self.condition_close(name)?;
+                return Ok(());
+            }
+            let detail = detail(open.as_ref().and_then(|open| open.detail.as_deref()));
+            self.condition_set(name, &holders, detail.as_deref())
+        })
+    }
+
     /// Write condition `name`'s alert, once, when it has been open
     /// `after_minutes`: the check and the write are one transaction, so two
     /// passes cannot both write it. `detail`, when given, is stored as what

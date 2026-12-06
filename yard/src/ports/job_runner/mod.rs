@@ -143,6 +143,25 @@ pub struct QuotaView {
     /// The providers known to have room (`healthy` or `warning`): their
     /// entries are tried before those of providers with no reading.
     pub known: std::collections::BTreeSet<String>,
+    /// The entries (`<model>[:<effort>]`) this logical job has already
+    /// started on in the pass, each of which failed on a limit: a quota
+    /// retry never takes one again, so the retries are bounded by the
+    /// list's length whatever the readings say (section 3).
+    pub tried: std::collections::BTreeSet<String>,
+}
+
+impl QuotaView {
+    /// Why a quota retry passes over `entry`.
+    pub fn tried_why(entry: &str) -> String {
+        format!("{entry} hit its limit on this job")
+    }
+
+    /// Whether `why`, the reason an entry was passed over, is one quota
+    /// gives: its provider is out, or this job already hit its limit on it.
+    pub fn gives(&self, why: &str) -> bool {
+        self.out.values().any(|out| out == why)
+            || self.tried.iter().any(|entry| Self::tried_why(entry) == why)
+    }
 }
 
 /// A lane token, on its way to a job's environment. Its `Debug` never
