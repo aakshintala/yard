@@ -318,6 +318,22 @@ mod tests {
         assert!(!store.review_launched(&repo).unwrap());
     }
 
+    /// D-63-6: the mark is set before the launch goes out, so it never
+    /// authorizes on its own. Before `trust-on`, a marked row gets no token.
+    #[test]
+    fn a_marked_launch_authorizes_nothing_before_trust_on() {
+        use crate::ports::job_runner::JobKind;
+        let (store, _clock) = store();
+        let id = ticket(&store, "t", &[]).id;
+        let repo = store.ticket(id).unwrap().repo;
+        let run = store.start_run(id, "lane-host").unwrap();
+        let job = store.new_job(run, id, JobKind::Review).unwrap();
+        store.mark_review_sent(&job.key).unwrap();
+        assert!(!store.review_launched(&repo).unwrap());
+        store.trust_reviews("admin").unwrap();
+        assert!(store.review_launched(&repo).unwrap());
+    }
+
     #[test]
     fn with_trust_on_only_the_review_workers_records_count() {
         let row = |name: &str, payload: Value| EventRow {

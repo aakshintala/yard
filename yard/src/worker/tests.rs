@@ -353,6 +353,11 @@ fn worker_toml_requires_every_key_refuses_unknown_ones_and_reads_paths_against_t
     let beside = example.replacen("delegate = \"delegate\"", "delegate = \"./delegate\"", 1);
     let config = WorkerConfig::parse(&beside, Path::new("/etc/yard")).unwrap();
     assert_eq!(config.delegate, PathBuf::from("/etc/yard/./delegate"));
+    // The review worker's socket is read against the file too, so a worker
+    // started from another directory asks the right one.
+    let socketed = format!("{example}\nreview = true\nsocket = \"yardd.sock\"\n");
+    let config = WorkerConfig::parse(&socketed, Path::new("/etc/yard")).unwrap();
+    assert_eq!(config.socket, Some(PathBuf::from("/etc/yard/yardd.sock")));
     let ceilings = format!("{example}\nlanes = 2\nbuilds = 1\n");
     let config = WorkerConfig::parse(&ceilings, Path::new("")).unwrap();
     assert_eq!((config.lanes, config.builds), (Some(2), Some(1)));
@@ -5451,9 +5456,24 @@ fn a_review_runner_fetches_the_head_into_a_private_checkout_of_its_own() {
         assert_eq!(mode, 0o700, "{}", private.display());
     }
 
+    // A previous review's job leaves a hook and a setting in `.git`, and a
+    // file beside it: the next checkout runs neither and keeps neither.
+    let planted = dir.join("hook-ran");
+    let hook = at.join(".git/hooks/post-checkout");
+    fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    fs::write(&hook, format!("#!/bin/sh\ntouch {}\n", planted.display())).unwrap();
+    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+    git(&at, &["config", "core.hooksPath", ".git/hooks"]);
+    fs::write(at.join("left-behind"), "x").unwrap();
+
     let second = commit("two");
     checkout(&second).unwrap();
     assert_eq!(head_of(&at), second);
+    assert!(!planted.exists(), "the left-over hook ran");
+    assert!(!hook.exists());
+    assert!(!at.join("left-behind").exists());
+    let config_text = fs::read_to_string(at.join(".git/config")).unwrap();
+    assert!(!config_text.contains("hooksPath"), "{config_text}");
 
     let refused = checkout("--upload-pack=touch").unwrap_err().to_string();
     assert!(refused.contains("is not a commit"), "{refused}");
@@ -5540,6 +5560,37 @@ fn the_review_router_reads_the_check_command_from_its_lane_runner() {
         router.check_command(),
         Some(vec!["cargo test".to_string(), "A=1".to_string()])
     );
+}
+
+/// Identities 6: the router says what its lane runner says of ending a job
+/// through `yard job end`, so a build's no-result retry is not lost behind it.
+#[test]
+fn the_review_router_forwards_ends_through_tool_to_its_lane_runner() {
+    use crate::ports::job_runner::fake::FakeJobRunner;
+    use crate::ports::job_runner::remote::ReviewRouter;
+    use crate::store::REVIEW_WORKER;
+    let dir = temp_dir("router-tool");
+    let lanes = FakeJobRunner::new();
+    let config = yard_config(&dir.0, "127.0.0.1:1");
+    let tokens = crate::ports::github::live::TokenCache::default();
+    let policy = crate::cli::live_ports(&config, &yard_binary(), Some("example/widgets"), &tokens)
+        .unwrap()
+        .jobs;
+    let (store, _clock) = crate::store::testing::store();
+    let router = ReviewRouter {
+        lanes: &lanes,
+        review: RemoteJobRunner {
+            workers: Arc::new(Workers::default()),
+            host: REVIEW_WORKER.to_string(),
+            lane_token: Arc::new(|_| Ok(None)),
+            policy,
+            review: Some("example/widgets".to_string()),
+        },
+        store: &store,
+    };
+    assert!(!router.ends_through_tool());
+    lanes.through_tool();
+    assert!(router.ends_through_tool());
 }
 
 /// Identities 6, D-63-1: `trust-on` during a pass takes effect at its next

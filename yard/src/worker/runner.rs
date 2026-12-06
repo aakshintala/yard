@@ -344,8 +344,7 @@ impl Runner {
     /// (identities.md ticket 6): `<worktrees>/<owner>/<name>/<ticket>`, each
     /// directory made mode 0700, so no lane reads it. The head and the base
     /// branch are fetched with the order's fetch token set in that one git
-    /// command's environment, then checked out detached over whatever the
-    /// last review left. Refused by a runner that is not the review
+    /// command's environment, then checked out detached in a directory emptied first. Refused by a runner that is not the review
     /// worker's.
     pub fn review_checkout(&self, order: &Order, review: &ReviewOrder) -> Result<Order, PortError> {
         if !self.config.review {
@@ -386,10 +385,17 @@ impl Runner {
             private_dir(&dir).map_err(|error| io(&dir, error))?;
             dir.push(part);
         }
-        private_dir(&dir).map_err(|error| io(&dir, error))?;
-        if !dir.join(".git").exists() {
-            git(&dir, &["init", "--quiet"], &[])?;
+        // Never reuse a checkout: the last review's job wrote there as this
+        // user, and a hook or setting it left in `.git` would run in, or
+        // shape, this review's checkout. Start from an empty directory.
+        match fs::remove_dir_all(&dir) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                return Err(io(&dir, error));
+            }
+            _ => {}
         }
+        private_dir(&dir).map_err(|error| io(&dir, error))?;
+        git(&dir, &["init", "--quiet"], &[])?;
         let remote = self
             .config
             .remote

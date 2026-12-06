@@ -230,6 +230,9 @@ impl WorkerConfig {
         if let Some(bare) = &mut config.bare {
             *bare = base.join(&*bare);
         }
+        if let Some(socket) = &mut config.socket {
+            *socket = base.join(&*socket);
+        }
         for disk in &mut config.disks {
             disk.path = base.join(&disk.path);
         }

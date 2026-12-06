@@ -467,6 +467,13 @@ impl ReviewRouter<'_> {
 }
 
 impl JobRunner for ReviewRouter<'_> {
+    /// Whether a model job ends through `yard job end` is the lane runner's
+    /// to say: the conductor's no-result retry for a build depends on it,
+    /// and the trait's default would turn it off for every pass.
+    fn ends_through_tool(&self) -> bool {
+        self.lanes.ends_through_tool()
+    }
+
     /// A check runs on the ticket's host, so its receipt key is the lane
     /// runner's: isolating reviews leaves check receipts as they were.
     fn check_command(&self) -> Option<Vec<String>> {
