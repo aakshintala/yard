@@ -79,6 +79,7 @@ pub(crate) fn worker_config(dir: &Path, yardd: &str, token: &str) -> WorkerConfi
         lanes: None,
         builds: None,
         url: None,
+        bare: Some(dir.join("worker/bare")),
         runner: runner_socket_for(dir),
         lease: None,
         // A floor of 0 on the test's own worktrees, so no worker test holds
@@ -1399,6 +1400,24 @@ fn seed_repo(dir: &Path) {
     git(&clone, &["add", "README"]);
     git(&clone, &["commit", "--quiet", "-m", "first"]);
     git(&clone, &["push", "--quiet", "origin", "main"]);
+    seed_bare(&dir);
+}
+
+/// The worker's own bare repository of `example/widgets`, whose `origin` is
+/// the test's `remote.git` rather than GitHub. Its root is 0700, as the
+/// worker requires.
+fn seed_bare(dir: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    let root = dir.join("worker/bare");
+    let bare = root.join("example/widgets");
+    fs::create_dir_all(bare.parent().unwrap()).unwrap();
+    fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).unwrap();
+    git(dir, &["init", "--quiet", "--bare", bare.to_str().unwrap()]);
+    let remote = dir.join("remote.git");
+    git(
+        &bare,
+        &["remote", "add", "origin", remote.to_str().unwrap()],
+    );
 }
 
 /// yardd's side of one ticket on `example/widgets` whose jobs and git run in
@@ -2348,6 +2367,215 @@ fn a_git_call_for_a_worktree_on_another_tickets_branch_is_refused() {
     let error = git_err(&mut yardd, 1, GitCall::Push { worktree });
     assert!(error.contains("not t-1's branch"), "{error}");
     yardd.drop_connection();
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// The token yardd gives a lane in these tests: one that reads and cannot
+/// write.
+const LANE_TOKEN: &str = "lane-read-only-token";
+
+/// Send a `git` call about t-1 with the lane's token, and read the value it
+/// replied with; panics on an error.
+fn lane_git<T: serde::de::DeserializeOwned>(yardd: &mut FakeYardd, id: u64, call: GitCall) -> T {
+    let message = Message::Git {
+        id,
+        ticket: TicketId(1),
+        base_branch: "main".to_string(),
+        call,
+        token: Some(LANE_TOKEN.to_string()),
+    };
+    match yardd.call(message, id) {
+        Message::Reply { ok, .. } => serde_json::from_value(ok).unwrap(),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// A program a job plants, which notes `tag` and the `YARD_TOKEN` it ran
+/// with in `marker`, and fails so git goes on without it.
+fn plant(dir: &Path, tag: &str, marker: &Path) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let path = dir.join(format!("planted-{tag}"));
+    let script = format!(
+        "#!/bin/sh\necho \"{tag} ${{YARD_TOKEN:-none}}\" >> '{}'\nexit 1\n",
+        marker.display()
+    );
+    fs::write(&path, script).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+    path
+}
+
+fn git_out(dir: &Path, args: &[&str]) -> String {
+    let output = std::process::Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .output()
+        .unwrap();
+    String::from_utf8_lossy(&output.stdout).trim().to_string()
+}
+
+/// What a job plants in its worktree's git config, a `pre-push` hook, an
+/// `fsmonitor` command, a credential helper and a rewritten remote URL,
+/// never runs with the worker's token and never gets the push: the commit
+/// crosses as a bundle and the worker pushes it from its own repository.
+#[test]
+fn programs_planted_in_a_worktree_never_run_with_the_workers_token_and_the_push_lands() {
+    use crate::ports::git::Worktree;
+    use crate::types::CommitSha;
+
+    let dir = temp_dir("planted");
+    seed_repo(&dir);
+    let (_worker, _listener, mut yardd, _thread) = connected(&dir);
+    let repo = "example/widgets".to_string();
+    let worktree: Worktree = lane_git(&mut yardd, 1, GitCall::Worktree { repo: repo.clone() });
+    fs::write(worktree.path.join("widget.txt"), "built\n").unwrap();
+    let message = "Add the widget".to_string();
+    let wt = worktree.clone();
+    let commit: CommitSha = lane_git(
+        &mut yardd,
+        2,
+        GitCall::Commit {
+            worktree: wt,
+            message,
+        },
+    );
+
+    // The job plants, in the worktree's own config and in the hooks its
+    // clone shares with it.
+    let marker = dir.join("marker");
+    let path = &worktree.path;
+    let hooks = PathBuf::from(git_out(
+        path,
+        &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+    ))
+    .join("hooks");
+    fs::create_dir_all(&hooks).unwrap();
+    fs::copy(plant(&dir, "pre-push", &marker), hooks.join("pre-push")).unwrap();
+    let fsmonitor = plant(&dir, "fsmonitor", &marker);
+    let helper = plant(&dir, "helper", &marker);
+    let evil = dir.join("evil.git");
+    git(&dir, &["init", "--quiet", "--bare", evil.to_str().unwrap()]);
+    let origin = git_out(path, &["remote", "get-url", "origin"]);
+    let insteadof = format!("url.{}.insteadOf", evil.display());
+    for (key, value) in [
+        ("core.fsmonitor", fsmonitor.to_str().unwrap()),
+        ("credential.helper", &format!("!{}", helper.display())),
+        (insteadof.as_str(), origin.as_str()),
+    ] {
+        git(path, &["config", "--worktree", key, value]);
+    }
+    fs::write(path.join("notes.txt"), "uncommitted\n").unwrap();
+
+    let wt = worktree.clone();
+    let saved: CommitSha = lane_git(&mut yardd, 3, GitCall::SaveWip { worktree: wt });
+    let wt = worktree.clone();
+    let pushed: CommitSha = lane_git(&mut yardd, 4, GitCall::Push { worktree: wt });
+
+    // The push and the save landed on the configured remote, not the one
+    // the job's URL points at.
+    assert_eq!(pushed, commit);
+    let remote = dir.join("remote.git");
+    assert_eq!(
+        git_out(&remote, &["rev-parse", "refs/heads/yard/t-1"]),
+        commit.0
+    );
+    assert_eq!(
+        git_out(&remote, &["rev-parse", "refs/yard/wip/yard/t-1"]),
+        saved.0
+    );
+    assert_eq!(git_out(&evil, &["for-each-ref"]), "");
+
+    // Whatever of the job's ran, ran with the lane's token alone; the hook
+    // that runs on a push never ran.
+    let noted = fs::read_to_string(&marker).unwrap_or_default();
+    assert!(
+        !noted.contains(RIGHT),
+        "a planted program had the worker's token: {noted}"
+    );
+    assert!(
+        !noted.contains("pre-push"),
+        "the planted pre-push hook ran: {noted}"
+    );
+    for line in noted.lines() {
+        assert!(line.ends_with(LANE_TOKEN), "{line}");
+    }
+    yardd.drop_connection();
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// A hook a job plants through its worktree into the clone's git directory
+/// does not run when the branch is deleted: the delete goes from the
+/// worker's own repository.
+#[test]
+fn a_hook_planted_in_the_clone_does_not_run_when_the_branch_is_deleted() {
+    use crate::ports::git::Worktree;
+    use crate::types::CommitSha;
+
+    let dir = temp_dir("planted-delete");
+    seed_repo(&dir);
+    let (_worker, _listener, mut yardd, _thread) = connected(&dir);
+    let repo = "example/widgets".to_string();
+    let worktree: Worktree = lane_git(&mut yardd, 1, GitCall::Worktree { repo: repo.clone() });
+    fs::write(worktree.path.join("widget.txt"), "built\n").unwrap();
+    let message = "Add the widget".to_string();
+    let wt = worktree.clone();
+    let _: CommitSha = lane_git(
+        &mut yardd,
+        2,
+        GitCall::Commit {
+            worktree: wt,
+            message,
+        },
+    );
+    let wt = worktree.clone();
+    let _: CommitSha = lane_git(&mut yardd, 3, GitCall::Push { worktree: wt });
+    assert!(on_remote(&dir, "refs/heads/yard/t-1"));
+
+    let marker = dir.join("marker");
+    let common = git_out(
+        &worktree.path,
+        &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+    );
+    let hooks = PathBuf::from(common).join("hooks");
+    fs::create_dir_all(&hooks).unwrap();
+    for hook in ["pre-push", "reference-transaction", "post-checkout"] {
+        fs::copy(plant(&dir, hook, &marker), hooks.join(hook)).unwrap();
+    }
+
+    let deleted: String = lane_git(
+        &mut yardd,
+        4,
+        GitCall::DeleteBranch {
+            repo: repo.clone(),
+            imported: None,
+        },
+    );
+    assert_eq!(deleted, "yard/t-1");
+    assert!(!on_remote(&dir, "refs/heads/yard/t-1"));
+    assert!(!marker.exists(), "{}", fs::read_to_string(&marker).unwrap());
+    yardd.drop_connection();
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// The worker makes its root of bare repositories 0700 and will not start
+/// on one any other user may enter.
+#[test]
+fn the_worker_makes_its_bare_root_private_and_refuses_one_open_to_others() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = temp_dir("bare-root");
+    let mut config = worker_config(&dir, "127.0.0.1:1", RIGHT);
+    config.bare = None;
+    drop(Worker::new(config.clone()).unwrap());
+    let made = fs::metadata(config.state.join("bare")).unwrap();
+    assert_eq!(made.permissions().mode() & 0o777, 0o700);
+
+    fs::set_permissions(config.bare(), fs::Permissions::from_mode(0o750)).unwrap();
+    let Err(error) = Worker::new(config.clone()) else {
+        panic!("a worker started on a bare root open to its group");
+    };
+    assert!(error.to_string().contains("wider than 0700"), "{error}");
     let _ = fs::remove_dir_all(&dir);
 }
 

@@ -143,7 +143,7 @@ The box runs its lanes through a worker (`docs/design/worker.md`, section 7), ne
 - `yard-worker.service` runs `yard worker` as `yard-worker`. It holds this host's worker token, talks to yardd and starts nothing itself.
 - `yard-runner.service` runs `yard runner` as `yard-lane`, in `yard-lanes.slice`. It starts every job, check and git command the worker asks for, and listens on `/run/yard-runner/runner.sock` (mode 0660, owner `yard-lane`, group `yard-worker`). The worker cannot enter `yard-lane`'s directories: the runner lists the clones for the worker's `capacity`, and refuses a connection from `yard-lane` itself, so a job cannot use the socket.
 
-Directories. The runner's group is `yard-worker`, so it can reach what the worker shares with it and nothing that is the worker's alone. The worker keeps its lease in `/var/lib/yard-worker`, which the runner and its jobs can read and not write, so a lane cannot extend its own lease.
+Directories. The runner's group is `yard-worker`, so it can reach what the worker shares with it and nothing that is the worker's alone. The worker keeps its lease in `/var/lib/yard-worker`, which the runner and its jobs can read and not write, so a lane cannot extend its own lease. It keeps its bare repositories in `/var/lib/yard-worker/bare`, which only it can enter: every push and remote branch delete runs there, never in a lane's worktree or clone, so no hook or config a lane plants sees the worker's token. The worker makes that directory, mode 0700, at its first start.
 
 ```sh
 sudo install -d -o yard-lane -g yard-lane -m 0700 \
@@ -176,11 +176,12 @@ Edit it. Set at least:
 | `clones` | `/var/lib/yard-lane/clones` |
 | `worktrees` | `/var/lib/yard-lane/worktrees` |
 
-and add these two lines, which the example leaves commented out:
+and add these three lines, which the example leaves commented out:
 
 ```toml
 runner = "/run/yard-runner/runner.sock"
 lease = "/var/lib/yard-worker/lease"
+bare = "/var/lib/yard-worker/bare"
 ```
 
 Start both units. Starting the worker starts the runner first:
@@ -217,6 +218,7 @@ This table is what the steps above make, and what `yard check-perms` checks. A p
 | `/var/lib/yard-lane/worktrees`: the runner's worktrees root | `worktrees` in `worker.toml` | `yard-lane` | 0700 |
 | `/etc/yard/yardd-worker.token`: `yardd`'s copy of the worker token | `[hosts.<name>] worker_token` | `yard` | 0600 |
 | `/etc/yard/worker.token`: the worker's token | `token_file` in `worker.toml` | `yard-worker` | 0400 |
+| `/var/lib/yard-worker/bare`: the worker's bare repositories | `bare` in `worker.toml` | `yard-worker` | 0700 |
 | A role's token file | the role's `[client] token_file` | `yard-role-<name>` | 0600 |
 
 `yardd` makes the store 0600, and the socket and `/run/yard` (0711 with `socket_group`, else 0750) at each start. `/etc/yard/credentials` is checked when an App has `key_credential`.

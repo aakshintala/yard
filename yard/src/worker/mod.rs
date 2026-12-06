@@ -28,9 +28,12 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use serde::Deserialize;
 
 use crate::ports::PortError;
+use crate::ports::git::live::LiveGit;
+use crate::ports::git::{closed_ref, wip_ref};
 use crate::ports::job_runner::JobKind;
 use crate::ports::job_runner::live::LiveConfig;
-use protocol::{CallError, Ended, FILES, JobDirState, JobEntry, Message, VERSION};
+use crate::types::TicketId;
+use protocol::{CallError, Ended, FILES, GitCall, JobDirState, JobEntry, Message, VERSION};
 
 /// Where the runner listens when the config names no `runner`.
 pub const RUNNER_SOCKET: &str = "/run/yard-runner/runner.sock";
@@ -119,6 +122,13 @@ pub struct WorkerConfig {
     /// `YARD_TOKEN`, and no yard config path.
     #[serde(default, deserialize_with = "api_url")]
     pub url: Option<String>,
+    /// Optional: the directory of the worker's own bare repositories, one
+    /// per repo, which every push and remote delete goes from; `<state>/bare`
+    /// when absent. The worker makes it at start, mode 0700, and refuses to
+    /// start when it is another user's or open to others (identities.md,
+    /// ticket 16).
+    #[serde(default)]
+    pub bare: Option<PathBuf>,
 }
 
 fn api_url<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<String>, D::Error> {
@@ -162,6 +172,8 @@ pub enum WorkerError {
     },
     #[error("refusing to run unconfined: {0}")]
     Unconfined(String),
+    #[error("the worker's bare repositories {path}: {message}")]
+    Bare { path: PathBuf, message: String },
 }
 
 impl WorkerConfig {
@@ -192,6 +204,9 @@ impl WorkerConfig {
         }
         if let Some(lease) = &mut config.lease {
             *lease = base.join(&*lease);
+        }
+        if let Some(bare) = &mut config.bare {
+            *bare = base.join(&*bare);
         }
         for disk in &mut config.disks {
             disk.path = base.join(&disk.path);
@@ -245,6 +260,55 @@ impl WorkerConfig {
         self.lease
             .clone()
             .unwrap_or_else(|| self.state.join("lease"))
+    }
+
+    /// The root of the worker's bare repositories.
+    pub fn bare(&self) -> PathBuf {
+        self.bare.clone().unwrap_or_else(|| self.state.join("bare"))
+    }
+}
+
+/// Make the root of the worker's bare repositories at `path`, mode 0700,
+/// when it is not there; refuse one that is another user's or that any other
+/// user may enter: a lane that could write there could plant what the
+/// worker's push runs with its token.
+pub fn bare_root(path: &Path) -> Result<(), WorkerError> {
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
+    let error = |message: String| WorkerError::Bare {
+        path: path.to_path_buf(),
+        message,
+    };
+    match fs::symlink_metadata(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            if let Some(parent) = path.parent() {
+                fs::create_dir_all(parent).map_err(|e| error(e.to_string()))?;
+            }
+            fs::DirBuilder::new()
+                .mode(0o700)
+                .create(path)
+                .map_err(|e| error(e.to_string()))?;
+            // The umask may have narrowed the mode; nothing widens it.
+            fs::set_permissions(path, fs::Permissions::from_mode(0o700))
+                .map_err(|e| error(e.to_string()))
+        }
+        Err(e) => Err(error(e.to_string())),
+        Ok(meta) => {
+            // SAFETY: geteuid cannot fail.
+            let own = unsafe { libc::geteuid() };
+            let mode = meta.mode() & 0o7777;
+            if !meta.is_dir() {
+                Err(error("not a directory".to_string()))
+            } else if meta.uid() != own {
+                Err(error(format!(
+                    "owned by uid {}, not the worker's {own}",
+                    meta.uid()
+                )))
+            } else if mode & 0o077 != 0 {
+                Err(error(format!("mode {mode:04o}, wider than 0700")))
+            } else {
+                Ok(())
+            }
+        }
     }
 }
 
@@ -464,6 +528,7 @@ impl Link {
 
 impl Worker {
     pub fn new(config: WorkerConfig) -> Result<Worker, WorkerError> {
+        bare_root(&config.bare())?;
         let token =
             fs::read_to_string(&config.token_file).map_err(|source| WorkerError::Token {
                 path: config.token_file.clone(),
@@ -850,6 +915,22 @@ impl Worker {
                     },
                 )
             }
+            Message::Git {
+                id,
+                ticket,
+                base_branch,
+                call,
+                token,
+            } if call.writes() => {
+                let written = self.write(link, ticket, &base_branch, call, token);
+                match written {
+                    Ok(ok) => Message::Reply { id, ok },
+                    Err(error) => Message::Error {
+                        id,
+                        error: CallError::from_port(&error),
+                    },
+                }
+            }
             call @ (Message::Find { .. }
             | Message::Result { .. }
             | Message::Tokens { .. }
@@ -868,6 +949,109 @@ impl Worker {
             && *n == number
         {
             let _ = writer.write_all(message.line().as_bytes());
+        }
+    }
+
+    /// A `git` call that writes to the remote: a push, a save or a delete.
+    /// The runner, with the lane's token, writes the commit to send as a
+    /// bundle; this process fetches it into its own bare repository and
+    /// pushes from there with its own token, so no git that holds a token
+    /// that can write runs where a lane can write (identities.md, ticket 16).
+    /// A delete needs nothing of the lane's.
+    fn write(
+        &self,
+        link: &Link,
+        ticket: TicketId,
+        base_branch: &str,
+        call: GitCall,
+        token: Option<String>,
+    ) -> Result<serde_json::Value, PortError> {
+        use crate::ports::git::live::bundle::{Bundled, Outgoing, PushTo, repo_of};
+        let git_failed = |message: String| PortError::Failed {
+            port: "git",
+            message,
+        };
+        let json = |value: Result<serde_json::Value, serde_json::Error>| {
+            value.map_err(|e| git_failed(e.to_string()))
+        };
+        let own = format!("yard/{ticket}");
+        let bundle = |repo: &str, outgoing: Outgoing| -> Result<Option<Bundled>, PortError> {
+            let call = GitCall::Bundle {
+                repo: repo.to_string(),
+                outgoing,
+            };
+            let message = Message::Git {
+                id: 0,
+                ticket,
+                base_branch: base_branch.to_string(),
+                call,
+                token: token.clone(),
+            };
+            match link.call(message)? {
+                Message::Reply { ok, .. } => serde_json::from_value(ok)
+                    .map_err(|e| git_failed(format!("the runner's bundle: {e}"))),
+                Message::Error { error, .. } => Err(error.into_port("git")),
+                other => Err(git_failed(format!(
+                    "unexpected reply from the runner: {other:?}"
+                ))),
+            }
+        };
+        let worktree_repo = |worktree: &crate::ports::git::Worktree| {
+            if worktree.branch != own {
+                return Err(git_failed(format!(
+                    "worktree {} is on {}, not {ticket}'s branch",
+                    worktree.path.display(),
+                    worktree.branch
+                )));
+            }
+            repo_of(&self.config.worktrees, worktree, ticket)
+        };
+        let mut bare = LiveGit::new(self.config.bare(), self.config.bare());
+        bare.main = base_branch.to_string();
+        bare.yard = Some(self.config.yard.clone());
+        bare.url = self.config.url.clone();
+        bare.token = Some(self.token.clone());
+        let pushed = |repo: &str, outgoing: Outgoing, to: PushTo| {
+            let bundled = bundle(repo, outgoing)?;
+            if let Some(bundled) = &bundled {
+                bare.push_bundled(repo, ticket, bundled, to)?;
+            }
+            Ok::<_, PortError>(bundled.map(|bundled| bundled.commit))
+        };
+        let missing = || git_failed(format!("{ticket} has no worktree to push"));
+        // As the runner does for its calls: nothing a dropped connection
+        // carried starts.
+        if !link.is_alive() {
+            return Err(git_failed(format!(
+                "git for {ticket}: the connection that sent it has dropped"
+            )));
+        }
+        match call {
+            GitCall::Push { worktree } => {
+                let repo = worktree_repo(&worktree)?;
+                let to = PushTo::Branch(own.clone());
+                json(serde_json::to_value(
+                    pushed(&repo, Outgoing::Head, to)?.ok_or_else(missing)?,
+                ))
+            }
+            GitCall::SaveWip { worktree } => {
+                let repo = worktree_repo(&worktree)?;
+                let to = PushTo::Forced(wip_ref(&own));
+                json(serde_json::to_value(
+                    pushed(&repo, Outgoing::Wip, to)?.ok_or_else(missing)?,
+                ))
+            }
+            GitCall::SaveClosed { repo } => {
+                let to = PushTo::Forced(closed_ref(ticket));
+                json(serde_json::to_value(pushed(&repo, Outgoing::Closed, to)?))
+            }
+            GitCall::DeleteBranch { repo, imported } => json(serde_json::to_value(
+                bare.delete_bare_branch(&repo, ticket, imported.as_deref())?,
+            )),
+            GitCall::DeleteClosed { repo } => json(serde_json::to_value(
+                bare.delete_bare_closed(&repo, ticket)?,
+            )),
+            other => Err(git_failed(format!("not a write: {other:?}"))),
         }
     }
 
