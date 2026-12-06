@@ -300,6 +300,45 @@ pub fn format_at(at: Timestamp) -> String {
     )
 }
 
+/// A GitHub timestamp (`YYYY-MM-DDTHH:MM:SSZ`) `seconds` earlier, in the
+/// same form; `None` for text that is not one.
+pub fn stamp_before(text: &str, seconds: i64) -> Option<String> {
+    let b = text.as_bytes();
+    let shape = b.len() == 20
+        && [
+            (4, b'-'),
+            (7, b'-'),
+            (10, b'T'),
+            (13, b':'),
+            (16, b':'),
+            (19, b'Z'),
+        ]
+        .iter()
+        .all(|(at, byte)| b[*at] == *byte);
+    let field = |from: usize, to: usize| -> Option<i64> {
+        let digits = &text[from..to];
+        digits
+            .bytes()
+            .all(|byte| byte.is_ascii_digit())
+            .then(|| digits.parse().ok())
+            .flatten()
+    };
+    if !shape {
+        return None;
+    }
+    let days = days_from_civil(field(0, 4)?, field(5, 7)?, field(8, 10)?);
+    let second_of_day = field(11, 13)? * 3_600 + field(14, 16)? * 60 + field(17, 19)?;
+    let at = days * 86_400 + second_of_day - seconds;
+    let (year, month, day) = civil_from_days(at.div_euclid(86_400));
+    let of_day = at.rem_euclid(86_400);
+    Some(format!(
+        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z",
+        of_day / 3_600,
+        of_day / 60 % 60,
+        of_day % 60
+    ))
+}
+
 /// `at` as `YYYYMMDDTHHMMSSZ`, UTC: a timestamp for a file name, which
 /// sorts by time.
 pub(super) fn file_stamp(at: Timestamp) -> String {

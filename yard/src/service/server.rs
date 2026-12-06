@@ -723,6 +723,25 @@ impl Server {
                             &guard,
                         )
                     }
+                    // A ticket made in yard gets its issue before the
+                    // command returns (`docs/design/move.md`, section 5).
+                    Command::Ticket {
+                        command: TicketCommand::New(new),
+                    } => {
+                        let made = execute_store_on(
+                            command,
+                            &store,
+                            &self.config,
+                            stdin,
+                            &guard,
+                            &on_base,
+                        )?;
+                        crate::cli::with_issue(&store, new, made, || {
+                            self.lanes
+                                .sync_issues(&new.repo, false)
+                                .map_err(|error| error.to_string())
+                        })
+                    }
                     _ => execute_store_on(command, &store, &self.config, stdin, &guard, &on_base),
                 }
             }
