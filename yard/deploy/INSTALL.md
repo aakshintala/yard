@@ -24,10 +24,11 @@ sudo useradd --system --create-home --home-dir /var/lib/yard-worker --shell /usr
 sudo useradd --system --create-home --home-dir /var/lib/yard-lane --shell /usr/sbin/nologin yard-lane
 sudo chmod 700 /var/lib/yard /var/lib/yard-lane
 sudo chmod 750 /var/lib/yard-worker
+for user in yard yard-worker yard-lane; do sudo usermod -aG yard-clients "$user"; done
 sudo usermod -aG yard-clients yard-role-<name>     # once per role user
 ```
 
-The socket's group is `yard-clients` (`[service] socket_group`, section 7) and its mode is 0660. The units of `yardd`, the worker and the runner add the group themselves (`SupplementaryGroups=`); a role user picks it up at its next login. The token a caller sends decides what it may do. `yardd.service` makes `/run/yard` mode 0711 and nothing but the socket is in it: a member of the group passes through to the socket, and nobody lists the directory. The database stays in `/var/lib/yard`, which only `yard` can enter. Section 10 lists every path's owner and mode.
+The socket's group is `yard-clients` (`[service] socket_group`, section 7) and its mode is 0660. `/etc/yard/yard.toml` is in that group too (section 7), so every user that runs `yard` reads it and reaches the socket: that is why `yard`, `yard-worker` and `yard-lane` are members. A unit's `SupplementaryGroups=` reaches only its own processes, not a `sudo -u yard` shell (`yard doctor`, section 8) or `sudo -u yard-lane` (the clone, section 6). The worker and runner units name the group as well; `yardd`'s drop-in does (section 8). A role user picks the group up at its next login. The token a caller sends decides what it may do. With `socket_group` set, that drop-in makes `/run/yard` mode 0711 and nothing but the socket is in it: a member of the group passes through to the socket, and nobody lists the directory. Without `socket_group` (a single-host install), install no drop-in and make no group: the socket keeps `yardd`'s group and `/run/yard` stays 0750. The database stays in `/var/lib/yard`, which only `yard` can enter. Section 10 lists every path's owner and mode.
 
 ## 3. Directories
 
@@ -126,12 +127,14 @@ sudo install -m 400 -o yard-worker -g yard-worker <token-file> /etc/yard/worker.
 
 ```sh
 sudo install -m 644 deploy/systemd/yardd.service /etc/systemd/system/
+sudo install -d -m 755 /etc/systemd/system/yardd.service.d
+sudo install -m 644 deploy/systemd/yardd.service.d/socket-group.conf /etc/systemd/system/yardd.service.d/
 sudo systemctl daemon-reload
 sudo systemctl enable --now yardd
 sudo -u yard YARD_CONFIG=/etc/yard/yard.toml yard doctor
 ```
 
-yardd will not start while a path it writes is not writable by `yard` or a brief is missing; `journalctl -u yardd` names each. `yard doctor` checks those and the rest: the key files, each clone (present, `origin` reachable, a git identity set), `delegate` and each program the check starts on `[jobs] path`. It prints one line per check and exits 1 if any failed. Run it as `yard`, after the start (the socket directory exists only while yardd runs). `yard status` alone does not show that a ticket can run.
+The drop-in is for a config that sets `[service] socket_group` (the box, as above). On a single-host install, skip its two lines. yardd will not start while a path it writes is not writable by `yard` or a brief is missing; `journalctl -u yardd` names each. `yard doctor` checks those and the rest: the key files, each clone (present, `origin` reachable, a git identity set), `delegate` and each program the check starts on `[jobs] path`. It prints one line per check and exits 1 if any failed. Run it as `yard`, after the start (the socket directory exists only while yardd runs). `yard status` alone does not show that a ticket can run.
 
 ## 9. The worker and its runner
 
@@ -147,7 +150,7 @@ sudo install -d -o yard-lane -g yard-lane -m 0700 \
   /var/lib/yard-lane/clones /var/lib/yard-lane/worktrees /var/lib/yard-lane/jobs /var/lib/yard-lane/tmp
 ```
 
-Then, as `yard-lane` with its home in place of `/var/lib/yard`, set up the toolchain and harness logins (section 4) and each clone, its push credential and its git identity (section 6). Its `cargo` lands in `/var/lib/yard-lane/.cargo/bin`, which `yard-runner.service` puts first on the `PATH` of every job and check (an `Environment=PATH=` line in the unit; `worker.toml` has no `PATH` key). Install `delegate` in `/usr/local/bin`, which that `PATH` also has. One harness needs a user session, which a system unit does not have, so let `yard-lane` keep one with nobody logged in:
+Then, as `yard-lane` with its home in place of `/var/lib/yard`, set up the toolchain and harness logins (section 4) and each clone, its push credential and its git identity (section 6). `yard-lane` is in `yard-clients` (section 2), so that clone's credential helper reads `/etc/yard/yard.toml` and reaches the socket. Its `cargo` lands in `/var/lib/yard-lane/.cargo/bin`, which `yard-runner.service` puts first on the `PATH` of every job and check (an `Environment=PATH=` line in the unit; `worker.toml` has no `PATH` key). Install `delegate` in `/usr/local/bin`, which that `PATH` also has. One harness needs a user session, which a system unit does not have, so let `yard-lane` keep one with nobody logged in:
 
 ```sh
 sudo loginctl enable-linger yard-lane
@@ -216,7 +219,7 @@ This table is what the steps above make, and what `yard check-perms` checks. A p
 | `/etc/yard/worker.token`: the worker's token | `token_file` in `worker.toml` | `yard-worker` | 0400 |
 | A role's token file | the role's `[client] token_file` | `yard-role-<name>` | 0600 |
 
-`yardd` makes the store 0600, and the socket and `/run/yard` (0711) at each start. `/etc/yard/credentials` is checked when an App has `key_credential`.
+`yardd` makes the store 0600, and the socket and `/run/yard` (0711 with `socket_group`, else 0750) at each start. `/etc/yard/credentials` is checked when an App has `key_credential`.
 
 ```sh
 sudo yard check-perms --config /etc/yard/yard.toml --worker-config /etc/yard/worker.toml
@@ -243,6 +246,8 @@ sudo install -m 644 deploy/systemd/yardd.service /etc/systemd/system/
 sudo systemctl daemon-reload
 ```
 
+An install from before lanes left `yardd`'s user (no `yard-clients` group) does not take these steps: it takes "Moving an install off `yardd`'s user" below, which orders the group, the users and the unit before any start.
+
 If your config still has the old example's relative `briefs = "briefs"`, yardd will not start, because that path is read against `/etc/yard`, where no briefs are. Before the start, set `briefs` to the absolute path: edit `/etc/yard/yard.toml` by hand, and in the `[jobs]` table set `briefs = "/usr/local/share/yard/briefs"`. If your config has no `[tickets]` table, yardd will not start either: add one naming the role that hears about tickets whose filer is not a role, such as `[tickets]` with `unknown_filer = "surveyor"`. Then start the service and check it:
 
 ```sh
@@ -250,7 +255,24 @@ sudo systemctl start yardd
 sudo -u yard YARD_CONFIG=/etc/yard/yard.toml yard doctor
 ```
 
-An install from before lanes left `yardd`'s user has no `yard-clients` group, a config readable by group `yard`, and a store `yardd` made 0644. Make the group and users (section 2), set `[service] socket_group`, the worker token and `worker_token` (section 7), give the config group `yard-clients` (`sudo chgrp yard-clients /etc/yard/yard.toml`), `sudo chmod 600 /var/lib/yard/yard.db`, install all three units, then set up the worker (section 9) and run `yard check-perms` (section 10).
+### Moving an install off `yardd`'s user
+
+An install from before lanes left `yardd`'s user has no `yard-clients` group, a config readable by group `yard`, and a store `yardd` made 0644. Until this move, every check and job ran as `yard`: it could read the store and the keys and act as admin, so any token issued so far may be in a lane's hands. This is the one upgrade that stops every lane (`docs/design/identities.md`, section 6, step 5). Do it in this order:
+
+1. Leave no lane live. Stop each ticket's lane (`yard lane stop`), then stop `yardd` and end what it left running (`KillMode=process` lets jobs outlive it), and check nothing remains:
+
+   ```sh
+   sudo systemctl stop yardd
+   sudo pkill -u yard
+   pgrep -u yard          # prints nothing
+   ```
+
+   The next start reruns the passes this ended.
+2. Make the group and users, with `yard` and `yard-lane` in the group (section 2), before any unit that names the group is installed.
+3. Install the new binaries, briefs and units: the steps above, the drop-in and `yard-lanes.slice`, `yard-runner.service` and `yard-worker.service` (sections 8 and 9). Set the config as section 7 says: `[service] socket_group`, `worker_listen`, `worker_token`, group `yard-clients` on the file (`sudo chgrp yard-clients /etc/yard/yard.toml`), and `sudo chmod 600 /var/lib/yard/yard.db`. Make a new worker token and its two files (section 7).
+4. Start `yardd`, then set up the worker and its runner as section 9 says, which makes the lane user's clones (they need `yardd` up, section 6) and starts both units.
+5. Void every credential issued before the move, as admin (`sudo -u yard YARD_CONFIG=/etc/yard/yard.toml yard token revoke --all`), then issue each role a new token (`yard token issue --identity role:<name> --bind-uid <uid>`) and put it in that role's token file, owner `yard-role-<name>`, mode 0600. The worker token made in step 3 replaces the old one, which no file holds now. Nothing resumes before this: a credential a check could read as `yard` stays valid until it is revoked.
+6. Run `yard check-perms` (section 10), then let lanes run.
 
 An install from before the keys moved has them in `/etc/yard/keys`: move them to `/etc/yard/credentials` as in section 5, and set `key_credential` in place of `key_path`, before installing the new unit, which will not start without them.
 
@@ -277,6 +299,7 @@ Use the `database` path from `yard.toml` in place of `/var/lib/yard/yard.db`. Re
 sudo systemctl disable --now yard-worker yard-runner yardd
 sudo rm /etc/systemd/system/yard-worker.service /etc/systemd/system/yard-runner.service \
   /etc/systemd/system/yard-lanes.slice
+sudo rm -r /etc/systemd/system/yardd.service.d
 sudo rm /etc/systemd/system/yardd.service /usr/local/bin/yard /usr/local/bin/yardd
 sudo rm -r /usr/local/share/yard /etc/yard
 sudo userdel --remove yard    # removes /var/lib/yard: the database, clones and job logs

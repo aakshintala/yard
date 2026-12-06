@@ -5,7 +5,7 @@
 
 use std::ffi::OsString;
 use std::io::Write;
-use std::os::unix::fs::MetadataExt;
+use std::os::unix::fs::{FileTypeExt, MetadataExt};
 use std::path::{Path, PathBuf};
 
 use clap::Parser;
@@ -116,6 +116,8 @@ struct Want {
     /// A path the caller may not be able to see: one it cannot stat is
     /// skipped, not a check it could not make.
     skip_unreadable: bool,
+    /// The path must be a socket: a regular file there is no yardd.
+    socket: bool,
 }
 
 fn skipped(label: &str, path: Option<&Path>, expected: String, why: &str) -> Line {
@@ -143,6 +145,7 @@ pub fn lines(
         group: None,
         mode,
         skip_unreadable: false,
+        socket: false,
     };
     let mut out = Vec::new();
     let store_dir = config.database.parent().unwrap_or(Path::new("/"));
@@ -175,6 +178,7 @@ pub fn lines(
         Ok(group) => check(
             Want {
                 group: Some(group),
+                socket: true,
                 ..plain("socket", socket, user(YARD), 0o660)
             },
             accounts,
@@ -291,6 +295,11 @@ fn check(want: Want, accounts: &dyn Accounts) -> Line {
         }
         Err(error) => return line(Outcome::CannotCheck(error.to_string())),
     };
+    if want.socket && !meta.file_type().is_socket() {
+        return line(Outcome::CannotCheck(
+            "not a socket: yardd is not running".to_string(),
+        ));
+    }
     let owner = accounts.user_name(meta.uid());
     let owner_ok = match uid {
         Some(uid) => meta.uid() == uid,

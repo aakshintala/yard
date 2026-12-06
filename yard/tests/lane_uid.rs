@@ -193,8 +193,11 @@ fn the_lane_uid_cannot_reach_the_store_the_keys_the_worker_token_or_its_environm
 
     // A process of the worker's user, with its token in its environment.
     if cfg!(target_os = "linux") {
-        let mut worker_process = Command::new("sleep")
-            .arg("60")
+        // `cat` on a pipe lives until the test drops its stdin: no clock
+        // decides how long the process exists.
+        let mut worker_process = Command::new("cat")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
             .env("YARD_TOKEN", "ENV-SECRET")
             .spawn()
             .unwrap();
@@ -202,9 +205,17 @@ fn the_lane_uid_cannot_reach_the_store_the_keys_the_worker_token_or_its_environm
         let mine = fs::read(&environ).unwrap();
         assert!(String::from_utf8_lossy(&mine).contains("ENV-SECRET"));
         let read = as_user(&lane, &["cat", &environ]);
-        let _ = worker_process.kill();
+        // Still running when the lane user read: a refusal is not a missing
+        // process.
+        assert!(worker_process.try_wait().unwrap().is_none());
+        drop(worker_process.stdin.take());
         let _ = worker_process.wait();
         assert!(!read.status.success(), "{}", text(&read));
+        assert!(
+            String::from_utf8_lossy(&read.stderr).contains("Permission denied"),
+            "{}",
+            text(&read)
+        );
         assert!(!String::from_utf8_lossy(&read.stdout).contains("ENV-SECRET"));
     }
     let _ = fs::remove_dir_all(&dir);

@@ -218,6 +218,25 @@ fn a_socket_with_the_wrong_group_or_mode_is_a_mismatch() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+/// A regular file at the socket's path, with the socket's owner, group and
+/// mode, is not a socket: the line is "cannot check", not ok.
+#[test]
+fn a_regular_file_at_the_socket_path_is_not_ok() {
+    let dir = temp_dir("not-a-socket");
+    let (config, worker, credentials) = the_box(&dir);
+    fs::create_dir_all(config.service.socket.parent().unwrap()).unwrap();
+    fs::write(&config.service.socket, "").unwrap();
+    mode(&config.service.socket, 0o660);
+    let mut accounts = Fake::new();
+    accounts.name = "yard-role-surveyor".to_string();
+    let lines = lines(&config, Some(&worker), &credentials, &accounts);
+    assert!(
+        matches!(&outcomes(&lines)["socket"], Outcome::CannotCheck(why) if why.contains("not a socket")),
+        "{lines:#?}"
+    );
+    let _ = fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn what_cannot_be_checked_exits_2_and_says_why() {
     let dir = temp_dir("cannot");

@@ -30,10 +30,14 @@ fn yardd_started_ends_a_job_its_runner_never_started_as_not_started() {
         std::fs::create_dir_all(dir.join(sub)).unwrap();
     }
     let briefs = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("briefs");
-    let text = include_str!("../yard.example.toml").replace(
-        "briefs = \"briefs\"",
-        &format!("briefs = {:?}", briefs.display().to_string()),
-    );
+    // A single-host config: the example is the box's, with a worker.
+    let text = include_str!("../yard.example.toml")
+        .replace("worker_token = \"keys/lane-host.token\"\n", "")
+        .replace("worker_listen = \"100.64.0.1:7879\"\n", "")
+        .replace(
+            "briefs = \"briefs\"",
+            &format!("briefs = {:?}", briefs.display().to_string()),
+        );
     std::fs::write(dir.join("yard.toml"), &text).unwrap();
     let config = yard::config::Config::parse(&text, &dir).unwrap();
     assert!(!config.remote(&config.service.host));

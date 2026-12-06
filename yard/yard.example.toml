@@ -86,10 +86,11 @@ lanes = 2
 builds = 1
 # Optional: the file holding the token this host's worker (`yard worker`,
 # configured as in worker.example.toml) registers with. Set, the host's jobs
-# run through its worker, and [service] worker_listen is required. Absent,
-# they run inside yardd, which only a single-host install does: the box sets
-# it, so no job runs as yardd's user (deploy/INSTALL.md, section 9).
-# worker_token = "keys/lane-host.token"
+# run through its worker, and [service] worker_listen is required. This
+# example is the box's: no job runs as yardd's user (deploy/INSTALL.md,
+# section 9). A single-host install has no worker: delete this line and
+# [service] worker_listen, and its jobs run inside yardd.
+worker_token = "keys/lane-host.token"
 # Optional, for a host that runs inside yardd: its guards (docs/design/
 # repos.md, section 5), as worker.toml sets them for a worker. Past one, the
 # host takes no ticket and starts no build. The lanes disk (top-level
@@ -225,7 +226,7 @@ backup_secs = 3600
 backup_keep = 24
 # Optional: the address yardd listens on for workers, the box's tailnet
 # address. Absent, no listener runs. Required by any host with worker_token.
-# worker_listen = "100.64.0.1:7879"
+worker_listen = "100.64.0.1:7879"
 # Optional: how long a worker's jobs may outlive its last heartbeat ack, in
 # seconds. A worker cut off from yardd longer stops its jobs, and
 # `yard host forget` waits this plus 60 s. At least 120. Default 7200.

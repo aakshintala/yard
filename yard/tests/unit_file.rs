@@ -200,19 +200,32 @@ fn the_install_steps_set_up_the_worker_and_the_runner() {
 
 /// On the box the socket is 0660 in `yard-clients`, in a `/run/yard` a
 /// member passes through and nobody lists; yardd, the worker and the runner
-/// are each in the group (identities.md ticket 5, D-62-1 5).
+/// are each in the group (identities.md ticket 5, D-62-1 5). yardd's side is
+/// a drop-in installed only where `socket_group` is set: the unit alone
+/// names no group that may not exist and keeps today's directory mode.
 #[test]
 fn yardd_the_worker_and_the_runner_are_in_the_socket_group() {
     let yardd = section_of("yardd.service", "Service");
     assert!(
-        yardd.contains(&"RuntimeDirectoryMode=0711".to_string()),
+        yardd.contains(&"RuntimeDirectoryMode=0750".to_string()),
         "{yardd:?}"
     );
-    for unit in [
-        "yardd.service",
-        "yard-worker.service",
-        "yard-runner.service",
-    ] {
+    assert!(
+        !yardd
+            .iter()
+            .any(|line| line.starts_with("SupplementaryGroups")),
+        "{yardd:?}"
+    );
+    let drop_in = section_of("yardd.service.d/socket-group.conf", "Service");
+    assert!(
+        drop_in.contains(&"RuntimeDirectoryMode=0711".to_string()),
+        "{drop_in:?}"
+    );
+    assert!(
+        drop_in.contains(&"SupplementaryGroups=yard-clients".to_string()),
+        "{drop_in:?}"
+    );
+    for unit in ["yard-worker.service", "yard-runner.service"] {
         let service = section_of(unit, "Service");
         assert!(
             service.contains(&"SupplementaryGroups=yard-clients".to_string()),
@@ -245,7 +258,40 @@ fn the_install_keeps_jobs_off_yardds_user_and_checks_the_paths() {
         "## 10. Paths, owners and modes",
         "| `/etc/yard/worker.token`: the worker's token | `token_file` in `worker.toml` | `yard-worker` | 0400 |",
         "sudo yard check-perms --config /etc/yard/yard.toml --worker-config /etc/yard/worker.toml",
+        "for user in yard yard-worker yard-lane; do sudo usermod -aG yard-clients \"$user\"; done",
+        "deploy/systemd/yardd.service.d/socket-group.conf /etc/systemd/system/yardd.service.d/",
     ] {
         assert!(text.contains(needed), "INSTALL.md lacks {needed:?}");
     }
+}
+
+/// The move off `yardd`'s user makes the group before it installs the units
+/// that name it, stops every lane first, and ends by revoking every token
+/// and issuing fresh ones before lanes run (identities.md section 6, step 5).
+#[test]
+fn the_move_off_yardds_user_orders_the_group_before_the_units_and_voids_old_tokens() {
+    let text =
+        std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("deploy/INSTALL.md"))
+            .unwrap();
+    let from = text
+        .find("### Moving an install off `yardd`'s user")
+        .expect("INSTALL.md has no section for the move");
+    let section = &text[from..];
+    let section = &section[..section.find("\n## ").unwrap_or(section.len())];
+    let at = |needle: &str| {
+        section
+            .find(needle)
+            .unwrap_or_else(|| panic!("the move lacks {needle:?}"))
+    };
+    let stop = at("sudo systemctl stop yardd");
+    assert!(at("yard lane stop") < stop);
+    assert!(stop < at("pgrep -u yard"));
+    assert!(at("pgrep -u yard") < at("Make the group and users, with"));
+    assert!(
+        at("Make the group and users, with") < at("Install the new binaries, briefs and units")
+    );
+    assert!(at("Install the new binaries, briefs and units") < at("Start `yardd`"));
+    assert!(at("Start `yardd`") < at("yard token revoke --all"));
+    assert!(at("yard token revoke --all") < at("yard token issue --identity role:<name>"));
+    assert!(at("yard token issue --identity role:<name>") < at("then let lanes run"));
 }
