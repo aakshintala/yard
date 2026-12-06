@@ -34,7 +34,18 @@ The agents and reviewer Apps are installed on the `yard` mirror by hand: an App 
 | `python3 -I eval/draw.py draw --pool <pool> --seed 7 --dir eval/<run>` | Draws 4 small, 4 medium and 2 needs-plan, skipping an issue that breaks a left-out rule or shares an expected file with one already taken; tries the seed plus one (up to `--tries`, default 100000) until the type check holds and every reserve could stand in for any pair of its stratum without breaking it. Writes the pool, every seed tried (with the issues it skipped and why), pairs 01 to 10 by stratum then draw order, and each stratum's two reserves in order with each rule checked. A short pool exits 2 and writes nothing |
 | `python3 -I eval/draw.py check --dir eval/<run>` | Passes when the triage role has written every frozen text: `NN.md` for each pair and `reserve-<issue>.md` for each unused reserve, title on the first line |
 | `python3 -I eval/draw.py use-reserve --dir eval/<run> --replaces 03` | The next reserve of pair 03's stratum takes the next pair, 11 to 14, in the order used; its text becomes `NN.md`. A fifth reserve, or a third in a stratum, is a setup fault |
-| `python3 -I eval/draw.py hold --dir eval/<run> --product <owner/name>` | Labels the 10 and every reserve `blocked` on the product repo, with one comment naming the eval. The label and the comment are checked apart, so running it again finishes a hold that was cut off |
-| `python3 -I eval/draw.py release --dir eval/<run> --product <owner/name>` | Removes that label; E5 ends with it |
+| `python3 -I eval/draw.py hold --dir eval/<run> --product <owner/name>` | Labels the 10 and every reserve `blocked` on the product repo, with one comment naming the eval, and records in `draw.json` whether each issue already carried the label. The label and the comment are checked apart, so running it again finishes a hold that was cut off |
+| `python3 -I eval/draw.py release --dir eval/<run> --product <owner/name>` | Removes the eval's comment from each issue. Removes the label only when the eval added it and the issue names no open blocker now (a blocking sentence in its body or a comment whose `#N` is open). Otherwise the label stays and the issue is listed as `left blocked: blocked before the hold`, `left blocked: gained a blocker during the run` or `left blocked: the blocker check could not be made`; copy that list into the run's report. Running it again gives the same list |
+
+### Steps for the role (surveyor, at the start of t-189, E5)
+
+A lane cannot do these: it may not mark issues on the product repo, file on the mirrors, or write the triage role's text. Surveyor runs them after this ticket's tools are merged and E2's mirrors can be made, in this order:
+
+1. The triage role writes the pool, then: `python3 -I eval/draw.py draw --pool <pool> --seed <n> --dir eval/<run>` (exit 2 is a short pool: the eval waits).
+2. The triage role writes `eval/<run>/NN.md` for each pair and `reserve-<issue>.md` for each reserve. Then `python3 -I eval/draw.py check --dir eval/<run>` must pass.
+3. `python3 -I eval/draw.py hold --dir eval/<run> --product <owner/name>`, before anything starts on the 10 or the reserves.
+4. For each pair 01 to 10: `python3 -I eval/mirror.py make ...` and `check ...` (Mirrors), then `python3 -I eval/mirror.py file --product <owner/name> --pair NN --dir eval/<run>`. It is done when issue NN is open on both mirrors.
+5. For a pair dropped for a setup fault: `python3 -I eval/draw.py use-reserve --dir eval/<run> --replaces NN`, then make, check and file the new pair (11 to 14) as in step 4.
+6. At the run's end: `python3 -I eval/draw.py release --dir eval/<run> --product <owner/name>`, and put its `left blocked` list in the report.
 
 Tests: `python3 -m unittest discover -s eval` from `yard/`.

@@ -280,16 +280,38 @@ class Draw(Base):
 
 
 class FakeGh:
+    """The product repo's issues: labels, bodies, comment bodies with ids, open or closed."""
+
     def __init__(self):
-        self.labels, self.comments, self.calls = {}, {}, []
-        self.fail_comment = False
+        self.labels, self.comments, self.ids, self.bodies, self.closed, self.calls = {}, {}, {}, {}, set(), []
+        self.fail_comment = self.fail_view = False
+        self.next_id = 500
+
+    def comment(self, n, body):
+        self.comments.setdefault(n, []).append(body)
+        self.ids.setdefault(n, []).append(self.next_id)
+        self.next_id += 1
 
     def __call__(self, *args, stdin=None):
         self.calls.append(args)
+        if args[0] == "api":
+            assert args[1:3] == ("-X", "DELETE") and args[3].startswith("repos/acme/widget/issues/comments/"), args
+            cid = int(args[3].rsplit("/", 1)[1])
+            for n, ids in self.ids.items():
+                if cid in ids:
+                    k = ids.index(cid)
+                    del ids[k], self.comments[n][k]
+                    return ""
+            raise RuntimeError("no comment %d" % cid)
         n = int(args[2])
-        self.assertProduct(args)
+        assert args[args.index("-R") + 1] == "acme/widget", args
         if args[:2] == ("issue", "view"):
-            return json.dumps({"labels": [{"name": l} for l in sorted(self.labels.get(n, ()))], "comments": [{"body": b} for b in self.comments.get(n, ())]})
+            if self.fail_view and n in self.fail_view:
+                raise RuntimeError("gh issue view: network down")
+            if args[-1] == "state":
+                return json.dumps({"state": "CLOSED" if n in self.closed else "OPEN"})
+            cs = [{"body": b, "url": "https://github.com/acme/widget/issues/%d#issuecomment-%d" % (n, i)} for b, i in zip(self.comments.get(n, ()), self.ids.get(n, ()))]
+            return json.dumps({"labels": [{"name": l} for l in sorted(self.labels.get(n, ()))], "body": self.bodies.get(n, ""), "comments": cs})
         if args[:2] == ("issue", "edit") and "--add-label" in args:
             self.labels.setdefault(n, set()).add(args[args.index("--add-label") + 1])
         elif args[:2] == ("issue", "edit") and "--remove-label" in args:
@@ -297,11 +319,8 @@ class FakeGh:
         elif args[:2] == ("issue", "comment"):
             if self.fail_comment:
                 raise RuntimeError("gh issue comment: network down")
-            self.comments.setdefault(n, []).append(stdin)
+            self.comment(n, stdin)
         return ""
-
-    def assertProduct(self, args):
-        assert args[args.index("-R") + 1] == "acme/widget", args
 
 
 class Hold(Base):
@@ -319,9 +338,11 @@ class Hold(Base):
             # Holding again comments nothing more.
             self.run_cmd("hold", "--dir", self.dir, "--product", "acme/widget")
             self.assertTrue(all(len(c) == 1 for c in fake.comments.values()))
-            self.assertEqual(self.run_cmd("release", "--dir", self.dir, "--product", "acme/widget")[0], 0)
+            code, text, _ = self.run_cmd("release", "--dir", self.dir, "--product", "acme/widget")
+            self.assertEqual(code, 0)
             self.assertFalse(any(fake.labels.values()))
-
+            self.assertFalse(any(fake.comments.values()))
+            self.assertNotIn("left blocked", text)
 
     def hold_cmd(self):
         return self.run_cmd("hold", "--dir", self.dir, "--product", "acme/widget")
@@ -348,6 +369,83 @@ class Hold(Base):
             self.assertTrue(all(c == [m.COMMENT] for c in fake.comments.values()))
             self.hold_cmd()
             self.assertTrue(all(len(c) == 1 for c in fake.comments.values()))
+
+    def release_cmd(self):
+        return self.run_cmd("release", "--dir", self.dir, "--product", "acme/widget")
+
+    def hold_then(self, fake, before=None, during=None):
+        """Hold every issue (after `before(fake, issues)`), then `during(fake, issues)`, then
+        release; returns the issues and release's output."""
+        out = self.make(wide_pool())
+        issues = m.held(out)
+        if before:
+            before(fake, issues)
+        with mock.patch.object(m, "gh", fake):
+            self.assertEqual(self.hold_cmd()[0], 0)
+            if during:
+                during(fake, issues)
+            code, text, _ = self.release_cmd()
+        self.assertEqual(code, 0)
+        return issues, text
+
+    def test_release_keeps_a_label_the_issue_carried_before_the_hold_and_lists_it(self):
+        fake = FakeGh()
+        issues, text = self.hold_then(fake, before=lambda f, iss: f.labels.update({iss[0]: {"blocked", "bug"}}))
+        self.assertIn("#%s left blocked: blocked before the hold" % issues[0], text)
+        self.assertIn("blocked", fake.labels[issues[0]])
+        self.assertEqual(fake.comments[issues[0]], [])
+        self.assertFalse(any("blocked" in fake.labels[n] for n in issues[1:]))
+        self.assertFalse(any("#%s left blocked" % n in text or "#%s: left blocked" % n in text for n in issues[1:]))
+
+    def test_release_keeps_the_label_when_the_issue_gained_an_open_blocker_during_the_run(self):
+        fake = FakeGh()
+        fake.closed.add(900)
+        def gain(f, iss):
+            f.bodies[iss[1]] = "Needs the parser first. Blocked on #901 and #900."
+            f.comment(iss[2], "Blocked on #900, which has since closed.")
+        issues, text = self.hold_then(fake, during=gain)
+        self.assertIn("#%s left blocked: gained a blocker during the run" % issues[1], text)
+        self.assertIn("blocked", fake.labels[issues[1]])
+        self.assertEqual(fake.comments[issues[1]], [])
+        # A blocker that has closed no longer holds the label.
+        self.assertNotIn("blocked", fake.labels[issues[2]])
+        self.assertNotIn("#%s left blocked" % issues[2], text)
+
+    def test_release_keeps_the_label_and_lists_the_issue_when_the_check_cannot_be_made(self):
+        fake = FakeGh()
+        def cannot(f, iss):
+            f.bodies[iss[3]] = "Blocked until the release is cut."
+            f.bodies[iss[4]] = "Blocked on #901."
+            f.fail_view = {901}
+        issues, text = self.hold_then(fake, during=cannot)
+        self.assertIn("#%s left blocked: the blocker check could not be made" % issues[3], text)
+        self.assertIn("#%s left blocked: the blocker check could not be made" % issues[4], text)
+        self.assertIn("blocked", fake.labels[issues[3]])
+        self.assertIn("blocked", fake.labels[issues[4]])
+
+    def test_release_without_a_record_of_the_hold_keeps_the_label_and_lists_the_issue(self):
+        out = self.make(wide_pool())
+        fake = FakeGh()
+        first = m.held(out)[0]
+        fake.labels[first] = {"blocked"}
+        fake.comment(first, m.COMMENT)
+        with mock.patch.object(m, "gh", fake):
+            code, text, _ = self.release_cmd()
+        self.assertIn("#%s left blocked: the blocker check could not be made" % first, text)
+        self.assertIn("blocked", fake.labels[first])
+        self.assertEqual(fake.comments[first], [])
+
+    def test_the_hold_records_once_whether_the_issue_had_the_label(self):
+        out = self.make(wide_pool())
+        fake = FakeGh()
+        first = m.held(out)[0]
+        fake.labels[first] = {"blocked"}
+        with mock.patch.object(m, "gh", fake):
+            self.hold_cmd()
+            self.hold_cmd()
+        held = m.load_draw(self.dir)["held"]
+        self.assertTrue(held[str(first)]["had_label"])
+        self.assertFalse(any(v["had_label"] for k, v in held.items() if k != str(first)))
 
 
 if __name__ == "__main__":

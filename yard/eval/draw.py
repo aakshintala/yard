@@ -5,7 +5,7 @@
   draw.py check        every drawn issue has its frozen text beside the draw file
   draw.py use-reserve  give a stratum's next reserve the next pair number, 11 to 14
   draw.py hold         mark the 10 and the reserves blocked on the product repo, with a comment
-  draw.py release      remove that mark when the run ends (E5)
+  draw.py release      remove the eval's mark and comment when the run ends, keeping a label it did not add (D-188-2)
 
 The pool is a JSON file the triage role writes before the draw, every issue sized.
 A seed orders each stratum by a hash of the seed and the issue number, so the draw
@@ -16,6 +16,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -311,32 +312,95 @@ def gh(*args, stdin=None):
 
 
 def issue_state(product, n):
-    """(label names, comment bodies) of a product issue."""
-    got = json.loads(gh("issue", "view", str(n), "-R", product, "--json", "labels,comments"))
-    return {l["name"] for l in got["labels"]}, [c["body"] for c in got.get("comments", [])]
+    """(label names, body, comments as (id, body)) of a product issue. A comment's id is
+    the number its url ends in."""
+    got = json.loads(gh("issue", "view", str(n), "-R", product, "--json", "labels,body,comments"))
+    comments = [(c["url"].rsplit("-", 1)[-1], c["body"]) for c in got.get("comments", [])]
+    return {l["name"] for l in got["labels"]}, got.get("body") or "", comments
+
+
+def is_open(product, n):
+    return json.loads(gh("issue", "view", str(n), "-R", product, "--json", "state"))["state"] == "OPEN"
+
+
+# The old tools' blocking sentence (move.md section 3): a sentence or list item with a
+# blocking word; each #N in it is a blocker.
+BLOCK_WORD = re.compile(r"(?i)\bblock(s|ed|er|ing)?\b")
+
+
+def blocking_sentences(text):
+    return [s for s in re.split(r"(?<=[.!?])\s+|\n+", text) if BLOCK_WORD.search(s)]
+
+
+def open_blocker(product, n, texts):
+    """Why an issue is still blocked at release, read the way the old tools read a blocker
+    from its body and comments: "gained", "unknown" (a blocking sentence names no issue, a
+    date or an answer owed, so it cannot be checked), or None when it names no open blocker.
+    A failed read is "unknown" too."""
+    try:
+        sentences = [s for t in texts for s in blocking_sentences(t)]
+        refs = {int(r) for s in sentences for r in re.findall(r"#(\d+)", s)} - {n}
+        if any(is_open(product, r) for r in sorted(refs)):
+            return "gained"
+        return "unknown" if any(not re.search(r"#\d+", s) for s in sentences) else None
+    except (RuntimeError, ValueError, KeyError):
+        return "unknown"
 
 
 def cmd_hold(args):
     """Marks each held issue blocked with one comment naming the eval. The label and the
     comment are each checked on their own, so a hold cut off between them is finished by
-    running it again, and holding twice comments nothing more."""
-    for n in held(load_draw(args.dir)):
-        have, comments = issue_state(args.product, n)
+    running it again, and holding twice comments nothing more. Before it adds the label it
+    records, once, whether the issue already carried it (section 4, D-188-2)."""
+    out = load_draw(args.dir)
+    for n in held(out):
+        have, _, comments = issue_state(args.product, n)
+        record = out.setdefault("held", {})
+        if str(n) not in record:
+            record[str(n)] = {"had_label": args.label in have}
+            save_draw(args.dir, out)
         did = []
         if args.label not in have:
             gh("issue", "edit", str(n), "-R", args.product, "--add-label", args.label)
             did.append("labelled")
-        if COMMENT not in [c.strip() for c in comments]:
+        if COMMENT not in [b.strip() for _, b in comments]:
             gh("issue", "comment", str(n), "-R", args.product, "--body-file", "-", stdin=COMMENT)
             did.append("commented")
         print("#%s: %s" % (n, " and ".join(did) if did else "already held"))
 
 
+LEFT_BLOCKED = {
+    "had": "left blocked: blocked before the hold",
+    "gained": "left blocked: gained a blocker during the run",
+    "unknown": "left blocked: the blocker check could not be made",
+}
+
+
 def cmd_release(args):
+    """Removes the eval's comment from each held issue. The label comes off only when the
+    eval added it and the issue names no open blocker now; otherwise it stays and the issue
+    is listed as left blocked, for the run's report (D-188-2). Running it again gives the
+    same list."""
+    record = load_draw(args.dir).get("held", {})
+    left = {}
     for n in held(load_draw(args.dir)):
-        if args.label in issue_state(args.product, n)[0]:
+        have, body, comments = issue_state(args.product, n)
+        for cid, text in comments:
+            if text.strip() == COMMENT:
+                gh("api", "-X", "DELETE", "repos/%s/issues/comments/%s" % (args.product, cid))
+        if str(n) not in record:
+            why = "unknown"
+        elif record[str(n)]["had_label"]:
+            why = "had"
+        else:
+            why = open_blocker(args.product, n, [body] + [t for _, t in comments if t.strip() != COMMENT])
+        if why:
+            left[n] = LEFT_BLOCKED[why]
+        elif args.label in have:
             gh("issue", "edit", str(n), "-R", args.product, "--remove-label", args.label)
-        print("#%s: released" % n)
+        print("#%s: %s" % (n, left.get(n, "released")))
+    if left:
+        print("Left blocked, for the run's report:\n%s" % "\n".join("#%s %s" % kv for kv in left.items()))
 
 
 def main(argv=None):
