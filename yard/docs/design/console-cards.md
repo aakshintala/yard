@@ -196,7 +196,7 @@ Roles write Markdown, and the page shows it as plain text today. The page draws 
 
 | Part | Rule |
 |---|---|
-| Where | A post's text, a question's context and options, a card's text form, a ticket's body and a decision's text. Not a headline, a title, an event line, or any text inside a card |
+| Where | A post's text, a question's context and each option's For and Against (Fields, below), a card's text form, a ticket's body and a decision's text. Not a headline, a title, an event line, or any text inside a card |
 | What | CommonMark with tables and strikethrough: headings, emphasis, lists, block quotes, inline code, fenced code blocks, tables, links, rules |
 | Never | Raw HTML in the text is shown as text. An image is shown as its link. Nothing a post names is loaded |
 | Links | Only `http` and `https`; drawn as links that open in a new tab with `rel="noopener noreferrer"`. Anything else is shown as text. A bare `http` or `https` URL is a link too. `#<post id>` outside code jumps to that post in the thread: it is a move inside the page, not a URL |
@@ -226,7 +226,7 @@ That rule is replaced. A quote is shown only when the writer chose to quote. `re
 | The owner | The Reply control on a post, as today: the composer shows the post quoted and the reply is drawn with its quote line |
 | A role | `yard post --quote <post>`, a post of the same thread. Without it a role's reply has no quote line |
 
-The quote line is the quoted post's sender and its headline or first line, and a press jumps to that post. A post stores what it quotes in `quote`, which `GET /api/topics/{id}` returns per post; the owner's reply stores its `reply_to` there. Roles are told to quote only when a reply answers a post that is not the latest in a long thread.
+The quote line is the quoted post's sender and its headline or first line, and a press jumps to that post. A post stores the id of what it quotes. `GET /api/topics/{id}` and `GET /api/direct/{role}` return it per post as `quote`: null, or `{"id", "sender", "line"}`, the quoted post's sender and its headline or first line cut at 140 bytes, filled in by `yardd`. The page therefore draws a quote whose post it has not loaded. A press opens the thread at that post, loading earlier posts until it is on screen. The owner's reply stores a quote only when `POST /api/topics/{id}/reply` names a post in `reply_to`, which the page sends only after the Reply control; a reply written without it stores none. Roles are told to quote only when a reply answers a post that is not the latest in a long thread.
 
 Rejected: no quote at all. Pointing at an earlier post is useful in a long thread with several writers. Rejected: a quote drawn from `reply_to` whenever the post answered is not adjacent. A role's reply always names a post, so in a busy thread most replies would carry a quote nobody chose.
 
@@ -300,7 +300,7 @@ Depends on 3. Done when:
 ### 5. Quote line
 
 Depends on nothing. Done when:
-- [ ] A role's reply shows no quote line, whatever its `reply_to`. The owner's reply written with the Reply control shows its quote line (tests, thread and Direct).
+- [ ] A role's reply with no chosen quote shows no quote line, whatever its `reply_to`. The owner's reply written with the Reply control shows its quote line (tests, thread and Direct).
 
 ### 6. The name
 
@@ -317,6 +317,6 @@ Depends on nothing. Done when:
 
 Depends on 5. Done when:
 - [ ] `yard post --quote <post>` stores the quote; a post outside the reply's thread is refused (tests).
-- [ ] `posts[].quote` is in `GET /api/topics/{id}`; the owner's reply through the Reply control stores its `reply_to` as its quote (tests).
-- [ ] The page draws the quote line from `quote` alone, for a role's post and the owner's, and a press jumps to the quoted post (tests).
+- [ ] `posts[].quote`, with `id`, `sender` and `line`, is in `GET /api/topics/{id}` and `GET /api/direct/{role}`. The owner's reply stores a quote when the request names `reply_to` and none when it does not (tests, both cases).
+- [ ] The page draws the quote line from `quote` alone, for a role's post and the owner's. A press jumps to the quoted post, and where that post is not among the loaded ones it loads back to it (tests, with a quote of a post outside the first page of Direct).
 - [ ] The role preamble says when to quote (test on the built preamble).
