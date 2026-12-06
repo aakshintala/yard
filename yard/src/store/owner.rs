@@ -455,39 +455,51 @@ impl Store {
             .collect::<Vec<_>>()
             .join(", ");
         let mut statement = self.conn.prepare(&format!(
-            "SELECT {columns}, w.passkey, w.signed FROM posts p
-             LEFT JOIN owner_writes w ON w.post = p.id
+            "SELECT {columns} FROM posts p
              WHERE p.sender = 'owner' AND p.kind = 'answer' AND p.addressee = ?1
              ORDER BY p.id"
         ))?;
-        let mut answers: Vec<OwnerAnswer> = statement
-            .query_map([addressee], |row| {
-                Ok(OwnerAnswer {
-                    post: super::posts::row_post(row)?,
-                    passkey: row.get(super::posts::COLUMN_COUNT)?,
-                    signed: row
-                        .get::<_, Option<bool>>(super::posts::COLUMN_COUNT + 1)?
-                        .unwrap_or(false),
-                    approves: false,
-                    holds: true,
-                })
-            })?
+        let posts: Vec<super::Post> = statement
+            .query_map([addressee], super::posts::row_post)?
             .collect::<Result<_, _>>()?;
-        for answer in &mut answers {
-            answer.holds = self.console_answer_holds(&answer.post)?;
-            // An answer the console did not record approves nothing.
-            let (Some(_), Some(question)) = (&answer.passkey, answer.post.reply_to) else {
-                continue;
-            };
-            let root = match self.topic(question) {
-                Ok(topic) => topic.root,
-                Err(StoreError::NoPost(_) | StoreError::NotInTopic(_)) => continue,
+        posts
+            .into_iter()
+            .map(|post| self.owner_answer_of(post))
+            .collect()
+    }
+
+    /// The console answer `post` with how the console made it and whether
+    /// it holds on its subject.
+    pub fn owner_answer_of(&self, post: super::Post) -> Result<OwnerAnswer, StoreError> {
+        let (passkey, signed): (Option<String>, Option<bool>) = self
+            .conn
+            .query_row(
+                "SELECT passkey, signed FROM owner_writes WHERE post = ?1",
+                [post.id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?
+            .unwrap_or((None, None));
+        let holds = self.console_answer_holds(&post)?;
+        // An answer the console did not record approves nothing.
+        let mut approves = false;
+        if let (Some(_), Some(question)) = (&passkey, post.reply_to) {
+            match self.topic(question) {
+                Ok(topic) => {
+                    approves = topic.root.kind == super::PostKind::Question
+                        && super::QuestionBody::parse(&topic.root.body).is_ok_and(|q| q.keep_list);
+                }
+                Err(StoreError::NoPost(_) | StoreError::NotInTopic(_)) => {}
                 Err(error) => return Err(error),
-            };
-            answer.approves = root.kind == super::PostKind::Question
-                && super::QuestionBody::parse(&root.body).is_ok_and(|q| q.keep_list);
+            }
         }
-        Ok(answers)
+        Ok(OwnerAnswer {
+            post,
+            passkey,
+            signed: signed.unwrap_or(false),
+            approves,
+            holds,
+        })
     }
 }
 
@@ -661,6 +673,7 @@ mod tests {
             redactor: None,
             held: None,
             branch_heads: None,
+            activation: None,
         };
         old.migrate_with(&before).unwrap();
         old.conn

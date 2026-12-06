@@ -83,6 +83,7 @@ impl World {
                 environment_hints: Vec::new(),
                 docs: Default::default(),
                 merge: Default::default(),
+                receipt_days: 0,
             },
         };
         conductor.run(ticket).unwrap()
@@ -226,6 +227,46 @@ fn a_fix_with_no_blocks_keeps_the_builds() {
         "{body}"
     );
     assert!(body.contains("`cargo test widget_full`"), "{body}");
+}
+
+#[test]
+fn a_fix_with_only_changed_keeps_the_builds_check_on_a_ticket_with_no_handoffs() {
+    // A record from before handoffs: the build's blocks are in its text, and
+    // no handoff row holds them. The store is a file so the row can go.
+    let passes = std::env::temp_dir().join(format!("yard-desc-legacy-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&passes);
+    std::fs::create_dir_all(&passes).unwrap();
+    let path = passes.join("yard.db");
+    let clock = Arc::new(FakeClock::new(Timestamp(1_000)));
+    let world = World {
+        passes: passes.clone(),
+        store: Store::open(&path, clock).unwrap(),
+        github: FakeGitHub::new(),
+        jobs: FakeJobRunner::new(),
+        git: FakeGit::new(),
+    };
+    let ticket = world.ticket(TICKET, None);
+    world.build_says(BOTH);
+    world.fix_says(
+        "F-1: FIXED src/widget.rs:4 fourth_item_is_refused\n\nCHANGED:\n\
+         - A fourth item is refused before it is stored.\n\nSTATUS: DONE\n",
+    );
+    world.jobs.on_start(JobKind::Fix, move |_| {
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        conn.execute("DELETE FROM handoffs", []).unwrap();
+    });
+
+    world.run_through_fix(ticket);
+
+    let body = world.body();
+    assert!(
+        body.contains("- A fourth item is refused before it is stored."),
+        "{body}"
+    );
+    assert!(
+        body.contains("## How to check\n\n- `cargo test widget_full`: 1 test passes"),
+        "{body}"
+    );
 }
 
 #[test]

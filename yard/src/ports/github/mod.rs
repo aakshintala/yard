@@ -31,11 +31,34 @@ pub enum BaseCi {
     Pending,
 }
 
+/// The checks that decide whether main is red (`docs/design/repos.md`,
+/// section 4): the repo's `main_checks`, or its `required_checks` when that
+/// is empty. Empty: every check counts.
+pub fn main_counted<'a>(main_checks: &'a [String], required_checks: &'a [String]) -> &'a [String] {
+    match main_checks.is_empty() {
+        true => required_checks,
+        false => main_checks,
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CheckState {
     Pending,
     Passed,
     Failed,
+}
+
+impl CheckState {
+    /// The conclusion a check in this state ends with when nothing more is
+    /// known: `success` for a pass, `failure` for a failure, none while
+    /// pending. For fakes and statuses built from a state alone.
+    pub fn conclusion(self) -> Option<String> {
+        match self {
+            CheckState::Pending => None,
+            CheckState::Passed => Some("success".to_string()),
+            CheckState::Failed => Some("failure".to_string()),
+        }
+    }
 }
 
 /// A GitHub Actions workflow run and one attempt of it. A rerun of a run's
@@ -62,6 +85,11 @@ pub struct Check {
     /// known (`ubuntu-latest`, `self-hosted/macOS`), joined by `/`: the
     /// platform an alert names beside the run. Filled with `run`.
     pub platform: Option<String>,
+    /// How a completed check ended, as GitHub gives it: a check run's
+    /// `conclusion` (`success`, `neutral`, `skipped`, `failure`...). `None`
+    /// while it is pending, and for a commit status, which never proves a
+    /// fix. Only a check run's `success` proves a fix (`docs/design/review-rounds.md`, section 2c).
+    pub conclusion: Option<String>,
 }
 
 impl Check {
@@ -115,6 +143,7 @@ impl PrSnapshot {
                     run: None,
                     queued: true,
                     platform: None,
+                    conclusion: CheckState::Pending.conclusion(),
                 });
             }
         }
@@ -252,6 +281,65 @@ pub enum IssueState {
     Closed,
 }
 
+/// An issue as the poll reads it (move.md section 5): what the import
+/// reads, whether it is open, and when it last changed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PolledIssue {
+    pub issue: Issue,
+    pub state: IssueState,
+    /// The login that closed it, when GitHub names one.
+    pub closed_by: Option<String>,
+    /// GitHub's `updated_at`. Yard keeps the newest one read as the repo's
+    /// cursor and compares it with nothing else.
+    pub updated_at: String,
+}
+
+/// An issue yard files for a ticket made in yard.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewIssue {
+    pub repo: String,
+    pub title: String,
+    pub body: String,
+    pub labels: Vec<String>,
+    pub milestone: Option<String>,
+}
+
+/// What yard changes on an issue. A field left `None` and an empty label
+/// list change nothing: a label yard does not name is left as it is.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct IssueWrite {
+    pub title: Option<String>,
+    pub body: Option<String>,
+    pub add_labels: Vec<String>,
+    pub remove_labels: Vec<String>,
+    /// `Some(None)` takes the milestone off.
+    pub milestone: Option<Option<String>>,
+}
+
+impl IssueWrite {
+    /// Whether the write changes nothing.
+    pub fn is_empty(&self) -> bool {
+        *self == IssueWrite::default()
+    }
+}
+
+/// What [`GitHub::upsert_comment`] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CommentWrite {
+    Posted,
+    Edited,
+    /// The comment was there with the same text.
+    Unchanged,
+}
+
+fn writes_no_issues() -> PortError {
+    PortError::Failed {
+        port: "github",
+        message: "this GitHub adapter writes no issue comments or labels".to_string(),
+    }
+}
+
 fn reads_no_issues() -> PortError {
     PortError::Failed {
         port: "github",
@@ -367,6 +455,77 @@ pub trait GitHub {
     /// Whether the issue is open or closed.
     fn issue_state(&self, _repo: &str, _issue: IssueNumber) -> Result<IssueState, PortError> {
         Err(reads_no_issues())
+    }
+
+    /// The repo's issues, open and closed, pull requests left out, that
+    /// changed at or after `since` (all of them with `None`), the least
+    /// recently changed first, every page.
+    fn issues_since(
+        &self,
+        _repo: &str,
+        _since: Option<&str>,
+    ) -> Result<Vec<PolledIssue>, PortError> {
+        Err(reads_no_issues())
+    }
+
+    /// The login the agents App's own issues and comments carry
+    /// (`<slug>[bot]`) on `repo`.
+    fn own_login(&self, _repo: &str) -> Result<String, PortError> {
+        Err(reads_no_issues())
+    }
+
+    /// One issue as the poll reads it, now.
+    fn polled_issue(&self, _repo: &str, _issue: IssueNumber) -> Result<PolledIssue, PortError> {
+        Err(reads_no_issues())
+    }
+
+    /// File an issue; returns its number. The milestone is made when the
+    /// repo has none of that title.
+    fn create_issue(&self, _issue: &NewIssue) -> Result<IssueNumber, PortError> {
+        Err(reads_no_issues())
+    }
+
+    /// Change the issue as `write` says. Adding a label it has, or removing
+    /// one it lacks, succeeds.
+    fn write_issue(
+        &self,
+        _repo: &str,
+        _issue: IssueNumber,
+        _write: &IssueWrite,
+    ) -> Result<(), PortError> {
+        Err(reads_no_issues())
+    }
+
+    /// Make the agents App's comment on the issue whose first line is
+    /// `marker` read `marker`, a blank line, then `body`: posted when there
+    /// is none, edited in place when its text differs, left alone when it
+    /// is the same. Only the App's own comment counts, as for
+    /// [`GitHub::post_resolution`]. One comment per marker, however many
+    /// calls (move.md section 8).
+    fn upsert_comment(
+        &self,
+        _repo: &str,
+        _issue: IssueNumber,
+        _marker: &str,
+        _body: &str,
+    ) -> Result<CommentWrite, PortError> {
+        Err(writes_no_issues())
+    }
+
+    /// Put `label` on the issue. One it carries already stays.
+    fn add_label(&self, _repo: &str, _issue: IssueNumber, _label: &str) -> Result<(), PortError> {
+        Err(writes_no_issues())
+    }
+
+    /// Take `label` off the issue. One it does not carry is removed with
+    /// success.
+    fn remove_label(
+        &self,
+        _repo: &str,
+        _issue: IssueNumber,
+        _label: &str,
+    ) -> Result<(), PortError> {
+        Err(writes_no_issues())
     }
 
     /// The failed checks on the head of the base branch, each with its run,
@@ -526,6 +685,45 @@ impl GitHub for ForTicket<'_> {
         self.scoped(|github| github.issue_state(repo, issue))
     }
 
+    fn issues_since(&self, repo: &str, since: Option<&str>) -> Result<Vec<PolledIssue>, PortError> {
+        self.scoped(|github| github.issues_since(repo, since))
+    }
+
+    fn polled_issue(&self, repo: &str, issue: IssueNumber) -> Result<PolledIssue, PortError> {
+        self.scoped(|github| github.polled_issue(repo, issue))
+    }
+
+    fn create_issue(&self, issue: &NewIssue) -> Result<IssueNumber, PortError> {
+        self.scoped(|github| github.create_issue(issue))
+    }
+
+    fn write_issue(
+        &self,
+        repo: &str,
+        issue: IssueNumber,
+        write: &IssueWrite,
+    ) -> Result<(), PortError> {
+        self.scoped(|github| github.write_issue(repo, issue, write))
+    }
+
+    fn upsert_comment(
+        &self,
+        repo: &str,
+        issue: IssueNumber,
+        marker: &str,
+        body: &str,
+    ) -> Result<CommentWrite, PortError> {
+        self.scoped(|github| github.upsert_comment(repo, issue, marker, body))
+    }
+
+    fn add_label(&self, repo: &str, issue: IssueNumber, label: &str) -> Result<(), PortError> {
+        self.scoped(|github| github.add_label(repo, issue, label))
+    }
+
+    fn remove_label(&self, repo: &str, issue: IssueNumber, label: &str) -> Result<(), PortError> {
+        self.scoped(|github| github.remove_label(repo, issue, label))
+    }
+
     fn base_failed(&self, repo: &str) -> Result<Vec<Check>, PortError> {
         self.scoped(|github| github.base_failed(repo))
     }
@@ -616,6 +814,7 @@ mod tests {
             run: None,
             queued: false,
             platform: None,
+            conclusion: state.conclusion(),
         }
     }
 

@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::ports::PortError;
 use crate::ports::git::Worktree;
+use crate::ports::git::live::bundle::Outgoing;
 use crate::ports::job_runner::live::Order;
 use crate::ports::job_runner::{JobKind, JobOutput, JobState, Usage};
 use crate::types::{CommitSha, TicketId};
@@ -131,6 +132,10 @@ pub enum GitCall {
         worktree: Worktree,
         commit: CommitSha,
     },
+    Tree {
+        worktree: Worktree,
+        commit: CommitSha,
+    },
     ConflictMarkers {
         worktree: Worktree,
         paths: Vec<String>,
@@ -169,9 +174,18 @@ pub enum GitCall {
     DiffStat {
         worktree: Worktree,
     },
+    Uncommitted {
+        worktree: Worktree,
+    },
     OnMain {
         worktree: Worktree,
         paths: Vec<String>,
+    },
+    HasLine {
+        worktree: Worktree,
+        commit: CommitSha,
+        path: String,
+        line: String,
     },
     AheadOfMain {
         worktree: Worktree,
@@ -198,6 +212,14 @@ pub enum GitCall {
     DeleteClosed {
         repo: String,
     },
+    /// Between the worker and its runner alone: write the commit a push or a
+    /// save sends as a bundle, for the worker to push from its own
+    /// repository (identities.md, ticket 16). The runner answers
+    /// `Option<Bundled>` and pushes nothing.
+    Bundle {
+        repo: String,
+        outgoing: Outgoing,
+    },
 }
 
 impl GitCall {
@@ -213,6 +235,7 @@ impl GitCall {
             | GitCall::AbortMerge { worktree }
             | GitCall::Reset { worktree, .. }
             | GitCall::Parents { worktree, .. }
+            | GitCall::Tree { worktree, .. }
             | GitCall::ConflictMarkers { worktree, .. }
             | GitCall::IsMainMerge { worktree, .. }
             | GitCall::ReproducesMerge { worktree, .. }
@@ -223,7 +246,9 @@ impl GitCall {
             | GitCall::Workflows { worktree }
             | GitCall::WorkflowFiles { worktree }
             | GitCall::DiffStat { worktree }
+            | GitCall::Uncommitted { worktree }
             | GitCall::OnMain { worktree, .. }
+            | GitCall::HasLine { worktree, .. }
             | GitCall::AheadOfMain { worktree }
             | GitCall::IsAncestor { worktree, .. } => Some(worktree),
             GitCall::Worktree { .. }
@@ -233,8 +258,22 @@ impl GitCall {
             | GitCall::DeleteBranch { .. }
             | GitCall::State { .. }
             | GitCall::SaveClosed { .. }
-            | GitCall::DeleteClosed { .. } => None,
+            | GitCall::DeleteClosed { .. }
+            | GitCall::Bundle { .. } => None,
         }
+    }
+
+    /// Whether the call writes to the remote: the worker makes these from
+    /// its own repository, never the runner.
+    pub fn writes(&self) -> bool {
+        matches!(
+            self,
+            GitCall::Push { .. }
+                | GitCall::SaveWip { .. }
+                | GitCall::DeleteBranch { .. }
+                | GitCall::SaveClosed { .. }
+                | GitCall::DeleteClosed { .. }
+        )
     }
 
     /// Whether the call is one of those a closed ticket still takes: the
@@ -249,6 +288,10 @@ impl GitCall {
                 | GitCall::DeleteBranch { .. }
                 | GitCall::SaveClosed { .. }
                 | GitCall::DeleteClosed { .. }
+                | GitCall::Bundle {
+                    outgoing: Outgoing::Closed,
+                    ..
+                }
         )
     }
 }
@@ -318,6 +361,14 @@ pub enum Message {
         lanes: Option<u32>,
         builds: Option<u32>,
         repos: Vec<String>,
+        /// The harnesses the host runs no job on; empty from an older
+        /// worker.
+        #[serde(default)]
+        refuse_harness: Vec<String>,
+        /// The host's `check_env`, as `worker.toml` gives it: part of each
+        /// check receipt's command (pipeline.md section 5).
+        #[serde(default)]
+        check_env: Vec<String>,
     },
     /// yardd: the worker is not accepted, and the connection closes.
     Refused {
@@ -328,6 +379,11 @@ pub enum Message {
         id: u64,
         key: String,
         order: Order,
+        /// The lane's token, which the job gets as `YARD_TOKEN` and the
+        /// worker never writes to disk. Absent until yardd issues lane
+        /// tokens (identities.md, ticket 3).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        token: Option<String>,
     },
     /// Worker: the reply to `launch`; the job runs.
     Started {
@@ -374,6 +430,10 @@ pub enum Message {
         base_branch: String,
         #[serde(flatten)]
         call: GitCall,
+        /// The lane's token, which the git command gets as `YARD_TOKEN`;
+        /// never the worker's own. Absent as for `launch`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        token: Option<String>,
     },
     /// Worker: the reply to any call but `launch` that went well. `find`
     /// gets a handle or null, `result` an [`Ended`] or null while the job
@@ -394,9 +454,13 @@ pub enum Message {
         #[serde(flatten)]
         ended: Ended,
     },
+    /// Worker: still here, with `running` jobs, and what the host read of
+    /// its disks and memory (`docs/design/repos.md`, section 5).
     Heartbeat {
         seq: u64,
         running: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        gauges: Option<crate::gauges::Gauges>,
     },
     HeartbeatAck {
         seq: u64,
@@ -566,12 +630,22 @@ mod tests {
             resume: None,
             env: Vec::new(),
             start_within_secs: Some(60),
+            harness: None,
             token: Some(crate::ports::job_runner::LaneToken(
                 "yard_lane_x".to_string(),
             )),
         };
         let key = "t-1-check-1-1".to_string();
-        round_trip(Message::Launch { id: 1, key, order }, "launch");
+        let token = Some("yard_lane_x".to_string());
+        round_trip(
+            Message::Launch {
+                id: 1,
+                key,
+                order,
+                token,
+            },
+            "launch",
+        );
     }
 
     #[test]
@@ -681,6 +755,7 @@ mod tests {
             ticket: TicketId(1),
             base_branch: "main".to_string(),
             call,
+            token: None,
         };
         assert_eq!(serde_json::to_value(&message).unwrap()["op"], "locate");
         round_trip(message, "git");
@@ -688,7 +763,38 @@ mod tests {
 
     #[test]
     fn heartbeat_round_trips() {
-        round_trip(Message::Heartbeat { seq: 7, running: 2 }, "heartbeat");
+        round_trip(
+            Message::Heartbeat {
+                seq: 7,
+                running: 2,
+                gauges: None,
+            },
+            "heartbeat",
+        );
+        let gauges = crate::gauges::Gauges {
+            disks: vec![crate::gauges::DiskGauge {
+                path: "/w".to_string(),
+                free_gb: 40,
+                min_free_gb: 20,
+                lanes: true,
+                unreadable: false,
+            }],
+            memory: Some(crate::gauges::Memory {
+                total_mb: 30_000,
+                avail_mb: 6_000,
+            }),
+            mem_pressure: Some(3),
+            min_avail_mem_pct: 10,
+            max_mem_pressure: None,
+        };
+        round_trip(
+            Message::Heartbeat {
+                seq: 8,
+                running: 0,
+                gauges: Some(gauges),
+            },
+            "heartbeat",
+        );
     }
 
     #[test]
@@ -697,6 +803,8 @@ mod tests {
             lanes: Some(2),
             builds: None,
             repos: vec!["owner/name".to_string()],
+            refuse_harness: vec!["claude".to_string()],
+            check_env: vec!["CARGO_BUILD_JOBS=2".to_string()],
         };
         round_trip(message, "capacity");
     }
@@ -721,6 +829,7 @@ mod tests {
                 ancestor: CommitSha("a".to_string()),
                 descendant: CommitSha("b".to_string()),
             },
+            token: None,
         };
         let value = serde_json::to_value(&message).unwrap();
         assert_eq!(value["op"], "is_ancestor", "{value}");
@@ -735,6 +844,7 @@ mod tests {
             ticket: TicketId(1),
             base_branch: "main".to_string(),
             call,
+            token: Some("yard_lane_x".to_string()),
         };
         round_trip(message, "git");
     }

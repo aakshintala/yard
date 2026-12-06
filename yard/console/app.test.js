@@ -515,7 +515,7 @@ async function at(hash, opts = {}) {
   return page;
 }
 /* A live yardd over the thread fixtures that records each POST as [path, body, signed]. */
-const apiFixture = n => n === "nav" ? "nav.json" : /^topics\/\d+$/.test(n) ? `threads/${n.slice(7)}.json` : n.startsWith("topics?") ? "threads.json" : `${n}.json`;
+const apiFixture = n => n === "nav" ? "nav.json" : /^topics\/\d+$/.test(n) ? `threads/${n.slice(7)}.json` : n.startsWith("topics?") ? "threads.json" : `${n.split("?")[0]}.json`;
 function live(posts, reply = () => ({ ok: true, text: "done", topic: 99 })) {
   return async (url, opt) => {
     const u = String(url).replace("https://yard.example/", "");
@@ -555,15 +555,17 @@ test("the fixtures cover every case the screen draws", () => {
 test("Needs you: rows that need the owner first, then yours, then Muted at the foot; a muted thread the owner owes is lifted back", async () => {
   const page = await at("#needs");
   const html = page.el("#list").innerHTML;
-  const [owed60, owed1, owed10, owed90, rest70, rest30, muted75] = order(html, [60, 1, 10, 90, 70, 30, 75]);
+  const [owed60, owed1, owed10, rest90, rest70, rest30, muted75] = order(html, [60, 1, 10, 90, 70, 30, 75]);
   const yours = html.indexOf("Yours, nothing needed"), muted = html.indexOf("<h2>Muted</h2>");
-  assert.ok(Math.max(owed60, owed1, owed10, owed90) < yours && yours < Math.min(rest70, rest30) && Math.max(rest70, rest30) < muted && muted < muted75, html);
+  assert.ok(Math.max(owed60, owed1, owed10) < yours && yours < Math.min(rest90, rest70, rest30) && Math.max(rest90, rest70, rest30) < muted && muted < muted75, html);
+  // A role's plain reply to the owner's note asks nothing: the thread is under "Yours" and unread.
+  assert.match(html, /class="t[^"]* unread" data-open="topic" data-id="90"/);
   assert.doesNotMatch(html, /data-row="50"/, "a stream's thread stays out of the default list");
   assert.match(html, /class="trow is-muted" data-row="60"/);
   // Colour is never the only mark: each row that needs the owner says so in words.
-  assert.equal((html.match(/class="needs-tag">Needs you\.</g) || []).length, 4);
-  assert.match(page.el("#nav").innerHTML, /4<span class="sr"> need you<\/span>/);
-  assert.equal(page.document.title, "(4) Yard");
+  assert.equal((html.match(/class="needs-tag">Needs you\.</g) || []).length, 3);
+  assert.match(page.el("#nav").innerHTML, /3<span class="sr"> need you<\/span>/);
+  assert.equal(page.document.title, "(3) Yard");
 });
 
 test("a muted thread shows no unread mark; opening a thread clears its own", async () => {
@@ -591,6 +593,7 @@ test("a thread draws each kind of post: headline and detail, events, a quote, ta
   const page = await at("#w/fiber-cutover/topic/30");
   const html = page.el("#thread").innerHTML;
   assert.match(html, /<p class="event" id="post-31">Surveyor put this in Fiber cutover and added flywheel\.<\/p>/);
+  assert.match(html, /<p class="event" id="post-33">Flywheel recorded your answer: &quot;Install it on the box\.\nThen restart[^<]*within the hour, stop it\.&quot;<\/p>/, "an event shows its whole text, not its cut headline");
   assert.match(html, /<p class="head">The box can take the queue/);
   assert.match(html, /<summary><span class="more">Show the detail<\/span>/);
   assert.match(html, /<div class="quote">Flywheel: The box can take the queue/);
@@ -957,11 +960,17 @@ test("System shows the cards, today's merges from nav, and held workers at the t
   const page = await liveAt("#system", []);
   const html = page.el("#thread").innerHTML;
   for (const h of ["Today", "Main branch", "Workers", "Subscriptions", "Store", "Answers recorded for you", "Controls"]) assert.match(html, new RegExp(`<h3>${h}</h3>`));
-  assert.match(html, /<p class="big">31<\/p><p>merged\.<\/p>/, "merged_today from nav; merging is not served yet, so its words are left out");
+  assert.match(html, /<p class="big">31<\/p><p>merged\. 1 is merging now, 2 are waiting on CI\.<\/p>/, "merged_today from nav, merging from system");
+  assert.match(html, /<dt>Stuck over an hour<\/dt><dd class="bad">1<\/dd>/);
+  assert.match(html, /<dt>On you<\/dt><dd>1<\/dd><dt>On a role<\/dt><dd>1<\/dd><dt>On a blocker<\/dt><dd>1<\/dd>/);
   assert.match(html, /2 tickets are waiting on someone and still holding a worker\./);
   assert.ok(html.indexOf('class="held"') < html.indexOf("<h2>System</h2>"), "the held line is at the top");
   assert.match(html, /Yard: Red for 12 minutes today/);
-  assert.doesNotMatch(html, /Waiting on someone|Stuck over an hour|Yard is paused/, "unserved cards and a running yard's banner are absent");
+  assert.doesNotMatch(html, /Yard is paused/, "a running yard has no banner");
+  const unserved = await systemAt(j => { delete j.merging; delete j.stuck; delete j.waiting; });
+  const bare = unserved.el("#thread").innerHTML;
+  assert.match(bare, /<p class="big">31<\/p><p>merged\.<\/p>/, "a card or line whose field is not served is left out");
+  assert.doesNotMatch(bare, /Waiting on someone|Stuck over an hour/);
   const one = await systemAt(j => { j.hosts[0].lanes_held_parked = 1; });
   assert.match(one.el("#thread").innerHTML, /1 ticket is waiting on someone and still holding a worker\./);
   const none = await systemAt(j => { j.hosts.forEach(h => { h.lanes_held_parked = 0; }); });
@@ -973,7 +982,8 @@ test("System states each role with no daily budget whose posts started nothing, 
   const html = page.el("#thread").innerHTML;
   assert.match(html, /Design has no daily budget: 3 posts to it since \d\d:\d\d started nothing\./);
   assert.ok(html.indexOf("no daily budget") < html.indexOf("<h2>System</h2>"), "the line is at the top");
-  const one = await systemAt(j => { j.trouble = [{ role: "flywheel", count: 1, since: 1796205000000 }]; });
+  assert.match(html, /Surveyor has not placed <a href="#system\/topic\/430">a thread you started at \d\d:\d\d<\/a> or brought anyone in\./);
+  const one = await systemAt(j => { j.trouble = [{ kind: "unstarted", role: "flywheel", count: 1, since: 1796205000000, topic: null }]; });
   assert.match(one.el("#thread").innerHTML, /Flywheel has no daily budget: 1 post to it since/);
   const none = await systemAt(j => { j.trouble = []; });
   assert.doesNotMatch(none.el("#thread").innerHTML, /no daily budget/);
@@ -1001,7 +1011,7 @@ test("System reads merging, stuck and waiting when served, and counts waiting by
       { ticket: "t-10", title: "Keys", kind: "blocker", on: "t-3", since: 1796210000000 }];
   });
   const html = page.el("#thread").innerHTML;
-  assert.match(html, /merged\. 4 are merging now, 9 are waiting their turn\./);
+  assert.match(html, /merged\. 4 are merging now, 9 are waiting on CI\./);
   assert.match(html, /<dt>Stuck over an hour<\/dt><dd class="bad">1<\/dd>/);
   assert.match(html, /<dt>On you<\/dt><dd>1<\/dd><dt>On a role<\/dt><dd>1<\/dd><dt>On a blocker<\/dt><dd>2<\/dd>/);
   assert.match(html, /Lane cap<\/a>: on flywheel/);
@@ -1306,7 +1316,7 @@ test("a decision row puts its text first, then who and when; a replaced one wait
 test("System spans both right columns as a set of cards; the activity fixture has no CI rows and ?all=1 has them", async () => {
   const page = await at("#system");
   assert.equal(page.el("#app").dataset.view, "pane");
-  assert.match(page.el("#thread").innerHTML, /^<div class="screen">(<p class="held">[^<]*<\/p>)*<h2>System<\/h2>(<p class="lede">[^<]*<\/p>)?<div class="sysgrid">/);
+  assert.match(page.el("#thread").innerHTML, /^<div class="screen">(<p class="held">([^<]|<a [^>]*>[^<]*<\/a>)*<\/p>)*<h2>System<\/h2>(<p class="lede">[^<]*<\/p>)?<div class="sysgrid">/);
   const act = fixture("activity.json"), all = fixture("activity-all.json");
   assert.ok(!act.items.some(a => a.kind === "ci"));
   assert.ok(act.items.some(a => a.kind === "main"));
@@ -1426,6 +1436,18 @@ test("Escape with the sign-in dialog open leaves the open thread alone", async (
   console.log(`app.test.js: ${cases.length} cases pass`);
 })();
 
+test("the role sheet shows each day's activations beside the long session's recorded day", async () => {
+  const page = boot({ fixtures: true, fetch: down });
+  const read = name => JSON.parse(fs.readFileSync(path.join(__dirname, `fixtures/roles/${name}.json`), "utf8"));
+  const html = page.run(`roleView(${JSON.stringify(read("flywheel"))}, { topics: [] }, ${JSON.stringify(read("flywheel/activations"))})`);
+  assert.match(html, /Usage, last 7 days/);
+  assert.match(html, /2026-12-02<\/span><span class="meta">2 activations · misses 1 by itself, 1 by others/);
+  assert.match(html, /Activations: in 8 · cache read 108,073 · cache write 25,027 · out 3,619 · wall 13 min/);
+  assert.match(html, /Long session: in 412 · cache read 9,830,000 · cache write 402,000 · out 61,400 · wall 360 min · 37 turns/);
+  assert.match(html, /2026-12-01<\/span><span class="meta">0 activations[^]*?Long session: not recorded/);
+  assert.match(page.run(`roleView(${JSON.stringify(read("flywheel"))}, { topics: [] }, undefined)`), /Usage, last 7 days/);
+});
+
 test("the role sheet lists the role's live repo decisions and marks a lapsed one", async () => {
   const page = boot({ fixtures: true, fetch: down });
   const role = JSON.parse(fs.readFileSync(path.join(__dirname, "fixtures/roles/flywheel.json"), "utf8"));
@@ -1434,4 +1456,20 @@ test("the role sheet lists the role's live repo decisions and marks a lapsed one
   assert.match(html, /<span class="id">P-1<\/span><span class="tag red">lapsed<\/span>/);
   assert.match(html, /<span class="tag amber">pending<\/span>/);
   assert.match(html, /docs\/design\/worker\.md · t-59/);
+});
+
+test("the role sheet lists commitments, a repeating one with its fires and tokens", async () => {
+  const page = boot({ fixtures: true, fetch: down });
+  const role = JSON.parse(fs.readFileSync(path.join(__dirname, "fixtures/roles/flywheel.json"), "utf8"));
+  const html = page.run(`roleView(${JSON.stringify(role)}, { topics: [] })`);
+  assert.match(html, /<span class="id">C-2<\/span><span class="tag amber">fired<\/span><span class="meta">ticket:t-58:parked<\/span>/);
+  assert.match(html, /<span class="id">C-5<\/span><span class="tag ">open<\/span><span class="meta">ticket:\*:parked:questions · repeats · fired 1 time · 0 tokens<\/span>/);
+});
+
+test("System shows each role's misses by the role and by others, over its last 7 days", async () => {
+  const page = await liveAt("#system", []);
+  const html = page.el("#thread").innerHTML;
+  assert.match(html, /<h3>Misses marked, last 7 days<\/h3><table><thead><tr><th>Role<\/th><th>By the role<\/th><th>By others<\/th><\/tr><\/thead>/);
+  assert.match(html, /<td>Flywheel<\/td><td>1<\/td><td>1<\/td>/);
+  assert.match(html, /<td>Surveyor<\/td><td>0<\/td><td>0<\/td>/);
 });

@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use serde_json::Value;
 
-use super::{EventRow, Held, OWNER, Store, StoreError, parsed, text};
+use super::{Claim, EventRow, Held, OWNER, Store, StoreError, parsed, text};
 use crate::types::{IssueNumber, Priority, TicketId, Tier, Timestamp};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -111,6 +111,10 @@ pub enum Hold {
     Issue { issue: IssueNumber },
 }
 
+/// Each repo's milestones in release order, as `[repos."<owner>/<name>"]
+/// milestones` lists them: the ready list's milestone key reads them.
+pub type Milestones = BTreeMap<String, Vec<String>>;
+
 /// The longest `why` a priority takes, in bytes.
 pub const PRIORITY_WHY_MAX: usize = 200;
 
@@ -137,6 +141,14 @@ pub struct Effective {
 /// The event `yard ticket edit` appends: `ticket`, `by`, `revision` (the
 /// one the edit made) and the `title` and `body` it replaced.
 pub const TICKET_EDITED: &str = "ticket.edited";
+
+/// The close reason of a ticket sent back to the old tools (move.md
+/// section 6, D-166-1).
+pub const RETURNED: &str = "returned";
+
+/// The event `yard ticket return` appends beside its `close.requested`:
+/// `by`, `why` and the process label it put back.
+pub const TICKET_RETURNED: &str = "ticket.returned";
 
 /// The event `yard unpark --ruling <text> --body <file>` appends: `ticket`,
 /// `old` (the body it replaced), `ruling` (the decision's name), `by` and
@@ -488,6 +500,12 @@ impl Store {
                 [ticket.id.0, blocker.0],
             )?;
         }
+        // Made in yard and not internal: it gets an issue on the next sync
+        // (`docs/design/move.md`, section 5).
+        if !ticket.internal && ticket.github_issue.is_none() {
+            self.want_issue(ticket.id)?;
+        }
+        self.fire_on_new_ticket(&ticket)?;
         self.activate_on_new_ticket(&ticket)?;
         Ok(ticket)
     }
@@ -895,23 +913,7 @@ impl Store {
                 }
             }
         }
-        // Each open ticket's open dependents: the tickets it blocks.
-        let mut blocks: BTreeMap<TicketId, Vec<TicketId>> = BTreeMap::new();
-        {
-            let mut statement = self.conn.prepare(
-                "SELECT deps.blocked_by, deps.ticket_id FROM deps
-                 JOIN tickets blocker ON blocker.id = deps.blocked_by
-                 JOIN tickets blocked ON blocked.id = deps.ticket_id
-                 WHERE blocker.state = ?1 AND blocked.state = ?1",
-            )?;
-            let rows = statement.query_map([&open], |row| {
-                Ok((TicketId(row.get(0)?), TicketId(row.get(1)?)))
-            })?;
-            for row in rows {
-                let (blocker, blocked) = row?;
-                blocks.entry(blocker).or_default().push(blocked);
-            }
-        }
+        let blocks = self.open_dependents()?;
         let mut effective = BTreeMap::new();
         for (&id, &(level, at)) in &own {
             // The source in effect among the tickets `id` blocks: the
@@ -962,6 +964,89 @@ impl Store {
         Ok(effective)
     }
 
+    /// Each open ticket's open dependents: the tickets it blocks.
+    fn open_dependents(&self) -> Result<BTreeMap<TicketId, Vec<TicketId>>, StoreError> {
+        let open = text(&TicketState::Open)?;
+        let mut blocks: BTreeMap<TicketId, Vec<TicketId>> = BTreeMap::new();
+        let mut statement = self.conn.prepare(
+            "SELECT deps.blocked_by, deps.ticket_id FROM deps
+             JOIN tickets blocker ON blocker.id = deps.blocked_by
+             JOIN tickets blocked ON blocked.id = deps.ticket_id
+             WHERE blocker.state = ?1 AND blocked.state = ?1",
+        )?;
+        let rows = statement.query_map([&open], |row| {
+            Ok((TicketId(row.get(0)?), TicketId(row.get(1)?)))
+        })?;
+        for row in rows {
+            let (blocker, blocked) = row?;
+            blocks.entry(blocker).or_default().push(blocked);
+        }
+        Ok(blocks)
+    }
+
+    /// Each open ticket's effective milestone (`docs/design/order.md`,
+    /// section 3): the earliest position, in its repo's list in
+    /// `milestones`, of its own milestone and that of every open ticket it
+    /// blocks, through any number of edges. A ticket with no position in
+    /// that set is absent, as is every ticket of a repo with no list.
+    fn effective_milestones(
+        &self,
+        milestones: &Milestones,
+    ) -> Result<BTreeMap<TicketId, usize>, StoreError> {
+        if milestones.values().all(Vec::is_empty) {
+            return Ok(BTreeMap::new());
+        }
+        let mut own: BTreeMap<TicketId, Option<usize>> = BTreeMap::new();
+        // The tickets whose repo has a list: the others skip the key.
+        let mut listed_repo: BTreeSet<TicketId> = BTreeSet::new();
+        {
+            let mut statement = self
+                .conn
+                .prepare("SELECT id, repo, milestone FROM tickets WHERE state = ?1")?;
+            let rows = statement.query_map([text(&TicketState::Open)?], |row| {
+                Ok((
+                    TicketId(row.get(0)?),
+                    row.get::<_, String>(1)?,
+                    row.get::<_, Option<String>>(2)?,
+                ))
+            })?;
+            for row in rows {
+                let (id, repo, milestone) = row?;
+                if milestones.get(&repo).is_some_and(|list| !list.is_empty()) {
+                    listed_repo.insert(id);
+                }
+                let position = milestone.and_then(|milestone| {
+                    milestones
+                        .get(&repo)?
+                        .iter()
+                        .position(|listed| *listed == milestone)
+                });
+                own.insert(id, position);
+            }
+        }
+        let blocks = self.open_dependents()?;
+        let mut effective = BTreeMap::new();
+        for &id in own.keys() {
+            let mut seen = BTreeSet::from([id]);
+            let mut next = vec![id];
+            let mut earliest: Option<usize> = None;
+            while let Some(other) = next.pop() {
+                if let Some(position) = own.get(&other).copied().flatten() {
+                    earliest = Some(earliest.map_or(position, |e| e.min(position)));
+                }
+                for &blocked in blocks.get(&other).into_iter().flatten() {
+                    if seen.insert(blocked) {
+                        next.push(blocked);
+                    }
+                }
+            }
+            if let Some(earliest) = earliest.filter(|_| listed_repo.contains(&id)) {
+                effective.insert(id, earliest);
+            }
+        }
+        Ok(effective)
+    }
+
     /// A ticket's [`Effective`] priority. A closed ticket has its own level.
     pub fn effective_priority(&self, id: TicketId) -> Result<Effective, StoreError> {
         if let Some(effective) = self.effective_priorities()?.remove(&id) {
@@ -1004,10 +1089,11 @@ impl Store {
     }
 
     /// The ready list: every open ticket with no open blocker, no live claim
-    /// and no hold that has not ended, in the order of [`Store::ready_ordered`].
+    /// and no hold that has not ended, in the order of [`Store::ready_ordered`]
+    /// with no milestone lists.
     pub fn ready_list(&self) -> Result<Vec<Ticket>, StoreError> {
         Ok(self
-            .ready_ordered()?
+            .ready_ordered(&Milestones::new())?
             .into_iter()
             .map(|(ticket, _)| ticket)
             .collect())
@@ -1017,9 +1103,15 @@ impl Store {
     /// order the dispatcher starts them (`docs/design/order.md`, section
     /// 3): effective priority, then among `urgent` tickets those whose
     /// `fixes_main` mark is in effect, by the time each was marked (section
-    /// 4), then the time `urgent` was set, earliest first, then id.
-    pub fn ready_ordered(&self) -> Result<Vec<(Ticket, Effective)>, StoreError> {
+    /// 4), then the time `urgent` was set, earliest first, then the
+    /// effective milestone's position in its repo's list in `milestones`
+    /// (a ticket with none comes after every listed one), then id.
+    pub fn ready_ordered(
+        &self,
+        milestones: &Milestones,
+    ) -> Result<Vec<(Ticket, Effective)>, StoreError> {
         let effective = self.effective_priorities()?;
+        let positions = self.effective_milestones(milestones)?;
         let mut ready: Vec<(Ticket, Effective)> = self
             .ready_by_id()?
             .into_iter()
@@ -1039,6 +1131,7 @@ impl Store {
                 effective.fixes_main_at.is_none(),
                 effective.fixes_main_at,
                 effective.urgent_at,
+                positions.get(&ticket.id).copied().unwrap_or(usize::MAX),
                 ticket.id,
             )
         });
@@ -1133,6 +1226,51 @@ impl Store {
         let tx = self.transaction()?;
         let unblocked = self.close(id)?;
         // No `after_merge.done` follows, so `closed` commitments fire too.
+        self.fire_on_close(id, false)?;
+        tx.commit()?;
+        Ok(unblocked)
+    }
+
+    /// Close an open ticket sent back to the old tools, in one transaction:
+    /// a `close.requested` with reason [`RETURNED`], which ends its park, a
+    /// [`TICKET_RETURNED`] naming `why` and `label`, `claim` dropped and the
+    /// ticket closed. `claim` must still be the ticket's live claim, matched
+    /// on holder and generation, or this fails with [`StoreError::ClaimLost`]
+    /// and writes nothing; another holder's claim is never deleted. None of the conductor's close steps run: the issue,
+    /// the PR and the branch stay. Returns the tickets this unblocks.
+    pub fn close_returned(
+        &self,
+        id: TicketId,
+        claim: &Claim,
+        by: &str,
+        why: &str,
+        label: &str,
+    ) -> Result<Vec<TicketId>, StoreError> {
+        let tx = self.transaction()?;
+        if self.ticket(id)?.state == TicketState::Closed {
+            return Err(StoreError::Closed(id));
+        }
+        let own = tx.query_row(
+            "SELECT EXISTS (SELECT 1 FROM claims
+             WHERE ticket_id = ?1 AND holder = ?2 AND gen = ?3 AND expires_at > ?4)",
+            params![id.0, claim.holder, claim.generation, self.now().0],
+            |row| row.get::<_, bool>(0),
+        )?;
+        if claim.ticket != id || !own {
+            return Err(StoreError::ClaimLost {
+                ticket: id,
+                holder: claim.holder.clone(),
+            });
+        }
+        let close = serde_json::json!({ "reason": RETURNED, "by": by });
+        self.append_event(id, "close.requested", &close)?;
+        let returned = serde_json::json!({ "by": by, "why": why, "label": label });
+        self.append_event(id, TICKET_RETURNED, &returned)?;
+        tx.execute(
+            "DELETE FROM claims WHERE ticket_id = ?1 AND holder = ?2 AND gen = ?3",
+            params![id.0, claim.holder, claim.generation],
+        )?;
+        let unblocked = self.close(id)?;
         self.fire_on_close(id, false)?;
         tx.commit()?;
         Ok(unblocked)
@@ -1684,6 +1822,111 @@ mod tests {
         assert_eq!(store.effective_priority(blocker).unwrap().from, None);
     }
 
+    fn ready_in(store: &Store, milestones: &[&str]) -> Vec<TicketId> {
+        let lists = Milestones::from([(
+            "example/widgets".to_string(),
+            milestones.iter().map(|m| m.to_string()).collect(),
+        )]);
+        let ready = store.ready_ordered(&lists).unwrap();
+        ready.iter().map(|(ticket, _)| ticket.id).collect()
+    }
+
+    fn in_milestone(store: &Store, id: TicketId, milestone: &str) {
+        store.set_milestone(id, Some(milestone)).unwrap();
+    }
+
+    #[test]
+    fn within_a_level_the_earlier_milestone_starts_first_and_none_comes_last() {
+        let (store, _) = store();
+        let none = ticket(&store, "no milestone", &[]).id;
+        let unlisted = ticket(&store, "unlisted", &[]).id;
+        let later = ticket(&store, "later", &[]).id;
+        let earlier = ticket(&store, "earlier", &[]).id;
+        in_milestone(&store, unlisted, "v9");
+        in_milestone(&store, later, "v2");
+        in_milestone(&store, earlier, "v1");
+        assert_eq!(
+            ready_in(&store, &["v1", "v2"]),
+            vec![earlier, later, none, unlisted]
+        );
+        // With no list the key is skipped: id order.
+        assert_eq!(ready_in(&store, &[]), vec![none, unlisted, later, earlier]);
+        assert_eq!(ready_ids(&store), vec![none, unlisted, later, earlier]);
+    }
+
+    #[test]
+    fn a_blocker_with_no_milestone_sorts_with_the_milestone_it_blocks() {
+        let (store, _) = store();
+        let other = ticket(&store, "other in v2", &[]).id;
+        let deeper = ticket(&store, "deeper", &[]).id;
+        let blocker = ticket(&store, "blocker", &[deeper]).id;
+        let target = ticket(&store, "target in v1", &[blocker]).id;
+        in_milestone(&store, other, "v2");
+        in_milestone(&store, target, "v1");
+        // Two edges away, `deeper` takes v1 from `target`.
+        assert_eq!(ready_in(&store, &["v1", "v2"]), vec![deeper, other]);
+        // A blocker in a later milestone takes the earlier one it blocks.
+        in_milestone(&store, deeper, "v2");
+        assert_eq!(ready_in(&store, &["v1", "v2"]), vec![deeper, other]);
+        // Once the edge goes, it sorts by its own.
+        store.unblock(blocker, deeper).unwrap();
+        assert_eq!(
+            ready_in(&store, &["v1", "v2"]),
+            vec![blocker, other, deeper]
+        );
+    }
+
+    #[test]
+    fn a_ticket_of_a_repo_with_no_list_keeps_id_order_whatever_it_blocks() {
+        let (store, _) = store();
+        let other = |title: &str| {
+            let new = NewTicket {
+                github_issue: None,
+                repo: "example/gadgets".to_string(),
+                title: title.to_string(),
+                body: String::new(),
+                kind: TicketKind::Task,
+                internal: false,
+                blocked_by: Vec::new(),
+                tier: Tier::Normal,
+            };
+            store.new_ticket(&new).unwrap().id
+        };
+        let older = other("older, blocks nothing");
+        let newer = other("newer, blocks a ticket in v1");
+        let target = ticket(&store, "target in v1", &[]).id;
+        in_milestone(&store, target, "v1");
+        store.block(target, newer).unwrap();
+        // `example/gadgets` has no list: `newer` takes no rank from `target`.
+        assert_eq!(ready_in(&store, &["v1"]), vec![older, newer]);
+    }
+
+    #[test]
+    fn urgent_set_time_comes_before_the_milestone() {
+        let (store, clock) = store();
+        let marked_first = ticket(&store, "in v2", &[]).id;
+        let marked_second = ticket(&store, "in v1", &[]).id;
+        in_milestone(&store, marked_first, "v2");
+        in_milestone(&store, marked_second, "v1");
+        urgent(&store, marked_first);
+        clock.advance(Duration::from_secs(1));
+        urgent(&store, marked_second);
+        assert_eq!(
+            ready_in(&store, &["v1", "v2"]),
+            vec![marked_first, marked_second]
+        );
+    }
+
+    #[test]
+    fn an_urgent_ticket_with_no_milestone_starts_before_a_normal_one_in_the_first() {
+        let (store, _) = store();
+        let first = ticket(&store, "first milestone", &[]).id;
+        let fix = ticket(&store, "fix", &[]).id;
+        in_milestone(&store, first, "v1");
+        urgent(&store, fix);
+        assert_eq!(ready_in(&store, &["v1", "v2"]), vec![fix, first]);
+    }
+
     #[test]
     fn a_why_is_checked_as_given_not_as_trimmed() {
         let (store, _) = store();
@@ -1883,7 +2126,7 @@ mod tests {
                 .unwrap();
         }
         let order: Vec<TicketId> = store
-            .ready_ordered()
+            .ready_ordered(&Milestones::new())
             .unwrap()
             .into_iter()
             .map(|(ticket, _)| ticket.id)

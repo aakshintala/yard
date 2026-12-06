@@ -3,8 +3,8 @@
 
 use super::actor::{Actor, role_of};
 use crate::cli::{
-    ActivationCommand, Command, CommitmentCommand, LessonCommand, TicketCommand, TokenCommand,
-    WorkCommand,
+    ActivationCommand, Command, CommitmentCommand, JobCommand, LessonCommand, TicketCommand,
+    TokenCommand, WorkCommand,
 };
 use crate::conductor::{Event, ParkReason};
 use crate::config::Config;
@@ -26,6 +26,10 @@ pub trait Facts {
     fn merged(&self, ticket: TicketId) -> Result<bool, StoreError>;
     /// The ticket's repo, `owner/name`.
     fn repo(&self, ticket: TicketId) -> Result<String, StoreError>;
+    /// The role that owns a commitment.
+    fn commitment_role(&self, id: i64) -> Result<String, StoreError>;
+    /// The role that owns a lesson, live or retired.
+    fn lesson_role(&self, id: i64) -> Result<String, StoreError>;
 }
 
 impl Facts for Store {
@@ -49,6 +53,14 @@ impl Facts for Store {
 
     fn repo(&self, ticket: TicketId) -> Result<String, StoreError> {
         Ok(self.ticket(ticket)?.repo)
+    }
+
+    fn commitment_role(&self, id: i64) -> Result<String, StoreError> {
+        Ok(self.commitment(id)?.role)
+    }
+
+    fn lesson_role(&self, id: i64) -> Result<String, StoreError> {
+        Ok(self.lesson(id)?.role)
     }
 }
 
@@ -147,6 +159,12 @@ pub fn authorize(
                 ),
                 _ => Ok(()),
             },
+            // move.md section 6: a return gives a ticket back to its issue.
+            TicketCommand::Return { .. } => match who {
+                Admin => Ok(()),
+                _ if role => Ok(()),
+                _ => refuse("return a ticket: only a role or admin may"),
+            },
             TicketCommand::Close { ticket, .. } => match who {
                 Admin => Ok(()),
                 _ if role => Ok(()),
@@ -205,7 +223,8 @@ pub fn authorize(
                 _ => refuse("set a ticket's holds"),
             },
         },
-        Command::Events { .. } | Command::Status { .. } => Ok(()),
+        // pipeline.md, "Contract changes": every identity may read it.
+        Command::Events { .. } | Command::Status { .. } | Command::Pipeline { .. } => Ok(()),
         Command::Claim { holder, .. } => match who {
             Admin => Ok(()),
             Worker(_) if holder.is_some() => refuse("name a holder: --holder is admin only"),
@@ -227,6 +246,12 @@ pub fn authorize(
             _ if role => Ok(()),
             _ => refuse("acknowledge a round alert"),
         },
+        // pipeline.md section 5: a role that distrusts a receipt.
+        Command::Check { .. } => match who {
+            Admin => Ok(()),
+            _ if role => Ok(()),
+            _ => refuse("forget a ticket's check receipts: only a role or admin may"),
+        },
         // An override acts under a team decision two roles made: only a
         // role records one, never a lane, a worker or the owner's console.
         Command::Unpark {
@@ -238,15 +263,20 @@ pub fn authorize(
         },
         // A ruling is a role decision, which every later brief carries: only
         // what may `answer` may record one, so a lane's unpark takes none.
+        // So is the CI job that proves a fix, or a waiver of that proof.
         Command::Unpark {
             ruling,
             ruling_file,
+            ci_job,
+            waive_proof,
             ..
-        } if ruling.is_some() || ruling_file.is_some() => match who {
-            Admin => Ok(()),
-            _ if role => Ok(()),
-            _ => refuse("record a note with an unpark: only a role or admin may"),
-        },
+        } if ruling.is_some() || ruling_file.is_some() || ci_job.is_some() || *waive_proof => {
+            match who {
+                Admin => Ok(()),
+                _ if role => Ok(()),
+                _ => refuse("record a note with an unpark: only a role or admin may"),
+            }
+        }
         Command::Unpark { ticket, .. } | Command::Adopt { ticket, .. } => match who {
             Owner | Admin => Ok(()),
             _ if role => Ok(()),
@@ -264,6 +294,12 @@ pub fn authorize(
             Admin => Ok(()),
             _ if role => Ok(()),
             _ => refuse("import issues: only a role or admin may"),
+        },
+        // move.md section 8: the export writes issues as its role.
+        Command::Export { .. } => match who {
+            Admin => Ok(()),
+            _ if role => Ok(()),
+            _ => refuse("export tickets: only a role or admin may"),
         },
         // Running the diagnosis again is a role's move on its park, once.
         Command::Diagnose { .. } => match who {
@@ -307,8 +343,16 @@ pub fn authorize(
             _ if role => Ok(()),
             _ => refuse("settle findings: only a role or admin rules"),
         },
+        // Only a lane ends a job, and yardd refuses it any job but its own
+        // ticket's running one (`docs/design/pipeline.md`, section 2).
+        Command::Job {
+            command: JobCommand::End { .. },
+        } => match who {
+            Lane(_) => Ok(()),
+            _ => refuse("end a job: only the lane running it does"),
+        },
         Command::Job { .. } => match who {
-            Owner | Admin => Ok(()),
+            Admin => Ok(()),
             _ if role => Ok(()),
             _ => refuse("stop a ticket's jobs"),
         },
@@ -327,10 +371,15 @@ pub fn authorize(
         },
         // A role's resume of a pause the owner set is refused by the
         // resume itself, which knows who paused.
-        Command::Pause { .. } | Command::Resume { .. } | Command::Caps { .. } => match who {
+        Command::Pause { .. } | Command::Resume { .. } => match who {
             Owner | Admin => Ok(()),
             _ if role => Ok(()),
-            _ => refuse("pause or resume launching or set a host's caps"),
+            _ => refuse("pause or resume launching"),
+        },
+        Command::Caps { .. } => match who {
+            Admin => Ok(()),
+            _ if role => Ok(()),
+            _ => refuse("set a host's caps"),
         },
         Command::Work {
             command: WorkCommand::List,
@@ -355,28 +404,49 @@ pub fn authorize(
             _ if role => Ok(()),
             _ => refuse("post a decision: only a role, the owner or admin may"),
         },
-        Command::Post { .. }
-        | Command::Read { .. }
-        | Command::Wait { .. }
-        | Command::Close { .. } => match who {
+        // A lane reads and waits but posts nothing, and closes no thread:
+        // it asks through its job's result, which parks (parks.md section 3).
+        Command::Read { .. } | Command::Wait { .. } => match who {
             Owner | Admin | Lane(_) => Ok(()),
             _ if role => Ok(()),
+            _ => refuse("read the board"),
+        },
+        Command::Post { .. } | Command::Close { .. } => match who {
+            Owner | Admin => Ok(()),
+            _ if role => Ok(()),
+            Lane(_) => {
+                refuse("post to the board or close a thread: a lane asks through its job's result")
+            }
             _ => refuse("use the board"),
         },
-        // Not in the table: a commitment is a role's own note of what it
-        // owes (`docs/design/roles.md`). Anyone reads them; a role or admin
-        // writes them, and `add --role` is held to the caller's name.
+        // A role's commitments and lessons are its own memory (roles.md):
+        // anyone lists them; a role writes only its own, admin any.
         Command::Commitment { command } => match (command, who) {
             (CommitmentCommand::List { .. }, _) | (_, Admin) => Ok(()),
-            _ if role => Ok(()),
+            (CommitmentCommand::Add { role: owner, .. }, Who::Role(own)) => {
+                check(Ok(owner == own), "add a commitment for another role")
+            }
+            (
+                CommitmentCommand::Done { id, .. } | CommitmentCommand::Drop { id, .. },
+                Who::Role(own),
+            ) => check(
+                facts.commitment_role(*id).map(|owner| owner == own),
+                "finish or drop another role's commitment",
+            ),
             _ => refuse("add, finish or drop a commitment"),
         },
-        // Not in the table either (`docs/design/roles.md`, sections 2c, 9
-        // and 6): lessons as commitments; a miss is marked by the owner,
-        // admin or a role; a session's usage is recorded by admin.
         Command::Lesson { command } => match (command, who) {
             (LessonCommand::List { .. }, _) | (_, Admin) => Ok(()),
-            _ if role => Ok(()),
+            (LessonCommand::Add { role: owner, .. }, Who::Role(own)) => {
+                check(Ok(owner == own), "add a lesson for another role")
+            }
+            (
+                LessonCommand::Rescope { id, .. } | LessonCommand::Retire { id, .. },
+                Who::Role(own),
+            ) => check(
+                facts.lesson_role(*id).map(|owner| owner == own),
+                "rescope or retire another role's lesson",
+            ),
             _ => refuse("add, rescope or retire a lesson"),
         },
         Command::Miss { .. } => match who {
@@ -527,6 +597,7 @@ pub fn always_applied(command: &Command) -> bool {
             | Command::Owner { .. }
             | Command::Job { .. }
             | Command::Host { .. }
+            | Command::Check { .. }
             | Command::Restart { .. }
             | Command::Lane { .. }
             | Command::Caps { .. }
@@ -544,6 +615,12 @@ pub fn always_applied(command: &Command) -> bool {
             // move.md section 3: the import files tickets and holds as its
             // role; a lane or a stranger never runs it, whatever `enforce`.
             | Command::Import { .. }
+            // move.md section 8: the export and a return write issues as
+            // a role, the same way.
+            | Command::Export { .. }
+            | Command::Ticket {
+                command: TicketCommand::Return { .. }
+            }
             // The archive holds outsiders' words (move.md section 3) and is
             // new: no warn period lets a lane or a stranger read it.
             | Command::Archive { .. }
@@ -594,6 +671,13 @@ mod tests {
         }
         fn repo(&self, _: TicketId) -> Result<String, StoreError> {
             self.get("o/r".to_string())
+        }
+        // Every commitment and lesson is surveyor's.
+        fn commitment_role(&self, _: i64) -> Result<String, StoreError> {
+            self.get("surveyor".to_string())
+        }
+        fn lesson_role(&self, _: i64) -> Result<String, StoreError> {
+            self.get("surveyor".to_string())
         }
     }
 
@@ -706,6 +790,20 @@ mod tests {
         //                          oasfslwru
         row(&import, &facts, "-yyyy----");
         assert!(always_applied(&command(&import)));
+    }
+
+    /// The export and a return are admin or a role, under every `enforce`
+    /// value (move.md sections 6 and 8).
+    #[test]
+    fn the_export_and_a_return_are_for_a_role_or_admin_and_always_applied() {
+        let facts = holding();
+        let export = ["export", "github", "example/widgets"];
+        let back = ["ticket", "return", "t-1", "--why", "out of scope"];
+        //                          oasfslwru
+        row(&export, &facts, "-yyyy----");
+        row(&back, &facts, "-yyyy----");
+        assert!(always_applied(&command(&export)));
+        assert!(always_applied(&command(&back)));
     }
 
     /// The archive is for a role, the owner or admin, under every `enforce`
@@ -828,6 +926,7 @@ mod tests {
         row(&["claim", "t-1", "--lease-secs", "60"], &facts, "-y----y--");
         row(&["run", "t-1"], &facts, "-yyyyyy--");
         row(&["ack", "t-1"], &facts, "-yyyy----");
+        row(&["check", "forget", "t-1"], &facts, "-yyyy----");
         row(&["unpark", "t-1"], &facts, "yyyyyy---");
         row(&["answer", "t-1", "--text", "A"], &facts, "-yyyy----");
         row(&["settle", "t-1", "3", "--text", "R"], &facts, "-yyyy----");
@@ -837,10 +936,10 @@ mod tests {
         row(
             &["caps", "--host", "lane-host", "--lanes", "3"],
             &facts,
-            "yyyyy----",
+            "-yyyy----",
         );
-        row(&["job", "stop", "t-1", "--why", "W"], &facts, "yyyyy----");
-        row(&["job", "cancel", "t-1", "--why", "W"], &facts, "yyyyy----");
+        row(&["job", "stop", "t-1", "--why", "W"], &facts, "-yyyy----");
+        row(&["job", "cancel", "t-1", "--why", "W"], &facts, "-yyyy----");
         assert!(always_applied(&command(&[
             "job", "stop", "t-1", "--why", "W"
         ])));
@@ -856,7 +955,7 @@ mod tests {
                 "post", "--from", "x", "--to", "all", "--kind", "note", "--text", "T",
             ],
             &facts,
-            "yyyyyy---",
+            "yyyyy----",
         );
         row(
             &[
@@ -867,7 +966,7 @@ mod tests {
         );
         row(&["read", "--for", "x"], &facts, "yyyyyy---");
         row(&["wait", "--for", "x", "--after", "0"], &facts, "yyyyyy---");
-        row(&["close", "1", "--by", "x"], &facts, "yyyyyy---");
+        row(&["close", "1", "--by", "x"], &facts, "yyyyy----");
         // Pieces of work and streams: a role or the owner, never a lane.
         row(&["work", "list"], &facts, "yyyyyyyy-");
         let open = ["work", "open", "--name", "N", "--slug", "n", "--scope", "S"];
@@ -894,13 +993,14 @@ mod tests {
                 "T",
             ],
             &facts,
-            "-yyyy----",
+            "-yy------",
         );
-        row(&["commitment", "done", "C-1"], &facts, "-yyyy----");
+        // C-1 is surveyor's.
+        row(&["commitment", "done", "C-1"], &facts, "-yy------");
         row(
             &["commitment", "drop", "C-1", "--why", "W"],
             &facts,
-            "-yyyy----",
+            "-yy------",
         );
         row(&["token", "list"], &facts, "-y-------");
         row(&["token", "revoke", "--all"], &facts, "-y-------");
@@ -927,12 +1027,26 @@ mod tests {
                 "x",
             ],
             &facts,
-            "-yyyy----",
+            "-y-y-----",
         );
+        // L-1 is surveyor's.
         row(
             &["lesson", "retire", "L-1", "--why", "x"],
             &facts,
-            "-yyyy----",
+            "-yy------",
+        );
+        row(
+            &[
+                "lesson",
+                "rescope",
+                "L-1",
+                "--scope",
+                "always",
+                "--evidence",
+                "P-1",
+            ],
+            &facts,
+            "-yy------",
         );
         row(
             &[
@@ -965,6 +1079,92 @@ mod tests {
             &facts,
             "-yyyy----",
         );
+    }
+
+    /// Identities ticket 13: the rows the later designs added. A note, a
+    /// park move and a miss are any role's; a lane reads the board and
+    /// posts nothing; a role acts only on its own commitments and lessons.
+    #[test]
+    fn the_rows_the_later_designs_added() {
+        let facts = holding();
+        //                                                      oasfslwru
+        row(&["note", "t-1", "--text", "T"], &facts, "-yyyy----");
+        row(
+            &["park", "move", "t-1", "--to", "surveyor", "--why", "W"],
+            &facts,
+            "yyyyy----",
+        );
+        row(
+            &["miss", "P-1", "--kind", "context", "--why", "x"],
+            &facts,
+            "yyyyy----",
+        );
+        // A lane: `read` and `wait`, never `post` or `close`, whatever the
+        // post's kind.
+        for kind in ["note", "question", "report", "decision"] {
+            let post = [
+                "post", "--from", "x", "--to", "all", "--kind", kind, "--text", "T",
+            ];
+            row(&post, &facts, "yyyyy----");
+        }
+        row(&["read", "--for", "x"], &facts, "yyyyyy---");
+        row(&["close", "1", "--by", "x"], &facts, "yyyyy----");
+        // Lists are open to everyone.
+        row(
+            &["commitment", "list", "--role", "flywheel"],
+            &facts,
+            "yyyyyyyy-",
+        );
+        row(
+            &["lesson", "list", "--role", "flywheel"],
+            &facts,
+            "yyyyyyyy-",
+        );
+    }
+
+    /// `own role`: a role is refused another role's `lesson add` and
+    /// `commitment drop`, and admin is not.
+    #[test]
+    fn a_role_is_refused_another_roles_commitments_and_lessons() {
+        let facts = holding();
+        let flywheel = Actor::Identity("role:flywheel".to_string());
+        let surveyor = Actor::Identity("role:surveyor".to_string());
+        let lesson = |role: &str| {
+            command(&[
+                "lesson",
+                "add",
+                "--role",
+                role,
+                "--kind",
+                "fact",
+                "--scope",
+                "always",
+                "--evidence",
+                "P-1",
+                "--text",
+                "x",
+            ])
+        };
+        let refused = authorize(&flywheel, &lesson("surveyor"), &facts, &config()).unwrap_err();
+        assert!(refused.0.contains("another role"), "{refused}");
+        assert_eq!(
+            authorize(&flywheel, &lesson("flywheel"), &facts, &config()),
+            Ok(())
+        );
+        assert_eq!(
+            authorize(&Actor::Admin, &lesson("surveyor"), &facts, &config()),
+            Ok(())
+        );
+        let drop = command(&["commitment", "drop", "C-1", "--why", "W"]);
+        let refused = authorize(&flywheel, &drop, &facts, &config()).unwrap_err();
+        assert!(refused.0.contains("another role"), "{refused}");
+        assert_eq!(authorize(&surveyor, &drop, &facts, &config()), Ok(()));
+        // A commitment that cannot be read refuses.
+        let broken = Fixed {
+            broken: true,
+            ..holding()
+        };
+        assert!(authorize(&surveyor, &drop, &broken, &config()).is_err());
     }
 
     #[test]
@@ -1073,6 +1273,23 @@ mod tests {
         row(&["unpark", "t-1"], &facts, "yyyyyy---");
         row(&["unpark", "t-1", "--note", "go on"], &facts, "-yyyy----");
         row(&["unpark", "t-1", "--note-file", "-"], &facts, "-yyyy----");
+        // The CI job that proves a fix, or its waiver, is a role's call too,
+        // with a ruling or without one.
+        let ci_job = [
+            "unpark",
+            "t-1",
+            "--ruling",
+            "add it",
+            "--ci-job",
+            "check-macos",
+        ];
+        row(&ci_job, &facts, "-yyyy----");
+        row(
+            &["unpark", "t-1", "--ci-job", "check-macos"],
+            &facts,
+            "-yyyy----",
+        );
+        row(&["unpark", "t-1", "--waive-proof"], &facts, "-yyyy----");
     }
 
     /// Identities 18: an override is a role's, never a lane's, a worker's

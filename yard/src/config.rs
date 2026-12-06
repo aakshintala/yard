@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::ports::job_runner::JobKind;
 use crate::types::Tier;
@@ -42,6 +42,11 @@ pub struct Config {
     pub github: GitHub,
     pub jobs: Jobs,
     pub models: Models,
+    /// The programs model jobs run in, by harness name
+    /// (`docs/design/harness.md`, section 1). Every model of every list is
+    /// served by exactly one.
+    #[serde(default)]
+    pub harness: BTreeMap<String, Harness>,
     pub service: Service,
     #[serde(default)]
     pub identity: Identity,
@@ -153,8 +158,10 @@ pub struct Role {
     /// Config load fails when the charter is larger.
     #[serde(default = "default_charter_max_bytes")]
     pub charter_max_bytes: usize,
-    #[serde(default)]
-    pub effort: Option<String>,
+    /// Whether the table sets `effort`, a key it no longer has: the effort
+    /// is the picked entry's, on the `model` step. Set, config load fails.
+    #[serde(default, rename = "effort", deserialize_with = "present")]
+    pub effort_set: bool,
     /// Open commitments the role may have at most.
     #[serde(default = "default_commitments_cap")]
     pub commitments_cap: u32,
@@ -226,6 +233,11 @@ pub struct Role {
     pub attach_stale_secs: u64,
 }
 
+/// Any value: the key is there.
+fn present<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<bool, D::Error> {
+    serde::de::IgnoredAny::deserialize(deserializer).map(|_| true)
+}
+
 fn default_activations() -> bool {
     true
 }
@@ -247,7 +259,7 @@ impl Default for Role {
         Role {
             charter: None,
             charter_max_bytes: default_charter_max_bytes(),
-            effort: None,
+            effort_set: false,
             commitments_cap: default_commitments_cap(),
             lessons_always_max_bytes: default_part_max_bytes(),
             lessons_matched_max_bytes: default_part_max_bytes(),
@@ -334,6 +346,11 @@ pub const CHARTER_WRAP_BYTES: usize = "## Charter\n\n".len() + "\n\n".len();
 /// and its "left out" lines fit in it, so rendering can hold any budget
 /// config load accepts.
 pub const MIN_PART_BYTES: usize = 512;
+
+/// The least `subject_max_bytes` of the triage role: its subject holds
+/// `briefs/triage.md` whole, the owner's note and every role's charter line
+/// (console-api.md ticket 16).
+pub const MIN_TRIAGE_SUBJECT_BYTES: usize = 8192;
 /// The longest a role name or a repo's `owner/name` may be. A left-out line
 /// names its role, or its repo, and must fit `MIN_PART_BYTES` with its
 /// heading and the other lines of its part, so a longer name is refused at
@@ -359,6 +376,13 @@ impl Role {
 
     /// Why the role's budgets or charter do not hold, if they do not.
     fn check(&self, name: &str) -> Result<(), String> {
+        if self.effort_set {
+            return Err(format!(
+                "[roles.{name}] effort is no longer a role key: put it on the entries of \
+                 the role's model step, [roles.{name}] model = {{ model = ..., effort = ..., \
+                 family = ... }} (docs/design/models.md, section 1)"
+            ));
+        }
         let variable = [
             ("lessons_always_max_bytes", self.lessons_always_max_bytes),
             ("commitments_max_bytes", self.commitments_max_bytes),
@@ -495,6 +519,51 @@ pub struct Client {
     /// A file holding this caller's token, read when `YARD_TOKEN` is unset.
     #[serde(default)]
     pub token_file: Option<PathBuf>,
+    /// Optional: the address of `yardd`'s network API, such as
+    /// `https://box.example.ts.net`. Set, the CLI asks it instead of the
+    /// socket; `YARD_URL` comes before it. `https`, or `http` to a loopback
+    /// address only (see [`check_url`]).
+    #[serde(default, deserialize_with = "client_url")]
+    pub url: Option<String>,
+}
+
+fn client_url<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<String>, D::Error> {
+    use serde::de::Error;
+    let url = String::deserialize(deserializer)?;
+    check_url(&url).map_err(|message| D::Error::custom(format!("[client] url: {message}")))?;
+    Ok(Some(url))
+}
+
+/// Whether the CLI may send a token to `url`: `https://<host>`, or
+/// `http://` to a loopback address, where nothing on the network can read
+/// the request. Anything else is refused before a token is sent.
+pub fn check_url(url: &str) -> Result<(), String> {
+    let (secure, rest) = match (url.strip_prefix("https://"), url.strip_prefix("http://")) {
+        (Some(rest), _) => (true, rest),
+        (_, Some(rest)) => (false, rest),
+        _ => return Err(format!("{url} is not an https or http URL")),
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if authority.is_empty() || authority.contains('@') {
+        return Err(format!("{url} names no host, or carries a user name"));
+    }
+    let host = match authority.strip_prefix('[') {
+        Some(bracketed) => bracketed.split(']').next().unwrap_or(""),
+        None => authority.split(':').next().unwrap_or(""),
+    };
+    let loopback = host.eq_ignore_ascii_case("localhost")
+        || host
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback());
+    match secure || loopback {
+        true => Ok(()),
+        false => Err(format!(
+            "{url} is plain http to a host that is not loopback; the token would cross the \
+             network unencrypted: use https"
+        )),
+    }
 }
 
 /// The console `yardd` serves over HTTP.
@@ -663,6 +732,11 @@ pub struct Service {
     /// host as down and yardd logs an alert, in seconds.
     #[serde(default = "default_host_alert_secs")]
     pub host_alert_secs: u64,
+    /// Optional: the group the socket is given, mode 0660, so its members
+    /// reach it (identities.md section 3). Absent, the socket keeps
+    /// `yardd`'s own group.
+    #[serde(default)]
+    pub socket_group: Option<String>,
 }
 
 fn default_worker_lease_secs() -> u64 {
@@ -792,9 +866,86 @@ pub struct Repo {
     /// outside.
     #[serde(default)]
     pub team_logins: Vec<String>,
+    /// GitHub logins whose comment on a ticket's issue is a sighting: it
+    /// ends the ticket's `sighting` hold (move.md section 3).
+    #[serde(default)]
+    pub sighting_logins: Vec<String>,
+    /// The repo's milestones in release order (order.md section 3). Within
+    /// a priority level a ready ticket in an earlier one starts first; one
+    /// with no milestone, or one not listed, starts after every listed one.
+    /// A name listed twice fails the load.
+    #[serde(default)]
+    pub milestones: Vec<String>,
     /// `[repos.<repo>.import]`: how `yard import github` maps an issue.
     #[serde(default)]
     pub import: Import,
+    /// `[repos.<repo>.export]`: the process label `yard export github` and
+    /// `yard ticket return` put back for a ticket's state (move.md section 8).
+    #[serde(default)]
+    pub export: Export,
+    /// Optional: this repo's most lanes on any one host, under the host's
+    /// own cap (repos.md section 5). Unset, it may use the whole host.
+    #[serde(default)]
+    pub lanes: Option<u32>,
+    /// Optional: this repo's most builds at once on any one host.
+    #[serde(default)]
+    pub builds: Option<u32>,
+    /// Available memory a build of this repo needs before it starts, in GB:
+    /// its measured peak. 0 checks only the host's floor.
+    #[serde(default)]
+    pub build_mem_gb: u64,
+    /// Free space the lanes disk must have, over its floor, before a build
+    /// of this repo starts, in GB: one cold build directory's size.
+    #[serde(default)]
+    pub build_free_gb: u64,
+    /// How many days a passed check's receipt answers a later check of the
+    /// same tree on the same host (pipeline.md section 5). 0 uses none.
+    #[serde(default = "default_receipt_days")]
+    pub receipt_days: u32,
+}
+
+fn default_receipt_days() -> u32 {
+    3
+}
+
+/// `[repos.<repo>.export]` (move.md section 8).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Export {
+    /// One process label per state. The import's map is many to one, so it
+    /// cannot be read backwards.
+    #[serde(default)]
+    pub state: BTreeMap<ExportState, String>,
+}
+
+/// The coarse state an export compares: never the taker (D-166-1, item 2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ExportState {
+    Ready,
+    Blocked,
+    Parked,
+}
+
+impl ExportState {
+    pub fn word(self) -> &'static str {
+        match self {
+            ExportState::Ready => "ready",
+            ExportState::Blocked => "blocked",
+            ExportState::Parked => "parked",
+        }
+    }
+}
+
+impl ImportState {
+    /// The coarse state this import entry gives.
+    pub fn coarse(&self) -> ExportState {
+        match self {
+            ImportState::Word(StateWord::Ready) => ExportState::Ready,
+            ImportState::Word(StateWord::Blocked) => ExportState::Blocked,
+            ImportState::Park { .. } => ExportState::Parked,
+        }
+    }
 }
 
 /// `[repos.<repo>.import]` (move.md section 3).
@@ -810,6 +961,12 @@ pub struct Import {
     /// An issue with one of these is never imported.
     #[serde(default)]
     pub skip_labels: Vec<String>,
+    /// An issue with one of these is imported `low` (order.md section 5).
+    #[serde(default)]
+    pub low_labels: Vec<String>,
+    /// An issue with one of these is imported marked `fixes_main`.
+    #[serde(default)]
+    pub fixes_main_labels: Vec<String>,
     /// The kind of an issue with no mapped label, or two that disagree.
     #[serde(default = "default_kind")]
     pub default_kind: crate::store::TicketKind,
@@ -846,6 +1003,8 @@ impl Default for Import {
             kind: BTreeMap::new(),
             diagnose_first: Vec::new(),
             skip_labels: Vec::new(),
+            low_labels: Vec::new(),
+            fixes_main_labels: Vec::new(),
             default_kind: default_kind(),
             state: BTreeMap::new(),
             blockers: Vec::new(),
@@ -1196,6 +1355,28 @@ pub struct Host {
     /// with. Set, the host's jobs run through its worker; absent, in `yardd`.
     #[serde(default)]
     pub worker_token: Option<PathBuf>,
+    /// For a host that runs in `yardd`, the guards `worker.toml` sets for a
+    /// worker's host (repos.md section 5): the disks a build writes to,
+    /// besides the lanes disk (`worktrees`, 20 GB unless an entry names it).
+    #[serde(default)]
+    pub disks: Vec<crate::gauges::DiskFloor>,
+    /// The floor on available memory, in percent. Default 10.
+    #[serde(default = "crate::gauges::default_min_avail_mem_pct")]
+    pub min_avail_mem_pct: u32,
+    /// The ceiling on memory pressure, Linux only. Default none.
+    #[serde(default)]
+    pub max_mem_pressure: Option<u32>,
+}
+
+impl Host {
+    /// The guards yardd keeps for this host when it runs in process.
+    pub fn guards(&self) -> crate::gauges::Guards {
+        crate::gauges::Guards {
+            disks: self.disks.clone(),
+            min_avail_mem_pct: self.min_avail_mem_pct,
+            max_mem_pressure: self.max_mem_pressure,
+        }
+    }
 }
 
 /// The GitHub API and the two Apps: agents act through one, the review
@@ -1207,6 +1388,14 @@ pub struct GitHub {
     pub api: String,
     pub agents: App,
     pub reviewer: App,
+    /// Seconds between two reads of each configured repo's issues (move.md
+    /// section 5); 0 reads them on every tick.
+    #[serde(default = "default_issue_poll_secs")]
+    pub issue_poll_secs: u64,
+}
+
+fn default_issue_poll_secs() -> u64 {
+    300
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -1277,6 +1466,63 @@ pub struct Jobs {
     /// is looked up on. Absent, yardd's own.
     #[serde(default)]
     pub path: Option<String>,
+    /// How long a `builtin` harness may give no output before it is
+    /// stopped. At least 1.
+    #[serde(default = "default_idle_secs")]
+    pub idle_secs: u64,
+    /// The same while a tool the model called runs. At least 1.
+    #[serde(default = "default_tool_idle_secs")]
+    pub tool_idle_secs: u64,
+}
+
+fn default_idle_secs() -> u64 {
+    300
+}
+
+fn default_tool_idle_secs() -> u64 {
+    1800
+}
+
+/// `[harness.<name>]`: a program model jobs run in, and the models it
+/// serves.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Harness {
+    /// A name on the jobs' `PATH`, or a path.
+    pub program: String,
+    /// The model names it serves, or prefixes of them.
+    pub models: Vec<String>,
+    /// Which path its jobs take. Absent, `delegate`.
+    #[serde(default)]
+    pub via: Via,
+    /// Whether its jobs get the caller's environment. A helper job refuses
+    /// a harness that does not (`docs/design/harness.md`, section 1).
+    #[serde(default = "yes")]
+    pub carries_env: bool,
+}
+
+fn yes() -> bool {
+    true
+}
+
+impl Harness {
+    /// Whether it serves `model`: one of its `models` is the name or a
+    /// prefix of it.
+    pub fn serves(&self, model: &str) -> bool {
+        self.models
+            .iter()
+            .any(|prefix| model.starts_with(prefix.as_str()))
+    }
+}
+
+/// How a harness's jobs run: through `delegate run`, or held by
+/// `yard supervise` itself.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Via {
+    #[default]
+    Delegate,
+    Builtin,
 }
 
 /// The models each kind of model job runs on (`docs/design/models.md`,
@@ -1312,6 +1558,19 @@ impl Models {
             .find(|entry| entry.recorded() == model)?
             .display
             .as_deref()
+    }
+
+    /// Every step, by its key.
+    fn steps(&self) -> [(&'static str, &Step); 7] {
+        [
+            ("diagnose", &self.diagnose),
+            ("build", &self.build),
+            ("review", &self.review),
+            ("behaviour", &self.behaviour),
+            ("questions", &self.questions),
+            ("fix", &self.fix),
+            ("verify", &self.verify),
+        ]
     }
 
     /// The steps whose families wrote the change, and those that must run on
@@ -1711,11 +1970,25 @@ impl Config {
         Ok(config)
     }
 
+    /// Each repo's `milestones`, for the ready list's order.
+    pub fn milestones(&self) -> crate::store::Milestones {
+        self.repos
+            .iter()
+            .map(|(name, repo)| (name.clone(), repo.milestones.clone()))
+            .collect()
+    }
+
     /// Parse config text, reading relative paths against `base`.
     pub fn parse(text: &str, base: &Path) -> Result<Config, toml::de::Error> {
         let mut config: Config = toml::from_str(text)?;
         config.host_order = table_order(text, "hosts")?;
         for (name, repo) in &config.repos {
+            let mut listed = BTreeSet::new();
+            if let Some(twice) = repo.milestones.iter().find(|m| !listed.insert(*m)) {
+                return Err(serde::de::Error::custom(format!(
+                    "[repos.{name:?}] milestones lists {twice:?} twice"
+                )));
+            }
             repo.import.check().map_err(|error| {
                 serde::de::Error::custom(format!("[repos.{name:?}.import] {error}"))
             })?;
@@ -1763,6 +2036,9 @@ impl Config {
         for host in config.hosts.values_mut() {
             if let Some(token) = &mut host.worker_token {
                 resolve(token);
+            }
+            for disk in &mut host.disks {
+                resolve(&mut disk.path);
             }
         }
         if let Some(name) = config
@@ -1845,9 +2121,29 @@ impl Config {
         if jobs.delegate.components().count() > 1 {
             resolve(&mut jobs.delegate);
         }
+        config.check_harnesses().map_err(serde::de::Error::custom)?;
+        for (key, secs) in [
+            ("idle_secs", config.jobs.idle_secs),
+            ("tool_idle_secs", config.jobs.tool_idle_secs),
+        ] {
+            if secs == 0 {
+                return Err(serde::de::Error::custom(format!(
+                    "[jobs] {key} is 0: it is at least 1"
+                )));
+            }
+        }
         if !config.role_names().contains(&config.triage()) {
             return Err(serde::de::Error::custom(format!(
                 "[console] triage {:?} is not a configured role",
+                config.triage()
+            )));
+        }
+        let bytes = config.role(config.triage()).subject_max_bytes;
+        if bytes < MIN_TRIAGE_SUBJECT_BYTES {
+            return Err(serde::de::Error::custom(format!(
+                "[roles.{}] subject_max_bytes is {bytes}, less than the \
+                 {MIN_TRIAGE_SUBJECT_BYTES} bytes the triage role's subject needs for its \
+                 instructions and the roles' charters",
                 config.triage()
             )));
         }
@@ -1876,6 +2172,63 @@ impl Config {
 
     pub fn lease(&self) -> Duration {
         Duration::from_secs(self.lease_secs)
+    }
+
+    /// The harness that serves `model`, by name.
+    pub fn harness_for(&self, model: &str) -> Option<(&str, &Harness)> {
+        self.harness
+            .iter()
+            .find(|(_, harness)| harness.serves(model))
+            .map(|(name, harness)| (name.as_str(), harness))
+    }
+
+    /// Every model of every list, `[models]` and the roles', is served by
+    /// exactly one harness, and a `builtin` harness is one yard can drive.
+    fn check_harnesses(&self) -> Result<(), String> {
+        for (name, harness) in &self.harness {
+            if harness.via == Via::Builtin && harness::Driver::named(name).is_none() {
+                return Err(format!(
+                    "[harness.{name}] via = \"builtin\": yard has no driver for harness \
+                     {name:?} (it drives {}); use via = \"delegate\"",
+                    harness::Driver::NAMES.join(", ")
+                ));
+            }
+        }
+        let steps = self
+            .models
+            .steps()
+            .into_iter()
+            .map(|(step, list)| (format!("[models] {step}"), list));
+        let roles = self.roles.iter().flatten().filter_map(|(name, role)| {
+            Some((format!("[roles.{name}] model"), role.model.as_ref()?))
+        });
+        for (place, step) in steps.chain(roles) {
+            for entry in Tier::ALL.iter().flat_map(|tier| step.get(*tier)) {
+                let model = entry.model.as_str();
+                let serving: Vec<&str> = self
+                    .harness
+                    .iter()
+                    .filter(|(_, harness)| harness.serves(model))
+                    .map(|(name, _)| name.as_str())
+                    .collect();
+                match serving[..] {
+                    [] => {
+                        return Err(format!(
+                            "{place}: model {model:?} is served by no harness: add it, or a \
+                             prefix of it, to the models of a [harness.<name>]"
+                        ));
+                    }
+                    [_] => {}
+                    [first, second, ..] => {
+                        return Err(format!(
+                            "model {model:?} matches the models of both [harness.{first}] \
+                             and [harness.{second}]: a model is served by one harness"
+                        ));
+                    }
+                }
+            }
+        }
+        Ok(())
     }
 
     pub fn check_timeout(&self) -> Duration {
@@ -1934,7 +2287,10 @@ pub(crate) mod testing {
     /// The example config, `yard.example.toml`, with `database` as its
     /// database.
     pub(crate) fn text(database: &str) -> String {
-        let example = include_str!("../yard.example.toml");
+        // A single-host config: the example is the box's, with a worker.
+        let example = include_str!("../yard.example.toml")
+            .replace("worker_token = \"keys/lane-host.token\"\n", "")
+            .replace("worker_listen = \"100.64.0.1:7879\"\n", "");
         example.replacen(
             "database = \"yard.db\"",
             &format!("database = \"{database}\""),
@@ -1990,6 +2346,52 @@ mod tests {
     }
 
     #[test]
+    fn the_client_url_is_https_or_http_to_loopback() {
+        for good in [
+            "https://box.example.ts.net",
+            "https://box.example.ts.net/",
+            "http://127.0.0.1:7878",
+            "http://localhost:7878",
+            "http://[::1]:7878",
+        ] {
+            assert_eq!(check_url(good), Ok(()), "{good}");
+        }
+        for bad in [
+            "http://box.example.ts.net",
+            "http://192.0.2.1:7878",
+            "http://100.64.0.1",
+            "https://",
+            "https://user@box.example.ts.net",
+            "ftp://box.example.ts.net",
+            "box.example.ts.net",
+        ] {
+            assert!(check_url(bad).is_err(), "{bad}");
+        }
+        let with = |url: &str| {
+            let text = testing::text("yard.db").replacen(
+                "[client]\n",
+                &format!("[client]\nurl = {url:?}\n"),
+                1,
+            );
+            Config::parse(&text, Path::new("etc"))
+        };
+        let config = with("https://box.example.ts.net").unwrap();
+        assert_eq!(
+            config.client.url.as_deref(),
+            Some("https://box.example.ts.net")
+        );
+        let error = with("http://192.0.2.1:7878").unwrap_err().to_string();
+        assert!(error.contains("[client] url"), "{error}");
+        assert_eq!(
+            Config::parse(&testing::text("yard.db"), Path::new("etc"))
+                .unwrap()
+                .client
+                .url,
+            None
+        );
+    }
+
+    #[test]
     fn a_full_config_parses_and_relative_paths_follow_the_file() {
         let config = Config::parse(&testing::text("yard.db"), Path::new("etc")).unwrap();
         assert_eq!(config.database, PathBuf::from("etc/yard.db"));
@@ -2007,6 +2409,9 @@ mod tests {
                 lanes: 2,
                 builds: 1,
                 worker_token: None,
+                disks: Vec::new(),
+                min_avail_mem_pct: 10,
+                max_mem_pressure: None,
             }
         );
         assert_eq!(config.github.api, "https://api.github.com");
@@ -2066,6 +2471,34 @@ mod tests {
         let text = testing::text("yard.db").replacen("\"delegate\"", "\"bin/delegate\"", 1);
         let beside = Config::parse(&text, Path::new("etc")).unwrap();
         assert_eq!(beside.jobs.delegate, PathBuf::from("etc/bin/delegate"));
+    }
+
+    #[test]
+    fn milestones_are_read_and_a_name_listed_twice_fails_the_load() {
+        let text = testing::text("yard.db");
+        let config = Config::parse(&text, Path::new("")).unwrap();
+        assert!(config.repos["example/widgets"].milestones.is_empty());
+
+        let line = "ci_start_minutes = 15\n";
+        let listed = text.replacen(
+            line,
+            "ci_start_minutes = 15\nmilestones = [\"v1\", \"v2\"]\n",
+            1,
+        );
+        let config = Config::parse(&listed, Path::new("")).unwrap();
+        assert_eq!(config.repos["example/widgets"].milestones, ["v1", "v2"]);
+        assert_eq!(config.milestones()["example/widgets"], ["v1", "v2"]);
+
+        let twice = text.replacen(
+            line,
+            "ci_start_minutes = 15\nmilestones = [\"v1\", \"v2\", \"v1\"]\n",
+            1,
+        );
+        let error = Config::parse(&twice, Path::new("")).unwrap_err();
+        assert!(
+            error.to_string().contains("milestones lists \"v1\" twice"),
+            "{error}"
+        );
     }
 
     #[test]
@@ -2343,7 +2776,15 @@ mod tests {
             ci_labels: Vec::new(),
             only_label: None,
             team_logins: Vec::new(),
+            sighting_logins: Vec::new(),
+            milestones: Vec::new(),
             import: Import::default(),
+            export: Export::default(),
+            lanes: None,
+            builds: None,
+            build_mem_gb: 0,
+            build_free_gb: 0,
+            receipt_days: 3,
         };
         let touches = |paths: &[&str]| {
             let paths: Vec<String> = paths.iter().map(|path| path.to_string()).collect();
@@ -2362,7 +2803,19 @@ mod tests {
         let text = testing::text("yard.db");
         let start = text.find("[models]").unwrap();
         let end = text.find("# The role sent the note").unwrap();
-        format!("{}{body}\n{}", &text[..start], &text[end..])
+        serve_all(&format!("{}{body}\n{}", &text[..start], &text[end..]))
+    }
+
+    /// `text` with the example's second harness serving every model these
+    /// tests name.
+    fn serve_all(text: &str) -> String {
+        let models = "models = [\"model-a\", \"model-b\"]";
+        assert!(text.contains(models));
+        text.replacen(
+            models,
+            "models = [\"model-\", \"a\", \"b\", \"c\", \"d\", \"m1\", \"m2\", \"n\", \"q\", \"s\", \"role-\"]",
+            1,
+        )
     }
 
     const REVIEWS: &str = "review = { model = \"model-b\", family = \"family-b\" }\n\
@@ -2555,6 +3008,92 @@ mod tests {
         }
     }
 
+    /// The shipped example serves every model it lists, each by one
+    /// harness, and the claude harness goes through delegate.
+    #[test]
+    fn the_example_serves_every_model_it_lists() {
+        let config = Config::parse(&testing::text("yard.db"), Path::new("")).unwrap();
+        let mut seen = 0;
+        for (_, step) in config.models.steps() {
+            for entry in Tier::ALL.iter().flat_map(|tier| step.get(*tier)) {
+                assert!(
+                    config.harness_for(&entry.model).is_some(),
+                    "{}",
+                    entry.model
+                );
+                seen += 1;
+            }
+        }
+        assert!(seen > 0);
+        let (name, claude) = config.harness_for("claude-opus-5-5").unwrap();
+        assert_eq!(name, "claude");
+        assert_eq!(claude.program, "claude");
+        assert_eq!(claude.via, Via::Delegate);
+        assert!(claude.carries_env);
+    }
+
+    #[test]
+    fn a_model_no_harness_serves_fails_to_load() {
+        let text = testing::text("yard.db").replacen(
+            "models = [\"model-a\", \"model-b\"]",
+            "models = [\"model-a\"]",
+            1,
+        );
+        let error = Config::parse(&text, Path::new("")).unwrap_err().to_string();
+        assert!(
+            error.contains("model \"model-b\" is served by no harness"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn a_model_two_harnesses_serve_fails_naming_both() {
+        let text = testing::text("yard.db")
+            + "\n[harness.other]\nprogram = \"other\"\nmodels = [\"model-\"]\n";
+        let error = Config::parse(&text, Path::new("")).unwrap_err().to_string();
+        assert!(error.contains("model \"model-a\""), "{error}");
+        assert!(error.contains("[harness.example-agent]"), "{error}");
+        assert!(error.contains("[harness.other]"), "{error}");
+    }
+
+    /// A delegate harness takes any name; builtin only one yard drives.
+    #[test]
+    fn builtin_needs_a_driver_and_delegate_takes_any_name() {
+        let full = testing::text("yard.db");
+        let builtin = full.replacen(
+            "program = \"example-agent\"",
+            "program = \"example-agent\"\nvia = \"builtin\"",
+            1,
+        );
+        let error = Config::parse(&builtin, Path::new(""))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("[harness.example-agent] via = \"builtin\""),
+            "{error}"
+        );
+        let claude = full.replacen("via = \"delegate\"", "via = \"builtin\"", 1);
+        let config = Config::parse(&claude, Path::new("")).unwrap();
+        assert_eq!(config.harness["claude"].via, Via::Builtin);
+        let renamed = full.replacen("[harness.example-agent]", "[harness.\"Any Name 2\"]", 1);
+        assert!(
+            Config::parse(&renamed, Path::new(""))
+                .unwrap()
+                .harness
+                .contains_key("Any Name 2")
+        );
+    }
+
+    #[test]
+    fn an_idle_window_of_zero_fails() {
+        for key in ["idle_secs", "tool_idle_secs"] {
+            let text =
+                testing::text("yard.db").replacen("[jobs]", &format!("[jobs]\n{key} = 0"), 1);
+            let error = Config::parse(&text, Path::new("")).unwrap_err().to_string();
+            assert!(error.contains(&format!("[jobs] {key} is 0")), "{error}");
+        }
+    }
+
     #[test]
     fn an_activating_role_with_no_daily_budget_is_warned_about_and_a_long_session_is_not() {
         let full = testing::text("yard.db");
@@ -2683,7 +3222,7 @@ mod tests {
 
     #[test]
     fn a_role_s_model_takes_one_table_a_list_or_a_table_of_tiers() {
-        let full = testing::text("yard.db");
+        let full = serve_all(&testing::text("yard.db"));
         let names = |config: &Config| {
             let step = config.role("flywheel").model.unwrap();
             Tier::ALL.map(|tier| {
@@ -2711,6 +3250,15 @@ mod tests {
         // A tier table missing a tier fails, as it does under `[models]`.
         let missing = tiers.replacen("deep = ", "other = ", 1);
         assert!(Config::parse(&missing, Path::new("")).is_err());
+        // A role `effort` key fails, naming the model step to put it on.
+        let effort = one.clone() + "effort = \"high\"\n";
+        let error = Config::parse(&effort, Path::new(""))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("[roles.flywheel] effort") && error.contains("model step"),
+            "{error}"
+        );
         // No `model`: none.
         let none = full + "\n[roles.flywheel]\ncommitments_cap = 5\n";
         assert!(
@@ -2953,6 +3501,22 @@ mod tests {
             let want = Some((origin.to_string(), host.to_string()));
             assert_eq!(canonical_origin(text), want, "{text}");
         }
+    }
+
+    #[test]
+    fn the_triage_role_needs_room_for_its_instructions() {
+        let text = testing::text("yard.db");
+        let small = format!("{text}\n[roles.surveyor]\nsubject_max_bytes = 4000\n");
+        let error = Config::parse(&small, Path::new(""))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("[roles.surveyor] subject_max_bytes is 4000"),
+            "{error}"
+        );
+        // Another role keeps the general least.
+        let other = format!("{text}\n[roles.flywheel]\nsubject_max_bytes = 4000\n");
+        Config::parse(&other, Path::new("")).unwrap();
     }
 
     #[test]
@@ -3201,6 +3765,15 @@ mod tests {
             error.to_string().contains("missing field `check`"),
             "{error}"
         );
+    }
+
+    /// The example is the box's: its host has a worker token and yardd a
+    /// worker listener, so no job runs as yardd's user (D-62-1 4).
+    #[test]
+    fn the_example_gives_the_box_host_a_worker_token() {
+        let config = Config::load(Path::new("yard.example.toml")).unwrap();
+        assert!(config.remote(&config.service.host));
+        assert!(config.service.worker_listen.is_some());
     }
 
     #[test]

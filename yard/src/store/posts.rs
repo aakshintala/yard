@@ -247,6 +247,27 @@ impl Topic {
             .as_deref()
             .is_some_and(|owes| owes.split(',').any(|owing| owing == name))
     }
+
+    /// Whether `name` waits on another in this open topic: someone else owes,
+    /// or `name`'s newest post went to the owner and the owner has not written
+    /// since. The owner owes nothing for it but is still the one who writes
+    /// next, whatever a third role posts in between (roles.md section 3,
+    /// `waiting`).
+    pub fn waits_on_other(&self, name: &str) -> bool {
+        if !self.open || self.owed_by(name) {
+            return false;
+        }
+        let posts: Vec<&Post> = std::iter::once(&self.root)
+            .chain(&self.replies)
+            .filter(|post| post.kind != PostKind::Event && !post.quiet)
+            .collect();
+        let mine = posts.iter().rposition(|post| post.sender == name);
+        self.owes.is_some()
+            || mine.is_some_and(|i| {
+                posts[i].addressee == OWNER
+                    && posts[i + 1..].iter().all(|post| post.sender != OWNER)
+            })
+    }
 }
 
 /// The question an answer answers: the question inside the topic its
@@ -272,6 +293,15 @@ fn closes(post: &Post, root: &Post, replies: &[Post]) -> bool {
 /// topic closes only that question.
 pub(super) const CLOSES: &str = "(c.kind = 'closed' OR (c.kind = 'answer' AND NOT EXISTS
      (SELECT 1 FROM posts q WHERE q.id = c.reply_to AND q.kind = 'question' AND q.topic IS NOT NULL)))";
+
+/// Whether being the addressee of `post` makes its addressee owe. The owner
+/// owes only for what asks it something: a question or a tag (counted
+/// elsewhere), a park it takes, and an alert that is the topic's root
+/// (console-api.md, "Who owes"; D-193-1). A plain post addressed to the owner
+/// is read when the owner reads it. Every other name owes for any post.
+fn owed_by_address(post: &Post, root: &Post) -> bool {
+    post.addressee != OWNER || (post.id == root.id && post.kind == PostKind::Alert)
+}
 
 /// Who owes in an open topic, by the two rules, in join order with names
 /// that are not members (`all`) last. An `event` makes no one owe and
@@ -301,7 +331,7 @@ fn owing(root: &Post, replies: &[Post], members: &[String]) -> Option<String> {
             }
         } else {
             let written = later.iter().any(|next| next.sender == post.addressee);
-            if post.addressee != post.sender && !written {
+            if post.addressee != post.sender && !written && owed_by_address(post, root) {
                 owes.push(&post.addressee);
             }
         }
@@ -370,6 +400,49 @@ pub(super) fn check_sender(name: &str) -> Result<(), StoreError> {
 
 /// The most bytes a headline holds.
 pub const HEADLINE_MAX: usize = 140;
+
+/// The start of the headline of a topic holding comments from outside the
+/// team (`docs/design/move.md`, section 5).
+const OUTSIDE_COMMENTS: &str = "Outside comments on #";
+
+/// The headline, and the body's first words, of the topic the issue poll
+/// opens with new comments on `issue` from outside the team.
+pub fn outside_comments_headline(issue: crate::types::IssueNumber) -> String {
+    format!("{OUTSIDE_COMMENTS}{}", issue.0)
+}
+
+/// The start of the headline of a topic holding the text of an issue that
+/// yard wrote over (`docs/design/move.md`, section 5).
+const REPLACED_TEXT: &str = "Outside text replaced on #";
+
+/// The headline of the topic the issue poll opens when it writes yard's
+/// text over an edit of `issue`'s title or body.
+pub fn replaced_text_headline(issue: crate::types::IssueNumber) -> String {
+    format!("{REPLACED_TEXT}{}", issue.0)
+}
+
+impl Post {
+    /// The body a brief shows. A topic of outside comments is text from
+    /// outside the team, which never enters a brief: its headline and where
+    /// to read it stand in for it.
+    pub fn brief_body(&self) -> std::borrow::Cow<'_, str> {
+        let outside = self.sender == super::commitments::YARDD
+            && self.kind == PostKind::Note
+            && self.headline.as_deref().is_some_and(|headline| {
+                headline.starts_with(OUTSIDE_COMMENTS) || headline.starts_with(REPLACED_TEXT)
+            });
+        match outside {
+            true => format!(
+                "{}: text from outside the team, left out of briefs; read it with \
+                 `yard read --topic {}`.",
+                self.headline.as_deref().unwrap_or_default(),
+                self.topic.unwrap_or(self.id)
+            )
+            .into(),
+            false => self.body.as_str().into(),
+        }
+    }
+}
 
 /// A headline `yardd` writes from a template: newlines become spaces, and
 /// one over 140 bytes is cut at a character boundary to at most 137 bytes
@@ -536,13 +609,25 @@ impl Store {
         key: &str,
         body: &str,
     ) -> Result<bool, StoreError> {
+        self.alert_once("owner", ticket, key, body)
+    }
+
+    /// Write `body` as an alert from `yardd` to `addressee` unless an
+    /// earlier one to it holds `key` in its body. Returns whether it wrote.
+    pub fn alert_once(
+        &self,
+        addressee: &str,
+        ticket: Option<TicketId>,
+        key: &str,
+        body: &str,
+    ) -> Result<bool, StoreError> {
         // The check and the write are one transaction: two passes at the
         // same key cannot both see no alert.
         let tx = self.join()?;
         let sent: bool = self.conn.query_row(
             "SELECT EXISTS (SELECT 1 FROM posts WHERE sender = 'yardd'
-             AND addressee = 'owner' AND kind = 'alert' AND instr(body, ?1) > 0)",
-            [key],
+             AND addressee = ?2 AND kind = 'alert' AND instr(body, ?1) > 0)",
+            params![key, addressee],
             |row| row.get(0),
         )?;
         if sent {
@@ -550,7 +635,7 @@ impl Store {
         }
         self.new_post(&NewPost {
             sender: "yardd".to_string(),
-            addressee: Some("owner".to_string()),
+            addressee: Some(addressee.to_string()),
             kind: PostKind::Alert,
             ticket,
             reply_to: None,
@@ -719,7 +804,7 @@ impl Store {
                         self.check_quiet_in(&root, id, &new.sender)?;
                         "all".to_string()
                     }
-                    false => self.addressee_in(&root, &new.sender)?,
+                    false => self.addressee_in(&root, &new.sender, tags)?,
                 };
                 check_given(new.addressee.as_deref(), &derived, root.id)?;
                 (derived, Some(root.id))
@@ -867,7 +952,7 @@ impl Store {
             self.check_may_close(&root, &new.sender)?;
         }
         let derived = match new.sender == question.sender {
-            true => self.addressee_in(&root, &new.sender)?,
+            true => self.addressee_in(&root, &new.sender, &[])?,
             false => question.sender.clone(),
         };
         check_given(new.addressee.as_deref(), &derived, root.id)?;
@@ -937,12 +1022,22 @@ impl Store {
     }
 
     /// Who a reply by `sender` in the topic of `root` goes to: `all` once
-    /// the topic has more than two members, counting the sender, else the
-    /// other party.
-    fn addressee_in(&self, root: &Post, sender: &str) -> Result<String, StoreError> {
-        let members = self.members(root.id)?;
-        let count = members.len() + usize::from(!members.iter().any(|member| member == sender));
-        match count > 2 {
+    /// the topic has more than two members, counting the sender and the
+    /// names the reply tags in (`joining`; a copy changes no one's owing), else the
+    /// other party. So a line that tags a role into a thread of two goes to
+    /// `all`, and only the tagged role owes (console-api.md ticket 16).
+    fn addressee_in(
+        &self,
+        root: &Post,
+        sender: &str,
+        joining: &[String],
+    ) -> Result<String, StoreError> {
+        let mut names = self.members(root.id)?;
+        names.push(sender.to_string());
+        names.extend(joining.iter().cloned());
+        names.sort();
+        names.dedup();
+        match names.len() > 2 {
             true => Ok("all".to_string()),
             false => other_party(root, sender),
         }
@@ -1116,7 +1211,17 @@ impl Store {
     /// topic of root `to` continues it.
     pub fn note_continued(&self, from: i64, to: i64) -> Result<Post, StoreError> {
         let root = self.post(from)?;
-        let body = format!("Continues in #{to}");
+        self.topic_event(&root, Some(to), format!("Continues in #{to}"))
+    }
+
+    /// Write an `event` from `yardd` in the topic of `root`, open or closed:
+    /// one plain sentence that makes no one owe and starts nothing.
+    pub(super) fn topic_event(
+        &self,
+        root: &Post,
+        reply_to: Option<i64>,
+        body: String,
+    ) -> Result<Post, StoreError> {
         self.insert_post(Post {
             id: 0,
             at: self.now(),
@@ -1124,7 +1229,7 @@ impl Store {
             addressee: "all".to_string(),
             kind: PostKind::Event,
             ticket: root.ticket,
-            reply_to: Some(to),
+            reply_to,
             headline: Some(fit_headline(&body)),
             body,
             topic: Some(root.id),
@@ -1184,7 +1289,7 @@ impl Store {
         }
         self.check_may_close(&root, by)?;
         let addressee = self
-            .addressee_in(&root, by)
+            .addressee_in(&root, by, &[])
             .unwrap_or_else(|_| root.sender.clone());
         let post = self.insert_post(Post {
             id: 0,
@@ -1568,10 +1673,19 @@ impl Store {
         self
     }
 
+    /// The store with the posts `role` writes stamped with activation `id`:
+    /// set where yardd writes for a caller whose token is an activation's
+    /// (D-170-1, 1). A post another writer makes in the same call, such as
+    /// a `due` post from `yardd`, is not stamped.
+    pub fn with_activation(mut self, id: i64, role: &str) -> Store {
+        self.activation = Some((id, role.to_string()));
+        self
+    }
+
     /// `text` as the redactor leaves it, with the yard tokens this store
     /// issued and the GitHub tokens yardd holds now; unchanged when the
     /// store has no redactor.
-    fn redacted(&self, text: &str) -> String {
+    pub(super) fn redacted(&self, text: &str) -> String {
         match &self.redactor {
             Some(redactor) => {
                 let held = self
@@ -1644,8 +1758,9 @@ impl Store {
         let decision = post.decision.as_ref();
         let id: i64 = self.conn.query_row(
             "INSERT INTO posts (at, sender, addressee, kind, ticket, reply_to, body, topic, tags, cc,
-                                headline, reach, repo, doc, doc_ticket, replaces, quiet)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17) RETURNING id",
+                                headline, reach, repo, doc, doc_ticket, replaces, quiet, activation)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)
+             RETURNING id",
             params![
                 post.at.0,
                 post.sender,
@@ -1663,7 +1778,11 @@ impl Store {
                 decision.and_then(|reach| reach.doc.as_deref()),
                 decision.and_then(|reach| reach.doc_ticket.map(|ticket| ticket.0)),
                 decision.and_then(|reach| reach.replaces),
-                post.quiet
+                post.quiet,
+                self.activation
+                    .as_ref()
+                    .filter(|(_, role)| *role == post.sender)
+                    .map(|(id, _)| *id)
             ],
             |row| row.get(0),
         )?;
@@ -2242,7 +2361,8 @@ mod tests {
             (first.addressee.as_str(), first.topic),
             ("owner", Some(root.id))
         );
-        assert_eq!(owes(&store, root.id).as_deref(), Some("owner"));
+        // A plain reply to the owner asks it nothing: nobody owes.
+        assert_eq!(owes(&store, root.id), None);
         let second = store.new_post(&reply("owner", first.id, "and?")).unwrap();
         assert_eq!(second.addressee, "surveyor");
         assert_eq!(owes(&store, root.id).as_deref(), Some("surveyor"));
@@ -2503,7 +2623,7 @@ mod tests {
         assert_eq!(owes(&store, root.id).as_deref(), Some("all"));
         let from_lane = store.new_post(&reply("lane-t-3", root.id, "me")).unwrap();
         assert_eq!(from_lane.addressee, "owner");
-        assert_eq!(owes(&store, root.id).as_deref(), Some("owner"));
+        assert_eq!(owes(&store, root.id), None);
         let from_author = store.new_post(&reply("owner", from_lane.id, "ok")).unwrap();
         assert_eq!(from_author.addressee, "all");
         assert_eq!(owes(&store, root.id).as_deref(), Some("all"));
@@ -2650,7 +2770,7 @@ mod tests {
                     PostKind::Note,
                     None,
                     "flywheel".to_string(),
-                    Some("owner".to_string())
+                    None
                 ),
             ]
         );
@@ -2686,6 +2806,7 @@ mod tests {
             redactor: None,
             held: None,
             branch_heads: None,
+            activation: None,
         };
         let all = super::super::MIGRATIONS;
         let upto = all
@@ -2733,6 +2854,7 @@ mod tests {
             redactor: None,
             held: None,
             branch_heads: None,
+            activation: None,
         };
         let upto = super::super::MIGRATIONS
             .iter()
@@ -3010,10 +3132,15 @@ mod thread_tests {
     fn with_three_members_a_reply_goes_to_all_and_a_copy_changes_no_owing() {
         let (store, clock) = store();
         let (root, tagged) = three(&store, &clock);
-        assert_eq!(tagged.addressee, "owner");
+        // The tag brings in a third member, so the line that carries it goes
+        // to `all` and only the tagged role owes (console-api.md ticket 16).
+        assert_eq!(tagged.addressee, "all");
         let topic = store.topic(root).unwrap();
-        assert_eq!(topic.owes.as_deref(), Some("owner,flywheel"));
-        let from_flywheel = store.new_post(&reply("flywheel", root)).unwrap();
+        // The tagged reply goes to `all`; only the tagged role owes.
+        assert_eq!(topic.owes.as_deref(), Some("flywheel"));
+        let from_flywheel = store
+            .new_post_tagged(&reply("flywheel", root), &names(&["owner"]), &[])
+            .unwrap();
         assert_eq!(from_flywheel.addressee, "all");
         assert_eq!(store.topic(root).unwrap().owes.as_deref(), Some("owner"));
         store
@@ -3024,6 +3151,37 @@ mod thread_tests {
         // A reply to `all` in a topic of three or more makes no one owe.
         assert_eq!(store.topic(root).unwrap().owes, None);
         assert!(store.topic(root).unwrap().open);
+    }
+
+    #[test]
+    fn a_copy_in_a_two_member_thread_does_not_make_the_reply_go_to_all_and_a_tag_does() {
+        let (store, clock) = store();
+        let root = store.new_post(&note("owner", "surveyor")).unwrap().id;
+        clock.advance(Duration::from_millis(1));
+        // A copy joins flywheel but is not a name the reply is addressed to:
+        // the reply stays addressed to the owner, and nobody owes.
+        let copied = store
+            .new_post_tagged(&reply("surveyor", root), &[], &names(&["flywheel"]))
+            .unwrap();
+        assert_eq!(copied.addressee, "owner");
+        let topic = store.topic(root).unwrap();
+        assert_eq!(topic.owes, None);
+        assert!(
+            store
+                .members(root)
+                .unwrap()
+                .contains(&"flywheel".to_string())
+        );
+
+        // The same reply with a tag instead goes to all, and the tagged role owes.
+        let other = store.new_post(&note("owner", "surveyor")).unwrap().id;
+        clock.advance(Duration::from_millis(1));
+        let tagged = store
+            .new_post_tagged(&reply("surveyor", other), &names(&["flywheel"]), &[])
+            .unwrap();
+        assert_eq!(tagged.addressee, "all");
+        let topic = store.topic(other).unwrap();
+        assert_eq!(topic.owes.as_deref(), Some("flywheel"));
     }
 
     #[test]
@@ -3228,6 +3386,7 @@ mod thread_tests {
             redactor: None,
             held: None,
             branch_heads: None,
+            activation: None,
         };
         let all = super::super::MIGRATIONS;
         let upto = all
@@ -3252,7 +3411,8 @@ mod thread_tests {
         // An alert from before is no topic.
         assert!(store.members(4).unwrap().is_empty());
         assert!(matches!(store.topic(4), Err(StoreError::NotInTopic(4))));
-        assert_eq!(store.topic(2).unwrap().owes.as_deref(), Some("owner"));
+        // The lane's reply only addresses the owner, which owes nothing for it.
+        assert_eq!(store.topic(2).unwrap().owes, None);
     }
 
     #[test]
@@ -3268,6 +3428,7 @@ mod thread_tests {
             redactor: None,
             held: None,
             branch_heads: None,
+            activation: None,
         };
         let all = super::super::MIGRATIONS;
         let upto = all
@@ -3742,7 +3903,7 @@ mod quiet_tests {
             .new_post_tagged(&reply("surveyor", three), &names(&["switchyard"]), &[])
             .unwrap();
         let before = store.topic(three).unwrap().owes;
-        assert_eq!(before.as_deref(), Some("owner,switchyard"));
+        assert_eq!(before.as_deref(), Some("switchyard"));
         let line = quiet(&store, &reply("surveyor", three)).unwrap();
         assert_eq!(line.addressee, "all");
         assert_eq!(store.topic(three).unwrap().owes, before);

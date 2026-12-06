@@ -92,8 +92,14 @@ function openSources() {
   if (!o || o.kind === "new") return [];
   const id = encodeURIComponent(o.id);
   if (o.kind === "t") return [`tickets/${id}`, `topics?state=open&ticket=${id}`, `topics?state=closed&ticket=${id}`];
-  if (o.kind === "r") return [`roles/${id}`, `topics?state=open&role=${id}`];
+  if (o.kind === "r") return [`roles/${id}`, `topics?state=open&role=${id}`, `roles/${id}/activations?days=7`];
   return [`topics/${id}`];
+}
+/* System's misses table (roles.md section 9): the role list, then each role's last 7 days. */
+const missSource = name => `roles/${encodeURIComponent(name)}/activations?days=7`;
+function systemSources() {
+  if (state.view !== "system") return [];
+  return ["roles", ...(data.roles ? data.roles.roles.filter(r => r.name !== "owner").map(r => missSource(r.name)) : [])];
 }
 /* The open thread is read as soon as it is on screen, before the list is drawn, so its row shows no unread mark. */
 function markSeen() {
@@ -110,7 +116,9 @@ async function refresh() {
       again = false;
       const names = new Set(["nav", listSource()]);
       openSources().forEach(n => names.add(n));
+      systemSources().forEach(n => names.add(n));
       const changed = await Promise.all([...names].map(load));
+      if (systemSources().some(n => !names.has(n))) again = true;   // the role list just arrived: read each role's days too
       for (const n of Object.keys(errors)) if (!names.has(n)) delete errors[n];   // an endpoint no longer on screen is not polled, so its error would never clear
       if (await syncOlder()) changed.push(true);
       if (![...names].some(n => errors[n])) updatedAt = Date.now();
@@ -457,7 +465,7 @@ function postHtml(p, ctx) {
   const q = p.reply_to != null && ctx.posts.find(x => x.id === p.reply_to);
   const quote = p.reply_to != null && p.kind !== "question" && p.kind !== "answer" && q ? `<div class="quote">${esc(quoteLine(q))}</div>` : "";
   const tagged = [p.tags.length ? `tagged ${andList(p.tags.map(esc))}` : "", p.cc.length ? `copied ${andList(p.cc.map(esc))}` : ""].filter(Boolean).join(", ");
-  if (p.kind === "event") return `<p class="event" id="post-${esc(p.id)}">${esc(headOf(p))}</p>`;
+  if (p.kind === "event") return `<p class="event" id="post-${esc(p.id)}">${esc(p.text || headOf(p))}</p>`;
   if (p.kind === "closed") return `<p class="event" id="post-${esc(p.id)}">${p.sender === "owner" ? "You archived this thread" : `${esc(nameOf(p.sender))} closed this thread`} at ${hm(p.at)}.${p.text ? ` “${esc(p.text)}”` : ""}</p>`;
   if (p.question) return questionHtml(p, ctx.thread || { id: null }, ctx);
   if (p.sender === "owner") {
@@ -653,7 +661,7 @@ function renderOpen(full) {
     return;
   }
   const regions = [col], key = focusKey(regions);
-  const body = !v ? failed(name) : o.kind === "t" ? ticketView(v, more.map(n => data[n])) : roleView(v, data[more[0]]);
+  const body = !v ? failed(name) : o.kind === "t" ? ticketView(v, more.map(n => data[n])) : roleView(v, data[more[0]], data[more[1]]);
   col.innerHTML = `<header><div><h2>${BACK}${esc(o.kind === "t" ? o.id : nameOf(o.id))}</h2></div></header><div class="screen">${body}</div>`;
   restoreFocus(key, regions);
 }
@@ -711,19 +719,26 @@ function resetComposer(open) {
 window.addEventListener("hashchange", () => applyRoute(parseRoute(location.hash)));
 
 /* ---------- System, the ticket page and the role sheet (reached by links) ---------- */
-/* Each card or line whose field yardd does not serve yet is left out (launching.since, merging, stuck, waiting: t-131). */
+/* Each card or line whose field yardd does not serve is left out. */
 const PASSKEY_KIND = { built_in: "Built into this kind of device", separate: "Separate key or another device", unknown: "Not recorded" };
 const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
 function pausedBy(l) {
   const who = l.paused_by === "owner" ? "You paused it" : l.paused_by === "red-main" ? "A red main branch paused it" : `${cap(l.paused_by || "someone")} paused it`;
   return `${who}${l.since != null ? ` at ${hm(l.since)}` : ""}${l.reason ? `: “${esc(l.reason)}”` : "."}`;
 }
+/* Each role's misses against its posts in the last 7 days, by the role and by others; a role whose days did not load is left out. */
+function missRows() {
+  return (data.roles ? data.roles.roles : []).filter(r => r.name !== "owner" && data[missSource(r.name)]).map(r => {
+    const days = data[missSource(r.name)].days;
+    return { role: r.name, by_role: days.reduce((n, x) => n + x.misses_by_role, 0), by_others: days.reduce((n, x) => n + x.misses_by_others, 0) };
+  });
+}
 function systemHtml(d) {
   const l = d.launching, on = l.on, held = d.hosts.reduce((n, h) => n + h.lanes_held_parked, 0), merged = data.nav ? data.nav.merged_today : null;
   const cards = [];
-  if (merged != null) cards.push(`<div><h3>Today</h3><p class="big">${Number(merged)}</p><p>merged.${d.merging ? ` ${d.merging.now} ${d.merging.now === 1 ? "is" : "are"} merging now, ${d.merging.waiting} ${d.merging.waiting === 1 ? "is" : "are"} waiting their turn.` : ""}</p></div>`);
+  if (merged != null) cards.push(`<div><h3>Today</h3><p class="big">${Number(merged)}</p><p>merged.${d.merging ? ` ${d.merging.now} ${d.merging.now === 1 ? "is" : "are"} merging now, ${d.merging.waiting} ${d.merging.waiting === 1 ? "is" : "are"} waiting on CI.` : ""}</p></div>`);
   cards.push(`<div><h3>Main branch</h3><dl>${d.mains.map(m => `<dt>${esc(m.repo)}</dt><dd class="${m.state === "red" ? "bad" : ""}">${esc(m.state)}</dd>`).join("")}</dl>${d.mains.filter(m => m.note).map(m => `<p class="mnote">${esc(cap(m.repo))}: ${esc(m.note)}</p>`).join("")}</div>`);
-  cards.push(`<div><h3>Workers</h3><dl>${d.hosts.map(h => `<dt>${esc(cap(h.name))}, busy</dt><dd>${h.lanes_busy} of ${h.lanes}</dd>`).join("")}${d.stuck != null ? `<dt>Stuck over an hour</dt><dd class="${d.stuck ? "bad" : ""}">${d.stuck}</dd>` : ""}</dl></div>`);
+  cards.push(`<div><h3>Workers</h3><dl>${d.hosts.map(h => `<dt>${esc(cap(h.name))}, busy</dt><dd>${h.lanes_busy} of ${h.lanes}</dd>${(h.past || []).length ? `<dt>${esc(cap(h.name))}, takes no work</dt><dd class="bad">past its ${esc(h.past.join(" and "))} floor</dd>` : ""}`).join("")}${d.stuck != null ? `<dt>Stuck over an hour</dt><dd class="${d.stuck ? "bad" : ""}">${d.stuck}</dd>` : ""}</dl></div>`);
   if (d.waiting) {
     const by = k => d.waiting.filter(w => w.kind === k).length;
     cards.push(`<div><h3>Waiting on someone</h3><dl><dt>On you</dt><dd>${by("owner")}</dd><dt>On a role</dt><dd>${by("role")}</dd><dt>On a blocker</dt><dd>${by("blocker")}</dd></dl>
@@ -731,6 +746,8 @@ function systemHtml(d) {
   }
   const waits = d.conditions || [];
   cards.push(`<div><h3>Waits that clear by themselves</h3>${waits.length ? `<ul class="waits">${waits.map(c => `<li>${esc(c.name)}: ${plural(c.tickets.length, "ticket waits", "tickets wait")} since ${hm(c.since)}; ${c.alerted ? `${esc(cap(c.role))} was told` : "no alert yet"}.${c.detail ? ` ${esc(c.detail)}` : ""}</li>`).join("")}</ul>` : "<p>None.</p>"}</div>`);
+  const misses = missRows();
+  if (misses.length) cards.push(`<div><h3>Misses marked, last 7 days</h3><table><thead><tr><th>Role</th><th>By the role</th><th>By others</th></tr></thead><tbody>${misses.map(m => `<tr><td>${esc(nameOf(m.role))}</td><td>${m.by_role}</td><td>${m.by_others}</td></tr>`).join("")}</tbody></table></div>`);
   cards.push(`<div><h3>Subscriptions</h3>${d.quota.length ? d.quota.map(q => `<p>${esc(q.name)}: ${Number(q.left)}% left. ${esc(q.reset)}</p>`).join("") : "<p>Not known.</p>"}</div>`);
   cards.push(`<div><h3>Store</h3><p>${d.backup.last_at ? `Last backup ${hm(d.backup.last_at)} to ${esc(d.backup.target)}.` : "No backup yet."}</p></div>`);
   cards.push(`<div class="wide"><h3>Answers recorded for you</h3><p>What roles recorded in your name in the last 30 days. Nothing here needs you; press "Not what I said" if one is wrong.</p>
@@ -743,8 +760,11 @@ function systemHtml(d) {
   const banner = on ? "" : `<div class="banner" role="status"><div><p><b>Yard is paused.</b> ${pausedBy(l)}</p><p class="q">New work waits. Work already running finishes.</p></div>
     <button type="button" class="new" data-action="resume">Resume yard</button></div>`;
   const heldLine = held > 0 ? `<p class="held">${held === 1 ? "1 ticket is" : `${held} tickets are`} waiting on someone and still holding a worker.</p>` : "";
-  // A role with no daily budget that posts to it did not start (console-api.md ticket 21): one line each, at the top.
-  const trouble = (d.trouble || []).map(t => `<p class="held">${esc(nameOf(t.role))} has no daily budget: ${plural(t.count, "post", "posts")} to it since ${hm(t.since)} started nothing.</p>`).join("");
+  // A role with no daily budget that posts to it did not start (console-api.md ticket 21), and a thread the owner
+  // started that triage left unplaced and untagged for an hour (ticket 16): one line each, at the top.
+  const trouble = (d.trouble || []).map(t => t.kind === "untriaged"
+    ? `<p class="held">${esc(nameOf(t.role))} has not placed <a href="#system/topic/${esc(t.topic)}">a thread you started at ${hm(t.since)}</a> or brought anyone in.</p>`
+    : `<p class="held">${esc(nameOf(t.role))} has no daily budget: ${plural(t.count, "post", "posts")} to it since ${hm(t.since)} started nothing.</p>`).join("");
   const lede = on ? "Everything is running. Trouble shows up as a thread under Needs you; this page is for when you want to look." : "Paused. Trouble still shows up as a thread under Needs you.";
   return `${banner}${heldLine}${trouble}<h2>System</h2><p class="lede">${lede}</p><div class="sysgrid">${cards.join("")}</div>`;
 }
@@ -807,12 +827,22 @@ function ticketView(t, [openTs, closedTs]) {
   if (t.group === "flight" || t.group === "parked") h += `<button type="button" class="btn danger" data-action="stop-lane" data-lane="${esc(t.id)}">Stop this lane</button>`;
   return h;
 }
-function roleView(r, topics) {
+/* A role's usage per day (roles.md section 6): its activations beside the long session's recorded day. */
+const count = n => n == null ? "–" : Number(n).toLocaleString("en");
+const usage = u => `in ${count(u.tokens_in)} · cache read ${count(u.cache_read)} · cache write ${count(u.cache_write)} · out ${count(u.tokens_out)} · wall ${u.wall_ms == null ? "–" : `${Math.round(u.wall_ms / 60000)} min`}`;
+function usageDays(a) {
+  if (!a) return failed(openSources()[2]);
+  return `<div class="list">${a.days.map(d => `<div class="row"><div class="l1"><span class="id">${esc(d.day)}</span><span class="meta">${d.activations} activation${d.activations === 1 ? "" : "s"} · misses ${d.misses_by_role} by itself, ${d.misses_by_others} by others</span></div>
+    ${d.activations ? `<div class="meta">Activations: ${usage(d)}</div>` : ""}<div class="meta">Long session: ${d.session ? `${usage(d.session)} · ${count(d.session.turns)} turns` : "not recorded"}</div></div>`).join("")}</div>`;
+}
+function roleView(r, topics, activations) {
   return `<div class="card"><div class="doing">${esc(r.doing || "no status set")}</div><div class="meta">${r.since ? `since ${hm(r.since)}` : ""}</div></div>
     <h3 class="sec">Waiting on</h3><div class="list">${r.waiting.length ? r.waiting.map(w => `<div class="row">${esc(w)}</div>`).join("") : `<div class="row meta">Nothing.</div>`}</div>
     <h3 class="sec">Open threads with you</h3>${topics ? topicList(topics.topics, "None open.") : failed(openSources()[1])}
+    <h3 class="sec">Commitments</h3><div class="list">${(r.commitments || []).length ? r.commitments.map(c => `<div class="row"><div class="l1"><span class="id">${esc(c.id)}</span><span class="tag ${c.state === "fired" ? "amber" : ""}">${esc(c.state)}</span><span class="meta">${esc(c.trigger)}${c.repeat ? ` · repeats · fired ${esc(c.fires)} ${c.fires === 1 ? "time" : "times"} · ${esc(c.tokens)} tokens` : ""}</span></div><div>${esc(c.text)}</div></div>`).join("") : `<div class="row meta">None.</div>`}</div>
     <h3 class="sec">Repo rules not yet in a document</h3><div class="list">${(r.repo_decisions || []).length ? r.repo_decisions.map(d => `<div class="row"><div class="l1"><span class="id">${esc(d.id)}</span><span class="tag ${d.state === "lapsed" ? "red" : "amber"}">${esc(d.state)}</span><span class="meta">${esc(d.repo)} · ${esc(d.doc)} · ${esc(d.doc_ticket)}</span></div><div>${esc(d.text)}</div></div>`).join("") : `<div class="row meta">None.</div>`}</div>
-    <h3 class="sec">Posted today</h3><div class="list">${r.posts.length ? r.posts.map(p => `<div class="row"><span class="meta">${hm(p.at)}</span> <span class="tag ${tagFor(p.kind)}">${esc(p.kind)}</span>${oldPostHtml(p)}</div>`).join("") : `<div class="row meta">Nothing yet.</div>`}</div>`;
+    <h3 class="sec">Posted today</h3><div class="list">${r.posts.length ? r.posts.map(p => `<div class="row"><span class="meta">${hm(p.at)}</span> <span class="tag ${tagFor(p.kind)}">${esc(p.kind)}</span>${oldPostHtml(p)}</div>`).join("") : `<div class="row meta">Nothing yet.</div>`}</div>
+    <h3 class="sec">Usage, last 7 days</h3>${usageDays(activations)}`;
 }
 /* Closed pages after the first on a ticket page, fetched by "Show older"; polling refreshes only the first. */
 const older = [];

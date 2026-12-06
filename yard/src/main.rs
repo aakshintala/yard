@@ -49,6 +49,10 @@ fn main() -> ExitCode {
     if args.first().is_some_and(|arg| arg == "doctor") {
         return ExitCode::from(yard::cli::doctor::cli(std::env::args_os().skip(1)));
     }
+    // The owners and modes of the paths yardd relies on, run as root.
+    if args.first().is_some_and(|arg| arg == "check-perms") {
+        return ExitCode::from(yard::cli::check_perms::cli(std::env::args_os().skip(1)));
+    }
     let cli = Cli::parse();
     match run(&cli) {
         Ok(output) => {
