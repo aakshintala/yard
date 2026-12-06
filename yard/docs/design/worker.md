@@ -181,7 +181,7 @@ The rule: `yardd` records each stretch a ready ticket spent waiting, with the on
 | Piece | Rule |
 |---|---|
 | Which tickets | An open ticket that is not parked, not held (`yard ticket hold`) and has no open blocker, from the tick it is first ready until it closes. A parked, held or blocked ticket is not waiting on a limit; parks.md section 5 reports parks |
-| What a stretch is | A row of `ticket_waits`: `ticket`, `reason`, `host` (null when no host is in question), `detail` (null, or the text `yardd` gives today for that refusal), `started_at`, `ended_at` (null while open). A ticket has at most one open row. A ticket with a job running or pending has none |
+| What a stretch is | A row of `ticket_waits`: `ticket`, `reason`, `host` (null when no host is in question), `detail` (null, or the text `yardd` gives today for that refusal), `started_at`, `ended_at` (null while open). A ticket has at most one open row, and a ready ticket with no job always has one: `tick` when nothing refused it. A ticket with a job running or pending has none |
 | When it is written | Not per tick. Each tick the dispatcher has, for every such ticket with no job, the first refusal it met; when that reason or host differs from the ticket's open row it closes the row and opens another, in one transaction. A job starting, a park, a hold, a blocker or a close ends the open row |
 | Between passes | A pass that ends in a wait opens the row with the reason of its `Wait`, and it stays open until the next pass of that ticket starts |
 | Inside a pass | The time a check spends waiting for a build slot is a row too, with reason `build_slot` and the cause in `detail`, opened when `take` first holds it and closed when it gets the slot or gives up. It is the one row a ticket may have while a pass runs |
@@ -192,9 +192,10 @@ The reasons are a closed list in code. A refusal `yardd` gains later gets a name
 
 | Reason | The limit | Today's source |
 |---|---|---|
-| `lane_cap` | Every lane on the host is taken | admission |
+| `lane_cap` | Every lane on the host was taken for the whole tick. `detail` says `placed` for a ticket resuming and `unplaced` for a new one | admission |
+| `outranked` | A lane or job slot was free or came free in this tick and went to a ticket ranked above this one. `detail` names that ticket and the rule that ranked it: `priority`, `main_fix`, `placed` or `waited_longer` | admission |
 | `repo_lanes` | The repo is at its lane ceiling | admission |
-| `job_cap` | Every job slot on the host is taken (section 6a) | admission |
+| `job_cap` | Every job slot on the host was taken for the whole tick (section 6a). `detail` as for `lane_cap` | admission |
 | `build_slot` | No build slot: full, the repo's share, a guard, memory or disk, named in `detail` | `HeldBack` |
 | `memory`, `disk` | The host is past that floor | placement, admission |
 | `host` | No connected host lists the repo, the host is down, or it has sent no reading | placement, admission, `Wait::HostDown` |
@@ -210,13 +211,14 @@ The reasons are a closed list in code. A refusal `yardd` gains later gets a name
 | `own_limit` | `yardd`'s own limit on a port | `Wait::Held` |
 | `no_model` | No model on the step's list can be used | `Wait::NoModel` |
 | `pass` | Another pass of the ticket is still running | `Wait::PassRunning` |
+| `tick` | Nothing refused it: it waits for the dispatcher's next tick | the dispatcher |
 
 Where it is read:
 
 | Place | What it shows |
 |---|---|
-| `GET /api/rounds` | `held[]`, over the window: per reason and host, the number of tickets, the total time, the median and 90th percentile stretch, and the most tickets waiting at once. An open row counts to now. It sits beside `waits[]` (parks.md section 5), which counts conditions |
-| The System tab | A table from `held[]`, "Where waiting went", largest total first |
+| `GET /api/rounds` | `held[]`, over the window: per reason and host, the number of tickets, the total time, the median and 90th percentile stretch, and the most tickets waiting at once. An open row counts to now. Each row also says whether its tickets held a lane while they waited (`holds_lane`: true for the reasons a `Wait` gives, false for the rest), so a large `ci` row reads as lanes held with no job. `held_down_secs` is the time `yardd` was not running in the window, from the last-tick record, so the totals are not read as all the waiting there was. It sits beside `waits[]` (parks.md section 5), which counts conditions |
+| The System tab | A table from `held[]`, "Where waiting went", largest total first, with a last line for the time Yard was not running and a link to the parks report beside it, since stopped tickets are not in this table |
 | `yard ticket show` and `GET /api/tickets/<id>` | The open row: `waiting: <reason> on <host> since <time>`, and in JSON `waiting: {reason, host, detail, since}` or null |
 | `yard waits [--days <n>] [--repo <repo>] [--json]` | `held[]` as a table, for a role with no browser |
 
@@ -520,6 +522,9 @@ Section 6b.
 Done when:
 - [ ] `ticket_waits` exists as section 6b gives it, with at most one open row per ticket, and the dispatcher opens, changes and ends rows as the "When it is written" row says (tests: a ticket refused for a lane, then for a job slot, then started, has two closed rows whose times meet; a tick that finds the same reason writes nothing).
 - [ ] Every refusal in admission and placement and every `Wait` maps to one reason of the section's list, by a match with no catch-all arm, so a new refusal does not compile until it is named (test over each variant).
+- [ ] A slot that frees in a tick and goes to a higher-ranked ticket gives the others waiting on it an `outranked` row naming that ticket and the rule; a tick in which nothing freed gives `lane_cap` or `job_cap`, with `placed` or `unplaced` in `detail` (tests for each rule).
+- [ ] A ready ticket with no job and no refusal has a `tick` row (test).
+- [ ] `held[]` rows carry `holds_lane`, and the read carries `held_down_secs` (test with a restart inside the window).
 - [ ] A pass that ends in a wait opens the row with its reason, and the next pass of the ticket ends it (test).
 - [ ] A check held for a build slot has a `build_slot` row for the time it was held, with the cause in `detail` (test).
 - [ ] A parked, held or blocked ticket has no open row, and parking, holding or blocking ends one (tests).
