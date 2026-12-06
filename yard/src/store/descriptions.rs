@@ -150,6 +150,7 @@ mod tests {
             held: None,
             only_marked: Default::default(),
             branch_heads: None,
+            activation: None,
         };
         let all = super::super::MIGRATIONS;
         let upto = all

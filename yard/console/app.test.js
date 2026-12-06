@@ -1436,6 +1436,18 @@ test("Escape with the sign-in dialog open leaves the open thread alone", async (
   console.log(`app.test.js: ${cases.length} cases pass`);
 })();
 
+test("the role sheet shows each day's activations beside the long session's recorded day", async () => {
+  const page = boot({ fixtures: true, fetch: down });
+  const read = name => JSON.parse(fs.readFileSync(path.join(__dirname, `fixtures/roles/${name}.json`), "utf8"));
+  const html = page.run(`roleView(${JSON.stringify(read("flywheel"))}, { topics: [] }, ${JSON.stringify(read("flywheel/activations"))})`);
+  assert.match(html, /Usage, last 7 days/);
+  assert.match(html, /2026-12-02<\/span><span class="meta">2 activations · misses 1 by itself, 1 by others/);
+  assert.match(html, /Activations: in 8 · cache read 108,073 · cache write 25,027 · out 3,619 · wall 13 min/);
+  assert.match(html, /Long session: in 412 · cache read 9,830,000 · cache write 402,000 · out 61,400 · wall 360 min · 37 turns/);
+  assert.match(html, /2026-12-01<\/span><span class="meta">0 activations[^]*?Long session: not recorded/);
+  assert.match(page.run(`roleView(${JSON.stringify(read("flywheel"))}, { topics: [] }, undefined)`), /Usage, last 7 days/);
+});
+
 test("the role sheet lists the role's live repo decisions and marks a lapsed one", async () => {
   const page = boot({ fixtures: true, fetch: down });
   const role = JSON.parse(fs.readFileSync(path.join(__dirname, "fixtures/roles/flywheel.json"), "utf8"));

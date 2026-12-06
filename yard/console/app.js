@@ -92,7 +92,7 @@ function openSources() {
   if (!o || o.kind === "new") return [];
   const id = encodeURIComponent(o.id);
   if (o.kind === "t") return [`tickets/${id}`, `topics?state=open&ticket=${id}`, `topics?state=closed&ticket=${id}`];
-  if (o.kind === "r") return [`roles/${id}`, `topics?state=open&role=${id}`];
+  if (o.kind === "r") return [`roles/${id}`, `topics?state=open&role=${id}`, `roles/${id}/activations?days=7`];
   return [`topics/${id}`];
 }
 /* The open thread is read as soon as it is on screen, before the list is drawn, so its row shows no unread mark. */
@@ -653,7 +653,7 @@ function renderOpen(full) {
     return;
   }
   const regions = [col], key = focusKey(regions);
-  const body = !v ? failed(name) : o.kind === "t" ? ticketView(v, more.map(n => data[n])) : roleView(v, data[more[0]]);
+  const body = !v ? failed(name) : o.kind === "t" ? ticketView(v, more.map(n => data[n])) : roleView(v, data[more[0]], data[more[1]]);
   col.innerHTML = `<header><div><h2>${BACK}${esc(o.kind === "t" ? o.id : nameOf(o.id))}</h2></div></header><div class="screen">${body}</div>`;
   restoreFocus(key, regions);
 }
@@ -810,12 +810,21 @@ function ticketView(t, [openTs, closedTs]) {
   if (t.group === "flight" || t.group === "parked") h += `<button type="button" class="btn danger" data-action="stop-lane" data-lane="${esc(t.id)}">Stop this lane</button>`;
   return h;
 }
-function roleView(r, topics) {
+/* A role's usage per day (roles.md section 6): its activations beside the long session's recorded day. */
+const count = n => n == null ? "–" : Number(n).toLocaleString("en");
+const usage = u => `in ${count(u.tokens_in)} · cache read ${count(u.cache_read)} · cache write ${count(u.cache_write)} · out ${count(u.tokens_out)} · wall ${u.wall_ms == null ? "–" : `${Math.round(u.wall_ms / 60000)} min`}`;
+function usageDays(a) {
+  if (!a) return failed(openSources()[2]);
+  return `<div class="list">${a.days.map(d => `<div class="row"><div class="l1"><span class="id">${esc(d.day)}</span><span class="meta">${d.activations} activation${d.activations === 1 ? "" : "s"} · misses ${d.misses_by_role} by itself, ${d.misses_by_others} by others</span></div>
+    ${d.activations ? `<div class="meta">Activations: ${usage(d)}</div>` : ""}<div class="meta">Long session: ${d.session ? `${usage(d.session)} · ${count(d.session.turns)} turns` : "not recorded"}</div></div>`).join("")}</div>`;
+}
+function roleView(r, topics, activations) {
   return `<div class="card"><div class="doing">${esc(r.doing || "no status set")}</div><div class="meta">${r.since ? `since ${hm(r.since)}` : ""}</div></div>
     <h3 class="sec">Waiting on</h3><div class="list">${r.waiting.length ? r.waiting.map(w => `<div class="row">${esc(w)}</div>`).join("") : `<div class="row meta">Nothing.</div>`}</div>
     <h3 class="sec">Open threads with you</h3>${topics ? topicList(topics.topics, "None open.") : failed(openSources()[1])}
     <h3 class="sec">Repo rules not yet in a document</h3><div class="list">${(r.repo_decisions || []).length ? r.repo_decisions.map(d => `<div class="row"><div class="l1"><span class="id">${esc(d.id)}</span><span class="tag ${d.state === "lapsed" ? "red" : "amber"}">${esc(d.state)}</span><span class="meta">${esc(d.repo)} · ${esc(d.doc)} · ${esc(d.doc_ticket)}</span></div><div>${esc(d.text)}</div></div>`).join("") : `<div class="row meta">None.</div>`}</div>
-    <h3 class="sec">Posted today</h3><div class="list">${r.posts.length ? r.posts.map(p => `<div class="row"><span class="meta">${hm(p.at)}</span> <span class="tag ${tagFor(p.kind)}">${esc(p.kind)}</span>${oldPostHtml(p)}</div>`).join("") : `<div class="row meta">Nothing yet.</div>`}</div>`;
+    <h3 class="sec">Posted today</h3><div class="list">${r.posts.length ? r.posts.map(p => `<div class="row"><span class="meta">${hm(p.at)}</span> <span class="tag ${tagFor(p.kind)}">${esc(p.kind)}</span>${oldPostHtml(p)}</div>`).join("") : `<div class="row meta">Nothing yet.</div>`}</div>
+    <h3 class="sec">Usage, last 7 days</h3>${usageDays(activations)}`;
 }
 /* Closed pages after the first on a ticket page, fetched by "Show older"; polling refreshes only the first. */
 const older = [];
