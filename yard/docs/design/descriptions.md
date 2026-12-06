@@ -75,8 +75,10 @@ The conductor writes a PR's body from the ticket (the open-PR step and every lat
 | Title | The ticket's title |
 | The link line | The body's first line: `Closes #N` for a ticket with a `github_issue`, `Refs #N` for a capture ticket (move.md 4a), none for an internal one. Written by the conductor at every body write, and by nobody else |
 | `## Problem`, `## After this` | The ticket's, word for word. Where the ticket has neither heading, the body's text before `## Done when`; with one heading, that part alone |
-| `## What changed` | The build job's `CHANGED:` block: at most 5 lines, each one change in plain words. A fix job that gives a block replaces the build's; nothing is appended, so the text cannot describe an earlier round's code |
-| `## How to check` | The build job's `CHECK:` block: at most 5 lines, each a command to run with the result to expect, or a thing to look at with what it should show. "Run the tests" is not one. A fix job's block replaces the build's, as `CHANGED:` does; a fix job with none keeps the build's |
+| `## What changed` | The newest author handoff's `changed` (pipeline.md, section 3): at most 5 lines, each one change in plain words. The newest `done` handoff from a build, fix or check repair replaces the one before; nothing is appended, so the text cannot describe an earlier round's code |
+| `## How to check` | The same handoff's `check`: at most 5 lines, each a command to run with the result to expect, or a thing to look at with what it should show. "Run the tests" is not one |
+| `## Left out` | The same handoff's `left_out`: what the ticket asked for that the change does not do. Absent when it is empty |
+| `## Weakened tests` | The same handoff's `weakened`: each test deleted, skipped or made to assert less. Absent when it is `none` |
 | `## Done when` | The ticket's |
 | `## Decisions` | As today |
 | `## Evidence` | Each finding's latest `EVIDENCE` block from a fix job (review-rounds.md, section 3), with the finding's and the job's ids. Absent when no fix job gave one |
@@ -95,11 +97,11 @@ Apart from the home path's shape and `.ts.net`, it works on values yardd knows, 
 
 When the body is written. The conductor writes the PR's body when it opens the PR and again at every push step, whatever the ticket's decisions. Today a push updates the body only when the ticket has a role decision, which would leave a fix's `CHANGED:` unseen.
 
-`briefs/build.md` and `briefs/fix.md` ask for the two blocks at the end of the job's answer, in the same form as the blocks they already give. The two blocks are information. No review reads them for findings, no gate reads them, and nothing about them holds a merge.
+`briefs/build.md` asks for the fields in the form the build ends with through `yard job end`. Until P3, `briefs/fix.md` and `briefs/check-repair.md` still ask for `CHANGED:` and `CHECK:` blocks at the end of the job's answer: the conductor parses them into a handoff row of the job's own, keeping the newest handoff's value for a block the job leaves out. A ticket whose jobs all ended before handoffs reads the blocks from the jobs' text. The fields are information. No review reads them for findings, no gate reads them, and nothing about them holds a merge.
 
 | Case | What the conductor does |
 |---|---|
-| A job gives neither block | Those two parts are absent from the PR body. The job is not failed |
+| A job gives neither block | It writes no handoff, so the parts come from the handoff before it, or are absent from the PR body. The job is not failed |
 | A block longer than 5 lines | Cut at 5, with a last line saying how many were left out. Not refused |
 | A host path, user name or token in a block | Removed by the redaction below before the body is sent |
 | A closing keyword before an issue reference ("fixes #12") | The reference is written as plain text, not a link GitHub acts on. A lane's prose must not close an issue; only the conductor's link line does |

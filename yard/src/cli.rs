@@ -757,6 +757,22 @@ pub enum JobCommand {
         #[arg(long)]
         why: String,
     },
+    /// End the job you are running with an outcome and its handoff form, a
+    /// JSON file (`docs/design/pipeline.md`, sections 2 and 3). yardd checks
+    /// the form against the job's node and stores it, or refuses with one
+    /// line per fault: correct the file and run it again. It runs once per
+    /// job, and only for the lane's own job.
+    End {
+        /// `done`, `question` or `blocked` for an author's job.
+        outcome: String,
+        /// The form, a JSON file; `-` reads it from stdin.
+        #[arg(long, required = true)]
+        form: Option<PathBuf>,
+        /// The job, by the key it was started under. Default: `YARD_JOB`,
+        /// which yard sets in every model job's environment.
+        #[arg(long, env = "YARD_JOB")]
+        job: String,
+    },
 }
 
 #[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
@@ -1895,6 +1911,9 @@ pub(crate) fn request(command: &Command) -> Result<Request, CliError> {
             command: TicketCommand::Edit { body_file, .. },
         } => Some(body_file),
         Command::Answer { text_file, .. } | Command::Post { text_file, .. } => Some(text_file),
+        Command::Job {
+            command: JobCommand::End { form, .. },
+        } => Some(form),
         Command::Unpark {
             ruling,
             ruling_file,
@@ -2316,7 +2335,12 @@ pub fn execute_store_on(
         } => lessons::miss(store, *post, kind, named(by)?, why),
         Command::Session { command } => lessons::session_command(command, store),
         Command::Activation { command } => activation_command(command, store, config),
-        Command::Job { .. } => Err(CliError::NeedsService("job stop")),
+        Command::Job {
+            command: JobCommand::Stop { .. },
+        } => Err(CliError::NeedsService("job stop")),
+        Command::Job {
+            command: JobCommand::End { .. },
+        } => Err(CliError::NeedsService("job end")),
         Command::Host { .. } => Err(CliError::NeedsService("host forget")),
         Command::Restart { .. } => Err(CliError::NeedsService("restart")),
         Command::Lane { .. } => Err(CliError::NeedsService("lane stop")),
