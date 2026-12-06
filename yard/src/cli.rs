@@ -4307,6 +4307,7 @@ fn run_pass(
             required_checks,
             main_checks,
             waits: env.config.waits,
+            quota: env.config.quota.clone(),
             environment_hints,
             docs,
             merge,
@@ -4370,6 +4371,10 @@ fn waiting_on(wait: &Wait) -> String {
         Wait::Rerun => "CI was asked to rerun the failed jobs".to_string(),
         Wait::FailedRunNotDone => "a failed run still has jobs running".to_string(),
         Wait::NoModel(why) => why.clone(),
+        Wait::Quota(kind, out) => format!(
+            "no entry of the {kind} list may run on quota: {}",
+            out.join(", ")
+        ),
         Wait::StaleConflict => {
             "GitHub still reports a conflict with main that is already merged".to_string()
         }
@@ -8442,6 +8447,7 @@ esac
         let repo = &config.repos["example/widgets"];
         assert_eq!(repo.check_timeout_secs, Some(5400));
         let spec = JobSpec {
+            quota: Default::default(),
             not_harness: Vec::new(),
             token: None,
             ticket: TicketId(1),
