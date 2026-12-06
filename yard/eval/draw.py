@@ -3,9 +3,9 @@
 
   draw.py draw         draw the 10 and each stratum's two reserves by seed, into <dir>/draw.json
   draw.py check        every drawn issue has its frozen text beside the draw file
-  draw.py use-reserve  give a stratum's next reserve the next pair number, 11 to 14
+  draw.py use-reserve  give a stratum's next reserve the next pair number, 11 to 16; none left logs an empty place
   draw.py hold         mark the 10 and the reserves blocked on the product repo, with a comment
-  draw.py release      remove the eval's mark and comment when the run ends, keeping a label it did not add (D-188-2)
+  draw.py release      remove the eval's mark and comment when the run ends, or for one urgent issue (--issue N), keeping a label it did not add (D-188-2, D-188-5)
 
 The pool is a JSON file the triage role writes before the draw, every issue sized.
 A seed orders each stratum by a hash of the seed and the issue number, so the draw
@@ -25,7 +25,7 @@ STRATA = {"small": 4, "medium": 4, "needs-plan": 2}
 RESERVES = 2
 TYPES = ("bug", "test", "enhancement")
 FIRST_RESERVE_PAIR = 11
-LAST_RESERVE_PAIR = 14
+LAST_RESERVE_PAIR = 16  # three strata, two reserves each (eval.md section 4)
 SETUP_FAULT = 3
 # Section 4 keeps trying seed plus one; the bound only stops a pool no seed can satisfy.
 DEFAULT_TRIES = 100000
@@ -229,7 +229,7 @@ def reserve_text(d, issue):
 def frozen_texts(d, out):
     """{path: title wanted} for every frozen text the draw needs: NN.md for each pair,
     reserve-<issue>.md for each reserve not yet used."""
-    used = {u["issue"] for u in out["used"]}
+    used = {u["issue"] for u in out["used"]} | set(out.get("released", []))
     want = {os.path.join(d, "%s.md" % p): v["title"] for p, v in out["pairs"].items()}
     want.update({reserve_text(d, r["issue"]): r["title"] for rs in out["reserves"].values() for r in rs if r["issue"] not in used})
     return want
@@ -269,8 +269,9 @@ def cmd_check(args):
 
 
 def cmd_use_reserve(args):
-    """The next reserve of the dropped pair's stratum takes the next pair number (amendment
-    D-188-1 item 3); a fifth reserve, or a third in one stratum, is a setup fault."""
+    """The next reserve of the dropped pair's stratum takes the next pair number, 11 to 16
+    (D-188-5); a seventh reserve is a setup fault. A stratum with no reserve left logs the
+    place as empty and the run goes on one pair short (eval.md section 8): no fault."""
     out = load_draw(args.dir)
     dropped = out["pairs"].get(args.replaces)
     if dropped is None:
@@ -279,12 +280,17 @@ def cmd_use_reserve(args):
         raise SystemExit("pair %s was already replaced" % args.replaces)
     used = {u["issue"] for u in out["used"]}
     stratum = dropped["stratum"]
-    left = [r for r in out["reserves"][stratum] if r["issue"] not in used]
+    left = [r for r in out["reserves"][stratum] if r["issue"] not in used and r["issue"] not in out.get("released", [])]
     pair = FIRST_RESERVE_PAIR + len(out["used"])
     if pair > LAST_RESERVE_PAIR:
-        raise SetupFault("a fifth reserve is needed")
+        raise SetupFault("a seventh reserve is needed")
     if not left:
-        raise SetupFault("stratum %s has no reserve left" % stratum)
+        dropped["dropped"] = True
+        out.setdefault("empty", []).append({"replaces": args.replaces, "stratum": stratum})
+        save_draw(args.dir, out)
+        print(json.dumps({"pair": None, "empty": args.replaces, "stratum": stratum}))
+        print("stratum %s has no reserve left: place %s is left empty, the run goes on one pair short" % (stratum, args.replaces), file=sys.stderr)
+        return
     r, nn = left[0], "%02d" % pair
     src = reserve_text(args.dir, r["issue"])
     if not os.path.exists(src):
@@ -300,8 +306,10 @@ def cmd_use_reserve(args):
 
 
 def held(out):
-    """Every issue the run holds: the 10 and all the reserves, used or not."""
-    return sorted({v["issue"] for v in out["pairs"].values()} | {r["issue"] for rs in out["reserves"].values() for r in rs})
+    """Every issue the run holds: the 10 and all the reserves, used or not, less any
+    released early as urgent."""
+    every = {v["issue"] for v in out["pairs"].values()} | {r["issue"] for rs in out["reserves"].values() for r in rs}
+    return sorted(every - set(out.get("released", [])))
 
 
 def gh(*args, stdin=None):
@@ -379,11 +387,16 @@ LEFT_BLOCKED = {
 def cmd_release(args):
     """Removes the eval's comment from each held issue. The label comes off only when the
     eval added it and the issue names no open blocker now; otherwise it stays and the issue
-    is listed as left blocked, for the run's report (D-188-2). Running it again gives the
-    same list."""
-    record = load_draw(args.dir).get("held", {})
+    is listed as left blocked, for the run's report (D-188-2). With --issue N it does this
+    for that one issue, as the urgent release of eval.md section 8, and records it as
+    released so the end-of-run release and a later hold leave it alone; the rule is the
+    same (D-188-5). Running it again gives the same list."""
+    out = load_draw(args.dir)
+    record = out.get("held", {})
+    if args.issue is not None and args.issue not in held(out):
+        raise SystemExit("#%s is not held by this draw" % args.issue)
     left = {}
-    for n in held(load_draw(args.dir)):
+    for n in [args.issue] if args.issue is not None else held(out):
         have, body, comments = issue_state(args.product, n)
         for cid, text in comments:
             if text.strip() == COMMENT:
@@ -399,6 +412,9 @@ def cmd_release(args):
         elif args.label in have:
             gh("issue", "edit", str(n), "-R", args.product, "--remove-label", args.label)
         print("#%s: %s" % (n, left.get(n, "released")))
+    if args.issue is not None:
+        out.setdefault("released", []).append(args.issue)
+        save_draw(args.dir, out)
     if left:
         print("Left blocked, for the run's report:\n%s" % "\n".join("#%s %s" % kv for kv in left.items()))
 
@@ -418,6 +434,8 @@ def main(argv=None):
         if name in ("hold", "release"):
             s.add_argument("--product", required=True, help="owner/name of the product repo")
             s.add_argument("--label", default=LABEL, help="the product repo's blocked label")
+        if name == "release":
+            s.add_argument("--issue", type=int, help="release this one issue early, as an urgent release (it stays released)")
     args = p.parse_args(argv)
     try:
         {"draw": cmd_draw, "check": cmd_check, "use-reserve": cmd_use_reserve, "hold": cmd_hold, "release": cmd_release}[args.cmd](args)

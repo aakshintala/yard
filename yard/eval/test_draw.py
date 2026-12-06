@@ -173,30 +173,39 @@ class Draw(Base):
         self.write_texts(out)
         self.assertEqual(self.run_cmd("check", "--dir", self.dir)[0], 0)
 
-    def test_reserves_take_pairs_11_to_14_in_the_order_used_and_a_fifth_is_a_setup_fault(self):
+    def test_reserves_take_pairs_11_to_16_in_the_order_used_and_pair_17_is_refused(self):
         out = self.make(wide_pool())
         self.write_texts(out)
         used = []
-        for replaces in ("06", "02", "07", "09"):
+        for replaces in ("06", "02", "07", "09", "01", "10"):
             code, got, err = self.run_cmd("use-reserve", "--dir", self.dir, "--replaces", replaces)
             self.assertEqual(code, 0, err)
             used.append(json.loads(got))
-        st = {u["replaces"]: u for u in m.load_draw(self.dir)["used"]}
-        self.assertEqual([u["pair"] for u in used], ["11", "12", "13", "14"])
+        self.assertEqual([u["pair"] for u in used], ["11", "12", "13", "14", "15", "16"])
         self.assertEqual(used[0]["issue"], out["reserves"]["medium"][0]["issue"])
         self.assertEqual(used[2]["issue"], out["reserves"]["medium"][1]["issue"])
         self.assertEqual(used[1]["issue"], out["reserves"]["small"][0]["issue"])
+        self.assertEqual(used[5]["issue"], out["reserves"]["needs-plan"][1]["issue"])
         after = m.load_draw(self.dir)
-        self.assertEqual([u["pair"] for u in after["used"]], ["11", "12", "13", "14"])
+        self.assertEqual([u["pair"] for u in after["used"]], ["11", "12", "13", "14", "15", "16"])
         self.assertTrue(after["pairs"]["06"]["dropped"])
         self.assertEqual(after["pairs"]["11"]["replaces"], "06")
-        self.assertEqual(st["09"]["stratum"], "needs-plan")
+        self.assertEqual(after["used"][3]["stratum"], "needs-plan")
         with open(os.path.join(self.dir, "11.md")) as f:
             self.assertEqual(f.readline().strip(), "# Issue %d" % used[0]["issue"])
+        with open(os.path.join(self.dir, "16.md")) as f:
+            self.assertEqual(f.readline().strip(), "# Issue %d" % used[5]["issue"])
         self.assertEqual(self.run_cmd("check", "--dir", self.dir)[0], 0)
-        code, _, err = self.run_cmd("use-reserve", "--dir", self.dir, "--replaces", "01")
+        # Every stratum is spent. Only a reserve that is somehow left would take pair 17.
+        after["reserves"]["small"].append({"issue": 9999, "title": "Issue 9999", "checks": {}})
+        m.save_draw(self.dir, after)
+        with open(m.reserve_text(self.dir, 9999), "w") as f:
+            f.write("# Issue 9999\n")
+        code, _, err = self.run_cmd("use-reserve", "--dir", self.dir, "--replaces", "03")
         self.assertEqual(code, m.SETUP_FAULT)
-        self.assertIn("fifth reserve", err)
+        self.assertIn("seventh reserve", err)
+        self.assertFalse(os.path.exists(os.path.join(self.dir, "17.md")))
+        self.assertFalse(m.load_draw(self.dir)["pairs"]["03"].get("dropped"))
 
     def test_a_reserve_that_breaks_the_type_check_in_place_of_a_pair_is_never_taken(self):
         # Small holds 2 bugs, 2 tests and 2 enhancements; the others only enhancements. A ten
@@ -269,14 +278,25 @@ class Draw(Base):
         self.assertEqual(self.run_cmd("check", "--dir", self.dir)[0], 0)
         self.assertTrue(os.path.exists(os.path.join(self.dir, "11.md")))
 
-    def test_a_third_reserve_in_one_stratum_is_a_setup_fault(self):
+    def test_a_stratum_with_no_reserve_left_logs_an_empty_place_and_is_not_a_fault(self):
         self.write_texts(self.make(wide_pool()))
         for replaces in ("01", "02"):
             self.assertEqual(self.run_cmd("use-reserve", "--dir", self.dir, "--replaces", replaces)[0], 0)
-        code, _, err = self.run_cmd("use-reserve", "--dir", self.dir, "--replaces", "03")
-        self.assertEqual(code, m.SETUP_FAULT)
-        self.assertIn("no reserve left", err)
-        self.assertEqual(len(m.load_draw(self.dir)["used"]), 2)
+        code, got, err = self.run_cmd("use-reserve", "--dir", self.dir, "--replaces", "03")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(json.loads(got), {"pair": None, "empty": "03", "stratum": "small"})
+        self.assertIn("left empty", err)
+        after = m.load_draw(self.dir)
+        self.assertEqual(len(after["used"]), 2)
+        self.assertEqual(after["empty"], [{"replaces": "03", "stratum": "small"}])
+        self.assertTrue(after["pairs"]["03"]["dropped"])
+        # The next reserve used elsewhere still takes the next number: an empty place uses none.
+        code, got, _ = self.run_cmd("use-reserve", "--dir", self.dir, "--replaces", "05")
+        self.assertEqual(json.loads(got)["pair"], "13")
+        # The same pair is not logged twice.
+        with self.assertRaises(SystemExit):
+            self.run_cmd("use-reserve", "--dir", self.dir, "--replaces", "03")
+        self.assertEqual(len(m.load_draw(self.dir)["empty"]), 1)
 
 
 class FakeGh:
@@ -446,6 +466,66 @@ class Hold(Base):
         held = m.load_draw(self.dir)["held"]
         self.assertTrue(held[str(first)]["had_label"])
         self.assertFalse(any(v["had_label"] for k, v in held.items() if k != str(first)))
+
+    def urgent_cmd(self, n):
+        return self.run_cmd("release", "--dir", self.dir, "--product", "acme/widget", "--issue", str(n))
+
+    def test_urgent_release_of_an_eval_added_label_removes_it_and_the_comment_and_the_end_release_skips_it(self):
+        out = self.make(wide_pool())
+        fake = FakeGh()
+        issues = m.held(out)
+        with mock.patch.object(m, "gh", fake):
+            self.hold_cmd()
+            code, text, _ = self.urgent_cmd(issues[0])
+            self.assertEqual(code, 0)
+            self.assertIn("#%s: released" % issues[0], text)
+            self.assertNotIn("blocked", fake.labels[issues[0]])
+            self.assertEqual(fake.comments[issues[0]], [])
+            self.assertIn("blocked", fake.labels[issues[1]])  # no other issue is touched
+            self.assertEqual(fake.comments[issues[1]], [m.COMMENT])
+            self.assertEqual(m.load_draw(self.dir)["released"], [issues[0]])
+            # Someone else labels it again; neither a hold nor the end release touches it.
+            fake.labels[issues[0]].add("blocked")
+            self.hold_cmd()
+            self.release_cmd()
+        self.assertIn("blocked", fake.labels[issues[0]])
+        self.assertEqual(fake.comments[issues[0]], [])
+        self.assertFalse(any("blocked" in fake.labels[n] for n in issues[1:]))
+
+    def test_urgent_release_after_a_pre_existing_blocked_label_removes_only_the_comment(self):
+        out = self.make(wide_pool())
+        fake = FakeGh()
+        first = m.held(out)[0]
+        fake.labels[first] = {"blocked"}
+        with mock.patch.object(m, "gh", fake):
+            self.hold_cmd()
+            code, text, _ = self.urgent_cmd(first)
+        self.assertEqual(code, 0)
+        self.assertIn("#%s left blocked: blocked before the hold" % first, text)
+        self.assertIn("blocked", fake.labels[first])
+        self.assertEqual(fake.comments[first], [])
+
+    def test_urgent_release_keeps_a_blocker_label_gained_during_the_run_and_the_log_line_says_so(self):
+        out = self.make(wide_pool())
+        fake = FakeGh()
+        first = m.held(out)[0]
+        with mock.patch.object(m, "gh", fake):
+            self.hold_cmd()
+            fake.bodies[first] = "Blocked on #901."
+            code, text, _ = self.urgent_cmd(first)
+        self.assertEqual(code, 0)
+        self.assertIn("#%s left blocked: gained a blocker during the run" % first, text)
+        self.assertIn("blocked", fake.labels[first])
+        self.assertEqual(fake.comments[first], [])
+
+    def test_urgent_release_of_an_issue_the_draw_does_not_hold_is_refused(self):
+        out = self.make(wide_pool())
+        fake = FakeGh()
+        with mock.patch.object(m, "gh", fake):
+            self.hold_cmd()
+            with self.assertRaises(SystemExit):
+                self.urgent_cmd(99999)
+        self.assertNotIn("released", m.load_draw(self.dir))
 
 
 if __name__ == "__main__":
