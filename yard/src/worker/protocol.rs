@@ -131,6 +131,10 @@ pub enum GitCall {
         worktree: Worktree,
         commit: CommitSha,
     },
+    Tree {
+        worktree: Worktree,
+        commit: CommitSha,
+    },
     ConflictMarkers {
         worktree: Worktree,
         paths: Vec<String>,
@@ -173,6 +177,12 @@ pub enum GitCall {
         worktree: Worktree,
         paths: Vec<String>,
     },
+    HasLine {
+        worktree: Worktree,
+        commit: CommitSha,
+        path: String,
+        line: String,
+    },
     AheadOfMain {
         worktree: Worktree,
     },
@@ -213,6 +223,7 @@ impl GitCall {
             | GitCall::AbortMerge { worktree }
             | GitCall::Reset { worktree, .. }
             | GitCall::Parents { worktree, .. }
+            | GitCall::Tree { worktree, .. }
             | GitCall::ConflictMarkers { worktree, .. }
             | GitCall::IsMainMerge { worktree, .. }
             | GitCall::ReproducesMerge { worktree, .. }
@@ -224,6 +235,7 @@ impl GitCall {
             | GitCall::WorkflowFiles { worktree }
             | GitCall::DiffStat { worktree }
             | GitCall::OnMain { worktree, .. }
+            | GitCall::HasLine { worktree, .. }
             | GitCall::AheadOfMain { worktree }
             | GitCall::IsAncestor { worktree, .. } => Some(worktree),
             GitCall::Worktree { .. }
@@ -318,6 +330,10 @@ pub enum Message {
         lanes: Option<u32>,
         builds: Option<u32>,
         repos: Vec<String>,
+        /// The host's `check_env`, as `worker.toml` gives it: part of each
+        /// check receipt's command (pipeline.md section 5).
+        #[serde(default)]
+        check_env: Vec<String>,
     },
     /// yardd: the worker is not accepted, and the connection closes.
     Refused {
@@ -328,6 +344,11 @@ pub enum Message {
         id: u64,
         key: String,
         order: Order,
+        /// The lane's token, which the job gets as `YARD_TOKEN` and the
+        /// worker never writes to disk. Absent until yardd issues lane
+        /// tokens (identities.md, ticket 3).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        token: Option<String>,
     },
     /// Worker: the reply to `launch`; the job runs.
     Started {
@@ -374,6 +395,10 @@ pub enum Message {
         base_branch: String,
         #[serde(flatten)]
         call: GitCall,
+        /// The lane's token, which the git command gets as `YARD_TOKEN`;
+        /// never the worker's own. Absent as for `launch`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        token: Option<String>,
     },
     /// Worker: the reply to any call but `launch` that went well. `find`
     /// gets a handle or null, `result` an [`Ended`] or null while the job
@@ -394,9 +419,13 @@ pub enum Message {
         #[serde(flatten)]
         ended: Ended,
     },
+    /// Worker: still here, with `running` jobs, and what the host read of
+    /// its disks and memory (`docs/design/repos.md`, section 5).
     Heartbeat {
         seq: u64,
         running: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        gauges: Option<crate::gauges::Gauges>,
     },
     HeartbeatAck {
         seq: u64,
@@ -569,7 +598,16 @@ mod tests {
             )),
         };
         let key = "t-1-check-1-1".to_string();
-        round_trip(Message::Launch { id: 1, key, order }, "launch");
+        let token = Some("yard_lane_x".to_string());
+        round_trip(
+            Message::Launch {
+                id: 1,
+                key,
+                order,
+                token,
+            },
+            "launch",
+        );
     }
 
     #[test]
@@ -679,6 +717,7 @@ mod tests {
             ticket: TicketId(1),
             base_branch: "main".to_string(),
             call,
+            token: None,
         };
         assert_eq!(serde_json::to_value(&message).unwrap()["op"], "locate");
         round_trip(message, "git");
@@ -686,7 +725,38 @@ mod tests {
 
     #[test]
     fn heartbeat_round_trips() {
-        round_trip(Message::Heartbeat { seq: 7, running: 2 }, "heartbeat");
+        round_trip(
+            Message::Heartbeat {
+                seq: 7,
+                running: 2,
+                gauges: None,
+            },
+            "heartbeat",
+        );
+        let gauges = crate::gauges::Gauges {
+            disks: vec![crate::gauges::DiskGauge {
+                path: "/w".to_string(),
+                free_gb: 40,
+                min_free_gb: 20,
+                lanes: true,
+                unreadable: false,
+            }],
+            memory: Some(crate::gauges::Memory {
+                total_mb: 30_000,
+                avail_mb: 6_000,
+            }),
+            mem_pressure: Some(3),
+            min_avail_mem_pct: 10,
+            max_mem_pressure: None,
+        };
+        round_trip(
+            Message::Heartbeat {
+                seq: 8,
+                running: 0,
+                gauges: Some(gauges),
+            },
+            "heartbeat",
+        );
     }
 
     #[test]
@@ -695,6 +765,7 @@ mod tests {
             lanes: Some(2),
             builds: None,
             repos: vec!["owner/name".to_string()],
+            check_env: vec!["CARGO_BUILD_JOBS=2".to_string()],
         };
         round_trip(message, "capacity");
     }
@@ -719,6 +790,7 @@ mod tests {
                 ancestor: CommitSha("a".to_string()),
                 descendant: CommitSha("b".to_string()),
             },
+            token: None,
         };
         let value = serde_json::to_value(&message).unwrap();
         assert_eq!(value["op"], "is_ancestor", "{value}");
@@ -733,6 +805,7 @@ mod tests {
             ticket: TicketId(1),
             base_branch: "main".to_string(),
             call,
+            token: Some("yard_lane_x".to_string()),
         };
         round_trip(message, "git");
     }

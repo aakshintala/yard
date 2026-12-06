@@ -1,8 +1,8 @@
 use std::cell::{Cell, RefCell};
 
 use super::{
-    BaseCi, Check, CheckState, FailedLog, GitHub, Issue, IssueClose, IssueComment, IssueState,
-    OpenPr, PrSnapshot, PrState, Rerun, Reruns, ReviewStatus, RunAttempt,
+    BaseCi, Check, CheckState, CommentWrite, FailedLog, GitHub, Issue, IssueClose, IssueComment,
+    IssueState, OpenPr, PrSnapshot, PrState, Rerun, Reruns, ReviewStatus, RunAttempt,
 };
 use crate::ports::PortError;
 use crate::types::{CommitSha, IssueNumber, PrNumber};
@@ -26,6 +26,7 @@ pub struct FakeGitHub {
     pr_comments: RefCell<Vec<(PrNumber, String)>>,
     fail_close: Cell<bool>,
     fail_body: Cell<bool>,
+    fail_remove_label: Cell<bool>,
     before_open: RefCell<Option<Box<dyn FnOnce() + Send>>>,
     merge_on_close: Cell<bool>,
     die_after_merge: Cell<bool>,
@@ -65,6 +66,7 @@ impl FakeGitHub {
             pr_comments: RefCell::new(Vec::new()),
             fail_close: Cell::new(false),
             fail_body: Cell::new(false),
+            fail_remove_label: Cell::new(false),
             before_open: RefCell::new(None),
             merge_on_close: Cell::new(false),
             die_after_merge: Cell::new(false),
@@ -121,6 +123,7 @@ impl FakeGitHub {
                 run: (state != CheckState::Pending).then_some(RunAttempt { run: 1, attempt }),
                 queued: state == CheckState::Pending,
                 platform: None,
+                conclusion: state.conclusion(),
             }],
             conflicting: false,
             merge_commit: None,
@@ -221,6 +224,37 @@ impl FakeGitHub {
         self.comments.borrow().clone()
     }
 
+    /// The labels issue `issue` carries now, in the order put on.
+    pub fn labels(&self, issue: IssueNumber) -> Vec<String> {
+        self.issues
+            .borrow()
+            .iter()
+            .find(|known| known.number == issue)
+            .map(|known| known.labels.clone())
+            .unwrap_or_default()
+    }
+
+    /// The labels of `issue`, changed by `change`; a 404 for an issue never
+    /// added.
+    fn relabel(
+        &self,
+        issue: IssueNumber,
+        change: impl FnOnce(&mut Vec<String>),
+    ) -> Result<(), PortError> {
+        let mut issues = self.issues.borrow_mut();
+        let known = issues
+            .iter_mut()
+            .find(|known| known.number == issue)
+            .ok_or_else(|| failed(format!("#{issue}: GitHub answered 404")))?;
+        change(&mut known.labels);
+        Ok(())
+    }
+
+    /// Make each `remove_label` fail, or stop failing.
+    pub fn fail_remove_label(&self, fail: bool) {
+        self.fail_remove_label.set(fail);
+    }
+
     /// Every issue closed, oldest first. Closing a closed issue adds nothing.
     pub fn closed_issues(&self) -> Vec<(IssueNumber, IssueClose)> {
         self.closed.borrow().clone()
@@ -305,6 +339,7 @@ impl FakeGitHub {
             run: Some(RunAttempt { run: 9, attempt: 1 }),
             queued: false,
             platform: None,
+            conclusion: CheckState::Failed.conclusion(),
         });
         *self.base_failed.borrow_mut() = (Some(CommitSha(head.to_string())), failed.collect());
     }
@@ -639,6 +674,46 @@ impl GitHub for FakeGitHub {
             .filter(|(n, _)| *n == issue)
             .map(|(_, comment)| comment.clone())
             .collect())
+    }
+
+    fn upsert_comment(
+        &self,
+        _repo: &str,
+        issue: IssueNumber,
+        marker: &str,
+        body: &str,
+    ) -> Result<CommentWrite, PortError> {
+        let text = format!("{marker}\n\n{body}");
+        let mut comments = self.comments.borrow_mut();
+        let found = comments
+            .iter_mut()
+            .find(|(on, posted)| *on == issue && posted.lines().next() == Some(marker));
+        Ok(match found {
+            Some((_, posted)) if *posted == text => CommentWrite::Unchanged,
+            Some((_, posted)) => {
+                *posted = text;
+                CommentWrite::Edited
+            }
+            None => {
+                comments.push((issue, text));
+                CommentWrite::Posted
+            }
+        })
+    }
+
+    fn add_label(&self, _repo: &str, issue: IssueNumber, label: &str) -> Result<(), PortError> {
+        self.relabel(issue, |labels| {
+            if !labels.iter().any(|known| known == label) {
+                labels.push(label.to_string());
+            }
+        })
+    }
+
+    fn remove_label(&self, _repo: &str, issue: IssueNumber, label: &str) -> Result<(), PortError> {
+        if self.fail_remove_label.get() {
+            return Err(failed(format!("#{issue}: removing {label} failed")));
+        }
+        self.relabel(issue, |labels| labels.retain(|known| known != label))
     }
 
     fn issue_state(&self, _repo: &str, issue: IssueNumber) -> Result<IssueState, PortError> {

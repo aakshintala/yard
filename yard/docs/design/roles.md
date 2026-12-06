@@ -118,13 +118,12 @@ One table per moved role. A role with no `[roles.<name>]` table, or with `activa
 | `activations` | `true` | `yardd` starts activations for this role |
 | `charter` | required | Path of the charter file, relative to `yard.toml` |
 | `charter_max_bytes` | `12000` | Config load fails when the charter, with the 14 bytes of its heading and blank lines, is larger |
-| `model` | required | The models the role runs on: a `[models]` step, one table, a list, or a table of tiers (models.md section 1). The entry picked is passed to `delegate` as `<model>:<effort>`; the model picks the harness |
-| `effort` | required | Passed to `delegate` |
+| `model` | required | A step in the `[models]` form (models.md section 1): one table, a list, or a table of tiers. The entry picked from it gives the model and its effort, which go to `delegate`; the model picks the harness |
 | `lessons_always_max_bytes` | `8000` | Budget for the rendered `always` lessons, the brief's part 3. Adding an `always` lesson past it is refused |
 | `lessons_matched_max_bytes` | `8000` | Budget for the rendered matched lessons, part 5 |
 | `commitments_cap` | `30` | Open commitments at most |
 | `commitments_max_bytes` | `8000` | Budget for the rendered commitments, part 4 |
-| `subject_max_bytes` | `28000` | Budget for the subject, part 6 |
+| `subject_max_bytes` | `28000` | Budget for the subject, part 6; at least 8192 for the triage role, whose triage brief keeps `briefs/triage.md` whole and a line for every role, each charter cut to fit (console-api.md ticket 16) |
 | `decisions_max_bytes` | `6000` | Budget for decisions, part 7: same-ticket decisions, those on joined tickets, then live `repo` decisions (section 2b) |
 | `factory_max_bytes` | `4000` | Budget for the factory's state, part 8 |
 | `parks` | `[]` | Park reasons this role takes and that start an activation for it, such as `["round_limit", "spend.stopped", "no_progress", "pass_failed"]`. A reason on no role's list takes the default taker of parks.md section 2; two roles listing one reason fail config load |
@@ -690,7 +689,7 @@ A post is tied to its activation by the column `posts.activation`, stamped from 
 
 ## 7. How an activation runs
 
-- A new job kind `activation`, through the job runner and worker of `worker.md`. `prepare` builds the `Order`: `prompt` is the brief, `model` and `effort` from `[roles.<name>]`. `launch`, `find`, `result` and `cancel` are unchanged.
+- A new job kind `activation`, through the job runner and worker of `worker.md`. `prepare` builds the `Order`: `prompt` is the brief, and it takes the model and effort of the entry picked from the role's `[models]` step. `launch`, `find`, `result` and `cancel` are unchanged.
 - It runs on the control host: the order goes to the worker of `[service] host`. It never runs on a lane host.
 - It runs under the role's identity. At start, `yardd` issues a token with identity `<role>` and `activation_id` set; it is valid only while that activation is `running`, as a lane token is valid only while its claim lives. The job gets it as `YARD_TOKEN`, with `YARD_ACTIVATION=<id>`. `tokens` gains the column `activation_id`.
 - It runs as the role's Unix user, in a runner unit for roles (`deploy/systemd/yard-role-runner.service`), beside the lane and review runners of the identities design. Until that unit exists, it runs where jobs run today.

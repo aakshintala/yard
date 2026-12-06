@@ -59,6 +59,7 @@ pub fn brief_files() -> Vec<String> {
             MERGE_REVIEW_BRIEF,
             TASK_QUESTIONS_BRIEF,
             crate::brief::PREAMBLE_FILE,
+            crate::brief::TRIAGE_FILE,
         ]
         .map(str::to_string),
     );

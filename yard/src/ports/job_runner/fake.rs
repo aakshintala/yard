@@ -31,6 +31,7 @@ pub struct FakeJobRunner {
     usage: RefCell<Usage>,
     tokens: std::cell::Cell<Option<u64>>,
     held: std::cell::Cell<bool>,
+    check_command: RefCell<Option<Vec<String>>>,
 }
 
 impl FakeJobRunner {
@@ -50,6 +51,7 @@ impl FakeJobRunner {
             usage: RefCell::new(Usage::default()),
             tokens: std::cell::Cell::new(Some(100)),
             held: std::cell::Cell::new(false),
+            check_command: RefCell::new(None),
         }
     }
 
@@ -57,6 +59,13 @@ impl FakeJobRunner {
     /// for a job that reports no usage. 100 until set.
     pub fn use_tokens(&self, tokens: Option<u64>) {
         self.tokens.set(tokens);
+    }
+
+    /// Say what [`JobRunner::check_command`] gives from now on: `None`, the
+    /// default, for no receipts.
+    pub fn use_check_command(&self, command: Option<&[&str]>) {
+        *self.check_command.borrow_mut() =
+            command.map(|parts| parts.iter().map(|part| part.to_string()).collect());
     }
 
     /// Hold every job running: [`JobRunner::wait_for`] says it still runs
@@ -202,6 +211,7 @@ fn default_output(kind: JobKind) -> JobOutput {
             findings: Vec::new(),
         },
         JobKind::Verify => JobOutput::Verify {
+            quotes: Vec::new(),
             reading: None,
             open: Vec::new(),
             new: Vec::new(),
@@ -228,6 +238,10 @@ fn default_output(kind: JobKind) -> JobOutput {
 }
 
 impl JobRunner for FakeJobRunner {
+    fn check_command(&self) -> Option<Vec<String>> {
+        self.check_command.borrow().clone()
+    }
+
     fn pick(&self, spec: &JobSpec) -> Option<Pick> {
         if let Some(list) = self.lists.borrow().get(&(spec.kind, spec.tier)) {
             return Some(live::pick_from(list, spec));

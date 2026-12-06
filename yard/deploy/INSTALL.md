@@ -15,13 +15,20 @@ yardd reads the briefs at run time and will not start without all of them.
 
 ## 2. Users and the socket group
 
+Each kind of process has its own user (`docs/design/identities.md`, section 3): `yardd` runs as `yard`, the worker as `yard-worker`, and every job, check and git command in a worktree as `yard-lane`, in the runner (section 9). No job runs as `yard`, so none can read the store or act as admin. Each role's session runs as its own `yard-role-<name>`, which the owner makes.
+
 ```sh
+sudo groupadd --system yard-clients
 sudo useradd --system --create-home --home-dir /var/lib/yard --shell /usr/sbin/nologin yard
-sudo chmod 700 /var/lib/yard
-sudo usermod -aG yard <lane-user>     # once per lane user
+sudo useradd --system --create-home --home-dir /var/lib/yard-worker --shell /usr/sbin/nologin yard-worker
+sudo useradd --system --create-home --home-dir /var/lib/yard-lane --shell /usr/sbin/nologin yard-lane
+sudo chmod 700 /var/lib/yard /var/lib/yard-lane
+sudo chmod 750 /var/lib/yard-worker
+for user in yard yard-worker yard-lane; do sudo usermod -aG yard-clients "$user"; done
+sudo usermod -aG yard-clients yard-role-<name>     # once per role user
 ```
 
-The socket's group is `yard`, yardd's primary group, and its mode is 0660. The unit makes `/run/yard` (mode 0750) for it, so a lane user in the group reaches the socket and nothing else of yardd's. The database stays in `/var/lib/yard`, which only `yard` can enter. A lane user picks up the group at their next login.
+The socket's group is `yard-clients` (`[service] socket_group`, section 7) and its mode is 0660. `/etc/yard/yard.toml` is in that group too (section 7), so every user that runs `yard` reads it and reaches the socket: that is why `yard`, `yard-worker` and `yard-lane` are members. A unit's `SupplementaryGroups=` reaches only its own processes, not a `sudo -u yard` shell (`yard doctor`, section 8) or `sudo -u yard-lane` (the clone, section 6). The worker and runner units name the group as well; `yardd`'s drop-in does (section 8). A role user picks the group up at its next login. The token a caller sends decides what it may do. With `socket_group` set, that drop-in makes `/run/yard` mode 0711 and nothing but the socket is in it: a member of the group passes through to the socket, and nobody lists the directory. Without `socket_group` (a single-host install), install no drop-in and make no group: the socket keeps `yardd`'s group and `/run/yard` stays 0750. The database stays in `/var/lib/yard`, which only `yard` can enter. Section 10 lists every path's owner and mode.
 
 ## 3. Directories
 
@@ -35,7 +42,7 @@ sudo install -d -o yard -g yard -m 0700 /srv/backup/yard   # on the second disk
 
 ## 4. Toolchain and delegate
 
-Jobs and the check run with `[jobs] path` as their `PATH`. systemd's default `PATH` has neither of the programs below.
+On the box, jobs run as `yard-lane` and get its toolchain and logins (section 9); this section is for a single-host install, whose jobs run in `yardd`. Jobs and the check run with `[jobs] path` as their `PATH`. systemd's default `PATH` has neither of the programs below.
 
 - The check: `yard/rust-toolchain.toml` pins a toolchain, so `cargo` must be rustup's. Install rustup as `yard`, without its shell profile edits:
 
@@ -63,24 +70,25 @@ yardd will not start when a key is missing. `yard doctor` asks the running `yard
 
 yardd fetches, commits and pushes in one clone per repo at `<clones>/owner/name`, with `git` from the system `PATH`. Git never prompts (`GIT_TERMINAL_PROMPT=0`), so a missing credential fails at once.
 
-The clone holds its own push credential (`docs/design/worker.md`, section 3, (a)). Make it first, so the clone of a private repo works: for example an SSH deploy key with write access, added to the repo on GitHub.
+GitHub credentials come only from yard. Every git process yard starts asks `yard credential` for a GitHub token, which `yardd` mints: the conductor's own set for the conductor, and a read-only one for a job. No SSH key, deploy key or agent is used, and git refuses the `ssh` transport, so the host's own SSH login cannot reach a remote. Clone over `https`, and run the clone after `yardd` is up (section 8), since the token comes from it:
 
 ```sh
-sudo -u yard -H install -d -m 0700 /var/lib/yard/.ssh
-sudo -u yard -H ssh-keygen -t ed25519 -N '' -C yard -f /var/lib/yard/.ssh/id_ed25519
-# Add /var/lib/yard/.ssh/id_ed25519.pub to owner/name as a deploy key with write access.
-sudo -u yard -H ssh -o StrictHostKeyChecking=accept-new -T git@github.com   # records GitHub's host key
 sudo -u yard -H git config --global user.name "yard"
 sudo -u yard -H git config --global user.email "<the address commits carry>"
-sudo -u yard -H git clone git@github.com:owner/name.git /var/lib/yard/clones/owner/name
+sudo -u yard -H git -c credential.helper= -c 'credential.helper=!yard --config /etc/yard/yard.toml credential' \
+  -c credential.useHttpPath=true clone https://github.com/owner/name.git /var/lib/yard/clones/owner/name
 ```
 
-A deploy key serves one repo. For a second repo, give it its own key and a `Host` alias in `/var/lib/yard/.ssh/config`, and clone through the alias.
+A clone whose `origin` is `git@github.com:owner/name.git` or `ssh://git@github.com/owner/name.git` still works: yard's git config rewrites both to `https://github.com/owner/name.git`. An `origin` on any other ssh address, a `Host` alias included, is refused. Set it to the `https` address with `git remote set-url origin https://github.com/owner/name.git`.
+
+Every git process yard starts, the conductor's and each job's, reads yard's own global git config at `<clones>/.yard-git/config` and no system config (`GIT_CONFIG_NOSYSTEM=1`). Its only credential helper for `github.com` is `yard credential`, so git never asks a helper from the host's own config. yard copies `user.name` and `user.email` from the yard user's global git config into it, so the `git config --global` lines above still name the commits. Other settings in the host's global git config, such as `url.<base>.insteadOf`, are not read. yard rewrites the file before it starts a git process whenever it differs from what yard writes, and starts none when it cannot write it. A job on the same user can still edit it between that rewrite and git's read; only the separate user of migration step 5 takes the file out of a job's reach. Git's `GIT_CONFIG_COUNT`, `GIT_CONFIG_PARAMETERS` and `GIT_ASKPASS` from the environment are dropped.
+
+No ticket is placed on a host other than `yardd`'s until both the network API (`docs/design/identities.md`, ticket 7) and migration step 5 have landed. Until then the conductor pushes for every ticket, and on such a host that push, and any job, could use whatever login the host holds.
 
 ## 7. Config
 
 ```sh
-sudo install -o root -g yard -m 0640 yard.example.toml /etc/yard/yard.toml
+sudo install -o root -g yard-clients -m 0640 yard.example.toml /etc/yard/yard.toml
 ```
 
 Edit it. Set at least:
@@ -100,51 +108,55 @@ Edit it. Set at least:
 | `[service] socket` | `/run/yard/yardd.sock` |
 | `[service] backup_dir` | `/srv/backup/yard` |
 | `[service] host` | The `[hosts]` entry yardd runs passes on |
+| `[service] socket_group` | `yard-clients` |
+| `[service] worker_listen` | The box's tailnet address and a port, for its worker |
+| `[hosts.<name>] worker_token` | `/etc/yard/yardd-worker.token`, in the table of the host `[service] host` names |
 
-Lane users read the same file (group `yard`), so their `yard` command finds the socket.
+The `worker_token` is what keeps jobs off `yardd`'s user: with it, the host's jobs, checks and git commands run through the worker and its runner (section 9); without it they run inside `yardd`, as `yard`, which only a single-host install does. `[identity] enforce = "on"` is refused while the host has none.
+
+Every user in `yard-clients` reads the same file, so its `yard` command finds the socket.
+
+The worker token is an owner step. Make one (`openssl rand -hex 32`) and put it in two files, then remove the one you made it in: `yardd`'s copy, which only `yard` reads, and the worker's, which only `yard-worker` reads, not its group, which the runner shares:
+
+```sh
+sudo install -m 600 -o yard -g yard <token-file> /etc/yard/yardd-worker.token
+sudo install -m 400 -o yard-worker -g yard-worker <token-file> /etc/yard/worker.token
+```
 
 ## 8. Start and check
 
 ```sh
 sudo install -m 644 deploy/systemd/yardd.service /etc/systemd/system/
+sudo install -d -m 755 /etc/systemd/system/yardd.service.d
+sudo install -m 644 deploy/systemd/yardd.service.d/socket-group.conf /etc/systemd/system/yardd.service.d/
 sudo systemctl daemon-reload
 sudo systemctl enable --now yardd
 sudo -u yard YARD_CONFIG=/etc/yard/yard.toml yard doctor
 ```
 
-yardd will not start while a path it writes is not writable by `yard` or a brief is missing; `journalctl -u yardd` names each. `yard doctor` checks those and the rest: the key files, each clone (present, `origin` reachable, a git identity set), `delegate` and each program the check starts on `[jobs] path`. It prints one line per check and exits 1 if any failed. Run it as `yard`, after the start (the socket directory exists only while yardd runs). `yard status` alone does not show that a ticket can run.
+The drop-in is for a config that sets `[service] socket_group` (the box, as above). On a single-host install, skip its two lines. yardd will not start while a path it writes is not writable by `yard` or a brief is missing; `journalctl -u yardd` names each. `yard doctor` checks those and the rest: the key files, each clone (present, `origin` reachable, a git identity set), `delegate` and each program the check starts on `[jobs] path`. It prints one line per check and exits 1 if any failed. Run it as `yard`, after the start (the socket directory exists only while yardd runs). `yard status` alone does not show that a ticket can run.
 
 ## 9. The worker and its runner
 
-The box runs its lanes through a worker (`docs/design/worker.md`, section 7). It is two processes, each with its own user, so the code a job runs cannot read the worker's token:
+The box runs its lanes through a worker (`docs/design/worker.md`, section 7), never in `yardd`. It is two processes, each with its own user (section 2), so the code a job runs cannot read the worker's token:
 
 - `yard-worker.service` runs `yard worker` as `yard-worker`. It holds this host's worker token, talks to yardd and starts nothing itself.
 - `yard-runner.service` runs `yard runner` as `yard-lane`, in `yard-lanes.slice`. It starts every job, check and git command the worker asks for, and listens on `/run/yard-runner/runner.sock` (mode 0660, owner `yard-lane`, group `yard-worker`). The worker cannot enter `yard-lane`'s directories: the runner lists the clones for the worker's `capacity`, and refuses a connection from `yard-lane` itself, so a job cannot use the socket.
 
-Users and directories. The runner's group is `yard-worker`, so it can reach what the worker shares with it and nothing that is the worker's alone. The worker keeps its lease in `/var/lib/yard-worker`, which the runner and its jobs can read and not write, so a lane cannot extend its own lease.
+Directories. The runner's group is `yard-worker`, so it can reach what the worker shares with it and nothing that is the worker's alone. The worker keeps its lease in `/var/lib/yard-worker`, which the runner and its jobs can read and not write, so a lane cannot extend its own lease.
 
 ```sh
-sudo useradd --system --create-home --home-dir /var/lib/yard-worker --shell /usr/sbin/nologin yard-worker
-sudo useradd --system --create-home --home-dir /var/lib/yard-lane --shell /usr/sbin/nologin yard-lane
-sudo chmod 750 /var/lib/yard-worker
-sudo chmod 700 /var/lib/yard-lane
 sudo install -d -o yard-lane -g yard-lane -m 0700 \
   /var/lib/yard-lane/clones /var/lib/yard-lane/worktrees /var/lib/yard-lane/jobs /var/lib/yard-lane/tmp
 ```
 
-Then, as `yard-lane` with its home in place of `/var/lib/yard`, set up the toolchain and harness logins (section 4) and each clone, its push credential and its git identity (section 6). Its `cargo` lands in `/var/lib/yard-lane/.cargo/bin`, which `yard-runner.service` puts first on the `PATH` of every job and check (an `Environment=PATH=` line in the unit; `worker.toml` has no `PATH` key). Install `delegate` in `/usr/local/bin`, which that `PATH` also has. One harness needs a user session, which a system unit does not have, so let `yard-lane` keep one with nobody logged in:
+Then, as `yard-lane` with its home in place of `/var/lib/yard`, set up the toolchain and harness logins (section 4) and each clone, its push credential and its git identity (section 6). `yard-lane` is in `yard-clients` (section 2), so that clone's credential helper reads `/etc/yard/yard.toml` and reaches the socket. Its `cargo` lands in `/var/lib/yard-lane/.cargo/bin`, which `yard-runner.service` puts first on the `PATH` of every job and check (an `Environment=PATH=` line in the unit; `worker.toml` has no `PATH` key). Install `delegate` in `/usr/local/bin`, which that `PATH` also has. One harness needs a user session, which a system unit does not have, so let `yard-lane` keep one with nobody logged in:
 
 ```sh
 sudo loginctl enable-linger yard-lane
 ```
 
-The token file is an owner step. Make a token (`openssl rand -hex 32`). The worker's copy must be readable by `yard-worker` alone, not by its group, which the runner shares:
-
-```sh
-sudo install -m 400 -o yard-worker -g yard-worker <token-file> /etc/yard/worker.token
-```
-
-yardd's copy goes in a file `yard` can read, named by `worker_token` in the host's `[hosts.<name>]` table in `/etc/yard/yard.toml`. Set `[service] worker_listen` there too, and restart yardd.
+The worker's token file is `/etc/yard/worker.token`, made in section 7.
 
 The worker and the runner share one config. The runner ignores `token_file`:
 
@@ -188,6 +200,33 @@ sudo -u yard-lane cat /etc/yard/worker.token    # Permission denied
 yard status                                     # the host's worker is connected
 ```
 
+Then check every path's owner and mode (section 10).
+
+## 10. Paths, owners and modes
+
+This table is what the steps above make, and what `yard check-perms` checks. A path with no line here is not one `yardd` relies on to keep a lane out.
+
+| Path | Named by | Owner | Mode |
+| --- | --- | --- | --- |
+| `/var/lib/yard`: the store's directory | the directory of `database` | `yard` | 0700 |
+| `/var/lib/yard/yard.db`: the store | `database` | `yard` | 0600 |
+| `/srv/backup/yard`: backups | `[service] backup_dir` | `yard` | 0700 |
+| `/run/yard/yardd.sock`: the socket | `[service] socket` | `yard`, group `yard-clients` | 0660 |
+| `/etc/yard/credentials`: the App keys' source | `LoadCredential=` in `yardd.service` | root | 0700 |
+| `/var/lib/yard/worktrees`: `yardd`'s worktrees root | `worktrees` | `yard` | 0750 |
+| `/var/lib/yard-lane/worktrees`: the runner's worktrees root | `worktrees` in `worker.toml` | `yard-lane` | 0700 |
+| `/etc/yard/yardd-worker.token`: `yardd`'s copy of the worker token | `[hosts.<name>] worker_token` | `yard` | 0600 |
+| `/etc/yard/worker.token`: the worker's token | `token_file` in `worker.toml` | `yard-worker` | 0400 |
+| A role's token file | the role's `[client] token_file` | `yard-role-<name>` | 0600 |
+
+`yardd` makes the store 0600, and the socket and `/run/yard` (0711 with `socket_group`, else 0750) at each start. `/etc/yard/credentials` is checked when an App has `key_credential`.
+
+```sh
+sudo yard check-perms --config /etc/yard/yard.toml --worker-config /etc/yard/worker.toml
+```
+
+Run it as root, while `yardd` runs: the socket exists only then. It prints one line per path: `ok`, `FAIL` with the owner and mode the path has and those it should have, `cannot check:` with the reason (no such path, no access, no such user), or `skip` for a path that is not configured, such as a role token file in a config that names none, or one the caller cannot see. It reads `worker.toml` only when given `--worker-config`; without it the worker's lines are skipped, as on a single-host install or a Mac. It exits 1 on any `FAIL`, else 2 on any `cannot check:`, else 0.
+
 ## Logs
 
 - yardd: `journalctl -u yardd`.
@@ -195,6 +234,8 @@ yard status                                     # the host's worker is connected
 - Each job: `<[jobs] state>/<job key>/`. Nothing rotates them; remove the dirs of closed tickets by hand.
 
 ## Upgrade
+
+An install from before lanes left `yardd`'s user (no `yard-clients` group) does not take the steps below, which stop at one `yardd` restart: it takes "Moving an install off `yardd`'s user" at the end of this section, which stops every lane, orders the group, the users and the units before any start, and revokes every old credential before work resumes. Anything else:
 
 Build, then:
 
@@ -213,6 +254,25 @@ If your config still has the old example's relative `briefs = "briefs"`, yardd w
 sudo systemctl start yardd
 sudo -u yard YARD_CONFIG=/etc/yard/yard.toml yard doctor
 ```
+
+### Moving an install off `yardd`'s user
+
+An install from before lanes left `yardd`'s user has no `yard-clients` group, a config readable by group `yard`, and a store `yardd` made 0644. Until this move, every check and job ran as `yard`: it could read the store and the keys and act as admin, so any token issued so far may be in a lane's hands. This is the one upgrade that stops every lane (`docs/design/identities.md`, section 6, step 5). Do it in this order:
+
+1. Leave no lane live. Stop each ticket's lane (`yard lane stop`), then stop `yardd` and end what it left running (`KillMode=process` lets jobs outlive it), and check nothing remains:
+
+   ```sh
+   sudo systemctl stop yardd
+   sudo pkill -u yard
+   pgrep -u yard          # prints nothing
+   ```
+
+   The next start reruns the passes this ended.
+2. Make the group and users, with `yard` and `yard-lane` in the group (section 2), before any unit that names the group is installed.
+3. Install the new binaries, briefs and units: the steps above, the drop-in and `yard-lanes.slice`, `yard-runner.service` and `yard-worker.service` (sections 8 and 9). Set the config as section 7 says: `[service] socket_group`, `worker_listen`, `worker_token`, group `yard-clients` on the file (`sudo chgrp yard-clients /etc/yard/yard.toml`), and `sudo chmod 600 /var/lib/yard/yard.db`. Make a new worker token and its two files (section 7).
+4. Start `yardd`, then set up the worker and its runner as section 9 says, which makes the lane user's clones (they need `yardd` up, section 6) and starts both units.
+5. Void every credential issued before the move, as admin (`sudo -u yard YARD_CONFIG=/etc/yard/yard.toml yard token revoke --all`), then issue each role a new token (`yard token issue --identity role:<name> --bind-uid <uid>`) and put it in that role's token file, owner `yard-role-<name>`, mode 0600. The worker token made in step 3 replaces the old one, which no file holds now. Nothing resumes before this: a credential a check could read as `yard` stays valid until it is revoked.
+6. Run `yard check-perms` (section 10), then let lanes run.
 
 An install from before the keys moved has them in `/etc/yard/keys`: move them to `/etc/yard/credentials` as in section 5, and set `key_credential` in place of `key_path`, before installing the new unit, which will not start without them.
 
@@ -239,12 +299,14 @@ Use the `database` path from `yard.toml` in place of `/var/lib/yard/yard.db`. Re
 sudo systemctl disable --now yard-worker yard-runner yardd
 sudo rm /etc/systemd/system/yard-worker.service /etc/systemd/system/yard-runner.service \
   /etc/systemd/system/yard-lanes.slice
+sudo rm -r /etc/systemd/system/yardd.service.d
 sudo rm /etc/systemd/system/yardd.service /usr/local/bin/yard /usr/local/bin/yardd
 sudo rm -r /usr/local/share/yard /etc/yard
 sudo userdel --remove yard    # removes /var/lib/yard: the database, clones and job logs
 sudo loginctl disable-linger yard-lane
 sudo userdel --remove yard-lane     # the runner's clones, worktrees and job dirs
 sudo userdel --remove yard-worker   # the lease
+sudo groupdel yard-clients
 ```
 
 The backups on the second disk stay until you remove them.

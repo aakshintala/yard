@@ -145,6 +145,9 @@ impl Setup {
             check_timeout: Duration::from_secs(30),
             job_timeout: None,
             lease: None,
+            credential_config: None,
+            url: None,
+            token: None,
         }
     }
 
@@ -629,6 +632,7 @@ fn a_verify_job_lists_the_findings_in_its_prompt_and_returns_the_open_ids() {
     assert_eq!(
         without_reading(runner.result(&job).unwrap().output),
         JobOutput::Verify {
+            quotes: Vec::new(),
             reading: None,
             open,
             new: vec![],
@@ -1064,6 +1068,8 @@ fn the_record_fields_read_are_these_and_the_documented_record_has_them() {
             "/result/usage/cacheWriteTokens",
             "/result/costUsd",
             "/result/costEstimated",
+            "/result/backend",
+            "/result/durationMs",
             "/progress/tokensSoFar"
         ]
     );
@@ -1120,7 +1126,21 @@ fn the_record_fields_read_are_these_and_the_documented_record_has_them() {
             cache_write_tokens: Some(0),
             cost_usd: Some(0.0148),
             cost_estimated: Some(true),
+            cost_per_session: Some(false),
+            duration_ms: Some(84_213),
         }
+    );
+
+    // Claude Code reports a resumed session's cost so far (P-467).
+    let claude = documented.replace(r#""backend":"cursor""#, r#""backend":"claude""#);
+    fs::write(setup.bin("record.json"), claude).unwrap();
+    let job = runner
+        .start("t-3-build-1-3", &setup.spec(JobKind::Build))
+        .unwrap();
+    runner.wait_for(&job, MINUTE).unwrap();
+    assert_eq!(
+        runner.result(&job).unwrap().usage.cost_per_session,
+        Some(true)
     );
 }
 
@@ -1304,6 +1324,7 @@ fn every_block_kind_reads_a_status_line_with_no_trailing_newline() {
             JobKind::Verify,
             "```yard-verify\n{\"open\": [7]}\n```",
             JobOutput::Verify {
+                quotes: Vec::new(),
                 reading: None,
                 open: vec![FindingId(7)],
                 new: vec![],
@@ -1446,9 +1467,18 @@ fn the_check_does_not_inherit_the_runners_environment() {
     assert!(names.contains(&"TMPDIR"), "{names:?}");
     assert!(names.contains(&"PATH"), "{names:?}");
     let listed = ["PATH", "HOME", "USER", "LANG", "CARGO_HOME", "RUSTUP_HOME"];
+    // What every git process yard starts gets (identities.md, ticket 7).
+    let git = [
+        "GIT_CONFIG_NOSYSTEM",
+        "GIT_CONFIG_GLOBAL",
+        "GIT_ALLOW_PROTOCOL",
+    ];
     let shell = ["PWD", "OLDPWD", "SHLVL", "_", "CARGO_PKG_NAME", "TMPDIR"];
     for name in names {
-        assert!(listed.contains(&name) || shell.contains(&name), "{name}");
+        assert!(
+            listed.contains(&name) || shell.contains(&name) || git.contains(&name),
+            "{name}"
+        );
     }
 }
 
@@ -1829,6 +1859,7 @@ fn an_existing_job_dirs_inputs_are_never_rewritten() {
     assert_eq!(
         without_reading(runner.result(&job).unwrap().output),
         JobOutput::Verify {
+            quotes: Vec::new(),
             reading: None,
             open,
             new: vec![],
@@ -2007,6 +2038,7 @@ fn only_a_single_block_at_the_end_of_the_output_is_accepted() {
     let verify = |text: &str| parse_output(JobKind::Verify, text, &sent);
     let approve = Some(JobOutput::Review { findings: vec![] });
     let closed = Some(JobOutput::Verify {
+        quotes: Vec::new(),
         reading: None,
         open: vec![],
         new: vec![],
@@ -2112,6 +2144,7 @@ fn a_verify_adds_findings_and_holds_undecided_ones_for_surveyor() {
     assert_eq!(
         verify(block),
         Some(JobOutput::Verify {
+            quotes: Vec::new(),
             reading: None,
             open: vec![FindingId(7)],
             new: vec!["a.rs:3: leaks".to_string()],
@@ -2274,6 +2307,7 @@ fn a_verify_names_preexisting_findings_it_was_sent_and_closes() {
     assert_eq!(
         verify("```yard-verify\n{\"open\": [8], \"preexisting\": [7]}\n```"),
         Some(JobOutput::Verify {
+            quotes: Vec::new(),
             reading: None,
             open: vec![FindingId(8)],
             new: vec![],
@@ -2307,6 +2341,7 @@ fn a_verify_changes_causes_of_findings_it_was_sent_and_names_defects_elsewhere()
              \"environment\"}, \"elsewhere\": [\"src/a.rs:3: leaks\"]}\n```"
         ),
         Some(JobOutput::Verify {
+            quotes: Vec::new(),
             reading: None,
             open: vec![FindingId(7), FindingId(8)],
             new: vec![],
@@ -2326,6 +2361,44 @@ fn a_verify_changes_causes_of_findings_it_was_sent_and_names_defects_elsewhere()
         "{\"open\": [], \"causes\": {\"7\": \"disputed\"}}",
         "{\"open\": [], \"causes\": {\"7\": \"mixed\"}}",
         "{\"open\": [8], \"preexisting\": [7], \"causes\": {\"7\": \"test_gap\"}}",
+    ];
+    for block in refused {
+        assert_eq!(
+            verify(&format!("```yard-verify\n{block}\n```")),
+            None,
+            "{block}"
+        );
+    }
+}
+
+/// A verify quotes, per finding it keeps open, the line that still shows it
+/// and why the fix's test does not cover it (D-203-1). A quote for a finding
+/// it was not sent, or one with no line, fails the parse.
+#[test]
+fn a_verify_quotes_the_line_that_still_shows_a_finding_it_keeps_open() {
+    let sent = [FindingId(7)];
+    let verify = |text: &str| parse_output(JobKind::Verify, text, &sent);
+    let JobOutput::Verify { quotes, .. } = verify(
+        "```yard-verify\n{\"open\": [7], \"quotes\": {\"7\": {\"file\": \"src/a.rs\", \
+         \"line\": \"  let n = s.split(',');\", \"why\": \"split_test passes one field\"}}}\n```",
+    )
+    .unwrap() else {
+        panic!("not a verify");
+    };
+    assert_eq!(
+        quotes,
+        [(
+            FindingId(7),
+            Quote {
+                file: "src/a.rs".to_string(),
+                line: "  let n = s.split(',');".to_string(),
+                why: "split_test passes one field".to_string(),
+            }
+        )]
+    );
+    let refused = [
+        "{\"open\": [], \"quotes\": {\"9\": {\"file\": \"a\", \"line\": \"b\"}}}",
+        "{\"open\": [7], \"quotes\": {\"7\": {\"file\": \"a\"}}}",
     ];
     for block in refused {
         assert_eq!(
@@ -2579,6 +2652,7 @@ fn a_questions_job_ending_needing_context_parks_by_what_it_wrote() {
                 environment_hints: Vec::new(),
                 docs: Default::default(),
                 merge: Default::default(),
+                receipt_days: 0,
             },
         };
         let Outcome::Park(report) = conductor.run(ticket).unwrap().outcome else {
@@ -2606,6 +2680,8 @@ fn a_failed_check_reruns_its_failing_tests_on_the_base_tip_and_names_those_faili
     let setup = Setup::new("check-base");
     let lane = setup.repo();
     let tip = setup.advance_main();
+    // The branch holds main's head: only then is the base run made.
+    run_git(&lane, &["merge", "--quiet", "--no-edit", "origin/main"]);
     let mut config = setup.config();
     config.check = setup.script(
         "check.sh",
@@ -2651,6 +2727,48 @@ fn a_failed_check_reruns_its_failing_tests_on_the_base_tip_and_names_those_faili
     assert!(log.contains(&format!("base at {tip}")), "{log}");
     // Its worktree is gone, and so is its entry in the clone.
     assert!(!base.join("checkout").exists());
+    let clone = setup.root.join("clones/example/widgets");
+    let worktrees = run_git(&clone, &["worktree", "list"]);
+    assert!(!worktrees.contains("checkout"), "{worktrees}");
+}
+
+/// A branch behind main's head is stale (D-241-1): the conductor merges main
+/// in and checks again before any base verdict, so the failed check makes no
+/// base run and no checkout, and `check_tests` never runs.
+#[test]
+fn a_failed_check_on_a_branch_behind_main_makes_no_base_run() {
+    let setup = Setup::new("check-base-stale");
+    let lane = setup.repo();
+    setup.advance_main();
+    let mut config = setup.config();
+    config.check = setup.script(
+        "check.sh",
+        "echo \"ran in $(git rev-parse --abbrev-ref HEAD)\"\n\
+         echo 'test widgets::a ... FAILED'\n\
+         exit 101\n",
+    );
+    config.check_tests = Some(format!("{} -- --exact", config.check));
+    let runner = LiveJobRunner::new(config);
+    let key = "t-3-check-1-1";
+    let spec = JobSpec {
+        token: None,
+        worktree: lane,
+        ..setup.spec(JobKind::Check)
+    };
+    let job = runner.start(key, &spec).unwrap();
+    assert_eq!(
+        runner.wait_for(&job, MINUTE).unwrap(),
+        Some(JobState::Failed)
+    );
+    assert_eq!(
+        runner.result(&job).unwrap().output,
+        JobOutput::Check {
+            failed: vec!["widgets::a".to_string()],
+            failed_on_base: Vec::new(),
+            exit: "exit 101".to_string(),
+        }
+    );
+    assert!(!setup.root.join(format!("state/{key}-base")).exists());
     let clone = setup.root.join("clones/example/widgets");
     let worktrees = run_git(&clone, &["worktree", "list"]);
     assert!(!worktrees.contains("checkout"), "{worktrees}");
@@ -2770,6 +2888,7 @@ fn a_check_with_a_separator_in_an_earlier_command_reruns_its_failing_tests_on_th
     let setup = Setup::new("check-base-chained");
     let lane = setup.repo();
     let tip = setup.advance_main();
+    run_git(&lane, &["merge", "--quiet", "--no-edit", "origin/main"]);
     let mut config = setup.config();
     let script = setup.script(
         "check.sh",
@@ -3050,7 +3169,9 @@ fn a_late_supervisor_for_a_base_run_stopped_after_its_checkout_is_made_runs_noth
 
     runner.stop(key).unwrap();
     let shell = ["-c".to_string(), "true".to_string()];
-    let late = runner.check_command(&base, &dir, &checkout, &shell);
+    let late = runner
+        .check_command(&base, &dir, &checkout, &shell)
+        .unwrap();
     runner.spawn_supervisor(&dir, late).unwrap();
 
     assert_eq!(fs::read_to_string(dir.join("lock")).unwrap(), STOPPED);
@@ -3861,4 +3982,26 @@ fn a_check_gets_its_lane_token_in_its_environment_only() {
     assert!(log.contains("token=yard_lane_check"), "{log}");
     let order = fs::read_to_string(setup.root.join("state/t-3-check-1-1").join(ORDER)).unwrap();
     assert!(!order.contains("yard_lane_check"), "{order}");
+}
+
+/// repos.md section 5: a host's `check_env` entry `NAME=value` sets the
+/// variable, and as it comes after the repo's it wins; a bare name passes
+/// on the worker's own.
+#[test]
+fn a_check_env_assignment_sets_the_variable_and_a_later_one_overrides_it() {
+    let entries = [
+        "CARGO_BUILD_JOBS=8",
+        "YARD_TEST_UNSET_BY_NO_ONE",
+        "PATH",
+        "CARGO_BUILD_JOBS=2",
+    ];
+    let path = OsString::from("/pinned");
+    let values = super::check_env_values(entries.into_iter(), Some(&path));
+    assert_eq!(
+        values,
+        [
+            ("PATH", OsString::from("/pinned")),
+            ("CARGO_BUILD_JOBS", OsString::from("2"))
+        ]
+    );
 }
