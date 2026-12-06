@@ -350,9 +350,7 @@
       "keep_list": false,
       "title": "How long until the Touch ID prompt is gone?",
       "state": "open",
-      "owes": [
-        "owner"
-      ],
+      "owes": [],
       "replies": 1,
       "last": "About two hours. The ticket is ready and ninth in line.",
       "closed_at": null,

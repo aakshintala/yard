@@ -191,7 +191,7 @@ impl Store {
     }
 
     /// The ticket is parked `imported` and not yet triaged.
-    pub fn untriaged(&self, ticket: TicketId) -> Result<bool, StoreError> {
+    pub fn is_untriaged(&self, ticket: TicketId) -> Result<bool, StoreError> {
         let events = self.events(ticket)?;
         Ok(open_stop(&events).is_some_and(|stop| {
             stop_reason(&events[stop].name, &events[stop].payload).as_deref() == Some("imported")

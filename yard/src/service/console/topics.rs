@@ -436,7 +436,7 @@ fn title_of(topic: &Topic) -> String {
 }
 
 /// The thread summary: the shape of `GET /api/topics`.
-fn thread_summary(store: &Store, thread: &Thread) -> Result<Value, StoreError> {
+fn thread_summary(store: &Store, roles: &[&str], thread: &Thread) -> Result<Value, StoreError> {
     let topic = &thread.topic;
     let mut value = summary(store, topic)?;
     let last = thread.last();
@@ -446,21 +446,15 @@ fn thread_summary(store: &Store, thread: &Thread) -> Result<Value, StoreError> {
         .as_deref()
         .map_or_else(Vec::new, |owes| owes.split(',').collect());
     let since = store.now().0 - SIGHTINGS_MS;
-    let sightings = match (thread.in_stream(), &thread.key) {
-        (true, Some(_)) => {
-            // Only a post written with the key is a sighting: a reply in the
-            // thread is not.
-            let posts = std::iter::once(&topic.root).chain(&topic.replies);
-            let mut seen = 0;
-            for post in posts.filter(|post| post.at.0 >= since) {
-                if store.key_of(post.id)? == thread.key {
-                    seen += 1;
-                }
-            }
-            Some(seen)
-        }
-        _ => None,
-    };
+    // A sighting is the root or a reply from a configured role, in the last
+    // 7 days. A reply carries no key; the owner's posts and yardd's events
+    // are not sightings, the root's included.
+    let sightings = (thread.in_stream() && thread.key.is_some()).then(|| {
+        std::iter::once(&topic.root)
+            .chain(&topic.replies)
+            .filter(|post| roles.contains(&post.sender.as_str()) && post.at.0 >= since)
+            .count()
+    });
     let fields = json!({
         "last_at": last.at.0,
         "owes": owes,
@@ -536,7 +530,7 @@ pub fn list(store: &Store, roles: &[&str], query: &Query) -> Result<Value, Store
     };
     let topics = listed
         .iter()
-        .map(|thread| thread_summary(store, thread))
+        .map(|thread| thread_summary(store, roles, thread))
         .collect::<Result<Vec<_>, _>>()?;
     Ok(json!({ "topics": topics, "next_before": next_before }))
 }
@@ -595,14 +589,14 @@ fn pointer(store: &Store, root: i64) -> Result<Value, StoreError> {
 
 /// `GET /api/topics/{id}`; `None` for a post in no topic. Any topic is
 /// readable, the owner a member or not.
-pub fn one(store: &Store, id: i64) -> Result<Option<Value>, StoreError> {
+pub fn one(store: &Store, roles: &[&str], id: i64) -> Result<Option<Value>, StoreError> {
     let topic = match store.topic(id) {
         Ok(topic) => topic,
         Err(StoreError::NoPost(_) | StoreError::NotInTopic(_)) => return Ok(None),
         Err(error) => return Err(error),
     };
     let thread = Thread::read(store, topic.clone())?;
-    let mut value = thread_summary(store, &thread)?;
+    let mut value = thread_summary(store, roles, &thread)?;
     let answers = answers(&topic);
     let posts: Vec<Value> = std::iter::once(&topic.root)
         .chain(&topic.replies)

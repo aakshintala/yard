@@ -178,7 +178,7 @@ fn ticketed(
     }
     let before = store.published(id)?.unwrap_or_else(|| published(&ticket));
     let edited = issue.title != clean(&before.title) || issue.body != clean(&before.body);
-    if edited && store.untriaged(id)? {
+    if edited && store.is_untriaged(id)? {
         if issue.title != ticket.title || issue.body != ticket.body {
             let by = format!("github:{}", issue.author);
             // The API does not say who edited, so the text is outside text
@@ -570,7 +570,7 @@ pub fn publish(
                 remote.issue.body != clean(&before.body) && remote.issue.body != clean(&now.body);
         }
         if replaced_on_github {
-            if store.untriaged(ticket.id)? {
+            if store.is_untriaged(ticket.id)? {
                 // The poll takes an edit in before triage.
                 continue;
             }

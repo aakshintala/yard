@@ -66,7 +66,7 @@ fn triage(store: &Store, id: TicketId) {
     store
         .append_event(id, crate::dispatcher::UNPARKED, &json!({}))
         .unwrap();
-    assert!(!store.untriaged(id).unwrap());
+    assert!(!store.is_untriaged(id).unwrap());
 }
 
 #[test]
@@ -85,7 +85,7 @@ fn under_only_label_an_unlabelled_issue_makes_a_ticket_once_labelled() {
     assert_eq!(ticket.kind, TicketKind::Bug);
     assert_eq!(ticket.labels, vec!["bug".to_string()]);
     assert!(ticket.outside);
-    assert!(store.untriaged(ticket.id).unwrap());
+    assert!(store.is_untriaged(ticket.id).unwrap());
     let park = store
         .parks()
         .unwrap()
@@ -140,6 +140,7 @@ fn an_outside_comment_is_archived_and_topiced_and_in_no_brief() {
             Subject::parse(&subject).unwrap(),
             "",
             "",
+            &crate::brief::Triage::default(),
         )
         .unwrap();
         let text: String = brief.parts.iter().map(|part| part.text.as_str()).collect();

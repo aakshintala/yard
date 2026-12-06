@@ -246,9 +246,17 @@ A ruling that changes what the ticket asks changes the ticket. Rulings left besi
 
 The brief grows by about 120 words, to about 210. No test caps it.
 
-How the conductor reads it: `JobOutput::Diagnosis` parses the block as `review` and `verify` output is parsed (one fenced block, then at most one `STATUS:` line). A confirmed verdict with no `file`, no `line`, or both `test` and `command` NULL fails the parse; so does a not-found verdict with an empty `ruled_out`. A failed parse fails the job, which parks with `job_failed` as today.
+How the conductor reads it: `JobOutput::Diagnosis` parses the block as `review` and `verify` output is parsed (one fenced block, then at most one `STATUS:` line). A confirmed verdict with no `file`, no `line`, no `local` (absent or null: the verdict does not assert a location the diagnosis did not establish), or both `test` and `command` NULL fails the parse; so does a not-found verdict with an empty `ruled_out`. A failed parse fails the job, which parks with `job_failed` as today.
 
 How it is recorded: `diagnose.done` gains `verdict` (`confirmed` or `not_found`), `file`, `line`, `test`, `command`, `local`, `ci_job` and `ruled_out`, each absent where the verdict has none. A `diagnose.done` with no `verdict` (records from before this design) is read as `confirmed`, so nothing in flight parks. The build brief's diagnosis section (`with_diagnosis` in `drive.rs`) quotes the file, line and reproduction ahead of the report path, and the build brief adds: "The reproduction above must pass when you are done; keep it as a test."
+
+A cause with no reproduction. A diagnosis can find the cause by reading and still have nothing that fails today: no test covers the code, and the diagnose job writes no file (`briefs/diagnose.md`), so it cannot add one. Its block then fails the parse and the ticket parks `job_failed`. That is the intended end, not a defect in the parse: a `bug` builds only against a reproduction that already fails.
+
+What the taker does with it:
+- Close the ticket and file the work as a `task`, with the cause in its body and "a test that fails on main for this cause" as its first done-when item. A `task` has no diagnosis step, so the build writes the test first.
+- The same goes for a defect whose cause a role has already confirmed before filing: it is filed as a `task` with the cause and the failing test as the first item, not as a `bug`. `bug` means the cause is not yet known.
+
+Rejected for now: a third verdict that names a test to be written, or a `--cause-file` on `yard ticket new`. Each is a second path into the build with a cause no run has checked. It has come up once (t-242). The self-improvement run counts `job_failed` parks at the diagnose step whose error is the missing reproduction; three in a week reopens this.
 
 ### 2b. `CAUSE NOT FOUND` parks
 
@@ -278,7 +286,7 @@ The diagnosis says so with `local: false`, and `ci_job` names the CI check that 
 
 | Case | What the conductor does |
 |---|---|
-| `local: false`, `ci_job` named | Builds as usual. At the CI wait, once every check has completed with none failed, the check named `ci_job` must have completed with conclusion `success`. `skipped` and `neutral` count as not failed for the CI wait (contracts.md), but they prove nothing, so a read with no check named `ci_job`, or one whose conclusion is not `success`, parks with `no_ci_job` at `wait_ci`, `seen` `the fix's proof, CI job <ci_job>, did not succeed on <7-char sha> (<conclusion or "absent">)`. Otherwise `wait_ci.done` as today: the named job's `success` is the proof. A job that runs only after merge, or only on another branch, is absent from the PR's head, so it parks here: the proof must be a job that runs on the pull request |
+| `local: false`, `ci_job` named | Builds as usual. At the CI wait, once every check has completed with none failed, the check run named `ci_job` must have completed with conclusion `success`; a commit status of that name proves nothing, and where several check runs bear the name, one `success` is enough. `skipped` and `neutral` count as not failed for the CI wait (contracts.md), but they prove nothing, so a read with no check named `ci_job`, or one whose conclusion is not `success`, parks with `no_ci_job` at `wait_ci`, `seen` `the fix's proof, CI job <ci_job>, did not succeed on <7-char sha> (<conclusion or "absent">)`. Otherwise `wait_ci.done` as today: the named job's `success` is the proof. A job that runs only after merge, or only on another branch, is absent from the PR's head, so it parks here: the proof must be a job that runs on the pull request |
 | `local: false`, `ci_job` null | The repo has no job that runs where the bug shows. Parks with `no_ci_job` at `diagnose`, `seen` `reproduces only <where>; no CI job runs there` |
 
 `no_ci_job` is a new `ParkReason`. Who: the roles whose `parks` list holds it; surveyor, owner of the ticket, when none does: one of the two moves, waiving the proof, is a judgement about the ticket. Moves, each an explicit flag, never parsed from ruling text:

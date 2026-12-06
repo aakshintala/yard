@@ -31,11 +31,34 @@ pub enum BaseCi {
     Pending,
 }
 
+/// The checks that decide whether main is red (`docs/design/repos.md`,
+/// section 4): the repo's `main_checks`, or its `required_checks` when that
+/// is empty. Empty: every check counts.
+pub fn main_counted<'a>(main_checks: &'a [String], required_checks: &'a [String]) -> &'a [String] {
+    match main_checks.is_empty() {
+        true => required_checks,
+        false => main_checks,
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CheckState {
     Pending,
     Passed,
     Failed,
+}
+
+impl CheckState {
+    /// The conclusion a check in this state ends with when nothing more is
+    /// known: `success` for a pass, `failure` for a failure, none while
+    /// pending. For fakes and statuses built from a state alone.
+    pub fn conclusion(self) -> Option<String> {
+        match self {
+            CheckState::Pending => None,
+            CheckState::Passed => Some("success".to_string()),
+            CheckState::Failed => Some("failure".to_string()),
+        }
+    }
 }
 
 /// A GitHub Actions workflow run and one attempt of it. A rerun of a run's
@@ -62,6 +85,11 @@ pub struct Check {
     /// known (`ubuntu-latest`, `self-hosted/macOS`), joined by `/`: the
     /// platform an alert names beside the run. Filled with `run`.
     pub platform: Option<String>,
+    /// How a completed check ended, as GitHub gives it: a check run's
+    /// `conclusion` (`success`, `neutral`, `skipped`, `failure`...). `None`
+    /// while it is pending, and for a commit status, which never proves a
+    /// fix. Only a check run's `success` proves a fix (`docs/design/review-rounds.md`, section 2c).
+    pub conclusion: Option<String>,
 }
 
 impl Check {
@@ -115,6 +143,7 @@ impl PrSnapshot {
                     run: None,
                     queued: true,
                     platform: None,
+                    conclusion: CheckState::Pending.conclusion(),
                 });
             }
         }
@@ -683,6 +712,7 @@ mod tests {
             run: None,
             queued: false,
             platform: None,
+            conclusion: state.conclusion(),
         }
     }
 

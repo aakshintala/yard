@@ -82,7 +82,7 @@ Do not use "hub", "session", "keeper" or "delegate" for yard's own parts: they a
 The conductor runs the common path of one ticket with no orchestrator session above it:
 
 1. Claim the ticket; create or reuse its worktree and branch.
-2. Diagnose, when the ticket is a bug whose cause is not confirmed: one diagnosis job whose report the build reads. (fiber#4351 took 53 rulings chasing a cause already fixed.)
+2. Diagnose, when the ticket is a bug whose cause is not confirmed: one diagnosis job whose report the build reads. It ends with `CAUSE CONFIRMED` or `CAUSE NOT FOUND`; not found parks. (fiber#4351 took 53 rulings chasing a cause already fixed.)
 3. Build.
 4. Bare local check.
 5. Push and open the PR.
@@ -94,7 +94,7 @@ The conductor runs the common path of one ticket with no orchestrator session ab
 
 Rules:
 - Each step is a fresh model job started through the `delegate` binary (`run`, `watch`, `status`, `cancel`, `resume`, and the job record JSON). A fix job gets the findings and the diff, not a resumed builder context. `delegate` carries a contract test for each output yard parses.
-- The conductor picks each job's model from the model ladder and quota headroom at launch, and does not go up a rung on failure (#2).
+- The conductor picks each job's model from the model ladder and quota headroom at launch, and does not go up a rung on failure (#2). A role may run a bug's diagnosis once more one rung up (`yard diagnose again`), on the `deep` list of `[models.diagnose]`.
 - No state file. The conductor appends events to the store and works out a ticket's position from the PR and the event log on every run. It reads GitHub only at step boundaries.
 - Every PR read compares the PR's head to the commit the conductor pushed. A different head or an empty check list means "wait", not a state. (GitHub can return the old head just after a push.)
 - Checks and builds run as children of the host's worker (`yard worker`), or of `yardd` on a host with no worker, outside any agent's process tree, in a clean environment with a per-lane temp directory on the lanes disk. (Fiber refuses some operations by process ancestry: fiber#4954.)

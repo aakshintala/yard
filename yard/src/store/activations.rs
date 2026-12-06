@@ -1020,7 +1020,7 @@ impl Store {
         let settled = match subject.kind {
             SubjectKind::Topic => {
                 let topic = self.topic(id)?;
-                if topic.open && topic.owes.is_some() && !topic.owed_by(&row.role) {
+                if topic.waits_on_other(&row.role) {
                     return Ok(EndReason::Waiting);
                 }
                 !topic.open
@@ -1075,7 +1075,7 @@ impl Store {
         drop(statement);
         for root in roots {
             let topic = self.topic(root)?;
-            if topic.open && topic.owes.is_some() && !topic.owed_by(&row.role) {
+            if topic.waits_on_other(&row.role) {
                 return Ok(true);
             }
         }

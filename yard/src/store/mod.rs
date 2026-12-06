@@ -26,6 +26,7 @@ mod owner_said;
 mod parks;
 mod posts;
 mod reach;
+mod receipts;
 mod reviews;
 mod roles;
 mod rounds;
@@ -34,6 +35,7 @@ mod service;
 mod slots;
 mod tickets;
 mod tokens;
+mod triage;
 mod workflow_edits;
 mod works;
 
@@ -62,11 +64,13 @@ pub use commitments::{
     parse_day,
 };
 pub use conditions::{OpenCondition, condition_roles};
-pub use decisions::{Decision, DecisionKind, round_limit_acknowledgement};
+pub use decisions::{
+    Decision, DecisionKind, Proof, RoleDecision, Standing, round_limit_acknowledgement,
+};
 pub use events::EventRow;
 pub use experiment::{Miss, MissKind, SessionDay, SpecGapMiss};
 pub use github_calls::GithubCall;
-pub use import::{GATE_BODY, ImportedText, ImportedTicket, TicketNote};
+pub use import::{FromLabels, GATE_BODY, IMPORT_BY, ImportedText, ImportedTicket, TicketNote};
 pub use issue_sync::Published;
 pub use lessons::{
     ALWAYS_HEADING, Lesson, LessonKind, Matched, NewLesson, SCOPE_FORMS, Scope, Subject,
@@ -82,7 +86,7 @@ pub use owner_said::{
 };
 pub use parks::{
     PARK_MOVED, Park, ParkMoves, ParkRouting, WIP_FAILED, WIP_SAVED, is_annotation, is_stop_event,
-    is_wip, last_record,
+    is_wip, last_record, open_stop,
 };
 pub use posts::{
     HEADLINE_MAX, MAIN_GREEN_HEADLINE, MAIN_RED_HEADLINE, NewPost, OWNER, Post, PostActivation,
@@ -91,17 +95,21 @@ pub use posts::{
     red_main_title,
 };
 pub use reach::{NewReach, Reach, ReachKind, RepoDecision, RepoDecisionState};
+pub use receipts::{ReceiptKey, command_hash};
 pub use reviews::{Cause, Causes, Finding, FindingState, ReviewKind, Verdict};
 pub use roles::RoleStatus;
 pub use rounds::RoundsReport;
-pub use runs::{Job, Run, Spent, TokenSum};
-pub use service::{BrakeSpend, JobCostMedians, MainChange, RepoSpends, Spend, UnfinishedJob};
+pub use runs::{Job, NOT_STARTED, Run, Spent, TokenSum};
+pub use service::{
+    BrakeSpend, JobCostMedians, MainChange, MergedSpend, RepoSpends, Spend, UnfinishedJob,
+};
 pub use slots::Caps;
 pub use tickets::{
-    Effective, Hold, Moved, NewTicket, PRIORITY_WHY_MAX, TICKET_BODY_CHANGED, TICKET_EDITED,
-    TICKET_FIXES_MAIN, Ticket, TicketEdit, TicketKind, TicketState, UNKNOWN_FILER,
+    Effective, Hold, Milestones, Moved, NewTicket, PRIORITY_WHY_MAX, TICKET_BODY_CHANGED,
+    TICKET_EDITED, TICKET_FIXES_MAIN, Ticket, TicketEdit, TicketKind, TicketState, UNKNOWN_FILER,
 };
 pub use tokens::{NewToken, Revoke, Token};
+pub use triage::{TriageFacts, Untriaged, WorkFacts};
 pub use workflow_edits::{BranchHeads, PUSH_HELD};
 pub use works::{NewWork, Work, WorkKind};
 
@@ -235,6 +243,11 @@ pub enum StoreError {
     CommitmentNotLive { id: i64, state: String },
     #[error("\"{0}\" is not a scope; the forms are: {forms}", forms = lessons::SCOPE_FORMS)]
     BadScope(String),
+    #[error(
+        "\"park:{0}\" names no park reason; the reasons are: {reasons}",
+        reasons = lessons::park_reasons().join(", ")
+    )]
+    BadParkReason(String),
     #[error("name at least one scope with --scope")]
     NoScope,
     #[error("the scope always cannot be combined with another scope")]
@@ -377,6 +390,19 @@ impl Store {
     }
 
     fn connect(path: &Path) -> Result<Connection, StoreError> {
+        // A new store is made 0600, which its `-wal` and `-shm` files copy,
+        // so it is `yard`'s alone even outside its 0700 directory
+        // (deploy/INSTALL.md, paths and modes). One that exists keeps its
+        // mode, and a directory that is missing or closed is left to SQLite
+        // to report.
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            let _ = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(path);
+        }
         let conn = Connection::open(path)?;
         conn.busy_timeout(Duration::from_secs(5))?;
         let mode: String = conn.query_row("PRAGMA journal_mode = WAL", [], |row| row.get(0))?;

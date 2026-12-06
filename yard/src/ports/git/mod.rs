@@ -237,6 +237,10 @@ pub trait Git {
     /// merge in progress and any uncommitted change to a tracked file.
     fn reset(&self, worktree: &Worktree, to: &CommitSha) -> Result<(), PortError>;
 
+    /// The git tree `commit` points at: its files, whatever commit holds
+    /// them.
+    fn tree(&self, worktree: &Worktree, commit: &CommitSha) -> Result<String, PortError>;
+
     /// The parents of `commit`, first parent first.
     fn parents(&self, worktree: &Worktree, commit: &CommitSha)
     -> Result<Vec<CommitSha>, PortError>;
@@ -315,6 +319,19 @@ pub trait Git {
     /// The paths of `paths` that exist at main as the clone last fetched it
     /// (`origin/<main>`), in their order. No fetch.
     fn on_main(&self, worktree: &Worktree, paths: &[String]) -> Result<Vec<String>, PortError>;
+
+    /// Whether file `path` at `commit` holds a line equal to `line`, both
+    /// trimmed of whitespace at both ends: a Verifier's quote of the line
+    /// that still shows a finding (D-203-1). A path the commit lacks, or
+    /// that names no file, holds none; a commit the worktree cannot read is
+    /// an error. No fetch.
+    fn has_line(
+        &self,
+        worktree: &Worktree,
+        commit: &CommitSha,
+        path: &str,
+        line: &str,
+    ) -> Result<bool, PortError>;
 
     /// Whether `path` is a file on the repo's base branch: fetches the base
     /// into the repo's clone first, then reads `origin/<main>`. A file only

@@ -409,6 +409,10 @@ impl LiveGitHub {
                 run: run_attempt,
                 queued: run.queued(),
                 platform,
+                conclusion: match run.status.as_str() {
+                    "completed" => run.conclusion.clone(),
+                    _ => None,
+                },
             });
         }
         let statuses = statuses.iter().map(|status| Check {
@@ -417,6 +421,8 @@ impl LiveGitHub {
             run: None,
             queued: false,
             platform: None,
+            // A status is no check run: it never proves a fix.
+            conclusion: None,
         });
         Ok(checks.into_iter().chain(statuses).collect())
     }

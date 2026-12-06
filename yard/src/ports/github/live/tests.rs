@@ -191,6 +191,7 @@ fn check(name: &str, state: CheckState) -> Check {
         run: None,
         queued: false,
         platform: None,
+        conclusion: state.conclusion(),
     }
 }
 
@@ -546,8 +547,16 @@ fn fetch_pr_reads_the_head_the_state_and_both_kinds_of_check() {
             checks: vec![
                 check("build", CheckState::Passed),
                 check("test", CheckState::Pending),
-                check("docs", CheckState::Passed),
-                check("lint", CheckState::Failed),
+                // A skipped check run passes, and keeps its conclusion.
+                Check {
+                    conclusion: Some("skipped".to_string()),
+                    ..check("docs", CheckState::Passed)
+                },
+                // A status has no conclusion: it never proves a fix.
+                Check {
+                    conclusion: None,
+                    ..check("lint", CheckState::Failed)
+                },
                 check("deploy", CheckState::Pending),
             ],
             conflicting: false,
@@ -557,7 +566,13 @@ fn fetch_pr_reads_the_head_the_state_and_both_kinds_of_check() {
     );
     let merged = h.github.fetch_pr(REPO, PrNumber(7)).unwrap();
     assert_eq!(merged.state, PrState::Merged);
-    assert_eq!(merged.checks, [check("build", CheckState::Failed)]);
+    assert_eq!(
+        merged.checks,
+        [Check {
+            conclusion: Some("timed_out".to_string()),
+            ..check("build", CheckState::Failed)
+        }]
+    );
     assert_eq!(merged.merge_commit, Some(CommitSha("m1".to_string())));
     let closed = h.github.fetch_pr(REPO, PrNumber(7)).unwrap();
     assert_eq!(closed.state, PrState::Closed);
@@ -1282,6 +1297,7 @@ fn one_ticket_from_open_pr_to_merge_logs_twenty_one_calls() {
             environment_hints: Vec::new(),
             docs: Default::default(),
             merge: Default::default(),
+            receipt_days: 0,
         },
     };
 
@@ -1590,7 +1606,10 @@ fn a_failed_actions_check_carries_its_run_and_attempt() {
             },
             check("lint", CheckState::Passed),
             check("other", CheckState::Failed),
-            check("legacy", CheckState::Failed),
+            Check {
+                conclusion: None,
+                ..check("legacy", CheckState::Failed)
+            },
         ]
     );
 }

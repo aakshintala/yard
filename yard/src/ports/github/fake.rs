@@ -199,6 +199,7 @@ impl FakeGitHub {
                 run: (state != CheckState::Pending).then_some(RunAttempt { run: 1, attempt }),
                 queued: state == CheckState::Pending,
                 platform: None,
+                conclusion: state.conclusion(),
             }],
             conflicting: false,
             merge_commit: None,
@@ -389,6 +390,7 @@ impl FakeGitHub {
             run: Some(RunAttempt { run: 9, attempt: 1 }),
             queued: false,
             platform: None,
+            conclusion: CheckState::Failed.conclusion(),
         });
         *self.base_failed.borrow_mut() = (Some(CommitSha(head.to_string())), failed.collect());
     }
