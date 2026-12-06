@@ -2,6 +2,7 @@
 
 pub mod address;
 pub mod client;
+pub mod profile;
 pub mod time;
 pub mod ui;
 

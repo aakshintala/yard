@@ -6,3 +6,5 @@ try-again "" 16 88 82 24 bg=#e0e0e0 ink=#202020 label="Try again"
 - "Try again" 28 90 58 20 bg=#e0e0e0 ink=#202020
 change-address "" 106 88 126 24 bg=#e0e0e0 ink=#202020 label="Change address"
 - "Change address" 118 90 102 20 bg=#e0e0e0 ink=#202020
+about-row "" 16 812 61 24 bg=#e0e0e0 ink=#202020 label="About"
+- "About" 28 814 37 20 bg=#e0e0e0 ink=#202020

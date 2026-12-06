@@ -1,0 +1,9 @@
+home "" 0 0 390 844 bg=#e0e0e0 ink=#202020
+- "Home" 16 14 211 21 bg=#e0e0e0 ink=#202020
+home-origin "https://yard.example.ts.net" 235 18 139 12 bg=#e0e0e0 ink=#808080
+profile-warning "" 16 56 163 24 bg=#e0e0e0 ink=#806000 label="Profile ends in 14 days"
+- "Profile ends in 14 days" 28 58 139 20 bg=#e0e0e0 ink=#806000
+needs-you "Needs you: 3" 16 88 358 20 bg=#e0e0e0 ink=#202020
+- "Merged today: 31" 16 114 358 20 bg=#e0e0e0 ink=#606060
+about-row "" 16 812 61 24 bg=#e0e0e0 ink=#202020 label="About"
+- "About" 28 814 37 20 bg=#e0e0e0 ink=#202020

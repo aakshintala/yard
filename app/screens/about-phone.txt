@@ -1,0 +1,11 @@
+home "" 0 0 390 844 bg=#c0c0c0 ink=#202020
+- "Home" 16 14 211 21 bg=#c0c0c0 ink=#202020
+home-origin "https://yard.example.ts.net" 235 18 139 12 bg=#c0c0c0 ink=#606060
+needs-you "Needs you: 3" 16 56 358 20 bg=#c0c0c0 ink=#202020
+- "Merged today: 31" 16 82 358 20 bg=#c0c0c0 ink=#404040
+about-row "" 16 812 61 24 bg=#c0c0c0 ink=#202020 label="About"
+- "About" 28 814 37 20 bg=#c0c0c0 ink=#202020
+- "About Yard" 47 367 278 16 bg=#e0e0e0 ink=#202020
+about-version "Version 0.1.0" 47 401 296 20 bg=#e0e0e0 ink=#202020
+about-commit "Commit not recorded" 47 429 296 20 bg=#e0e0e0 ink=#202020
+about-profile "Profile ends on 20 Jun 2027" 47 457 296 20 bg=#e0e0e0 ink=#202020

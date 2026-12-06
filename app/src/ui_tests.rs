@@ -11,14 +11,38 @@ use rune::{Env, Key, KeyEvent, Mods, Runtime};
 
 use crate::client::{Answer, Fetch, NoAnswer};
 use crate::fixtures::Fake;
-use crate::ui::{self, Read, Screen, State};
+use crate::profile::Profile;
+use crate::ui::{self, Device, Read, Screen, State};
 
 const PHONE: (f32, f32) = (390.0, 844.0);
 const MAC: (f32, f32) = (1100.0, 720.0);
 const KEPT: &str = "https://yard.example.ts.net";
 
+const DAY: i64 = 86_400_000;
+/// The tests' clock: 2026-12-02 12:00:00 UTC.
+const NOW: i64 = 1_796_212_800_000;
+
+/// The device a size stands for, with `profile` and the tests' clock.
+fn device(size: (f32, f32), profile: Profile) -> Device {
+    Device {
+        phone: size == PHONE,
+        profile,
+        now: || NOW,
+    }
+}
+
 fn runtime(fake: &Arc<Fake>, prefs: Prefs, size: (f32, f32)) -> Runtime<State> {
-    let mut rt = ui::app(Arc::clone(fake) as _, prefs).headless_runtime(size, Env::new(false, 2.0));
+    runtime_with(fake, prefs, device(size, Profile::None), size)
+}
+
+fn runtime_with(
+    fake: &Arc<Fake>,
+    prefs: Prefs,
+    device: Device,
+    size: (f32, f32),
+) -> Runtime<State> {
+    let mut rt =
+        ui::app(Arc::clone(fake) as _, prefs, device).headless_runtime(size, Env::new(false, 2.0));
     rt.frame(0.0);
     rt
 }
@@ -130,8 +154,8 @@ fn colours(w: u32, h: u32, rgba: &[u8], scale: f32, rect: [f32; 4]) -> String {
     format!("bg={} ink={}", hex(bg), hex(ink))
 }
 
-/// The drawing of a screen: each keyed element of the app and each text, with where it sits and
-/// the colours rendered there, in tree order.
+/// The drawing of a screen and any sheet over it: each keyed element of the app and each text,
+/// with where it sits and the colours rendered there, in tree order.
 fn drawing(rt: &mut Runtime<State>) -> String {
     const KEYS: &[&str] = &[
         "field",
@@ -145,15 +169,22 @@ fn drawing(rt: &mut Runtime<State>) -> String {
         "home-error",
         "try-again",
         "change-address",
+        "profile-warning",
+        "about-row",
+        "about",
+        "about-version",
+        "about-commit",
+        "about-profile",
     ];
+    // The kit's root holds the screen and, over it, any sheet.
     let screen = rt
         .elements()
         .into_iter()
-        .find(|e| e.key.as_deref() == Some("screen"))
-        .expect("the screen is keyed")
+        .find(|e| e.key.as_deref() == Some("kit-root"))
+        .expect("the kit's root is keyed")
         .rect;
     let (w, h, rgba) = rt
-        .capture_subtree_pixels("screen")
+        .capture_subtree_pixels("kit-root")
         .expect("the screen renders with no window")
         .to_rgba()
         .expect("the render has pixels");
@@ -383,8 +414,12 @@ impl Fetch for GatedFirst {
 #[test]
 fn an_answer_to_an_older_read_does_not_replace_a_newer_one() {
     let gate = Arc::new(GatedFirst::new());
-    let mut rt =
-        ui::app(Arc::clone(&gate) as _, kept(KEPT)).headless_runtime(PHONE, Env::new(false, 2.0));
+    let mut rt = ui::app(
+        Arc::clone(&gate) as _,
+        kept(KEPT),
+        device(PHONE, Profile::None),
+    )
+    .headless_runtime(PHONE, Env::new(false, 2.0));
     rt.frame(0.0);
     // The first read is held at the gate; the second is answered at once.
     rt.update(|st, _| ui::refresh(st));
@@ -402,8 +437,12 @@ fn an_answer_to_an_older_read_does_not_replace_a_newer_one() {
 #[test]
 fn an_answer_to_a_read_made_before_the_field_opened_changes_nothing() {
     let gate = Arc::new(GatedFirst::new());
-    let mut rt =
-        ui::app(Arc::clone(&gate) as _, kept(KEPT)).headless_runtime(PHONE, Env::new(false, 2.0));
+    let mut rt = ui::app(
+        Arc::clone(&gate) as _,
+        kept(KEPT),
+        device(PHONE, Profile::None),
+    )
+    .headless_runtime(PHONE, Env::new(false, 2.0));
     rt.frame(0.0);
     rt.update(|st, _| ui::refresh(st));
     rt.update(|st, _| ui::change_address(st));
@@ -470,4 +509,93 @@ fn a_changed_address_that_cannot_be_saved_leaves_the_kept_one() {
     assert!(texts(&rt).contains(&"Could not save the address".to_owned()));
     assert_eq!(read(&mut rt, State::kept).as_deref(), Some(KEPT));
     std::fs::remove_dir_all(dir).ok();
+}
+
+/// Home, read and settled, on `size` with `profile`.
+fn home_with(profile: Profile, size: (f32, f32)) -> Runtime<State> {
+    let fake = Arc::new(Fake::console());
+    let mut rt = runtime_with(&fake, kept(KEPT), device(size, profile), size);
+    rt.update(|st, _| ui::refresh(st));
+    until(&mut rt, home_settled);
+    rt
+}
+
+fn version_line() -> String {
+    format!("Version {}", env!("CARGO_PKG_VERSION"))
+}
+
+fn commit_line() -> String {
+    format!("Commit {}", ui::COMMIT.unwrap_or("not recorded"))
+}
+
+#[test]
+fn about_opens_from_the_foot_of_home_on_the_iphone() {
+    let mut rt = home_with(Profile::Ends(NOW + 200 * DAY), PHONE);
+    assert!(has(&rt, "about-row"));
+    assert!(!has(&rt, "about-version"));
+    rt.click("about-row");
+    rt.frame(1.0 / 60.0);
+    let shown = texts(&rt);
+    assert!(shown.contains(&version_line()), "{shown:?}");
+    assert!(shown.contains(&commit_line()), "{shown:?}");
+    assert!(
+        shown.contains(&"Profile ends on 20 Jun 2027".to_owned()),
+        "{shown:?}"
+    );
+    compare(&mut rt, "about-phone");
+}
+
+#[test]
+fn on_the_mac_about_opens_from_the_menu_not_from_home() {
+    let mut rt = home_with(Profile::Ends(NOW + 200 * DAY), MAC);
+    assert!(!has(&rt, "about-row"));
+    // The menu item's action.
+    rt.update(|st, _| ui::open_about(st));
+    rt.frame(1.0 / 60.0);
+    assert!(texts(&rt).contains(&version_line()));
+    compare(&mut rt, "about-mac");
+}
+
+#[test]
+fn with_no_profile_about_leaves_the_line_out_and_home_does_not_warn() {
+    let mut rt = home_with(Profile::None, PHONE);
+    assert!(!has(&rt, "profile-warning"));
+    rt.click("about-row");
+    rt.frame(1.0 / 60.0);
+    assert!(texts(&rt).contains(&version_line()));
+    assert!(!has(&rt, "about-profile"));
+}
+
+#[test]
+fn a_profile_that_cannot_be_read_says_so_and_home_does_not_warn() {
+    let mut rt = home_with(Profile::Unreadable, PHONE);
+    assert!(!has(&rt, "profile-warning"));
+    rt.click("about-row");
+    rt.frame(1.0 / 60.0);
+    assert!(texts(&rt).contains(&"Profile: could not be read".to_owned()));
+}
+
+#[test]
+fn home_warns_from_fourteen_days_before_the_profile_ends() {
+    let rt = home_with(Profile::Ends(NOW + 15 * DAY), PHONE);
+    assert!(!has(&rt, "profile-warning"));
+
+    let mut rt = home_with(Profile::Ends(NOW + 14 * DAY), PHONE);
+    assert!(texts(&rt).contains(&"Profile ends in 14 days".to_owned()));
+    compare(&mut rt, "home-profile-ends-phone");
+    let mut rt = home_with(Profile::Ends(NOW + 3 * DAY), MAC);
+    assert!(texts(&rt).contains(&"Profile ends in 3 days".to_owned()));
+    compare(&mut rt, "home-profile-ends-mac");
+
+    let rt = home_with(Profile::Ends(NOW - 2 * DAY), PHONE);
+    assert!(texts(&rt).contains(&"Profile ended on 30 Nov 2026".to_owned()));
+}
+
+#[test]
+fn a_press_on_the_warning_opens_about() {
+    let mut rt = home_with(Profile::Ends(NOW + DAY), PHONE);
+    assert!(texts(&rt).contains(&"Profile ends tomorrow".to_owned()));
+    rt.click("profile-warning");
+    rt.frame(1.0 / 60.0);
+    assert!(texts(&rt).contains(&"Profile ends on 3 Dec 2026".to_owned()));
 }

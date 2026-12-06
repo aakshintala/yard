@@ -13,12 +13,15 @@ A native client of the console for the Mac and the iPhone, in one Rust codebase 
 | `src/address.rs` | The address typed at the field, read down to its origin |
 | `src/client.rs` | The reads (`GET /api/nav`, `GET /api/topics/{id}`) behind the `Fetch` seam, and the real HTTP client with its 10 second limit |
 | `src/time.rs` | Times in the device's zone |
-| `src/ui.rs` | The screens: the address field, then Home |
+| `src/profile.rs` | The development profile in the app's own bundle, and the day it ends |
+| `src/ui.rs` | The screens: the address field, then Home; the About sheet |
 | `src/main.rs` | Starts the app |
 | `src/fixtures.rs` | Tests only: the console's fixtures (`yard/console/fixtures/`) and a fake console serving them |
 | `src/ui_tests.rs` | Every screen rendered with no window and compared with its kept drawing |
 | `screens/` | The kept drawings, one file per screen |
 | `run-mac.sh`, `run-ios.sh` | Build and open the app on the Mac or in the iPhone simulator |
+| `install.py`, `signing.example.toml` | Build, sign and install the app on the Mac or an iPhone, from a settings file outside the repository |
+| `tests/install.rs` | The install script's preflight, run with no Mac |
 
 Calls to Apple APIs will go in `src/platform/`; everything else stays plain Rust and builds on Linux and on the Mac.
 
@@ -79,3 +82,33 @@ Rune loads `libxkbcommon` and `libwayland-client` at run time and needs no heade
 ```sh
 apt-get install libxkbcommon0 libxkbcommon-x11-0 libwayland-client0 mesa-vulkan-drivers
 ```
+
+## Install
+
+`install.py` builds the app, signs it for development with the owner's certificate and profile, and installs it: on the Mac into `/Applications`, on an iPhone over the cable or the network.
+
+```sh
+python3 app/install.py mac       # or: iphone
+python3 app/install.py iphone --check   # the preflight alone
+```
+
+It reads `~/.config/yard/app/signing.toml`, or the file `--settings` or `YARD_APP_SIGNING` names. `signing.example.toml` lists its keys; the script refuses a file that still holds any of its values. Its first act is a preflight: the settings file, that the profile is for the file's team and identifier and allows push and associated domains, the pinned Rust toolchain and, for the iPhone, the `aarch64-apple-ios` and `aarch64-apple-ios-sim` targets, and a certificate in the keychain that the profile allows. It lists everything missing at once, with how to add it.
+
+Signing may stop on a Keychain prompt for the certificate's key, which the owner answers. The build compiles in the commit it was made from (`YARD_COMMIT`); the About sheet shows it with the version and the day the profile ends, which the app reads from the profile in its own bundle. From 14 days before that day Home shows a line saying so. A build with no profile (`run-mac.sh`, the simulator) shows neither.
+
+A profile lasts a year. To renew it, make it again on the developer site, replace the file the settings name, and run the script again.
+
+### First install
+
+Each step names who does it. The owner's steps need the Apple account or a hand on the device.
+
+1. Owner: a paid Apple developer membership. A free team has neither push nor associated domains. Its Team ID (developer.apple.com, Membership) is `team`.
+2. Owner: an Apple Development certificate for this Mac, made in Xcode under Settings, Accounts, Manage Certificates, so its key is in this Mac's keychain.
+3. Owner: register each device under Certificates, Identifiers & Profiles, Devices: the iPhone by its UDID (Finder shows it with the phone connected), and this Mac by its provisioning UDID (`system_profiler SPHardwareDataType`).
+4. Owner: register the identifier (`bundle_id`) under Identifiers, an explicit App ID with Push Notifications and Associated Domains turned on.
+5. Owner: make two development profiles for that identifier, one for iOS and one for macOS, each with the certificate and the device. Download them into `~/.config/yard/app/` and name them in the settings file as `[iphone] profile` and `[mac] profile`.
+6. Owner: on the iPhone, turn on Developer Mode (Settings, Privacy & Security, Developer Mode; the phone restarts), then Associated Domains Development (Settings, Developer). Developer appears once the phone has been connected to Xcode.
+7. Owner: on the Mac, turn on the developer mode of associated domains: `sudo swcutil developer-mode -e true`.
+8. The design role: copy `signing.example.toml` to `~/.config/yard/app/signing.toml`, fill it in, and run `python3 app/install.py mac --check` and `python3 app/install.py iphone --check` until both say they are ready.
+9. The design role, with the owner answering Keychain prompts: `python3 app/install.py mac`, then, with the iPhone connected by cable, unlocked, and trusting this Mac, `python3 app/install.py iphone`.
+10. Owner: on the iPhone, trust the developer under Settings, General, VPN & Device Management, then open Yard. On each device, open About (the app's menu on the Mac, the foot of Home on the iPhone) and check the commit and the day the profile ends.
