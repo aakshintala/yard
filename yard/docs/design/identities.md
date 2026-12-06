@@ -634,8 +634,9 @@ Section 5 lets `worker:review` have a GitHub token for a job only when `yardd` s
 |---|---|
 | What it is | A row in `review_receipts`: the job's id and key, the ticket, the repo, the head the order names, the connection it came over, and the time |
 | When it is written | Only in the handler of a message from the review worker, on a connection whose token resolved to `worker:review`: a `started` that answers a `launch` for that id and key, or a `find` or `result` answer that gives a handle for them. Nothing on the sending side writes it |
-| What it is checked against | The job row `yardd` holds: the id and key exist, the job's kind is review or verify, it has not ended, and `yardd` has a `launch` outstanding or sent for it. A `started` for a job `yardd` never ordered writes no receipt and is recorded as `review.receipt_refused` |
-| The early return | When `find` says the job exists, the start may return at once as it does today; the receipt comes from that `find` answer. With no answer there is no receipt |
+| The nonce | Each review or verify order carries a nonce `yardd` makes for that launch, 16 random bytes, kept on the job row with the head the order names. The worker keeps the order in the job dir and returns the nonce and the head in `started` and in every `find` and `result` answer for the job. The nonce is a question, not a grant: holding it on the job row authorizes nothing |
+| What it is checked against | The job row `yardd` holds: the id and key exist, the job's kind is review or verify, it has not ended, and the answer's nonce and head equal the row's. A job left on the worker from an earlier order or an earlier head answers with that order's nonce, matches nothing, and writes no receipt. A `started` for a job `yardd` never ordered writes no receipt and is recorded as `review.receipt_refused` |
+| The early return | When `find` says the job exists, the start may return at once as it does today; the receipt comes from that `find` answer, when its nonce and head match. With no answer, or an answer for another order, there is no receipt |
 | A restart of `yardd` | Receipts are rows, so one written before the restart stands. A launch sent with no answer before the exit has none; after the reconnect, `register.jobs` and `find` give the answer and the receipt is written then |
 | The mark | `jobs.review_sent` is removed. No column or flag written at the send has any part in a grant |
 
@@ -664,7 +665,7 @@ Section 5 lets `worker:review` have a GitHub token for a job only when `yardd` s
 | Store | Table `review_receipts`; `review_trust_epoch`; the counter's value on each recorded `yard/review` post; `jobs.review_sent` dropped |
 | Events | `review.receipt` (job, repo, head), `review.receipt_refused` (id, key, why), `review.pass_fenced` (ticket, what it was about to do) |
 | Section 5 | "until ticket 6 records what was sent to it" reads "until the review worker's receipt for the job is recorded" |
-| worker.md section 2 | `started`, and a `find` or `result` answer with a handle, from a `review` registration are the receipt |
+| worker.md section 2 | A review or verify `order` gains `nonce`; `started`, and a `find` or `result` answer with a handle, from a `review` registration carry `nonce` and `head` and are the receipt |
 
 ### 19. Review trust from the receipt
 
@@ -672,6 +673,7 @@ Depends on 6.
 
 Done when:
 - [ ] A receipt is written only by the handler of the review worker's `started`, `find` or `result` answer on a `worker:review` connection, and only for a review or verify job `yardd` ordered that has not ended; a `started` for an unknown job writes `review.receipt_refused` (tests).
+- [ ] An answer whose nonce or head is not the job row's writes no receipt: a `find` that reports a job left from an earlier order, one for an earlier head, and a `started` replayed from an earlier launch each grant no token and count no review (tests).
 - [ ] No token and no count without a receipt, each tested through the router and not by writing the row: a reserved job never sent; a launch attempted with no review worker connected; a start that returns early on `find`, before the answer and after it; `yardd` stopped between its send and the answer, then restarted; a lane-run review left from before `trust-on`.
 - [ ] `gh-token` for `worker:review` is granted for the receipt's repo only, with contents read only, and refused once the job has ended; each refusal is in `github_calls` (tests).
 - [ ] `review.done` and `verify.done` count only with a receipt whose head is theirs (tests, with a record on another head).
