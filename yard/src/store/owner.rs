@@ -676,6 +676,7 @@ mod tests {
             branch_heads: None,
             tools_repo: None,
             activation: None,
+            caller: None,
         };
         old.migrate_with(&before).unwrap();
         old.conn

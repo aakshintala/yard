@@ -163,6 +163,8 @@ pub struct UnfinishedJob {
     pub key: String,
     pub kind: JobKind,
     pub handle: Option<String>,
+    /// Sent to the review worker, which holds the job, not this host.
+    pub review_sent: bool,
 }
 
 const SPEND: &str = "
@@ -353,23 +355,30 @@ impl Store {
     /// The jobs started by runs on `host` that have not ended, oldest first.
     pub fn unfinished_jobs_on(&self, host: &str) -> Result<Vec<UnfinishedJob>, StoreError> {
         let mut statement = self.conn.prepare(
-            "SELECT runs.ticket_id, jobs.key, jobs.kind, jobs.handle FROM jobs
+            "SELECT runs.ticket_id, jobs.key, jobs.kind, jobs.handle, jobs.review_sent FROM jobs
              JOIN runs ON runs.id = jobs.run_id
              WHERE runs.host = ?1 AND jobs.state IS NULL ORDER BY jobs.id",
         )?;
-        let rows: Vec<(i64, String, String, Option<String>)> = statement
+        let rows: Vec<(i64, String, String, Option<String>, bool)> = statement
             .query_map([host], |row| {
-                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                ))
             })?
             .collect::<Result<_, _>>()?;
         let mut jobs = Vec::new();
-        for (ticket, key, kind, handle) in rows {
+        for (ticket, key, kind, handle, review_sent) in rows {
             let kind = serde_json::from_value(serde_json::Value::String(kind))?;
             jobs.push(UnfinishedJob {
                 ticket: TicketId(ticket),
                 key,
                 kind,
                 handle,
+                review_sent,
             });
         }
         Ok(jobs)

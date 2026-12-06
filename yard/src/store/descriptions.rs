@@ -152,6 +152,7 @@ mod tests {
             branch_heads: None,
             tools_repo: None,
             activation: None,
+            caller: None,
         };
         let all = super::super::MIGRATIONS;
         let upto = all

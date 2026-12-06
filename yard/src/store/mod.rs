@@ -26,9 +26,11 @@ mod owner;
 mod owner_said;
 mod parks;
 mod pause;
+mod pickups;
 mod posts;
 mod reach;
 mod receipts;
+mod review_trust;
 mod reviews;
 mod roles;
 mod rounds;
@@ -94,6 +96,7 @@ pub use parks::{
     is_wip, last_record, open_stop,
 };
 pub use pause::Pause;
+pub use pickups::Pickup;
 pub use posts::{
     HEADLINE_MAX, MAIN_GREEN_HEADLINE, MAIN_RED_HEADLINE, NewPost, OWNER, Post, PostActivation,
     PostFilter, PostKind, QuestionBody, QuestionOption, Topic, Unstarted, check_headline,
@@ -102,6 +105,9 @@ pub use posts::{
 };
 pub use reach::{NewReach, Reach, ReachKind, RepoDecision, RepoDecisionState};
 pub use receipts::{ReceiptKey, command_hash};
+pub use review_trust::{
+    REVIEW_WORKER, Trust, counting, is_review_record, may_write_review_record, record_actor,
+};
 pub use reviews::{Cause, Causes, Finding, FindingState, ReviewKind, Verdict};
 pub use roles::RoleStatus;
 pub use rounds::RoundsReport;
@@ -357,6 +363,11 @@ pub struct Store {
     /// The activation whose token this request carries, and its role: the
     /// posts that role writes are stamped with it (D-170-1, 1).
     activation: Option<(i64, String)>,
+    /// The name the request's actor resolves to (`flywheel`, `owner`,
+    /// `admin`, `lane:t-1`), set where yardd serves a call; `None` in a
+    /// store opened by the CLI itself, whose caller is not known. Pick-ups
+    /// by the caller are recorded for it (console-api.md, ticket 23).
+    caller: Option<String>,
 }
 
 impl Store {
@@ -466,6 +477,7 @@ impl Store {
             branch_heads: None,
             tools_repo: None,
             activation: None,
+            caller: None,
         };
         store.migrate()?;
         Ok(store)
@@ -1030,6 +1042,7 @@ mod tests {
             branch_heads: None,
             tools_repo: None,
             activation: None,
+            caller: None,
         };
         store
             .conn
@@ -1355,6 +1368,7 @@ mod tests {
             branch_heads: None,
             tools_repo: None,
             activation: None,
+            caller: None,
         };
         let list = [
             ("0001_a", "CREATE TABLE a (x INTEGER);"),

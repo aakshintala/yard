@@ -369,6 +369,14 @@ pub struct Fetched {
     pub eof: bool,
 }
 
+/// A worker's scope, as its `register` says it: the review worker's has
+/// `review` (identities.md ticket 6). A lane host's worker sends none.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Scope {
+    #[serde(default)]
+    pub review: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Message {
@@ -387,6 +395,10 @@ pub enum Message {
         pinned: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         tools: Option<ToolsAt>,
+        /// What the worker is for: `review` for the review worker, which
+        /// runs review, behaviour and verify jobs and no lane's work.
+        #[serde(default)]
+        scope: Scope,
     },
     /// yardd: the worker is accepted.
     Registered {
@@ -706,6 +718,7 @@ mod tests {
                 version: "abc-def".to_string(),
                 n: 3,
             }),
+            scope: Default::default(),
         };
         round_trip(message, "register");
     }
@@ -813,6 +826,7 @@ mod tests {
                 skills: vec!["SKILLS".to_string()],
             }),
             pin_tools: true,
+            review: None,
         };
         let key = "t-1-check-1-1".to_string();
         let token = Some("yard_lane_x".to_string());

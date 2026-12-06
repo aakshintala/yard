@@ -95,6 +95,9 @@ pub(crate) fn worker_config(dir: &Path, yardd: &str, token: &str) -> WorkerConfi
         min_avail_mem_pct: 10,
         max_mem_pressure: None,
         check_env: Vec::new(),
+        review: false,
+        socket: None,
+        remote: None,
     }
 }
 
@@ -273,6 +276,7 @@ fn check_order(lane: &Path) -> Order {
         token: None,
         tools: None,
         pin_tools: false,
+        review: None,
     }
 }
 
@@ -354,6 +358,11 @@ fn worker_toml_requires_every_key_refuses_unknown_ones_and_reads_paths_against_t
     let beside = example.replacen("delegate = \"delegate\"", "delegate = \"./delegate\"", 1);
     let config = WorkerConfig::parse(&beside, Path::new("/etc/yard")).unwrap();
     assert_eq!(config.delegate, PathBuf::from("/etc/yard/./delegate"));
+    // The review worker's socket is read against the file too, so a worker
+    // started from another directory asks the right one.
+    let socketed = format!("{example}\nreview = true\nsocket = \"yardd.sock\"\n");
+    let config = WorkerConfig::parse(&socketed, Path::new("/etc/yard")).unwrap();
+    assert_eq!(config.socket, Some(PathBuf::from("/etc/yard/yardd.sock")));
     let ceilings = format!("{example}\nlanes = 2\nbuilds = 1\n");
     let config = WorkerConfig::parse(&ceilings, Path::new("")).unwrap();
     assert_eq!((config.lanes, config.builds), (Some(2), Some(1)));
@@ -434,6 +443,7 @@ fn register(dir: &Path, addr: &str) -> (TcpStream, Message) {
         jobs: Vec::new(),
         pinned: false,
         tools: None,
+        scope: Default::default(),
     };
     stream.write_all(message.line().as_bytes()).unwrap();
     let mut reader = BufReader::new(stream.try_clone().unwrap());
@@ -749,6 +759,7 @@ fn a_job_of_a_remote_worker_clones_through_the_helper_and_its_push_is_refused() 
     // The job: started through the real runner, with the token the store
     // issued for this claim.
     let spec = JobSpec {
+        head: None,
         ticket: lane.ticket,
         ticket_kind: crate::store::TicketKind::Task,
         kind: JobKind::Check,
@@ -879,6 +890,7 @@ fn a_launch_whose_lane_token_cannot_be_issued_is_not_sent() {
     let error = worktree.unwrap_err().to_string();
     assert!(error.contains("no token for t-1"), "{error}");
     let spec = JobSpec {
+        head: None,
         ticket: lane.ticket,
         ticket_kind: crate::store::TicketKind::Task,
         kind: JobKind::Check,
@@ -1553,6 +1565,7 @@ impl Lane {
             workers,
             host: "lane-host".to_string(),
             policy: live.jobs,
+            review: None,
         };
         Lane {
             worker,
@@ -1927,6 +1940,7 @@ fn runner_whose_result_is(answer: fn(u64) -> Message) -> RemoteJobRunner {
         workers,
         host: "lane-host".to_string(),
         policy: LiveJobRunner::new(worker_config(&dir, "127.0.0.1:1", RIGHT).live()),
+        review: None,
     }
 }
 
@@ -1968,6 +1982,7 @@ fn a_remote_runner_asks_the_worker_for_a_running_jobs_tokens() {
         host: "lane-host".to_string(),
         lane_token: crate::ports::job_runner::remote::no_lane_token(),
         policy: LiveJobRunner::new(worker_config(&dir, "127.0.0.1:1", RIGHT).live()),
+        review: None,
     };
     let job = |key: &str| JobHandle(key.to_string());
     assert_eq!(
@@ -1993,6 +2008,7 @@ fn with_no_worker_connected_a_wait_lasts_its_timeout_and_a_connection_ends_it() 
         workers: Arc::new(Workers::default()),
         host: "lane-host".to_string(),
         policy: LiveJobRunner::new(worker_config(&dir, "127.0.0.1:1", RIGHT).live()),
+        review: None,
     };
     let started = Instant::now();
     assert_eq!(absent.wait_for(&job, Duration::from_secs(2)).unwrap(), None);
@@ -2136,6 +2152,7 @@ fn runner_with_files(
         workers,
         host: "lane-host".to_string(),
         policy: LiveJobRunner::new(config.live()),
+        review: None,
     };
     (runner, dir)
 }
@@ -2930,6 +2947,7 @@ fn a_worker_never_gets_a_file_it_names_read_back_in_a_prompt() {
         workers,
         host: "lane-host".to_string(),
         policy: LiveJobRunner::new(config),
+        review: None,
     };
 
     let error = runner
@@ -2938,6 +2956,7 @@ fn a_worker_never_gets_a_file_it_names_read_back_in_a_prompt() {
     assert!(error.to_string().contains("is not a job file"), "{error}");
 
     let spec = JobSpec {
+        head: None,
         token: None,
         ticket: TicketId(1),
         ticket_kind: crate::store::TicketKind::Task,
@@ -3035,6 +3054,7 @@ impl crate::service::Lanes for DroppingLanes {
             workers: self.workers.clone(),
             host: "lane-host".to_string(),
             policy: live.jobs,
+            review: None,
         };
         let git = crate::ports::git::remote::RemoteGit {
             lane_token: no_lane_token(),
@@ -3255,6 +3275,7 @@ fn a_worker_with_no_builds_that_connects_as_a_build_starts_launches_nothing() {
             workers: shared.workers.clone(),
             host: "lane-host".to_string(),
             policy: LiveJobRunner::new(worker_config(&dir, &addr, RIGHT).live()),
+            review: None,
         };
         let jobs = ConnectAtStart {
             jobs: &remote,
@@ -3290,6 +3311,7 @@ fn a_worker_with_no_builds_that_connects_as_a_build_starts_launches_nothing() {
             retry: Duration::from_secs(60),
         };
         let spec = crate::ports::job_runner::JobSpec {
+            head: None,
             token: None,
             ticket,
             ticket_kind: TicketKind::Task,
@@ -3358,6 +3380,7 @@ fn a_call_to_a_worker_that_is_gone_or_drops_under_it_fails_with_host_down() {
         workers: workers.clone(),
         host: "lane-host".to_string(),
         policy: LiveJobRunner::new(worker_config(&dir, "127.0.0.1:1", RIGHT).live()),
+        review: None,
     };
     let down = PortError::HostDown {
         host: "lane-host".to_string(),
@@ -3956,6 +3979,7 @@ fn register_raw(dir: &Path, addr: &str) -> FakeYardd {
         jobs: Vec::new(),
         pinned: false,
         tools: None,
+        scope: Default::default(),
     });
     worker
 }
@@ -4435,6 +4459,7 @@ fn a_yardd_restarted_mid_build_leaves_the_build_recorded_once() {
         workers: shared.workers.clone(),
         host: "lane-host".to_string(),
         policy: live.jobs,
+        review: None,
     };
     let git = crate::ports::git::remote::RemoteGit {
         lane_token: no_lane_token(),
@@ -6312,8 +6337,10 @@ fn a_launch_says_whether_yardd_has_tools_and_tools_of_asks_the_worker() {
         host: "lane-host".to_string(),
         lane_token: crate::ports::job_runner::remote::no_lane_token(),
         policy: LiveJobRunner::new(worker_config(&dir, "127.0.0.1:1", RIGHT).live()),
+        review: None,
     };
     let spec = JobSpec {
+        head: None,
         token: None,
         ticket: TicketId(1),
         ticket_kind: crate::store::TicketKind::Task,
@@ -6434,6 +6461,7 @@ fn the_receipt_command_holds_the_host_env_as_the_worker_appends_it() {
                     .live()
                     .with_check(&check),
             ),
+            review: None,
         }
         .check_command()
         .unwrap()
@@ -6488,6 +6516,462 @@ fn the_first_heartbeat_with_its_reading_goes_as_the_worker_connects() {
     assert!(gauges.is_some_and(|gauges| !gauges.disks.is_empty()));
     yardd.drop_connection();
     let _ = fs::remove_dir_all(&dir);
+}
+
+/// `git rev-parse HEAD` in `dir`.
+fn head_of(dir: &Path) -> String {
+    let output = std::process::Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(["rev-parse", "HEAD"])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    String::from_utf8(output.stdout).unwrap().trim().to_string()
+}
+
+/// Identities 6: the review runner fetches the head a review order names
+/// into a checkout of its own, each directory of it 0700, and checks it
+/// out detached; the next order on the ticket moves it to the new head. A
+/// lane host's runner takes no review order, and a commit that is not a
+/// sha is refused before git runs.
+#[test]
+fn a_review_runner_fetches_the_head_into_a_private_checkout_of_its_own() {
+    use crate::ports::job_runner::LaneToken;
+    use crate::ports::job_runner::live::ReviewOrder;
+    use crate::types::CommitSha;
+    use std::os::unix::fs::PermissionsExt;
+    let dir = temp_dir("review-checkout");
+    let dir = &dir.0;
+    let origin = dir.join("remote/o/r");
+    fs::create_dir_all(&origin).unwrap();
+    git(&origin, &["init", "--quiet", "-b", "main"]);
+    git(
+        &origin,
+        &["config", "uploadpack.allowAnySHA1InWant", "true"],
+    );
+    let commit = |message: &str| {
+        git(
+            &origin,
+            &[
+                "-c",
+                "user.name=yard test",
+                "-c",
+                "user.email=yard-test@example.invalid",
+                "commit",
+                "--quiet",
+                "--allow-empty",
+                "-m",
+                message,
+            ],
+        );
+        head_of(&origin)
+    };
+    let first = commit("one");
+    let mut config = worker_config(dir, "127.0.0.1:1", RIGHT);
+    config.review = true;
+    config.remote = Some(dir.join("remote").display().to_string());
+    let runner = runner::Runner::new(config.clone());
+    let order = |sha: &str| Order {
+        kind: JobKind::Review,
+        check: None,
+        review: Some(ReviewOrder {
+            repo: "o/r".to_string(),
+            commit: CommitSha(sha.to_string()),
+            base_branch: "main".to_string(),
+            fetch_token: Some(LaneToken("yard-test-fetch-token".to_string())),
+        }),
+        ..check_order(Path::new(""))
+    };
+    let checkout = |sha: &str| {
+        let order = order(sha);
+        runner.review_checkout(&order, order.review.as_ref().unwrap())
+    };
+
+    let ordered = checkout(&first).unwrap();
+    let at = config.worktrees.join("o/r/t-1");
+    assert_eq!(ordered.worktree, at);
+    assert_eq!(ordered.token, None);
+    assert_eq!(head_of(&at), first);
+    for private in [
+        config.worktrees.clone(),
+        at.join("../.."),
+        at.join(".."),
+        at.clone(),
+    ] {
+        let mode = fs::metadata(&private).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o700, "{}", private.display());
+    }
+
+    // A previous review's job leaves a hook and a setting in `.git`, and a
+    // file beside it: the next checkout runs neither and keeps neither.
+    let planted = dir.join("hook-ran");
+    let hook = at.join(".git/hooks/post-checkout");
+    fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    fs::write(&hook, format!("#!/bin/sh\ntouch {}\n", planted.display())).unwrap();
+    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+    git(&at, &["config", "core.hooksPath", ".git/hooks"]);
+    fs::write(at.join("left-behind"), "x").unwrap();
+
+    let second = commit("two");
+    checkout(&second).unwrap();
+    assert_eq!(head_of(&at), second);
+    assert!(!planted.exists(), "the left-over hook ran");
+    assert!(!hook.exists());
+    assert!(!at.join("left-behind").exists());
+    let config_text = fs::read_to_string(at.join(".git/config")).unwrap();
+    assert!(!config_text.contains("hooksPath"), "{config_text}");
+
+    let refused = checkout("--upload-pack=touch").unwrap_err().to_string();
+    assert!(refused.contains("is not a commit"), "{refused}");
+    let lane = runner::Runner::new(worker_config(dir, "127.0.0.1:1", RIGHT));
+    let order = order(&second);
+    let refused = lane
+        .review_checkout(&order, order.review.as_ref().unwrap())
+        .unwrap_err()
+        .to_string();
+    assert!(refused.contains("no review order"), "{refused}");
+}
+
+/// Identities 6, section 1: a review worker with no network API asks yardd's
+/// socket for its fetch token, with its own token; with neither it says so.
+#[test]
+fn a_review_worker_with_no_url_asks_the_socket_for_its_fetch_token() {
+    use std::os::unix::net::UnixListener;
+    let dir = temp_dir("fetch-socket");
+    let mut config = worker_config(&dir.0, "127.0.0.1:1", RIGHT);
+    config.review = true;
+    let none = super::fetch_token_from(&config, "the-review-token", "o/r").unwrap_err();
+    assert!(none.to_string().contains("neither"), "{none}");
+
+    let socket = PathBuf::from(format!("/tmp/yr-fetch-{}.sock", std::process::id()));
+    let _ = fs::remove_file(&socket);
+    let listener = UnixListener::bind(&socket).unwrap();
+    config.socket = Some(socket);
+    let asked = std::thread::spawn(move || {
+        let (stream, _) = listener.accept().unwrap();
+        let mut line = String::new();
+        BufReader::new(&stream).read_line(&mut line).unwrap();
+        let request: crate::service::server::Request = serde_json::from_str(&line).unwrap();
+        let answer = crate::cli::Output {
+            value: serde_json::Value::Null,
+            text: "ghs_fetch\n".to_string(),
+            code: 0,
+            raw: false,
+            notes: Vec::new(),
+        };
+        let mut stream = stream;
+        let response = crate::service::server::Response::Ok(answer);
+        writeln!(stream, "{}", serde_json::to_string(&response).unwrap()).unwrap();
+        request
+    });
+    let issued = super::fetch_token_from(&config, "the-review-token", "o/r").unwrap();
+    assert_eq!(issued, "ghs_fetch");
+    let request = asked.join().unwrap();
+    let _ = fs::remove_file(config.socket.as_ref().unwrap());
+    assert_eq!(request.token.as_deref(), Some("the-review-token"));
+    assert!(matches!(
+        request.command,
+        crate::cli::Command::GhToken { repo, workflows: false, read_only: false } if repo == "o/r"
+    ));
+}
+
+/// Identities 6: the router tells what a check runs from its lane runner, so
+/// local-check receipts go on once trust is on.
+#[test]
+fn the_review_router_reads_the_check_command_from_its_lane_runner() {
+    use crate::ports::job_runner::fake::FakeJobRunner;
+    use crate::ports::job_runner::remote::ReviewRouter;
+    use crate::store::REVIEW_WORKER;
+    let dir = temp_dir("router-check");
+    let lanes = FakeJobRunner::new();
+    lanes.use_check_command(Some(&["cargo test", "A=1"]));
+    let config = yard_config(&dir.0, "127.0.0.1:1");
+    let tokens = crate::ports::github::live::TokenCache::default();
+    let policy = crate::cli::live_ports(&config, &yard_binary(), Some("example/widgets"), &tokens)
+        .unwrap()
+        .jobs;
+    let (store, _clock) = crate::store::testing::store();
+    let router = ReviewRouter {
+        lanes: &lanes,
+        review: RemoteJobRunner {
+            workers: Arc::new(Workers::default()),
+            host: REVIEW_WORKER.to_string(),
+            lane_token: Arc::new(|_| Ok(None)),
+            policy,
+            review: Some("example/widgets".to_string()),
+        },
+        store: &store,
+    };
+    assert_eq!(
+        router.check_command(),
+        Some(vec!["cargo test".to_string(), "A=1".to_string()])
+    );
+}
+
+/// Identities 6: the router says what its lane runner says of ending a job
+/// through `yard job end`, so a build's no-result retry is not lost behind it.
+#[test]
+fn the_review_router_forwards_ends_through_tool_to_its_lane_runner() {
+    use crate::ports::job_runner::fake::FakeJobRunner;
+    use crate::ports::job_runner::remote::ReviewRouter;
+    use crate::store::REVIEW_WORKER;
+    let dir = temp_dir("router-tool");
+    let lanes = FakeJobRunner::new();
+    let config = yard_config(&dir.0, "127.0.0.1:1");
+    let tokens = crate::ports::github::live::TokenCache::default();
+    let policy = crate::cli::live_ports(&config, &yard_binary(), Some("example/widgets"), &tokens)
+        .unwrap()
+        .jobs;
+    let (store, _clock) = crate::store::testing::store();
+    let router = ReviewRouter {
+        lanes: &lanes,
+        review: RemoteJobRunner {
+            workers: Arc::new(Workers::default()),
+            host: REVIEW_WORKER.to_string(),
+            lane_token: Arc::new(|_| Ok(None)),
+            policy,
+            review: Some("example/widgets".to_string()),
+        },
+        store: &store,
+    };
+    assert!(!router.ends_through_tool());
+    lanes.through_tool();
+    assert!(router.ends_through_tool());
+}
+
+/// Identities 6, D-63-1: `trust-on` during a pass takes effect at its next
+/// launch, on the pass's own runner. A review launched before it is found,
+/// waited on and stopped where it runs; one launched after goes to the
+/// review worker, and so does the job whose launch yardd marked as sent.
+#[test]
+fn a_trust_on_during_a_pass_sends_the_next_review_to_the_review_worker() {
+    use crate::ports::job_runner::fake::FakeJobRunner;
+    use crate::ports::job_runner::remote::ReviewRouter;
+    use crate::store::REVIEW_WORKER;
+    let dir = temp_dir("router-flip");
+    let lanes = FakeJobRunner::new();
+    let mut config = yard_config(&dir.0, "127.0.0.1:1");
+    config.jobs.briefs = Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs");
+    let tokens = crate::ports::github::live::TokenCache::default();
+    let policy = crate::cli::live_ports(&config, &yard_binary(), Some("example/widgets"), &tokens)
+        .unwrap()
+        .jobs;
+    let (store, _clock) = crate::store::testing::store();
+    let id = crate::store::testing::ticket(&store, "t", &[]).id;
+    let run = store.start_run(id, "lane-host").unwrap();
+    let before = store.new_job(run, id, JobKind::Review).unwrap();
+    let router = ReviewRouter {
+        lanes: &lanes,
+        review: RemoteJobRunner {
+            workers: Arc::new(Workers::default()),
+            host: REVIEW_WORKER.to_string(),
+            lane_token: Arc::new(|_| Ok(None)),
+            policy,
+            review: Some("example/widgets".to_string()),
+        },
+        store: &store,
+    };
+    let spec = JobSpec {
+        head: Some(crate::types::CommitSha("0123456789abcdef".to_string())),
+        ticket: id,
+        ticket_kind: crate::store::TicketKind::Task,
+        kind: JobKind::Review,
+        worktree: dir.0.join("lane"),
+        brief: "Add the widget.".to_string(),
+        revision: 1,
+        findings: Vec::new(),
+        authors: Vec::new(),
+        builder: None,
+        tier: Tier::Normal,
+        repair: None,
+        conflict: None,
+        merge_review: None,
+        docs: String::new(),
+        activation: None,
+        token: None,
+    };
+    router.start(&before.key, &spec).unwrap();
+    assert_eq!(lanes.started().len(), 1);
+    assert_eq!(router.recorded_by(JobKind::Review), None);
+
+    store.trust_reviews("admin").unwrap();
+    assert_eq!(
+        router.recorded_by(JobKind::Review).as_deref(),
+        Some(REVIEW_WORKER)
+    );
+    // The review started before trust stays where it runs: the pass finds
+    // it on the lane runner, and it is not the review worker's.
+    assert!(router.find(&before.key).unwrap().is_some());
+    // A review started now is the review worker's, which has not connected.
+    let after = store.new_job(run, id, JobKind::Review).unwrap();
+    let down = router.start(&after.key, &spec).unwrap_err();
+    assert!(
+        matches!(&down, PortError::HostDown { host } if host == REVIEW_WORKER),
+        "{down}"
+    );
+    assert_eq!(lanes.started().len(), 1);
+    // Marked as sent, its key is the review worker's: found there, not on
+    // the lane runner.
+    store.mark_review_sent(&after.key).unwrap();
+    let down = router.find(&after.key).unwrap_err();
+    assert!(
+        matches!(&down, PortError::HostDown { host } if host == REVIEW_WORKER),
+        "{down}"
+    );
+}
+
+/// Identities 6: once trust is on, a pass's review, behaviour and verify
+/// jobs go to the review worker and are recorded as `worker:review`; every
+/// other job goes to the ticket's host. With the review worker down, a
+/// review start is a down host's, which the pass waits on. Connected, the
+/// launch names the head to fetch and carries no lane token.
+#[test]
+fn once_trust_is_on_review_jobs_go_to_the_review_worker() {
+    use crate::ports::job_runner::fake::FakeJobRunner;
+    use crate::ports::job_runner::remote::{Connection, ReviewRouter};
+    use crate::store::REVIEW_WORKER;
+    let dir = temp_dir("router");
+    let lanes = FakeJobRunner::new();
+    let mut config = yard_config(&dir.0, "127.0.0.1:1");
+    config.jobs.briefs = Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs");
+    let tokens = crate::ports::github::live::TokenCache::default();
+    let policy = crate::cli::live_ports(&config, &yard_binary(), Some("example/widgets"), &tokens)
+        .unwrap()
+        .jobs;
+    let (store, _clock) = crate::store::testing::store();
+    let ticket = crate::store::testing::ticket(&store, "t", &[]).id;
+    let repo = store.ticket(ticket).unwrap().repo;
+    let run = store.start_run(ticket, "lane-host").unwrap();
+    let job = store.new_job(run, ticket, JobKind::Review).unwrap();
+    store.trust_reviews("admin").unwrap();
+    let router = ReviewRouter {
+        lanes: &lanes,
+        review: RemoteJobRunner {
+            workers: Arc::new(Workers::default()),
+            host: REVIEW_WORKER.to_string(),
+            lane_token: Arc::new(|_| Ok(Some("a-lane-token".to_string()))),
+            policy,
+            review: Some("example/widgets".to_string()),
+        },
+        store: &store,
+    };
+    let spec = |kind: JobKind| JobSpec {
+        head: Some(crate::types::CommitSha("0123456789abcdef".to_string())),
+        ticket: TicketId(1),
+        ticket_kind: crate::store::TicketKind::Task,
+        kind,
+        worktree: dir.0.join("lane"),
+        brief: "Add the widget.".to_string(),
+        revision: 1,
+        findings: Vec::new(),
+        authors: Vec::new(),
+        builder: None,
+        tier: Tier::Normal,
+        repair: None,
+        conflict: None,
+        merge_review: None,
+        docs: String::new(),
+        activation: None,
+        token: Some(crate::ports::job_runner::LaneToken(
+            "a-lane-token".to_string(),
+        )),
+    };
+    for kind in [JobKind::Review, JobKind::Behaviour, JobKind::Verify] {
+        assert_eq!(router.recorded_by(kind).as_deref(), Some(REVIEW_WORKER));
+    }
+    for kind in [JobKind::Build, JobKind::Fix, JobKind::Check] {
+        assert_eq!(router.recorded_by(kind), None);
+    }
+    router
+        .start("t-1-build-1000-1", &spec(JobKind::Build))
+        .unwrap();
+    assert_eq!(lanes.started().len(), 1);
+    let down = router
+        .start("t-1-review-1000-2", &spec(JobKind::Review))
+        .unwrap_err();
+    assert!(
+        matches!(&down, PortError::HostDown { host } if host == REVIEW_WORKER),
+        "{down}"
+    );
+    assert_eq!(lanes.started().len(), 1);
+    // The launch of a real job row, with no review worker connected, never
+    // went out: the job stays unauthorized for `gh-token`.
+    let mut real = spec(JobKind::Review);
+    real.ticket = ticket;
+    let down = router.start(&job.key, &real).unwrap_err();
+    assert!(matches!(&down, PortError::HostDown { .. }), "{down}");
+    assert!(!store.job_review_sent(job.id).unwrap());
+    assert!(!store.review_launched(&repo).unwrap());
+
+    // The review worker connects: its launch is the order it runs.
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    let (server, _) = listener.accept().unwrap();
+    let connection = Arc::new(Connection::new(REVIEW_WORKER, client.try_clone().unwrap()));
+    let receiving = connection.clone();
+    std::thread::spawn(move || {
+        let mut reader = BufReader::new(client);
+        while let Ok(Some(message)) = read(&mut reader) {
+            receiving.receive(message);
+        }
+    });
+    let (sent, launched) = std::sync::mpsc::channel();
+    let mut replies = server.try_clone().unwrap();
+    std::thread::spawn(move || {
+        let mut reader = BufReader::new(server);
+        while let Ok(Some(message)) = read(&mut reader) {
+            let reply = match message {
+                Message::Find { id, .. } => Message::Reply {
+                    id,
+                    ok: serde_json::Value::Null,
+                },
+                Message::Launch {
+                    id,
+                    key,
+                    order,
+                    token,
+                } => {
+                    sent.send((order, token)).unwrap();
+                    Message::Started {
+                        id,
+                        handle: key.clone(),
+                        key,
+                        tools: None,
+                    }
+                }
+                _ => continue,
+            };
+            replies.write_all(reply.line().as_bytes()).unwrap();
+        }
+    });
+    connection.receive(Message::Capacity {
+        lanes: None,
+        builds: None,
+        repos: Vec::new(),
+        only_marked: false,
+        refuse_harness: Vec::new(),
+        check_env: Vec::new(),
+    });
+    assert!(router.review.workers.insert(connection));
+    router
+        .start("t-1-review-1000-3", &spec(JobKind::Review))
+        .unwrap();
+    let (order, token) = launched.recv().unwrap();
+    assert_eq!(token, None);
+    assert_eq!(order.token, None);
+    assert_eq!(order.worktree, PathBuf::new());
+    let review = order.review.unwrap();
+    assert_eq!(review.repo, "example/widgets");
+    assert_eq!(review.commit.0, "0123456789abcdef");
+    assert_eq!(review.fetch_token, None);
+    assert_eq!(lanes.started().len(), 1);
+    // Sent now, the same job is authorized, for its own repo only.
+    router.start(&job.key, &real).unwrap();
+    launched.recv().unwrap();
+    assert!(store.job_review_sent(job.id).unwrap());
+    assert!(store.review_launched(&repo).unwrap());
+    assert!(!store.review_launched("example/other").unwrap());
 }
 
 /// A host whose `capacity` refuses a harness is offered no job on it:
@@ -6572,8 +7056,10 @@ fn a_host_refusing_a_harness_is_offered_none_of_its_jobs() {
         workers,
         host: "lane-host".to_string(),
         policy: LiveJobRunner::new(config),
+        review: None,
     };
     let spec = JobSpec {
+        head: None,
         token: None,
         ticket: TicketId(1),
         ticket_kind: TicketKind::Task,

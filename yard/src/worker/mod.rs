@@ -35,8 +35,8 @@ use serde::Deserialize;
 use crate::ports::PortError;
 use crate::ports::git::live::LiveGit;
 use crate::ports::git::{closed_ref, wip_ref};
-use crate::ports::job_runner::JobKind;
 use crate::ports::job_runner::live::{Harnesses, LiveConfig};
+use crate::ports::job_runner::{self, JobKind};
 use crate::types::TicketId;
 use protocol::{
     CallError, Ended, FILES, GitCall, JobDirState, JobEntry, Message, TreeEntry, VERSION,
@@ -153,6 +153,21 @@ pub struct WorkerConfig {
     /// `YARD_TOKEN`, and no yard config path.
     #[serde(default, deserialize_with = "api_url")]
     pub url: Option<String>,
+    /// Optional: `true` for the review worker (identities.md ticket 6). It
+    /// registers with `scope.review` under a `worker:review` token, asks
+    /// `url`, or else `socket`, for each review's fetch token, and its runner fetches each
+    /// review's head into a checkout under `worktrees`.
+    #[serde(default)]
+    pub review: bool,
+    /// Optional, review worker only: `yardd`'s socket, which the worker asks
+    /// for each fetch token when `url` is unset. The worker's user is in the
+    /// socket's group; its runner's is not.
+    #[serde(default)]
+    pub socket: Option<PathBuf>,
+    /// Optional: where a review runner fetches a repo from, as
+    /// `<remote>/<owner>/<name>`. Default `https://github.com`.
+    #[serde(default)]
+    pub remote: Option<String>,
     /// Optional: the directory of the worker's own bare repositories, one
     /// per repo, which every push and remote delete goes from; `bare` in the
     /// lease's directory (`<state>/bare` when `lease` is unset) when absent.
@@ -251,6 +266,9 @@ impl WorkerConfig {
         }
         if let Some(bare) = &mut config.bare {
             *bare = base.join(&*bare);
+        }
+        if let Some(socket) = &mut config.socket {
+            *socket = base.join(&*socket);
         }
         for disk in &mut config.disks {
             disk.path = base.join(&disk.path);
@@ -819,6 +837,9 @@ impl Worker {
                 .as_ref()
                 .and_then(|root| Tools::new(root).current()),
             jobs,
+            scope: protocol::Scope {
+                review: self.config.review,
+            },
         };
         writer
             .write_all(register.line().as_bytes())
@@ -1085,6 +1106,11 @@ impl Worker {
                 if let Some(within) = order.start_within_secs.as_mut() {
                     let spent = arrived.elapsed().as_secs_f64().ceil() as u64;
                     *within = within.saturating_sub(spent);
+                }
+                if let Err(error) = self.fetch_token(&mut order) {
+                    let error = CallError::from_port(&error);
+                    self.answer(number, Message::Error { id, error });
+                    return;
                 }
                 self.launch(link, id, key, order, token)
             }
@@ -1417,6 +1443,32 @@ impl Worker {
         }
     }
 
+    /// For the review worker, the order with the fetch token its runner
+    /// fetches the head with: a 1-hour `contents` read token for the repo,
+    /// asked of `yardd` with this worker's own token, which `yardd` gives
+    /// only for a repo it sent a review or verify job of (identities.md
+    /// ticket 6). The review worker takes only review orders, and a lane
+    /// host's worker none.
+    fn fetch_token(&self, order: &mut job_runner::live::Order) -> Result<(), PortError> {
+        let review = match (self.config.review, order.review.as_mut()) {
+            (false, None) => return Ok(()),
+            (true, Some(review)) => review,
+            (true, None) => {
+                return Err(failed(
+                    "the review worker takes only an order with a head to fetch".to_string(),
+                ));
+            }
+            (false, Some(_)) => {
+                return Err(failed(
+                    "a lane host's worker takes no review order".to_string(),
+                ));
+            }
+        };
+        let issued = fetch_token_from(&self.config, &self.token, &review.repo)?;
+        review.fetch_token = Some(job_runner::LaneToken(issued));
+        Ok(())
+    }
+
     /// Where the branch yardd imported `ticket` on is kept: the worker's own
     /// root, which no lane can write.
     fn imported_file(&self, ticket: TicketId) -> PathBuf {
@@ -1583,6 +1635,34 @@ impl Worker {
             error: CallError::from_port(&error),
         })
     }
+}
+
+/// A 1-hour `contents` read token for `repo`, asked of `yardd` with the
+/// review worker's own `token`: by the network API at `config.url` when it is
+/// set, else on the socket `config.socket` names, which a review worker with
+/// no network API uses (identities.md section 1).
+fn fetch_token_from(config: &WorkerConfig, token: &str, repo: &str) -> Result<String, PortError> {
+    let request = crate::service::server::Request {
+        command: crate::cli::Command::GhToken {
+            repo: repo.to_string(),
+            workflows: false,
+            read_only: false,
+        },
+        stdin: String::new(),
+        token: Some(token.to_string()),
+    };
+    let issued = match (&config.url, &config.socket) {
+        (Some(url), _) => crate::service::server::ask_url(url, &request),
+        (None, Some(socket)) => crate::service::server::ask(socket, &request),
+        (None, None) => {
+            return Err(failed(
+                "the review worker has neither `socket` nor `url` to ask for its fetch token"
+                    .to_string(),
+            ));
+        }
+    }
+    .map_err(|error| failed(format!("the fetch token for {repo}: {error}")))?;
+    Ok(issued.text.trim().to_string())
 }
 
 /// Stop the job `key` that `registered.stop` names. A check's base run

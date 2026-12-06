@@ -287,6 +287,7 @@ impl Setup {
             cause: Cause::TestGap,
         };
         JobSpec {
+            head: None,
             token: None,
             ticket: TicketId(3),
             ticket_kind: TicketKind::Task,
@@ -529,6 +530,7 @@ fn an_activation_job_runs_its_brief_on_the_roles_model_with_yard_activation_set(
     let runner = setup.runner();
     let text = setup.record("DONE", "Closed the topic.");
     let spec = JobSpec {
+        head: None,
         kind: JobKind::Activation,
         brief: "## How an activation works\n\nThe brief.\n".to_string(),
         activation: Some(super::super::ActivationJob {
@@ -1202,6 +1204,7 @@ fn every_brief_with_the_ticket_fills_the_docs_section() {
     let runner = LiveJobRunner::new(setup.config());
     let docs = "## Repo docs\n\nRead these files of the repo before you start:\n\n- `AGENTS.md`\n";
     let spec = JobSpec {
+        head: None,
         token: None,
         docs: docs.to_string(),
         ..setup.spec(JobKind::Build)
@@ -1304,6 +1307,7 @@ fn question_prompt(kind: TicketKind) -> String {
         .models
         .insert((JobKind::Questions, Tier::Normal), reviewer);
     let spec = JobSpec {
+        head: None,
         token: None,
         ticket_kind: kind,
         ..setup.spec(JobKind::Questions)
@@ -1553,6 +1557,7 @@ fn a_check_reaches_the_credential_helper_with_its_config() {
         .to_string();
     let runner = LiveJobRunner::new(live);
     let spec = JobSpec {
+        head: None,
         token: None,
         worktree: lane,
         ..setup.spec(JobKind::Check)
@@ -2744,6 +2749,7 @@ fn a_failed_check_reruns_its_failing_tests_on_the_base_tip_and_names_those_faili
     let runner = LiveJobRunner::new(config);
     let key = "t-3-check-1-1";
     let spec = JobSpec {
+        head: None,
         token: None,
         worktree: lane,
         ..setup.spec(JobKind::Check)
@@ -2796,6 +2802,7 @@ fn a_failed_check_on_a_branch_behind_main_makes_no_base_run() {
     let runner = LiveJobRunner::new(config);
     let key = "t-3-check-1-1";
     let spec = JobSpec {
+        head: None,
         token: None,
         worktree: lane,
         ..setup.spec(JobKind::Check)
@@ -2828,6 +2835,7 @@ fn a_failed_check_that_names_no_test_reports_none_and_runs_no_base() {
     let runner = LiveJobRunner::new(config);
     let key = "t-3-check-1-1";
     let spec = JobSpec {
+        head: None,
         token: None,
         worktree: lane,
         ..setup.spec(JobKind::Check)
@@ -2864,6 +2872,7 @@ fn a_base_run_is_killed_at_the_base_timeout_and_names_nothing_failing_there() {
     let runner = LiveJobRunner::new(config);
     let key = "t-3-check-1-1";
     let spec = JobSpec {
+        head: None,
         token: None,
         worktree: lane,
         ..setup.spec(JobKind::Check)
@@ -3025,6 +3034,7 @@ fn stopping_a_check_during_its_base_run_stops_that_run_and_removes_its_worktree(
     let runner = LiveJobRunner::new(config);
     let key = "t-3-check-1-1";
     let spec = JobSpec {
+        head: None,
         token: None,
         worktree: lane,
         ..setup.spec(JobKind::Check)
@@ -3074,6 +3084,7 @@ fn a_check_with_a_separator_in_an_earlier_command_reruns_its_failing_tests_on_th
     let runner = LiveJobRunner::new(config);
     let key = "t-3-check-1-1";
     let spec = JobSpec {
+        head: None,
         token: None,
         worktree: lane,
         ..setup.spec(JobKind::Check)
@@ -3108,6 +3119,7 @@ fn a_failed_check_with_no_check_tests_makes_no_base_run_and_names_none_failing_t
     let runner = LiveJobRunner::new(config);
     let key = "t-3-check-1-1";
     let spec = JobSpec {
+        head: None,
         token: None,
         worktree: lane,
         ..setup.spec(JobKind::Check)
@@ -3145,6 +3157,7 @@ fn a_base_run_left_running_when_check_tests_is_unset_is_stopped_on_wait() {
     let runner = LiveJobRunner::new(config.clone());
     let key = "t-3-check-1-1";
     let spec = JobSpec {
+        head: None,
         token: None,
         worktree: lane,
         ..setup.spec(JobKind::Check)
@@ -3189,6 +3202,7 @@ fn a_check_that_times_out_after_naming_failing_tests_skips_the_base_and_says_it_
     let runner = LiveJobRunner::new(config);
     let key = "t-3-check-1-1";
     let spec = JobSpec {
+        head: None,
         token: None,
         worktree: lane,
         ..setup.spec(JobKind::Check)
@@ -3226,6 +3240,7 @@ fn a_base_run_that_waits_on_the_clone_lock_does_not_hold_the_wait_past_its_timeo
     let runner = LiveJobRunner::new(config);
     let key = "t-3-check-1-1";
     let spec = JobSpec {
+        head: None,
         token: None,
         worktree: lane,
         ..setup.spec(JobKind::Check)
@@ -3291,6 +3306,7 @@ fn a_base_run_started_after_its_check_was_stopped_never_runs() {
     let runner = LiveJobRunner::new(config);
     let key = "t-3-check-1-1";
     let spec = JobSpec {
+        head: None,
         token: None,
         worktree: lane,
         ..setup.spec(JobKind::Check)
@@ -3322,6 +3338,7 @@ fn a_late_supervisor_for_a_base_run_stopped_after_its_checkout_is_made_runs_noth
     let runner = LiveJobRunner::new(config);
     let key = "t-3-check-1-1";
     let spec = JobSpec {
+        head: None,
         token: None,
         worktree: lane.clone(),
         ..setup.spec(JobKind::Check)
@@ -3364,6 +3381,7 @@ fn a_left_behind_job_dir_is_checked_at_the_tier_it_launches_at() {
     assert!(runner.find(key).unwrap().is_none());
 
     let deep = JobSpec {
+        head: None,
         token: None,
         tier: Tier::Deep,
         repair: None,
@@ -3427,6 +3445,7 @@ fn a_repair_brief_names_the_failed_tests_and_quotes_the_last_200_lines_of_the_ch
     let lines: Vec<String> = (1..=250).map(|n| format!("line {n}")).collect();
     fs::write(&log, lines.join("\n")).unwrap();
     let spec = JobSpec {
+        head: None,
         token: None,
         repair: Some(CheckFailure {
             tests: vec!["widgets::holds_three".to_string()],
@@ -3452,6 +3471,7 @@ fn a_repair_brief_names_the_failed_tests_and_quotes_the_last_200_lines_of_the_ch
 fn a_fix_job_sent_a_conflicted_merge_gets_the_merge_brief_with_main_and_the_files() {
     let setup = Setup::new("merge");
     let spec = JobSpec {
+        head: None,
         token: None,
         conflict: Some(MergeConflict {
             main: CommitSha("abc123".to_string()),
@@ -3482,6 +3502,7 @@ fn the_review_of_a_merge_resolution_gets_the_merge_review_brief_with_its_section
     let section =
         "This branch (t-3): Widget\n\n- `src/lib.rs`: main moves\n\n```diff\n+{{brief}}\n```";
     let spec = JobSpec {
+        head: None,
         token: None,
         merge_review: Some(section.to_string()),
         ..setup.spec(JobKind::Review)
@@ -3543,6 +3564,7 @@ fn a_repair_brief_never_quotes_a_log_outside_the_job_dirs() {
     let runner = setup.runner();
     for (n, log) in [&secret, &link, &dotted].into_iter().enumerate() {
         let spec = JobSpec {
+            head: None,
             token: None,
             repair: Some(CheckFailure {
                 tests: vec!["widgets::holds_three".to_string()],
@@ -4128,6 +4150,7 @@ fn a_base_run_gets_the_lane_token_of_its_check_in_its_environment_only() {
         let runner = LiveJobRunner::new(config);
         let key = "t-3-check-1-1";
         let spec = JobSpec {
+            head: None,
             token: token.map(|token| LaneToken(token.to_string())),
             worktree: lane,
             ..setup.spec(JobKind::Check)
@@ -4170,6 +4193,7 @@ fn a_restarted_runner_starts_no_base_run_for_a_check_whose_token_it_lost() {
         config.check_tests = Some(config.check.clone());
         let key = "t-3-check-1-1";
         let spec = JobSpec {
+            head: None,
             token: token.map(|token| LaneToken(token.to_string())),
             worktree: lane,
             ..setup.spec(JobKind::Check)

@@ -217,6 +217,7 @@ fn start(
         )
         .map_err(|error| error.to_string())?;
     let spec = JobSpec {
+        head: None,
         // No ticket: the key and order name ticket 0 (`Activation::job_key`).
         ticket: TicketId(0),
         ticket_kind: TicketKind::Task,
@@ -250,6 +251,10 @@ fn start(
     let handle = jobs.start(&key, &spec).map_err(|error| error.to_string())?;
     store
         .set_activation_handle(row.id, &handle.0)
+        .map_err(|error| error.to_string())?;
+    // The role has the posts its brief shows once its job runs.
+    store
+        .pick_up(&row.role, &brief.posts)
         .map_err(|error| error.to_string())
 }
 
@@ -466,6 +471,27 @@ mod tests {
         h.tick();
         assert_eq!(h.row(row.id).end_reason, Some(EndReason::Settled));
         assert_eq!(h.rows().len(), 1);
+    }
+
+    #[test]
+    fn a_brief_records_the_roles_first_pick_up_of_the_posts_it_shows() {
+        let h = harness("");
+        let note = h.post("owner", ROLE, PostKind::Note, None);
+        h.tick();
+        let [spec] = h.jobs.started().try_into().unwrap();
+        assert!(spec.brief.contains(&format!("### P-{note} ")));
+        let first = h.store.pickups_in(note).unwrap();
+        assert_eq!(
+            first[&note],
+            [crate::store::Pickup {
+                role: ROLE.to_string(),
+                at: crate::types::Timestamp(1_000)
+            }]
+        );
+        // A later pick-up of the same post changes nothing.
+        h.clock.advance(Duration::from_secs(60));
+        h.store.pick_up(ROLE, &[note]).unwrap();
+        assert_eq!(h.store.pickups_in(note).unwrap(), first);
     }
 
     #[test]
