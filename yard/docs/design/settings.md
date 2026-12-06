@@ -47,15 +47,17 @@ Operating settings, the whole list:
 | `limits.pass_errors` | 3 | 1 to 20. Errors in a row before `pass_failed` |
 | `limits.no_progress` | 3 | 2 to 20. Equal events in a row before `no_progress` |
 | `limits.merge_refusals` | 5 | 1 to 50 |
-| `limits.spend_factor` | 3 | 1 to 20. The spend brake's multiple |
-| `limits.saved_work_days` | 30 | At least 1 |
+| `limits.spend_factor` | 3 | 1 to 20. The spend brake's multiple. A role may only lower it: a higher value lets spend run longer before the stop |
+| `limits.saved_work_days` | 30 | At least 1. A role may only raise it: a lower value deletes saved work sooner |
 | `limits.git_timeout_secs` | 600 | 30 to 7200 |
 | `limits.github_timeout_secs` | 30 | 5 to 300 |
 | `console.stuck_minutes` | 60 | At least 5. When a running job is called stuck |
 
 `[limits]` and `console.stuck_minutes` are new keys; today their values are constants. A key joins this list by a change to this page.
 
-Lane and build caps keep their own command, `yard caps` (repos.md), which already works this way. A role's `max_tokens_per_day` is not here: a role may move work to a dearer model, inside the subscriptions already paid for, and may not raise what it is allowed to spend.
+Where a row says a role may move a value one way only, the other way is admin's: `yard set` as admin, or the file.
+
+Lane and build caps keep their own command, `yard caps` (repos.md), which already works this way: a cap is stored, outlives a restart, and is held under the file's `[hosts.<name>]` values and the worker's own ceiling, which are where an owner's limit for a host is written. A role's `max_tokens_per_day` is not here: a role may move work to a dearer model, inside the subscriptions already paid for, and may not raise what it is allowed to spend.
 
 Rejected: every key settable by command. A role could then grant itself a right, or change the command `yardd` runs as a check. Rejected: the file only, with a reload. No release and no restart, but each change waits for the owner, for a decision the owner has no reason to make.
 
@@ -97,19 +99,34 @@ The next fix job starts on the first model of the new list. On Thursday `yard se
 
 Rejected: rereading on a signal. The caller gets no error back when the file is wrong. Rejected: watching the file. A half-written edit would be loaded.
 
+## What a check runs with
+
+A check's `PATH` and environment are settings too, and today part of them is nobody's: a check inherits the `PATH` of whatever shell started `yardd`. A restart from a shell without the toolchain's directory has made every check fail with "command not found".
+
+- A job and a check run with `[jobs] path` as their `PATH` and with `check_env`, and inherit neither from `yardd`'s own environment. On a worker host the worker's file gives both.
+- `yard doctor` runs each repo's `check` program lookup against that `PATH` and names a program it cannot find.
+- These stay kept settings: they decide what is executed.
+
+## Worker files
+
+A worker's file (`worker.toml`) holds what is true of one host: where `yardd` is, its paths, its ceilings, its guards, its `check_env`. They are kept settings of that host. The worker rereads its two ceilings on a signal (worker.md); every other key takes a restart of the worker, which running jobs outlive. `yard settings` prints, per connected host, the worker's version and ceilings as it registered them, so what a host runs with is read in one place.
+
 ## Pause outlives a restart
 
 `yard pause` is held in memory, so a restarted `yardd` launches again with no one having said so. The pause, its reason, who and since are stored, and a start reads them. This is a fault found by the same read of the source, fixed here because a restart is what this page makes rarer and never impossible.
 
 ## The other program's list
 
-Until harness.md ticket H10, yard starts model jobs through `delegate`, whose list of allowed models is compiled into it. That list is not yard's and is not changed here. A host's `delegate` may be a wrapper that names a ruling for the models yard runs; with H10 the question ends, and which harness serves which model is `[harness.<name>]` in the file.
+Until harness.md ticket H10, yard starts model jobs through `delegate`, whose list of allowed models is compiled into it. That list is not yard's and is not changed here. Until H10 a host's `delegate` is a short wrapper that names the ruling for each model yard runs, and each lane host needs the same wrapper: INSTALL.md gains that line. With H10 the question ends, and which harness serves which model is `[harness.<name>]` in the file.
+
+Rejected: a key that carries a ruling per model, passed by `yardd`. It is code for another program's guard, removed again by H10, to save copying nine lines to each host.
 
 ## Not verified
 
 | Claim | How it is checked |
 |---|---|
 | Every component can read the config in force at each use with no lock held across a job or a network call | Ticket 3's first step is a list of every copy taken at start (the read found eight); it stops and says so if one cannot be changed |
+| A check inherits `PATH` from `yardd`'s environment today, and `[jobs] path` does not fully replace it | Reported by the operator from a failed restart on 2026-12-04; ticket 5 reads the code first |
 | The numbers left in code all fit one of the four classes | Ticket 2 lists each remaining constant with its class in its pull request; one that fits none becomes a key or a finding |
 
 ## Contract changes
@@ -136,7 +153,7 @@ Depends on nothing. Done when:
 ### 2. The limits leave the code
 
 Depends on 1. Done when:
-- [ ] `[limits]` and `[console] stuck_minutes` load with the defaults above, which are today's constants, and are settable by `yard set` within their bounds.
+- [ ] `[limits]` and `[console] stuck_minutes` load with the defaults above, which are today's constants, and are settable by `yard set` within their bounds. A role raising `limits.spend_factor` or lowering `limits.saved_work_days` is refused, and admin is not (tests).
 - [ ] Each is read at use: a test changes `limits.pass_errors` and the next park follows it.
 - [ ] The pull request lists every numeric constant left in non-test source with its class from "The rule". contracts.md has the rule.
 
@@ -151,3 +168,11 @@ Depends on nothing. Done when:
 
 Depends on nothing. Done when:
 - [ ] A paused `yardd` that is restarted is still paused, with its reason, who and since; `yard resume` clears it (test).
+
+### 5. A check's environment is the file's
+
+Depends on nothing. Done when:
+- [ ] A job and a check started by `yardd` or by a worker get `PATH` from `[jobs] path` (the worker's file on a worker host) and nothing from the starting process's `PATH`; test: `yardd` started with an empty `PATH` runs a check that finds its program.
+- [ ] `yard doctor` names a repo's check program that is not found on that `PATH`.
+- [ ] `yard settings` prints each connected host's worker version and ceilings. INSTALL.md says each lane host needs the `delegate` wrapper until harness.md H10.
+
