@@ -2882,6 +2882,7 @@ fn a_restart_reserves_a_slot_for_each_unfinished_build_or_check_on_its_host_the_
     let build = world.store.new_job(here, a, JobKind::Build).unwrap();
     let jobs = world.lanes.jobs.lock().unwrap();
     let spec = JobSpec {
+        not_harness: Vec::new(),
         token: None,
         ticket: a,
         ticket_kind: TicketKind::Task,
@@ -3074,6 +3075,7 @@ impl World {
         let run = self.store.start_run(ticket, "lane-host").unwrap();
         let build = self.store.new_job(run, ticket, JobKind::Build).unwrap();
         let spec = JobSpec {
+            not_harness: Vec::new(),
             token: None,
             ticket,
             ticket_kind: TicketKind::Task,
@@ -6563,6 +6565,104 @@ fn ticket_mark_refuses_a_mark_no_host_would_take_and_replaces_or_clears() {
         cleared.text
     );
     assert_eq!(world.store.ticket(a).unwrap().host_mark, None);
+}
+
+/// move.md section 9: `yard ticket mark <id> not-harness:<name>` refuses a
+/// name no list entry carries, sets and clears the mark on one ticket, and
+/// `--clear not-harness:<name> --all <repo>` removes it from every ticket
+/// of that repo and no other.
+#[test]
+fn ticket_mark_not_harness_sets_clears_and_clears_a_whole_repo() {
+    let world = World::with("not-harness-mark", |text| {
+        text.replacen(
+            "normal = [{ model = \"model-a\", family = \"family-a\" }]",
+            "normal = [{ model = \"model-a\", family = \"family-a\", harness = \"fiber\" }]",
+            1,
+        )
+    });
+    let a = world.ticket("a", TicketKind::Task);
+    let b = world.ticket("b", TicketKind::Task);
+    let elsewhere = NewTicket {
+        github_issue: None,
+        repo: "example/other".to_string(),
+        title: "elsewhere".to_string(),
+        body: String::new(),
+        kind: TicketKind::Task,
+        internal: false,
+        blocked_by: Vec::new(),
+        tier: Tier::Normal,
+    };
+    let other = world.store.new_ticket(&elsewhere).unwrap().id;
+    let marks = |id| world.store.ticket(id).unwrap().not_harness;
+    for (args, why) in [
+        (
+            &["ticket", "mark", "t-1", "not-harness:codex"][..],
+            "no model list entry has harness codex",
+        ),
+        (&["ticket", "mark", "t-1", "not-harness:"], "is not a mark"),
+        (
+            &[
+                "ticket",
+                "mark",
+                "t-1",
+                "host",
+                "--all",
+                "example/widgets",
+                "--clear",
+            ],
+            "--all <repo> takes the mark alone",
+        ),
+        (
+            &[
+                "ticket",
+                "mark",
+                "host",
+                "--clear",
+                "--all",
+                "example/widgets",
+            ],
+            "--all clears a not-harness:<name> mark only",
+        ),
+    ] {
+        let error = refused(&world, args);
+        assert!(error.contains(why), "{args:?}: {error}");
+    }
+    assert!(marks(a).is_empty());
+
+    let marked = world.ask(&["ticket", "mark", "t-1", "not-harness:fiber"]);
+    assert!(
+        marked.text.contains("t-1 marked not-harness:fiber"),
+        "{}",
+        marked.text
+    );
+    assert_eq!(marks(a), ["fiber"]);
+    let shown = world.ask(&["ticket", "show", "t-1"]);
+    assert_eq!(shown.value["not_harness"], serde_json::json!(["fiber"]));
+    assert!(
+        shown.text.contains("marked: not-harness:fiber"),
+        "{}",
+        shown.text
+    );
+    world.ask(&["ticket", "mark", "t-1", "not-harness:fiber", "--clear"]);
+    assert!(marks(a).is_empty());
+
+    for id in [a, b, other] {
+        world
+            .store
+            .set_not_harness(id, "fiber", false, "surveyor")
+            .unwrap();
+    }
+    let cleared = world.ask(&[
+        "ticket",
+        "mark",
+        "--clear",
+        "not-harness:fiber",
+        "--all",
+        "example/widgets",
+    ]);
+    assert_eq!(cleared.value["cleared"], serde_json::json!(["t-1", "t-2"]));
+    assert!(marks(a).is_empty() && marks(b).is_empty());
+    assert_eq!(marks(other), ["fiber"]);
 }
 
 #[test]

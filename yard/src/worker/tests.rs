@@ -743,6 +743,7 @@ fn a_job_of_a_remote_worker_clones_through_the_helper_and_its_push_is_refused() 
     // The job: started through the real runner, with the token the store
     // issued for this claim.
     let spec = JobSpec {
+        not_harness: Vec::new(),
         ticket: lane.ticket,
         ticket_kind: crate::store::TicketKind::Task,
         kind: JobKind::Check,
@@ -873,6 +874,7 @@ fn a_launch_whose_lane_token_cannot_be_issued_is_not_sent() {
     let error = worktree.unwrap_err().to_string();
     assert!(error.contains("no token for t-1"), "{error}");
     let spec = JobSpec {
+        not_harness: Vec::new(),
         ticket: lane.ticket,
         ticket_kind: crate::store::TicketKind::Task,
         kind: JobKind::Check,
@@ -2906,6 +2908,7 @@ fn a_worker_never_gets_a_file_it_names_read_back_in_a_prompt() {
     config.state = dir.join("yardd-jobs");
     config.briefs = Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs");
     let model = Model {
+        harness: None,
         model: "example/builder".to_string(),
         effort: None,
         family: "example".to_string(),
@@ -2927,6 +2930,7 @@ fn a_worker_never_gets_a_file_it_names_read_back_in_a_prompt() {
     assert!(error.to_string().contains("is not a job file"), "{error}");
 
     let spec = JobSpec {
+        not_harness: Vec::new(),
         token: None,
         ticket: TicketId(1),
         ticket_kind: crate::store::TicketKind::Task,
@@ -3278,6 +3282,7 @@ fn a_worker_with_no_builds_that_connects_as_a_build_starts_launches_nothing() {
             retry: Duration::from_secs(60),
         };
         let spec = crate::ports::job_runner::JobSpec {
+            not_harness: Vec::new(),
             token: None,
             ticket,
             ticket_kind: TicketKind::Task,
@@ -5415,6 +5420,7 @@ fn a_host_refusing_a_harness_is_offered_none_of_its_jobs() {
     config.state = dir.join("yardd-jobs");
     config.briefs = Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs");
     let model = Model {
+        harness: None,
         model: "example/builder".to_string(),
         effort: None,
         family: "example".to_string(),
@@ -5439,6 +5445,7 @@ fn a_host_refusing_a_harness_is_offered_none_of_its_jobs() {
         policy: LiveJobRunner::new(config),
     };
     let spec = JobSpec {
+        not_harness: Vec::new(),
         token: None,
         ticket: TicketId(1),
         ticket_kind: TicketKind::Task,

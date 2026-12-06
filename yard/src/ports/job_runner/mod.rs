@@ -120,6 +120,10 @@ pub struct JobSpec {
     /// section (move.md section 9); empty when the repo's config names
     /// none. The conductor fills it as the job starts.
     pub docs: String,
+    /// The harnesses the ticket's `not-harness:<name>` marks keep its jobs
+    /// off (move.md section 9): the pick skips each list entry whose
+    /// `harness` is one of them. Empty for an unmarked ticket.
+    pub not_harness: Vec<String>,
     /// The lane token the job runs with, as `YARD_TOKEN` and nowhere else.
     /// Minted by yardd as the job starts, under the ticket's live claim;
     /// `None` until then.
@@ -186,6 +190,11 @@ pub struct Pick {
     /// effort left out, so a later reader knows which list the job used.
     /// Empty from a runner that keeps no list.
     pub list: Vec<(String, String)>,
+    /// No entry was chosen, and an entry this host refuses the harness of
+    /// was passed over with nothing left once the ticket's `not-harness`
+    /// marks were applied too: the host can run no harness entry of the
+    /// step (`host:<name>:harness`, parks.md section 1).
+    pub harness_gap: bool,
 }
 
 /// The runner's own name for a job it started.

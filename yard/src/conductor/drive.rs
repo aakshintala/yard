@@ -1331,6 +1331,7 @@ impl Conductor<'_> {
         // since this pass started, and a step may launch more than one job.
         let job_on = |kind, worktree: &Worktree, brief, findings, on: Option<&CommitSha>| {
             let spec = JobSpec {
+                not_harness: Vec::new(),
                 token: None,
                 ticket: ticket.id,
                 ticket_kind: ticket.kind,
@@ -1582,6 +1583,7 @@ impl Conductor<'_> {
                     return Ok(self.append(ticket.id, &event)?);
                 }
                 let spec = JobSpec {
+                    not_harness: Vec::new(),
                     token: None,
                     ticket: ticket.id,
                     ticket_kind: ticket.kind,
@@ -1946,6 +1948,7 @@ impl Conductor<'_> {
                             sections.push(resolution_section(ticket, resolved, &resolution));
                         }
                         let spec = JobSpec {
+                            not_harness: Vec::new(),
                             token: None,
                             ticket: ticket.id,
                             ticket_kind: ticket.kind,
@@ -2839,6 +2842,7 @@ impl Conductor<'_> {
         };
         let brief = self.with_answered_park(ticket.id, facts, brief)?;
         let spec = JobSpec {
+            not_harness: Vec::new(),
             token: None,
             ticket: ticket.id,
             ticket_kind: ticket.kind,
@@ -2968,6 +2972,7 @@ impl Conductor<'_> {
             None => {
                 let brief = self.with_answered_park(ticket.id, facts, brief)?;
                 let spec = JobSpec {
+                    not_harness: Vec::new(),
                     token: None,
                     ticket: ticket.id,
                     ticket_kind: ticket.kind,
@@ -3669,7 +3674,16 @@ impl Conductor<'_> {
         job: &crate::store::Job,
         spec: &JobSpec,
     ) -> Result<Option<JobSpec>, Halt> {
-        let model = match self.jobs.pick(spec) {
+        // The ticket's `not-harness:` marks as they stand now (move.md
+        // section 9): every job kind, reviews and verifies included.
+        let ticket = self.store.ticket(spec.ticket)?;
+        let spec = &JobSpec {
+            not_harness: ticket.not_harness.clone(),
+            ..spec.clone()
+        };
+        let picked = self.jobs.pick(spec);
+        self.track_harness(&ticket, spec.kind, picked.as_ref())?;
+        let model = match picked {
             Some(crate::ports::job_runner::Pick {
                 chosen: None,
                 skipped,
@@ -3685,6 +3699,7 @@ impl Conductor<'_> {
                 chosen: Some(model),
                 skipped,
                 list,
+                ..
             }) => {
                 self.store.set_job_model(job.id, &model, spec.tier)?;
                 Some((model, skipped, list))
@@ -3722,6 +3737,34 @@ impl Conductor<'_> {
                 Ok((Some(started), Some(row)))
             })?;
         Ok(started)
+    }
+
+    /// Keep `host:<name>:harness` (D-164-1): a ticket marked `host:<name>`
+    /// whose `kind` job finds no harness entry that host can run holds it,
+    /// naming the step; a pick that finds one, or a ticket with no host
+    /// mark, lets go of any it held. Nothing parks and no lane is held: the
+    /// pass waits as for any job with no usable entry.
+    fn track_harness(
+        &self,
+        ticket: &Ticket,
+        kind: JobKind,
+        picked: Option<&crate::ports::job_runner::Pick>,
+    ) -> Result<(), StoreError> {
+        let gap = picked.is_some_and(|pick| pick.harness_gap);
+        let holds = match (&ticket.host_mark, gap) {
+            (Some(host), true) => Some(crate::store::harness_condition(host)),
+            _ => None,
+        };
+        for held in self.store.conditions_held(ticket.id)? {
+            if held.ends_with(":harness") && Some(&held) != holds.as_ref() {
+                self.store.condition_release(&held, ticket.id)?;
+            }
+        }
+        if let Some(name) = holds {
+            self.store
+                .harness_hold(&name, ticket.id, &kind.to_string())?;
+        }
+        Ok(())
     }
 
     /// The `{{docs}}` section of a `kind` job on `ticket`: the files the

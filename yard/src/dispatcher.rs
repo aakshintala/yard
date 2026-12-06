@@ -439,8 +439,9 @@ impl Dispatcher {
     /// marked as main's fix is not held by its red (unless an earlier-marked
     /// fix still holds its merge, which is a wait on main), nor one that admission
     /// now refuses for another reason (an open blocker, a manual hold; a
-    /// requested close runs past both): release each such holder of every
-    /// open condition, so a stop or a close by hand, which no pass follows,
+    /// requested close runs past both), nor one no longer marked for the
+    /// host of a `host:<name>:harness` wait: release each such holder of
+    /// every open condition, so a stop or a close by hand, which no pass follows,
     /// still lets a condition close (parks.md section 1: the last waiter to
     /// go closes it).
     fn release_idle_holders(&self) -> Result<(), StoreError> {
@@ -449,7 +450,12 @@ impl Dispatcher {
             for id in open.tickets {
                 let ticket = self.store.ticket(id)?;
                 let main = open.name.starts_with("main:");
+                // A harness wait is the marked host's: a ticket no longer
+                // marked for it waits on it no more (D-164-1).
+                let unmarked = crate::store::harness_host(&open.name)
+                    .is_some_and(|host| ticket.host_mark.as_deref() != Some(host));
                 let idle = ticket.state == TicketState::Closed
+                    || unmarked
                     || stopped(&self.store.events(id)?).is_some()
                     || (main && ticket.fixes_main && !self.store.marked_earlier(&ticket)?)
                     || (main
@@ -3277,6 +3283,37 @@ mod tests {
         store
             .append_event(held, "parked", &serde_json::json!({"reason": "stopped"}))
             .unwrap();
+        dispatcher.tick().unwrap();
+        assert!(store.open_conditions().unwrap().is_empty());
+    }
+
+    /// D-164-1: a `host:<name>:harness` wait ends on the tick where its
+    /// holder is no longer marked for that host, with no pass to follow.
+    #[test]
+    fn a_harness_wait_ends_on_the_tick_its_ticket_loses_the_host_mark() {
+        let config = config("harness-unmarked");
+        let repo = config.repos.keys().next().unwrap().clone();
+        let fake = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
+        let clock: Arc<dyn Clock> = fake.clone();
+        let store = Store::open(&config.database, clock.clone()).unwrap();
+        let mut new = crate::store::testing::new_ticket("marked", &[]);
+        new.repo = repo.clone();
+        let id = store.new_ticket(&new).unwrap().id;
+        let host = config.hosts.keys().next().unwrap().clone();
+        store.set_host_mark(id, Some(&host), "surveyor").unwrap();
+        let main = Arc::new(Main {
+            ci: Mutex::new(BaseCi::Green),
+            down: Mutex::new(false),
+        });
+        let (mut dispatcher, shared) = on_main(&config, &clock, &main);
+        shared.lock().paused = true;
+        let name = crate::store::harness_condition(&host);
+        store.harness_hold(&name, id, "build").unwrap();
+        dispatcher.tick().unwrap();
+        let open = store.open_conditions().unwrap();
+        assert_eq!(open.len(), 1, "{open:?}");
+        assert_eq!(open[0].tickets, [id]);
+        store.set_host_mark(id, None, "surveyor").unwrap();
         dispatcher.tick().unwrap();
         assert!(store.open_conditions().unwrap().is_empty());
     }

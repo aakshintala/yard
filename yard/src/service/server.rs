@@ -682,12 +682,32 @@ impl Server {
             Command::Ticket {
                 command:
                     TicketCommand::Mark {
-                        ticket,
-                        mark,
+                        args,
                         clear,
+                        all,
                         by,
                     },
-            } => self.mark(*ticket, mark, *clear, named(by)?),
+            } => {
+                let by = named(by)?;
+                match (args.as_slice(), all) {
+                    ([mark], Some(repo)) => self.clear_not_harness_all(mark, repo, by),
+                    ([_], None) => Err(CliError::Usage(
+                        "give the ticket, then the mark; --all <repo> takes the mark alone"
+                            .to_string(),
+                    )),
+                    ([ticket, mark], None) => {
+                        let id = crate::cli::parse_ticket(ticket)
+                            .map_err(|error| CliError::Usage(error.to_string()))?;
+                        match mark.strip_prefix("not-harness:") {
+                            Some(harness) => self.mark_not_harness(id, harness, *clear, by),
+                            None => self.mark(id, mark, *clear, by),
+                        }
+                    }
+                    _ => Err(CliError::Usage(
+                        "--all <repo> takes the mark alone, with no ticket".to_string(),
+                    )),
+                }
+            }
             Command::Ticket {
                 command: TicketCommand::Show { ticket },
             } => {
@@ -875,6 +895,71 @@ impl Server {
         };
         Ok(Output {
             value: serde_json::to_value(row).map_err(StoreError::from)?,
+            text,
+            code: 0,
+            raw: false,
+            notes: Vec::new(),
+        })
+    }
+
+    /// `yard ticket mark <id> not-harness:<name>`, or with `clear` its
+    /// removal (move.md section 9). A name no model list entry carries as
+    /// its `harness` is refused on a set, so a typo cannot hold a ticket.
+    fn mark_not_harness(
+        &self,
+        id: TicketId,
+        harness: &str,
+        clear: bool,
+        by: &str,
+    ) -> Result<Output, CliError> {
+        if harness.is_empty() {
+            return Err(CliError::Usage(
+                "not-harness: is not a mark: give not-harness:<name>".to_string(),
+            ));
+        }
+        if !clear && !self.config.models.carries_harness(harness) {
+            return Err(CliError::Service(format!(
+                "{id} not marked: no model list entry has harness {harness}"
+            )));
+        }
+        let store = Store::open_configured(&self.config, self.clock.clone())?;
+        let row = store.set_not_harness(id, harness, clear, by)?;
+        let text = match clear {
+            false => format!("{id} marked not-harness:{harness} by {by}"),
+            true => format!("{id} mark not-harness:{harness} cleared by {by}"),
+        };
+        Ok(Output {
+            value: serde_json::to_value(row).map_err(StoreError::from)?,
+            text,
+            code: 0,
+            raw: false,
+            notes: Vec::new(),
+        })
+    }
+
+    /// `yard ticket mark --clear not-harness:<name> --all <repo>`: the mark
+    /// removed from every ticket of the repo (move.md section 9).
+    fn clear_not_harness_all(&self, mark: &str, repo: &str, by: &str) -> Result<Output, CliError> {
+        let Some(harness) = mark
+            .strip_prefix("not-harness:")
+            .filter(|name| !name.is_empty())
+        else {
+            return Err(CliError::Usage(format!(
+                "--all clears a not-harness:<name> mark only, not {mark}"
+            )));
+        };
+        let store = Store::open_configured(&self.config, self.clock.clone())?;
+        let cleared = store.clear_not_harness_all(repo, harness, by)?;
+        let names: Vec<String> = cleared.iter().map(ToString::to_string).collect();
+        let text = match names.is_empty() {
+            true => format!("no ticket of {repo} is marked not-harness:{harness}"),
+            false => format!(
+                "mark not-harness:{harness} cleared by {by} from {}",
+                names.join(", ")
+            ),
+        };
+        Ok(Output {
+            value: serde_json::json!({ "repo": repo, "not_harness": harness, "cleared": names }),
             text,
             code: 0,
             raw: false,
