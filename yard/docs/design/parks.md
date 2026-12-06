@@ -291,6 +291,25 @@ Where roles share `yardd`'s account. A role's session that runs under `yardd`'s 
 
 `unassisted` is the number the project exists to raise. It is reported on the System tab beside the rounds table.
 
+### 5a. Blocked time, by the ticket that blocks (amendment, 2026-12-07)
+
+Waiting for another ticket to merge is not a park and is not a limit, so neither section 5 nor worker.md section 6b counts it. That time is a decision: someone cut the work as a chain. The report gives it per blocking ticket, so the chain that cost most can be cut again as parallel tickets.
+
+The store keeps a blocker edge with no time, and removes it on `yard ticket unblock`, so the time cannot be read back today.
+
+| Rule | Detail |
+|---|---|
+| What is recorded | A table `ticket_blocks`: `ticket`, `blocked_by`, `started_at`, `ended_at`. One open row for each edge whose two tickets are both open |
+| When a row opens and ends | In the transaction that makes the change, not at a tick, so no time is unrecorded while `yardd` is stopped. It opens when the edge is added, at `yard ticket new` or `yard ticket block`, and only when both tickets are open: an edge to or from a closed ticket opens none. It ends when the blocking ticket closes, when the edge is removed, or when the blocked ticket closes. Adding an edge that exists opens no second row |
+| Edges that exist when this is built | Each edge with both tickets open gets a row that starts at the migration. Time before it is not known and not guessed; `blocked_from` says where the record starts |
+| How long rows are kept | As `ticket_waits`: `[store] wait_days` after the row ends (settings.md), deleted by the same daily delete |
+| `blocked[]` on `GET /api/rounds` | Per blocking ticket, over the window: `ticket`, its title and state, `tickets` (how many it blocked), `total_secs` (the sum of its rows, cut to the window and to `blocked_from`) and `sole_secs`, cut the same way, so neither counts time whose rows may have been deleted. Ordered by `sole_secs`, longest first |
+| `sole_secs` | The part of `total_secs` in which this was the blocked ticket's only open blocker, read from the rows of this table alone. It is an upper bound on what a new cut would win back, not a measure of cause: it counts an edge added to a ticket already at work, which waits on its blocker all the same (section 3, a park that becomes a ticket), and it counts time the blocked ticket was also parked, stopped for spend or held. The store keeps no history of holds, and a ticket that has not started is seldom any of the three. Rejected: recording parks and holds here too, which copies two records to refine a number read once a week |
+| `blocked_from` | Where the record starts for this window: the latest of the window's start, the time the migration ran and the time the daily delete last cut at. The store keeps the last two as one mark that only moves forward, as worker.md section 6b keeps `held_from`, so an old open row or an empty table does not move it back |
+| Where it is read | `GET /api/rounds`; the System tab, as a table "Blocked on a ticket" under "Where waiting went", ten rows with a link to the rest; and `yard waits`, as a second table (worker.md W10 builds the command). Both print "since <date>" when `blocked_from` is later than the window's start |
+
+Rejected: counting blocked time as a reason in `ticket_waits`. Its rows are written at a tick for a ticket that is ready; a blocked ticket is not ready, and mixing a decision in with the limits would hide which cap to move.
+
 ## Contract changes
 
 | Where | Change |
@@ -387,3 +406,15 @@ Done when:
 - [ ] `ticket close` on a ticket whose saved commit changes a workflow parks `workflow_edit` without trying the push; an unpark after the taker's push to `refs/yard/closed/<ticket>` saves again with `yardd`'s token, records `close.saved` and finishes the close, when the worktree changed since the taker's push included; an unpark whose save is refused leaves the park with the refusal in `seen` (tests on the fake `GitHub`, which refuses a workflow change the remote does not hold and accepts one it does).
 - [ ] A save GitHub refuses for want of `workflows` parks `workflow_edit` with the message in `seen` (test).
 - [ ] contracts.md and identities.md are amended in the same PR.
+
+### P7. Blocked time by blocking ticket
+
+Depends on: P4, worker.md W10.
+
+Done when:
+- [ ] `ticket_blocks` is written as section 5a gives, in the transaction of each change (tests: an edge added at `ticket new` and by `ticket block`; ended by the blocker's close, by `ticket unblock` and by the blocked ticket's close; an edge added twice makes one row; an edge added with either ticket closed makes none).
+- [ ] The migration opens a row for each edge with both tickets open and none for an edge with a closed ticket (test).
+- [ ] `GET /api/rounds` returns `blocked[]` and `blocked_from`; `sole_secs` leaves out time with a second open blocker (test: a ticket blocked by two tickets, one closing before the other, gives the second its sole time only from the first's close). `blocked_from` does not move back for an old open row, an empty table or a `wait_days` raised after rows were deleted (tests).
+- [ ] Rows are pruned by `[store] wait_days`, and no total counts time before `blocked_from` (test: an open edge older than the kept time, whose second blocker's row was deleted, gets no sole time from before the cut).
+- [ ] The System tab shows "Blocked on a ticket", and `yard waits` prints the table; both print "since <date>" when `blocked_from` is later than the window's start; `--json` carries `blocked[]` and `blocked_from`.
+- [ ] contracts.md and console-api.md are amended in the same PR; contracts.md gives `store.wait_days` its range, 1 to 90.
