@@ -2301,7 +2301,10 @@ mod tests {
         store
             .rename_topic(root.id, "owner", "token ghp_loadedsecret1234 here")
             .unwrap();
-        assert_eq!(store.topic(root.id).unwrap().title(), "token [redacted] here");
+        assert_eq!(
+            store.topic(root.id).unwrap().title(),
+            "token [redacted] here"
+        );
     }
 
     fn question_json(title: &str, context: &str) -> String {
