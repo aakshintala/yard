@@ -670,7 +670,7 @@ Section 5 lets `worker:review` have a GitHub token for a job only when `yardd` s
 | Section 5 | "until ticket 6 records what was sent to it" reads "until the review worker's receipt for the job is recorded" |
 | worker.md section 2 | A review or verify `order` gains `nonce`. From a `review` registration, `started`, a `find` answer with a handle and a `result` answer carry `nonce` and `head`, and each is the receipt; `result` needs no handle |
 
-### 19. Review trust from the receipt
+### 21. Review trust from the receipt
 
 Depends on 6.
 
