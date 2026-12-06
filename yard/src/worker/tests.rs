@@ -5174,6 +5174,10 @@ fn once_trust_is_on_review_jobs_go_to_the_review_worker() {
         .unwrap()
         .jobs;
     let (store, _clock) = crate::store::testing::store();
+    let ticket = crate::store::testing::ticket(&store, "t", &[]).id;
+    let repo = store.ticket(ticket).unwrap().repo;
+    let run = store.start_run(ticket, "lane-host").unwrap();
+    let job = store.new_job(run, ticket, JobKind::Review).unwrap();
     store.trust_reviews("admin").unwrap();
     let router = ReviewRouter {
         lanes: &lanes,
@@ -5225,6 +5229,14 @@ fn once_trust_is_on_review_jobs_go_to_the_review_worker() {
         "{down}"
     );
     assert_eq!(lanes.started().len(), 1);
+    // The launch of a real job row, with no review worker connected, never
+    // went out: the job stays unauthorized for `gh-token`.
+    let mut real = spec(JobKind::Review);
+    real.ticket = ticket;
+    let down = router.start(&job.key, &real).unwrap_err();
+    assert!(matches!(&down, PortError::HostDown { .. }), "{down}");
+    assert!(!store.job_review_sent(job.id).unwrap());
+    assert!(!store.review_launched(&repo).unwrap());
 
     // The review worker connects: its launch is the order it runs.
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -5285,4 +5297,10 @@ fn once_trust_is_on_review_jobs_go_to_the_review_worker() {
     assert_eq!(review.commit.0, "0123456789abcdef");
     assert_eq!(review.fetch_token, None);
     assert_eq!(lanes.started().len(), 1);
+    // Sent now, the same job is authorized, for its own repo only.
+    router.start(&job.key, &real).unwrap();
+    launched.recv().unwrap();
+    assert!(store.job_review_sent(job.id).unwrap());
+    assert!(store.review_launched(&repo).unwrap());
+    assert!(!store.review_launched("example/other").unwrap());
 }

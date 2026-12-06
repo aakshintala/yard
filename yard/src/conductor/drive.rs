@@ -3847,13 +3847,8 @@ impl Conductor<'_> {
                         self.store.finish_job(job.id, JobState::Failed, log, None)?;
                         continue;
                     };
-                    // Marked before the launch goes out: the review worker
-                    // may ask for its fetch token before the call returns.
-                    // The runner marks it too, at the moment it routes the
-                    // launch, so a `trust-on` between the two is not missed.
-                    if self.jobs.recorded_by(kind).is_some() {
-                        self.store.mark_review_sent(&job.key)?;
-                    }
+                    // The runner marks a job it sends to the review worker, as
+                    // the launch goes out, and clears it if none does.
                     self.start_or_resume(&started, &job)?
                 }
             };

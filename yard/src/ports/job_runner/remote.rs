@@ -19,7 +19,7 @@ use base64::engine::general_purpose::STANDARD;
 use super::live::{LiveJobRunner, Order, ReviewOrder, check_key};
 use super::{JobHandle, JobKind, JobOutput, JobResult, JobRunner, JobSpec, JobState, Pick};
 use crate::ports::PortError;
-use crate::store::{REVIEW_WORKER, Store};
+use crate::store::{REVIEW_WORKER, Store, StoreError};
 use crate::types::TicketId;
 use crate::worker::key_kind;
 use crate::worker::protocol::{Ended, FILES, Fetched, JobFile, Message};
@@ -421,19 +421,33 @@ impl ReviewRouter<'_> {
         }
     }
 
-    /// Where a `kind` job launched under `key` goes, marking the row of a job
-    /// sent to the review worker before the launch goes out. Read once, so
-    /// the marking and the route agree whatever `trust-on` does meanwhile.
-    fn for_launch(&self, key: &str, kind: JobKind) -> Result<&dyn JobRunner, PortError> {
+    /// Send the launch of a `kind` job under `key` through `send`. A job for
+    /// the review worker is marked as sent before the call, as the worker may
+    /// ask for its fetch token before the call returns, and the mark is
+    /// cleared again when the launch does not go out (the worker down, or a
+    /// send error), unless an earlier launch had set it. Read once, so the
+    /// marking and the route agree whatever `trust-on` does meanwhile.
+    fn launch(
+        &self,
+        key: &str,
+        kind: JobKind,
+        send: impl FnOnce(&dyn JobRunner) -> Result<JobHandle, PortError>,
+    ) -> Result<JobHandle, PortError> {
         if !reviews(kind) || !self.trusted() {
-            return Ok(self.lanes);
+            return send(self.lanes);
         }
-        self.store.mark_review_sent(key).map_err(|error| {
+        let marking = |error: StoreError| {
             failed(format!(
                 "marking the launch of {key} to the review worker: {error}"
             ))
-        })?;
-        Ok(&self.review)
+        };
+        let before = self.store.review_sent(key).map_err(marking)?;
+        self.store.mark_review_sent(key).map_err(marking)?;
+        let sent = send(&self.review);
+        if sent.is_err() && !before {
+            self.store.clear_review_sent(key).map_err(marking)?;
+        }
+        sent
     }
 
     /// Where the job under `key` runs: the review worker when yardd marked
@@ -460,7 +474,7 @@ impl JobRunner for ReviewRouter<'_> {
     }
 
     fn start(&self, key: &str, spec: &JobSpec) -> Result<JobHandle, PortError> {
-        self.for_launch(key, spec.kind)?.start(key, spec)
+        self.launch(key, spec.kind, |runner| runner.start(key, spec))
     }
 
     fn find(&self, key: &str) -> Result<Option<JobHandle>, PortError> {
@@ -502,8 +516,9 @@ impl JobRunner for ReviewRouter<'_> {
         spec: &JobSpec,
         prompt: &str,
     ) -> Result<JobHandle, PortError> {
-        self.for_launch(key, spec.kind)?
-            .resume(key, from, spec, prompt)
+        self.launch(key, spec.kind, |runner| {
+            runner.resume(key, from, spec, prompt)
+        })
     }
 }
 

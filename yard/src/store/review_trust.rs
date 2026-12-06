@@ -138,10 +138,19 @@ impl Store {
 
     /// Record that the launch of the job under `key` is being sent to the
     /// review worker. Done before the launch goes out: the worker may ask
-    /// for its fetch token before the launch call returns.
+    /// for its fetch token before the launch call returns. The sender clears
+    /// it ([`Store::clear_review_sent`]) when the launch does not go out.
     pub fn mark_review_sent(&self, key: &str) -> Result<(), StoreError> {
         self.conn
             .execute("UPDATE jobs SET review_sent = 1 WHERE key = ?1", [key])?;
+        Ok(())
+    }
+
+    /// Undo [`Store::mark_review_sent`] for the job under `key`: its launch
+    /// did not go out.
+    pub fn clear_review_sent(&self, key: &str) -> Result<(), StoreError> {
+        self.conn
+            .execute("UPDATE jobs SET review_sent = 0 WHERE key = ?1", [key])?;
         Ok(())
     }
 

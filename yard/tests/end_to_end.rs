@@ -12161,6 +12161,7 @@ fn a_ticket_that_stops_waiting_on_main_while_main_stays_red_stops_holding_its_co
 /// turns it on there: records before it have no actor.
 struct RecordedBy<'a> {
     inner: &'a FakeJobRunner,
+    store: &'a Store,
     by: Option<&'a str>,
     reviews: usize,
     started: Cell<usize>,
@@ -12178,16 +12179,26 @@ impl JobRunner for RecordedBy<'_> {
             && !store.review_trusted().unwrap()
         {
             store.trust_reviews("admin").unwrap();
-            // As the review router does when it sends the launch on.
-            store.mark_review_sent(key).unwrap();
         }
-        if spec.kind == JobKind::Review {
-            if self.started.get() == self.reviews {
-                return Err(died());
+        // As the review router does: the launch is marked as sent as it goes
+        // out, and unmarked when it does not.
+        let marks = self.recorded_by(spec.kind).is_some();
+        if marks {
+            self.store.mark_review_sent(key).unwrap();
+        }
+        let started = (|| {
+            if spec.kind == JobKind::Review {
+                if self.started.get() == self.reviews {
+                    return Err(died());
+                }
+                self.started.set(self.started.get() + 1);
             }
-            self.started.set(self.started.get() + 1);
+            self.inner.start(key, spec)
+        })();
+        if marks && started.is_err() {
+            self.store.clear_review_sent(key).unwrap();
         }
-        self.inner.start(key, spec)
+        started
     }
 
     fn find(&self, key: &str) -> Result<Option<JobHandle>, PortError> {
@@ -12236,6 +12247,7 @@ fn after_trust_on_only_the_review_workers_records_post_yard_review() {
     let ticket = world.ticket(TicketKind::Task, &[]);
     let jobs = RecordedBy {
         inner: &world.jobs,
+        store: &world.store,
         by: Some("worker:review"),
         reviews: usize::MAX,
         started: Cell::new(0),
@@ -12256,6 +12268,7 @@ fn after_trust_on_only_the_review_workers_records_post_yard_review() {
         let ticket = world.ticket(TicketKind::Task, &[]);
         let jobs = RecordedBy {
             inner: &world.jobs,
+            store: &world.store,
             by: written,
             reviews: 1,
             started: Cell::new(0),
@@ -12280,6 +12293,7 @@ fn after_trust_on_only_the_review_workers_records_post_yard_review() {
         let ticket = world.ticket(TicketKind::Task, &[]);
         let jobs = RecordedBy {
             inner: &world.jobs,
+            store: &world.store,
             by: Some(refused),
             reviews: 1,
             started: Cell::new(0),
@@ -12302,6 +12316,7 @@ fn a_ticket_reviewed_before_trust_on_is_reviewed_again_on_the_same_head() {
     // behaviour review starts, whose record is the review worker's.
     let jobs = RecordedBy {
         inner: &world.jobs,
+        store: &world.store,
         by: Some("worker:review"),
         reviews: usize::MAX,
         started: Cell::new(0),
@@ -12357,6 +12372,7 @@ fn a_review_left_behind_from_before_trust_on_is_discarded_and_sent_to_the_review
     world.store.set_job_handle(stale.id, &handle.0).unwrap();
     let jobs = RecordedBy {
         inner: &world.jobs,
+        store: &world.store,
         by: Some("worker:review"),
         reviews: usize::MAX,
         started: Cell::new(0),
