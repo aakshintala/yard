@@ -1221,6 +1221,20 @@ pub enum TopicCommand {
         #[arg(long)]
         by: Option<String>,
     },
+    /// Rename the thread a post is in: store the title on its root and
+    /// write an event naming who renamed it. A role renames a thread it is
+    /// a member of.
+    Rename {
+        /// The topic's root, or any post in it.
+        topic: i64,
+        /// The new title: one line, 1 to 120 bytes after trimming.
+        #[arg(long)]
+        title: String,
+        /// The role renaming it. Checked against the caller's token: it must be the caller's own name.
+        /// Default: the caller.
+        #[arg(long)]
+        by: Option<String>,
+    },
     /// Attach a live session to a topic: no activation starts for it while
     /// the session's heartbeat is fresh. Run it again as the heartbeat.
     /// With `--new`, open the topic first.
@@ -2700,6 +2714,13 @@ pub fn execute_store_on(
             Output::new(event, text)
         }
         Command::Topic {
+            command: TopicCommand::Rename { topic, title, by },
+        } => {
+            let event = store.rename_topic(*topic, named(by)?, title)?;
+            let text = event.body.clone();
+            Output::new(event, text)
+        }
+        Command::Topic {
             command:
                 TopicCommand::Attach {
                     topic,
@@ -3355,6 +3376,7 @@ pub fn by_of(command: &mut Command) -> Option<&mut Option<String>> {
         | Command::Topic {
             command:
                 TopicCommand::Place { by, .. }
+                | TopicCommand::Rename { by, .. }
                 | TopicCommand::Attach { by, .. }
                 | TopicCommand::Detach { by, .. },
         }
@@ -3696,7 +3718,11 @@ fn open_topic_line(topic: &Topic, name: &str) -> String {
     let ticket = root
         .ticket
         .map_or("-".to_string(), |ticket| ticket.to_string());
-    let first = root.body.lines().next().unwrap_or_default();
+    // A renamed thread shows its title in place of the root's first line.
+    let first = match &topic.stored_title {
+        Some(title) => title.as_str(),
+        None => root.body.lines().next().unwrap_or_default(),
+    };
     format!(
         "{}\t{}\t{ticket}\t{}\t{}\t{}",
         root.id,
@@ -9075,6 +9101,53 @@ esac
     ) -> Result<Vec<Post>, CliError> {
         let pace = Pace { clock, sleep };
         wait_for_posts(store, &pace, "owner", 0, timeout, &mut || false)
+    }
+
+    #[test]
+    fn yard_topic_rename_titles_a_thread_its_role_is_a_member_of() {
+        let world = World::new("rename");
+        let root = world
+            .yard(&[
+                "post",
+                "--from",
+                "surveyor",
+                "--to",
+                "flywheel",
+                "--kind",
+                "note",
+                "--text",
+                "hi\nthere",
+                "--headline",
+                "hi",
+            ])
+            .unwrap()
+            .text;
+        let rename = |by: &str, title: &str| {
+            world
+                .yard(&["topic", "rename", &root, "--title", title, "--by", by])
+                .map(|out| out.text)
+        };
+        assert_eq!(
+            rename("flywheel", "Greeting").unwrap(),
+            "Flywheel renamed this thread from hi"
+        );
+        let open = world
+            .yard(&["read", "--for", "flywheel", "--open-topics"])
+            .unwrap()
+            .text;
+        assert!(open.ends_with("\tGreeting"), "{open}");
+        // Not a member, and a title over the bound: refused, nothing written.
+        assert!(rename("switchyard", "Mine").is_err());
+        assert!(rename("flywheel", &"x".repeat(121)).is_err());
+        let topic = world.store.topic(root.parse().unwrap()).unwrap();
+        assert_eq!(topic.title(), "Greeting");
+        assert_eq!(topic.replies.len(), 1);
+        // A closed topic is refused too, and keeps its title.
+        let id = root.parse().unwrap();
+        world.store.close_topic(id, "flywheel", None).unwrap();
+        let error = rename("flywheel", "Again").unwrap_err().to_string();
+        assert!(error.contains("closed"), "{error}");
+        assert_eq!(world.store.topic(id).unwrap().title(), "Greeting");
     }
 
     #[test]

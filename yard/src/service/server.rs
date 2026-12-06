@@ -1431,6 +1431,7 @@ fn claimed_name(command: &Command) -> Option<&str> {
         | Command::Topic {
             command:
                 TopicCommand::Place { by, .. }
+                | TopicCommand::Rename { by, .. }
                 | TopicCommand::Attach { by, .. }
                 | TopicCommand::Detach { by, .. },
         }
