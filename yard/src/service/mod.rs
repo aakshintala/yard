@@ -28,7 +28,7 @@ use std::time::Duration;
 use clap::Parser;
 use serde::Serialize;
 
-use crate::cli::live_ports;
+use crate::cli::{LivePorts, live_ports as direct_ports};
 use crate::conductor::{self, Conductor, ConductorError, Report};
 use crate::config::{Config, ConfigError};
 use crate::dispatcher::{self, Dispatcher};
@@ -977,6 +977,21 @@ pub fn lane_token_from(config: &Config, tokens: &LaneTokens) -> LaneToken {
             }
         })?;
         tokens.for_ticket(&store, ticket)
+    })
+}
+
+/// [`direct_ports`] for `yardd`, whose jobs get a lane token and so end
+/// through `yard job end`.
+fn live_ports(
+    config: &Config,
+    yard: &Path,
+    repo: Option<&str>,
+    tokens: &TokenCache,
+) -> Result<LivePorts, StoreError> {
+    let live = direct_ports(config, yard, repo, tokens)?;
+    Ok(LivePorts {
+        jobs: live.jobs.through_tool(),
+        ..live
     })
 }
 

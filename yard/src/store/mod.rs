@@ -15,6 +15,7 @@ mod events;
 mod experiment;
 mod filings;
 mod github_calls;
+mod handoffs;
 mod import;
 mod issue_sync;
 mod lessons;
@@ -71,6 +72,7 @@ pub use decisions::{
 pub use events::EventRow;
 pub use experiment::{CostDay, Miss, MissDay, MissKind, SessionDay, SpecGapMiss};
 pub use github_calls::GithubCall;
+pub use handoffs::{AUTHOR_NODES, Handoff, JOB_ENDED, form, node_of};
 pub use import::{FromLabels, GATE_BODY, IMPORT_BY, ImportedText, ImportedTicket, TicketNote};
 pub use issue_sync::Published;
 pub use lessons::{

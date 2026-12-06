@@ -3,8 +3,8 @@
 
 use super::actor::{Actor, role_of};
 use crate::cli::{
-    ActivationCommand, Command, CommitmentCommand, LessonCommand, TicketCommand, TokenCommand,
-    WorkCommand,
+    ActivationCommand, Command, CommitmentCommand, JobCommand, LessonCommand, TicketCommand,
+    TokenCommand, WorkCommand,
 };
 use crate::conductor::{Event, ParkReason};
 use crate::config::Config;
@@ -342,6 +342,14 @@ pub fn authorize(
             Admin => Ok(()),
             _ if role => Ok(()),
             _ => refuse("settle findings: only a role or admin rules"),
+        },
+        // Only a lane ends a job, and yardd refuses it any job but its own
+        // ticket's running one (`docs/design/pipeline.md`, section 2).
+        Command::Job {
+            command: JobCommand::End { .. },
+        } => match who {
+            Lane(_) => Ok(()),
+            _ => refuse("end a job: only the lane running it does"),
         },
         Command::Job { .. } => match who {
             Admin => Ok(()),

@@ -3704,18 +3704,34 @@ fn the_fix_and_verify_briefs_treat_a_spec_gap_finding_as_undecided() {
     }
 }
 
-/// parks.md section 2: each of the five status briefs carries both
-/// `STATUS: BLOCKED` forms word for word.
+/// parks.md section 2: each status brief carries both `STATUS: BLOCKED`
+/// forms word for word. The build brief ends through `yard job end` instead.
 #[test]
-fn the_five_status_briefs_carry_both_blocked_forms() {
+fn the_status_briefs_carry_both_blocked_forms() {
     let environment = "end with `STATUS: BLOCKED environment: <what failed, with the command and its last error line>`.";
     let denied = "End with `STATUS: BLOCKED denied: <the exact command> | cwd: <the directory it ran in> | refused by: <the refusal line, word for word>`.";
-    for name in ["build", "fix", "merge", "check-repair", "diagnose"] {
+    for name in ["fix", "merge", "check-repair", "diagnose"] {
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("briefs/{name}.md"));
         let brief = fs::read_to_string(path).unwrap();
         assert!(brief.contains(environment), "{name}");
         assert!(brief.contains(denied), "{name}");
     }
+}
+
+/// `docs/design/pipeline.md`, P2: the build brief ends through `yard job
+/// end` with its three outcomes and asks for no `STATUS:` line.
+#[test]
+fn the_build_brief_ends_through_the_tool() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs/build.md");
+    let brief = fs::read_to_string(path).unwrap();
+    assert!(brief.contains("`yard job end <outcome> --form <file>`"));
+    for outcome in ["`done`", "`question`", "`blocked`"] {
+        assert!(brief.contains(outcome), "{outcome}");
+    }
+    for field in ["`changed`", "`check`", "`left_out`", "`weakened`"] {
+        assert!(brief.contains(field), "{field}");
+    }
+    assert!(!brief.contains("STATUS:"));
 }
 
 /// A failed job whose last line is a `STATUS: BLOCKED denied:` form gives a

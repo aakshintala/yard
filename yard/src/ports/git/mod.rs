@@ -294,6 +294,12 @@ pub trait Git {
     /// --shortstat` gives it: files changed, lines added and removed.
     fn diff_stat(&self, worktree: &Worktree) -> Result<String, PortError>;
 
+    /// What the branch holds, committed or not, for a job sent to finish an
+    /// earlier one's work: `git status --short`, then the diff from where
+    /// the branch left main to the files as they stand, then the text of each
+    /// untracked file. Cut at 60 KiB.
+    fn uncommitted(&self, worktree: &Worktree) -> Result<String, PortError>;
+
     /// The paths the ticket's branch changes against main: the files its pull
     /// request's diff holds, whichever commits made them.
     fn changed_paths(&self, worktree: &Worktree) -> Result<Vec<String>, PortError>;
