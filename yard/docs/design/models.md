@@ -107,6 +107,7 @@ When a job is about to start, `yardd` walks the step's list in order and takes t
 |---|---|
 | Family, for a review, behaviour or verify job | Not a family recorded on the ticket's build and fix jobs (contracts.md, Reviews). Unchanged |
 | Family, for a fix job | The family of the ticket's build job, when the list has a usable entry of it. A fix by a second family widens the set the reviews must avoid, so it is the last resort, not the second choice |
+| Harness, by host | Not an entry served by a harness the job's host refuses: `worker.toml` `refuse_harness` (harness.md section 1), which the worker sends in its `capacity`. The host's refusals take entries out of the list first, and the other rows of this table then pick among what is left, so one list serves every host. The review worker is a host and is read the same way. With no entry left the pass waits as section 4 gives, and the wait names the refused harness |
 | Quota | The provider's status, and the entry's `quota_key` when set, is `healthy` or `warning`. `critical` passes only for a ticket already in flight: finish what is started before starting more. `depleted` never passes. `unknown` passes |
 | Floor | `[quota.providers.<name>] min_left` (default none): the entry is skipped while the reading's `left` is known and below it. For a provider someone wants kept in reserve |
 | Order among those that pass | List order, with `unknown` entries after the known ones |
