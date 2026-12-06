@@ -1089,8 +1089,9 @@ Depends on 15 and 19.
 
 Done when:
 - [ ] `POST /api/topics/{id}/reopen` and `yard topic reopen` open a closed topic, append the event, start no role and add nothing owed; a question open at the close is owed again and an answered one is not (tests). Reopening an open topic is refused. A role that is not a member is refused.
-- [ ] Archive closes at one press with no confirm sheet, and shows "Archived" with "Undo" for 8 seconds; Undo reopens (test).
-- [ ] "Archived" is a row in the left column and in the phone's lists, shows closed threads newest first with paging, and each row and each archived thread's header has Unarchive (tests at 390px and 1280px).
+- [ ] A role's `yard topic reopen` without `--why`, or with an empty one, is refused; its event reads "<Role name> reopened this thread: <why>" (test).
+- [ ] A thread reopened more than `idle_close_days` after its last post is not closed by the next sweep: the sweep measures from the reopen (test).
+- [ ] The Archive control, the Archived list and Unarchive are not part of this ticket: Amendment 2026-12-06 (10) replaces them, and ticket 38 builds what stands.
 - [ ] A reopened thread is back in the lists it was in, muted when it was muted, and its reads show `state: open` with the `closed` post and the event in `posts`.
 
 
@@ -1135,7 +1136,7 @@ Depends on 27 and 26.
 Done when:
 - [ ] At 390px the header shows Back, the title and More; the sheet holds the five actions and each works (test).
 - [ ] Answer buttons are in the card and nothing is pinned above the reply box; an answered card shows the answer (test).
-- [ ] A row swipes to Archive and to Mute, a long press gives both, and the row holds no icon buttons below 900px (tests).
+- [ ] A row swipes to Done (Amendment 2026-12-06 (10)) and to Mute, a long press gives both, and the row holds no icon buttons below 900px (tests).
 - [ ] The role control toggles rows, sends every selected role and reads their names (test).
 - [ ] The two wording changes, one text size, and the day on an older time (tests). `console/shots.sh` takes a question thread and the role list at 390px.
 
@@ -1210,7 +1211,7 @@ Done when:
 - [ ] At 390px home shows the header, the Needs you card, Roles, Channels and the bottom bar as ruled; the strip of tabs is gone (test).
 - [ ] The card holds at most five rows and "<n> more", and reads "Nothing needs you" when empty (test).
 - [ ] Counts, bold names, the session dot and the activity word follow the reads (test).
-- [ ] From 900px the left column holds the same parts (test at 1280px).
+- [ ] From 900px the left column holds the same parts (test at 1280px). The bar and the column hold no Archived entry (Amendment 2026-12-06 (10)).
 - [ ] Light and dark follow the device (tests in both). `console/shots.sh` takes home at 390px in both.
 
 ### 31. A channel as a chat
@@ -1218,7 +1219,7 @@ Done when:
 Depends on 29 and 28.
 
 Done when:
-- [ ] A channel and a role's page show one entry per open thread in started order with day lines, and open at the newest (test).
+- [ ] A channel and a role's page show one entry per thread, open or done (Amendment 2026-12-06 (10)), in started order with day lines, and open at the newest (test).
 - [ ] An entry shows the root text, cut with "Show more", and the reply line with count, marks and last time (test).
 - [ ] The "needs you" tag, the bold reply line and the new-replies button follow the reads (tests).
 - [ ] The box starts a thread in that channel or with that role (test). Older entries load on scroll up (test).
@@ -1403,3 +1404,101 @@ Done when:
 - [ ] The service worker shows a notification for every push it receives, with the role and title, and a press opens that thread in the console (tests, with a push it cannot parse still showing one).
 - [ ] The sheet says where the contact goes, and System shows the key's fingerprint (tests).
 - [ ] The icon's badge follows the Needs you count (test). In a browser tab the sheet explains the install (test).
+
+## Amendment 2026-12-06 (10): Done, hidden channels, and two columns with a rail
+
+Three changes, each replacing a rule above where the two differ.
+
+### Done replaces Archive
+
+Archive did three things: it took a thread out of the list, it ended what anyone owed in it, and it locked it. A channel now reads as a chat, where an old thread scrolls away by itself, so the first is not needed and the third only made Unarchive necessary. What is left is the second.
+
+| Item | Rule |
+|---|---|
+| Done | The control that was Archive reads "Done", with a tick, everywhere it stood: a thread's header, the More sheet, a swipe left on a row or an entry, and a row's hover controls. One press, no confirm. It is the board's close, `POST /api/topics/{id}/close`, unchanged: nobody owes in the thread and it leaves Needs you. A line at the foot says "Done" with "Undo" for 8 seconds; Undo reopens |
+| Where a done thread is | Where it was. A channel and a role's page draw one entry per thread, open or done, in started order. A done entry is dimmed and reads "Done" beside the name; it is never unread and never carries the "needs you" tag. A thread closed by anyone, a role or `yardd`, is drawn the same way |
+| Opening a done thread | It opens as any thread. Its header says "Done" and offers "Reopen" where Done stood. A question that was open at the close is drawn without answer buttons |
+| Replying | The owner's reply to a done thread reopens it and posts, in one write: the reopen's event, then the reply. The event reads "The owner reopened this thread", which replaces "The owner unarchived this thread" everywhere. A role's reply to a closed thread is refused as today; a role reopens first, with its reason |
+| After a reopen | Only a question that was open at the close is owed again. Tags, addressed posts and answer hand-offs pending at the close stay cleared, and the fold does not run over the old posts again. The idle clock, where it is set, starts from the reopen |
+| A role's reopen | `yard topic reopen <post> --why <text>`: `--why` is required and an empty one is refused. The event reads "<Role name> reopened this thread: <why>" |
+| A role's rename | The event reads "<Role name> renamed this thread from <old>" |
+| Several roles on a new thread | With two or more roles in `to`, the root is addressed to `all` and each role is tagged, is a member and owes; the thread is in its channel and on no role's page. A list of one role is the string form. A role named twice counts once; an empty list is 400 |
+| The Archived list | Removed from the left column, the bottom bar and the phone's lists. The bottom bar holds Home, System and the new-thread button. `GET /api/topics?state=closed` stays for other readers |
+| The idle sweep | `[console] idle_close_days` defaults to 0, which is off. The setting stays for an install that wants it |
+
+Rejected: keeping Archive with its list. It is the habit of a list of threads carried into a chat, and it needs Unarchive, a second list and a sweep to hold it up. Rejected: removing the action and adding nothing, because the only way to clear a thread from Needs you would be to reply to it. Rejected: a Done that leaves the board's topic open and only hides it from Needs you. Closing is what stops a role being started for the thread and what ends a role's commitment on it, and a second state beside it would have to repeat both.
+
+### A hidden channel
+
+| Item | Rule |
+|---|---|
+| Hide | A channel's header has "Hide" under More. The channel leaves the Channels list and its threads leave every count. It stays stored, and every read of it works as before |
+| What still reaches the owner | A thread in a hidden channel that the owner owes is in Needs you and sends its notification, as from any channel. Nothing else brings the channel back: a new post in it does not |
+| Finding it | "Hidden channels" is a row at the foot of Channels while any is hidden. It lists them by latest post; a press opens the channel, whose header then offers "Show in sidebar". Search, when it is built, finds a hidden channel and its threads |
+| A finished piece of work | `yardd` hides its channel when the work finishes. This replaces "it is under Archived" |
+| Which | A piece of work or a stream. General and a role's page cannot be hidden |
+| Stored | On the work, by `yardd`, so every device agrees |
+
+Rejected: a hidden channel that returns on any new post. A channel that keeps coming back is not hidden, and Needs you already carries what asks for the owner. Rejected: hiding kept on the device, because the page and the app would disagree.
+
+### Two columns and a rail, from 900px
+
+The three columns of Amendment (5) and of "Screen" are replaced. A channel is a chat on every device, and a third column showed a list of threads beside it.
+
+| Item | Rule |
+|---|---|
+| Columns | The left column, as ruled, and one main column showing what is picked on the left: a channel, a role's page, Needs you, System, or Hidden channels. Prose in the main column keeps the 72-character measure |
+| Needs you | The main column lists every thread the owner owes, one row each as on the home card, with no limit of five |
+| The rail | A press on an entry or a row opens that thread in a rail on the right, 440px wide, and marks the entry (`aria-current="true"`). The rail holds the thread's header, posts and reply box. It closes with its close control or Escape, and the main column takes the width back |
+| Moving about | The rail keeps its thread while the owner picks another place on the left. It changes only when another thread is opened or it is closed |
+| Narrower windows | From 900px to 1099px the rail covers the main column and the left column stays. Under 900px nothing changes: the thread covers the screen |
+| The address | The place and the open thread are both in the address, so a reload or a link restores both |
+| System | Fills the main column as a grid of cards; the rail is not used |
+
+Rejected: a middle column of threads with the thread beside it. It scans well, and it is the list again; the owner asked for the shape of a chat with a thread that comes and goes.
+
+### Contract changes
+
+| Where | Change |
+|---|---|
+| Writes | `POST /api/topics/{id}/reply` from the owner on a closed topic reopens it and posts in one transaction, in place of 409 `closed`. Every other write on a closed topic is refused as before |
+| Writes | `POST /api/works/{slug}/hidden`, `{"hidden": true}` or `false`, a session write: 404 for an unknown work, 400 `general` for General |
+| Reads | `GET /api/nav`: each `works[]` row gains `hidden`; a hidden row's `unread` is 0. `needs_you` counts a hidden channel's threads as before |
+| Reads | The topics of a channel and of `GET /api/direct/{role}` include closed ones, each with `state`; they page 30 at a time by the root's id |
+| Events | The reopen event's text for the owner is "The owner reopened this thread" |
+| Config | `[console] idle_close_days` defaults to 0 |
+| Board | A work gains `hidden`; `yardd` sets it when the work finishes |
+| `yard work` | `hide <slug>` and `show <slug>`, by `owner` |
+
+### 38. Done in place of Archive
+
+Depends on 26 and 31.
+
+Done when:
+- [ ] The owner's reply to a closed topic reopens it and posts in one transaction, with the event before the reply; a role's reply is still refused (tests).
+- [ ] The reopen event reads "The owner reopened this thread"; `idle_close_days` defaults to 0 and the sweep does nothing at 0 (tests).
+- [ ] A channel's and a role's reads include closed topics with `state`, paged (test of 45 topics, open and closed).
+- [ ] The control reads "Done" in the header, the More sheet, the swipe and the hover controls; the foot line says "Done" with Undo for 8 seconds (tests at 390px and 1280px).
+- [ ] A done entry is drawn dimmed with "Done", is never unread and never tagged; a done thread's header offers Reopen and its open question has no buttons (tests).
+- [ ] No Archived entry in the left column, the bottom bar or the phone's lists; no Archive or Unarchive wording is left in the page (test over the page's text).
+
+### 39. Hidden channels
+
+Depends on 30.
+
+Done when:
+- [ ] The hidden write stores the flag on the work and refuses General; `yard work hide` and `show` do the same (tests).
+- [ ] `yardd` hides a work's channel when the work finishes (test).
+- [ ] A hidden channel is not in Channels and adds to no unread count; a thread in it that the owner owes is in Needs you and its notification is sent; a new post in it does not show it again (tests).
+- [ ] "Hidden channels" shows only while one is hidden and lists them; a hidden channel opened from it offers "Show in sidebar" (tests at 390px and 1280px).
+
+### 40. Two columns and a rail
+
+Depends on 30, 31 and 38.
+
+Done when:
+- [ ] At 1280px the page shows the left column and one main column; a press on an entry opens the thread in a 440px rail and marks the entry; the close control and Escape close it (tests).
+- [ ] The rail keeps its thread when another place is picked on the left (test).
+- [ ] At 1000px the rail covers the main column and the left column stays; at 390px nothing changes (tests).
+- [ ] Needs you in the main column lists every owed thread (test with seven).
+- [ ] The place and the open thread are restored from the address after a reload (test). `console/shots.sh` takes a channel at 1280px with the rail closed and open.
