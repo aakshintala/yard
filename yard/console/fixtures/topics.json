@@ -114,9 +114,7 @@
         "owner"
       ],
       "muted": false,
-      "owes": [
-        "owner"
-      ],
+      "owes": [],
       "replies": 1,
       "sightings_7d": null,
       "state": "open",

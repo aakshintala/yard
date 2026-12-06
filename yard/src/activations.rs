@@ -170,8 +170,11 @@ fn start(
     let preamble = read(&config.jobs.briefs.join(crate::brief::PREAMBLE_FILE))?;
     let charter = read(charter_path)?;
     let subject = Subject::parse(&row.subject).map_err(|error| error.to_string())?;
-    let brief = crate::brief::build(store, &row.role, &role, subject, &preamble, &charter)
-        .map_err(|error| error.to_string())?;
+    let triage = crate::brief::triage_for(store, config, &row.role, subject)?;
+    let brief = crate::brief::build(
+        store, &row.role, &role, subject, &preamble, &charter, &triage,
+    )
+    .map_err(|error| error.to_string())?;
     let text = brief.text();
     let name = model.recorded();
     let key = row.job_key();
@@ -398,6 +401,29 @@ mod tests {
     }
 
     #[test]
+    fn a_triage_note_from_the_owner_starts_the_role_on_the_triage_brief() {
+        let h = harness("");
+        let note = h.store.joined(|| {
+            let id = h.post("owner", ROLE, PostKind::Note, None);
+            h.store.mark_triage(id).map(|()| id)
+        });
+        let note = note.unwrap();
+        let [row] = h.rows().try_into().unwrap();
+        assert_eq!(row.subject, format!("post:{note}"));
+        assert_eq!(h.tick(), vec![row.id]);
+        let [spec] = h.jobs.started().try_into().unwrap();
+        for said in [
+            "### Triage",
+            "Do not answer for them.",
+            // The role's own charter line, read from its file.
+            "- flywheel: Land tickets.",
+            &format!("Triage the owner's new thread P-{note}"),
+        ] {
+            assert!(spec.brief.contains(said), "{said}\n{}", spec.brief);
+        }
+    }
+
+    #[test]
     fn a_topic_opened_to_the_role_starts_one_its_reply_and_close_settle() {
         let h = harness("");
         let root = h.post("surveyor", ROLE, PostKind::Note, None);
@@ -541,6 +567,64 @@ mod tests {
         h.post(ROLE, "", PostKind::Reply, Some(root));
         h.tick();
         assert_eq!(h.row(second).end_reason, Some(EndReason::Waiting));
+        assert!(h.alerts().is_empty());
+    }
+
+    #[test]
+    fn a_reply_to_the_owners_note_ends_waiting_though_the_owner_owes_nothing() {
+        let h = harness("");
+        let root = h.post("owner", ROLE, PostKind::Note, None);
+        h.jobs.hold(true);
+        h.tick();
+        h.post(ROLE, "", PostKind::Reply, Some(root));
+        h.jobs.hold(false);
+        h.tick();
+        // The owner's reply starts the role on the topic.
+        h.post("owner", "", PostKind::Reply, Some(root));
+        h.jobs.hold(true);
+        let [id] = h.tick().try_into().unwrap();
+        assert_eq!(h.row(id).subject, format!("topic:{root}"));
+        h.post(ROLE, "", PostKind::Reply, Some(root));
+        assert!(!h.store.topic(root).unwrap().owed_by("owner"));
+        h.jobs.hold(false);
+        assert!(h.tick().is_empty());
+        assert_eq!(h.row(id).end_reason, Some(EndReason::Waiting));
+        assert!(h.alerts().is_empty());
+    }
+
+    #[test]
+    fn a_reply_to_the_owner_still_ends_waiting_after_another_role_posts_to_all() {
+        let h = harness("");
+        let root = h.post("owner", ROLE, PostKind::Note, None);
+        h.jobs.hold(true);
+        h.tick();
+        h.post(ROLE, "", PostKind::Reply, Some(root));
+        h.jobs.hold(false);
+        h.tick();
+        // The owner's reply starts the role on the topic.
+        h.post("owner", "", PostKind::Reply, Some(root));
+        h.jobs.hold(true);
+        let [id] = h.tick().try_into().unwrap();
+        assert_eq!(h.row(id).subject, format!("topic:{root}"));
+        // The role replies to the owner and copies a second role in.
+        let reply = NewPost {
+            sender: ROLE.to_string(),
+            addressee: None,
+            kind: PostKind::Reply,
+            ticket: None,
+            reply_to: Some(root),
+            body: "hello".to_string(),
+        };
+        h.store
+            .new_post_tagged(&reply, &[], &["surveyor".to_string()])
+            .unwrap();
+        // The second role answers all before the first activation exits.
+        h.post("surveyor", "", PostKind::Reply, Some(root));
+        let topic = h.store.topic(root).unwrap();
+        assert_eq!(topic.owes, None);
+        h.jobs.hold(false);
+        h.tick();
+        assert_eq!(h.row(id).end_reason, Some(EndReason::Waiting));
         assert!(h.alerts().is_empty());
     }
 

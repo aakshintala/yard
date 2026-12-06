@@ -173,6 +173,12 @@ pub enum GitCall {
         worktree: Worktree,
         paths: Vec<String>,
     },
+    HasLine {
+        worktree: Worktree,
+        commit: CommitSha,
+        path: String,
+        line: String,
+    },
     AheadOfMain {
         worktree: Worktree,
     },
@@ -224,6 +230,7 @@ impl GitCall {
             | GitCall::WorkflowFiles { worktree }
             | GitCall::DiffStat { worktree }
             | GitCall::OnMain { worktree, .. }
+            | GitCall::HasLine { worktree, .. }
             | GitCall::AheadOfMain { worktree }
             | GitCall::IsAncestor { worktree, .. } => Some(worktree),
             GitCall::Worktree { .. }
@@ -403,9 +410,13 @@ pub enum Message {
         #[serde(flatten)]
         ended: Ended,
     },
+    /// Worker: still here, with `running` jobs, and what the host read of
+    /// its disks and memory (`docs/design/repos.md`, section 5).
     Heartbeat {
         seq: u64,
         running: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        gauges: Option<crate::gauges::Gauges>,
     },
     HeartbeatAck {
         seq: u64,
@@ -705,7 +716,38 @@ mod tests {
 
     #[test]
     fn heartbeat_round_trips() {
-        round_trip(Message::Heartbeat { seq: 7, running: 2 }, "heartbeat");
+        round_trip(
+            Message::Heartbeat {
+                seq: 7,
+                running: 2,
+                gauges: None,
+            },
+            "heartbeat",
+        );
+        let gauges = crate::gauges::Gauges {
+            disks: vec![crate::gauges::DiskGauge {
+                path: "/w".to_string(),
+                free_gb: 40,
+                min_free_gb: 20,
+                lanes: true,
+                unreadable: false,
+            }],
+            memory: Some(crate::gauges::Memory {
+                total_mb: 30_000,
+                avail_mb: 6_000,
+            }),
+            mem_pressure: Some(3),
+            min_avail_mem_pct: 10,
+            max_mem_pressure: None,
+        };
+        round_trip(
+            Message::Heartbeat {
+                seq: 8,
+                running: 0,
+                gauges: Some(gauges),
+            },
+            "heartbeat",
+        );
     }
 
     #[test]

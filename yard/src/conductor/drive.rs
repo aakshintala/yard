@@ -12,8 +12,9 @@ use super::evidence;
 use super::measure::measure;
 use super::pipeline::Pipeline;
 use super::position::{
-    CheckFailed, Facts, LOST_CHECKS, MergeRepair, MergeResolved, Position, REVIEWS, Repaired,
-    Shape, environment_seen, failed_checks, next_step, place, spec_gap_seen, stuck_seen,
+    CheckFailed, Facts, LOST_CHECKS, MergeRepair, MergeResolved, Position, REPAIRED_MERGE_FAILED,
+    REVIEWS, Repaired, Shape, environment_seen, failed_checks, next_step, place, spec_gap_seen,
+    stuck_seen,
 };
 use super::step::{Outcome, ParkReason, ParkReport, Step, Wait};
 use crate::config::{Docs, EnvironmentHint, MergeMeasure, touches_deep};
@@ -1160,6 +1161,31 @@ impl Conductor<'_> {
         self.append_merge_resolved(ticket, event, resolved, None)
     }
 
+    /// Merge main into the worktree before a check runs again: a clean
+    /// merge is recorded as [`Event::MainMergedBeforeRerun`], and a conflict
+    /// goes to the merge repair, the merge left in progress for its job.
+    /// `false` when the branch already holds main's head.
+    fn merge_main_before_rerun(
+        &self,
+        ticket: TicketId,
+        worktree: &Worktree,
+    ) -> Result<bool, ConductorError> {
+        match self.git.merge_main(worktree)? {
+            MergeMain::Merged(commit) => {
+                let event = Event::MainMergedBeforeRerun {
+                    commit: commit.clone(),
+                };
+                self.append_merge(ticket, worktree, event, &commit)?;
+                Ok(true)
+            }
+            MergeMain::Conflict { main, paths } => {
+                self.start_merge_repair(ticket, main, paths)?;
+                Ok(true)
+            }
+            MergeMain::UpToDate => Ok(false),
+        }
+    }
+
     /// Record that merging `main` conflicted in `files`, with the ticket's
     /// newest job, so the repair adopts only a job started after it.
     fn start_merge_repair(
@@ -1512,22 +1538,13 @@ impl Conductor<'_> {
                         );
                         return Err(Halt::Wait(step, Wait::MainRed(what)));
                     }
-                    match self.git.merge_main(worktree)? {
-                        MergeMain::Merged(merged) => {
-                            let event = Event::MainMergedBeforeRerun {
-                                commit: merged.clone(),
-                            };
-                            self.append_merge(ticket.id, worktree, event, &merged)?;
-                            return Ok(());
-                        }
-                        MergeMain::Conflict { main, paths } => {
-                            self.start_merge_repair(ticket.id, main, paths)?;
-                            return Ok(());
-                        }
-                        MergeMain::UpToDate => {}
+                    if self.merge_main_before_rerun(ticket.id, worktree)? {
+                        return Ok(());
                     }
                 }
-                if self.worktree_moved(ticket.id, worktree, commit)? {
+                // A merge of main a pass made and died before recording is
+                // recorded as such, so it keeps its repair grant.
+                if self.unrecorded_head(ticket.id, worktree, commit)? {
                     return Ok(());
                 }
                 let commit = commit.clone();
@@ -1707,21 +1724,8 @@ impl Conductor<'_> {
                         return Err(Halt::Wait(step, Wait::MainRed(red.what())));
                     }
                 }
-                match self.git.merge_main(worktree)? {
-                    MergeMain::Merged(commit) => {
-                        let event = Event::MainMergedBeforeRerun {
-                            commit: commit.clone(),
-                        };
-                        self.append_merge(ticket.id, worktree, event, &commit)?;
-                        return Ok(());
-                    }
-                    // A conflict goes to the merge repair, as at the CI wait:
-                    // the merge stays in progress for its job.
-                    MergeMain::Conflict { main, paths } => {
-                        self.start_merge_repair(ticket.id, main, paths)?;
-                        return Ok(());
-                    }
-                    MergeMain::UpToDate => {}
+                if self.merge_main_before_rerun(ticket.id, worktree)? {
+                    return Ok(());
                 }
                 // Main is in the branch: a check no rerun can help parks now.
                 if let Some(PrRead::Ready(snapshot)) = pr
@@ -1823,8 +1827,32 @@ impl Conductor<'_> {
                         self.start_merge_repair(ticket.id, main, paths)?;
                         return Ok(());
                     }
+                    // The ruling's merge of main found main already in the
+                    // branch: nothing to merge or repair there. A check that
+                    // failed on this head goes to its repair, with the ruling
+                    // in its brief; any other head, one the check passed on
+                    // included, runs the check first, and a failure then goes
+                    // to the repair. The ruling never parks again here
+                    // (D-239-2, D-239-4, D-244-1).
+                    MergeMain::UpToDate if facts.merge_owed => {
+                        if let Some(failure) = &facts.owed_failure {
+                            let authors = authors.clone();
+                            return self
+                                .repair(ticket, run, facts, worktree, failure, brief, authors);
+                        }
+                        return self.step(Step::Check, ticket, run, facts, pr);
+                    }
                     MergeMain::UpToDate if behind => {
                         return self.step(Step::Merge, ticket, run, facts, pr);
+                    }
+                    // The ruling's check passed on this head: its answer is
+                    // given, and GitHub's conflict read is waited on, not
+                    // parked on a second time (D-244-1).
+                    MergeMain::UpToDate if facts.ruled_check.as_ref() == Some(recorded) => {
+                        return Err(Halt::Wait(
+                            next_step(Shape::from(ticket), facts),
+                            Wait::StaleConflict,
+                        ));
                     }
                     MergeMain::UpToDate => {
                         // GitHub's view of main is ahead of the fetch, or its
@@ -1936,6 +1964,8 @@ impl Conductor<'_> {
                     }
                     _ => brief,
                 };
+                // A ruling on a `surveyor` park: the fix acts on it.
+                let brief = self.with_answered_park(ticket.id, facts, brief)?;
                 let round = facts.fixes + 1;
                 let sent: Vec<FindingId> = findings.iter().map(|finding| finding.id).collect();
                 let (job, result) = job(JobKind::Fix, worktree, brief, findings)?;
@@ -2005,8 +2035,9 @@ impl Conductor<'_> {
                 let findings = self.store.open_findings(ticket.id)?;
                 let brief = format!(
                     "{brief}\n\n## Fix diff\n\n{diff}\n\n## Fix report\n\nThe fix job's own \
-                     account, for each finding fixed, refuted or proposed:\n\n{report}{}",
-                    unmatched_notes(&findings, facts)
+                     account, for each finding fixed, refuted or proposed:\n\n{report}{}{}",
+                    unmatched_notes(&findings, facts),
+                    unquoted_note(&facts.unquoted, &facts.open_findings, &commit),
                 );
                 // A verify left behind by a pass that died judged the fix on
                 // the commit it started on: on another head, such as one
@@ -2026,10 +2057,37 @@ impl Conductor<'_> {
                     causes,
                     elsewhere,
                     reading,
+                    quotes,
                 } = result.output
                 else {
                     return Err(unusable(step, JobKind::Verify, result));
                 };
+                // An open finding needs a line, quoted from the verified
+                // commit, that still shows it, and why the fix's test does
+                // not cover it; without both it is unverified (D-203-1). A
+                // finding held for surveyor, or whose cause is `environment`,
+                // is not a defect on a line.
+                let mut unquoted = Vec::new();
+                for id in &open {
+                    let environment = causes
+                        .iter()
+                        .chain(&facts.causes)
+                        .find(|(known, _)| known == id)
+                        .is_some_and(|(_, cause)| *cause == crate::store::Cause::Environment);
+                    if surveyor.contains(id) || environment {
+                        continue;
+                    }
+                    let quoted = match quotes.iter().find(|(known, _)| known == id) {
+                        Some((_, quote)) if !quote.why.trim().is_empty() => {
+                            self.git
+                                .has_line(worktree, &commit, &quote.file, &quote.line)?
+                        }
+                        _ => false,
+                    };
+                    if !quoted {
+                        unquoted.push(*id);
+                    }
+                }
                 let sent: Vec<FindingId> = findings.iter().map(|finding| finding.id).collect();
                 let preexisting: Vec<_> = findings
                     .iter()
@@ -2053,6 +2111,11 @@ impl Conductor<'_> {
                         reading: reading.clone(),
                         job,
                         commit,
+                        unquoted: unquoted
+                            .iter()
+                            .copied()
+                            .filter(|id| open.contains(id))
+                            .collect(),
                         open,
                         surveyor,
                         causes: causes.clone(),
@@ -2357,7 +2420,8 @@ impl Conductor<'_> {
     }
 
     /// Whether the worktree's head is a commit other than `head`, the one the
-    /// record gives, made while CI was failing or waiting. A merge of main
+    /// record gives, made while CI was failing or waiting, or before the
+    /// local check. A merge of main
     /// onto `head` is the merge a pass made and died before recording: it is
     /// recorded as
     /// [`Event::MainMergedBeforeRerun`]. Any other commit, a merge of another
@@ -2469,11 +2533,13 @@ impl Conductor<'_> {
         }))
     }
 
-    /// The local check on `commit` failed. When the lane can repair it (a
-    /// failed test the base does not share, or no test named), the head was
-    /// made by a build or fix job, and that round has not used its repair,
-    /// record `check.failed`: the next position sends the job back. Otherwise
-    /// as [`Conductor::host_failure`].
+    /// The local check on `commit` failed. A branch that lacks main's head
+    /// is stale: whatever failed, main is merged in and the check runs again
+    /// before any repair or base verdict (D-241-1). When the lane can repair
+    /// it (a failed test the base does not share, or no test named), the head
+    /// was made by a build or fix job, and that round has not used its
+    /// repair, record `check.failed`: the next position sends the job back.
+    /// Otherwise as [`Conductor::host_failure`].
     fn check_failed(
         &self,
         ticket: &Ticket,
@@ -2482,15 +2548,37 @@ impl Conductor<'_> {
         commit: CommitSha,
         result: JobResult,
     ) -> Result<(), Halt> {
-        // A merge a fix job finished that fails the check is the repair
-        // failing, whatever the failed tests do on the base: it gets no second
-        // repair and no host ticket.
-        if let Some(repair) = &facts.repaired_merge {
+        let worktree = need(&facts.worktree, "a worktree")?;
+        if self.merge_main_before_rerun(ticket.id, worktree)? {
+            return Ok(());
+        }
+        // A merge of main (clean or repaired) that fails the check sends the
+        // lane's last build or fix back once, whatever the failed tests do on the
+        // base: the merge's own grant (D-241-1). With that spent it is the
+        // repair failing: no second repair and no host ticket.
+        if facts.merge_grant && facts.head_job.is_some() && !facts.repaired {
+            let tests = match &result.output {
+                JobOutput::Check { failed, .. } => failed.clone(),
+                _ => Vec::new(),
+            };
+            let log = result.log;
+            let event = Event::CheckFailed {
+                job,
+                commit,
+                tests,
+                log,
+            };
+            return Ok(self.append(ticket.id, &event)?);
+        }
+        // A check a ruling asked for (`answering`) is the one failure that
+        // goes to the repair, on a repaired merge or a rerun too (D-239-2).
+        let ruled = facts.answering.is_some();
+        if let Some(repair) = facts.repaired_merge.as_ref().filter(|_| !ruled) {
             return Err(Halt::Park(ParkReport {
                 step: Step::Check,
                 reason: ParkReason::MergeConflict,
                 seen: format!(
-                    "merging main {} conflicts in {}, and the repaired merge fails the local check",
+                    "merging main {} conflicts in {}, and {REPAIRED_MERGE_FAILED}",
                     repair.main,
                     repair.files.join(", ")
                 ),
@@ -2498,13 +2586,18 @@ impl Conductor<'_> {
             }));
         }
         // The rerun after an unpark of a repair that changed nothing parks
-        // when it fails: no second repair, and no host ticket.
-        if facts.rerun_unchanged {
+        // when it fails: no second repair, and no host ticket. The park
+        // names the failure it reran, so a ruling can start the repair.
+        if facts.rerun_unchanged && !ruled {
+            let earlier = facts
+                .rerun_failure
+                .iter()
+                .map(|failure| failure.log.clone());
             return Err(Halt::Park(ParkReport {
                 step: Step::Check,
                 reason: ParkReason::JobFailed,
                 seen: format!("the {} job failed", JobKind::Check),
-                logs: vec![result.log],
+                logs: std::iter::once(result.log).chain(earlier).collect(),
             }));
         }
         let tests = match &result.output {
@@ -2537,7 +2630,7 @@ impl Conductor<'_> {
             return Ok(self.append(ticket.id, &event)?);
         }
         match tests {
-            Some(tests) if facts.head_job.is_some() && !facts.repaired => {
+            Some(tests) if ruled || (facts.head_job.is_some() && !facts.repaired) => {
                 let log = result.log;
                 let event = Event::CheckFailed {
                     job,
@@ -2569,17 +2662,28 @@ impl Conductor<'_> {
         brief: String,
         authors: Vec<String>,
     ) -> Result<(), Halt> {
-        let kind = *need(&facts.head_job, "a build or fix that made the head")?;
+        // A head no build or fix made (a merge) goes back to a fix job, when
+        // a ruling asked for the repair.
+        let kind = match (facts.head_job, &facts.answering) {
+            (Some(kind), _) => kind,
+            (None, Some(_)) => JobKind::Fix,
+            (None, None) => *need(&facts.head_job, "a build or fix that made the head")?,
+        };
         // A repair job of an earlier pass: still running, or finished with its
         // event not yet recorded. Either way it is this failure's one repair,
         // and the head may already be its commit. Only a fresh repair needs the
-        // head to be the one the record gives.
-        let recovered = self
-            .store
-            .jobs(ticket.id)?
+        // head to be the one the record gives. The failure's check is the
+        // newest check job: one a park named by its log has no id of its own.
+        let jobs = self.store.jobs(ticket.id)?;
+        let checked = jobs
+            .iter()
+            .filter(|job| job.kind == JobKind::Check)
+            .map(|job| job.id);
+        let after = checked.fold(failure.job, JobId::max);
+        let recovered = jobs
             .into_iter()
             .rev()
-            .find(|job| job.kind == kind && job.id > failure.job);
+            .find(|job| job.kind == kind && job.id > after);
         let running = recovered.as_ref().is_some_and(|job| job.state.is_none());
         let recovered = recovered.filter(|job| job.state == Some(JobState::Succeeded));
         if !running
@@ -2613,6 +2717,7 @@ impl Conductor<'_> {
             Some(red) => format!("{brief}{}", main_red_note(&ticket.repo, red)),
             None => brief,
         };
+        let brief = self.with_answered_park(ticket.id, facts, brief)?;
         let spec = JobSpec {
             token: None,
             ticket: ticket.id,
@@ -2719,6 +2824,8 @@ impl Conductor<'_> {
         // The newest fix job started on `main`: running, it is waited on;
         // finished, it is judged, unless its failure was a refusal whose retry
         // is recorded and has not started yet: that retry is still to run.
+        // A job ended before the runner started it (a restart while it waited
+        // for a slot) ran nothing: a new job runs in its place.
         let newest = self
             .store
             .jobs(ticket.id)?
@@ -2727,7 +2834,7 @@ impl Conductor<'_> {
             .take_while(|job| pending.after_job.is_none_or(|after| job.id > after))
             .find(|job| job.kind == JobKind::Fix && job.commit.as_ref() == Some(main));
         let finished = match newest {
-            Some(job) if job.state.is_some() => {
+            Some(job) if job.state.is_some() && !job.never_started() => {
                 let events = self.events(ticket.id)?;
                 let retry_pending = events.iter().any(
                     |event| matches!(event, Event::JobRetried { job: id, .. } if *id == job.id),
@@ -2739,6 +2846,7 @@ impl Conductor<'_> {
         let (job, state, log) = match finished {
             Some(done) => (done.id, done.state, done.log.unwrap_or_default()),
             None => {
+                let brief = self.with_answered_park(ticket.id, facts, brief)?;
                 let spec = JobSpec {
                     token: None,
                     ticket: ticket.id,
@@ -2854,6 +2962,43 @@ impl Conductor<'_> {
             ),
             logs: vec![log],
         }))
+    }
+
+    /// `brief` with, for a repair a ruling started (`facts.answering`), the
+    /// park that ruling released, by its `seq`, and the ruling's text.
+    fn with_answered_park(
+        &self,
+        ticket: TicketId,
+        facts: &Facts,
+        brief: String,
+    ) -> Result<String, StoreError> {
+        let Some(ruling) = &facts.answering else {
+            return Ok(brief);
+        };
+        let rows = self.store.events(ticket)?;
+        let unparked = rows
+            .iter()
+            .rposition(|row| row.name == "unparked" && row.payload["ruling"] == **ruling);
+        let park = unparked.and_then(|at| rows[..at].iter().rev().find(|row| row.name == "parked"));
+        let Some(park) = park else {
+            return Ok(brief);
+        };
+        let field = |name: &str| park.payload[name].as_str().unwrap_or_default().to_string();
+        let text = self
+            .store
+            .decisions(ticket)?
+            .into_iter()
+            .find(|decision| &decision.name() == ruling)
+            .map_or_else(String::new, |decision| decision.text);
+        Ok(format!(
+            "{brief}\n\n## The park this job answers\n\nPark {seq}: the ticket parked `{reason}` at \
+             the {step} step: {seen}\n\nIt was released with ruling {ruling}: {text}\n\nThis job \
+             answers that park: act on the ruling.\n",
+            seq = park.seq,
+            reason = field("reason"),
+            step = field("step"),
+            seen = field("seen"),
+        ))
     }
 
     /// Put the worktree back at `head`, but only once what the job left in it
@@ -3403,7 +3548,7 @@ impl Conductor<'_> {
                 ..
             }) => {
                 let why = no_entry(spec.kind, spec.tier, &skipped);
-                let log = format!("not started: {why}");
+                let log = format!("{}{why}", crate::store::NOT_STARTED);
                 self.store
                     .end_unstarted_job(self.held(spec.ticket), &job.key, &log)?;
                 return Err(Halt::Wait(step, Wait::NoModel(why)));
@@ -4141,6 +4286,28 @@ fn unmatched_notes(findings: &[Finding], facts: &Facts) -> String {
             lines.join("\n")
         ),
     }
+}
+
+/// The findings the last verify of this fix kept open with no line quoted
+/// from the commit it verified: a section for the retry's brief, or nothing
+/// (D-203-1).
+fn unquoted_note(unquoted: &[FindingId], open: &[FindingId], commit: &CommitSha) -> String {
+    let ids: Vec<String> = unquoted
+        .iter()
+        .filter(|id| open.contains(id))
+        .map(|id| id.0.to_string())
+        .collect();
+    if ids.is_empty() {
+        return String::new();
+    }
+    format!(
+        "\n\n## Kept open with no quote\n\nThe last verify of this fix kept {} open without \
+         quoting a line of {commit} that still shows the defect, or without saying why the \
+         fix's named test does not cover it. Judge them again against the fix report above. \
+         Keep one open only with its quote; one left open again without a quote counts toward \
+         `finding_stuck`.",
+        ids.join(", ")
+    )
 }
 
 /// The lines of one `CHANGED:` or `CHECK:` block, when a report has it.

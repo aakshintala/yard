@@ -283,6 +283,12 @@ pub enum Event {
         /// Absent otherwise.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reading: Option<String>,
+        /// Of `open`, the findings the verify kept open with no line quoted
+        /// from `commit` that still shows them (D-203-1). The first verify of
+        /// a fix that has one is not counted toward `finding_stuck`: the
+        /// verify runs again. Absent when none.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        unquoted: Vec<FindingId>,
         /// The `review` node whose findings this verify judged. Absent in
         /// records from before pipelines, and read as the default
         /// pipeline's first review node.
@@ -685,6 +691,7 @@ mod tests {
             surveyor: Vec::new(),
             causes: Causes::default(),
             reading: None,
+            unquoted: Vec::new(),
             node: Some("behaviour_review".to_string()),
         };
         let (name, payload) = verify.to_record().unwrap();

@@ -341,6 +341,11 @@ pub const CHARTER_WRAP_BYTES: usize = "## Charter\n\n".len() + "\n\n".len();
 /// and its "left out" lines fit in it, so rendering can hold any budget
 /// config load accepts.
 pub const MIN_PART_BYTES: usize = 512;
+
+/// The least `subject_max_bytes` of the triage role: its subject holds
+/// `briefs/triage.md` whole, the owner's note and every role's charter line
+/// (console-api.md ticket 16).
+pub const MIN_TRIAGE_SUBJECT_BYTES: usize = 8192;
 /// The longest a role name or a repo's `owner/name` may be. A left-out line
 /// names its role, or its repo, and must fit `MIN_PART_BYTES` with its
 /// heading and the other lines of its part, so a longer name is refused at
@@ -836,9 +841,30 @@ pub struct Repo {
     /// outside.
     #[serde(default)]
     pub team_logins: Vec<String>,
+    /// The repo's milestones in release order (order.md section 3). Within
+    /// a priority level a ready ticket in an earlier one starts first; one
+    /// with no milestone, or one not listed, starts after every listed one.
+    /// A name listed twice fails the load.
+    #[serde(default)]
+    pub milestones: Vec<String>,
     /// `[repos.<repo>.import]`: how `yard import github` maps an issue.
     #[serde(default)]
     pub import: Import,
+    /// Optional: this repo's most lanes on any one host, under the host's
+    /// own cap (repos.md section 5). Unset, it may use the whole host.
+    #[serde(default)]
+    pub lanes: Option<u32>,
+    /// Optional: this repo's most builds at once on any one host.
+    #[serde(default)]
+    pub builds: Option<u32>,
+    /// Available memory a build of this repo needs before it starts, in GB:
+    /// its measured peak. 0 checks only the host's floor.
+    #[serde(default)]
+    pub build_mem_gb: u64,
+    /// Free space the lanes disk must have, over its floor, before a build
+    /// of this repo starts, in GB: one cold build directory's size.
+    #[serde(default)]
+    pub build_free_gb: u64,
 }
 
 /// `[repos.<repo>.import]` (move.md section 3).
@@ -854,6 +880,12 @@ pub struct Import {
     /// An issue with one of these is never imported.
     #[serde(default)]
     pub skip_labels: Vec<String>,
+    /// An issue with one of these is imported `low` (order.md section 5).
+    #[serde(default)]
+    pub low_labels: Vec<String>,
+    /// An issue with one of these is imported marked `fixes_main`.
+    #[serde(default)]
+    pub fixes_main_labels: Vec<String>,
     /// The kind of an issue with no mapped label, or two that disagree.
     #[serde(default = "default_kind")]
     pub default_kind: crate::store::TicketKind,
@@ -890,6 +922,8 @@ impl Default for Import {
             kind: BTreeMap::new(),
             diagnose_first: Vec::new(),
             skip_labels: Vec::new(),
+            low_labels: Vec::new(),
+            fixes_main_labels: Vec::new(),
             default_kind: default_kind(),
             state: BTreeMap::new(),
             blockers: Vec::new(),
@@ -1240,6 +1274,28 @@ pub struct Host {
     /// with. Set, the host's jobs run through its worker; absent, in `yardd`.
     #[serde(default)]
     pub worker_token: Option<PathBuf>,
+    /// For a host that runs in `yardd`, the guards `worker.toml` sets for a
+    /// worker's host (repos.md section 5): the disks a build writes to,
+    /// besides the lanes disk (`worktrees`, 20 GB unless an entry names it).
+    #[serde(default)]
+    pub disks: Vec<crate::gauges::DiskFloor>,
+    /// The floor on available memory, in percent. Default 10.
+    #[serde(default = "crate::gauges::default_min_avail_mem_pct")]
+    pub min_avail_mem_pct: u32,
+    /// The ceiling on memory pressure, Linux only. Default none.
+    #[serde(default)]
+    pub max_mem_pressure: Option<u32>,
+}
+
+impl Host {
+    /// The guards yardd keeps for this host when it runs in process.
+    pub fn guards(&self) -> crate::gauges::Guards {
+        crate::gauges::Guards {
+            disks: self.disks.clone(),
+            min_avail_mem_pct: self.min_avail_mem_pct,
+            max_mem_pressure: self.max_mem_pressure,
+        }
+    }
 }
 
 /// The GitHub API and the two Apps: agents act through one, the review
@@ -1755,11 +1811,25 @@ impl Config {
         Ok(config)
     }
 
+    /// Each repo's `milestones`, for the ready list's order.
+    pub fn milestones(&self) -> crate::store::Milestones {
+        self.repos
+            .iter()
+            .map(|(name, repo)| (name.clone(), repo.milestones.clone()))
+            .collect()
+    }
+
     /// Parse config text, reading relative paths against `base`.
     pub fn parse(text: &str, base: &Path) -> Result<Config, toml::de::Error> {
         let mut config: Config = toml::from_str(text)?;
         config.host_order = table_order(text, "hosts")?;
         for (name, repo) in &config.repos {
+            let mut listed = BTreeSet::new();
+            if let Some(twice) = repo.milestones.iter().find(|m| !listed.insert(*m)) {
+                return Err(serde::de::Error::custom(format!(
+                    "[repos.{name:?}] milestones lists {twice:?} twice"
+                )));
+            }
             repo.import.check().map_err(|error| {
                 serde::de::Error::custom(format!("[repos.{name:?}.import] {error}"))
             })?;
@@ -1802,6 +1872,9 @@ impl Config {
         for host in config.hosts.values_mut() {
             if let Some(token) = &mut host.worker_token {
                 resolve(token);
+            }
+            for disk in &mut host.disks {
+                resolve(&mut disk.path);
             }
         }
         if let Some(name) = config
@@ -1887,6 +1960,15 @@ impl Config {
         if !config.role_names().contains(&config.triage()) {
             return Err(serde::de::Error::custom(format!(
                 "[console] triage {:?} is not a configured role",
+                config.triage()
+            )));
+        }
+        let bytes = config.role(config.triage()).subject_max_bytes;
+        if bytes < MIN_TRIAGE_SUBJECT_BYTES {
+            return Err(serde::de::Error::custom(format!(
+                "[roles.{}] subject_max_bytes is {bytes}, less than the \
+                 {MIN_TRIAGE_SUBJECT_BYTES} bytes the triage role's subject needs for its \
+                 instructions and the roles' charters",
                 config.triage()
             )));
         }
@@ -2073,6 +2155,9 @@ mod tests {
                 lanes: 2,
                 builds: 1,
                 worker_token: None,
+                disks: Vec::new(),
+                min_avail_mem_pct: 10,
+                max_mem_pressure: None,
             }
         );
         assert_eq!(config.github.api, "https://api.github.com");
@@ -2132,6 +2217,34 @@ mod tests {
         let text = testing::text("yard.db").replacen("\"delegate\"", "\"bin/delegate\"", 1);
         let beside = Config::parse(&text, Path::new("etc")).unwrap();
         assert_eq!(beside.jobs.delegate, PathBuf::from("etc/bin/delegate"));
+    }
+
+    #[test]
+    fn milestones_are_read_and_a_name_listed_twice_fails_the_load() {
+        let text = testing::text("yard.db");
+        let config = Config::parse(&text, Path::new("")).unwrap();
+        assert!(config.repos["example/widgets"].milestones.is_empty());
+
+        let line = "ci_start_minutes = 15\n";
+        let listed = text.replacen(
+            line,
+            "ci_start_minutes = 15\nmilestones = [\"v1\", \"v2\"]\n",
+            1,
+        );
+        let config = Config::parse(&listed, Path::new("")).unwrap();
+        assert_eq!(config.repos["example/widgets"].milestones, ["v1", "v2"]);
+        assert_eq!(config.milestones()["example/widgets"], ["v1", "v2"]);
+
+        let twice = text.replacen(
+            line,
+            "ci_start_minutes = 15\nmilestones = [\"v1\", \"v2\", \"v1\"]\n",
+            1,
+        );
+        let error = Config::parse(&twice, Path::new("")).unwrap_err();
+        assert!(
+            error.to_string().contains("milestones lists \"v1\" twice"),
+            "{error}"
+        );
     }
 
     #[test]
@@ -2370,7 +2483,12 @@ mod tests {
             ci_labels: Vec::new(),
             only_label: None,
             team_logins: Vec::new(),
+            milestones: Vec::new(),
             import: Import::default(),
+            lanes: None,
+            builds: None,
+            build_mem_gb: 0,
+            build_free_gb: 0,
         };
         let touches = |paths: &[&str]| {
             let paths: Vec<String> = paths.iter().map(|path| path.to_string()).collect();
@@ -2989,6 +3107,22 @@ mod tests {
             let want = Some((origin.to_string(), host.to_string()));
             assert_eq!(canonical_origin(text), want, "{text}");
         }
+    }
+
+    #[test]
+    fn the_triage_role_needs_room_for_its_instructions() {
+        let text = testing::text("yard.db");
+        let small = format!("{text}\n[roles.surveyor]\nsubject_max_bytes = 4000\n");
+        let error = Config::parse(&small, Path::new(""))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("[roles.surveyor] subject_max_bytes is 4000"),
+            "{error}"
+        );
+        // Another role keeps the general least.
+        let other = format!("{text}\n[roles.flywheel]\nsubject_max_bytes = 4000\n");
+        Config::parse(&other, Path::new("")).unwrap();
     }
 
     #[test]

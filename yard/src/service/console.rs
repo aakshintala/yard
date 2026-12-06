@@ -60,6 +60,10 @@ const APP_CSS: &str = include_str!("../../console/app.css");
 const RECORDED_ANSWERS_DAYS: i64 = 30;
 const RECORDED_ANSWERS_MAX: i64 = 200;
 
+/// A running job that started longer ago than this counts as `stuck` on
+/// `GET /api/system`.
+const STUCK_MS: i64 = 60 * 60 * 1000;
+
 /// The network API: one `Request` per `POST`, with a bearer token
 /// (identities.md, section 2).
 pub const COMMAND: &str = "/v1/command";
@@ -696,7 +700,9 @@ impl Console {
         let mut hosts = Vec::new();
         for name in self.config.hosts.keys() {
             let caps = crate::dispatcher::caps(&store, &self.config, &self.shared, name)?;
-            let builds_busy = self.shared.slots(name).in_use();
+            let slots = self.shared.slots(name);
+            let builds_busy = slots.in_use();
+            let guards = slots.gauges_json();
             let (held, running) = held_and_running(&store, &self.config, &self.shared, name)?;
             let lanes = lanes_in_use(&store, &held, &running, None)?;
             hosts.push(json!({
@@ -706,6 +712,8 @@ impl Console {
                 "lanes_held_parked": lanes.held_parked.len(),
                 "builds": caps.builds,
                 "builds_busy": builds_busy,
+                "gauges": guards["gauges"],
+                "past": guards["past"],
             }));
         }
         let mains: Vec<Value> = self
@@ -770,24 +778,42 @@ impl Console {
                 })
             })
             .collect();
-        let trouble: Vec<Value> = store
+        let mut trouble: Vec<Value> = store
             .unstarted()?
             .into_iter()
             .map(|unstarted| {
                 json!({
+                    "kind": "unstarted",
                     "role": unstarted.role,
                     "count": unstarted.count,
                     "since": unstarted.since.0,
+                    "topic": null,
                 })
             })
             .collect();
+        // A thread the owner started for triage, still unplaced and untagged
+        // an hour on: one entry per thread, derived, so it opens nothing and
+        // leaves once the thread is placed or a role is tagged (D-125-1).
+        trouble.extend(store.untriaged()?.into_iter().map(|untriaged| {
+            json!({
+                "kind": "untriaged",
+                "role": self.config.triage(),
+                "count": 1,
+                "since": untriaged.since.0,
+                "topic": untriaged.topic,
+            })
+        }));
         Ok(json!({
             "hosts": hosts,
             "launching": {
                 "on": !state.paused,
                 "paused_by": if state.paused { state.paused_by.clone() } else { None },
                 "reason": state.pause_reason,
+                "since": state.paused_since.map(|at| at.0),
             },
+            "merging": tickets::merging(&store)?,
+            "stuck": store.jobs_running_since(Timestamp(self.clock.now().0 - STUCK_MS))?,
+            "waiting": tickets::waiting(&store)?,
             "mains": mains,
             "conditions": conditions,
             "quota": [],
