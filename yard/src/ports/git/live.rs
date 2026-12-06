@@ -58,6 +58,9 @@ pub struct LiveGit {
     /// `YARD_GIT_TOKEN` in each git process this adapter starts: `yard
     /// credential` answers git with it and asks `yardd` for nothing.
     pub github_token: Option<String>,
+    /// The `user.name` and `user.email` yard's git config carries, read from
+    /// the host's global or system git config when the adapter is made.
+    pub identity: Vec<(&'static str, String)>,
 }
 
 /// The `yard` CLI that git's credential helper runs. yardd wires the
@@ -95,6 +98,7 @@ impl LiveGit {
             url: None,
             token: None,
             github_token: None,
+            identity: host_identity().to_vec(),
         }
     }
 
@@ -119,6 +123,21 @@ impl LiveGit {
         }
         let _clone = self.lock_clone(&relative)?;
         self.git(&clone, &["fetch", "--quiet", REMOTE])?;
+        Ok(())
+    }
+
+    /// Whether yard's git config carries both `user.name` and `user.email`,
+    /// which a commit in a worktree needs: those come only from the host's
+    /// global or system git config, not from any clone's own.
+    pub fn check_host_identity(&self) -> Result<(), PortError> {
+        for key in ["name", "email"] {
+            if !self.identity.iter().any(|(have, _)| *have == key) {
+                return Err(failed(format!(
+                    "no git user.{key} to commit as: set it with \
+                     `git config --global user.{key} <value>`"
+                )));
+            }
+        }
         Ok(())
     }
 
@@ -148,7 +167,7 @@ impl LiveGit {
     /// starts, rather than git running with a file yard did not write.
     pub fn env(&self) -> Result<Vec<(&'static str, Option<OsString>)>, PortError> {
         let file = self.clones.join(GLOBAL_CONFIG);
-        write_global_config(&file, &self.credential_helper())
+        write_global_config(&file, &self.credential_helper(), &self.identity)
             .map_err(|error| failed(format!("{}: {error}", file.display())))?;
         let mut env = vec![
             ("GIT_CONFIG_NOSYSTEM", Some(OsString::from("1"))),
@@ -953,7 +972,11 @@ fn real(path: &Path) -> PathBuf {
 /// run nothing. The file is read each time, since a job may have edited it;
 /// a changed or missing one, or one that is not a plain file, is replaced by
 /// a temp file renamed over it, so git never reads half of it.
-fn write_global_config(file: &Path, helper: &str) -> std::io::Result<()> {
+fn write_global_config(
+    file: &Path,
+    helper: &str,
+    identity: &[(&'static str, String)],
+) -> std::io::Result<()> {
     let quote = |value: &str| format!("\"{}\"", value.replace('\\', "\\\\").replace('"', "\\\""));
     let mut text = format!(
         "# Written by yard. Git reads this in place of the host's global config, and\n\
@@ -963,7 +986,6 @@ fn write_global_config(file: &Path, helper: &str) -> std::io::Result<()> {
          \tinsteadOf = ssh://git@github.com/\n",
         quote(helper)
     );
-    let identity = host_identity();
     if !identity.is_empty() {
         text += "[user]\n";
         for (key, value) in identity {
@@ -2926,6 +2948,28 @@ mod tests {
         let out = inherited(&sandbox.git.env().unwrap());
         assert!(!out.contains("PLANTED"), "{out}");
         assert!(!asked.exists(), "a planted helper was asked");
+    }
+
+    #[test]
+    fn a_host_with_no_git_identity_is_refused_and_says_what_to_set() {
+        let mut sandbox = Sandbox::new();
+        sandbox.git.identity = vec![("name", "yard".to_string())];
+        let error = sandbox.git.check_host_identity().unwrap_err().to_string();
+        assert!(error.contains("git config --global user.email"), "{error}");
+        sandbox.git.identity.clear();
+        let error = sandbox.git.check_host_identity().unwrap_err().to_string();
+        assert!(error.contains("git config --global user.name"), "{error}");
+        // With none, yard's file names none, so a commit in a worktree fails.
+        sandbox.git.env().unwrap();
+        let file = sandbox.git.clones.join(GLOBAL_CONFIG);
+        assert!(!fs::read_to_string(&file).unwrap().contains("[user]"));
+        sandbox.git.identity = vec![
+            ("name", "yard".to_string()),
+            ("email", "yard@example.invalid".to_string()),
+        ];
+        sandbox.git.check_host_identity().unwrap();
+        sandbox.git.env().unwrap();
+        assert!(fs::read_to_string(&file).unwrap().contains("[user]"));
     }
 
     #[test]

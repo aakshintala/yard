@@ -1764,7 +1764,11 @@ pub fn cli(args: impl IntoIterator<Item = std::ffi::OsString>) -> Result<(), Wor
         .output()
         .map_err(|e| WorkerError::Git(format!("git --version: {e}")))?;
     git_new_enough(&String::from_utf8_lossy(&version.stdout)).map_err(WorkerError::Git)?;
-    let mut worker = Worker::new(WorkerConfig::load(&args.config)?)?;
+    let config = WorkerConfig::load(&args.config)?;
+    LiveGit::new(&config.clones, &config.worktrees)
+        .check_host_identity()
+        .map_err(|e| WorkerError::Git(e.to_string()))?;
+    let mut worker = Worker::new(config)?;
     worker.path = Some(args.config);
     let _ = HUP.set(worker.hup.clone());
     // SAFETY: the handler only stores to an atomic.
