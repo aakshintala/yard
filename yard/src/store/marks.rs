@@ -594,6 +594,7 @@ mod tests {
             redactor: None,
             held: None,
             branch_heads: None,
+            tools_repo: None,
             activation: None,
             caller: None,
         };
