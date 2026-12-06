@@ -231,9 +231,9 @@ Depends on 7. Done when:
 
 ### 17. The rest of the page
 
-Depends on 11, 12, 13, 14, 20, 21, 22, 23, 25, and console tickets 32, 39, 41, 43, 46, 47 and 48. Done when:
+Depends on 11, 12, 13, 20, 21, 22, 23, 25, and console tickets 32, 39, 41, 43, 46, 47 and 48. Done when:
 - [ ] A list in the PR names every screen and control of the page, each marked as in the app or as left out with its reason; whatever is neither is built here.
-- [ ] Ticket 25's check lists no fixture as unchecked and no stub is left; a difference it finds is fixed here.
+- [ ] Ticket 25's check lists no fixture as unchecked, and no stub is left but the Notifications sheet's, which ticket 14 replaces; a difference it finds is fixed here.
 
 ### 18. Keeping up with Rune
 
