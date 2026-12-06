@@ -2471,6 +2471,11 @@ pub fn pick_from(list: &[Model], spec: &JobSpec) -> Pick {
         .iter()
         .map(|entry| (entry.model.clone(), entry.provider.clone()))
         .collect();
+    let marked: Vec<String> = list
+        .iter()
+        .filter(|entry| marked_off(entry, spec))
+        .map(Model::name)
+        .collect();
     for entry in list {
         let why = match builder {
             _ if marked_off(entry, spec) => format!(
@@ -2491,6 +2496,7 @@ pub fn pick_from(list: &[Model], spec: &JobSpec) -> Pick {
                     chosen: Some(chosen),
                     skipped,
                     list: listed,
+                    marked,
                     harness_gap: false,
                 };
             }
@@ -2501,6 +2507,7 @@ pub fn pick_from(list: &[Model], spec: &JobSpec) -> Pick {
         chosen: None,
         skipped,
         list: listed,
+        marked,
         harness_gap: false,
     }
 }
@@ -2544,6 +2551,11 @@ pub fn pick_refused(
     pick.list = list
         .iter()
         .map(|entry| (entry.model.clone(), entry.provider.clone()))
+        .collect();
+    pick.marked = list
+        .iter()
+        .filter(|entry| marked_off(entry, spec))
+        .map(Model::name)
         .collect();
     pick
 }

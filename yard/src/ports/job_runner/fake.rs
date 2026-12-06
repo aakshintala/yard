@@ -300,6 +300,7 @@ impl JobRunner for FakeJobRunner {
             chosen: Some(chosen),
             skipped: Vec::new(),
             list: Vec::new(),
+            marked: Vec::new(),
             harness_gap: false,
         })
     }

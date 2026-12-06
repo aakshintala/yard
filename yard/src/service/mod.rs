@@ -934,6 +934,14 @@ impl Lanes for LiveLanes {
         let ticket = store.ticket(ticket).ok()?;
         let live = live_ports(&self.config, &self.yard, Some(&ticket.repo), &self.tokens).ok()?;
         let jobs = self.jobs(host, live.jobs).ok()?;
+        // Read through the router the passes launch by, so a review or
+        // verify the review worker serves is judged on its list.
+        let routed = ReviewRouter {
+            lanes: &*jobs,
+            review: self.review_jobs(&ticket.repo).ok()?,
+            store: &store,
+        };
+        let jobs = &routed as &dyn JobRunner;
         // The gap reads the list, the host's refusals and the marks only.
         let spec = crate::ports::job_runner::JobSpec {
             ticket: ticket.id,

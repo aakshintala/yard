@@ -6893,6 +6893,110 @@ fn a_saved_launch_order_on_a_harness_now_marked_off_is_discarded() {
     assert_eq!(questions[1].model.as_deref(), Some("b-1"));
 }
 
+/// The saved order's entry may sit after the one the new pick takes: the
+/// list is [codex, fiber]; a pass picks fiber while codex is marked off and
+/// dies, then codex is cleared and fiber marked. The new pick takes codex and
+/// passes over nothing before it, yet the saved fiber order is discarded.
+#[test]
+fn a_saved_launch_order_after_the_entry_now_chosen_is_discarded_when_marked_off() {
+    let world = World::new();
+    world.jobs.use_list(
+        JobKind::Questions,
+        Tier::Normal,
+        vec![
+            on_harness("a-1", "a", "codex"),
+            on_harness("b-1", "b", "fiber"),
+        ],
+    );
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    world
+        .store
+        .set_not_harness(ticket, "codex", false, "surveyor")
+        .unwrap();
+    world.jobs.fail_next_start(false);
+    assert!(world.conductor("lane-a").run(ticket).is_err());
+    let left = world.store.jobs(ticket).unwrap();
+    assert_eq!(left.len(), 1);
+    assert_eq!(left[0].model.as_deref(), Some("b-1"));
+
+    world
+        .store
+        .set_not_harness(ticket, "codex", true, "surveyor")
+        .unwrap();
+    world
+        .store
+        .set_not_harness(ticket, "fiber", false, "surveyor")
+        .unwrap();
+    assert_eq!(world.run(ticket), done());
+    let jobs = world.store.jobs(ticket).unwrap();
+    assert_eq!(jobs[0].state, Some(JobState::Failed), "{jobs:?}");
+    assert!(
+        jobs[0]
+            .log
+            .as_deref()
+            .is_some_and(|log| log.contains("discarded")),
+        "{jobs:?}"
+    );
+    let questions: Vec<_> = jobs
+        .iter()
+        .filter(|job| job.kind == JobKind::Questions)
+        .collect();
+    assert_eq!(questions.len(), 2, "{jobs:?}");
+    assert_eq!(questions[1].model.as_deref(), Some("a-1"));
+}
+
+/// A mark set after the pass read the ticket's marks and before the job's
+/// start is recorded is read again in the start's transaction: the job is not
+/// started on the harness the mark bars; the next pick takes the other entry.
+#[test]
+fn a_mark_set_between_the_pick_and_the_start_keeps_the_job_off_that_harness() {
+    let world = World::new();
+    world.jobs.use_list(
+        JobKind::Questions,
+        Tier::Normal,
+        vec![
+            on_harness("a-1", "a", "fiber"),
+            on_harness("b-1", "b", "codex"),
+        ],
+    );
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let marked = Cell::new(false);
+    let before = |kind: JobKind| {
+        if kind == JobKind::Questions && !marked.replace(true) {
+            world
+                .store
+                .set_not_harness(ticket, "fiber", false, "surveyor")
+                .unwrap();
+        }
+    };
+    let jobs = EditAtPick {
+        inner: &world.jobs,
+        before: &before,
+        die_at_start: &Cell::new(None),
+    };
+    let conductor = Conductor {
+        jobs: &jobs,
+        ..world.conductor("lane-a")
+    };
+    assert_eq!(conductor.run(ticket).unwrap(), done());
+    assert!(marked.get());
+    let jobs = world.store.jobs(ticket).unwrap();
+    let questions: Vec<_> = jobs
+        .iter()
+        .filter(|job| job.kind == JobKind::Questions)
+        .collect();
+    assert_eq!(questions.len(), 2, "{jobs:?}");
+    assert_eq!(questions[0].state, Some(JobState::Failed), "{jobs:?}");
+    assert_eq!(questions[1].model.as_deref(), Some("b-1"));
+    let started = world.jobs.started();
+    let questions: Vec<_> = started
+        .iter()
+        .filter(|spec| spec.kind == JobKind::Questions)
+        .collect();
+    assert_eq!(questions.len(), 1, "{questions:?}");
+    assert_eq!(questions[0].not_harness, ["fiber"]);
+}
+
 /// A ticket at the CI wait on `c1`, its PR now conflicting with main.
 fn conflicting_at_ci_wait(world: &World) -> TicketId {
     let ticket = world.ticket(TicketKind::Task, &[]);

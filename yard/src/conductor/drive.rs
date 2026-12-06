@@ -3694,8 +3694,9 @@ impl Conductor<'_> {
     /// the start, so an edit lands wholly before the brief or wholly after the
     /// start. Returns `None`, with nothing appended, when the job's inputs
     /// were written for another revision by a pass that died before the
-    /// supervisor took them, or for an entry the ticket's `not-harness:`
-    /// marks pass over now: the caller discards the job and reserves another.
+    /// supervisor took them, for an entry the ticket's `not-harness:`
+    /// marks pass over now, or when those marks changed since the pick: the
+    /// caller discards the job and reserves another.
     fn pick(
         &self,
         step: Step,
@@ -3711,6 +3712,10 @@ impl Conductor<'_> {
         };
         let picked = self.jobs.pick(spec);
         self.track_harness(&ticket, spec.kind, spec.tier, picked.as_ref())?;
+        // Every entry of the list the ticket's marks pass over now, past the
+        // one chosen too: the entry an earlier pass left a job's inputs
+        // written for may sit after the one this pick takes.
+        let mut barred: Vec<String> = Vec::new();
         let model = match picked {
             Some(crate::ports::job_runner::Pick {
                 chosen: None,
@@ -3727,28 +3732,27 @@ impl Conductor<'_> {
                 chosen: Some(model),
                 skipped,
                 list,
+                marked,
                 ..
             }) => {
                 self.store.set_job_model(job.id, &model, spec.tier)?;
+                barred = marked;
                 Some((model, skipped, list))
             }
             None => None,
         };
-        // The entries the ticket's marks pass over now: a job that an earlier
-        // pass started on one of them, and left with its inputs written, is
-        // discarded as it is for another revision, since the supervisor
-        // would take those inputs as they are.
-        let barred: Vec<String> = model
-            .iter()
-            .flat_map(|(_, skipped, _)| skipped)
-            .filter(|(_, why)| why.starts_with(crate::ports::job_runner::live::MARKED_OFF))
-            .map(|(model, _)| model.clone())
-            .collect();
+        // A job that an earlier pass started on an entry in `barred`, and
+        // left with its inputs written, is discarded as it is for another
+        // revision, since the supervisor would take those inputs as they are.
         let started = self
             .store
             .append_held_at_start(self.held(spec.ticket), |ticket, rows| {
                 let started = self.rebrief(spec, ticket)?;
+                // The marks are read again here, in the transaction: a mark
+                // set since the pick above leaves the job unstarted, and the
+                // next pick reads it.
                 if started_at(rows, job.id).is_some_and(|had| had != started.revision)
+                    || ticket.not_harness != spec.not_harness
                     || picked_model(rows, job.id).is_some_and(|was| barred.contains(&was))
                 {
                     return Ok((None, None));
@@ -3960,12 +3964,13 @@ impl Conductor<'_> {
                     let Some(started) = self.pick(step, &job, spec)? else {
                         // Its inputs, written before the pass died, hold
                         // an older brief than the one the start would
-                        // record: no supervisor ever took them, so the
+                        // record, or an entry the marks bar: no supervisor
+                        // ever took them, so the
                         // job is stopped and another is started in its
                         // place.
                         self.jobs.stop(&job.key)?;
-                        let log =
-                            "discarded: its inputs were written for another revision of the ticket";
+                        let log = "discarded: its inputs were written for another revision of the ticket, \
+                             or for an entry its not-harness marks pass over";
                         self.store.finish_job(job.id, JobState::Failed, log, None)?;
                         continue;
                     };

@@ -194,6 +194,11 @@ pub struct Pick {
     /// effort left out, so a later reader knows which list the job used.
     /// Empty from a runner that keeps no list.
     pub list: Vec<(String, String)>,
+    /// The name of every entry of the whole list, past the one chosen too,
+    /// that the ticket's `not-harness` marks pass over. A job an earlier
+    /// pass left with its inputs written is kept only when its entry is not
+    /// one of them.
+    pub marked: Vec<String>,
     /// No entry was chosen, and every entry the host does not refuse the
     /// harness of is passed over by the ticket's `not-harness` marks (or the
     /// host refuses them all): the host can run no harness entry of the

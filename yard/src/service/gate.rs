@@ -854,6 +854,7 @@ mod tests {
                 chosen,
                 skipped: Vec::new(),
                 list: Vec::new(),
+                marked: Vec::new(),
                 harness_gap: false,
             })
         }

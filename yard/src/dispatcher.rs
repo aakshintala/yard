@@ -466,6 +466,11 @@ impl Dispatcher {
                         && (self.store.is_held(id)? || !self.store.open_blockers(id)?.is_empty()));
                 if idle {
                     self.store.condition_release(&open.name, id)?;
+                    // A ticket let go of a harness wait needs a lane again,
+                    // as one whose gap ended does (`end_harness_waits`).
+                    if unmarked && ticket.state != TicketState::Closed {
+                        self.shared.lock().harness_resumed.insert(id);
+                    }
                 }
             }
         }
@@ -1096,7 +1101,14 @@ pub fn in_flight(
         // Only a ticket that takes a lane counts against the cap and shares
         // its repo with a sweep: a parked ticket gave its lane up, and an
         // unparked one has not taken one again.
-        if !shared.lock().running.contains(&other) && standing(store, other)? != Standing::Taking {
+        // A ticket let go of a harness wait has not started: it takes no
+        // lane until `admit` lets it in, so two such tickets do not each
+        // count the other against a one-lane host.
+        let started = shared.lock().running.contains(&other);
+        if !started
+            && (shared.lock().harness_resumed.contains(&other)
+                || standing(store, other)? != Standing::Taking)
+        {
             continue;
         }
         in_flight.push((host, store.ticket(other)?));
@@ -3478,6 +3490,101 @@ mod tests {
         store.condition_release(&name, id).unwrap();
         let used = lanes_in_use(&store, &[id], &running, None).unwrap();
         assert_eq!(used.taking, [id]);
+    }
+
+    /// Every lane of `host` but `free` held by a filler ticket.
+    fn fill_lanes(store: &Store, config: &Config, shared: &Shared, host: &str, free: u32) {
+        let lanes = caps(store, config, shared, host).unwrap().lanes;
+        for n in 0..lanes.saturating_sub(free) {
+            let filler = ticket(store, &format!("filler {n}"), &[]).id;
+            store
+                .claim(filler, &holder(host), Duration::from_secs(3600))
+                .unwrap();
+        }
+    }
+
+    /// D-164-1: two tickets let go of the same host's harness wait together
+    /// do not count each other against the lane: with one lane free, the
+    /// first is admitted, the second waits for the lane the first took.
+    #[test]
+    fn two_tickets_let_go_of_a_harness_wait_together_do_not_block_each_other() {
+        let lanes = Arc::new(Gap(Mutex::new(Some(false))));
+        let (mut dispatcher, shared, store, _, first, name) =
+            harness_waiter("harness-resumed-pair", lanes);
+        let host = crate::store::harness_host(&name).unwrap().to_string();
+        let config = dispatcher.config.clone();
+        let mut new = crate::store::testing::new_ticket("second", &[]);
+        new.repo = store.ticket(first).unwrap().repo;
+        let second = store.new_ticket(&new).unwrap().id;
+        store
+            .set_host_mark(second, Some(&host), "surveyor")
+            .unwrap();
+        store
+            .harness_hold(&name, second, "build", crate::types::Tier::Normal)
+            .unwrap();
+        for id in [first, second] {
+            store
+                .claim(id, &holder(&host), Duration::from_secs(3600))
+                .unwrap();
+        }
+        fill_lanes(&store, &config, &shared, &host, 1);
+        // The gap is gone for both on this tick.
+        dispatcher.tick().unwrap();
+        assert!(store.open_conditions().unwrap().is_empty());
+        shared.lock().paused = false;
+        let admit = |id| {
+            admit(
+                &store,
+                &config,
+                &Failing,
+                &shared,
+                id,
+                Some(&host),
+                &mut Default::default(),
+            )
+            .unwrap()
+        };
+        let admitted = admit(first);
+        assert!(admitted.is_ok(), "{admitted:?}");
+        let refused = admit(second);
+        assert!(
+            refused.as_ref().is_err_and(|why| why.contains("lanes")),
+            "{refused:?}"
+        );
+    }
+
+    /// D-164-1: a ticket whose host mark is removed while it waits on the
+    /// host's harness needs a free lane to start, as one whose gap ended
+    /// does, though another ticket took the lane it left.
+    #[test]
+    fn a_ticket_that_loses_its_host_mark_needs_a_lane_to_start() {
+        let lanes = Arc::new(Gap(Mutex::new(None)));
+        let (mut dispatcher, shared, store, _, id, name) =
+            harness_waiter("harness-unmarked-lane", lanes);
+        let host = crate::store::harness_host(&name).unwrap().to_string();
+        let config = dispatcher.config.clone();
+        store
+            .claim(id, &holder(&host), Duration::from_secs(3600))
+            .unwrap();
+        fill_lanes(&store, &config, &shared, &host, 0);
+        store.set_host_mark(id, None, "surveyor").unwrap();
+        dispatcher.tick().unwrap();
+        assert!(store.open_conditions().unwrap().is_empty());
+        shared.lock().paused = false;
+        let refused = admit(
+            &store,
+            &config,
+            &Failing,
+            &shared,
+            id,
+            Some(&host),
+            &mut Default::default(),
+        )
+        .unwrap();
+        assert!(
+            refused.as_ref().is_err_and(|why| why.contains("lanes")),
+            "{refused:?}"
+        );
     }
 
     /// parks.md section 1: a brief names a red main's failed checks as its
