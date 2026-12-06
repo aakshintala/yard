@@ -1,0 +1,189 @@
+# The scratch config for rehearsing a repo's switch onto yard
+# (docs/design/move.md, section 7; deploy/INSTALL.md, "Rehearsing the
+# switch"). It reads the repo's real issues into a scratch store with
+# `yard --direct import github <repo> --dry-run`, and is never the running
+# yardd's config: every path below is read against the scratch directory
+# this file is copied into, so the run's database is new and empty.
+#
+# Replace `<owner>/<name>` with the repo, the logins in `team_logins` with
+# the repo's team, and `app_id` with the agents App's id. The import tables
+# below are the first repo's, as rehearsed.
+
+database = "rehearsal.db"
+clones = "clones"
+worktrees = "worktrees"
+
+[repos."<owner>/<name>"]
+base_branch = "main"
+# Nothing runs a check in a rehearsal.
+check = "false"
+# The labels the import carries onto a ticket and yard keeps on the issue.
+labels = ["area:*", "bug", "enhancement", "test-only", "red-main"]
+# Labels a workflow of the repo reads; each must be carried.
+ci_labels = ["bug"]
+# No `only_label`: the dry run shows every open issue of the repo. The real
+# switch removes the key from the running config before its import.
+# The owner's login, the yard Apps' (`<slug>[bot]`) and the roles'. Any
+# other author makes a ticket `outside`.
+team_logins = ["<owner login>", "<agents App slug>[bot]", "<reviewer App slug>[bot]"]
+
+[repos."<owner>/<name>".import]
+kind = { "bug" = "bug", "enhancement" = "task", "test-only" = "task" }
+diagnose_first = [{ title_prefix = "Flaky tests:" }]
+skip_labels = ["security"]
+low_labels = ["after-0.1.0", "future-candidate"]
+fixes_main_labels = ["red-main"]
+default_kind = "task"
+triage = "surveyor"
+scheduler = "flywheel"
+# A ruling is `RULING-<issue>-<n>` or a ratified `DECISION-<issue>-<n>` at
+# the start of a line, after any markdown emphasis. A line that starts
+# `RATIFIED DECISION-...` is a reply, not a ruling. `D-<ticket>-<n>` is
+# yard's own id: an export (INSTALL.md, "Backing out") writes it, and is
+# refused when this pattern does not match what it writes.
+ruling_pattern = '(?m)^[*_>\s]*((?:RULING|DECISION|D)-\d+-\d+)\b'
+# The old tools post a plan as comments headed `<!-- post-plan i/n -->`.
+plan_pattern = '(?m)^<!-- post-plan '
+
+[repos."<owner>/<name>".import.state]
+"ready-for-agent" = "ready"
+"needs-plan" = "ready"
+"blocked" = "blocked"
+"ready-for-human" = { park = "owner" }
+"needs-owner" = { park = "owner" }
+"needs-triage" = { park = "surveyor" }
+
+# The process label a back-out puts on an issue whose ticket's state has
+# changed since the import.
+[repos."<owner>/<name>".export.state]
+ready = "ready-for-agent"
+blocked = "blocked"
+parked = "needs-triage"
+
+[[repos."<owner>/<name>".import.blockers]]
+pattern = '(?i)next (CI )?sighting'
+then = { hold = "sighting" }
+
+[[repos."<owner>/<name>".import.blockers]]
+pattern = '(?i)on or after (\d{4}-\d{2}-\d{2})'
+then = { hold = "date" }
+
+[[repos."<owner>/<name>".import.blockers]]
+pattern = '(?i)v0\.0\.1 cut|after release'
+then = { gate = "Release v0.0.1 is cut" }
+
+[[repos."<owner>/<name>".import.blockers]]
+pattern = '(?i)owner (decision|answer)'
+then = { park = "owner" }
+
+[hosts.rehearsal]
+lanes = 1
+builds = 1
+
+[github]
+api = "https://api.github.com"
+
+# The import reads issues through the agents App. The key is read at use
+# and never copied; point key_path at the key file the person running the
+# rehearsal already holds.
+[github.agents]
+app_id = 1
+key_path = "agents.pem"
+
+# Required by the config; a dry run makes no call through it.
+[github.reviewer]
+app_id = 2
+key_path = "reviewer.pem"
+
+[jobs]
+delegate = "delegate"
+state = "jobs"
+briefs = "briefs"
+check_tmp = "tmp"
+check_timeout_secs = 1800
+job_timeout_secs = 14400
+check_env = []
+
+# No job runs in a rehearsal: the example's models, which the config
+# requires and nothing calls.
+[harness.claude]
+program = "claude"
+models = ["claude-"]
+via = "delegate"
+
+[harness.example-agent]
+program = "example-agent"
+models = ["model-a", "model-b"]
+
+[models]
+diagnose = { model = "model-a", effort = "high", family = "family-a" }
+questions = { model = "model-a", family = "family-a" }
+
+[models.build]
+small = [{ model = "model-a-small", family = "family-a" }]
+normal = [{ model = "model-a", family = "family-a" }]
+deep = [{ model = "model-a-large", family = "family-a" }]
+
+[models.fix]
+small = [{ model = "model-a-small", family = "family-a" }]
+normal = [{ model = "model-a", family = "family-a" }]
+deep = [{ model = "model-a-large", family = "family-a" }]
+
+[models.review.small]
+model = "model-b"
+family = "family-b"
+[models.review.normal]
+model = "model-b"
+family = "family-b"
+[models.review.deep]
+model = "model-b"
+effort = "high"
+family = "family-b"
+
+[models.behaviour.small]
+model = "model-b"
+family = "family-b"
+[models.behaviour.normal]
+model = "model-b"
+family = "family-b"
+[models.behaviour.deep]
+model = "model-b"
+effort = "high"
+family = "family-b"
+
+[models.verify.small]
+model = "model-b"
+family = "family-b"
+[models.verify.normal]
+model = "model-b"
+family = "family-b"
+[models.verify.deep]
+model = "model-b"
+effort = "high"
+family = "family-b"
+
+[tickets]
+unknown_filer = "surveyor"
+
+# No yardd runs on this config: the rehearsal uses `--direct`.
+[service]
+socket = "rehearsal.sock"
+host = "rehearsal"
+tick_secs = 30
+wait_secs = 60
+backup_dir = "backups"
+backup_secs = 3600
+backup_keep = 24
+worker_lease_secs = 7200
+host_alert_secs = 3600
+
+[identity]
+enforce = "off"
+role_token_days = 90
+worker_token_days = 30
+
+[client]
+
+[waits]
+alert_after_minutes = 30
+ci_minutes = 60
