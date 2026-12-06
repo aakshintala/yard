@@ -150,6 +150,7 @@ mod tests {
             held: None,
             only_marked: Default::default(),
             branch_heads: None,
+            tools_repo: None,
             activation: None,
             caller: None,
         };

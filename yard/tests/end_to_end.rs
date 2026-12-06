@@ -2919,6 +2919,19 @@ fn a_pass_that_dies_after_the_work_but_before_its_event_does_not_repeat_it() {
 /// A ticket whose lane got to its worktree and left a build job running,
 /// then was asked to close. Returns the ticket and the job's key.
 fn abandoned_mid_build(world: &World) -> (TicketId, String) {
+    let (ticket, key) = running_build(world);
+    world.append(
+        ticket,
+        &Event::CloseRequested {
+            reason: "Abandoned.".to_string(),
+            by: "surveyor".to_string(),
+        },
+    );
+    (ticket, key)
+}
+
+/// A ticket whose lane got to its worktree and left a build job running.
+fn running_build(world: &World) -> (TicketId, String) {
     let ticket = world.ticket(TicketKind::Task, &[]);
     world.append(
         ticket,
@@ -2950,14 +2963,39 @@ fn abandoned_mid_build(world: &World) -> (TicketId, String) {
     };
     let handle = world.jobs.start(&job.key, &spec).unwrap();
     world.store.set_job_handle(job.id, &handle.0).unwrap();
-    world.append(
-        ticket,
-        &Event::CloseRequested {
-            reason: "Abandoned.".to_string(),
-            by: "surveyor".to_string(),
+    (ticket, job.key)
+}
+
+/// `yardd` stopped after the worker started a job and the pass recorded its
+/// handle, but before it recorded the job's tools version: the next pass
+/// finds the job by its handle and reads the version from its host.
+#[test]
+fn a_job_with_a_handle_and_no_recorded_tools_version_gets_it_from_its_host() {
+    let world = World::new();
+    world
+        .jobs
+        .script(JobKind::Build, JobState::Failed, JobOutput::None);
+    let (ticket, key) = running_build(&world);
+    let job = world.store.jobs(ticket).unwrap().remove(0);
+    assert_eq!(job.key, key);
+    assert_eq!(world.store.job_tools(job.id).unwrap(), None);
+    world.jobs.set_tools(
+        job.handle.as_deref().expect("the job has a handle"),
+        yard::worker::protocol::JobTools {
+            version: "0123456789ab-89abcdef".to_string(),
+            unpinned: vec!["codex".to_string()],
         },
     );
-    (ticket, job.key)
+
+    world.run(ticket);
+
+    assert_eq!(
+        world.store.job_tools(job.id).unwrap(),
+        Some((
+            "0123456789ab-89abcdef".to_string(),
+            vec!["codex".to_string()]
+        ))
+    );
 }
 
 #[test]

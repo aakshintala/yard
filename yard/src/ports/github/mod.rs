@@ -347,6 +347,13 @@ fn reads_no_issues() -> PortError {
     }
 }
 
+/// A pull request's title and body.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PrText {
+    pub title: String,
+    pub body: String,
+}
+
 pub trait GitHub {
     /// Open a PR for the branch. Idempotent by repo and branch: when the
     /// branch already has an open PR, an adapter returns that PR and opens
@@ -533,6 +540,19 @@ pub trait GitHub {
     /// none.
     fn base_failed(&self, _repo: &str) -> Result<Vec<Check>, PortError> {
         Ok(Vec::new())
+    }
+
+    /// The title and body of the merged PR that made `commit` on the base
+    /// branch: PR `pr` when the caller knows it, else the one GitHub lists
+    /// for the commit. `None` when there is none. What a tools deploy's note
+    /// quotes (`docs/design/worker.md`, section 9).
+    fn merged_pr(
+        &self,
+        _repo: &str,
+        _commit: &CommitSha,
+        _pr: Option<PrNumber>,
+    ) -> Result<Option<PrText>, PortError> {
+        Ok(None)
     }
 
     /// The commit at the head of the base branch, for a brief to name main's
@@ -730,6 +750,15 @@ impl GitHub for ForTicket<'_> {
 
     fn base_head(&self, repo: &str) -> Result<Option<CommitSha>, PortError> {
         self.scoped(|github| github.base_head(repo))
+    }
+
+    fn merged_pr(
+        &self,
+        repo: &str,
+        commit: &CommitSha,
+        pr: Option<PrNumber>,
+    ) -> Result<Option<PrText>, PortError> {
+        self.scoped(|github| github.merged_pr(repo, commit, pr))
     }
 
     fn pending_runs(&self, repo: &str, reference: &str) -> Result<Vec<Check>, PortError> {

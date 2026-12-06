@@ -67,6 +67,10 @@ pub enum Wait {
     /// The worker of the named host is not connected. Like a rate limit, it
     /// does not count toward `pass_failed`.
     HostDown(String),
+    /// `[tools]` is set and the named host has no tools version yet: a job
+    /// would start unpinned. Like `HostDown`, not a failure; a
+    /// `yard tools deploy` ends it.
+    NoTools(String),
     /// Another pass over the ticket holds its pass lock on this host.
     PassRunning,
     /// CI was asked to rerun the failed jobs, and the PR still shows the

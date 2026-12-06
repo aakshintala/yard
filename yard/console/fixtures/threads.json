@@ -93,7 +93,8 @@
       "title": "Moving the merge queue to the box",
       "state": "open",
       "owes": [
-        "flywheel"
+        "flywheel",
+        "coordinator"
       ],
       "replies": 8,
       "last": "A third slower is fine for a week. Go ahead, @flywheel.",

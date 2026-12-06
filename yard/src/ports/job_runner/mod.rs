@@ -596,6 +596,14 @@ pub trait JobRunner {
         Ok(None)
     }
 
+    /// The tools version the started job `job` runs with, and the harnesses
+    /// on its host whose skills it does not pin, when its runner pins tools
+    /// (`docs/design/worker.md`, section 9); `None` for an unpinned job.
+    fn tools(&self, job: &JobHandle) -> Option<crate::worker::protocol::JobTools> {
+        let _ = job;
+        None
+    }
+
     /// What a check of this runner's repo runs on its host, as configured:
     /// the command line, then each `check_env` entry, yard's own before the
     /// host's `worker.toml` ones, placeholders left unfilled. A check's

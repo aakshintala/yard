@@ -89,12 +89,7 @@ impl Setup {
         fs::set_permissions(&delegate, fs::Permissions::from_mode(0o755)).unwrap();
         // Every check here runs under `root`, so this config is nearer than the
         // machine's own and keeps checks from starting a real sccache server.
-        fs::create_dir_all(root.join(".cargo")).unwrap();
-        fs::write(
-            root.join(".cargo/config.toml"),
-            "[build]\nrustc-wrapper = \"\"\n",
-        )
-        .unwrap();
+        no_rustc_wrapper(&root);
         Setup { root }
     }
 
@@ -963,6 +958,63 @@ fn a_check_starts_sccache_with_a_temp_dir_that_outlives_the_run() {
     assert_eq!(started, format!("--start-server {}\n", tmp.display()));
     assert!(!tmp.join(key).exists());
     assert!(tmp.is_dir());
+}
+
+/// No test that runs a live check reaches the machine's sccache. The tests
+/// that run one, here and outside this module, run again as a child of this
+/// test binary, with the machine's wrapper a stub `sccache` that logs its
+/// arguments: named by `RUSTC_WRAPPER`, by the `HOME`'s cargo config, and
+/// first on `PATH`. The stub is never asked to start the shared server. The
+/// tests here that start a server on purpose use stubs of their own, which log
+/// under their own roots, not to this test's log.
+#[test]
+fn no_live_check_test_starts_the_machines_sccache_server() {
+    let setup = Setup::new("no-test-sccache");
+    let home = setup.root.join("home");
+    let stub = setup.root.join("stub/sccache");
+    setup.stub(&stub);
+    fs::create_dir_all(home.join(".cargo")).unwrap();
+    fs::write(
+        home.join(".cargo/config.toml"),
+        format!(
+            "[build]\nrustc-wrapper = {:?}\n",
+            stub.display().to_string()
+        ),
+    )
+    .unwrap();
+    let real = std::env::var_os("PATH").unwrap_or_default();
+    let path = std::env::join_paths(
+        std::iter::once(stub.parent().unwrap().to_path_buf()).chain(std::env::split_paths(&real)),
+    )
+    .unwrap();
+
+    let output = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "cli::tests::run_wires_the_live_adapters_from_the_config",
+            "worker::tests::",
+            "ports::job_runner::live::tests::",
+            "--skip",
+            "no_live_check_test_starts_the_machines_sccache_server",
+        ])
+        .env("PATH", path)
+        .env("HOME", &home)
+        .env("RUSTC_WRAPPER", &stub)
+        .env_remove("CARGO_HOME")
+        .output()
+        .unwrap();
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success(),
+        "{stdout}{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        stdout.contains("test cli::tests::run_wires_the_live_adapters_from_the_config ... ok"),
+        "{stdout}"
+    );
+    let log = fs::read_to_string(setup.root.join("sccache.log")).unwrap_or_default();
+    assert!(!log.contains("--start-server"), "{log}");
 }
 
 /// The nearest cargo config decides: a worktree naming another wrapper starts
@@ -3705,6 +3757,52 @@ fn the_supervisor_cancels_a_model_job_past_its_limit_with_nobody_waiting() {
     );
     let log = fs::read_to_string(runner.result(&job).unwrap().log).unwrap();
     assert!(log.contains("ran past its timeout of 60 s"), "{log}");
+}
+
+/// A pinned job runs its version's `delegate`, but the supervisor holds it to
+/// its timeout with the host's own: a version that is gone, or whose
+/// `delegate` cannot watch or cancel, never decides when the job stops
+/// (`docs/design/worker.md`, section 9).
+#[test]
+fn a_pinned_jobs_timeout_cancels_it_with_the_hosts_delegate_not_its_versions() {
+    let setup = Setup::new("pinned-timeout");
+    setup.record("DONE", "Done.");
+    fs::write(setup.bin("job-1.running"), "").unwrap();
+    // A version whose `delegate` starts the job like the live one and can
+    // do nothing else.
+    let version = setup.root.join("tools/v1");
+    fs::create_dir_all(version.join("bin")).unwrap();
+    let pinned = version.join("bin/delegate");
+    fs::write(
+        &pinned,
+        format!(
+            "#!/bin/sh\ncase \"$1\" in run|resume) exec {} \"$@\" ;; esac\n\
+             : > {}/used-$1\nexit 2\n",
+            p(&setup.bin("delegate")),
+            p(&version),
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&pinned, fs::Permissions::from_mode(0o755)).unwrap();
+    let mut config = setup.config();
+    config.job_timeout = Some(MINUTE);
+    let mut order = LiveJobRunner::new(config)
+        .prepare(&setup.spec(JobKind::Build))
+        .unwrap();
+    order.tools = Some(OrderTools {
+        dir: version.clone(),
+        skills: Vec::new(),
+    });
+    let runner = setup.runner();
+    let key = "t-3-build-1-1";
+    runner.launch(key, &order).unwrap();
+    wait_for_file(&setup.root.join(format!("state/{key}/exit")));
+    assert!(setup.bin("run-1.args").exists(), "the pinned delegate ran");
+
+    started_ago(&setup, key, 2 * MINUTE);
+    wait_for_file(&setup.bin("job-1.cancelled"));
+    assert!(!version.join("used-cancel").exists());
+    assert!(!version.join("used-watch").exists());
 }
 
 /// #181: a `delegate run` that hangs before it prints a job id is killed at

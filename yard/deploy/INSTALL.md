@@ -87,6 +87,8 @@ Every git process yard starts, the conductor's and each job's, reads yard's own 
 
 No ticket is placed on a host other than `yardd`'s until both the network API (`docs/design/identities.md`, ticket 7) and migration step 5 have landed. Until then the conductor pushes for every ticket, and on such a host that push, and any job, could use whatever login the host holds.
 
+The Mac is the exception. It has no lane user, so it takes only marked tickets instead (section 11).
+
 ## 7. Config
 
 ```sh
@@ -203,6 +205,16 @@ sudo -u yard-lane cat /etc/yard/worker.token    # Permission denied
 yard status                                     # the host's worker is connected
 ```
 
+Tools a job keeps (`docs/design/worker.md`, section 9). Optional: with no `[tools]` in `yard.toml`, or no `tools` in `worker.toml`, jobs start unpinned. To pin them, set `[tools] repo` in `yard.toml` (`notify` and `forbid` are optional), make a directory the worker owns and the lane user can read and not write, and name it as `tools` in `worker.toml`:
+
+```sh
+sudo install -d -o yard-worker -g yard-worker -m 0755 /var/lib/yard-worker/tools
+```
+
+The worker refuses to start when the lane user can write that directory or anything in it, and names the path. Then, as a role, deploy the tools' base-branch head once: `yard tools deploy <sha>`. Until a host holds a version, `yard status` shows its launches waiting on that command. For each harness whose skills directory is set by an environment variable, add it under `[skills]` in `worker.toml` (the example names the form); a harness with an empty value starts unpinned, and the deploy note says so.
+
+Owner's step: in the lane user's harness settings, where a harness allows tools by path, allow `<state>/*/tools/bin/` (with the `state` above, `/var/lib/yard-lane/jobs/*/tools/bin/`). Write it once, with the lane user's other settings. yard writes no harness settings and no deploy changes them.
+
 Then check every path's owner and mode (section 10).
 
 ## 10. Paths, owners and modes
@@ -231,7 +243,112 @@ sudo yard check-perms --config /etc/yard/yard.toml --worker-config /etc/yard/wor
 
 Run it as root, while `yardd` runs: the socket exists only then. It prints one line per path: `ok`, `FAIL` with the owner and mode the path has and those it should have, `cannot check:` with the reason (no such path, no access, no such user), or `skip` for a path that is not configured, such as a role token file in a config that names none, or one the caller cannot see. It reads `worker.toml` only when given `--worker-config`; without it the worker's lines are skipped, as on a single-host install or a Mac. It exits 1 on any `FAIL`, else 2 on any `cannot check:`, else 0.
 
-## 11. The review worker and its runner
+## 11. The Mac as a second lane host
+
+A Mac runs lanes for tickets that need macOS (`docs/design/worker.md`, ticket W7). `yardd` stays on the box. The Mac's worker and runner run as the owner's own account, started by hand: no launchd unit ships, and none is installed. So the Mac takes only tickets marked `host:mac` whose text came from inside the team (`docs/design/identities.md`, section 3).
+
+No GitHub credential is kept on the Mac or in either host's clones. Every git process yard starts on the Mac asks `yard credential` for a token. That command gets a 1-hour agents-App token from `yardd` over the network API: read-only for a job, and the conductor's set for the worker's push. yard's git ignores the owner's own git config and keychain helper (section 6).
+
+On the box, as root:
+
+1. `[service] worker_listen` is the box's tailnet address (section 7). Allow the Mac to reach that port in the tailnet's access rules. This is an owner step.
+2. Turn on the network API, which the Mac's git and jobs use for tokens. In `/etc/yard/yard.toml` add the table below, restart `yardd`, then put HTTPS in front of the loopback port. `origin` is the name `tailscale serve` gives the box: `yardd` answers a request whose `Host` is not that name or the loopback address with 421. The proxy also serves the console, which has its own sign-in. Allow the Mac to reach it in the tailnet's access rules. This is an owner step.
+
+```toml
+[console]
+listen = "127.0.0.1:7878"
+origin = "https://box.example.ts.net"
+```
+
+```sh
+sudo systemctl restart yardd
+sudo tailscale serve --bg --https=443 http://127.0.0.1:7878
+```
+
+3. Issue the Mac's token through `yardd`. A token made any other way, such as random bytes, passes the worker's registration but is refused by the network API, so every `yard credential` call on the Mac fails with `unauthorized`. The token is the Mac's own `worker:mac` identity and lasts 30 days (`--expires-days` changes that): when it ends, issue another, replace both files and restart the worker. Install `yardd`'s copy, then carry the file to the Mac and remove it here. This is an owner step.
+
+```sh
+( umask 077; sudo -u yard env YARD_CONFIG=/etc/yard/yard.toml yard token issue --identity worker:mac > mac.token )
+sudo install -m 600 -o yard -g yard mac.token /etc/yard/mac-worker.token
+# copy mac.token to the Mac's ~/yard/worker.token, then:
+rm mac.token
+```
+
+4. Add the host to `/etc/yard/yard.toml` and restart `yardd`. It will not start while the file named by `worker_token` is missing:
+
+```toml
+[hosts.mac]
+lanes = 1
+builds = 1
+worker_token = "/etc/yard/mac-worker.token"
+```
+
+On the Mac, as the owner:
+
+1. Build `yard` from the commit the box runs, and install it where the config below names it. A worker whose version differs from `yardd`'s is refused. `/usr/local/bin` must be on the `PATH` of the shell that runs the steps below. Install `delegate` and log each harness in.
+
+```sh
+cargo build --release
+sudo install -d -m 755 /usr/local/bin
+sudo install -m 755 target/release/yard /usr/local/bin/yard
+```
+
+2. Make `~/yard` and put the token from the box in `~/yard/worker.token`, mode 0600. Remove the copy you carried it in:
+
+```sh
+install -d -m 700 ~/yard
+install -m 600 <the carried file> ~/yard/worker.token
+```
+
+3. Write `~/yard/worker.toml`. Relative paths are read against its directory:
+
+```toml
+yardd = "100.64.0.1:7879"
+host = "mac"
+token_file = "worker.token"
+yard = "/usr/local/bin/yard"
+delegate = "delegate"
+state = "jobs"
+check_tmp = "tmp"
+clones = "clones"
+worktrees = "worktrees"
+url = "https://box.example.ts.net"
+only_marked = true
+runner = "run/runner.sock"
+```
+
+`yardd` is the box's `worker_listen`. `url` is the box's network API (`[client] url`), which jobs and git use to reach `yardd`. `runner` replaces the default under `/run`, which macOS does not have.
+
+4. Set the identity yard commits as. yard's git ignores the owner's own git config except `user.name` and `user.email`, which it copies from the global one, and `yard worker` refuses to start without both:
+
+```sh
+git config --global user.name "yard"
+git config --global user.email "<the address commits carry>"
+```
+
+5. Clone each repo the Mac serves over `https`, with a token from `yardd`. Nothing of it is stored. `git clone` makes `name` but not `owner`, so make that first:
+
+```sh
+mkdir -p ~/yard/clones/owner
+YARD_URL=https://box.example.ts.net YARD_TOKEN="$(cat ~/yard/worker.token)" \
+  git -c credential.helper= -c 'credential.helper=!yard credential' -c credential.useHttpPath=true \
+  clone https://github.com/owner/name.git ~/yard/clones/owner/name
+```
+
+6. Start the runner and the worker, each in its own terminal:
+
+```sh
+yard runner --config ~/yard/worker.toml
+yard worker --config ~/yard/worker.toml
+```
+
+On the box, `yard status` lists `mac` as connected. Mark a ticket for it with `yard ticket mark <id> host:mac`.
+
+To restart the worker, stop it with Ctrl-C and run the same command again. Each job runs in its own session, so it keeps running. The new worker reports the job to `yardd` when it registers, and its pass waits on it as before. Restart the runner the same way. While the worker is down, no new job starts on the Mac. A job stops by itself once the host's lease ends (`[service] worker_lease_secs`), but only for a job that does not touch the lease: it is a file in the owner's account at `~/yard/jobs/lease`, which every job there can write, and the Mac has no second user to keep it from them (`docs/design/worker.md`, section 5). A job that rewrites it outlives a lost worker. On the Mac a job runs as the worker's user and can write the lease file, so the lease is a timer for an honest job and not a control. The box's two users make it binding there. The rules above, marked tickets only and no outside text, are what bound that.
+
+On the Mac a job runs as the worker's user and can write the lease file, so the lease is a timer for an honest job and not a control. The box's two users make it binding there.
+
+## 12. The review worker and its runner
 
 Reviews run out of lanes' reach (`docs/design/identities.md`, section 3, ticket 6): a review worker holds `worker:review`'s token, and its runner fetches the pushed head into a checkout of its own. Until `yard review trust-on`, nothing here is needed: reviews run and post as before. After it, `yardd` posts `yard/review` only from `worker:review`'s records, so start the review worker before a ticket reaches review, or the conductor waits on it as on a down host.
 

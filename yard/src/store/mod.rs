@@ -40,6 +40,8 @@ mod service;
 mod slots;
 mod tickets;
 mod tokens;
+mod tools;
+pub use tools::{JobOnTools, ToolsMove, ToolsWanted};
 mod triage;
 mod workflow_edits;
 mod works;
@@ -358,6 +360,8 @@ pub struct Store {
     /// How yardd reads a remote branch's head with its own token, to
     /// release a `workflow_edit` park: none in a store opened elsewhere.
     branch_heads: Option<workflow_edits::BranchHeads>,
+    /// The tools repo (`[tools] repo`): a merge into it asks for a deploy.
+    tools_repo: Option<String>,
     /// The activation whose token this request carries, and its role: the
     /// posts that role writes are stamped with it (D-170-1, 1).
     activation: Option<(i64, String)>,
@@ -416,6 +420,7 @@ impl Store {
             .try_with_routing(config.park_routing())?
             .with_environment_hints(config)
             .with_redactor(crate::ports::github::redact::Known::from_config(config))
+            .with_tools_repo(config.tools.as_ref().map(|tools| tools.repo.clone()))
             // Until a caller that hears the workers says otherwise, a host
             // that runs through a worker is taken to take only marked
             // tickets, as `dispatcher::only_marked` takes one not heard from.
@@ -472,6 +477,7 @@ impl Store {
             held: None,
             only_marked: Default::default(),
             branch_heads: None,
+            tools_repo: None,
             activation: None,
             caller: None,
         };
@@ -1036,6 +1042,7 @@ mod tests {
             held: None,
             only_marked: Default::default(),
             branch_heads: None,
+            tools_repo: None,
             activation: None,
             caller: None,
         };
@@ -1361,6 +1368,7 @@ mod tests {
             held: None,
             only_marked: Default::default(),
             branch_heads: None,
+            tools_repo: None,
             activation: None,
             caller: None,
         };

@@ -384,6 +384,16 @@ const GLYPH = {
   archive: '<svg viewBox="0 0 20 20" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2.5" y="3.5" width="15" height="4" rx="1"/><path d="M4 7.5v8a1 1 0 0 0 1 1h10a1 1 0 0 0 1-1v-8M8 11h4"/></svg>'
 };
 const muteButton = t => `<button type="button" class="ico${t.muted ? " un" : ""}" data-mute="${esc(t.id)}" data-muted="${t.muted}" aria-label="${t.muted ? "Unmute" : "Mute"}" title="${t.muted ? "Unmute" : "Mute: show nothing from this thread unless it asks you something"}">${GLYPH.mute}<span class="mt" aria-hidden="true">Muted</span></button>`;
+/* Whether anything is being done (Amendment 13, How activity is drawn): one indicator, then the roles' names in the list's order.
+   It moves while any role is working and is still when every one only holds the post. A single object is read as a list of one. */
+function activityHtml(a) {
+  const list = a == null ? [] : Array.isArray(a) ? a : [a];
+  if (!list.length) return "";
+  const names = list.map(x => x.role).join(", "), moving = list.some(x => x.state === "working");
+  const said = moving ? `${names} working` : `${names} ${list.length > 1 ? "have" : "has"} this`;
+  return `<span class="activity${moving ? " moving" : ""}"><span class="ind" aria-hidden="true"></span><span aria-hidden="true">${esc(names)}</span>${SR(esc(said))}</span>`;
+}
+const activityFoot = a => { const h = activityHtml(a); return h ? `<p class="act" id="activity">${h}</p>` : ""; };
 const archiveButton = t => `<button type="button" class="ico" data-archive="${esc(t.id)}" aria-label="Archive" title="Archive">${GLYPH.archive}</button>`;
 function rowWhere(t, inWork) {
   const roleNames = t.members.filter(m => m !== "owner" && m !== "yardd");
@@ -401,7 +411,7 @@ function threadRow(t, inWork) {
   return `<div class="trow${t.muted ? " is-muted" : ""}" data-row="${esc(t.id)}">
     <button type="button" class="t${ask ? " ask" : ""}${unread(t) ? " unread" : ""}" data-open="topic" data-id="${esc(t.id)}"${cur ? ' aria-current="true"' : ""}>
       <span class="title">${esc(t.title)}${t.muted ? '<span class="mlabel">muted</span>' : ""}</span><time>${hm(t.last_at)}</time>
-      <span class="last">${ask ? `<span class="needs-tag">Needs you.</span> ` : ""}${esc(who)}${asks}: ${esc(t.headline || t.last)}</span>
+      <span class="last">${activityHtml(t.activity) || `${ask ? `<span class="needs-tag">Needs you.</span> ` : ""}${esc(who)}${asks}: ${esc(t.headline || t.last)}`}</span>
       <span class="in">${esc(rowWhere(t, inWork))}${unread(t) ? SR(". New posts") : ""}</span></button>
     ${t.state === "open" ? `<span class="rowacts">${muteButton(t)}${archiveButton(t)}</span>` : ""}</div>`;
 }
@@ -470,7 +480,8 @@ function directPostsHtml(d) {
   const role = state.view.slice(3), topics = dmTopics(d);
   const next = dmOlder.next === undefined ? d.next_before : dmOlder.next;
   return (next != null ? `<button type="button" class="btn" data-dm-older="${esc(next)}">Show older</button>` : "")
-    + (topics.length ? topics.map(t => threadRow(t, true)).join("") : `<p class="empty">Nothing between you and ${esc(role)} yet.</p>`);
+    + (topics.length ? topics.map(t => threadRow(t, true)).join("") : `<p class="empty">Nothing between you and ${esc(role)} yet.</p>`)
+    + activityFoot(d.activity);
 }
 function directHtml(d) {
   const role = state.view.slice(3);
@@ -574,16 +585,23 @@ function quotes(p, ctx) {
   if (p.sender !== "owner" || p.reply_to == null || p.kind === "question" || p.kind === "answer") return null;
   return ctx.posts.find(x => x.id === p.reply_to) || null;
 }
+/* The owner's post carries one tick: grey once stored, filled blue once every role that owes the next post has picked it up. */
+function tickHtml(p) {
+  if (!Array.isArray(p.picked_up)) return "";
+  const all = !!p.picked_up_by_all, lines = p.picked_up.map(x => `Picked up by ${x.role}, ${hm(x.at)}`);
+  const label = (all ? lines : ["Sent", ...lines]).join("\n");
+  return `<span class="tick${all ? " read" : ""}" role="img" aria-label="${esc(label.replace(/\n/g, ". "))}" title="${esc(label)}"><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><circle cx="8" cy="8" r="6.5"/><path d="M5 8.2l2 2 4-4.4"/></svg></span>`;
+}
 function postHtml(p, ctx) {
   const q = quotes(p, ctx);
   const quote = q ? `<div class="quote">${esc(quoteLine(q))}</div>` : "";
   const tagged = [p.tags.length ? `tagged ${andList(p.tags.map(esc))}` : "", p.cc.length ? `copied ${andList(p.cc.map(esc))}` : ""].filter(Boolean).join(", ");
   if (p.kind === "event") return `<p class="event" id="post-${esc(p.id)}">${esc(p.text || headOf(p))}</p>`;
-  if (p.kind === "closed") return `<p class="event" id="post-${esc(p.id)}">${p.sender === "owner" ? "You archived this thread" : `${esc(nameOf(p.sender))} closed this thread`} at ${hm(p.at)}.${p.text ? ` “${esc(p.text)}”` : ""}</p>`;
+  if (p.kind === "closed") return `<p class="event" id="post-${esc(p.id)}">${p.sender === "owner" ? "You archived this thread" : `${esc(nameOf(p.sender))} closed this thread`} at ${hm(p.at)}.${p.text ? ` “${esc(p.text)}”` : ""}${p.sender === "owner" ? tickHtml(p) : ""}</p>`;
   if (p.question) return questionHtml(p, ctx.thread || { id: null }, ctx);
   if (p.sender === "owner") {
     return `<div class="mine" id="post-${esc(p.id)}">${quote}<div class="bubble">${mdHtml(p.text, ctx.ids)}</div>
-      <span class="meta"><time>${hm(p.at)}</time>${tagged ? `, ${tagged}` : ""} ${replyButton(p)}</span></div>`;
+      <span class="meta"><time>${hm(p.at)}</time>${tickHtml(p)}${tagged ? `, ${tagged}` : ""} ${replyButton(p)}</span></div>`;
   }
   // A post from before the headline column has none: its first line is the headline and the rest is the detail.
   const detail = p.headline ? (p.text && p.text !== p.headline ? p.text : "") : String(p.text || "").slice(firstLine(p.text).length).trim();
@@ -705,9 +723,9 @@ function parkBar(t) {
   return `<div class="archbar"><p>${esc(t.ticket)} is parked. Unpark lets it run again; Move hands the park to a role, with your reason.</p>
     <span><button type="button" class="new" data-parkmove="${esc(t.id)}">Move the park</button> <button type="button" class="send" data-unpark="${esc(t.id)}">Unpark ${esc(t.ticket)}</button></span></div>`;
 }
+const threadPosts = t => { const ctx = threadCtx(t); return summaryHtml(t) + t.posts.map(p => postHtml(p, ctx)).join("") + activityFoot(t.activity); };
 function topicView(t) {
-  const ctx = threadCtx(t);
-  const posts = summaryHtml(t) + t.posts.map(p => postHtml(p, ctx)).join("");
+  const posts = threadPosts(t);
   const foot = t.state === "open" ? composerHtml({ id: String(t.id), thread: t })
     : `<div class="archbar"><p>This thread is archived.</p><button type="button" class="send" data-continue="${esc(t.id)}">Continue in a new thread</button></div>`;
   return `${threadHead(t, BACK)}<div class="posts" id="posts">${posts}</div><div id="parkbar">${parkBar(t)}</div>${foot}`;
@@ -758,9 +776,8 @@ function renderOpen(full) {
     const shown = col.querySelector("#posts"), box = col.querySelector("#reply-text");
     if (!full && v && shown && box && col.dataset.state === v.state && col.dataset.topic === String(v.id)) {
       const regions = [col.querySelector("header"), shown], key = focusKey(regions);
-      const ctx = threadCtx(v);
       col.querySelector("header").outerHTML = threadHead(v, BACK);
-      shown.innerHTML = summaryHtml(v) + v.posts.map(p => postHtml(p, ctx)).join("");
+      shown.innerHTML = threadPosts(v);
       const bar = col.querySelector("#parkbar");
       if (bar) bar.innerHTML = parkBar(v);
       syncComposer();

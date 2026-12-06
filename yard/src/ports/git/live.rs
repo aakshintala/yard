@@ -54,6 +54,13 @@ pub struct LiveGit {
     /// The lane's token, as `YARD_TOKEN` (beside `url` when there is one);
     /// never a worker's own.
     pub token: Option<String>,
+    /// A GitHub token for the one fetch of a tools commit, as
+    /// `YARD_GIT_TOKEN` in each git process this adapter starts: `yard
+    /// credential` answers git with it and asks `yardd` for nothing.
+    pub github_token: Option<String>,
+    /// The `user.name` and `user.email` yard's git config carries, read from
+    /// the host's global or system git config when the adapter is made.
+    pub identity: Vec<(&'static str, String)>,
 }
 
 /// The `yard` CLI that git's credential helper runs. yardd wires the
@@ -90,7 +97,48 @@ impl LiveGit {
             yard: None,
             url: None,
             token: None,
+            github_token: None,
+            identity: host_identity().to_vec(),
         }
+    }
+
+    /// Make sure `repo`'s clone holds `commit`, fetching `origin` with this
+    /// adapter's credentials when it does not: the helper and the lane
+    /// token every other git command of a host runs with, so a clone that
+    /// keeps no credential of its own can still take a commit merged since
+    /// its last fetch. What a tools deploy reads before it lists the tree
+    /// (`docs/design/worker.md`, section 9).
+    pub fn have_commit(&self, repo: &str, commit: &str) -> Result<(), PortError> {
+        if commit.is_empty() || !commit.chars().all(|c| c.is_ascii_hexdigit()) {
+            return Err(failed(format!("{commit:?} is not a commit")));
+        }
+        let relative = repo_path(repo)?;
+        let clone = self.clones.join(&relative);
+        let object = format!("{commit}^{{commit}}");
+        if self
+            .git(&clone, &["cat-file", "-e", object.as_str()])
+            .is_ok()
+        {
+            return Ok(());
+        }
+        let _clone = self.lock_clone(&relative)?;
+        self.git(&clone, &["fetch", "--quiet", REMOTE])?;
+        Ok(())
+    }
+
+    /// Whether yard's git config carries both `user.name` and `user.email`,
+    /// which a commit in a worktree needs: those come only from the host's
+    /// global or system git config, not from any clone's own.
+    pub fn check_host_identity(&self) -> Result<(), PortError> {
+        for key in ["name", "email"] {
+            if !self.identity.iter().any(|(have, _)| *have == key) {
+                return Err(failed(format!(
+                    "no git user.{key} to commit as: set it with \
+                     `git config --global user.{key} <value>`"
+                )));
+            }
+        }
+        Ok(())
     }
 
     /// The git credential helper for GitHub in a lane's worktree. On a host
@@ -119,7 +167,7 @@ impl LiveGit {
     /// starts, rather than git running with a file yard did not write.
     pub fn env(&self) -> Result<Vec<(&'static str, Option<OsString>)>, PortError> {
         let file = self.clones.join(GLOBAL_CONFIG);
-        write_global_config(&file, &self.credential_helper())
+        write_global_config(&file, &self.credential_helper(), &self.identity)
             .map_err(|error| failed(format!("{}: {error}", file.display())))?;
         let mut env = vec![
             ("GIT_CONFIG_NOSYSTEM", Some(OsString::from("1"))),
@@ -142,6 +190,12 @@ impl LiveGit {
         if self.url.is_some() || self.token.is_some() {
             env.push(("YARD_TOKEN", self.token.as_ref().map(OsString::from)));
         }
+        // Always set or removed, so a job's own value never reaches the
+        // helper of a call that carries none.
+        env.push((
+            "YARD_GIT_TOKEN",
+            self.github_token.as_ref().map(OsString::from),
+        ));
         Ok(env)
     }
 
@@ -918,7 +972,11 @@ fn real(path: &Path) -> PathBuf {
 /// run nothing. The file is read each time, since a job may have edited it;
 /// a changed or missing one, or one that is not a plain file, is replaced by
 /// a temp file renamed over it, so git never reads half of it.
-fn write_global_config(file: &Path, helper: &str) -> std::io::Result<()> {
+fn write_global_config(
+    file: &Path,
+    helper: &str,
+    identity: &[(&'static str, String)],
+) -> std::io::Result<()> {
     let quote = |value: &str| format!("\"{}\"", value.replace('\\', "\\\\").replace('"', "\\\""));
     let mut text = format!(
         "# Written by yard. Git reads this in place of the host's global config, and\n\
@@ -928,7 +986,6 @@ fn write_global_config(file: &Path, helper: &str) -> std::io::Result<()> {
          \tinsteadOf = ssh://git@github.com/\n",
         quote(helper)
     );
-    let identity = host_identity();
     if !identity.is_empty() {
         text += "[user]\n";
         for (key, value) in identity {
@@ -2131,6 +2188,33 @@ impl Git for LiveGit {
         Ok(found)
     }
 
+    fn commit_on_base(&self, repo: &str, commit: &str) -> Result<bool, PortError> {
+        if commit.is_empty() || !commit.chars().all(|c| c.is_ascii_hexdigit()) {
+            return Ok(false);
+        }
+        let relative = repo_path(repo)?;
+        let clone = self.clones.join(&relative);
+        {
+            // The fetch writes the shared `origin/<main>` ref: queue behind lanes.
+            let _clone = self.lock_clone(&relative)?;
+            self.git(&clone, &["fetch", "--quiet", REMOTE])?;
+        }
+        let main = format!("refs/remotes/{REMOTE}/{}", self.main);
+        let object = format!("{commit}^{{commit}}");
+        if self
+            .git(&clone, &["cat-file", "-e", object.as_str()])
+            .is_err()
+        {
+            return Ok(false);
+        }
+        Ok(self
+            .git(
+                &clone,
+                &["merge-base", "--is-ancestor", commit, main.as_str()],
+            )
+            .is_ok())
+    }
+
     fn has_line(
         &self,
         worktree: &Worktree,
@@ -2864,6 +2948,28 @@ mod tests {
         let out = inherited(&sandbox.git.env().unwrap());
         assert!(!out.contains("PLANTED"), "{out}");
         assert!(!asked.exists(), "a planted helper was asked");
+    }
+
+    #[test]
+    fn a_host_with_no_git_identity_is_refused_and_says_what_to_set() {
+        let mut sandbox = Sandbox::new();
+        sandbox.git.identity = vec![("name", "yard".to_string())];
+        let error = sandbox.git.check_host_identity().unwrap_err().to_string();
+        assert!(error.contains("git config --global user.email"), "{error}");
+        sandbox.git.identity.clear();
+        let error = sandbox.git.check_host_identity().unwrap_err().to_string();
+        assert!(error.contains("git config --global user.name"), "{error}");
+        // With none, yard's file names none, so a commit in a worktree fails.
+        sandbox.git.env().unwrap();
+        let file = sandbox.git.clones.join(GLOBAL_CONFIG);
+        assert!(!fs::read_to_string(&file).unwrap().contains("[user]"));
+        sandbox.git.identity = vec![
+            ("name", "yard".to_string()),
+            ("email", "yard@example.invalid".to_string()),
+        ];
+        sandbox.git.check_host_identity().unwrap();
+        sandbox.git.env().unwrap();
+        assert!(fs::read_to_string(&file).unwrap().contains("[user]"));
     }
 
     #[test]
