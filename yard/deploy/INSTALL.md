@@ -309,7 +309,14 @@ runner = "run/runner.sock"
 
 `yardd` is the box's `worker_listen`. `url` is the box's network API (`[client] url`), which jobs and git use to reach `yardd`. `runner` replaces the default under `/run`, which macOS does not have.
 
-4. Clone each repo the Mac serves over `https`, with a token from `yardd`. Nothing of it is stored. `git clone` makes `name` but not `owner`, so make that first:
+4. Set the identity yard commits as. yard's git ignores the owner's own git config except `user.name` and `user.email`, which it copies from the global one, and `yard worker` refuses to start without both:
+
+```sh
+git config --global user.name "yard"
+git config --global user.email "<the address commits carry>"
+```
+
+5. Clone each repo the Mac serves over `https`, with a token from `yardd`. Nothing of it is stored. `git clone` makes `name` but not `owner`, so make that first:
 
 ```sh
 mkdir -p ~/yard/clones/owner
@@ -318,7 +325,7 @@ YARD_URL=https://box.example.ts.net YARD_TOKEN="$(cat ~/yard/worker.token)" \
   clone https://github.com/owner/name.git ~/yard/clones/owner/name
 ```
 
-5. Start the runner and the worker, each in its own terminal:
+6. Start the runner and the worker, each in its own terminal:
 
 ```sh
 yard runner --config ~/yard/worker.toml
@@ -327,7 +334,7 @@ yard worker --config ~/yard/worker.toml
 
 On the box, `yard status` lists `mac` as connected. Mark a ticket for it with `yard ticket mark <id> host:mac`.
 
-To restart the worker, stop it with Ctrl-C and run the same command again. Each job runs in its own session, so it keeps running. The new worker reports the job to `yardd` when it registers, and its pass waits on it as before. Restart the runner the same way. While the worker is down, no new job starts on the Mac. A job stops by itself once the host's lease ends (`[service] worker_lease_secs`), but only for a job that does not touch the lease: it is a file in the owner's account at `~/yard/jobs/lease`, which every job there can write, and the Mac has no second user to keep it from them (`docs/design/worker.md`, section 5). A job that rewrites it outlives a lost worker. The rules above, marked tickets only and no outside text, are what bound that.
+To restart the worker, stop it with Ctrl-C and run the same command again. Each job runs in its own session, so it keeps running. The new worker reports the job to `yardd` when it registers, and its pass waits on it as before. Restart the runner the same way. While the worker is down, no new job starts on the Mac. A job stops by itself once the host's lease ends (`[service] worker_lease_secs`), but only for a job that does not touch the lease: it is a file in the owner's account at `~/yard/jobs/lease`, which every job there can write, and the Mac has no second user to keep it from them (`docs/design/worker.md`, section 5). A job that rewrites it outlives a lost worker. On the Mac a job runs as the worker's user and can write the lease file, so the lease is a timer for an honest job and not a control. The box's two users make it binding there. The rules above, marked tickets only and no outside text, are what bound that.
 
 On the Mac a job runs as the worker's user and can write the lease file, so the lease is a timer for an honest job and not a control. The box's two users make it binding there.
 
