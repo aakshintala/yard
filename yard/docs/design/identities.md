@@ -46,6 +46,8 @@ Rejected: one token per host shared by its lanes (a lane could then post as any 
 | `host forget` (worker.md) | | yes | yes | yes | yes | | | |
 | `caps` (repos.md) | | yes | yes | yes | yes | | | |
 | `cache clear` (repos.md) | | yes | yes | yes | yes | | | |
+| `set`, `settings` (settings.md) | | yes | yes | yes | yes | | | |
+| `config reload` (settings.md) | | yes | | | | | | |
 | `slot run` (repos.md) | | | | | | own, on its host | held | |
 | `commitment add`, `done`, `drop` (roles.md) | | yes | own role | own role | own role | | | |
 | `lesson add`, `rescope`, `retire` (roles.md) | | yes | own role | own role | own role | | | |
