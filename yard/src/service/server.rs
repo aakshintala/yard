@@ -712,7 +712,8 @@ impl Server {
                 timeout,
             } => {
                 let _waiting = Waiting::begin(&self.shared.waits);
-                let store = Store::open_configured(&self.config, self.clock.clone())?;
+                let store = Store::open_configured(&self.config, self.clock.clone())?
+                    .with_caller(&caller.actor.name());
                 let pace = Pace {
                     clock: self.clock.as_ref(),
                     sleep: &std::thread::sleep,
@@ -726,7 +727,8 @@ impl Server {
                 let mut store = Store::open_configured(&self.config, self.clock.clone())?
                     .with_held_tokens(self.shared.tokens.clone())
                     .with_only_marked(dispatcher::only_marked_hosts(&self.config, &self.shared))
-                    .with_branch_heads(super::branch_heads(self.lanes.clone()));
+                    .with_branch_heads(super::branch_heads(self.lanes.clone()))
+                    .with_caller(&caller.actor.name());
                 // A post an activation writes names it (D-170-1, 1).
                 if let Presented::Valid(token) = &caller.token
                     && let Some(activation) = token.activation_id

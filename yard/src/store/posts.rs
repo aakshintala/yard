@@ -269,6 +269,37 @@ impl Topic {
             .is_some_and(|owes| owes.split(',').any(|owing| owing == name))
     }
 
+    /// The roles that owed the next post once the post `id` was written: who
+    /// [`owing`] names for the topic as it stood at that post, by the same
+    /// rule as `owes`, with `all` read as the members in a topic of two
+    /// (console-api.md, "Whose pick-up counts"). Empty for an id not in the
+    /// topic. The owner is not a role and is left out.
+    pub fn owing_at(&self, id: i64) -> Vec<String> {
+        let upto = match id == self.root.id {
+            true => 0,
+            false => match self.replies.iter().position(|post| post.id == id) {
+                Some(index) => index + 1,
+                None => return Vec::new(),
+            },
+        };
+        let Some(owes) = owing(&self.root, &self.replies[..upto], &self.members) else {
+            return Vec::new();
+        };
+        let mut names: Vec<String> = Vec::new();
+        for name in owes.split(',') {
+            let named = match name {
+                "all" => self.members.clone(),
+                name => vec![name.to_string()],
+            };
+            for name in named {
+                if name != OWNER && name != "all" && !names.contains(&name) {
+                    names.push(name);
+                }
+            }
+        }
+        names
+    }
+
     /// Whether `name` waits on another in this open topic: someone else owes,
     /// or `name`'s newest post went to the owner and the owner has not written
     /// since. The owner owes nothing for it but is still the one who writes
@@ -1898,6 +1929,13 @@ impl Store {
         self
     }
 
+    /// The store with its caller named: set where yardd serves a call, to
+    /// the name the actor resolves to, for the pick-ups the call makes.
+    pub fn with_caller(mut self, name: &str) -> Store {
+        self.caller = Some(name.to_string());
+        self
+    }
+
     /// `text` as the redactor leaves it, with the yard tokens this store
     /// issued and the GitHub tokens yardd holds now; unchanged when the
     /// store has no redactor.
@@ -3044,6 +3082,7 @@ mod tests {
             only_marked: Default::default(),
             branch_heads: None,
             activation: None,
+            caller: None,
         };
         let all = super::super::MIGRATIONS;
         let upto = all
@@ -3093,6 +3132,7 @@ mod tests {
             only_marked: Default::default(),
             branch_heads: None,
             activation: None,
+            caller: None,
         };
         let upto = super::super::MIGRATIONS
             .iter()
@@ -3856,6 +3896,7 @@ mod thread_tests {
             only_marked: Default::default(),
             branch_heads: None,
             activation: None,
+            caller: None,
         };
         let all = super::super::MIGRATIONS;
         let upto = all
@@ -3899,6 +3940,7 @@ mod thread_tests {
             only_marked: Default::default(),
             branch_heads: None,
             activation: None,
+            caller: None,
         };
         let all = super::super::MIGRATIONS;
         let upto = all
