@@ -283,6 +283,14 @@ fn the_move_off_yardds_user_orders_the_group_before_the_units_and_voids_old_toke
             .find(needle)
             .unwrap_or_else(|| panic!("the move lacks {needle:?}"))
     };
+    // A reader of the plain upgrade is sent here before its first command.
+    let plain = text.find("## Upgrade").unwrap();
+    assert!(
+        text[plain..]
+            .find("Moving an install off `yardd`'s user")
+            .unwrap()
+            < text[plain..].find("sudo systemctl stop yardd").unwrap()
+    );
     let stop = at("sudo systemctl stop yardd");
     assert!(at("yard lane stop") < stop);
     assert!(stop < at("pgrep -u yard"));

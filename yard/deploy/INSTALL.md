@@ -235,6 +235,8 @@ Run it as root, while `yardd` runs: the socket exists only then. It prints one l
 
 ## Upgrade
 
+An install from before lanes left `yardd`'s user (no `yard-clients` group) does not take the steps below, which stop at one `yardd` restart: it takes "Moving an install off `yardd`'s user" at the end of this section, which stops every lane, orders the group, the users and the units before any start, and revokes every old credential before work resumes. Anything else:
+
 Build, then:
 
 ```sh
@@ -245,8 +247,6 @@ sudo install -m 644 briefs/*.md /usr/local/share/yard/briefs/
 sudo install -m 644 deploy/systemd/yardd.service /etc/systemd/system/
 sudo systemctl daemon-reload
 ```
-
-An install from before lanes left `yardd`'s user (no `yard-clients` group) does not take these steps: it takes "Moving an install off `yardd`'s user" below, which orders the group, the users and the unit before any start.
 
 If your config still has the old example's relative `briefs = "briefs"`, yardd will not start, because that path is read against `/etc/yard`, where no briefs are. Before the start, set `briefs` to the absolute path: edit `/etc/yard/yard.toml` by hand, and in the `[jobs]` table set `briefs = "/usr/local/share/yard/briefs"`. If your config has no `[tickets]` table, yardd will not start either: add one naming the role that hears about tickets whose filer is not a role, such as `[tickets]` with `unknown_filer = "surveyor"`. Then start the service and check it:
 
