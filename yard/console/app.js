@@ -461,9 +461,20 @@ function questionHtml(p, t, ctx) {
 /* A Direct post of an archived thread takes no reply. */
 const replyButton = p => p.state === "closed" ? "" : `<button type="button" class="reply" data-sel="${esc(p.id)}" aria-pressed="${state.sel === p.id}" aria-label="Reply to ${esc(nameOf(p.sender))}, ${esc(hm(p.at))}">Reply</button>`;
 function quoteLine(p) { return p ? `${nameOf(p.sender)}: ${headOf(p)}` : "the post it answers"; }
+/* A quote line only when it adds something: not for the post drawn directly above (event lines skipped, D-259-1), nor the thread's root. */
+function quotes(p, ctx) {
+  if (p.reply_to == null || p.kind === "question" || p.kind === "answer") return null;
+  const root = ctx.thread ? ctx.thread.id : p.topic;
+  if (p.reply_to === root) return null;
+  const i = ctx.posts.indexOf(p);
+  let j = i - 1;
+  while (j >= 0 && ctx.posts[j].kind === "event") j--;
+  if (j >= 0 && ctx.posts[j].id === p.reply_to) return null;
+  return ctx.posts.find(x => x.id === p.reply_to) || null;
+}
 function postHtml(p, ctx) {
-  const q = p.reply_to != null && ctx.posts.find(x => x.id === p.reply_to);
-  const quote = p.reply_to != null && p.kind !== "question" && p.kind !== "answer" && q ? `<div class="quote">${esc(quoteLine(q))}</div>` : "";
+  const q = quotes(p, ctx);
+  const quote = q ? `<div class="quote">${esc(quoteLine(q))}</div>` : "";
   const tagged = [p.tags.length ? `tagged ${andList(p.tags.map(esc))}` : "", p.cc.length ? `copied ${andList(p.cc.map(esc))}` : ""].filter(Boolean).join(", ");
   if (p.kind === "event") return `<p class="event" id="post-${esc(p.id)}">${esc(p.text || headOf(p))}</p>`;
   if (p.kind === "closed") return `<p class="event" id="post-${esc(p.id)}">${p.sender === "owner" ? "You archived this thread" : `${esc(nameOf(p.sender))} closed this thread`} at ${hm(p.at)}.${p.text ? ` “${esc(p.text)}”` : ""}</p>`;
