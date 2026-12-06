@@ -161,17 +161,17 @@ The interface is still being found: which screens the owner needs, on which devi
 | The API of `console-api.md` | Fixed. Every client reads it |
 | The card format and the answer, above | Fixed for version 1. A card stored today is drawn by any later client, as it is or through a translation at read time |
 | The page | The place to learn. It stays one hand-written script with no framework and no build step, because a change to it is seen on a reload, on any device, and any host can build and test it |
-| A native app | Later, as its own design, once the page's screens have stopped changing. Its stack is not chosen here |
+| A native app | Its own design, `app.md`: built beside the page, on Rune. A screen's layout is still decided on the page first |
 
-What is known about the app, for whoever designs it:
+What was known about the app when this was written. `app.md` now decides each point, and differs on sign-in and the stack:
 - The Mac is the owner's main device and the phone the fallback, so the app is designed for the Mac first: several threads open, the keyboard, long replies, a diff beside a thread. The phone app is a smaller thing built from the same parts: what needs the owner, threads, cards, short replies.
-- Sign-in cannot be a passkey. An installed app's passkey needs an association file that Apple fetches from the public internet, and the console is reachable only on the tailnet. The app holds a key in the device's secure hardware, unlocked by the device's own check. That is a change to identities.md section 4, made by the app's design.
+- Sign-in was thought unable to be a passkey (`app.md`, Sign-in, finds a way). An installed app's passkey needs an association file that Apple fetches from the public internet, and the console is reachable only on the tailnet. The app holds a key in the device's secure hardware, unlocked by the device's own check. That is a change to identities.md section 4, made by the app's design.
 - Notifications need only outbound requests from `yardd`.
 - The stack is chosen by building one screen, a thread with Markdown and a card, in each candidate, and using them. A first round built it in SwiftUI, Flutter and Rune; Flutter was dropped on feel, and the other two remain.
 
 Rejected: moving the page to React now. It was proposed for a stock card renderer and for a larger shell. The page draws cards itself (below), and a rewrite of screens that are still changing, in a stack the app will not use, is work done twice.
 
-Rejected: a native app now, in place of the page. A change to a native screen is a build on a Mac and an install on each device, where a change to the page is a reload. That cost is worth paying once the screens are settled, and not before.
+Rejected then, and since reversed by `app.md`, which builds the app beside the page and not in place of it: a native app now, in place of the page. A change to a native screen is a build on a Mac and an install on each device, where a change to the page is a reload. That cost is worth paying once the screens are settled, and not before.
 
 Rejected: an installed shell around the page (a web view with an icon). It adds notifications and changes nothing about how the interface feels, which is the reason for a native app.
 
