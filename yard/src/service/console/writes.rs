@@ -133,7 +133,7 @@ impl From<StoreError> for Refusal {
     fn from(error: StoreError) -> Refusal {
         let status = match &error {
             StoreError::NoPost(_) | StoreError::NotInTopic(_) | StoreError::NotAQuestion(_) => 404,
-            StoreError::TopicClosed(_) | StoreError::ParkReopened(_) => 409,
+            StoreError::TopicClosed(_) => 409,
             StoreError::TopicOpen(_) => return Refusal::coded(409, "open", &error.to_string()),
             StoreError::NotAParty { .. } | StoreError::MayNotClose { .. } => 403,
             StoreError::BlankPost | StoreError::BlankWhy => 400,

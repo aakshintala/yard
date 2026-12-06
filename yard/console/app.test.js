@@ -722,21 +722,17 @@ test("Enter sends and Shift+Enter makes a new line; Enter while composing or on 
   }
 });
 
-test("Archive is on each open row and in the header, closes at one press, and offers Undo for 8 seconds", async () => {
+test("Archive is on each open row and in the header, named Archive, and closes after a confirm", async () => {
   const posts = [];
-  const page = await liveAt("#needs/topic/10", posts, () => ({ ok: true, text: "Done" }));
+  const page = await liveAt("#needs/topic/10", posts);
   const glyph = /<button type="button" class="ico" data-archive="10" aria-label="Archive" title="Archive">/;
   assert.match(page.el("#list").innerHTML, glyph);
   assert.match(page.el("#thread").innerHTML, glyph);
-  page.store.set("yard.draft.10", "half a reply");
   await page.click({ dataset: { archive: "10" } });
-  assert.deepEqual(posts, [["api/topics/10/close", {}, false]], "one press, no sheet");
-  assert.equal(page.el("#sheet").open, false);
-  assert.equal(page.store.has("yard.draft.10"), false, "the draft goes with the thread");
-  assert.equal(page.el("#toast").innerHTML, 'Archived <button type="button" data-unarchive="10">Undo</button>');
-  assert.equal(page.run("UNDO_MS"), 8000);
-  await page.click({ dataset: { unarchive: "10" } });
-  assert.deepEqual(posts[1], ["api/topics/10/reopen", {}, false], "Undo unarchives");
+  assert.match(page.el("#sheet-body").innerHTML, /Archive this thread\? It becomes read-only\./);
+  assert.deepEqual(posts, [], "nothing before the confirm");
+  await page.click({ dataset: { sheet: "ok" }, disabled: false });
+  assert.deepEqual(posts, [["api/topics/10/close", {}, false]]);
 });
 
 test("Mute and Unmute are one control on each row and in the header", async () => {
@@ -866,41 +862,6 @@ test("at 1440 and 900 the page has three columns, and at 390 a row of chips and 
   const sys = await at("#system");
   assert.equal(sys.el("#app").dataset.view, "pane", "System spans the list and thread columns");
   assert.match(sys.el("#thread").innerHTML, /class="sysgrid"/);
-});
-
-/* Thread 80's summary, closed 25 more times: two pages of Archived. */
-function archivedFetch() {
-  const all = fixture("threads.json"), t80 = all.topics.find(t => t.id === 80);
-  const more = Array.from({ length: 25 }, (_, i) => ({ ...t80, id: 2000 + i, title: `old ${i}`, closed_post: 500 + i, last_id: 500 + i }));
-  const text = JSON.stringify({ ...all, topics: all.topics.concat(more) });
-  return async url => url === "fixtures/threads.json" ? { ok: true, status: 200, text: async () => text } : fromFixtures(url);
-}
-test("Archived is a row above System at 1280 and 390, lists closed threads newest first by close, pages, and offers Unarchive", async () => {
-  for (const w of [true, false]) {
-    const page = boot({ fixtures: true, fetch: archivedFetch(), hash: "#archived", wide: w });
-    await settle();
-    const nav = page.el("#nav").innerHTML;
-    assert.match(nav, /data-go="archived" aria-current="true"/);
-    assert.ok(nav.indexOf('data-go="archived"') < nav.indexOf('data-go="system"'), "Archived sits above System");
-    let list = page.el("#list").innerHTML;
-    assert.match(list, /<h2 id="list-title">Archived<\/h2>/);
-    const rows = [...list.matchAll(/data-row="(\d+)"/g)].map(m => Number(m[1]));
-    assert.deepEqual(rows, Array.from({ length: 20 }, (_, i) => 2024 - i), "newest close first, 20 to a page");
-    assert.match(list, /data-unarchive="2024">Unarchive</);
-    assert.match(list, /data-arch-older="505"/);
-    await page.click({ dataset: { archOlder: "505" }, disabled: false });
-    list = page.el("#list").innerHTML;
-    assert.deepEqual([...list.matchAll(/data-row="(\d+)"/g)].map(m => Number(m[1])).slice(20), [2004, 2003, 2002, 2001, 2000, 80]);
-    assert.doesNotMatch(list, /data-arch-older/, "the last page");
-    page.go("archived/topic/80"); await settle();
-    assert.match(page.el("#thread").innerHTML, /<span class="tools">.*data-unarchive="80">Unarchive<\/button><\/span><\/header>/s);
-    assert.doesNotMatch(page.el("#thread").innerHTML, /data-archive="80"/);
-  }
-  const posts = [];
-  const live = await liveAt("#archived", posts, () => ({ ok: true, text: "Unarchived" }));
-  assert.match(live.el("#list").innerHTML, /data-row="80"/);
-  await live.click({ dataset: { unarchive: "80" } });
-  assert.deepEqual(posts, [["api/topics/80/reopen", {}, false]]);
 });
 
 test("the hash names the view and the open item, and a bad hash falls back to Needs you", () => {

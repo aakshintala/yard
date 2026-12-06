@@ -232,8 +232,6 @@ pub enum StoreError {
         "topic {0} is a park: it closes when the ticket is unparked or closed, or the park moves"
     )]
     ParkClosedByHand(i64),
-    #[error("topic {0} is a park: its thread is not reopened, the ticket parks again instead")]
-    ParkReopened(i64),
     #[error("\"{0}\" is not a trigger; the forms are: {forms}", forms = commitments::TRIGGER_FORMS)]
     BadTrigger(String),
     #[error("{0} is not in the future: act now instead")]

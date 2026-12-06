@@ -1141,6 +1141,22 @@ mod tests {
     }
 
     #[test]
+    fn the_owner_reopens_a_closed_park_topic_and_it_owes_no_one() {
+        let (store, _) = store();
+        let id = ticket(&store, "one", &[]).id;
+        park(&store, id, "ci_failed", "ci red");
+        let root = store.open_park(id).unwrap().unwrap();
+        store
+            .append_event(id, "unparked", &json!({"by": "flywheel"}))
+            .unwrap();
+        assert!(!store.topic(root.id).unwrap().open);
+        store.reopen_topic(root.id, "owner", None).unwrap();
+        let topic = store.topic(root.id).unwrap();
+        assert!(topic.open);
+        assert_eq!(topic.owes, None);
+    }
+
+    #[test]
     fn park_moves_are_counted_per_reason_and_pair_of_roles_in_the_window() {
         let (store, clock) = store();
         let id = ticket(&store, "one", &[]).id;

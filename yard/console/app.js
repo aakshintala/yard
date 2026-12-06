@@ -81,7 +81,6 @@ async function load(name) {
 /* The list behind a view. */
 function listSource(view = state.view) {
   if (view === "system") return "system";
-  if (view === "archived") return "topics?state=closed";   // the owner's closed threads, newest first by close, 20 to a page
   if (view.startsWith("dm/")) return `direct/${encodeURIComponent(view.slice(3))}`;
   if (view.startsWith("w/")) return `topics?work=${encodeURIComponent(view.slice(2))}`;
   // Needs you is the owner's own open threads: those that need the owner first, then "Yours, nothing needed".
@@ -295,7 +294,7 @@ function renderNav() {
     ${ss.length ? `<h2>Streams</h2>${ss.map(w => navButton(`w/${w.slug}`, w.name, w.open, { cls: "stream", needs: w.needs_you })).join("")}` : ""}
     <h2>Direct</h2>
     ${d.direct.map(r => navButton(`dm/${r.role}`, nameOf(r.role), r.reading ? "reading" : "", { cls: "dm", needs: r.needs_you, extra: `<i class="dot" data-role="${esc(r.role)}" aria-hidden="true"></i>` })).join("")}
-    <div class="foot">${navButton("archived", "Archived", "", { cls: "arch" })}${navButton("system", "System", sys[1], { cls: "sys", extra: `<i class="dot ${sys[0]}" aria-hidden="true"></i>` })}
+    <div class="foot">${navButton("system", "System", sys[1], { cls: "sys", extra: `<i class="dot ${sys[0]}" aria-hidden="true"></i>` })}
       <p><a href="#all">All threads</a></p></div>`;
 }
 
@@ -306,7 +305,6 @@ const GLYPH = {
 };
 const muteButton = t => `<button type="button" class="ico${t.muted ? " un" : ""}" data-mute="${esc(t.id)}" data-muted="${t.muted}" aria-label="${t.muted ? "Unmute" : "Mute"}" title="${t.muted ? "Unmute" : "Mute: show nothing from this thread unless it asks you something"}">${GLYPH.mute}<span class="mt" aria-hidden="true">Muted</span></button>`;
 const archiveButton = t => `<button type="button" class="ico" data-archive="${esc(t.id)}" aria-label="Archive" title="Archive">${GLYPH.archive}</button>`;
-const unarchiveButton = t => `<button type="button" class="sum" data-unarchive="${esc(t.id)}">Unarchive</button>`;
 function rowWhere(t, inWork) {
   const roleNames = t.members.filter(m => m !== "owner" && m !== "yardd");
   const parts = [];
@@ -325,7 +323,7 @@ function threadRow(t, inWork) {
       <span class="title">${esc(t.title)}${t.muted ? '<span class="mlabel">muted</span>' : ""}</span><time>${hm(t.last_at)}</time>
       <span class="last">${ask ? `<span class="needs-tag">Needs you.</span> ` : ""}${esc(who)}${asks}: ${esc(t.headline || t.last)}</span>
       <span class="in">${esc(rowWhere(t, inWork))}${unread(t) ? SR(". New posts") : ""}</span></button>
-    <span class="rowacts">${t.state === "open" ? muteButton(t) + archiveButton(t) : unarchiveButton(t)}</span></div>`;
+    ${t.state === "open" ? `<span class="rowacts">${muteButton(t)}${archiveButton(t)}</span>` : ""}</div>`;
 }
 /* Rows that need the owner first, then the rest, then muted ones under "Muted"; newest first in each. */
 function sortRows(ts) {
@@ -342,7 +340,6 @@ function listHtml() {
   const v = state.view, name = listSource(), d = data[name];
   const newBtn = `<button type="button" class="new" data-go="${esc(v)}/new/thread">New thread</button>`;
   const w = v.startsWith("w/") ? workOf(v.slice(2)) : null;
-  if (v === "archived") return archivedHtml(d, name);
   const title = v === "needs" ? "Needs you" : v === "general" ? "General" : v === "all" ? "All threads" : w ? w.name : v.startsWith("w/") ? v.slice(2) : "Threads";
   let h = `<header><h2 id="list-title">${esc(title)}</h2>${newBtn}</header>`;
   if (w && w.kind === "stream") h += `<p class="scope">${w.open} open, kept by ${esc(w.keeper)}. Roles handle these without you. A thread shows under Needs you only when one asks you something.</p>`;
@@ -357,16 +354,6 @@ function listHtml() {
   if (!d.topics.length && v !== "needs") h += `<p class="empty">No threads here yet.${w ? ` Start one with New thread, or ${TRIAGE} will place one here when it fits.` : ""}</p>`;
   if (g.muted.length) h += subhead("Muted") + g.muted.map(t => threadRow(t, inWork)).join("");
   return h;
-}
-/* Archived: closed threads newest first by close, as yardd pages them. The poll reads the first page; "Show older" adds the rest. */
-const archOlder = { topics: [], next: undefined };
-function archivedHtml(d, name) {
-  let h = `<header><h2 id="list-title">Archived</h2></header><p class="scope">Threads you archived, or that closed, newest first. Unarchive opens one again with every post it had.</p>`;
-  if (!d) return h + failed(name);
-  const onFirst = new Set(d.topics.map(t => t.id)), ts = d.topics.concat(archOlder.topics.filter(t => !onFirst.has(t.id)));
-  const next = archOlder.next === undefined ? d.next_before : archOlder.next;
-  return h + (ts.length ? ts.map(t => threadRow(t, false)).join("") : `<p class="empty">Nothing archived.</p>`)
-    + (next != null ? `<button type="button" class="btn" data-arch-older="${esc(next)}">Show older</button>` : "");
 }
 /* Pages of a Direct conversation older than the one the poll reads, fetched by "Show older". */
 const dmOlder = { posts: [], next: undefined };
@@ -406,7 +393,7 @@ function focusKey(regions) {
   const a = document.activeElement;
   if (!a || !a.dataset || !regions.some(r => r.contains(a))) return null;
   const q = v => String(v).replace(/["\\]/g, "\\$&");
-  let sel = Object.entries(a.dataset).map(([k, v]) => k === "older" || k === "archOlder" ? `[data-${k === "older" ? "older" : "arch-older"}]` : `[data-${k.replace(/[A-Z]/g, c => "-" + c.toLowerCase())}="${q(v)}"]`).join("");   // "Show older" carries the next cursor, which changes
+  let sel = Object.entries(a.dataset).map(([k, v]) => k === "older" ? "[data-older]" : `[data-${k.replace(/[A-Z]/g, c => "-" + c.toLowerCase())}="${q(v)}"]`).join("");   // "Show older" carries the next cursor, which changes
   const href = a.getAttribute && a.getAttribute("href");
   if (href) sel += `[href="${q(href)}"]`;
   return sel || null;
@@ -531,7 +518,7 @@ function sumButton(t) {
 function threadHead(t, back) {
   const open = t.state === "open";
   return `<header><div><h2>${back}<span id="thread-title">${esc(t.title)}</span></h2>${whereHtml(t)}</div>
-    <span class="tools">${open ? `<button type="button" class="sum" data-move="${esc(t.id)}" aria-label="Move to a piece of work">Move</button>` : ""}${sumButton(t)}${open ? muteButton(t) + archiveButton(t) : unarchiveButton(t)}</span></header>`;
+    <span class="tools">${open ? `<button type="button" class="sum" data-move="${esc(t.id)}" aria-label="Move to a piece of work">Move</button>` : ""}${sumButton(t)}${open ? muteButton(t) + archiveButton(t) : ""}</span></header>`;
 }
 /* Who the next post would start, and who is reading now. */
 function startsLine(reading, tags, cc) {
@@ -687,7 +674,7 @@ function renderOpen(full) {
 /* ---------- routing ----------
    The hash names the view and the open item: #needs, #w/eval/topic/1, #general/new/thread, #dm/design/r/design.
    Every change goes through it, so a reload or a pasted link restores the view and Back works. */
-const VIEWS = ["needs", "general", "archived", "system", "all"];
+const VIEWS = ["needs", "general", "system", "all"];
 const KINDS = ["topic", "new", "t", "r"];
 function parseRoute(hash) {
   const parts = String(hash || "").replace(/^#\/?/, "").split("/");
@@ -709,7 +696,7 @@ function navigate(view, open) {
 }
 function applyRoute({ view, open }) {
   const viewChanged = view !== state.view;
-  if (viewChanged) { state.view = view; window.scrollTo(0, 0); dmOlder.posts = []; dmOlder.next = undefined; archOlder.topics = []; archOlder.next = undefined; }
+  if (viewChanged) { state.view = view; window.scrollTo(0, 0); dmOlder.posts = []; dmOlder.next = undefined; }
   const o = state.open, same = open && o && o.kind === open.kind && String(o.id) === String(open.id);
   if (!same) {
     const had = o;
@@ -971,18 +958,12 @@ function retractSheet(id) {
     <p>The answer stops counting. A ticket it let go on that has not merged waits on you again, and ${a ? esc(nameOf(a.role)) : "the role"} is told.</p>`,
   () => send(`decisions/${encodeURIComponent(id)}/retract`, {}, "Retracted"), "Not what I said", true);
 }
-/* Archive is one press: it can be undone, so it asks nothing. The foot line offers Undo for 8 seconds. */
-const UNDO_MS = 8000;
-async function archive(id) {
-  if (!await send(`topics/${id}/close`, {}, "Archived")) return;
-  draft.set(String(id), "");
-  const t = $("#toast");
-  t.innerHTML = `Archived <button type="button" data-unarchive="${esc(id)}">Undo</button>`;
-  clearTimeout(toast.h); toast.h = setTimeout(() => { t.textContent = ""; }, UNDO_MS);
-}
-async function unarchive(id) {
-  archOlder.topics = []; archOlder.next = undefined;   // the thread leaves the archived pages: read them again from the first
-  await send(`topics/${id}/reopen`, {}, "Unarchived");
+function archiveSheet(id) {
+  openSheet(`<h3 id="sheet-title">Archive this thread? It becomes read-only.</h3>`, async () => {
+    const sent = await send(`topics/${id}/close`, {}, "Archived");
+    if (sent) draft.set(String(id), "");
+    return sent;
+  }, "Archive", true);
 }
 
 /* ---------- writes from the composer ---------- */
@@ -1082,20 +1063,7 @@ document.addEventListener("click", async e => {
   if (d.post && b.getAttribute("href").startsWith("#post-")) { e.preventDefault(); const p = $(`#post-${d.post}`); if (p) { p.scrollIntoView({ block: "center" }); } return; }
   if (d.open) { navigate(state.view, { kind: d.open, id: d.id }); return; }
   if (d.mute) { const m = d.muted === "true"; await send(`topics/${d.mute}/mute`, { muted: !m }, m ? "Unmuted" : "Muted"); return; }
-  if (d.archive) { await archive(d.archive); return; }
-  if (d.unarchive) { await unarchive(d.unarchive); return; }
-  if (d.archOlder) {
-    if (b.disabled) return;
-    b.disabled = true;
-    try {
-      const name = `topics?state=closed&before=${encodeURIComponent(d.archOlder)}`, r = await getJSON(source(name));
-      if (!r.ok) throw new Error(`HTTP ${r.status}`);
-      const text = await r.text(), j = JSON.parse(FIXTURES ? fixtureThreads(name, text) : text);
-      if (state.view === "archived") { archOlder.topics.push(...j.topics); archOlder.next = j.next_before; render(); }
-    } catch (err) { toast(`Could not load older threads: ${err.message}`); }
-    b.disabled = false;
-    return;
-  }
+  if (d.archive) { archiveSheet(d.archive); return; }
   if (d.move) { moveSheet(d.move); return; }
   if (d.sum) {
     const t = data[`topics/${d.sum}`], id = Number(d.sum);
