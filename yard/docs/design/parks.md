@@ -34,16 +34,16 @@ The rule for the conductor and for every new failure it learns to see:
 
 Built or filed: a GitHub 5xx or transport error waits (#189); a refused merge waits up to its cap (#189); a host with no connected worker waits (#175); a main whose CI is still running is not red (#164, #171).
 
-A wait has no end, so one that lasts needs a voice. `yardd` keeps one record per condition, not per ticket: `github`, `host:<name>`, `main:<repo>` and `ci:<repo>`, and a host's guards, `host:<name>:disk` and `host:<name>:memory` (repos.md section 5). The first three open when the first pass waits on them. `ci:<repo>` opens when a ticket of the repo has waited on one head's checks for `[waits] ci_minutes` (default 60), counted from the step that began the wait, not from the push, since CI running for less than that is the common path; it closes when no ticket of the repo is past that time.
+A wait has no end, so one that lasts needs a voice. `yardd` keeps one record per condition, not per ticket: `github`, `host:<name>`, `main:<repo>` and `ci:<repo>`, a host's guards, `host:<name>:disk` and `host:<name>:memory` (repos.md section 5), and `host:<name>:harness`, a ticket marked for the host whose step has no harness entry the host can run (D-164-1). While the host's worker is not connected, the wait ends on the tick its ticket loses the host mark or a `not-harness` mark it waited under, which `yardd` reads from its own state, but sends no harness alert, since entries cannot be read: the host's own wait alerts (D-164-2). The first three open when the first pass waits on them. `ci:<repo>` opens when a ticket of the repo has waited on one head's checks for `[waits] ci_minutes` (default 60), counted from the step that began the wait, not from the push, since CI running for less than that is the common path; it closes when no ticket of the repo is past that time.
 
 | Rule | Detail |
 |---|---|
 | Opened | When the first pass waits on the condition. A `host:<name>` condition counts every open ticket placed on the host, whether or not its claim is live; a `main:<repo>` condition counts the tickets the red main actually holds: those held at their merge and those waiting `main_red` (order.md section 4), not the ticket marked as main's fix, nor one blocked for another reason. A red main holds no start, so a start is not in the set. The count, the alert's ticket total and the `yard status` row all use that set, since the total is what the urgency of the fix rests on |
 | Alert | One `alert` post to the condition's role once it has been open `[waits] alert_after_minutes` (default 30; `ci:<repo>` alerts when it opens): switchyard for `github`, `host:<name>` and `ci:<repo>`, flywheel for `main:<repo>`. The `github` alert goes to flywheel as well, which paces lanes through an outage. The post lists how many tickets wait on it; a `main:<repo>` alert names each failed check, its run and the platform it runs on, and a `ci:<repo>` alert the runs that are stuck. An alert that names them waits until `yardd` has read them: a failed read is tried again at the next tick or pass, and the alert is posted once, with them. A brief names a red main's failed checks whether or not a condition is open. It is not repeated |
-| Closed | When a pass that waited on it gets past it (a `github` or `github:<repo>` outage ends when one of its holders' passes gets past it, since GitHub has then answered); a ticket that is parked or closed no longer waits, so it stops holding any condition at the next tick; for `ci:<repo>`, when no ticket of the repo is still past the threshold, so the last one to clear closes it, not the first. A condition that closes before its alert posts nothing. One that closes after it writes a `note` from `yardd` to the same role, with `reply_to` the alert, saying it cleared and after how long. An `alert` is not a topic, so nothing is left open and the board's rules do not change |
+| Closed | When a pass that waited on it gets past it (a `github` or `github:<repo>` outage ends when one of its holders' passes gets past it, since GitHub has then answered); a ticket that is parked or closed no longer waits, so it stops holding any condition at the next tick; for `ci:<repo>`, when no ticket of the repo is still past the threshold, so the last one to clear closes it, not the first. A condition that closes before its alert posts nothing. One that closes after it has `yardd` close the alert's topic with a `closed` post saying it cleared and after how long. An `alert` from `yardd` to a role is the root of a topic (console-api.md Amendment 15), so the role can reply on it; `yardd` closes it when the condition ends, so nothing is left open |
 | Shown | `yard status` and `GET /api/status` list open conditions with their age and ticket count |
 
-Two conditions alert `owner` from `yardd` as well, once per condition, with a clearing note when they end. A GitHub outage on one repo is `github:<repo>`, and alerts `owner` after `[waits] alert_after_minutes`. A required check queued over an hour is `ci-queued:<repo>`; it alerts `owner`, and also alerts switchyard through `ci:<repo>`. A stored row under the outage's old name is read as `github:<repo>`; no migration rewrites it.
+Two more conditions alert a role, once per condition, with a clearing note when they end. A GitHub outage on one repo is `github:<repo>`, and alerts the role `[alerts] github_repo` names after `[waits] alert_after_minutes`. A required check queued over an hour is `ci-queued:<repo>`; it alerts the role `[alerts] ci_queued` names, beside the `ci:<repo>` alert. Neither goes to `owner` unless console-api.md Amendment 15 sends it on. A stored row under the outage's old name is read as `github:<repo>`; no migration rewrites it.
 
 A red main that lasts is work, not waiting. The `main:<repo>` alert is flywheel's cue to file the ticket that fixes main, with the check and run from the alert; tickets go on waiting until main is green or the repo's `main_checks` (repos.md) stop counting that check.
 
@@ -104,7 +104,7 @@ How a job says it. The briefs that end with a `STATUS:` line (`build.md`, `fix.m
 
 The conductor reads the first word after `BLOCKED`: `environment:` or `denied:` gives the `blocked` result of that kind, with the rest of the line as `text`. A `denied:` line is split on the labelled markers ` | cwd: ` and ` | refused by: `, at the last occurrence of each, so a pipe inside the command survives, into `command`, `cwd` and `refused`. A `denied:` line missing a part parks `denied` with the whole line in `text` and the parts it did give; it never falls to `job_failed`. Any other `STATUS: BLOCKED` line is a failed job, as today.
 
-What the conductor adds. The taker should not have to ask, so the park's `seen` also carries what yard already knows: the host, the job's id, its model with the family and provider the job's row records, the worktree path, the head and the job log's path. The job row does not record the harness (config's `harness` is read by the `not-harness` mark only, move.md, not built), so `seen` names none until it does. An `environment` park adds a reading of the host that ran the job, taken by that host when the job's result is read, not by yardd: available memory, free swap, and free disk on the filesystem of the lane worktrees. A worker's reading is the worker's; a result from a host that sends none says `not read`. A build killed for memory prints no error of its own, and the reading is then the only evidence. An `environment` park raised by a verify finding has a `seen` of one line per finding in `spec_gap`'s form (review-rounds.md section 1d), then all of the above: the host, the verify job's id, its model with family and provider, the worktree path, the head, the job log's path and the host reading. The taker, switchyard, does not have to search the store for the machine or the log (D-157-1).
+What the conductor adds. The taker should not have to ask, so the park's `seen` also carries what yard already knows: the host, the job's id, its model with the family and provider the job's row records, the worktree path, the head and the job log's path. The job row does not record the harness (config's `harness` is read by the `not-harness` mark only, move.md section 9), so `seen` names none until it does. An `environment` park adds a reading of the host that ran the job, taken by that host when the job's result is read, not by yardd: available memory, free swap, and free disk on the filesystem of the lane worktrees. A worker's reading is the worker's; a result from a host that sends none says `not read`. A build killed for memory prints no error of its own, and the reading is then the only evidence. An `environment` park raised by a verify finding has a `seen` of one line per finding in `spec_gap`'s form (review-rounds.md section 1d), then all of the above: the host, the verify job's id, its model with family and provider, the worktree path, the head, the job log's path and the host reading. The taker, switchyard, does not have to search the store for the machine or the log (D-157-1).
 
 When the owner is the taker. A `workflow_edit` park with no grant holder, and any park moved to `owner`, has its topic on the console like every topic the owner owes. Two console writes end it, both signed (identities.md section 4):
 
@@ -275,7 +275,7 @@ Where roles share `yardd`'s account. A role's session that runs under `yardd`'s 
 | Stale | A park whose topic has no post from its taker for `[parks] stale_hours` (default 4) |
 | A taker that is not there | The limit is `[parks] absent_minutes` (default 30) while the taker has no running activation and no connected `yard wait`. A taker is connected while a `yard wait --for <taker>` call is open, and for 60 seconds after one returns. A taker that is working gets the 4 hours; one that is gone is reported at once |
 | What happens | One `alert` post to `owner`, naming the ticket, the reason, the taker and the age. Not repeated for that park |
-| With activations (R5) | An activation on a park that ends unsettled twice already alerts the owner (roles.md section 3); the stale rule covers a taker that never started |
+| With activations (R5) | An activation on a park that ends unsettled twice already posts its alert (roles.md section 3; console-api.md Amendment 15 says who gets it); the stale rule covers a taker that never started |
 | A parked ticket and its lane | A parked ticket does not take a lane (#131), so a stale park costs a ticket's time and no capacity |
 
 ## 5. What to measure
@@ -290,6 +290,25 @@ Where roles share `yardd`'s account. A role's session that runs under `yardd`'s 
 | `unassisted` | Tickets merged with no `parked` and no `spend.stopped` record, and no write by a person or role between claim and merge, of all merged |
 
 `unassisted` is the number the project exists to raise. It is reported on the System tab beside the rounds table.
+
+### 5a. Blocked time, by the ticket that blocks (amendment, 2026-12-07)
+
+Waiting for another ticket to merge is not a park and is not a limit, so neither section 5 nor worker.md section 6b counts it. That time is a decision: someone cut the work as a chain. The report gives it per blocking ticket, so the chain that cost most can be cut again as parallel tickets.
+
+The store keeps a blocker edge with no time, and removes it on `yard ticket unblock`, so the time cannot be read back today.
+
+| Rule | Detail |
+|---|---|
+| What is recorded | A table `ticket_blocks`: `ticket`, `blocked_by`, `started_at`, `ended_at`. One open row for each edge whose two tickets are both open |
+| When a row opens and ends | In the transaction that makes the change, not at a tick, so no time is unrecorded while `yardd` is stopped. It opens when the edge is added, at `yard ticket new` or `yard ticket block`, and only when both tickets are open: an edge to or from a closed ticket opens none. It ends when the blocking ticket closes, when the edge is removed, or when the blocked ticket closes. Adding an edge that exists opens no second row |
+| Edges that exist when this is built | Each edge with both tickets open gets a row that starts at the migration. Time before it is not known and not guessed; `blocked_from` says where the record starts |
+| How long rows are kept | As `ticket_waits`: `[store] wait_days` after the row ends (settings.md), deleted by the same daily delete |
+| `blocked[]` on `GET /api/rounds` | Per blocking ticket, over the window: `ticket`, its title and state, `tickets` (how many it blocked), `total_secs` (the sum of its rows, cut to the window and to `blocked_from`) and `sole_secs`, cut the same way, so neither counts time whose rows may have been deleted. Ordered by `sole_secs`, longest first |
+| `sole_secs` | The part of `total_secs` in which this was the blocked ticket's only open blocker, read from the rows of this table alone. It is an upper bound on what a new cut would win back, not a measure of cause: it counts an edge added to a ticket already at work, which waits on its blocker all the same (section 3, a park that becomes a ticket), and it counts time the blocked ticket was also parked, stopped for spend or held. The store keeps no history of holds, and a ticket that has not started is seldom any of the three. Rejected: recording parks and holds here too, which copies two records to refine a number read once a week |
+| `blocked_from` | Where the record starts for this window: the latest of the window's start, the time the migration ran and the time the daily delete last cut at. The store keeps the last two as one mark that only moves forward, as worker.md section 6b keeps `held_from`, so an old open row or an empty table does not move it back |
+| Where it is read | `GET /api/rounds`; the System tab, as a table "Blocked on a ticket" under "Where waiting went", ten rows with a link to the rest; and `yard waits`, as a second table (worker.md W10 builds the command). Both print "since <date>" when `blocked_from` is later than the window's start |
+
+Rejected: counting blocked time as a reason in `ticket_waits`. Its rows are written at a tick for a ticket that is ready; a blocked ticket is not ready, and mixing a decision in with the limits would hide which cap to move.
 
 ## Contract changes
 
@@ -337,11 +356,11 @@ Depends on: #175.
 
 Done when:
 - [ ] `yardd` keeps a record per condition (`github`, `host:<name>`, `main:<repo>`, `ci:<repo>`), opened and closed as in section 1.
-- [ ] One `alert` to the condition's role after `[waits] alert_after_minutes`, with the count of tickets waiting; a condition that closes after its alert writes the clearing `note`, and one that closes before it writes nothing.
-- [ ] `ci_queued` (a required check queued over one hour) and `ci_outage` (the adapter reports an outage for `[waits] alert_after_minutes`) each alert `owner` from `yardd` once per condition and post a clearing note when it ends. D-148-1: these are `ci-queued:<repo>` and `github:<repo>`; `ci:<repo>` means only a ticket's head-checks wait, and a queued check over an hour also alerts switchyard through it.
+- [ ] One `alert` to the condition's role after `[waits] alert_after_minutes`, with the count of tickets waiting; a condition that closes after its alert writes the clearing line, and one that closes before it writes nothing. (The line was a `note` as built; console-api.md Amendment 15 and its ticket 50 make it the `closed` post of the alert's topic.)
+- [ ] `ci_queued` (a required check queued over one hour) and `ci_outage` (the adapter reports an outage for `[waits] alert_after_minutes`) each alert once per condition and clear when it ends. (They alerted `owner` as built; console-api.md Amendment 15 and its ticket 50 send them to a role.) D-148-1: these are `ci-queued:<repo>` and `github:<repo>`; `ci:<repo>` means only a ticket's head-checks wait, and a queued check over an hour also alerts switchyard through it.
 - [ ] `yard status` and `GET /api/status` list open conditions.
 - [ ] Part 8 of an activation's brief (roles.md section 6) lists each open condition, and a red main's failed checks as the `main:<repo>` alert names them.
-- [ ] Tests on the fake clock and fake `GitHub`: twenty tickets waiting on an outage for an hour give one alert and no park, and its end one note; an outage of ten minutes gives no post; a ticket waiting 61 minutes on one head's checks opens `ci:<repo>` with its alert.
+- [ ] Tests on the fake clock and fake `GitHub`: twenty tickets waiting on an outage for an hour give one alert and no park, and its end one clearing line; an outage of ten minutes gives no post; a ticket waiting 61 minutes on one head's checks opens `ci:<repo>` with its alert.
 
 ### P3. A stale park reaches the owner
 
@@ -387,3 +406,15 @@ Done when:
 - [ ] `ticket close` on a ticket whose saved commit changes a workflow parks `workflow_edit` without trying the push; an unpark after the taker's push to `refs/yard/closed/<ticket>` saves again with `yardd`'s token, records `close.saved` and finishes the close, when the worktree changed since the taker's push included; an unpark whose save is refused leaves the park with the refusal in `seen` (tests on the fake `GitHub`, which refuses a workflow change the remote does not hold and accepts one it does).
 - [ ] A save GitHub refuses for want of `workflows` parks `workflow_edit` with the message in `seen` (test).
 - [ ] contracts.md and identities.md are amended in the same PR.
+
+### P7. Blocked time by blocking ticket
+
+Depends on: P4, worker.md W10.
+
+Done when:
+- [ ] `ticket_blocks` is written as section 5a gives, in the transaction of each change (tests: an edge added at `ticket new` and by `ticket block`; ended by the blocker's close, by `ticket unblock` and by the blocked ticket's close; an edge added twice makes one row; an edge added with either ticket closed makes none).
+- [ ] The migration opens a row for each edge with both tickets open and none for an edge with a closed ticket (test).
+- [ ] `GET /api/rounds` returns `blocked[]` and `blocked_from`; `sole_secs` leaves out time with a second open blocker (test: a ticket blocked by two tickets, one closing before the other, gives the second its sole time only from the first's close). `blocked_from` does not move back for an old open row, an empty table or a `wait_days` raised after rows were deleted (tests).
+- [ ] Rows are pruned by `[store] wait_days`, and no total counts time before `blocked_from` (test: an open edge older than the kept time, whose second blocker's row was deleted, gets no sole time from before the cut).
+- [ ] The System tab shows "Blocked on a ticket", and `yard waits` prints the table; both print "since <date>" when `blocked_from` is later than the window's start; `--json` carries `blocked[]` and `blocked_from`.
+- [ ] contracts.md and console-api.md are amended in the same PR; contracts.md gives `store.wait_days` its range, 1 to 90.

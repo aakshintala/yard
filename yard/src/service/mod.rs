@@ -186,6 +186,11 @@ pub struct State {
     /// The Apps whose key yardd found at startup: `agents`, `reviewer`.
     /// `yard doctor` reads them from the status.
     pub keys: Vec<String>,
+    /// Tickets whose `host:<name>:harness` wait ended on a tick, and whose
+    /// pass has not started since: their admission checks the lane cap as a
+    /// ticket's start does. Memory only.
+    #[serde(skip)]
+    pub harness_resumed: BTreeSet<TicketId>,
     /// The `NoModel` wait each ticket's last pass ended in, so it is told to
     /// the operator once, not on every pass.
     #[serde(skip)]
@@ -378,6 +383,20 @@ pub trait Lanes: Send + Sync {
             port: "git",
             message: format!("this yardd has no live adapters to write {repo} with"),
         }))
+    }
+
+    /// Whether `host` can run no harness entry of `ticket`'s `kind` job at
+    /// `tier` under the ticket's `not-harness` marks now (D-164-1), read the
+    /// way a pick reads it. `None` where it cannot be read: lanes with no job
+    /// runner, or one that fails.
+    fn harness_gap(
+        &self,
+        _ticket: TicketId,
+        _host: &str,
+        _kind: crate::ports::job_runner::JobKind,
+        _tier: crate::types::Tier,
+    ) -> Option<bool> {
+        None
     }
 
     /// The job runner activations start on: `[service] host`'s
@@ -918,6 +937,49 @@ impl Lanes for LiveLanes {
             })?;
         let github = crate::cli::live_github(&self.config, &base, &self.tokens)?;
         Ok(github.branch_head(repo, branch)?)
+    }
+
+    fn harness_gap(
+        &self,
+        ticket: TicketId,
+        host: &str,
+        kind: crate::ports::job_runner::JobKind,
+        tier: crate::types::Tier,
+    ) -> Option<bool> {
+        let store = Store::open_configured(&self.config, Arc::new(SystemClock)).ok()?;
+        let ticket = store.ticket(ticket).ok()?;
+        let live = live_ports(&self.config, &self.yard, Some(&ticket.repo), &self.tokens).ok()?;
+        let jobs = self.jobs(host, live.jobs).ok()?;
+        // Read through the router the passes launch by, so a review or
+        // verify the review worker serves is judged on its list.
+        let routed = ReviewRouter {
+            lanes: &*jobs,
+            review: self.review_jobs(&ticket.repo).ok()?,
+            store: &store,
+        };
+        let jobs = &routed as &dyn JobRunner;
+        // The gap reads the list, the host's refusals and the marks only.
+        let spec = crate::ports::job_runner::JobSpec {
+            ticket: ticket.id,
+            ticket_kind: ticket.kind,
+            kind,
+            worktree: std::path::PathBuf::new(),
+            brief: String::new(),
+            revision: ticket.revision,
+            findings: Vec::new(),
+            authors: Vec::new(),
+            builder: None,
+            tier,
+            repair: None,
+            conflict: None,
+            merge_review: None,
+            activation: None,
+            docs: String::new(),
+            not_harness: ticket.not_harness,
+            head: None,
+            token: None,
+        };
+        jobs.pick(&spec).map(|pick| pick.harness_gap)
     }
 
     fn activation_jobs(&self) -> Result<Box<dyn JobRunner>, PortError> {

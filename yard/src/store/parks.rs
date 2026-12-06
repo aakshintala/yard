@@ -58,7 +58,8 @@ pub fn open_stop(events: &[EventRow]) -> Option<usize> {
 /// who takes a park, a retraction (`decision.retracted`) withdraws an owner
 /// answer, an edit (`ticket.edited`) changes the ticket's text, a mark
 /// (`ticket.fixes_main`) says it fixes a red main, a host mark
-/// (`ticket.marked`) names where it runs, and a wip save records
+/// (`ticket.marked`) names where it runs, a harness mark
+/// (`ticket.not_harness`) names where it does not, and a wip save records
 /// where a job's work is kept; none is the ticket doing anything.
 pub fn is_annotation(name: &str) -> bool {
     [
@@ -68,6 +69,7 @@ pub fn is_annotation(name: &str) -> bool {
         super::TICKET_BODY_CHANGED,
         super::TICKET_FIXES_MAIN,
         super::TICKET_MARKED,
+        super::TICKET_NOT_HARNESS,
         WIP_SAVED,
         WIP_FAILED,
     ]

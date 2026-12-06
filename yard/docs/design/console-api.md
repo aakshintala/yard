@@ -1132,8 +1132,8 @@ A second pass over the console at 390px. The home page's layout is not in this a
 | Row actions | Below 900px a thread row has no mute or archive control. Swiping the row left shows Archive, and a full swipe archives; swiping right shows Mute or Unmute. A long press opens the same two actions as a sheet, for a reader who cannot swipe. From 900px the controls show on the row when it is hovered or focused |
 | Picking roles | The role control on a new thread and on a reply opens a list of roles in which each row is a toggle: a press selects, a second press unselects, and any number may be selected. The control then reads the selected names, or "<n> roles" past two. Each selected role is tagged. `POST /api/topics` takes `"to"` as a list of roles; one name as a string is still accepted. With `work` set, `to` is still refused |
 | Wording | "You is next" reads "You're next". The line "Replies take a few minutes" is removed |
-| Text size | A role's post and the owner's post use the same text size |
-| Times | A post or row from an earlier day shows the day with the time: "Fri 04:10", and a date once it is more than six days old |
+| Text size | A role's post and the owner's post use the same text size. Under 900px both are 17px: it is the phone's reading size, and the two sides of a conversation read as one text. Code inside a post keeps the size it has. From 900px nothing changes |
+| Times | A post or row from an earlier day shows the day with the time: "Fri 04:10", and a date once it is more than six days old. Days are calendar days in the device's time zone, never a count of hours. Today: "04:10". One to six calendar days before today: the weekday and the time, "Fri 04:10". Seven or more calendar days before today, in this calendar year: the date and the time, "28 Nov 04:10". A day in an earlier calendar year: the date with the year and no time, "28 Nov 2025". The month is its three-letter English name, the day has no leading zero, and the time is 24-hour. A post from this weekday last week is seven days old and so reads as a date, never as a bare weekday |
 
 Rejected: role names shown as a row of chips in the composer. With five roles and more to come it crowds the box.
 
@@ -1215,7 +1215,7 @@ Superseded in part by Amendment 2026-12-05 (6): a role may also set a picture, a
 | Where | Change |
 |---|---|
 | `GET /api/nav` | `works[]` and `general` gain `unread` (threads with unread posts) and `last_at`; `direct[]` gains `unread`, `mark` and `activity`; a new `roles` map of role to `mark` `{glyph, colour}` |
-| `GET /api/topics` rows, and `GET /api/direct/{role}`, which now gives `topics` rows of the same shape in place of `posts` | `root_text` (the root's text, to 600 bytes, and `root_more` true when cut), `repliers` (up to three roles, latest first), `unread` (boolean); `order=started` gives rows by `at`, oldest first within the page, paged by `before` |
+| `GET /api/topics` rows, and `GET /api/direct/{role}`, which now gives `topics` rows of the same shape in place of `posts` | `root_text` (the root's text, to 600 bytes, and `root_more` true when cut), `repliers` (up to three roles, latest first), `unread` (boolean); `order=started` gives rows by the id of the thread's root post, the order threads started (`at` is shown and never sorted on), oldest first within the page, paged by `before` |
 | `GET /api/needs-you` rows | `asked_by`, the role whose post the owner owes |
 | Reads | The owner's last look at a thread is its `reads` row (topic, newest post seen, when), written by `POST /api/topics/{id}/seen` and only moved forward. A thread with no row is unread; the migration seeds a row for each thread that exists at its newest post |
 | `yard role mark` | `--glyph`, `--colour`, `--list`; refused with the holder's name when the pair is taken |
@@ -1874,7 +1874,7 @@ The cards, by that rule:
 | Recorded as your answer | "<Role> recorded an answer as yours" | The words, quoted, and when. "If you did not say this, retract it under Settings, Answers recorded for you." |
 | A ticket ran as main's fix while main was red | Unchanged (order.md gives it) | A report; nothing is needed |
 
-Whether the owner should get the host, GitHub, queued-check, token-cap and failed-activation cards at all, when a role is the one that acts on them, is not settled here: they keep their addressee.
+Whether the owner should get the host, GitHub, queued-check, token-cap and failed-activation cards at all, when a role is the one that acts on them, is settled in Amendment 15: a role gets them, and this table is what the owner reads when one is sent on.
 
 ### 49. Cards from `yardd` to the owner read by one rule
 
@@ -1889,3 +1889,59 @@ Done when:
 - [ ] The token-cap card links to the setting; the failed-activation card names the role and carries "Ask <role>".
 - [ ] A card on which there is never anything for the owner to do is a `report` and is not under Needs you (the host card is not one: it stays an alert); one that can end closes itself when its cause ends (tests for the host and the failing-check cards).
 - [ ] The Headlines table and parks.md's body-fields lines are edited in this ticket's PR to read as this rule says.
+
+## Amendment 2026-12-07 (15): a role gets the cards a role acts on
+
+Amendment 14 left one thing open: five cards `yardd` sends the owner describe faults a role repairs. They now go to that role, and reach the owner only when the role cannot or does not take them.
+
+| Card | Goes to | Setting, with its default |
+|---|---|---|
+| A host is down | The role that runs the machines | `[alerts] host = "switchyard"` |
+| GitHub does not answer for a repo | The same | `[alerts] github_repo = "switchyard"` |
+| A check has been queued too long | The same | `[alerts] ci_queued = "switchyard"` |
+| A role reached its day's token cap | The role that paces the work | `[alerts] token_cap = "flywheel"` |
+| An activation ended badly twice | The role that runs the machines | `[alerts] activation_failed = "switchyard"` |
+
+The post to the role is the post Amendment 14 describes, less the lines written to the owner ("Nothing is needed from you"): the same first line, what it means, and the detail. It is an `alert`, posted once, and it closes itself as before.
+
+The role can answer it. Today only an alert to the owner is the root of a topic, so a role cannot reply to one sent to it. An alert from `yardd` to a role becomes a root too, with `yardd` and the role its members: the role's reply is its mark that it has the fault, and its notes on the fault stay with the alert. It starts one activation, not two: roles.md section 3 starts a `post` activation for an alert addressed to a role and a `topic` one for a topic opened to it, and this alert is both. This holds for every alert `yardd` sends a role, the condition alerts of parks.md section 1 included, and the clearing line is the `closed` post that ends the topic. Where `yardd` sees the cause end (a wait condition, a host that is down, a token cap, which ends when the day turns), only `yardd` closes the topic while the cause is open: a role's close is refused, saying the fault is still open, so the clearing line always has a topic to close and the owner's time limit keeps running. Every other alert to a role, a failed activation and worker.md's `tools_failed` among them, has no end `yardd` can see: its role closes it, and closing a failed-activation alert ends the owner's time limit. `yardd` also closes a failed-activation alert when an activation next starts on that subject. However a role's alert ends, by `yardd` or by its role, an owner's card made from it is closed with it, with the same line. The idle sweep (`idle_close_days`) leaves both alone while the cause is open: a host still down does not drop out of anyone's queue because nobody wrote on it. The owner may close their own card at any time, as they may any topic: that is the owner saying they have seen enough. It makes no new card, the role's alert stays open with the role, and when the cause ends `yardd` closes only what is still open and writes nothing on the card the owner closed. The `post` trigger owns it, and the topic trigger does not fire for a root that `yardd` wrote as an alert.
+
+When the owner gets one. Three ways, and in each the owner gets one `alert`, built by Amendment 14's table, whose "what it means" opens with why it came:
+
+| Way | Rule | The opening line |
+|---|---|---|
+| The role hands it on | `yard alert hand <post> --why <text>`, by the alert's role or any role. `yardd` posts the owner's card and adds the role that ran it as a member of that card's topic, so the owner's reply reaches it. Refused on a post that is not one of these five alerts, on one whose cause has ended, and on one the owner already has | "<Role>: <its words>" |
+| The role is not there | When the alert is due, the role it would go to is the role the card is about, or cannot be reached: it has no connected `yard wait` (parks.md section 4) and no activation can start for it, whatever the cause: it has none configured, it has no token cap and so may not be started, it is past its cap, or it was not restarted after failing twice. The alert goes to `owner` at once and not to the role | "<Role> would have had this and is not running." When the role is the card's subject: "This is about <role>, which would have had it." |
+| The role goes quiet | The cause is still open and `[alerts] owner_after_minutes` (default 60) have passed since the alert or the role's last reply on it, whichever is later. A reply of any kind counts and starts the time again, so a role that answered once and then stalled does not leave the fault unwatched | "<Role> has had this for <duration> and last answered <duration> ago." (or "has not answered") |
+
+- The owner gets a card at most once per alert, whichever way comes first.
+- A waiter on the host that is down does not count. For a host's alert, a `yard wait` whose connection comes from that host is not a connected waiter, since a dead machine's connection can stay half open. A role whose only waiter is there, and for which no activation can start, is not there, and the owner gets the card at once. An activation that can start still reaches the role: activations run beside `yardd`, which is up if it is writing the alert.
+- The clearing line closes the role's topic and, when the owner got a card, the owner's.
+- A host that is down: the role decides whether the machine may return. Forgetting a host loses work that was not pushed, and hardware is the owner's, so the role hands the card on when the machine needs hands or is gone for good. Amendment 14's host card is what the owner then reads.
+- The token cap: the role decides whether the work can wait for the reset, and hands the card on when it cannot, since the number is the owner's (roles.md).
+- The stale-park, red-main, failing-check, recorded-answer and main-fix cards are unchanged, and so is a park or question whose taker is the owner.
+- Amendment 14's reply rule gains one case and loses none. A reply the owner writes on a card from `yardd` goes to the role that handed the card on when one did; else to the taker of the ticket's open park when that is a role; else to the role `console.yardd_replies_to` names.
+
+Rejected:
+- All five stay with the owner. The owner's queue then carries cards that can only be forwarded, and a queue read that way is skimmed.
+- A second role before the owner. One more hop of delay on a fault that already has no one on it.
+- Sending the owner a copy at once. That is today's rule with one more post.
+
+### 50. A role gets the cards a role acts on
+
+Depends on 49.
+
+Done when:
+- [ ] `[alerts] host`, `github_repo`, `ci_queued`, `token_cap`, `activation_failed` and `owner_after_minutes` are settings as settings.md gives them, each role key refused at load unless it names a configured role.
+- [ ] Each of the five alerts is posted to its role and not to `owner` (a test per card), with the text this amendment gives.
+- [ ] An alert from `yardd` to a role is a topic root with both as members, and the role's reply on it is accepted (test).
+- [ ] `yard alert hand <post> --why <text>` makes the owner's card with the role's words first and the role a member of its topic, and is refused on any other post, on an ended cause and on an alert the owner already has (tests).
+- [ ] When the role is the card's subject, or has no connected waiter and no activation can start for it, the alert goes to `owner` at once with the opening line (tests: the role's own token cap, with the subject's opening line; a host down with the role not running; a role with activations configured and no token cap; the role running gets it).
+- [ ] An alert from `yardd` to a role starts one activation for it (test).
+- [ ] The owner's reply on a card about a ticket with an open park goes to the park's taker when no role handed the card on (test).
+- [ ] An alert whose cause is still open is sent to `owner` once, with the opening line, when `owner_after_minutes` have passed since it or since the role's last reply on it; a reply starts the time again and the cause ending stops it (tests for each).
+- [ ] A host's alert goes to `owner` at once when the role's only connected waiter is on that host and no activation can start for it, and to the role when one can (tests).
+- [ ] When the cause ends `yardd` closes the role's topic, and the owner's when the owner got a card, with the clearing line (test); a `ci:<repo>` or `main:<repo>` alert is a root the role can reply on and is closed the same way (test); closing the role's failed-activation alert closes the owner's card made from it (test); the idle sweep closes neither the role's alert nor the owner's card while the cause is open (test); the owner closing their card with the cause open makes no new card and leaves the role's alert open, and the cause ending then writes nothing on it (test); a role's close is refused on a condition, host or token-cap alert whose cause is open, and accepted on a failed-activation or `tools_failed` alert (tests).
+- [ ] The owner's reply on a handed-on card goes to the role that handed it on (test).
+- [ ] The pull request that builds ticket 50 (not the one that adds this amendment) edits contracts.md to carry the settings, the command, the root rule for an alert to a role and the three ways, in place of its lines that send these alerts to the owner and that make only an owner's alert a root; parks.md section 1, worker.md section 5 and roles.md section 3 read as this PR edits them.
+
