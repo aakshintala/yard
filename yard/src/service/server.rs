@@ -554,6 +554,38 @@ impl Server {
             }
             Command::Status { role: None, .. } => self.status(),
             Command::Job {
+                command: JobCommand::End { outcome, job, .. },
+            } => {
+                let name = caller.actor.name();
+                let Some(lane) = name.strip_prefix("lane:").and_then(|t| t.parse().ok()) else {
+                    return Err(CliError::Service(format!(
+                        "{name} may not end a job: only the lane running it does"
+                    )));
+                };
+                let store = Store::open_configured(&self.config, self.clock.clone())?
+                    .with_held_tokens(self.shared.tokens.clone());
+                // The job the caller's token was minted for, when it names one.
+                let token_job = match &caller.token {
+                    super::actor::Presented::Valid(row) => {
+                        row.scope.get("job").and_then(|job| job.as_str())
+                    }
+                    _ => None,
+                };
+                let handoff =
+                    store.end_job_with_form(lane, token_job, job, outcome, &request.stdin)?;
+                Ok(Output {
+                    value: serde_json::json!({
+                        "job": handoff.job.0,
+                        "handoff": handoff.id,
+                        "outcome": handoff.outcome,
+                    }),
+                    text: "recorded".to_string(),
+                    code: 0,
+                    raw: false,
+                    notes: Vec::new(),
+                })
+            }
+            Command::Job {
                 command: JobCommand::Stop { ticket, by, why },
             } => {
                 let store = Store::open_configured(&self.config, self.clock.clone())?;
@@ -1243,6 +1275,12 @@ fn names_a_path(command: &Command) -> Option<&'static str> {
             .as_ref()
             .filter(|path| path.as_os_str() != "-")
             .map(|_| "parks"),
+        Command::Job {
+            command: JobCommand::End { form, .. },
+        } => form
+            .as_ref()
+            .filter(|path| path.as_os_str() != "-")
+            .map(|_| "form"),
         Command::Claim { .. }
         | Command::Export { .. }
         | Command::Decision { .. }

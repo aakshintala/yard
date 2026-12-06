@@ -31,7 +31,7 @@ use crate::ports::PortError;
 use crate::ports::git::live::LiveGit;
 use crate::ports::git::{closed_ref, wip_ref};
 use crate::ports::job_runner::JobKind;
-use crate::ports::job_runner::live::LiveConfig;
+use crate::ports::job_runner::live::{Harnesses, LiveConfig};
 use crate::types::TicketId;
 use protocol::{CallError, Ended, FILES, GitCall, JobDirState, JobEntry, Message, VERSION};
 
@@ -61,7 +61,9 @@ fn epoch_ms(at: SystemTime) -> u128 {
         .map_or(0, |since| since.as_millis())
 }
 
-/// `worker.toml`. Every key but `lanes`, `builds` and `only_marked` is required and an
+/// `worker.toml`. Every key but `url`, `lanes`, `builds`, `only_marked`,
+/// `runner`, `lease`, `bare`, `disks`, `min_avail_mem_pct`,
+/// `max_mem_pressure`, `check_env` and `refuse_harness` is required and an
 /// unknown key is an error. A relative path is read against the file's
 /// directory.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -105,6 +107,12 @@ pub struct WorkerConfig {
     /// so a lane cannot extend its own lease.
     #[serde(default)]
     pub lease: Option<PathBuf>,
+    /// Optional: harness names this host runs no job on, whichever path the
+    /// harness takes (`docs/design/harness.md`, section 1). yard reads
+    /// nothing of `delegate`'s own settings: whoever sets a harness to
+    /// `builtin` writes the host's refusals here first. Default none.
+    #[serde(default)]
+    pub refuse_harness: Vec<String>,
     /// Optional: the disks a build writes to besides the lanes disk, each
     /// with its floor (`docs/design/repos.md`, section 5). The lanes disk,
     /// `worktrees`, is guarded at 20 GB unless an entry names it.
@@ -252,6 +260,10 @@ impl WorkerConfig {
             check_env: Vec::new(),
             check_timeout: Duration::ZERO,
             job_timeout: None,
+            harness: Harnesses {
+                refuse: self.refuse_harness.clone(),
+                ..Harnesses::default()
+            },
             credential_config: None,
             url: self.url.clone(),
             token: None,
@@ -846,6 +858,7 @@ impl Worker {
             builds,
             repos,
             only_marked,
+            refuse_harness: self.config.refuse_harness.clone(),
             check_env: self.config.check_env.clone(),
         });
     }

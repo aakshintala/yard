@@ -334,6 +334,7 @@ fn a_build_that_never_ends_parks_with_job_failed_after_the_timeout() {
         check_env: Vec::new(),
         check_timeout: Duration::from_secs(60),
         job_timeout: Some(Duration::from_secs(60)),
+        harness: Default::default(),
     });
     let ticket = world.ticket();
 

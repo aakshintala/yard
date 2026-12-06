@@ -60,6 +60,7 @@ fn host_reports(world: &World) {
         builds: None,
         repos: Vec::new(),
         only_marked: false,
+        refuse_harness: Vec::new(),
         check_env: Vec::new(),
     });
     // The worker's end stays open for the test.
