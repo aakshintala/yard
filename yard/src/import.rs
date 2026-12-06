@@ -407,7 +407,7 @@ fn author(login: &str) -> String {
 }
 
 /// The archive's rows for `issue`: its body when `body`, then its comments.
-fn archive_rows(
+pub fn archive_rows(
     repo: &str,
     issue: &Issue,
     body: bool,
@@ -431,6 +431,101 @@ fn archive_rows(
                 .map(|c| row(true, &c.author, &c.body, c.url.clone())),
         )
         .collect()
+}
+
+/// The kind `issue`'s labels map to, and, when they map to more than one,
+/// the default kind with a line saying so.
+fn kind_of(import: &Import, issue: &Issue) -> (TicketKind, Option<String>) {
+    let mut kinds: Vec<TicketKind> = Vec::new();
+    for kind in issue
+        .labels
+        .iter()
+        .filter_map(|label| import.kind.get(label))
+    {
+        if !kinds.contains(kind) {
+            kinds.push(*kind);
+        }
+    }
+    match kinds.len() {
+        1 => (kinds[0], None),
+        0 => (import.default_kind, None),
+        _ => {
+            let mut mapped: Vec<&str> = issue
+                .labels
+                .iter()
+                .filter(|label| import.kind.contains_key(*label))
+                .map(String::as_str)
+                .collect();
+            mapped.sort_unstable();
+            let seen = format!(
+                "The labels {} map to different kinds; the import took {}.",
+                mapped.join(", "),
+                serde_json::to_value(import.default_kind)
+                    .ok()
+                    .and_then(|v| v.as_str().map(str::to_string))
+                    .unwrap_or_default()
+            );
+            (import.default_kind, Some(seen))
+        }
+    }
+}
+
+/// The ticket the issue poll makes of a new issue (D-165-1, item 5): the
+/// import's kind, carried labels, milestone and `diagnose_first`, no state
+/// label read, parked `imported` for the triage role.
+pub fn polled_ticket(settings: &Repo, repo: &str, issue: &Issue) -> ImportedTicket {
+    let import = &settings.import;
+    let (kind, conflict) = kind_of(import, issue);
+    let outside = !settings.team_logins.contains(&issue.author);
+    let mut seen = format!("A new issue filed on GitHub by {}.", issue.author);
+    if let Some(conflict) = conflict {
+        seen.push('\n');
+        seen.push_str(&conflict);
+    }
+    ImportedTicket {
+        new: NewTicket {
+            github_issue: Some(issue.number),
+            repo: repo.to_string(),
+            title: issue.title.clone(),
+            body: issue.body.clone(),
+            kind,
+            internal: false,
+            blocked_by: Vec::new(),
+            tier: Tier::default(),
+        },
+        moved: Moved {
+            labels: carried(settings, &issue.labels),
+            milestone: issue.milestone.clone(),
+            branch: None,
+            rounds_before: 0,
+            diagnose_first: import
+                .diagnose_first
+                .iter()
+                .any(|rule| issue.title.starts_with(&rule.title_prefix)),
+            imported_label: None,
+            outside,
+        },
+        from_labels: from_labels(import, &issue.labels),
+        filed_by: crate::store::YARDD.to_string(),
+        holds: Vec::new(),
+        blocked_by: Vec::new(),
+        gates: Vec::new(),
+        park: Some((import.triage.clone(), seen)),
+        rulings: Vec::new(),
+        plan: None,
+    }
+}
+
+/// The labels of `labels` the repo carries (`labels` globs), sorted.
+pub fn carried(settings: &Repo, labels: &[String]) -> Vec<String> {
+    let mut carried: Vec<String> = labels
+        .iter()
+        .filter(|label| settings.labels.iter().any(|glob| glob.matches(label)))
+        .cloned()
+        .collect();
+    carried.sort();
+    carried.dedup();
+    carried
 }
 
 /// The park candidates of one issue, most binding first.
@@ -576,42 +671,10 @@ pub fn plan(
             )));
         }
         let mut parks = Parks::default();
-        // Kind.
-        let mut kinds: Vec<TicketKind> = Vec::new();
-        for kind in issue
-            .labels
-            .iter()
-            .filter_map(|label| import.kind.get(label))
-        {
-            if !kinds.contains(kind) {
-                kinds.push(*kind);
-            }
+        let (kind, conflict) = kind_of(import, issue);
+        if let Some(seen) = conflict {
+            parks.kinds = Some((import.triage.clone(), seen));
         }
-        let kind = match kinds.len() {
-            1 => kinds.into_iter().next().unwrap_or(import.default_kind),
-            0 => import.default_kind,
-            _ => {
-                let mut mapped: Vec<&str> = issue
-                    .labels
-                    .iter()
-                    .filter(|label| import.kind.contains_key(*label))
-                    .map(String::as_str)
-                    .collect();
-                mapped.sort_unstable();
-                parks.kinds = Some((
-                    import.triage.clone(),
-                    format!(
-                        "The labels {} map to different kinds; the import took {}.",
-                        mapped.join(", "),
-                        serde_json::to_value(import.default_kind)
-                            .ok()
-                            .and_then(|v| v.as_str().map(str::to_string))
-                            .unwrap_or_default()
-                    ),
-                ));
-                import.default_kind
-            }
-        };
         // State: park over blocked over ready; of two parks, owner's, else
         // the label first in byte order.
         let states: Vec<(&String, &ImportState)> = issue

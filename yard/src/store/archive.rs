@@ -61,10 +61,16 @@ impl Store {
     /// already is left as it is, so a second import writes nothing. Returns
     /// how many rows were new.
     pub fn archive(&self, rows: &[ArchiveRow]) -> Result<usize, StoreError> {
-        let tx = self.transaction()?;
-        let mut added = 0;
+        Ok(self.archive_new(rows)?.len())
+    }
+
+    /// [`Store::archive`], returning the rows that were new.
+    /// Joins the caller's transaction when there is one.
+    pub fn archive_new(&self, rows: &[ArchiveRow]) -> Result<Vec<ArchiveRow>, StoreError> {
+        let tx = self.join()?;
+        let mut added = Vec::new();
         for row in rows {
-            added += self.conn.execute(
+            let inserted = self.conn.execute(
                 "INSERT OR IGNORE INTO archive (repo, issue, comment, title, author, body, url)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
                 params![
@@ -77,8 +83,13 @@ impl Store {
                     row.url
                 ],
             )?;
+            if inserted > 0 {
+                added.push(row.clone());
+            }
         }
-        tx.commit()?;
+        if let Some(tx) = tx {
+            tx.commit()?;
+        }
         Ok(added)
     }
 

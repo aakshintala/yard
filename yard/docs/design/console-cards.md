@@ -242,7 +242,7 @@ Rejected: a name of its own, such as Signal Box. The service, the CLI, the repo 
 - A diff drawn in the client, with coloured code.
 - A card with no button on a role's report: a comparison or a table to read.
 - An approval that names one exact command and runs it once, as approved.
-- Notifications, which come with the app.
+- Notifications. Since built for the installed page: console-api.md, Amendment 2026-12-05 (9).
 
 ## Owner's steps
 

@@ -27,6 +27,9 @@ check = "cargo test"
 # Yard's own repo, whose crate is under yard/:
 #   check_tests = "cd yard && cargo test -- --exact"
 check_tests = "cargo test -- --exact"
+# Optional: GitHub logins whose comment on a ticket's issue is a sighting:
+# it ends the ticket's `sighting` hold. Default none.
+# sighting_logins = ["tester"]
 # Optional: path prefixes relative to the repo root. A change to any file
 # under one, tests and fakes included, raises a ticket's review tier to
 # deep. Default none. Yard's own repo lists its core directories.
@@ -108,6 +111,10 @@ worker_token = "keys/lane-host.token"
 [github]
 # The API root: https://api.github.com for github.com.
 api = "https://api.github.com"
+# Optional: seconds between two reads of each repo's issues changed since
+# the last read (docs/design/move.md, section 5). 0 reads them every tick.
+# Default 300.
+# issue_poll_secs = 300
 
 # The App agents act through: opens, reads and merges PRs.
 [github.agents]
