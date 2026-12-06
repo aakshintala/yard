@@ -621,14 +621,15 @@ impl Gated<'_> {
         }
     }
 
-    /// A new lane token for a job of `ticket`, stored under the holder's live
-    /// claim on it. The store keeps only its hash; the job gets the token.
-    fn lane_token(&self, ticket: TicketId) -> Result<LaneToken, PortError> {
+    /// A new lane token for the job `key` of `ticket`, stored under the
+    /// holder's live claim on it and naming the job. The store keeps only its
+    /// hash; the job gets the token.
+    fn lane_token(&self, ticket: TicketId, key: &str) -> Result<LaneToken, PortError> {
         let token = actor::generate(actor::Kind::Lane)
             .map_err(|_| failed("no random bytes for a lane token".to_string()))?;
         match self
             .store
-            .issue_lane_token(ticket, self.holder, &actor::hash(&token))
+            .issue_job_token(ticket, self.holder, &actor::hash(&token), key)
         {
             Ok(_) => Ok(LaneToken(token)),
             Err(StoreError::ClaimLost { .. }) => Err(self.lost(ticket)),
@@ -666,6 +667,10 @@ impl JobRunner for Gated<'_> {
 
     fn start(&self, key: &str, spec: &JobSpec) -> Result<JobHandle, PortError> {
         self.launch(key, spec, |spec| self.jobs.start(key, spec))
+    }
+
+    fn ends_through_tool(&self) -> bool {
+        self.jobs.ends_through_tool()
     }
 
     fn can_resume(&self, job: &JobHandle) -> bool {
@@ -768,7 +773,7 @@ impl Gated<'_> {
             ready.and_then(|()| {
                 // Minted only now, past the brake, the slot and the fence: a
                 // start refused or queued above leaves no token or audit row.
-                let token = self.lane_token(spec.ticket)?;
+                let token = self.lane_token(spec.ticket, key)?;
                 go(&JobSpec {
                     token: Some(token),
                     ..spec.clone()
@@ -1036,7 +1041,11 @@ mod tests {
             for _ in 0..3 {
                 gate.start("c2", &spec(JobKind::Check)).unwrap_err();
             }
-            assert_eq!(gate.store.live_tokens().unwrap().len(), 1);
+            let tokens = gate.store.live_tokens().unwrap();
+            assert_eq!(tokens.len(), 1);
+            // The token names the job it was minted for, so `yard job end`
+            // takes that job's key from it and no other.
+            assert_eq!(tokens[0].scope, serde_json::json!({"job": "b1"}));
         });
     }
 

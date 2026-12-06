@@ -784,6 +784,22 @@ pub enum JobCommand {
         /// The job's id.
         job: i64,
     },
+    /// End the job you are running with an outcome and its handoff form, a
+    /// JSON file (`docs/design/pipeline.md`, sections 2 and 3). yardd checks
+    /// the form against the job's node and stores it, or refuses with one
+    /// line per fault: correct the file and run it again. It runs once per
+    /// job, and only for the lane's own job.
+    End {
+        /// `done`, `question` or `blocked` for an author's job.
+        outcome: String,
+        /// The form, a JSON file; `-` reads it from stdin.
+        #[arg(long, required = true)]
+        form: Option<PathBuf>,
+        /// The job, by the key it was started under. Default: `YARD_JOB`,
+        /// which yard sets in every model job's environment.
+        #[arg(long, env = "YARD_JOB")]
+        job: String,
+    },
 }
 
 #[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
@@ -1955,6 +1971,9 @@ pub(crate) fn request(command: &Command) -> Result<Request, CliError> {
             command: TicketCommand::Edit { body_file, .. },
         } => Some(body_file),
         Command::Answer { text_file, .. } | Command::Post { text_file, .. } => Some(text_file),
+        Command::Job {
+            command: JobCommand::End { form, .. },
+        } => Some(form),
         Command::Unpark {
             ruling,
             ruling_file,
@@ -2073,6 +2092,7 @@ pub fn live_ports(
         ci_labels: Vec::new(),
         only_label: None,
         team_logins: Vec::new(),
+        sighting_logins: Vec::new(),
         milestones: Vec::new(),
         import: crate::config::Import::default(),
         export: crate::config::Export::default(),
@@ -2191,9 +2211,74 @@ pub fn execute(command: &Command, env: &Env<'_>, stdin: &mut dyn Read) -> Result
                     .exists_on_base(repo, path)
                     .map_err(ConductorError::from)?)
             };
-            execute_store_on(command, env.store, env.config, stdin, &|| Ok(()), &on_base)
+            let made =
+                execute_store_on(command, env.store, env.config, stdin, &|| Ok(()), &on_base)?;
+            match command {
+                Command::Ticket {
+                    command: TicketCommand::New(new),
+                } => with_issue(env.store, new, made, || file_issues(env, &new.repo)),
+                _ => Ok(made),
+            }
         }
     }
+}
+
+/// File the issues the repo's new tickets want, through the redactor, as
+/// yardd's tick does.
+fn file_issues(env: &Env<'_>, repo: &str) -> Result<(), String> {
+    let store = env.store;
+    let issued = move |word: &str| {
+        !matches!(
+            store.token_by_hash(&crate::service::actor::hash(word)),
+            Ok(None)
+        )
+    };
+    let redactor = Redactor::from_config(env.config, Box::new(issued));
+    let github = Redacting {
+        github: env.github,
+        redactor: &redactor,
+    };
+    let clean = |text: &str| github.clean(text);
+    crate::sync::publish(store, env.config, &github, repo, &clean)
+        .map_err(|error| error.to_string())
+}
+
+/// After `yard ticket new`: the ticket's issue is filed now, unless the
+/// ticket is `--internal` or has one (`docs/design/move.md`, section 5).
+/// `file` files the issues the repo wants. When it fails the ticket still
+/// wants its issue, which yardd's next tick files, and the command says so
+/// on stderr: the ticket exists, and a retry would make a second one.
+pub fn with_issue(
+    store: &Store,
+    new: &NewArgs,
+    made: Output,
+    file: impl FnOnce() -> Result<(), String>,
+) -> Result<Output, CliError> {
+    if new.internal {
+        return Ok(made);
+    }
+    let id: TicketId = serde_json::from_value(made.value["id"].clone())?;
+    if store.ticket(id)?.github_issue.is_some() {
+        return Ok(made);
+    }
+    let mut made = made;
+    if let Err(error) = file() {
+        made.notes.push(format!(
+            "{id}: its issue is not filed yet ({error}); yardd files it on its next tick"
+        ));
+        return Ok(made);
+    }
+    let ticket = store.ticket(id)?;
+    if ticket.github_issue.is_none() {
+        made.notes.push(format!(
+            "{id}: its issue is not filed yet; yardd files it on its next tick"
+        ));
+    }
+    Ok(Output {
+        value: serde_json::to_value(&ticket)?,
+        text: ticket_line(&ticket),
+        ..made
+    })
 }
 
 /// `yard export github` and `yard ticket return` (move.md sections 6 and
@@ -2310,6 +2395,12 @@ pub fn execute_store_on(
         } => lessons::miss(store, *post, kind, named(by)?, why),
         Command::Session { command } => lessons::session_command(command, store),
         Command::Activation { command } => activation_command(command, store, config),
+        Command::Job {
+            command: JobCommand::Stop { .. },
+        } => Err(CliError::NeedsService("job stop")),
+        Command::Job {
+            command: JobCommand::End { .. },
+        } => Err(CliError::NeedsService("job end")),
         Command::Job { .. } => Err(CliError::NeedsService("job")),
         Command::Tools { .. } => Err(CliError::NeedsService("tools deploy")),
         Command::Host { .. } => Err(CliError::NeedsService("host forget")),
@@ -7291,7 +7382,7 @@ mod tests {
             first,
             json!({
                 "id": "t-1",
-                "github_issue": null,
+                "github_issue": 1,
                 "repo": "example/widgets",
                 "title": "First",
                 "body": "",
@@ -7338,6 +7429,18 @@ mod tests {
         assert_eq!(second["kind"], "sweep");
         assert_eq!(second["internal"], true);
         assert_eq!(second["github_issue"], 12);
+        // The first got its issue when the command ran; the second is
+        // internal and has the one it named.
+        assert!(
+            world
+                .store
+                .issues_wanted("example/widgets")
+                .unwrap()
+                .is_empty()
+        );
+        let filed = world.github.issue(IssueNumber(1)).unwrap();
+        assert_eq!(filed.title, "First");
+        assert!(world.github.issue(IssueNumber(2)).is_none());
 
         let shown = world.yard(&["ticket", "show", "t-2"]).unwrap();
         assert_eq!(shown.value["body"], "Sweep the lot.");
@@ -7388,6 +7491,51 @@ mod tests {
             .yard(&[&missing[..], &["no-such-file"]].concat())
             .unwrap_err();
         assert!(error.to_string().starts_with("body: "), "{error}");
+    }
+
+    #[test]
+    fn a_failed_issue_filing_leaves_the_ticket_made_and_says_so() {
+        let world = World::new("new-unfiled");
+        let args = [
+            "yard",
+            "--config",
+            "unused.toml",
+            "ticket",
+            "new",
+            "--repo",
+            "example/widgets",
+            "--title",
+            "Unfiled",
+        ];
+        let cli = Cli::try_parse_from(args).unwrap();
+        let Command::Ticket {
+            command: TicketCommand::New(new),
+        } = &cli.command
+        else {
+            panic!("not a ticket new");
+        };
+        let made = execute_store_on(
+            &cli.command,
+            &world.store,
+            &world.config,
+            &mut "".as_bytes(),
+            &|| Ok(()),
+            &|_, _| Ok(true),
+        )
+        .unwrap();
+        let told = with_issue(
+            &world.store,
+            new,
+            made,
+            || Err("GitHub is down".to_string()),
+        )
+        .unwrap();
+        assert_eq!(told.value["github_issue"], Value::Null);
+        assert!(told.notes[0].contains("GitHub is down"), "{:?}", told.notes);
+        assert_eq!(
+            world.store.issues_wanted("example/widgets").unwrap(),
+            vec![TicketId(1)]
+        );
     }
 
     #[test]

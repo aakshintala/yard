@@ -630,7 +630,7 @@ impl Store {
             }
             Some(Wake::Post) => {
                 let post = self.post(id)?;
-                Ok((post.ticket, post.body))
+                Ok((post.ticket, post.brief_body().into_owned()))
             }
             Some(Wake::Ticket) => {
                 let ticket = self.ticket(TicketId(id))?;

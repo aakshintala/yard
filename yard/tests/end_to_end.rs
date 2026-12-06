@@ -8640,12 +8640,15 @@ fn a_review_whose_record_was_lost_is_not_run_a_second_time() {
 }
 
 #[test]
-fn a_failed_build_whose_park_was_lost_parks_without_starting_a_job() {
+fn a_failed_build_whose_park_was_lost_parks_after_its_one_more_turn() {
     let world = World::new();
     let ticket = world.ticket(TicketKind::Task, &[]);
-    world
-        .jobs
-        .script(JobKind::Build, JobState::Failed, JobOutput::None);
+    world.jobs.through_tool();
+    for _ in 0..2 {
+        world
+            .jobs
+            .script(JobKind::Build, JobState::Succeeded, JobOutput::None);
+    }
 
     lose_claim_after(&world, ticket, JobKind::Build);
     assert!(!world.record(ticket).contains(&"parked".to_string()));
@@ -8653,8 +8656,10 @@ fn a_failed_build_whose_park_was_lost_parks_without_starting_a_job() {
         panic!("expected a park");
     };
 
+    // The next pass takes the lost build's end, which recorded no result:
+    // one more turn, and no third.
     assert_eq!(report.reason, ParkReason::JobFailed);
-    assert_eq!(jobs_of(&world, JobKind::Build).len(), 1);
+    assert_eq!(jobs_of(&world, JobKind::Build).len(), 2);
 }
 
 #[test]

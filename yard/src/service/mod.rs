@@ -29,7 +29,7 @@ use std::time::Duration;
 use clap::Parser;
 use serde::Serialize;
 
-use crate::cli::live_ports;
+use crate::cli::{LivePorts, live_ports as direct_ports};
 use crate::conductor::{self, Conductor, ConductorError, Report};
 use crate::config::{Config, ConfigError};
 use crate::dispatcher::{self, Dispatcher};
@@ -295,6 +295,13 @@ pub trait Lanes: Send + Sync {
     /// the alert of a red main. None where they cannot be read.
     fn main_failed(&self, _repo: &str) -> Result<Vec<Check>, ConductorError> {
         Ok(Vec::new())
+    }
+
+    /// Sync the repo's issues and tickets (`docs/design/move.md`, section
+    /// 5): read the issues changed since the last poll when `poll`, then
+    /// write yard's side to GitHub. Lanes with no GitHub sync nothing.
+    fn sync_issues(&self, _repo: &str, _poll: bool) -> Result<(), ConductorError> {
+        Ok(())
     }
 
     /// Stop the ticket's unfinished jobs on this host through [`stop_jobs`],
@@ -778,6 +785,25 @@ impl Lanes for LiveLanes {
         Ok(live.github.base_failed(repo)?)
     }
 
+    fn sync_issues(&self, repo: &str, poll: bool) -> Result<(), ConductorError> {
+        let store = Store::open_configured(&self.config, Arc::new(SystemClock))?
+            .with_held_tokens(self.tokens.clone());
+        let live = live_ports(&self.config, &self.yard, Some(repo), &self.tokens)?;
+        let store = &store;
+        let issued = move |word: &str| !matches!(store.token_by_hash(&actor::hash(word)), Ok(None));
+        let redactor = Redactor::from_config(&self.config, Box::new(issued));
+        let github = Redacting {
+            github: &live.github,
+            redactor: &redactor,
+        };
+        let clean = |text: &str| github.clean(text);
+        if poll {
+            crate::sync::poll(store, &self.config, &github, repo, &clean)?;
+        }
+        crate::sync::publish(store, &self.config, &github, repo, &clean)?;
+        Ok(())
+    }
+
     fn adopt(
         &self,
         ticket: TicketId,
@@ -925,6 +951,21 @@ pub fn lane_token_from(config: &Config, tokens: &LaneTokens) -> LaneToken {
             }
         })?;
         tokens.for_ticket(&store, ticket)
+    })
+}
+
+/// [`direct_ports`] for `yardd`, whose jobs get a lane token and so end
+/// through `yard job end`.
+fn live_ports(
+    config: &Config,
+    yard: &Path,
+    repo: Option<&str>,
+    tokens: &TokenCache,
+) -> Result<LivePorts, StoreError> {
+    let live = direct_ports(config, yard, repo, tokens)?;
+    Ok(LivePorts {
+        jobs: live.jobs.through_tool(),
+        ..live
     })
 }
 

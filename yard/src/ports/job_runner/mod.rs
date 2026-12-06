@@ -595,6 +595,13 @@ pub trait JobRunner {
         None
     }
 
+    /// Whether this runner's model jobs can run `yard job end`, as a job on
+    /// a host with the CLI and a lane token can. The conductor requires a
+    /// build to record its result through the tool only when they can.
+    fn ends_through_tool(&self) -> bool {
+        false
+    }
+
     /// Whether the ended job `job` can be resumed: its session kept, so a
     /// new prompt reaches the same model with what it already did.
     fn can_resume(&self, job: &JobHandle) -> bool {

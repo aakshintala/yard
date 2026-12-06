@@ -12,6 +12,10 @@ use crate::types::Tier;
 /// the test gave one.
 type Scripted = (JobState, JobOutput, Option<String>);
 
+/// What a test runs as a job starts, given the job's key: the job's own
+/// `yard job end`, say.
+type OnStart = Box<dyn FnOnce(&str) + Send>;
+
 /// A job runner that runs nothing. Every job succeeds at once with empty
 /// output (a review approves, a verify closes every finding) unless a test
 /// scripted that kind's next job with [`FakeJobRunner::script`].
@@ -32,12 +36,21 @@ pub struct FakeJobRunner {
     tokens: std::cell::Cell<Option<u64>>,
     held: std::cell::Cell<bool>,
     tools: RefCell<HashMap<String, crate::worker::protocol::JobTools>>,
+    on_start: RefCell<HashMap<JobKind, VecDeque<OnStart>>>,
     check_command: RefCell<Option<Vec<String>>>,
+    through_tool: std::cell::Cell<bool>,
 }
 
 impl FakeJobRunner {
+    /// Say that this runner's jobs can run `yard job end`, as a live
+    /// runner's do: a build must then record its result through it.
+    pub fn through_tool(&self) {
+        self.through_tool.set(true);
+    }
+
     pub fn new() -> FakeJobRunner {
         FakeJobRunner {
+            through_tool: std::cell::Cell::new(false),
             scripted: RefCell::new(HashMap::new()),
             jobs: RefCell::new(Vec::new()),
             keys: RefCell::new(Vec::new()),
@@ -53,6 +66,7 @@ impl FakeJobRunner {
             tokens: std::cell::Cell::new(Some(100)),
             held: std::cell::Cell::new(false),
             tools: RefCell::new(HashMap::new()),
+            on_start: RefCell::new(HashMap::new()),
             check_command: RefCell::new(None),
         }
     }
@@ -118,6 +132,16 @@ impl FakeJobRunner {
             .push_back((state, output, Some(text.to_string())));
     }
 
+    /// Run `hook` with the key of the next job of `kind` as it starts, before
+    /// it ends: what the job itself does while it runs.
+    pub fn on_start(&self, kind: JobKind, hook: impl FnOnce(&str) + Send + 'static) {
+        self.on_start
+            .borrow_mut()
+            .entry(kind)
+            .or_default()
+            .push_back(Box::new(hook));
+    }
+
     /// The spec of every job started so far, oldest first.
     pub fn started(&self) -> Vec<JobSpec> {
         self.jobs
@@ -174,6 +198,14 @@ impl FakeJobRunner {
             Some(text) => Some(write_text(&text)?),
             None => None,
         };
+        let hook = self
+            .on_start
+            .borrow_mut()
+            .get_mut(&spec.kind)
+            .and_then(VecDeque::pop_front);
+        if let Some(hook) = hook {
+            hook(key);
+        }
         let mut jobs = self.jobs.borrow_mut();
         jobs.push((spec.clone(), (state, output, log)));
         Ok(JobHandle(format!("job-{}", jobs.len())))
@@ -245,6 +277,10 @@ fn default_output(kind: JobKind) -> JobOutput {
 }
 
 impl JobRunner for FakeJobRunner {
+    fn ends_through_tool(&self) -> bool {
+        self.through_tool.get()
+    }
+
     fn check_command(&self) -> Option<Vec<String>> {
         self.check_command.borrow().clone()
     }

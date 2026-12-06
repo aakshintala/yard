@@ -561,7 +561,11 @@ impl JobRunner for RemoteJobRunner {
         let mut order = self.policy.prepare(spec)?;
         order.pin_tools = self.workers.pinning();
         let key = key.to_string();
-        let token = (self.lane_token)(spec.ticket)?;
+        // The job's own token, which names it, when the gate minted one.
+        let token = match &spec.token {
+            Some(token) => Some(token.0.clone()),
+            None => (self.lane_token)(spec.ticket)?,
+        };
         self.started(connection.call(|id| Message::Launch {
             id,
             key,
@@ -592,6 +596,10 @@ impl JobRunner for RemoteJobRunner {
     /// A model job's session lives on its worker, which says at launch
     /// whether it can be resumed: a resume it cannot start is an error, and
     /// the caller starts the job fresh.
+    fn ends_through_tool(&self) -> bool {
+        self.policy.ends_through_tool()
+    }
+
     fn can_resume(&self, job: &JobHandle) -> bool {
         key_kind(&job.0).is_some_and(|kind| kind != JobKind::Check)
     }
@@ -612,7 +620,11 @@ impl JobRunner for RemoteJobRunner {
         order.prompt = Some(prompt.to_string());
         order.resume = Some(from.0.clone());
         let key = key.to_string();
-        let token = (self.lane_token)(spec.ticket)?;
+        // The job's own token, which names it, when the gate minted one.
+        let token = match &spec.token {
+            Some(token) => Some(token.0.clone()),
+            None => (self.lane_token)(spec.ticket)?,
+        };
         self.started(connection.call(|id| Message::Launch {
             id,
             key,

@@ -2299,13 +2299,41 @@ impl Conductor<'_> {
     fn pr_body(&self, ticket: &Ticket, note: Option<&str>) -> Result<String, ConductorError> {
         // The ticket read at the pass's start may be an edit behind.
         let ticket = &self.store.ticket(ticket.id)?;
-        let jobs = self.store.jobs(ticket.id)?;
-        let reports = jobs
-            .iter()
-            .filter(|job| matches!(job.kind, JobKind::Build | JobKind::Fix))
-            .filter(|job| job.state == Some(JobState::Succeeded))
-            .filter_map(|job| job.log.as_deref());
-        let (changed, check) = latest_blocks(reports)?;
+        // The newest author handoff's four fields. A ticket whose jobs
+        // ended before handoffs has none: its jobs' text blocks instead.
+        let newest = self.store.newest_author_handoff(ticket.id)?;
+        let (changed, check, left_out, weakened) = match &newest {
+            Some(handoff) => {
+                let lines = |field| {
+                    let text: &str = handoff.text(field);
+                    let lines: Vec<String> = text
+                        .lines()
+                        .filter(|line| !line.trim().is_empty())
+                        .map(str::to_string)
+                        .collect();
+                    (!lines.is_empty()).then_some(lines)
+                };
+                let weakened = lines("weakened").filter(|lines| {
+                    !(lines.len() == 1 && lines[0].trim().eq_ignore_ascii_case("none"))
+                });
+                (
+                    lines("changed"),
+                    lines("check"),
+                    lines("left_out"),
+                    weakened,
+                )
+            }
+            None => {
+                let jobs = self.store.jobs(ticket.id)?;
+                let reports = jobs
+                    .iter()
+                    .filter(|job| matches!(job.kind, JobKind::Build | JobKind::Fix))
+                    .filter(|job| job.state == Some(JobState::Succeeded))
+                    .filter_map(|job| job.log.as_deref());
+                let (changed, check) = latest_blocks(reports)?;
+                (changed, check, None, None)
+            }
+        };
         let decisions = self.store.decisions(ticket.id)?;
         let decisions = decisions
             .iter()
@@ -2328,6 +2356,8 @@ impl Conductor<'_> {
             ticket_body: &ticket.body,
             changed,
             check,
+            left_out,
+            weakened,
             decisions,
             evidence,
             note,
@@ -3586,6 +3616,10 @@ impl Conductor<'_> {
                      its last {NO_BLOCK_SEEN} bytes:\n\n{tail}"
                 )
             }
+            (_, None, Some(rule)) if rule == NO_RESULT => format!(
+                "the {kind} job ended its turn twice with no result recorded: \
+                 retried once ({NO_RESULT})"
+            ),
             (_, None, Some(rule)) => format!(
                 "the {kind} job failed, retried once after its first run never reached a \
                  model ({rule})"
@@ -3767,6 +3801,16 @@ impl Conductor<'_> {
         Ok(())
     }
 
+    /// Whether `spec`'s brief (`briefs/build.md`) ends through `yard job
+    /// end`: a build, not a check repair or a merge, on a runner whose jobs
+    /// can run the tool.
+    fn ends_through_tool(&self, spec: &JobSpec) -> bool {
+        spec.kind == JobKind::Build
+            && spec.repair.is_none()
+            && spec.conflict.is_none()
+            && self.jobs.ends_through_tool()
+    }
+
     fn run_job(
         &self,
         step: Step,
@@ -3783,6 +3827,23 @@ impl Conductor<'_> {
         }
         if kind != JobKind::Check {
             filled.docs = self.docs(spec.ticket, kind)?;
+        }
+        // The turn after one that recorded no result: a fresh job given
+        // the brief, what the first left uncommitted, and the way to end.
+        if self.ends_through_tool(spec) && self.last_retried_for(spec, NO_RESULT)? {
+            let worktree = Facts::fold(&self.events(spec.ticket)?).worktree;
+            let left = worktree.and_then(|worktree| self.git.uncommitted(&worktree).ok());
+            let left = match left {
+                Some(left) if left.is_empty() => "Nothing.".to_string(),
+                Some(left) => format!("```\n{left}\n```"),
+                None => "Run `git status` and `git diff HEAD` to see it.".to_string(),
+            };
+            filled.brief.push_str(&format!(
+                "\n\n## The last turn recorded no result\n\nThe last job on this ticket \
+                 ended its turn without `yard job end`. What it left uncommitted:\n\n\
+                 {left}\n\nCarry on from there, and end with `yard job end done`, \
+                 `question` or `blocked` and its form.\n"
+            ));
         }
         let spec = &filled;
         let (job, handle) = loop {
@@ -3851,6 +3912,19 @@ impl Conductor<'_> {
             }
         };
         let result = self.jobs.result(&handle)?;
+        // A build or fix that recorded its result with `yard job end` ends
+        // by that result, not by the runner's reading of its text.
+        let (state, result, handoff_park) = self.by_handoff(step, spec, job, state, result)?;
+        // A build whose turn the harness ended well, with no result recorded
+        // through the tool, whatever its text says: it did not finish.
+        let no_result = self.ends_through_tool(spec)
+            && state == JobState::Succeeded
+            && handoff_park.is_none()
+            && self.store.handoff(job)?.is_none();
+        let state = match no_result {
+            true => JobState::Failed,
+            false => state,
+        };
         // A job `yard job stop` stopped parks, with no retry or check repair,
         // also when it ended well before the stop reached it.
         let stopped = Facts::fold(&self.events(spec.ticket)?).stopped;
@@ -3862,6 +3936,7 @@ impl Conductor<'_> {
         // now.
         let commits_after = state == JobState::Succeeded
             && stopped.is_none()
+            && handoff_park.is_none()
             && !matches!(result.output, JobOutput::Blocked(_))
             && spec.conflict.is_none()
             && matches!(kind, JobKind::Build | JobKind::Fix);
@@ -3878,6 +3953,12 @@ impl Conductor<'_> {
                 seen: format!("the {kind} job was stopped by {by}"),
                 logs: vec![result.log],
             }));
+        }
+        if let Some(report) = handoff_park {
+            let spent = (result.tokens, result.usage);
+            self.store
+                .end_job_with_next_write(spec.ticket, job, state, &result.log, spent);
+            return Err(Halt::Park(report));
         }
         // A job that says the host, a tool or a guard stopped it parks for
         // switchyard: no retry, no fix round and no check.
@@ -3914,9 +3995,12 @@ impl Conductor<'_> {
                 logs: vec![result.log],
             }));
         }
+        if state == JobState::Succeeded && matches!(kind, JobKind::Build | JobKind::Fix) {
+            self.handoff_from_text(spec, job, &result.log)?;
+        }
         let ended = (state, result.log.as_str(), result.tokens, &result.usage);
         let retried = match retry {
-            true => self.retried(spec, job, state, &result)?,
+            true => self.retried(spec, job, state, &result, no_result)?,
             false => None,
         };
         match &retried {
@@ -3935,10 +4019,153 @@ impl Conductor<'_> {
         Ok((job, state, result, retried.is_some()))
     }
 
+    /// How a build or fix ends by the result it recorded with `yard job end`
+    /// (`docs/design/pipeline.md`, section 3): `done` leaves the runner's
+    /// state, which a timeout or a harness failure makes a failure; `blocked`
+    /// with kind `environment` or `denied` is today's blocked job, and
+    /// `main_red` is a check repair's red main; `question` parks for the
+    /// answer, and any other `blocked` parks as a failed job. A job with
+    /// no recorded result ends as the runner read it.
+    fn by_handoff(
+        &self,
+        step: Step,
+        spec: &JobSpec,
+        job: JobId,
+        state: JobState,
+        mut result: JobResult,
+    ) -> Result<(JobState, JobResult, Option<ParkReport>), Halt> {
+        let kind = spec.kind;
+        if !matches!(kind, JobKind::Build | JobKind::Fix) {
+            return Ok((state, result, None));
+        }
+        let Some(handoff) = self.store.handoff(job)? else {
+            return Ok((state, result, None));
+        };
+        let park = |reason, seen: String, result: JobResult| {
+            let report = ParkReport {
+                step,
+                reason,
+                seen,
+                logs: vec![result.log.clone()],
+            };
+            Ok((state, result, Some(report)))
+        };
+        match handoff.outcome.as_str() {
+            // The runner's state stands: a job that recorded `done` and then
+            // ran past its timeout, or whose harness failed, fails as any
+            // job does.
+            "done" => Ok((state, result, None)),
+            "question" => {
+                let seen = format!(
+                    "the {kind} job asks ({}): {} It checked: {}",
+                    handoff.text("kind"),
+                    handoff.text("question"),
+                    handoff.text("checked"),
+                );
+                park(ParkReason::Questions, seen, result)
+            }
+            "blocked" => {
+                let blocked = &handoff.form["blocked"];
+                let field = |name: &str| blocked[name].as_str().map(str::to_string);
+                let details = field("details").unwrap_or_default();
+                let blocked_kind = field("kind").unwrap_or_default();
+                let as_blocked = |kind| {
+                    JobOutput::Blocked(Blocked {
+                        kind,
+                        text: details.clone(),
+                        command: field("command"),
+                        cwd: field("cwd"),
+                        refused: field("refused"),
+                        reading: None,
+                    })
+                };
+                result.output = match blocked_kind.as_str() {
+                    "environment" => as_blocked(BlockedKind::Environment),
+                    "denied" => as_blocked(BlockedKind::Denied),
+                    "main_red" if spec.repair.is_some() => JobOutput::MainRed {
+                        what: details.clone(),
+                    },
+                    _ => {
+                        let seen =
+                            format!("the {kind} job ended blocked ({blocked_kind}): {details}");
+                        return park(ParkReason::JobFailed, seen, result);
+                    }
+                };
+                Ok((JobState::Failed, result, None))
+            }
+            _ => Ok((state, result, None)),
+        }
+    }
+
+    /// For a build or fix that succeeded with no `yard job end`: its
+    /// `CHANGED:` and `CHECK:` blocks as a handoff row of its own, so the
+    /// PR's description reads handoffs only. A block the text leaves out
+    /// keeps the newest author handoff's. No row when the text has neither
+    /// block, or cannot be read. Goes when every author ends through the
+    /// tool (`docs/design/pipeline.md`, P3).
+    fn handoff_from_text(&self, spec: &JobSpec, job: JobId, log: &str) -> Result<(), Halt> {
+        if self.store.handoff(job)?.is_some() {
+            return Ok(());
+        }
+        let Ok(bytes) = std::fs::read(log) else {
+            return Ok(());
+        };
+        let text = String::from_utf8_lossy(&bytes);
+        let blocks = [
+            ("changed", describe::block(&text, "CHANGED")),
+            ("check", describe::block(&text, "CHECK")),
+        ];
+        if blocks.iter().all(|(_, block)| block.is_none()) {
+            return Ok(());
+        }
+        let newest = self.store.newest_author_handoff(spec.ticket)?;
+        let mut form = serde_json::Map::new();
+        for field in ["changed", "check", "left_out", "weakened"] {
+            if let Some(value) = newest.as_ref().and_then(|newest| newest.form.get(field)) {
+                form.insert(field.to_string(), value.clone());
+            }
+        }
+        // A ticket built before handoffs has none to keep a block from: the
+        // blocks its earlier jobs gave stand, as the description read them.
+        if newest.is_none() {
+            let earlier: Vec<String> = self
+                .store
+                .jobs(spec.ticket)?
+                .into_iter()
+                .filter(|earlier| earlier.id != job)
+                .filter(|earlier| matches!(earlier.kind, JobKind::Build | JobKind::Fix))
+                .filter(|earlier| earlier.state == Some(JobState::Succeeded))
+                .filter_map(|earlier| earlier.log)
+                .collect();
+            let (changed, check) =
+                latest_blocks(earlier.iter().map(String::as_str)).unwrap_or((None, None));
+            for (field, block) in [("changed", changed), ("check", check)] {
+                if let Some(lines) = block {
+                    form.insert(field.to_string(), lines.join("\n").into());
+                }
+            }
+        }
+        for (field, block) in blocks {
+            if let Some(lines) = block {
+                form.insert(field.to_string(), lines.join("\n").into());
+            }
+        }
+        let node = match (spec.repair.is_some(), spec.kind) {
+            (true, _) => "repair",
+            (false, JobKind::Fix) => "fix",
+            (false, _) => "build",
+        };
+        let form = serde_json::Value::Object(form);
+        self.store
+            .insert_handoff(job, spec.ticket, node, "done", &form)?;
+        Ok(())
+    }
+
     /// The `job.retried` event for a job that ended in `state` with `result`:
     /// `None` unless it failed without reaching a model, or failed only in
-    /// delivering its block ([`JobOutput::NoBlock`], rule `no_block`), and its
-    /// kind has had no retry under that rule on this head. Each rule counts
+    /// delivering its block ([`JobOutput::NoBlock`], rule `no_block`), or
+    /// ended its turn with no result recorded (`no_result`), and its kind has
+    /// had no retry under that rule on this head. Each rule counts
     /// its own retry.
     fn retried(
         &self,
@@ -3946,18 +4173,23 @@ impl Conductor<'_> {
         job: JobId,
         state: JobState,
         result: &JobResult,
+        no_result: bool,
     ) -> Result<Option<Event>, Halt> {
         if state != JobState::Failed {
             return Ok(None);
         }
         let rule = match &result.output {
             JobOutput::NoBlock { .. } => NO_BLOCK,
+            // A build whose turn ended well with no result recorded gets one
+            // more turn (`docs/design/pipeline.md`). A harness failure or a
+            // timeout is no ended turn: it follows the rules below.
+            _ if no_result => NO_RESULT,
             _ => {
                 let text = std::fs::read_to_string(&result.log).unwrap_or_default();
-                let Some(rule) = never_reached_model(state, &text) else {
-                    return Ok(None);
-                };
-                rule
+                match never_reached_model(state, &text) {
+                    Some(rule) => rule,
+                    None => return Ok(None),
+                }
             }
         };
         let facts = Facts::fold(&self.events(spec.ticket)?);
@@ -4019,6 +4251,23 @@ impl Conductor<'_> {
             Err(error) if tools_lost(&error) => Err(tools_halt(step, error)),
             started => Ok(started?),
         }
+    }
+
+    /// Whether the newest job of `spec`'s kind ended with a `job.retried`
+    /// under `rule`.
+    fn last_retried_for(&self, spec: &JobSpec, rule: &str) -> Result<bool, Halt> {
+        let last = self
+            .store
+            .jobs(spec.ticket)?
+            .into_iter()
+            .rev()
+            .find(|job| job.kind == spec.kind);
+        let Some(last) = last else {
+            return Ok(false);
+        };
+        Ok(self.events(spec.ticket)?.iter().any(|event| {
+            matches!(event, Event::JobRetried { job, rule: r, .. } if *job == last.id && r == rule)
+        }))
     }
 
     /// Whether `job` ended with a `job.retried` under rule `no_block`.
@@ -4111,6 +4360,8 @@ const QUEUED_SEEN: &str = "ci.queued_seen";
 const QUEUED_GONE: &str = "ci.queued_gone";
 
 const NO_BLOCK: &str = "no_block";
+/// The retry rule for a build that ended its turn with no `yard job end`.
+const NO_RESULT: &str = "no_result";
 
 /// What a `no_block` retry that resumes the job's session asks of it.
 const NO_BLOCK_ASK: &str = "Your last message did not end with the one block the brief asks \

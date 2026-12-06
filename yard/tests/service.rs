@@ -7182,6 +7182,56 @@ fn a_stopped_lanes_token_is_refused_before_its_lease_ends_and_the_next_lane_gets
     assert_eq!(refusal(write(&world, &old)), "unauthorized");
 }
 
+/// `yard job end` takes the key of the job the caller's token was minted for
+/// and no other: a token kept from an earlier job ends no later one.
+#[test]
+fn a_lane_token_ends_only_the_job_it_was_minted_for() {
+    let world = enforcing("job-end-token", "on");
+    let a = world.ticket("a", TicketKind::Task);
+    let holder = "run@lane-host";
+    world
+        .store
+        .claim(a, holder, Duration::from_secs(3600))
+        .unwrap();
+    let run = world.store.start_run(a, "lane-host").unwrap();
+    let first = world
+        .store
+        .new_job(run, a, yard::ports::job_runner::JobKind::Build)
+        .unwrap();
+    let later = world
+        .store
+        .new_job(run, a, yard::ports::job_runner::JobKind::Build)
+        .unwrap();
+    let mint = |token: &str, key: &str| {
+        let hash = yard::service::actor::hash(token);
+        world.store.issue_job_token(a, holder, &hash, key).unwrap();
+        token.to_string()
+    };
+    let old = mint("yard_lane_first", &first.key);
+    let own_token = mint("yard_lane_later", &later.key);
+    let form = r#"{"changed": "- A change.", "check": "- `cargo test`: passes",
+                   "left_out": "", "weakened": "none"}"#;
+    let end = |token: &str, job: &str| {
+        let args = ["job", "end", "done", "--form", "-", "--job", job];
+        let cli = Cli::try_parse_from(["yard", "--config", "c"].iter().chain(&args)).unwrap();
+        let request = Request {
+            command: cli.command,
+            stdin: form.to_string(),
+            token: Some(token.to_string()),
+        };
+        world.server().answer_from(&request, own() + 3)
+    };
+
+    // The first job's token, with the later job's key: refused, nothing
+    // recorded, so the later job can still end itself.
+    let error = refusal(end(&old, &later.key));
+    assert!(error.contains("a job ends only itself"), "{error}");
+    assert_eq!(world.store.handoff(later.id).unwrap(), None);
+    let recorded = end(&own_token, &later.key);
+    assert!(matches!(recorded, Response::Ok(_)), "{recorded:?}");
+    assert!(world.store.handoff(later.id).unwrap().is_some());
+}
+
 /// D-159-1 under the migration modes: a revoked lane token is refused as
 /// `unauthorized` under `off` and `warn` too, not run as an unknown caller.
 #[test]
