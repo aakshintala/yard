@@ -43,6 +43,7 @@ mod tools;
 pub use tools::{JobOnTools, ToolsMove, ToolsWanted};
 mod triage;
 mod workflow_edits;
+mod workflow_question;
 mod works;
 
 use std::path::Path;
@@ -99,9 +100,9 @@ pub use pause::Pause;
 pub use pickups::Pickup;
 pub use posts::{
     HEADLINE_MAX, MAIN_GREEN_HEADLINE, MAIN_RED_HEADLINE, NewPost, OWNER, Post, PostActivation,
-    PostFilter, PostKind, QuestionBody, QuestionOption, Topic, Unstarted, check_headline,
-    check_title, closed_headline, fit_headline, outside_comments_headline, post_activations,
-    post_headline, red_main_title, replaced_text_headline,
+    PostFilter, PostKind, QuestionBody, QuestionDiff, QuestionOption, Topic, Unstarted,
+    check_headline, check_title, closed_headline, fit_headline, outside_comments_headline,
+    post_activations, post_headline, red_main_title, replaced_text_headline,
 };
 pub use reach::{NewReach, Reach, ReachKind, RepoDecision, RepoDecisionState};
 pub use receipts::{ReceiptKey, command_hash};
