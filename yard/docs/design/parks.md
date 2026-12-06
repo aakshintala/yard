@@ -300,12 +300,12 @@ The store keeps a blocker edge with no time, and removes it on `yard ticket unbl
 | Rule | Detail |
 |---|---|
 | What is recorded | A table `ticket_blocks`: `ticket`, `blocked_by`, `started_at`, `ended_at`. One open row for each edge whose two tickets are both open |
-| When a row opens and ends | In the transaction that makes the change, not at a tick, so no time is unrecorded while `yardd` is stopped. It opens when the edge is added, at `yard ticket new` or `yard ticket block`. It ends when the blocking ticket closes, when the edge is removed, or when the blocked ticket closes. Adding an edge that exists opens no second row. A reopened blocker is a new row |
+| When a row opens and ends | In the transaction that makes the change, not at a tick, so no time is unrecorded while `yardd` is stopped. It opens when the edge is added, at `yard ticket new` or `yard ticket block`. It ends when the blocking ticket closes, when the edge is removed, or when the blocked ticket closes. Adding an edge that exists opens no second row |
 | Edges that exist when this is built | Each edge with both tickets open gets a row that starts at the migration. Time before it is not known and not guessed; `blocked_from` says where the record starts |
-| How long rows are kept | As `ticket_waits`: `[store] wait_days` after the row ends (settings.md) |
+| How long rows are kept | As `ticket_waits`: `[store] wait_days` after the row ends (settings.md), deleted by the same daily delete |
 | `blocked[]` on `GET /api/rounds` | Per blocking ticket, over the window: `ticket`, its title and state, `tickets` (how many it blocked), `total_secs` (the sum of its rows, cut to the window) and `sole_secs`. Ordered by `sole_secs`, longest first |
-| `sole_secs` | The part of `total_secs` in which the blocked ticket had no other open blocker, was not parked and was not held (`yard ticket hold`). This is the time the blocker alone kept a ticket from starting, which is the time a new cut would win back. Parks are read from the `parked` and `unparked` events, holds from the ticket's hold record |
-| `blocked_from` | The later of the window's start and the time the first row was written |
+| `sole_secs` | The part of `total_secs` in which the blocked ticket had no other open blocker, read from the rows of this table alone. This is the time the blocker alone stood between a ticket and its start, which is the time a new cut would win back. It does not take out time the blocked ticket was also parked, stopped for spend or held: the store keeps no history of holds, and a ticket that has not started is seldom any of the three |
+| `blocked_from` | Where the record starts for this window: the latest of the window's start, the time the migration ran and the time the daily delete last cut at. The store keeps the last two as one mark that only moves forward, as worker.md section 6b keeps `held_from`, so an old open row or an empty table does not move it back |
 | Where it is read | `GET /api/rounds`; the System tab, as a table "Blocked on a ticket" under "Where waiting went", ten rows with a link to the rest; and `yard waits`, as a second table (worker.md W10 builds the command) |
 
 Rejected: counting blocked time as a reason in `ticket_waits`. Its rows are written at a tick for a ticket that is ready; a blocked ticket is not ready, and mixing a decision in with the limits would hide which cap to move.
@@ -412,9 +412,9 @@ Done when:
 Depends on: P4, worker.md W10.
 
 Done when:
-- [ ] `ticket_blocks` is written as section 5a gives, in the transaction of each change (tests: an edge added at `ticket new` and by `ticket block`; ended by the blocker's close, by `ticket unblock` and by the blocked ticket's close; an edge added twice makes one row; a reopened blocker makes a second).
+- [ ] `ticket_blocks` is written as section 5a gives, in the transaction of each change (tests: an edge added at `ticket new` and by `ticket block`; ended by the blocker's close, by `ticket unblock` and by the blocked ticket's close; an edge added twice makes one row).
 - [ ] The migration opens a row for each edge with both tickets open and none for an edge with a closed ticket (test).
-- [ ] `GET /api/rounds` returns `blocked[]` and `blocked_from`; `sole_secs` leaves out time with a second open blocker, parked time and held time (test: a ticket blocked by two tickets, one closing before the other, gives the second its sole time only from the first's close; a park in that time is taken out).
+- [ ] `GET /api/rounds` returns `blocked[]` and `blocked_from`; `sole_secs` leaves out time with a second open blocker (test: a ticket blocked by two tickets, one closing before the other, gives the second its sole time only from the first's close). `blocked_from` does not move back for an old open row, an empty table or a `wait_days` raised after rows were deleted (tests).
 - [ ] Rows are pruned by `[store] wait_days` (test).
 - [ ] The System tab shows "Blocked on a ticket", and `yard waits` prints the table; `--json` carries `blocked[]`.
-- [ ] contracts.md and console-api.md are amended in the same PR.
+- [ ] contracts.md and console-api.md are amended in the same PR; contracts.md gives `store.wait_days` its range, 1 to 90.
