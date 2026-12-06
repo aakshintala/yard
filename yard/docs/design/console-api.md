@@ -1934,5 +1934,5 @@ Done when:
 - [ ] A host's alert goes to `owner` at once when the role's only connected waiter is on that host (test).
 - [ ] When the cause ends `yardd` closes the role's topic, and the owner's when the owner got a card, with the clearing line (test); a `ci:<repo>` or `main:<repo>` alert is a root the role can reply on and is closed the same way (test); closing the role's failed-activation alert closes the owner's card made from it (test); a role's close is refused on a condition, host or token-cap alert whose cause is open, and accepted on a failed-activation or `tools_failed` alert (tests).
 - [ ] The owner's reply on a handed-on card goes to the role that handed it on (test).
-- [ ] This ticket's PR edits contracts.md to carry the settings, the command and the three ways, in place of its lines that send these alerts to the owner; parks.md section 1, worker.md section 5 and roles.md section 3 read as this PR edits them.
+- [ ] The pull request that builds ticket 50 (not the one that adds this amendment) edits contracts.md to carry the settings, the command, the root rule for an alert to a role and the three ways, in place of its lines that send these alerts to the owner and that make only an owner's alert a root; parks.md section 1, worker.md section 5 and roles.md section 3 read as this PR edits them.
 
