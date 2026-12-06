@@ -184,6 +184,15 @@ impl GitHub for HoldMerges<'_> {
         self.github.base_head(repo)
     }
 
+    fn merged_pr(
+        &self,
+        repo: &str,
+        commit: &CommitSha,
+        pr: Option<crate::types::PrNumber>,
+    ) -> Result<Option<crate::ports::github::PrText>, PortError> {
+        self.github.merged_pr(repo, commit, pr)
+    }
+
     fn pending_runs(&self, repo: &str, reference: &str) -> Result<Vec<Check>, PortError> {
         self.github.pending_runs(repo, reference)
     }

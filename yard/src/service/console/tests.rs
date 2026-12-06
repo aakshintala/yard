@@ -177,6 +177,8 @@ fn world_from(
         idle_close_days: 14,
         signed_writes: false,
         triage: "surveyor".to_string(),
+        yardd_replies_to: None,
+        workflow_diff_max_lines: crate::config::DEFAULT_WORKFLOW_DIFF_MAX_LINES,
     });
     let fake = Arc::new(FakeClock::new(Timestamp(1_000_000)));
     let clock: Arc<dyn Clock> = fake.clone();
@@ -195,6 +197,8 @@ fn world_from(
             idle_close_days: 14,
             signed_writes,
             triage: "surveyor".to_string(),
+            yardd_replies_to: None,
+            workflow_diff_max_lines: crate::config::DEFAULT_WORKFLOW_DIFF_MAX_LINES,
         });
     }
     let lanes = Arc::new(Stops::default());

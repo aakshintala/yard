@@ -22,7 +22,7 @@ use crate::ports::PortError;
 use crate::store::{REVIEW_WORKER, Store, StoreError};
 use crate::types::TicketId;
 use crate::worker::key_kind;
-use crate::worker::protocol::{Ended, FILES, Fetched, JobFile, Message};
+use crate::worker::protocol::{Ended, FILES, Fetched, JobFile, JobTools, Message, ToolsAt};
 
 const PORT: &str = "job_runner";
 
@@ -52,6 +52,19 @@ pub struct Connection {
     /// The host's own ceiling from its latest `capacity`; `None` until one
     /// arrives.
     capacity: Mutex<Option<Capacity>>,
+    /// What the worker said of its tools.
+    tools: Mutex<HostTools>,
+    /// `tools_ok` and `tools_failed` not yet read by the deployer.
+    answers: Mutex<Vec<Message>>,
+}
+
+/// A worker's tools (`docs/design/worker.md`, section 9): whether it keeps
+/// versions, the newest it holds, and the deploy last sent to it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct HostTools {
+    pub pinned: bool,
+    pub at: Option<ToolsAt>,
+    pub sent: Option<u64>,
 }
 
 /// A worker's `capacity`: its ceilings (`None` is none) and the repos it
@@ -80,7 +93,47 @@ impl Connection {
             finished: Mutex::new(HashMap::new()),
             changed: Condvar::new(),
             capacity: Mutex::new(None),
+            tools: Mutex::new(HostTools::default()),
+            answers: Mutex::new(Vec::new()),
         }
+    }
+
+    fn lock_tools(&self) -> MutexGuard<'_, HostTools> {
+        self.tools.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// What the worker's `register` said of its tools.
+    pub fn set_tools(&self, pinned: bool, at: Option<ToolsAt>) {
+        let mut tools = self.lock_tools();
+        tools.pinned = pinned;
+        tools.at = at;
+    }
+
+    pub fn tools(&self) -> HostTools {
+        self.lock_tools().clone()
+    }
+
+    /// Send deploy `n` of the tools repo `repo` at `sha`.
+    pub fn send_tools(
+        &self,
+        repo: &str,
+        sha: &str,
+        n: u64,
+        forbid: &[String],
+    ) -> Result<(), PortError> {
+        self.send(&Message::Tools {
+            sha: sha.to_string(),
+            n,
+            repo: repo.to_string(),
+            forbid: forbid.to_vec(),
+        })?;
+        self.lock_tools().sent = Some(n);
+        Ok(())
+    }
+
+    /// The `tools_ok` and `tools_failed` the worker sent since the last call.
+    pub fn take_answers(&self) -> Vec<Message> {
+        std::mem::take(&mut *self.answers.lock().unwrap_or_else(PoisonError::into_inner))
     }
 
     /// The host's latest `capacity`, if it sent one.
@@ -161,6 +214,24 @@ impl Connection {
             Message::Finished { key, ended } => {
                 self.lock_finished().insert(key.clone(), ended.clone());
                 self.changed.notify_all();
+                return;
+            }
+            Message::ToolsOk { n, version } => {
+                let mut tools = self.lock_tools();
+                if tools.at.as_ref().is_none_or(|at| at.n < *n) {
+                    tools.at = Some(ToolsAt {
+                        version: version.clone(),
+                        n: *n,
+                    });
+                }
+                drop(tools);
+                let mut answers = self.answers.lock().unwrap_or_else(PoisonError::into_inner);
+                answers.push(message.clone());
+                return;
+            }
+            Message::ToolsFailed { .. } => {
+                let mut answers = self.answers.lock().unwrap_or_else(PoisonError::into_inner);
+                answers.push(message.clone());
                 return;
             }
             Message::Capacity {
@@ -251,6 +322,11 @@ pub struct Workers {
     /// Held by a registration from the check that no worker is connected to
     /// its connection's insertion, and by `yard host forget` throughout.
     registration: Mutex<()>,
+    /// Whether `[tools]` is set: a host that keeps tools launches nothing
+    /// until it holds a version.
+    pinning: AtomicBool,
+    /// The tools each job started through a worker runs with, by key.
+    job_tools: Mutex<HashMap<String, JobTools>>,
 }
 
 impl Default for Workers {
@@ -262,6 +338,8 @@ impl Default for Workers {
             acked: Mutex::default(),
             started: now_ms(),
             registration: Mutex::new(()),
+            pinning: AtomicBool::new(false),
+            job_tools: Mutex::default(),
         }
     }
 }
@@ -318,6 +396,30 @@ impl Workers {
     pub fn last_ack(&self, host: &str) -> Option<i64> {
         let acked = self.acked.lock().unwrap_or_else(PoisonError::into_inner);
         acked.get(host).copied()
+    }
+
+    /// Set whether `[tools]` is set.
+    pub fn set_pinning(&self, pinning: bool) {
+        self.pinning.store(pinning, Ordering::SeqCst);
+    }
+
+    pub fn pinning(&self) -> bool {
+        self.pinning.load(Ordering::SeqCst)
+    }
+
+    /// Every live connection.
+    pub fn connections(&self) -> Vec<Arc<Connection>> {
+        self.lock()
+            .values()
+            .filter(|c| c.alive())
+            .cloned()
+            .collect()
+    }
+
+    fn lock_job_tools(&self) -> MutexGuard<'_, HashMap<String, JobTools>> {
+        self.job_tools
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
     }
 
     pub fn get(&self, host: &str) -> Option<Arc<Connection>> {
@@ -598,11 +700,32 @@ impl RemoteJobRunner {
     /// line after `registered`, so the wait is short.
     fn ready(&self) -> Result<Arc<Connection>, PortError> {
         let connection = self.connection()?;
-        match connection.capacity() {
-            Some(_) => Ok(connection),
-            None => Err(PortError::HostDown {
+        if connection.capacity().is_none() {
+            return Err(PortError::HostDown {
                 host: self.host.clone(),
-            }),
+            });
+        }
+        // With `[tools]` set, a host that keeps tools and holds none yet
+        // would start the job unpinned: it waits for a deploy.
+        let tools = connection.tools();
+        if self.workers.pinning() && tools.pinned && tools.at.is_none() {
+            return Err(PortError::NoTools {
+                host: self.host.clone(),
+            });
+        }
+        Ok(connection)
+    }
+
+    /// The handle of a job the worker started, its tools noted.
+    fn started(&self, reply: Message) -> Result<JobHandle, PortError> {
+        match reply {
+            Message::Started { handle, tools, .. } => {
+                if let Some(tools) = tools {
+                    self.workers.lock_job_tools().insert(handle.clone(), tools);
+                }
+                Ok(JobHandle(handle))
+            }
+            other => Err(failed(format!("unexpected reply to launch: {other:?}"))),
         }
     }
 }
@@ -644,17 +767,34 @@ impl JobRunner for RemoteJobRunner {
             return Ok(handle);
         }
         let mut order = self.policy.prepare_refusing(spec, &refused(&connection))?;
+        order.pin_tools = self.workers.pinning();
         self.for_review(&mut order, spec)?;
         let key = key.to_string();
         let token = self.launch_token(spec)?;
-        match connection.call(|id| Message::Launch {
+        self.started(connection.call(|id| Message::Launch {
             id,
             key,
             order,
             token,
-        })? {
-            Message::Started { handle, .. } => Ok(JobHandle(handle)),
-            other => Err(failed(format!("unexpected reply to launch: {other:?}"))),
+        })?)
+    }
+
+    /// The tools a started job runs with: what its `started` said, or, for a
+    /// job found after `yardd` stopped before it recorded them, what the
+    /// worker reads from the job's link.
+    fn tools(&self, job: &JobHandle) -> Option<JobTools> {
+        if let Some(tools) = self.workers.lock_job_tools().remove(&job.0) {
+            return Some(tools);
+        }
+        let key = job.0.clone();
+        match self
+            .connection()
+            .ok()?
+            .call(|id| Message::ToolsOf { id, key })
+            .ok()?
+        {
+            Message::Reply { ok, .. } => serde_json::from_value(ok).ok().flatten(),
+            _ => None,
         }
     }
 
@@ -685,20 +825,18 @@ impl JobRunner for RemoteJobRunner {
             return Ok(handle);
         }
         let mut order = self.policy.prepare_refusing(spec, &refused(&connection))?;
+        order.pin_tools = self.workers.pinning();
         order.prompt = Some(prompt.to_string());
         order.resume = Some(from.0.clone());
         self.for_review(&mut order, spec)?;
         let key = key.to_string();
         let token = self.launch_token(spec)?;
-        match connection.call(|id| Message::Launch {
+        self.started(connection.call(|id| Message::Launch {
             id,
             key,
             order,
             token,
-        })? {
-            Message::Started { handle, .. } => Ok(JobHandle(handle)),
-            other => Err(failed(format!("unexpected reply to launch: {other:?}"))),
-        }
+        })?)
     }
 
     fn find(&self, key: &str) -> Result<Option<JobHandle>, PortError> {

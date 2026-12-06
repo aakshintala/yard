@@ -677,6 +677,10 @@ impl JobRunner for Gated<'_> {
         self.jobs.can_resume(job)
     }
 
+    fn tools(&self, job: &JobHandle) -> Option<crate::worker::protocol::JobTools> {
+        self.jobs.tools(job)
+    }
+
     fn recorded_by(&self, kind: JobKind) -> Option<String> {
         self.jobs.recorded_by(kind)
     }

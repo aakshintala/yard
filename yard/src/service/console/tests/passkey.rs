@@ -924,6 +924,8 @@ fn the_relying_party_needs_a_secure_origin_that_matches_its_id() {
         idle_close_days: 14,
         signed_writes: false,
         triage: "surveyor".to_string(),
+        yardd_replies_to: None,
+        workflow_diff_max_lines: crate::config::DEFAULT_WORKFLOW_DIFF_MAX_LINES,
     };
     assert!(relying_party(&console(None, None)).unwrap().is_none());
     let no_passkeys = console(None, Some("https://box.example.ts.net"));

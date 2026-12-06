@@ -455,6 +455,12 @@ impl Conductor<'_> {
                             on: Wait::HostDown(host),
                         }
                     }
+                    Err(Halt::Error(ConductorError::Port(PortError::NoTools { host }))) => {
+                        Outcome::Wait {
+                            step,
+                            on: Wait::NoTools(host),
+                        }
+                    }
                     Err(Halt::Error(error)) => return Err(error),
                 },
             };
@@ -562,7 +568,7 @@ impl Conductor<'_> {
             }
             // A pass that did not reach GitHub says nothing of an outage.
             Outcome::Wait {
-                on: Wait::HostDown(_) | Wait::PassRunning | Wait::Held(_),
+                on: Wait::HostDown(_) | Wait::NoTools(_) | Wait::PassRunning | Wait::Held(_),
                 ..
             } => {}
             // A pass that waited on an outage and gets past it saw GitHub
@@ -588,6 +594,7 @@ impl Conductor<'_> {
             Outcome::Wait {
                 on: Wait::RateLimited(_)
                     | Wait::HostDown(_)
+                    | Wait::NoTools(_)
                     | Wait::PassRunning
                     | Wait::PrNotRead
                     | Wait::Pr(_),
@@ -1675,7 +1682,7 @@ impl Conductor<'_> {
                 {
                     let edits = super::WorkflowEdits {
                         paths,
-                        permissions: Vec::new(),
+                        ..Default::default()
                     };
                     let branch = pr_branch(ticket, worktree);
                     self.store
@@ -3877,6 +3884,20 @@ impl Conductor<'_> {
         Ok(started)
     }
 
+    /// Record the tools version `job` runs with, unless it is recorded or
+    /// the job is unpinned. A job found again after `yardd` stopped between
+    /// its start and this record has its version read from its host.
+    fn record_tools(&self, job: JobId, handle: &JobHandle) -> Result<(), StoreError> {
+        if self.store.job_tools(job)?.is_some() {
+            return Ok(());
+        }
+        if let Some(tools) = self.jobs.tools(handle) {
+            self.store
+                .set_job_tools(job, &tools.version, &tools.unpinned)?;
+        }
+        Ok(())
+    }
+
     /// Whether `spec`'s brief (`briefs/build.md`) ends through `yard job
     /// end`: a build, not a check repair or a merge, on a runner whose jobs
     /// can run the tool.
@@ -3957,7 +3978,11 @@ impl Conductor<'_> {
                 }
             };
             if let Some(handle) = job.handle.clone() {
-                break (job, JobHandle(handle));
+                // A pass that died after the handle was recorded and before
+                // the tools were: its job still runs with some.
+                let handle = JobHandle(handle);
+                self.record_tools(job.id, &handle)?;
+                break (job, handle);
             }
             let started = match left_behind {
                 true => self.jobs.find(&job.key)?,
@@ -3981,10 +4006,11 @@ impl Conductor<'_> {
                     };
                     // The runner marks a job it sends to the review worker, as
                     // the launch goes out, and clears it if none does.
-                    self.start_or_resume(&started, &job)?
+                    self.start_or_resume(step, &started, &job)?
                 }
             };
             self.store.set_job_handle(job.id, &handle.0)?;
+            self.record_tools(job.id, &handle)?;
             break (job, handle);
         };
         let key = job.key.clone();
@@ -4328,7 +4354,7 @@ impl Conductor<'_> {
     /// that cannot start falls back to a fresh start: still the one retry.
     /// The gate mints each start's lane token once the start is let through,
     /// so a start it queues or refuses leaves no token behind.
-    fn start_or_resume(&self, spec: &JobSpec, job: &Job) -> Result<JobHandle, Halt> {
+    fn start_or_resume(&self, step: Step, spec: &JobSpec, job: &Job) -> Result<JobHandle, Halt> {
         let from = self
             .store
             .jobs(spec.ticket)?
@@ -4351,11 +4377,20 @@ impl Conductor<'_> {
         if let Some(from) = resumable.filter(|from| self.jobs.can_resume(from)) {
             match self.jobs.resume(&job.key, &from, spec, NO_BLOCK_ASK) {
                 Ok(handle) => return Ok(handle),
+                // A resume runs with the tools its session started with: when
+                // they are gone and could not be installed again, a fresh
+                // start would change them under the session's history.
+                Err(error) if tools_lost(&error) => return Err(tools_halt(step, error)),
                 Err(PortError::Failed { .. } | PortError::NotImplemented { .. }) => {}
                 Err(error) => return Err(error.into()),
             }
         }
-        Ok(self.jobs.start(&job.key, spec)?)
+        // A start whose version is gone for good fails the job the same way:
+        // `job_failed`, naming it, never an anonymous `pass_failed`.
+        match self.jobs.start(&job.key, spec) {
+            Err(error) if tools_lost(&error) => Err(tools_halt(step, error)),
+            started => Ok(started?),
+        }
     }
 
     /// Whether the newest job of `spec`'s kind ended with a `job.retried`
@@ -5207,6 +5242,27 @@ fn amendments(store: &Store, ticket: TicketId) -> Result<String, StoreError> {
         text.push_str("None.\n");
     }
     Ok(text)
+}
+
+/// Whether `error` is a launch refused because the tools version its job
+/// must run with is gone and could not be installed again.
+fn tools_lost(error: &PortError) -> bool {
+    matches!(error, PortError::Failed { message, .. }
+        if message.contains(crate::worker::TOOLS_GONE_AGAIN))
+}
+
+/// The park for [`tools_lost`]: `job_failed`, with the version named in what
+/// was seen.
+fn tools_halt(step: Step, error: PortError) -> Halt {
+    Halt::Park(ParkReport {
+        step,
+        reason: ParkReason::JobFailed,
+        seen: match error {
+            PortError::Failed { message, .. } => message,
+            other => other.to_string(),
+        },
+        logs: Vec::new(),
+    })
 }
 
 #[cfg(test)]

@@ -55,6 +55,11 @@ pub struct Config {
     /// Optional: the console over HTTP. Absent, `yardd` opens no TCP port.
     #[serde(default)]
     pub console: Option<Console>,
+    /// Optional: the tools' repo, whose versions each worker installs and
+    /// each job is pinned to (`docs/design/worker.md`, section 9). Absent,
+    /// jobs start unpinned.
+    #[serde(default)]
+    pub tools: Option<Tools>,
     /// How long a wait lasts before the owner hears of it.
     #[serde(default)]
     pub waits: Waits,
@@ -78,6 +83,22 @@ pub struct Config {
     /// config from a check's clean environment.
     #[serde(skip)]
     pub source: Option<PathBuf>,
+}
+
+/// `[tools]` (`docs/design/worker.md`, section 9).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Tools {
+    /// The tools' repo, `owner/name`: one of `[repos]`.
+    pub repo: String,
+    /// The roles a deploy's note and a `tools_failed` alert go to. Absent:
+    /// every role.
+    #[serde(default)]
+    pub notify: Option<Vec<String>>,
+    /// Strings no file under a version's `bin/` may hold: a worker refuses
+    /// such a version.
+    #[serde(default)]
+    pub forbid: Vec<String>,
 }
 
 /// `[waits]` (`docs/design/parks.md`, section 1): when a wait that lasts
@@ -601,6 +622,22 @@ pub struct Console {
     /// streams and places threads beside the owner. Default `surveyor`.
     #[serde(default = "triage")]
     pub triage: String,
+    /// The role that reads the owner's reply to a post from `yardd` when
+    /// the thread's ticket has no open park taken by a role (console-api.md
+    /// Amendment 14). Absent, the role `[tickets] unknown_filer` names.
+    #[serde(default)]
+    pub yardd_replies_to: Option<String>,
+    /// Lines of a workflow file's diff a permissions question draws first;
+    /// the rest opens in place. At least 20.
+    #[serde(default = "workflow_diff_max_lines")]
+    pub workflow_diff_max_lines: usize,
+}
+
+/// `[console] workflow_diff_max_lines` when none is given.
+pub const DEFAULT_WORKFLOW_DIFF_MAX_LINES: usize = 200;
+
+fn workflow_diff_max_lines() -> usize {
+    DEFAULT_WORKFLOW_DIFF_MAX_LINES
 }
 
 /// `[console] triage` when none is given.
@@ -1883,6 +1920,16 @@ impl Config {
             parks,
             workflows,
             unknown_filer: self.tickets.unknown_filer.clone(),
+            yardd_replies_to: self
+                .console
+                .as_ref()
+                .and_then(|console| console.yardd_replies_to.clone()),
+            workflow_diff_max_lines: self
+                .console
+                .as_ref()
+                .map_or(DEFAULT_WORKFLOW_DIFF_MAX_LINES, |console| {
+                    console.workflow_diff_max_lines
+                }),
             activating: self
                 .activating_roles()
                 .into_iter()
@@ -2155,6 +2202,29 @@ impl Config {
         if jobs.delegate.components().count() > 1 {
             resolve(&mut jobs.delegate);
         }
+        if let Some(tools) = &config.tools {
+            if !config.repos.contains_key(&tools.repo) {
+                return Err(serde::de::Error::custom(format!(
+                    "[tools] repo {:?} is not one of [repos]",
+                    tools.repo
+                )));
+            }
+            if let Some(role) = tools
+                .notify
+                .iter()
+                .flatten()
+                .find(|role| !config.role_names().contains(&role.as_str()))
+            {
+                return Err(serde::de::Error::custom(format!(
+                    "[tools] notify names {role:?}, which is not a configured role"
+                )));
+            }
+            if tools.forbid.iter().any(String::is_empty) {
+                return Err(serde::de::Error::custom(
+                    "[tools] forbid holds an empty string, which every file holds",
+                ));
+            }
+        }
         config.check_harnesses().map_err(serde::de::Error::custom)?;
         for (key, secs) in [
             ("idle_secs", config.jobs.idle_secs),
@@ -2181,6 +2251,21 @@ impl Config {
                 config.triage()
             )));
         }
+        if let Some(console) = &config.console {
+            if let Some(role) = &console.yardd_replies_to
+                && !config.role_names().contains(&role.as_str())
+            {
+                return Err(serde::de::Error::custom(format!(
+                    "[console] yardd_replies_to = {role:?} names no configured role"
+                )));
+            }
+            if console.workflow_diff_max_lines < 20 {
+                return Err(serde::de::Error::custom(format!(
+                    "[console] workflow_diff_max_lines is {}: it is at least 20",
+                    console.workflow_diff_max_lines
+                )));
+            }
+        }
         let filer = &config.tickets.unknown_filer;
         if filer.is_empty() {
             return Err(serde::de::Error::custom(
@@ -2206,6 +2291,15 @@ impl Config {
 
     pub fn lease(&self) -> Duration {
         Duration::from_secs(self.lease_secs)
+    }
+
+    /// The roles a tools deploy's note and alerts go to: `[tools] notify`,
+    /// else every role.
+    pub fn tools_notify(&self) -> Vec<String> {
+        match self.tools.as_ref().and_then(|tools| tools.notify.clone()) {
+            Some(roles) => roles,
+            None => self.role_names().into_iter().map(str::to_string).collect(),
+        }
     }
 
     /// The harness that serves `model`, by name.
@@ -3571,6 +3665,28 @@ mod tests {
                 .contains("triage \"nobody\" is not a configured role"),
             "{error}"
         );
+    }
+
+    #[test]
+    fn yardd_replies_to_names_a_role_and_the_diff_cut_is_at_least_20_lines() {
+        let text = testing::text("yard.db");
+        let routing = Config::parse(&text, Path::new("")).unwrap().park_routing();
+        assert_eq!(routing.yardd_replies_to, None);
+        assert_eq!(routing.workflow_diff_max_lines, 200);
+        let console =
+            |more: &str| format!("{text}\n[console]\nlisten = \"127.0.0.1:7878\"\n{more}");
+        let set = console("yardd_replies_to = \"flywheel\"\nworkflow_diff_max_lines = 20\n");
+        let routing = Config::parse(&set, Path::new("")).unwrap().park_routing();
+        assert_eq!(routing.yardd_replies_to.as_deref(), Some("flywheel"));
+        assert_eq!(routing.workflow_diff_max_lines, 20);
+        let error = Config::parse(&console("yardd_replies_to = \"nobody\"\n"), Path::new(""))
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("[console] yardd_replies_to"), "{error}");
+        let error = Config::parse(&console("workflow_diff_max_lines = 19\n"), Path::new(""))
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("workflow_diff_max_lines"), "{error}");
     }
 
     #[test]

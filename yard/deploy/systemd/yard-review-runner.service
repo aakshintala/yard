@@ -1,7 +1,7 @@
 # The review runner: fetches each pushed head into a checkout it owns (0700)
 # and runs review, review-behaviour and verify jobs there, as
 # yard-review-run, with no yard token of its own. Install steps:
-# deploy/INSTALL.md section 11. See docs/design/identities.md section 3.
+# deploy/INSTALL.md section 12. See docs/design/identities.md section 3.
 [Unit]
 Description=yard review runner
 Wants=network-online.target

@@ -779,6 +779,89 @@ fn gh_token_and_the_credential_helper_work_over_the_network_with_no_config() {
     let _ = std::fs::remove_file(key);
 }
 
+/// The Mac's worker token (INSTALL.md, section 11) is one string in two
+/// places: `yardd`'s `worker_token` file, which a registration is checked
+/// against, and the store, which the network API checks. Issued by `yardd`,
+/// it passes both and mints the conductor's set for the worker's push; a
+/// string made by `openssl rand` is in the file only, so git over the network
+/// is refused.
+#[test]
+fn a_token_yardd_issued_for_a_host_registers_and_gets_git_tokens_over_the_network() {
+    use crate::ports::github::live::stub::{Stub, reply};
+    use crate::ports::github::live::tests::key_file;
+    let stub = Stub::serve(|line| match line {
+        "GET /repos/example/widgets/installation" => {
+            reply("", 200, r#"{"id": 42, "app_slug": "agents"}"#)
+        }
+        "POST /app/installations/42/access_tokens" => reply(
+            "",
+            201,
+            r#"{"token": "ghs_forthemac", "expires_at": "2099-01-01T00:00:00Z"}"#,
+        ),
+        _ => reply("", 404, "{}"),
+    });
+    let key = key_file("command-worker-git");
+    let text = enforced()
+        .replacen(
+            "api = \"https://api.github.com\"",
+            &format!("api = {:?}", stub.url),
+            1,
+        )
+        .replacen("\"keys/agents.pem\"", &format!("{key:?}"), 1);
+    let world = world_from(
+        "command-worker-git",
+        Duration::from_secs(5),
+        None,
+        None,
+        &text,
+    );
+    tokens(&world);
+    let dir = std::env::temp_dir().join(format!("yard-mac-token-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let issued = dir.join("mac-worker.token");
+    std::fs::write(&issued, format!("{WORKER}\n")).unwrap();
+    let made_by_openssl = "9f2c1be07a4d85306e1b7c92ad4f08e3b65d7a1c0e94f2b8d3a6c57e10b9f4a2";
+    let unissued = dir.join("unissued.token");
+    std::fs::write(&unissued, format!("{made_by_openssl}\n")).unwrap();
+
+    // Both files pass the registration's file check; only the issued one is
+    // a token the network API knows.
+    for (path, token) in [(&issued, WORKER), (&unissued, made_by_openssl)] {
+        assert_eq!(
+            crate::service::workers::expected_token(path).unwrap(),
+            token
+        );
+    }
+    let ask = "protocol=https\nhost=github.com\npath=example/widgets.git\n\n";
+    let out = yard_by_url(&world, WORKER, &["credential", "get"], ask);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success(), "{stdout}");
+    assert!(stdout.contains("password=ghs_forthemac"), "{stdout}");
+    let minted = stub
+        .sent()
+        .into_iter()
+        .filter(|sent| sent.line.starts_with("POST /app/installations"))
+        .collect::<Vec<_>>();
+    assert_eq!(minted.len(), 1);
+    let body: Value = serde_json::from_str(&minted[0].body).unwrap();
+    assert_eq!(body["permissions"]["contents"], "write");
+
+    let out = yard_by_url(
+        &world,
+        made_by_openssl,
+        &["gh-token", "--repo", "example/widgets"],
+        "",
+    );
+    assert!(!out.status.success());
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("unauthorized"),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let _ = std::fs::remove_dir_all(dir);
+    let _ = std::fs::remove_file(key);
+}
+
 /// A loopback `http` URL is not sent through the proxy an environment names:
 /// the bearer token would cross the network in the clear.
 #[test]

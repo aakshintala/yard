@@ -576,10 +576,16 @@ pub enum Command {
         #[command(subcommand)]
         command: ActivationCommand,
     },
-    /// Stop a ticket's running jobs. yardd only.
+    /// Stop a ticket's running jobs, move a job to other tools, or show a
+    /// job. yardd only.
     Job {
         #[command(subcommand)]
         command: JobCommand,
+    },
+    /// Deploy the tools repo to every worker. yardd only.
+    Tools {
+        #[command(subcommand)]
+        command: ToolsCommand,
     },
     /// Give up a lane host that will not return. yardd only.
     Host {
@@ -633,6 +639,12 @@ pub enum Command {
         #[arg(long)]
         #[serde(default)]
         workflows: bool,
+        /// Limit the token to reading the repo's contents, whoever asks: a
+        /// caller whose own set is wider (a lane host's worker) takes this
+        /// for a fetch that needs no more.
+        #[arg(long, conflicts_with = "workflows")]
+        #[serde(default)]
+        read_only: bool,
     },
     /// git's credential helper: answers `get` for a GitHub repo the config
     /// names with a token from `gh-token`, and nothing else. `store` and
@@ -762,6 +774,27 @@ pub enum JobCommand {
         #[arg(long)]
         why: String,
     },
+    /// Move a running job to another tools version: the host's current one,
+    /// or `--to`. Appends `tools.changed` and reports to flywheel.
+    Retool {
+        /// The job's id.
+        job: i64,
+        /// The version to move to. Default: the host's current one.
+        #[arg(long)]
+        to: Option<String>,
+        /// Why: recorded on `tools.changed`.
+        #[arg(long)]
+        why: String,
+        /// Who moves it. Checked against the caller's token: it must be the
+        /// caller's own name. Default: the caller.
+        #[arg(long)]
+        by: Option<String>,
+    },
+    /// A job's record: its ticket, host, state and tools version.
+    Show {
+        /// The job's id.
+        job: i64,
+    },
     /// End the job you are running with an outcome and its handoff form, a
     /// JSON file (`docs/design/pipeline.md`, sections 2 and 3). yardd checks
     /// the form against the job's node and stores it, or refuses with one
@@ -777,6 +810,20 @@ pub enum JobCommand {
         /// which yard sets in every model job's environment.
         #[arg(long, env = "YARD_JOB")]
         job: String,
+    },
+}
+
+#[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ToolsCommand {
+    /// Ask every worker to install the tools repo at `sha`, a commit on its
+    /// base branch, and make it the version new jobs start with.
+    Deploy {
+        sha: String,
+        /// Who deploys. Checked against the caller's token: it must be the
+        /// caller's own name. Default: the caller.
+        #[arg(long)]
+        by: Option<String>,
     },
 }
 
@@ -1743,7 +1790,13 @@ pub fn run(cli: &Cli) -> Result<Output, CliError> {
     // git runs the helper; it reads git's request and asks yardd itself.
     if let Command::Credential { action } = &cli.command {
         let config = cli.config.as_deref().map(Config::load).transpose()?;
-        return credential_helper(action, config.as_ref(), &env_token, &mut std::io::stdin());
+        return credential_helper(
+            action,
+            config.as_ref(),
+            &env_token,
+            &env_git_token,
+            &mut std::io::stdin(),
+        );
     }
     // Built into this binary: no store or yardd is needed to print it.
     if let Command::Pipeline { command } = &cli.command {
@@ -1853,6 +1906,7 @@ fn credential_helper(
     action: &str,
     config: Option<&Config>,
     env_token: &dyn Fn() -> Option<String>,
+    held: &dyn Fn() -> Option<String>,
     input: &mut dyn std::io::Read,
 ) -> Result<Output, CliError> {
     let mut text = String::new();
@@ -1860,10 +1914,17 @@ fn credential_helper(
         .read_to_string(&mut text)
         .map_err(|error| CliError::Usage(format!("reading git's request: {error}")))?;
     let gh_token = |repo: &str| {
+        // A GitHub token the caller already holds, for one git process (a
+        // tools fetch the worker's runner makes): it asks `yardd` for none,
+        // so no `yard` token is in that process.
+        if let Some(held) = held().filter(|token| !token.is_empty()) {
+            return Ok(held);
+        }
         let request = Request {
             command: Command::GhToken {
                 repo: repo.to_string(),
                 workflows: false,
+                read_only: false,
             },
             stdin: String::new(),
             token: token(config, env_token)?,
@@ -1871,6 +1932,12 @@ fn credential_helper(
         Ok(send(config, &request)?.text)
     };
     credential(action, &text, config.map(|config| &config.repos), &gh_token)
+}
+
+/// `YARD_GIT_TOKEN` from the environment, if set: a GitHub token held for
+/// one git process.
+fn env_git_token() -> Option<String> {
+    std::env::var("YARD_GIT_TOKEN").ok()
 }
 
 /// `YARD_TOKEN` from the environment, if set. Passed as a function so the
@@ -2427,6 +2494,8 @@ pub fn execute_store_on(
         Command::Job {
             command: JobCommand::End { .. },
         } => Err(CliError::NeedsService("job end")),
+        Command::Job { .. } => Err(CliError::NeedsService("job")),
+        Command::Tools { .. } => Err(CliError::NeedsService("tools deploy")),
         Command::Host { .. } => Err(CliError::NeedsService("host forget")),
         Command::Review { .. } => Err(CliError::NeedsService("review trust-on")),
         Command::Restart { .. } => Err(CliError::NeedsService("restart")),
@@ -3419,7 +3488,10 @@ pub fn by_of(command: &mut Command) -> Option<&mut Option<String>> {
             command: DecisionCommand::Record { by, .. },
         }
         | Command::Job {
-            command: JobCommand::Stop { by, .. },
+            command: JobCommand::Stop { by, .. } | JobCommand::Retool { by, .. },
+        }
+        | Command::Tools {
+            command: ToolsCommand::Deploy { by, .. },
         }
         | Command::Host {
             command: HostCommand::Forget { by, .. },
@@ -4291,6 +4363,9 @@ fn waiting_on(wait: &Wait) -> String {
         Wait::RateLimited(wait) => format!("GitHub's rate limit, for {}s", wait.as_secs()),
         Wait::Held(wait) => format!("yardd held the call, for {}s", wait.as_secs()),
         Wait::HostDown(host) => format!("the worker for {host} is not connected"),
+        Wait::NoTools(host) => {
+            format!("no tools version is installed on {host} yet: run `yard tools deploy <sha>`")
+        }
         Wait::PassRunning => "another pass over the ticket is running on this host".to_string(),
         Wait::Rerun => "CI was asked to rerun the failed jobs".to_string(),
         Wait::FailedRunNotDone => "a failed run still has jobs running".to_string(),
@@ -4681,6 +4756,8 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("yard-cli-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
+        // A check run under `dir` must not start the machine's sccache.
+        crate::ports::job_runner::live::no_rustc_wrapper(&dir);
         dir
     }
 
@@ -4748,6 +4825,7 @@ mod tests {
         let gh_token = Command::GhToken {
             repo: "example/widgets".to_string(),
             workflows: false,
+            read_only: false,
         };
         let url = |config: Option<&Config>, command: &Command, env: Option<String>| {
             api_url(config, command, env)
@@ -8478,17 +8556,52 @@ esac
             ),
             ("get", "protocol=https\nhost=github.com\n"),
         ] {
-            let output =
-                credential_helper(action, Some(&config), &env_token, &mut request.as_bytes())
-                    .unwrap();
+            let output = credential_helper(
+                action,
+                Some(&config),
+                &env_token,
+                &|| None,
+                &mut request.as_bytes(),
+            )
+            .unwrap();
             assert_eq!(output.text, "", "{action} {request}");
         }
         assert_eq!(lookups.get(), 0, "an ignored request read the environment");
         let request = "protocol=https\nhost=github.com\npath=example/widgets\n";
-        let error = credential_helper("get", Some(&config), &env_token, &mut request.as_bytes())
-            .unwrap_err();
+        let error = credential_helper(
+            "get",
+            Some(&config),
+            &env_token,
+            &|| None,
+            &mut request.as_bytes(),
+        )
+        .unwrap_err();
         assert!(error.to_string().contains("missing.token"), "{error}");
         assert_eq!(lookups.get(), 1);
+    }
+
+    /// A GitHub token held for one git process (a tools fetch the runner
+    /// makes) is the helper's answer, and it asks `yardd` for nothing: with
+    /// no `YARD_TOKEN` and a config naming a token file that is not there,
+    /// the request would otherwise fail.
+    #[test]
+    fn the_credential_helper_answers_with_a_github_token_it_is_given() {
+        let text = testing::text("yard.db").replacen(
+            "# token_file = \"surveyor.token\"",
+            "token_file = \"missing.token\"",
+            1,
+        );
+        let config = Config::parse(&text, Path::new("etc")).unwrap();
+        let request = "protocol=https\nhost=github.com\npath=example/widgets.git\n\n";
+        let output = credential_helper(
+            "get",
+            Some(&config),
+            &|| panic!("the helper asked for a `yard` token"),
+            &|| Some("ghs_held".to_string()),
+            &mut request.as_bytes(),
+        )
+        .unwrap();
+        assert_eq!(output.text, "username=x-access-token\npassword=ghs_held\n");
     }
 
     #[test]
@@ -10011,6 +10124,95 @@ esac
                 at: Timestamp(1_000)
             }]
         );
+    }
+
+    /// The owner's reply to a keep-list question from `yardd` is posted as
+    /// the console's reply is, and the store gives it the role that reads
+    /// it (console-api.md Amendment 14, "A reply to yardd").
+    fn owner_replies_to_yardds_question(store: &Store, ticket: TicketId) -> (Post, Post) {
+        let body = r#"{"topic": "yard", "keep_list": true, "title": "Build the app (t-1): a workflow's permissions change", "context": [], "options": [{"key": "A", "label": "Approve the push", "recommended": false, "for": [], "against": []}], "recommendation": "R"}"#;
+        let question = store
+            .new_post(&NewPost {
+                sender: "yardd".to_string(),
+                addressee: Some("owner".to_string()),
+                kind: PostKind::Question,
+                ticket: Some(ticket),
+                reply_to: None,
+                body: body.to_string(),
+            })
+            .unwrap();
+        let reply = store
+            .new_post_tagged(
+                &NewPost {
+                    sender: "owner".to_string(),
+                    addressee: None,
+                    kind: PostKind::Reply,
+                    ticket: None,
+                    reply_to: Some(question.id),
+                    body: "This doesn't tell me what the change is!".to_string(),
+                },
+                &[],
+                &[],
+            )
+            .unwrap();
+        (question, reply)
+    }
+
+    #[test]
+    fn an_owner_reply_to_a_keep_list_question_wakes_yard_wait_for_the_configured_role() {
+        let (store, clock) = crate::store::testing::store();
+        let mut roles: Vec<String> = crate::config::DEFAULT_ROLES.map(String::from).to_vec();
+        roles.push("coordinator".to_string());
+        let store = store.with_routing(crate::store::ParkRouting {
+            roles,
+            yardd_replies_to: Some("coordinator".to_string()),
+            ..Default::default()
+        });
+        let pace = Pace {
+            clock: clock.as_ref(),
+            sleep: &|_| {},
+        };
+        let ticket = crate::store::testing::ticket(&store, "Build the app", &[]).id;
+        let (question, reply) = owner_replies_to_yardds_question(&store, ticket);
+        assert_eq!(reply.addressee, "coordinator");
+        assert_eq!(reply.tags, ["coordinator"]);
+        let woke = wait_output(
+            &store,
+            &pace,
+            "coordinator",
+            question.id,
+            Some(0),
+            &mut || false,
+        )
+        .unwrap();
+        assert_eq!(woke.value[0]["id"], reply.id, "{}", woke.value);
+        let topic = store.topic(question.id).unwrap();
+        assert!(topic.owed_by("coordinator"));
+        // A reply in words does not answer the question.
+        assert!(topic.open);
+        assert!(
+            !topic
+                .replies
+                .iter()
+                .any(|post| post.kind == PostKind::Answer)
+        );
+    }
+
+    #[test]
+    fn an_owner_reply_to_yardd_goes_to_the_parks_taker_else_the_unknown_filer() {
+        let (store, _) = crate::store::testing::store();
+        // No park and no setting: the role `unknown_filer` names.
+        let ticket = crate::store::testing::ticket(&store, "Build the app", &[]).id;
+        let (_, reply) = owner_replies_to_yardds_question(&store, ticket);
+        assert_eq!(reply.addressee, "surveyor");
+        // A `workflow_edit` park goes to switchyard, which reads the reply.
+        let parked = crate::store::testing::ticket(&store, "Edit a workflow", &[]).id;
+        let payload =
+            serde_json::json!({"step": "push", "reason": "workflow_edit", "seen": "s", "logs": []});
+        store.append_event(parked, "parked", &payload).unwrap();
+        let (_, reply) = owner_replies_to_yardds_question(&store, parked);
+        assert_eq!(reply.addressee, "switchyard");
+        assert_eq!(reply.tags, ["switchyard"]);
     }
 
     #[test]

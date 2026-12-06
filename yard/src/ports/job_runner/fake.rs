@@ -38,6 +38,7 @@ pub struct FakeJobRunner {
     usage: RefCell<Usage>,
     tokens: std::cell::Cell<Option<u64>>,
     held: std::cell::Cell<bool>,
+    tools: RefCell<HashMap<String, crate::worker::protocol::JobTools>>,
     on_start: RefCell<HashMap<JobKind, VecDeque<OnStart>>>,
     check_command: RefCell<Option<Vec<String>>>,
     through_tool: std::cell::Cell<bool>,
@@ -68,6 +69,7 @@ impl FakeJobRunner {
             usage: RefCell::new(Usage::default()),
             tokens: std::cell::Cell::new(Some(100)),
             held: std::cell::Cell::new(false),
+            tools: RefCell::new(HashMap::new()),
             on_start: RefCell::new(HashMap::new()),
             check_command: RefCell::new(None),
         }
@@ -77,6 +79,11 @@ impl FakeJobRunner {
     /// for a job that reports no usage. 100 until set.
     pub fn use_tokens(&self, tokens: Option<u64>) {
         self.tokens.set(tokens);
+    }
+
+    /// Say what the job `handle` runs with, as its host would read it.
+    pub fn set_tools(&self, handle: &str, tools: crate::worker::protocol::JobTools) {
+        self.tools.borrow_mut().insert(handle.to_string(), tools);
     }
 
     /// Say what [`JobRunner::check_command`] gives from now on: `None`, the
@@ -318,6 +325,10 @@ impl JobRunner for FakeJobRunner {
                 })
             }
         }
+    }
+
+    fn tools(&self, job: &JobHandle) -> Option<crate::worker::protocol::JobTools> {
+        self.tools.borrow().get(&job.0).cloned()
     }
 
     fn can_resume(&self, job: &JobHandle) -> bool {

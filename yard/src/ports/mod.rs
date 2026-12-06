@@ -43,4 +43,8 @@ pub enum PortError {
     /// the call. The caller can try the pass again once it reconnects.
     #[error("the worker for {host} is not connected")]
     HostDown { host: String },
+    /// `[tools]` is set and the host's worker has no tools version yet: a
+    /// job would start unpinned. The caller waits for a deploy.
+    #[error("no tools version is installed on {host} yet: run `yard tools deploy <sha>`")]
+    NoTools { host: String },
 }
