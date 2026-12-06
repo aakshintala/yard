@@ -153,7 +153,7 @@ A second fault, in the same place. A ticket that is unparked needs a free lane, 
 | Item | Rule |
 |---|---|
 | The lane cap | Unchanged in what it counts: tickets this host holds that are not parked, running or not. It bounds worktrees, disk and the number of branches open against one base. Its name and its settings stay |
-| The job cap | New, per host: model jobs running at once. It bounds memory and the sessions a subscription serves at once. A check is not a job here: it takes a build slot, as today. The review worker is another host and is not counted |
+| The job cap | New, per host: model jobs running at once. It bounds memory. A check is not a job here: it takes a build slot, as today. The review worker is another host and is not counted |
 | Who sets it | As the lane cap: `[hosts.<name>] jobs`, the worker's `capacity.jobs`, and any role with `yard caps --host <h> --jobs <n>`. The effective cap is the lower of the role's and the worker's. Where none is set the job cap is the lane cap, so a host that sets nothing runs as it does today |
 | A job that finds the cap full | The pass ends as a wait `yardd` set itself (`Wait::Held`, as for a full build slot): no wait condition, no park, no error. The ticket keeps its lane |
 | Which waiting ticket gets a free job slot | Effective priority (order.md section 3), then the earliest claim: work in flight is finished before work newly claimed |
@@ -163,7 +163,9 @@ A second fault, in the same place. A ticket that is unparked needs a free lane, 
 | A sweep | Its rule stays on lanes: a sweep holds its whole repo against other lanes, running or not |
 | `yard status` | Each host shows `jobs: <n> of <cap>` beside `lanes: <n> of <cap>`; the JSON key is `job_slots` |
 
-What a role does with it: raise a host's lanes to what its disk and its base branch bear, and set its jobs to what its memory and the subscriptions bear. Both are `yard caps`, under the worker's ceilings.
+What a role does with it: raise a host's lanes to what its disk and its base branch bear, and set its jobs to what its memory bears beside its build slots. Both are `yard caps`, under the worker's ceilings.
+
+What neither cap does. A subscription's quota and GitHub's hourly request limit belong to an account, and every host draws on the same one. A cap per host cannot keep two hosts together from draining it; that needs a budget across hosts, which this section does not give.
 
 Rejected: renaming `lanes` to a count of tickets in flight and giving `lanes` the new meaning. Every config, `yard caps` call and document would change to say what they say now. Rejected: deriving one cap from the other (in flight as twice the jobs). The two track different things, disk and memory, and hosts differ in both. Rejected: a limit on how long a parked ticket keeps its place. A parked ticket takes no lane; its place costs nothing until it is unparked, and the tickets that resume ahead of new work are never more than the host held. Rejected: letting a waiting-on-CI ticket give up its lane. It would then need one to take its fix round, and a ticket one fix from done would wait behind new work, which is the fault above.
 
