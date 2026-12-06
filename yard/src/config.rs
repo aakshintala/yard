@@ -3158,6 +3158,18 @@ mod tests {
         assert_eq!(claude.program, "claude");
         assert_eq!(claude.via, Via::Delegate);
         assert!(claude.carries_env);
+        // Its sessions run in a daemon that does not get the job's
+        // environment.
+        let (name, fiber) = config.harness_for("fiber/provider/model").unwrap();
+        assert_eq!(name, "fiber");
+        assert!(!fiber.carries_env);
+        let builtin = testing::text("yard.db").replacen(
+            "models = [\"fiber/\"]\nvia = \"delegate\"",
+            "models = [\"fiber/\"]\nvia = \"builtin\"",
+            1,
+        );
+        let config = Config::parse(&builtin, Path::new("")).unwrap();
+        assert_eq!(config.harness["fiber"].via, Via::Builtin);
     }
 
     #[test]
