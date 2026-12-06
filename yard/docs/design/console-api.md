@@ -1453,7 +1453,7 @@ The three columns of Amendment (5) and of "Screen" are replaced. A channel is a 
 | Moving about | The rail keeps its thread while the owner picks another place on the left. It changes only when another thread is opened or it is closed |
 | Narrower windows | From 900px to 1099px the rail covers the main column and the left column stays. Under 900px nothing changes: the thread covers the screen |
 | The address | The place and the open thread are both in the address, so a reload or a link restores both |
-| System | Fills the main column as a grid of cards; the rail is not used |
+| System | Fills the window beside the left column as a grid of cards. An open rail is not drawn while System shows; its thread is kept and the rail is back when the owner picks another place |
 
 Rejected: a middle column of threads with the thread beside it. It scans well, and it is the list again; the owner asked for the shape of a chat with a thread that comes and goes.
 
@@ -1461,7 +1461,7 @@ Rejected: a middle column of threads with the thread beside it. It scans well, a
 
 | Where | Change |
 |---|---|
-| Writes | `POST /api/topics/{id}/reply` from the owner on a closed topic reopens it and posts in one transaction, in place of 409 `closed`. Every other write on a closed topic is refused as before |
+| Writes | `POST /api/topics/{id}/reply` from the owner on a closed topic reopens it and posts in one transaction, in place of 409 `closed`. `POST /api/topics/{id}/reopen` reopens, by the owner for any closed topic and by a member role through `yard topic reopen`. Every other write on a closed topic is refused as before |
 | Writes | `POST /api/works/{slug}/hidden`, `{"hidden": true}` or `false`, a session write: 404 for an unknown work, 400 `general` for General |
 | Reads | `GET /api/nav`: each `works[]` row gains `hidden`; a hidden row's `unread` is 0. `needs_you` counts a hidden channel's threads as before |
 | Reads | The topics of a channel and of `GET /api/direct/{role}` include closed ones, each with `state`; they page 30 at a time by the root's id |
