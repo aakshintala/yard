@@ -6,6 +6,7 @@ const path = require("node:path");
 const assert = require("node:assert/strict");
 
 const src = fs.readFileSync(path.join(__dirname, "app.js"), "utf8");
+const markdownSrc = fs.readFileSync(path.join(__dirname, "vendor", "markdown-it.min.js"), "utf8");
 
 /* A page whose elements are made on first use, one per selector. `touch`: a coarse pointer, as a phone has. */
 function boot({ fixtures, fetch, get, hash = "", wide = false, touch = false }) {
@@ -32,6 +33,7 @@ function boot({ fixtures, fetch, get, hash = "", wide = false, touch = false }) 
     navigator: { credentials: { get: get || (async () => ({ toJSON: () => ({ id: "cred" }) })) } },
     localStorage: { getItem: k => store.get(k) ?? null, setItem: (k, v) => store.set(k, v), removeItem: k => store.delete(k) }
   });
+  vm.runInContext(markdownSrc, ctx);   // index.html loads it before app.js
   vm.runInContext(src, ctx);
   const run = code => vm.runInContext(code, ctx);
   booted.push(run);
@@ -637,6 +639,102 @@ test("every request the page makes goes to its own origin", async () => {
   assert.ok(urls.every(u => !/^[a-z]+:/.test(u) || u.startsWith("https://yard.example/")), urls.join(" "));
 });
 
+/* ---------- Markdown in the page (console-cards.md) ---------- */
+const postOf = (html, id) => { const at = html.indexOf(`id="post-${id}"`); return html.slice(at, html.indexOf('id="post-', at + 10)); };
+
+test("a post's detail draws Markdown: a table, a nested list, a fenced block and a link", async () => {
+  const page = await at("#needs/topic/10");
+  const p = postOf(page.el("#thread").innerHTML, 14);
+  assert.match(p, /<p class="head">Written up as a design change\./, "the headline stays plain text");
+  assert.match(p, /<div class="body"><div class="md">[\s\S]*<table>\s*<thead>\s*<tr>\s*<th>Role<\/th>/);
+  assert.match(p, /<ul>\s*<li>Changed\s*<ul>\s*<li>identities\.md, section 4<\/li>/);
+  assert.match(p, /<pre><code>yard decision record --owner-said D-118-2 --text &quot;Keep the touch off/);
+  assert.match(p, /<a href="https:\/\/example\.com\/pull\/118" target="_blank" rel="noopener noreferrer">https:\/\/example\.com\/pull\/118<\/a>/);
+});
+
+test("raw HTML, an image, a javascript: link and a data: link draw no element of their own and load nothing", async () => {
+  const urls = [];
+  const page = boot({ fixtures: true, fetch: async url => { urls.push(String(url)); return fromFixtures(url); }, hash: "#needs/topic/10", wide: true });
+  await settle();
+  const p = postOf(page.el("#thread").innerHTML, 12);
+  assert.doesNotMatch(p, /<img|<script|<iframe|<object|<embed|<source|<video|<audio/i);
+  assert.doesNotMatch(p, /href="(javascript|data):/i);
+  assert.match(p, /&lt;img src=&quot;/);
+  assert.match(p, /!<a href="https:\/\/example\.invalid\/d\.png" target="_blank" rel="noopener noreferrer">a diagram<\/a>/, "an image is drawn as its link");
+  assert.match(p, /\[run it\]\(javascript:alert\(1\)\)/, "a javascript: link stays text");
+  assert.match(p, /\[open it\]\(data:text\/html,hi\)/, "a data: link stays text");
+  assert.equal((p.match(/<a /g) || []).length, 2, "only the two https links are links");
+  assert.ok(urls.every(u => !/example\.invalid|^[a-z]+:/i.test(u)), urls.join(" "));
+});
+
+test("Markdown keeps a single newline as a break and links a bare URL and #<id>, but not #<id> in code", async () => {
+  const page = boot({ fixtures: true, fetch: down });
+  await tick();
+  const md = (text, ids) => page.run(`mdHtml(${JSON.stringify(text)}, new Set(${JSON.stringify(ids || [])}))`);
+  assert.match(md("one\ntwo"), /<p>one<br>\s*two<\/p>/);
+  assert.match(md("see http://example.com/a and https://example.com/b."), /<a href="http:\/\/example\.com\/a" target="_blank" rel="noopener noreferrer">[\s\S]*<a href="https:\/\/example\.com\/b" target="_blank" rel="noopener noreferrer">https:\/\/example\.com\/b<\/a>\./);
+  assert.match(md("Same as #50.", [50]), /Same as <a href="#post-50" data-post="50">#50<\/a>\./);
+  page.run(`state.view = "w/eval"`);
+  assert.match(md("#51 first\n(#52) then"), /<a href="#w\/eval\/topic\/51" data-post="51">#51<\/a> first<br>\s*\(<a href="#w\/eval\/topic\/52" data-post="52">#52<\/a>\)/);
+  const code = md("`#50` and\n\n```\n#51\n```", [50, 51]);
+  assert.doesNotMatch(code, /data-post/);
+  assert.match(code, /<code>#50<\/code>/);
+  assert.doesNotMatch(md("a#50 and [x #50](https://example.com/)", [50]), /data-post/, "not inside a word or a link");
+  assert.match(md("~~gone~~ **bold**\n\n> quoted\n\n# Head\n\n---"), /<s>gone<\/s> <strong>bold<\/strong>[\s\S]*<blockquote>[\s\S]*<h1>Head<\/h1>\s*<hr>/);
+  assert.doesNotMatch(md("<mailto:a@example.com> www.example.com a@example.com [x](/relative) [y](#here)"), /<a /, "only http and https are links");
+});
+
+test("a question draws its context, For, Against and recommendation as Markdown; a headline and an option label stay text", async () => {
+  const page = boot({ fixtures: true, fetch: down });
+  await tick();
+  const p = { id: 7, at: 1, sender: "design", kind: "question", to: "owner", text: "**Ship** it?", headline: "**Ship** it?", tags: [], cc: [], reply_to: null, answered: null,
+    question: { context: ["See `yard read`"], recommendation: "A: **now**", options: [{ key: "A", label: "**x**", recommended: true, for: ["It is *fast*"], against: ["- one\n- two"] }] } };
+  const html = page.run(`questionHtml(${JSON.stringify(p)}, { id: null }, { posts: [], ids: new Set() })`);
+  assert.match(html, /<p class="head">\*\*Ship\*\* it\?<\/p>/);
+  assert.match(html, /<b>\*\*x\*\*<\/b>/, "an option label shows its asterisks");
+  assert.match(html, /<li><div class="md"><p>See <code>yard read<\/code><\/p>/);
+  assert.match(html, /<div class="pro md"><p>For: It is <em>fast<\/em><\/p>/);
+  assert.match(html, /<div class="con md"><p>Against:<\/p><ul>\s*<li>one<\/li>/);
+  assert.match(html, /<div class="recw md"><p>A: <strong>now<\/strong><\/p>/);
+});
+
+test("the owner's post, a ticket's body and every full decision text draw Markdown; a title and an event line do not", async () => {
+  const page = boot({ fixtures: true, fetch: down });
+  await tick();
+  const ctx = `{ posts: [], ids: new Set() }`;
+  const post = extra => JSON.stringify({ id: 9, at: 1, sender: "owner", kind: "reply", text: "**yes**\nnow", headline: null, tags: [], cc: [], reply_to: null, question: null, answered: null, to: null, ...extra });
+  assert.match(page.run(`postHtml(${post()}, ${ctx})`), /<div class="bubble"><div class="md"><p><strong>yes<\/strong><br>\s*now<\/p>/);
+  assert.match(page.run(`postHtml(${post({ sender: "yardd", kind: "event" })}, ${ctx})`), /<p class="event" id="post-9">\*\*yes\*\*\nnow<\/p>/);
+  assert.match(page.run(`postHtml(${post({ kind: "closed" })}, ${ctx})`), /“\*\*yes\*\*\nnow”/);
+  page.run(`state.open = { kind: "t", id: "t-44" }`);
+  const t = { ...fixture("tickets/t-44.json"), title: "**T**", problem: "A `b`", after: "- c", intro: null };
+  t.decisions = [{ ...t.decisions[0], text: "Use *this*", replaced_by: null }];
+  const tv = page.run(`ticketView(${JSON.stringify(t)}, [{ topics: [] }, { topics: [], next_before: null }])`);
+  assert.match(tv, /<div class="qtitle">\*\*T\*\*<\/div>/);
+  assert.match(tv, /Problem<\/h3><div class="md"><p>A <code>b<\/code><\/p>/);
+  assert.match(tv, /After this<\/h3><div class="md"><ul>/);
+  assert.match(tv, /<div class="dtext md"><p>Use <em>this<\/em><\/p>/);
+  const intro = page.run(`ticketView(${JSON.stringify({ ...t, problem: null, after: null, intro: "**why**" })}, [{ topics: [] }, { topics: [], next_before: null }])`);
+  assert.match(intro, /What it is for<\/h3><div class="md"><p><strong>why<\/strong><\/p>/);
+  const role = { ...fixture("roles/flywheel.json") };
+  role.repo_decisions = [{ ...role.repo_decisions[0], text: "Rule: `x`" }];
+  role.posts = [{ at: 1, decision: { id: "D-1-1", ratified_at: null, ratified_by: null }, id: 3, kind: "decision", lines: ["D-1-1: hold **t-56**"], sender: "flywheel", ticket: "t-56" }];
+  const rv = page.run(`roleView(${JSON.stringify(role)}, { topics: [] })`);
+  assert.match(rv, /<div class="md"><p>Rule: <code>x<\/code><\/p>/);
+  assert.match(rv, /<div class="md"><p>D-1-1: hold <strong>t-56<\/strong><\/p>/);
+  const sys = { ...fixture("system.json") };
+  sys.recorded_answers = [{ ...sys.recorded_answers[0], text: "Yes, *ship*" }];
+  const sv = page.run(`systemHtml(${JSON.stringify(sys)})`);
+  assert.match(sv, /<div class="said md"><p>Yes, <em>ship<\/em><\/p>/);
+  assert.match(sv, /aria-label="Not what I said: Yes, \*ship\*"/);
+});
+
+test("the vendored parser makes no request of its own", () => {
+  assert.doesNotMatch(markdownSrc, /\bfetch\(|XMLHttpRequest|sendBeacon|WebSocket|EventSource|importScripts|new Image\b/);
+  const html = fs.readFileSync(path.join(__dirname, "index.html"), "utf8");
+  assert.ok(html.indexOf('src="vendor/markdown-it.min.js"') < html.indexOf('src="app.js"'), "the parser loads before app.js");
+});
+
 test("a question card answers with one press and a confirm; the selected option pressed again deselects", async () => {
   const posts = [];
   const page = await liveAt("#needs/topic/1", posts);
@@ -1022,7 +1120,7 @@ test("Answers recorded for you lists each with its words, who and when; Not what
   const posts = [];
   const page = await liveAt("#system", posts);
   const html = page.el("#thread").innerHTML;
-  assert.match(html, /<q>Yes, ship it without the flag\.<\/q><p>Recorded by Surveyor, said \d\d:\d\d\./);
+  assert.match(html, /<div class="said md"><p>Yes, ship it without the flag\.<\/p>\s*<\/div><p>Recorded by Surveyor, said \d\d:\d\d\./);
   assert.ok(html.indexOf("ship it without") < html.indexOf("Use the second disk"), "newest first, as served");
   assert.match(html, /data-retract="D-118-2"/);
   assert.doesNotMatch(html, /data-retract="D-P412-1"/, "a retracted answer offers no second retract");
@@ -1306,7 +1404,7 @@ test("a decision row puts its text first, then who and when; a replaced one wait
   page.run(`state.open = { kind: "t", id: "t-44" }`);
   const html = page.run(`ticketView(${JSON.stringify(fixture("tickets/t-44.json"))}, [{ topics: [] }, { topics: [], next_before: null }])`);
   const [live, hidden] = html.split('<details class="replaced">');
-  assert.match(live, /<div class="dtext">Replay sends events oldest first, one batch per 500 events\.<\/div>\s*<div class="meta">flywheel, ratified by switchyard, /);
+  assert.match(live, /<div class="dtext md"><p>Replay sends events oldest first, one batch per 500 events\.<\/p>\s*<\/div>\s*<div class="meta">flywheel, ratified by switchyard, /);
   assert.match(live, /D-44-3/);
   assert.doesNotMatch(live, /one batch per 200 events/);
   assert.match(hidden, /<summary>Show replaced \(1\)<\/summary>[\s\S]*one batch per 200 events[\s\S]*replaced by D-44-3/);
