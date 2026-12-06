@@ -19,6 +19,7 @@ use base64::engine::general_purpose::STANDARD;
 use super::live::{LiveJobRunner, check_key};
 use super::{JobHandle, JobKind, JobOutput, JobResult, JobRunner, JobSpec, JobState, Pick};
 use crate::ports::PortError;
+use crate::types::TicketId;
 use crate::worker::key_kind;
 use crate::worker::protocol::{Ended, FILES, Fetched, JobFile, Message};
 
@@ -61,6 +62,8 @@ pub struct Capacity {
     pub repos: Vec<String>,
     /// The harnesses the host runs no job on.
     pub refuse_harness: Vec<String>,
+    /// The host's `worker.toml` `check_env`, as configured.
+    pub check_env: Vec<String>,
 }
 
 impl Connection {
@@ -162,12 +165,14 @@ impl Connection {
                 builds,
                 repos,
                 refuse_harness,
+                check_env,
             } => {
                 let capacity = Capacity {
                     lanes: *lanes,
                     builds: *builds,
                     repos: repos.clone(),
                     refuse_harness: refuse_harness.clone(),
+                    check_env: check_env.clone(),
                 };
                 *self.capacity.lock().unwrap_or_else(PoisonError::into_inner) = Some(capacity);
                 return;
@@ -361,10 +366,22 @@ impl Workers {
     }
 }
 
+/// A ticket's lane token: `None` when it has no live claim to issue one
+/// under, and an error when the store cannot be read or the token cannot be
+/// issued, which stops the launch or git call it was for.
+pub type LaneToken = Arc<dyn Fn(TicketId) -> Result<Option<String>, PortError> + Send + Sync>;
+
+/// A [`LaneToken`] that issues none.
+pub fn no_lane_token() -> LaneToken {
+    Arc::new(|_| Ok(None))
+}
+
 /// [`JobRunner`] over a host's worker connection.
 pub struct RemoteJobRunner {
     pub workers: Arc<Workers>,
     pub host: String,
+    /// The token each launch carries, for the job's `YARD_TOKEN`.
+    pub lane_token: LaneToken,
     /// Picks models and fills briefs; never launches.
     pub policy: LiveJobRunner,
 }
@@ -417,6 +434,22 @@ impl JobRunner for RemoteJobRunner {
         self.policy.pick_refusing(spec, &self.refused())
     }
 
+    /// yardd's check settings, then the host's own `check_env`, which the
+    /// worker appends to each check it runs. Unknown until the worker's
+    /// first `capacity`.
+    fn check_command(&self) -> Option<Vec<String>> {
+        let host = self.connection().ok()?.capacity()?.check_env;
+        let mut command = self.policy.check_command()?;
+        // The worker appends only the entries the repo's list lacks
+        // (`Runner::with_host_env`), so a repeat is not part of what runs.
+        for entry in host {
+            if !command[1..].contains(&entry) {
+                command.push(entry);
+            }
+        }
+        Some(command)
+    }
+
     fn start(&self, key: &str, spec: &JobSpec) -> Result<JobHandle, PortError> {
         let connection = self.ready()?;
         if let Some(handle) = self.find(key)? {
@@ -424,7 +457,13 @@ impl JobRunner for RemoteJobRunner {
         }
         let order = self.policy.prepare_refusing(spec, &refused(&connection))?;
         let key = key.to_string();
-        match connection.call(|id| Message::Launch { id, key, order })? {
+        let token = (self.lane_token)(spec.ticket)?;
+        match connection.call(|id| Message::Launch {
+            id,
+            key,
+            order,
+            token,
+        })? {
             Message::Started { handle, .. } => Ok(JobHandle(handle)),
             other => Err(failed(format!("unexpected reply to launch: {other:?}"))),
         }
@@ -452,7 +491,13 @@ impl JobRunner for RemoteJobRunner {
         order.prompt = Some(prompt.to_string());
         order.resume = Some(from.0.clone());
         let key = key.to_string();
-        match connection.call(|id| Message::Launch { id, key, order })? {
+        let token = (self.lane_token)(spec.ticket)?;
+        match connection.call(|id| Message::Launch {
+            id,
+            key,
+            order,
+            token,
+        })? {
             Message::Started { handle, .. } => Ok(JobHandle(handle)),
             other => Err(failed(format!("unexpected reply to launch: {other:?}"))),
         }

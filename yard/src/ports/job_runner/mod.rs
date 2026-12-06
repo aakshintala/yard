@@ -280,10 +280,30 @@ pub struct Usage {
     /// summed over the attempts.
     #[serde(default)]
     pub retries: Option<u32>,
+    /// Whether `cost_usd` is the harness session's total rather than this
+    /// run's own: a resumed job on Claude Code reports the session's cost
+    /// so far (`docs/design/roles.md`, section 10; P-467). `None` when the
+    /// record names no harness.
+    #[serde(default)]
+    pub cost_per_session: Option<bool>,
+    /// The job's wall time as its record gives it.
+    #[serde(default)]
+    pub duration_ms: Option<u64>,
 }
 
 // A cost is read from JSON, which has no NaN.
 impl Eq for Usage {}
+
+/// A Verifier's evidence that a finding it keeps open still stands: `line`,
+/// quoted from `file` at the commit it verified, still shows the defect, and
+/// `why` says why the fix's named test does not cover it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Quote {
+    pub file: String,
+    pub line: String,
+    #[serde(default)]
+    pub why: String,
+}
 
 /// The part of a job's result the conductor parses.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -318,6 +338,11 @@ pub enum JobOutput {
         /// worker's reading is the worker's. Absent when none is open.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reading: Option<String>,
+        /// For each open finding the verify quoted, the line that still
+        /// shows it. An open finding with none, or whose quote the verified
+        /// commit does not hold, is unverified (D-203-1).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        quotes: Vec<(FindingId, Quote)>,
     },
     /// A question pass: one entry per question no doc answers, and its
     /// `DESCRIPTION:` line: which of the ticket's two opening parts it found
@@ -495,11 +520,14 @@ pub enum CheckEnd {
     Failed,
     /// It ran past `check_timeout_secs` and was killed.
     TimedOut,
-    /// Its supervisor ended with no `exit` written, as when the service
-    /// stops: nothing says the check failed.
+    /// It did not run to an end, and nothing says the change is at fault:
+    /// its supervisor ended with no `exit` written, as when the service
+    /// stops; it exited 75, the build slot's wait running out
+    /// (`CARGO_SLOT_MAX_WAIT`); or a signal other than yard's timeout killed
+    /// it, as the host running out of memory does.
     Lost,
     /// Anything else: the command never ran (`exit 126`, `exit 127`), was
-    /// stopped or killed by a signal, or its temp dir could not be removed.
+    /// stopped by yard, or its temp dir could not be removed.
     NotRun(String),
 }
 
@@ -509,8 +537,9 @@ impl CheckEnd {
         match exit {
             "0" => CheckEnd::Passed,
             "timeout" => CheckEnd::TimedOut,
-            "lost" => CheckEnd::Lost,
+            "lost" | "signal" => CheckEnd::Lost,
             _ => match exit.strip_prefix("exit ").map(str::parse::<i32>) {
+                Some(Ok(75)) => CheckEnd::Lost,
                 Some(Ok(126 | 127)) | Some(Err(_)) | None => CheckEnd::NotRun(exit.to_string()),
                 Some(Ok(_)) => CheckEnd::Failed,
             },
@@ -561,6 +590,16 @@ pub trait JobRunner {
     fn reported_tokens(&self, job: &JobHandle) -> Result<Option<u64>, PortError> {
         let _ = job;
         Ok(None)
+    }
+
+    /// What a check of this runner's repo runs on its host, as configured:
+    /// the command line, then each `check_env` entry, yard's own before the
+    /// host's `worker.toml` ones, placeholders left unfilled. A check's
+    /// receipt is keyed by its hash (pipeline.md section 5). `None` when the
+    /// runner cannot tell: such a check neither uses a receipt nor writes
+    /// one.
+    fn check_command(&self) -> Option<Vec<String>> {
+        None
     }
 
     /// Whether the ended job `job` can be resumed: its session kept, so a

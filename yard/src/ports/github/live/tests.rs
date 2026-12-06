@@ -1297,6 +1297,7 @@ fn one_ticket_from_open_pr_to_merge_logs_twenty_one_calls() {
             environment_hints: Vec::new(),
             docs: Default::default(),
             merge: Default::default(),
+            receipt_days: 0,
         },
     };
 
@@ -2022,4 +2023,57 @@ fn an_issue_state_reads_410_as_closed_and_404_as_an_error() {
         .unwrap_err()
         .to_string();
     assert!(error.contains("404") && error.contains("#50"), "{error}");
+}
+
+const EXPORT: &str = "<!-- yard:export t-1 -->";
+
+/// The export's comment is found by its marker on the App's own comment,
+/// edited in place when its text differs and left alone when it is the same.
+#[test]
+fn an_export_comment_is_edited_in_place_or_left_alone() {
+    use crate::ports::github::CommentWrite;
+    let comments = "GET /repos/example/widgets/issues/9/comments?per_page=100&page=1";
+    let posted = serde_json::json!([
+        { "id": 1, "user": { "login": "outsider" }, "body": format!("{EXPORT}\n\nforged") },
+        { "id": 5, "user": { "login": "agents[bot]" }, "body": format!("{EXPORT}\n\nold") },
+    ])
+    .to_string();
+    let stub = Stub::start(vec![
+        installation(),
+        token(1),
+        reply(comments, 200, &posted),
+        reply("PATCH /repos/example/widgets/issues/comments/5", 200, "{}"),
+        reply(comments, 200, &posted),
+    ]);
+    let h = harness(&stub, "export-comment");
+    let wrote = h.github.upsert_comment(REPO, IssueNumber(9), EXPORT, "new");
+    assert_eq!(wrote.unwrap(), CommentWrite::Edited);
+    let sent: Value = serde_json::from_str(&stub.sent()[3].body).unwrap();
+    assert_eq!(sent["body"], format!("{EXPORT}\n\nnew"));
+    let same = h.github.upsert_comment(REPO, IssueNumber(9), EXPORT, "old");
+    assert_eq!(same.unwrap(), CommentWrite::Unchanged);
+    assert_eq!(stub.lines().len(), 5, "{:?}", stub.lines());
+}
+
+/// A label is added by name, and one the issue does not carry is removed
+/// with success.
+#[test]
+fn a_process_label_is_added_and_a_missing_one_removed_quietly() {
+    let stub = Stub::start(vec![
+        installation(),
+        token(1),
+        reply("POST /repos/example/widgets/issues/9/labels", 200, "[]"),
+        reply(
+            "DELETE /repos/example/widgets/issues/9/labels/needs%20triage",
+            404,
+            r#"{"message": "Label does not exist"}"#,
+        ),
+    ]);
+    let h = harness(&stub, "export-labels");
+    h.github.add_label(REPO, IssueNumber(9), "blocked").unwrap();
+    h.github
+        .remove_label(REPO, IssueNumber(9), "needs triage")
+        .unwrap();
+    let sent: Value = serde_json::from_str(&stub.sent()[2].body).unwrap();
+    assert_eq!(sent["labels"], serde_json::json!(["blocked"]));
 }

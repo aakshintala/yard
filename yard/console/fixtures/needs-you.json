@@ -45,24 +45,6 @@
       "to": "owner"
     },
     {
-      "at": 1796195000000,
-      "closed_at": null,
-      "closed_by": null,
-      "from": "owner",
-      "id": 100,
-      "keep_list": false,
-      "kind": "note",
-      "label": "note",
-      "last": "Yes. t-55 takes the next free lane; t-56 still waits on t-38. Say if you want t-56 first instead.",
-      "last_at": 1796210000000,
-      "owes": "owner",
-      "replies": 1,
-      "state": "open",
-      "ticket": null,
-      "title": "Can t-55 go before t-56? It is the smaller change.",
-      "to": "flywheel"
-    },
-    {
       "at": 1796188000000,
       "closed_at": null,
       "closed_by": null,

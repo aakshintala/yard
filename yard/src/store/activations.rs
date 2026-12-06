@@ -114,7 +114,7 @@ impl EndReason {
 }
 
 /// An `activations` row.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Activation {
     pub id: i64,
     pub role: String,
@@ -139,6 +139,19 @@ pub struct Activation {
     /// `unknown` when the job reported no usage (D-169-1, 1).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub usage: Option<String>,
+    /// The session's earlier activation this one follows, and whether the
+    /// harness session was resumed (section 10).
+    pub resumes: Option<i64>,
+    pub resumed: bool,
+    /// What the job's record gives, each NULL when it lacks it (section 6).
+    pub tokens_in: Option<i64>,
+    pub cache_read: Option<i64>,
+    pub cache_write: Option<i64>,
+    pub tokens_out: Option<i64>,
+    pub wall_ms: Option<i64>,
+    pub cost_usd: Option<f64>,
+    /// Whether `cost_usd` is the session's total so far (P-467).
+    pub cost_per_session: Option<bool>,
     pub log: Option<String>,
     pub retry_of: Option<i64>,
     pub again: bool,
@@ -146,6 +159,9 @@ pub struct Activation {
     pub started_by: String,
     pub stop_requested_at: Option<Timestamp>,
 }
+
+// A cost is read from JSON, which has no NaN.
+impl Eq for Activation {}
 
 impl Activation {
     pub fn subject(&self) -> Result<Subject, StoreError> {
@@ -164,7 +180,8 @@ impl Activation {
 const COLUMNS: &str = "id, role, subject_kind, subject_id, ticket, state, end_reason, key, handle, \
      model, family, brief_bytes, stable_bytes, stable_hash, lessons_applied, lessons_left_out, \
      queued_at, started_at, ended_at, tokens, usage_unknown, log, retry_of, again, uncapped, \
-     started_by, stop_requested_at";
+     started_by, stop_requested_at, resumes, resumed, tokens_in, cache_read, cache_write, \
+     tokens_out, wall_ms, cost_usd, cost_per_session";
 
 fn row_activation(row: &Row<'_>) -> rusqlite::Result<Activation> {
     let kind: String = row.get(2)?;
@@ -216,6 +233,15 @@ fn row_activation(row: &Row<'_>) -> rusqlite::Result<Activation> {
         uncapped: row.get(24)?,
         started_by: row.get(25)?,
         stop_requested_at: at(26)?,
+        resumes: row.get(27)?,
+        resumed: row.get(28)?,
+        tokens_in: row.get(29)?,
+        cache_read: row.get(30)?,
+        cache_write: row.get(31)?,
+        tokens_out: row.get(32)?,
+        wall_ms: row.get(33)?,
+        cost_usd: row.get(34)?,
+        cost_per_session: row.get(35)?,
     })
 }
 
@@ -255,7 +281,7 @@ pub enum Exit {
 }
 
 /// What the engine read of the job when it ended.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Ended {
     pub log: Option<String>,
     /// The job's reported total; None when it reported none.
@@ -264,7 +290,15 @@ pub struct Ended {
     pub tokens_out: Option<u64>,
     pub cache_read: Option<u64>,
     pub cache_write: Option<u64>,
+    /// The job's wall time as its record gives it.
+    pub wall_ms: Option<u64>,
+    pub cost_usd: Option<f64>,
+    /// Whether `cost_usd` is the harness session's total so far (P-467).
+    pub cost_per_session: Option<bool>,
 }
+
+// A cost is read from JSON, which has no NaN.
+impl Eq for Ended {}
 
 impl Store {
     fn activating(&self, role: &str) -> Option<&Activating> {
@@ -690,12 +724,35 @@ impl Store {
         role: Option<&str>,
         since: Option<Timestamp>,
     ) -> Result<Vec<Activation>, StoreError> {
+        self.activations_since(role, since, false)
+    }
+
+    /// Like [`Store::activations`], and also every activation that ended at
+    /// or after `since`, so each one a day's totals count is listed.
+    pub fn activations_queued_or_ended_since(
+        &self,
+        role: Option<&str>,
+        since: Timestamp,
+    ) -> Result<Vec<Activation>, StoreError> {
+        self.activations_since(role, Some(since), true)
+    }
+
+    fn activations_since(
+        &self,
+        role: Option<&str>,
+        since: Option<Timestamp>,
+        or_ended: bool,
+    ) -> Result<Vec<Activation>, StoreError> {
         let mut statement = self.conn.prepare(&format!(
             "SELECT {COLUMNS} FROM activations
-             WHERE (?1 IS NULL OR role = ?1) AND (?2 IS NULL OR queued_at >= ?2)
+             WHERE (?1 IS NULL OR role = ?1)
+               AND (?2 IS NULL OR queued_at >= ?2 OR (?3 AND ended_at >= ?2))
              ORDER BY id DESC"
         ))?;
-        let rows = statement.query_map(params![role, since.map(|at| at.0)], row_activation)?;
+        let rows = statement.query_map(
+            params![role, since.map(|at| at.0), or_ended],
+            row_activation,
+        )?;
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
@@ -934,12 +991,12 @@ impl Store {
             Exit::Job { succeeded } => self.end_reason(&row, succeeded)?,
         };
         let now = self.now();
-        let wall = row.started_at.map(|started| now.0 - started.0);
         let figure = |value: Option<u64>| value.map(|value| value as i64);
         self.conn.execute(
             "UPDATE activations SET state = 'ended', end_reason = ?2, ended_at = ?3, log = ?4,
                  tokens = ?5, usage_unknown = ?6, tokens_in = ?7, tokens_out = ?8,
-                 cache_read = ?9, cache_write = ?10, wall_ms = ?11
+                 cache_read = ?9, cache_write = ?10, wall_ms = ?11, cost_usd = ?12,
+                 cost_per_session = ?13
              WHERE id = ?1",
             params![
                 id,
@@ -952,7 +1009,9 @@ impl Store {
                 figure(ended.tokens_out),
                 figure(ended.cache_read),
                 figure(ended.cache_write),
-                wall,
+                figure(ended.wall_ms),
+                ended.cost_usd,
+                ended.cost_per_session,
             ],
         )?;
         self.revoke_activation_tokens(id)?;
@@ -1020,7 +1079,7 @@ impl Store {
         let settled = match subject.kind {
             SubjectKind::Topic => {
                 let topic = self.topic(id)?;
-                if topic.open && topic.owes.is_some() && !topic.owed_by(&row.role) {
+                if topic.waits_on_other(&row.role) {
                     return Ok(EndReason::Waiting);
                 }
                 !topic.open
@@ -1075,7 +1134,7 @@ impl Store {
         drop(statement);
         for root in roots {
             let topic = self.topic(root)?;
-            if topic.open && topic.owes.is_some() && !topic.owed_by(&row.role) {
+            if topic.waits_on_other(&row.role) {
                 return Ok(true);
             }
         }

@@ -58,6 +58,21 @@ pub struct Job {
     pub ended_at: Option<Timestamp>,
 }
 
+/// The start of the log of a job ended before the runner started it: a
+/// restart while it waited for a slot, the spend brake, or no model to pick.
+pub const NOT_STARTED: &str = "not started: ";
+
+impl Job {
+    /// Whether the job was ended before the runner started it. It ran
+    /// nothing, so it says nothing about the work: a reader that judges a
+    /// finished job runs a new one in its place.
+    pub fn never_started(&self) -> bool {
+        self.log
+            .as_deref()
+            .is_some_and(|log| log.starts_with(NOT_STARTED))
+    }
+}
+
 /// What a ticket's jobs used, as the sum of the values they recorded. A
 /// figure is partial when fewer than `jobs` gave it.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -196,6 +211,9 @@ fn job_from(row: &Row<'_>) -> rusqlite::Result<Job> {
             harness_version: row.get(23)?,
             model_reported: row.get(24)?,
             retries: row.get(25)?,
+            // The jobs table keeps neither: a ticket's spend sums its jobs.
+            cost_per_session: None,
+            duration_ms: None,
         },
         tier: match row.get::<_, Option<String>>(20)? {
             Some(_) => Some(parsed(row, 20)?),
@@ -371,6 +389,22 @@ impl Store {
         Ok(family)
     }
 
+    /// The model recorded on the ticket's latest build job: the spend brake
+    /// compares the ticket with merged tickets built on the same model.
+    pub fn build_model(&self, ticket: TicketId) -> Result<Option<String>, StoreError> {
+        let model = self
+            .conn
+            .query_row(
+                "SELECT model FROM jobs JOIN runs ON runs.id = jobs.run_id
+                 WHERE runs.ticket_id = ?1 AND kind = ?2 AND model IS NOT NULL
+                 ORDER BY jobs.id DESC LIMIT 1",
+                params![ticket.0, text(&JobKind::Build)?],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(model)
+    }
+
     /// The families recorded on the ticket's build and fix jobs: the models
     /// that wrote its change. Sorted, each once.
     pub fn author_families(&self, ticket: TicketId) -> Result<Vec<String>, StoreError> {
@@ -437,6 +471,15 @@ impl Store {
             .query_map([ticket.0], job_from)?
             .collect::<Result<_, _>>()?;
         Ok(jobs)
+    }
+
+    /// How many jobs that have not ended started before `before`.
+    pub fn jobs_running_since(&self, before: Timestamp) -> Result<i64, StoreError> {
+        Ok(self.conn.query_row(
+            "SELECT COUNT(*) FROM jobs WHERE state IS NULL AND started_at < ?1",
+            [before.0],
+            |row| row.get(0),
+        )?)
     }
 
     /// Append the event `event` makes for `job` of `ticket` unless the job
@@ -735,6 +778,7 @@ mod tests {
             harness_version: Some("2.1.337".to_string()),
             model_reported: Some("claude-haiku-5-5".to_string()),
             retries: Some(1),
+            ..Usage::default()
         };
         let some = Usage {
             input_tokens: Some(3),

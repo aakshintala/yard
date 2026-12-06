@@ -1,9 +1,10 @@
 //! Where a ticket is, worked out from its event record and one read of its PR.
 //! Pure: no clock, no store, no network.
 
-use super::event::Event;
+use super::event::{Event, default_review_node};
 use super::evidence::Note as EvidenceNote;
 use super::measure::Full;
+use super::pipeline::Pipeline;
 use super::rounds::Rounds;
 use super::step::{ParkReason, ParkReport, Step, Wait};
 use crate::ports::git::Worktree;
@@ -56,8 +57,8 @@ pub struct Facts {
     /// (`check.main_red`): once main is green it is merged in and the check
     /// runs again.
     pub check_main_red: Option<CommitSha>,
-    /// The commits a check was lost on since the last `unparked`, one entry
-    /// per loss.
+    /// The commits a check was lost on in a row: one entry per loss, cleared by
+    /// an `unparked`, a new head and any check result that is not a loss.
     pub lost: Vec<CommitSha>,
     /// The commit last pushed.
     pub pushed: Option<CommitSha>,
@@ -75,6 +76,13 @@ pub struct Facts {
     /// The kinds of review recorded: the first review is done once both the
     /// code (Standards and Spec) and the behaviour review are.
     pub reviewed: Vec<ReviewKind>,
+    /// The `review` nodes recorded as done, by name: one entry per review of
+    /// a code or behaviour kind, the node it names or the default
+    /// pipeline's of that kind.
+    pub reviewed_nodes: Vec<String>,
+    /// The `review` node each finding was raised under, with a verify's new
+    /// findings under the node it was the job of.
+    pub raised_under: Vec<(String, FindingId)>,
     pub open_findings: Vec<FindingId>,
     /// Of the open findings, the `UNDECIDED` ones the last verify held for
     /// surveyor. The merge waits on them.
@@ -111,14 +119,19 @@ pub struct Facts {
     /// row have left it open, counted from the verify that added it. An
     /// `unparked` after a `finding_stuck` park starts the counts again.
     pub left_open: Vec<(FindingId, u32)>,
+    /// The findings the last verify of the fix kept open with no quoted
+    /// line (D-203-1): that verify was not counted, and the next verify of
+    /// the same fix is its retry, which counts as any verify does. Cleared
+    /// by that retry and by a fix.
+    pub unquoted: Vec<FindingId>,
     pub fixes: u32,
     /// The reason of the last park when it was one that ends a count (a
     /// merge refusal or a stuck finding), until an unpark releases it.
     pub held_park: Option<ParkReason>,
-    /// A `finding_stuck`, `round_limit` or `ci_failed` park released by an
-    /// unpark with a ruling, and no fix since: one fix round runs before
-    /// either brake parks again, and after `ci_failed` it runs in place of
-    /// the rerun. Cleared by the fix, or by CI passing.
+    /// A `finding_stuck`, `round_limit`, `ci_failed` or `surveyor` park
+    /// released by an unpark with a ruling, and no fix since: one fix round
+    /// runs before either brake parks again, and after `ci_failed` it runs
+    /// in place of the rerun. Cleared by the fix, or by CI passing.
     pub fix_owed: Option<ParkReason>,
     /// How many times GitHub refused the merge since the last
     /// `merge_refused` park.
@@ -134,6 +147,10 @@ pub struct Facts {
     pub repairs: Vec<Repaired>,
     /// The head is a merge of main a fix job finished: the repair named.
     pub repaired_merge: Option<MergeRepair>,
+    /// The head is a merge of main, clean or repaired, that has its one
+    /// repair of a failed check (D-241-1): the lane's last build or fix goes
+    /// back once, with the failed log, whatever the base shows.
+    pub merge_grant: bool,
     /// The merges of main git does not reproduce whose resolution no review
     /// has read yet, oldest first: the merge step waits on one review of them
     /// all. A later merge adds to the list; it never replaces an earlier one.
@@ -172,13 +189,83 @@ pub struct Facts {
     /// Who stopped a job last, when no park or unpark has followed: the
     /// ticket parks next, whatever its job's end recorded meanwhile.
     pub stop_pending: Option<String>,
-    /// The last park was a check repair that changed nothing: the park
-    /// carries the failed check's log. Its unpark spends that round's repair
-    /// and drops the failure, so the check runs again on the same head.
-    pub repair_unchanged: bool,
     /// The unpark of such a park dropped the failure and no check has ended
     /// since: a failure of that rerun parks, whatever the base shows.
     pub rerun_unchanged: bool,
+    /// The ruling an `unparked` gave on a park a repair answers: a
+    /// check-step `job_failed` park whose check failed, a `merge_conflict`
+    /// park past the claim, or a `surveyor` park. The repair or fix job it
+    /// starts names that park and the ruling in its brief. Cleared by the
+    /// next park or by what ends the repair.
+    pub answering: Option<String>,
+    /// A ruling released a `merge_conflict` park past the claim: current
+    /// main is merged on top of the branch as it stands, and a conflict goes
+    /// to the merge repair, before anything else runs.
+    pub merge_owed: bool,
+    /// The failed check the last park reported, for a ruling's repair to
+    /// answer: a check-step `job_failed` park whose check ran and failed
+    /// (a repair that changed nothing, or a rerun that failed again), or a
+    /// `merge_conflict` park of a repaired merge that failed its check.
+    /// A lost or no-result check is none.
+    pub parked_failure: Option<CheckFailed>,
+    /// The failure a plain unpark dropped to rerun the check; the rerun's
+    /// failure parks with its log, so a later ruling can start the repair.
+    pub rerun_failure: Option<CheckFailed>,
+    /// With `merge_owed`: the failed check on the head the ruled park
+    /// reported. Main already in the branch sends it to the check repair.
+    pub owed_failure: Option<CheckFailed>,
+    /// The head a ruling's merge of main left as it was (main already in the
+    /// branch) and whose check then passed, until the next unpark. GitHub's
+    /// conflict read of that head is waited on, not parked on (D-244-1).
+    pub ruled_check: Option<CommitSha>,
+}
+
+/// The end of the `seen` of the `merge_conflict` park of a repaired merge
+/// that failed the local check.
+pub const REPAIRED_MERGE_FAILED: &str = "the repaired merge fails the local check";
+
+impl Facts {
+    /// The merge a ruling owed is settled: it was made, or the check ran.
+    fn settle_owed(&mut self) {
+        self.merge_owed = false;
+        self.owed_failure = None;
+    }
+
+    /// The failed check `report` reports, when it reports one that ran and
+    /// failed on the head (a lost or no-result check is none): the check
+    /// repair's own park, which names the failed check's log; a rerun that
+    /// failed again, which names its own log and the earlier one; and the
+    /// park of a repaired merge that failed its check.
+    fn parked_failure_of(&self, report: &ParkReport) -> Option<CheckFailed> {
+        if report.step != Step::Check {
+            return None;
+        }
+        let named = |failure: &CheckFailed| report.logs.contains(&failure.log);
+        match report.reason {
+            ParkReason::JobFailed => {
+                let known = [&self.check_failed, &self.owed_failure];
+                if let Some(failure) = known.into_iter().flatten().find(|f| named(f)) {
+                    return Some(failure.clone());
+                }
+                let rerun = self.rerun_failure.as_ref().filter(|f| named(f));
+                rerun
+                    .zip(report.logs.first())
+                    .map(|(failure, log)| CheckFailed {
+                        log: log.clone(),
+                        ..failure.clone()
+                    })
+            }
+            ParkReason::MergeConflict if report.seen.ends_with(REPAIRED_MERGE_FAILED) => {
+                Some(CheckFailed {
+                    job: JobId(0),
+                    commit: self.head.clone()?,
+                    tests: Vec::new(),
+                    log: report.logs.first()?.clone(),
+                })
+            }
+            _ => None,
+        }
+    }
 }
 
 /// A failed local check waiting on its repair job.
@@ -295,6 +382,22 @@ impl Facts {
             .collect()
     }
 
+    /// No review has read the head: every `review` node runs again.
+    fn clear_reviews(&mut self) {
+        self.reviewed.clear();
+        self.reviewed_nodes.clear();
+    }
+
+    /// Record `node` as the one that raised each of `findings` it has not
+    /// already raised under another.
+    fn raise(&mut self, node: &str, findings: &[FindingId]) {
+        for id in findings {
+            if !self.raised_under.iter().any(|(_, known)| known == id) {
+                self.raised_under.push((node.to_string(), *id));
+            }
+        }
+    }
+
     /// Record `cause` as `finding`'s current cause.
     fn set_cause(&mut self, finding: FindingId, cause: Cause) {
         match self.causes.iter_mut().find(|(known, _)| *known == finding) {
@@ -318,6 +421,8 @@ impl Facts {
         let mut repeated: Option<(&Event, u32)> = None;
         // The reason of the last park, until an unpark releases it.
         let mut last_park = None;
+        // The step of that park.
+        let mut park_step = None;
         // A park that came after a close request (the close could not save
         // the work): its unpark ends the request.
         let mut close_parked = false;
@@ -336,6 +441,7 @@ impl Facts {
                 | Event::JobStopped { .. } => facts.unparked,
                 _ => false,
             };
+            let head = facts.head.clone();
             match event {
                 // A pick comes before every model job, so it would break any run.
                 // A wip save follows every job, so it would break any run too.
@@ -389,14 +495,21 @@ impl Facts {
                     facts.ci_job = None;
                 }
                 Event::Built { commit, .. } => {
+                    facts.answering = None;
                     facts.rerun_unchanged = false;
                     facts.head = Some(commit.clone());
                     facts.repaired_merge = None;
+                    facts.merge_grant = false;
                     facts.head_job = Some(JobKind::Build);
                     facts.repaired = false;
                     facts.check_failed = None;
                 }
                 Event::Checked { commit, .. } => {
+                    facts.answering = None;
+                    if facts.merge_owed {
+                        facts.ruled_check = Some(commit.clone());
+                    }
+                    facts.settle_owed();
                     facts.rerun_unchanged = false;
                     facts.checked = Some(commit.clone());
                     facts.check_failed = None;
@@ -407,6 +520,15 @@ impl Facts {
                     tests,
                     log,
                 } => {
+                    // A ruled check that failed goes to the repair the
+                    // ruling asked for: `answering` stays until it ends.
+                    // A failure on a head an earlier check passed on (a
+                    // ruling's rerun, D-244-1) supersedes that pass.
+                    if facts.checked.as_ref() == Some(commit) {
+                        facts.checked = None;
+                    }
+                    facts.merge_owed = false;
+                    facts.owed_failure = None;
                     facts.check_main_red = None;
                     facts.check_failed = Some(CheckFailed {
                         job: *job,
@@ -425,23 +547,28 @@ impl Facts {
                     facts.check_failed = None;
                     facts.check_main_red = Some(commit.clone());
                 }
+                // A repair of a repaired merge's check is that merge's one
+                // grant: a failure after it parks as the merge's (D-241-1).
                 Event::CheckRepaired { commit, .. } => {
+                    facts.answering = None;
+                    facts.settle_owed();
                     facts.rerun_unchanged = false;
                     facts.head = Some(commit.clone());
-                    facts.repaired_merge = None;
                     facts.repaired = true;
                     facts.check_failed = None;
                     // A repair after the findings were judged (on a merge
                     // of main before a rerun) is code no review read, so
                     // both run again, as after a commit by hand.
                     if !facts.fix_unverified {
-                        facts.reviewed.clear();
+                        facts.clear_reviews();
                     }
                 }
                 Event::WorktreeMoved { commit } => {
+                    facts.settle_owed();
                     facts.rerun_unchanged = false;
                     facts.head = Some(commit.clone());
                     facts.repaired_merge = None;
+                    facts.merge_grant = false;
                     facts.head_job = None;
                     facts.check_failed = None;
                     facts.checked = None;
@@ -449,7 +576,7 @@ impl Facts {
                     // fix waiting on its verify needs none: the verify's
                     // diff, from the fix base to the head, holds the move.
                     if !facts.fix_unverified {
-                        facts.reviewed.clear();
+                        facts.clear_reviews();
                     }
                 }
                 Event::Pushed { commit } => {
@@ -470,7 +597,7 @@ impl Facts {
                     facts.ci_passed = None;
                     facts.pushed = Some(commit.clone());
                     facts.pushed_all.push(commit.clone());
-                    facts.reviewed.clear();
+                    facts.clear_reviews();
                 }
                 Event::PrOpened { pr } => facts.pr = Some(*pr),
                 Event::CiPassed { commit } => {
@@ -480,8 +607,11 @@ impl Facts {
                     }
                 }
                 Event::MainMerged { commit } => {
+                    facts.answering = None;
+                    facts.settle_owed();
                     facts.head = Some(commit.clone());
                     facts.repaired_merge = None;
+                    facts.merge_grant = false;
                     facts.head_job = None;
                     facts.check_failed = None;
                 }
@@ -490,6 +620,7 @@ impl Facts {
                     files,
                     after_job,
                 } => {
+                    facts.settle_owed();
                     facts.merge_repair = Some(MergeRepair {
                         main: main.clone(),
                         files: files.clone(),
@@ -505,10 +636,18 @@ impl Facts {
                     main,
                     files,
                 } => {
+                    facts.answering = None;
                     facts.head = Some(commit.clone());
-                    facts.head_job = None;
+                    // The lane's last build or fix answers for the merged
+                    // tree, with one repair of its own (D-241-1).
+                    facts.head_job = Some(match facts.fixes {
+                        0 => JobKind::Build,
+                        _ => JobKind::Fix,
+                    });
+                    facts.repaired = false;
                     facts.check_failed = None;
                     facts.merge_repair = None;
+                    facts.merge_grant = true;
                     facts.repaired_merge = Some(MergeRepair {
                         main: main.clone(),
                         files: files.clone(),
@@ -540,7 +679,7 @@ impl Facts {
                     }
                     match full {
                         Some(_) => {
-                            facts.reviewed.clear();
+                            facts.clear_reviews();
                             facts.resolution.clear();
                         }
                         None => facts.resolution.push(MergeResolved {
@@ -553,9 +692,12 @@ impl Facts {
                 // A CI failure's merge: the lane's last build or fix answers
                 // for the merged tree, with one repair of its own.
                 Event::MainMergedBeforeRerun { commit } => {
+                    facts.answering = None;
+                    facts.settle_owed();
                     facts.rerun_unchanged = false;
                     facts.head = Some(commit.clone());
                     facts.repaired_merge = None;
+                    facts.merge_grant = true;
                     facts.head_job = Some(match facts.fixes {
                         0 => JobKind::Build,
                         _ => JobKind::Fix,
@@ -594,6 +736,7 @@ impl Facts {
                     findings,
                     kind,
                     causes,
+                    node,
                     ..
                 } => {
                     if *kind == ReviewKind::Merge {
@@ -602,7 +745,12 @@ impl Facts {
                     for (id, cause) in findings.iter().zip(causes) {
                         facts.set_cause(*id, *cause);
                     }
+                    let node = node.as_deref().unwrap_or(default_review_node(*kind));
                     facts.reviewed.push(*kind);
+                    if matches!(kind, ReviewKind::Code | ReviewKind::Behaviour) {
+                        facts.reviewed_nodes.push(node.to_string());
+                    }
+                    facts.raise(node, findings);
                     facts.open_findings.extend(findings.iter().copied());
                 }
                 Event::Fixed {
@@ -625,13 +773,16 @@ impl Facts {
                         facts.fix_base = before;
                         facts.fix_report = report.clone();
                     }
+                    facts.answering = None;
                     facts.rerun_unchanged = false;
                     facts.fix_owed = None;
                     facts.repaired_merge = None;
+                    facts.merge_grant = false;
                     facts.head_job = Some(JobKind::Fix);
                     facts.repaired = false;
                     facts.check_failed = None;
                     facts.fix_unverified = true;
+                    facts.unquoted.clear();
                     facts.fixes += 1;
                 }
                 Event::FindingEvidence { job, finding, text } => {
@@ -646,8 +797,11 @@ impl Facts {
                     surveyor,
                     causes,
                     reading,
+                    unquoted,
+                    node,
                     ..
                 } => {
+                    facts.raise(node.as_deref().unwrap_or("code_review"), open);
                     facts.verify_job = Some(*job);
                     facts.verify_reading = reading.clone();
                     for (id, cause) in causes {
@@ -662,6 +816,17 @@ impl Facts {
                     };
                     facts.open_findings = live(open);
                     facts.surveyor = live(surveyor);
+                    // A finding this verify kept open with no quoted line is
+                    // unverified, for that finding alone: the fix is verified
+                    // once more, and this verify does not count it toward
+                    // `finding_stuck`. A finding already unquoted in the last
+                    // verify of this fix has had that retry, so the retry
+                    // counts for it as any verify does (D-203-1).
+                    let retried = std::mem::take(&mut facts.unquoted);
+                    let unquoted: Vec<FindingId> = live(unquoted)
+                        .into_iter()
+                        .filter(|id| facts.open_findings.contains(id) && !retried.contains(id))
+                        .collect();
                     facts.left_open = facts
                         .open_findings
                         .iter()
@@ -671,10 +836,11 @@ impl Facts {
                                 .iter()
                                 .find(|(known, _)| known == id)
                                 .map_or(0, |(_, count)| *count);
-                            (*id, before + 1)
+                            (*id, before + u32::from(!unquoted.contains(id)))
                         })
                         .collect();
-                    facts.fix_unverified = false;
+                    facts.fix_unverified = !unquoted.is_empty();
+                    facts.unquoted = unquoted;
                 }
                 Event::FindingsSettled { findings, .. } => {
                     facts.settled.extend(findings.iter().copied());
@@ -721,13 +887,16 @@ impl Facts {
                 Event::Parked(report) => {
                     let counted = [ParkReason::MergeRefused, ParkReason::FindingStuck];
                     facts.held_park = counted.contains(&report.reason).then_some(report.reason);
-                    facts.repair_unchanged = report.step == Step::Check
-                        && report.reason == ParkReason::JobFailed
-                        && facts
-                            .check_failed
-                            .as_ref()
-                            .is_some_and(|failure| report.logs.contains(&failure.log));
+                    facts.parked_failure = facts.parked_failure_of(report);
                     last_park = Some(report.reason);
+                    park_step = Some(report.step);
+                    // A fix a surveyor ruling started that parks before
+                    // `fix.done` is still that ruling's fix: the retry keeps
+                    // the section naming the park and the ruling.
+                    if facts.fix_owed != Some(ParkReason::Surveyor) {
+                        facts.answering = None;
+                    }
+                    facts.settle_owed();
                     close_parked = facts.close_reason.is_some();
                     // So is one a blocked job ended: the repair's worktree
                     // is put back, and the unpark starts it anew.
@@ -788,12 +957,55 @@ impl Facts {
                         facts.close_reason = None;
                         facts.closed_by = None;
                     }
-                    // A repair that changed nothing is not started again:
-                    // the check reruns, and a second failure parks.
-                    if std::mem::take(&mut facts.repair_unchanged) {
-                        facts.check_failed = None;
-                        facts.repaired = true;
-                        facts.rerun_unchanged = true;
+                    // A repair that changed nothing, or a rerun that failed
+                    // again, is not started again: the check reruns, and a
+                    // second failure parks. With a ruling the failure is
+                    // kept, and the repair runs with the ruling in its
+                    // brief (D-239-1).
+                    let failure = facts.parked_failure.take();
+                    let step = park_step.take();
+                    let check_park = step == Some(Step::Check)
+                        && last_park == Some(ParkReason::JobFailed)
+                        && failure.is_some();
+                    facts.settle_owed();
+                    facts.ruled_check = None;
+                    let surveyor_fix = (facts.fix_owed == Some(ParkReason::Surveyor))
+                        .then(|| facts.answering.take())
+                        .flatten();
+                    facts.answering = None;
+                    match (ruling, check_park) {
+                        (None, true) => {
+                            facts.check_failed = None;
+                            facts.repaired = true;
+                            facts.rerun_unchanged = true;
+                            facts.rerun_failure = failure;
+                        }
+                        (Some(ruling), true) => {
+                            facts.check_failed = failure;
+                            facts.answering = Some(ruling.clone());
+                        }
+                        // A ruling on a `merge_conflict` park past the claim
+                        // merges current main on top of the branch as it
+                        // stands; a conflict goes to the merge repair, and
+                        // main already in the branch to the check repair
+                        // (D-239-1, D-239-2).
+                        (Some(ruling), false)
+                            if last_park == Some(ParkReason::MergeConflict)
+                                && step.is_some_and(|step| step != Step::Claim) =>
+                        {
+                            facts.merge_owed = true;
+                            facts.owed_failure = failure;
+                            facts.answering = Some(ruling.clone());
+                        }
+                        // A ruling on a `surveyor` park releases the held
+                        // findings it names from the hold: one fix round
+                        // runs, with the ruling in its brief (D-239-4).
+                        (Some(ruling), false) if last_park == Some(ParkReason::Surveyor) => {
+                            facts.surveyor.retain(|id| !findings.contains(id));
+                            facts.fix_owed = Some(ParkReason::Surveyor);
+                            facts.answering = Some(ruling.clone());
+                        }
+                        _ => {}
                     }
                     let brakes = [
                         ParkReason::FindingStuck,
@@ -805,6 +1017,12 @@ impl Facts {
                         && brakes.contains(&reason)
                     {
                         facts.fix_owed = Some(reason);
+                    }
+                    // The surveyor ruling's fix, parked and unparked before
+                    // it finished: still answering, unless a new ruling on
+                    // another park took its place.
+                    if facts.fix_owed == Some(ParkReason::Surveyor) && facts.answering.is_none() {
+                        facts.answering = ruling.clone().or(surveyor_fix);
                     }
                     match facts.held_park.take() {
                         Some(ParkReason::MergeRefused) => facts.merge_refusals = 0,
@@ -819,6 +1037,16 @@ impl Facts {
                 | Event::SightingFiled { .. }
                 | Event::Other { .. }
                 | Event::Unknown => {}
+            }
+            // The losses count in a row on one head: a new head, or a check
+            // that ran to a result of its own, ends the streak.
+            if facts.head != head
+                || matches!(
+                    event,
+                    Event::Checked { .. } | Event::CheckFailed { .. } | Event::CheckMainRed { .. }
+                )
+            {
+                facts.lost.clear();
             }
         }
         facts.repeated = repeated.map(|(event, count)| (event.clone(), count));
@@ -857,7 +1085,7 @@ pub struct Shape {
 
 impl Shape {
     /// Whether the ticket gets the diagnose step before its build.
-    fn diagnoses(self) -> bool {
+    pub(super) fn diagnoses(self) -> bool {
         self.kind == TicketKind::Bug || self.diagnose_first
     }
 
@@ -866,9 +1094,12 @@ impl Shape {
         self.rounds_before + facts.fixes
     }
 
-    /// The next round, about to start.
+    /// The next round, about to start, under the limit of the pipeline's
+    /// rounds node.
     fn starting(self, facts: &Facts) -> Rounds {
-        Rounds::starting(self.round(facts) + 1, facts.acknowledged)
+        Pipeline::default_pipeline()
+            .rounds_limit()
+            .starting(self.round(facts) + 1, facts.acknowledged)
     }
 }
 
@@ -929,6 +1160,10 @@ pub fn place(shape: Shape, facts: &Facts, pr: Option<&PrRead>) -> Derived {
     } else if facts.merge_repair.is_some() {
         // The merge is in progress in the worktree: wait on or judge its job,
         // whatever the PR shows.
+        Position::Run(Step::MergeMain)
+    } else if facts.merge_owed && state != Some(PrState::Closed) {
+        // A ruling on a `merge_conflict` park: current main is merged first.
+        // A PR closed since parks as any closed PR does.
         Position::Run(Step::MergeMain)
     } else {
         match next_step(shape, facts) {
@@ -1053,7 +1288,7 @@ pub fn place(shape: Shape, facts: &Facts, pr: Option<&PrRead>) -> Derived {
                 if rounds.stop {
                     park(
                         Step::Fix,
-                        ParkReason::RoundLimit,
+                        Pipeline::default_pipeline().rounds_limit().reason,
                         format!(
                             "round {} would start and no role has acknowledged; open findings: {}",
                             rounds.round,
@@ -1070,42 +1305,11 @@ pub fn place(shape: Shape, facts: &Facts, pr: Option<&PrRead>) -> Derived {
     Derived { position, rounds }
 }
 
-/// The first step the record does not show as done. Check, push and wait-CI
-/// are keyed on the head commit, so each new commit goes through them again.
+/// The first step the record does not show as done: the walk of the default
+/// pipeline. Check, push and wait-CI are keyed on the head commit, so each
+/// new commit goes through them again.
 pub(super) fn next_step(shape: Shape, facts: &Facts) -> Step {
-    if facts.worktree.is_none() {
-        Step::Claim
-    } else if !facts.questions_asked || (!facts.questions.is_empty() && !facts.questions_answered) {
-        Step::Questions
-    } else if facts.head.is_none() {
-        if shape.diagnoses()
-            && (facts.diagnosis.is_none() || facts.cause_not_found().is_some() || facts.no_ci_job())
-        {
-            Step::Diagnose
-        } else {
-            Step::Build
-        }
-    } else if facts.checked != facts.head {
-        Step::Check
-    } else if facts.pushed != facts.head {
-        Step::Push
-    } else if facts.pr.is_none() {
-        Step::OpenPr
-    } else if facts.ci_passed != facts.head {
-        Step::WaitCi
-    } else if !REVIEWS.iter().all(|kind| facts.reviewed.contains(kind))
-        || !facts.resolution.is_empty()
-    {
-        Step::Review
-    } else if facts.fix_unverified {
-        // A fix is verified before anything merges, even when a role settled
-        // the last open finding while the fix ran.
-        Step::Verify
-    } else if facts.open_findings.is_empty() {
-        Step::Merge
-    } else {
-        Step::Fix
-    }
+    Pipeline::default_pipeline().walk(shape, facts)
 }
 
 /// The PR as read, or the wait at `step` when the read is absent or says
@@ -1359,6 +1563,7 @@ mod tests {
     use std::path::PathBuf;
 
     use super::*;
+    use crate::conductor::pipeline::Pipeline;
     use crate::ports::github::{Check, PrWait};
     use crate::store::Cause;
     use crate::types::{JobId, ReviewId, TicketId};
@@ -1383,6 +1588,7 @@ mod tests {
             Event::Checked {
                 job: JobId(2),
                 commit: sha(commit),
+                receipt: None,
             },
             Event::Pushed {
                 commit: sha(commit),
@@ -1393,12 +1599,63 @@ mod tests {
         ]
     }
 
+    fn lost(commit: &str) -> Event {
+        Event::CheckLost {
+            job: JobId(2),
+            commit: sha(commit),
+        }
+    }
+
+    fn built(commit: &str) -> Event {
+        Event::Built {
+            job: JobId(1),
+            commit: sha(commit),
+        }
+    }
+
+    #[test]
+    fn a_check_result_that_is_not_a_loss_ends_the_streak_of_lost_checks() {
+        let main_red = Event::CheckMainRed {
+            job: JobId(3),
+            commit: sha("c1"),
+            what: "main is red".to_string(),
+        };
+        let failed = Event::CheckFailed {
+            job: JobId(3),
+            commit: sha("c1"),
+            tests: Vec::new(),
+            log: String::new(),
+        };
+        for between in [main_red, failed] {
+            let events = [built("c1"), lost("c1"), lost("c1"), between, lost("c1")];
+            assert_eq!(Facts::fold(&events).lost.len(), 1);
+        }
+        let passed = shipped("c1")[0].clone();
+        let events = [built("c1"), lost("c1"), lost("c1"), passed, lost("c1")];
+        assert_eq!(Facts::fold(&events).lost.len(), 1);
+    }
+
+    #[test]
+    fn a_new_head_ends_the_streak_of_lost_checks() {
+        let events = [
+            built("c1"),
+            lost("c1"),
+            lost("c1"),
+            built("c2"),
+            built("c1"),
+        ];
+        assert!(Facts::fold(&events).lost.is_empty());
+        let events = [built("c1"), lost("c1"), lost("c1"), lost("c1")];
+        assert_eq!(Facts::fold(&events).lost.len(), 3);
+    }
+
     fn reviewed(findings: &[i64]) -> Event {
         review(ReviewKind::Code, findings)
     }
 
     fn review(kind: ReviewKind, findings: &[i64]) -> Event {
         Event::Reviewed {
+            node: None,
             job: JobId(3),
             review: ReviewId(1),
             commit: sha("c1"),
@@ -1455,6 +1712,8 @@ mod tests {
         }];
         events.extend(shipped(&commit));
         events.push(Event::Verified {
+            unquoted: Vec::new(),
+            node: None,
             reading: None,
             job: JobId(5),
             commit: sha(&commit),
@@ -1513,6 +1772,7 @@ mod tests {
                 Event::Checked {
                     job: JobId(2),
                     commit: sha("c1"),
+                    receipt: None,
                 },
                 Step::Push,
             ),
@@ -1557,6 +1817,7 @@ mod tests {
         events.push(Event::Checked {
             job: JobId(9),
             commit: sha("c1"),
+            receipt: None,
         });
         assert_eq!(at(&events, Some(&green)), Position::Run(Step::WaitCi));
     }
@@ -1795,6 +2056,7 @@ mod tests {
             Event::Checked {
                 job: JobId(2),
                 commit: sha("c1abcdef99"),
+                receipt: None,
             },
             Event::Pushed {
                 commit: sha("c1abcdef99"),
@@ -1910,6 +2172,8 @@ mod tests {
         assert_eq!(at(&events, None), Position::Run(Step::Verify));
 
         events.push(Event::Verified {
+            unquoted: Vec::new(),
+            node: None,
             reading: None,
             job: JobId(5),
             commit: sha("c2"),
@@ -2075,6 +2339,7 @@ mod tests {
         let mut events = up_to_review(&[]);
         let code = events.len() - 2;
         events[code] = Event::Reviewed {
+            node: None,
             job: JobId(3),
             review: ReviewId(1),
             commit: sha("c1"),
@@ -2147,6 +2412,8 @@ mod tests {
     /// the unpark of an `environment` park runs.
     fn verified_again(round: u32, open: &[i64], causes: &[(i64, Cause)]) -> Event {
         Event::Verified {
+            unquoted: Vec::new(),
+            node: None,
             reading: None,
             job: JobId(6),
             commit: sha(&format!("f{round}")),
@@ -2280,6 +2547,114 @@ mod tests {
         assert_eq!(at(&events, None), Position::Run(Step::Fix));
         events.extend(round_open(4, &[1], &[]));
         stuck_on(&events);
+    }
+
+    /// A verify of the fix of round `round`, keeping `open` open with no
+    /// quoted line for `unquoted` (D-203-1).
+    fn verified_unquoted(round: u32, open: &[i64], unquoted: &[i64]) -> Event {
+        let ids = |ids: &[i64]| ids.iter().copied().map(FindingId).collect();
+        Event::Verified {
+            unquoted: ids(unquoted),
+            node: None,
+            reading: None,
+            job: JobId(5),
+            commit: sha(&format!("f{round}")),
+            open: ids(open),
+            surveyor: Vec::new(),
+            causes: Default::default(),
+        }
+    }
+
+    #[test]
+    fn a_verify_that_repeats_a_finding_with_no_quote_does_not_park() {
+        let mut events = up_to_review(&[1]);
+        events.extend(round_open(1, &[1], &[]));
+        // Round 2's verify repeats finding 1 with no quote from its commit:
+        // not counted, and the fix is verified once more.
+        let mut second = round_open(2, &[1], &[]);
+        *second.last_mut().unwrap() = verified_unquoted(2, &[1], &[1]);
+        events.extend(second);
+        let facts = Facts::fold(&events);
+        assert_eq!(facts.unquoted, [FindingId(1)]);
+        assert!(facts.stuck().is_empty());
+        assert_eq!(at(&events, None), Position::Run(Step::Verify));
+        // The retry quotes the line: counted as any verify, it parks.
+        let mut quoted = events.clone();
+        quoted.push(verified_unquoted(2, &[1], &[]));
+        assert!(Facts::fold(&quoted).unquoted.is_empty());
+        stuck_on(&quoted);
+        // The retry closes it: nothing is stuck.
+        let mut closed = events.clone();
+        closed.push(verified_unquoted(2, &[], &[]));
+        assert!(!matches!(at(&closed, None), Position::Park(_)));
+    }
+
+    #[test]
+    fn a_retry_verify_that_again_has_no_quote_counts_toward_finding_stuck() {
+        let mut events = up_to_review(&[1]);
+        events.extend(round_open(1, &[1], &[]));
+        let mut second = round_open(2, &[1], &[]);
+        *second.last_mut().unwrap() = verified_unquoted(2, &[1], &[1]);
+        events.extend(second);
+        // The retry is an ordinary verify (D-203-1, option A).
+        events.push(verified_unquoted(2, &[1], &[1]));
+        assert!(Facts::fold(&events).unquoted.is_empty());
+        stuck_on(&events);
+    }
+
+    #[test]
+    fn the_first_unquoted_verify_of_each_fix_gets_its_retry() {
+        let mut events = up_to_review(&[1]);
+        let mut first = round_open(1, &[1], &[]);
+        *first.last_mut().unwrap() = verified_unquoted(1, &[1], &[1]);
+        events.extend(first);
+        assert_eq!(at(&events, None), Position::Run(Step::Verify));
+        events.push(verified_unquoted(1, &[1], &[1]));
+        assert_eq!(at(&events, None), Position::Run(Step::Fix));
+        // A new fix starts afresh: its first unquoted verify is retried too.
+        let mut second = round_open(2, &[1], &[]);
+        *second.last_mut().unwrap() = verified_unquoted(2, &[1], &[1]);
+        events.extend(second);
+        assert_eq!(at(&events, None), Position::Run(Step::Verify));
+    }
+
+    #[test]
+    fn an_unquoted_finding_does_not_hold_back_a_quoted_one() {
+        // Verify 1 keeps 1 (quoted) and 2 (unquoted) open: 1 counts once, 2
+        // is retried.
+        let mut events = up_to_review(&[1, 2]);
+        let mut first = round_open(1, &[1, 2], &[]);
+        *first.last_mut().unwrap() = verified_unquoted(1, &[1, 2], &[2]);
+        events.extend(first);
+        let facts = Facts::fold(&events);
+        assert_eq!(facts.unquoted, [FindingId(2)]);
+        assert_eq!(facts.left_open, [(FindingId(1), 1), (FindingId(2), 0)]);
+        assert_eq!(at(&events, None), Position::Run(Step::Verify));
+        // The retry closes 2 and keeps 1 quoted: two quoted verifies park 1.
+        events.push(verified_unquoted(1, &[1], &[]));
+        stuck_on(&events);
+    }
+
+    #[test]
+    fn a_retry_is_owed_per_finding() {
+        // Verify 1 leaves 1 unquoted; the retry quotes 1 but leaves 2
+        // unquoted for the first time: 2 has had no retry, so it is not
+        // counted and nothing parks.
+        let mut events = up_to_review(&[1, 2]);
+        let mut first = round_open(1, &[1, 2], &[]);
+        *first.last_mut().unwrap() = verified_unquoted(1, &[1], &[1]);
+        events.extend(first);
+        events.push(verified_unquoted(1, &[1, 2], &[2]));
+        let facts = Facts::fold(&events);
+        assert_eq!(facts.unquoted, [FindingId(2)]);
+        assert!(facts.stuck().is_empty());
+        assert_eq!(at(&events, None), Position::Run(Step::Verify));
+        // 2's own retry, unquoted again, counts for 2.
+        events.push(verified_unquoted(1, &[1, 2], &[2]));
+        assert_eq!(
+            Facts::fold(&events).left_open,
+            [(FindingId(1), 2), (FindingId(2), 1)]
+        );
     }
 
     #[test]
@@ -2564,6 +2939,28 @@ mod tests {
             let step = Step::WaitCi;
             assert_eq!(at(&events, pr.as_ref()), Position::Wait { step, on });
         }
+    }
+
+    /// repos.md section 4: a head is green only once every required check is
+    /// present and passed. One passed check with a required one missing waits.
+    #[test]
+    fn a_head_with_one_passed_check_and_a_required_one_missing_waits() {
+        let events = waiting_for_ci();
+        let PrRead::Ready(mut snapshot) = pr_read("c1", PrState::Open, &[CheckState::Passed])
+        else {
+            unreachable!()
+        };
+        let ready = PrRead::Ready(snapshot.clone());
+        assert_eq!(at(&events, Some(&ready)), Position::Run(Step::WaitCi));
+        snapshot.expect(&["check-0".to_string(), "late".to_string()]);
+        let pr = PrRead::Ready(snapshot);
+        assert_eq!(
+            at(&events, Some(&pr)),
+            Position::Wait {
+                step: Step::WaitCi,
+                on: Wait::ChecksPending
+            }
+        );
     }
 
     #[test]
@@ -2983,11 +3380,218 @@ mod tests {
         );
     }
 
+    /// The record up to a park after a check repair that changed nothing.
+    fn parked_after_an_unchanged_repair() -> Vec<Event> {
+        vec![
+            claimed(),
+            asked(&[]),
+            Event::Built {
+                job: JobId(1),
+                commit: sha("c1"),
+            },
+            Event::CheckFailed {
+                job: JobId(2),
+                commit: sha("c1"),
+                tests: vec!["t".to_string()],
+                log: "log-1".to_string(),
+            },
+            Event::Parked(ParkReport {
+                step: Step::Check,
+                reason: ParkReason::JobFailed,
+                seen: String::new(),
+                logs: vec!["log-1".to_string()],
+            }),
+        ]
+    }
+
+    /// A ruling on a check-step `job_failed` park whose check failed keeps
+    /// the failure, so the check repair runs again with the ruling; a plain
+    /// unpark drops it and the check reruns.
+    #[test]
+    fn t239_ruling_on_check_job_failed_park_reruns_check_not_repair() {
+        let mut bare = parked_after_an_unchanged_repair();
+        bare.push(unparked(None));
+        assert_eq!(at(&bare, None), Position::Run(Step::Check));
+        let facts = Facts::fold(&bare);
+        assert!(facts.check_failed.is_none());
+        assert!(facts.rerun_unchanged);
+        assert_eq!(facts.answering, None);
+
+        let mut ruled = parked_after_an_unchanged_repair();
+        ruled.push(unparked(Some("D-1-1")));
+        let facts = Facts::fold(&ruled);
+        assert!(
+            facts.check_failed.is_some(),
+            "ruling dropped the failure: the check reruns, no repair"
+        );
+        assert!(!facts.rerun_unchanged);
+        assert_eq!(facts.answering.as_deref(), Some("D-1-1"));
+        assert_eq!(at(&ruled, None), Position::Run(Step::Check));
+    }
+
+    /// A ruling on a check-step park with no failed check (a lost check)
+    /// reruns the check, as a plain unpark does.
+    #[test]
+    fn a_ruling_on_a_check_park_with_no_failed_check_reruns_the_check() {
+        let mut events = vec![
+            claimed(),
+            asked(&[]),
+            Event::Built {
+                job: JobId(1),
+                commit: sha("c1"),
+            },
+            Event::Parked(ParkReport {
+                step: Step::Check,
+                reason: ParkReason::JobFailed,
+                seen: "the local check on c1 was lost 3 times".to_string(),
+                logs: vec!["log-1".to_string()],
+            }),
+            unparked(Some("D-1-1")),
+        ];
+        assert_eq!(at(&events, None), Position::Run(Step::Check));
+        assert_eq!(Facts::fold(&events).answering, None);
+        events.pop();
+        events.push(unparked(None));
+        assert_eq!(at(&events, None), Position::Run(Step::Check));
+    }
+
+    /// A ruling on a `merge_conflict` park of a repaired merge that failed
+    /// the check merges current main on top of it; a plain unpark reruns
+    /// the check on that merge, as before.
+    #[test]
+    fn a_ruling_on_a_merge_conflict_park_merges_current_main_onto_the_repaired_merge() {
+        let mut events = vec![
+            claimed(),
+            asked(&[]),
+            Event::Built {
+                job: JobId(1),
+                commit: sha("c1"),
+            },
+        ];
+        events.extend(repaired_merge("r1"));
+        events.push(Event::Parked(ParkReport {
+            step: Step::Check,
+            reason: ParkReason::MergeConflict,
+            seen: String::new(),
+            logs: vec!["l".to_string()],
+        }));
+        let mut bare = events.clone();
+        bare.push(unparked(None));
+        assert_eq!(at(&bare, None), Position::Run(Step::Check));
+
+        events.push(unparked(Some("D-1-1")));
+        assert_eq!(
+            at(&events, None),
+            Position::Run(Step::MergeMain),
+            "ruling on merge_conflict park must start a merge repair"
+        );
+        let facts = Facts::fold(&events);
+        assert!(facts.merge_owed);
+        assert_eq!(facts.answering.as_deref(), Some("D-1-1"));
+        // Its merge repair starts: the owed merge is done.
+        events.push(Event::MergeRepairStarted {
+            main: sha("main2"),
+            files: vec!["a".to_string()],
+            after_job: None,
+        });
+        let facts = Facts::fold(&events);
+        assert!(!facts.merge_owed);
+        assert_eq!(facts.answering.as_deref(), Some("D-1-1"));
+    }
+
+    /// A PR closed without merging while the ticket is parked on a merge
+    /// conflict: a ruling's owed merge does not run, the PR-closed park does.
+    #[test]
+    fn a_ruling_on_a_merge_conflict_park_of_a_closed_pr_parks_pr_closed() {
+        let mut events = vec![
+            claimed(),
+            asked(&[]),
+            Event::Built {
+                job: JobId(1),
+                commit: sha("c1"),
+            },
+            Event::Parked(ParkReport {
+                step: Step::Check,
+                reason: ParkReason::MergeConflict,
+                seen: String::new(),
+                logs: Vec::new(),
+            }),
+        ];
+        events.push(unparked(Some("D-1-1")));
+        assert!(Facts::fold(&events).merge_owed);
+        let closed = pr_read("c1", PrState::Closed, &[CheckState::Passed]);
+        match at(&events, Some(&closed)) {
+            Position::Park(report) => assert_eq!(report.reason, ParkReason::PrClosed),
+            other => panic!("expected the pr_closed park, got {other:?}"),
+        }
+    }
+
+    /// A plain unpark reruns the check on a head whose repair changed
+    /// nothing; the rerun fails and parks with its own log and the one it
+    /// reran. A ruling then keeps that failure for the repair, with the new
+    /// log; a lost check keeps none.
+    #[test]
+    fn a_ruling_after_a_failed_rerun_keeps_the_failure_for_the_repair() {
+        let mut events = parked_after_an_unchanged_repair();
+        events.push(unparked(None));
+        events.push(Event::Parked(ParkReport {
+            step: Step::Check,
+            reason: ParkReason::JobFailed,
+            seen: "the check job failed".to_string(),
+            logs: vec!["log-2".to_string(), "log-1".to_string()],
+        }));
+        let mut plain = events.clone();
+        plain.push(unparked(None));
+        let facts = Facts::fold(&plain);
+        assert!(facts.check_failed.is_none() && facts.rerun_unchanged);
+        assert_eq!(facts.rerun_failure.map(|f| f.log).as_deref(), Some("log-2"));
+
+        events.push(unparked(Some("D-1-1")));
+        let facts = Facts::fold(&events);
+        assert_eq!(facts.check_failed.map(|f| f.log).as_deref(), Some("log-2"));
+        assert_eq!(facts.answering.as_deref(), Some("D-1-1"));
+        assert_eq!(at(&events, None), Position::Run(Step::Check));
+
+        // A rerun that was lost, not failed, names no failed check.
+        let mut lost = parked_after_an_unchanged_repair();
+        lost.push(unparked(None));
+        lost.push(Event::Parked(ParkReport {
+            step: Step::Check,
+            reason: ParkReason::JobFailed,
+            seen: "the local check on c1 was lost 3 times".to_string(),
+            logs: vec!["log-3".to_string()],
+        }));
+        lost.push(unparked(Some("D-1-1")));
+        let facts = Facts::fold(&lost);
+        assert!(facts.check_failed.is_none());
+        assert_eq!(facts.answering, None);
+    }
+
+    /// A `merge_conflict` park at the claim has none of the ticket in the
+    /// worktree: a ruling retries the claim, as a plain unpark does.
+    #[test]
+    fn a_ruling_on_a_claim_merge_conflict_park_owes_no_merge() {
+        let events = vec![
+            Event::Parked(ParkReport {
+                step: Step::Claim,
+                reason: ParkReason::MergeConflict,
+                seen: String::new(),
+                logs: Vec::new(),
+            }),
+            unparked(Some("D-1-1")),
+        ];
+        let facts = Facts::fold(&events);
+        assert!(!facts.merge_owed);
+        assert_eq!(facts.answering, None);
+    }
+
     #[test]
     fn a_check_repair_after_the_verify_is_reviewed_before_merge() {
         let mut events = up_to_review(&[1]);
         events.extend(round(1));
         events.push(Event::Verified {
+            unquoted: Vec::new(),
+            node: None,
             reading: None,
             job: JobId(6),
             commit: sha("f1"),
@@ -3136,6 +3740,8 @@ mod tests {
         assert_eq!(Facts::fold(&events).fix_base, Some(sha("c1")));
         // 1 is fixed; 2 proposed a user-visible doc line.
         events.push(Event::Verified {
+            unquoted: Vec::new(),
+            node: None,
             reading: None,
             job: JobId(5),
             commit: sha("c2"),
@@ -3154,6 +3760,72 @@ mod tests {
         });
         let green = pr_read("c2", PrState::Open, &[CheckState::Passed]);
         assert_eq!(at(&events, Some(&green)), Position::Run(Step::Merge));
+    }
+
+    /// A ruling on a `surveyor` park takes the findings it names out of the
+    /// hold and buys one fix round, with the ruling for its brief; a bare
+    /// unpark parks again (D-239-4).
+    #[test]
+    fn scratch_ruling_on_a_surveyor_park_buys_a_fix() {
+        let mut events = up_to_review(&[1, 2]);
+        events.push(Event::Fixed {
+            job: JobId(4),
+            commit: sha("c2"),
+            report: None,
+            round: 1,
+            findings: Vec::new(),
+            unclaimed: Vec::new(),
+            evidence_notes: Vec::new(),
+        });
+        events.extend(shipped("c2"));
+        events.push(Event::Verified {
+            unquoted: Vec::new(),
+            node: None,
+            reading: None,
+            job: JobId(5),
+            commit: sha("c2"),
+            open: vec![FindingId(2)],
+            surveyor: vec![FindingId(2)],
+            causes: Default::default(),
+        });
+        events.push(parked(Step::Fix, ParkReason::Surveyor));
+        let mut bare = events.clone();
+        bare.push(unparked(None));
+        assert!(matches!(
+            at(&bare, None),
+            Position::Park(ParkReport {
+                reason: ParkReason::Surveyor,
+                ..
+            })
+        ));
+
+        events.push(Event::Unparked {
+            by: "surveyor".to_string(),
+            ruling: Some("D-1-1".to_string()),
+            findings: vec![FindingId(2)],
+            not_a_gap: false,
+            causes: Default::default(),
+            ci_job: None,
+            waive_proof: false,
+        });
+        assert_eq!(at(&events, None), Position::Run(Step::Fix));
+        let facts = Facts::fold(&events);
+        assert!(facts.surveyor.is_empty());
+        assert_eq!(facts.fix_owed, Some(ParkReason::Surveyor));
+        assert_eq!(facts.answering.as_deref(), Some("D-1-1"));
+
+        // The fix parks before `fix.done` and is unparked bare: the retry is
+        // still the ruling's fix.
+        events.push(parked(Step::Fix, ParkReason::JobFailed));
+        assert_eq!(
+            Facts::fold(&events).answering.as_deref(),
+            Some("D-1-1"),
+            "a park before fix.done keeps the ruling"
+        );
+        events.push(unparked(None));
+        let facts = Facts::fold(&events);
+        assert_eq!(facts.fix_owed, Some(ParkReason::Surveyor));
+        assert_eq!(facts.answering.as_deref(), Some("D-1-1"));
     }
 
     /// Surveyor settles a held finding while a verify sent it is running;
@@ -3190,6 +3862,8 @@ mod tests {
             cause: Some(Cause::Disputed),
         });
         events.push(Event::Verified {
+            unquoted: Vec::new(),
+            node: None,
             reading: None,
             job: JobId(5),
             commit: sha("c2"),
@@ -3216,6 +3890,7 @@ mod tests {
             Event::Checked {
                 job: JobId(2),
                 commit: sha("c1"),
+                receipt: None,
             },
         ]
     }
@@ -3262,6 +3937,7 @@ mod tests {
 
         for kind in [ReviewKind::Code, ReviewKind::Behaviour] {
             events.push(Event::Reviewed {
+                node: None,
                 job: JobId(6),
                 review: ReviewId(2),
                 commit: sha("x9"),
@@ -3417,5 +4093,239 @@ mod tests {
             });
         }
         assert_eq!(reason(at(&events, None)), None);
+    }
+
+    // The pipeline: the walk, its node events and its merge guard.
+
+    fn fix_only(number: u32) -> Event {
+        round(number).remove(0)
+    }
+
+    /// The record as stored rows, each name and payload as `to_record` writes.
+    fn rows(events: &[Event]) -> Vec<crate::store::EventRow> {
+        events
+            .iter()
+            .enumerate()
+            .map(|(seq, event)| {
+                let (name, payload) = event.to_record().unwrap();
+                crate::store::EventRow {
+                    seq: seq as i64 + 1,
+                    ticket: TicketId(1),
+                    name,
+                    payload,
+                    at: crate::types::Timestamp(0),
+                }
+            })
+            .collect()
+    }
+
+    fn read(rows: &[crate::store::EventRow]) -> Vec<Event> {
+        rows.iter()
+            .map(|row| Event::from_row(row).unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn a_record_written_before_node_events_folds_to_the_same_position() {
+        use serde_json::json;
+        // A ticket's record as stored before events carried `node` and
+        // `outcome`: built, shipped, reviewed with a finding, fixed, and the
+        // fix checked, pushed and green.
+        let stored = [
+            (
+                "claim.done",
+                json!({"holder": "run@m1", "worktree": {"path": "worktrees/t-1", "branch": "yard/t-1"}}),
+            ),
+            (
+                "job.model_picked",
+                json!({"job": 9, "model": "m", "provider": "p"}),
+            ),
+            ("questions.done", json!({"job": 9, "questions": []})),
+            ("build.done", json!({"job": 1, "commit": "c1"})),
+            ("check.done", json!({"job": 2, "commit": "c1"})),
+            ("push.done", json!({"commit": "c1"})),
+            ("open_pr.done", json!({"pr": 5})),
+            ("wait_ci.done", json!({"commit": "c1"})),
+            (
+                "review.done",
+                json!({"job": 3, "review": 1, "commit": "c1", "findings": [3], "kind": "code", "causes": ["implementation"]}),
+            ),
+            (
+                "review.done",
+                json!({"job": 4, "review": 2, "commit": "c1", "findings": [], "kind": "behaviour"}),
+            ),
+            (
+                "fix.done",
+                json!({"job": 5, "commit": "f1", "round": 1, "findings": [3]}),
+            ),
+            ("check.done", json!({"job": 6, "commit": "f1"})),
+            ("push.done", json!({"commit": "f1"})),
+            ("wait_ci.done", json!({"commit": "f1"})),
+        ];
+        let old: Vec<crate::store::EventRow> = stored
+            .iter()
+            .enumerate()
+            .map(|(seq, (name, payload))| crate::store::EventRow {
+                seq: seq as i64 + 1,
+                ticket: TicketId(1),
+                name: name.to_string(),
+                payload: payload.clone(),
+                at: crate::types::Timestamp(0),
+            })
+            .collect();
+        let events = read(&old);
+        let derived = position(TicketKind::Task.into(), &events, None);
+        assert_eq!(derived.position, Position::Run(Step::Verify));
+        assert_eq!(derived.rounds, Rounds::during(1));
+        // Written now, with `node` and `outcome`, the record folds the same.
+        let marked = rows(&events);
+        assert!(marked.iter().all(|row| row.name == "job.model_picked"
+            || row.name == "claim.done"
+            || row.payload.get("node").is_some()));
+        assert_eq!(read(&marked), events);
+        // Each prefix of the old record is where today's order puts it.
+        let steps: Vec<Step> = (1..=old.len())
+            .map(|n| next_step(TicketKind::Task.into(), &Facts::fold(&read(&old[..n]))))
+            .collect();
+        assert_eq!(
+            steps,
+            [
+                Step::Questions,
+                Step::Questions,
+                Step::Build,
+                Step::Check,
+                Step::Push,
+                Step::OpenPr,
+                Step::WaitCi,
+                Step::Review,
+                Step::Review,
+                Step::Fix,
+                Step::Check,
+                Step::Push,
+                Step::WaitCi,
+                Step::Verify,
+            ]
+        );
+    }
+
+    #[test]
+    fn a_fix_that_ended_question_is_not_a_round() {
+        let mut events = up_to_review(&[1]);
+        events.extend(round(1));
+        let mut stored = rows(&events);
+        let before = position(TicketKind::Task.into(), &read(&stored), None);
+        assert_eq!(before.rounds, Rounds::starting(2, false));
+        let mut asked = rows(&[fix_only(2)]).remove(0);
+        asked.payload["outcome"] = serde_json::json!("question");
+        stored.push(asked);
+        let after = position(TicketKind::Task.into(), &read(&stored), None);
+        assert_eq!(after.position, Position::Run(Step::Fix));
+        assert_eq!(after.rounds, Rounds::starting(2, false));
+    }
+
+    #[test]
+    fn rounds_before_count_toward_the_rounds_node_s_limit() {
+        let shape = Shape {
+            kind: TicketKind::Task,
+            diagnose_first: false,
+            rounds_before: 3,
+        };
+        let derived = position(shape, &up_to_review(&[1]), None);
+        assert_eq!(derived.position, Position::Run(Step::Fix));
+        assert_eq!(derived.rounds, Rounds::starting(4, false));
+        assert!(derived.rounds.alert);
+        let shape = Shape {
+            rounds_before: 5,
+            ..shape
+        };
+        assert_eq!(
+            reason(position(shape, &up_to_review(&[1]), None).position),
+            Some(ParkReason::RoundLimit)
+        );
+    }
+
+    fn walked(pipeline: &Pipeline, events: &[Event]) -> Step {
+        pipeline.walk(TicketKind::Task.into(), &Facts::fold(events))
+    }
+
+    /// The default with `edit` applied to the node named `name`.
+    fn edited(name: &str, edges: &[(&str, &str)]) -> Pipeline {
+        let mut pipeline = Pipeline::default_pipeline().clone();
+        let node = pipeline.nodes.iter_mut().find(|n| n.name == name).unwrap();
+        node.edges = edges
+            .iter()
+            .map(|(outcome, to)| (outcome.to_string(), to.to_string()))
+            .collect();
+        pipeline
+    }
+
+    #[test]
+    fn a_fix_round_reaches_the_verify_by_the_edges_of_the_first_review() {
+        let default = Pipeline::default_pipeline();
+        let mut events = up_to_review(&[3]);
+        assert_eq!(walked(default, &events), Step::Fix);
+        events.push(fix_only(1));
+        // The fix's commit goes through check, push and CI by the same edges.
+        assert_eq!(walked(default, &events), Step::Check);
+        events.extend(shipped("f1"));
+        // Then back at the review node, whose job after a fix is its verify.
+        assert_eq!(walked(default, &events), Step::Verify);
+        // The verify is the review node's: a pipeline with a second review
+        // node in place of the first runs it there, by the same edges.
+        let mut renamed = Pipeline::default_pipeline().clone();
+        for node in &mut renamed.nodes {
+            for (_, to) in &mut node.edges {
+                if to == "code_review" {
+                    *to = "second_review".to_string();
+                }
+            }
+            if node.name == "code_review" {
+                node.name = "second_review".to_string();
+            }
+        }
+        // A record of that pipeline names its node.
+        let mut written = events.clone();
+        for event in &mut written {
+            if let Event::Reviewed {
+                node,
+                kind: ReviewKind::Code,
+                ..
+            } = event
+            {
+                *node = Some("second_review".to_string());
+            }
+        }
+        assert_eq!(walked(&renamed, &written), Step::Verify);
+    }
+
+    #[test]
+    fn a_merge_is_not_made_with_an_open_finding_whatever_the_edges() {
+        let to_merge = edited(
+            "behaviour_review",
+            &[("approved", "merge"), ("findings", "merge")],
+        );
+        let mut events = up_to_review(&[3]);
+        assert_eq!(walked(&to_merge, &events), Step::Fix);
+        events.extend(round_open(1, &[3], &[]));
+        assert_eq!(walked(&to_merge, &events), Step::Fix);
+        // A fix not yet verified does not merge either.
+        events.push(fix_only(2));
+        events.extend(shipped("f2"));
+        assert_eq!(walked(&to_merge, &events), Step::Verify);
+        // And a pipeline whose build leads straight to merge still checks,
+        // ships and reviews first.
+        let rushed = edited("build", &[("done", "merge")]);
+        let built = vec![
+            claimed(),
+            asked(&[]),
+            Event::Built {
+                job: JobId(1),
+                commit: sha("c1"),
+            },
+        ];
+        assert_eq!(walked(&rushed, &built), Step::Check);
+        let mut green = up_to_review(&[]);
+        green.truncate(green.len() - 2);
+        assert_eq!(walked(&rushed, &green), Step::Review);
     }
 }
