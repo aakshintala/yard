@@ -144,6 +144,34 @@ Both caps already exist per host: `[hosts.<name>] lanes` and `builds` in the con
 - `yard run --host <h>` is refused up front when `<h>` does not list the ticket's repo, naming both (D-58-1).
 - A ready ticket whose repo no connected host lists, or a ticket placed on a host no longer in `[hosts]` (it waits as on a down host, and nothing of it runs or stops in `yardd`), appears in `yard status` as `unplaced: [{ticket, repo, why}]`, recomputed each tick even while launching is paused, with one log line per ticket per run of `yardd`, not per tick (D-58-1).
 
+## 6a. A cap on jobs, beside the cap on lanes (amendment, 2026-12-07)
+
+The lane cap counts a ticket from its claim until it is parked or done, "whether it is running or waiting on CI". A lane therefore stands for two things at once: a worktree, which costs disk, and a running model session, which costs memory and a subscription's rate. They are not used together. Measured over five days on the busiest host: six or more tickets held its six lanes two thirds of the time, and about three jobs were running on average. A ticket waiting on CI or between two steps kept a lane from a ticket that had work to run.
+
+A second fault, in the same place. A ticket that is unparked needs a free lane, and held tickets are tried before ready ones. A claim lapses when its lease does, so a ticket parked longer than the lease came back as an ordinary ready ticket and waited behind every ticket claimed since. One waited fifteen hours after its unpark while ten others started.
+
+| Item | Rule |
+|---|---|
+| The lane cap | Unchanged in what it counts: tickets this host holds that are not parked, running or not. It bounds the tickets at work and the branches moving against one base. It does not bound worktrees: a parked ticket keeps its worktree and takes no lane, so disk is held by the free-space floor (repos.md section 5), not by this cap. Its name and its settings stay |
+| The job cap | New, per host: model jobs running at once. It bounds memory. A check is not a job here: it takes a build slot, as today. The cap is per registered host, not per machine. The review worker registers as its own host (`worker:review`) and its jobs count under that host's `capacity.jobs`, never under a lane host's. It has no lanes, so nothing fills in for it: with `capacity.jobs` unset the review worker has no job cap, as today; where one machine runs both, as the box does, whoever runs it divides the machine's memory between the two ceilings, and the two ceilings are the only limit on model jobs there. The memory floor (repos.md section 5) holds a lane host's new placements and builds; it does not hold a model job on a lane already held, and the review worker reports no gauges at all. So the job caps are set to what the memory bears at its worst, not to what the floor would catch. A role's activation is not a ticket's job and is not counted either: it runs under its own limits (roles.md), so a full job cap never keeps a role from starting, and a role's session takes no slot from a lane |
+| Who sets it | As the lane cap: `[hosts.<name>] jobs`, the worker's `capacity.jobs`, and any role with `yard caps --host <h> --jobs <n>`. The effective cap is the lower of the role's and the host's ceiling, each filled in when it is not given: the ceiling is `capacity.jobs`, else `capacity.lanes` (for a host that runs in process, `[hosts.<name>] jobs`, else its `lanes`); the role's cap is the one set with `yard caps`, else `[hosts.<name>] jobs`, else the effective lane cap. So a host where nobody sets `jobs` runs as it does today |
+| A job that finds the cap full | The pass ends as a wait `yardd` set itself (`Wait::Held`, as for a full build slot): no wait condition, no park, no error. The ticket keeps its lane |
+| Which waiting ticket gets a free job slot | The order of order.md section 3 as far as its second key (effective priority; among urgent tickets a red main's fix first, then the time `urgent` was set), then the earliest claim: work in flight is finished before work newly claimed |
+| A resumed ticket | A ticket that has a placement and is not parked is tried before any ticket not yet placed, within its effective priority, whether its claim is live or lapsed. Among such tickets the one that has waited longest goes first: the time of its last unpark, or of its placement when it was never parked. An urgent ticket not yet placed still goes ahead of a normal one that is resuming, and while main is red its `fixes_main` ticket goes ahead of every other urgent ticket, placed or not (order.md section 3). So the order within one effective priority is: a red main's fix, then placed tickets, then the unplaced by order.md's remaining keys. A placed urgent ticket goes ahead of an unplaced one whose `urgent` was set earlier |
+| A `fixes_main` ticket | While its repo's main is red, and only then, it may start a job over a job cap a role set, under the host's ceiling, one per repo, as it may start over the lane cap (order.md section 4). At the ceiling it takes the next job slot that frees, ahead of every other waiter |
+| After a restart | `yardd` counts the model jobs its hosts report as running or pending (`register.jobs`, or its own job rows for a host in process) before it admits any, as it does for build slots. A pending job holds its slot until it is reported running, ended or stopped: its supervisor may already be starting |
+| A repo's ceiling | `[repos.<name>] lanes` and `builds` stay. A repo gets no job ceiling |
+| A sweep | Its rule stays on lanes: a sweep holds its whole repo against other lanes, running or not |
+| `yard status` | Each host shows `jobs: <n> of <cap>` beside `lanes: <n> of <cap>`, and `waiting: <n>` for the lanes held with no job running (on CI, between steps, or for a job slot); the JSON keys are `job_slots` and `lanes.waiting`. A host with no job cap (a review worker that gives none) shows `jobs: <n>` with no cap, and `job_slots.cap` is `null` |
+| The spend brake and the quota share | Neither reads a cap. The spend brake compares a ticket's cost, summed over its jobs; the quota share sums tokens by kind of session. More lanes changes neither; more jobs spends faster and is what a role watches them for |
+| How many lanes a base branch bears | A role reads it from the record, not from a rule: how often a ticket parks `merge_conflict` and how long those parks last, which `GET /api/rounds` gives in the `merge_conflict` row of `parks[]`, set against the tickets merged in the same window. That row arrives with parks.md's ticket P4; until it is built a role counts the `parked` records with reason `merge_conflict` on the tickets themselves. The cap does not wait for the measure. Lanes are raised while that holds and lowered when it climbs |
+
+What a role does with it: raise a host's lanes to what its base branch bears, with the disk's floor as the stop, and set its jobs to what its memory bears beside its build slots. Both are `yard caps`, under the worker's ceilings.
+
+What neither cap does. A subscription's quota and GitHub's hourly request limit belong to an account, and every host draws on the same one. A cap per host cannot keep two hosts together from draining it; that needs a budget across hosts, which this section does not give.
+
+Rejected: renaming `lanes` to a count of tickets in flight and giving `lanes` the new meaning. Every config, `yard caps` call and document would change to say what they say now. Rejected: deriving one cap from the other (in flight as twice the jobs). The two track different things, disk and memory, and hosts differ in both. Rejected: a limit on how long a parked ticket keeps its place. A parked ticket takes no lane; its place costs nothing until it is unparked, and the tickets that resume ahead of new work are never more than the host held. Rejected: letting a waiting-on-CI ticket give up its lane. It would then need one to take its fix round, and a ticket one fix from done would wait behind new work, which is the fault above.
+
 ## 7. Linux pieces
 
 Four units, all system units, so they start at boot with nobody logged in. `yardd` runs as `yard`. The worker is two processes, as identities.md section 3 requires:
@@ -404,6 +432,28 @@ Done when:
 - `yard job show` prints a job's tools version.
 - The install notes list the tool-path pattern for the lane user's harness settings as an owner's step; W8 writes no harness settings itself.
 - Tests: a job started before a deploy runs a script from its own version after it, and a job started after runs the new one; a skill's text edited by a deploy does not reach a running job; a worker killed mid-install leaves no version directory; two deploys answered out of order leave `current` at the later; `current` resolves at every moment during a move; `yardd` killed after `merge.done` sends the version at its next start; a worker that registers behind is brought up to date; a version in use is not removed; a deploy of a commit off the base branch is refused; `retool` moves a running job and a lane's token is refused it; the note names the jobs on the old version and a host that did not answer.
+
+### W9. A cap on jobs beside the cap on lanes; a resumed ticket keeps its place
+
+Section 6a. Depends on W4 and on order.md O1.
+
+Done when:
+- [ ] `[hosts.<name>] jobs`, `capacity.jobs` and `yard caps --host <h> --jobs <n>` exist, with the effective cap the lower of the role's and the worker's, as for lanes; with none set anywhere the cap is the host's lane cap, and a test shows a config with no `jobs` behaves as before.
+- [ ] A model job starts on a host only under its job cap. A pass that finds it full ends as `Wait::Held` with port `yardd`, holds no wait condition and parks nothing; a check takes a build slot and no job slot; a close needs neither (tests).
+- [ ] With lanes 4 and jobs 2 on one fake host, four tickets are claimed, two jobs run at once, and a ticket waiting on CI holds a lane and no job slot (test on the fake clock).
+- [ ] A free job slot goes to the waiting ticket first in section 6a's order: effective priority, then the earlier claim (test with an urgent ticket claimed last).
+- [ ] A placed ticket that is not parked is tried before any ticket not yet placed, within its effective priority, whether or not its claim lapsed while it was parked. Test: a ticket parked past the claim's lease and then unparked takes the next free lane ahead of a ready ticket of the same priority, and behind an urgent one.
+- [ ] While main is red one `fixes_main` ticket per repo may start a job over a job cap a role set, under the host's ceiling, and at the ceiling takes the next slot ahead of an older urgent ticket; with main green the mark changes nothing (tests for both).
+- [ ] After `yardd` restarts with model jobs running or pending, they count against the job cap before any job is admitted (tests: a restart with the cap full admits none; with a cap of one and one pending job, none is admitted until that job ends or is stopped).
+- [ ] A role's activation starts with the job cap full and takes no slot (test).
+- [ ] A review worker that registers without `capacity.jobs` has no job cap, and one that gives it is held to it (test for both).
+- [ ] The cap falls back as section 6a's row says for each source left unset, a host in process included (table test).
+- [ ] With main red, an unplaced `fixes_main` ticket is tried before a placed urgent ticket (test).
+- [ ] A placed urgent ticket is tried before an unplaced urgent ticket whose `urgent` was set earlier (test).
+- [ ] A host with no job cap prints `jobs: <n>` and carries `job_slots.cap: null` (test).
+- [ ] A placed ticket never parked is ordered by its placement time against one that was unparked (test).
+- [ ] `yard status` prints `jobs: <n> of <cap>` and `waiting: <n>` beside `lanes: <n> of <cap>` for each host, and its JSON carries `job_slots: {in_use, cap}` and `lanes.waiting`; `yard caps` prints the job cap asked for and the one in effect.
+- [ ] contracts.md's Service lines on the lane cap, and repos.md section 5's table of who sets a cap, are edited in this ticket's PR to read as section 6a says.
 
 ## Owner's steps
 
