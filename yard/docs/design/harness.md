@@ -382,11 +382,11 @@ Yard does not change the harness's own settings or rules. It only answers what t
 
 For Claude Code the hook is its permission prompt tool, an MCP tool. In print mode the harness is started with `--permission-prompt-tool mcp__<server>__<tool>` and an MCP config that holds that server; where a session is started with a strict MCP config, yard's server is in it. The harness calls the tool with the tool name and input it wants to use and takes back one text block of JSON: `{"behavior":"allow","updatedInput":{...}}`, where yard returns the input it was given, unchanged, or `{"behavior":"deny","message":"..."}`. This is from Claude Code's documentation and has not been run here; H12 starts by confirming it on the installed version, and reports before building if it differs.
 
-- `yard supervise` serves that MCP server to the session it started. The tool sends the request to `yardd` with the activation's token: the harness tool's name, its input, and the session's id.
+- `yard supervise` serves that MCP server to the session it started. The tool sends the request to `yardd` with the activation's token: the harness tool's name, its input, the session's id, and a `reason`: the last text the model wrote before the call, cut at 300 bytes. The reason is the role's own words and is shown as such; yard writes no explanation of its own.
 - `yardd` stores a `permission` request and writes a post of kind `permission` from the role, in the role's direct thread with the owner, which the owner owes. The input shown has passed the secret removal of section 3, and the request stores how many values were removed. `allow` runs the input as the session asked it, so the card says when the owner is not seeing all of it.
-- The owner answers `allow` or `deny`, with a note on a deny. The message a deny returns to the model is: "Denied by the owner<: note>. Do not retry this action in another form or in parts. Say what you could not do." A deny for no answer or a limit uses the same last two sentences. Only the owner's console session may answer. No role, admin token or CLI command can.
+- The owner answers `allow` or `deny`, with a note on a deny. The message a deny returns to the model is: "Denied by the owner<: note>. Do not retry this action in another form or in parts. Say what you could not do." No answer and a limit are not the owner's refusal and are worded apart from one, below. Only the owner's console session may answer. No role, admin token or CLI command can.
 - `allow` lets that one call run, with the input exactly as asked. Nothing is stored as a rule, and the next identical call asks again. There is no "always".
-- With no answer in `[owner] permission_wait_secs`, default 600, the answer is `deny` with "no answer in 10 minutes". The role carries on and is expected to say what it could not do.
+- With no answer in `[owner] permission_wait_secs`, default 600, the request is `expired`. The harness has to be told `deny` to carry on, and the message says what happened: "The owner has not answered in 10 minutes. This is not a refusal. Do not retry it in this session, in this form or another; say what you could not do. It may be asked again in a later session." An expired request is never recorded or counted as the owner's deny, so a rule about a second refusal being final does not apply to it. A request denied for a limit is worded the same way.
 - The wait is not idleness: the `tool_idle_secs` watchdog does not count it. It does count toward the activation's timeout, so `permission_wait_secs` above the activation's timeout is refused at config load.
 - A session may have several requests open, since a harness can ask for several calls in one turn; each is its own card. At most `[owner] permission_open` requests, default 5, are open across all sessions. Past that, a request is denied with "too many requests are waiting".
 - An MCP tool call has a client timeout of its own. The session is started with that timeout set above `permission_wait_secs`, so the wait ends by yard's deny and never by the call failing, which the harness would treat as an error.
@@ -400,8 +400,8 @@ Rejected: allowing on no answer. Rejected: "always allow" on the card: a standin
 | Where | Change |
 |---|---|
 | Events | `permission.asked` (activation, role, tool, a hash of the input), `permission.answered` (answer, by, waited ms), `permission.expired` |
-| Config | `[owner] permission_wait_secs`, `[owner] permission_open`: operating settings in the sense of settings.md |
-| Store | `permission_requests`: id, activation, role, tool, input as shown, values removed, asked at, answer, note, answered at |
+| Config | `[owner] permission_wait_secs`, `[owner] permission_open`: kept settings in the sense of settings.md, read from the file only. A role cannot change how long or how many requests may wait on the owner |
+| Store | `permission_requests`: id, activation, role, tool, input as shown, values removed, reason, asked at, answer, note, answered at |
 
 ### H12. A permission prompt is put to the owner (after H1)
 
