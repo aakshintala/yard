@@ -538,13 +538,28 @@ function postHtml(p, ctx) {
     return `<div class="mine" id="post-${esc(p.id)}">${quote}<div class="bubble">${mdHtml(p.text, ctx.ids)}</div>
       <span class="meta"><time>${hm(p.at)}</time>${tickHtml(p)}${tagged ? `, ${tagged}` : ""} ${replyButton(p)}</span></div>`;
   }
-  // A post from before the headline column has none: its first line is the headline and the rest is the detail.
-  const detail = p.headline ? (p.text && p.text !== p.headline ? p.text : "") : String(p.text || "").slice(firstLine(p.text).length).trim();
+  const more = s => `<details><summary><span class="more">Show the detail</span><span class="less">Hide the detail</span></summary>${s}</details>`;
+  let shown = "", hidden = "";
+  if (p.detail != null) {
+    // A card: its text is read open, below the headline its first line repeats; its detail is kept apart, closed, as written.
+    const text = String(p.text || ""), rest = firstLine(text) === headOf(p) ? text.slice(firstLine(text).length).trim() : text;
+    shown = rest ? `<div class="body">${mdHtml(rest, ctx.ids)}</div>` : "";
+    hidden = p.detail ? more(`<pre class="detail">${esc(p.detail)}</pre>`) : "";
+  } else {
+    // A post from before the headline column has none: its first line is the headline and the rest is the detail.
+    const detail = p.headline ? (p.text && p.text !== p.headline ? p.text : "") : String(p.text || "").slice(firstLine(p.text).length).trim();
+    hidden = detail ? more(`<div class="body">${mdHtml(detail, ctx.ids)}</div>`) : "";
+  }
   return `<article class="post" id="post-${esc(p.id)}">${mark(p.sender)}<div>
     <div class="who"><b>${esc(nameOf(p.sender))}</b>${p.kind === "answer" ? " answered" : ""} ${hm(p.at)}${tagged ? `, ${tagged}` : ""}</div>${quote}
     <p class="head">${esc(headOf(p))}</p>
-    ${detail ? `<details><summary><span class="more">Show the detail</span><span class="less">Hide the detail</span></summary><div class="body">${mdHtml(detail, ctx.ids)}</div></details>` : ""}
-    ${replyButton(p)}</div></article>`;
+    ${shown}${hidden}
+    ${replyButton(p)}${askButton(p)}</div></article>`;
+}
+/* A card from yardd that names a role to ask: a button that starts a thread to that role with the card's first line quoted. */
+function askButton(p) {
+  const m = p.sender === "yardd" && /^Ask ([a-z][\w-]*): /m.exec(String(p.text || ""));
+  return m ? ` <button type="button" class="new" data-ask="${esc(m[1])}" data-asked="${esc(headOf(p))}">Ask ${esc(m[1])}</button>` : "";
 }
 /* The question in a thread the owner still owes an answer to, if any. */
 function openQuestion(t) {
@@ -655,8 +670,8 @@ const BACK = `<button type="button" class="back" data-back aria-label="Back">Bac
    when the park is moved or ended elsewhere. */
 function parkBar(t) {
   if (t.kind !== "park" || !t.ticket || t.state !== "open" || !t.owes.includes("owner")) return "";
-  return `<div class="archbar"><p>${esc(t.ticket)} is parked. Unpark lets it run again; Move hands the park to a role, with your reason.</p>
-    <span><button type="button" class="new" data-parkmove="${esc(t.id)}">Move the park</button> <button type="button" class="send" data-unpark="${esc(t.id)}">Unpark ${esc(t.ticket)}</button></span></div>`;
+  return `<div class="archbar"><p>${esc(t.ticket)} is stopped. Let it continue: it runs again from where it stopped, with your note if you give one. Hand to a role: the stop and this thread go to the role you pick, with your reason.</p>
+    <span><button type="button" class="new" data-parkmove="${esc(t.id)}">Hand to a role</button> <button type="button" class="send" data-unpark="${esc(t.id)}">Let it continue</button></span></div>`;
 }
 const threadPosts = t => { const ctx = threadCtx(t); return summaryHtml(t) + t.posts.map(p => postHtml(p, ctx)).join("") + activityFoot(t.activity); };
 function topicView(t) {
@@ -778,6 +793,7 @@ function resetComposer(open) {
   if (open && open.kind === "new") {
     state.nt = { work: state.view.startsWith("w/") && (workOf(state.view.slice(2)) || {}).kind !== "stream" ? state.view.slice(2) : (state.continues && state.continues.work) || null,
       role: state.view.startsWith("dm/") ? state.view.slice(3) : null };
+    if (state.ask) { state.nt.role = state.ask; state.ask = null; }
     if (state.nt.role) state.nt.work = null;
   } else state.continues = null;
 }
@@ -1133,6 +1149,11 @@ document.addEventListener("click", async e => {
     }
     renderOpen(false); return;
   }
+  if (d.ask) {
+    draft.set("new", `> ${d.asked}\n\n`);
+    state.ask = d.ask; state.continues = null;
+    navigate(state.view, { kind: "new", id: "thread" }); return;
+  }
   if (d.continue) {
     const t = data[`topics/${d.continue}`];
     state.continues = t ? { id: t.id, title: t.title, work: t.work } : { id: Number(d.continue), title: "", work: null };
@@ -1203,7 +1224,7 @@ document.addEventListener("click", async e => {
     if (!data.roles) await load("roles");
     if (!data.roles) { toast("Could not load roles"); return; }
     const takers = data.roles.roles.map(r => r.name).filter(n => n !== "owner" && n !== t.to);
-    openSheet(`<h3 id="sheet-title">Move the park on ${esc(t.ticket)}</h3><p class="q">${esc(t.title)}</p><p>The park and its thread go to the role you pick, with your reason.</p>
+    openSheet(`<h3 id="sheet-title">Hand ${esc(t.ticket)} to a role</h3><p class="q">${esc(t.title)}</p><p>The stop and this thread go to the role you pick, with your reason.</p>
       ${picker(takers.map(n => [n, ""]))}
       <div class="field"><label for="park-why">Why</label><textarea id="park-why" rows="3" placeholder="What the role should decide"></textarea></div>`,
       to => send(`tickets/${encodeURIComponent(t.ticket)}/park-move`, { to, why: $("#park-why").value.trim(), topic: t.id }, `Park moved to ${to}`, true),

@@ -2,7 +2,8 @@
 /* Runs the real page in headless Chrome against fixtures, with no dependency. Run by check.sh; skipped, with a
    line saying so, when no Chrome is found (set CHROME to its path). Two things only a browser can show:
    - a post that tries to load things (raw HTML, an image, a script) makes no request, to any origin;
-   - at 390px a wide table and a long code line scroll inside the post and the page does not scroll sideways. */
+   - at 390px a wide table and a long code line scroll inside the post and the page does not scroll sideways;
+   - at 390px a card's detail is closed under "Show the detail", in the fixed-width face, and scrolls inside the post. */
 const http = require("node:http");
 const fs = require("node:fs");
 const os = require("node:os");
@@ -24,13 +25,18 @@ const f = document.getElementById("f");
 let tries = 0;
 const look = () => {
   const d = f.contentDocument, thread = d && d.getElementById("thread");
-  const post = d && d.getElementById("post-99");
-  if (!post && ++tries < 100) return setTimeout(look, 50);
+  const post = d && d.getElementById("post-99"), card = d && d.getElementById("post-98");
+  if ((!post || !card) && ++tries < 100) return setTimeout(look, 50);
+  const det = card.querySelector("details"), pre = det && det.querySelector("pre.detail");
+  const closed = { open: det && det.open, summary: det && det.querySelector("summary").innerText.trim(), shown: pre && pre.checkVisibility(),
+    body: card.querySelector(".body") && card.querySelector(".body").getBoundingClientRect().height };
+  if (det) det.open = true;
   const de = d.documentElement;
   const over = sel => [...d.querySelectorAll(sel)].map(e => ({ scroll: e.scrollWidth, client: e.clientWidth, right: e.getBoundingClientRect().right, overflowX: getComputedStyle(e).overflowX }));
   document.getElementById("result").textContent = JSON.stringify({
     found: !!post, page: { scroll: de.scrollWidth, client: de.clientWidth }, body: d.body.scrollWidth, thread: { scroll: thread.scrollWidth, client: thread.clientWidth },
     tables: over("#post-99 .md table"), pres: over("#post-99 .md pre"),
+    card: { closed, font: pre && getComputedStyle(pre).fontFamily, md: !!(det && det.querySelector(".md")), opened: over("#post-98 pre.detail") },
     loaders: d.querySelectorAll("#thread .md img, #thread .md iframe, #thread .md script, #thread .md link, #thread .md object, #thread .md embed, #thread .md svg, #thread .md source, #thread .md video, #thread .md audio").length
   });
 };
@@ -81,6 +87,8 @@ setTimeout(look, 100);
         `![a diagram](${farUrl}/md-img.png)`, `[run it](javascript:fetch('${farUrl}/js-link'))`, `[open it](data:text/html,<script src="${farUrl}/data-link"></script>)`].join("\n");
       d.posts.find(p => p.id === 12).text += "\n\n" + hostile;
       d.posts.push({ ...d.posts.find(p => p.id === 14), id: 99, text: `A wide table and a long code line.\n\n${wide}\n\n${longCode}`, headline: "A wide table and a long code line." });
+      d.posts.push({ ...d.posts.find(p => p.id === 14), id: 98, sender: "yardd", kind: "alert", headline: "Fix it (t-5) is stopped: CI failed",
+        text: "Fix it (t-5) is stopped: CI failed\n\nIt waits on you.", detail: "seen: " + "a_long_unbroken_log_line_".repeat(12) + "\n**not bold**" });
       body = JSON.stringify(d);
     }
     res.writeHead(200, { "content-type": type }).end(body);
@@ -118,6 +126,16 @@ setTimeout(look, 100);
     for (const e of r.tables.concat(r.pres)) assert.ok(e.right <= 390, "a post's table or code ends inside the 390px page: " + JSON.stringify(e));
     assert.ok(r.page.scroll <= r.page.client && r.body <= r.page.client, "the page does not scroll sideways: " + JSON.stringify(r));
     assert.ok(r.thread.scroll <= r.thread.client, "the thread does not scroll sideways: " + JSON.stringify(r.thread));
+    // A card at 390px: its text is open, its detail closed under "Show the detail"; opened, it is fixed-width text, not
+    // Markdown, and a long line scrolls inside the post.
+    assert.equal(r.card.closed.open, false, "the detail starts closed: " + JSON.stringify(r.card));
+    assert.equal(r.card.closed.summary, "Show the detail");
+    assert.equal(r.card.closed.shown, false, "the closed detail is not shown");
+    assert.ok(r.card.closed.body > 0, "the card's text is shown open");
+    assert.match(r.card.font, /monospace|Menlo|ui-monospace/, "the detail is in the fixed-width face");
+    assert.equal(r.card.md, false, "the detail is not drawn as Markdown");
+    assert.ok(r.card.opened.length === 1 && r.card.opened[0].scroll > r.card.opened[0].client && r.card.opened[0].right <= 390,
+      "the detail's long line scrolls inside the 390px post: " + JSON.stringify(r.card.opened));
     // The activity indicator: a filled, pulsing dot while a role works and a still ring while roles only hold the post;
     // with reduced motion the working dot is filled and does not pulse, the holding one is still a ring.
     const indicators = async flags => {
@@ -141,6 +159,7 @@ setTimeout(look, 100);
     }
     console.log("ok   headless Chrome: the activity indicator pulses while a role works, is a filled dot under reduced motion, and a ring while roles hold the post");
     console.log("ok   headless Chrome: no request leaves the origin; the wide table and code scroll inside the post at 390px");
+    console.log("ok   headless Chrome: at 390px a card's detail is closed under Show the detail, fixed-width, and scrolls inside the post");
   } catch (e) { failed = e; }
   near.close(); far.close();
   fs.rmSync(profile, { recursive: true, force: true });

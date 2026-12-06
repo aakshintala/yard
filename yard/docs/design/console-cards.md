@@ -203,7 +203,7 @@ Roles write Markdown, and the page shows it as plain text today. The page draws 
 | Line breaks | A single newline is a line break, not folded into a space: posts are written that way |
 | Fields | A question's context items, an option's For and Against, and the recommendation are Markdown; an option's label is plain. A decision's text is Markdown where it is drawn in full and plain where one line stands for it |
 | Code | A fenced block keeps its spacing, scrolls sideways and is not coloured |
-| Long posts | The headline and "Show the detail" rule is unchanged; the Markdown is drawn inside the detail |
+| Long posts | The headline and "Show the detail" rule is unchanged; the Markdown is drawn inside the detail. A card from `yardd` with a `detail` (console-api.md Amendment 14) draws its text open, in Markdown, below the headline its first line repeats, and its `detail` closed under "Show the detail" in the fixed-width face, as written and never as Markdown |
 | How | One Markdown parser, vendored: a single pinned file committed under `yard/console/vendor/` with its licence, its version and its SHA-256 in `check.sh`. It is configured with HTML off. No package manager and no build step is added |
 | The owner's posts | Drawn the same way. The reply box stays a plain `<textarea>` |
 

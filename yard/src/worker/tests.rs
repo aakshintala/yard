@@ -4996,6 +4996,69 @@ fn after_a_restart_a_host_with_a_placed_ticket_is_down_from_the_start_and_alerts
 }
 
 #[test]
+fn the_host_card_closes_when_a_worker_for_the_host_registers() {
+    use crate::service::hosts::alert_down;
+    let dir = temp_dir("host-card-closes");
+    let shared = Arc::new(Shared::new(1));
+    let (config, addr) = listen(&dir, shared.clone());
+    let store = Store::open(&config.database, Arc::new(SystemClock)).unwrap();
+    let started = shared.workers.started();
+    let ticket = store
+        .new_ticket(&NewTicket {
+            github_issue: None,
+            repo: "example/widgets".to_string(),
+            title: "Work".to_string(),
+            body: String::new(),
+            kind: TicketKind::Task,
+            internal: false,
+            blocked_by: Vec::new(),
+            tier: Tier::Normal,
+        })
+        .unwrap()
+        .id;
+    let placed = serde_json::json!({"host": "lane-host"});
+    store
+        .append_event(ticket, crate::dispatcher::PLACED, &placed)
+        .unwrap();
+    let alert_ms = config.service.host_alert_secs as i64 * 1000;
+    alert_down(&store, &config, &shared, started + alert_ms);
+    let root = store
+        .open_card("host lane-host")
+        .unwrap()
+        .expect("an open host card");
+    let card = store.post(root).unwrap();
+    assert!(
+        card.body
+            .starts_with("Lane-host has been unreachable since "),
+        "{}",
+        card.body
+    );
+    assert!(card.body.contains("1 ticket waits on it."), "{}", card.body);
+    assert!(card.body.contains("Ask switchyard: "), "{}", card.body);
+    assert!(!card.body.contains("yard host forget"), "{}", card.body);
+
+    let (_stream, reply) = register(&dir, &addr);
+    assert!(matches!(reply, Message::Registered { .. }), "{reply:?}");
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while shared.workers.get("lane-host").is_none() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the worker registered"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    alert_down(&store, &config, &shared, started + alert_ms + 1);
+    let topic = store.topic(root).unwrap();
+    assert!(!topic.open, "the card closed");
+    assert_eq!(
+        topic.replies.last().unwrap().body,
+        "Lane-host is reachable again"
+    );
+    assert_eq!(store.open_card("host lane-host").unwrap(), None);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn a_supervisor_whose_lease_is_past_starts_nothing_and_exits_lost() {
     let dir = temp_dir("supervise-lease");
     let job = dir.join("job");

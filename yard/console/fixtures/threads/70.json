@@ -34,6 +34,7 @@
       "sender": "owner",
       "kind": "note",
       "text": "Nothing has merged since noon. What's stuck?",
+      "detail": null,
       "headline": null,
       "tags": [
         "flywheel"
@@ -57,6 +58,7 @@
       "sender": "flywheel",
       "kind": "reply",
       "text": "A flaky test held main red.",
+      "detail": null,
       "headline": "Main was red on a flaky test. It's green again and four are merging.",
       "tags": [],
       "cc": [],

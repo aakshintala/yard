@@ -15,7 +15,7 @@ Status: slices 1 to 5 below are served; the rest is a proposal, 2026-12-02. The 
 - Lists come newest first, except where a table says otherwise.
 - Refresh: the app polls every 10 seconds, and every 5 seconds while a topic is open on screen, so a role's reply shows without a reload. It fetches the endpoints behind what is on screen (the current tab, or the open ticket, role, topic or archive) and `needs-you` for the tab badge. It stops while the page is hidden or a confirm sheet is open, and fetches at once when the page shows again or the owner changes tab. It redraws only when a response changed, and never over text the owner is typing: in a topic it redraws the posts and leaves the reply box alone. Rejected: server-sent events or a websocket. They need a second code path in `yardd` for a page one person reads; polling a handful of small reads is cheap.
 - Text entry: every place the owner writes is a plain `<textarea>`, with no key handlers of its own, autocorrect overrides or custom input of any kind, so the system's dictation and dictation tools that paste text work in it. A half-written reply is kept in `localStorage` under `yard.draft.<topic id>` (a new note under `yard.draft.note.<role>`) on every `input` event, restored when the topic opens again, and cleared when yardd accepts the write. Rejected: a chat stream. A topic view is a list of posts and one reply box.
-- Source words used below: "tickets", "events", "claims", "jobs", "runs", "slots", "reviews", "decisions" are the store tables of those names. "posts" is the board's table from issue #50 (`id`, `at`, `sender`, `addressee`, `kind`, `ticket`, `reply_to`, `body`). "memory" is state `yardd` holds only in memory (see contracts.md, Service). "not stored yet" means nothing holds it today; the ticket that adds it is in Tickets below.
+- Source words used below: "tickets", "events", "claims", "jobs", "runs", "slots", "reviews", "decisions" are the store tables of those names. "posts" is the board's table from issue #50 (`id`, `at`, `sender`, `addressee`, `kind`, `ticket`, `reply_to`, `body`, and `detail` from Amendment (14)). "memory" is state `yardd` holds only in memory (see contracts.md, Service). "not stored yet" means nothing holds it today; the ticket that adds it is in Tickets below.
 
 ## Layout and keys
 
@@ -603,6 +603,7 @@ Two levels only: a piece of work holds threads. Rejected: grouping by repo (two 
 | Closing | The root's author closes a topic; in a topic of two names its recipient may too. The owner may close any topic. A topic the owner started is closed only by the owner or by `idle_close_days`: a role says it is done and the owner closes. An answer to a root question closes the topic, so only one who may close it may give it. `idle_close_days` (`[console]`, default 14) closes an owner-started topic, or an alert from `yardd` to the owner, that has had no post for that many days and holds no unanswered question; an `event` does not count as a post. `yard commitment add --when topic:<id>:closed` is refused for a topic the owner started, and no park waits on one, so nothing a role does waits on a close the owner may never press |
 | Alerts | An `alert` addressed to `owner` is a topic root, so trouble arrives as a thread the owner can answer in. `yardd`'s own alerts (a red main, CI that cannot run, a merge only possible past a red check) are roots from `yardd`. Only alerts to the owner posted after migration `202612031900_topic_members` are roots; older ones stay as they were. The alerts for CI that cannot run and for a merge past a red check stay open until the owner archives them or idle close. When `yardd` reads a repo's main green it writes "Main is green again; <n> merges were held" (`<n>` counts the tickets that waited: held merges and heads waiting with `main_red`) into that repo's open red-main thread (first line `Main of <owner/name> is red: merges into it are held`) and closes it; a thread left open at startup closes on the first green read. Writing the red-main root belongs to a later alert ticket. Since ticket 15 an alert root is listed as a topic and left out of `alerts[]` |
 | Events | New kind `event`, written only by `yardd` inside a topic: a placement, a member added, a live session attached or detached, an owner answer a role recorded with a topic (`yard answer --owner-said` or `yard decision record --owner-said`: `<role> recorded your answer: "<text>"`), and the owner's retraction of one (`You retracted the answer <role> recorded`). Body is one plain sentence. It makes no one owe and starts nothing |
+| Detail | `posts.detail` (text, null when none), written only by `yardd`: what goes under "Show the detail" on a card of Amendment (14), kept apart from the body. A park topic's `reason`, `step`, `seen`, `logs` and count are its detail. `body` and `detail` together keep the post size limit. Posts written before the column have none and are drawn as before; no migration rewrites them |
 | Editing | No post is edited or deleted, by anyone |
 
 ### Headlines
@@ -617,7 +618,9 @@ Rejected: `yardd` writing each headline with a model. It costs a job per post an
 
 A headline a role or a lane passes that is blank, over 140 bytes or holds a newline is refused. A lane's post is held to the role's rule until identities.md ticket 13 refuses a lane's `post`. `--headline` on a question is refused with an error saying a question's headline is its title, and on the owner's post with one saying the owner's posts carry none. The rule is in the activation preamble, `briefs/activation.md`, with one good and one bad example.
 
-`yardd`'s templates (D-116-1). Plain words; no ticket id, post id, reason code or name of a part of yard, since the thread carries the ticket; a full sentence with no final full stop; `{role}` is the role's name as configured. A template is never refused: newlines become spaces, and one over 140 bytes is cut at a character boundary to at most 137 bytes with "…" appended.
+`yardd`'s templates (D-116-1). A post `yardd` addresses to `owner`, and a park topic, takes the first line of its card under Amendment (14): a ticket by its title with its id after, the filled-in parts cut longest first to fit, the template's words and the id never cut. The other templates: plain words; no ticket id, post id, reason code or name of a part of yard, since the thread carries the ticket; a full sentence with no final full stop; `{role}` is the role's name as configured. A template is never refused: newlines become spaces, and one over 140 bytes is cut at a character boundary to at most 137 bytes with "…" appended.
+
+The `park` rows give the reason's headline; a park topic's headline is "<Title> (<id>) is stopped: <the reason's headline>".
 
 | Post | Headline |
 |---|---|
@@ -640,13 +643,13 @@ A headline a role or a lane passes that is blank, over 140 bytes or holds a newl
 | `park`, `pass_failed` | Yard itself failed three times on this |
 | `park`, `workflow_edit` | The change edits a workflow file |
 | `park`, any other reason | Work stopped and needs a decision |
-| A reply in a park topic: what the conductor saw changed | There is news on why this stopped |
+| A reply in a park topic: what the conductor saw changed | There is news on why this stopped; the new `seen` is its detail |
 | `due` | {role} has owed a reply here for {age}, `{age}` as the console prints ages ("2 hours", "3 days") |
-| `alert` | The alert's own first line when it is one line of at most 140 bytes; otherwise "Alert from {role}". An alert `yardd` raises itself uses a fixed sentence per cause, written where it is raised |
+| `alert` | The alert's own first line when it is one line of at most 140 bytes; otherwise "Alert from {role}". An alert `yardd` raises itself uses a fixed sentence per cause, written where it is raised; one to the owner is its card's first line (Amendment 14) |
 | `alert`, main red | Main is red, so merges are held |
 | A post that main is green again | Main is green again |
 | `alert` to a role: the owner retracted an answer it recorded | The owner took back an answer you recorded |
-| `report` to the owner: a role recorded the owner's answer in session | Recorded as your answer: "{the owner's words}" |
+| `report` to the owner: a role recorded the owner's answer in session | {Role} recorded an answer as yours |
 | `event` | The event's one-line text, which the console shows as the quiet line |
 | `closed` | The closing text when it is one line of at most 140 bytes; else "{role} closed this", "You closed this" for the owner, and "This thread is closed" for `yardd`
 
@@ -743,6 +746,7 @@ One thread. Fixture: `fixtures/threads/*.json`.
 | `question` | object or null | The root's question, as in `GET /api/topics/{id}`; `null` for a note or alert | the root's body |
 | `posts[].id`, `posts[].at`, `posts[].sender`, `posts[].kind`, `posts[].text` | | As in `GET /api/topics/{id}`; `kind` may also be `event`, `alert` or `park` | posts |
 | `posts[].headline` | string or null | The headline; `null` for the owner's posts and posts from before the column | posts.headline |
+| `posts[].detail` | string or null | What `yardd` keeps under "Show the detail" on a card (Amendment 14); `null` when none. The console draws it closed, in the fixed-width face, never as Markdown. Only this read carries it: `topics[].last`, the headline, a quote and search do not | posts.detail |
 | `posts[].tags`, `posts[].cc` | string[] | Names tagged and copied by this post | posts.tags, posts.cc |
 | `posts[].reply_to` | integer or null | The post this one answers. What it quotes is `posts[].quote` (`console-cards.md`, A quoted post) | posts.reply_to |
 | `posts[].question` | object or null | For a question, its structured body, as `question` | the post's body |

@@ -732,7 +732,11 @@ pub fn one(store: &Store, roles: &[&str], id: i64) -> Result<Option<Value>, Stor
     let pickups = store.pickups_in(topic.root.id)?;
     let posts: Vec<Value> = std::iter::once(&topic.root)
         .chain(&topic.replies)
-        .map(|post| post_json(post, &answers, &topic, &pickups))
+        .map(|post| {
+            let mut value = post_json(post, &answers, &topic, &pickups);
+            value["detail"] = json!(post.detail);
+            value
+        })
         .collect();
     let continues = match topic.root.reply_to.map(|id| store.topic(id)) {
         Some(Ok(from)) => Some(pointer(store, from.root.id)?),

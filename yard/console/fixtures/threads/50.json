@@ -33,6 +33,7 @@
       "sender": "switchyard",
       "kind": "alert",
       "text": "The test makes its socket under the run folder, which on the box sits 19 characters deeper than on the Mac.",
+      "detail": null,
       "headline": "The socket test failed on the box: the path it makes is longer than Linux allows.",
       "tags": [],
       "cc": [],
@@ -49,6 +50,7 @@
       "sender": "flywheel",
       "kind": "reply",
       "text": "Seen again on the box, in a merge this time.",
+      "detail": null,
       "headline": "Seen again on the box, in a merge this time. That's twice in 7 days.",
       "tags": [
         "switchyard"
@@ -67,6 +69,7 @@
       "sender": "switchyard",
       "kind": "reply",
       "text": "The path was too long for Linux. Fixed in the config.",
+      "detail": null,
       "headline": "The path was too long for Linux. Fixed in the config.",
       "tags": [],
       "cc": [],

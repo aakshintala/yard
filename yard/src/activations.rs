@@ -354,7 +354,7 @@ mod tests {
                 .unwrap()
                 .into_iter()
                 .filter(|post| post.kind == PostKind::Alert)
-                .map(|post| post.body)
+                .map(|post| format!("{}\n\n{}", post.body, post.detail.unwrap_or_default()))
                 .collect()
         }
 
@@ -756,7 +756,30 @@ mod tests {
         assert!(h.tick().is_empty());
         assert_eq!(h.row(started).end_reason, Some(EndReason::Settled));
         h.jobs.use_tokens(Some(10));
+        // The card stays open while the day lasts, and closes once it turns.
+        let root = |h: &Harness| {
+            let filter = PostFilter {
+                addressee: "owner",
+                after: 0,
+                kind: Some(PostKind::Alert),
+                open_questions: false,
+            };
+            h.store.read_posts(&filter).unwrap()[0].id
+        };
+        let card = root(&h);
+        h.store.close_token_caps().unwrap();
+        assert!(h.store.topic(card).unwrap().open);
         h.clock.advance(DAY);
+        h.store.close_token_caps().unwrap();
+        let topic = h.store.topic(card).unwrap();
+        assert!(!topic.open);
+        assert_eq!(
+            topic.replies.last().unwrap().body,
+            format!(
+                "A new day began: {} may work again",
+                crate::store::cards::cap(ROLE)
+            )
+        );
         let parks: Vec<Activation> = h
             .rows()
             .into_iter()

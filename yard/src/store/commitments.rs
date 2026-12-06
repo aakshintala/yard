@@ -944,6 +944,7 @@ impl Store {
                 age_words(at.0 - commitment.created_at.0)
             ))),
             quiet: false,
+            detail: None,
         })?;
         let state = match commitment.repeat {
             true => CommitmentState::Open,

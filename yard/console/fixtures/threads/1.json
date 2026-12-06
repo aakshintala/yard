@@ -65,6 +65,7 @@
       "sender": "coordinator",
       "kind": "question",
       "text": "Create the 22 eval repos now?",
+      "detail": null,
       "headline": "Create the 22 eval repos now?",
       "tags": [],
       "cc": [],
