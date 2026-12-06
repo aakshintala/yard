@@ -1611,10 +1611,12 @@ impl Git for LiveGit {
         self.git(&clone, &["worktree", "prune"])?;
         self.clear_staging(&clone, &staging)?;
         let local = format!("refs/heads/{}", located.branch);
-        // A local branch that already holds the start keeps what it has.
+        // A local branch that already holds the start keeps what it has, unless
+        // a move gave the saved work up: the local-only commits it holds are
+        // that work, and the branch starts at the remote head.
         // `update-ref`, not `branch --force`, which refuses a branch that a
         // worktree of this clone, left at the old root, still has checked out.
-        if !self.exists(&clone, &local)? || !self.contains(&clone, &start, &local)? {
+        if !from_saved || !self.exists(&clone, &local)? || !self.contains(&clone, &start, &local)? {
             self.git(&clone, &["update-ref", &local, &start])?;
         }
         if remote != located.branch {
@@ -3448,6 +3450,28 @@ mod tests {
                 .unwrap(),
             Located::Here
         );
+    }
+
+    #[test]
+    fn a_move_from_the_branch_drops_the_local_commits_a_surviving_branch_holds() {
+        let sandbox = Sandbox::new();
+        let worktree = sandbox.git.worktree(REPO, TICKET).unwrap();
+        sandbox.git.push(&worktree).unwrap();
+        let clone = sandbox.git.clones.join(REPO);
+        let pushed = sandbox.run(&clone, &["rev-parse", "refs/heads/yard/t-7"]);
+        // A commit never pushed: the local branch keeps it past the removal.
+        sandbox.write(&worktree.path, "local", "only here\n");
+        sandbox.git.commit(&worktree, "t-7: local").unwrap();
+        sandbox.git.remove_worktree(REPO, TICKET).unwrap();
+        let located = sandbox
+            .git
+            .locate(REPO, TICKET, &elsewhere(), None, false)
+            .unwrap();
+        let Located::Rerooted { commit, worktree } = located else {
+            panic!("{located:?}")
+        };
+        assert_eq!(commit.0, pushed.trim());
+        assert!(!worktree.path.join("local").exists());
     }
 
     #[test]

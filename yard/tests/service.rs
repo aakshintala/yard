@@ -6777,6 +6777,83 @@ fn a_move_with_no_save_after_the_last_job_is_refused_unless_from_branch() {
     }
 }
 
+/// parks.md section 3: a move that gave the saved work up (`--from-branch`)
+/// stays given up across a later move with no new save between; a save that
+/// follows ends it.
+#[test]
+fn a_second_move_keeps_the_saved_work_given_up_until_a_new_save() {
+    let world = two_hosts("move-twice", |text| text);
+    let a = placed_far(&world, "a");
+    let job = ended_job(&world, a);
+    wip(&world, a, "wip.saved", job);
+    world.ask(&["ticket", "mark", "t-1", "host:lane-host", "--from-branch"]);
+    assert!(yard::dispatcher::saved_given_up(
+        &world.store.events(a).unwrap()
+    ));
+
+    world.ask(&["ticket", "mark", "t-1", "host:far-host"]);
+    assert_eq!(last_event(&world, a, "placement.moved")["saved"], "branch");
+    assert!(yard::dispatcher::saved_given_up(
+        &world.store.events(a).unwrap()
+    ));
+
+    // A job on the new host ends and saves: the next move carries that save.
+    let next = ended_job(&world, a);
+    wip(&world, a, "wip.saved", next);
+    assert!(!yard::dispatcher::saved_given_up(
+        &world.store.events(a).unwrap()
+    ));
+    world.ask(&["ticket", "mark", "t-1", "host:lane-host"]);
+    assert_eq!(
+        last_event(&world, a, "placement.moved")["saved"],
+        format!("saved{next}")
+    );
+}
+
+/// parks.md section 3, "The old host": a ticket moved off a host is one the
+/// host's registration removes the worktree of, until it is placed there
+/// again.
+#[test]
+fn a_ticket_moved_off_a_host_is_listed_for_its_worktree_to_go_until_it_moves_back() {
+    use yard::service::hosts::moved_from;
+    let world = two_hosts("move-cleanup", |text| text);
+    let a = placed_far(&world, "a");
+    assert_eq!(moved_from(&world.store, "far-host").unwrap(), []);
+
+    world.ask(&["ticket", "mark", "t-1", "host:lane-host"]);
+    assert_eq!(moved_from(&world.store, "far-host").unwrap(), [a]);
+    assert_eq!(moved_from(&world.store, "lane-host").unwrap(), []);
+    // Moved, not closed: the ticket stays open.
+    assert_eq!(
+        world.store.ticket(a).unwrap().state,
+        yard::store::TicketState::Open
+    );
+
+    world.ask(&["ticket", "mark", "t-1", "host:far-host"]);
+    assert_eq!(moved_from(&world.store, "far-host").unwrap(), []);
+    assert_eq!(moved_from(&world.store, "lane-host").unwrap(), [a]);
+}
+
+/// A move decided on a placement that another move has since changed is
+/// refused and writes nothing: two moves of one ticket do not both stand.
+#[test]
+fn a_move_from_a_host_the_ticket_has_left_is_refused() {
+    let world = two_hosts("move-stale", |text| text);
+    let a = placed_far(&world, "a");
+    world.ask(&["ticket", "mark", "t-1", "host:lane-host"]);
+    let before = world.store.events(a).unwrap().len();
+
+    // The second move read `far-host` as the source before the first
+    // committed.
+    let error = world
+        .store
+        .move_placement(a, "far-host", "lane-host", "admin", false)
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("placed on lane-host now"), "{error}");
+    assert_eq!(world.store.events(a).unwrap().len(), before);
+}
+
 /// parks.md section 3: a ticket whose job has not ended is not moved, nor
 /// one parked `workflow_edit`, whose held commit is on the old host
 /// (D-199-1).

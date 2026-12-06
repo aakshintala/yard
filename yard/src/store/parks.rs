@@ -751,6 +751,14 @@ impl Store {
             )));
         }
         let events = self.events(ticket)?;
+        // The caller read `from` before this transaction began: a move that
+        // committed since has changed it, and this one is decided on stale
+        // state (and would delete the claim the new host took).
+        if let Some(now) = crate::dispatcher::placed(&events).filter(|now| *now != from) {
+            return Err(refuse(format!(
+                "it is placed on {now} now, not {from}; read it again and mark it once more"
+            )));
+        }
         if let Some(stop) = open_stop(&events)
             && stop_reason(&events[stop].name, &events[stop].payload).as_deref()
                 == Some("workflow_edit")
@@ -766,8 +774,11 @@ impl Store {
             .filter(|job| job.state.is_some() && !job.never_started())
             .map(|job| job.id.0)
             .max();
+        // An earlier move gave the saved work up and no save has followed:
+        // the old `wip.saved` stays void across this move too.
         let saved = match last_job {
             None => "none".to_string(),
+            Some(_) if crate::dispatcher::saved_given_up(&events) => "branch".to_string(),
             Some(job) => {
                 let last_wip = events.iter().rev().find(|event| is_wip(&event.name));
                 let commit = last_wip

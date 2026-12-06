@@ -12850,6 +12850,61 @@ fn a_move_from_the_branch_relocates_without_the_saved_work() {
 }
 
 #[test]
+fn a_move_removes_the_worktree_this_host_holds_from_an_earlier_stay_once() {
+    let world = World::new();
+    let ticket = parked_at_check(&world);
+    let recorded = world.git.worktree(REPO, ticket).unwrap();
+    moved(&world, ticket, "abc123");
+    world.git.locate_next(Located::Rerooted {
+        worktree: recorded,
+        commit: sha("c1"),
+    });
+    // Without the move the run removes the worktree once, when it closes.
+    let control = World::new();
+    let other = parked_at_check(&control);
+    assert_eq!(control.run(other), done());
+
+    assert_eq!(world.run(ticket), done());
+    assert_eq!(world.git.removed().len(), control.git.removed().len() + 1);
+    // The new worktree is recorded: a later pass leaves it alone.
+    let record = world.record(ticket);
+    assert!(
+        record.contains(&"worktree.rerooted".to_string()),
+        "{record:?}"
+    );
+    let moved_at = record.iter().position(|name| name == "placement.moved");
+    let rerooted_at = record.iter().position(|name| name == "worktree.rerooted");
+    assert!(moved_at < rerooted_at, "{record:?}");
+}
+
+#[test]
+fn a_move_with_nothing_saved_and_nothing_pushed_starts_a_fresh_worktree() {
+    let world = World::new();
+    let ticket = parked_at_check(&world);
+    moved(&world, ticket, "none");
+    world.git.locate_next(Located::Missing);
+    let made = world.git.worktree_calls();
+
+    assert_eq!(world.run(ticket), done());
+    assert!(world.git.worktree_calls() > made);
+    assert!(
+        world
+            .record(ticket)
+            .contains(&"worktree.rerooted".to_string())
+    );
+
+    // A move with saved work and nothing pushed still parks.
+    let world = World::new();
+    let ticket = parked_at_check(&world);
+    moved(&world, ticket, "abc123");
+    world.git.locate_next(Located::Missing);
+    let Outcome::Park(report) = world.run(ticket).outcome else {
+        panic!("expected a park");
+    };
+    assert_eq!(report.reason, ParkReason::JobFailed);
+}
+
+#[test]
 fn a_move_from_a_saved_commit_relocates_from_the_saved_work() {
     let world = World::new();
     let ticket = parked_at_check(&world);
