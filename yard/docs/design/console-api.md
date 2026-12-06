@@ -222,6 +222,28 @@ The owner changes lessons and commitments only by a note to the role (`docs/desi
 
 Posts are today's posts sent by the role, of kinds `decision`, `alert` and `report`. The sheet's open topics with the owner come from `GET /api/topics?state=open&role=<name>`, each showing who owes the next post; they take the place of separate lists of questions and notes.
 
+### GET /api/roles/{name}/activations
+
+A role's usage per UTC day and its activations in those days (`docs/design/roles.md`, section 6). Fixture: `fixtures/roles/*/activations.json`. Query `days`, 1 to 90, default 7; anything else is 400. Unknown role: 404. Cost and unprompted notes are in `yard activation cost` only (D-170-1, 3).
+
+| Field | Type | Meaning | Source |
+|---|---|---|---|
+| `days[].day` | string | `YYYY-MM-DD`, UTC; every day of the range, newest first | |
+| `days[].activations` | integer | Activations that ended that day | activations.ended_at |
+| `days[].tokens_in`, `days[].cache_read`, `days[].cache_write`, `days[].tokens_out` | integer or null | Sums over those activations; `null` when none recorded it | activations |
+| `days[].wall_ms` | integer or null | Sum of their wall times | activations.wall_ms |
+| `days[].misses_by_role`, `days[].misses_by_others` | integer | Misses marked that day against the role's posts, by the role itself and by anyone else | misses.by, posts.sender |
+| `days[].session` | object or null | The long session's recorded day | session_days |
+| `days[].session.tokens_in`, `days[].session.cache_read`, `days[].session.cache_write`, `days[].session.tokens_out`, `days[].session.wall_ms`, `days[].session.turns` | integer | As recorded | session_days |
+| `rows[].id` | string | `A-<id>`; each activation queued or ended in the range, newest first, so every activation a day's totals count is listed | activations.id |
+| `rows[].subject` | string | Its subject as `yard activation list` prints it: `<kind>` or `<kind>:<id>` | activations.subject_kind, subject_id |
+| `rows[].ticket` | string or null | `t-<n>` | activations.ticket |
+| `rows[].end_reason` | string or null | `settled`, `waiting`, `unsettled`, `timeout`, `failed`, `stopped`; `null` until it ends | activations.end_reason |
+| `rows[].resumed` | bool | Whether it resumed an earlier harness session | activations.resumed |
+| `rows[].started_at` | ms or null | When it started | activations.started_at |
+| `rows[].tokens_in`, `rows[].cache_read`, `rows[].cache_write`, `rows[].tokens_out`, `rows[].wall_ms` | integer or null | From its job record; `null` when the record lacks it | activations |
+| `rows[].stable_hash` | string or null | First 8 hex of its stable part's hash | activations.stable_hash |
+
 ### GET /api/activity
 
 Today's record: yardd's events and every role's posts, newest first, without pushes and CI results; `?all=1` returns those too, for debugging. Fixture: `fixtures/activity.json`.
@@ -770,9 +792,11 @@ Tiers (identities.md section 4):
 
 One page; the hash routes as now, with `#needs`, `#w/<slug>`, `#general`, `#dm/<role>`, `#system`, `#all`, and `/topic/<id>` after any of them.
 
+- Posts are drawn as Markdown, with raw HTML shown as text and nothing a post names loaded (console-cards.md, Markdown in the page). A ticket's page links its pull request's files view as "Changes".
+- The app's name on screen is Yard: the page title, the header, the home-screen name and the passkey prompt (console-cards.md, The name).
 - From 900px: three columns as in the sketch. Left: Needs you with its count, Work, Streams, Direct, and System at the foot with the "all threads" link. Middle: the thread list for what is picked, threads needing the owner first with a marked edge, then "Yours, nothing needed". Right: the open thread.
 - Under 900px: the left column is a row of chips, the list fills the screen, and a thread covers it with Back.
-- A thread: the owner's posts to the right; a role's post is its coloured initial, name, time, headline, and the body behind "Show the detail"; an `event` is one quiet line; a question is a card with its options, each with For and Against, and the recommendation; a quoted post is one line above the reply.
+- A thread: the owner's posts to the right; a role's post is its coloured initial, name, time, headline, and the body behind "Show the detail"; an `event` is one quiet line; a question is a card with its options, each with For and Against, and the recommendation; a quoted post is one line above the reply, shown only when `reply_to` is neither the post drawn directly above nor the thread's root (console-cards.md, A quoted post in Direct).
 - Mute: each thread has a Mute control in its header and on its row. Mute stops what a thread sends the owner and nothing else: a muted thread adds to no count, shows no unread mark and, once the app exists, sends no notification. It stays in its list, under a "Muted" heading at the foot of that list, and reads and takes replies as before. A question put to the owner in it, or a tag of the owner, lifts it back to its place and counts for as long as the owner owes; it stays muted and drops back after. Unmute is the same control. Muting is the owner's alone and changes nothing for the roles in the thread. Rejected: hiding a muted thread from the lists, which made the owner go and look for a thread they only wanted quiet.
 - Archive: each open thread has an Archive control, a box glyph with the accessible name "Archive", on its row in the thread list (shown on hover and focus from 900px, always under it) and in its header. It closes the thread (`POST /api/topics/{id}/close`) after one confirm. An archived thread is read-only and offers "Continue in a new thread", which starts one with `continues` set, so each thread links to the other.
 - New thread is not a form. It opens an empty thread in the right column with the usual composer; above the box are two optional chips, a piece of work or a role, and picking one clears the other: a role chip makes it a Direct conversation, which has no piece of work. To put a question to a role inside a piece of work, pick the piece of work and tag the role in the message. With neither chip the line under the box says the triage role will place it and bring in who should answer.

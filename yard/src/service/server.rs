@@ -314,6 +314,9 @@ impl Server {
             authz::authorize(&caller.actor, command, &StoreFacts(self), &self.config).err(),
             claimed_name(command)
                 .filter(|claimed| *claimed != name)
+                // Admin adds a commitment or lesson for any role: the
+                // `--role` names the owner of the row, not the caller.
+                .filter(|_| !(name == "admin" && adds_for_a_role(command)))
                 .map(|claimed| {
                     authz::Refusal(format!(
                         "{word} names {claimed} but the caller is {name}: leave the name out"
@@ -645,9 +648,16 @@ impl Server {
                 wait_output(&store, &pace, for_name, *after, *timeout, gone)
             }
             command => {
-                let store = Store::open_configured(&self.config, self.clock.clone())?
+                let mut store = Store::open_configured(&self.config, self.clock.clone())?
                     .with_held_tokens(self.shared.tokens.clone())
                     .with_branch_heads(super::branch_heads(self.lanes.clone()));
+                // A post an activation writes names it (D-170-1, 1).
+                if let Presented::Valid(token) = &caller.token
+                    && let Some(activation) = token.activation_id
+                {
+                    let role = actor::role_of(&token.identity).unwrap_or(&token.identity);
+                    store = store.with_activation(activation, role);
+                }
                 // The table's answer can depend on the ticket's record and
                 // claim. The write asks again inside its own transaction, so
                 // a record that changed since `admit` refuses it.
@@ -1145,7 +1155,8 @@ fn names_a_path(command: &Command) -> Option<&'static str> {
         | Command::Lane { .. }
         | Command::GhToken { .. }
         | Command::Credential { .. }
-        | Command::Pipeline { .. } => None,
+        | Command::Pipeline { .. }
+        | Command::Check { .. } => None,
     }
 }
 
@@ -1178,6 +1189,18 @@ fn command_word(command: &Command) -> String {
         Ok(serde_json::Value::Object(map)) => map.keys().next().cloned().unwrap_or_default(),
         _ => String::new(),
     }
+}
+
+/// `commitment add` and `lesson add`: their `--role` is the row's owner.
+fn adds_for_a_role(command: &Command) -> bool {
+    matches!(
+        command,
+        Command::Commitment {
+            command: CommitmentCommand::Add { .. }
+        } | Command::Lesson {
+            command: LessonCommand::Add { .. }
+        }
+    )
 }
 
 /// The actor a command names by argument, when it names one: `--by` on
@@ -1284,6 +1307,14 @@ impl Facts for StoreFacts<'_> {
 
     fn repo(&self, ticket: TicketId) -> Result<String, StoreError> {
         Facts::repo(&self.store()?, ticket)
+    }
+
+    fn commitment_role(&self, id: i64) -> Result<String, StoreError> {
+        self.store()?.commitment_role(id)
+    }
+
+    fn lesson_role(&self, id: i64) -> Result<String, StoreError> {
+        self.store()?.lesson_role(id)
     }
 }
 
@@ -1628,12 +1659,16 @@ pub(crate) mod tests {
             Command::new("git")
                 .args(args)
                 .current_dir(&dir)
+                .env("GIT_ALLOW_PROTOCOL", "file:http")
                 .env("GIT_TERMINAL_PROMPT", "0")
                 // The test server speaks plain http; a lane's own environment
                 // allows only file and https.
                 .env("GIT_ALLOW_PROTOCOL", "file:http")
                 .env("GIT_CONFIG_NOSYSTEM", "1")
                 .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                // The lane host may allow `file:https` only; this test's
+                // server is plain http on loopback.
+                .env_remove("GIT_ALLOW_PROTOCOL")
                 .env("GIT_AUTHOR_NAME", "lane")
                 .env("GIT_AUTHOR_EMAIL", "lane@example.test")
                 .env("GIT_COMMITTER_NAME", "lane")

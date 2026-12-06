@@ -106,6 +106,12 @@ pub struct FakeGit {
     /// only: it is not `Send`.
     #[cfg(test)]
     on_push_saved: RefCell<Option<PushHook>>,
+    /// The tree of each commit given one; any other commit's is
+    /// `tree-<sha>`, its own.
+    trees: RefCell<HashMap<CommitSha, String>>,
+    /// Once [`FakeGit::track_changes`] is called, whether the worktree holds
+    /// a change: what `changed` answers, before any other rule.
+    dirty: Cell<Option<bool>>,
 }
 
 #[cfg(test)]
@@ -184,6 +190,8 @@ impl FakeGit {
             branches: RefCell::new(HashMap::new()),
             #[cfg(test)]
             on_push_saved: RefCell::new(None),
+            trees: RefCell::new(HashMap::new()),
+            dirty: Cell::new(None),
         }
     }
 
@@ -274,6 +282,27 @@ impl FakeGit {
     /// Every remote branch deleted so far, oldest first.
     pub fn deleted_branches(&self) -> Vec<String> {
         self.deleted.borrow().clone()
+    }
+
+    /// Give `commit` the tree `tree`, as a commit that changes no file has
+    /// its parent's.
+    pub fn set_tree(&self, commit: &str, tree: &str) {
+        self.trees
+            .borrow_mut()
+            .insert(CommitSha(commit.to_string()), tree.to_string());
+    }
+
+    /// From now on `changed` says what the worktree holds, as live git
+    /// does: clean now and after each commit, changed after
+    /// [`FakeGit::touch`].
+    pub fn track_changes(&self) {
+        self.dirty.set(Some(false));
+    }
+
+    /// Change a file in the worktree, as a job does, once
+    /// [`FakeGit::track_changes`] is on.
+    pub fn touch(&self) {
+        self.dirty.set(Some(true));
     }
 
     /// Make the next `changed` say the worktree has nothing to commit, as
@@ -705,6 +734,9 @@ impl Git for FakeGit {
     }
 
     fn changed(&self, _worktree: &Worktree) -> Result<bool, PortError> {
+        if let Some(dirty) = self.dirty.get() {
+            return Ok(dirty);
+        }
         Ok(self.changed_now())
     }
 
@@ -723,6 +755,9 @@ impl Git for FakeGit {
                 port: "git",
                 message: "nothing to commit, working tree clean".to_string(),
             });
+        }
+        if self.dirty.get().is_some() {
+            self.dirty.set(Some(false));
         }
         let head = self.new_commit();
         let parent = self.branch_head();
@@ -821,6 +856,14 @@ impl Git for FakeGit {
         self.markers.borrow_mut().clear();
         *self.head.borrow_mut() = Some(to.clone());
         Ok(())
+    }
+
+    fn tree(&self, _worktree: &Worktree, commit: &CommitSha) -> Result<String, PortError> {
+        let trees = self.trees.borrow();
+        Ok(trees
+            .get(commit)
+            .cloned()
+            .unwrap_or_else(|| format!("tree-{}", commit.0)))
     }
 
     fn parents(

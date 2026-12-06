@@ -31,8 +31,9 @@ use crate::ports::job_runner::{
     JobOutput, JobResult, JobRunner, JobSpec, JobState, MergeConflict, Usage,
 };
 use crate::store::{
-    Causes, DecisionKind, EventRow, Finding, Held, Job, NewPost, NewTicket, PostKind, ReviewKind,
-    Store, StoreError, Ticket, TicketKind, Verdict, WIP_FAILED, WIP_SAVED,
+    Causes, DecisionKind, EventRow, Finding, Held, Job, NewPost, NewTicket, PostKind, ReceiptKey,
+    ReviewKind, Store, StoreError, Ticket, TicketKind, Verdict, WIP_FAILED, WIP_SAVED,
+    command_hash,
 };
 use crate::types::{CommitSha, FindingId, JobId, RunId, TicketId, Tier, Timestamp};
 
@@ -66,6 +67,9 @@ pub struct Config {
     /// The repo's measure of a merge resolution: past it the reviews run
     /// again in full.
     pub merge: MergeMeasure,
+    /// How many days a passed check's receipt answers a check of the same
+    /// tree on this host; 0 uses none (pipeline.md section 5).
+    pub receipt_days: u32,
 }
 
 pub struct Conductor<'a> {
@@ -1548,6 +1552,31 @@ impl Conductor<'_> {
                     return Ok(());
                 }
                 let commit = commit.clone();
+                // A check job a dead pass left running is reattached to, not
+                // answered by a receipt: it may be running yet. Its command
+                // and `check_env` are the ones it started under, which this
+                // pass cannot read back, so its pass is never receipted. A
+                // worktree with uncommitted changes is not the tree the
+                // receipt names: it is checked as it is, and receipts nothing.
+                let receipt = match self.store.unfinished_job(ticket.id, JobKind::Check)? {
+                    Some(_) => None,
+                    None => self.receipt_key(ticket, worktree, &commit)?,
+                };
+                let receipt = match receipt {
+                    Some(_) if self.git.changed(worktree)? => None,
+                    receipt => receipt,
+                };
+                if let Some(key) = &receipt
+                    && let Some(job) = self.store.receipt(key, self.receipt_window())?
+                {
+                    let receipt = Some(job);
+                    let event = Event::Checked {
+                        job,
+                        commit,
+                        receipt,
+                    };
+                    return Ok(self.append(ticket.id, &event)?);
+                }
                 let spec = JobSpec {
                     token: None,
                     ticket: ticket.id,
@@ -1575,7 +1604,18 @@ impl Conductor<'_> {
                 if state == JobState::Failed {
                     return self.check_ended(ticket, facts, job, commit, result);
                 }
-                Event::Checked { job, commit }
+                // A check that changes a file, as one that rewrites a lock
+                // file, leaves no receipt: what it passed is not the tree.
+                if let Some(key) = receipt
+                    && !self.git.changed(worktree)?
+                {
+                    self.store.write_receipt(&key, job)?;
+                }
+                Event::Checked {
+                    job,
+                    commit,
+                    receipt: None,
+                }
             }
             Step::Push => {
                 let worktree = need(&facts.worktree, "a worktree")?;
@@ -2485,12 +2525,46 @@ impl Conductor<'_> {
         Ok(())
     }
 
+    /// What a receipt for the check of `commit` on this host is keyed by:
+    /// `None` when receipts are off for the repo or the runner cannot say
+    /// what its check runs.
+    fn receipt_key(
+        &self,
+        ticket: &Ticket,
+        worktree: &Worktree,
+        commit: &CommitSha,
+    ) -> Result<Option<ReceiptKey>, ConductorError> {
+        let command = match self.config.receipt_days {
+            0 => None,
+            _ => self.jobs.check_command(),
+        };
+        let Some(command) = command else {
+            return Ok(None);
+        };
+        Ok(Some(ReceiptKey {
+            repo: ticket.repo.clone(),
+            tree: self.git.tree(worktree, commit)?,
+            command_hash: command_hash(&command),
+            // debt: no host reports a tools version yet (worker.md section
+            // 9, W8). Every receipt holds the empty one until a worker does;
+            // record the version here when it is reported.
+            tools: String::new(),
+            host: self.config.host.clone(),
+        }))
+    }
+
+    /// How old a receipt may be and still answer a check.
+    fn receipt_window(&self) -> Duration {
+        Duration::from_secs(u64::from(self.config.receipt_days) * 24 * 60 * 60)
+    }
+
     /// The local check on `commit` ended with no pass. Only a check whose
     /// command ran and failed goes on to [`Conductor::check_failed`]. A lost
-    /// check is recorded as `check.lost` and runs again, up to
-    /// [`LOST_CHECKS`] times on the head; a timeout, or a check that never
-    /// ran, parks at once: no model can repair either, nor a failure whose
-    /// exit is unknown.
+    /// check (exit 75, a signal, no exit) is recorded as `check.lost` and
+    /// runs again with no repair, up to [`LOST_CHECKS`] times on the head;
+    /// the next loss parks `environment`, as the host is at fault. A
+    /// timeout, or a check that never ran, parks at once: no model can
+    /// repair either, nor a failure whose exit is unknown.
     fn check_ended(
         &self,
         ticket: &Ticket,
@@ -2504,6 +2578,7 @@ impl Conductor<'_> {
             _ => "",
         };
         let short = &commit.0[..commit.0.len().min(7)];
+        let mut reason = ParkReason::JobFailed;
         let seen = match CheckEnd::of(exit) {
             CheckEnd::Passed | CheckEnd::Failed => {
                 return self.check_failed(ticket, facts, job, commit, result);
@@ -2511,10 +2586,21 @@ impl Conductor<'_> {
             CheckEnd::Lost if facts.lost.iter().filter(|c| **c == commit).count() < LOST_CHECKS => {
                 return Ok(self.append(ticket.id, &Event::CheckLost { job, commit })?);
             }
-            CheckEnd::Lost => format!(
-                "the local check on {short} was lost {} times: its supervisor ended with no exit",
-                LOST_CHECKS + 1
-            ),
+            CheckEnd::Lost => {
+                // Every lost check is on the record, the one that parks too.
+                let event = Event::CheckLost {
+                    job,
+                    commit: commit.clone(),
+                };
+                self.append(ticket.id, &event)?;
+                reason = ParkReason::Environment;
+                format!(
+                    "the local check on {short} was lost {} times in a row, the last as \
+                     `{exit}`: the host stopped it, or its wait for a build slot ran out \
+                     (exit 75); no repair job started",
+                    LOST_CHECKS + 1
+                )
+            }
             CheckEnd::TimedOut => format!(
                 "the local check on {short} timed out after check_timeout_secs; no repair job started"
             ),
@@ -2527,7 +2613,7 @@ impl Conductor<'_> {
         };
         Err(Halt::Park(ParkReport {
             step: Step::Check,
-            reason: ParkReason::JobFailed,
+            reason,
             seen,
             logs: vec![result.log],
         }))
@@ -3144,7 +3230,11 @@ impl Conductor<'_> {
                 )
             })
             .collect();
-        let then = [row(&Event::Checked { job, commit })?];
+        let then = [row(&Event::Checked {
+            job,
+            commit,
+            receipt: None,
+        })?];
         self.store
             .file_once(self.held(ticket.id), "host.filed", &file, &then)?;
         Ok(())
