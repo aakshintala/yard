@@ -105,7 +105,7 @@ pub use posts::{
     check_headline, check_title, closed_headline, fit_headline, outside_comments_headline,
     post_activations, post_headline, red_main_title, replaced_text_headline,
 };
-pub use quota::{QuotaReading, quota_detail};
+pub use quota::QuotaReading;
 pub use reach::{NewReach, Reach, ReachKind, RepoDecision, RepoDecisionState};
 pub use receipts::{ReceiptKey, command_hash};
 pub use review_trust::{

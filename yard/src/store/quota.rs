@@ -44,32 +44,6 @@ impl QuotaReading {
     }
 }
 
-/// What a `quota:<step>` condition names, as the sentence its alert carries:
-/// every reason a holder is kept waiting, `existing` (what the condition
-/// named) less the providers no longer out in `out`, and `add` (the reasons
-/// of the holders now judged). A reason that is not a provider's, that a
-/// family rule gives, stays while the condition is open. `None` for none.
-pub fn quota_detail(
-    existing: Option<&str>,
-    add: &[String],
-    out: &std::collections::BTreeMap<String, String>,
-) -> Option<String> {
-    let before = existing
-        .and_then(|detail| detail.strip_prefix("Out: "))
-        .and_then(|detail| detail.strip_suffix('.'))
-        .into_iter()
-        .flat_map(|detail| detail.split("; "))
-        .filter(|why| why.ends_with(" wrote the change") || out.values().any(|out| out == why))
-        .map(str::to_string);
-    let mut reasons: Vec<String> = Vec::new();
-    for why in before.chain(add.iter().cloned()) {
-        if !reasons.contains(&why) {
-            reasons.push(why);
-        }
-    }
-    (!reasons.is_empty()).then(|| format!("Out: {}.", reasons.join("; ")))
-}
-
 impl Store {
     /// `provider` refused a job on its limit: it is `depleted` until
     /// `until`, read from the job.

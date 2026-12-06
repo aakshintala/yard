@@ -2627,21 +2627,38 @@ pub fn pick_from(list: &[Model], spec: &JobSpec) -> Pick {
         .collect();
     let may = |i: &usize| barred[*i].is_none();
     let known = |i: &usize| quota.known.contains(&list[*i].provider);
-    let chosen = (0..list.len())
-        .filter(may)
-        .find(known)
-        .or_else(|| (0..list.len()).find(may));
+    // The retry of a job that never reached a model stays on the entry that
+    // job ran on, for any reason but its own rules: quota, read since, does
+    // not move it (section 3).
+    let same = quota.same.as_ref().and_then(|name| {
+        let at = list.iter().position(|entry| entry.name() == *name)?;
+        let rules = match builder {
+            _ if marked_off(&list[at], spec) => false,
+            _ if reviews && spec.authors.contains(&list[at].family) => false,
+            Some(family) => *family == list[at].family,
+            None => true,
+        };
+        rules.then_some(at)
+    });
+    let chosen = same.or_else(|| {
+        (0..list.len())
+            .filter(may)
+            .find(known)
+            .or_else(|| (0..list.len()).find(may))
+    });
     let skipped = list
         .iter()
         .zip(&barred)
         .take(chosen.unwrap_or(list.len()))
         .map(|(entry, why)| {
-            let why = why.clone().unwrap_or_else(|| {
-                format!(
+            let why = match (&quota.same, same, why) {
+                (Some(name), Some(_), _) => format!("the retry stays on {name}"),
+                (_, _, Some(why)) => why.clone(),
+                (..) => format!(
                     "no reading of {}: tried after an entry known to have room",
                     entry.provider
-                )
-            });
+                ),
+            };
             (entry.name(), why)
         })
         .collect();
@@ -2903,6 +2920,7 @@ impl JobRunner for LiveJobRunner {
             tokens: None,
             usage: Usage::default(),
             output: JobOutput::None,
+            errors: None,
         };
         if kind == JobKind::Check {
             let failed = self.check_failed(key)?;
@@ -2920,6 +2938,7 @@ impl JobRunner for LiveJobRunner {
                 log: dir.join("stdout").display().to_string(),
                 tokens: None,
                 usage: Usage::default(),
+                errors: None,
                 output: JobOutput::Check {
                     failed,
                     failed_on_base,
@@ -3004,6 +3023,12 @@ impl JobRunner for LiveJobRunner {
             tokens: record.and_then(|record| tokens(record).ok().flatten()),
             usage: record.map(usage).unwrap_or_default(),
             output: output.unwrap_or(JobOutput::None),
+            // A builtin harness's error or limit message is in `stderr`
+            // alone; the job's text never holds it.
+            errors: dir
+                .join("stderr")
+                .is_file()
+                .then(|| dir.join("stderr").display().to_string()),
         })
     }
 }

@@ -898,6 +898,7 @@ mod tests {
                 tokens: None,
                 usage: Default::default(),
                 output: JobOutput::None,
+                errors: None,
             })
         }
     }

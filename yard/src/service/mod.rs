@@ -399,6 +399,22 @@ pub trait Lanes: Send + Sync {
         None
     }
 
+    /// The pick `host` makes for `ticket`'s `kind` job at `tier` with the
+    /// quota readings `quota`, read as the job reads it: the list, the
+    /// host's harness refusals, the ticket's `not-harness` marks and quota.
+    /// `None` where it cannot be read: lanes with no job runner, or one that
+    /// fails.
+    fn pick(
+        &self,
+        _ticket: TicketId,
+        _host: &str,
+        _kind: crate::ports::job_runner::JobKind,
+        _tier: crate::types::Tier,
+        _quota: &crate::ports::job_runner::QuotaView,
+    ) -> Option<crate::ports::job_runner::Pick> {
+        None
+    }
+
     /// The job runner activations start on: `[service] host`'s
     /// (`docs/design/roles.md`, section 3). Lanes that start no job have
     /// none.
@@ -947,6 +963,19 @@ impl Lanes for LiveLanes {
         kind: crate::ports::job_runner::JobKind,
         tier: crate::types::Tier,
     ) -> Option<bool> {
+        // The gap reads the list, the host's refusals and the marks only.
+        self.pick(ticket, host, kind, tier, &Default::default())
+            .map(|pick| pick.harness_gap)
+    }
+
+    fn pick(
+        &self,
+        ticket: TicketId,
+        host: &str,
+        kind: crate::ports::job_runner::JobKind,
+        tier: crate::types::Tier,
+        quota: &crate::ports::job_runner::QuotaView,
+    ) -> Option<crate::ports::job_runner::Pick> {
         let store = Store::open_configured(&self.config, Arc::new(SystemClock)).ok()?;
         let ticket = store.ticket(ticket).ok()?;
         let live = live_ports(&self.config, &self.yard, Some(&ticket.repo), &self.tokens).ok()?;
@@ -959,7 +988,6 @@ impl Lanes for LiveLanes {
             store: &store,
         };
         let jobs = &routed as &dyn JobRunner;
-        // The gap reads the list, the host's refusals and the marks only.
         let spec = crate::ports::job_runner::JobSpec {
             ticket: ticket.id,
             ticket_kind: ticket.kind,
@@ -977,11 +1005,11 @@ impl Lanes for LiveLanes {
             activation: None,
             docs: String::new(),
             not_harness: ticket.not_harness,
-            quota: Default::default(),
+            quota: quota.clone(),
             head: None,
             token: None,
         };
-        jobs.pick(&spec).map(|pick| pick.harness_gap)
+        jobs.pick(&spec)
     }
 
     fn activation_jobs(&self) -> Result<Box<dyn JobRunner>, PortError> {

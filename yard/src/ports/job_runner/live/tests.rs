@@ -2581,6 +2581,33 @@ fn a_quota_retry_never_takes_an_entry_it_has_tried() {
     assert_eq!(JobRunner::pick(&runner, &spec).unwrap().chosen, None);
 }
 
+/// F-1240, F-1243: the retry of a job that never reached a model stays on
+/// the entry that job ran on, though its provider has since been marked
+/// out and an entry before it has come back; an entry the ticket's marks
+/// pass over is not kept.
+#[test]
+fn a_retry_that_never_reached_a_model_stays_on_its_entry() {
+    let setup = Setup::new("pick-same");
+    let mut config = setup.config();
+    let mut marked = entry("a-1", "a");
+    marked.harness = Some("claude".to_string());
+    let list = vec![entry("a-0", "a"), marked, entry("b-1", "b")];
+    config.models.insert((JobKind::Build, Tier::Normal), list);
+    let runner = LiveJobRunner::new(config);
+    let mut spec = setup.spec(JobKind::Build);
+    spec.quota.same = Some("b-1".to_string());
+    spec.quota
+        .out
+        .insert("p-b".to_string(), "p-b depleted".to_string());
+    let pick = JobRunner::pick(&runner, &spec).unwrap();
+    assert_eq!(pick.chosen.unwrap().model, "b-1");
+    // Its own rules still apply: a mark set since moves it along.
+    spec.quota.same = Some("a-1".to_string());
+    spec.not_harness = vec!["claude".to_string()];
+    let pick = JobRunner::pick(&runner, &spec).unwrap();
+    assert_eq!(pick.chosen.unwrap().model, "a-0");
+}
+
 /// A verify may close a finding as older than the change; it must be one it
 /// was sent, and not also left open.
 #[test]

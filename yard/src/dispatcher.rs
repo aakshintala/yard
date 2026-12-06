@@ -575,11 +575,10 @@ impl Dispatcher {
     /// with the clearing note when it alerted, on the tick where none is.
     fn keep_quota(
         &self,
-        skipped: &BTreeMap<String, (Vec<TicketId>, Vec<String>)>,
+        skipped: &BTreeMap<String, Vec<(TicketId, Vec<String>)>>,
         in_flight: &BTreeSet<TicketId>,
     ) -> Result<(), StoreError> {
         let open = self.store.open_conditions()?;
-        let still_out = self.store.quota_view()?.out;
         let mut names: BTreeSet<String> = open
             .iter()
             .filter(|open| open.name.starts_with("quota:"))
@@ -588,21 +587,13 @@ impl Dispatcher {
         names.extend(skipped.keys().map(|kind| format!("quota:{kind}")));
         for name in names {
             let kind = name.trim_start_matches("quota:");
-            let (ready, out) = skipped
-                .iter()
-                .find(|(skipped, _)| skipped.as_str() == kind)
-                .map_or((&[][..], &[][..]), |(_, (ids, out))| {
-                    (ids.as_slice(), out.as_slice())
-                });
+            let ready = skipped.get(kind).map_or(&[][..], Vec::as_slice);
             // One transaction reads the holders it keeps: a pass that holds
             // the condition between the snapshot above and this write is
-            // neither dropped nor closed over.
-            self.store.condition_keep(
-                &name,
-                ready,
-                |id| in_flight.contains(&id) || self.at_work(id),
-                |named| crate::store::quota_detail(named, out, &still_out),
-            )?;
+            // neither dropped nor closed over, and keeps its own reasons.
+            self.store.quota_keep(&name, ready, |id| {
+                in_flight.contains(&id) || self.at_work(id)
+            })?;
         }
         Ok(())
     }
@@ -782,7 +773,7 @@ impl Dispatcher {
         }
         let now = self.clock.monotonic();
         let quota = self.store.quota_view()?;
-        let mut out_of_quota_skipped: BTreeMap<String, (Vec<TicketId>, Vec<String>)> =
+        let mut out_of_quota_skipped: BTreeMap<String, Vec<(TicketId, Vec<String>)>> =
             BTreeMap::new();
         let in_flight: BTreeSet<TicketId> = candidates
             .iter()
@@ -859,14 +850,12 @@ impl Dispatcher {
             // section 4).
             if is_ready && !closing.contains(&id) {
                 let events = self.store.events(id)?;
-                if let Some((kind, out)) = out_of_quota(&self.config, &quota, &ticket, &events) {
-                    let skipped = out_of_quota_skipped.entry(kind.to_string()).or_default();
-                    skipped.0.push(id);
-                    for why in out {
-                        if !skipped.1.contains(&why) {
-                            skipped.1.push(why);
-                        }
-                    }
+                let on = host.as_deref().unwrap_or(&self.config.service.host);
+                if let Some((kind, out)) = self.out_of_quota(&quota, &ticket, &events, on) {
+                    out_of_quota_skipped
+                        .entry(kind.to_string())
+                        .or_default()
+                        .push((id, out));
                     continue;
                 }
             }
@@ -1881,46 +1870,76 @@ pub fn pass(
     result
 }
 
-/// Whether a ready ticket's first job has no entry quota lets run, with why
-/// each provider is out: the first job its record puts next (its questions,
-/// its diagnosis or its build), at the ticket's tier. A job after it is not
-/// judged here: a ticket that can ask its questions asks them, and its
-/// build waits on its own pass. `None` when the first job has an entry that
-/// may run.
-fn out_of_quota(
-    config: &Config,
-    quota: &crate::ports::job_runner::QuotaView,
-    ticket: &Ticket,
-    events: &[EventRow],
-) -> Option<(JobKind, Vec<String>)> {
-    if quota.out.is_empty() {
-        return None;
-    }
-    let events: Vec<Event> = events
-        .iter()
-        .filter_map(|row| Event::from_row(row).ok())
-        .collect();
-    let facts = Facts::fold(&events);
-    let step = match place(Shape::from(ticket), &facts, None).position {
-        Position::Run(step) | Position::Wait { step, .. } => step,
-        _ => return None,
-    };
-    let kind = match step {
-        Step::Claim | Step::Questions => JobKind::Questions,
-        Step::Diagnose => JobKind::Diagnose,
-        Step::Build => JobKind::Build,
-        _ => return None,
-    };
-    let list = config.models.of(kind)?.get(facts.tier(ticket.tier));
-    let mut out: Vec<String> = Vec::new();
-    for entry in list {
-        match quota.out.get(&entry.provider()) {
-            Some(why) if !out.contains(why) => out.push(why.clone()),
-            Some(_) => {}
-            None => return None,
+impl Dispatcher {
+    /// Whether a ready ticket's first job has no entry that may run on
+    /// quota's account, with why each provider is out: the first job its
+    /// record puts next (its questions, its diagnosis or its build), at the
+    /// ticket's tier. An entry the ticket's `not-harness` marks pass over, or
+    /// that `host` refuses the harness of, may not run whatever its provider
+    /// reads, as the pick the job makes rules it out. A job after the first
+    /// is not judged here: a ticket that can ask its questions asks them, and
+    /// its build waits on its own pass. `None` when the first job has an
+    /// entry that may run, or has none for a reason that is not quota's.
+    fn out_of_quota(
+        &self,
+        quota: &crate::ports::job_runner::QuotaView,
+        ticket: &Ticket,
+        events: &[EventRow],
+        host: &str,
+    ) -> Option<(JobKind, Vec<String>)> {
+        if quota.out.is_empty() {
+            return None;
         }
+        let events: Vec<Event> = events
+            .iter()
+            .filter_map(|row| Event::from_row(row).ok())
+            .collect();
+        let facts = Facts::fold(&events);
+        let step = match place(Shape::from(ticket), &facts, None).position {
+            Position::Run(step) | Position::Wait { step, .. } => step,
+            _ => return None,
+        };
+        let kind = match step {
+            Step::Claim | Step::Questions => JobKind::Questions,
+            Step::Diagnose => JobKind::Diagnose,
+            Step::Build => JobKind::Build,
+            _ => return None,
+        };
+        let tier = facts.tier(ticket.tier);
+        let list = self.config.models.of(kind)?.get(tier);
+        // By the list and the marks alone: the entries left and the reasons
+        // quota gives for the rest.
+        let mut out: Vec<String> = Vec::new();
+        let mut free = false;
+        for entry in list {
+            let marked = entry
+                .harness
+                .as_ref()
+                .is_some_and(|harness| ticket.not_harness.contains(harness));
+            match (marked, quota.out.get(&entry.provider())) {
+                (true, _) => {}
+                (false, Some(why)) if !out.contains(why) => out.push(why.clone()),
+                (false, Some(_)) => {}
+                (false, None) => free = true,
+            }
+        }
+        if !free {
+            return (!out.is_empty()).then_some((kind, out));
+        }
+        // An entry is left by the marks: the host's refusals and the job's
+        // own pick decide whether one may run.
+        let pick = self.lanes.pick(ticket.id, host, kind, tier, quota)?;
+        if pick.chosen.is_some() {
+            return None;
+        }
+        let mut out: Vec<String> = Vec::new();
+        for (_, why) in &pick.skipped {
+            if quota.gives(why) && !out.contains(why) {
+                out.push(why.clone());
+            }
+        }
+        (!out.is_empty()).then_some((kind, out))
     }
-    Some((kind, out))
 }
 
 /// What to tell the operator when a pass ended in [`Wait::NoModel`]: the
@@ -2653,6 +2672,200 @@ mod tests {
             );
             assert!(store.jobs(*id).unwrap().is_empty());
         }
+    }
+
+    /// F-1241, F-1242: an entry the ticket's `not-harness` mark passes over
+    /// does not count as one that may run: with it and a depleted entry
+    /// the list has none, and twenty ready tickets so marked wait under one
+    /// condition with no pass run.
+    #[test]
+    fn a_marked_off_entry_with_a_depleted_one_leaves_no_entry_and_no_pass_runs() {
+        let mut config = config("quota-marked");
+        let entry = |model: &str, provider: &str, harness: Option<&str>| crate::config::Model {
+            model: model.to_string(),
+            effort: None,
+            family: "family-a".to_string(),
+            provider: Some(provider.to_string()),
+            quota_key: None,
+            display: None,
+            harness: harness.map(str::to_string),
+        };
+        let list = vec![
+            entry("marked", "p-free", Some("claude")),
+            entry("depleted", "p-out", None),
+        ];
+        config.models.build = crate::config::Step(crate::config::Tiers {
+            small: list.clone(),
+            normal: list.clone(),
+            deep: list,
+        });
+        let host = config.service.host.clone();
+        config.hosts.get_mut(&host).unwrap().lanes = 20;
+        let fake = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
+        let clock: Arc<dyn Clock> = fake.clone();
+        let store = Store::open(&config.database, clock.clone()).unwrap();
+        let ids: Vec<TicketId> = (0..20)
+            .map(|n| ticket(&store, &format!("t{n}"), &[]).id)
+            .collect();
+        for id in &ids {
+            at_build(&store, *id);
+            store
+                .set_not_harness(*id, "claude", false, "surveyor")
+                .unwrap();
+        }
+        store
+            .quota_depleted("p-out", Timestamp(1_000 + 3 * 60 * 60_000))
+            .unwrap();
+        let shared = Arc::new(Shared::new(20));
+        let mut dispatcher =
+            Dispatcher::new(config.clone(), clock, Arc::new(Failing), shared).unwrap();
+
+        assert_eq!(dispatcher.tick().unwrap(), []);
+
+        let open = store.open_conditions().unwrap();
+        assert_eq!(open.len(), 1, "{open:?}");
+        assert_eq!(open[0].name, "quota:build");
+        assert_eq!(open[0].tickets, ids);
+        assert!(
+            open[0]
+                .detail
+                .as_deref()
+                .unwrap()
+                .contains("p-out depleted")
+        );
+        for id in &ids {
+            assert!(store.jobs(*id).unwrap().is_empty());
+        }
+        // With the mark gone from one ticket its free entry runs, so the
+        // ticket is no longer kept from launching.
+        store
+            .set_not_harness(ids[0], "claude", true, "surveyor")
+            .unwrap();
+        let launched = dispatcher.tick().unwrap();
+        dispatcher.settle();
+        assert_eq!(launched, [ids[0]]);
+    }
+
+    /// Lanes whose host refuses the harness of the entry on `p-free` and so
+    /// picks none: what the pick says of each entry is `skipped`.
+    struct HostRefuses;
+
+    impl Lanes for HostRefuses {
+        fn pass(&self, _: TicketId, _: &Shared) -> Result<Report, ConductorError> {
+            panic!("no pass may run")
+        }
+
+        fn main_ci(&self, _: &str) -> Result<BaseCi, ConductorError> {
+            Ok(BaseCi::Green)
+        }
+
+        fn adopt(
+            &self,
+            _: TicketId,
+            _: &str,
+            _: &str,
+        ) -> Result<Vec<crate::store::EventRow>, ConductorError> {
+            unreachable!("no adoption in this test")
+        }
+
+        fn pick(
+            &self,
+            _: TicketId,
+            _: &str,
+            _: crate::ports::job_runner::JobKind,
+            _: crate::types::Tier,
+            quota: &crate::ports::job_runner::QuotaView,
+        ) -> Option<crate::ports::job_runner::Pick> {
+            let out = quota.out["p-out"].clone();
+            Some(crate::ports::job_runner::Pick {
+                chosen: None,
+                skipped: vec![
+                    (
+                        "free".to_string(),
+                        "this host refuses harness claude".to_string(),
+                    ),
+                    ("out".to_string(), out),
+                ],
+                list: Vec::new(),
+                marked: Vec::new(),
+                harness_gap: false,
+            })
+        }
+    }
+
+    /// F-1241: the host's own refusals count too: an entry on a provider
+    /// with room that the ticket's host refuses the harness of leaves the
+    /// ticket with no entry, and it waits on quota with no pass run.
+    #[test]
+    fn an_entry_the_host_refuses_does_not_count_as_one_that_may_run() {
+        let mut config = config("quota-host-refuses");
+        let entry = |model: &str, provider: &str| crate::config::Model {
+            model: model.to_string(),
+            effort: None,
+            family: "family-a".to_string(),
+            provider: Some(provider.to_string()),
+            quota_key: None,
+            display: None,
+            harness: None,
+        };
+        let list = vec![entry("free", "p-free"), entry("out", "p-out")];
+        config.models.build = crate::config::Step(crate::config::Tiers {
+            small: list.clone(),
+            normal: list.clone(),
+            deep: list,
+        });
+        let fake = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
+        let clock: Arc<dyn Clock> = fake.clone();
+        let store = Store::open(&config.database, clock.clone()).unwrap();
+        let id = ticket(&store, "refused", &[]).id;
+        at_build(&store, id);
+        store
+            .quota_depleted("p-out", Timestamp(1_000 + 3 * 60 * 60_000))
+            .unwrap();
+        let shared = Arc::new(Shared::new(4));
+        let mut dispatcher = Dispatcher::new(config, clock, Arc::new(HostRefuses), shared).unwrap();
+
+        assert_eq!(dispatcher.tick().unwrap(), []);
+
+        let open = store.open_conditions().unwrap();
+        assert_eq!(open[0].name, "quota:build");
+        assert_eq!(open[0].tickets, [id]);
+    }
+
+    /// F-1211: the condition names the providers of every holder: ready
+    /// tickets kept from launching, written by the dispatcher, do not
+    /// replace the reasons a pass left for a ticket in flight.
+    #[test]
+    fn keeping_quota_names_the_reasons_of_in_flight_and_ready_holders_together() {
+        let config = config("quota-reasons");
+        let fake = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
+        let clock: Arc<dyn Clock> = fake.clone();
+        let store = Store::open(&config.database, clock.clone()).unwrap();
+        let flying = ticket(&store, "flies", &[]).id;
+        let ready = ticket(&store, "ready", &[]).id;
+        let later = Timestamp(10_000_000);
+        store.quota_depleted("p-x", later).unwrap();
+        store.quota_depleted("p-y", later).unwrap();
+        let out = store.quota_view().unwrap().out;
+        store
+            .quota_keep("quota:build", &[(flying, vec![out["p-x"].clone()])], |_| {
+                true
+            })
+            .unwrap();
+        let dispatcher =
+            Dispatcher::new(config, clock, Arc::new(Failing), Arc::new(Shared::new(4))).unwrap();
+        let skipped =
+            BTreeMap::from([("build".to_string(), vec![(ready, vec![out["p-y"].clone()])])]);
+
+        dispatcher
+            .keep_quota(&skipped, &BTreeSet::from([flying]))
+            .unwrap();
+
+        let open = store.open_conditions().unwrap();
+        assert_eq!(open[0].tickets, [flying, ready]);
+        let detail = open[0].detail.as_deref().unwrap();
+        assert!(detail.contains("p-x depleted"), "{detail}");
+        assert!(detail.contains("p-y depleted"), "{detail}");
     }
 
     /// models.md M2: with one entry, twenty tickets out of quota give one

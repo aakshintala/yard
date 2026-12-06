@@ -12911,6 +12911,74 @@ fn a_quota_wait_names_the_providers_of_every_ticket_that_holds_it() {
     assert!(detail.contains("p-d depleted until"), "{detail}");
 }
 
+/// F-1238: a builtin harness writes its limit message to its error output
+/// and leaves the job's text empty: the message is read there, and the
+/// next job starts on the second entry.
+#[test]
+fn a_limit_message_in_the_harness_error_output_moves_the_next_job() {
+    let world = World::new();
+    let list = vec![entry("a-1", "a"), entry("b-1", "b")];
+    world.jobs.use_list(JobKind::Build, Tier::Normal, list);
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    hits_limit(&world, JobKind::Build, "");
+    world
+        .jobs
+        .script_errors(JobKind::Build, "provider error: usage limit reached\n");
+
+    let outcome = with_limits(&world).run(ticket).unwrap().outcome;
+
+    assert_eq!(outcome, Outcome::Done);
+    assert_eq!(models_of(&world, ticket, JobKind::Build), ["a-1", "b-1"]);
+    assert_eq!(retry_rules(&world, ticket), ["quota"]);
+    let reading = world.store.quota_readings().unwrap();
+    assert_eq!(reading[0].provider, "p-a");
+}
+
+/// F-1244: a failed job's output that cannot be read is an error of the
+/// pass, not a job that hit no limit: nothing is parked, and the next pass
+/// reads it again.
+#[test]
+fn an_unreadable_failed_job_output_parks_nothing_and_marks_nothing() {
+    let world = World::new();
+    let list = vec![entry("a-1", "a"), entry("b-1", "b")];
+    world.jobs.use_list(JobKind::Build, Tier::Normal, list);
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    hits_limit(&world, JobKind::Build, "");
+    // A directory where the error output should be a file.
+    let dir = std::env::temp_dir().display().to_string();
+    world.jobs.script_errors_at(JobKind::Build, &dir);
+
+    let error = with_limits(&world).run(ticket).unwrap_err();
+
+    assert!(error.to_string().contains("cannot be read"), "{error}");
+    assert!(!world.record(ticket).contains(&"parked".to_string()));
+    assert!(world.store.quota_readings().unwrap().is_empty());
+}
+
+/// F-1240: a hub refusal retries on the entry it ran on, though an entry
+/// before it has come back from its limit while the job ran.
+#[test]
+fn a_hub_refusal_is_retried_on_its_entry_though_the_first_entry_is_back() {
+    let world = World::new();
+    let list = vec![entry("a-1", "a"), entry("b-1", "b")];
+    world.jobs.use_list(JobKind::Build, Tier::Normal, list);
+    world.store.quota_depleted("p-a", Timestamp(5_000)).unwrap();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    refused(&world, JobKind::Build);
+    let clock = world.clock.clone();
+    world
+        .jobs
+        .on_start(JobKind::Build, move |_| clock.step(Timestamp(10_000)));
+
+    assert_eq!(
+        with_limits(&world).run(ticket).unwrap().outcome,
+        Outcome::Done
+    );
+
+    assert_eq!(models_of(&world, ticket, JobKind::Build), ["b-1", "b-1"]);
+    assert_eq!(retry_rules(&world, ticket), ["hub_rejected_prompt"]);
+}
+
 /// The fake runner as a pass sees it once review trust is on: each review
 /// and verify record is written as `by`, as the review worker's are, and
 /// the review job after the first `reviews` fails, so a pass whose records

@@ -152,6 +152,10 @@ pub struct QuotaView {
     /// retry never takes one again, so the retries are bounded by the
     /// list's length whatever the readings say (section 3).
     pub tried: std::collections::BTreeSet<String>,
+    /// The entry the failed job before this one ran on, when that job never
+    /// reached a model and this is its one retry: the retry starts on the
+    /// same entry, whatever the readings say now (section 3).
+    pub same: Option<String>,
 }
 
 impl QuotaView {
@@ -264,6 +268,11 @@ pub struct JobResult {
     #[serde(default)]
     pub usage: Usage,
     pub output: JobOutput,
+    /// Where the harness's own error output is, when the job has any: read
+    /// only to tell a provider's limit message (`docs/design/models.md`,
+    /// section 2), never shown as the job's text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub errors: Option<String>,
 }
 
 /// What a question pass's `DESCRIPTION:` line says of a ticket's two
