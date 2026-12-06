@@ -97,8 +97,8 @@ pub use pause::Pause;
 pub use posts::{
     HEADLINE_MAX, MAIN_GREEN_HEADLINE, MAIN_RED_HEADLINE, NewPost, OWNER, Post, PostActivation,
     PostFilter, PostKind, QuestionBody, QuestionOption, Topic, Unstarted, check_headline,
-    closed_headline, fit_headline, outside_comments_headline, post_activations, post_headline,
-    red_main_title, replaced_text_headline,
+    check_title, closed_headline, fit_headline, outside_comments_headline, post_activations,
+    post_headline, red_main_title, replaced_text_headline,
 };
 pub use reach::{NewReach, Reach, ReachKind, RepoDecision, RepoDecisionState};
 pub use receipts::{ReceiptKey, command_hash};
@@ -201,6 +201,8 @@ pub enum StoreError {
     NotInTopic(i64),
     #[error("topic {0} is closed")]
     TopicClosed(i64),
+    #[error("topic {0} is open: only a closed topic is reopened")]
+    TopicOpen(i64),
     #[error("{name} is not a party to topic {topic}, so cannot write in it")]
     NotAParty { name: String, topic: i64 },
     #[error(

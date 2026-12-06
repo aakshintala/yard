@@ -1572,3 +1572,295 @@ Done when:
 - [ ] Opening a thread scrolls to the first match, marks the words and steps through matches with the count; at 1280px it opens in the rail (tests).
 - [ ] The page asks 200 ms after the last key and an older answer arriving late is dropped (test). Up, Down and Return work the list (test).
 - [ ] `console/shots.sh` takes search at 390px and at 1280px.
+
+## Amendment 2026-12-06 (12): files on a post
+
+A post was text only. A role that made a chart, a mock or a page of its own had no way to hand it to the owner through yard, and the owner had no way to show a role a screenshot. Amendment (6) gave each name a picture; this gives a post files.
+
+| Decision | Chosen | Rejected |
+|---|---|---|
+| How a role shows the owner a view it built | It attaches a file: an image, or a page of HTML the owner opens | A set of components a role fills in, which runs out of ways to draw; a script that draws inside the console, which is a large build with no use that asks for it yet |
+| How a page of HTML is opened | In the browser, sealed from the console by a header on the response | Drawn inside the console's own page, where its script would act as the owner |
+
+### Rules
+
+| Item | Rule |
+|---|---|
+| Who attaches | A role: `yard post ... --file <path>`, repeated. The owner: a control in the reply box and the new-thread box, which takes a file, a photo or a pasted image |
+| How many, how large | At most 10 files on a post and `[console] file_max_bytes` each (default 10 MB). A post over either is refused whole, with the reason, and nothing is stored. `files/` holds at most `[console] files_max_total_bytes` (default 5 GB), and an upload is also refused when it would leave the disk under the floor the disk check uses. System and `yard settings` show the total in use |
+| What is accepted | The kinds in `[console] file_kinds`. Default: PNG, JPEG, WebP, GIF and PDF, each told by its leading bytes whatever its name; and the text kinds HTML, SVG, Markdown, CSV, JSON and plain text. A text kind must be valid UTF-8 with no NUL byte, and which one it is comes from the end of its name (`.html`, `.htm`, `.svg`, `.md`, `.csv`, `.json`); any other name is plain text. A name never makes a file an image or a PDF, and bytes that are an image are an image under any name. The name is kept for show, at most 120 bytes, with any path removed |
+| Stored | The bytes as sent, as a file in `files/` beside the database, named by its content hash, and a row holding the post, the name, the kind, the size and the hash. The same bytes attached twice are stored once. A file is never run or unpacked by `yardd`. A copy of the store is the database and `files/` together: a backup and a move of the store take both, which adds `files/` to the backup `spec.md` describes |
+| An image | Drawn in the post under its text, at most 360px tall and the post's width, loaded when it nears the screen. A press opens it at full size. Several images sit in a row that wraps |
+| Any other file | A row under the text: a sign for its kind, its name and its size. A press opens the viewer in a new tab; for a PDF the viewer starts the download |
+| Served | `GET /api/files/{id}` to a signed-in session only, with the stored kind and never one taken from the upload, `X-Content-Type-Options: nosniff`, `Cache-Control: private, immutable` and a `Content-Disposition` that names the file. An image is `inline`. A PDF is an `attachment`. A text kind is served only into the viewer's frame, which the request shows by `Sec-Fetch-Dest: iframe` and `Sec-Fetch-Site: same-origin`; any other request for it is answered 303 to the viewer. It carries `Content-Security-Policy: sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline' <hosts>; style-src 'unsafe-inline' <hosts>; img-src data:; font-src data: <hosts>; report-uri /api/files/blocked`, where `<hosts>` is each host of `[console] file_script_hosts` as `https://<host>` |
+| The viewer | `GET /files/{id}`, to a signed-in session: a page from `yardd` that holds the file's name and, for a text kind, one frame, `sandbox="allow-scripts"`, showing the file. The viewer's own policy is `default-src 'none'; style-src 'unsafe-inline'; frame-src 'self'`, so the frame can be sent to no other address. For a PDF it holds the name and starts the download. Without a session it shows the passkey sign-in and then does the same |
+| What the seal does | The file runs in the frame with an origin of its own. Its script runs. It cannot read the console's cookies or storage, cannot read an answer from the console, and a write it sends carries no console `Origin` and is refused by the rule every write already follows. It cannot fetch or post, open a window, submit a form, or move its frame or the tab to another address. It may load scripts, styles and fonts from the listed hosts and nothing else. A page a role writes therefore holds its own data, and shows what was true when it was made |
+| What the seal does not do | A request to a listed host has an address the page chooses, so a page can put what it shows into that address and the listed host receives it. Nothing reaches a host that is not listed. Each host added to the list is one more place a page can send to; an empty list closes this |
+| The listed hosts | `[console] file_script_hosts`, a kept setting: a list of host names, matched exactly, `https` only. It ships holding one public library host, `cdnjs.cloudflare.com`; an empty list lets a page load nothing. When a page is stopped from loading something, the browser tells `yardd`, which writes the event `file.blocked` with the host and the file, so the list is grown from what pages were found to need |
+| Opened from the app | The app opens the viewer's address, `<origin>/files/<id>`, in the system's browser, for a text kind and a PDF alike. No address carries a permission |
+| A role reads one | `yard read` lists a post's files as `{id, name, kind, size}`; `yard file get <id> --out <path>` writes the bytes. A role may get a file of any post it may read |
+| Removing | The owner may remove a file from any post, and a role from its own: the row stays with `removed: true`, the file is no longer served, and the post reads "<name> was removed" in its place. The bytes stay on disk |
+| Deleting bytes | Only `yard file purge`, run by the owner: it lists the hashes that no row uses, counting neither a removed row nor a dropped one but counting an upload still waiting for its post, with their sizes, and deletes them on `--yes`. Nothing deletes bytes on a timer |
+| A missing file | When a row's bytes are not on disk, as after a restore of the database alone, the read marks the file `missing`, the post shows "<name> is missing", and `GET /api/files/{id}` is 404. `yard doctor` lists missing hashes and hashes no row uses |
+| Search, notifications | A file's name is searched with its post's text; its contents are not. A notification does not mention files |
+| Changing | The size and the kinds are operating settings; none of the three needs a release |
+
+Rejected: serving files from a path the session cookie does not reach. A file must be served only to the owner, so the request that opens it needs the session; what the sealed page may not do is covered by the seal, and ticket 43 tests it in a browser. Rejected: storing the bytes in the database, as pictures are. A picture is at most 512 KB and there are a handful; files are larger and many, and they would be copied with every backup of the store. Rejected: letting a sealed page reach any host, because a script it borrowed could send what the page shows elsewhere. Rejected: no network at all, because a page would have to carry every library it uses, which is not how such pages are written. Rejected: opening a page a role wrote as a tab of its own. A tab may always be sent to another address, and the address can carry what the page shows; inside the viewer's frame it cannot. Rejected: an address that carries its own permission for the app to hand the browser; it would sit in the browser's history and work for whoever held it. Not designed: a page that reads yard while it is open. It needs a read-only way in for that one file, and nothing asks for it yet.
+
+### Contract changes
+
+| Where | Change |
+|---|---|
+| Writes | `POST /api/files`, a session write with the bytes as the body and the name, percent-encoded UTF-8, in `X-Yard-File-Name`: returns `{"id", "name", "kind", "size"}`. 400 `kind`, 413 `size`. The row of a file not put on a post within an hour is dropped; its bytes wait for a purge |
+| Writes | `POST /api/topics`, the reply write and the answer write take `"files": [<id>, ...]`: 400 `files` for more than 10, an unknown id, or one already on a post |
+| Writes | `DELETE /api/files/{id}`. `POST /api/files/blocked` takes the browser's report. It needs no session and is outside the `Origin` rule, because the frame that sends it has no origin; it accepts only a report whose blocked address and whose file id parse, of at most 4 KB, stores the host and the file and nothing else from it, and writes at most one event a minute for a file |
+| Reads | `posts[].files`: a list of `{"id", "name", "kind", "size", "width", "height", "removed", "missing"}`, with `width` and `height` only on an image, in `GET /api/topics/{id}` and `GET /api/direct/{role}` |
+| Reads | `GET /api/files/{id}`; `GET /files/{id}`, the viewer |
+| `yard post` | `--file <path>`, repeated |
+| `yard file` | `get <id> --out <path>`, `rm <id>`, `purge [--yes]` by the owner |
+| `yard doctor` | Lists missing and unused hashes in `files/` |
+| Config | `[console] file_max_bytes`, `[console] files_max_total_bytes`, `[console] file_kinds`; `[console] file_script_hosts`, a kept setting |
+| Events | `file.added`, `file.removed` (post, name, kind, size); `file.blocked` (file, host) |
+
+### 43. Files: stored, served and read
+
+Depends on 33.
+
+Done when:
+- [ ] The upload write stores a file by its hash and takes a name with characters outside ASCII, refuses a kind not listed, a file over the size, and text that is not UTF-8; an image and a PDF are told by their bytes under any name, a text kind by the end of its name, and bytes that are not an image are never served as one; a path in a name is removed (tests, with an HTML file named `a.png`, a PNG named `a.html`, and text with a NUL byte).
+- [ ] A post takes up to 10 files; an unknown id, a used one or an eleventh refuses the whole post; an upload over the total or one that would take the disk under its floor is refused; the row of an upload left an hour is dropped (tests).
+- [ ] `GET /api/files/{id}` needs a session and sends the headers ruled for the kind (tests per kind). A text kind asked for outside the viewer's frame is answered 303 to the viewer. A test loads an HTML file through the viewer in a browser and shows that its script runs, that it reads no console cookie, that a fetch of a console read gives it nothing, that a write it sends is refused, and that a script from a listed host loads. The same test shows that none of these sends a value to a host that is not listed: a script, a fetch, an image, a form, a new window, a link, and setting the frame's or the top window's address.
+- [ ] A blocked load writes `file.blocked` with the host, once a minute for a file at most; a report over 4 KB or one that does not parse is refused; a report sent with no `Origin` and no session is taken (tests). A host in the setting that is not a bare host name stops `yardd` at start, with the reason (test).
+- [ ] `yard post --file`, `yard read` and `yard file get` and `rm` work for a role, with a role refused a file of a post it may not read and refused removing another's (tests).
+- [ ] The store's backup and its move copy `files/` with the database (tests).
+- [ ] Removing stops the file being served and keeps the bytes; `yard file purge` lists what no row uses and deletes only with `--yes`, and leaves an upload that is waiting for its post; a row whose bytes are gone reads `missing` and serves 404, never 500; `yard doctor` lists both kinds (tests). The reads carry `files`, and the fixtures hold a post with an image and one with an HTML file.
+
+### 44. Files in the page
+
+Depends on 43.
+
+Done when:
+- [ ] The reply box and the new-thread box attach a file, a photo and a pasted image, show each with its name and a remove control before sending, and say why a file is refused (tests at 390px and 1280px).
+- [ ] An image draws in the post within the bounds, loads when near the screen, reserves its space from `width` and `height`, and opens at full size (tests).
+- [ ] A text kind and a PDF draw as a row and open the viewer in a new tab, which shows the one and downloads the other; with no session the viewer signs in first (tests). A removed file reads as removed (test).
+- [ ] `console/shots.sh` takes a post with two images and a file row at 390px.
+
+## Amendment 2026-12-06 (13): System, Settings and the ticket screen
+
+System was one long page: counts, then every waiting ticket one by one, then the store, the passkeys and the controls. With 66 tickets waiting, the pause button sat under all of them, the page did not say what was running, and three of its sections existed to say "None". The ticket page was a stack of sections of equal weight. This amendment redraws both and moves what is administration to a Settings screen.
+
+| Decision | Chosen | Rejected |
+|---|---|---|
+| What System is for | Three things in order: is anything wrong, what is it doing, what runs out first. It opens with a sentence | A dashboard of counts; a list of every running job at the same weight |
+| How running work is grouped | By piece of work, one row each | One row per job, which is how the machine sees it |
+| Where passkeys, backups, recorded answers, settings and the stopping controls live | A Settings screen of their own | Under System, where they push the health of the factory off the screen |
+| The shape of a ticket | What it is for, then a journey down one line with the current step lit, then what was decided | A stack of sections; the ticket as a thread, which puts the newest thing last |
+
+### System
+
+| Part | Rule |
+|---|---|
+| Head | "System", and one button: "Pause", or "Resume" while paused. The sheets are the ones the buttons have today |
+| The sentence | Up to three sentences in the text colour, 17px. First, what it is doing: "Yard is working on <n> tickets across <m> pieces of work.", "Yard is idle." with nothing running, or "Yard is paused by <who>: <reason>." Second, what is wrong: each trouble below in its own words, or "Nothing is stuck and main is green." with none. Third, drawn in yellow and only when it applies: "<Subscription> runs out first: <n>% left until <day>." for the subscription with the least left, when that is under `[console] quota_warn_pct` (an operating setting, default 20) |
+| Trouble | A red main, by repo. A job running longer than `console.stuck_minutes`, by ticket. A host that is not connected. A host past its disk or memory guard. A backup that failed or is over 36 hours old. Each `conditions[]` and `trouble[]` entry the read already gives. A trouble sentence links to its ticket or thread when it has one |
+| Subscriptions | One tile each from `quota[]`: its name, the percent left, and a bar; yellow under the warn value. A press shows when it resets. With `quota[]` empty the tiles are not drawn and nothing is said in their place |
+| Working on | One row per group that has a running ticket: the group's name, the running tickets' titles joined by commas with the group's own words removed, and one dot per running ticket. A press opens the group's running tickets, each with its step, host and time so far, and each opens its ticket screen. A role with a session running is a row after the groups: its mark, its name, and "Working in <thread>" |
+| A group | A ticket's piece of work when it has one (`work`, below). Otherwise the words of its title before its number, when the title reads `<words> <n>: <rest>`. Otherwise its repo |
+| Today | Two rows. "<n> merged", with the latest one's title and time; it opens today's merges. "<n> waiting their turn", with "None waits on you" or "<n> wait on you"; it opens the queue |
+| The queue | Its own screen, from `waiting[]`: "On you", "On a role", "Behind another ticket", in that order, each a list of tickets with what each waits on and since when. The last starts closed |
+| Machines | One row per host, in words: "Full: 6 of 6 lanes.", "3 of 6 lanes busy." or "Idle: no lanes set up yet." for a cap of zero; then "Memory is tight, <n> GB free." or "Disk is low, <n> GB free." only when the reading is within a quarter of its floor or past it |
+| Not here | Passkeys, backups, recorded answers, settings, restart and stop. They are in Settings. A failed backup is still a trouble sentence |
+| From 900px | The same parts in the main column, at most 720px wide. The rail is not drawn, as Amendment (10) says |
+
+### Settings
+
+Reached from a gear glyph at the top of home (under 900px) and at the foot of the left column (from 900px); the route is `#settings`. The page binds no key for it: a browser keeps Command-comma for itself. The app's menu holds "Settings…" on Command-comma (app.md).
+
+Each row opens a screen of its own.
+
+| Group | Rows |
+|---|---|
+| This device and your others | One row per passkey: its label and when it was last used. "Add a device", the flow "Add another passkey" runs today. A passkey's screen renames it and removes it; the last one cannot be removed. A kind that is `unknown` is not drawn |
+| What you see | "Notifications": the sheet of Amendment (9). "Hidden channels": the list of Amendment (10), which also stays reachable where that amendment put it |
+| How Yard runs | "Models", "Limits and timeouts": the operating settings (settings.md), each with its value, its default, who set it and why. "Files": space used of `files_max_total_bytes`, the kinds and the script hosts. "Roles": each role, opening its sheet |
+| The record | "Answers recorded for you": the list System held, with "Not what I said". "Backups": the last one, the nightly one, and where they go |
+| Stopping things | "Restart a role", "Stop a lane", "Restart the workers", with the sheets they have today. The last two are drawn in red |
+| Foot | The version of `yardd` and the console's address |
+
+| Item | Rule |
+|---|---|
+| Changing an operating setting | The owner may set any operating setting from its row, within the bound settings.md gives, with a reason. It is `yard set` by `owner`, and the value is held as one admin set: a role cannot change it. "Use the default" clears it, and a role may set it again. The rules that let a role move a value one way only do not bind the owner, as they do not bind admin. A role's refused `yard set` names who holds the value and since when, and `yard settings` and the row show the same. settings.md listed this under Later; it is now here |
+| A kept setting | Shown with its value and the line "Changed in the config file". Never a secret: a key file's path and a token are not in the read |
+| An empty group | A row with nothing to show says so on the row ("None in 30 days") and still opens |
+
+### The ticket screen
+
+| Part | Rule |
+|---|---|
+| Head | A back control naming where the owner came from, then the title with its group's words and number removed |
+| Under the title | One line: the priority when it is not normal, the ticket's id, "$<cost> so far" when a cost is known, and "Holds up <n>" when open tickets wait on it. The id opens the issue; "Holds up" opens the list |
+| What it is for | "Today" with `problem`, then "After this" with `after`. With neither, `intro` under no heading. Once the ticket has merged, "After this" reads "What changed" |
+| The journey | One vertical line through the stages of the ticket's pipeline, in order, from `journey[]`. A finished stage is one row: a tick, its name in the past tense, the time, and at most one line with one link. The current stage is lit, says in a sentence what it waits on, and is drawn open with its detail (below). A stage not reached is dimmed. A press on a finished stage opens the same detail. A stage entered more than once is still one row and says how often: "Reviewed twice" |
+| The lines | Built: "<n> of <m> done-when lines met" with "Show them", when the newest behaviour review recorded a verdict for each line; "<m> done-when lines" otherwise. Reviewed: "<n> findings open" with "Read them", or "No findings open". CI: each check's state in words. Merged: the pull request |
+| A stage's detail | From `journey[].jobs[]` and `journey[].checks[]`. A building, fixing or verifying stage: each job with its step, its model, its host and its time so far, a running one first; a job with a session log links to it once harness.md's ticket 11 is built. A review stage: each round with its reviewers, a reviewer still reading marked so, and the findings open and closed. CI: each check by name with its state and time. Merge: what the merge waits on. The detail of the current stage refreshes with the page's other reads |
+| Parked | The current stage holds the park: who it waits on, the question, and a link to its thread. It is yellow when it waits on the owner |
+| Decided along the way | `decisions[]`, newest first, a replaced one left out: the decider's mark, the decision's first line that does not start "Read at:", cut at 200 bytes, then who and when. A press opens the whole text. Three are shown, then "<n> more". With none the section is absent |
+| Controls | "Ask about this" and "Pull request". The first opens the new-thread box with the title "About <id>: <title>", addressed to the role that runs the ticket's repo, which the owner may change before sending; the thread is listed on the ticket. There is no stop and no priority control here: a ticket is the running role's to run, and "Stop a lane" is in Settings |
+| After the merge | The journey is one row: "Merged <time>, pull request <n>", which opens to the full line. The rest stays |
+| Behind one press | "Show the full history": the steps, the spend by job, the review rounds, and the topics, which the page showed in the open before |
+
+### Contract changes
+
+| Where | Change |
+|---|---|
+| `GET /api/system` | Gains `running[]`: `{ticket, title, group, step, host, since}`, one per ticket with a job running or a lane held and not parked; `roles_running[]`: `{role, topic, title, since}`; `merged_today`: `{count, latest: {ticket, title, at} or null}`; `quota_warn_pct`; `version`. `waiting[]`, `passkeys[]`, `backup` and `recorded_answers[]` stay |
+| `GET /api/tickets/{id}` | Gains `work_group`, the name of its group as System reads it; `journey[]`: `{stage, state, at, since, times, line, link, jobs, checks}` with `state` one of `done`, `now`, `todo`, `jobs[]` as `{step, model, host, state, started_at, ended_at}` and `checks[]` as `{name, state, since}`; `holds_up`: the count of open tickets it blocks; `done_when_met`: a list of booleans beside `done_when`, or `null` when no review recorded them |
+| Tickets | A ticket may carry `work`, the slug of a piece of work: `yard ticket file --work <slug>`, `yard ticket edit --work <slug>`. It is optional and nothing requires it |
+| `POST /api/topics` | The body gains `"ticket": "t-<n>"` or `null`: the thread is about that ticket and is listed on it, as a thread a role opened with a ticket is. 404 for an unknown ticket |
+| `GET /api/settings` | New. `operating[]`: `{key, value, default, bound, set_by, why, at}`; `kept[]`: `{key, value}` for the kept settings the console shows. No secret is in it |
+| `POST /api/settings` | New, a session write: `{"key", "value", "why"}`, or `{"key", "clear": true, "why"}`. `why` is required in both, as `yard set` requires it. Refused as `yard set` refuses, with the same words |
+| `POST /api/passkeys/{id}` | New, a session write: `{"label"}` renames; `{"remove": true}` removes, refused for the last one |
+| Config | `[console] quota_warn_pct`, an operating setting: 1 to 100, default 20 |
+
+### Rulings folded in
+
+These were answered while tickets 23, 26, 27 and 29 were built, and are the contract.
+
+| Where | Rule |
+|---|---|
+| The owner's last look (Amendment 5) | Kept by the server. Table `reads` (topic, last post seen, time). `POST /api/topics/{id}/seen` with `{"post": <id>}`, an owner write; the value only moves forward. The page sends it when a thread is opened and when a post arrives in the open thread. A thread with no row is unread, and the migration seeds a row for each existing thread at its newest post. The `localStorage` rule and `unseen[]` are retired |
+| Role marks: the names | One file under `yard/console/` holds the 24 glyphs and 8 colours; `yardd` validates against it and the page reads it. No colour is yellow. A name that has shipped is never renamed or removed |
+| Role marks: who and how | A role sets its own, and admin any. It is not a `yard set` key. With one flag, the other part stays as it is. A pair another role holds, picked or derived, is refused. A derived mark is a fixed function of the role's name; of two unpicked roles that get the same pair, the later name takes the next free one. The owner's mark is the glyph `owner` and `yardd`'s is `yard`, both in the text colour and outside the set. A change writes `role.mark_changed` |
+| `activity` on a thread | A list, which replaces the single object of Amendment 2026-12-05 (2): one `{role, state, since}` for each role that is `working` or `has_it` in the thread, `working` first and then by the earliest `since`; empty when there is none. `since` is when the state began: the job's start, or the pick-up. A role that is both is `working` |
+| How activity is drawn | One indicator and the roles' names after it, in the list's order: no "is working" and no "has it" in words. The indicator moves while any role in the list is `working` and is still when every one only holds the post; it does not move for a reader who asked for reduced motion. Its accessible name says the state: "Design and Flywheel are working" |
+| `activity` on a role's row | `working`, `has_it` or `null`, from the role's Direct threads only: `working` when it works in any. The row draws the indicator by the same rule, with no words |
+| `asked_by` | The sender of the oldest post the owner still owes in the thread; `yardd` for its own alert |
+| A thread for several roles | `to` with two or more roles is addressed to `all`, each role tagged and owing; it is on no role's page. A list of one is the string form. A role's rename writes "<Role name> renamed this thread from <old>" |
+
+### 45. System: what is running, and the read behind the page
+
+Depends on 23.
+
+Done when:
+- [ ] A thread's `activity` is the list above on every read that carries it, and the page draws the indicator and the names, still when no role is `working` (tests, with two roles working, one working and one holding, and one holding).
+- [ ] `GET /api/system` gives `running[]`, `roles_running[]`, `merged_today`, `quota_warn_pct` and `version` as above, and the fixtures hold a quiet state, a paused one, one with each trouble, and one with a subscription under the warn value (tests).
+- [ ] A ticket's group follows the rule: its `work`, else its title's words before the number, else its repo (tests, with a title of each form). `yard ticket file` and `yard ticket edit` take `--work` and refuse an unknown slug.
+- [ ] `quota_warn_pct` loads with its default and is settable within its bound.
+
+### 46. System: the page
+
+Depends on 45, and 40.
+
+Done when:
+- [ ] The page draws the head, the sentence, the tiles, Working on, Today and Machines by the rules above, from each fixture of 45; the sentence is tested for each state, and nothing is drawn for an empty `quota[]` (rendered tests at 390px and 1280px).
+- [ ] A group opens its running tickets; "merged" opens today's merges; "waiting their turn" opens the queue, which holds every `waiting[]` entry under its kind (tests).
+- [ ] Pause and Resume work from the head with the sheets they have today (tests).
+- [ ] Passkeys, the store, recorded answers and the other controls are gone from System, and nothing links to a section that no longer exists.
+
+### 47. Settings
+
+Depends on 45, and on settings.md's ticket 1.
+
+Done when:
+- [ ] `GET /api/settings` gives every operating setting with its value, default, bound, who set it and why, and the kept settings the console shows; a test shows that no key path, token or key is in it.
+- [ ] A role's `yard set` on a value the owner holds is refused with "set by owner at <time>", and `yard settings` shows the holder; the owner may move a one-way key either way within its bound (tests).
+- [ ] `POST /api/settings` sets and clears as `yard set` by `owner` does, refuses a blank `why`, refuses out of bound with `yard set`'s words, and a value it set is refused to a role until it is cleared (tests).
+- [ ] `POST /api/passkeys/{id}` renames and removes, and refuses the last one (tests).
+- [ ] The screen holds the five groups and the foot; each row opens its screen; the gear is at the top of home under 900px and at the foot of the left column from 900px; `#settings` opens it (rendered tests at 390px and 1280px).
+- [ ] The three stopping controls work from Settings with the sheets they have today (tests).
+
+### 48. The ticket screen
+
+Depends on 46.
+
+Done when:
+- [ ] `GET /api/tickets/{id}` gives `work_group`, `journey[]`, `holds_up` and `done_when_met`; the journey's stages are the ticket's pipeline's, a stage entered twice is one entry with `times: 2`, and the fixtures hold a ticket at each stage, a parked one, one parked on the owner and a merged one (tests).
+- [ ] The PR says whether the behaviour review records a verdict for each done-when line. Where it does not, `done_when_met` is `null` and the count is not drawn; making the review record them is not this ticket.
+- [ ] The screen draws the head, the line under the title, what it is for, the journey, the decisions and the two controls by the rules above, for each fixture (rendered tests at 390px and 1280px).
+- [ ] The current stage is open with its jobs, its review rounds or its checks, and a finished stage opens to the same; the fixtures hold a stage with a running job, a review with one reviewer still reading, and CI with one check waiting (rendered tests).
+- [ ] A decision's line skips a first line that starts "Read at:"; three are shown and the rest are behind "<n> more"; a replaced one is left out (tests).
+- [ ] `POST /api/topics` takes `ticket`, refuses an unknown one, and the thread is in the ticket's topics; "Ask about this" opens the new-thread box with the title, the addressee and the ticket set (tests).
+- [ ] "Show the full history" holds the steps, the spend, the review rounds and the topics.
+
+## Amendment 2026-12-06 (14): what `yardd` puts in front of the owner
+
+A push that changes a workflow's `permissions:` asks the owner (identities.md section 5). The question said that the permissions changed and told the owner to read the change first; it did not show it, so the owner could not answer from the card. The owner's reply in words then went to a thread whose only other party was `yardd`, which reads nothing, and no role was told.
+
+### The question
+
+| Part | Rule |
+|---|---|
+| Title | "<Ticket title> (<id>): a workflow's permissions change" |
+| What is compared | What each job may do, before and after. "Before" is the side identities.md section 5 measures against: the file at the remote branch's head when it is there, otherwise at the base branch's commit. Every part of the card, the diff included, uses that one pair. A job with its own `permissions:` has exactly that block; a job without one has the workflow's block; where neither is set the job has the repository's default, which the card calls "the repository's default". `yardd` does not know what it allows, so a job with the default on either side is never shown as narrowed. A job that is new had no access before, and one that is removed has none after: a new job with no block of its own or its workflow's is a job that ends on the repository's default, and is reported as one that falls back to it. A side that cannot be read as YAML, or whose `permissions:` or jobs are not in a form GitHub documents, gives no comparison: the card says "Yard cannot read <path> <before or after> the change", shows no lines in words, says "Cannot tell" for what it widens, recommends nothing and still carries the diff. Inside a block a scope not listed is none. `read-all`, `write-all` and `{}` are read as GitHub reads them |
+| What changed | For each changed workflow file, its path, then the `permissions:` it had and the `permissions:` it will have, as two short blocks: the workflow's own and each job's that has one. "New file" or "File removed" stands in for the side that is absent. "None set" stands for a workflow with no `permissions:` key, with the line "Jobs without their own block then get the repository's default"; a job with no key is not listed, because it takes the workflow's |
+| In words | One line per job and scope whose access differs: "<scope> is added with read", "<scope> is added with write", "<scope> goes from read to write", "<scope> goes from write to read", "<scope> is removed". When every job changes alike the job's name is left off. A job that moves to the repository's default reads "<job> falls back to the repository's default, which may allow writes"; one that moves off it reads "<job> moves from the repository's default to <block>" |
+| What it widens | One line: "Nothing is widened." when no job gains access and no job whose access differs has the repository's default on either side (a job the change leaves alone does not count): every line is a removal or a step from write to read. Otherwise "Widens: <scopes>", "Widens: the repository's default" for a job that falls back to it, or "Cannot tell: <job> had the repository's default" for a job that moves off it, which is not a narrowing Yard can prove. A change that does several of these says each: the line lists every widened scope and every job it cannot tell about. A new file counts each scope of each job as added. A removed `permissions:` key is judged like any other change, by what each job may do after it: it widens when a job falls back to the repository's default or to a wider workflow block, and narrows when the job then takes a tighter workflow block |
+| A recommendation | "Approve" is recommended only when nothing is widened. For anything else the card recommends nothing: what a workflow may do is the owner's to weigh |
+| The whole change | After those lines, under "The whole change", each changed workflow file's diff, before to after, as a code block, cut at `console.workflow_diff_max_lines` lines a file with "<n> more lines" after it, which opens the rest in place: `yardd` records the whole diff with the question, and the setting bounds only what is drawn first. `yardd` holds both sides from the compare that parked the push. The card carries no link to GitHub: the commit is not pushed while the question is open, and may be on the lane's host only |
+| Left out | The ticket's body, the job's output and the park's `seen` text. The card holds the change and nothing the owner has to dig through to find it |
+
+### A reply to `yardd`
+
+| Item | Rule |
+|---|---|
+| Who reads it | The owner's reply in a thread whose root is from `yardd` is addressed to a role, which is tagged and owes an answer: the taker of the ticket's open park when the thread is about a parked ticket and the taker is a role; otherwise the role named by `console.yardd_replies_to` |
+| The setting | `console.yardd_replies_to`, an operating setting (settings.md): a role's name. Where it is not set, the role `unknown_filer` names, which every file has and which must be a role |
+| What the role does | It answers in the thread. It cannot answer the question for the owner: the owner's own answer on the card is still what unparks |
+| The question stays open | A reply in words does not close a question. The card stays under Needs you until the owner answers it or the park ends another way |
+
+### Contract changes
+
+| Where | Change |
+|---|---|
+| The `permissions:` question (identities.md section 5, ticket 11) | Its text is built by the rules above |
+| `POST /api/topics/{id}/reply` | In a thread rooted by `yardd`, the reply's addressee is chosen as above |
+| settings.md | Rows for `console.yardd_replies_to` and `console.workflow_diff_max_lines`, and for `console.quota_warn_pct` of Amendment (13) |
+
+The rules above have no new ticket: the bug ticket filed for the question carries them as its done-when. The rule below has ticket 49.
+
+### Every card `yardd` opens for the owner
+
+The permissions question was one case. `yardd` writes eight other kinds of post that reach the owner, and their text was built for a role at a terminal: an id where a title belongs, a command as the way out, a time as a count of milliseconds, the park's recorded text as the body. One rule now holds for every post `yardd` addresses to `owner`, and for a park whose taker is the owner.
+
+| Part | Rule |
+|---|---|
+| The first line | What happened, as a sentence a person outside the factory can read. A ticket is named by its title, with its id after; a host and a repo by name. This line is the headline and the row under Needs you. Where it would pass the headline's 140 bytes, the parts filled in from data (a title, a check's name, a repo, a host, what a role was doing) are cut, the longest first, each at a character and ending with "…", until it fits; the template's own words and a ticket's id are never cut, and no template's fixed words with an id pass 100 bytes |
+| What it means | One sentence on what is stopped or at risk: "<n> tickets on it wait", "Yard will not merge it", "Its work waits until tomorrow" |
+| What you can do | Each way out as a control on the card with one line on its effect. A card with no control says "Nothing is needed from you" and who has it. Where that is always so the post is a `report`, which owes nothing, and not an `alert`. A card that names a role carries "Ask <role>", which starts a thread to that role with the card's first line quoted, so a report can be followed up too |
+| The evidence | The facts the first lines rest on, set out: check names, paths, counts. A time is the owner's local time and how long ago; a duration is in minutes, hours or days. Never a count of seconds or milliseconds, never a full commit id (seven characters, linked when the commit is on GitHub) |
+| The detail | A park's `seen` text, a command, a job's log names, a working directory and JSON go under "Show the detail", closed. Nothing above it depends on reading it |
+| Commands | A `yard` command is never the owner's way out. Where only a command does it, the card names the role that runs it, and the owner's reply reaches that role (above) |
+| Links | The ticket opens the ticket screen. A pull request and a failed check link to GitHub when they exist there |
+| When it ends | A card whose cause ends closes itself with one line saying so, as a wait's alert does today |
+
+The cards, by that rule:
+
+| Card | First line | What it means, and what you can do |
+|---|---|---|
+| A park whose taker is the owner | "<Title> (<id>) is stopped: <the reason's headline>" | Who handed it over and why, when it was moved. Controls: "Let it continue" and "Hand to a role", the two console writes parks.md gives the owner, each with its effect. The fields `reason`, `step`, `seen`, `logs` and the count are the detail |
+| The `permissions:` question | As above | As above |
+| A host is down | "<Host> has been unreachable since <time>" | "<n> tickets on it wait." It stays an alert: only the owner may know the machine is gone for good. Nothing is needed while it may return; the card names the role that forgets a host, and says what forgetting does: its tickets stop and go to roles, and work on it that was not pushed is lost |
+| GitHub does not answer for a repo; a check has been queued too long | "GitHub has not answered for <repo> for <duration>", "CI has been queued for <duration> on <title> (<id>)" | How many tickets wait. "Nothing is needed from you: Yard carries on when it answers." |
+| A taker has left a park unanswered (parks.md, the stale alert) | "<Role> has not answered <title> (<id>) for <duration>" | "The ticket is stopped until someone takes it." Why it stopped, by the reason's headline. Control: "Hand to a role", with its effect |
+| Main is red (the root a later alert ticket writes; its closing line exists today) | "Main is red on <repo>: <check> failed" | "Merges are held until it is green." The check, linked, and the commit that turned it red. "Nothing is needed from you: <role> has it." It closes itself with "Main is green again; <n> merges were held" |
+| A pull request can merge only past a failing check | "<Title> (<id>) can merge only past a failing check" | The checks by name, linked. "Yard will not merge it. <Role> has the failure. Merging past it is yours alone, on GitHub", with the pull request's link |
+| A role reached its day's token cap | "<Role> has used its tokens for today" | Used and cap in words ("12.4 of 12 million"). "Its work waits until <local time>." The cap is the setting `max_tokens_per_day`, with a link to it in Settings |
+| An activation ended badly twice | "<Role> failed twice on <what it was doing> and was not restarted" | How it ended, in words. "Yard will not start it again by itself." No control: restarting a role acts only on one that is running, and this one is not. The card names the role `console.yardd_replies_to` gives, which looks at why, with "Ask <role>" |
+| Recorded as your answer | "<Role> recorded an answer as yours" | The words, quoted, and when. "If you did not say this, retract it under Settings, Answers recorded for you." |
+| A ticket ran as main's fix while main was red | Unchanged (order.md gives it) | A report; nothing is needed |
+
+Whether the owner should get the host, GitHub, queued-check, token-cap and failed-activation cards at all, when a role is the one that acts on them, is not settled here: they keep their addressee.
+
+### 49. Cards from `yardd` to the owner read by one rule
+
+Depends on the bug ticket for the permissions question.
+
+Done when:
+- [ ] A first line too long for the headline keeps its id and the template's words and cuts the filled-in parts, the longest first (tests with a long title and a long check name).
+- [ ] Each post `yardd` addresses to `owner`, and each park topic whose taker is the owner, is built by the rule and the table above; a test per card asserts its first line, its "what it means" line and its controls or its "Nothing is needed" line.
+- [ ] No such post's text outside "Show the detail" holds a `yard` command, a count of seconds or milliseconds, a full commit id or a park's `seen` text (one test walks every builder). The rule is on the words `yardd` composes: text it quotes, a workflow's diff or the words of a recorded answer, is outside it.
+- [ ] The post carries its detail apart from its text, and the console draws it closed under "Show the detail" (rendered test at 390px).
+- [ ] A park moved to the owner shows who moved it and why, and the two controls with their effects; the controls make the writes parks.md names (tests).
+- [ ] The token-cap card links to the setting; the failed-activation card names the role and carries "Ask <role>".
+- [ ] A card on which there is never anything for the owner to do is a `report` and is not under Needs you (the host card is not one: it stays an alert); one that can end closes itself when its cause ends (tests for the host and the failing-check cards).
+- [ ] The Headlines table and parks.md's body-fields lines are edited in this ticket's PR to read as this rule says.

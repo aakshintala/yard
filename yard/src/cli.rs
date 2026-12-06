@@ -1268,6 +1268,20 @@ pub enum TopicCommand {
         #[arg(long)]
         by: Option<String>,
     },
+    /// Rename the thread a post is in: store the title on its root and
+    /// write an event naming who renamed it. A role renames a thread it is
+    /// a member of.
+    Rename {
+        /// The topic's root, or any post in it.
+        topic: i64,
+        /// The new title: one line, 1 to 120 bytes after trimming.
+        #[arg(long)]
+        title: String,
+        /// The role renaming it. Checked against the caller's token: it must be the caller's own name.
+        /// Default: the caller.
+        #[arg(long)]
+        by: Option<String>,
+    },
     /// Attach a live session to a topic: no activation starts for it while
     /// the session's heartbeat is fresh. Run it again as the heartbeat.
     /// With `--new`, open the topic first.
@@ -1289,6 +1303,20 @@ pub enum TopicCommand {
         text: Option<String>,
         /// The role whose session attaches. Checked against the caller's token: it must be the
         /// caller's own name. Default: the caller.
+        #[arg(long)]
+        by: Option<String>,
+    },
+    /// Reopen a closed topic you are a member of: every post and member
+    /// stays, an event says who reopened it and why, and nobody owes a reply
+    /// but the asked party of a question still unanswered.
+    Reopen {
+        /// The topic's root, or any post in it.
+        topic: i64,
+        /// Why it is open again: required, and written in the event.
+        #[arg(long)]
+        why: String,
+        /// The role reopening it. Checked against the caller's token: it must be the caller's
+        /// own name. Default: the caller.
         #[arg(long)]
         by: Option<String>,
     },
@@ -2769,6 +2797,13 @@ pub fn execute_store_on(
             Output::new(event, text)
         }
         Command::Topic {
+            command: TopicCommand::Rename { topic, title, by },
+        } => {
+            let event = store.rename_topic(*topic, named(by)?, title)?;
+            let text = event.body.clone();
+            Output::new(event, text)
+        }
+        Command::Topic {
             command:
                 TopicCommand::Attach {
                     topic,
@@ -2804,6 +2839,13 @@ pub fn execute_store_on(
                 json!({ "topic": root, "role": by }),
                 format!("topic {root} attached to {by}"),
             )
+        }
+        Command::Topic {
+            command: TopicCommand::Reopen { topic, why, by },
+        } => {
+            let event = store.reopen_topic(*topic, named(by)?, Some(why))?;
+            let text = event.body.clone();
+            Output::new(event, text)
         }
         Command::Topic {
             command: TopicCommand::Detach { topic, by },
@@ -3427,7 +3469,9 @@ pub fn by_of(command: &mut Command) -> Option<&mut Option<String>> {
         | Command::Topic {
             command:
                 TopicCommand::Place { by, .. }
+                | TopicCommand::Rename { by, .. }
                 | TopicCommand::Attach { by, .. }
+                | TopicCommand::Reopen { by, .. }
                 | TopicCommand::Detach { by, .. },
         }
         | Command::Activation {
@@ -3768,7 +3812,11 @@ fn open_topic_line(topic: &Topic, name: &str) -> String {
     let ticket = root
         .ticket
         .map_or("-".to_string(), |ticket| ticket.to_string());
-    let first = root.body.lines().next().unwrap_or_default();
+    // A renamed thread shows its title in place of the root's first line.
+    let first = match &topic.stored_title {
+        Some(title) => title.as_str(),
+        None => root.body.lines().next().unwrap_or_default(),
+    };
     format!(
         "{}\t{}\t{ticket}\t{}\t{}\t{}",
         root.id,
@@ -9089,6 +9137,35 @@ esac
     }
 
     #[test]
+    fn topic_reopen_opens_a_closed_thread_for_a_member_that_says_why() {
+        let world = World::new("topic-reopen");
+        let yard = |args: &[&str]| world.yard(args).map(|out| out.text);
+        let root = yard(&[
+            "post", "--from", "flywheel", "--to", "surveyor", "--kind", "note", "--text", "hi",
+        ])
+        .unwrap();
+        let reopen =
+            |by: &str, why: &str| yard(&["topic", "reopen", &root, "--why", why, "--by", by]);
+        let open = reopen("surveyor", "again").unwrap_err();
+        assert!(open.to_string().contains("is open"), "{open}");
+        yard(&["close", &root, "--by", "flywheel"]).unwrap();
+        assert!(reopen("switchyard", "again").is_err());
+        let blank = reopen("surveyor", " ").unwrap_err();
+        assert!(blank.to_string().contains("--why"), "{blank}");
+        assert_eq!(
+            reopen("surveyor", "the fix did not hold").unwrap(),
+            "Surveyor reopened this thread: the fix did not hold"
+        );
+        let id: i64 = root.parse().unwrap();
+        let topic = world.store.topic(id).unwrap();
+        assert!(topic.open);
+        assert_eq!(topic.owes, None);
+        // `--why` is required by the parser.
+        let args = ["yard", "--config", "c", "topic", "reopen", "1"];
+        assert!(Cli::try_parse_from(args).is_err());
+    }
+
+    #[test]
     fn work_open_over_the_socket_refuses_a_stream_that_disagrees_with_its_keeper() {
         let world = World::new("works-socket");
         let env = Env {
@@ -9186,6 +9263,53 @@ esac
     ) -> Result<Vec<Post>, CliError> {
         let pace = Pace { clock, sleep };
         wait_for_posts(store, &pace, "owner", 0, timeout, &mut || false)
+    }
+
+    #[test]
+    fn yard_topic_rename_titles_a_thread_its_role_is_a_member_of() {
+        let world = World::new("rename");
+        let root = world
+            .yard(&[
+                "post",
+                "--from",
+                "surveyor",
+                "--to",
+                "flywheel",
+                "--kind",
+                "note",
+                "--text",
+                "hi\nthere",
+                "--headline",
+                "hi",
+            ])
+            .unwrap()
+            .text;
+        let rename = |by: &str, title: &str| {
+            world
+                .yard(&["topic", "rename", &root, "--title", title, "--by", by])
+                .map(|out| out.text)
+        };
+        assert_eq!(
+            rename("flywheel", "Greeting").unwrap(),
+            "Flywheel renamed this thread from hi"
+        );
+        let open = world
+            .yard(&["read", "--for", "flywheel", "--open-topics"])
+            .unwrap()
+            .text;
+        assert!(open.ends_with("\tGreeting"), "{open}");
+        // Not a member, and a title over the bound: refused, nothing written.
+        assert!(rename("switchyard", "Mine").is_err());
+        assert!(rename("flywheel", &"x".repeat(121)).is_err());
+        let topic = world.store.topic(root.parse().unwrap()).unwrap();
+        assert_eq!(topic.title(), "Greeting");
+        assert_eq!(topic.replies.len(), 1);
+        // A closed topic is refused too, and keeps its title.
+        let id = root.parse().unwrap();
+        world.store.close_topic(id, "flywheel", None).unwrap();
+        let error = rename("flywheel", "Again").unwrap_err().to_string();
+        assert!(error.contains("closed"), "{error}");
+        assert_eq!(world.store.topic(id).unwrap().title(), "Greeting");
     }
 
     #[test]

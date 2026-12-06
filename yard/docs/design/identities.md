@@ -330,11 +330,11 @@ Rejected: answers only through the console. It moves the owner to another tool i
   - neither: `administration`, `workflows`, `statuses` write.
   - admin: any configured repo, the conductor's permission set, never `workflows` (D-61-1).
 - `yard gh-token` prints the bare token; with `--json` it prints `{token, expires_at}`. The socket and HTTP command answers that JSON. `expires_at` is the ISO 8601 UTC string GitHub gives (D-61-1).
-- `worker:review` is refused `gh-token` until ticket 6 records what was sent to it (D-61-1).
+- `worker:review` is refused `gh-token` for a job until the review worker's receipt for that job is recorded (D-61-1, and the amendment of 2026-12-06).
 - The config load does not read a `key_credential`. `yardd` reads it at startup and refuses to start when `$CREDENTIALS_DIRECTORY` is unset or the file is missing. `yard doctor` asks `yardd` which keys it loaded; with `yardd` down it says it cannot check and that systemd loads the key (D-61-1).
 - `yard credential` is a git credential helper that calls `gh-token` for the remote's repo, so a long lane never holds a stale token. It reaches `yardd` by what its environment and config give it: the network API when `YARD_URL` or `[client] url` is set (ticket 7), the socket otherwise. The token it presents decides what it gets back: the lane's token gets `contents` read, the worker's own token gets the conductor's set. Git sends a helper no URL path by default, so the worker sets `credential.https://github.com.helper = !yard credential` and `credential.https://github.com.useHttpPath = true` in each worktree, a reused one included. Until ticket 7, a local job reaches `yardd` only by the socket and a check's environment is clean, so the launch puts the config on the command line, and names the `yard` binary it is running by absolute path, since a check's `PATH` need not hold yard's directory: `!'<yard>' --config '<yard.toml>' credential`. An empty `helper =` comes first, on purpose: it drops any helper configured earlier, so a stale one cannot hand a lane a long-lived token. The helper answers only `protocol=https`, `host=github.com` and a `path` of `<owner>/<name>` or `<owner>/<name>.git` naming a configured repo; for anything else it prints nothing, so git falls through and gets no token. `gh` gets `GH_TOKEN="$(yard gh-token --repo owner/name)"`.
 - No git process that holds a token that can write runs in a repository a job could have written. A job can plant a hook, a filter, an `fsmonitor` command, a `credential.helper` or a rewritten remote URL in its worktree's git config, and git would run it with whatever is in the environment. A worktree shares its clone's git directory, so what a job plants there is the clone's config and hooks too: the clone a lane's worktree hangs off counts as written by the job. So every git command in a lane's worktree or in that clone, the conductor's included, runs with the lane's token and no other; that token reads and cannot push. Every write to GitHub through git, the push of a commit and the deletion of a branch, is made from a bare repository per repo that the worker owns and no job's user can write: the commit to push crosses from the worktree as a bundle file (`git bundle create`, run in the worktree with no write token), the worker fetches it from the bundle into its own repository, and pushes by refspec from there with its own token. A bundle is data: fetching from one runs nothing of the lane's. This binds from migration step 5; before it, jobs and `yardd` share a user and a job can already read the store. Rejected: turning off hooks and `fsmonitor` with `-c` on each command; the list of settings that run a program is long and grows with git. Rejected: pushing from the worktree with a token good for one push; the planted program gets that token and pushes what it likes to the branch.
-- The reviewer key never leaves `yardd` and has no command. `yardd` posts `yard/review` on a commit when the store shows the reviews on that ticket recorded on that exact head with no open finding, counting only `review.done` and `verify.done` records whose actor is `worker:review`. The actor is resolved from the review worker's token, which only `yard-review` holds; no job, lane or lane-host worker can read it (section 3). This rule and the review worker land together (ticket 6), and the rule turns on only through `yard review trust-on` (migration step 7); until then `yard/review` is posted as today.
+- The reviewer key never leaves `yardd` and has no command. `yardd` posts `yard/review` on a commit when the store shows the reviews on that ticket recorded on that exact head with no open finding, counting only `review.done` and `verify.done` records whose actor is `worker:review` and whose job has a receipt for that head (the amendment of 2026-12-06). The actor is resolved from the review worker's token, which only `yard-review` holds; no job, lane or lane-host worker can read it (section 3). This rule and the review worker land together (ticket 6), and the rule turns on only through `yard review trust-on` (migration step 7); until then `yard/review` is posted as today.
 - Every `gh-token` call goes to `github_calls` with the actor. Each request also writes one row of its own, with method `gh-token`, the repo as its route, the actor and an `outcome` of `granted`, `refused`, `unconfigured` or `github_error`, so a refused request leaves a record too.
 - The Mac holds neither key once the Mac worker uses `gh-token`.
 - Rejected: `systemd-creds encrypt` with the TPM. It protects against a stolen disk, which is not in this threat list, and adds a recovery step.
@@ -465,7 +465,7 @@ Depends on: 3, 4, and the worker ticket (spec 4.9).
 
 Done when:
 - `deploy/systemd/yard-review-worker.service` runs a worker with `scope.review` as `yard-review` with its token file (0600). `deploy/systemd/yard-review-runner.service` runs the review runner as `yard-review-run` with no token. The runner fetches the pushed commit into a checkout it owns, using a 1-hour `contents` read token the worker passes in the git command's environment only, and runs `review`, `review-behaviour` and `verify` jobs there. The worker appends each result bound to the ticket and head `yardd` sent.
-- Only `worker:review` may append `review.done` and `verify.done`; a record's actor is always the resolved one, so a record from anyone else is written with its real actor and does not count.
+- Only `worker:review` may append `review.done` and `verify.done`; a record's actor is always the resolved one, so a record from anyone else is written with its real actor and does not count; nor does one whose job has no receipt (the amendment of 2026-12-06).
 - The conductor's review and verify steps wait on those events instead of running the jobs.
 - `yard review trust-on` (admin) is refused while `enforce` is not `on`, while `yardd` runs jobs as its own children, or while the store holds any `worker:review` token or event. It writes the switch; config load then refuses `enforce` other than `on` and in-process jobs.
 - `yardd` posts `yard/review` from records whose actor is `worker:review` only after `trust-on`, and as today before it.
@@ -622,3 +622,74 @@ Done when:
 - [ ] A `pending` record counts in what needs the owner, and shows what was asked, the words, what it covers, the life and the recording role, with "Confirm" and "Not what I said".
 - [ ] `POST /api/decisions/{id}/end` is a session write that appends `decision.ended` with the owner as actor. A record that holds shows "Not what I said" and "End"; one that neither holds nor is `pending` shows no button.
 - [ ] Tests: a `standing` record 90 days old is listed and a `used` one 31 days old is not; "End" on a record that does not hold is refused; "Confirm" twice confirms once.
+
+## Amendment 2026-12-06: review trust comes from the worker's receipt
+
+Section 5 lets `worker:review` have a GitHub token for a job only when `yardd` sent it that job, and ticket 6 recorded "sent" with a mark `yardd` wrote around the send. A mark written by the sender cannot prove the send. It was written before the connection was checked, so a job never launched was authorized; a start that returned early because the job was found left it set; a `yardd` that exited between the write and the send kept it after the restart. Apart from that, a conductor pass that had read its events before `yard review trust-on` could still post `yard/review` and merge after it, on reviews a lane had run.
+
+| Decision | Chosen | Rejected |
+|---|---|---|
+| What proves a review job was launched | The review worker's own answer, recorded when it arrives | A mark `yardd` writes before or around its send, however carefully it is cleared |
+| How a pass that began before `trust-on` is stopped | A counter that `trust-on` raises, checked under one lock by every act that posts the status or merges | Draining every pass before `trust-on`, which needs a quiet moment the dispatcher never promises |
+| A request sent before `trust-on` that GitHub finishes after it | It stands, as an act under the old rule | Chasing it: marking heads pending, or holding `trust-on` until every timed-out call is known to have failed. A late request cannot be recalled, each chase left a later window of its own, and the merge it would stop is one that was allowed when it was sent |
+
+### The receipt
+
+| Item | Rule |
+|---|---|
+| What it is | A row in `review_receipts`: the job's id and key, the ticket, the repo, the head the order names, the connection it came over, and the time |
+| When it is written | Only in the handler of a message from the review worker, on a connection whose token resolved to `worker:review`: a `started` that answers a `launch` for that id and key, a `find` answer that gives a handle for them, or a `result` answer for them. Nothing on the sending side writes it |
+| The nonce | Each order to the review worker, for a review, a behaviour review or a verify, carries a nonce `yardd` makes for that launch, 16 random bytes, kept on the job row with the head the order names. The worker keeps the order in the job dir and returns the nonce and the head in `started` and in every `find` and `result` answer for the job. The nonce is a question, not a grant: holding it on the job row authorizes nothing |
+| What it is checked against | The job row `yardd` holds: the id and key exist, the job's kind is one the review worker runs (review, behaviour review and verify), `yardd` has not yet recorded its end, and the answer's nonce and head equal the row's. A job left on the worker from an earlier order or an earlier head answers with that order's nonce, matches nothing, and writes no receipt. A `started` for a job `yardd` never ordered writes no receipt and is recorded as `review.receipt_refused` |
+| The early return | When `find` says the job exists, the start may return at once as it does today; the receipt comes from that `find` answer, when its nonce and head match. With no answer, or an answer for another order, there is no receipt |
+| A restart of `yardd` | Receipts are rows, so one written before the restart stands. A launch sent with no answer before the exit has none; after the reconnect, `register.jobs` and `find` give the answer and the receipt is written then |
+| The mark | `jobs.review_sent` is removed. No column or flag written at the send has any part in a grant |
+
+### What a receipt allows
+
+| Act | Rule |
+|---|---|
+| `gh-token` for `worker:review` | Granted only when the request names a job with a receipt, that job has not ended, the request comes over a `worker:review` connection, and the repo asked for is the receipt's. The token reads contents and nothing else. Anything else is refused and written to `github_calls` as `refused` |
+| Counting a review | A `review.done` or `verify.done` counts toward `yard/review` only when its actor is `worker:review`, its job has a receipt, and the head it names is the receipt's head. One without a receipt is kept with its real actor and does not count |
+| A review left from before `trust-on` | It has no receipt and gets no token and no count, whatever its state |
+
+### The fence around `trust-on`
+
+| Item | Rule |
+|---|---|
+| The counter | `review_trust_epoch` in the store: 0 until `yard review trust-on`, which raises it in the transaction that writes the switch |
+| The lock | One lock in `yardd`, the review gate, held shared or alone. Posting `yard/review` and starting a merge each hold it shared from their check to the end of their call to GitHub, so they do not wait on each other. `trust-on` holds it alone while it writes, so it waits only for the posts and merges already under way. A call to GitHub made under the gate ends within `limits.github_timeout_secs` |
+| What the fence covers | What `yardd` decides and sends after `trust-on`. A post or a merge `yardd` sent before `trust-on` is an act under the old rule whenever GitHub finishes it, as it would have been a second earlier: `trust-on` does not reach back. So `trust-on` waits, holding the gate alone, for every call under way to return or time out, and nothing sent before it is chased afterwards |
+| Who acts on the status | `yardd` alone merges on `yard/review`. A late `success` from before `trust-on` can sit on GitHub as a passing check, and `yardd` will not merge on it, so nothing else may: GitHub's auto-merge is off on every repo `yardd` gates, and no other tool is told to trust the status. `yard review trust-on` reads each configured repo and is refused, naming it, while one allows auto-merge; `yard doctor` reports the same afterwards. A person who merges by hand on a stale check is outside this rule, as any merge by hand is |
+| A pass | Reads the counter with its events. Before it posts `yard/review` or merges, under the gate, it reads the counter again; if it moved, the pass does neither, records `review.pass_fenced`, and ends. The next pass reads afresh |
+| A status already posted | Each `yard/review` that `yardd` posts is recorded with the counter's value. A merge is refused while the status on its head carries a lower value than the counter, or no recorded value at all, as one posted before this change or posted just before `yardd` stopped without recording it: the conductor asks for review and verify again on that head, as D-63-1 says for a ticket past review when `trust-on` runs |
+| After `trust-on` | The status is posted only from counted records, as section 5 says |
+
+### Contract changes
+
+| Where | Change |
+|---|---|
+| Store | Table `review_receipts`; `review_trust_epoch`; the counter's value on each recorded `yard/review` post; `jobs.review_sent` dropped |
+| Events | `review.receipt` (job, repo, head), `review.receipt_refused` (id, key, why), `review.pass_fenced` (ticket, what it was about to do) |
+| Section 5 | "until ticket 6 records what was sent to it" reads "until the review worker's receipt for the job is recorded" |
+| worker.md section 2 | A review or verify `order` gains `nonce`. From a `review` registration, `started`, a `find` answer with a handle and a `result` answer carry `nonce` and `head`, and each is the receipt; `result` needs no handle |
+
+### 21. Review trust from the receipt
+
+Depends on 6.
+
+Done when:
+- [ ] A receipt is written only by the handler of the review worker's `started`, `find` or `result` answer on a `worker:review` connection, and only for a review or verify job `yardd` ordered that has not ended; a `started` for an unknown job writes `review.receipt_refused` (tests).
+- [ ] A job that ended while `yardd` was down gets its receipt from the `result` answer, and its `review.done` then counts (test).
+- [ ] An answer whose nonce or head is not the job row's writes no receipt: a `find` that reports a job left from an earlier order, one for an earlier head, and a `started` replayed from an earlier launch each grant no token and count no review (tests).
+- [ ] No token and no count without a receipt, each tested through the router and not by writing the row: a reserved job never sent; a launch attempted with no review worker connected; a start that returns early on `find`, before the answer and after it; `yardd` stopped between its send and the answer, then restarted; a lane-run review left from before `trust-on`.
+- [ ] `gh-token` for `worker:review` is granted for the receipt's repo only, with contents read only, and refused once the job has ended; each refusal is in `github_calls` (tests).
+- [ ] `review.done` and `verify.done` count only with a receipt whose head is theirs (tests, with a record on another head).
+- [ ] `jobs.review_sent` is gone, and a test fails if any grant reads a column written at the send.
+- [ ] Two passes post and merge under the gate at once; `trust-on` waits for a call under way and for no longer than the GitHub timeout (tests).
+- [ ] A behaviour review gets a nonce, a receipt, a token and a count as a review does (test).
+- [ ] `trust-on` raises the counter under the gate. A pass that read its events before `trust-on` and reaches the status post or the merge after it does neither and writes `review.pass_fenced`; a test holds the pass between its read and its act, runs `trust-on`, and lets it go (test for each act).
+- [ ] A head whose `yard/review` was posted under a lower counter, or has no recorded counter, is not merged, and review and verify are asked for again on it (test).
+- [ ] No post and no merge is sent after `trust-on` on a decision made before it: a test holds a pass after its second read of the counter is forced stale, and one shows `trust-on` returning only after a call under way has returned or timed out.
+- [ ] `trust-on` is refused while a configured repo allows auto-merge, and `yard doctor` reports a repo that allows it (tests against the fake GitHub).
+- [ ] Section 5, ticket 6's lines and worker.md's message table are edited in this ticket's PR to read as this amendment says.
