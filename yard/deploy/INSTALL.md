@@ -205,6 +205,16 @@ sudo -u yard-lane cat /etc/yard/worker.token    # Permission denied
 yard status                                     # the host's worker is connected
 ```
 
+Tools a job keeps (`docs/design/worker.md`, section 9). Optional: with no `[tools]` in `yard.toml`, or no `tools` in `worker.toml`, jobs start unpinned. To pin them, set `[tools] repo` in `yard.toml` (`notify` and `forbid` are optional), make a directory the worker owns and the lane user can read and not write, and name it as `tools` in `worker.toml`:
+
+```sh
+sudo install -d -o yard-worker -g yard-worker -m 0755 /var/lib/yard-worker/tools
+```
+
+The worker refuses to start when the lane user can write that directory or anything in it, and names the path. Then, as a role, deploy the tools' base-branch head once: `yard tools deploy <sha>`. Until a host holds a version, `yard status` shows its launches waiting on that command. For each harness whose skills directory is set by an environment variable, add it under `[skills]` in `worker.toml` (the example names the form); a harness with an empty value starts unpinned, and the deploy note says so.
+
+Owner's step: in the lane user's harness settings, where a harness allows tools by path, allow `<state>/*/tools/bin/` (with the `state` above, `/var/lib/yard-lane/jobs/*/tools/bin/`). Write it once, with the lane user's other settings. yard writes no harness settings and no deploy changes them.
+
 Then check every path's owner and mode (section 10).
 
 ## 10. Paths, owners and modes

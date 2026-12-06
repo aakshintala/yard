@@ -54,6 +54,10 @@ pub struct LiveGit {
     /// The lane's token, as `YARD_TOKEN` (beside `url` when there is one);
     /// never a worker's own.
     pub token: Option<String>,
+    /// A GitHub token for the one fetch of a tools commit, as
+    /// `YARD_GIT_TOKEN` in each git process this adapter starts: `yard
+    /// credential` answers git with it and asks `yardd` for nothing.
+    pub github_token: Option<String>,
     /// The `user.name` and `user.email` yard's git config carries, read from
     /// the host's global or system git config when the adapter is made.
     pub identity: Vec<(&'static str, String)>,
@@ -93,8 +97,33 @@ impl LiveGit {
             yard: None,
             url: None,
             token: None,
+            github_token: None,
             identity: host_identity().to_vec(),
         }
+    }
+
+    /// Make sure `repo`'s clone holds `commit`, fetching `origin` with this
+    /// adapter's credentials when it does not: the helper and the lane
+    /// token every other git command of a host runs with, so a clone that
+    /// keeps no credential of its own can still take a commit merged since
+    /// its last fetch. What a tools deploy reads before it lists the tree
+    /// (`docs/design/worker.md`, section 9).
+    pub fn have_commit(&self, repo: &str, commit: &str) -> Result<(), PortError> {
+        if commit.is_empty() || !commit.chars().all(|c| c.is_ascii_hexdigit()) {
+            return Err(failed(format!("{commit:?} is not a commit")));
+        }
+        let relative = repo_path(repo)?;
+        let clone = self.clones.join(&relative);
+        let object = format!("{commit}^{{commit}}");
+        if self
+            .git(&clone, &["cat-file", "-e", object.as_str()])
+            .is_ok()
+        {
+            return Ok(());
+        }
+        let _clone = self.lock_clone(&relative)?;
+        self.git(&clone, &["fetch", "--quiet", REMOTE])?;
+        Ok(())
     }
 
     /// Whether yard's git config carries both `user.name` and `user.email`,
@@ -161,6 +190,12 @@ impl LiveGit {
         if self.url.is_some() || self.token.is_some() {
             env.push(("YARD_TOKEN", self.token.as_ref().map(OsString::from)));
         }
+        // Always set or removed, so a job's own value never reaches the
+        // helper of a call that carries none.
+        env.push((
+            "YARD_GIT_TOKEN",
+            self.github_token.as_ref().map(OsString::from),
+        ));
         Ok(env)
     }
 
@@ -2151,6 +2186,33 @@ impl Git for LiveGit {
             }
         }
         Ok(found)
+    }
+
+    fn commit_on_base(&self, repo: &str, commit: &str) -> Result<bool, PortError> {
+        if commit.is_empty() || !commit.chars().all(|c| c.is_ascii_hexdigit()) {
+            return Ok(false);
+        }
+        let relative = repo_path(repo)?;
+        let clone = self.clones.join(&relative);
+        {
+            // The fetch writes the shared `origin/<main>` ref: queue behind lanes.
+            let _clone = self.lock_clone(&relative)?;
+            self.git(&clone, &["fetch", "--quiet", REMOTE])?;
+        }
+        let main = format!("refs/remotes/{REMOTE}/{}", self.main);
+        let object = format!("{commit}^{{commit}}");
+        if self
+            .git(&clone, &["cat-file", "-e", object.as_str()])
+            .is_err()
+        {
+            return Ok(false);
+        }
+        Ok(self
+            .git(
+                &clone,
+                &["merge-base", "--is-ancestor", commit, main.as_str()],
+            )
+            .is_ok())
     }
 
     fn has_line(

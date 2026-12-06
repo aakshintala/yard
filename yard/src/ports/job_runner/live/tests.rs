@@ -3707,6 +3707,52 @@ fn the_supervisor_cancels_a_model_job_past_its_limit_with_nobody_waiting() {
     assert!(log.contains("ran past its timeout of 60 s"), "{log}");
 }
 
+/// A pinned job runs its version's `delegate`, but the supervisor holds it to
+/// its timeout with the host's own: a version that is gone, or whose
+/// `delegate` cannot watch or cancel, never decides when the job stops
+/// (`docs/design/worker.md`, section 9).
+#[test]
+fn a_pinned_jobs_timeout_cancels_it_with_the_hosts_delegate_not_its_versions() {
+    let setup = Setup::new("pinned-timeout");
+    setup.record("DONE", "Done.");
+    fs::write(setup.bin("job-1.running"), "").unwrap();
+    // A version whose `delegate` starts the job like the live one and can
+    // do nothing else.
+    let version = setup.root.join("tools/v1");
+    fs::create_dir_all(version.join("bin")).unwrap();
+    let pinned = version.join("bin/delegate");
+    fs::write(
+        &pinned,
+        format!(
+            "#!/bin/sh\ncase \"$1\" in run|resume) exec {} \"$@\" ;; esac\n\
+             : > {}/used-$1\nexit 2\n",
+            p(&setup.bin("delegate")),
+            p(&version),
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&pinned, fs::Permissions::from_mode(0o755)).unwrap();
+    let mut config = setup.config();
+    config.job_timeout = Some(MINUTE);
+    let mut order = LiveJobRunner::new(config)
+        .prepare(&setup.spec(JobKind::Build))
+        .unwrap();
+    order.tools = Some(OrderTools {
+        dir: version.clone(),
+        skills: Vec::new(),
+    });
+    let runner = setup.runner();
+    let key = "t-3-build-1-1";
+    runner.launch(key, &order).unwrap();
+    wait_for_file(&setup.root.join(format!("state/{key}/exit")));
+    assert!(setup.bin("run-1.args").exists(), "the pinned delegate ran");
+
+    started_ago(&setup, key, 2 * MINUTE);
+    wait_for_file(&setup.bin("job-1.cancelled"));
+    assert!(!version.join("used-cancel").exists());
+    assert!(!version.join("used-watch").exists());
+}
+
 /// #181: a `delegate run` that hangs before it prints a job id is killed at
 /// the timeout, and the job fails with the timeout in its log.
 #[test]

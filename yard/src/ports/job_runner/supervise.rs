@@ -122,6 +122,10 @@ struct Args {
     timeout: Option<Duration>,
     job_timeout: Option<Duration>,
     lease: Option<PathBuf>,
+    /// The `delegate` that watches and cancels a model job's `delegate` job,
+    /// when it is not the command's own: a pinned job's command is its
+    /// version's `delegate`, which must not decide when the job stops.
+    control: Option<OsString>,
     merge_stderr: bool,
     builtin: bool,
     command: Vec<OsString>,
@@ -135,6 +139,7 @@ fn parse(args: &[OsString]) -> Result<Args, String> {
         timeout: None,
         job_timeout: None,
         lease: None,
+        control: None,
         merge_stderr: false,
         builtin: false,
         command: Vec::new(),
@@ -158,6 +163,7 @@ fn parse(args: &[OsString]) -> Result<Args, String> {
                 parsed.job_timeout = Some(Duration::from_millis(ms));
             }
             Some("--lease") => parsed.lease = Some(value()?.into()),
+            Some("--control") => parsed.control = Some(value()?),
             Some("--merge-stderr") => parsed.merge_stderr = true,
             Some("--builtin") => parsed.builtin = true,
             Some("--") => {
@@ -168,7 +174,7 @@ fn parse(args: &[OsString]) -> Result<Args, String> {
         }
     }
     if parsed.dir.as_os_str().is_empty() || parsed.command.is_empty() != parsed.builtin {
-        return Err("usage: yard supervise --dir <job dir> [--cwd <dir>] [--tmp <dir>] [--timeout-ms <ms>] [--job-timeout-ms <ms>] [--lease <file>] [--merge-stderr] (-- <command...> | --builtin)".into());
+        return Err("usage: yard supervise --dir <job dir> [--cwd <dir>] [--tmp <dir>] [--timeout-ms <ms>] [--job-timeout-ms <ms>] [--lease <file>] [--control <delegate>] [--merge-stderr] (-- <command...> | --builtin)".into());
     }
     Ok(parsed)
 }
@@ -242,7 +248,7 @@ pub fn main(args: &[OsString]) -> i32 {
     {
         hold_to(
             &args.dir,
-            &args.command[0],
+            args.control.as_ref().unwrap_or(&args.command[0]),
             args.job_timeout,
             args.lease.as_deref(),
         );
@@ -460,7 +466,7 @@ fn ended(status: ExitStatus) -> String {
     }
 }
 
-pub(super) fn append(path: &Path, text: &str) -> io::Result<()> {
+pub fn append(path: &Path, text: &str) -> io::Result<()> {
     OpenOptions::new()
         .append(true)
         .create(true)
@@ -471,7 +477,7 @@ pub(super) fn append(path: &Path, text: &str) -> io::Result<()> {
 /// Write `text` to a temp file beside `path`, then rename it over `path`.
 /// The temp name carries the pid and a per-call counter, so two threads
 /// writing the same `path` at once never share a temp file.
-pub(super) fn write_atomic(path: &Path, text: &str) -> io::Result<()> {
+pub fn write_atomic(path: &Path, text: &str) -> io::Result<()> {
     static CALLS: AtomicU64 = AtomicU64::new(0);
     let call = CALLS.fetch_add(1, Ordering::Relaxed);
     let mut temp = path.as_os_str().to_owned();

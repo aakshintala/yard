@@ -401,6 +401,17 @@ pub struct Order {
     /// `YARD_TOKEN` and never written to the job dir.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub token: Option<LaneToken>,
+    /// The tools version the job runs with, as its host's runner chose it:
+    /// the job dir gets a [`TOOLS_LINK`] to it, and the job's `PATH`,
+    /// `YARD_TOOLS` and skills variables read through that link
+    /// (`docs/design/worker.md`, section 9). `None`: the job is unpinned.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tools: Option<OrderTools>,
+    /// Whether `yardd` has `[tools]` set: the host's runner pins a new job
+    /// to a tools version only then. Absent: no, the job starts unpinned
+    /// whatever the host keeps (`docs/design/worker.md`, section 9).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pin_tools: bool,
     /// For a review, behaviour or verify job sent to the review worker
     /// (identities.md ticket 6): what its runner fetches into a checkout of
     /// its own, which the job then runs in. `None` for every other job.
@@ -411,6 +422,22 @@ pub struct Order {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub harness: Option<HarnessOrder>,
 }
+
+/// The tools a job is pinned to: the version's dir, and the variables each
+/// harness on the host reads its skills dir from.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OrderTools {
+    pub dir: PathBuf,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skills: Vec<String>,
+}
+
+/// The link in a pinned job's dir to its tools version. A `yard job retool`
+/// replaces it whole.
+pub const TOOLS_LINK: &str = "tools";
+
+/// What a check's base run's key adds to the check's.
+pub const BASE_SUFFIX: &str = "-base";
 
 /// The commit a review runner fetches, and from where.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -742,6 +769,12 @@ impl LiveJobRunner {
             .as_deref()
             .ok_or_else(|| failed(format!("the order for a {kind} job names no model")))?;
         let prompt = dir.join("prompt.md");
+        // A pinned job runs the `delegate` its version holds, through its
+        // link, so a retool moves it too.
+        let delegate = match &order.tools {
+            Some(_) => dir.join(TOOLS_LINK).join("bin").join("delegate"),
+            None => self.config.delegate.clone(),
+        };
         let mut command = self.supervisor(dir);
         if let Some(limit) = order.job_timeout_ms {
             command.arg("--job-timeout-ms").arg(limit.to_string());
@@ -754,6 +787,10 @@ impl LiveJobRunner {
             }
             command.arg("--builtin");
         } else {
+            // What watches and cancels the job is never its pinned version
+            // (`docs/design/worker.md`, section 9): the supervisor holds the
+            // job with the host's own `delegate`, by a path no link moves.
+            command.arg("--control").arg(self.control_delegate());
             match &order.resume {
                 // `delegate resume` takes no `--cwd`: the session keeps its own,
                 // and the supervisor runs where the job's worktree is.
@@ -763,13 +800,13 @@ impl LiveJobRunner {
                         .arg("--cwd")
                         .arg(&order.worktree)
                         .arg("--")
-                        .arg(&self.config.delegate)
+                        .arg(&delegate)
                         .args(["resume", &id, "--model", model]);
                 }
                 None => {
                     command
                         .arg("--")
-                        .arg(&self.config.delegate)
+                        .arg(&delegate)
                         .args(["run", "--model", model, "--cwd"])
                         .arg(&order.worktree);
                 }
@@ -783,7 +820,57 @@ impl LiveJobRunner {
         for (name, value) in &order.env {
             command.env(name, value);
         }
+        let skills = order.tools.as_ref().map_or(&[][..], |tools| &tools.skills);
+        self.tools_env(&mut command, dir, skills);
         Ok(command)
+    }
+
+    /// The host's own `delegate`, as a path: a bare name is looked up on
+    /// the runner's `PATH` here, since a pinned job's `PATH` starts with its
+    /// version's `bin`, which holds another `delegate`.
+    fn control_delegate(&self) -> PathBuf {
+        let configured = &self.config.delegate;
+        if configured.components().count() > 1 {
+            return configured.clone();
+        }
+        let path = self
+            .config
+            .path
+            .clone()
+            .or_else(|| std::env::var_os("PATH"))
+            .unwrap_or_default();
+        std::env::split_paths(&path)
+            .map(|dir| dir.join(configured))
+            .find(|candidate| candidate.is_file())
+            .unwrap_or_else(|| configured.clone())
+    }
+
+    /// Point `command` at the tools of the job whose dir is `dir`, when it
+    /// has a [`TOOLS_LINK`]: `<link>/bin` first on `PATH`, `YARD_TOOLS` at the
+    /// link, no `.pyc` written into the version, and each of `skills` at
+    /// `<link>/skills`. Every path goes through the link, so a script a job
+    /// runs later finds the version the link names then.
+    fn tools_env(&self, command: &mut Command, dir: &Path, skills: &[String]) {
+        let link = dir.join(TOOLS_LINK);
+        if fs::symlink_metadata(&link).is_err() {
+            return;
+        }
+        let base = self
+            .config
+            .path
+            .clone()
+            .or_else(|| std::env::var_os("PATH"))
+            .unwrap_or_default();
+        let paths = std::iter::once(link.join("bin")).chain(std::env::split_paths(&base));
+        if let Ok(path) = std::env::join_paths(paths) {
+            command.env("PATH", path);
+        }
+        command
+            .env("YARD_TOOLS", &link)
+            .env("PYTHONDONTWRITEBYTECODE", "1");
+        for name in skills {
+            command.env(name, link.join("skills"));
+        }
     }
 
     /// The supervisor command for a check run in `cwd`: `/bin/sh` with `shell`
@@ -1265,7 +1352,9 @@ impl LiveJobRunner {
             let script = format!("{tests} \"$@\"");
             let mut shell = vec!["-c".to_string(), script, "sh".to_string()];
             shell.extend(names.iter().cloned());
-            let command = self.base_command(base, &dir, &checkout, &shell)?;
+            let mut command = self.base_command(base, &dir, &checkout, &shell)?;
+            // The base run uses its check's tools.
+            self.tools_env(&mut command, &self.dir(key), &[]);
             let command = Self::with_lane_token(command, self.lane_token(key).as_ref());
             self.spawn_supervisor(&dir, command)?;
         }
@@ -1332,6 +1421,8 @@ impl LiveJobRunner {
             env: Vec::new(),
             start_within_secs: Some(START_WITHIN_SECS),
             token: spec.token.clone(),
+            tools: None,
+            pin_tools: false,
             review: None,
             harness: None,
         };
@@ -1420,7 +1511,10 @@ impl LiveJobRunner {
         let command = match (kind, &order.check) {
             (JobKind::Check, Some(check)) => {
                 let shell = ["-c".to_string(), check.check.clone()];
-                self.check_command_for(key, &dir, &order.worktree, &shell, check)?
+                let mut command =
+                    self.check_command_for(key, &dir, &order.worktree, &shell, check)?;
+                self.tools_env(&mut command, &dir, &[]);
+                command
             }
             (JobKind::Check, None) => {
                 return Err(failed(format!("the order for check {key} has no check")));
@@ -1621,6 +1715,10 @@ fn fill_inputs(temp: &Path, order: &Order) -> Result<(), PortError> {
     };
     let text = serde_json::to_string(order).map_err(|e| failed(format!("an order: {e}")))?;
     fs::write(&order_path, text).map_err(io_failed(&order_path))?;
+    if let Some(tools) = &order.tools {
+        let link = temp.join(TOOLS_LINK);
+        std::os::unix::fs::symlink(&tools.dir, &link).map_err(io_failed(&link))?;
+    }
     if order.kind == JobKind::Check {
         let lane = order
             .worktree
@@ -1666,7 +1764,7 @@ fn is_builtin(order: &Order) -> bool {
 
 /// The key of a failed check's base run.
 fn base_key(key: &str) -> String {
-    format!("{key}-base")
+    format!("{key}{BASE_SUFFIX}")
 }
 
 fn watched(stdout: &[u8]) -> Watched {
@@ -1781,7 +1879,7 @@ fn wait_pid(pid: libc::pid_t, timeout: Duration) -> io::Result<bool> {
 /// no such process, or it has ended and only waits to be reaped. With the pid
 /// it names one process: a pid another process has since taken has another
 /// start time.
-pub(super) fn process_start(pid: u32) -> Option<String> {
+pub(crate) fn process_start(pid: u32) -> Option<String> {
     let out = Command::new("ps")
         .args(["-o", "stat=,lstart=", "-p", &pid.to_string()])
         .env("LC_ALL", "C")
