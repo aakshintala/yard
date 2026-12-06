@@ -901,6 +901,12 @@ pub struct Import {
     /// An issue with one of these is never imported.
     #[serde(default)]
     pub skip_labels: Vec<String>,
+    /// An issue with one of these is imported `low` (order.md section 5).
+    #[serde(default)]
+    pub low_labels: Vec<String>,
+    /// An issue with one of these is imported marked `fixes_main`.
+    #[serde(default)]
+    pub fixes_main_labels: Vec<String>,
     /// The kind of an issue with no mapped label, or two that disagree.
     #[serde(default = "default_kind")]
     pub default_kind: crate::store::TicketKind,
@@ -937,6 +943,8 @@ impl Default for Import {
             kind: BTreeMap::new(),
             diagnose_first: Vec::new(),
             skip_labels: Vec::new(),
+            low_labels: Vec::new(),
+            fixes_main_labels: Vec::new(),
             default_kind: default_kind(),
             state: BTreeMap::new(),
             blockers: Vec::new(),

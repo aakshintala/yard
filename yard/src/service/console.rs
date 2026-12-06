@@ -60,6 +60,10 @@ const APP_CSS: &str = include_str!("../../console/app.css");
 const RECORDED_ANSWERS_DAYS: i64 = 30;
 const RECORDED_ANSWERS_MAX: i64 = 200;
 
+/// A running job that started longer ago than this counts as `stuck` on
+/// `GET /api/system`.
+const STUCK_MS: i64 = 60 * 60 * 1000;
+
 /// The network API: one `Request` per `POST`, with a bearer token
 /// (identities.md, section 2).
 pub const COMMAND: &str = "/v1/command";
@@ -805,7 +809,11 @@ impl Console {
                 "on": !state.paused,
                 "paused_by": if state.paused { state.paused_by.clone() } else { None },
                 "reason": state.pause_reason,
+                "since": state.paused_since.map(|at| at.0),
             },
+            "merging": tickets::merging(&store)?,
+            "stuck": store.jobs_running_since(Timestamp(self.clock.now().0 - STUCK_MS))?,
+            "waiting": tickets::waiting(&store)?,
             "mains": mains,
             "conditions": conditions,
             "quota": [],

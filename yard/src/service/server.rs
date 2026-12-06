@@ -446,9 +446,7 @@ impl Server {
                         .with_held_tokens(self.shared.tokens.clone());
                     store.action_post(&actor, None, &super::pause_line(reason.as_deref()))?;
                 }
-                state.paused = true;
-                state.pause_reason = reason;
-                state.paused_by = Some(actor);
+                state.pause(actor, reason, self.clock.now());
                 drop(state);
                 self.status()
             }
@@ -478,9 +476,7 @@ impl Server {
                         })?;
                     }
                 }
-                state.paused = false;
-                state.pause_reason = None;
-                state.paused_by = None;
+                state.resume();
                 drop(state);
                 self.status()
             }

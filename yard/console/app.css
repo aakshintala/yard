@@ -124,7 +124,7 @@ details:not([open]) summary .less { display: none; }
 .mine .bubble { background: var(--owner); color: var(--owner-ink); border-radius: 14px 14px 3px 14px; padding: 10px 14px; font-size: 17px; line-height: 1.4; max-width: 52ch; }
 .mine .bubble a { color: var(--owner-ink); }
 .mine .meta { font-size: 13px; color: var(--quiet); margin-top: 4px; }
-.event { color: var(--quiet); font-size: 14px; margin: 0 0 20px 42px; }
+.event { color: var(--quiet); font-size: 14px; margin: 0 0 20px 42px; white-space: pre-line; overflow-wrap: anywhere; }
 .event.first { margin-left: 0; }
 .question { background: var(--lamp-soft); border-radius: 12px; padding: 16px 18px 6px; margin: 6px 0 20px; box-shadow: inset 5px 0 0 var(--lamp); }
 .question .who { color: #5E5320; }
