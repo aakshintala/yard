@@ -675,6 +675,7 @@ mod tests {
             only_marked: Default::default(),
             branch_heads: None,
             activation: None,
+            caller: None,
         };
         old.migrate_with(&before).unwrap();
         old.conn

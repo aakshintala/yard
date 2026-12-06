@@ -225,7 +225,10 @@ impl Store {
     /// Each holder of harness condition `name` with the kind of job and the
     /// tier it waits at, oldest ticket first. A holder with none recorded is
     /// left out.
-    pub fn harness_holders(&self, name: &str) -> Result<Vec<(TicketId, JobKind, Tier)>, StoreError> {
+    pub fn harness_holders(
+        &self,
+        name: &str,
+    ) -> Result<Vec<(TicketId, JobKind, Tier)>, StoreError> {
         let key = self.condition_key(name)?;
         let rows: Vec<(i64, Option<String>, Option<String>)> = self
             .conn

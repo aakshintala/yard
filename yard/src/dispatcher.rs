@@ -3349,7 +3349,9 @@ mod tests {
         let (mut dispatcher, shared) = on_main(&config, &clock, &main);
         shared.lock().paused = true;
         let name = crate::store::harness_condition(&host);
-        store.harness_hold(&name, id, "build", crate::types::Tier::Normal).unwrap();
+        store
+            .harness_hold(&name, id, "build", crate::types::Tier::Normal)
+            .unwrap();
         dispatcher.tick().unwrap();
         let open = store.open_conditions().unwrap();
         assert_eq!(open.len(), 1, "{open:?}");
@@ -3431,7 +3433,8 @@ mod tests {
     #[test]
     fn a_harness_wait_ends_on_the_tick_its_gap_goes_though_no_pass_starts() {
         let lanes = Arc::new(Gap(Mutex::new(None)));
-        let (mut dispatcher, shared, store, fake, id, _) = harness_waiter("harness-gap", lanes.clone());
+        let (mut dispatcher, shared, store, fake, id, _) =
+            harness_waiter("harness-gap", lanes.clone());
         dispatcher.tick().unwrap();
         assert_eq!(store.open_conditions().unwrap().len(), 1);
         *lanes.0.lock().unwrap() = Some(true);
@@ -3452,7 +3455,9 @@ mod tests {
             })
             .unwrap();
         assert!(
-            alerts.iter().all(|post| !post.body.contains("can run no harness")),
+            alerts
+                .iter()
+                .all(|post| !post.body.contains("can run no harness")),
             "{alerts:?}"
         );
         // It is to be admitted against the lane cap again as it starts.

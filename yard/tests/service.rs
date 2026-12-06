@@ -2883,6 +2883,7 @@ fn a_restart_reserves_a_slot_for_each_unfinished_build_or_check_on_its_host_the_
     let jobs = world.lanes.jobs.lock().unwrap();
     let spec = JobSpec {
         not_harness: Vec::new(),
+        head: None,
         token: None,
         ticket: a,
         ticket_kind: TicketKind::Task,
@@ -3076,6 +3077,7 @@ impl World {
         let build = self.store.new_job(run, ticket, JobKind::Build).unwrap();
         let spec = JobSpec {
             not_harness: Vec::new(),
+            head: None,
             token: None,
             ticket,
             ticket_kind: TicketKind::Task,
@@ -4867,6 +4869,47 @@ fn a_role_is_still_refused_tokens_passkeys_and_another_roles_rows() {
         error.contains("may not add a commitment for another role"),
         "{error}"
     );
+}
+
+/// Console ticket 23: a post reaches a role when the role's own token reads
+/// it, with no activation behind the token; a read made for a role by a lane
+/// or by admin is not its pick-up.
+#[test]
+fn a_roles_own_token_picks_a_post_up_and_a_read_for_it_by_another_caller_does_not() {
+    let world = enforcing("on-pick-up", "on");
+    let as_role = |role: &str, args: &[&str]| {
+        let token = role_token(&world, role);
+        ask_as(&world, args, role_uid(), Some(&token))
+    };
+    let posted = as_role(
+        "surveyor",
+        &[
+            "post", "--from", "surveyor", "--to", "flywheel", "--kind", "note", "--text", "hi",
+        ],
+    );
+    let Response::Ok(posted) = posted else {
+        panic!("post refused")
+    };
+    let id = posted.value["id"].as_i64().unwrap();
+    let pickups = || world.store.pickups_in(id).unwrap();
+
+    let admin = ask_as(&world, &["read", "--for", "flywheel"], own(), None);
+    assert!(matches!(admin, Response::Ok(_)));
+    let lane = lane_token(&world, world.ticket("a", TicketKind::Task));
+    let by_lane = ask_as(
+        &world,
+        &["read", "--for", "flywheel"],
+        own() + 3,
+        Some(&lane),
+    );
+    assert!(matches!(by_lane, Response::Ok(_)));
+    assert!(pickups().is_empty(), "{:?}", pickups());
+
+    let read = as_role("flywheel", &["read", "--id", &id.to_string()]);
+    assert!(matches!(read, Response::Ok(_)));
+    let held = pickups();
+    assert_eq!(held[&id].len(), 1);
+    assert_eq!(held[&id][0].role, "flywheel");
 }
 
 /// Identities ticket 13: a lane reads the board and posts nothing; a role
@@ -8195,4 +8238,102 @@ fn a_build_found_after_a_restart_counts_against_its_repos_build_ceiling() {
         matches!(held, Err(yard::service::gate::HeldBack::RepoFull { .. })),
         "{held:?}"
     );
+}
+
+/// A world whose one host runs its jobs through a worker, under `enforce`.
+fn worker_world(name: &str, enforce: &str) -> World {
+    World::with(name, |text| {
+        text.replace(
+            "[hosts.lane-host]\n",
+            "[hosts.lane-host]\nworker_token = \"keys/lane-host.token\"\n",
+        )
+        .replace(
+            "host = \"lane-host\"\n",
+            "host = \"lane-host\"\nworker_listen = \"127.0.0.1:7879\"\n",
+        )
+        .replace("enforce = \"off\"", &format!("enforce = \"{enforce}\""))
+    })
+}
+
+/// What the service answers `args` with, refused or not.
+fn answer(world: &World, args: &[&str]) -> Result<Output, String> {
+    let cli = Cli::try_parse_from(["yard", "--config", "c"].iter().chain(args)).unwrap();
+    let request = Request {
+        command: cli.command,
+        stdin: String::new(),
+        token: None,
+    };
+    match world.server().answer(&request) {
+        Response::Ok(output) => Ok(output),
+        Response::Error(error) => Err(error),
+    }
+}
+
+/// Identities 6: `yard review trust-on` is refused while yardd runs jobs
+/// as its own children, while `enforce` is not `on`, and while the store
+/// holds a record by `worker:review`; each refusal writes nothing.
+#[test]
+fn review_trust_on_is_refused_until_nothing_can_pass_as_the_review_worker() {
+    let trust_on = ["review", "trust-on"];
+    let in_process = World::new("trust-in-process");
+    let refused = answer(&in_process, &trust_on).unwrap_err();
+    assert!(refused.contains("own children"), "{refused}");
+    assert!(!in_process.store.review_trusted().unwrap());
+
+    let warn = worker_world("trust-warn", "warn");
+    let refused = answer(&warn, &trust_on).unwrap_err();
+    assert!(refused.contains("enforce"), "{refused}");
+    assert!(!warn.store.review_trusted().unwrap());
+
+    let traced = worker_world("trust-traced", "on");
+    let ticket = traced.ticket("Reviewed as admin", TicketKind::Task);
+    let payload = serde_json::json!({
+        "job": 1, "review": 1, "commit": "c1", "findings": [], "by": "worker:review"
+    });
+    traced
+        .store
+        .append_event(ticket, "review.done", &payload)
+        .unwrap();
+    let refused = answer(&traced, &trust_on).unwrap_err();
+    assert!(refused.contains("worker:review"), "{refused}");
+    assert!(!traced.store.review_trusted().unwrap());
+
+    let clean = worker_world("trust-clean", "on");
+    answer(&clean, &trust_on).unwrap();
+    assert!(clean.store.review_trusted().unwrap());
+    let again = answer(&clean, &trust_on).unwrap_err();
+    assert!(again.contains("on already"), "{again}");
+}
+
+/// D-63-1, item 3: with trust on, a restart recovers a review that ran on
+/// the lane host before `trust-on` as it recovers any job there, and leaves
+/// alone one sent to the review worker, which its worker holds.
+#[test]
+fn a_restart_after_trust_on_recovers_a_lane_hosts_review_and_leaves_the_review_workers() {
+    let world = World::new("recover-review-trust");
+    let a = world.ticket("a", TicketKind::Task);
+    let run = world.store.start_run(a, "lane-host").unwrap();
+    let before = world.store.new_job(run, a, JobKind::Review).unwrap();
+    world.store.trust_reviews("admin").unwrap();
+    let sent = world.store.new_job(run, a, JobKind::Review).unwrap();
+    world.store.mark_review_sent(&sent.key).unwrap();
+    let jobs = world.lanes.jobs.lock().unwrap();
+    yard::service::reserve_unfinished(
+        &world.store,
+        world.config(),
+        "lane-host",
+        &world.shared,
+        &*jobs,
+        None,
+    )
+    .unwrap();
+    let left: Vec<_> = world
+        .store
+        .unfinished_jobs(a)
+        .unwrap()
+        .into_iter()
+        .map(|job| job.key)
+        .collect();
+    assert_eq!(left, std::slice::from_ref(&sent.key));
+    assert!(!left.contains(&before.key));
 }

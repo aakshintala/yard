@@ -38,7 +38,9 @@ use super::{
 use crate::ports::PortError;
 use crate::ports::git::Git;
 use crate::ports::git::live::LiveGit;
-use crate::ports::job_runner::live::{LiveConfig, LiveJobRunner, ORDER, Order, Tokens, check_key};
+use crate::ports::job_runner::live::{
+    LiveConfig, LiveJobRunner, ORDER, Order, ReviewOrder, Tokens, check_key,
+};
 use crate::ports::job_runner::supervise::{STOPPED, lease_past};
 use crate::ports::job_runner::{JobHandle, JobKind, JobRunner};
 use crate::types::TicketId;
@@ -338,6 +340,104 @@ impl Runner {
         order
     }
 
+    /// `order` to run in the review runner's own checkout of its head
+    /// (identities.md ticket 6): `<worktrees>/<owner>/<name>/<ticket>`, each
+    /// directory made mode 0700, so no lane reads it. The head and the base
+    /// branch are fetched with the order's fetch token set in that one git
+    /// command's environment, then checked out detached in a directory emptied first. Refused by a runner that is not the review
+    /// worker's.
+    pub fn review_checkout(&self, order: &Order, review: &ReviewOrder) -> Result<Order, PortError> {
+        if !self.config.review {
+            return Err(failed(
+                "a lane host's runner takes no review order".to_string(),
+            ));
+        }
+        let parts: Vec<&str> = review.repo.split('/').collect();
+        let named = |part: &&str| {
+            !part.is_empty()
+                && !part.starts_with('.')
+                && part
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c))
+        };
+        if parts.len() != 2 || !parts.iter().all(named) {
+            return Err(failed(format!("{:?} is not a repo name", review.repo)));
+        }
+        let commit = &review.commit.0;
+        if commit.len() < 7 || !commit.chars().all(|c| c.is_ascii_hexdigit()) {
+            return Err(failed(format!("{commit:?} is not a commit")));
+        }
+        let base = &review.base_branch;
+        if base.starts_with('-') || base.contains("..") || base.contains(':') {
+            return Err(failed(format!("{base:?} is not a branch")));
+        }
+        let mut dir = self.config.worktrees.clone();
+        let io =
+            |path: &Path, error: std::io::Error| failed(format!("{}: {error}", path.display()));
+        if let Some(parent) = dir.parent() {
+            fs::create_dir_all(parent).map_err(|error| io(parent, error))?;
+        }
+        for part in parts
+            .iter()
+            .copied()
+            .chain([order.ticket.to_string().as_str()])
+        {
+            private_dir(&dir).map_err(|error| io(&dir, error))?;
+            dir.push(part);
+        }
+        // Never reuse a checkout: the last review's job wrote there as this
+        // user, and a hook or setting it left in `.git` would run in, or
+        // shape, this review's checkout. Start from an empty directory.
+        match fs::remove_dir_all(&dir) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                return Err(io(&dir, error));
+            }
+            _ => {}
+        }
+        private_dir(&dir).map_err(|error| io(&dir, error))?;
+        git(&dir, &["init", "--quiet"], &[])?;
+        let remote = self
+            .config
+            .remote
+            .as_deref()
+            .unwrap_or("https://github.com")
+            .trim_end_matches('/');
+        let url = format!("{remote}/{}", review.repo);
+        let token = review.fetch_token.as_ref().map(|token| &token.0);
+        let header = token.map(|token| {
+            let basic = STANDARD.encode(format!("x-access-token:{token}"));
+            (
+                format!("http.{remote}/.extraheader"),
+                format!("AUTHORIZATION: basic {basic}"),
+            )
+        });
+        let mut env = Vec::new();
+        if let Some((key, value)) = &header {
+            env = vec![
+                ("GIT_CONFIG_COUNT", "1"),
+                ("GIT_CONFIG_KEY_0", key.as_str()),
+                ("GIT_CONFIG_VALUE_0", value.as_str()),
+            ];
+        }
+        let base_ref = format!("+refs/heads/{base}:refs/remotes/origin/{base}");
+        git(
+            &dir,
+            &["fetch", "--quiet", "--no-tags", &url, commit, &base_ref],
+            &env,
+        )?;
+        git(
+            &dir,
+            &["checkout", "--quiet", "--detach", "--force", commit],
+            &[],
+        )?;
+        git(&dir, &["clean", "--quiet", "-ffdx"], &[])?;
+        Ok(Order {
+            worktree: dir,
+            token: None,
+            ..order.clone()
+        })
+    }
+
     /// Hold `ticket`'s lock while `f` runs.
     fn locked<T>(&self, ticket: &str, f: impl FnOnce() -> T) -> Result<T, PortError> {
         let file = ticket_lock(&self.config.state, ticket)?;
@@ -412,7 +512,11 @@ impl Runner {
             if self.closed(&ticket).exists() {
                 return Err(failed(format!("launch {key}: {ticket} is closed")));
             }
-            let order = self.with_host_env(order);
+            let order = match &order.review {
+                Some(review) => self.review_checkout(order, review)?,
+                None => order.clone(),
+            };
+            let order = self.with_host_env(&order);
             let config = LiveConfig {
                 token,
                 ..self.config.live()
@@ -888,4 +992,90 @@ pub fn cli(args: impl IntoIterator<Item = std::ffi::OsString>) -> Result<(), sup
             path: runner.config.runner.clone(),
             source,
         })
+}
+
+/// Make `dir` if it is missing, mode 0700, and set it to 0700 if it is
+/// there: only the review runner's user reads a review checkout.
+fn private_dir(dir: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+    match fs::DirBuilder::new().mode(0o700).create(dir) {
+        Err(error) if error.kind() != std::io::ErrorKind::AlreadyExists => return Err(error),
+        _ => {}
+    }
+    fs::set_permissions(dir, fs::Permissions::from_mode(0o700))
+}
+
+/// The `git -C dir args` command: `env` added for this command only, every
+/// inherited `GIT_` name removed, never a credential prompt, and neither the
+/// user's global config nor the system's read. A review job runs as this
+/// user and can write `~/.gitconfig` (a `core.hooksPath`, an
+/// `init.templateDir`): a later checkout must not read it.
+fn git_command(dir: &Path, args: &[&str], env: &[(&str, &str)]) -> std::process::Command {
+    let mut command = std::process::Command::new("git");
+    command
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        .stdin(std::process::Stdio::null())
+        .env("LC_ALL", "C");
+    for (name, _) in std::env::vars_os() {
+        if name.to_string_lossy().starts_with("GIT_") {
+            command.env_remove(name);
+        }
+    }
+    command
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .envs(env.iter().copied());
+    command
+}
+
+/// Run [`git_command`]. Fails with git's stderr, which never holds `env`.
+fn git(dir: &Path, args: &[&str], env: &[(&str, &str)]) -> Result<(), PortError> {
+    let mut command = git_command(dir, args, env);
+    let shown = args.first().copied().unwrap_or("git");
+    let output = command
+        .output()
+        .map_err(|error| failed(format!("git {shown}: cannot start git: {error}")))?;
+    match output.status.success() {
+        true => Ok(()),
+        false => Err(failed(format!(
+            "git {shown} in {}: {}",
+            dir.display(),
+            String::from_utf8_lossy(&output.stderr).trim()
+        ))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A review job runs as the review runner's user and can write that
+    /// user's `~/.gitconfig`; the runner's own git commands must not read it.
+    #[test]
+    fn the_runners_git_ignores_the_users_global_config() {
+        let home = std::env::temp_dir().join(format!("yard-gitcfg-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&home);
+        fs::create_dir_all(&home).unwrap();
+        fs::write(
+            home.join(".gitconfig"),
+            "[core]\n\thooksPath = /tmp/evil-hooks\n",
+        )
+        .unwrap();
+        let ask = |mut command: std::process::Command| {
+            let output = command.env("HOME", &home).env_remove("XDG_CONFIG_HOME");
+            String::from_utf8(output.output().unwrap().stdout).unwrap()
+        };
+        // The control: plain git, with this HOME, sees the planted setting.
+        let mut plain = std::process::Command::new("git");
+        plain.args(["config", "--get", "core.hooksPath"]);
+        plain.env_remove("GIT_CONFIG_GLOBAL");
+        assert!(ask(plain).contains("evil-hooks"));
+        // The runner's command does not.
+        let ours = git_command(&home, &["config", "--get", "core.hooksPath"], &[]);
+        assert_eq!(ask(ours), "");
+        let _ = fs::remove_dir_all(&home);
+    }
 }

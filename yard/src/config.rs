@@ -1793,6 +1793,28 @@ impl Config {
             .get(host)
             .is_some_and(|host| host.worker_token.is_some())
     }
+
+    /// Why review trust (identities.md ticket 6) cannot hold under this
+    /// config, or `None` when it can: `enforce` is not `on`, or `yardd`
+    /// runs some host's jobs as its own children, which makes them admin.
+    /// `yard review trust-on` is refused for it, and once trust is on
+    /// `yardd` will not start with it.
+    pub fn review_trust_refusal(&self) -> Option<String> {
+        let service = &self.service.host;
+        let in_process = std::iter::once(service)
+            .chain(self.hosts.keys())
+            .find(|host| !self.remote(host));
+        if let Some(host) = in_process {
+            return Some(format!(
+                "yardd runs host {host}'s jobs as its own children, which makes them admin: \
+                 give it a worker_token"
+            ));
+        }
+        if self.identity.enforce != Enforce::On {
+            return Some("[identity] enforce is not \"on\"".to_string());
+        }
+        None
+    }
 }
 
 impl Config {

@@ -1572,6 +1572,7 @@ fn a_build_that_waited_for_its_slot_starts_before_a_stop_parks_it_or_not_at_all(
     let shared = world.shared.clone();
     let spec = move |kind| JobSpec {
         not_harness: Vec::new(),
+        head: None,
         token: None,
         ticket: id,
         ticket_kind: TicketKind::Task,

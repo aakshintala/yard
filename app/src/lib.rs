@@ -1,0 +1,11 @@
+//! The Yard app: a native client of the console (`yard/docs/design/app.md`).
+
+pub mod address;
+pub mod client;
+pub mod time;
+pub mod ui;
+
+#[cfg(test)]
+mod fixtures;
+#[cfg(test)]
+mod ui_tests;

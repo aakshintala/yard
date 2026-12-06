@@ -77,3 +77,14 @@ worktrees = "worktrees"
 # order's own. A name passes on the worker's own value; NAME=value sets it,
 # so a small host can lower a build's threads for itself.
 # check_env = ["CARGO_BUILD_JOBS=2"]
+# Optional: true makes this the review worker (deploy/INSTALL.md section 11):
+# it registers with the review scope and takes only review, behaviour review
+# and verify jobs, each fetched into a checkout of the runner's own.
+# review = false
+# Optional, review worker only: yardd's socket, which the worker asks for each
+# fetch token when `url` is unset (the worker's user is in the socket's group;
+# its runner's is not). One of `socket` and `url` is needed.
+# socket = "/run/yard/yardd.sock"
+# Optional, review worker only: where the runner fetches <owner>/<name> from.
+# Default https://github.com.
+# remote = "https://github.com"

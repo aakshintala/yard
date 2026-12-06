@@ -26,7 +26,7 @@ use crate::ports::job_runner::{JobKind, JobRunner, JobState};
 use crate::service::server::{self, Request};
 use crate::store::{
     Commitment, CommitmentState, Effective, EventRow, Hold, Moved, NewPost, NewReach, NewTicket,
-    NewWork, OwnerSaid, Post, PostFilter, PostKind, QuestionBody, ReachKind, Spent, Store,
+    NewWork, OWNER, OwnerSaid, Post, PostFilter, PostKind, QuestionBody, ReachKind, Spent, Store,
     StoreError, Ticket, TicketEdit, TicketKind, Topic, UNKNOWN_FILER, WorkKind, format_at,
 };
 use crate::types::{
@@ -586,6 +586,11 @@ pub enum Command {
         #[command(subcommand)]
         command: HostCommand,
     },
+    /// The review worker's switch (identities.md ticket 6). yardd only.
+    Review {
+        #[command(subcommand)]
+        command: ReviewCommand,
+    },
     /// The console's restart buttons, from the CLI: a role's session, or
     /// every connected worker. yardd only.
     Restart {
@@ -804,6 +809,17 @@ pub enum LaneCommand {
         #[arg(long)]
         why: String,
     },
+}
+
+#[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReviewCommand {
+    /// From now on, count only the review worker's review and verify
+    /// records, run those jobs on it, and post `yard/review` only from its
+    /// records. Refused while `[identity] enforce` is not `on`, while yardd
+    /// runs jobs as its own children, or while the store holds any
+    /// `worker:review` token or record. It is never turned off. Admin only.
+    TrustOn,
 }
 
 #[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
@@ -1266,6 +1282,20 @@ pub enum TopicCommand {
         text: Option<String>,
         /// The role whose session attaches. Checked against the caller's token: it must be the
         /// caller's own name. Default: the caller.
+        #[arg(long)]
+        by: Option<String>,
+    },
+    /// Reopen a closed topic you are a member of: every post and member
+    /// stays, an event says who reopened it and why, and nobody owes a reply
+    /// but the asked party of a question still unanswered.
+    Reopen {
+        /// The topic's root, or any post in it.
+        topic: i64,
+        /// Why it is open again: required, and written in the event.
+        #[arg(long)]
+        why: String,
+        /// The role reopening it. Checked against the caller's token: it must be the caller's
+        /// own name. Default: the caller.
         #[arg(long)]
         by: Option<String>,
     },
@@ -2398,6 +2428,7 @@ pub fn execute_store_on(
             command: JobCommand::End { .. },
         } => Err(CliError::NeedsService("job end")),
         Command::Host { .. } => Err(CliError::NeedsService("host forget")),
+        Command::Review { .. } => Err(CliError::NeedsService("review trust-on")),
         Command::Restart { .. } => Err(CliError::NeedsService("restart")),
         Command::Lane { .. } => Err(CliError::NeedsService("lane stop")),
         Command::Claim {
@@ -2518,7 +2549,7 @@ pub fn execute_store_on(
                 asked.as_ref(),
                 *quiet,
             )?;
-            let notes = store
+            let mut notes: Vec<String> = store
                 .post_activations(&post)
                 .into_iter()
                 .filter_map(|activation| match activation {
@@ -2530,6 +2561,24 @@ pub fn execute_store_on(
                     crate::store::PostActivation::Starts(_) => None,
                 })
                 .collect();
+            // A reply that asks the owner something tags the owner
+            // (console-api.md): a question mark is not always a question, so
+            // this only says so.
+            if post.kind == PostKind::Reply
+                && !post.quiet
+                && post.body.contains('?')
+                && !post.tags.iter().any(|tag| tag == OWNER)
+                && config.role_names().contains(&post.sender.as_str())
+                && let Some(root) = post.topic
+                && store.members(root)?.iter().any(|name| name == OWNER)
+            {
+                notes.push(
+                    "this reply holds a question mark and does not tag the owner, so the \
+                     owner will not be shown as owing an answer; if it asks the owner \
+                     anything, post it with --tag owner"
+                        .to_string(),
+                );
+            }
             let text = post.id.to_string();
             Ok(Output {
                 notes,
@@ -2564,6 +2613,7 @@ pub fn execute_store_on(
             }
             (Some(id), _, _) => {
                 let post = store.post(*id)?;
+                store.pick_up_as_caller(&[post.id])?;
                 let text = post.body.clone();
                 Output::raw(post, text)
             }
@@ -2602,6 +2652,11 @@ pub fn execute_store_on(
             }
             (None, Some(id), _) => {
                 let topic = store.topic(*id)?;
+                let ids: Vec<i64> = std::iter::once(&topic.root)
+                    .chain(&topic.replies)
+                    .map(|post| post.id)
+                    .collect();
+                store.pick_up_as_caller(&ids)?;
                 let text = topic_lines(&topic);
                 Output::new(topic, text)
             }
@@ -2642,6 +2697,7 @@ pub fn execute_store_on(
                     kind: *kind,
                     open_questions: *open_questions,
                 })?;
+                store.pick_up_for(name, &posts.iter().map(|post| post.id).collect::<Vec<_>>())?;
                 Output::new(posts.clone(), post_lines(&posts))
             }
             (None, None, None) => Err(CliError::Usage("read needs --for, --id or --topic".into())),
@@ -2767,6 +2823,13 @@ pub fn execute_store_on(
                 json!({ "topic": root, "role": by }),
                 format!("topic {root} attached to {by}"),
             )
+        }
+        Command::Topic {
+            command: TopicCommand::Reopen { topic, why, by },
+        } => {
+            let event = store.reopen_topic(*topic, named(by)?, Some(why))?;
+            let text = event.body.clone();
+            Output::new(event, text)
         }
         Command::Topic {
             command: TopicCommand::Detach { topic, by },
@@ -3389,6 +3452,7 @@ pub fn by_of(command: &mut Command) -> Option<&mut Option<String>> {
                 TopicCommand::Place { by, .. }
                 | TopicCommand::Rename { by, .. }
                 | TopicCommand::Attach { by, .. }
+                | TopicCommand::Reopen { by, .. }
                 | TopicCommand::Detach { by, .. },
         }
         | Command::Activation {
@@ -3608,6 +3672,10 @@ pub fn wait_output(
 ) -> Result<Output, CliError> {
     let timeout = timeout.map(Duration::from_secs);
     let posts = wait_for_posts(store, pace, for_name, after, timeout, gone)?;
+    store.pick_up_for(
+        for_name,
+        &posts.iter().map(|post| post.id).collect::<Vec<_>>(),
+    )?;
     Output::new(posts.clone(), post_lines(&posts))
 }
 
@@ -4554,6 +4622,23 @@ mod tests {
 
         fn yard(&self, args: &[&str]) -> Result<Output, CliError> {
             self.yard_with_stdin(args, "")
+        }
+
+        /// `args` run as `caller`, whom yardd would name from the token.
+        fn yard_as(&self, caller: &str, args: &[&str]) -> Result<Output, CliError> {
+            let store = Store::open(&self.config.database, self.clock.clone())
+                .unwrap()
+                .with_caller(caller);
+            let env = Env {
+                store: &store,
+                config: &self.config,
+                github: &self.github,
+                jobs: &self.jobs,
+                git: &self.git,
+            };
+            let args = ["yard", "--config", "unused.toml"].iter().chain(args);
+            let cli = Cli::try_parse_from(args).unwrap();
+            execute(&cli.command, &env, &mut "".as_bytes())
         }
 
         fn yard_with_stdin(&self, args: &[&str], stdin: &str) -> Result<Output, CliError> {
@@ -8296,6 +8381,7 @@ esac
             merge_review: None,
             activation: None,
             docs: String::new(),
+            head: None,
         };
         let order = |config: &Config| {
             let live = live_ports(
@@ -9018,6 +9104,35 @@ esac
             yard(&["work", "list"]).unwrap(),
             "console\twork\tcurrent\t2\t-\tConsole\nflakes\tstream\tcurrent\t0\tflywheel\tFlaky tests"
         );
+    }
+
+    #[test]
+    fn topic_reopen_opens_a_closed_thread_for_a_member_that_says_why() {
+        let world = World::new("topic-reopen");
+        let yard = |args: &[&str]| world.yard(args).map(|out| out.text);
+        let root = yard(&[
+            "post", "--from", "flywheel", "--to", "surveyor", "--kind", "note", "--text", "hi",
+        ])
+        .unwrap();
+        let reopen =
+            |by: &str, why: &str| yard(&["topic", "reopen", &root, "--why", why, "--by", by]);
+        let open = reopen("surveyor", "again").unwrap_err();
+        assert!(open.to_string().contains("is open"), "{open}");
+        yard(&["close", &root, "--by", "flywheel"]).unwrap();
+        assert!(reopen("switchyard", "again").is_err());
+        let blank = reopen("surveyor", " ").unwrap_err();
+        assert!(blank.to_string().contains("--why"), "{blank}");
+        assert_eq!(
+            reopen("surveyor", "the fix did not hold").unwrap(),
+            "Surveyor reopened this thread: the fix did not hold"
+        );
+        let id: i64 = root.parse().unwrap();
+        let topic = world.store.topic(id).unwrap();
+        assert!(topic.open);
+        assert_eq!(topic.owes, None);
+        // `--why` is required by the parser.
+        let args = ["yard", "--config", "c", "topic", "reopen", "1"];
+        assert!(Cli::try_parse_from(args).is_err());
     }
 
     #[test]
@@ -9872,6 +9987,131 @@ esac
                 .unwrap()
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn a_wait_records_the_waiters_first_pick_up_and_a_second_changes_nothing() {
+        let (store, clock) = crate::store::testing::store();
+        let pace = Pace {
+            clock: clock.as_ref(),
+            sleep: &|_| {},
+        };
+        let note = store
+            .new_post(&board_post("owner", "flywheel", "look"))
+            .unwrap();
+        let wait = || wait_output(&store, &pace, "flywheel", 0, Some(0), &mut || false).unwrap();
+        wait();
+        clock.advance(Duration::from_secs(60));
+        wait();
+        let pickups = store.pickups_in(note.id).unwrap();
+        assert_eq!(
+            pickups[&note.id],
+            [crate::store::Pickup {
+                role: "flywheel".to_string(),
+                at: Timestamp(1_000)
+            }]
+        );
+    }
+
+    #[test]
+    fn a_read_records_the_readers_first_pick_up_and_a_second_changes_nothing() {
+        let world = World::new("board-pick-up");
+        world
+            .yard(&[
+                "post", "--from", "owner", "--to", "flywheel", "--kind", "note", "--text", "look",
+            ])
+            .unwrap();
+        world.yard(&["read", "--for", "flywheel"]).unwrap();
+        let first = world.store.pickups_in(1).unwrap();
+        world.clock.advance(Duration::from_secs(60));
+        world.yard(&["read", "--for", "flywheel"]).unwrap();
+        assert_eq!(first[&1].len(), 1);
+        assert_eq!(first[&1][0].role, "flywheel");
+        assert_eq!(first[&1][0].at, Timestamp(1_000));
+        assert_eq!(world.store.pickups_in(1).unwrap(), first);
+    }
+
+    #[test]
+    fn a_read_for_a_role_by_another_caller_records_no_pick_up_by_that_role() {
+        let world = World::new("board-pick-up-other");
+        world
+            .yard(&[
+                "post", "--from", "owner", "--to", "flywheel", "--kind", "note", "--text", "look",
+            ])
+            .unwrap();
+        world
+            .yard_as("admin", &["read", "--for", "flywheel"])
+            .unwrap();
+        assert!(world.store.pickups_in(1).unwrap().is_empty());
+        world
+            .yard_as("flywheel", &["read", "--for", "flywheel"])
+            .unwrap();
+        assert_eq!(world.store.pickups_in(1).unwrap()[&1].len(), 1);
+    }
+
+    #[test]
+    fn a_read_by_id_or_topic_records_a_pick_up_by_the_calling_role_only() {
+        let world = World::new("board-pick-up-id");
+        world
+            .yard(&[
+                "post", "--from", "owner", "--to", "flywheel", "--kind", "note", "--text", "look",
+            ])
+            .unwrap();
+        world.yard(&["read", "--id", "1"]).unwrap();
+        assert!(world.store.pickups_in(1).unwrap().is_empty());
+        world.yard_as("owner", &["read", "--id", "1"]).unwrap();
+        assert!(world.store.pickups_in(1).unwrap().is_empty());
+        world
+            .yard_as("flywheel", &["read", "--topic", "1"])
+            .unwrap();
+        let picked = world.store.pickups_in(1).unwrap();
+        assert_eq!(picked[&1].len(), 1);
+        assert_eq!(picked[&1][0].role, "flywheel");
+    }
+
+    #[test]
+    fn a_reply_with_a_question_mark_that_does_not_tag_the_owner_says_so_and_still_posts() {
+        let mut world = World::new("untagged-question");
+        world
+            .config
+            .roles
+            .get_or_insert_default()
+            .insert("flywheel".to_string(), crate::config::Role::default());
+        world
+            .yard(&[
+                "post", "--from", "owner", "--to", "flywheel", "--kind", "note", "--text", "look",
+            ])
+            .unwrap();
+        let reply = [
+            "post",
+            "--from",
+            "flywheel",
+            "--kind",
+            "reply",
+            "--reply-to",
+            "1",
+        ];
+        let untagged = world
+            .yard(&[&reply[..], &["--text", "Merge it?"]].concat())
+            .unwrap();
+        assert_eq!(untagged.code, 0);
+        assert_eq!(untagged.text, "2");
+        assert!(
+            untagged
+                .notes
+                .iter()
+                .any(|note| note.contains("--tag owner")),
+            "{:?}",
+            untagged.notes
+        );
+        let tagged = world
+            .yard(&[&reply[..], &["--text", "Merge it?", "--tag", "owner"]].concat())
+            .unwrap();
+        assert!(!tagged.notes.iter().any(|note| note.contains("--tag owner")));
+        let plain = world
+            .yard(&[&reply[..], &["--text", "Merged."]].concat())
+            .unwrap();
+        assert!(!plain.notes.iter().any(|note| note.contains("--tag owner")));
     }
 
     #[test]
