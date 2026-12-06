@@ -306,6 +306,8 @@ Each ticket is done when its boxes are. H1 comes first; the edges are in each he
 
 ### H2. A second harness (after H1)
 
+A deployment whose review lists name the harness of H3 has no H2: one harness is built once, by H3, and H2's second box is H3's. That is the case where this repo is built, so H2's ticket closed into H3's. The boxes below stand for a deployment whose review lists name a harness that runs as a child process.
+
 - [ ] The harness the review lists name, by the same boxes as H1's third to fifth.
 - [ ] A test of its mid-run channel against the real program: a message sent during a tool call is read in that run, or the harness is `held`. The result is written in its row of section 2's table. When H5 has not landed, this box moves to H5.
 
