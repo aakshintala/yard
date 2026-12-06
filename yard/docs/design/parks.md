@@ -293,7 +293,7 @@ Where roles share `yardd`'s account. A role's session that runs under `yardd`'s 
 
 ### 5a. Blocked time, by the ticket that blocks (amendment, 2026-12-07)
 
-A ticket that waits for another ticket to merge is not parked and is not held by a limit, so neither section 5 nor worker.md section 6b counts it. That time is a decision: someone cut the work as a chain. The report gives it per blocking ticket, so the chain that cost most can be cut again as parallel tickets.
+Waiting for another ticket to merge is not a park and is not a limit, so neither section 5 nor worker.md section 6b counts it. That time is a decision: someone cut the work as a chain. The report gives it per blocking ticket, so the chain that cost most can be cut again as parallel tickets.
 
 The store keeps a blocker edge with no time, and removes it on `yard ticket unblock`, so the time cannot be read back today.
 
