@@ -527,7 +527,16 @@ function questionHtml(p, t, ctx) {
   return `<section class="question ${toOwner && !ans ? "yours" : "quiet"}" id="post-${esc(p.id)}" aria-label="Question for ${toOwner ? "you" : esc(addressee)}">
     <div class="who">${asked}</div><p class="head">${esc(headOf(p))}</p>
     ${q.context.length ? `<ul class="ctx">${q.context.map(c => `<li>${mdHtml(c, ctx.ids)}</li>`).join("")}</ul>` : ""}${opts}
-    ${mdHtml(q.recommendation, ctx.ids, "recw")}${answer}${replyButton(p)}</section>`;
+    ${mdHtml(q.recommendation, ctx.ids, "recw")}${answer}${wholeChange(q.diffs || [])}${replyButton(p)}</section>`;
+}
+/* A question's diffs under "The whole change": each file's first `shown` lines, the rest opening in place. */
+function wholeChange(diffs) {
+  if (!diffs.length) return "";
+  const code = lines => `<pre><code>${esc(lines.join("\n"))}</code></pre>`;
+  return `<div class="whole md"><p><b>The whole change</b></p>${diffs.map(d => {
+    const lines = d.text.replace(/\n$/, "").split("\n"), rest = lines.slice(d.shown);
+    return `<p><code>${esc(d.path)}</code></p>${code(lines.slice(0, d.shown))}${rest.length ? `<details><summary>${rest.length} more lines</summary>${code(rest)}</details>` : ""}`;
+  }).join("")}</div>`;
 }
 /* A Direct post of an archived thread takes no reply. */
 const replyButton = p => p.state === "closed" ? "" : `<button type="button" class="reply" data-sel="${esc(p.id)}" aria-pressed="${state.sel === p.id}" aria-label="Reply to ${esc(nameOf(p.sender))}, ${esc(when(p.at))}">Reply</button>`;

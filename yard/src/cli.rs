@@ -10109,6 +10109,95 @@ esac
         );
     }
 
+    /// The owner's reply to a keep-list question from `yardd` is posted as
+    /// the console's reply is, and the store gives it the role that reads
+    /// it (console-api.md Amendment 14, "A reply to yardd").
+    fn owner_replies_to_yardds_question(store: &Store, ticket: TicketId) -> (Post, Post) {
+        let body = r#"{"topic": "yard", "keep_list": true, "title": "Build the app (t-1): a workflow's permissions change", "context": [], "options": [{"key": "A", "label": "Approve the push", "recommended": false, "for": [], "against": []}], "recommendation": "R"}"#;
+        let question = store
+            .new_post(&NewPost {
+                sender: "yardd".to_string(),
+                addressee: Some("owner".to_string()),
+                kind: PostKind::Question,
+                ticket: Some(ticket),
+                reply_to: None,
+                body: body.to_string(),
+            })
+            .unwrap();
+        let reply = store
+            .new_post_tagged(
+                &NewPost {
+                    sender: "owner".to_string(),
+                    addressee: None,
+                    kind: PostKind::Reply,
+                    ticket: None,
+                    reply_to: Some(question.id),
+                    body: "This doesn't tell me what the change is!".to_string(),
+                },
+                &[],
+                &[],
+            )
+            .unwrap();
+        (question, reply)
+    }
+
+    #[test]
+    fn an_owner_reply_to_a_keep_list_question_wakes_yard_wait_for_the_configured_role() {
+        let (store, clock) = crate::store::testing::store();
+        let mut roles: Vec<String> = crate::config::DEFAULT_ROLES.map(String::from).to_vec();
+        roles.push("coordinator".to_string());
+        let store = store.with_routing(crate::store::ParkRouting {
+            roles,
+            yardd_replies_to: Some("coordinator".to_string()),
+            ..Default::default()
+        });
+        let pace = Pace {
+            clock: clock.as_ref(),
+            sleep: &|_| {},
+        };
+        let ticket = crate::store::testing::ticket(&store, "Build the app", &[]).id;
+        let (question, reply) = owner_replies_to_yardds_question(&store, ticket);
+        assert_eq!(reply.addressee, "coordinator");
+        assert_eq!(reply.tags, ["coordinator"]);
+        let woke = wait_output(
+            &store,
+            &pace,
+            "coordinator",
+            question.id,
+            Some(0),
+            &mut || false,
+        )
+        .unwrap();
+        assert_eq!(woke.value[0]["id"], reply.id, "{}", woke.value);
+        let topic = store.topic(question.id).unwrap();
+        assert!(topic.owed_by("coordinator"));
+        // A reply in words does not answer the question.
+        assert!(topic.open);
+        assert!(
+            !topic
+                .replies
+                .iter()
+                .any(|post| post.kind == PostKind::Answer)
+        );
+    }
+
+    #[test]
+    fn an_owner_reply_to_yardd_goes_to_the_parks_taker_else_the_unknown_filer() {
+        let (store, _) = crate::store::testing::store();
+        // No park and no setting: the role `unknown_filer` names.
+        let ticket = crate::store::testing::ticket(&store, "Build the app", &[]).id;
+        let (_, reply) = owner_replies_to_yardds_question(&store, ticket);
+        assert_eq!(reply.addressee, "surveyor");
+        // A `workflow_edit` park goes to switchyard, which reads the reply.
+        let parked = crate::store::testing::ticket(&store, "Edit a workflow", &[]).id;
+        let payload =
+            serde_json::json!({"step": "push", "reason": "workflow_edit", "seen": "s", "logs": []});
+        store.append_event(parked, "parked", &payload).unwrap();
+        let (_, reply) = owner_replies_to_yardds_question(&store, parked);
+        assert_eq!(reply.addressee, "switchyard");
+        assert_eq!(reply.tags, ["switchyard"]);
+    }
+
     #[test]
     fn a_read_records_the_readers_first_pick_up_and_a_second_changes_nothing() {
         let world = World::new("board-pick-up");

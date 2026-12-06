@@ -26,4 +26,4 @@ pub use pipeline::Pipeline;
 pub use position::{Derived, Facts, MergeRepair, Position, Shape, place, position};
 pub use rounds::{ALERT_AT, Limit, Rounds, STOP_AT};
 pub use step::{Outcome, ParkReason, ParkReport, Step, Wait};
-pub use workflow_edit::{WorkflowEdits, refused_for_workflows, workflow_edits};
+pub use workflow_edit::{WorkflowChange, WorkflowEdits, refused_for_workflows, workflow_edits};

@@ -11617,7 +11617,27 @@ mod workflow_edit {
         let post = world.store.post(question).unwrap();
         assert_eq!(post.addressee, "owner");
         assert_eq!(post.kind, PostKind::Question);
-        assert!(QuestionBody::parse(&post.body).unwrap().keep_list);
+        let body = QuestionBody::parse(&post.body).unwrap();
+        assert!(body.keep_list);
+        // The card shows the change against the base branch's file: the
+        // job's new block, the scope in words, and the diff.
+        assert!(
+            body.title
+                .ends_with(&format!("({ticket}): a workflow's permissions change")),
+            "{}",
+            body.title
+        );
+        let file = &body.context[0];
+        assert!(
+            file.contains("jobs:\n  test:\n    permissions:\n      issues: write\n"),
+            "{file}"
+        );
+        assert!(file.contains("- issues is added with write"), "{file}");
+        assert!(file.contains("- contents is removed"), "{file}");
+        assert_eq!(body.context[1], "Widens: issues.");
+        assert!(body.options.iter().all(|option| !option.recommended));
+        assert_eq!(body.diffs[0].path, PATH);
+        assert!(body.diffs[0].text.contains("+      issues: write\n"));
 
         // A ratified team decision, a role's note: neither is the owner's.
         world
