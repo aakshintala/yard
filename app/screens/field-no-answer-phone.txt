@@ -1,0 +1,8 @@
+field "" 0 0 390 844
+- "Yard" 24 342 342 21
+- "The console's address" 24 375 342 20
+address "" 24 407 342 28
+- "yard.example.ts.net" 32 413 326 16 label="Console address"
+connect "" 24 447 342 24 label="Connect"
+- "Connect" 169 449 53 20
+field-error "Could not reach Yard at https://yard.example.ts.net" 24 483 342 20

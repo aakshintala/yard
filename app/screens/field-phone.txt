@@ -1,0 +1,6 @@
+field "" 0 0 390 844
+- "Yard" 24 358 342 21
+- "The console's address" 24 391 342 20
+address "" 24 423 342 28
+connect "" 24 463 342 24 label="Connect"
+- "Connect" 169 465 53 20

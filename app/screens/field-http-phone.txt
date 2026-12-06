@@ -1,0 +1,8 @@
+field "" 0 0 390 844
+- "Yard" 24 355 342 21
+- "The console's address" 24 388 342 20
+address "" 24 420 342 28
+- "http://yard.example.ts.net" 32 426 326 16 label="Console address"
+connect "" 24 460 342 24 label="Connect"
+- "Connect" 169 462 53 20
+field-error "The address must start with https" 24 496 342 20
