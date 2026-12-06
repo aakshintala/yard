@@ -1587,34 +1587,37 @@ A post was text only. A role that made a chart, a mock or a page of its own had 
 | Item | Rule |
 |---|---|
 | Who attaches | A role: `yard post ... --file <path>`, repeated. The owner: a control in the reply box and the new-thread box, which takes a file, a photo or a pasted image |
-| How many, how large | At most 10 files on a post and `[console] file_max_bytes` each (default 10 MB). A post over either is refused whole, with the reason, and nothing is stored |
+| How many, how large | At most 10 files on a post and `[console] file_max_bytes` each (default 10 MB). A post over either is refused whole, with the reason, and nothing is stored. `files/` holds at most `[console] files_max_total_bytes` (default 5 GB), and an upload is also refused when it would leave the disk under the floor the disk check uses. System and `yard settings` show the total in use |
 | What is accepted | The kinds in `[console] file_kinds`. Default: PNG, JPEG, WebP and GIF, told by their leading bytes; PDF, told the same way; and HTML, SVG, plain text, Markdown, CSV and JSON, which must be valid UTF-8. The name is kept for show, at most 120 bytes, with any path removed; it never decides the kind |
-| Stored | The bytes as sent, as a file under `yardd`'s data directory named by its content hash, and a row holding the post, the name, the kind, the size and the hash. The same bytes attached twice are stored once. A file is never run or unpacked by `yardd` |
+| Stored | The bytes as sent, as a file in `files/` beside the database, named by its content hash, and a row holding the post, the name, the kind, the size and the hash. The same bytes attached twice are stored once. A file is never run or unpacked by `yardd`. A copy of the store is the database and `files/` together: a backup and a move of the store take both |
 | An image | Drawn in the post under its text, at most 360px tall and the post's width, loaded when it nears the screen. A press opens it at full size. Several images sit in a row that wraps |
 | Any other file | A row under the text: a sign for its kind, its name and its size. A press opens it in the browser |
-| Served | `GET /api/files/{id}` to a signed-in session only, with the stored kind, `X-Content-Type-Options: nosniff` and `Cache-Control: private, immutable`. An image is `inline`. Every other kind carries `Content-Security-Policy: sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline' <hosts>; style-src 'unsafe-inline' <hosts>; img-src data:; font-src data: <hosts>; report-uri /api/files/blocked`, where `<hosts>` is each host of `[console] file_script_hosts` as `https://<host>` |
+| Served | `GET /api/files/{id}` to a signed-in session only, with the stored kind and never one taken from the upload, `X-Content-Type-Options: nosniff`, `Cache-Control: private, immutable` and a `Content-Disposition` that names the file. An image is `inline`. Every other kind carries `Content-Security-Policy: sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline' <hosts>; style-src 'unsafe-inline' <hosts>; img-src data:; font-src data: <hosts>; report-uri /api/files/blocked`, where `<hosts>` is each host of `[console] file_script_hosts` as `https://<host>` |
 | What the seal does | The file opens as a document with an origin of its own: its script runs, and it cannot read the console's cookies or storage, and cannot read an answer from the console. A write it sends carries no console `Origin` and is refused by the rule every write already follows. It may load scripts, styles and fonts from the listed hosts and nothing else from the network: it can fetch no data and send none. A page a role writes therefore holds its own data, and shows what was true when it was made |
 | The listed hosts | `[console] file_script_hosts`, a kept setting: a list of host names, matched exactly, `https` only. It ships holding one public library host, `cdnjs.cloudflare.com`; an empty list lets a page load nothing. When a page is stopped from loading something, the browser tells `yardd`, which writes the event `file.blocked` with the host and the file, so the list is grown from what pages were found to need |
 | Opened from the app | The app opens the console's own address for the file, `<origin>/#file/<id>`, in the system's browser. The page there signs in with the passkey when that browser has no session, then opens the file. No address carries a permission |
 | A role reads one | `yard read` lists a post's files as `{id, name, kind, size}`; `yard file get <id> --out <path>` writes the bytes. A role may get a file of any post it may read |
-| Removing | The owner may remove a file from any post, and a role from its own: the row stays with `removed: true` and the bytes are deleted when no other row uses them. The post reads "<name> was removed" in its place |
+| Removing | The owner may remove a file from any post, and a role from its own: the row stays with `removed: true`, the file is no longer served, and the post reads "<name> was removed" in its place. The bytes stay on disk |
+| Deleting bytes | Only `yard file purge`, run by the owner: it lists the hashes no served row uses, with their sizes, and deletes them on `--yes`. Nothing deletes bytes on a timer |
+| A missing file | When a row's bytes are not on disk, as after a restore of the database alone, the read marks the file `missing`, the post shows "<name> is missing", and `GET /api/files/{id}` is 404. `yard doctor` lists missing hashes and hashes no row uses |
 | Search, notifications | A file's name is searched with its post's text; its contents are not. A notification does not mention files |
 | Changing | The size and the kinds are operating settings; none of the three needs a release |
 
-Rejected: storing the bytes in the database, as pictures are. A picture is at most 512 KB and there are a handful; files are larger and many, and they would be copied with every backup of the store. Rejected: letting a sealed page reach any host, because a script it borrowed could send what the page shows elsewhere. Rejected: no network at all, because a page would have to carry every library it uses, which is not how such pages are written. Rejected: an address that carries its own permission for the app to hand the browser; it would sit in the browser's history and work for whoever held it. Not designed: a page that reads yard while it is open. It needs a read-only way in for that one file, and nothing asks for it yet.
+Rejected: serving files from a path the session cookie does not reach. A file must be served only to the owner, so the request that opens it needs the session; what the sealed page may not do is covered by the seal, and ticket 43 tests it in a browser. Rejected: storing the bytes in the database, as pictures are. A picture is at most 512 KB and there are a handful; files are larger and many, and they would be copied with every backup of the store. Rejected: letting a sealed page reach any host, because a script it borrowed could send what the page shows elsewhere. Rejected: no network at all, because a page would have to carry every library it uses, which is not how such pages are written. Rejected: an address that carries its own permission for the app to hand the browser; it would sit in the browser's history and work for whoever held it. Not designed: a page that reads yard while it is open. It needs a read-only way in for that one file, and nothing asks for it yet.
 
 ### Contract changes
 
 | Where | Change |
 |---|---|
-| Writes | `POST /api/files`, a session write with the bytes as the body and the name in `X-Yard-File-Name`: returns `{"id", "name", "kind", "size"}`. 400 `kind`, 413 `size`. A file not put on a post within an hour is deleted |
+| Writes | `POST /api/files`, a session write with the bytes as the body and the name in `X-Yard-File-Name`: returns `{"id", "name", "kind", "size"}`. 400 `kind`, 413 `size`. The row of a file not put on a post within an hour is dropped; its bytes wait for a purge |
 | Writes | `POST /api/topics`, the reply write and the answer write take `"files": [<id>, ...]`: 400 `files` for more than 10, an unknown id, or one already on a post |
 | Writes | `DELETE /api/files/{id}`. `POST /api/files/blocked` takes the browser's report, needs no session, is at most 4 KB, and writes at most one event a minute for a file |
-| Reads | `posts[].files`: a list of `{"id", "name", "kind", "size", "width", "height", "removed"}`, with `width` and `height` only on an image, in `GET /api/topics/{id}` and `GET /api/direct/{role}` |
+| Reads | `posts[].files`: a list of `{"id", "name", "kind", "size", "width", "height", "removed", "missing"}`, with `width` and `height` only on an image, in `GET /api/topics/{id}` and `GET /api/direct/{role}` |
 | Reads | `GET /api/files/{id}`. The page's route `#file/<id>` |
 | `yard post` | `--file <path>`, repeated |
-| `yard file` | `get <id> --out <path>`, `rm <id>` |
-| Config | `[console] file_max_bytes`, `[console] file_kinds`; `[console] file_script_hosts`, a kept setting |
+| `yard file` | `get <id> --out <path>`, `rm <id>`, `purge [--yes]` by the owner |
+| `yard doctor` | Lists missing and unused hashes in `files/` |
+| Config | `[console] file_max_bytes`, `[console] files_max_total_bytes`, `[console] file_kinds`; `[console] file_script_hosts`, a kept setting |
 | Events | `file.added`, `file.removed` (post, name, kind, size); `file.blocked` (file, host) |
 
 ### 43. Files: stored, served and read
@@ -1623,11 +1626,11 @@ Depends on 33.
 
 Done when:
 - [ ] The upload write stores a file by its hash and refuses a kind not listed, a file over the size, and text that is not UTF-8; the kind comes from the bytes and never from the name; a path in a name is removed (tests, with an HTML file named `a.png`).
-- [ ] A post takes up to 10 files; an unknown id, a used one or an eleventh refuses the whole post; an upload left an hour is deleted (tests).
+- [ ] A post takes up to 10 files; an unknown id, a used one or an eleventh refuses the whole post; an upload over the total or one that would take the disk under its floor is refused; the row of an upload left an hour is dropped (tests).
 - [ ] `GET /api/files/{id}` needs a session and sends the headers ruled for the kind (tests per kind). A test loads a served HTML file in a browser and shows that its script runs, that it reads no console cookie, that a fetch of a console read gives it nothing, that a write it sends is refused, that a script from a listed host loads, and that a script, a fetch and an image from any other host are blocked.
 - [ ] A blocked load writes `file.blocked` with the host, once a minute for a file at most; a report over 4 KB is refused (tests). A host in the setting that is not a bare host name stops `yardd` at start, with the reason (test).
 - [ ] `yard post --file`, `yard read` and `yard file get` and `rm` work for a role, with a role refused a file of a post it may not read and refused removing another's (tests).
-- [ ] Removing deletes the bytes when no other row uses them and the reads show `removed` (test). The reads carry `files`, and the fixtures hold a post with an image and one with an HTML file.
+- [ ] Removing stops the file being served and keeps the bytes; `yard file purge` lists what no served row uses and deletes only with `--yes`; a row whose bytes are gone reads `missing` and serves 404, never 500; `yard doctor` lists both kinds (tests). The reads carry `files`, and the fixtures hold a post with an image and one with an HTML file.
 
 ### 44. Files in the page
 
