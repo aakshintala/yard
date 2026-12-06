@@ -347,11 +347,7 @@ impl Runner {
     /// command's environment, then checked out detached over whatever the
     /// last review left. Refused by a runner that is not the review
     /// worker's.
-    pub(crate) fn review_checkout(
-        &self,
-        order: &Order,
-        review: &ReviewOrder,
-    ) -> Result<Order, PortError> {
+    pub fn review_checkout(&self, order: &Order, review: &ReviewOrder) -> Result<Order, PortError> {
         if !self.config.review {
             return Err(failed(
                 "a lane host's runner takes no review order".to_string(),

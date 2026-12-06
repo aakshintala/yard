@@ -19,7 +19,7 @@ use base64::engine::general_purpose::STANDARD;
 use super::live::{LiveJobRunner, Order, ReviewOrder, check_key};
 use super::{JobHandle, JobKind, JobOutput, JobResult, JobRunner, JobSpec, JobState, Pick};
 use crate::ports::PortError;
-use crate::store::REVIEW_WORKER;
+use crate::store::{REVIEW_WORKER, Store};
 use crate::types::TicketId;
 use crate::worker::key_kind;
 use crate::worker::protocol::{Ended, FILES, Fetched, JobFile, Message};
@@ -393,33 +393,74 @@ pub fn reviews(kind: JobKind) -> bool {
     matches!(kind, JobKind::Review | JobKind::Behaviour | JobKind::Verify)
 }
 
-/// A pass's jobs once review trust is on: review, behaviour and verify jobs
-/// go to the review worker, every other job to the ticket's host.
+/// A pass's jobs: review, behaviour and verify jobs go to the review worker
+/// once review trust is on, every other job to the ticket's host.
+///
+/// The store decides each call, so a `trust-on` that runs during a pass takes
+/// effect at its next launch with no drain: a new review or verify is sent to
+/// the review worker, while a job started before it is found, waited on and
+/// stopped where it runs (identities.md ticket 6, D-63-1).
 pub struct ReviewRouter<'a> {
     pub lanes: &'a dyn JobRunner,
     pub review: RemoteJobRunner,
+    pub store: &'a Store,
 }
 
 impl ReviewRouter<'_> {
+    /// Whether review trust is on. A store that cannot be read answers as
+    /// on, which never runs a review where a lane could shape it.
+    fn trusted(&self) -> bool {
+        self.store.review_trusted().unwrap_or(true)
+    }
+
+    /// Where a new `kind` job goes.
     fn by_kind(&self, kind: Option<JobKind>) -> &dyn JobRunner {
         match kind {
-            Some(kind) if reviews(kind) => &self.review,
+            Some(kind) if reviews(kind) && self.trusted() => &self.review,
             _ => self.lanes,
         }
     }
 
+    /// Where a `kind` job launched under `key` goes, marking the row of a job
+    /// sent to the review worker before the launch goes out. Read once, so
+    /// the marking and the route agree whatever `trust-on` does meanwhile.
+    fn for_launch(&self, key: &str, kind: JobKind) -> Result<&dyn JobRunner, PortError> {
+        if !reviews(kind) || !self.trusted() {
+            return Ok(self.lanes);
+        }
+        self.store.mark_review_sent(key).map_err(|error| {
+            failed(format!(
+                "marking the launch of {key} to the review worker: {error}"
+            ))
+        })?;
+        Ok(&self.review)
+    }
+
+    /// Where the job under `key` runs: the review worker when yardd marked
+    /// its launch as sent there, else where it started.
     fn by_key(&self, key: &str) -> &dyn JobRunner {
-        self.by_kind(key_kind(key))
+        match key_kind(key) {
+            Some(kind) if reviews(kind) && self.store.review_sent(key).unwrap_or(true) => {
+                &self.review
+            }
+            _ => self.lanes,
+        }
     }
 }
 
 impl JobRunner for ReviewRouter<'_> {
+    /// A check runs on the ticket's host, so its receipt key is the lane
+    /// runner's: isolating reviews leaves check receipts as they were.
+    fn check_command(&self) -> Option<Vec<String>> {
+        self.lanes.check_command()
+    }
+
     fn pick(&self, spec: &JobSpec) -> Option<Pick> {
         self.by_kind(Some(spec.kind)).pick(spec)
     }
 
     fn start(&self, key: &str, spec: &JobSpec) -> Result<JobHandle, PortError> {
-        self.by_kind(Some(spec.kind)).start(key, spec)
+        self.for_launch(key, spec.kind)?.start(key, spec)
     }
 
     fn find(&self, key: &str) -> Result<Option<JobHandle>, PortError> {
@@ -461,7 +502,7 @@ impl JobRunner for ReviewRouter<'_> {
         spec: &JobSpec,
         prompt: &str,
     ) -> Result<JobHandle, PortError> {
-        self.by_kind(Some(spec.kind))
+        self.for_launch(key, spec.kind)?
             .resume(key, from, spec, prompt)
     }
 }

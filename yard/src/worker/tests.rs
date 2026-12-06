@@ -91,6 +91,7 @@ pub(crate) fn worker_config(dir: &Path, yardd: &str, token: &str) -> WorkerConfi
         max_mem_pressure: None,
         check_env: Vec::new(),
         review: false,
+        socket: None,
         remote: None,
     }
 }
@@ -4997,6 +4998,163 @@ fn a_review_runner_fetches_the_head_into_a_private_checkout_of_its_own() {
     assert!(refused.contains("no review order"), "{refused}");
 }
 
+/// Identities 6, section 1: a review worker with no network API asks yardd's
+/// socket for its fetch token, with its own token; with neither it says so.
+#[test]
+fn a_review_worker_with_no_url_asks_the_socket_for_its_fetch_token() {
+    use std::os::unix::net::UnixListener;
+    let dir = temp_dir("fetch-socket");
+    let mut config = worker_config(&dir.0, "127.0.0.1:1", RIGHT);
+    config.review = true;
+    let none = super::fetch_token_from(&config, "the-review-token", "o/r").unwrap_err();
+    assert!(none.to_string().contains("neither"), "{none}");
+
+    let socket = PathBuf::from(format!("/tmp/yr-fetch-{}.sock", std::process::id()));
+    let _ = fs::remove_file(&socket);
+    let listener = UnixListener::bind(&socket).unwrap();
+    config.socket = Some(socket);
+    let asked = std::thread::spawn(move || {
+        let (stream, _) = listener.accept().unwrap();
+        let mut line = String::new();
+        BufReader::new(&stream).read_line(&mut line).unwrap();
+        let request: crate::service::server::Request = serde_json::from_str(&line).unwrap();
+        let answer = crate::cli::Output {
+            value: serde_json::Value::Null,
+            text: "ghs_fetch\n".to_string(),
+            code: 0,
+            raw: false,
+            notes: Vec::new(),
+        };
+        let mut stream = stream;
+        let response = crate::service::server::Response::Ok(answer);
+        writeln!(stream, "{}", serde_json::to_string(&response).unwrap()).unwrap();
+        request
+    });
+    let issued = super::fetch_token_from(&config, "the-review-token", "o/r").unwrap();
+    assert_eq!(issued, "ghs_fetch");
+    let request = asked.join().unwrap();
+    let _ = fs::remove_file(config.socket.as_ref().unwrap());
+    assert_eq!(request.token.as_deref(), Some("the-review-token"));
+    assert!(matches!(
+        request.command,
+        crate::cli::Command::GhToken { repo, workflows: false } if repo == "o/r"
+    ));
+}
+
+/// Identities 6: the router tells what a check runs from its lane runner, so
+/// local-check receipts go on once trust is on.
+#[test]
+fn the_review_router_reads_the_check_command_from_its_lane_runner() {
+    use crate::ports::job_runner::fake::FakeJobRunner;
+    use crate::ports::job_runner::remote::ReviewRouter;
+    use crate::store::REVIEW_WORKER;
+    let dir = temp_dir("router-check");
+    let lanes = FakeJobRunner::new();
+    lanes.use_check_command(Some(&["cargo test", "A=1"]));
+    let config = yard_config(&dir.0, "127.0.0.1:1");
+    let tokens = crate::ports::github::live::TokenCache::default();
+    let policy = crate::cli::live_ports(&config, &yard_binary(), Some("example/widgets"), &tokens)
+        .unwrap()
+        .jobs;
+    let (store, _clock) = crate::store::testing::store();
+    let router = ReviewRouter {
+        lanes: &lanes,
+        review: RemoteJobRunner {
+            workers: Arc::new(Workers::default()),
+            host: REVIEW_WORKER.to_string(),
+            lane_token: Arc::new(|_| Ok(None)),
+            policy,
+            review: Some("example/widgets".to_string()),
+        },
+        store: &store,
+    };
+    assert_eq!(
+        router.check_command(),
+        Some(vec!["cargo test".to_string(), "A=1".to_string()])
+    );
+}
+
+/// Identities 6, D-63-1: `trust-on` during a pass takes effect at its next
+/// launch, on the pass's own runner. A review launched before it is found,
+/// waited on and stopped where it runs; one launched after goes to the
+/// review worker, and so does the job whose launch yardd marked as sent.
+#[test]
+fn a_trust_on_during_a_pass_sends_the_next_review_to_the_review_worker() {
+    use crate::ports::job_runner::fake::FakeJobRunner;
+    use crate::ports::job_runner::remote::ReviewRouter;
+    use crate::store::REVIEW_WORKER;
+    let dir = temp_dir("router-flip");
+    let lanes = FakeJobRunner::new();
+    let mut config = yard_config(&dir.0, "127.0.0.1:1");
+    config.jobs.briefs = Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs");
+    let tokens = crate::ports::github::live::TokenCache::default();
+    let policy = crate::cli::live_ports(&config, &yard_binary(), Some("example/widgets"), &tokens)
+        .unwrap()
+        .jobs;
+    let (store, _clock) = crate::store::testing::store();
+    let id = crate::store::testing::ticket(&store, "t", &[]).id;
+    let run = store.start_run(id, "lane-host").unwrap();
+    let before = store.new_job(run, id, JobKind::Review).unwrap();
+    let router = ReviewRouter {
+        lanes: &lanes,
+        review: RemoteJobRunner {
+            workers: Arc::new(Workers::default()),
+            host: REVIEW_WORKER.to_string(),
+            lane_token: Arc::new(|_| Ok(None)),
+            policy,
+            review: Some("example/widgets".to_string()),
+        },
+        store: &store,
+    };
+    let spec = JobSpec {
+        head: Some(crate::types::CommitSha("0123456789abcdef".to_string())),
+        ticket: id,
+        ticket_kind: crate::store::TicketKind::Task,
+        kind: JobKind::Review,
+        worktree: dir.0.join("lane"),
+        brief: "Add the widget.".to_string(),
+        revision: 1,
+        findings: Vec::new(),
+        authors: Vec::new(),
+        builder: None,
+        tier: Tier::Normal,
+        repair: None,
+        conflict: None,
+        merge_review: None,
+        docs: String::new(),
+        activation: None,
+        token: None,
+    };
+    router.start(&before.key, &spec).unwrap();
+    assert_eq!(lanes.started().len(), 1);
+    assert_eq!(router.recorded_by(JobKind::Review), None);
+
+    store.trust_reviews("admin").unwrap();
+    assert_eq!(
+        router.recorded_by(JobKind::Review).as_deref(),
+        Some(REVIEW_WORKER)
+    );
+    // The review started before trust stays where it runs: the pass finds
+    // it on the lane runner, and it is not the review worker's.
+    assert!(router.find(&before.key).unwrap().is_some());
+    // A review started now is the review worker's, which has not connected.
+    let after = store.new_job(run, id, JobKind::Review).unwrap();
+    let down = router.start(&after.key, &spec).unwrap_err();
+    assert!(
+        matches!(&down, PortError::HostDown { host } if host == REVIEW_WORKER),
+        "{down}"
+    );
+    assert_eq!(lanes.started().len(), 1);
+    // Marked as sent, its key is the review worker's: found there, not on
+    // the lane runner.
+    store.mark_review_sent(&after.key).unwrap();
+    let down = router.find(&after.key).unwrap_err();
+    assert!(
+        matches!(&down, PortError::HostDown { host } if host == REVIEW_WORKER),
+        "{down}"
+    );
+}
+
 /// Identities 6: once trust is on, a pass's review, behaviour and verify
 /// jobs go to the review worker and are recorded as `worker:review`; every
 /// other job goes to the ticket's host. With the review worker down, a
@@ -5015,6 +5173,8 @@ fn once_trust_is_on_review_jobs_go_to_the_review_worker() {
     let policy = crate::cli::live_ports(&config, &yard_binary(), Some("example/widgets"), &tokens)
         .unwrap()
         .jobs;
+    let (store, _clock) = crate::store::testing::store();
+    store.trust_reviews("admin").unwrap();
     let router = ReviewRouter {
         lanes: &lanes,
         review: RemoteJobRunner {
@@ -5024,6 +5184,7 @@ fn once_trust_is_on_review_jobs_go_to_the_review_worker() {
             policy,
             review: Some("example/widgets".to_string()),
         },
+        store: &store,
     };
     let spec = |kind: JobKind| JobSpec {
         head: Some(crate::types::CommitSha("0123456789abcdef".to_string())),

@@ -239,7 +239,7 @@ sudo useradd --system --create-home --home-dir /var/lib/yard-review-run --shell 
 sudo chmod 700 /var/lib/yard-review-run
 sudo chmod 750 /var/lib/yard-review
 sudo usermod -aG yard-clients yard-review
-sudo install -d -o yard-review-run -g yard-review-run -m 0700 \
+sudo install -d -o yard-review-run -g yard-review -m 0700 \
   /var/lib/yard-review-run/clones /var/lib/yard-review-run/worktrees /var/lib/yard-review-run/jobs \
   /var/lib/yard-review-run/tmp
 ```
@@ -266,7 +266,7 @@ Config. Copy `worker.example.toml` to `/etc/yard/review-worker.toml` (owner root
 | `yardd` | yardd's `worker_listen` address |
 | `host` | `worker:review` |
 | `token_file` | `/etc/yard/review.token` |
-| `url` | yardd's network API, which the worker asks for each fetch token |
+| `socket` | yardd's socket (`[service] socket`), which the worker asks for each fetch token; `yard-review` reaches it through `yard-clients`. Set `url` instead only where the worker is on another host |
 | `state` | `/var/lib/yard-review-run/jobs` |
 | `check_tmp` | `/var/lib/yard-review-run/tmp` |
 | `clones` | `/var/lib/yard-review-run/clones`, left empty |

@@ -17,3 +17,9 @@ CREATE TRIGGER review_trust_no_delete BEFORE DELETE ON review_trust
 BEGIN
     SELECT RAISE(ABORT, 'review trust is never turned off');
 END;
+
+-- The jobs yardd sent the review worker, marked before the launch goes out:
+-- the launch record a `gh-token` request by `worker:review` is checked
+-- against, and what tells a job started before trust (run where it ran) from
+-- one the review worker owns.
+ALTER TABLE jobs ADD COLUMN review_sent INTEGER NOT NULL DEFAULT 0;

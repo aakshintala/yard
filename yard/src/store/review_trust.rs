@@ -9,7 +9,7 @@ use rusqlite::{OptionalExtension, params};
 use serde_json::Value;
 
 use super::{EventRow, Store, StoreError};
-use crate::types::{TicketId, Timestamp};
+use crate::types::{JobId, TicketId, Timestamp};
 
 /// The review worker's identity: the actor of every record that counts once
 /// trust is on.
@@ -116,10 +116,12 @@ impl Store {
         }))
     }
 
-    /// Whether yardd has a review, behaviour or verify job running on a
-    /// ticket of `repo` with trust on: what it sent the review worker, which
-    /// a `gh-token` request by [`REVIEW_WORKER`] is checked against
-    /// (D-63-1, item 5).
+    /// Whether yardd has sent the review worker a job of a ticket of `repo`
+    /// that has not ended: the launch record a `gh-token` request by
+    /// [`REVIEW_WORKER`] is checked against (D-63-1, item 5). A job's row
+    /// is marked ([`Store::mark_review_sent`]) as its launch goes out, so a
+    /// row reserved but not sent, or a review that ran on a lane host before
+    /// trust, does not count.
     pub fn review_launched(&self, repo: &str) -> Result<bool, StoreError> {
         if !self.review_trusted()? {
             return Ok(false);
@@ -128,11 +130,45 @@ impl Store {
             "SELECT EXISTS (SELECT 1 FROM jobs
                JOIN runs ON runs.id = jobs.run_id
                JOIN tickets ON tickets.id = runs.ticket_id
-             WHERE tickets.repo = ?1 AND jobs.ended_at IS NULL
-               AND jobs.kind IN ('review', 'review-behaviour', 'verify'))",
+             WHERE tickets.repo = ?1 AND jobs.state IS NULL AND jobs.review_sent = 1)",
             [repo],
             |row| row.get(0),
         )?)
+    }
+
+    /// Record that the launch of the job under `key` is being sent to the
+    /// review worker. Done before the launch goes out: the worker may ask
+    /// for its fetch token before the launch call returns.
+    pub fn mark_review_sent(&self, key: &str) -> Result<(), StoreError> {
+        self.conn
+            .execute("UPDATE jobs SET review_sent = 1 WHERE key = ?1", [key])?;
+        Ok(())
+    }
+
+    /// Whether the job `job` was sent to the review worker.
+    pub fn job_review_sent(&self, job: JobId) -> Result<bool, StoreError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT review_sent = 1 FROM jobs WHERE id = ?1",
+                [job.0],
+                |row| row.get(0),
+            )
+            .optional()?
+            .unwrap_or(false))
+    }
+
+    /// Whether the job under `key` was sent to the review worker.
+    pub fn review_sent(&self, key: &str) -> Result<bool, StoreError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT review_sent = 1 FROM jobs WHERE key = ?1",
+                [key],
+                |row| row.get(0),
+            )
+            .optional()?
+            .unwrap_or(false))
     }
 
     /// Turn review trust on, as `by`, once: refused, writing nothing, when
@@ -239,6 +275,38 @@ mod tests {
             let payload = json!({"job": 1, "commit": "c1", "open": [], "by": by});
             store.append_event(id, "verify.done", &payload).unwrap();
         }
+    }
+
+    #[test]
+    fn a_job_is_the_review_workers_only_once_its_launch_is_marked_sent() {
+        use crate::ports::job_runner::JobKind;
+        let (store, _clock) = store();
+        let id = ticket(&store, "t", &[]).id;
+        let repo = store.ticket(id).unwrap().repo;
+        let run = store.start_run(id, "lane-host").unwrap();
+        // Run on a lane host before trust: not the review worker's.
+        let lane = store.new_job(run, id, JobKind::Review).unwrap();
+        store.trust_reviews("admin").unwrap();
+        assert!(!store.review_launched(&repo).unwrap());
+        // Reserved, as the conductor does before it launches: still not.
+        let reserved = store.new_job(run, id, JobKind::Verify).unwrap();
+        assert!(!store.review_launched(&repo).unwrap());
+        store.mark_review_sent(&reserved.key).unwrap();
+        assert!(store.review_launched(&repo).unwrap());
+        assert!(store.review_sent(&reserved.key).unwrap());
+        assert!(!store.review_sent(&lane.key).unwrap());
+        assert!(store.job_review_sent(reserved.id).unwrap());
+        assert!(!store.job_review_sent(lane.id).unwrap());
+        assert!(!store.review_launched("example/other").unwrap());
+        store
+            .finish_job(
+                reserved.id,
+                crate::ports::job_runner::JobState::Succeeded,
+                "",
+                None,
+            )
+            .unwrap();
+        assert!(!store.review_launched(&repo).unwrap());
     }
 
     #[test]

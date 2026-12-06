@@ -7557,3 +7557,36 @@ fn review_trust_on_is_refused_until_nothing_can_pass_as_the_review_worker() {
     let again = answer(&clean, &trust_on).unwrap_err();
     assert!(again.contains("on already"), "{again}");
 }
+
+/// D-63-1, item 3: with trust on, a restart recovers a review that ran on
+/// the lane host before `trust-on` as it recovers any job there, and leaves
+/// alone one sent to the review worker, which its worker holds.
+#[test]
+fn a_restart_after_trust_on_recovers_a_lane_hosts_review_and_leaves_the_review_workers() {
+    let world = World::new("recover-review-trust");
+    let a = world.ticket("a", TicketKind::Task);
+    let run = world.store.start_run(a, "lane-host").unwrap();
+    let before = world.store.new_job(run, a, JobKind::Review).unwrap();
+    world.store.trust_reviews("admin").unwrap();
+    let sent = world.store.new_job(run, a, JobKind::Review).unwrap();
+    world.store.mark_review_sent(&sent.key).unwrap();
+    let jobs = world.lanes.jobs.lock().unwrap();
+    yard::service::reserve_unfinished(
+        &world.store,
+        world.config(),
+        "lane-host",
+        &world.shared,
+        &*jobs,
+        None,
+    )
+    .unwrap();
+    let left: Vec<_> = world
+        .store
+        .unfinished_jobs(a)
+        .unwrap()
+        .into_iter()
+        .map(|job| job.key)
+        .collect();
+    assert_eq!(left, std::slice::from_ref(&sent.key));
+    assert!(!left.contains(&before.key));
+}

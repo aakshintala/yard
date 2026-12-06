@@ -12178,6 +12178,8 @@ impl JobRunner for RecordedBy<'_> {
             && !store.review_trusted().unwrap()
         {
             store.trust_reviews("admin").unwrap();
+            // As the review router does when it sends the launch on.
+            store.mark_review_sent(key).unwrap();
         }
         if spec.kind == JobKind::Review {
             if self.started.get() == self.reviews {
@@ -12314,6 +12316,73 @@ fn a_ticket_reviewed_before_trust_on_is_reviewed_again_on_the_same_head() {
     let reviews = world.job_kinds();
     let reviews = reviews.iter().filter(|kind| **kind == JobKind::Review);
     assert_eq!(reviews.count(), 2);
+    assert_eq!(
+        world.github.statuses(),
+        [(sha("c1"), ReviewStatus::Approved)]
+    );
+}
+
+/// D-63-1, item 3: a review started on a lane host before `trust-on`, found
+/// unfinished by a pass after it, is stopped where it runs and ended, since
+/// its result would not count. The review is sent again to the review
+/// worker, which is marked as the one the worker was sent, and only that job
+/// is.
+#[test]
+fn a_review_left_behind_from_before_trust_on_is_discarded_and_sent_to_the_review_worker() {
+    let world = World::new();
+    world.store.trust_reviews("admin").unwrap();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let run = world.store.start_run(ticket, "test-host").unwrap();
+    let stale = world.store.new_job(run, ticket, JobKind::Review).unwrap();
+    let spec = JobSpec {
+        head: None,
+        token: None,
+        ticket,
+        ticket_kind: yard::store::TicketKind::Task,
+        kind: JobKind::Review,
+        worktree: world.worktree(ticket).path,
+        brief: String::new(),
+        revision: 1,
+        findings: Vec::new(),
+        authors: Vec::new(),
+        builder: None,
+        tier: Tier::Normal,
+        repair: None,
+        conflict: None,
+        merge_review: None,
+        activation: None,
+        docs: String::new(),
+    };
+    let handle = world.jobs.start(&stale.key, &spec).unwrap();
+    world.store.set_job_handle(stale.id, &handle.0).unwrap();
+    let jobs = RecordedBy {
+        inner: &world.jobs,
+        by: Some("worker:review"),
+        reviews: usize::MAX,
+        started: Cell::new(0),
+        trust_at_behaviour: None,
+    };
+    let report = world.conductor_over("lane-a", &jobs).run(ticket).unwrap();
+    assert_eq!(report, done());
+
+    assert_eq!(world.jobs.stopped(), std::slice::from_ref(&stale.key));
+    let all = world.store.jobs(ticket).unwrap();
+    let ended = all.iter().find(|job| job.id == stale.id).unwrap();
+    assert_eq!(ended.state, Some(JobState::Failed));
+    assert!(!world.store.job_review_sent(stale.id).unwrap());
+    let sent: Vec<_> = all
+        .iter()
+        .filter(|job| world.store.job_review_sent(job.id).unwrap())
+        .map(|job| job.kind)
+        .collect();
+    assert!(sent == [JobKind::Review, JobKind::Behaviour], "{sent:?}");
+    // Its records are the review worker's, and the head is approved.
+    let by = Some("worker:review".to_string());
+    assert!(
+        review_actors(&world, ticket)
+            .iter()
+            .all(|actor| *actor == by)
+    );
     assert_eq!(
         world.github.statuses(),
         [(sha("c1"), ReviewStatus::Approved)]

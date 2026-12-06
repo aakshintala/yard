@@ -303,8 +303,9 @@ fn a_user_only_in_the_socket_group_connects_and_one_in_neither_is_refused() {
 /// user (`yard-review-run`) and the lane user (`yard-lane`) are both played
 /// by `YARD_TEST_LANE_USER`, and the review worker's user (`yard-review`) by
 /// the test's own: neither of those can read the review worker's token file
-/// or its `/proc/<pid>/environ`, and the lane user cannot read a review
-/// checkout the runner made with `private_dir`'s 0700.
+/// or its `/proc/<pid>/environ`. The lane user cannot read a review checkout
+/// that `Runner::review_checkout` makes, run here as the test's own user
+/// standing in for `yard-review-run`.
 #[test]
 fn the_review_runner_and_lanes_cannot_reach_the_review_token_and_lanes_cannot_read_review_checkouts()
  {
@@ -322,24 +323,65 @@ fn the_review_runner_and_lanes_cannot_reach_the_review_token_and_lanes_cannot_re
     assert!(!read.status.success(), "{}", text(&read));
     assert!(!String::from_utf8_lossy(&read.stdout).contains("REVIEW-SECRET"));
 
-    // A review checkout: worktrees/<owner>/<name>/<ticket>, each level 0700.
+    // A review checkout, made by the review runner's own code: the test's
+    // user plays `yard-review-run` here and the other user plays a lane. The
+    // runner fetches the head from a repo on disk, as it fetches from GitHub.
+    let origin = dir.join("remote/owner/name");
+    fs::create_dir_all(&origin).unwrap();
+    let git = |args: &[&str]| {
+        let done = Command::new("git")
+            .arg("-C")
+            .arg(&origin)
+            .args([
+                "-c",
+                "user.name=yard test",
+                "-c",
+                "user.email=t@example.invalid",
+            ])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(done.status.success(), "{}", text(&done));
+        String::from_utf8_lossy(&done.stdout).trim().to_string()
+    };
+    git(&["init", "--quiet", "-b", "main"]);
+    git(&["config", "uploadpack.allowAnySHA1InWant", "true"]);
+    fs::write(origin.join("main.rs"), "UNMERGED-CODE").unwrap();
+    git(&["add", "main.rs"]);
+    git(&["commit", "--quiet", "-m", "one"]);
+    let head = git(&["rev-parse", "HEAD"]);
+    let review_file = dir.join("review-worker.toml");
+    fs::write(
+        &review_file,
+        format!(
+            "yardd = \"127.0.0.1:7979\"\nhost = \"worker:review\"\ntoken_file = \"review.token\"\n\
+             yard = \"yard\"\ndelegate = \"delegate\"\nstate = \"review/jobs\"\n\
+             check_tmp = \"review/tmp\"\nclones = \"review/clones\"\n\
+             worktrees = \"review/worktrees\"\nreview = true\nremote = \"{}\"\n",
+            dir.join("remote").display()
+        ),
+    )
+    .unwrap();
+    let runner = yard::worker::runner::Runner::new(WorkerConfig::load(&review_file).unwrap());
+    let order: yard::ports::job_runner::live::Order = serde_json::from_value(serde_json::json!({
+        "kind": "review", "ticket": "t-1", "worktree": "", "findings": []
+    }))
+    .unwrap();
+    let review = yard::ports::job_runner::live::ReviewOrder {
+        repo: "owner/name".to_string(),
+        commit: yard::types::CommitSha(head),
+        base_branch: "main".to_string(),
+        fetch_token: None,
+    };
+    let made = runner.review_checkout(&order, &review).unwrap();
     let worktrees = dir.join("review").join("worktrees");
-    let mut checkout = worktrees.clone();
-    fs::create_dir_all(dir.join("review")).unwrap();
-    mode(&dir.join("review"), 0o755);
-    for part in ["owner", "name", "t-1"] {
-        checkout = checkout.join(part);
-        fs::create_dir_all(&checkout).unwrap();
-    }
-    let mut level = worktrees.clone();
-    mode(&level, 0o700);
-    for part in ["owner", "name", "t-1"] {
-        level = level.join(part);
-        mode(&level, 0o700);
-    }
+    let checkout = made.worktree;
     let source = checkout.join("main.rs");
-    fs::write(&source, "UNMERGED-CODE").unwrap();
-    mode(&source, 0o644);
+    // The runner's own user reads it, so the denials below are the modes'.
+    assert_eq!(fs::read_to_string(&source).unwrap(), "UNMERGED-CODE");
+    // The lane user reaches `dir` and `dir/review`, but nothing under the
+    // worktrees root.
+    mode(&dir.join("review"), 0o755);
     for path in [&worktrees, &checkout] {
         let list = as_user(&other, &["ls", path.to_str().unwrap()]);
         assert!(!list.status.success(), "{}", text(&list));

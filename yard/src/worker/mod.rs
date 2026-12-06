@@ -121,10 +121,15 @@ pub struct WorkerConfig {
     pub url: Option<String>,
     /// Optional: `true` for the review worker (identities.md ticket 6). It
     /// registers with `scope.review` under a `worker:review` token, asks
-    /// `url` for each review's fetch token, and its runner fetches each
+    /// `url`, or else `socket`, for each review's fetch token, and its runner fetches each
     /// review's head into a checkout under `worktrees`.
     #[serde(default)]
     pub review: bool,
+    /// Optional, review worker only: `yardd`'s socket, which the worker asks
+    /// for each fetch token when `url` is unset. The worker's user is in the
+    /// socket's group; its runner's is not.
+    #[serde(default)]
+    pub socket: Option<PathBuf>,
     /// Optional: where a review runner fetches a repo from, as
     /// `<remote>/<owner>/<name>`. Default `https://github.com`.
     #[serde(default)]
@@ -915,20 +920,8 @@ impl Worker {
                 ));
             }
         };
-        let url = self.config.url.as_deref().ok_or_else(|| {
-            failed("the review worker has no url to ask for its fetch token".to_string())
-        })?;
-        let request = crate::service::server::Request {
-            command: crate::cli::Command::GhToken {
-                repo: review.repo.clone(),
-                workflows: false,
-            },
-            stdin: String::new(),
-            token: Some(self.token.clone()),
-        };
-        let issued = crate::service::server::ask_url(url, &request)
-            .map_err(|error| failed(format!("the fetch token for {}: {error}", review.repo)))?;
-        review.fetch_token = Some(job_runner::LaneToken(issued.text.trim().to_string()));
+        let issued = fetch_token_from(&self.config, &self.token, &review.repo)?;
+        review.fetch_token = Some(job_runner::LaneToken(issued));
         Ok(())
     }
 
@@ -940,6 +933,33 @@ impl Worker {
             error: CallError::from_port(&error),
         })
     }
+}
+
+/// A 1-hour `contents` read token for `repo`, asked of `yardd` with the
+/// review worker's own `token`: by the network API at `config.url` when it is
+/// set, else on the socket `config.socket` names, which a review worker with
+/// no network API uses (identities.md section 1).
+fn fetch_token_from(config: &WorkerConfig, token: &str, repo: &str) -> Result<String, PortError> {
+    let request = crate::service::server::Request {
+        command: crate::cli::Command::GhToken {
+            repo: repo.to_string(),
+            workflows: false,
+        },
+        stdin: String::new(),
+        token: Some(token.to_string()),
+    };
+    let issued = match (&config.url, &config.socket) {
+        (Some(url), _) => crate::service::server::ask_url(url, &request),
+        (None, Some(socket)) => crate::service::server::ask(socket, &request),
+        (None, None) => {
+            return Err(failed(
+                "the review worker has neither `socket` nor `url` to ask for its fetch token"
+                    .to_string(),
+            ));
+        }
+    }
+    .map_err(|error| failed(format!("the fetch token for {repo}: {error}")))?;
+    Ok(issued.text.trim().to_string())
 }
 
 /// Stop the job `key` that `registered.stop` names. A check's base run

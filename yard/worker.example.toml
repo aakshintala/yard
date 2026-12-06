@@ -59,6 +59,10 @@ worktrees = "worktrees"
 # it registers with the review scope and takes only review, behaviour review
 # and verify jobs, each fetched into a checkout of the runner's own.
 # review = false
+# Optional, review worker only: yardd's socket, which the worker asks for each
+# fetch token when `url` is unset (the worker's user is in the socket's group;
+# its runner's is not). One of `socket` and `url` is needed.
+# socket = "/run/yard/yardd.sock"
 # Optional, review worker only: where the runner fetches <owner>/<name> from.
 # Default https://github.com.
 # remote = "https://github.com"

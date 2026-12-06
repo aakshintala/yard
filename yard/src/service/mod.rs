@@ -536,11 +536,11 @@ pub fn reserve_unfinished(
         Ok(gate::Need::of(config, &repo, job.ticket))
     };
     let restarted = format!("{NOT_STARTED}yardd restarted before the job began");
-    let trusted = store.review_trusted()?;
     for job in store.unfinished_jobs_on(host)? {
-        // Once trust is on, a review or verify job is the review worker's,
-        // not this host's: the pass that waits on it finds it there.
-        if trusted && crate::ports::job_runner::remote::reviews(job.kind) {
+        // A job sent to the review worker is its, not this host's: the pass
+        // that waits on it finds it there. One started here before trust is
+        // recovered here, and the pass discards it.
+        if job.review_sent {
             continue;
         }
         let ended = if dispatcher::stopped(&store.events(job.ticket)?).is_some() {
@@ -720,17 +720,14 @@ impl Lanes for LiveLanes {
             }
             false => (&live.jobs, &live.git),
         };
-        let routed;
-        let jobs = match self.review_jobs(&store, &repo)? {
-            Some(review) => {
-                routed = ReviewRouter {
-                    lanes: jobs,
-                    review,
-                };
-                &routed as &dyn JobRunner
-            }
-            None => jobs,
+        // Routed by the store at each launch, so a `trust-on` during the
+        // pass takes effect without ending it.
+        let routed = ReviewRouter {
+            lanes: jobs,
+            review: self.review_jobs(&repo)?,
+            store: &store,
         };
+        let jobs = &routed as &dyn JobRunner;
         let ports = Ports {
             store: &store,
             github: &github,
@@ -753,14 +750,12 @@ impl Lanes for LiveLanes {
             host,
             live_ports(&self.config, &self.yard, Some(&repo), &self.tokens)?.jobs,
         )?;
-        if let Some(review) = self.review_jobs(&store, &repo)? {
-            let routed = ReviewRouter {
-                lanes: &*jobs,
-                review,
-            };
-            return stop_jobs(&store, host, shared, &routed, ticket, keys);
-        }
-        stop_jobs(&store, host, shared, &*jobs, ticket, keys)
+        let routed = ReviewRouter {
+            lanes: &*jobs,
+            review: self.review_jobs(&repo)?,
+            store: &store,
+        };
+        stop_jobs(&store, host, shared, &routed, ticket, keys)
     }
 
     fn main_ci(&self, repo: &str) -> Result<BaseCi, ConductorError> {
@@ -923,24 +918,17 @@ impl LiveLanes {
         lane_token_from(&self.config, &self.lane_tokens)
     }
 
-    /// Once `yard review trust-on` has run, the review worker's runner for
-    /// `repo`'s review, behaviour and verify jobs (identities.md ticket 6);
-    /// `None` before, when they run where they ran.
-    fn review_jobs(
-        &self,
-        store: &Store,
-        repo: &str,
-    ) -> Result<Option<RemoteJobRunner>, StoreError> {
-        if !store.review_trusted()? {
-            return Ok(None);
-        }
-        Ok(Some(RemoteJobRunner {
+    /// The review worker's runner for `repo`'s review, behaviour and verify
+    /// jobs (identities.md ticket 6). A [`ReviewRouter`] uses it from
+    /// `yard review trust-on` on, and not before.
+    fn review_jobs(&self, repo: &str) -> Result<RemoteJobRunner, StoreError> {
+        Ok(RemoteJobRunner {
             workers: self.workers.clone(),
             host: crate::store::REVIEW_WORKER.to_string(),
             lane_token: crate::ports::job_runner::remote::no_lane_token(),
             policy: live_ports(&self.config, &self.yard, Some(repo), &self.tokens)?.jobs,
             review: Some(repo.to_string()),
-        }))
+        })
     }
 
     /// `host`'s git: its worker's when it has a `worker_token`, since its

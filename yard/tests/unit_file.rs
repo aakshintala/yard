@@ -196,6 +196,17 @@ fn the_install_steps_set_up_the_worker_and_the_runner() {
     ] {
         assert!(text.contains(needed), "INSTALL.md lacks {needed:?}");
     }
+    // `useradd -g yard-review` gives the runner user no group of its own, so
+    // the directories it owns are installed in `yard-review`.
+    assert!(
+        text.contains("--shell /usr/sbin/nologin -g yard-review yard-review-run"),
+        "the runner user's group changed"
+    );
+    assert!(
+        text.contains("install -d -o yard-review-run -g yard-review -m 0700")
+            && !text.contains("-g yard-review-run"),
+        "INSTALL.md names a group `yard-review-run` that no command creates"
+    );
 }
 
 /// On the box the socket is 0660 in `yard-clients`, in a `/run/yard` a

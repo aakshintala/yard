@@ -1048,6 +1048,16 @@ impl Conductor<'_> {
         Ok(())
     }
 
+    /// The actor a `kind` job's record carries: the review worker's, for a
+    /// job that was sent to it. A job that ran where it ran before trust,
+    /// and so is not the review worker's, carries none and does not count.
+    fn recorded_by(&self, job: JobId, kind: JobKind) -> Result<Option<String>, StoreError> {
+        match self.jobs.recorded_by(kind) {
+            Some(by) if self.store.job_review_sent(job)? => Ok(Some(by)),
+            _ => Ok(None),
+        }
+    }
+
     /// The ticket's record as the conductor reads it: with review trust on,
     /// without the review and verify records the review worker did not
     /// write, so the head they judged is reviewed again (identities.md
@@ -1989,7 +1999,7 @@ impl Conductor<'_> {
                     }
                     .to_record()
                 };
-                let by = self.jobs.recorded_by(job_kind);
+                let by = self.recorded_by(job, job_kind)?;
                 let event = |review, findings: &[FindingId]| {
                     event(review, findings).map(|record| recorded_by(record, by.as_deref()))
                 };
@@ -2185,7 +2195,7 @@ impl Conductor<'_> {
                     causes: &causes,
                     elsewhere: &elsewhere,
                 };
-                let by = self.jobs.recorded_by(JobKind::Verify);
+                let by = self.recorded_by(job, JobKind::Verify)?;
                 let event = |open: &[FindingId], surveyor: &[FindingId], causes: &Causes| {
                     event(open, surveyor, causes).map(|record| recorded_by(record, by.as_deref()))
                 };
@@ -3787,6 +3797,19 @@ impl Conductor<'_> {
             let (job, left_behind) = loop {
                 let (job, left_behind) =
                     self.store.reserve_job(self.held(spec.ticket), run, kind)?;
+                // A job left behind from before trust ran where a lane could
+                // shape its result, which would not count: it is stopped where
+                // it runs and another is sent to the review worker.
+                if left_behind
+                    && self.jobs.recorded_by(kind).is_some()
+                    && !self.store.job_review_sent(job.id)?
+                {
+                    self.jobs.stop(&job.key)?;
+                    let log =
+                        "discarded: it started before review trust, so its result would not count";
+                    self.store.finish_job(job.id, JobState::Failed, log, None)?;
+                    continue;
+                }
                 match on {
                     Some(commit) if left_behind && job.commit.as_ref() != Some(commit) => {
                         self.jobs.stop(&job.key)?;
@@ -3824,6 +3847,13 @@ impl Conductor<'_> {
                         self.store.finish_job(job.id, JobState::Failed, log, None)?;
                         continue;
                     };
+                    // Marked before the launch goes out: the review worker
+                    // may ask for its fetch token before the call returns.
+                    // The runner marks it too, at the moment it routes the
+                    // launch, so a `trust-on` between the two is not missed.
+                    if self.jobs.recorded_by(kind).is_some() {
+                        self.store.mark_review_sent(&job.key)?;
+                    }
                     self.start_or_resume(&started, &job)?
                 }
             };
