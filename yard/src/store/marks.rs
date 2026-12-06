@@ -119,7 +119,11 @@ impl MarkSet {
 /// Every role's mark: each picked pair, then for each of `roles` with no
 /// pick, in byte order of its name, the pair its name gives, or when a role
 /// holds that one the next pair in the file's order that none holds.
-pub fn resolve(roles: &[&str], picked: &BTreeMap<String, Mark>) -> BTreeMap<String, RoleMark> {
+/// Refused when a role finds no pair free: no two roles share a mark.
+pub fn resolve(
+    roles: &[&str],
+    picked: &BTreeMap<String, Mark>,
+) -> Result<BTreeMap<String, RoleMark>, StoreError> {
     resolve_in(mark_set(), roles, picked)
 }
 
@@ -127,7 +131,7 @@ fn resolve_in(
     set: &MarkSet,
     roles: &[&str],
     picked: &BTreeMap<String, Mark>,
-) -> BTreeMap<String, RoleMark> {
+) -> Result<BTreeMap<String, RoleMark>, StoreError> {
     let mut held: BTreeSet<usize> = picked.values().filter_map(|mark| set.index(mark)).collect();
     let mut marks: BTreeMap<String, RoleMark> = picked
         .iter()
@@ -150,14 +154,18 @@ fn resolve_in(
     unpicked.sort_unstable();
     unpicked.dedup();
     for role in unpicked {
-        let mut index = set.derived_index(role);
-        // More roles than pairs would loop for ever: past that, share.
-        for _ in 0..DERIVED_PAIRS {
-            if !held.contains(&index) {
-                break;
-            }
-            index = (index + 1) % DERIVED_PAIRS;
-        }
+        let start = set.derived_index(role);
+        // The probe visits each pair once; none free means every pair is
+        // held, and a role may not share one.
+        let index = (0..DERIVED_PAIRS)
+            .map(|step| (start + step) % DERIVED_PAIRS)
+            .find(|candidate| !held.contains(candidate))
+            .ok_or_else(|| {
+                StoreError::Board(format!(
+                    "{role} has no free mark: all {DERIVED_PAIRS} pairs are held, \
+                     so there are more roles than marks"
+                ))
+            })?;
         held.insert(index);
         marks.insert(
             role.to_string(),
@@ -167,7 +175,7 @@ fn resolve_in(
             },
         );
     }
-    marks
+    Ok(marks)
 }
 
 /// What `yard role mark` changed: the role, its mark before and after.
@@ -201,7 +209,7 @@ impl Store {
 
     /// The mark of each of `roles`.
     pub fn marks(&self, roles: &[&str]) -> Result<BTreeMap<String, RoleMark>, StoreError> {
-        Ok(resolve(roles, &self.picked_marks()?))
+        resolve(roles, &self.picked_marks()?)
     }
 
     /// Set `role`'s mark, as `by`: the glyph and colour given, the one not
@@ -395,7 +403,7 @@ mod tests {
         // glyph or colour order, or a name's removal changes the mark of every
         // role that picked none, and fails here (Amendment D-278-1 (4)).
         let pinned = |role: &str| {
-            let mark = &resolve(&[role], &BTreeMap::new())[role].mark;
+            let mark = &resolve(&[role], &BTreeMap::new()).unwrap()[role].mark;
             (mark.glyph.clone(), mark.colour.clone())
         };
         for (role, glyph, colour) in [
@@ -436,9 +444,9 @@ mod tests {
     /// the next free pair a collision takes.
     #[test]
     fn adding_a_glyph_or_a_colour_changes_no_derived_mark() {
-        let names: Vec<String> = (0..300).map(|n| format!("role{n}")).collect();
+        let names: Vec<String> = (0..DERIVED_PAIRS).map(|n| format!("role{n}")).collect();
         let roles: Vec<&str> = names.iter().map(String::as_str).collect();
-        let before = resolve_in(mark_set(), &roles, &BTreeMap::new());
+        let before = resolve_in(mark_set(), &roles, &BTreeMap::new()).unwrap();
         let mut grown = mark_set().clone();
         grown.glyphs.push(Glyph {
             name: "newglyph".into(),
@@ -449,7 +457,10 @@ mod tests {
             light: "#000000".into(),
             dark: "#ffffff".into(),
         });
-        assert_eq!(resolve_in(&grown, &roles, &BTreeMap::new()), before);
+        assert_eq!(
+            resolve_in(&grown, &roles, &BTreeMap::new()).unwrap(),
+            before
+        );
     }
 
     #[test]
@@ -472,14 +483,36 @@ mod tests {
             (b, a)
         };
         let index = set.derived_index(&first);
-        let marks = resolve(&[later.as_str(), first.as_str()], &BTreeMap::new());
+        let marks = resolve(&[later.as_str(), first.as_str()], &BTreeMap::new()).unwrap();
         assert_eq!(marks[&first].mark, set.pair(index));
         assert_eq!(marks[&later].mark, set.pair((index + 1) % DERIVED_PAIRS));
         // A picked pair is skipped too.
         let mut picked = BTreeMap::new();
         picked.insert("other".to_string(), set.pair((index + 1) % DERIVED_PAIRS));
-        let marks = resolve(&[later.as_str(), first.as_str(), "other"], &picked);
+        let marks = resolve(&[later.as_str(), first.as_str(), "other"], &picked).unwrap();
         assert_eq!(marks[&later].mark, set.pair((index + 2) % DERIVED_PAIRS));
+    }
+
+    /// 192 roles fill the 192 pairs, each its own; a 193rd is refused, not
+    /// given a pair another role holds.
+    #[test]
+    fn a_role_with_no_free_pair_is_refused_not_given_a_shared_mark() {
+        let names: Vec<String> = (0..=DERIVED_PAIRS).map(|n| format!("role{n}")).collect();
+        let roles: Vec<&str> = names.iter().map(String::as_str).collect();
+        let full = resolve(&roles[..DERIVED_PAIRS], &BTreeMap::new()).unwrap();
+        let pairs: BTreeSet<(&str, &str)> = full
+            .values()
+            .map(|m| (m.mark.glyph.as_str(), m.mark.colour.as_str()))
+            .collect();
+        assert_eq!(pairs.len(), DERIVED_PAIRS);
+        let error = resolve(&roles, &BTreeMap::new()).unwrap_err().to_string();
+        assert!(error.contains("no free mark"), "{error}");
+        // Picked pairs count: 192 picks leave an unpicked role none.
+        let picked: BTreeMap<String, Mark> = full
+            .into_iter()
+            .map(|(role, held)| (role, held.mark))
+            .collect();
+        assert!(resolve(&["latecomer"], &picked).is_err());
     }
 
     #[test]

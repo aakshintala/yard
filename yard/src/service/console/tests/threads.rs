@@ -921,8 +921,18 @@ fn unread_follows_the_owners_last_look_and_ignores_the_owners_own_posts() {
             .unwrap()["unread"]
             .clone()
     };
-    // The owner's own root, never looked at: not unread.
+    // A thread with no `reads` row is unread, even when the owner wrote its
+    // only post (D-278-1 (2)); looking at it makes it read.
+    assert_eq!(row(&world)["unread"], true);
+    assert_eq!(nav_unread(&world), 1);
+    ok(
+        &world,
+        &phone,
+        &format!("/api/topics/{note}/seen"),
+        json!({"post": note}),
+    );
     assert_eq!(row(&world)["unread"], false);
+    assert_eq!(nav_unread(&world), 0);
     let answer = reply(&world, "flywheel", note, "On it.");
     assert_eq!(row(&world)["unread"], true);
     assert_eq!(nav_unread(&world), 1);

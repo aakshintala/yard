@@ -137,6 +137,25 @@ impl From<serde_json::Error> for Refusal {
     }
 }
 
+/// Whether post `post` is in the topic of root `root`. A post that is
+/// missing or in no topic is `false`; a database error is the caller's to
+/// report as the server failure it is, not as a bad request.
+fn in_topic(store: &Store, root: i64, post: i64) -> Result<bool, StoreError> {
+    in_root(store.topic(post), root)
+}
+
+/// [`in_topic`] for the answer of the lookup.
+pub(super) fn in_root(
+    found: Result<crate::store::Topic, StoreError>,
+    root: i64,
+) -> Result<bool, StoreError> {
+    match found {
+        Ok(topic) => Ok(topic.root.id == root),
+        Err(StoreError::NoPost(_) | StoreError::NotInTopic(_)) => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
 impl From<StoreError> for Refusal {
     fn from(error: StoreError) -> Refusal {
         let status = match &error {
@@ -568,14 +587,11 @@ pub fn run(
             let root = store.topic(post_id(id)?)?.root.id;
             // The post must be in the thread; a lower id than the one held
             // is accepted and changes nothing.
-            match store.topic(post) {
-                Ok(topic) if topic.root.id == root => {}
-                _ => {
-                    return Err(Refusal::new(
-                        400,
-                        format!("post {post} is not in topic {root}"),
-                    ));
-                }
+            if !in_topic(store, root, post)? {
+                return Err(Refusal::new(
+                    400,
+                    format!("post {post} is not in topic {root}"),
+                ));
             }
             store.mark_read(root, post)?;
             Ok((json!({ "ok": true, "text": "Seen" }), None))
@@ -592,15 +608,13 @@ pub fn run(
                 None => id,
                 Some(quoted) => {
                     let root = store.topic(id)?.root.id;
-                    match store.topic(quoted) {
-                        Ok(topic) if topic.root.id == root => quoted,
-                        _ => {
-                            return Err(Refusal::new(
-                                400,
-                                format!("post {quoted} is not in topic {root}"),
-                            ));
-                        }
+                    if !in_topic(store, root, quoted)? {
+                        return Err(Refusal::new(
+                            400,
+                            format!("post {quoted} is not in topic {root}"),
+                        ));
                     }
+                    quoted
                 }
             };
             let post = store.new_post_tagged(

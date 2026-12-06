@@ -510,16 +510,19 @@ impl Thread {
         self.topic.replies.last().unwrap_or(&self.topic.root)
     }
 
-    /// Unread: open, not muted, the owner a member, and holding a post
-    /// newer than the owner's last look that the owner did not write. A
-    /// thread the owner never looked at is unread by any such post.
+    /// Unread: open, not muted, the owner a member, and either no `reads`
+    /// row (a thread the owner never looked at is unread, whoever wrote
+    /// it: D-278-1 (2)) or a post newer than the owner's last look that
+    /// the owner did not write.
     fn unread(&self) -> bool {
         self.topic.open
             && !self.muted
             && self.member(OWNER)
-            && std::iter::once(&self.topic.root)
-                .chain(&self.topic.replies)
-                .any(|post| post.sender != OWNER && self.read.is_none_or(|read| post.id > read))
+            && self.read.is_none_or(|read| {
+                std::iter::once(&self.topic.root)
+                    .chain(&self.topic.replies)
+                    .any(|post| post.sender != OWNER && post.id > read)
+            })
     }
 }
 
