@@ -6,8 +6,9 @@
 # this file is copied into, so the run's database is new and empty.
 #
 # Replace `<owner>/<name>` with the repo, the logins in `team_logins` with
-# the repo's team, and `app_id` with the agents App's id. The import tables
-# below are the first repo's, as rehearsed.
+# the repo's team, and `app_id` and `key_path` with the rehearsal App's (a
+# read-only App, never the agents App: its key is yardd's alone). The import
+# tables below are the first repo's, as rehearsed.
 
 database = "rehearsal.db"
 clones = "clones"
@@ -83,17 +84,20 @@ builds = 1
 [github]
 api = "https://api.github.com"
 
-# The import reads issues through the agents App. The key is read at use
-# and never copied; point key_path at the key file the person running the
-# rehearsal already holds.
+# The dry run reads issues through a read-only rehearsal App (Issues: read,
+# Metadata: read, nothing else), made by the owner and installed on the repo.
+# Its key is read at use and never copied; point key_path at the key file
+# the role running the rehearsal holds. The agents App's key is not used:
+# only yardd can read it (identities.md, section 5).
 [github.agents]
 app_id = 1
 key_path = "agents.pem"
 
-# Required by the config; a dry run makes no call through it.
+# Required by the config; a dry run makes no call through it. Give it the
+# rehearsal App's id and key too.
 [github.reviewer]
-app_id = 2
-key_path = "reviewer.pem"
+app_id = 1
+key_path = "agents.pem"
 
 [jobs]
 delegate = "delegate"
