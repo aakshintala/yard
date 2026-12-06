@@ -3801,7 +3801,7 @@ fn run_pass(
     // as the store takes it for a claim; yardd knows, and `yard run` there
     // asks it.
     let remote = env.config.remote(host);
-    if let Some(bar) = crate::store::mark_bar(&row, host, remote) {
+    if let Some(bar) = crate::store::mark_bar(&row, host, remote, false) {
         let by_worker = match remote && row.host_mark.is_none() {
             true => " (--direct cannot hear the worker's only_marked: ask yardd)",
             false => "",

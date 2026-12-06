@@ -159,14 +159,17 @@ pub const TICKET_MARKED: &str = "ticket.marked";
 /// (identities.md section 3), or `None` when it may: a ticket marked for a
 /// host runs on no other, and a host that takes only marked tickets
 /// (`only_marked`) takes only those marked for it whose text came from inside
-/// the team.
-pub fn mark_bar(ticket: &Ticket, host: &str, only_marked: bool) -> Option<String> {
+/// the team. A ticket already admitted (`draining`) and unmarked keeps
+/// running on a host that has since turned `only_marked`: the host drains
+/// its running work and takes no new unmarked ticket (D-162-2).
+pub fn mark_bar(ticket: &Ticket, host: &str, only_marked: bool, draining: bool) -> Option<String> {
     let id = ticket.id;
     match ticket.host_mark.as_deref() {
         Some(marked) if marked != host => {
             Some(format!("{id} is marked for host {marked}, not {host}"))
         }
         _ if !only_marked => None,
+        None if draining => None,
         None => Some(format!("{host} takes only tickets marked host:{host}")),
         Some(_) => ticket.outside.then(|| {
             format!("{host} takes only marked tickets, and {id}'s text came from outside the team")

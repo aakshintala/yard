@@ -697,7 +697,7 @@ impl Dispatcher {
                 let on = host.as_deref().unwrap_or(&self.config.service.host);
                 let down = on == marked
                     && (!connected(&self.config, &self.shared, on) || state.awaiting.contains(on));
-                let why = match mark_bars(&self.config, &self.shared, &ticket, on) {
+                let why = match mark_bars(&self.config, &self.shared, &ticket, on, false) {
                     Some(bar) => Some(bar),
                     None if down => Some("down".to_string()),
                     None => None,
@@ -722,9 +722,11 @@ impl Dispatcher {
                 &mut medians,
             )?;
             if let Err(why) = admitted {
-                // A ready ticket marked for a host that cannot take it now
-                // (its lanes are full) says so, as one placed nowhere does.
-                if let (true, Some(marked)) = (is_ready, &ticket.host_mark) {
+                // A ready ticket, or one held and waiting after an unpark,
+                // marked for a host that cannot take it now (its lanes are
+                // full) says so, as one placed nowhere does.
+                let waiting = is_ready || standing(&self.store, id)? == Standing::Waiting;
+                if let (true, Some(marked)) = (waiting, &ticket.host_mark) {
                     let why = format!("held for host {marked}: {why}");
                     unplaced.insert(id, (ticket.repo.clone(), why));
                 }
@@ -937,9 +939,17 @@ pub fn only_marked(config: &Config, shared: &Shared, host: &str) -> bool {
 /// Why `ticket` may not be claimed on `host` under the host marks
 /// (identities.md section 3), or `None` when it may: a ticket marked for a
 /// host runs on no other, and a host that takes only marked tickets takes
-/// only those marked for it whose text came from inside the team.
-pub fn mark_bars(config: &Config, shared: &Shared, ticket: &Ticket, host: &str) -> Option<String> {
-    crate::store::mark_bar(ticket, host, only_marked(config, shared, host))
+/// only those marked for it whose text came from inside the team. A ticket
+/// already admitted on the host (`draining`) is not turned off by the host
+/// turning `only_marked` (D-162-2).
+pub fn mark_bars(
+    config: &Config,
+    shared: &Shared,
+    ticket: &Ticket,
+    host: &str,
+    draining: bool,
+) -> Option<String> {
+    crate::store::mark_bar(ticket, host, only_marked(config, shared, host), draining)
 }
 
 /// The hosts that take only marked tickets ([`only_marked`]), for a store
@@ -969,7 +979,7 @@ fn held_for(
     } else if !serves(config, shared, marked, &ticket.repo) {
         format!("it does not list {}", ticket.repo)
     } else {
-        mark_bars(config, shared, ticket, marked).unwrap_or_else(|| "no lane".to_string())
+        mark_bars(config, shared, ticket, marked, false).unwrap_or_else(|| "no lane".to_string())
     };
     format!("held for host {marked}: {why}")
 }
@@ -1064,7 +1074,7 @@ pub fn place_ready(
         {
             continue;
         }
-        if mark_bars(config, shared, ticket, host).is_some() {
+        if mark_bars(config, shared, ticket, host, false).is_some() {
             barred = true;
             continue;
         }
@@ -1217,7 +1227,10 @@ pub fn admit(
     // (identities.md section 3). A close starts no work. A ticket `yard host
     // forget` took from its host is judged where it would run now: marked
     // for the host it was taken from, it runs on no other.
-    if !closing && let Some(bar) = mark_bars(config, shared, &ticket, &host) {
+    // A ticket this host already holds drains across the host turning
+    // `only_marked`, unless a mark changed since its claim (D-162-2).
+    let draining = store.held_by(&holder(&host))?.contains(&id) && store.drains(id)?;
+    if !closing && let Some(bar) = mark_bars(config, shared, &ticket, &host, draining) {
         return Ok(Err(bar));
     }
     if let Some(stop) = stopped(&events) {

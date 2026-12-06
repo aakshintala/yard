@@ -6166,6 +6166,76 @@ fn a_forgotten_marked_ticket_runs_on_no_other_host_and_a_held_one_says_why_it_wa
     );
 }
 
+/// identities.md section 3, D-162-2: a host that turns `only_marked` drains
+/// the unmarked ticket it holds and takes no new unmarked one; a ticket whose
+/// mark was set and cleared after its claim is not drained.
+#[test]
+fn a_host_that_turns_only_marked_drains_what_it_holds_and_takes_nothing_new() {
+    let world = two_hosts("mark-drain", |text| text);
+    let far = fake_worker(&world.shared, "far-host", &["example/widgets"]);
+    let [a, b, c] = ["a", "b", "c"].map(|title| world.ticket(title, TicketKind::Task));
+    let lease = std::time::Duration::from_secs(600);
+    world.store.claim(a, "run@far-host", lease).unwrap();
+    world.store.claim(c, "run@far-host", lease).unwrap();
+    // Its worker reports `only_marked` after the claims.
+    world
+        .shared
+        .workers
+        .remove(&world.shared.workers.get("far-host").unwrap());
+    drop(far);
+    let _far = fake_worker_with(&world.shared, "far-host", &["example/widgets"], None, true);
+    world.ask(&["ticket", "mark", "t-3", "host:far-host"]);
+    world.ask(&["ticket", "mark", "t-3", "host", "--clear"]);
+
+    let admit = |ticket| {
+        let mut medians = yard::dispatcher::Medians::new();
+        yard::dispatcher::admit(
+            &world.store,
+            world.config(),
+            &*world.lanes,
+            &world.shared,
+            ticket,
+            Some("far-host"),
+            &mut medians,
+        )
+        .unwrap()
+    };
+    assert_eq!(admit(a), Ok("far-host".to_string()));
+    let why = admit(b).unwrap_err();
+    assert!(why.contains("far-host takes only tickets marked"), "{why}");
+    let why = admit(c).unwrap_err();
+    assert!(why.contains("far-host takes only tickets marked"), "{why}");
+}
+
+/// identities.md section 3, D-162-1: a marked ticket that keeps its claim
+/// through a park, unparked while its host's lanes are full, says it is held
+/// for the host.
+#[test]
+fn a_held_marked_ticket_waiting_for_a_lane_says_it_is_held_for_its_host() {
+    let mut world = two_hosts("mark-waiting", |text| text);
+    let _far = fake_worker(&world.shared, "far-host", &["example/widgets"]);
+    let [a, b] = ["a", "b"].map(|title| world.ticket(title, TicketKind::Task));
+    world.ask(&["ticket", "mark", "t-1", "host:far-host"]);
+    world.ask(&["ticket", "mark", "t-2", "host:far-host"]);
+    assert_eq!(world.tick(), [a]);
+    // a parks and frees far-host's one lane for b; unparked, it waits.
+    park(&world, a, "job_failed");
+    assert_eq!(world.tick(), [b]);
+    world.ask(&["unpark", "t-1", "--by", "flywheel"]);
+    world.clock.advance(WAIT);
+    // b's pass goes on; a's is refused for want of a lane.
+    assert_eq!(world.tick(), [b]);
+    assert_eq!(world.store.held_by("run@far-host").unwrap(), [a, b]);
+
+    let status = world.ask(&["status"]);
+    let unplaced = status.value["unplaced"].as_array().unwrap();
+    assert_eq!(unplaced.len(), 1, "{unplaced:?}");
+    assert_eq!(unplaced[0]["ticket"], "t-1");
+    let why = unplaced[0]["why"].as_str().unwrap();
+    assert!(why.starts_with("held for host far-host: "), "{why}");
+    assert!(why.contains("far-host"), "{why}");
+}
+
 /// identities.md section 3, D-162-1: the mark is read when the claim is
 /// written. A mark cleared after admission lets nothing through to a host
 /// that takes only marked tickets.

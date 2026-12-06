@@ -3821,7 +3821,16 @@ impl Conductor<'_> {
             let (holder, lease) = (&self.config.holder, self.config.lease);
             match self.jobs.wait_for(&handle, lease / 2)? {
                 Some(state) => break state,
-                None if self.store.renew_claim(spec.ticket, holder, lease)? => {}
+                // The host marks are read at every renewal, so a mark set,
+                // changed or cleared while the job runs ends the pass at the
+                // next one (identities.md section 3). A close job renews as
+                // `hold_claim` does, past them.
+                None if match step == Step::AfterMerge {
+                    true => self.store.renew_claim(spec.ticket, holder, lease)?,
+                    false => self
+                        .store
+                        .renew_claim_for_work(spec.ticket, holder, lease)?,
+                } => {}
                 None => Err(StoreError::ClaimLost {
                     ticket: spec.ticket,
                     holder: holder.clone(),

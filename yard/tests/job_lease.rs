@@ -206,3 +206,33 @@ fn a_wait_whose_claim_lapsed_and_was_taken_ends_the_pass_with_claim_lost() {
     let run = world.store.runs(ticket).unwrap().pop().unwrap();
     assert_eq!(run.outcome.as_deref(), Some("claim_lost"));
 }
+
+/// identities.md section 3: the host marks are read at each renewal while a
+/// job runs, so a ticket marked for another host stops at the next slice.
+#[test]
+fn a_mark_set_while_a_build_runs_ends_the_pass_at_the_next_renewal() {
+    let world = World::new();
+    let ticket = world.ticket();
+    let during = |_| {
+        world
+            .store
+            .set_host_mark(ticket, Some("elsewhere"), "surveyor")
+            .unwrap();
+    };
+    let jobs = Slow {
+        inner: FakeJobRunner::new(),
+        building: Cell::new(None),
+        slices: Cell::new(2),
+        during: &during,
+    };
+
+    match world.run(ticket, &jobs) {
+        Err(ConductorError::Store(StoreError::Refused { reason, .. })) => {
+            assert!(reason.contains("marked for host elsewhere"), "{reason}")
+        }
+        other => panic!("expected a refusal, got {other:?}"),
+    }
+    // It stopped at the first slice, with the build unfinished.
+    assert_eq!(jobs.slices.get(), 1);
+    assert_eq!(world.store.unfinished_jobs(ticket).unwrap().len(), 1);
+}
