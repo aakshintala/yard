@@ -58,7 +58,7 @@ pub struct Subject {
     /// the record it matched, which `wake` names.
     pub id: Option<i64>,
     /// For a `due` subject: the record a `wake_on` trigger matched, written
-    /// `due:E-<seq>` or `due:P-<id>`. None for a commitment's fire and for
+    /// `due:E-<seq>`, `due:P-<id>` or `due:F-<id>`. None for a commitment and for
     /// every other kind.
     pub wake: Option<Wake>,
 }
@@ -70,6 +70,10 @@ pub enum Wake {
     Post,
     /// A new ticket, for `ticket:*:new`.
     Ticket,
+    /// A `due` post a repeating commitment's fire wrote, written `F-<id>`:
+    /// each match of a repeating trigger is its own subject, so two matches
+    /// before the first starts are two activations.
+    Fire,
 }
 
 impl Subject {
@@ -90,6 +94,7 @@ impl Subject {
             Some(Wake::Event) => format!("E-{id}"),
             Some(Wake::Post) => format!("P-{id}"),
             Some(Wake::Ticket) => format!("t-{id}"),
+            Some(Wake::Fire) => format!("F-{id}"),
             None => id.to_string(),
         })
     }
@@ -109,7 +114,7 @@ impl Subject {
             (SubjectKind::Improve, None) => None,
             (SubjectKind::Improve, Some(_)) | (_, None) => return Err(bad()),
             (_, Some(id)) => {
-                let (prefix, digits) = ["P-", "E-", "C-", "t-"]
+                let (prefix, digits) = ["P-", "E-", "C-", "t-", "F-"]
                     .iter()
                     .find_map(|prefix| id.strip_prefix(prefix).map(|digits| (*prefix, digits)))
                     .unwrap_or(("", id));
@@ -118,6 +123,7 @@ impl Subject {
                         "E-" => Some(Wake::Event),
                         "P-" => Some(Wake::Post),
                         "t-" => Some(Wake::Ticket),
+                        "F-" => Some(Wake::Fire),
                         _ => None,
                     };
                 }
