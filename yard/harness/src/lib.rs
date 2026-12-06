@@ -236,6 +236,31 @@ pub fn retryable(o: &Outcome, retried_401: bool) -> bool {
 /// passing failure at most [`MAX_RETRIES`] times. `on` gets each event as
 /// it arrives. The run stops early when `handle` is stopped.
 pub fn run(spec: &Spec, handle: &Handle, on: &mut dyn FnMut(&Event)) -> Finished {
+    run_with_clock(spec, handle, &SystemClock, on)
+}
+
+/// The time the watchdog reads: the idle windows and the deadline are
+/// judged against it. Tests give it a clock they move.
+pub trait Clock: Send + Sync {
+    fn now(&self) -> Instant;
+}
+
+/// The real time.
+pub struct SystemClock;
+
+impl Clock for SystemClock {
+    fn now(&self) -> Instant {
+        Instant::now()
+    }
+}
+
+/// `run`, with the time the watchdog reads given.
+pub fn run_with_clock(
+    spec: &Spec,
+    handle: &Handle,
+    clock: &dyn Clock,
+    on: &mut dyn FnMut(&Event),
+) -> Finished {
     let mut attempt = spec.clone();
     attempt.prompt = status::with_instruction(&spec.prompt);
     let mut usage = Usage::default();
@@ -243,7 +268,7 @@ pub fn run(spec: &Spec, handle: &Handle, on: &mut dyn FnMut(&Event)) -> Finished
     let mut retries = 0;
     let mut retried_401 = false;
     let last = loop {
-        let out = process::attempt(&attempt, handle, on);
+        let out = process::attempt(&attempt, handle, clock, on);
         usage.add(&out.usage);
         reported = reported.zip(out.cost_usd).map(|(a, b)| a + b);
         if retries < MAX_RETRIES && !handle.stopping() && retryable(&out, retried_401) {

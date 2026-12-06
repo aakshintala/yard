@@ -8,7 +8,7 @@
 //! while the model's last action was a tool call.
 
 use crate::claude::{self, Parser, Session};
-use crate::{Driver, Ended, Event, Handle, Outcome, Spec};
+use crate::{Clock, Driver, Ended, Event, Handle, Outcome, Spec};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::process::CommandExt;
 use std::process::{Command, Stdio};
@@ -26,7 +26,12 @@ enum Pipe {
     Stderr,
 }
 
-pub(crate) fn attempt(spec: &Spec, handle: &Handle, on: &mut dyn FnMut(&Event)) -> Outcome {
+pub(crate) fn attempt(
+    spec: &Spec,
+    handle: &Handle,
+    clock: &dyn Clock,
+    on: &mut dyn FnMut(&Event),
+) -> Outcome {
     let Driver::Claude = spec.driver;
     let fresh;
     let session = match spec.resume.as_deref() {
@@ -104,7 +109,7 @@ pub(crate) fn attempt(spec: &Spec, handle: &Handle, on: &mut dyn FnMut(&Event)) 
         }
     });
 
-    let mut last = Instant::now();
+    let mut last = clock.now();
     let mut ended = Ended::Exited;
     let mut killed: Option<Instant> = None;
     let mut exited = false;
@@ -122,12 +127,12 @@ pub(crate) fn attempt(spec: &Spec, handle: &Handle, on: &mut dyn FnMut(&Event)) 
         };
         match got {
             Ok(Pipe::Line(line)) => {
-                last = Instant::now();
+                last = clock.now();
                 for ev in parser.line(&line) {
                     on(&ev);
                 }
             }
-            Ok(Pipe::Stderr) => last = Instant::now(),
+            Ok(Pipe::Stderr) => last = clock.now(),
             Err(mpsc::RecvTimeoutError::Timeout) => {
                 // The harness has exited and a whole tick passed with
                 // nothing left in its pipes: the run is over even if a pipe
@@ -149,7 +154,7 @@ pub(crate) fn attempt(spec: &Spec, handle: &Handle, on: &mut dyn FnMut(&Event)) 
         } else {
             drained = true;
         }
-        let now = Instant::now();
+        let now = clock.now();
         if exited {
             continue;
         }
@@ -162,12 +167,8 @@ pub(crate) fn attempt(spec: &Spec, handle: &Handle, on: &mut dyn FnMut(&Event)) 
                 };
                 let why = if handle.stopping() {
                     Some(Ended::Stopped)
-                } else if spec.deadline.is_some_and(|d| now >= d) {
-                    Some(Ended::TimedOut)
-                } else if now.duration_since(last) >= window.0 {
-                    Some(window.1)
                 } else {
-                    None
+                    expired(now, last, spec.deadline, window)
                 };
                 if let Some(why) = why {
                     ended = why;
@@ -195,6 +196,23 @@ pub(crate) fn attempt(spec: &Spec, handle: &Handle, on: &mut dyn FnMut(&Event)) 
     let mut out = parser.finish(clean, stderr, Some(&launched));
     out.ended = ended;
     out
+}
+
+/// Which window, if any, has run out at `now`: the deadline first, then the
+/// idle window, each at its limit exactly.
+fn expired(
+    now: Instant,
+    last: Instant,
+    deadline: Option<Instant>,
+    window: (Duration, Ended),
+) -> Option<Ended> {
+    if deadline.is_some_and(|d| now >= d) {
+        Some(Ended::TimedOut)
+    } else if now.duration_since(last) >= window.0 {
+        Some(window.1)
+    } else {
+        None
+    }
 }
 
 /// Whether the leader has exited, leaving it unreaped so its id still names
@@ -239,6 +257,29 @@ fn random_uuid() -> String {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    /// One tick before a limit does not fire; the tick at it does.
+    #[test]
+    fn a_window_fires_at_its_limit_and_not_before() {
+        let t0 = Instant::now();
+        let tick = Duration::from_millis(200);
+        let window = (Duration::from_secs(10), Ended::ToolIdle);
+        let at = t0 + window.0;
+        assert_eq!(expired(at - tick, t0, None, window), None);
+        assert_eq!(expired(at, t0, None, window), Some(Ended::ToolIdle));
+        let deadline = Some(t0 + Duration::from_secs(5));
+        let quiet = (Duration::from_secs(600), Ended::Idle);
+        assert_eq!(
+            expired(t0 + Duration::from_secs(5) - tick, t0, deadline, quiet),
+            None
+        );
+        assert_eq!(
+            expired(t0 + Duration::from_secs(5), t0, deadline, quiet),
+            Some(Ended::TimedOut)
+        );
+    }
+
     #[test]
     fn uuids_are_version_4() {
         let id = super::random_uuid();

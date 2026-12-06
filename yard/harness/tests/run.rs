@@ -1,11 +1,11 @@
 //! Holding a run: a stand-in program plays recorded streams, so no model is
 //! started.
 //!
-//! No test measures elapsed time. Each ends on an outcome that only the
-//! window or signal under test gives, so a slow or descheduled test process
-//! cannot fail it.
+//! No test measures elapsed time. The watchdog reads a clock the test moves
+//! (the boundaries are unit tests in `process.rs`); one test uses real time
+//! and asserts only that its window fires eventually.
 
-use harness::{Driver, Ended, Handle, Spec, Usage};
+use harness::{Clock, Driver, Ended, Handle, Spec, Usage};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -154,36 +154,94 @@ fn a_passing_failure_is_resumed_and_usage_summed() {
     assert!(argv.contains("--resume\ns-1\n"), "{argv}");
 }
 
+/// Time the test moves. It stands still until `advance`, so a window runs
+/// out when the test says and not when the machine is slow or fast.
+struct Fake {
+    base: Instant,
+    ms: std::sync::atomic::AtomicU64,
+}
+
+impl Fake {
+    fn new() -> Self {
+        Fake {
+            base: Instant::now(),
+            ms: Default::default(),
+        }
+    }
+
+    fn advance(&self, by: Duration) {
+        self.ms
+            .fetch_add(by.as_millis() as u64, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+impl harness::Clock for Fake {
+    fn now(&self) -> Instant {
+        self.base + Duration::from_millis(self.ms.load(std::sync::atomic::Ordering::SeqCst))
+    }
+}
+
+/// Runs with the stand-in holding after its output, and moves the clock by
+/// `by` when the stream first shows its session: the output before that
+/// line has been read by then, so which window applies is settled.
+fn run_then_advance(s: &Spec, by: Duration) -> harness::Finished {
+    let clock = Fake::new();
+    harness::run_with_clock(s, &Handle::default(), &clock, &mut |event| {
+        if matches!(event, harness::Event::Session(_)) {
+            clock.advance(by);
+        }
+    })
+}
+
+const HOLD: &str = "sleep 30\n";
+
+fn session_line() -> String {
+    stream("clean-end").lines().next().unwrap().to_string() + "\n"
+}
+
 #[test]
 fn a_silent_harness_is_stopped_after_the_idle_window() {
     let _serial = serial();
     let dir = fake();
-    std::fs::write(dir.join("1.sh"), "sleep 30\n").unwrap();
-    let mut s = spec(&dir);
-    s.idle = Duration::from_millis(500);
-    let done = harness::run(&s, &Handle::default(), &mut |_| {});
+    std::fs::write(dir.join("1.stdout"), session_line()).unwrap();
+    std::fs::write(dir.join("1.sh"), HOLD).unwrap();
+    let done = run_then_advance(&spec(&dir), Duration::from_secs(31));
     assert_eq!(done.last.ended, Ended::Idle);
     assert_eq!(done.status, "ERROR");
+}
+
+/// The one test on real time. It asserts only that the window fires
+/// eventually; a slow machine makes it slower, never wrong.
+#[test]
+fn the_idle_window_fires_on_real_time() {
+    let _serial = serial();
+    let dir = fake();
+    std::fs::write(dir.join("1.sh"), HOLD).unwrap();
+    let mut s = spec(&dir);
+    s.idle = Duration::from_secs(1);
+    let done = harness::run(&s, &Handle::default(), &mut |_| {});
+    assert_eq!(done.last.ended, Ended::Idle);
 }
 
 #[test]
 fn the_tool_window_applies_while_a_tool_runs() {
     let _serial = serial();
     let dir = fake();
+    // The tool call carries the session, so the clock moves once it is read.
     std::fs::write(
         dir.join("1.stdout"),
         concat!(
-            r#"{"type":"assistant","message":{"id":"m","content":[{"type":"tool_use","name":"Bash"}]}}"#,
+            r#"{"type":"assistant","session_id":"s","message":{"id":"m","content":[{"type":"tool_use","name":"Bash"}]}}"#,
             "\n"
         ),
     )
     .unwrap();
-    std::fs::write(dir.join("1.sh"), "sleep 30\n").unwrap();
+    std::fs::write(dir.join("1.sh"), HOLD).unwrap();
     let mut s = spec(&dir);
     // The plain window is long: only the tool window can end this run.
     s.idle = Duration::from_secs(600);
-    s.tool_idle = Duration::from_millis(500);
-    let done = harness::run(&s, &Handle::default(), &mut |_| {});
+    s.tool_idle = Duration::from_secs(30);
+    let done = run_then_advance(&s, Duration::from_secs(31));
     assert_eq!(done.last.ended, Ended::ToolIdle);
 }
 
@@ -197,16 +255,16 @@ fn the_plain_window_applies_once_a_tool_has_answered() {
         concat!(
             r#"{"type":"assistant","message":{"id":"m","content":[{"type":"tool_use","id":"t"}]}}"#,
             "\n",
-            r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t"}]}}"#,
+            r#"{"type":"user","session_id":"s","message":{"content":[{"type":"tool_result","tool_use_id":"t"}]}}"#,
             "\n"
         ),
     )
     .unwrap();
-    std::fs::write(dir.join("1.sh"), "sleep 30\n").unwrap();
+    std::fs::write(dir.join("1.sh"), HOLD).unwrap();
     let mut s = spec(&dir);
-    s.idle = Duration::from_millis(500);
+    s.idle = Duration::from_secs(30);
     s.tool_idle = Duration::from_secs(600);
-    let done = harness::run(&s, &Handle::default(), &mut |_| {});
+    let done = run_then_advance(&s, Duration::from_secs(31));
     assert_eq!(done.last.ended, Ended::Idle);
 }
 
@@ -216,12 +274,8 @@ fn a_stop_and_a_deadline_end_the_run() {
     let dir = fake();
     // The stand-in shows its session, then holds. The stop is asked for
     // when the session event arrives: the run is known to be up.
-    std::fs::write(
-        dir.join("1.stdout"),
-        stream("clean-end").lines().next().unwrap().to_string() + "\n",
-    )
-    .unwrap();
-    std::fs::write(dir.join("1.sh"), "sleep 30\n").unwrap();
+    std::fs::write(dir.join("1.stdout"), session_line()).unwrap();
+    std::fs::write(dir.join("1.sh"), HOLD).unwrap();
     let handle = Handle::default();
     let done = harness::run(&spec(&dir), &handle, &mut |event| {
         if matches!(event, harness::Event::Session(_)) {
@@ -232,10 +286,12 @@ fn a_stop_and_a_deadline_end_the_run() {
     assert_eq!(handle.send("late"), harness::Sent::Ended);
 
     let dir = fake();
-    std::fs::write(dir.join("1.sh"), "sleep 30\n").unwrap();
+    std::fs::write(dir.join("1.sh"), HOLD).unwrap();
+    let clock = Fake::new();
     let mut s = spec(&dir);
-    s.deadline = Some(Instant::now());
-    let done = harness::run(&s, &Handle::default(), &mut |_| {});
+    // Already due on a clock that stands still.
+    s.deadline = Some(clock.now());
+    let done = harness::run_with_clock(&s, &Handle::default(), &clock, &mut |_| {});
     assert_eq!(done.last.ended, Ended::TimedOut);
 }
 
@@ -244,30 +300,28 @@ fn a_stop_and_a_deadline_end_the_run() {
 #[test]
 fn a_harness_with_closed_pipes_is_still_watched() {
     let _serial = serial();
-    let silent = |s: &mut Spec| {
+    // Shows its session, closes its pipes, holds.
+    let silent = || {
         let dir = fake();
-        std::fs::write(dir.join("1.sh"), "exec >&- 2>&-\nsleep 30\n").unwrap();
-        s.program = dir.join("fake-claude").display().to_string();
-        s.cwd = dir;
+        std::fs::write(dir.join("1.stdout"), session_line()).unwrap();
+        std::fs::write(dir.join("1.sh"), format!("exec >&- 2>&-\n{HOLD}")).unwrap();
+        dir
     };
-    let dir = fake();
+    let dir = silent();
+    let clock = Fake::new();
     let mut s = spec(&dir);
-    silent(&mut s);
-    s.deadline = Some(Instant::now());
-    let done = harness::run(&s, &Handle::default(), &mut |_| {});
+    s.deadline = Some(clock.now());
+    let done = harness::run_with_clock(&s, &Handle::default(), &clock, &mut |_| {});
     assert_eq!(done.last.ended, Ended::TimedOut);
 
-    let mut s = spec(&dir);
-    silent(&mut s);
-    s.idle = Duration::from_millis(500);
-    let done = harness::run(&s, &Handle::default(), &mut |_| {});
+    let dir = silent();
+    let done = run_then_advance(&spec(&dir), Duration::from_secs(31));
     assert_eq!(done.last.ended, Ended::Idle);
 
-    let mut s = spec(&dir);
-    silent(&mut s);
+    let dir = silent();
     let handle = Handle::default();
     handle.stop();
-    let done = harness::run(&s, &handle, &mut |_| {});
+    let done = harness::run(&spec(&dir), &handle, &mut |_| {});
     assert_eq!(done.last.ended, Ended::Stopped);
 }
 
