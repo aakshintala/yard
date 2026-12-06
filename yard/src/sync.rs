@@ -104,7 +104,6 @@ pub fn poll(
                     else {
                         continue;
                     };
-                    store.set_published(ticket.id, &published(&ticket))?;
                     polled.made.push(ticket.id);
                     ticket.id
                 }
@@ -175,9 +174,6 @@ fn ticketed(
         if returned(store, id)? {
             return Ok(topic);
         }
-    } else if found.state == IssueState::Closed {
-        close_from_github(store, id, found)?;
-        return Ok(topic);
     }
     let before = store.published(id)?.unwrap_or_else(|| published(&ticket));
     let title_edited = issue.title != clean(&before.title);
@@ -212,6 +208,11 @@ fn ticketed(
     }
     write_back(github, settings, repo, issue, &ticket, clean)?;
     store.set_published(id, &published(&ticket))?;
+    // The text is dealt with first: an edit made before the close is taken
+    // in or kept, and the poll's cursor moves past it.
+    if !closed && found.state == IssueState::Closed {
+        close_from_github(store, id, found)?;
+    }
     Ok(topic)
 }
 
@@ -658,6 +659,14 @@ fn file_issue(
                     && split_mark(&polled.issue.body).1 == Some(word.as_str())
             });
             if let Some(earlier) = earlier {
+                // The issue may have gained a skip label, or lost the trial
+                // label, since it was filed: then it is not yard's. Nothing
+                // is linked, closed or filed; the claim runs out and the
+                // next sync looks again.
+                let labels = &earlier.issue.labels;
+                if skipped(settings, labels) || !fenced(settings, labels) {
+                    return Ok(());
+                }
                 let mut issue = earlier.issue;
                 issue.body = split_mark(&issue.body).0.to_string();
                 link_filed(store, github, repo, id, issue.number, &held(&issue))?;
@@ -703,6 +712,10 @@ fn publish_changes(
         // A closed ticket is read too: a change made before it closed is
         // written, and the poll's reopened check keeps its issue closed.
         if ticket.repo != repo || ticket.internal {
+            continue;
+        }
+        // A ticket sent back to the old tools has left yard's hands.
+        if ticket.state == TicketState::Closed && returned(store, ticket.id)? {
             continue;
         }
         let now = published(&ticket);

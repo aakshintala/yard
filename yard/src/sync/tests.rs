@@ -1250,3 +1250,126 @@ fn a_ticket_closed_before_its_issue_was_filed_keeps_the_issue_closed() {
         IssueState::Closed
     );
 }
+
+#[test]
+fn a_lost_filing_whose_issue_gained_a_skip_label_or_lost_the_trial_label_is_not_recovered() {
+    for label_change in ["skip", "fence"] {
+        let (store, clock) = store();
+        let github = FakeGitHub::new();
+        let config = skip_config();
+        let id = made_in_yard(&store, "Public");
+        github.die_after_next_create_issue();
+        assert!(publish(&store, &config, &github, REPO, &same).is_err());
+        store.close_ticket(id).unwrap();
+        github.edit_issue(IssueNumber(1), |issue| match label_change {
+            "skip" => issue.labels.push("security".into()),
+            _ => issue.labels.retain(|label| label != "yard"),
+        });
+        let before = github.issue(IssueNumber(1)).unwrap();
+        // The claim of the failed publish runs out, as it does in a minute.
+        clock.advance(std::time::Duration::from_secs(11 * 60));
+        publish(&store, &config, &github, REPO, &same).unwrap();
+        assert_eq!(
+            store.ticket(id).unwrap().github_issue,
+            None,
+            "{label_change}"
+        );
+        assert_eq!(
+            github.issue(IssueNumber(1)).unwrap(),
+            before,
+            "{label_change}"
+        );
+        assert!(github.issue(IssueNumber(2)).is_none(), "{label_change}");
+        assert!(github.issue_writes().is_empty(), "{label_change}");
+    }
+}
+
+#[test]
+fn a_local_edit_of_an_imported_ticket_is_written_not_taken_for_an_outside_edit() {
+    let (store, _clock) = store();
+    let github = FakeGitHub::new();
+    let issue = issue(1, "stranger", &["yard"]);
+    let imported = crate::import::polled_ticket(&config().repos[REPO], REPO, &issue);
+    let id = store
+        .import_ticket(&imported, "surveyor")
+        .unwrap()
+        .unwrap()
+        .id;
+    github.add_issue(issue);
+    rename(&store, id, "Edited in yard");
+    run_poll(&store, &github);
+    assert_eq!(store.ticket(id).unwrap().title, "Edited in yard");
+    assert_eq!(
+        github.issue(IssueNumber(1)).unwrap().title,
+        "Edited in yard"
+    );
+    assert!(
+        !store
+            .archived_issue(REPO, IssueNumber(1))
+            .unwrap()
+            .iter()
+            .any(|row| row.url.contains("#yard-replaced-"))
+    );
+}
+
+#[test]
+fn a_returned_ticket_with_a_pending_change_is_not_published_over_the_old_tools_edit() {
+    let (store, _clock) = store();
+    let github = FakeGitHub::new();
+    github.add_issue(issue(1, "member", &["yard"]));
+    let id = run_poll(&store, &github).made[0];
+    triage(&store, id);
+    rename(&store, id, "Pending in yard");
+    store.close_ticket(id).unwrap();
+    store
+        .append_event(id, crate::store::TICKET_RETURNED, &json!({}))
+        .unwrap();
+    github.edit_issue(IssueNumber(1), |issue| {
+        issue.title = "The old tools' title".into()
+    });
+    publish(&store, &config(), &github, REPO, &same).unwrap();
+    assert!(github.issue_writes().is_empty());
+    assert_eq!(
+        github.issue(IssueNumber(1)).unwrap().title,
+        "The old tools' title"
+    );
+}
+
+#[test]
+fn an_edit_made_before_the_issue_closed_is_kept_or_taken_by_the_poll_that_sees_the_close() {
+    // After triage: the replaced text is archived and shown to triage.
+    let (store, _clock) = store();
+    let github = FakeGitHub::new();
+    github.add_issue(issue(1, "member", &["yard"]));
+    let id = run_poll(&store, &github).made[0];
+    triage(&store, id);
+    github.edit_issue(IssueNumber(1), |issue| {
+        issue.body = "Edited, then closed.".into()
+    });
+    github.close_by(IssueNumber(1), "maintainer");
+    run_poll(&store, &github);
+    assert_eq!(store.close_requested().unwrap(), vec![id]);
+    assert!(
+        store
+            .archived_issue(REPO, IssueNumber(1))
+            .unwrap()
+            .iter()
+            .any(|row| row.url.contains("#yard-replaced-")
+                && row.body.contains("Edited, then closed."))
+    );
+}
+
+#[test]
+fn an_edit_before_triage_made_before_the_issue_closed_becomes_the_body() {
+    let (store, _clock) = store();
+    let github = FakeGitHub::new();
+    github.add_issue(issue(1, "member", &["yard"]));
+    let id = run_poll(&store, &github).made[0];
+    github.edit_issue(IssueNumber(1), |issue| {
+        issue.body = "Edited, then closed.".into()
+    });
+    github.close_by(IssueNumber(1), "maintainer");
+    run_poll(&store, &github);
+    assert_eq!(store.close_requested().unwrap(), vec![id]);
+    assert_eq!(store.ticket(id).unwrap().body, "Edited, then closed.");
+}

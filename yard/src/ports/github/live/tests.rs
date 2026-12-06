@@ -2032,7 +2032,7 @@ fn issues_since_lists_every_state_by_update_and_leaves_out_pulls() {
         token(1),
         reply(
             "GET /repos/example/widgets/issues?state=all&sort=updated&direction=asc\
-             &since=2026-12-01T10%3A00%3A00Z&per_page=100&page=1",
+             &since=2026-12-01T09%3A59%3A59Z&per_page=100&page=1",
             200,
             r#"[
                 {"number": 3, "title": "Open", "body": null, "labels": [{"name": "yard"}],
@@ -2195,4 +2195,18 @@ fn a_process_label_is_added_and_a_missing_one_removed_quietly() {
         .unwrap();
     let sent: Value = serde_json::from_str(&stub.sent()[2].body).unwrap();
     assert_eq!(sent["labels"], serde_json::json!(["blocked"]));
+}
+
+#[test]
+fn the_poll_cursor_is_sent_one_second_early_across_a_year_boundary() {
+    use crate::store::stamp_before;
+    assert_eq!(
+        stamp_before("2027-01-01T00:00:00Z", 1).as_deref(),
+        Some("2026-12-31T23:59:59Z")
+    );
+    assert_eq!(
+        stamp_before("2028-03-01T00:00:00Z", 1).as_deref(),
+        Some("2028-02-29T23:59:59Z")
+    );
+    assert_eq!(stamp_before("000000000012", 1), None);
 }

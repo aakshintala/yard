@@ -30,7 +30,7 @@ use super::{
 };
 use crate::ports::PortError;
 use crate::ports::clock::Clock;
-use crate::store::{GithubCall, StoreError};
+use crate::store::{GithubCall, StoreError, stamp_before};
 use crate::types::{CommitSha, IssueNumber, PrNumber, TicketId, Timestamp};
 
 /// The commit status context the review status is posted under. The ruleset
@@ -1772,7 +1772,11 @@ impl GitHub for LiveGitHub {
 
     fn issues_since(&self, repo: &str, since: Option<&str>) -> Result<Vec<PolledIssue>, PortError> {
         let mut pairs = vec![("state", "all"), ("sort", "updated"), ("direction", "asc")];
-        if let Some(since) = since {
+        // GitHub's times have whole seconds, and its `since` may leave out
+        // an issue changed in the second it names: ask from one second
+        // earlier. The poll takes an issue it has seen again as no change.
+        let earlier = since.map(|since| stamp_before(since, 1).unwrap_or(since.to_string()));
+        if let Some(since) = &earlier {
             pairs.push(("since", since));
         }
         self.list_issues(repo, &pairs, "list the issues changed since the last poll")
