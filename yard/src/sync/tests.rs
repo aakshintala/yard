@@ -1057,3 +1057,196 @@ fn a_copied_filing_line_stays_in_the_text_of_the_outsiders_issue() {
     let id = run_poll(&store, &github).made[0];
     assert_eq!(store.ticket(id).unwrap().body, body);
 }
+
+#[test]
+fn two_outside_comments_found_by_one_poll_share_one_new_topic() {
+    let (store, _clock) = store();
+    let github = FakeGitHub::new();
+    github.add_issue(issue(1, "member", &["yard"]));
+    let id = run_poll(&store, &github).made[0];
+    github.add_comment(IssueNumber(1), comment(1, "stranger", "First outside."));
+    github.add_comment(IssueNumber(1), comment(2, "member", "A team comment."));
+    github.add_comment(IssueNumber(1), comment(3, "passer-by", "Second outside."));
+    let topics = run_poll(&store, &github).topics;
+    assert_eq!(topics.len(), 1);
+    let post = store.post(topics[0]).unwrap();
+    assert_eq!(post.ticket, Some(id));
+    assert!(post.body.contains("First outside."));
+    assert!(post.body.contains("Second outside."));
+    assert!(!post.body.contains("A team comment."));
+    // Both are archived, and a second poll opens nothing.
+    let archived = store.archived_issue(REPO, IssueNumber(1)).unwrap();
+    assert!(archived.iter().any(|row| row.body == "First outside."));
+    assert!(archived.iter().any(|row| row.body == "Second outside."));
+    assert!(run_poll(&store, &github).topics.is_empty());
+}
+
+#[test]
+fn an_internal_ticket_with_an_issue_number_is_never_written_to_github() {
+    let (store, _clock) = store();
+    let github = FakeGitHub::new();
+    github.add_issue(issue(1, "stranger", &["yard"]));
+    let id = store
+        .new_ticket(&NewTicket {
+            github_issue: Some(IssueNumber(1)),
+            repo: REPO.to_string(),
+            title: "Internal only".to_string(),
+            body: "Not for GitHub.".to_string(),
+            kind: TicketKind::Task,
+            internal: true,
+            blocked_by: Vec::new(),
+            tier: Tier::default(),
+        })
+        .unwrap()
+        .id;
+    run_poll(&store, &github);
+    publish(&store, &config(), &github, REPO, &same).unwrap();
+    assert!(github.issue_writes().is_empty());
+    let on_github = github.issue(IssueNumber(1)).unwrap();
+    assert_eq!(on_github.title, "Issue 1");
+    assert_eq!(on_github.body, "The body of #1.");
+    assert_eq!(store.ticket(id).unwrap().title, "Internal only");
+}
+
+#[test]
+fn an_edit_of_a_closed_ticket_issue_is_written_over_and_kept() {
+    let (store, _clock) = store();
+    let github = FakeGitHub::new();
+    github.add_issue(issue(1, "member", &["yard", "bug"]));
+    let id = run_poll(&store, &github).made[0];
+    triage(&store, id);
+    store.close_ticket(id).unwrap();
+    github.set_issue_state(IssueNumber(1), IssueState::Closed);
+    github.edit_issue(IssueNumber(1), |issue| {
+        issue.body = "Edited after the close.".into();
+        issue.labels.retain(|label| label != "bug");
+        issue.milestone = Some("v9".into());
+    });
+    run_poll(&store, &github);
+    let on_github = github.issue(IssueNumber(1)).unwrap();
+    assert_eq!(on_github.body, "The body of #1.");
+    assert!(on_github.labels.contains(&"bug".to_string()));
+    assert_eq!(on_github.milestone, None);
+    let archived = store.archived_issue(REPO, IssueNumber(1)).unwrap();
+    assert!(archived.iter().any(|row| {
+        row.url.contains("#yard-replaced-") && row.body.contains("Edited after the close.")
+    }));
+}
+
+#[test]
+fn an_edit_of_a_returned_tickets_issue_is_left_alone() {
+    let (store, _clock) = store();
+    let github = FakeGitHub::new();
+    github.add_issue(issue(1, "member", &["yard"]));
+    let id = run_poll(&store, &github).made[0];
+    triage(&store, id);
+    store.close_ticket(id).unwrap();
+    store
+        .append_event(id, crate::store::TICKET_RETURNED, &json!({}))
+        .unwrap();
+    github.edit_issue(IssueNumber(1), |issue| {
+        issue.body = "Old tools' text.".into()
+    });
+    run_poll(&store, &github);
+    assert!(github.issue_writes().is_empty());
+    assert_eq!(
+        github.issue(IssueNumber(1)).unwrap().body,
+        "Old tools' text."
+    );
+}
+
+#[test]
+fn a_held_token_in_a_ticket_is_not_taken_for_an_edit_on_github() {
+    use crate::ports::github::redact::{Redacting, Redactor};
+    const TOKEN: &str = "ghs_held0123456789token";
+    let (store, _clock) = store();
+    let github = FakeGitHub::new();
+    github.hold_tokens(&[TOKEN]);
+    let id = made_in_yard(&store, "Public");
+    let at = store.ticket(id).unwrap().revision;
+    store
+        .edit_ticket(
+            id,
+            &TicketEdit {
+                at: Some(at),
+                title: None,
+                body: Some(&format!("It leaks {TOKEN}.")),
+                by: "surveyor",
+                running: false,
+            },
+        )
+        .unwrap();
+    let redactor = Redactor::new(Vec::new(), Box::new(|_| false), None, Vec::new());
+    let redacting = Redacting {
+        github: &github,
+        redactor: &redactor,
+    };
+    let clean = |text: &str| redacting.clean(text);
+    publish(&store, &config(), &redacting, REPO, &clean).unwrap();
+    let body = github.issue(IssueNumber(1)).unwrap().body;
+    assert!(
+        body.contains("[redacted]") && !body.contains(TOKEN),
+        "{body}"
+    );
+    poll(&store, &config(), &redacting, REPO, &clean).unwrap();
+    publish(&store, &config(), &redacting, REPO, &clean).unwrap();
+    assert!(github.issue_writes().is_empty());
+    let archived = store.archived_issue(REPO, IssueNumber(1)).unwrap();
+    assert!(
+        !archived
+            .iter()
+            .any(|row| row.url.contains("#yard-replaced-"))
+    );
+    assert_eq!(store.ticket(id).unwrap().body, format!("It leaks {TOKEN}."));
+}
+
+#[test]
+fn an_edit_of_one_field_before_triage_keeps_yards_edit_of_the_other() {
+    let (store, _clock) = store();
+    let github = FakeGitHub::new();
+    github.add_issue(issue(1, "stranger", &["yard"]));
+    let id = run_poll(&store, &github).made[0];
+    rename(&store, id, "Yard's title");
+    github.edit_issue(IssueNumber(1), |issue| {
+        issue.body = "The author's body.".into()
+    });
+    run_poll(&store, &github);
+    let ticket = store.ticket(id).unwrap();
+    assert_eq!(ticket.title, "Yard's title");
+    assert_eq!(ticket.body, "The author's body.");
+    let on_github = github.issue(IssueNumber(1)).unwrap();
+    assert_eq!(on_github.title, "Yard's title");
+    assert_eq!(on_github.body, "The author's body.");
+}
+
+#[test]
+fn a_ticket_changed_after_a_lost_filing_is_written_to_the_recovered_issue() {
+    let (store, _clock) = store();
+    let github = FakeGitHub::new();
+    let id = filed_and_lost(&store, &github);
+    rename(&store, id, "Renamed since");
+    publish(&store, &config(), &github, REPO, &same).unwrap();
+    assert_eq!(store.ticket(id).unwrap().github_issue, Some(IssueNumber(1)));
+    assert_eq!(github.issue(IssueNumber(1)).unwrap().title, "Renamed since");
+}
+
+#[test]
+fn a_ticket_closed_before_its_issue_was_filed_keeps_the_issue_closed() {
+    let (store, _clock) = store();
+    let github = FakeGitHub::new();
+    let id = made_in_yard(&store, "Public");
+    store.close_ticket(id).unwrap();
+    publish(&store, &config(), &github, REPO, &same).unwrap();
+    let number = store.ticket(id).unwrap().github_issue.unwrap();
+    assert_eq!(github.closed_issues().len(), 1);
+    github.set_issue_state(number, IssueState::Open);
+    run_poll(&store, &github);
+    assert_eq!(
+        github.closed_issues(),
+        vec![(number, IssueClose::NotPlanned)]
+    );
+    assert_eq!(
+        github.issue_state(REPO, number).unwrap(),
+        IssueState::Closed
+    );
+}

@@ -376,8 +376,9 @@ pub struct Redacting<'a> {
 }
 
 impl Redacting<'_> {
-    /// `text` redacted, with the tokens the GitHub adapter holds now.
-    fn clean(&self, text: &str) -> String {
+    /// `text` redacted, with the tokens the GitHub adapter holds now: the
+    /// text as GitHub receives it, which is also what a sync compares with.
+    pub fn clean(&self, text: &str) -> String {
         self.redactor.redact_with(text, &self.github.held_tokens())
     }
 }

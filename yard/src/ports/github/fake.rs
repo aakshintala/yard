@@ -55,6 +55,8 @@ pub struct FakeGitHub {
     updated: RefCell<Vec<(IssueNumber, u64)>>,
     changes: Cell<u64>,
     issue_writes: RefCell<Vec<(IssueNumber, IssueWrite)>>,
+    /// What [`GitHub::held_tokens`] answers.
+    held: RefCell<Vec<String>>,
 }
 
 fn failed(message: String) -> PortError {
@@ -99,6 +101,7 @@ impl FakeGitHub {
             updated: RefCell::new(Vec::new()),
             changes: Cell::new(0),
             issue_writes: RefCell::new(Vec::new()),
+            held: RefCell::new(Vec::new()),
         }
     }
 
@@ -156,6 +159,10 @@ impl FakeGitHub {
     /// The state `issue_state` reads for `issue`. An issue set closed leaves
     /// `open_issues`. An issue never added or set reads as closed.
     pub fn set_issue_state(&self, issue: IssueNumber, state: IssueState) {
+        // Reopening undoes a close the fake was asked to make.
+        if state == IssueState::Open {
+            self.closed.borrow_mut().retain(|(n, _)| *n != issue);
+        }
         self.issue_states.borrow_mut().retain(|(n, _)| *n != issue);
         self.issue_states.borrow_mut().push((issue, state));
         self.touch(issue);
@@ -359,6 +366,12 @@ impl FakeGitHub {
     /// that died after GitHub accepted it and before it recorded the number.
     pub fn die_after_next_create_issue(&self) {
         self.die_after_create.set(true);
+    }
+
+    /// Make `tokens` the credentials this adapter holds, as a live one holds
+    /// installation tokens.
+    pub fn hold_tokens(&self, tokens: &[&str]) {
+        *self.held.borrow_mut() = tokens.iter().map(|token| token.to_string()).collect();
     }
 
     /// Make the next `close_issue` fail, as a crash partway would.
@@ -779,6 +792,10 @@ impl GitHub for FakeGitHub {
             .filter_map(|(at, number)| Some((at, self.issue(number)?)))
             .map(|(at, issue)| self.polled(repo, issue, at))
             .collect()
+    }
+
+    fn held_tokens(&self) -> Vec<String> {
+        self.held.borrow().clone()
     }
 
     fn own_login(&self, _repo: &str) -> Result<String, PortError> {

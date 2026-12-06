@@ -2152,7 +2152,7 @@ fn file_issues(env: &Env<'_>, repo: &str) -> Result<(), String> {
         github: env.github,
         redactor: &redactor,
     };
-    let clean = |text: &str| redactor.redact(text);
+    let clean = |text: &str| github.clean(text);
     crate::sync::publish(store, env.config, &github, repo, &clean)
         .map_err(|error| error.to_string())
 }

@@ -161,21 +161,35 @@ fn ticketed(
         outside_topic(store, settings, &store.ticket(id)?, issue, &new)
     })?;
     let mut ticket = store.ticket(id)?;
-    if ticket.state == TicketState::Closed {
+    // An internal ticket is never published, whatever issue number it holds.
+    if ticket.internal {
+        return Ok(topic);
+    }
+    let closed = ticket.state == TicketState::Closed;
+    if closed {
         // Reopened on GitHub: the ticket stays closed, so the issue does.
         if found.state == IssueState::Open && closed_issue(store, id)? {
             github.close_issue(repo, issue.number, close_how(store, id)?)?;
         }
-        return Ok(topic);
-    }
-    if found.state == IssueState::Closed {
+        // A ticket sent back to the old tools has left yard's hands.
+        if returned(store, id)? {
+            return Ok(topic);
+        }
+    } else if found.state == IssueState::Closed {
         close_from_github(store, id, found)?;
         return Ok(topic);
     }
     let before = store.published(id)?.unwrap_or_else(|| published(&ticket));
-    let edited = issue.title != clean(&before.title) || issue.body != clean(&before.body);
-    if edited && store.is_untriaged(id)? {
-        if issue.title != ticket.title || issue.body != ticket.body {
+    let title_edited = issue.title != clean(&before.title);
+    let body_edited = issue.body != clean(&before.body);
+    let edited = title_edited || body_edited;
+    if edited && !closed && store.is_untriaged(id)? {
+        // Only the field that changed on GitHub is taken: the other keeps
+        // what yard has.
+        let title =
+            Some(issue.title.as_str()).filter(|title| title_edited && *title != ticket.title);
+        let body = Some(issue.body.as_str()).filter(|body| body_edited && *body != ticket.body);
+        if title.is_some() || body.is_some() {
             let by = format!("github:{}", issue.author);
             // The API does not say who edited, so the text is outside text
             // even when the issue's author is on the team.
@@ -185,8 +199,8 @@ fn ticketed(
                     id,
                     &TicketEdit {
                         at: Some(ticket.revision),
-                        title: Some(&issue.title),
-                        body: Some(&issue.body),
+                        title,
+                        body,
                         by: &by,
                         running: true,
                     },
@@ -239,14 +253,7 @@ fn filed_here(
     else {
         return Ok(None);
     };
-    link_filed(
-        store,
-        github,
-        repo,
-        id,
-        issue.number,
-        &published(&store.ticket(id)?),
-    )?;
+    link_filed(store, github, repo, id, issue.number, &held(issue))?;
     Ok(Some(id))
 }
 
@@ -386,8 +393,27 @@ fn close_filed(
 ) -> Result<(), SyncError> {
     if ticket.state == TicketState::Closed {
         github.close_issue(repo, issue, close_how(store, ticket.id)?)?;
+        // Recorded as the close steps record it, so the poll keeps the issue
+        // closed if someone reopens it.
+        if !closed_issue(store, ticket.id)? {
+            let (name, payload) = Event::IssueClosed { issue }.to_row().map_err(|error| {
+                SyncError::Port(PortError::Failed {
+                    port: "github",
+                    message: error.to_string(),
+                })
+            })?;
+            store.append_event(ticket.id, &name, &payload)?;
+        }
     }
     Ok(())
+}
+
+/// The ticket was closed by `yard ticket return`.
+fn returned(store: &Store, id: TicketId) -> Result<bool, SyncError> {
+    Ok(store
+        .events(id)?
+        .iter()
+        .any(|event| event.name == crate::store::TICKET_RETURNED))
 }
 
 /// The ticket's issue was closed by its close steps.
@@ -513,6 +539,18 @@ fn keep_replaced(
     })
 }
 
+/// What `issue` holds, for an issue yard filed and did not record: the
+/// ticket may have changed since, so the issue's own text, not the ticket's,
+/// is what yard last wrote.
+fn held(issue: &Issue) -> Published {
+    Published {
+        title: issue.title.clone(),
+        body: issue.body.clone(),
+        labels: issue.labels.clone(),
+        milestone: issue.milestone.clone(),
+    }
+}
+
 /// What yard writes to an issue for `ticket`.
 fn published(ticket: &Ticket) -> Published {
     Published {
@@ -620,14 +658,9 @@ fn file_issue(
                     && split_mark(&polled.issue.body).1 == Some(word.as_str())
             });
             if let Some(earlier) = earlier {
-                link_filed(
-                    store,
-                    github,
-                    repo,
-                    id,
-                    earlier.issue.number,
-                    &published(&ticket),
-                )?;
+                let mut issue = earlier.issue;
+                issue.body = split_mark(&issue.body).0.to_string();
+                link_filed(store, github, repo, id, issue.number, &held(&issue))?;
                 return Ok(());
             }
             word

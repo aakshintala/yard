@@ -785,7 +785,7 @@ impl Lanes for LiveLanes {
             github: &live.github,
             redactor: &redactor,
         };
-        let clean = |text: &str| redactor.redact(text);
+        let clean = |text: &str| github.clean(text);
         if poll {
             crate::sync::poll(store, &self.config, &github, repo, &clean)?;
         }
