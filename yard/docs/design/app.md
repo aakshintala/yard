@@ -113,7 +113,7 @@ A device that holds both the installed page and the app would be sent each notif
 
 ## Tickets
 
-A screen ticket does not wait for the console ticket that builds its reads and writes, or for the screen that leads to it. It is built against fixtures: one file per read, holding the answer `console-api.md` gives for that read, and a write is tested against the request the document gives. Fixtures are what a screen's tests feed it; the screen itself reads through the client from the console, and shows its failed state while the console does not have the read. A screen that opens another whose ticket has not merged opens a stub that names it, and its test checks the route, not the other screen. Ticket 24 makes room for this, and ticket 25 checks the fixtures against a running `yardd`. So tickets 4, 5, 6, 7, 12, 22 and 23 can be built at once.
+A screen ticket does not wait for the console ticket that builds its reads and writes, or for the screen that leads to it. It is built against fixtures: one file per read, holding the answer `console-api.md` gives for that read, and a write is tested against the request the document gives. Fixtures are what a screen's tests feed it; the screen itself reads through the client from the console, and shows its failed state while the console does not have the read. A screen that opens another whose ticket has not merged opens a stub that names it, and its test checks the route, not the other screen. Where a ticket's line has another screen open its own, such as a ticket id in a post opening the ticket screen, the link is built by whichever of the two tickets merges second, and each ticket builds and tests the links whose other end has merged. Ticket 24 makes room for this, and ticket 25 checks the fixtures against a running `yardd`. So tickets 4, 5, 6, 7, 12, 22 and 23 can be built at once.
 
 Rejected: each screen after the one before it and after its console ticket, as this document first had it. It put ten tickets in one line before the app could be used, for an order the code does not need.
 
@@ -233,7 +233,7 @@ Depends on 7. Done when:
 
 Depends on 11, 12, 13, 20, 21, 22, 23, 25, and console tickets 32, 39, 41, 43, 46, 47 and 48. Done when:
 - [ ] A list in the PR names every screen and control of the page, each marked as in the app or as left out with its reason; whatever is neither is built here.
-- [ ] Ticket 25's check lists no fixture as unchecked, and no stub is left but the Notifications sheet's, which ticket 14 replaces; a difference it finds is fixed here.
+- [ ] Ticket 25's check lists no fixture as unchecked, and no stub is left but the Notifications sheet's, which ticket 14 replaces; no link between two built screens is missing; a difference or a missing link is fixed here.
 
 ### 18. Keeping up with Rune
 
