@@ -638,13 +638,9 @@ pub fn reserve_unfinished(
     // A model job holds a job slot as it did (worker.md section 6a). A
     // pending one may already be starting: it holds its slot until it is
     // found running, or it is stopped.
-    let ask = |job: &UnfinishedJob| -> Result<gate::JobAsk, StoreError> {
-        Ok(gate::JobAsk {
-            ticket: Some(job.ticket),
-            repo: store.ticket(job.ticket)?.repo,
-            fix: false,
-        })
-    };
+    // What it asks includes whether it is its repo's fix of a red main, so
+    // the exemption a fix that ran over a role's cap used is still used.
+    let ask = |job: &UnfinishedJob| gate::job_ask_of(store, job.ticket);
     let restarted = format!("{NOT_STARTED}yardd restarted before the job began");
     for job in store.unfinished_jobs_on(host)? {
         // A job sent to the review worker is its, not this host's: the pass
@@ -758,6 +754,7 @@ pub fn stop_jobs(
 ) -> Result<(), ServiceError> {
     let wanted = |key: &String| keys.is_none_or(|keys| keys.contains(key));
     let slots = shared.slots(host);
+    let review_slots = shared.slots(crate::store::REVIEW_WORKER);
     let mut seen = Vec::new();
     for job in store.unfinished_jobs_on(host)? {
         if job.ticket != ticket || !wanted(&job.key) {
@@ -770,6 +767,8 @@ pub fn stop_jobs(
         {
             Ok(spent) => {
                 store.end_job_unfenced(&job.key, STOPPED, spent)?;
+                // A job sent to the review worker counts under its slots.
+                review_slots.free_key(&job.key);
                 shared.lock().unstopped.remove(&job.key);
             }
             Err(error) => {
@@ -784,6 +783,7 @@ pub fn stop_jobs(
         .filter(|key| !seen.contains(key))
     {
         slots.free_key(key);
+        review_slots.free_key(key);
         shared.lock().unstopped.remove(key);
     }
     Ok(())

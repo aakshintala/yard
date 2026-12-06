@@ -1211,9 +1211,15 @@ pub fn status(
     let slots = shared.slots(&config.service.host);
     // The lanes held with no model job running: on CI, between steps, or
     // waiting for a job slot (worker.md section 6a).
+    // A job sent to the review worker runs under its slots, so a lane whose
+    // review or verify job runs there is not waiting either.
+    let review_running = shared.slots(crate::store::REVIEW_WORKER).job_tickets();
     let waiting = |taking: &[crate::types::TicketId], slots: &super::gate::BuildSlots| {
         let running = slots.job_tickets();
-        taking.iter().filter(|id| !running.contains(id)).count()
+        taking
+            .iter()
+            .filter(|id| !running.contains(id) && !review_running.contains(id))
+            .count()
     };
     let jobs_text = |slots: &super::gate::BuildSlots, cap: Option<u32>| match cap {
         Some(cap) => format!("{} of {cap}", slots.jobs_in_use()),

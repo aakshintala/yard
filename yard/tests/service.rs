@@ -8878,3 +8878,130 @@ fn a_close_needs_neither_a_job_slot_nor_a_build_slot() {
     assert_eq!(world.last_event(closing), "after_merge.done");
     assert!(!world.started_a_job(closing));
 }
+
+/// A lane whose review, behaviour or verify job runs on the review worker
+/// is not waiting for a job: the review worker's slots count it.
+#[test]
+fn a_lane_whose_job_runs_on_the_review_worker_is_not_waiting() {
+    let world = job_world("waiting-review", 2, None);
+    let [a, b] = ["a", "b"].map(|title| world.ticket(title, TicketKind::Task));
+    for ticket in [a, b] {
+        world
+            .store
+            .claim(ticket, "run@lane-host", Duration::from_secs(3600))
+            .unwrap();
+    }
+    world.shared.slots("worker:review").reserve_job(
+        "a-review",
+        None,
+        yard::service::gate::JobAsk {
+            ticket: Some(a),
+            repo: "example/widgets".to_string(),
+            fix: false,
+        },
+    );
+    let status = world.ask(&["status"]);
+    assert_eq!(
+        status.value["lanes"],
+        json!({"in_use": 2, "cap": 2, "waiting": 1})
+    );
+}
+
+/// After a restart a fix of a red main that ran over a role's cap keeps its
+/// repo's exemption: a second fix of the repo is held, though the host's
+/// ceiling has room.
+#[test]
+fn after_a_restart_a_fix_over_the_role_cap_keeps_its_repos_exemption() {
+    let world = job_world("restart-fix", 2, Some(1));
+    let [a, b] = ["a", "b"].map(|title| world.ticket(title, TicketKind::Task));
+    for ticket in [a, b] {
+        world
+            .store
+            .set_fixes_main(ticket, true, "surveyor", Some("main is red"))
+            .unwrap();
+    }
+    world.store.record_main("example/widgets", true).unwrap();
+    let run = world.store.start_run(a, "lane-host").unwrap();
+    let job = world.store.new_job(run, a, JobKind::Build).unwrap();
+    let jobs = world.lanes.jobs.lock().unwrap();
+    jobs.start(
+        &job.key,
+        &JobSpec {
+            not_harness: Vec::new(),
+            head: None,
+            token: None,
+            ticket: a,
+            ticket_kind: TicketKind::Task,
+            kind: JobKind::Build,
+            worktree: PathBuf::from("w"),
+            brief: String::new(),
+            revision: 1,
+            findings: Vec::new(),
+            authors: Vec::new(),
+            builder: None,
+            tier: Tier::Normal,
+            repair: None,
+            conflict: None,
+            merge_review: None,
+            activation: None,
+            docs: String::new(),
+        },
+    )
+    .unwrap();
+    let shared = Shared::new(1);
+    yard::service::reserve_unfinished(
+        &world.store,
+        world.config(),
+        "lane-host",
+        &shared,
+        &*jobs,
+        None,
+    )
+    .unwrap();
+    let slots = shared.slots("lane-host");
+    assert_eq!(slots.jobs_in_use(), 1);
+    // The role's cap is 1, the host's ceiling 2.
+    slots.set_job_caps(Some(1), Some(2));
+    let effective = world.store.effective_priorities().unwrap();
+    let (ask, rank) = yard::service::gate::job_ask_in(&world.store, b, &effective)
+        .unwrap()
+        .unwrap();
+    assert!(ask.fix);
+    assert!(
+        slots
+            .take_job(
+                "second-fix",
+                &ask,
+                rank,
+                Duration::from_secs(60),
+                &Default::default()
+            )
+            .is_err(),
+        "one fix per repo over the cap"
+    );
+}
+
+/// An owner's stop completed outside a pass frees a review's slot on the
+/// review worker, not only on the ticket's host.
+#[test]
+fn a_stop_outside_a_pass_frees_the_review_workers_job_slot() {
+    let world = job_world("stop-review", 2, None);
+    let a = world.ticket("a", TicketKind::Task);
+    let run = world.store.start_run(a, "lane-host").unwrap();
+    let review = world.store.new_job(run, a, JobKind::Review).unwrap();
+    world.store.mark_review_sent(&review.key).unwrap();
+    let slots = world.shared.slots("worker:review");
+    slots.reserve_job(
+        &review.key,
+        None,
+        yard::service::gate::JobAsk {
+            ticket: Some(a),
+            repo: "example/widgets".to_string(),
+            fix: false,
+        },
+    );
+    assert_eq!(slots.jobs_in_use(), 1);
+    let jobs = world.lanes.jobs.lock().unwrap();
+    yard::service::stop_jobs(&world.store, "lane-host", &world.shared, &*jobs, a, None).unwrap();
+    assert_eq!(slots.jobs_in_use(), 0);
+}

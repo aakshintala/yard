@@ -39,6 +39,10 @@ pub enum JobKind {
     /// on one subject, its prompt the brief `yardd` built. Not a row in
     /// `jobs`.
     Activation,
+    /// The console's summary of a topic (`console-api.md`, "Summarise"): one
+    /// short model session the owner waits for. It is outside the job cap
+    /// (D-340-1): it takes no job slot and no build slot.
+    Summarise,
 }
 
 /// What an activation's job needs beyond its brief.

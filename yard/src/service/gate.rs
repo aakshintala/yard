@@ -29,9 +29,59 @@ pub fn takes_a_slot(kind: JobKind) -> bool {
 
 /// The kinds that run a model session for a ticket, and so take a job slot
 /// (worker.md section 6a). A check runs no model; a role's activation is
-/// not a ticket's job and runs under its own limits.
+/// not a ticket's job and runs under its own limits; the console's summary
+/// is outside the cap too (D-340-1): the owner waits for it, it is short,
+/// and its own daily cap bounds what it spends.
 pub fn takes_a_job(kind: JobKind) -> bool {
-    !matches!(kind, JobKind::Check | JobKind::Activation)
+    !matches!(
+        kind,
+        JobKind::Check | JobKind::Activation | JobKind::Summarise
+    )
+}
+
+/// Where `ticket` stands for a job slot and what it asks, given every open
+/// ticket's effective priority. `None` when the ticket is not open, so it
+/// is no longer waiting for anything.
+pub fn job_ask_in(
+    store: &Store,
+    ticket: TicketId,
+    effective: &BTreeMap<TicketId, crate::store::Effective>,
+) -> Result<Option<(JobAsk, Rank)>, StoreError> {
+    let Some(effective) = effective.get(&ticket).copied() else {
+        return Ok(None);
+    };
+    let row = store.ticket(ticket)?;
+    let claimed_at = store.claimed_at(ticket)?;
+    let rank = Rank {
+        level: effective.level,
+        not_fix: effective.fixes_main_at.is_none(),
+        fixes_main_at: effective.fixes_main_at,
+        urgent_at: effective.urgent_at,
+        claimed_at,
+        ticket,
+    };
+    let ask = JobAsk {
+        ticket: Some(ticket),
+        repo: row.repo,
+        fix: effective.fixes_main_at.is_some(),
+    };
+    Ok(Some((ask, rank)))
+}
+
+/// What the model job of `ticket` asks of its host's job slots, as at its
+/// start: whether it is a red main's fix included. Recovery reserves with
+/// this, so a fix that ran over a role's cap before a restart still holds
+/// its repo's exemption after it.
+pub fn job_ask_of(store: &Store, ticket: TicketId) -> Result<JobAsk, StoreError> {
+    let effective = store.effective_priorities()?;
+    Ok(match job_ask_in(store, ticket, &effective)? {
+        Some((ask, _)) => ask,
+        None => JobAsk {
+            ticket: Some(ticket),
+            repo: store.ticket(ticket)?.repo,
+            fix: false,
+        },
+    })
 }
 
 /// Where a waiting job stands for a free job slot (worker.md section 6a):
@@ -161,6 +211,10 @@ struct Taken {
     /// of them that may take it, so it is kept for a waiter whose pass
     /// comes back after its wait.
     job_waiters: HashMap<TicketId, (Rank, JobAsk, Instant)>,
+    /// The keys whose launch may have reached the worker though the call
+    /// failed (its connection dropped under it). Each keeps its job slot
+    /// until the host's next registration lists it or does not.
+    ambiguous: BTreeSet<String>,
     handles: HashMap<JobHandle, String>,
     /// How many starts are waiting for a slot.
     queued: usize,
@@ -301,28 +355,50 @@ impl BuildSlots {
             .collect()
     }
 
+    /// The tickets whose job last found no job slot.
+    pub fn job_waiting(&self) -> Vec<TicketId> {
+        self.lock().job_waiters.keys().copied().collect()
+    }
+
     /// Take a job slot for `key` now, or fail at once: the pass ends as a
     /// wait and asks again on its next pass. A key that holds one keeps it.
     /// A slot that is free goes to the best-ranked waiter that may take it,
     /// so a job that finds a better one waiting fails and waits too. A
     /// waiter not heard from in `stale` is forgotten: its ticket stopped
-    /// asking.
+    /// asking. `now` gives each waiter's rank and ask as they stand now, or
+    /// `None` for a ticket that no longer waits (parked, stopped, closed):
+    /// that waiter is dropped, so a stale rank keeps no slot from a ticket
+    /// that may take it.
     pub fn take_job(
         &self,
         key: &str,
         ask: &JobAsk,
         rank: Rank,
         stale: Duration,
+        now: &HashMap<TicketId, Option<(JobAsk, Rank)>>,
     ) -> Result<(), JobsFull> {
         let mut taken = self.lock();
-        let now = Instant::now();
+        let at = Instant::now();
         if taken.jobs.contains_key(key) {
             taken.job_waiters.remove(&rank.ticket);
             return Ok(());
         }
         taken
             .job_waiters
-            .retain(|_, (_, _, at)| now.duration_since(*at) < stale);
+            .retain(|ticket, (held_rank, held_ask, seen)| {
+                if at.duration_since(*seen) >= stale {
+                    return false;
+                }
+                match now.get(ticket) {
+                    Some(None) => false,
+                    Some(Some((fresh_ask, fresh_rank))) => {
+                        *held_rank = *fresh_rank;
+                        *held_ask = fresh_ask.clone();
+                        true
+                    }
+                    None => true,
+                }
+            });
         let outranked = taken.job_waiters.iter().any(|(ticket, (other, asked, _))| {
             *ticket != rank.ticket && *other < rank && taken.job_room(asked)
         });
@@ -333,11 +409,61 @@ impl BuildSlots {
         }
         taken
             .job_waiters
-            .insert(rank.ticket, (rank, ask.clone(), now));
+            .insert(rank.ticket, (rank, ask.clone(), at));
         Err(JobsFull {
             in_use: taken.jobs.len(),
             cap: taken.job_cap,
         })
+    }
+
+    /// Keep the job slot `key` holds though its launch failed with the
+    /// worker's connection: the launch may have reached the worker, whose
+    /// supervisor may run on. [`BuildSlots::reconcile_jobs`] frees it when
+    /// the host registers again without the job.
+    pub fn retain_job(&self, key: &str) {
+        let mut taken = self.lock();
+        if taken.jobs.contains_key(key) {
+            taken.ambiguous.insert(key.to_string());
+        }
+    }
+
+    /// A host registered, listing the jobs it has as `listed` (key, whether
+    /// still pending). A launch kept by [`BuildSlots::retain_job`] that the
+    /// host lists is a job: it keeps its slot, to end as any. One it does not
+    /// list never started: its slot is freed.
+    pub fn reconcile_jobs(&self, listed: &[(String, bool)]) {
+        let mut taken = self.lock();
+        let kept = std::mem::take(&mut taken.ambiguous);
+        let mut freed = false;
+        for key in kept {
+            match listed.iter().find(|(listed, _)| *listed == key) {
+                Some((_, pending)) => {
+                    if !pending {
+                        taken.handles.insert(JobHandle(key.clone()), key);
+                    }
+                }
+                None => {
+                    taken.handles.retain(|_, held| *held != key);
+                    freed |= taken.jobs.remove(&key).is_some();
+                }
+            }
+        }
+        if freed {
+            self.changed.notify_all();
+        }
+    }
+
+    /// Take the job under `key` out of these slots, with what it asked, to
+    /// hold it elsewhere.
+    fn take_back_job(&self, key: &str) -> Option<JobAsk> {
+        let mut taken = self.lock();
+        taken.ambiguous.remove(key);
+        taken.handles.retain(|_, held| held != key);
+        let ask = taken.jobs.remove(key);
+        if ask.is_some() {
+            self.changed.notify_all();
+        }
+        ask
     }
 
     /// Hold a job slot for a model job an earlier run of the service started
@@ -504,6 +630,7 @@ impl BuildSlots {
     fn bind(&self, key: &str, handle: &JobHandle) {
         let mut taken = self.lock();
         if taken.keys.contains_key(key) || taken.jobs.contains_key(key) {
+            taken.ambiguous.remove(key);
             taken.handles.insert(handle.clone(), key.to_string());
         }
     }
@@ -516,10 +643,20 @@ impl BuildSlots {
         Ok(())
     }
 
+    /// Free the build slot `key` holds and leave its job slot, for a start
+    /// that failed after taking both: the job slot's own rule decides it.
+    fn free_build(&self, key: &str) {
+        let mut taken = self.lock();
+        if taken.keys.remove(key).is_some() {
+            self.changed.notify_all();
+        }
+    }
+
     /// Free the build and job slots `key` holds, and any handle tied to it.
     pub fn free_key(&self, key: &str) {
         let mut taken = self.lock();
         taken.handles.retain(|_, held| held != key);
+        taken.ambiguous.remove(key);
         let job = taken.jobs.remove(key).is_some();
         if taken.keys.remove(key).is_some() || job {
             self.changed.notify_all();
@@ -785,16 +922,19 @@ impl Gated<'_> {
         }
     }
 
-    /// The slots whose job cap a `kind` job counts under: the review
-    /// worker's for a job sent there, else the host's.
-    fn job_slots(&self, kind: JobKind) -> &BuildSlots {
+    /// Whether a `kind` job goes to the review worker, as the router reads
+    /// review trust now. The router reads it again at the launch, so
+    /// [`Gated::rehome`] settles which host the job ran on.
+    fn to_review(&self, kind: JobKind) -> bool {
+        self.review_slots.is_some()
+            && crate::ports::job_runner::remote::reviews(kind)
+            && self.store.review_trusted().unwrap_or(true)
+    }
+
+    /// The slots whose job cap a job counts under, by where it goes.
+    fn pool(&self, review: bool) -> &BuildSlots {
         match self.review_slots {
-            Some(review)
-                if crate::ports::job_runner::remote::reviews(kind)
-                    && self.store.review_trusted().unwrap_or(true) =>
-            {
-                review
-            }
+            Some(review_slots) if review => review_slots,
             _ => self.slots,
         }
     }
@@ -802,29 +942,72 @@ impl Gated<'_> {
     /// Where `spec`'s ticket stands for a job slot, and what it asks.
     fn job_ask(&self, spec: &JobSpec) -> Result<(JobAsk, Rank), PortError> {
         let reading = |error: StoreError| failed(format!("reading the ticket's rank: {error}"));
+        let effective = self.store.effective_priorities().map_err(reading)?;
+        if let Some(found) = job_ask_in(self.store, spec.ticket, &effective).map_err(reading)? {
+            return Ok(found);
+        }
+        // A ticket that is not open: its own level, no mark.
         let ticket = self.store.ticket(spec.ticket).map_err(reading)?;
-        let effective = self
-            .store
-            .effective_priorities()
-            .map_err(reading)?
-            .get(&spec.ticket)
-            .copied();
-        let claimed_at = self.store.claimed_at(spec.ticket).map_err(reading)?;
-        let fixes_main_at = effective.and_then(|effective| effective.fixes_main_at);
         let rank = Rank {
-            level: effective.map_or(ticket.priority, |effective| effective.level),
-            not_fix: fixes_main_at.is_none(),
-            fixes_main_at,
-            urgent_at: effective.and_then(|effective| effective.urgent_at),
-            claimed_at,
+            level: ticket.priority,
+            not_fix: true,
+            fixes_main_at: None,
+            urgent_at: None,
+            claimed_at: self.store.claimed_at(spec.ticket).map_err(reading)?,
             ticket: spec.ticket,
         };
         let ask = JobAsk {
             ticket: Some(spec.ticket),
             repo: ticket.repo,
-            fix: fixes_main_at.is_some(),
+            fix: false,
         };
         Ok((ask, rank))
+    }
+
+    /// Where each ticket waiting in `slots` for a job slot stands now, so a
+    /// waiter whose ticket was parked, stopped or closed, or whose rank
+    /// changed, does not keep a free slot from one that may take it.
+    fn waiters_now(
+        &self,
+        slots: &BuildSlots,
+        own: TicketId,
+    ) -> Result<HashMap<TicketId, Option<(JobAsk, Rank)>>, PortError> {
+        let reading = |error: StoreError| failed(format!("reading a waiting ticket: {error}"));
+        let waiting = slots.job_waiting();
+        let mut now = HashMap::new();
+        if waiting.iter().all(|ticket| *ticket == own) {
+            return Ok(now);
+        }
+        let effective = self.store.effective_priorities().map_err(reading)?;
+        for ticket in waiting.into_iter().filter(|ticket| *ticket != own) {
+            let live = self.store.is_claimed(ticket).map_err(reading)?
+                && stopped(&self.store.events(ticket).map_err(reading)?).is_none();
+            let found = match live {
+                true => job_ask_in(self.store, ticket, &effective).map_err(reading)?,
+                false => None,
+            };
+            now.insert(ticket, found);
+        }
+        Ok(now)
+    }
+
+    /// A job of `kind` started under `key` has its slot in `chosen`'s pool.
+    /// The router read review trust itself, at the launch: the job's row says
+    /// where it went. When that is not the pool it was counted in, its slot
+    /// moves there, so each host's usage is what runs on it.
+    fn rehome(&self, key: &str, kind: JobKind, chosen: bool, handle: &JobHandle) {
+        if self.review_slots.is_none() || !crate::ports::job_runner::remote::reviews(kind) {
+            return;
+        }
+        let Ok(went) = self.store.review_sent(key) else {
+            return;
+        };
+        if went == chosen {
+            return;
+        }
+        if let Some(ask) = self.pool(chosen).take_back_job(key) {
+            self.pool(went).reserve_job(key, Some(handle), ask);
+        }
     }
 
     fn lost(&self, ticket: TicketId) -> PortError {
@@ -963,31 +1146,10 @@ impl Gated<'_> {
             (self.apply_caps)()
                 .map_err(|error| failed(format!("reading the build cap: {error}")))?;
         }
-        let job_slots = self.job_slots(spec.kind);
-        if job {
-            let (ask, rank) = self.job_ask(spec)?;
-            if let Err(full) = job_slots.take_job(key, &ask, rank, self.retry * 3) {
-                let message = match full.cap {
-                    Some(cap) => format!(
-                        "queued: {} of {cap} job slots are taken or kept for a ticket ahead, so the {} job waits",
-                        full.in_use, spec.kind
-                    ),
-                    None => format!(
-                        "queued: a job slot is kept for a ticket ahead, so the {} job waits",
-                        spec.kind
-                    ),
-                };
-                return Err(PortError::RateLimited {
-                    port: "yardd",
-                    wait: self.retry,
-                    message,
-                });
-            }
-        }
-        if slot && let Err(held) = self.slots.take(key, self.queue, &(self.need)(spec.ticket)) {
-            if job {
-                job_slots.free_key(key);
-            }
+        // A build slot is waited for first and the job slot taken after it,
+        // so a job queued for a build slot holds no job slot while it waits
+        // and is not counted as running.
+        let held = |held: HeldBack| {
             let message = match held {
                 HeldBack::Full => format!(
                     "queued: all {} build slots are taken, so the {} job waits",
@@ -996,11 +1158,51 @@ impl Gated<'_> {
                 ),
                 held => format!("queued: {held}, so the {} job waits", spec.kind),
             };
-            return Err(PortError::RateLimited {
+            PortError::RateLimited {
                 port: "yardd",
                 wait: self.retry,
                 message,
+            }
+        };
+        if slot && let Err(why) = self.slots.take(key, self.queue, &(self.need)(spec.ticket)) {
+            return Err(held(why));
+        }
+        let review = job && self.to_review(spec.kind);
+        let job_slots = self.pool(review);
+        if job {
+            let taken = self.job_ask(spec).and_then(|(ask, rank)| {
+                let now = self.waiters_now(job_slots, spec.ticket)?;
+                Ok(job_slots.take_job(key, &ask, rank, self.retry * 3, &now))
             });
+            match taken {
+                Ok(Ok(())) => {}
+                Ok(Err(full)) => {
+                    if slot {
+                        self.slots.free_build(key);
+                    }
+                    let message = match full.cap {
+                        Some(cap) => format!(
+                            "queued: {} of {cap} job slots are taken or kept for a ticket ahead, so the {} job waits",
+                            full.in_use, spec.kind
+                        ),
+                        None => format!(
+                            "queued: a job slot is kept for a ticket ahead, so the {} job waits",
+                            spec.kind
+                        ),
+                    };
+                    return Err(PortError::RateLimited {
+                        port: "yardd",
+                        wait: self.retry,
+                        message,
+                    });
+                }
+                Err(error) => {
+                    if slot {
+                        self.slots.free_build(key);
+                    }
+                    return Err(error);
+                }
+            }
         }
         let started = {
             let _fence = self.starts.start(spec.ticket);
@@ -1023,14 +1225,23 @@ impl Gated<'_> {
             Ok(handle) => {
                 self.slots.bind(key, &handle);
                 job_slots.bind(key, &handle);
+                if job {
+                    self.rehome(key, spec.kind, review, &handle);
+                }
                 Ok(handle)
             }
             Err(error) => {
                 if slot {
-                    self.slots.free_key(key);
+                    self.slots.free_build(key);
                 }
                 if job {
-                    job_slots.free_key(key);
+                    match error {
+                        // The launch may have reached the worker before its
+                        // connection dropped: the job may run on. Its slot
+                        // is kept until the host registers again.
+                        PortError::HostDown { .. } => job_slots.retain_job(key),
+                        _ => job_slots.free_key(key),
+                    }
                 }
                 Err(error)
             }
@@ -1065,6 +1276,8 @@ mod tests {
         ended: Mutex<HashSet<String>>,
         changed: Condvar,
         stop_fails: AtomicBool,
+        /// Every start fails as the worker's connection dropping under it.
+        down: AtomicBool,
         heads: Mutex<Vec<Option<crate::types::CommitSha>>>,
     }
 
@@ -1102,6 +1315,11 @@ mod tests {
             })
         }
         fn start(&self, key: &str, spec: &JobSpec) -> Result<JobHandle, PortError> {
+            if self.down.load(Ordering::SeqCst) {
+                return Err(PortError::HostDown {
+                    host: "lane-host".to_string(),
+                });
+            }
             let _ended = self.ended.lock().unwrap();
             self.heads.lock().unwrap().push(spec.head.clone());
             let now = self.running.fetch_add(1, Ordering::SeqCst) + 1;
@@ -1879,5 +2097,192 @@ mod tests {
         assert_eq!(jobs.running.load(Ordering::SeqCst), 1);
         assert_eq!(slots.jobs_in_use(), 1);
         assert_eq!(slots.in_use(), 0);
+    }
+
+    /// D-340-1: the console's summary is outside the job cap, as a role's
+    /// activation is. It starts with the cap full and takes no slot of any
+    /// kind, and the ticket jobs' count does not move.
+    #[test]
+    fn a_summarise_job_starts_with_the_job_cap_full_and_takes_no_slot() {
+        let jobs = Held::default();
+        let slots = BuildSlots::new(1);
+        slots.set_job_caps(Some(1), Some(1));
+        slots.reserve_job("x", None, other_job());
+        let (store, ids) = claimed(1);
+        let gate = gate(&jobs, &slots, &store, FOREVER);
+        let summary = JobSpec {
+            ticket: ids[0],
+            ..spec(JobKind::Summarise)
+        };
+        gate.start("s1", &summary).unwrap();
+        assert_eq!(jobs.running.load(Ordering::SeqCst), 1);
+        assert_eq!(slots.jobs_in_use(), 1, "the one held by x, unchanged");
+        assert_eq!(slots.in_use(), 0);
+        // And it is not held behind a ticket's job that waits for the slot.
+        assert!(!try_job(&gate, ids[0]));
+        gate.start("s2", &summary).unwrap();
+        assert_eq!(jobs.running.load(Ordering::SeqCst), 2);
+        assert_eq!(slots.jobs_in_use(), 1);
+    }
+
+    /// A launch whose call failed with the connection may have reached the
+    /// worker. It keeps its job slot until the host registers again: listed,
+    /// it is a job and keeps the slot; not listed, it never started and the
+    /// slot is freed.
+    #[test]
+    fn a_launch_lost_with_the_connection_keeps_its_job_slot_until_the_host_registers() {
+        let jobs = Held::default();
+        let slots = BuildSlots::new(9);
+        slots.set_job_caps(Some(1), Some(1));
+        let (store, ids) = claimed(2);
+        let gate = gate(&jobs, &slots, &store, FOREVER);
+        jobs.down.store(true, Ordering::SeqCst);
+        let key = format!("b{}", ids[0].0);
+        match gate.start(&key, &model_job(ids[0])) {
+            Err(PortError::HostDown { .. }) => {}
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(slots.jobs_in_use(), 1, "kept: the job may run on");
+        jobs.down.store(false, Ordering::SeqCst);
+        assert!(!try_job(&gate, ids[1]), "nothing starts beside it");
+
+        // The host registers again and lists no such job.
+        slots.reconcile_jobs(&[]);
+        assert_eq!(slots.jobs_in_use(), 0);
+        assert!(try_job(&gate, ids[1]));
+
+        // Another launch lost; this time the host lists the job.
+        slots.free_key(&format!("b{}", ids[1].0));
+        jobs.down.store(true, Ordering::SeqCst);
+        assert!(gate.start(&key, &model_job(ids[0])).is_err());
+        assert_eq!(slots.jobs_in_use(), 1);
+        slots.reconcile_jobs(&[(key.clone(), false)]);
+        assert_eq!(slots.jobs_in_use(), 1, "a listed job keeps its slot");
+        // Once reconciled it is an ordinary job: its end frees the slot.
+        slots.free_handle(&JobHandle(key));
+        assert_eq!(slots.jobs_in_use(), 0);
+    }
+
+    /// A build that waits for a build slot holds no job slot while it
+    /// waits, so another ticket's model job starts and the status does not
+    /// count the queued build as running.
+    #[test]
+    fn a_build_queued_for_a_build_slot_holds_no_job_slot() {
+        let jobs = Held::default();
+        let slots = BuildSlots::new(1);
+        slots.set_job_caps(Some(1), Some(1));
+        slots.reserve("held-build", None);
+        let (store, ids) = claimed(2);
+        let gate = gate(&jobs, &slots, &store, Duration::ZERO);
+        match gate.start("b1", &model_job(ids[0])) {
+            Err(PortError::RateLimited { message, .. }) => {
+                assert!(message.contains("build slots"), "{message}");
+            }
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(slots.jobs_in_use(), 0);
+        assert!(slots.job_tickets().is_empty());
+        // The job slot is free for another ticket's review.
+        let review = JobSpec {
+            ticket: ids[1],
+            ..spec(JobKind::Review)
+        };
+        gate.start("r2", &review).unwrap();
+        assert_eq!(slots.jobs_in_use(), 1);
+    }
+
+    /// A waiter whose ticket was stopped does not keep a free slot from a
+    /// ticket that may take it, for the interval it would otherwise stay.
+    #[test]
+    fn a_waiter_whose_ticket_was_stopped_keeps_no_slot() {
+        let jobs = Held::default();
+        let slots = BuildSlots::new(9);
+        slots.set_job_caps(Some(1), Some(1));
+        let (store, ids) = claimed(2);
+        let [first, second] = [ids[0], ids[1]];
+        let gate = gate(&jobs, &slots, &store, FOREVER);
+        slots.reserve_job("x", None, other_job());
+        assert!(!try_job(&gate, first));
+        assert!(!try_job(&gate, second));
+        slots.free_key("x");
+        assert!(!try_job(&gate, second), "kept for the earlier claim");
+        // The owner stops the first ticket: its rank no longer counts.
+        store
+            .append_event(
+                first,
+                "parked",
+                &serde_json::json!({"reason": "stopped", "step": "build", "seen": "", "logs": []}),
+            )
+            .unwrap();
+        assert!(try_job(&gate, second));
+    }
+
+    /// A waiter whose priority changed is ranked as it stands now.
+    #[test]
+    fn a_waiter_ranked_by_a_priority_it_no_longer_has_is_ranked_afresh() {
+        let jobs = Held::default();
+        let slots = BuildSlots::new(9);
+        slots.set_job_caps(Some(1), Some(1));
+        let (store, ids) = claimed(2);
+        let [first, second] = [ids[0], ids[1]];
+        store
+            .set_priority(
+                first,
+                crate::types::Priority::Urgent,
+                "surveyor",
+                Some("a user is down"),
+            )
+            .unwrap();
+        let gate = gate(&jobs, &slots, &store, FOREVER);
+        slots.reserve_job("x", None, other_job());
+        assert!(!try_job(&gate, first));
+        assert!(!try_job(&gate, second));
+        slots.free_key("x");
+        // The first ticket is lowered: the second, normal, now ranks ahead.
+        store
+            .set_priority(first, crate::types::Priority::Low, "surveyor", None)
+            .unwrap();
+        assert!(try_job(&gate, second));
+    }
+
+    /// The router reads review trust itself at the launch. The slot is held
+    /// where the job went, whichever way trust read at the gate.
+    #[test]
+    fn a_job_counts_on_the_host_it_ran_on_whatever_trust_read_at_the_gate() {
+        let jobs = Held::default();
+        let slots = BuildSlots::new(9);
+        let review = BuildSlots::new(0);
+        let (store, ids) = claimed(1);
+        let ticket = ids[0];
+        let gated = Gated {
+            review_slots: Some(&review),
+            ..gate(&jobs, &slots, &store, FOREVER)
+        };
+        let launch = |trusted_at_the_gate: bool, sent: bool| {
+            let run = store.start_run(ticket, "lane-host").unwrap();
+            let job = store.new_job(run, ticket, JobKind::Review).unwrap();
+            if sent {
+                store.mark_review_sent(&job.key).unwrap();
+            }
+            if trusted_at_the_gate && !store.review_trusted().unwrap() {
+                store.trust_reviews("admin").unwrap();
+            }
+            let spec = JobSpec {
+                ticket,
+                ..spec(JobKind::Review)
+            };
+            gated.start(&job.key, &spec).unwrap();
+            job.key
+        };
+        // Trust read off at the gate; the router read it on and sent the
+        // launch to the review worker.
+        let key = launch(false, true);
+        assert_eq!(slots.jobs_in_use(), 0);
+        assert_eq!(review.jobs_in_use(), 1);
+        review.free_key(&key);
+        // Read on at the gate; the router sent nothing.
+        launch(true, false);
+        assert_eq!(slots.jobs_in_use(), 1);
+        assert_eq!(review.jobs_in_use(), 0);
     }
 }
