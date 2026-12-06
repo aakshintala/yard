@@ -1782,7 +1782,7 @@ Done when:
 - [ ] `POST /api/topics` takes `ticket`, refuses an unknown one, and the thread is in the ticket's topics; "Ask about this" opens the new-thread box with the title, the addressee and the ticket set (tests).
 - [ ] "Show the full history" holds the steps, the spend, the review rounds and the topics.
 
-## Amendment 2026-12-06 (14): a workflow-permissions question shows the change, and a reply to `yardd` has a reader
+## Amendment 2026-12-06 (14): what `yardd` puts in front of the owner
 
 A push that changes a workflow's `permissions:` asks the owner (identities.md section 5). The question said that the permissions changed and told the owner to read the change first; it did not show it, so the owner could not answer from the card. The owner's reply in words then went to a thread whose only other party was `yardd`, which reads nothing, and no role was told.
 
@@ -1816,4 +1816,48 @@ A push that changes a workflow's `permissions:` asks the owner (identities.md se
 | `POST /api/topics/{id}/reply` | In a thread rooted by `yardd`, the reply's addressee is chosen as above |
 | settings.md | Rows for `console.yardd_replies_to` and `console.workflow_diff_max_lines`, and for `console.quota_warn_pct` of Amendment (13) |
 
-No new ticket: the bug ticket filed for this carries these rules as its done-when.
+The rules above have no new ticket: the bug ticket filed for the question carries them as its done-when. The rule below has ticket 49.
+
+### Every card `yardd` opens for the owner
+
+The permissions question was one case. `yardd` writes seven other kinds of post that reach the owner, and their text was built for a role at a terminal: an id where a title belongs, a command as the way out, a time as a count of milliseconds, the park's recorded text as the body. One rule now holds for every post `yardd` addresses to `owner`, and for a park whose taker is the owner.
+
+| Part | Rule |
+|---|---|
+| The first line | What happened, as a sentence a person outside the factory can read. A ticket is named by its title, with its id after; a host and a repo by name. This line is the headline and the row under Needs you |
+| What it means | One sentence on what is stopped or at risk: "<n> tickets on it wait", "Yard will not merge it", "Its work waits until tomorrow" |
+| What you can do | Each way out as a control on the card with one line on its effect. A card with no control says "Nothing is needed from you" and who has it, and where that is always so the post is a `report`, which owes nothing, and not an `alert` |
+| The evidence | The facts the first lines rest on, set out: check names, paths, counts. A time is the owner's local time and how long ago; a duration is in minutes, hours or days. Never a count of seconds or milliseconds, never a full commit id (seven characters, linked when the commit is on GitHub) |
+| The detail | A park's `seen` text, a command, a job's log names, a working directory and JSON go under "Show the detail", closed. Nothing above it depends on reading it |
+| Commands | A `yard` command is never the owner's way out. Where only a command does it, the card names the role that runs it, and the owner's reply reaches that role (above) |
+| Links | The ticket opens the ticket screen. A pull request and a failed check link to GitHub when they exist there |
+| When it ends | A card whose cause ends closes itself with one line saying so, as a wait's alert does today |
+
+The cards, by that rule:
+
+| Card | First line | What it means, and what you can do |
+|---|---|---|
+| A park whose taker is the owner | "<Title> is stopped: <the reason's headline>" | Who handed it over and why, when it was moved. Controls: "Let it continue" and "Hand to a role", the two console writes parks.md gives the owner, each with its effect. The fields `reason`, `step`, `seen`, `logs` and the count are the detail |
+| The `permissions:` question | As above | As above |
+| A host is down | "<Host> has been unreachable since <time>" | "<n> tickets on it wait." Nothing is needed while it may return; the card names the role that forgets a host, and says forgetting stops its tickets and hands them to roles |
+| GitHub does not answer for a repo; a check has been queued too long | "GitHub has not answered for <repo> for <duration>", "CI has been queued for <duration> on <title>" | How many tickets wait. "Nothing is needed from you: Yard carries on when it answers." |
+| A pull request can merge only past a failing check | "<Title> can merge only past a failing check" | The checks by name, linked. "Yard will not merge it. <Role> has the failure. Merging past it is yours alone, on GitHub", with the pull request's link |
+| A role reached its day's token cap | "<Role> has used its tokens for today" | Used and cap in words ("12.4 of 12 million"). "Its work waits until <local time>." The cap is the setting `max_tokens_per_day`, with a link to it in Settings |
+| An activation ended badly twice | "<Role> failed twice on <what it was doing> and was not restarted" | How it ended, in words. Control: "Restart <role>", the Settings control |
+| Recorded as your answer | "<Role> recorded an answer as yours" | The words, quoted, and when. "If you did not say this, retract it under Settings, Answers recorded for you." |
+| A ticket ran as main's fix while main was red | Unchanged (order.md gives it) | A report; nothing is needed |
+
+Whether the owner should get the host, GitHub, queued-check, token-cap and failed-activation cards at all, when a role is the one that acts on them, is not settled here: they keep their addressee.
+
+### 49. Cards from `yardd` to the owner read by one rule
+
+Depends on the bug ticket for the permissions question.
+
+Done when:
+- [ ] Each post `yardd` addresses to `owner`, and each park topic whose taker is the owner, is built by the rule and the table above; a test per card asserts its first line, its "what it means" line and its controls or its "Nothing is needed" line.
+- [ ] No such post's text outside "Show the detail" holds a `yard` command, a count of seconds or milliseconds, a full commit id or a park's `seen` text (one test walks every builder).
+- [ ] The post carries its detail apart from its text, and the console draws it closed under "Show the detail" (rendered test at 390px).
+- [ ] A park moved to the owner shows who moved it and why, and the two controls with their effects; the controls make the writes parks.md names (tests).
+- [ ] The token-cap card links to the setting; the failed-activation card's control restarts the role through the Settings write.
+- [ ] A card with nothing for the owner to do is a `report` and is not under Needs you; one that can end closes itself when its cause ends (tests for the host and the failing-check cards).
+- [ ] The Headlines table and parks.md's body-fields lines are edited in this ticket's PR to read as this rule says.
