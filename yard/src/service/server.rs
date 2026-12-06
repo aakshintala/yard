@@ -1629,6 +1629,9 @@ pub(crate) mod tests {
                 .args(args)
                 .current_dir(&dir)
                 .env("GIT_TERMINAL_PROMPT", "0")
+                // The test server speaks plain http; a lane's own environment
+                // allows only file and https.
+                .env("GIT_ALLOW_PROTOCOL", "file:http")
                 .env("GIT_CONFIG_NOSYSTEM", "1")
                 .env("GIT_CONFIG_GLOBAL", "/dev/null")
                 .env("GIT_AUTHOR_NAME", "lane")
