@@ -693,3 +693,48 @@ Done when:
 - [ ] No post and no merge is sent after `trust-on` on a decision made before it: a test holds a pass after its second read of the counter is forced stale, and one shows `trust-on` returning only after a call under way has returned or timed out.
 - [ ] `trust-on` is refused while a configured repo allows auto-merge, and `yard doctor` reports a repo that allows it (tests against the fake GitHub).
 - [ ] Section 5, ticket 6's lines and worker.md's message table are edited in this ticket's PR to read as this amendment says.
+
+## Amendment 2026-12-06: the link takes the worker's issued token
+
+### The problem
+
+A worker has one token, in its `token_file`, and sends it two ways. On its link, `register` carries it and `yardd` compares it with the file `[hosts.<name>] worker_token` names. On the network API and the socket it is a bearer, resolved in the tokens table as `worker:<host>`. Section 3 calls the file `yardd`'s copy of the worker's token, so both checks are meant to see one issued token.
+
+Nothing holds the two together, and three things follow.
+
+| What happens | Why |
+|---|---|
+| An install fills both files with a secret that was never issued. The host shows connected, takes jobs and builds, and every push fails `unauthorized` | The link passes on the file; the API finds no row |
+| `yard token revoke --identity worker:<host>` does not cut the link, though section 7 says revoking ends a stolen worker token | The file still matches |
+| The worker cannot rotate. A rotated token no longer equals `yardd`'s copy, and an unrotated one expires on the API while the link stays up | The copy is a second place the secret is kept |
+
+The worker does not rotate today: section 3's rule for it was never built.
+
+### The rule
+
+- At `register`, `yardd` resolves the token in the tokens table. A live token whose identity is `worker:<host>`, for the host that registers, is accepted. Any other is `refused`.
+- Each `heartbeat` is answered only while that token is live. A revoked or expired token gets no ack, and `yardd` closes the connection, so a revoke ends the link within one heartbeat.
+- While the store holds no token row for `worker:<host>`, live or not, `yardd` compares with the file as before, so an install that has issued nothing still connects. That host's row in `yard host list`, its line in `yard doctor` and the console's host row say "worker token not issued: its pushes are refused". Once a row exists the file is not read for that host again.
+- The worker rotates as section 3 says: with less than 7 days left it calls `yard token rotate`, writes the new token to a temporary file beside `token_file` with the same owner and mode, renames it over `token_file`, and uses it from its next call. The open link is not dropped; the next `register` carries the new token.
+- A worker token with less than 7 days left is named, with the days, in the same three places as the line above. A worker that could not rotate shows there before it stops.
+- `[hosts.<name>] worker_token` stays. Its presence still says the host runs through a worker (worker.md section 8), and it is the fallback above. INSTALL.md tells the installer to issue `worker:<host>` and write the token to the worker's `token_file` only.
+
+Rejected: `yardd` rewriting its file copy on each rotate. The secret stays in two places, and a revoke still leaves the link up. Rejected: removing the `worker_token` key. Its absence is how a single-host install and the rollback of worker.md section 8 are told apart, and every install would have to change its config. Rejected: a second secret for the link alone, checked against the file for good. It cannot be revoked or listed, and the install that failed here is the one that would pass.
+
+### Contract changes
+
+| Where | Was | Becomes |
+|---|---|---|
+| worker.md section 2 | `register`'s token is compared with the file named by `worker_token` | Resolved in the tokens table as `worker:<host>`; the file only while no row exists |
+| contracts.md, `yard host list` and `yard doctor` | No word on the worker's token | "worker token not issued", or its days left under 7 |
+| INSTALL.md | The worker's token is written to two files | Issued, and written to the worker's `token_file` |
+
+### 22. The link takes the worker's issued token; the worker rotates
+
+- [ ] `register` accepts a live `worker:<host>` token for its host from the tokens table, and refuses a live token of any other identity or host. Tests for each.
+- [ ] With no token row for `worker:<host>`, the file compare is used and the three places say "worker token not issued: its pushes are refused". With a row, a token that equals the file but is not the issued one is refused. Tests for each.
+- [ ] A heartbeat sent with a revoked or an expired token gets no ack and the connection closes. Test: `yard token revoke --identity worker:<host>` ends the link within one heartbeat.
+- [ ] The worker rotates with less than 7 days left and replaces `token_file` by rename, owner and mode kept. Tests: the next `register` carries the new token and is accepted; a rotate whose reply is lost leaves a worker that still registers; a write that fails leaves the old file whole.
+- [ ] Days left under 7 show in the three places.
+- [ ] INSTALL.md and `worker.example.toml`'s comments say where the token goes.
+
