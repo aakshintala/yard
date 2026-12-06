@@ -78,6 +78,7 @@ pub(crate) fn worker_config(dir: &Path, yardd: &str, token: &str) -> WorkerConfi
         worktrees: dir.join("worker/worktrees"),
         lanes: None,
         builds: None,
+        only_marked: false,
         url: None,
         bare: Some(dir.join("worker/bare")),
         runner: runner_socket_for(dir),
@@ -259,6 +260,8 @@ fn check_order(lane: &Path) -> Order {
             base_branch: "main".to_string(),
             check_timeout_ms: 60_000,
             check_env: Vec::new(),
+            base_timeout_ms: None,
+            failed_test_pattern: None,
         }),
         job_timeout_ms: None,
         resume: None,
@@ -350,6 +353,13 @@ fn worker_toml_requires_every_key_refuses_unknown_ones_and_reads_paths_against_t
     let ceilings = format!("{example}\nlanes = 2\nbuilds = 1\n");
     let config = WorkerConfig::parse(&ceilings, Path::new("")).unwrap();
     assert_eq!((config.lanes, config.builds), (Some(2), Some(1)));
+    assert!(!config.only_marked);
+    let marked = format!("{example}\nonly_marked = true\n");
+    assert!(
+        WorkerConfig::parse(&marked, Path::new(""))
+            .unwrap()
+            .only_marked
+    );
     let unknown = format!("{example}\nlane_cap = 2\n");
     let error = WorkerConfig::parse(&unknown, Path::new("")).unwrap_err();
     assert!(error.to_string().contains("unknown field"), "{error}");
@@ -1630,6 +1640,8 @@ fn concurrent_ended_calls_on_a_failed_check_add_the_base_checkout_once_and_run_a
         base_branch: "main".to_string(),
         check_timeout_ms: 60_000,
         check_env: Vec::new(),
+        base_timeout_ms: None,
+        failed_test_pattern: None,
     });
 
     let key = "t-1-check-1000-1";
@@ -1704,6 +1716,8 @@ fn a_base_run_started_by_a_waiting_runner_gets_the_token_its_check_was_launched_
         base_branch: "main".to_string(),
         check_timeout_ms: 60_000,
         check_env: Vec::new(),
+        base_timeout_ms: None,
+        failed_test_pattern: None,
     });
     order.token = Some(crate::ports::job_runner::LaneToken(
         "yard_lane_w".to_string(),
@@ -2882,6 +2896,7 @@ fn a_worker_never_gets_a_file_it_names_read_back_in_a_prompt() {
         lanes: None,
         builds: None,
         repos: Vec::new(),
+        only_marked: false,
         refuse_harness: Vec::new(),
         check_env: Vec::new(),
     });
@@ -3134,6 +3149,7 @@ impl ScriptedWorker {
             lanes: None,
             builds,
             repos: Vec::new(),
+            only_marked: false,
             refuse_harness: Vec::new(),
             check_env: Vec::new(),
         };
@@ -5255,6 +5271,7 @@ fn the_receipt_command_holds_the_host_env_as_the_worker_appends_it() {
         lanes: None,
         builds: None,
         repos: Vec::new(),
+        only_marked: false,
         refuse_harness: Vec::new(),
         check_env: vec!["A=1".to_string()],
     });
@@ -5388,6 +5405,7 @@ fn a_host_refusing_a_harness_is_offered_none_of_its_jobs() {
         lanes: None,
         builds: None,
         repos: Vec::new(),
+        only_marked: false,
         refuse_harness: vec!["claude".to_string()],
         check_env: Vec::new(),
     });

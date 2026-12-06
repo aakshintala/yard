@@ -278,8 +278,8 @@ impl Console {
     /// `keep_list` is set, and every write that is not a reply, a close, a
     /// note or an answer (the buttons, pause and resume). An answer that
     /// names no question is left to the write to refuse. Opening a stream
-    /// is one-use; opening a piece of work, a thread, placing and muting
-    /// are not.
+    /// is one-use; opening a piece of work, a thread, placing, muting and
+    /// renaming are not.
     fn signed_tier(store: &Store, path: &str, body: &[u8]) -> Result<bool, StoreError> {
         let id = match Target::of(path) {
             Some(
@@ -290,7 +290,8 @@ impl Console {
                 | Target::Retract(_)
                 | Target::Open
                 | Target::Place(_)
-                | Target::Mute(_),
+                | Target::Mute(_)
+                | Target::Title(_),
             ) => return Ok(false),
             // A body that does not parse is left to the write to refuse.
             Some(Target::Works) => {

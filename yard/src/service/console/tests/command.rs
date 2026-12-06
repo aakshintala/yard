@@ -45,6 +45,34 @@ fn issue(world: &World, identity: &str, token: &str, bind_uid: Option<u32>) {
     world.store.issue_token(&new, "admin").unwrap();
 }
 
+/// `lane-host` as a worker that has reported its capacity and takes any
+/// ticket: a remote host that has sent nothing takes only marked tickets.
+/// [`host_leaves`] ends it, so the rows after the claim see no worker.
+fn host_reports(world: &World) {
+    use crate::ports::job_runner::remote::Connection;
+    use crate::worker::protocol::Message;
+    let tcp = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let peer = TcpStream::connect(tcp.local_addr().unwrap()).unwrap();
+    let connection = Arc::new(Connection::new("lane-host", tcp.accept().unwrap().0));
+    assert!(world.shared.workers.insert(connection.clone()));
+    connection.receive(Message::Capacity {
+        lanes: None,
+        builds: None,
+        repos: Vec::new(),
+        only_marked: false,
+        refuse_harness: Vec::new(),
+        check_env: Vec::new(),
+    });
+    // The worker's end stays open for the test.
+    std::mem::forget(peer);
+}
+
+fn host_leaves(world: &World) {
+    if let Some(connection) = world.shared.workers.get("lane-host") {
+        world.shared.workers.remove(&connection);
+    }
+}
+
 fn tokens(world: &World) {
     issue(world, "lane:t-1", LANE, None);
     issue(world, "worker:lane-host", WORKER, None);
@@ -368,9 +396,9 @@ fn the_network_api_answers_each_command_as_the_socket_does() {
         row(&["lesson", "rescope", "1", "--scope", "repo:example/widgets", "--evidence", "P-1"], No, No, Writes("L-2")),
         row(&["lesson", "retire", "2", "--why", "W"], No, No, Writes("retired")),
         row(&["miss", "1", "--kind", "context", "--why", "W"], No, No, Writes("M-1")),
-        row(&["claim", "t-1", "--lease-secs", "60"], No, Writes("run@lane-host"), No),
+        prep(host_reports, row(&["claim", "t-1", "--lease-secs", "60"], No, Writes("run@lane-host"), No)),
         // The harness's lanes end a pass at once with `done` and write nothing.
-        row(&["run", "t-1", "--host", "local2"], Reads("done"), Reads("done"), Reads("done")),
+        prep(host_leaves, row(&["run", "t-1", "--host", "local2"], Reads("done"), Reads("done"), Reads("done"))),
         row(&["ack", "1"], No, No, Writes("rounds.acknowledged")),
         prep(found, row(&["settle", "t-4", "1", "--text", "R"], No, No, Writes("findings settled"))),
         prep(asked, row(&["answer", "t-1", "--text", "A"], No, No, Writes("recorded"))),

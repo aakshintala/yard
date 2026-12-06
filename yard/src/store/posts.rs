@@ -184,6 +184,9 @@ pub struct Topic {
     pub owes: Option<String>,
     /// The topic's members in join order, ties broken by name.
     pub members: Vec<String>,
+    /// The title a rename stored on the root, if any. Read [`Topic::title`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stored_title: Option<String>,
 }
 
 impl Topic {
@@ -204,6 +207,21 @@ impl Topic {
             open,
             owes,
             members,
+            stored_title: None,
+        }
+    }
+
+    /// The thread's title: the one a rename stored, else the root
+    /// question's title, else the first line of the root's text.
+    pub fn title(&self) -> String {
+        if let Some(title) = &self.stored_title {
+            return title.clone();
+        }
+        let first_line = || self.root.body.lines().next().unwrap_or("").to_string();
+        match self.root.kind {
+            PostKind::Question => QuestionBody::parse(&self.root.body)
+                .map_or_else(|_| first_line(), |question| question.title),
+            _ => first_line(),
         }
     }
 
@@ -271,6 +289,25 @@ impl Topic {
                     && posts[i + 1..].iter().all(|post| post.sender != OWNER)
             })
     }
+}
+
+/// The longest title a rename stores, in bytes after trimming.
+pub const TITLE_MAX: usize = 120;
+
+/// A thread title trimmed, or why it is refused: empty, over
+/// [`TITLE_MAX`] bytes, or more than one line.
+pub fn check_title(title: &str) -> Result<String, String> {
+    let title = title.trim();
+    if title.is_empty() {
+        return Err("the title is empty".to_string());
+    }
+    if title.len() > TITLE_MAX {
+        return Err(format!("the title is over {TITLE_MAX} bytes"));
+    }
+    if title.contains(['\n', '\r']) {
+        return Err("the title is more than one line".to_string());
+    }
+    Ok(title.to_string())
 }
 
 /// The question an answer answers: the question inside the topic its
@@ -1249,11 +1286,7 @@ impl Store {
             .collect::<Result<_, _>>()?;
         roots
             .into_iter()
-            .map(|root| {
-                let replies = self.topic_replies(root.id)?;
-                let members = self.members(root.id)?;
-                Ok(Topic::new(root, replies, members))
-            })
+            .map(|root| self.read_topic(root))
             .collect()
     }
 
@@ -1441,12 +1474,67 @@ impl Store {
         Ok(event)
     }
 
+    /// Rename the thread `id` is in: store `title` on its root, trimmed,
+    /// and append an `event` naming who renamed it and the old title. The
+    /// owner renames any thread; a role, one it is a member of. Posts stay
+    /// as written. Fails, writing nothing, on a title [`check_title`]
+    /// refuses and on a closed topic.
+    pub fn rename_topic(&self, id: i64, by: &str, title: &str) -> Result<Post, StoreError> {
+        let title = self.redacted(&check_title(title).map_err(StoreError::Board)?);
+        if by != OWNER && !self.routing.roles.iter().any(|role| role == by) {
+            return Err(StoreError::Board(format!(
+                "{by} may not rename a thread: only a configured role or the owner may"
+            )));
+        }
+        let tx = self.join()?;
+        let topic = self.topic(id)?;
+        let root = &topic.root;
+        self.refuse_closed(root.id)?;
+        if by != OWNER && !self.is_member(root.id, by)? {
+            return Err(StoreError::NotAParty {
+                name: by.to_string(),
+                topic: root.id,
+            });
+        }
+        self.conn.execute(
+            "UPDATE posts SET title = ?2 WHERE id = ?1",
+            params![root.id, title],
+        )?;
+        let who = match by {
+            OWNER => "The owner".to_string(),
+            role => {
+                let mut chars = role.chars();
+                chars.next().map_or(String::new(), |first| {
+                    first.to_uppercase().chain(chars).collect()
+                })
+            }
+        };
+        let body = format!("{who} renamed this thread from {}", topic.title());
+        let event = self.topic_event(root, Some(root.id), body)?;
+        if let Some(tx) = tx {
+            tx.commit()?;
+        }
+        Ok(event)
+    }
+
     /// The topic any of its posts is in.
     pub fn topic(&self, id: i64) -> Result<Topic, StoreError> {
         let root = self.topic_root(id)?;
+        self.read_topic(root)
+    }
+
+    /// The topic of root `root`: its replies, members and stored title.
+    fn read_topic(&self, root: Post) -> Result<Topic, StoreError> {
         let replies = self.topic_replies(root.id)?;
         let members = self.members(root.id)?;
-        Ok(Topic::new(root, replies, members))
+        let title =
+            self.conn
+                .query_row("SELECT title FROM posts WHERE id = ?1", [root.id], |row| {
+                    row.get(0)
+                })?;
+        let mut topic = Topic::new(root, replies, members);
+        topic.stored_title = title;
+        Ok(topic)
     }
 
     /// The open topics `name` is a member of, oldest first.
@@ -1485,11 +1573,7 @@ impl Store {
             .collect::<Result<_, _>>()?;
         roots
             .into_iter()
-            .map(|root| {
-                let replies = self.topic_replies(root.id)?;
-                let members = self.members(root.id)?;
-                Ok(Topic::new(root, replies, members))
-            })
+            .map(|root| self.read_topic(root))
             .collect()
     }
 
@@ -2335,6 +2419,26 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_renamed_title_is_redacted_like_a_post() {
+        let (store, _) = store();
+        let store = store.with_redactor(Known::new(
+            vec!["ghp_loadedsecret1234".to_string()],
+            None,
+            vec![],
+        ));
+        let root = store
+            .new_post(&post("surveyor", "owner", PostKind::Note, "hi"))
+            .unwrap();
+        store
+            .rename_topic(root.id, "owner", "token ghp_loadedsecret1234 here")
+            .unwrap();
+        assert_eq!(
+            store.topic(root.id).unwrap().title(),
+            "token [redacted] here"
+        );
+    }
+
     fn question_json(title: &str, context: &str) -> String {
         serde_json::json!({
             "topic": "yard", "keep_list": false, "title": title, "context": [context],
@@ -2937,6 +3041,7 @@ mod tests {
             hints: Default::default(),
             redactor: None,
             held: None,
+            only_marked: Default::default(),
             branch_heads: None,
             activation: None,
         };
@@ -2985,6 +3090,7 @@ mod tests {
             hints: Default::default(),
             redactor: None,
             held: None,
+            only_marked: Default::default(),
             branch_heads: None,
             activation: None,
         };
@@ -3747,6 +3853,7 @@ mod thread_tests {
             hints: Default::default(),
             redactor: None,
             held: None,
+            only_marked: Default::default(),
             branch_heads: None,
             activation: None,
         };
@@ -3789,6 +3896,7 @@ mod thread_tests {
             hints: Default::default(),
             redactor: None,
             held: None,
+            only_marked: Default::default(),
             branch_heads: None,
             activation: None,
         };

@@ -81,6 +81,7 @@ impl Drop for World {
 
 struct World {
     passes: std::path::PathBuf,
+    holder: &'static str,
     clock: Arc<FakeClock>,
     store: Store,
     github: FakeGitHub,
@@ -89,10 +90,23 @@ struct World {
 
 impl World {
     fn new() -> World {
+        World::taking_only_marked(&[])
+    }
+
+    /// A world whose store knows these hosts take only marked tickets.
+    fn taking_only_marked(hosts: &[&str]) -> World {
         let clock = Arc::new(FakeClock::new(Timestamp(1_000)));
+        let only_marked = hosts.iter().map(|host| host.to_string()).collect();
         World {
             passes: passes_dir("lease"),
-            store: Store::in_memory(clock.clone()).unwrap(),
+            holder: if hosts.is_empty() {
+                "lane-a"
+            } else {
+                "run@lane-a"
+            },
+            store: Store::in_memory(clock.clone())
+                .unwrap()
+                .with_only_marked(only_marked),
             clock,
             github: FakeGitHub::new(),
             git: FakeGit::new(),
@@ -120,7 +134,7 @@ impl World {
             jobs,
             git: &self.git,
             config: Config {
-                holder: "lane-a".to_string(),
+                holder: self.holder.to_string(),
                 host: "test-host".to_string(),
                 lease: LEASE,
                 passes: self.passes.clone(),
@@ -205,4 +219,67 @@ fn a_wait_whose_claim_lapsed_and_was_taken_ends_the_pass_with_claim_lost() {
     // Not an error: the run counts toward no pass_failed park.
     let run = world.store.runs(ticket).unwrap().pop().unwrap();
     assert_eq!(run.outcome.as_deref(), Some("claim_lost"));
+}
+
+/// identities.md section 3: the host marks are read at each renewal while a
+/// job runs, so a ticket marked for another host stops at the next slice.
+#[test]
+fn a_mark_set_while_a_build_runs_ends_the_pass_at_the_next_renewal() {
+    let world = World::new();
+    let ticket = world.ticket();
+    let during = |_| {
+        world
+            .store
+            .set_host_mark(ticket, Some("elsewhere"), "surveyor")
+            .unwrap();
+    };
+    let jobs = Slow {
+        inner: FakeJobRunner::new(),
+        building: Cell::new(None),
+        slices: Cell::new(2),
+        during: &during,
+    };
+
+    match world.run(ticket, &jobs) {
+        Err(ConductorError::Store(StoreError::Refused { reason, .. })) => {
+            assert!(reason.contains("marked for host elsewhere"), "{reason}")
+        }
+        other => panic!("expected a refusal, got {other:?}"),
+    }
+    // It stopped at the first slice, and the build stopped with it: no job
+    // is left running for a later pass to adopt.
+    assert_eq!(jobs.slices.get(), 1);
+    assert_eq!(jobs.inner.stopped().len(), 1);
+    assert!(world.store.unfinished_jobs(ticket).unwrap().is_empty());
+}
+
+/// D-162-2: a ticket marked for a host and then cleared while its build runs
+/// on a host that takes only marked tickets is barred: the build stops with
+/// the pass, and is not left running.
+#[test]
+fn a_mark_cleared_while_a_build_runs_on_an_only_marked_host_stops_the_build() {
+    let world = World::taking_only_marked(&["lane-a"]);
+    let ticket = world.ticket();
+    world
+        .store
+        .set_host_mark(ticket, Some("lane-a"), "surveyor")
+        .unwrap();
+    let during = |_| {
+        world.store.set_host_mark(ticket, None, "surveyor").unwrap();
+    };
+    let jobs = Slow {
+        inner: FakeJobRunner::new(),
+        building: Cell::new(None),
+        slices: Cell::new(2),
+        during: &during,
+    };
+
+    match world.run(ticket, &jobs) {
+        Err(ConductorError::Store(StoreError::Refused { reason, .. })) => {
+            assert!(reason.contains("takes only tickets marked"), "{reason}")
+        }
+        other => panic!("expected a refusal, got {other:?}"),
+    }
+    assert_eq!(jobs.inner.stopped().len(), 1);
+    assert!(world.store.unfinished_jobs(ticket).unwrap().is_empty());
 }

@@ -115,13 +115,12 @@ summary::-webkit-details-marker { display: none; }
 details[open] summary .more { display: none; }
 details:not([open]) summary .less { display: none; }
 .body { margin-top: 8px; font-size: 15px; color: #33423B; border-left: 3px solid var(--rule); padding-left: 12px; }
-.body p, .bubble p { margin: 0 0 8px; white-space: pre-wrap; }
 .bubble p:last-child { margin: 0; }
 .body a { font-weight: 700; }
 .reply { background: none; border: 0; padding: 4px 0; min-height: 30px; color: var(--quiet); font-size: 13px; text-decoration: underline; text-underline-offset: 3px; }
 .reply[aria-pressed="true"] { color: var(--ink); font-weight: 700; }
 .mine { display: flex; flex-direction: column; align-items: flex-end; margin: 0 0 20px 0; max-width: none; }
-.mine .bubble { background: var(--owner); color: var(--owner-ink); border-radius: 14px 14px 3px 14px; padding: 10px 14px; font-size: 17px; line-height: 1.4; max-width: 52ch; }
+.mine .bubble { background: var(--owner); color: var(--owner-ink); border-radius: 14px 14px 3px 14px; padding: 10px 14px; font-size: 17px; line-height: 1.4; max-width: min(52ch, 100%); min-width: 0; }
 .mine .bubble a { color: var(--owner-ink); }
 .mine .meta { font-size: 13px; color: var(--quiet); margin-top: 4px; }
 .event { color: var(--quiet); font-size: 14px; margin: 0 0 20px 42px; white-space: pre-line; overflow-wrap: anywhere; }
@@ -136,6 +135,23 @@ details:not([open]) summary .less { display: none; }
 .opt .pro, .opt .con { font-size: 15px; color: #4A4424; }
 .opt .rec, .recw { font-size: 14px; font-weight: 700; }
 .recw { margin: 0 0 8px; }
+/* Markdown (console-cards.md). A wide table or a long code line scrolls inside the post; the page never scrolls sideways. */
+.md { min-width: 0; max-width: 100%; }
+.md > :first-child { margin-top: 0; }
+.md > :last-child { margin-bottom: 0; }
+.md p, .md ul, .md ol, .md blockquote, .md pre, .md table { margin: 0 0 8px; }
+.md ul, .md ol { padding-left: 22px; }
+.md li > ul, .md li > ol { margin: 2px 0 0; }
+.md h1, .md h2, .md h3, .md h4, .md h5, .md h6 { font-size: 1em; font-weight: 700; margin: 12px 0 6px; }
+.md blockquote { border-left: 3px solid var(--rule); padding-left: 10px; margin-left: 0; margin-right: 0; }
+.md code { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: .88em; background: rgba(0, 0, 0, .06); border-radius: 4px; padding: 0 3px; }
+.md pre { max-width: 100%; overflow-x: auto; white-space: pre; overflow-wrap: normal; background: rgba(0, 0, 0, .06); border-radius: 6px; padding: 8px 10px; }
+.md pre code { background: none; padding: 0; border-radius: 0; }
+.md table { display: block; max-width: 100%; overflow-x: auto; border-collapse: collapse; overflow-wrap: normal; }
+.md th, .md td { border: 1px solid var(--rule); padding: 4px 8px; text-align: left; vertical-align: top; }
+.md hr { border: 0; border-top: 1px solid var(--rule); margin: 12px 0; }
+.said { margin: 0 0 6px; padding-left: 10px; border-left: 3px solid var(--rule); }
+.sysgrid li .said p { color: var(--ink); margin: 0 0 6px; }
 .opt .chose { display: inline-block; font-size: 13px; font-weight: 700; border: 1.5px solid var(--ink); border-radius: 6px; padding: 0 6px; margin-left: 6px; background: var(--sheet); }
 .question.quiet { background: var(--ballast); box-shadow: inset 5px 0 0 var(--rule); }
 .question.quiet .who, .question.quiet .opt:not(.chosen), .question.quiet .opt:not(.chosen) .pro, .question.quiet .opt:not(.chosen) .con { color: var(--quiet); }
@@ -215,7 +231,6 @@ h3.sec { font-size: 14px; color: var(--quiet); font-weight: 400; margin: 18px 0 
 .tag { display: inline-block; font-size: 12px; font-weight: 700; padding: 1px 7px; border-radius: 99px; border: 1px solid var(--rule); color: var(--quiet); }
 .id { font-variant-numeric: tabular-nums; font-size: 13px; color: var(--quiet); }
 .id.small { font-size: 11px; margin-top: 2px; }
-.row.decision .dtext { white-space: pre-wrap; }
 details.replaced > summary { color: var(--quiet); margin-top: 8px; min-height: 44px; display: flex; align-items: center; }
 .pos.red { color: var(--red); } .pos.amber { color: #7A4F00; } .pos.green { color: #17702F; }
 dl.kv { display: grid; grid-template-columns: auto 1fr; gap: 4px 12px; margin: 4px 0; }

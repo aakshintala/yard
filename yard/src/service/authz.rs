@@ -204,6 +204,13 @@ pub fn authorize(
                 _ if role => Ok(()),
                 _ => refuse("mark a ticket as fixing main"),
             },
+            // A role or admin marks a ticket for a host (identities.md
+            // section 3).
+            TicketCommand::Mark { .. } => match who {
+                Admin => Ok(()),
+                _ if role => Ok(()),
+                _ => refuse("mark a ticket for a host"),
+            },
             TicketCommand::Block { .. } | TicketCommand::Unblock { .. } => match who {
                 Admin => Ok(()),
                 _ if role => Ok(()),
@@ -609,7 +616,7 @@ pub fn always_applied(command: &Command) -> bool {
             | Command::GhToken { .. }
             | Command::Credential { .. }
             | Command::Ticket {
-                command: TicketCommand::Edit { .. }
+                command: TicketCommand::Edit { .. } | TicketCommand::Mark { .. }
             }
             | Command::Topic { .. }
             // move.md section 3: the import files tickets and holds as its

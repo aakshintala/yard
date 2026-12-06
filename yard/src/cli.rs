@@ -1085,6 +1085,25 @@ pub enum TicketCommand {
         #[arg(long)]
         by: Option<String>,
     },
+    /// Mark a ticket for the one host it runs on, `host:<name>`, replacing
+    /// any host mark it had; `host --clear` removes it. A marked ticket runs
+    /// on no other host, and a host whose worker sets `only_marked` takes
+    /// only tickets marked for it whose text came from inside the team. A
+    /// host not in [hosts], one that does not list the ticket's repo, and an
+    /// `outside` ticket for an `only_marked` host are refused.
+    Mark {
+        #[arg(value_parser = parse_ticket)]
+        ticket: TicketId,
+        /// `host:<name>`, or `host` with --clear.
+        mark: String,
+        /// Remove the ticket's host mark.
+        #[arg(long)]
+        clear: bool,
+        /// The role setting it. Checked against the caller's token: it must be the caller's own name.
+        /// Default: the caller.
+        #[arg(long)]
+        by: Option<String>,
+    },
     /// Make a ticket wait on another. Refuses a cycle.
     Block {
         #[arg(value_parser = parse_ticket)]
@@ -1198,6 +1217,20 @@ pub enum TopicCommand {
         #[arg(long)]
         general: bool,
         /// The role placing it. Checked against the caller's token: it must be the caller's own name.
+        /// Default: the caller.
+        #[arg(long)]
+        by: Option<String>,
+    },
+    /// Rename the thread a post is in: store the title on its root and
+    /// write an event naming who renamed it. A role renames a thread it is
+    /// a member of.
+    Rename {
+        /// The topic's root, or any post in it.
+        topic: i64,
+        /// The new title: one line, 1 to 120 bytes after trimming.
+        #[arg(long)]
+        title: String,
+        /// The role renaming it. Checked against the caller's token: it must be the caller's own name.
         /// Default: the caller.
         #[arg(long)]
         by: Option<String>,
@@ -2033,6 +2066,10 @@ pub fn live_ports(
         base_branch: "main".to_string(),
         check: "false".to_string(),
         check_tests: None,
+        check_timeout_secs: None,
+        base_timeout_secs: None,
+        check_env: None,
+        failed_test_pattern: None,
         deep_paths: Vec::new(),
         ci_start_minutes: crate::config::DEFAULT_CI_START_MINUTES,
         required_checks: Vec::new(),
@@ -2071,11 +2108,13 @@ pub fn live_ports(
         base_branch: repo.base_branch.clone(),
         clones: config.clones.clone(),
         worktrees: config.worktrees.clone(),
-        check: repo.check,
-        check_tests: repo.check_tests,
+        check_env: config.repo_check_env(&repo),
+        check: repo.check.clone(),
+        check_tests: repo.check_tests.clone(),
         check_tmp: config.jobs.check_tmp.clone(),
-        check_env: config.jobs.check_env.clone(),
-        check_timeout: config.check_timeout(),
+        check_timeout: config.repo_check_timeout(&repo),
+        base_timeout: config.repo_base_timeout(&repo),
+        failed_test_pattern: repo.failed_test_pattern.clone(),
         job_timeout: Some(config.job_timeout()),
         lease: None,
         harness: live_jobs::Harnesses {
@@ -2685,6 +2724,13 @@ pub fn execute_store_on(
                 )));
             }
             let event = store.place_topic(*topic, work.as_deref(), named(by)?)?;
+            let text = event.body.clone();
+            Output::new(event, text)
+        }
+        Command::Topic {
+            command: TopicCommand::Rename { topic, title, by },
+        } => {
+            let event = store.rename_topic(*topic, named(by)?, title)?;
             let text = event.body.clone();
             Output::new(event, text)
         }
@@ -3335,7 +3381,8 @@ pub fn by_of(command: &mut Command) -> Option<&mut Option<String>> {
                 | TicketCommand::Tier { by, .. }
                 | TicketCommand::Edit { by, .. }
                 | TicketCommand::Priority { by, .. }
-                | TicketCommand::FixesMain { by, .. },
+                | TicketCommand::FixesMain { by, .. }
+                | TicketCommand::Mark { by, .. },
         }
         | Command::Park {
             command: ParkCommand::Move { by, .. },
@@ -3350,6 +3397,7 @@ pub fn by_of(command: &mut Command) -> Option<&mut Option<String>> {
         | Command::Topic {
             command:
                 TopicCommand::Place { by, .. }
+                | TopicCommand::Rename { by, .. }
                 | TopicCommand::Attach { by, .. }
                 | TopicCommand::Reopen { by, .. }
                 | TopicCommand::Detach { by, .. },
@@ -3692,7 +3740,11 @@ fn open_topic_line(topic: &Topic, name: &str) -> String {
     let ticket = root
         .ticket
         .map_or("-".to_string(), |ticket| ticket.to_string());
-    let first = root.body.lines().next().unwrap_or_default();
+    // A renamed thread shows its title in place of the root's first line.
+    let first = match &topic.stored_title {
+        Some(title) => title.as_str(),
+        None => root.body.lines().next().unwrap_or_default(),
+    };
     format!(
         "{}\t{}\t{ticket}\t{}\t{}\t{}",
         root.id,
@@ -4023,6 +4075,9 @@ fn ticket_command(
             };
             Output::new(row, text)
         }
+        // Whether the host lists the repo and takes outside text is known
+        // to yardd only.
+        TicketCommand::Mark { .. } => Err(CliError::NeedsService("ticket mark")),
         TicketCommand::Block { ticket, by } => {
             store.block(*ticket, *by)?;
             show(store, *ticket)
@@ -4040,7 +4095,8 @@ fn run_pass(
     holder: Option<&str>,
     env: &Env<'_>,
 ) -> Result<Output, CliError> {
-    let repo = env.store.ticket(ticket)?.repo;
+    let row = env.store.ticket(ticket)?;
+    let repo = row.repo.clone();
     if !env.config.repos.contains_key(&repo) {
         return Err(CliError::UnknownRepo(repo));
     }
@@ -4055,6 +4111,20 @@ fn run_pass(
     };
     if !hosts.contains_key(host) {
         return Err(CliError::UnknownHost(host.to_string()));
+    }
+    // The host marks (identities.md section 3). This path hears no worker,
+    // so a host that runs through one is taken to take only marked tickets,
+    // as the store takes it for a claim; yardd knows, and `yard run` there
+    // asks it.
+    let remote = env.config.remote(host);
+    if let Some(bar) = crate::store::mark_bar(&row, host, remote, false) {
+        let by_worker = match remote && row.host_mark.is_none() {
+            true => " (--direct cannot hear the worker's only_marked: ask yardd)",
+            false => "",
+        };
+        return Err(CliError::Service(format!(
+            "{ticket} not run: {bar}{by_worker}"
+        )));
     }
     let main_checks = env
         .config
@@ -4298,6 +4368,9 @@ fn show(store: &Store, id: TicketId) -> Result<Output, CliError> {
     }
     if ticket.outside {
         text += "\noutside: its text came from a login not on the repo's team_logins";
+    }
+    if let Some(host) = &ticket.host_mark {
+        text += &format!("\nmarked: host:{host}");
     }
     let holds = store.holds(id)?;
     for hold in &holds {
@@ -7368,6 +7441,7 @@ mod tests {
                 "diagnose_first": false,
                 "imported_label": null,
                 "outside": false,
+                "host_mark": null,
             })
         );
         let body = world.dir.join("body.md");
@@ -7787,6 +7861,85 @@ mod tests {
         execute(&run, &env, &mut "".as_bytes())
     }
 
+    /// identities.md section 3, D-162-1: `--direct` hears no worker, so it
+    /// holds a host that runs through one to the strictest rule, for `run`
+    /// and for `claim` alike; a ticket marked for another host, or for none,
+    /// is not run or claimed there.
+    #[test]
+    fn a_direct_run_or_claim_on_a_worker_host_follows_the_host_marks() {
+        let mut world = World::new("direct-marks");
+        let path = world.dir.join("yard.toml");
+        let text = testing::text("yard.db")
+            .replacen(
+                "\n[github]\n",
+                "\n[hosts.far-host]\nlanes = 1\nbuilds = 1\nworker_token = \"far.token\"\n\n[github]\n",
+                1,
+            )
+            .replacen(
+                "[service]\n",
+                "[service]\nworker_listen = \"127.0.0.1:7979\"\n",
+                1,
+            );
+        std::fs::write(&path, text).unwrap();
+        world.config = Config::load(&path).unwrap();
+        world.store =
+            Store::open_configured(&world.config, Arc::new(FakeClock::new(Timestamp(1_000))))
+                .unwrap();
+        world.new_ticket("Unmarked", &[]);
+        world.new_ticket("Marked", &[]);
+        world
+            .store
+            .set_host_mark(TicketId(2), Some("far-host"), "surveyor")
+            .unwrap();
+
+        let run = |ticket: &str, host: &str| {
+            world
+                .yard(&["run", ticket, "--host", host])
+                .unwrap_err()
+                .to_string()
+        };
+        // An unmarked ticket is not run on a host that may take only marked
+        // ones, and a marked one on no other host.
+        assert!(
+            run("t-1", "far-host").contains("far-host takes only tickets marked host:far-host")
+        );
+        assert!(run("t-2", "lane-host").contains("t-2 is marked for host far-host, not lane-host"));
+        let claim = |ticket: &str, holder: &str| {
+            world
+                .yard(&["claim", ticket, "--holder", holder, "--lease-secs", "60"])
+                .unwrap_err()
+                .to_string()
+        };
+        assert!(claim("t-1", "run@far-host").contains("t-1 not claimed: far-host takes only"));
+        assert!(claim("t-2", "run@lane-host").contains("marked for host far-host, not lane-host"));
+        assert!(claim("t-2", "someone").contains("claimed only as run@far-host"));
+        // Nothing was written.
+        assert!(!world.store.is_claimed(TicketId(1)).unwrap());
+        assert!(!world.store.is_claimed(TicketId(2)).unwrap());
+        // Its own host's holder claims the marked ticket, and the host that
+        // runs in this process takes the unmarked one.
+        world
+            .yard(&[
+                "claim",
+                "t-2",
+                "--holder",
+                "run@far-host",
+                "--lease-secs",
+                "60",
+            ])
+            .unwrap();
+        world
+            .yard(&[
+                "claim",
+                "t-1",
+                "--holder",
+                "run@lane-host",
+                "--lease-secs",
+                "60",
+            ])
+            .unwrap();
+    }
+
     #[test]
     fn a_second_pass_over_a_ticket_on_one_host_exits_at_once() {
         let world = World::new("two-passes");
@@ -8115,6 +8268,63 @@ esac
         assert_eq!(wired("yardd"), Some(bin.join("yard")));
         assert_eq!(wired("yard"), Some(bin.join("yard")));
         let _ = std::fs::remove_file(&key);
+    }
+
+    /// A repo's own check settings reach the check's order; unset, the
+    /// global ones do.
+    #[test]
+    fn a_repos_check_timeout_reaches_its_check() {
+        let dir = temp_dir("repo-check-timeout");
+        let text = testing::text(dir.join("yard.db").to_str().unwrap()).replacen(
+            "check = \"cargo test\"\n",
+            "check = \"cargo test\"\ncheck_timeout_secs = 5400\ncheck_env = [\"CI\"]\n\
+             failed_test_pattern = '^FAIL (\\S+)$'\n",
+            1,
+        );
+        let config = Config::parse(&text, &dir).unwrap();
+        let repo = &config.repos["example/widgets"];
+        assert_eq!(repo.check_timeout_secs, Some(5400));
+        let spec = JobSpec {
+            token: None,
+            ticket: TicketId(1),
+            ticket_kind: crate::store::TicketKind::Task,
+            kind: crate::ports::job_runner::JobKind::Check,
+            worktree: dir.join("worktree"),
+            brief: String::new(),
+            revision: 1,
+            findings: Vec::new(),
+            authors: Vec::new(),
+            builder: None,
+            tier: crate::types::Tier::Normal,
+            repair: None,
+            conflict: None,
+            merge_review: None,
+            activation: None,
+            docs: String::new(),
+        };
+        let order = |config: &Config| {
+            let live = live_ports(
+                config,
+                &yard_binary(),
+                Some("example/widgets"),
+                &Default::default(),
+            )
+            .unwrap();
+            live.jobs.prepare(&spec).unwrap().check.unwrap()
+        };
+        let check = order(&config);
+        assert_eq!(check.check_timeout_ms, 5_400_000);
+        assert_eq!(check.base_timeout_ms, Some(5_400_000));
+        assert_eq!(check.check_env, ["CI"]);
+        assert_eq!(check.failed_test_pattern.as_deref(), Some("^FAIL (\\S+)$"));
+
+        let global =
+            Config::parse(&testing::text(dir.join("yard.db").to_str().unwrap()), &dir).unwrap();
+        let check = order(&global);
+        assert_eq!(check.check_timeout_ms, 1_800_000);
+        assert_eq!(check.base_timeout_ms, Some(1_800_000));
+        assert_eq!(check.failed_test_pattern, None);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Adapters wired twice from one cache make one token between them.
@@ -8942,6 +9152,53 @@ esac
     ) -> Result<Vec<Post>, CliError> {
         let pace = Pace { clock, sleep };
         wait_for_posts(store, &pace, "owner", 0, timeout, &mut || false)
+    }
+
+    #[test]
+    fn yard_topic_rename_titles_a_thread_its_role_is_a_member_of() {
+        let world = World::new("rename");
+        let root = world
+            .yard(&[
+                "post",
+                "--from",
+                "surveyor",
+                "--to",
+                "flywheel",
+                "--kind",
+                "note",
+                "--text",
+                "hi\nthere",
+                "--headline",
+                "hi",
+            ])
+            .unwrap()
+            .text;
+        let rename = |by: &str, title: &str| {
+            world
+                .yard(&["topic", "rename", &root, "--title", title, "--by", by])
+                .map(|out| out.text)
+        };
+        assert_eq!(
+            rename("flywheel", "Greeting").unwrap(),
+            "Flywheel renamed this thread from hi"
+        );
+        let open = world
+            .yard(&["read", "--for", "flywheel", "--open-topics"])
+            .unwrap()
+            .text;
+        assert!(open.ends_with("\tGreeting"), "{open}");
+        // Not a member, and a title over the bound: refused, nothing written.
+        assert!(rename("switchyard", "Mine").is_err());
+        assert!(rename("flywheel", &"x".repeat(121)).is_err());
+        let topic = world.store.topic(root.parse().unwrap()).unwrap();
+        assert_eq!(topic.title(), "Greeting");
+        assert_eq!(topic.replies.len(), 1);
+        // A closed topic is refused too, and keeps its title.
+        let id = root.parse().unwrap();
+        world.store.close_topic(id, "flywheel", None).unwrap();
+        let error = rename("flywheel", "Again").unwrap_err().to_string();
+        assert!(error.contains("closed"), "{error}");
+        assert_eq!(world.store.topic(id).unwrap().title(), "Greeting");
     }
 
     #[test]
