@@ -1133,3 +1133,88 @@ Done when:
 - [ ] A row swipes to Archive and to Mute, a long press gives both, and the row holds no icon buttons below 900px (tests).
 - [ ] The role control toggles rows, sends every selected role and reads their names (test).
 - [ ] The two wording changes, one text size, and the day on an older time (tests). `console/shots.sh` takes a question thread and the role list at 390px.
+
+## Amendment 2026-12-05 (5): home, channels and role marks
+
+The phone's home was a strip of tabs over a list of threads with previews. The strip runs off the edge as pieces of work are added, and a page of previews reads like a forum. Home becomes a list of places, and a place reads as a chat. Sketches: `console-home-sketch.html`, `console-home-sketch-dark.html` and the B half of `console-channel-sketch.html`. Where a sketch and this text differ, the text holds.
+
+A **channel** is the console's word for General, a piece of work or a stream. Nothing new is stored: it is a name for what already holds threads. "Piece of work" stays the word in the CLI and the API.
+
+### Home
+
+| Part | Rule |
+|---|---|
+| Header | "Yard" and one status line from `system`: lanes busy and each repo's main branch, or the first trouble line when there is one |
+| Needs you | A card at the top with one row per thread the owner owes: the mark of the role that asked, the title, "<Role> in <channel>" and the time. At most five rows, then "<n> more", which opens the full Needs you list. With none the card reads "Nothing needs you" |
+| Roles | One row per role: its mark, its name, its activity state when it has one, and a count of threads with unread posts in the owner's direct threads with it. Roles the owner has no thread with come last. A role with a session running has a dot on its mark |
+| Channels | General first, then pieces of work, then streams, each by latest post. One row each: a sign for its kind, its name, and a count of threads with unread posts. A finished piece of work is not listed; it is under Archived |
+| Bottom bar | Home, System, Archived, and a button that starts a new thread. Needs you is not in the bar |
+| Colour | Yellow marks what the owner owes and nothing else. An unread count is drawn in the text colour. The role marks are the only other colour |
+| Unread | A row's name is bold when its count is above zero. A thread is unread when it holds a post newer than the owner's last look at it and not written by the owner |
+| Dark | The console follows the device's light or dark setting, with the palette of the dark sketch |
+| From 900px | The left column holds the same parts in the same order: a Needs you row with its count, Roles, Channels, then System and Archived at its foot. The middle column shows the channel or role picked, and the right the thread |
+
+The top strip of tabs and the Direct, Streams and Work lists of ticket 19 are replaced by this page.
+
+### Inside a channel or a role
+
+A channel, and a role's direct threads, read as a chat (B in the sketch).
+
+| Part | Rule |
+|---|---|
+| Order | One entry per open thread, by when the thread started, oldest at the top, with a line for each day. The page opens at the newest |
+| Entry | The mark and name of who started it, the time, and the root post's text, cut at 600 bytes with "Show more". Under it one line: the reply count, the marks of up to three roles that replied, latest first, and the time of the last reply. A thread with no reply has no such line |
+| Needs you | An entry the owner owes carries a yellow "needs you" tag beside the name |
+| Unread | The reply line is bold with a dot when the thread holds unread posts. When any such entry is off screen, a button reads "<n> threads with new replies" and steps to each in turn |
+| Opening | A press on an entry opens the thread, as today |
+| Writing | The box at the foot starts a new thread in that channel, or with that role. The role control of ticket 28 is in it. In a channel it sets `work`; `to` with `work` stays refused, so roles are brought in by tag |
+| Older | Entries load 30 at a time as the owner scrolls up |
+| Row actions | Swipe and long press act on an entry as on a row in ticket 28 |
+
+Rejected: a list of thread titles with previews, newest activity first (A in the sketch). It scans well and keeps what moved on top, and it is the forum page again. The Needs you card and the new-replies button carry what its order gave.
+
+### Role marks
+
+A role has a mark: one glyph from a set the console ships and one colour from the console's palette. A role picks its own with `yard role mark --glyph <name> --colour <name>`; `yard role mark --list` prints both sets. It is an operating setting in the sense of settings.md, stored in the database and changed without a release. No two roles hold the same pair. A role that has picked none gets one from the set by its name, so every role always has a mark, and the owner's mark is fixed. The set starts at 24 glyphs and 8 colours, each colour in a light and a dark value.
+
+Rejected: an uploaded image. It brings file handling and a style the console does not control, for a picture 34px wide. Later, if the set proves small: a role supplying its own glyph as path data, checked against a grammar.
+
+### Contract changes
+
+| Where | Change |
+|---|---|
+| `GET /api/nav` | `works[]` and `general` gain `unread` (threads with unread posts) and `last_at`; `direct[]` gains `unread`, `mark` and `activity`; a new `roles` map of role to `mark` `{glyph, colour}` |
+| `GET /api/topics`, `GET /api/direct/{role}` rows | `root_text` (the root's text, to 600 bytes, and `root_more` true when cut), `repliers` (up to three roles, latest first), `unread` (boolean); `order=started` gives rows by `at`, oldest first within the page, paged by `before` |
+| `GET /api/needs-you` rows | `asked_by`, the role whose post the owner owes |
+| Reads | The owner's last look at a thread is the `reads` row the console already writes on opening one |
+| `yard role mark` | `--glyph`, `--colour`, `--list`; refused with the holder's name when the pair is taken |
+
+### 29. Marks, and what home and a channel need from the reads
+
+Depends on 23.
+
+Done when:
+- [ ] `yard role mark` sets, lists and refuses a taken pair or an unknown name; a role with none reads the same derived mark every time (tests).
+- [ ] The nav, topics, direct and needs-you reads give the fields above; `unread` follows the owner's last look and ignores the owner's own posts; `order=started` pages by `before` (tests).
+
+### 30. Home as a list of places
+
+Depends on 29 and 28.
+
+Done when:
+- [ ] At 390px home shows the header, the Needs you card, Roles, Channels and the bottom bar as ruled; the strip of tabs is gone (test).
+- [ ] The card holds at most five rows and "<n> more", and reads "Nothing needs you" when empty (test).
+- [ ] Counts, bold names, the session dot and the activity word follow the reads (test).
+- [ ] From 900px the left column holds the same parts (test at 1280px).
+- [ ] Light and dark follow the device (tests in both). `console/shots.sh` takes home at 390px in both.
+
+### 31. A channel as a chat
+
+Depends on 29 and 28.
+
+Done when:
+- [ ] A channel and a role's page show one entry per open thread in started order with day lines, and open at the newest (test).
+- [ ] An entry shows the root text, cut with "Show more", and the reply line with count, marks and last time (test).
+- [ ] The "needs you" tag, the bold reply line and the new-replies button follow the reads (tests).
+- [ ] The box starts a thread in that channel or with that role (test). Older entries load on scroll up (test).
+- [ ] `console/shots.sh` takes a channel at 390px in both light and dark.
