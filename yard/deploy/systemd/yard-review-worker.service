@@ -2,7 +2,7 @@
 # token, and forwards each review, review-behaviour and verify job to
 # yard-review-runner.service. It asks yardd for a 1-hour contents-read token
 # per job and passes it in the runner's git environment only. Install steps:
-# deploy/INSTALL.md section 11. See docs/design/worker.md and
+# deploy/INSTALL.md section 12. See docs/design/worker.md and
 # docs/design/identities.md section 3.
 [Unit]
 Description=yard review worker

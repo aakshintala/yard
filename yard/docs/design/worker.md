@@ -91,7 +91,8 @@ The push keeps the fences of section 5. The worker takes its bare repository's l
 
 The conductor does not change: it still calls `self.git` and `self.jobs`, and still reads only the event log and `GitHub::read_pr`. The pass lock in `<jobs.state>/passes` stays on the box, since every pass runs there.
 
-Git on the lane host authenticates to GitHub for fetch and push with tokens from `yardd`: it mints a 1-hour agents-App installation token for the repo and sends it with each `git` call that reaches the network; the worker passes it to git through `GIT_ASKPASS` (`yard askpass`, which prints `$YARD_GIT_TOKEN`). No lane host holds a GitHub credential. This is required before a host runs a repo other than yard's own.
+Git on the lane host authenticates to GitHub for fetch and push with tokens from `yardd`. Every git process yard starts has `yard credential` as its only helper for `github.com`. That helper asks `yardd` for a 1-hour agents-App installation token for the repo (`gh-token`), over the socket or, on a host reached by URL, the network API (identities.md, sections 3 and 5, tickets 4 and 7). A lane's token gets `contents` read. The worker's token gets the conductor's set, for the push from its bare repository. No lane host holds a GitHub credential, and no clone stores one. This is required before a host runs a repo other than yard's own.
+- Superseded: `yardd` sending a token with each `git` call, which the worker handed to git through `GIT_ASKPASS` (`yard askpass`). The helper asks for the token when git needs it, so a long call never holds a stale one. yard drops `GIT_ASKPASS` from every git process it starts. W7 builds no `askpass`.
 - Rejected: each host's clone holds its own push credential, as the box's do today. A lane can read it, and on the Mac it is the owner's own login.
 
 ## 4. Output and findings
@@ -227,7 +228,7 @@ A ticket's record holds its worktree's path (`claim.done`), and the runner canno
 | What that needs | One of the two on origin. A ticket with neither has nothing to start from, and parks `job_failed` with `seen` `no worktree at <path> and no pushed branch` |
 | At the move | Before the runner is switched on, every in-flight ticket's worktree head is pushed by the account that owns it, so nothing is on the old trees alone. With a push at every job's end (parks.md P5) that is already true |
 
-macOS: no unit. The Mac worker is started by hand as the owner's account and takes only tickets marked for it (identities.md section 3). The Mac is a lane host, not the factory, so requirement 2 of spec 4.9 (restart at boot with no login) is met by the box alone.
+macOS: no unit. The Mac worker is started by hand as the owner's account and takes only tickets marked for it (identities.md section 3). The Mac is a lane host, not the factory, so requirement 2 of spec 4.9 (restart at boot with no login) is met by the box alone. The lease (section 5) is the one guarantee that needs a second user: on the Mac the runner, its jobs and the worker are one user, so a job can write the lease file and outlive a worker that lost `yardd`. This is accepted, as identities.md accepts that a Mac lane holds the owner's account: the lease bounds a failing worker, and a job that means to escape it already can, so only marked tickets with no outside text run there.
 - Rejected: a LaunchDaemon with `UserName` set to a lane user: it starts at boot with no login, but the harnesses' Keychain logins may not be readable outside a login session, and it needs a second macOS user.
 - Rejected: a LaunchAgent in a lane user's login session, for the same second user.
 - The worker sets `AbandonProcessGroup`-like behaviour itself on macOS: jobs are started in their own process group, so they outlive a worker restart.
@@ -365,7 +366,7 @@ Depends on: W5, W6, and identities.md ticket 12 (a host that takes only marked t
 
 Done when:
 - `[service] worker_listen` is the box's tailnet address; the Mac's worker registers with its own token.
-- `GitHub::git_token(repo)` mints a 1-hour agents-App token, `git` calls that reach the network carry it, and `yard askpass` hands it to git; the Mac clone holds no credential, and neither does the box's.
+- Git on the Mac gets 1-hour agents-App tokens from `yardd` through `yard credential` over the network API (section 3); the Mac clone holds no credential, and neither does the box's. (First written as `GitHub::git_token(repo)` and `yard askpass`, which section 3's helper replaced.)
 - `yard worker` started by hand on the Mac registers, and its jobs outlive a restart of the worker; `deploy/INSTALL.md` gives the command. No plist ships.
 - One ticket runs from claim to merge on the Mac while `yardd` runs on the box.
 
