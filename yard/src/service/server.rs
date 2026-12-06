@@ -313,6 +313,9 @@ impl Server {
             authz::authorize(&caller.actor, command, &StoreFacts(self), &self.config).err(),
             claimed_name(command)
                 .filter(|claimed| *claimed != name)
+                // Admin adds a commitment or lesson for any role: the
+                // `--role` names the owner of the row, not the caller.
+                .filter(|_| !(name == "admin" && adds_for_a_role(command)))
                 .map(|claimed| {
                     authz::Refusal(format!(
                         "{word} names {claimed} but the caller is {name}: leave the name out"
@@ -1150,6 +1153,18 @@ fn command_word(command: &Command) -> String {
     }
 }
 
+/// `commitment add` and `lesson add`: their `--role` is the row's owner.
+fn adds_for_a_role(command: &Command) -> bool {
+    matches!(
+        command,
+        Command::Commitment {
+            command: CommitmentCommand::Add { .. }
+        } | Command::Lesson {
+            command: LessonCommand::Add { .. }
+        }
+    )
+}
+
 /// The actor a command names by argument, when it names one: `--by` on
 /// `ack`, `unpark`, `adopt`, `answer`, `settle`, `pause`, `close`,
 /// `ticket close`, `ticket tier`, `ticket edit` and `ticket priority`, `--from` on `post`, `--role` on `status`,
@@ -1250,6 +1265,14 @@ impl Facts for StoreFacts<'_> {
 
     fn repo(&self, ticket: TicketId) -> Result<String, StoreError> {
         Facts::repo(&self.store()?, ticket)
+    }
+
+    fn commitment_role(&self, id: i64) -> Result<String, StoreError> {
+        self.store()?.commitment_role(id)
+    }
+
+    fn lesson_role(&self, id: i64) -> Result<String, StoreError> {
+        self.store()?.lesson_role(id)
     }
 }
 

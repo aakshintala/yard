@@ -4741,7 +4741,10 @@ fn a_role_is_still_refused_tokens_passkeys_and_another_roles_rows() {
         "--text",
         "x",
     ]);
-    assert!(error.contains("flywheel"), "{error}");
+    assert!(
+        error.contains("may not add a lesson for another role"),
+        "{error}"
+    );
     let error = refused(&[
         "commitment",
         "add",
@@ -4752,7 +4755,139 @@ fn a_role_is_still_refused_tokens_passkeys_and_another_roles_rows() {
         "--then",
         "T",
     ]);
-    assert!(error.contains("flywheel"), "{error}");
+    assert!(
+        error.contains("may not add a commitment for another role"),
+        "{error}"
+    );
+}
+
+/// Identities ticket 13: a lane reads the board and posts nothing; a role
+/// acts only on its own commitments and lessons; a role that is not a
+/// park's taker moves it and unparks it, and the record names that role.
+#[test]
+fn the_rows_the_later_designs_added_hold_by_the_callers_token() {
+    let world = enforcing("on-later-rows", "on");
+    let a = world.ticket("a", TicketKind::Task);
+    let as_role = |role: &str, args: &[&str]| {
+        let token = role_token(&world, role);
+        ask_as(&world, args, role_uid(), Some(&token))
+    };
+    let ok = |role: &str, args: &[&str]| match as_role(role, args) {
+        Response::Ok(output) => output,
+        Response::Error(error) => panic!("{role} {args:?}: {error}"),
+    };
+
+    // A lane reads and waits, and is refused a post and a close.
+    let lane = lane_token(&world, a);
+    let as_lane = |args: &[&str]| ask_as(&world, args, own() + 3, Some(&lane));
+    let post = |from: &str| {
+        [
+            "post", "--from", from, "--to", "flywheel", "--kind", "note", "--text", "hi",
+        ]
+        .map(String::from)
+    };
+    let args = post("lane:t-1");
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let error = refusal(as_lane(&args));
+    assert!(error.contains("may not post"), "{error}");
+    let args = post("surveyor");
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let root = ok("surveyor", &args).value["id"].as_i64().unwrap();
+    let root = root.to_string();
+    let error = refusal(as_lane(&["close", &root, "--by", "lane:t-1"]));
+    assert!(error.contains("close a thread"), "{error}");
+    match as_lane(&["read", "--for", "flywheel"]) {
+        Response::Ok(read) => assert!(read.text.contains("hi"), "{}", read.text),
+        Response::Error(error) => panic!("a lane reads: {error}"),
+    }
+
+    // Commitments: surveyor's own, which flywheel may not drop or finish.
+    let added = ok(
+        "surveyor",
+        &[
+            "commitment",
+            "add",
+            "--role",
+            "surveyor",
+            "--when",
+            "ticket:1:closed",
+            "--then",
+            "T",
+        ],
+    );
+    let id = format!("C-{}", added.value["id"].as_i64().unwrap());
+    let error = refusal(as_role(
+        "flywheel",
+        &["commitment", "drop", &id, "--why", "W"],
+    ));
+    assert!(error.contains("another role's commitment"), "{error}");
+    let error = refusal(as_role("flywheel", &["commitment", "done", &id]));
+    assert!(error.contains("another role's commitment"), "{error}");
+    ok("flywheel", &["commitment", "list", "--role", "surveyor"]);
+    ok("surveyor", &["commitment", "drop", &id, "--why", "W"]);
+    // Admin adds one for a role, through the service: the name it gives is
+    // the role's, not its own.
+    let admin = |args: &[&str]| ask_as(&world, args, own(), None);
+    match admin(&[
+        "commitment",
+        "add",
+        "--role",
+        "surveyor",
+        "--when",
+        "ticket:1:closed",
+        "--then",
+        "T",
+    ]) {
+        Response::Ok(_) => {}
+        Response::Error(error) => panic!("admin adds a commitment for a role: {error}"),
+    }
+
+    // Lessons: flywheel may not add one for surveyor or retire surveyor's.
+    let lesson = |role: &str| {
+        [
+            "lesson",
+            "add",
+            "--role",
+            role,
+            "--kind",
+            "fact",
+            "--scope",
+            "always",
+            "--evidence",
+            &format!("P-{root}"),
+            "--text",
+            "x",
+        ]
+        .map(String::from)
+    };
+    let args = lesson("surveyor");
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let error = refusal(as_role("flywheel", &args));
+    assert!(error.contains("lesson for another role"), "{error}");
+    match admin(&args) {
+        Response::Ok(_) => {}
+        Response::Error(error) => panic!("admin adds a lesson for a role: {error}"),
+    }
+    let added = ok("surveyor", &args);
+    let id = format!("L-{}", added.value["id"].as_i64().unwrap());
+    let error = refusal(as_role(
+        "flywheel",
+        &["lesson", "retire", &id, "--why", "W"],
+    ));
+    assert!(error.contains("another role's lesson"), "{error}");
+    ok("flywheel", &["lesson", "list", "--role", "surveyor"]);
+    ok("surveyor", &["lesson", "retire", &id, "--why", "W"]);
+
+    // A park for flywheel: surveyor moves it to switchyard, then unparks it
+    // with a note, and both records name surveyor.
+    park(&world, a, "job_failed");
+    ok(
+        "surveyor",
+        &["park", "move", "t-1", "--to", "switchyard", "--why", "W"],
+    );
+    assert_eq!(last_by(&world, a), ("park.moved".into(), "surveyor".into()));
+    ok("surveyor", &["unpark", "t-1", "--note", "go on"]);
+    assert_eq!(last_by(&world, a), ("unparked".into(), "surveyor".into()));
 }
 
 #[test]
