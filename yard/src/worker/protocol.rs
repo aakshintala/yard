@@ -520,11 +520,26 @@ pub enum Message {
     },
     /// Worker to its runner, where the runner is another user: the tree of
     /// `repo` at `sha`, read from the runner's clone. The reply carries a
-    /// `[TreeEntry]`.
+    /// `[TreeEntry]`. A commit the clone lacks is fetched by the runner's
+    /// git with `token` as `YARD_TOKEN` in that one git process's
+    /// environment (the helper every yard git command runs asks `yardd` for
+    /// GitHub's token with it): never written to disk or sent on, and never
+    /// in the `tools` message of `yardd`.
     ToolsTree {
         id: u64,
         repo: String,
         sha: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        token: Option<crate::ports::job_runner::LaneToken>,
+    },
+    /// Worker to its runner: end the job under `key` as failed, with `note`
+    /// in its log. The worker sends it for a job whose tools version is gone
+    /// and cannot be installed again, so the ticket parks `job_failed` with
+    /// the version named, not a job that runs on a dangling link.
+    Fail {
+        id: u64,
+        key: String,
+        note: String,
     },
     /// yardd: move the job under `key` to the tools version `to`, or to the
     /// host's `current` when none. The reply carries `{from, to}`.
@@ -559,6 +574,7 @@ impl Message {
             | Message::Jobs { id }
             | Message::Repos { id }
             | Message::ToolsTree { id, .. }
+            | Message::Fail { id, .. }
             | Message::Retool { id, .. } => Some(*id),
             _ => None,
         }
@@ -581,6 +597,7 @@ impl Message {
             | Message::Jobs { id }
             | Message::Repos { id }
             | Message::ToolsTree { id, .. }
+            | Message::Fail { id, .. }
             | Message::Retool { id, .. } => *id = to,
             _ => {}
         }
@@ -676,10 +693,26 @@ mod tests {
             },
             "tools_failed",
         );
-        let tree = Message::ToolsTree { id: 4, repo, sha };
+        let token = Some(crate::ports::job_runner::LaneToken(
+            "worker-secret".to_string(),
+        ));
+        let tree = Message::ToolsTree {
+            id: 4,
+            repo,
+            sha,
+            token,
+        };
+        assert!(!format!("{tree:?}").contains("worker-secret"));
         assert_eq!(tree.id(), Some(4));
         round_trip(tree, "tools_tree");
         let key = "t-1-build-1-1".to_string();
+        let fail = Message::Fail {
+            id: 7,
+            key: key.clone(),
+            note: "tools version x is gone".to_string(),
+        };
+        assert_eq!(fail.id(), Some(7));
+        round_trip(fail, "fail");
         let retool = Message::Retool {
             id: 5,
             key,

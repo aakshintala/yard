@@ -36,6 +36,7 @@ use std::collections::HashMap;
 use std::ffi::OsString;
 use std::fs;
 use std::io;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -360,6 +361,16 @@ pub struct OrderTools {
 /// replaces it whole.
 pub const TOOLS_LINK: &str = "tools";
 
+/// The dir in a job dir that a job may write: anything the runner hands a
+/// job to write goes here, never to the job dir itself.
+pub const SCRATCH: &str = "scratch";
+
+/// A job dir: the runner's user writes it, anyone may read and enter it.
+pub const JOB_DIR_MODE: u32 = 0o755;
+
+/// [`SCRATCH`]: any user may write it, the runner's user included.
+pub const SCRATCH_MODE: u32 = 0o777;
+
 /// How long an order `yardd` sends stays valid.
 pub const START_WITHIN_SECS: u64 = 60;
 
@@ -595,6 +606,13 @@ impl LiveJobRunner {
         let temp = state.join(format!(".{key}.{}.{n}.tmp", std::process::id()));
         let written = fs::create_dir(&temp)
             .map_err(io_failed(&temp))
+            // The runner's user alone writes a job dir, whatever its umask
+            // says; the job writes in `scratch` (`docs/design/worker.md`,
+            // section 9, D-213-4).
+            .and_then(|()| {
+                fs::set_permissions(&temp, fs::Permissions::from_mode(JOB_DIR_MODE))
+                    .map_err(io_failed(&temp))
+            })
             .and_then(|()| fill(&temp));
         let dir = self.dir(key);
         let renamed = written.and_then(|()| match fs::rename(&temp, &dir) {
@@ -638,6 +656,10 @@ impl LiveJobRunner {
         if let Some(limit) = order.job_timeout_ms {
             command.arg("--job-timeout-ms").arg(limit.to_string());
         }
+        // What watches and cancels the job is never its pinned version
+        // (`docs/design/worker.md`, section 9): the supervisor holds the job
+        // with the host's own `delegate`, by a path no link moves.
+        command.arg("--control").arg(self.control_delegate());
         match &order.resume {
             // `delegate resume` takes no `--cwd`: the session keeps its own,
             // and the supervisor runs where the job's worktree is.
@@ -669,6 +691,26 @@ impl LiveJobRunner {
         let skills = order.tools.as_ref().map_or(&[][..], |tools| &tools.skills);
         self.tools_env(&mut command, dir, skills);
         Ok(command)
+    }
+
+    /// The host's own `delegate`, as a path: a bare name is looked up on
+    /// the runner's `PATH` here, since a pinned job's `PATH` starts with its
+    /// version's `bin`, which holds another `delegate`.
+    fn control_delegate(&self) -> PathBuf {
+        let configured = &self.config.delegate;
+        if configured.components().count() > 1 {
+            return configured.clone();
+        }
+        let path = self
+            .config
+            .path
+            .clone()
+            .or_else(|| std::env::var_os("PATH"))
+            .unwrap_or_default();
+        std::env::split_paths(&path)
+            .map(|dir| dir.join(configured))
+            .find(|candidate| candidate.is_file())
+            .unwrap_or_else(|| configured.clone())
     }
 
     /// Point `command` at the tools of the job whose dir is `dir`, when it
@@ -1453,6 +1495,13 @@ fn fill_inputs(temp: &Path, order: &Order) -> Result<(), PortError> {
     };
     let text = serde_json::to_string(order).map_err(|e| failed(format!("an order: {e}")))?;
     fs::write(&order_path, text).map_err(io_failed(&order_path))?;
+    // The one place in the job dir a job may write. The runner's user owns
+    // the rest, so a lane's user, where it is another, cannot move the tools
+    // link (a `yard job retool` is the only way), and can write here.
+    let scratch = temp.join(SCRATCH);
+    fs::create_dir(&scratch).map_err(io_failed(&scratch))?;
+    fs::set_permissions(&scratch, fs::Permissions::from_mode(SCRATCH_MODE))
+        .map_err(io_failed(&scratch))?;
     if let Some(tools) = &order.tools {
         let link = temp.join(TOOLS_LINK);
         std::os::unix::fs::symlink(&tools.dir, &link).map_err(io_failed(&link))?;

@@ -3518,6 +3518,153 @@ fn the_supervisor_cancels_a_model_job_past_its_limit_with_nobody_waiting() {
     assert!(log.contains("ran past its timeout of 60 s"), "{log}");
 }
 
+/// A pinned job runs its version's `delegate`, but the supervisor holds it to
+/// its timeout with the host's own: a version that is gone, or whose
+/// `delegate` cannot watch or cancel, never decides when the job stops
+/// (`docs/design/worker.md`, section 9).
+#[test]
+fn a_pinned_jobs_timeout_cancels_it_with_the_hosts_delegate_not_its_versions() {
+    let setup = Setup::new("pinned-timeout");
+    setup.record("DONE", "Done.");
+    fs::write(setup.bin("job-1.running"), "").unwrap();
+    // A version whose `delegate` starts the job like the live one and can
+    // do nothing else.
+    let version = setup.root.join("tools/v1");
+    fs::create_dir_all(version.join("bin")).unwrap();
+    let pinned = version.join("bin/delegate");
+    fs::write(
+        &pinned,
+        format!(
+            "#!/bin/sh\ncase \"$1\" in run|resume) exec {} \"$@\" ;; esac\n\
+             : > {}/used-$1\nexit 2\n",
+            p(&setup.bin("delegate")),
+            p(&version),
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&pinned, fs::Permissions::from_mode(0o755)).unwrap();
+    let mut config = setup.config();
+    config.job_timeout = Some(MINUTE);
+    let mut order = LiveJobRunner::new(config)
+        .prepare(&setup.spec(JobKind::Build))
+        .unwrap();
+    order.tools = Some(OrderTools {
+        dir: version.clone(),
+        skills: Vec::new(),
+    });
+    let runner = setup.runner();
+    let key = "t-3-build-1-1";
+    runner.launch(key, &order).unwrap();
+    wait_for_file(&setup.root.join(format!("state/{key}/exit")));
+    assert!(setup.bin("run-1.args").exists(), "the pinned delegate ran");
+
+    started_ago(&setup, key, 2 * MINUTE);
+    wait_for_file(&setup.bin("job-1.cancelled"));
+    assert!(!version.join("used-cancel").exists());
+    assert!(!version.join("used-watch").exists());
+}
+
+/// A pinned job's dir is the runner's alone to write, with a `scratch` dir
+/// for the job (D-213-4): the link to its tools sits where a job cannot move
+/// it.
+#[test]
+fn a_job_dir_is_the_runners_to_write_with_a_scratch_dir_for_the_job() {
+    use std::os::unix::fs::MetadataExt;
+    let setup = Setup::new("job-dir-modes");
+    let version = setup.root.join("tools/v1");
+    fs::create_dir_all(version.join("bin")).unwrap();
+    let mut config = setup.config();
+    config.job_timeout = Some(MINUTE);
+    let mut order = LiveJobRunner::new(config)
+        .prepare(&setup.spec(JobKind::Build))
+        .unwrap();
+    order.tools = Some(OrderTools {
+        dir: version.clone(),
+        skills: Vec::new(),
+    });
+    // A umask that would leave the job dir to its owner alone, or open.
+    for umask in [0o077, 0o000] {
+        // SAFETY: umask takes an integer and cannot fail.
+        let before = unsafe { libc::umask(umask) };
+        let runner = setup.runner();
+        let key = format!("t-3-build-1-{umask}");
+        let written = runner.write_order(&key, &order);
+        // SAFETY: as above.
+        unsafe { libc::umask(before) };
+        written.unwrap();
+        let dir = setup.root.join("state").join(&key);
+        let mode = |path: &Path| fs::metadata(path).unwrap().mode() & 0o7777;
+        assert_eq!(mode(&dir), 0o755, "umask {umask:o}: the job dir");
+        assert_eq!(mode(&dir.join("scratch")), 0o777, "umask {umask:o}");
+        assert_eq!(fs::read_link(dir.join("tools")).unwrap(), version);
+    }
+}
+
+/// With a lane user other than the runner's (`YARD_TEST_LANE_USER`, with
+/// passwordless `sudo -n -u <it>`), the job dir cannot be written by it: it
+/// cannot replace or remove the tools link, and writes in `scratch`. Without
+/// the variable it says so and passes.
+#[test]
+fn a_lane_user_cannot_move_its_jobs_tools_link_and_writes_in_scratch() {
+    let Ok(lane_user) = std::env::var("YARD_TEST_LANE_USER") else {
+        eprintln!("skipped: set YARD_TEST_LANE_USER to a second user on a Linux box");
+        return;
+    };
+    let setup = Setup::new("lane-user-link");
+    // The lane user must be able to reach the job dir through its parents.
+    for parent in [&setup.root, &setup.root.join("state")] {
+        fs::create_dir_all(parent).unwrap();
+        fs::set_permissions(parent, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let v1 = setup.root.join("tools/v1");
+    let v2 = setup.root.join("tools/v2");
+    for version in [&v1, &v2] {
+        fs::create_dir_all(version.join("bin")).unwrap();
+    }
+    for parent in [setup.root.join("tools"), v1.clone(), v2.clone()] {
+        fs::set_permissions(&parent, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let mut config = setup.config();
+    config.job_timeout = Some(MINUTE);
+    let mut order = LiveJobRunner::new(config)
+        .prepare(&setup.spec(JobKind::Build))
+        .unwrap();
+    order.tools = Some(OrderTools {
+        dir: v1.clone(),
+        skills: Vec::new(),
+    });
+    let key = "t-3-build-1-1";
+    setup.runner().write_order(key, &order).unwrap();
+    let dir = setup.root.join("state").join(key);
+    let as_lane = |args: &[&str]| {
+        Command::new("sudo")
+            .args(["-n", "-u", &lane_user])
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let link = p(&dir.join("tools")).to_string();
+    for args in [
+        vec!["rm", "-f", link.as_str()],
+        vec!["ln", "-sfn", p(&v2), link.as_str()],
+        vec!["mv", link.as_str(), p(&dir.join("moved"))],
+        vec!["touch", p(&dir.join("planted"))],
+    ] {
+        let out = as_lane(&args);
+        assert!(!out.status.success(), "{args:?} was allowed");
+    }
+    assert_eq!(fs::read_link(dir.join("tools")).unwrap(), v1);
+    let scratch = dir.join("scratch/x");
+    let out = as_lane(&["touch", p(&scratch)]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    // `yard job retool` is still the runner's to do.
+    assert!(!dir.join("planted").exists() && scratch.exists());
+}
+
 /// #181: a `delegate run` that hangs before it prints a job id is killed at
 /// the timeout, and the job fails with the timeout in its log.
 #[test]

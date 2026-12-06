@@ -4008,21 +4008,17 @@ impl Conductor<'_> {
                 // A resume runs with the tools its session started with: when
                 // they are gone and could not be installed again, a fresh
                 // start would change them under the session's history.
-                Err(PortError::Failed { message, .. })
-                    if message.contains(crate::worker::TOOLS_GONE_AGAIN) =>
-                {
-                    return Err(Halt::Park(ParkReport {
-                        step,
-                        reason: ParkReason::JobFailed,
-                        seen: message,
-                        logs: Vec::new(),
-                    }));
-                }
+                Err(error) if tools_lost(&error) => return Err(tools_halt(step, error)),
                 Err(PortError::Failed { .. } | PortError::NotImplemented { .. }) => {}
                 Err(error) => return Err(error.into()),
             }
         }
-        Ok(self.jobs.start(&job.key, spec)?)
+        // A start whose version is gone for good fails the job the same way:
+        // `job_failed`, naming it, never an anonymous `pass_failed`.
+        match self.jobs.start(&job.key, spec) {
+            Err(error) if tools_lost(&error) => Err(tools_halt(step, error)),
+            started => Ok(started?),
+        }
     }
 
     /// Whether `job` ended with a `job.retried` under rule `no_block`.
@@ -4829,6 +4825,27 @@ fn amendments(store: &Store, ticket: TicketId) -> Result<String, StoreError> {
         text.push_str("None.\n");
     }
     Ok(text)
+}
+
+/// Whether `error` is a launch refused because the tools version its job
+/// must run with is gone and could not be installed again.
+fn tools_lost(error: &PortError) -> bool {
+    matches!(error, PortError::Failed { message, .. }
+        if message.contains(crate::worker::TOOLS_GONE_AGAIN))
+}
+
+/// The park for [`tools_lost`]: `job_failed`, with the version named in what
+/// was seen.
+fn tools_halt(step: Step, error: PortError) -> Halt {
+    Halt::Park(ParkReport {
+        step,
+        reason: ParkReason::JobFailed,
+        seen: match error {
+            PortError::Failed { message, .. } => message,
+            other => other.to_string(),
+        },
+        logs: Vec::new(),
+    })
 }
 
 #[cfg(test)]

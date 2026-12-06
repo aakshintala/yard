@@ -5010,6 +5010,37 @@ fn a_resume_whose_version_is_gone_gets_it_again_or_fails_naming_it() {
     yardd.drop_connection();
 }
 
+/// A running job whose version is removed, with the host's `delegate`
+/// changed since so it cannot be made again, is failed with the version
+/// named in its log, not left on a dangling link (found at a deploy's GC).
+#[test]
+fn a_running_job_whose_version_is_gone_for_good_is_failed_naming_it() {
+    let dir = temp_dir("tools-gone-running");
+    let shas = tools_repo(&dir, &[("one", "skill one"), ("two", "skill two")]);
+    let lane = dir.join("lane");
+    fs::create_dir_all(&lane).unwrap();
+    let (worker, _listener, mut yardd, _thread) = connected_pinned(&dir);
+    let v1 = version_of(&deploy(&mut yardd, &shas[0], 1));
+    let key = "t-1-check-1000-1";
+    launched(&mut yardd, 1, key, pinned_check(&lane, "a"));
+    wait_until("the job to start", || lane.join("a.ready").exists());
+
+    let tools = tools::Tools::new(worker.config.tools.as_ref().unwrap());
+    fs::remove_dir_all(tools.dir(&v1)).unwrap();
+    fs::write(dir.join("bin/delegate"), "#!/bin/sh\n# newer\n").unwrap();
+    // The next deploy's GC finds the job's version gone.
+    version_of(&deploy(&mut yardd, &shas[1], 2));
+    let ended = yardd.until("the failed job's end", |line| match line {
+        Message::Finished { key: got, ended } if got == key => Some(ended),
+        _ => None,
+    });
+    assert_eq!(ended.state, crate::ports::job_runner::JobState::Failed);
+    let log = fs::read_to_string(worker.config.state.join(key).join("stdout")).unwrap();
+    assert!(log.contains(&v1), "{log}");
+    assert!(log.contains(TOOLS_GONE_AGAIN), "{log}");
+    yardd.drop_connection();
+}
+
 /// A deploy whose `bin/` holds a forbidden string fails, and `current`
 /// stays.
 #[test]
@@ -5074,18 +5105,16 @@ fn a_tools_dir_the_runner_can_write_fails_a_split_workers_start() {
     }
 }
 
-/// A worker with a tools repo as `o/tools` whose origin has a commit its
-/// clone has not fetched: the deploy takes it, through the host's own git
-/// (which writes the config every yard git command runs with), not a bare
-/// `git fetch`.
-#[test]
-fn a_commit_the_clone_lacks_is_fetched_through_the_hosts_authenticated_git() {
-    let dir = temp_dir("tools-fetch");
-    let shas = tools_repo(&dir, &[("one", "skill one")]);
+/// `o/tools`'s clone and its `origin`, a bare repo that refuses an upload
+/// unless `YARD_TOKEN` is `token`: git runs the command the clone names as
+/// `uploadpack` in the fetch's own environment. `origin` gets a second
+/// commit the clone lacks; returns the clone's own commit and that one.
+fn tools_origin_that_wants_a_token(dir: &Path, token: &str) -> (String, String) {
+    let shas = tools_repo(dir, &[("one", "skill one")]);
     let clone = dir.join("worker/clones/o/tools");
     let origin = dir.join("origin.git");
     git(
-        &dir,
+        dir,
         &[
             "clone",
             "--quiet",
@@ -5098,10 +5127,10 @@ fn a_commit_the_clone_lacks_is_fetched_through_the_hosts_authenticated_git() {
         &clone,
         &["remote", "add", "origin", origin.to_str().unwrap()],
     );
-    // A merge to the tools repo after the worker's last fetch.
+    // A merge to the tools repo after the clone's last fetch.
     let other = dir.join("other");
     git(
-        &dir,
+        dir,
         &[
             "clone",
             "--quiet",
@@ -5128,6 +5157,59 @@ fn a_commit_the_clone_lacks_is_fetched_through_the_hosts_authenticated_git() {
     .trim()
     .to_string();
     assert_ne!(new, shas[0]);
+    let guard = dir.join("guarded-upload-pack");
+    fs::write(
+        &guard,
+        format!(
+            "#!/bin/sh\n[ \"$YARD_TOKEN\" = {token:?} ] || {{ echo 'refused: not signed in' >&2; exit 1; }}\n\
+             exec git upload-pack \"$@\"\n"
+        ),
+    )
+    .unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(&guard, fs::Permissions::from_mode(0o755)).unwrap();
+    git(
+        &clone,
+        &[
+            "config",
+            "remote.origin.uploadpack",
+            guard.to_str().unwrap(),
+        ],
+    );
+    (shas[0].clone(), new)
+}
+
+/// Every file under `root` that holds `needle`.
+fn files_holding(root: &Path, needle: &str) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(path) = stack.pop() {
+        let Ok(meta) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if meta.is_dir() {
+            stack.extend(fs::read_dir(&path).unwrap().flatten().map(|e| e.path()));
+        } else if meta.is_file()
+            && fs::read(&path)
+                .unwrap_or_default()
+                .windows(needle.len())
+                .any(|window| window == needle.as_bytes())
+        {
+            found.push(path);
+        }
+    }
+    found
+}
+
+/// A worker with a tools repo as `o/tools` whose origin has a commit its
+/// clone has not fetched, and refuses a fetch that carries no token (D-213-5):
+/// the deploy takes the commit through the host's own git, which runs it with
+/// the worker's token in that process's environment, and the token is left
+/// in no file of the tools dir, the clone's config or yard's git config.
+#[test]
+fn a_commit_the_clone_lacks_is_fetched_through_the_hosts_authenticated_git() {
+    let dir = temp_dir("tools-fetch");
+    let (_, new) = tools_origin_that_wants_a_token(&dir, RIGHT);
     let (worker, _listener, mut yardd, _thread) = connected_pinned(&dir);
     let config = worker
         .config
@@ -5143,7 +5225,35 @@ fn a_commit_the_clone_lacks_is_fetched_through_the_hosts_authenticated_git() {
         config.exists(),
         "the fetch did not run through the host's git"
     );
+    let tools = worker.config.tools.as_ref().unwrap();
+    let held = files_holding(tools, RIGHT);
+    assert!(held.is_empty(), "the token is in {held:?}");
+    for kept in [worker.config.clones.join("o/tools/.git/config"), config] {
+        assert!(files_holding(&kept, RIGHT).is_empty(), "{kept:?}");
+    }
     yardd.drop_connection();
+}
+
+/// On a split host the runner reads its own clone, and fetches with the
+/// token the worker sends in that one call: without it the origin refuses.
+#[test]
+fn the_runner_fetches_a_missing_tools_commit_with_the_workers_token_for_that_call_only() {
+    let dir = temp_dir("tools-fetch-runner");
+    let (_, new) = tools_origin_that_wants_a_token(&dir, RIGHT);
+    let runner = runner::Runner::new(worker_config(&dir, "127.0.0.1:1", RIGHT));
+    let tree = |token: Option<&str>| {
+        runner.tools_tree(
+            "o/tools",
+            &new,
+            token.map(|t| crate::ports::job_runner::LaneToken(t.to_string())),
+        )
+    };
+    let refused = tree(None).err().expect("no token, no fetch");
+    assert!(refused.to_string().contains("refused"), "{refused}");
+    assert!(tree(Some("wrong-token-of-at-least-32-bytes")).is_err());
+    assert!(tree(Some(RIGHT)).is_ok());
+    // Nothing the runner wrote holds it.
+    assert!(files_holding(&dir.join("worker"), RIGHT).is_empty());
 }
 
 /// With no `[tools]` in yard.toml (the order's `pin_tools` is false) a job

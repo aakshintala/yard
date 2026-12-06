@@ -267,12 +267,16 @@ impl WorkerConfig {
         }
     }
 
-    /// The host's own git, as a `git` call runs it but with no lane token:
-    /// its credential helper and `yardd`'s address.
-    pub(crate) fn host_git(&self) -> crate::ports::git::live::LiveGit {
+    /// The host's own git, as a `git` call runs it: its credential helper
+    /// and `yardd`'s address, and `token` as the `YARD_TOKEN` of each git
+    /// process it starts, which is how a fetch authenticates on a host whose
+    /// clones keep no credential. The token lives in that process's
+    /// environment alone.
+    pub(crate) fn host_git(&self, token: Option<&str>) -> crate::ports::git::live::LiveGit {
         let mut git = crate::ports::git::live::LiveGit::new(&self.clones, &self.worktrees);
         git.yard = Some(self.yard.clone());
         git.url = self.url.clone();
+        git.token = token.map(str::to_string);
         git
     }
 
@@ -1104,15 +1108,23 @@ impl Worker {
             .ok_or("this host keeps no tools: worker.toml sets no `tools`")?;
         let tree: Vec<TreeEntry> = match self.split(link) {
             Some(_) => {
+                // The worker's own token, for the runner's one fetch: the
+                // runner holds none, and `yardd`'s `tools` carries none.
                 let call = Message::ToolsTree {
                     id: 0,
                     repo: repo.to_string(),
                     sha: sha.to_string(),
+                    token: Some(crate::ports::job_runner::LaneToken(self.token.clone())),
                 };
                 let value = link.value(call).map_err(|e| e.to_string())?;
                 serde_json::from_value(value).map_err(|e| format!("the runner's tree: {e}"))?
             }
-            None => tools::tree_of(&self.config.host_git(), &self.config.clones, repo, sha)?,
+            None => tools::tree_of(
+                &self.config.host_git(Some(&self.token)),
+                &self.config.clones,
+                repo,
+                sha,
+            )?,
         };
         let delegate = tools::delegate_path(&self.config.delegate)
             .ok_or_else(|| format!("no delegate at {}", self.config.delegate.display()))?;
@@ -1140,21 +1152,45 @@ impl Worker {
                 return;
             }
         };
-        let in_use: std::collections::HashSet<String> = jobs
-            .into_iter()
+        let counting: Vec<&JobEntry> = jobs
+            .iter()
             .filter(|job| matches!(job.state, JobDirState::Pending | JobDirState::Running))
             .filter(|job| Some(job.key.as_str()) != ended)
-            .filter_map(|job| job.tools)
+            .collect();
+        let in_use: std::collections::HashSet<String> = counting
+            .iter()
+            .filter_map(|job| job.tools.clone())
+            .collect();
+        let running: Vec<String> = counting.iter().map(|job| job.key.clone()).collect();
+        let running_on: std::collections::HashMap<&str, &str> = counting
+            .iter()
+            .filter_map(|job| Some((job.key.as_str(), job.tools.as_deref()?)))
             .collect();
         let tools = Tools::new(root);
+        // A version a job runs that is gone and cannot be made again: each
+        // job on it is failed, with the version named, rather than left
+        // running on a dangling link.
         for version in &in_use {
-            if !tools.has(version)
-                && let Err(reason) = self.ensure(link, version)
-            {
-                eprintln!(
-                    "yard worker: tools version {version}, which a job runs, is gone and \
-                     {TOOLS_GONE_AGAIN}: {reason}"
-                );
+            if tools.has(version) {
+                continue;
+            }
+            let Err(reason) = self.ensure(link, version) else {
+                continue;
+            };
+            let note = format!("tools version {version} is gone and {TOOLS_GONE_AGAIN}: {reason}");
+            eprintln!("yard worker: {note}");
+            for key in &running {
+                if running_on.get(key.as_str()) != Some(&version.as_str()) {
+                    continue;
+                }
+                let failed = link.value(Message::Fail {
+                    id: 0,
+                    key: key.clone(),
+                    note: note.clone(),
+                });
+                if let Err(error) = failed {
+                    eprintln!("yard worker: failing {key}, which runs tools {version}: {error}");
+                }
             }
         }
         for version in tools.gc(&in_use) {

@@ -278,7 +278,13 @@ impl Runner {
                     .map(Answer::Value)
                     .map_err(|e| failed(e.to_string())),
             ),
-            Message::ToolsTree { id, repo, sha } => (id, self.tools_tree(&repo, &sha)),
+            Message::ToolsTree {
+                id,
+                repo,
+                sha,
+                token,
+            } => (id, self.tools_tree(&repo, &sha, token)),
+            Message::Fail { id, key, note } => (id, self.fail(&key, &note)),
             Message::Retool { id, key, to } => (id, self.retool(&key, to.as_deref())),
             other => {
                 eprintln!("yard runner: unexpected message: {other:?}");
@@ -505,7 +511,12 @@ impl Runner {
 
     /// The tree of the tools repo `repo` at `sha`, read from this runner's
     /// clone, for a worker that cannot read the clone itself.
-    fn tools_tree(&self, repo: &str, sha: &str) -> Result<Answer, PortError> {
+    pub(crate) fn tools_tree(
+        &self,
+        repo: &str,
+        sha: &str,
+        token: Option<crate::ports::job_runner::LaneToken>,
+    ) -> Result<Answer, PortError> {
         let parts: Vec<&str> = repo.split('/').collect();
         let named = parts.len() == 2 && parts.iter().all(|p| tools::valid_name(p) && *p != "..");
         if !named || !sha.chars().all(|c| c.is_ascii_hexdigit()) || sha.is_empty() {
@@ -513,11 +524,35 @@ impl Runner {
                 "tools tree: {repo}@{sha} is not a repo and commit"
             )));
         }
-        let tree = tools::tree_of(&self.config.host_git(), &self.config.clones, repo, sha)
-            .map_err(failed)?;
+        let git = self
+            .config
+            .host_git(token.as_ref().map(|token| token.0.as_str()));
+        let tree = tools::tree_of(&git, &self.config.clones, repo, sha).map_err(failed)?;
         serde_json::to_value(tree)
             .map(Answer::Value)
             .map_err(|e| failed(e.to_string()))
+    }
+
+    /// Under the ticket's lock, end the job under `key` as failed, with
+    /// `note` in its log. A job that has ended already is left as it ended.
+    fn fail(&self, key: &str, note: &str) -> Result<Answer, PortError> {
+        check_key(key)?;
+        let ticket = key_ticket(key).ok_or_else(|| failed(format!("key {key} names no ticket")))?;
+        self.locked(ticket, || {
+            let dir = self.config.state.join(key);
+            if dir.join("exit").exists() || !dir.is_dir() {
+                return Ok(());
+            }
+            use std::io::Write;
+            let mut log = fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(dir.join("stdout"))
+                .map_err(|e| failed(format!("{key}: {e}")))?;
+            writeln!(log, "\nyard: {note}").map_err(|e| failed(format!("{key}: {e}")))?;
+            self.live(key).stop(key)
+        })??;
+        Ok(Answer::Value(serde_json::Value::Null))
     }
 
     /// Under the ticket's lock, point the job under `key` at the installed

@@ -118,6 +118,10 @@ struct Args {
     timeout: Option<Duration>,
     job_timeout: Option<Duration>,
     lease: Option<PathBuf>,
+    /// The `delegate` that watches and cancels a model job's `delegate` job,
+    /// when it is not the command's own: a pinned job's command is its
+    /// version's `delegate`, which must not decide when the job stops.
+    control: Option<OsString>,
     merge_stderr: bool,
     command: Vec<OsString>,
 }
@@ -130,6 +134,7 @@ fn parse(args: &[OsString]) -> Result<Args, String> {
         timeout: None,
         job_timeout: None,
         lease: None,
+        control: None,
         merge_stderr: false,
         command: Vec::new(),
     };
@@ -152,6 +157,7 @@ fn parse(args: &[OsString]) -> Result<Args, String> {
                 parsed.job_timeout = Some(Duration::from_millis(ms));
             }
             Some("--lease") => parsed.lease = Some(value()?.into()),
+            Some("--control") => parsed.control = Some(value()?),
             Some("--merge-stderr") => parsed.merge_stderr = true,
             Some("--") => {
                 parsed.command = args.cloned().collect();
@@ -161,7 +167,7 @@ fn parse(args: &[OsString]) -> Result<Args, String> {
         }
     }
     if parsed.dir.as_os_str().is_empty() || parsed.command.is_empty() {
-        return Err("usage: yard supervise --dir <job dir> [--cwd <dir>] [--tmp <dir>] [--timeout-ms <ms>] [--job-timeout-ms <ms>] [--lease <file>] [--merge-stderr] -- <command...>".into());
+        return Err("usage: yard supervise --dir <job dir> [--cwd <dir>] [--tmp <dir>] [--timeout-ms <ms>] [--job-timeout-ms <ms>] [--lease <file>] [--control <delegate>] [--merge-stderr] -- <command...>".into());
     }
     Ok(parsed)
 }
@@ -226,7 +232,7 @@ pub fn main(args: &[OsString]) -> i32 {
     if !check && ended == "0" && (args.job_timeout.is_some() || args.lease.is_some()) {
         hold_to(
             &args.dir,
-            &args.command[0],
+            args.control.as_ref().unwrap_or(&args.command[0]),
             args.job_timeout,
             args.lease.as_deref(),
         );

@@ -224,8 +224,12 @@ impl Tools {
             &serde_json::json!([repo, forbid]).to_string(),
         )
         .map_err(|e| io(&self.root.join(REPO), e))?;
+        // Checked whether or not the version is there: `forbid` may have
+        // grown since it was installed, and the version `current` is moved to
+        // must pass the list the deploy carries.
+        let decoded = vet(entries, delegate, forbid)?;
         if !self.dir(&version).is_dir() {
-            self.stage(&version, entries, delegate, forbid)?;
+            self.stage(&version, &decoded, delegate)?;
         }
         if let Some(n) = n {
             self.advance(&version, n)
@@ -238,47 +242,17 @@ impl Tools {
     fn stage(
         &self,
         version: &str,
-        entries: &[TreeEntry],
+        decoded: &[(&TreeEntry, Vec<u8>)],
         delegate: &[u8],
-        forbid: &[String],
     ) -> Result<(), String> {
         static COUNT: AtomicUsize = AtomicUsize::new(0);
-        let mut decoded = Vec::new();
-        for entry in entries {
-            let data = STANDARD
-                .decode(&entry.data)
-                .map_err(|e| format!("{}: {e}", entry.path))?;
-            let path = Path::new(&entry.path);
-            if path.is_absolute()
-                || path
-                    .components()
-                    .any(|part| !matches!(part, std::path::Component::Normal(_)))
-            {
-                return Err(format!("{}: not a path inside the tree", entry.path));
-            }
-            if entry.mode == "120000" {
-                let target = String::from_utf8_lossy(&data);
-                if !stays_inside(path, Path::new(target.as_ref())) {
-                    return Err(format!(
-                        "{} links to {target}, which leaves the tree",
-                        entry.path
-                    ));
-                }
-            }
-            if entry.path.starts_with("bin/") {
-                refuse_forbidden(&entry.path, &data, forbid)?;
-            }
-            decoded.push((entry, data));
-        }
-        // The program copied in is under `bin/` too.
-        refuse_forbidden("bin/delegate", delegate, forbid)?;
         let n = COUNT.fetch_add(1, Ordering::Relaxed);
         let staging = self
             .root
             .join(format!("{STAGING}{}-{n}", std::process::id()));
         let written = (|| -> std::io::Result<()> {
             fs::create_dir(&staging)?;
-            for (entry, data) in &decoded {
+            for (entry, data) in decoded {
                 let path = staging.join(&entry.path);
                 if let Some(parent) = path.parent() {
                     make_dirs(&staging, parent)?;
@@ -441,6 +415,129 @@ impl Tools {
         }
         Ok(None)
     }
+}
+
+/// Decode `entries` and refuse a tree that cannot be installed: a path that
+/// leaves it, a link that leaves it, or a file a `bin/` entry runs that holds
+/// a `forbid` string. The program copied in is under `bin/` too.
+fn vet<'a>(
+    entries: &'a [TreeEntry],
+    delegate: &[u8],
+    forbid: &[String],
+) -> Result<Vec<(&'a TreeEntry, Vec<u8>)>, String> {
+    let mut decoded = Vec::new();
+    for entry in entries {
+        let data = STANDARD
+            .decode(&entry.data)
+            .map_err(|e| format!("{}: {e}", entry.path))?;
+        let path = Path::new(&entry.path);
+        if path.is_absolute()
+            || path
+                .components()
+                .any(|part| !matches!(part, std::path::Component::Normal(_)))
+        {
+            return Err(format!("{}: not a path inside the tree", entry.path));
+        }
+        if entry.mode == "120000" {
+            let target = String::from_utf8_lossy(&data);
+            if !stays_inside(path, Path::new(target.as_ref())) {
+                return Err(format!(
+                    "{} links to {target}, which leaves the tree",
+                    entry.path
+                ));
+            }
+        }
+        decoded.push((entry, data));
+    }
+    refuse_forbidden_under_bin(&decoded, forbid)?;
+    refuse_forbidden("bin/delegate", delegate, forbid)?;
+    Ok(decoded)
+}
+
+/// Refuse the tree when a file a `bin/` entry names holds a `forbid` string:
+/// the entry's own bytes, or for a link, the file or files it resolves to in
+/// the tree, through any chain of links. `bin/run -> ../lib/run` is as much
+/// `bin/run` as a file there.
+fn refuse_forbidden_under_bin(
+    decoded: &[(&TreeEntry, Vec<u8>)],
+    forbid: &[String],
+) -> Result<(), String> {
+    if forbid.is_empty() {
+        return Ok(());
+    }
+    let links: std::collections::HashMap<&str, String> = decoded
+        .iter()
+        .filter(|(entry, _)| entry.mode == "120000")
+        .map(|(entry, data)| {
+            (
+                entry.path.as_str(),
+                String::from_utf8_lossy(data).into_owned(),
+            )
+        })
+        .collect();
+    let mut queue: Vec<&str> = decoded
+        .iter()
+        .map(|(entry, _)| entry.path.as_str())
+        .filter(|path| path.starts_with("bin/"))
+        .collect();
+    let mut seen: HashSet<&str> = HashSet::new();
+    while let Some(named) = queue.pop() {
+        if !seen.insert(named) {
+            continue;
+        }
+        // A link that does not resolve inside the tree runs nothing in it.
+        let Some(target) = resolve(&links, named) else {
+            continue;
+        };
+        let under = format!("{target}/");
+        for (entry, data) in decoded {
+            if entry.path != target && !entry.path.starts_with(&under) {
+                continue;
+            }
+            if entry.mode == "120000" {
+                queue.push(entry.path.as_str());
+            } else if let Err(reason) = refuse_forbidden(&entry.path, data, forbid) {
+                return Err(match named == entry.path {
+                    true => reason,
+                    false => format!("{named} runs {reason}"),
+                });
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Where `path` goes in a tree with the links `links` (path to target),
+/// following a link at any part of it, the last included. `None` for a
+/// loop, or a path that climbs out.
+fn resolve(links: &std::collections::HashMap<&str, String>, path: &str) -> Option<String> {
+    let mut path = path.to_string();
+    'again: for _ in 0..64 {
+        let parts: Vec<&str> = path.split('/').collect();
+        for end in 1..=parts.len() {
+            let prefix = parts[..end].join("/");
+            let Some(target) = links.get(prefix.as_str()) else {
+                continue;
+            };
+            let mut joined: Vec<&str> = parts[..end - 1].to_vec();
+            joined.extend(target.split('/'));
+            joined.extend(&parts[end..]);
+            let mut stack: Vec<&str> = Vec::new();
+            for part in joined {
+                match part {
+                    "" | "." => {}
+                    ".." => {
+                        stack.pop()?;
+                    }
+                    name => stack.push(name),
+                }
+            }
+            path = stack.join("/");
+            continue 'again;
+        }
+        return Some(path);
+    }
+    None
 }
 
 /// The groups the user `uid`, whose primary group is `gid`, belongs to.
@@ -840,6 +937,87 @@ mod tests {
         assert!(tools.versions().is_empty() && tools.current().is_none());
     }
 
+    /// A link under `bin/` runs the file it names: that file is held to the
+    /// list too, through a link to a dir, a chain of links and a link in the
+    /// dir it names.
+    #[test]
+    fn a_forbidden_string_in_a_file_a_bin_link_runs_refuses_the_tree() {
+        let forbid = vec!["/home/".to_string()];
+        let bad = "cd /home/someone";
+        let cases: [(&str, Vec<TreeEntry>); 4] = [
+            (
+                "a link to a file",
+                vec![
+                    entry("bin/run", "120000", "../lib/run"),
+                    entry("lib/run", "100755", bad),
+                ],
+            ),
+            (
+                "a link through a link to a dir",
+                vec![
+                    entry("l", "120000", "lib"),
+                    entry("bin/run", "120000", "../l/run"),
+                    entry("lib/run", "100755", bad),
+                ],
+            ),
+            (
+                "a link to a dir",
+                vec![
+                    entry("bin/sub", "120000", "../lib"),
+                    entry("lib/run", "100755", bad),
+                ],
+            ),
+            (
+                "a link in the dir a link names",
+                vec![
+                    entry("bin/sub", "120000", "../lib"),
+                    entry("lib/run", "120000", "../deep/run"),
+                    entry("deep/run", "100755", bad),
+                ],
+            ),
+        ];
+        for (n, (what, entries)) in cases.iter().enumerate() {
+            let tools = Tools::new(&temp(&format!("forbid-link-{n}")));
+            let refused = tools
+                .install("o/t", &"c".repeat(40), Some(1), entries, b"d", &forbid)
+                .expect_err(what);
+            assert!(refused.contains("/home/"), "{what}: {refused}");
+            assert!(tools.versions().is_empty() && tools.current().is_none());
+        }
+        // The same links to a clean file, and a bad file `bin/` reaches
+        // nothing of, are fine.
+        let tools = Tools::new(&temp("forbid-link-fine"));
+        let fine = [
+            entry("bin/run", "120000", "../lib/run"),
+            entry("lib/run", "100755", "echo hi"),
+            entry("docs/notes", "100644", bad),
+        ];
+        assert!(
+            tools
+                .install("o/t", &"c".repeat(40), Some(1), &fine, b"d", &forbid)
+                .is_ok()
+        );
+    }
+
+    /// A version that is installed already is held to the `forbid` list of
+    /// the deploy that names it again.
+    #[test]
+    fn an_installed_version_is_held_to_a_forbid_list_that_grew() {
+        let tools = Tools::new(&temp("forbid-grew"));
+        let sha = "c".repeat(40);
+        let entries = [entry("bin/x", "100755", "cd /home/someone")];
+        let version = tools
+            .install("o/t", &sha, Some(1), &entries, b"d", &[])
+            .unwrap();
+        let forbid = vec!["/home/".to_string()];
+        let refused = tools
+            .install("o/t", &sha, Some(2), &entries, b"d", &forbid)
+            .unwrap_err();
+        assert!(refused.contains("bin/x"), "{refused}");
+        assert_eq!(tools.current().unwrap().n, 1, "current moved");
+        assert!(tools.has(&version));
+    }
+
     #[test]
     fn deploys_answered_out_of_order_leave_current_at_the_later() {
         let tools = Tools::new(&temp("order"));
@@ -853,6 +1031,52 @@ mod tests {
             .unwrap();
         assert!(tools.has(&v1));
         assert_eq!(tools.current().unwrap(), ToolsAt { version: v2, n: 2 });
+    }
+
+    /// Move `current` to each version in turn, starting at deploy 2, until
+    /// `reads`, which a reader thread counts, has grown by `ENOUGH` since
+    /// the first move: the moves overlap that many reads however the
+    /// threads are scheduled, and there are never none.
+    fn move_while_read(tools: &Tools, versions: [&str; 2], reads: &AtomicUsize) {
+        const ENOUGH: usize = 50;
+        let start = reads.load(Ordering::SeqCst);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        let mut n = 2;
+        while reads.load(Ordering::SeqCst) < start + ENOUGH {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the reader made no progress during {n} moves"
+            );
+            tools.advance(versions[(n % 2) as usize], n).unwrap();
+            n += 1;
+        }
+    }
+
+    /// Run `read` on a thread until told to stop. Returns once it has read
+    /// once, so a move that follows has a reader to meet; the thread's
+    /// count of reads is shared, and what the join returns.
+    fn reader(
+        read: impl Fn() + Send + 'static,
+    ) -> (
+        std::sync::Arc<AtomicUsize>,
+        std::sync::Arc<std::sync::atomic::AtomicBool>,
+        std::thread::JoinHandle<usize>,
+    ) {
+        let reads = std::sync::Arc::new(AtomicUsize::new(0));
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (count, halt) = (reads.clone(), stop.clone());
+        let thread = std::thread::spawn(move || {
+            while !halt.load(Ordering::SeqCst) {
+                read();
+                count.fetch_add(1, Ordering::SeqCst);
+            }
+            count.load(Ordering::SeqCst)
+        });
+        while reads.load(Ordering::SeqCst) == 0 {
+            assert!(!thread.is_finished(), "the reader ended before it read");
+            std::thread::yield_now();
+        }
+        (reads, stop, thread)
     }
 
     /// Linux only: macOS fails a lookup through a link being renamed over
@@ -869,52 +1093,34 @@ mod tests {
         let vb = tools
             .install("o/t", &"b".repeat(40), None, &b, b"d", &[])
             .unwrap();
-        let root = tools.root().to_path_buf();
-        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let reader = {
-            let stop = stop.clone();
-            std::thread::spawn(move || {
-                let mut reads = 0;
-                while !stop.load(Ordering::SeqCst) {
-                    let text =
-                        fs::read_to_string(root.join("current/bin/x")).expect("current resolves");
-                    assert!(text == "a" || text == "b");
-                    reads += 1;
-                }
-                reads
-            })
-        };
-        for n in 2..200 {
-            let version = if n % 2 == 0 { &vb } else { &va };
-            tools.advance(version, n).unwrap();
-        }
+        let path = tools.root().join("current/bin/x");
+        let (reads, stop, thread) = reader(move || {
+            let text = fs::read_to_string(&path).expect("current resolves");
+            assert!(text == "a" || text == "b");
+        });
+        move_while_read(&tools, [&va, &vb], &reads);
         stop.store(true, Ordering::SeqCst);
-        assert!(reader.join().unwrap() > 0);
+        assert!(thread.join().unwrap() >= 50);
     }
 
     #[test]
     fn current_reads_through_a_move() {
         let tools = Tools::new(&temp("reads"));
         let a = [entry("bin/x", "100755", "a")];
+        let b = [entry("bin/x", "100755", "b")];
         let va = tools
             .install("o/t", &"a".repeat(40), Some(1), &a, b"d", &[])
             .unwrap();
-        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let reader = {
-            let (stop, root) = (stop.clone(), tools.root().to_path_buf());
-            std::thread::spawn(move || {
-                let tools = Tools::new(&root);
-                while !stop.load(Ordering::SeqCst) {
-                    assert_eq!(tools.current().expect("current reads").version, va);
-                }
-            })
-        };
-        let va = tools.current().unwrap().version;
-        for n in 2..300 {
-            tools.advance(&va, n).unwrap();
-        }
+        let vb = tools
+            .install("o/t", &"b".repeat(40), None, &b, b"d", &[])
+            .unwrap();
+        let root = tools.root().to_path_buf();
+        let (reads, stop, thread) = reader(move || {
+            assert!(Tools::new(&root).current().is_some(), "current reads");
+        });
+        move_while_read(&tools, [&va, &vb], &reads);
         stop.store(true, Ordering::SeqCst);
-        reader.join().unwrap();
+        assert!(thread.join().unwrap() >= 50);
     }
 
     #[test]

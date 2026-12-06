@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use crate::config::Config;
 use crate::ports::job_runner::remote::Workers;
-use crate::store::{NewPost, PostKind, Store, StoreError, ToolsWanted, YARDD};
+use crate::store::{NewPost, PostKind, Store, StoreError, ToolsWanted, YARDD, fit_headline};
 use crate::worker::protocol::Message;
 
 /// How long a deploy waits for hosts before its note names those that did
@@ -311,14 +311,20 @@ fn note(
         ),
     });
     // A job is on an older version when its version is not the one its host
-    // installed for this deploy; on a host that has not answered, when it
-    // was not made from this commit.
+    // installed for this deploy. On a host that has not answered that is not
+    // known: its job is older when it was not made from this commit, or,
+    // when the hosts that did answer installed another `delegate` than the
+    // job's, when it holds the old one (a redeploy of the same commit with a
+    // new `delegate` is a new version of the same commit).
     let older: Vec<_> = store
         .unfinished_pinned_jobs()?
         .into_iter()
         .filter(|job| match round.answered.get(&job.host) {
             Some(Ok(version)) => &job.version != version,
-            _ => !job.version.starts_with(short),
+            _ => {
+                !job.version.starts_with(short)
+                    || (!new.is_empty() && !new.contains(&suffix(&job.version)))
+            }
         })
         .collect();
     if older.is_empty() {
@@ -395,7 +401,7 @@ pub fn retool(
     if job.state.is_some() {
         return Err(CliError::Service(format!("job {} has ended", job.id.0)));
     }
-    let Some((_, unpinned)) = store.job_tools(job.id)? else {
+    let Some((recorded, unpinned)) = store.job_tools(job.id)? else {
         return Err(CliError::Service(format!(
             "job {} runs no tools version, so it cannot move",
             job.id.0
@@ -416,29 +422,49 @@ pub fn retool(
             "unexpected reply to retool: {reply:?}"
         )));
     };
-    let (Some(from), Some(to)) = (ok["from"].as_str(), ok["to"].as_str()) else {
+    let Some(to) = ok["to"].as_str() else {
         return Err(CliError::Service(format!(
             "unexpected reply to retool: {ok}"
         )));
     };
+    // The change is recorded from the version `yardd` has on the job, not
+    // the one the worker says it moved from: a retool that moved the link and
+    // died before this record is run again, finds the link already there,
+    // and still records the move from where the record had the job.
+    let from = recorded;
+    if from == to {
+        return Ok(output(
+            serde_json::json!({"job": job.id.0, "from": from, "to": to, "by": by, "why": why}),
+            format!("job {} is on tools {to} already", job.id.0),
+        ));
+    }
     let payload = serde_json::json!({
         "job": job.id.0, "from": from, "to": to, "by": by, "why": why,
     });
+    // The report's headline is one line of at most 140 bytes whatever the
+    // explanation holds: a post the store refuses would undo the move's
+    // record after the link moved.
+    let headline = fit_headline(&format!("{by} moved job {} to tools {to}", job.id.0));
     store.atomically(|| {
         store.append_event(ticket, "tools.changed", &payload)?;
         store.set_job_tools(job.id, to, &unpinned)?;
         if by != FLYWHEEL && config.role_names().contains(&FLYWHEEL) {
-            store.new_post(&NewPost {
-                sender: by.to_string(),
-                addressee: Some(FLYWHEEL.to_string()),
-                kind: PostKind::Report,
-                ticket: Some(ticket),
-                reply_to: None,
-                body: format!(
-                    "{by} moved job {} from tools {from} to {to}: {why}",
-                    job.id.0
-                ),
-            })?;
+            store.new_post_headed(
+                &NewPost {
+                    sender: by.to_string(),
+                    addressee: Some(FLYWHEEL.to_string()),
+                    kind: PostKind::Report,
+                    ticket: Some(ticket),
+                    reply_to: None,
+                    body: format!(
+                        "{by} moved job {} from tools {from} to {to}: {why}",
+                        job.id.0
+                    ),
+                },
+                &[],
+                &[],
+                Some(&headline),
+            )?;
         }
         Ok::<_, StoreError>(())
     })?;
@@ -826,6 +852,146 @@ mod tests {
             body.contains("No running job is on an older version."),
             "{body}"
         );
+    }
+
+    /// A job on the host's old `delegate` of the same commit, on a host that
+    /// has not answered, is on an older version when another host installed
+    /// a new one.
+    #[test]
+    fn a_silent_hosts_job_on_the_old_delegate_of_the_same_commit_is_listed() {
+        let (config, store) = (config(), merged());
+        let ticket = store.new_ticket(&testing::new_ticket("lane", &[])).unwrap();
+        let run = store.start_run(ticket.id, "silent-host").unwrap();
+        let job = store
+            .new_job(run, ticket.id, crate::ports::job_runner::JobKind::Build)
+            .unwrap();
+        let old = format!("{}-11111111", &SHA[..12]);
+        store.set_job_tools(job.id, &old, &[]).unwrap();
+        let workers = Arc::new(Workers::default());
+        let (connection, mut worker) = connect(&workers, &host(&config));
+        connection.set_tools(true, None);
+        let mut deployer = Deployer::new(config.clone(), workers).with_pr_text(github());
+        let start = Instant::now();
+        deployer.pass(&store, start).unwrap();
+        assert!(matches!(read(&mut worker), Message::Tools { .. }));
+        connection.receive(Message::ToolsOk {
+            n: 1,
+            version: format!("{}-22222222", &SHA[..12]),
+        });
+        deployer.pass(&store, start + NOTE_AFTER).unwrap();
+        let body = &store.posts_since(Timestamp(0)).unwrap()[0].body;
+        assert!(
+            body.contains(&format!("job {} on ticket", job.id.0)),
+            "{body}"
+        );
+        assert!(body.contains("(silent-host)"), "{body}");
+        assert!(
+            !body.contains("No running job is on an older version"),
+            "{body}"
+        );
+    }
+
+    /// A running job and the worker that moves it: `retool` asks the worker,
+    /// which answers `{from, to}` as `reply` says.
+    fn retool_world() -> (
+        Config,
+        Store,
+        Arc<Workers>,
+        crate::store::Job,
+        crate::types::TicketId,
+        BufReader<TcpStream>,
+        Arc<Connection>,
+    ) {
+        let mut config = config();
+        config.roles = Some(std::collections::BTreeMap::new());
+        for role in ["flywheel", "surveyor"] {
+            config
+                .roles
+                .as_mut()
+                .unwrap()
+                .insert(role.to_string(), Default::default());
+        }
+        let store = testing::store().0;
+        let ticket = store.new_ticket(&testing::new_ticket("lane", &[])).unwrap();
+        let run = store.start_run(ticket.id, &host(&config)).unwrap();
+        let job = store
+            .new_job(run, ticket.id, crate::ports::job_runner::JobKind::Build)
+            .unwrap();
+        store
+            .set_job_tools(job.id, "aaaaaaaaaaaa-11111111", &[])
+            .unwrap();
+        let workers = Arc::new(Workers::default());
+        let (connection, worker) = connect(&workers, &host(&config));
+        (config, store, workers, job, ticket.id, worker, connection)
+    }
+
+    /// Answer the worker's next line as a worker that moved the job to
+    /// `to` from `from`.
+    fn answer_retool(
+        mut worker: BufReader<TcpStream>,
+        connection: Arc<Connection>,
+        from: &str,
+        to: &str,
+    ) -> std::thread::JoinHandle<()> {
+        let ok = serde_json::json!({"from": from, "to": to});
+        std::thread::spawn(move || {
+            let Message::Retool { id, .. } = read(&mut worker) else {
+                panic!("not a retool");
+            };
+            connection.receive(Message::Reply { id, ok });
+        })
+    }
+
+    /// An explanation of any length, on several lines, is the report's body:
+    /// the report's headline is one fitted line, so the store takes it and the
+    /// move is recorded.
+    #[test]
+    fn retool_with_a_long_explanation_records_the_move_and_posts_the_report() {
+        let (config, store, workers, job, ticket, worker, connection) = retool_world();
+        let to = "bbbbbbbbbbbb-22222222";
+        let answering = answer_retool(worker, connection, "aaaaaaaaaaaa-11111111", to);
+        let why = format!(
+            "the gate changed\n{}",
+            "and the lane waits on it. ".repeat(20)
+        );
+        assert!(why.len() > 140);
+        retool(&store, &config, &workers, job.id, None, &why, "surveyor").unwrap();
+        answering.join().unwrap();
+        assert_eq!(store.job_tools(job.id).unwrap().unwrap().0, to);
+        let events = store.events(ticket).unwrap();
+        assert!(events.iter().any(|event| event.name == "tools.changed"));
+        let posts = store.posts_since(Timestamp(0)).unwrap();
+        let report = posts
+            .iter()
+            .find(|post| post.kind == PostKind::Report)
+            .expect("the report to flywheel");
+        assert_eq!(report.addressee, "flywheel");
+        assert!(report.body.contains(&why), "{}", report.body);
+        assert!(report.headline.as_ref().unwrap().len() <= 140);
+    }
+
+    /// A retool whose first try moved the link and died before the record
+    /// is run again: the link is on the version already, and the move is
+    /// still recorded from the version the record had.
+    #[test]
+    fn a_retool_run_again_after_the_link_moved_records_the_move_from_the_record() {
+        let (config, store, workers, job, ticket, worker, connection) = retool_world();
+        let to = "bbbbbbbbbbbb-22222222";
+        // The worker says the link was `to` already.
+        let answering = answer_retool(worker, connection, to, to);
+        retool(&store, &config, &workers, job.id, None, "again", "surveyor").unwrap();
+        answering.join().unwrap();
+        let changed: Vec<_> = store
+            .events(ticket)
+            .unwrap()
+            .into_iter()
+            .filter(|event| event.name == "tools.changed")
+            .collect();
+        assert_eq!(changed.len(), 1);
+        let payload = &changed[0].payload;
+        assert_eq!(payload["from"], "aaaaaaaaaaaa-11111111");
+        assert_eq!(payload["to"], to);
+        assert_eq!(store.job_tools(job.id).unwrap().unwrap().0, to);
     }
 
     #[test]
