@@ -39,7 +39,14 @@
       "reply_to": null,
       "question": null,
       "answered": null,
-      "to": null
+      "to": null,
+      "picked_up": [
+        {
+          "role": "coordinator",
+          "at": 1796214060000
+        }
+      ],
+      "picked_up_by_all": true
     },
     {
       "id": 91,
@@ -53,7 +60,9 @@
       "reply_to": null,
       "question": null,
       "answered": null,
-      "to": null
+      "to": null,
+      "picked_up": [],
+      "picked_up_by_all": false
     }
   ],
   "summary": null,
@@ -65,5 +74,12 @@
   "repliers": [
     "coordinator"
   ],
-  "unread": true
+  "unread": true,
+  "activity": [
+    {
+      "role": "coordinator",
+      "state": "working",
+      "since": 1796214240000
+    }
+  ]
 }

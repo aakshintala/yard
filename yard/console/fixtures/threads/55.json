@@ -38,7 +38,9 @@
       "reply_to": null,
       "question": null,
       "answered": null,
-      "to": null
+      "to": null,
+      "picked_up": [],
+      "picked_up_by_all": false
     }
   ],
   "summary": null,
@@ -48,5 +50,6 @@
   "root_text": "One sighting so far. Watching it.",
   "root_more": false,
   "repliers": [],
-  "unread": false
+  "unread": false,
+  "activity": []
 }

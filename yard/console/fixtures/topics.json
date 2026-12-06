@@ -2,6 +2,7 @@
   "next_before": null,
   "topics": [
     {
+      "activity": [],
       "at": 1796190000000,
       "closed_at": null,
       "closed_by": null,
@@ -37,6 +38,7 @@
       "work": null
     },
     {
+      "activity": [],
       "at": 1796200000000,
       "closed_at": null,
       "closed_by": null,
@@ -72,6 +74,7 @@
       "work": null
     },
     {
+      "activity": [],
       "at": 1796202000000,
       "closed_at": null,
       "closed_by": null,
@@ -107,6 +110,7 @@
       "work": null
     },
     {
+      "activity": [],
       "at": 1796195000000,
       "closed_at": null,
       "closed_by": null,
@@ -142,6 +146,7 @@
       "work": null
     },
     {
+      "activity": [],
       "at": 1796188000000,
       "closed_at": null,
       "closed_by": null,
@@ -179,6 +184,7 @@
       "work": null
     },
     {
+      "activity": [],
       "at": 1796219700000,
       "closed_at": null,
       "closed_by": null,
@@ -214,6 +220,7 @@
       "work": null
     },
     {
+      "activity": [],
       "at": 1796198000000,
       "closed_at": 1796207000000,
       "closed_by": "owner",
@@ -249,6 +256,7 @@
       "work": null
     },
     {
+      "activity": [],
       "at": 1796192000000,
       "closed_at": 1796204000000,
       "closed_by": "owner",

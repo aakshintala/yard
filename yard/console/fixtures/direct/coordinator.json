@@ -33,8 +33,22 @@
       "repliers": [
         "coordinator"
       ],
-      "unread": true
+      "unread": true,
+      "activity": [
+        {
+          "role": "coordinator",
+          "state": "working",
+          "since": 1796214240000
+        }
+      ]
     }
   ],
-  "next_before": null
+  "next_before": null,
+  "activity": [
+    {
+      "role": "coordinator",
+      "state": "working",
+      "since": 1796214240000
+    }
+  ]
 }

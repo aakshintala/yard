@@ -39,7 +39,9 @@
       "reply_to": null,
       "question": null,
       "answered": null,
-      "to": null
+      "to": null,
+      "picked_up": [],
+      "picked_up_by_all": false
     },
     {
       "id": 81,
@@ -53,7 +55,9 @@
       "reply_to": null,
       "question": null,
       "answered": null,
-      "to": null
+      "to": null,
+      "picked_up": [],
+      "picked_up_by_all": false
     },
     {
       "id": 82,
@@ -67,7 +71,9 @@
       "reply_to": null,
       "question": null,
       "answered": null,
-      "to": null
+      "to": null,
+      "picked_up": [],
+      "picked_up_by_all": false
     }
   ],
   "summary": null,
@@ -84,5 +90,6 @@
   "repliers": [
     "design"
   ],
-  "unread": false
+  "unread": false,
+  "activity": []
 }

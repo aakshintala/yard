@@ -41,7 +41,7 @@ use crate::ports::github::live::TokenCache;
 use crate::ports::github::redact::{Redacting, Redactor};
 use crate::ports::github::{BaseCi, Check, GitHub};
 use crate::ports::job_runner::live::LiveJobRunner;
-use crate::ports::job_runner::remote::{LaneToken, RemoteJobRunner, Workers};
+use crate::ports::job_runner::remote::{LaneToken, RemoteJobRunner, ReviewRouter, Workers};
 use crate::ports::job_runner::{JobHandle, JobRunner, Usage};
 use crate::store::{EventRow, NOT_STARTED, Store, StoreError, UnfinishedJob};
 use crate::types::TicketId;
@@ -601,6 +601,12 @@ pub fn reserve_unfinished(
     };
     let restarted = format!("{NOT_STARTED}yardd restarted before the job began");
     for job in store.unfinished_jobs_on(host)? {
+        // A job sent to the review worker is its, not this host's: the pass
+        // that waits on it finds it there. One started here before trust is
+        // recovered here, and the pass discards it.
+        if job.review_sent {
+            continue;
+        }
         let ended = if dispatcher::stopped(&store.events(job.ticket)?).is_some() {
             STOPPED
         } else if let Some(handle) = find(&job.key)? {
@@ -775,11 +781,20 @@ impl Lanes for LiveLanes {
                     host: host.clone(),
                     lane_token: self.lane_token(),
                     policy: live.jobs,
+                    review: None,
                 };
                 (&remote_jobs, &remote_git)
             }
             false => (&live.jobs, &live.git),
         };
+        // Routed by the store at each launch, so a `trust-on` during the
+        // pass takes effect without ending it.
+        let routed = ReviewRouter {
+            lanes: jobs,
+            review: self.review_jobs(&repo)?,
+            store: &store,
+        };
+        let jobs = &routed as &dyn JobRunner;
         let ports = Ports {
             store: &store,
             github: &github,
@@ -802,7 +817,12 @@ impl Lanes for LiveLanes {
             host,
             live_ports(&self.config, &self.yard, Some(&repo), &self.tokens)?.jobs,
         )?;
-        stop_jobs(&store, host, shared, &*jobs, ticket, keys)
+        let routed = ReviewRouter {
+            lanes: &*jobs,
+            review: self.review_jobs(&repo)?,
+            store: &store,
+        };
+        stop_jobs(&store, host, shared, &routed, ticket, keys)
     }
 
     fn move_ports(&self, repo: &str) -> Result<MovePorts, ConductorError> {
@@ -1004,6 +1024,19 @@ impl LiveLanes {
         lane_token_from(&self.config, &self.lane_tokens)
     }
 
+    /// The review worker's runner for `repo`'s review, behaviour and verify
+    /// jobs (identities.md ticket 6). A [`ReviewRouter`] uses it from
+    /// `yard review trust-on` on, and not before.
+    fn review_jobs(&self, repo: &str) -> Result<RemoteJobRunner, StoreError> {
+        Ok(RemoteJobRunner {
+            workers: self.workers.clone(),
+            host: crate::store::REVIEW_WORKER.to_string(),
+            lane_token: crate::ports::job_runner::remote::no_lane_token(),
+            policy: live_ports(&self.config, &self.yard, Some(repo), &self.tokens)?.jobs,
+            review: Some(repo.to_string()),
+        })
+    }
+
     /// `host`'s git: its worker's when it has a `worker_token`, since its
     /// worktrees are on its machine, otherwise `live`, in this process.
     fn git(&self, host: &str, live: LiveGit) -> Result<Box<dyn Git>, PortError> {
@@ -1030,6 +1063,7 @@ impl LiveLanes {
                 host: host.clone(),
                 lane_token: self.lane_token(),
                 policy: live,
+                review: None,
             }),
             false => Box::new(live),
         })
@@ -1069,6 +1103,8 @@ pub enum ServiceError {
     },
     #[error("{0}")]
     WorkerToken(String),
+    #[error("review trust is on, and {0}")]
+    ReviewTrust(String),
     #[error("{0}")]
     Key(String),
     #[error("the yard binary: {0}")]
@@ -1258,6 +1294,11 @@ pub fn main() -> Result<(), ServiceError> {
     let yard = std::env::current_exe().map_err(ServiceError::Exe)?;
     let clock: Arc<dyn Clock> = Arc::new(SystemClock);
     let store = Store::open_configured(&config, clock.clone())?;
+    if store.review_trusted()?
+        && let Some(why) = config.review_trust_refusal()
+    {
+        return Err(ServiceError::ReviewTrust(why));
+    }
     let shared = started(&config, &store, keys)?;
     // A host whose jobs run in a worker is reserved once its worker first
     // registers; until then nothing launches there. Startup never waits on it.

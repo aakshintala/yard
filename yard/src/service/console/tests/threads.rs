@@ -278,12 +278,16 @@ fn thread_reads_have_every_field_of_the_screens_fixtures() {
         &format!("/api/topics/{direct}/close"),
         json!({"text": "Thanks."}),
     );
-    ok(
+    let more = ok(
         &world,
         &phone,
         "/api/topics",
         json!({"text": "One more.", "to": "flywheel", "continues": direct}),
-    );
+    )["topic"]
+        .as_i64()
+        .unwrap();
+    // Flywheel has it: the reads show its pick-up and its activity.
+    world.store.pick_up("flywheel", &[more]).unwrap();
     // yardd's alert and a general thread the owner muted.
     world
         .store

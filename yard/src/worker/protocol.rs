@@ -336,6 +336,14 @@ pub struct Fetched {
     pub eof: bool,
 }
 
+/// A worker's scope, as its `register` says it: the review worker's has
+/// `review` (identities.md ticket 6). A lane host's worker sends none.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Scope {
+    #[serde(default)]
+    pub review: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Message {
@@ -348,6 +356,10 @@ pub enum Message {
         clones: PathBuf,
         worktrees: PathBuf,
         jobs: Vec<JobEntry>,
+        /// What the worker is for: `review` for the review worker, which
+        /// runs review, behaviour and verify jobs and no lane's work.
+        #[serde(default)]
+        scope: Scope,
     },
     /// yardd: the worker is accepted.
     Registered {
@@ -589,6 +601,7 @@ mod tests {
             clones: PathBuf::from("/c"),
             worktrees: PathBuf::from("/w"),
             jobs,
+            scope: Default::default(),
         };
         round_trip(message, "register");
     }
@@ -637,6 +650,7 @@ mod tests {
             token: Some(crate::ports::job_runner::LaneToken(
                 "yard_lane_x".to_string(),
             )),
+            review: None,
         };
         let key = "t-1-check-1-1".to_string();
         let token = Some("yard_lane_x".to_string());

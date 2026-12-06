@@ -41,7 +41,14 @@
       "reply_to": 80,
       "question": null,
       "answered": null,
-      "to": null
+      "to": null,
+      "picked_up": [
+        {
+          "role": "design",
+          "at": 1796215260000
+        }
+      ],
+      "picked_up_by_all": true
     }
   ],
   "summary": null,
@@ -54,5 +61,12 @@
   "root_text": "The page on localhost still talks about passkeys that can't work there.",
   "root_more": false,
   "repliers": [],
-  "unread": false
+  "unread": false,
+  "activity": [
+    {
+      "role": "design",
+      "state": "has_it",
+      "since": 1796215260000
+    }
+  ]
 }

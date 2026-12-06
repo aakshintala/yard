@@ -25,8 +25,9 @@ use super::{Lanes, Shared, holder};
 use crate::cli::{
     ActivationCommand, CliError, Command, CommitmentCommand, DecisionCommand, DiagnoseCommand,
     HostCommand, ImportCommand, JobCommand, LaneCommand, LessonCommand, Output, Pace, ParkCommand,
-    RestartCommand, SessionCommand, TicketCommand, TopicCommand, WorkCommand, adopted,
-    execute_store_on, named, outcome, record_lane_stop, set_by, stop_jobs, stop_why, wait_output,
+    RestartCommand, ReviewCommand, SessionCommand, TicketCommand, TopicCommand, WorkCommand,
+    adopted, execute_store_on, named, outcome, record_lane_stop, set_by, stop_jobs, stop_why,
+    wait_output,
 };
 use crate::conductor::ParkReason;
 use crate::config::{Config, Enforce};
@@ -615,6 +616,24 @@ impl Server {
                     self.lanes.stop_job(*ticket, key)
                 })
             }
+            Command::Review {
+                command: ReviewCommand::TrustOn,
+            } => {
+                if let Some(why) = self.config.review_trust_refusal() {
+                    return Err(CliError::Service(format!("review trust-on: {why}")));
+                }
+                let store = Store::open_configured(&self.config, self.clock.clone())?;
+                let trust = store.trust_reviews("admin")?;
+                Ok(Output {
+                    value: json!({"at": trust.at.0, "by": trust.by}),
+                    text: "review trust is on: only worker:review's review and verify \
+                           records count from now on"
+                        .to_string(),
+                    code: 0,
+                    raw: false,
+                    notes: Vec::new(),
+                })
+            }
             Command::Host {
                 command: HostCommand::Forget { host, by },
             } => {
@@ -712,7 +731,8 @@ impl Server {
                 timeout,
             } => {
                 let _waiting = Waiting::begin(&self.shared.waits);
-                let store = Store::open_configured(&self.config, self.clock.clone())?;
+                let store = Store::open_configured(&self.config, self.clock.clone())?
+                    .with_caller(&caller.actor.name());
                 let pace = Pace {
                     clock: self.clock.as_ref(),
                     sleep: &std::thread::sleep,
@@ -726,7 +746,8 @@ impl Server {
                 let mut store = Store::open_configured(&self.config, self.clock.clone())?
                     .with_held_tokens(self.shared.tokens.clone())
                     .with_only_marked(dispatcher::only_marked_hosts(&self.config, &self.shared))
-                    .with_branch_heads(super::branch_heads(self.lanes.clone()));
+                    .with_branch_heads(super::branch_heads(self.lanes.clone()))
+                    .with_caller(&caller.actor.name());
                 // A post an activation writes names it (D-170-1, 1).
                 if let Presented::Valid(token) = &caller.token
                     && let Some(activation) = token.activation_id
@@ -1325,6 +1346,7 @@ fn names_a_path(command: &Command) -> Option<&'static str> {
         | Command::Activation { .. }
         | Command::Job { .. }
         | Command::Host { .. }
+        | Command::Review { .. }
         | Command::Restart { .. }
         | Command::Lane { .. }
         | Command::GhToken { .. }
@@ -1487,6 +1509,10 @@ impl Facts for StoreFacts<'_> {
 
     fn repo(&self, ticket: TicketId) -> Result<String, StoreError> {
         Facts::repo(&self.store()?, ticket)
+    }
+
+    fn review_launched(&self, repo: &str) -> Result<bool, StoreError> {
+        self.store()?.review_launched(repo)
     }
 
     fn commitment_role(&self, id: i64) -> Result<String, StoreError> {

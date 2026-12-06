@@ -561,6 +561,7 @@ mod tests {
             held: None,
             branch_heads: None,
             activation: None,
+            caller: None,
         };
         let all = super::super::MIGRATIONS;
         let upto = all

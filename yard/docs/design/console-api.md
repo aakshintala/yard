@@ -53,6 +53,9 @@ Open topics in which the owner owes the next post, then alerts. Fixture: `fixtur
 | `topics[].asked_by` | string | Who wrote the oldest post the owner still owes in it: the role that asked or tagged, the parked role, or `yardd` for its own alert (Amendment 2026-12-05 (5)) | posts.sender |
 | `topics[].closed_at` | ms or null | When it was closed | the `answer` or `closed` post |
 | `topics[].closed_by` | string or null | Who closed it | that post's sender |
+| `topics[].activity` | array | One entry per role that is working on the thread or has it (Whether anything is being done; D-271-1, P-809), `working` first, then the earliest `since`, a tie going to the role the owner's newest post names first; `[]` when no role is in either state | activations, post_pickups |
+| `topics[].activity[].role`, `topics[].activity[].since` | string, ms | The role, and when its state began: its job's start for `working`, its pick-up for `has_it` | as above |
+| `topics[].activity[].state` | `working` or `has_it` | `working` while a job of the role started by this thread (or by a post in its park thread) runs; else `has_it` | as above |
 | `alerts[].at` | ms | When it was raised | posts.at, or the note's last post |
 | `alerts[].kind` | `alert` or `note` | An alert post, or the owner's note a role has owed a reply to for over an hour | posts.kind; `note`: the topic's owes and last post |
 | `alerts[].state` | `open`, `info`, `clear` | Whether it still needs attention | not stored yet: an alert post has no state. Until it is, every alert post of the last 24 hours is `open` |
@@ -733,6 +736,9 @@ The thread list. Fixture: `fixtures/threads.json` (every thread; in fixtures mod
 | `topics[].root_more` | bool | `root_text` was cut | posts.body |
 | `topics[].repliers` | string[] | Up to three configured roles that replied, latest first, each once | posts.sender |
 | `topics[].unread` | bool | The owner is a member, it is open and not muted, and it holds a post not the owner's newer than the owner's last look; a thread with no `reads` row counts every such post | reads, posts |
+| `topics[].activity` | array | One entry per role that is working on the thread or has it (Whether anything is being done; D-271-1, P-809), `working` first, then the earliest `since`, a tie going to the role the owner's newest post names first; `[]` when no role is in either state | activations, post_pickups |
+| `topics[].activity[].role`, `topics[].activity[].since` | string, ms | The role, and when its state began: its job's start for `working`, its pick-up for `has_it` | as above |
+| `topics[].activity[].state` | `working` or `has_it` | `working` while a job of the role started by this thread (or by a post in its park thread) runs; else `has_it` | as above |
 | `next_before` | integer or null | As in `GET /api/topics`. With `order=started`, the smallest root id on the page while older threads remain | as there |
 
 `order=started` lists rows by when the thread started, 30 to a page: the newest 30 roots below `before` (a root id), oldest first within the page. Any other `order` is refused with 400.
@@ -756,6 +762,11 @@ One thread. Fixture: `fixtures/threads/*.json`.
 | `posts[].question` | object or null | For a question, its structured body, as `question` | the post's body |
 | `posts[].answered` | integer or null | For a question, its answer's post id | posts |
 | `posts[].to` | string or null | For a question, the name it is put to: `owner` or a role. A question's owner card shows only when this is `owner`. `null` for every other kind | posts.addressee |
+| `posts[].picked_up[].role`, `posts[].picked_up[].at` | string, ms | On the owner's post, each role that picked it up and when, oldest first; `[]` on every other post (Whether the role has it) | post_pickups |
+| `posts[].picked_up_by_all` | bool | Every role whose pick-up counts has picked the owner's post up; `false` on every other post | post_pickups |
+| `activity` | array | One entry per role that is working on the thread or has it (Whether anything is being done; D-271-1, P-809), `working` first, then the earliest `since`, a tie going to the role the owner's newest post names first; `[]` when no role is in either state | activations, post_pickups |
+| `activity[].role`, `activity[].since` | string, ms | The role, and when its state began: its job's start for `working`, its pick-up for `has_it` | as above |
+| `activity[].state` | `working` or `has_it` | `working` while a job of the role started by this thread (or by a post in its park thread) runs; else `has_it` | as above |
 | `summary` | object or null | The stored summary, or a job running. Always `null` until ticket 17 (Summarise) lands | topic_summaries |
 | `summary.text`, `summary.upto`, `summary.at` | string, integer, ms, each or null | The text, the newest post it covers, when written; `null` while the first job runs | topic_summaries |
 | `summary.pending` | bool | A summary job is running | jobs |
@@ -772,6 +783,9 @@ Fixture: `fixtures/direct/*.json`.
 |---|---|---|---|
 | `role` | string | The role | the path |
 | `topics[].id`, `topics[].title`, `topics[].state`, `topics[].at`, `topics[].last_at`, `topics[].last_id`, `topics[].last_from`, `topics[].members`, `topics[].owes`, `topics[].root_text`, `topics[].root_more`, `topics[].repliers`, `topics[].unread` | | A thread row, as in `GET /api/topics`, for each thread between the owner and the role that has no piece of work, open or closed | topics |
+| `activity` | array | The entries of the `activity` of the role's Direct threads, one per role: `working` first, then the newest `since` (D-278-1), so the row shows the latest; `[]` when none | as a thread's |
+| `activity[].role`, `activity[].since` | string, ms | As a thread's | as a thread's |
+| `activity[].state` | `working` or `has_it` | As a thread's | as a thread's |
 | `next_before` | integer or null | Pass as `before` for the next page; `null` on the last. Rows come as `order=started` gives them, 30 to a page | posts.id |
 
 ### What the thread reads change
@@ -1012,8 +1026,8 @@ The first conversation held in a thread, on a phone, found seven things. Two are
 
 | Item | Rule |
 |---|---|
-| Picked up | A role has picked a post up when `yardd` first gave it to that role: returned from `yard wait`, printed by `yard read`, or put in the brief of the role's job. `yardd` records the first time, per post and role (`post_pickups`: `post`, `role`, `at`) |
-| Whose pick-up counts | Each role the post is addressed to or tags; for a reply, each role that owes the next post in the thread |
+| Picked up | A role has picked a post up when `yardd` first gave it to that role: returned from `yard wait --for <role>`, printed by `yard read --for <role>`, printed by `yard read --id` or `--topic` to a call made with that role's own token, or put in the brief of the role's job (an entry that the brief renders, not text a post body holds). A `--for` read or wait made by anyone but that role records nothing. `yardd` records the first time, per post and role (`post_pickups`: `post`, `role`, `at`) |
+| Whose pick-up counts | Each role that owes the next post in the thread once the owner's post is written: the roles it is addressed to or tags, and any role still owing from an earlier post, such as an unanswered question to it |
 | The tick | The owner's own post carries one tick: grey when `yardd` has stored it, blue when every role above has picked it up. One tick, not two. It is not told by colour alone: the read tick is filled and its label says "Picked up by <role>, <time>", one line per role |
 | What it does not say | That the role has read the message with understanding, or will act. A session that is running but busy picks a post up at its next wait |
 
@@ -1021,7 +1035,7 @@ The first conversation held in a thread, on a phone, found seven things. Two are
 
 | Item | Rule |
 |---|---|
-| `activity` | A thread carries `activity`: `null`, or `{role, state, since}`. `state` is `working` while `yardd` is running a job of that role started by this thread, and `has_it` when the role picked up the thread's newest post from the owner and has not posted in the thread since |
+| `activity` | A thread carries `activity`, a list of `{role, state, since}`, one per role that is working or has it, empty when none (P-809). `state` is `working` while `yardd` is running a job of that role started by this thread, and `has_it` when the role picked up the thread's newest post from the owner and has not posted in the thread since. A role that is `working` is not also listed as `has_it`. The list is ordered `working` first, then the earliest `since`; a tie goes to the role the owner's post names first |
 | On screen | One quiet line at the foot of the thread, and in place of the last line on the thread's row in a list: "<role> is working, 4 min" or "<role> has it, 4 min". It goes when the role posts |
 | A role that never answers | The line stays and its time grows. That is the truth, and it is what the owner needs to see |
 
@@ -1048,7 +1062,7 @@ Depends on 15.
 Done when:
 - [ ] `yardd` records the first pick-up of a post by a role, from `yard wait`, `yard read` and a brief; a second one changes nothing (test for each of the three).
 - [ ] The thread and Direct reads carry `picked_up` and `picked_up_by_all` on the owner's posts, and `activity`; the list reads carry `activity`. The fixtures hold a post with no pick-up, one picked up by one of two roles and one by both, and a thread in each `activity` state.
-- [ ] `activity` is `working` while a job of the role started by the thread runs, `has_it` after a pick-up of the owner's newest post with no later post by that role, and `null` otherwise (tests, including the role's post clearing it).
+- [ ] `activity` is `working` while a job of the role started by the thread runs, `has_it` after a pick-up of the owner's newest post with no later post by that role, and left out otherwise, the list empty when no role qualifies (tests, including the role's post clearing it, two roles working, one working and one holding, one role both, and the hand-over when the first stops).
 - [ ] `yard post` prints the line of "A reply that asks the owner something tags the owner" and still posts (test); the charter text gains the rule.
 
 ### 24. The thread on the phone
