@@ -361,7 +361,7 @@ fn passes_launch_up_to_the_lane_cap_and_waits_run_again_later() {
 
     // A role raises the cap back; the third starts.
     let raised = world.ask(&["caps", "--host", "lane-host", "--lanes", "3"]);
-    assert_eq!(raised.text, "lane-host: lanes 3, builds 1");
+    assert_eq!(raised.text, "lane-host: lanes 3, builds 1, jobs 3");
     assert_eq!(world.tick(), [c]);
 }
 
@@ -385,7 +385,7 @@ fn a_cap_over_an_in_process_hosts_config_takes_effect_at_the_config() {
 
     assert_eq!(
         raised.text,
-        "lane-host: lanes 9, builds 7; in effect lanes 2, builds 1: the host's ceiling"
+        "lane-host: lanes 9, builds 7, jobs 2; in effect lanes 2, builds 1, jobs 2: the host's ceiling"
     );
     assert_eq!(
         world.store.caps("lane-host").unwrap(),
@@ -429,7 +429,7 @@ fn parked_tickets_take_no_lane_and_an_unparked_one_waits_for_one() {
     // c parks and frees its lane; a takes it.
     park(&world, c, "job_failed");
     world.clock.advance(WAIT);
-    assert_eq!(world.tick(), [a, d]);
+    assert_eq!(world.tick(), [d, a]);
     let status = world.ask(&["status"]);
     assert!(
         status.text.contains("\nparked: t-2, t-3"),
@@ -548,7 +548,7 @@ fn unparked_tickets_waiting_for_a_lane_do_not_block_one_another() {
     // One lane frees: one of the two waiting tickets takes it, not neither.
     park(&world, c, "job_failed");
     world.clock.advance(WAIT);
-    assert_eq!(world.tick(), [a, d]);
+    assert_eq!(world.tick(), [d, a]);
 }
 
 /// A record written after an unpark does not let the ticket past the lane
@@ -4187,6 +4187,18 @@ pub fn fake_worker_with(
     lanes: Option<u32>,
     only_marked: bool,
 ) -> std::net::TcpStream {
+    fake_worker_jobs(shared, host, repos, lanes, None, only_marked)
+}
+
+/// [`fake_worker_with`] whose `capacity` also gives a job ceiling.
+pub fn fake_worker_jobs(
+    shared: &Shared,
+    host: &str,
+    repos: &[&str],
+    lanes: Option<u32>,
+    jobs: Option<u32>,
+    only_marked: bool,
+) -> std::net::TcpStream {
     use yard::ports::job_runner::remote::Connection;
     use yard::worker::protocol::Message;
     let tcp = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -4196,6 +4208,7 @@ pub fn fake_worker_with(
     connection.receive(Message::Capacity {
         lanes,
         builds: None,
+        jobs,
         repos: repos.iter().map(ToString::to_string).collect(),
         only_marked,
         refuse_harness: Vec::new(),
@@ -6137,12 +6150,18 @@ fn a_ready_ticket_goes_to_the_connected_host_with_free_lanes() {
     assert_eq!(hosts[0]["name"], "lane-host");
     assert_eq!(hosts[0]["connected"], true);
     assert_eq!(hosts[0]["in_process"], true);
-    assert_eq!(hosts[0]["lanes"], json!({"in_use": 1, "cap": 1}));
+    assert_eq!(
+        hosts[0]["lanes"],
+        json!({"in_use": 1, "cap": 1, "waiting": 1})
+    );
     assert_eq!(hosts[1]["name"], "far-host");
     assert_eq!(hosts[1]["connected"], true);
     assert_eq!(hosts[1]["in_process"], false);
     assert_eq!(hosts[1]["down_since"], json!(null));
-    assert_eq!(hosts[1]["lanes"], json!({"in_use": 1, "cap": 1}));
+    assert_eq!(
+        hosts[1]["lanes"],
+        json!({"in_use": 1, "cap": 1, "waiting": 1})
+    );
     assert_eq!(hosts[1]["builds"], json!({"in_use": 0, "cap": 1}));
 }
 
@@ -6157,7 +6176,7 @@ fn a_ticket_pinned_to_a_full_host_waits_while_another_host_has_a_lane() {
     let payload = json!({"host": "far-host"});
     world.store.append_event(b, "placed", &payload).unwrap();
     // a can go anywhere: lane-host has two lanes free, far-host one.
-    assert_eq!(world.tick(), [a, b]);
+    assert_eq!(world.tick(), [b, a]);
     assert_eq!(placed_on(&world, a).as_deref(), Some("lane-host"));
     assert_eq!(world.store.held_by("run@far-host").unwrap(), [b]);
 
@@ -6966,6 +6985,7 @@ fn a_connected_worker_that_has_sent_no_capacity_has_no_caps_until_it_does() {
     connection.receive(Message::Capacity {
         lanes: Some(1),
         builds: None,
+        jobs: None,
         repos: Vec::new(),
         only_marked: false,
         refuse_harness: Vec::new(),
@@ -6993,6 +7013,7 @@ fn a_cap_over_a_workers_capacity_takes_effect_at_the_capacity() {
     connection.receive(Message::Capacity {
         lanes: Some(2),
         builds: Some(3),
+        jobs: None,
         repos: vec!["example/widgets".to_string()],
         only_marked: false,
         refuse_harness: Vec::new(),
@@ -7006,7 +7027,7 @@ fn a_cap_over_a_workers_capacity_takes_effect_at_the_capacity() {
 
     assert_eq!(
         raised.text,
-        "far-host: lanes 9, builds 9; in effect lanes 2, builds 3: the host's ceiling"
+        "far-host: lanes 9, builds 9, jobs 2; in effect lanes 2, builds 3, jobs 2: the host's ceiling"
     );
     assert_eq!(
         world.store.caps("far-host").unwrap(),
@@ -7041,7 +7062,7 @@ fn a_cap_over_a_workers_capacity_takes_effect_at_the_capacity() {
     let lowered = world.ask(&["caps", "--host", "far-host", "--lanes", "1"]);
     assert_eq!(
         lowered.text,
-        "far-host: lanes 1, builds 9; in effect lanes 1, builds 3: the host's ceiling"
+        "far-host: lanes 1, builds 9, jobs 1; in effect lanes 1, builds 3, jobs 1: the host's ceiling"
     );
     let unknown = world.server().answer(&Request {
         command: Cli::try_parse_from([
@@ -7087,6 +7108,7 @@ fn a_close_runs_though_its_hosts_lane_ceiling_fell_to_zero() {
     connection.receive(Message::Capacity {
         lanes: Some(0),
         builds: None,
+        jobs: None,
         repos: vec!["example/widgets".to_string()],
         only_marked: false,
         refuse_harness: Vec::new(),
@@ -7195,6 +7217,7 @@ fn worker_with_ceiling(
     connection.receive(Message::Capacity {
         lanes: None,
         builds,
+        jobs: None,
         repos: vec!["example/widgets".to_string()],
         only_marked: false,
         refuse_harness: Vec::new(),
@@ -7253,6 +7276,7 @@ fn a_build_ceiling_lowered_between_ticks_holds_for_the_next_build_a_running_pass
             connection.receive(yard::worker::protocol::Message::Capacity {
                 lanes: None,
                 builds: Some(1),
+                jobs: None,
                 repos: vec!["example/widgets".to_string()],
                 only_marked: false,
                 refuse_harness: Vec::new(),
@@ -7372,6 +7396,7 @@ fn a_hosts_caps_are_the_lower_of_yardds_and_its_workers_ceiling() {
     let ceiling = |lanes, builds| Message::Capacity {
         lanes,
         builds,
+        jobs: None,
         repos: Vec::new(),
         only_marked: false,
         refuse_harness: Vec::new(),
@@ -8336,4 +8361,520 @@ fn a_restart_after_trust_on_recovers_a_lane_hosts_review_and_leaves_the_review_w
         .collect();
     assert_eq!(left, std::slice::from_ref(&sent.key));
     assert!(!left.contains(&before.key));
+}
+
+/// A lane-host with `lanes` lanes, as many build slots, and `jobs` set in
+/// its config when given.
+fn job_world(name: &str, lanes: u32, jobs: Option<u32>) -> World {
+    World::with(name, |text| {
+        let text = text
+            .replacen("lanes = 2\n", &format!("lanes = {lanes}\n"), 1)
+            .replacen("builds = 1\n", &format!("builds = {lanes}\n"), 1);
+        match jobs {
+            Some(jobs) => text.replacen("# jobs = 2\n", &format!("jobs = {jobs}\n"), 1),
+            None => text,
+        }
+    })
+}
+
+impl World {
+    /// `tickets` claimed by this host, each with a build running that no
+    /// pass waits on, counted as running so no pass starts over them: the
+    /// jobs hold their job slots as a restart finds them.
+    fn running_jobs(&self, tickets: &[TicketId]) -> Vec<String> {
+        let mut keys = Vec::new();
+        for ticket in tickets {
+            self.store
+                .claim(*ticket, "run@lane-host", Duration::from_secs(3600))
+                .unwrap();
+            keys.push(self.running_build(*ticket));
+            self.shared.lock().running.insert(*ticket);
+        }
+        let jobs = self.lanes.jobs.lock().unwrap();
+        yard::service::reserve_unfinished(
+            &self.store,
+            self.config(),
+            "lane-host",
+            &self.shared,
+            &*jobs,
+            None,
+        )
+        .unwrap();
+        keys
+    }
+
+    /// Whether any job of `ticket` was started.
+    fn started_a_job(&self, ticket: TicketId) -> bool {
+        let jobs = self.store.jobs(ticket).unwrap();
+        jobs.iter().any(|job| job.handle.is_some())
+    }
+}
+
+/// worker.md section 6a: with lanes 4 and jobs 2 on one host, four tickets
+/// are claimed and two jobs run at once; a ticket waiting on CI holds a
+/// lane and no job slot.
+#[test]
+fn with_lanes_4_and_jobs_2_four_tickets_are_claimed_and_two_jobs_run() {
+    let mut world = job_world("job-cap", 4, Some(2));
+    world.pending_ci();
+    let tickets = ["a", "b", "c", "d"].map(|title| world.ticket(title, TicketKind::Task));
+    let keys = world.running_jobs(&tickets[..2]);
+    let slots = world.shared.slots("lane-host");
+    assert_eq!(slots.jobs_in_use(), 2);
+
+    // c and d take the two free lanes; their jobs wait for a job slot.
+    assert_eq!(world.tick(), tickets[2..]);
+    assert_eq!(world.store.held_by("run@lane-host").unwrap(), tickets);
+    assert_eq!(
+        slots.job_tickets(),
+        std::collections::BTreeSet::from([tickets[0], tickets[1]])
+    );
+    // Held: nothing started, no wait condition, no park, and each keeps
+    // its lane.
+    for held in &tickets[2..] {
+        assert!(!world.started_a_job(*held));
+        assert_ne!(world.last_event(*held), "parked");
+    }
+    let status = world.ask(&["status"]);
+    assert_eq!(status.value["conditions"], json!([]));
+    assert_eq!(status.value["parked"], json!([]));
+    assert_eq!(status.value["job_slots"], json!({"in_use": 2, "cap": 2}));
+    assert_eq!(
+        status.value["lanes"],
+        json!({"in_use": 4, "cap": 4, "waiting": 2})
+    );
+    assert!(
+        status
+            .text
+            .contains("\nlanes: 4 of 4\nwaiting: 2\njobs: 2 of 2\n"),
+        "{}",
+        status.text
+    );
+    assert!(
+        status
+            .text
+            .contains("; lanes 4 of 4; waiting 2; jobs 2 of 2;"),
+        "{}",
+        status.text
+    );
+
+    // The two jobs end and their passes go on; every ticket comes to wait
+    // on CI, holding its lane and no job slot.
+    world.shared.lock().running.clear();
+    for key in &keys {
+        slots.free_key(key);
+    }
+    for _ in 0..4 {
+        world.clock.advance(WAIT);
+        world.tick();
+    }
+    assert_eq!(world.store.held_by("run@lane-host").unwrap(), tickets);
+    for ticket in tickets {
+        assert!(world.started_a_job(ticket), "{ticket}");
+    }
+    assert_eq!(slots.jobs_in_use(), 0);
+    let status = world.ask(&["status"]);
+    assert_eq!(
+        status.value["lanes"],
+        json!({"in_use": 4, "cap": 4, "waiting": 4})
+    );
+}
+
+/// A config with no `jobs` behaves as before: the job cap is the lane cap,
+/// so a ticket in each lane runs its job.
+#[test]
+fn a_config_with_no_jobs_caps_jobs_at_the_lane_cap() {
+    let mut world = job_world("no-job-cap", 3, None);
+    world.pending_ci();
+    let [a, b, c] = ["a", "b", "c"].map(|title| world.ticket(title, TicketKind::Task));
+    world.running_jobs(&[a, b]);
+
+    assert_eq!(world.tick(), [c]);
+    assert!(world.started_a_job(c));
+    let status = world.ask(&["status"]);
+    assert_eq!(status.value["job_slots"]["cap"], 3);
+    let caps = world.ask(&["caps", "--host", "lane-host"]);
+    assert_eq!(caps.text, "lane-host: lanes 3, builds 3, jobs 3");
+}
+
+/// `yard caps --jobs` lowers the job cap under the config's, and prints the
+/// asked and in-effect caps; asked over the config, the config holds.
+#[test]
+fn yard_caps_sets_the_job_cap_under_the_hosts_ceiling() {
+    let mut world = job_world("caps-jobs", 3, Some(2));
+    world.pending_ci();
+    let [a, b] = ["a", "b"].map(|title| world.ticket(title, TicketKind::Task));
+    world.running_jobs(&[a]);
+
+    let lowered = world.ask(&["caps", "--host", "lane-host", "--jobs", "1"]);
+    assert_eq!(lowered.text, "lane-host: lanes 3, builds 3, jobs 1");
+    assert_eq!(lowered.value["asked"]["jobs"], 1);
+    assert_eq!(lowered.value["effective"]["jobs"], 1);
+    assert_eq!(world.tick(), [b]);
+    assert!(!world.started_a_job(b));
+
+    let raised = world.ask(&["caps", "--host", "lane-host", "--jobs", "5"]);
+    assert_eq!(
+        raised.text,
+        "lane-host: lanes 3, builds 3, jobs 5; in effect lanes 3, builds 3, jobs 2: the host's ceiling"
+    );
+    assert_eq!(raised.value["effective"]["jobs"], 2);
+    world.clock.advance(WAIT);
+    assert_eq!(world.tick(), [b]);
+    assert!(world.started_a_job(b));
+}
+
+/// worker.md section 6a: the job cap falls back for each source not given.
+#[test]
+fn the_job_cap_falls_back_for_each_unset_source() {
+    struct Row {
+        what: &'static str,
+        /// `jobs` in the host's config.
+        config: Option<u32>,
+        /// `yard caps --jobs`.
+        asked: Option<u32>,
+        /// The worker's `capacity` (lanes, jobs); `None` for the host in
+        /// process.
+        capacity: Option<(Option<u32>, Option<u32>)>,
+        /// (asked, ceiling, cap in effect).
+        want: (Option<u32>, Option<u32>, Option<u32>),
+    }
+    let rows = [
+        Row {
+            what: "in process, nothing set: the lane cap",
+            config: None,
+            asked: None,
+            capacity: None,
+            want: (Some(3), Some(3), Some(3)),
+        },
+        Row {
+            what: "in process, config jobs",
+            config: Some(2),
+            asked: None,
+            capacity: None,
+            want: (Some(2), Some(2), Some(2)),
+        },
+        Row {
+            what: "in process, a role over the config",
+            config: Some(2),
+            asked: Some(5),
+            capacity: None,
+            want: (Some(5), Some(2), Some(2)),
+        },
+        Row {
+            what: "in process, a role under the lanes",
+            config: None,
+            asked: Some(1),
+            capacity: None,
+            want: (Some(1), Some(3), Some(1)),
+        },
+        Row {
+            what: "worker, no capacity.jobs: capacity.lanes",
+            config: None,
+            asked: None,
+            capacity: Some((Some(2), None)),
+            want: (Some(2), Some(2), Some(2)),
+        },
+        Row {
+            what: "worker, capacity.jobs",
+            config: None,
+            asked: None,
+            capacity: Some((Some(2), Some(1))),
+            want: (Some(2), Some(1), Some(1)),
+        },
+        Row {
+            what: "worker, config jobs under capacity.jobs",
+            config: Some(1),
+            asked: None,
+            capacity: Some((None, Some(2))),
+            want: (Some(1), Some(2), Some(1)),
+        },
+        Row {
+            what: "worker, a role over capacity.jobs",
+            config: None,
+            asked: Some(5),
+            capacity: Some((None, Some(2))),
+            want: (Some(5), Some(2), Some(2)),
+        },
+        Row {
+            what: "worker, no ceiling at all: the lane cap",
+            config: None,
+            asked: None,
+            capacity: Some((None, None)),
+            want: (Some(3), None, Some(3)),
+        },
+    ];
+    for (n, row) in rows.iter().enumerate() {
+        let remote = row.capacity.is_some();
+        let host = if remote { "far-host" } else { "lane-host" };
+        let world = World::with(&format!("job-fallback-{n}"), |text| {
+            let jobs = row
+                .config
+                .map(|jobs| format!("jobs = {jobs}\n"))
+                .unwrap_or_default();
+            let text = text.replacen("lanes = 2\n", "lanes = 3\n", 1);
+            match remote {
+                false => text.replacen("# jobs = 2\n", &jobs, 1),
+                true => text
+                    .replacen(
+                        "\n[github]\n",
+                        &format!("\n[hosts.far-host]\nlanes = 3\nbuilds = 1\n{jobs}worker_token = \"keys/far.token\"\n\n[github]\n"),
+                        1,
+                    )
+                    .replacen("[service]\n", "[service]\nworker_listen = \"127.0.0.1:7979\"\n", 1),
+            }
+        });
+        let _peer = row.capacity.map(|(lanes, jobs)| {
+            fake_worker_jobs(
+                &world.shared,
+                host,
+                &["example/widgets"],
+                lanes,
+                jobs,
+                false,
+            )
+        });
+        if let Some(asked) = row.asked {
+            world.ask(&["caps", "--host", host, "--jobs", &asked.to_string()]);
+        }
+        let lanes = yard::dispatcher::caps(&world.store, world.config(), &world.shared, host)
+            .unwrap()
+            .lanes;
+        let caps =
+            yard::dispatcher::job_caps(&world.store, world.config(), &world.shared, host, lanes)
+                .unwrap();
+        assert_eq!(
+            (caps.asked, caps.ceiling, caps.cap),
+            row.want,
+            "{}",
+            row.what
+        );
+    }
+
+    // The review worker has no lanes: nothing fills in for its
+    // `capacity.jobs`.
+    let world = World::new("job-fallback-review");
+    let review = "worker:review";
+    let _peer = fake_worker_jobs(&world.shared, review, &[], None, None, false);
+    let caps =
+        yard::dispatcher::job_caps(&world.store, world.config(), &world.shared, review, 0).unwrap();
+    assert_eq!((caps.asked, caps.ceiling, caps.cap), (None, None, None));
+    let status = world.ask(&["status"]);
+    let hosts = status.value["hosts"].as_array().unwrap();
+    let entry = hosts.iter().find(|host| host["name"] == review).unwrap();
+    assert_eq!(entry["job_slots"], json!({"in_use": 0, "cap": null}));
+    assert!(
+        status
+            .text
+            .contains("\nhost worker:review: connected; jobs 0"),
+        "{}",
+        status.text
+    );
+
+    let world = World::new("job-fallback-review-cap");
+    let _peer = fake_worker_jobs(&world.shared, review, &[], None, Some(2), false);
+    let caps =
+        yard::dispatcher::job_caps(&world.store, world.config(), &world.shared, review, 0).unwrap();
+    assert_eq!(
+        (caps.asked, caps.ceiling, caps.cap),
+        (None, Some(2), Some(2))
+    );
+    let status = world.ask(&["status"]);
+    let hosts = status.value["hosts"].as_array().unwrap();
+    let entry = hosts.iter().find(|host| host["name"] == review).unwrap();
+    assert_eq!(entry["job_slots"], json!({"in_use": 0, "cap": 2}));
+}
+
+/// worker.md section 6a: after a restart the model jobs running count
+/// first; with the cap full no job is admitted.
+#[test]
+fn after_a_restart_a_running_job_fills_the_job_cap_and_none_is_admitted() {
+    let mut world = job_world("restart-jobs", 2, Some(1));
+    world.pending_ci();
+    let a = world.ticket("a", TicketKind::Task);
+    world
+        .store
+        .claim(a, "run@lane-host", Duration::from_secs(3600))
+        .unwrap();
+    let key = world.running_build(a);
+    {
+        let jobs = world.lanes.jobs.lock().unwrap();
+        yard::service::reserve_unfinished(
+            &world.store,
+            world.config(),
+            "lane-host",
+            &world.shared,
+            &*jobs,
+            None,
+        )
+        .unwrap();
+    }
+    let slots = world.shared.slots("lane-host");
+    assert_eq!(slots.jobs_in_use(), 1);
+
+    world.shared.lock().running.insert(a);
+    let b = world.ticket("b", TicketKind::Task);
+    assert_eq!(world.tick(), [b]);
+    assert_eq!(world.store.held_by("run@lane-host").unwrap(), [a, b]);
+    assert!(!world.started_a_job(b));
+    assert_eq!(slots.job_tickets(), std::collections::BTreeSet::from([a]));
+
+    let _ = key;
+}
+
+/// After a restart a pending job whose stop fails holds its job slot until
+/// it is stopped.
+#[test]
+fn after_a_restart_a_pending_job_holds_its_job_slot_until_stopped() {
+    let world = job_world("restart-pending", 2, Some(1));
+    let c = world.ticket("c", TicketKind::Task);
+    let run = world.store.start_run(c, "lane-host").unwrap();
+    let pending = world.store.new_job(run, c, JobKind::Build).unwrap();
+    let shared = Shared::new(1);
+    let jobs = world.lanes.jobs.lock().unwrap();
+    jobs.fail_next_stop();
+    let listed = [yard::worker::protocol::JobEntry {
+        key: pending.key.clone(),
+        state: yard::worker::protocol::JobDirState::Pending,
+        tools: None,
+    }];
+    yard::service::reserve_unfinished(
+        &world.store,
+        world.config(),
+        "lane-host",
+        &shared,
+        &*jobs,
+        Some(&listed),
+    )
+    .unwrap();
+    let fresh = shared.slots("lane-host");
+    assert!(
+        fresh.job_tickets().contains(&c),
+        "the pending job keeps its slot"
+    );
+    yard::service::stop_jobs(&world.store, "lane-host", &shared, &*jobs, c, None).unwrap();
+    assert!(!fresh.job_tickets().contains(&c), "the stop frees it");
+}
+
+/// One lane, and milestones so a ticket filed later can sort ahead of an
+/// older one in order.md's order.
+fn one_lane(name: &str) -> World {
+    let world = World::with(name, |text| {
+        text.replacen("lanes = 2\n", "lanes = 1\n", 1).replacen(
+            "ci_start_minutes = 15\n",
+            "ci_start_minutes = 15\nmilestones = [\"v1\", \"v2\"]\n",
+            1,
+        )
+    });
+    world.pending_ci();
+    world
+}
+
+/// worker.md section 6a: a ticket parked past its lease and then unparked
+/// takes the next lane ahead of a ready ticket of its priority that
+/// order.md puts first, and behind an urgent one.
+#[test]
+fn an_unparked_ticket_whose_claim_lapsed_resumes_ahead_of_new_work() {
+    let mut world = one_lane("resume-lapsed");
+    let a = world.ticket("a", TicketKind::Task);
+    assert_eq!(world.tick(), [a]);
+    park(&world, a, "job_failed");
+    world.clock.advance(Duration::from_secs(3 * 60 * 60));
+    assert_eq!(world.store.held_by("run@lane-host").unwrap(), []);
+    world.ask(&["unpark", &a.to_string(), "--by", "flywheel"]);
+
+    let ready = world.ticket("ready", TicketKind::Task);
+    world.store.set_milestone(ready, Some("v1")).unwrap();
+    let urgent = world.ticket("urgent", TicketKind::Task);
+    set_priority(&world, urgent, "urgent", Some("a user is down"));
+    assert_eq!(world.tick(), [urgent]);
+
+    park(&world, urgent, "job_failed");
+    world.clock.advance(WAIT);
+    assert_eq!(world.tick(), [a]);
+    park(&world, a, "job_failed");
+    world.clock.advance(WAIT);
+    assert_eq!(world.tick(), [ready]);
+}
+
+/// While main is red, its `fixes_main` ticket goes ahead of a placed urgent
+/// ticket though it was never placed.
+#[test]
+fn with_main_red_an_unplaced_fix_goes_before_a_placed_urgent_ticket() {
+    let mut world = one_lane("resume-fix");
+    let placed = world.ticket("placed", TicketKind::Task);
+    set_priority(&world, placed, "urgent", Some("a user is down"));
+    assert_eq!(world.tick(), [placed]);
+    park(&world, placed, "job_failed");
+    world.ask(&["unpark", &placed.to_string(), "--by", "flywheel"]);
+
+    let fix = world.ticket("fix", TicketKind::Task);
+    mark_fixes_main(&world, fix, "main is red");
+    world.lanes.green.store(false, Ordering::SeqCst);
+    world.store.record_main("example/widgets", true).unwrap();
+    world.clock.advance(WAIT);
+    assert_eq!(world.tick(), [fix]);
+}
+
+/// A placed urgent ticket goes ahead of an unplaced one whose `urgent` was
+/// set earlier.
+#[test]
+fn a_placed_urgent_ticket_goes_before_an_unplaced_one_marked_earlier() {
+    let mut world = one_lane("resume-urgent");
+    let placed = world.ticket("placed", TicketKind::Task);
+    assert_eq!(world.tick(), [placed]);
+    park(&world, placed, "job_failed");
+
+    let earlier = world.ticket("earlier", TicketKind::Task);
+    set_priority(&world, earlier, "urgent", Some("set first"));
+    world.clock.advance(Duration::from_secs(1));
+    set_priority(&world, placed, "urgent", Some("set second"));
+    world.ask(&["unpark", &placed.to_string(), "--by", "flywheel"]);
+    world.clock.advance(WAIT);
+    assert_eq!(world.tick(), [placed]);
+}
+
+/// A placed ticket never parked waits from its placement: placed before
+/// another ticket's unpark, it takes the lane first, whatever the ids.
+#[test]
+fn a_ticket_never_parked_is_ordered_by_its_placement_against_an_unpark() {
+    let mut world = one_lane("resume-placement");
+    let unparked = world.ticket("unparked", TicketKind::Task);
+    assert_eq!(world.tick(), [unparked]);
+    park(&world, unparked, "job_failed");
+    let placed = world.ticket("placed", TicketKind::Task);
+    assert_eq!(world.tick(), [placed]);
+    // The unpark comes after the placement, with the lane taken.
+    world.clock.advance(Duration::from_secs(60));
+    world.ask(&["unpark", &unparked.to_string(), "--by", "flywheel"]);
+    // Both claims lapse; neither is parked.
+    world.clock.advance(Duration::from_secs(3 * 60 * 60));
+    assert_eq!(world.store.held_by("run@lane-host").unwrap(), []);
+    assert_eq!(world.tick(), [placed]);
+}
+
+/// worker.md section 6a: a close runs no job, so it needs neither a job
+/// slot nor a build slot.
+#[test]
+fn a_close_needs_neither_a_job_slot_nor_a_build_slot() {
+    let mut world = job_world("close-no-slot", 3, Some(1));
+    world.pending_ci();
+    let [a, closing] = ["a", "closing"].map(|title| world.ticket(title, TicketKind::Task));
+    world.running_jobs(&[a]);
+    world.ask(&["caps", "--host", "lane-host", "--builds", "1"]);
+    let slots = world.shared.slots("lane-host");
+    assert_eq!((slots.jobs_in_use(), slots.in_use()), (1, 1));
+
+    world.ask(&[
+        "ticket",
+        "close",
+        &closing.to_string(),
+        "--note",
+        "dup",
+        "--by",
+        "surveyor",
+    ]);
+    assert_eq!(world.tick(), [closing]);
+    assert_eq!(world.last_event(closing), "after_merge.done");
+    assert!(!world.started_a_job(closing));
 }

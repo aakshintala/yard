@@ -1388,6 +1388,10 @@ pub struct Host {
     pub lanes: u32,
     /// How many builds and checks may run at once, apart from lanes.
     pub builds: u32,
+    /// Optional: how many model jobs may run at once (worker.md section
+    /// 6a). Absent, the lane cap is the job cap.
+    #[serde(default)]
+    pub jobs: Option<u32>,
     /// Optional: the file holding the token this host's worker registers
     /// with. Set, the host's jobs run through its worker; absent, in `yardd`.
     #[serde(default)]
@@ -2536,6 +2540,7 @@ mod tests {
             Host {
                 lanes: 2,
                 builds: 1,
+                jobs: None,
                 worker_token: None,
                 disks: Vec::new(),
                 min_avail_mem_pct: 10,

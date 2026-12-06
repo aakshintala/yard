@@ -7795,6 +7795,7 @@ impl FullHost {
         let gate = yard::service::gate::Gated {
             jobs: &world.jobs,
             slots: &slots,
+            review_slots: None,
             starts: &self.starts,
             apply_caps: &|| Ok(()),
             need: &|_| yard::service::gate::Need::default(),
@@ -11800,6 +11801,7 @@ fn each_job_starts_with_its_own_lane_token_and_every_one_dies_at_after_merge() {
     let gate = yard::service::gate::Gated {
         jobs: &world.jobs,
         slots: &slots,
+        review_slots: None,
         starts: &starts,
         apply_caps: &|| Ok(()),
         store: &world.store,

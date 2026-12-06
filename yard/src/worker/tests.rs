@@ -80,6 +80,7 @@ pub(crate) fn worker_config(dir: &Path, yardd: &str, token: &str) -> WorkerConfi
         worktrees: dir.join("worker/worktrees"),
         lanes: None,
         builds: None,
+        jobs: None,
         only_marked: false,
         url: None,
         bare: Some(dir.join("worker/bare")),
@@ -2994,6 +2995,7 @@ fn a_worker_never_gets_a_file_it_names_read_back_in_a_prompt() {
     connection.receive(Message::Capacity {
         lanes: None,
         builds: None,
+        jobs: None,
         repos: Vec::new(),
         only_marked: false,
         refuse_harness: Vec::new(),
@@ -3253,6 +3255,7 @@ impl ScriptedWorker {
         let capacity = Message::Capacity {
             lanes: None,
             builds,
+            jobs: None,
             repos: Vec::new(),
             only_marked: false,
             refuse_harness: Vec::new(),
@@ -3374,6 +3377,7 @@ fn a_worker_with_no_builds_that_connects_as_a_build_starts_launches_nothing() {
         let gate = Gated {
             jobs: &jobs,
             slots: &slots,
+            review_slots: None,
             starts: &crate::service::gate::Starts::default(),
             apply_caps: &apply_caps,
             need: &|_| crate::service::gate::Need::default(),
@@ -6370,6 +6374,7 @@ fn a_launch_says_whether_yardd_has_tools_and_tools_of_asks_the_worker() {
     connection.receive(Message::Capacity {
         lanes: None,
         builds: None,
+        jobs: None,
         repos: Vec::new(),
         only_marked: false,
         refuse_harness: Vec::new(),
@@ -6506,6 +6511,7 @@ fn the_receipt_command_holds_the_host_env_as_the_worker_appends_it() {
     connection.receive(Message::Capacity {
         lanes: None,
         builds: None,
+        jobs: None,
         repos: Vec::new(),
         only_marked: false,
         refuse_harness: Vec::new(),
@@ -7025,6 +7031,7 @@ fn once_trust_is_on_review_jobs_go_to_the_review_worker() {
     connection.receive(Message::Capacity {
         lanes: None,
         builds: None,
+        jobs: None,
         repos: Vec::new(),
         only_marked: false,
         refuse_harness: Vec::new(),
@@ -7100,6 +7107,7 @@ fn a_host_refusing_a_harness_is_offered_none_of_its_jobs() {
     connection.receive(Message::Capacity {
         lanes: None,
         builds: None,
+        jobs: None,
         repos: Vec::new(),
         only_marked: false,
         refuse_harness: vec!["claude".to_string()],

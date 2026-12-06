@@ -501,10 +501,11 @@ pub enum Command {
         #[arg(long)]
         why: Option<String>,
     },
-    /// Set a host's lane and build caps while yardd runs. A cap never takes
-    /// effect above the host's ceiling: its worker's `capacity`, or for a
-    /// host in this process its `[hosts.<name>]` lanes and builds. Prints the
-    /// effective caps beside the asked ones when they differ.
+    /// Set a host's lane, build and job caps while yardd runs. A cap never
+    /// takes effect above the host's ceiling: its worker's `capacity`, or
+    /// for a host in this process its `[hosts.<name>]` lanes, builds and
+    /// jobs. Prints the effective caps beside the asked ones when they
+    /// differ.
     Caps {
         /// The configured host.
         #[arg(long)]
@@ -515,6 +516,10 @@ pub enum Command {
         /// Builds at once. Default: the host's cap now.
         #[arg(long)]
         builds: Option<u32>,
+        /// Model jobs at once (a check is not one). Default: the cap set
+        /// before, else `[hosts.<name>] jobs`, else the lane cap.
+        #[arg(long)]
+        jobs: Option<u32>,
     },
     /// Print yardd's state: paused, red mains, running passes, build slots.
     /// With `--role`, set that role's status for the console instead.

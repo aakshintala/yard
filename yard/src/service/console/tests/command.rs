@@ -58,6 +58,7 @@ fn host_reports(world: &World) {
     connection.receive(Message::Capacity {
         lanes: None,
         builds: None,
+        jobs: None,
         repos: Vec::new(),
         only_marked: false,
         refuse_harness: Vec::new(),

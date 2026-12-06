@@ -73,6 +73,8 @@ pub struct HostTools {
 pub struct Capacity {
     pub lanes: Option<u32>,
     pub builds: Option<u32>,
+    /// The most model jobs at once (worker.md section 6a).
+    pub jobs: Option<u32>,
     pub repos: Vec<String>,
     /// The host takes only tickets marked for it (identities.md section 3).
     pub only_marked: bool,
@@ -237,6 +239,7 @@ impl Connection {
             Message::Capacity {
                 lanes,
                 builds,
+                jobs,
                 repos,
                 only_marked,
                 refuse_harness,
@@ -245,6 +248,7 @@ impl Connection {
                 let capacity = Capacity {
                     lanes: *lanes,
                     builds: *builds,
+                    jobs: *jobs,
                     repos: repos.clone(),
                     only_marked: *only_marked,
                     refuse_harness: refuse_harness.clone(),

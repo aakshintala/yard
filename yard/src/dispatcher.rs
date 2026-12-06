@@ -684,6 +684,7 @@ impl Dispatcher {
         for host in self.config.hosts.keys() {
             apply_caps(&self.store, &self.config, &self.shared, host)?;
         }
+        apply_review_job_cap(&self.shared);
         let state = self.shared.lock().clone();
         // Held tickets run on the host that holds them; ready ones are
         // placed below; a requested close drops the claim and may have open
@@ -692,14 +693,23 @@ impl Dispatcher {
         // entry is kept, because a quick pass can end before the second
         // entry is judged, and `admit` would then let it in again.
         let mut candidates: Vec<(TicketId, Option<String>)> = Vec::new();
+        // The held tickets that wait for a lane (unparked, or let go of a
+        // harness wait) and the ready ones, in the order lanes go to them.
+        let mut waiting: Vec<(TicketId, Option<String>)> = Vec::new();
         for host in self.config.hosts.keys() {
             for id in self.store.held_by(&holder(host))? {
-                candidates.push((id, Some(host.clone())));
+                match standing(&self.store, id)? == Standing::Taking
+                    && !state.harness_resumed.contains(&id)
+                {
+                    true => candidates.push((id, Some(host.clone()))),
+                    false => waiting.push((id, Some(host.clone()))),
+                }
             }
         }
         // In start order (`docs/design/order.md`, section 3).
         let ready = self.store.ready_ordered(&self.config.milestones())?;
-        candidates.extend(ready.iter().map(|(ticket, _)| (ticket.id, None)));
+        waiting.extend(ready.iter().map(|(ticket, _)| (ticket.id, None)));
+        candidates.extend(self.lane_order(waiting)?);
         let closing = self.store.close_requested()?;
         candidates.extend(closing.iter().map(|id| (*id, None)));
         let mut medians = Medians::new();
@@ -824,6 +834,40 @@ impl Dispatcher {
         }
         state.unplaced = unplaced;
         Ok(launched)
+    }
+
+    /// `waiting`, the tickets that need a lane to start, in the order lanes
+    /// go to them (worker.md section 6a): by effective priority, a red
+    /// main's fix first within it; then a ticket already placed, and not
+    /// parked, ahead of one not yet placed, whether its claim is live or
+    /// lapsed, the one that has waited longest first (since its last
+    /// unpark, else its placement); then the unplaced in `waiting`'s own
+    /// order, which is order.md section 3's.
+    fn lane_order(
+        &self,
+        waiting: Vec<(TicketId, Option<String>)>,
+    ) -> Result<Vec<(TicketId, Option<String>)>, StoreError> {
+        let effective = self.store.effective_priorities()?;
+        let mut keyed = Vec::new();
+        for (at, (id, host)) in waiting.into_iter().enumerate() {
+            let events = self.store.events(id)?;
+            let resumed = match pinned(&events, &self.config) {
+                Some(_) if stopped(&events).is_none() => Some(waited_since(&events)),
+                _ => None,
+            };
+            let level = effective.get(&id).copied();
+            let key = (
+                level.map(|level| level.level),
+                level.is_none_or(|level| level.fixes_main_at.is_none()),
+                level.and_then(|level| level.fixes_main_at),
+                resumed.is_none(),
+                resumed,
+                at,
+            );
+            keyed.push((key, (id, host)));
+        }
+        keyed.sort_by_key(|(key, _)| *key);
+        Ok(keyed.into_iter().map(|(_, entry)| entry).collect())
     }
 
     /// Start a pass over a ticket `admit` let in, on its own thread. When
@@ -970,9 +1014,61 @@ pub fn caps(
     Ok(caps)
 }
 
-/// Set `host`'s build slots to its [`caps`] now. The read and the set run
-/// under one lock, so a tick, a pass and a worker's new ceiling cannot
-/// leave the older read as the cap.
+/// A host's job caps (worker.md section 6a). `None` is no cap.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct JobCaps {
+    /// The cap a role asked for: the one set with `yard caps`, else
+    /// `[hosts.<name>] jobs`, else the host's lane cap in effect.
+    pub asked: Option<u32>,
+    /// The host's own ceiling: its worker's `capacity.jobs`, else its
+    /// `capacity.lanes` (for a host in this process, `[hosts.<name>] jobs`,
+    /// else its `lanes`). A connected worker that has sent no `capacity`
+    /// has a ceiling of zero, as for lanes.
+    pub ceiling: Option<u32>,
+    /// The cap in effect: the lower of the two.
+    pub cap: Option<u32>,
+}
+
+/// The job caps of `host`, whose lane cap in effect is `lanes`. The review
+/// worker has no lanes and no config entry: its cap is its own
+/// `capacity.jobs`, and with none it has no job cap.
+pub fn job_caps(
+    store: &Store,
+    config: &Config,
+    shared: &Shared,
+    host: &str,
+    lanes: u32,
+) -> Result<JobCaps, StoreError> {
+    let heard = shared
+        .workers
+        .get(host)
+        .map(|connection| connection.capacity());
+    let Some(configured) = config.hosts.get(host) else {
+        let ceiling = heard.flatten().and_then(|capacity| capacity.jobs);
+        return Ok(JobCaps {
+            asked: None,
+            ceiling,
+            cap: ceiling,
+        });
+    };
+    let in_process = configured.jobs.unwrap_or(configured.lanes);
+    let ceiling = match (config.remote(host), heard) {
+        (true, Some(Some(capacity))) => capacity.jobs.or(capacity.lanes),
+        (true, Some(None)) => Some(0),
+        _ => Some(in_process),
+    };
+    let asked = store.job_cap(host)?.or(configured.jobs).unwrap_or(lanes);
+    let cap = ceiling.map_or(asked, |ceiling| asked.min(ceiling));
+    Ok(JobCaps {
+        asked: Some(asked),
+        ceiling,
+        cap: Some(cap),
+    })
+}
+
+/// Set `host`'s build slots to its [`caps`] and its job slots to its
+/// [`job_caps`] now. The read and the set run under one lock, so a tick, a
+/// pass and a worker's new ceiling cannot leave the older read as the cap.
 pub fn apply_caps(
     store: &Store,
     config: &Config,
@@ -981,8 +1077,23 @@ pub fn apply_caps(
 ) -> Result<Caps, StoreError> {
     let _one_at_a_time = shared.caps_guard();
     let caps = caps(store, config, shared, host)?;
-    shared.slots(host).set_cap(caps.builds);
+    let jobs = job_caps(store, config, shared, host, caps.lanes)?;
+    let slots = shared.slots(host);
+    slots.set_cap(caps.builds);
+    slots.set_job_caps(jobs.cap, jobs.ceiling);
     Ok(caps)
+}
+
+/// Set the review worker's job slots to its `capacity.jobs`, or to no cap
+/// when it gave none or is not connected (worker.md section 6a).
+pub fn apply_review_job_cap(shared: &Shared) {
+    let host = crate::store::REVIEW_WORKER;
+    let cap = shared
+        .workers
+        .get(host)
+        .and_then(|connection| connection.capacity())
+        .and_then(|capacity| capacity.jobs);
+    shared.slots(host).set_job_caps(cap, cap);
 }
 
 /// Whether `host` can take calls now: a host with no `worker_token` runs in
@@ -1655,6 +1766,18 @@ pub const HOST_LOST: &str = "host_lost";
 fn last_placed(events: &[EventRow]) -> Option<(usize, &str)> {
     let at = events.iter().rposition(|event| event.name == PLACED)?;
     events[at].payload["host"].as_str().map(|host| (at, host))
+}
+
+/// Since when a placed ticket has waited to resume: its last unpark, else
+/// its last placement (worker.md section 6a). A ticket with neither, placed
+/// before placement was recorded, has waited since its first claim's
+/// worktree.
+fn waited_since(events: &[EventRow]) -> Timestamp {
+    let named = |name: &str| events.iter().rev().find(|event| event.name == name);
+    named(UNPARKED)
+        .or_else(|| named(PLACED))
+        .or_else(|| events.iter().find(|event| event.name == "claim.done"))
+        .map_or(Timestamp(0), |event| event.at)
 }
 
 /// The name of the last stop in `events` when no release follows it: any
