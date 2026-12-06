@@ -6431,6 +6431,7 @@ fn a_launch_says_whether_yardd_has_tools_and_tools_of_asks_the_worker() {
         merge_review: None,
         activation: None,
         docs: String::new(),
+        not_harness: Vec::new(),
     };
     runner.start("t-1-check-1000-1", &spec).unwrap();
     assert!(
