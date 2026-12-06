@@ -42,6 +42,11 @@ pub struct Config {
     pub github: GitHub,
     pub jobs: Jobs,
     pub models: Models,
+    /// The programs model jobs run in, by harness name
+    /// (`docs/design/harness.md`, section 1). Every model of every list is
+    /// served by exactly one.
+    #[serde(default)]
+    pub harness: BTreeMap<String, Harness>,
     pub service: Service,
     #[serde(default)]
     pub identity: Identity,
@@ -1467,6 +1472,63 @@ pub struct Jobs {
     /// is looked up on. Absent, yardd's own.
     #[serde(default)]
     pub path: Option<String>,
+    /// How long a `builtin` harness may give no output before it is
+    /// stopped. At least 1.
+    #[serde(default = "default_idle_secs")]
+    pub idle_secs: u64,
+    /// The same while a tool the model called runs. At least 1.
+    #[serde(default = "default_tool_idle_secs")]
+    pub tool_idle_secs: u64,
+}
+
+fn default_idle_secs() -> u64 {
+    300
+}
+
+fn default_tool_idle_secs() -> u64 {
+    1800
+}
+
+/// `[harness.<name>]`: a program model jobs run in, and the models it
+/// serves.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Harness {
+    /// A name on the jobs' `PATH`, or a path.
+    pub program: String,
+    /// The model names it serves, or prefixes of them.
+    pub models: Vec<String>,
+    /// Which path its jobs take. Absent, `delegate`.
+    #[serde(default)]
+    pub via: Via,
+    /// Whether its jobs get the caller's environment. A helper job refuses
+    /// a harness that does not (`docs/design/harness.md`, section 1).
+    #[serde(default = "yes")]
+    pub carries_env: bool,
+}
+
+fn yes() -> bool {
+    true
+}
+
+impl Harness {
+    /// Whether it serves `model`: one of its `models` is the name or a
+    /// prefix of it.
+    pub fn serves(&self, model: &str) -> bool {
+        self.models
+            .iter()
+            .any(|prefix| model.starts_with(prefix.as_str()))
+    }
+}
+
+/// How a harness's jobs run: through `delegate run`, or held by
+/// `yard supervise` itself.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Via {
+    #[default]
+    Delegate,
+    Builtin,
 }
 
 /// The models each kind of model job runs on (`docs/design/models.md`,
@@ -1502,6 +1564,19 @@ impl Models {
             .find(|entry| entry.recorded() == model)?
             .display
             .as_deref()
+    }
+
+    /// Every step, by its key.
+    fn steps(&self) -> [(&'static str, &Step); 7] {
+        [
+            ("diagnose", &self.diagnose),
+            ("build", &self.build),
+            ("review", &self.review),
+            ("behaviour", &self.behaviour),
+            ("questions", &self.questions),
+            ("fix", &self.fix),
+            ("verify", &self.verify),
+        ]
     }
 
     /// The steps whose families wrote the change, and those that must run on
@@ -2070,6 +2145,17 @@ impl Config {
                 ));
             }
         }
+        config.check_harnesses().map_err(serde::de::Error::custom)?;
+        for (key, secs) in [
+            ("idle_secs", config.jobs.idle_secs),
+            ("tool_idle_secs", config.jobs.tool_idle_secs),
+        ] {
+            if secs == 0 {
+                return Err(serde::de::Error::custom(format!(
+                    "[jobs] {key} is 0: it is at least 1"
+                )));
+            }
+        }
         if !config.role_names().contains(&config.triage()) {
             return Err(serde::de::Error::custom(format!(
                 "[console] triage {:?} is not a configured role",
@@ -2119,6 +2205,63 @@ impl Config {
             Some(roles) => roles,
             None => self.role_names().into_iter().map(str::to_string).collect(),
         }
+    }
+
+    /// The harness that serves `model`, by name.
+    pub fn harness_for(&self, model: &str) -> Option<(&str, &Harness)> {
+        self.harness
+            .iter()
+            .find(|(_, harness)| harness.serves(model))
+            .map(|(name, harness)| (name.as_str(), harness))
+    }
+
+    /// Every model of every list, `[models]` and the roles', is served by
+    /// exactly one harness, and a `builtin` harness is one yard can drive.
+    fn check_harnesses(&self) -> Result<(), String> {
+        for (name, harness) in &self.harness {
+            if harness.via == Via::Builtin && harness::Driver::named(name).is_none() {
+                return Err(format!(
+                    "[harness.{name}] via = \"builtin\": yard has no driver for harness \
+                     {name:?} (it drives {}); use via = \"delegate\"",
+                    harness::Driver::NAMES.join(", ")
+                ));
+            }
+        }
+        let steps = self
+            .models
+            .steps()
+            .into_iter()
+            .map(|(step, list)| (format!("[models] {step}"), list));
+        let roles = self.roles.iter().flatten().filter_map(|(name, role)| {
+            Some((format!("[roles.{name}] model"), role.model.as_ref()?))
+        });
+        for (place, step) in steps.chain(roles) {
+            for entry in Tier::ALL.iter().flat_map(|tier| step.get(*tier)) {
+                let model = entry.model.as_str();
+                let serving: Vec<&str> = self
+                    .harness
+                    .iter()
+                    .filter(|(_, harness)| harness.serves(model))
+                    .map(|(name, _)| name.as_str())
+                    .collect();
+                match serving[..] {
+                    [] => {
+                        return Err(format!(
+                            "{place}: model {model:?} is served by no harness: add it, or a \
+                             prefix of it, to the models of a [harness.<name>]"
+                        ));
+                    }
+                    [_] => {}
+                    [first, second, ..] => {
+                        return Err(format!(
+                            "model {model:?} matches the models of both [harness.{first}] \
+                             and [harness.{second}]: a model is served by one harness"
+                        ));
+                    }
+                }
+            }
+        }
+        Ok(())
     }
 
     pub fn check_timeout(&self) -> Duration {
@@ -2635,7 +2778,19 @@ mod tests {
         let text = testing::text("yard.db");
         let start = text.find("[models]").unwrap();
         let end = text.find("# The role sent the note").unwrap();
-        format!("{}{body}\n{}", &text[..start], &text[end..])
+        serve_all(&format!("{}{body}\n{}", &text[..start], &text[end..]))
+    }
+
+    /// `text` with the example's second harness serving every model these
+    /// tests name.
+    fn serve_all(text: &str) -> String {
+        let models = "models = [\"model-a\", \"model-b\"]";
+        assert!(text.contains(models));
+        text.replacen(
+            models,
+            "models = [\"model-\", \"a\", \"b\", \"c\", \"d\", \"m1\", \"m2\", \"n\", \"q\", \"s\", \"role-\"]",
+            1,
+        )
     }
 
     const REVIEWS: &str = "review = { model = \"model-b\", family = \"family-b\" }\n\
@@ -2828,6 +2983,92 @@ mod tests {
         }
     }
 
+    /// The shipped example serves every model it lists, each by one
+    /// harness, and the claude harness goes through delegate.
+    #[test]
+    fn the_example_serves_every_model_it_lists() {
+        let config = Config::parse(&testing::text("yard.db"), Path::new("")).unwrap();
+        let mut seen = 0;
+        for (_, step) in config.models.steps() {
+            for entry in Tier::ALL.iter().flat_map(|tier| step.get(*tier)) {
+                assert!(
+                    config.harness_for(&entry.model).is_some(),
+                    "{}",
+                    entry.model
+                );
+                seen += 1;
+            }
+        }
+        assert!(seen > 0);
+        let (name, claude) = config.harness_for("claude-opus-5-5").unwrap();
+        assert_eq!(name, "claude");
+        assert_eq!(claude.program, "claude");
+        assert_eq!(claude.via, Via::Delegate);
+        assert!(claude.carries_env);
+    }
+
+    #[test]
+    fn a_model_no_harness_serves_fails_to_load() {
+        let text = testing::text("yard.db").replacen(
+            "models = [\"model-a\", \"model-b\"]",
+            "models = [\"model-a\"]",
+            1,
+        );
+        let error = Config::parse(&text, Path::new("")).unwrap_err().to_string();
+        assert!(
+            error.contains("model \"model-b\" is served by no harness"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn a_model_two_harnesses_serve_fails_naming_both() {
+        let text = testing::text("yard.db")
+            + "\n[harness.other]\nprogram = \"other\"\nmodels = [\"model-\"]\n";
+        let error = Config::parse(&text, Path::new("")).unwrap_err().to_string();
+        assert!(error.contains("model \"model-a\""), "{error}");
+        assert!(error.contains("[harness.example-agent]"), "{error}");
+        assert!(error.contains("[harness.other]"), "{error}");
+    }
+
+    /// A delegate harness takes any name; builtin only one yard drives.
+    #[test]
+    fn builtin_needs_a_driver_and_delegate_takes_any_name() {
+        let full = testing::text("yard.db");
+        let builtin = full.replacen(
+            "program = \"example-agent\"",
+            "program = \"example-agent\"\nvia = \"builtin\"",
+            1,
+        );
+        let error = Config::parse(&builtin, Path::new(""))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("[harness.example-agent] via = \"builtin\""),
+            "{error}"
+        );
+        let claude = full.replacen("via = \"delegate\"", "via = \"builtin\"", 1);
+        let config = Config::parse(&claude, Path::new("")).unwrap();
+        assert_eq!(config.harness["claude"].via, Via::Builtin);
+        let renamed = full.replacen("[harness.example-agent]", "[harness.\"Any Name 2\"]", 1);
+        assert!(
+            Config::parse(&renamed, Path::new(""))
+                .unwrap()
+                .harness
+                .contains_key("Any Name 2")
+        );
+    }
+
+    #[test]
+    fn an_idle_window_of_zero_fails() {
+        for key in ["idle_secs", "tool_idle_secs"] {
+            let text =
+                testing::text("yard.db").replacen("[jobs]", &format!("[jobs]\n{key} = 0"), 1);
+            let error = Config::parse(&text, Path::new("")).unwrap_err().to_string();
+            assert!(error.contains(&format!("[jobs] {key} is 0")), "{error}");
+        }
+    }
+
     #[test]
     fn an_activating_role_with_no_daily_budget_is_warned_about_and_a_long_session_is_not() {
         let full = testing::text("yard.db");
@@ -2956,7 +3197,7 @@ mod tests {
 
     #[test]
     fn a_role_s_model_takes_one_table_a_list_or_a_table_of_tiers() {
-        let full = testing::text("yard.db");
+        let full = serve_all(&testing::text("yard.db"));
         let names = |config: &Config| {
             let step = config.role("flywheel").model.unwrap();
             Tier::ALL.map(|tier| {

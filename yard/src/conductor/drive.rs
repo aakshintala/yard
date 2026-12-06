@@ -4012,8 +4012,13 @@ impl Conductor<'_> {
             }
             None => {
                 let (state, log, tokens, usage) = ended;
-                self.store
-                    .end_job_with_next_write(spec.ticket, job, state, log, (tokens, *usage));
+                self.store.end_job_with_next_write(
+                    spec.ticket,
+                    job,
+                    state,
+                    log,
+                    (tokens, usage.clone()),
+                );
             }
         }
         Ok((job, state, result, retried.is_some()))

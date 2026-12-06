@@ -397,6 +397,10 @@ pub enum Message {
         lanes: Option<u32>,
         builds: Option<u32>,
         repos: Vec<String>,
+        /// The harnesses the host runs no job on; empty from an older
+        /// worker.
+        #[serde(default)]
+        refuse_harness: Vec<String>,
         /// The host's `check_env`, as `worker.toml` gives it: part of each
         /// check receipt's command (pipeline.md section 5).
         #[serde(default)]
@@ -792,6 +796,7 @@ mod tests {
             resume: None,
             env: Vec::new(),
             start_within_secs: Some(60),
+            harness: None,
             token: Some(crate::ports::job_runner::LaneToken(
                 "yard_lane_x".to_string(),
             )),
@@ -981,6 +986,7 @@ mod tests {
             lanes: Some(2),
             builds: None,
             repos: vec!["owner/name".to_string()],
+            refuse_harness: vec!["claude".to_string()],
             check_env: vec!["CARGO_BUILD_JOBS=2".to_string()],
         };
         round_trip(message, "capacity");

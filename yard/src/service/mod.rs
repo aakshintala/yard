@@ -115,8 +115,8 @@ pub fn pause_reason(reason: Option<&str>) -> Result<Option<String>, String> {
     Ok(Some(reason.to_string()))
 }
 
-/// The service's state. It is not stored: a restart resumes launching and
-/// rereads main's CI.
+/// The service's state. Only the pause is stored, so a restart keeps it
+/// (`docs/design/settings.md`); a restart rereads main's CI.
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct State {
     /// Launching is paused: no pass starts until it is resumed.
@@ -209,6 +209,48 @@ impl State {
         self.pause_reason = None;
         self.paused_by = None;
         self.paused_since = None;
+    }
+
+    /// When a pause given at `now` is paused since: the first pause's time
+    /// while it lasts.
+    pub fn pause_since(&self, now: crate::types::Timestamp) -> crate::types::Timestamp {
+        self.paused_since.filter(|_| self.paused).unwrap_or(now)
+    }
+
+    /// Store a pause for `by`, holding `reason`, in one transaction with
+    /// `post` (the action post saying so, `None` for a repeat that changes
+    /// nothing), then pause launching: the stored pause is what a restarted
+    /// `yardd` starts paused with. A failure leaves both the store and
+    /// memory as they were.
+    pub fn pause_stored(
+        &mut self,
+        store: &Store,
+        by: String,
+        reason: Option<String>,
+        now: crate::types::Timestamp,
+        post: Option<&str>,
+    ) -> Result<(), StoreError> {
+        let since = self.pause_since(now);
+        store.joined(|| {
+            if let Some(line) = post {
+                store.action_post(&by, None, line)?;
+            }
+            store.set_pause(&crate::store::Pause {
+                by: by.clone(),
+                reason: reason.clone(),
+                since,
+            })
+        })?;
+        self.pause(by, reason, since);
+        Ok(())
+    }
+
+    /// Take up the pause `store` holds, as `yardd` does at start.
+    pub fn restore_pause(&mut self, store: &Store) -> Result<(), StoreError> {
+        if let Some(pause) = store.pause()? {
+            self.pause(pause.by, pause.reason, pause.since);
+        }
+        Ok(())
     }
 }
 
@@ -1202,6 +1244,20 @@ struct Args {
     config: PathBuf,
 }
 
+/// The state `yardd` starts with: its keys and, from `store`, a pause given
+/// before a restart, which still holds: nothing launches until `yard resume`.
+pub fn started(
+    config: &Config,
+    store: &Store,
+    keys: Vec<String>,
+) -> Result<Arc<Shared>, ServiceError> {
+    let shared = Arc::new(Shared::new(configured_build_cap(config)?));
+    shared.read_local_gauges();
+    shared.lock().keys = keys;
+    shared.lock().restore_pause(store)?;
+    Ok(shared)
+}
+
 /// Run `yardd` until it is killed: bind the socket, start the dispatcher
 /// and serve the CLI. Work in flight survives a kill, since each pass
 /// derives its position afresh.
@@ -1212,11 +1268,9 @@ pub fn main() -> Result<(), ServiceError> {
     let keys = load_keys(&config).map_err(ServiceError::Key)?;
     workers::check_tokens(&config).map_err(ServiceError::WorkerToken)?;
     let yard = std::env::current_exe().map_err(ServiceError::Exe)?;
-    let shared = Arc::new(Shared::new(configured_build_cap(&config)?));
-    shared.read_local_gauges();
-    shared.lock().keys = keys;
     let clock: Arc<dyn Clock> = Arc::new(SystemClock);
     let store = Store::open_configured(&config, clock.clone())?;
+    let shared = started(&config, &store, keys)?;
     // A host whose jobs run in a worker is reserved once its worker first
     // registers; until then nothing launches there. Startup never waits on it.
     reserve_at_start(&config, &store, &shared, &|| {

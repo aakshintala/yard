@@ -390,7 +390,7 @@ impl JobRunner for FakeJobRunner {
         Ok(JobResult {
             log: log.unwrap_or_else(|| format!("logs/{}.log", job.0)),
             tokens: self.tokens.get(),
-            usage: *self.usage.borrow(),
+            usage: self.usage.borrow().clone(),
             output,
         })
     }

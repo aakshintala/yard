@@ -145,6 +145,7 @@ impl Setup {
             check_timeout: Duration::from_secs(30),
             job_timeout: None,
             lease: None,
+            harness: Harnesses::default(),
             credential_config: None,
             url: None,
             token: None,
@@ -1128,6 +1129,7 @@ fn the_record_fields_read_are_these_and_the_documented_record_has_them() {
             cost_estimated: Some(true),
             cost_per_session: Some(false),
             duration_ms: Some(84_213),
+            ..Usage::default()
         }
     );
 
@@ -4173,6 +4175,348 @@ fn a_check_gets_its_lane_token_in_its_environment_only() {
     assert!(!order.contains("yard_lane_check"), "{order}");
 }
 
+/// A stand-in `claude`: writes its argv, its stdin and the job env beside
+/// itself, runs `claude.pre` when there is one, prints `claude.stdout` and `claude.stderr`, holds while `claude.hold`
+/// exists, and exits with `claude.exit` (default 0).
+const FAKE_CLAUDE: &str = r#"#!/bin/sh
+dir=$(dirname "$0")
+n=$(( $(cat "$dir/claude.count" 2>/dev/null || echo 0) + 1 ))
+echo $n > "$dir/claude.count"
+printf '%s\n' "$@" > "$dir/claude-$n.argv"
+printf '%s %s' "$DELEGATE_JOB_ID" "$DELEGATE_JOB_CHAIN" > "$dir/claude-$n.env"
+cat > "$dir/claude-$n.stdin"
+[ -f "$dir/claude.pre" ] && . "$dir/claude.pre"
+[ -f "$dir/claude.stdout" ] && cat "$dir/claude.stdout"
+[ -f "$dir/claude.stderr" ] && cat "$dir/claude.stderr" >&2
+while [ -f "$dir/claude.hold" ]; do sleep 0.05; done
+exit $(cat "$dir/claude.exit" 2>/dev/null || echo 0)
+"#;
+
+/// A recorded Claude Code stream of the harness crate.
+fn recorded(name: &str) -> String {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("harness/tests/streams")
+        .join(name);
+    fs::read_to_string(path).unwrap()
+}
+
+impl Setup {
+    /// The config with `example/` models served by a harness `claude`
+    /// taking `via`, its program the stand-in, and a host refusing
+    /// `refuse`.
+    fn harnessed(&self, via: Via, refuse: &[&str]) -> LiveConfig {
+        let program = self.bin("claude");
+        fs::write(&program, FAKE_CLAUDE).unwrap();
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+        let mut config = self.config();
+        config.harness = Harnesses {
+            table: [(
+                "claude".to_string(),
+                Harness {
+                    program: p(&program).to_string(),
+                    models: vec!["example/".to_string()],
+                    via,
+                    carries_env: true,
+                },
+            )]
+            .into(),
+            idle_secs: 30,
+            tool_idle_secs: 30,
+            refuse: refuse.iter().map(ToString::to_string).collect(),
+        };
+        config
+    }
+
+    fn job_dir(&self, key: &str) -> PathBuf {
+        self.root.join("state").join(key)
+    }
+}
+
+/// A host that refuses a harness starts no job on it, on either path, and
+/// its pick passes the harness's entries over.
+#[test]
+fn a_refused_harness_runs_no_job_on_either_path() {
+    for via in [Via::Delegate, Via::Builtin] {
+        let setup = Setup::new("refused");
+        let runner = LiveJobRunner::new(setup.harnessed(via, &["claude"]));
+        let spec = setup.spec(JobKind::Build);
+        let pick = runner.pick(&spec).unwrap();
+        assert_eq!(pick.chosen, None);
+        assert_eq!(
+            pick.skipped,
+            vec![(
+                "example/builder".to_string(),
+                "this host refuses harness claude".to_string()
+            )]
+        );
+        let error = runner.start("t-3-build-1-1", &spec).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("this host refuses harness claude"),
+            "{error}"
+        );
+        assert_eq!(setup.runs(), 0);
+        assert!(!setup.bin("claude.count").exists());
+
+        // An order prepared where nothing is refused is refused at launch.
+        let order = LiveJobRunner::new(setup.harnessed(via, &[]))
+            .prepare(&spec)
+            .unwrap();
+        assert_eq!(order.harness.as_ref().unwrap().builtin, via == Via::Builtin);
+        let error = runner.launch("t-3-build-1-2", &order).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("this host refuses harness claude"),
+            "{error}"
+        );
+        assert!(!setup.job_dir("t-3-build-1-2").exists());
+        assert!(!setup.bin("claude.count").exists());
+        assert_eq!(setup.runs(), 0);
+    }
+}
+
+/// Refusing another harness leaves this one's jobs alone, and a check
+/// never has a harness to refuse.
+#[test]
+fn a_host_refusing_another_harness_runs_this_one() {
+    let setup = Setup::new("other");
+    setup.record("DONE", "built");
+    let runner = LiveJobRunner::new(setup.harnessed(Via::Delegate, &["codex"]));
+    let job = runner
+        .start("t-3-build-1-1", &setup.spec(JobKind::Build))
+        .unwrap();
+    assert_eq!(
+        runner.wait_for(&job, MINUTE).unwrap(),
+        Some(JobState::Succeeded)
+    );
+    assert_eq!(setup.runs(), 1);
+}
+
+/// `yard supervise` holds a builtin harness itself: delegate is never run,
+/// and the job dir gets the session, the events and the record.
+#[test]
+fn a_builtin_job_is_held_by_the_supervisor() {
+    let setup = Setup::new("builtin");
+    fs::write(setup.bin("claude.stdout"), recorded("clean-end.stdout")).unwrap();
+    let runner = LiveJobRunner::new(setup.harnessed(Via::Builtin, &[]));
+    let key = "t-3-build-1-1";
+    let job = runner.start(key, &setup.spec(JobKind::Build)).unwrap();
+    assert_eq!(
+        runner.wait_for(&job, MINUTE).unwrap(),
+        Some(JobState::Succeeded)
+    );
+    assert_eq!(setup.runs(), 0, "delegate ran");
+
+    let env = fs::read_to_string(setup.bin("claude-1.env")).unwrap();
+    assert_eq!(env, format!("{key} {key}"));
+    let argv = fs::read_to_string(setup.bin("claude-1.argv")).unwrap();
+    assert!(argv.contains("--model\nexample/builder\n"), "{argv}");
+    assert!(!argv.contains("--effort"), "{argv}");
+    let stdin = fs::read_to_string(setup.bin("claude-1.stdin")).unwrap();
+    assert!(stdin.contains("STATUS: NEEDS_CONTEXT."), "{stdin}");
+
+    let dir = setup.job_dir(key);
+    let session = "4aa8b2ac-3012-4e9c-aa62-f2bdd8cde647";
+    assert_eq!(fs::read_to_string(dir.join("session")).unwrap(), session);
+    let events = fs::read_to_string(dir.join("events.jsonl")).unwrap();
+    let kinds: Vec<String> = events
+        .lines()
+        .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap()["kind"].to_string())
+        .collect();
+    assert_eq!(kinds, ["\"usage\"", "\"usage\"", "\"end\""]);
+    assert!(!events.contains("hello-yard"), "{events}");
+
+    let result = runner.result(&job).unwrap();
+    assert_eq!(result.tokens, Some(100));
+    assert_eq!(
+        result.usage,
+        Usage {
+            input_tokens: Some(4),
+            output_tokens: Some(96),
+            cache_read_tokens: Some(37_766),
+            cache_write_tokens: Some(20_197),
+            cost_usd: Some(0.00446546),
+            cost_estimated: Some(false),
+            session_id: Some(session.to_string()),
+            harness: Some("claude".to_string()),
+            harness_version: Some("2.1.337".to_string()),
+            model_reported: Some("claude-haiku-5-5".to_string()),
+            retries: Some(0),
+            ..Usage::default()
+        }
+    );
+    assert!(runner.can_resume(&job));
+
+    // The resume continues the session and counts only its own turns.
+    fs::write(setup.bin("claude.stdout"), recorded("resumed.stdout")).unwrap();
+    let next = runner
+        .resume("t-3-build-1-2", &job, &setup.spec(JobKind::Build), "go on")
+        .unwrap();
+    assert_eq!(
+        runner.wait_for(&next, MINUTE).unwrap(),
+        Some(JobState::Succeeded)
+    );
+    let argv = fs::read_to_string(setup.bin("claude-2.argv")).unwrap();
+    assert!(argv.contains(&format!("--resume\n{session}\n")), "{argv}");
+    let usage = runner.result(&next).unwrap().usage;
+    assert_eq!(
+        (usage.input_tokens, usage.output_tokens, usage.cost_usd),
+        (Some(2), Some(16), Some(0.00043372))
+    );
+}
+
+/// The harness's own error message is kept in `stderr` and nowhere else
+/// in the job dir.
+#[test]
+fn a_harness_error_is_kept_to_stderr() {
+    let setup = Setup::new("harness-error");
+    fs::write(setup.bin("claude.stdout"), recorded("harness-error.stdout")).unwrap();
+    fs::write(setup.bin("claude.stderr"), recorded("harness-error.stderr")).unwrap();
+    fs::write(setup.bin("claude.exit"), "1").unwrap();
+    let runner = LiveJobRunner::new(setup.harnessed(Via::Builtin, &[]));
+    let key = "t-3-build-1-1";
+    let job = runner.start(key, &setup.spec(JobKind::Build)).unwrap();
+    assert_eq!(
+        runner.wait_for(&job, MINUTE).unwrap(),
+        Some(JobState::Failed)
+    );
+    let error = "There's an issue with the selected model";
+    let dir = setup.job_dir(key);
+    let mut seen = Vec::new();
+    for entry in fs::read_dir(&dir).unwrap() {
+        let path = entry.unwrap().path();
+        let Ok(text) = fs::read_to_string(&path) else {
+            continue;
+        };
+        if text.contains(error) {
+            seen.push(path.file_name().unwrap().to_string_lossy().into_owned());
+        }
+    }
+    assert_eq!(seen, ["stderr"]);
+    let result = runner.result(&job).unwrap();
+    assert!(!format!("{result:?}").contains(error));
+}
+
+/// An entry's effort reaches the harness: the model alone is `--model`'s
+/// value and the effort is `--effort`'s, and the order carries both.
+#[test]
+fn a_builtin_job_starts_with_the_entrys_effort() {
+    let setup = Setup::new("effort");
+    fs::write(setup.bin("claude.stdout"), recorded("clean-end.stdout")).unwrap();
+    let runner = LiveJobRunner::new(setup.harnessed(Via::Builtin, &[]));
+    let spec = setup.spec(JobKind::Review);
+    let order = runner.prepare(&spec).unwrap();
+    let harness = order.harness.unwrap();
+    assert_eq!(harness.model, "example/reviewer");
+    assert_eq!(harness.effort.as_deref(), Some("medium"));
+    let job = runner.start("t-3-review-1-1", &spec).unwrap();
+    runner.wait_for(&job, MINUTE).unwrap();
+    let argv = fs::read_to_string(setup.bin("claude-1.argv")).unwrap();
+    assert!(argv.contains("--model\nexample/reviewer\n"), "{argv}");
+    assert!(argv.contains("--effort\nmedium\n"), "{argv}");
+}
+
+/// A stopped job fails, and still gives the usage its turns ran up.
+#[test]
+fn a_stopped_builtin_job_keeps_its_usage() {
+    let setup = Setup::new("su");
+    let stream = recorded("clean-end.stdout");
+    let turns: Vec<&str> = stream
+        .lines()
+        .filter(|line| line.contains("\"type\":\"assistant\"") || line.contains("\"init\""))
+        .collect();
+    fs::write(setup.bin("claude.stdout"), turns.join("\n") + "\n").unwrap();
+    fs::write(setup.bin("claude.hold"), "").unwrap();
+    let runner = LiveJobRunner::new(setup.harnessed(Via::Builtin, &[]));
+    let key = "t-3-build-1-1";
+    let job = runner.start(key, &setup.spec(JobKind::Build)).unwrap();
+    let dir = setup.job_dir(key);
+    let until = Instant::now() + MINUTE;
+    while builtin::tokens_so_far(&dir).is_none() {
+        assert!(Instant::now() < until, "no usage");
+        thread::sleep(Duration::from_millis(20));
+    }
+    runner.stop(key).unwrap();
+    assert_eq!(
+        runner.wait_for(&job, MINUTE).unwrap(),
+        Some(JobState::Failed)
+    );
+    let result = runner.result(&job).unwrap();
+    assert!(result.tokens.unwrap() > 0, "{result:?}");
+    assert!(result.usage.output_tokens.unwrap() > 0, "{result:?}");
+    assert_eq!(
+        result.usage.session_id.as_deref(),
+        Some("4aa8b2ac-3012-4e9c-aa62-f2bdd8cde647")
+    );
+    assert!(result.log.ends_with("stderr"), "{}", result.log);
+}
+
+/// A write the supervisor cannot make fails the job, rather than leaving a
+/// success a resume cannot continue.
+#[test]
+fn a_builtin_job_whose_session_cannot_be_written_fails() {
+    let setup = Setup::new("session-unwritable");
+    fs::write(setup.bin("claude.stdout"), recorded("clean-end.stdout")).unwrap();
+    let key = "t-3-build-1-1";
+    // A directory where the file goes: the write cannot be made.
+    let blocker = setup.job_dir(key).join("session");
+    fs::write(
+        setup.bin("claude.pre"),
+        format!("mkdir '{}'\n", blocker.display()),
+    )
+    .unwrap();
+    let runner = LiveJobRunner::new(setup.harnessed(Via::Builtin, &[]));
+    let job = runner.start(key, &setup.spec(JobKind::Build)).unwrap();
+    assert_eq!(
+        runner.wait_for(&job, MINUTE).unwrap(),
+        Some(JobState::Failed)
+    );
+    let stderr = fs::read_to_string(setup.job_dir(key).join("stderr")).unwrap();
+    assert!(stderr.contains("could not be written"), "{stderr}");
+    assert!(!runner.can_resume(&job));
+}
+
+/// A stop reaches the supervisor on `ctl`: it stops the harness and
+/// records the end.
+#[test]
+fn a_builtin_job_stops_through_ctl() {
+    let setup = Setup::new("ctl-stop");
+    let init = recorded("clean-end.stdout")
+        .lines()
+        .next()
+        .unwrap()
+        .to_string();
+    fs::write(setup.bin("claude.stdout"), init + "\n").unwrap();
+    fs::write(setup.bin("claude.hold"), "").unwrap();
+    let runner = LiveJobRunner::new(setup.harnessed(Via::Builtin, &[]));
+    let key = "t-3-build-1-1";
+    let job = runner.start(key, &setup.spec(JobKind::Build)).unwrap();
+    let dir = setup.job_dir(key);
+    let until = Instant::now() + MINUTE;
+    while !dir.join("session").exists() {
+        assert!(Instant::now() < until, "no session");
+        thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(
+        runner.wait_for(&job, Duration::from_millis(50)).unwrap(),
+        None
+    );
+    runner.stop(key).unwrap();
+    assert_eq!(
+        fs::read_to_string(dir.join("exit")).unwrap().trim(),
+        "stopped"
+    );
+    let events = fs::read_to_string(dir.join("events.jsonl")).unwrap();
+    assert!(events.contains("\"ended\":\"stopped\""), "{events}");
+    assert!(
+        fs::read_to_string(dir.join("stderr"))
+            .unwrap()
+            .contains("the job was stopped")
+    );
+    assert!(!dir.join("ctl").exists());
+}
 /// repos.md section 5: a host's `check_env` entry `NAME=value` sets the
 /// variable, and as it comes after the repo's it wins; a bare name passes
 /// on the worker's own.
