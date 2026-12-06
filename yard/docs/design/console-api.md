@@ -1355,9 +1355,11 @@ Each of the three kinds has a switch in the console, under More, "Notifications"
 
 - The console gains a service worker and, where it lacks one, a web app manifest. Notifications are offered only in the installed console; in a browser tab the sheet says to add Yard to the Home Screen first.
 - "Turn on" asks the device for permission and registers a push subscription, which the console sends to `yardd` with a label for the device. "Turn off" removes it. A device is listed in the sheet with its label and when it was last sent to, and any can be removed. "Send a test" sends one.
-- `yardd` sends by Web Push: an HTTPS request to the subscription's endpoint with the payload encrypted to that device's key, so the push service that carries it cannot read it. It signs requests with a key pair it creates on first use and keeps in its database; the private half is never printed, exported or sent.
+- `yardd` sends by Web Push: an HTTPS request to the subscription's endpoint with the payload encrypted to that device's key, so the push service that carries it cannot read it. It signs requests with a key pair it creates on first use. The private half is a file of mode 0600 in `yardd`'s key directory, beside its other keys and not in the database, so a copy of the store for a backup or a move carries no secret of this kind. It is never printed, exported or sent. A store moved to another host without the file gets a new pair there, and each device subscribes again.
+- `yard push rotate` (admin) makes a new pair and removes every subscription; each device turns notifications on again. It is the answer to a leaked key.
+- Sends run on a task of their own with a 10-second limit on each request. A push service that is slow or never answers delays no pass, no post and no read.
 - An endpoint is accepted only when its host is in `[console] push_hosts`, default the push services of Apple, Google and Mozilla. `yardd` therefore calls no address a page hands it.
-- The push service is told a contact for the sender. It is `[console] push_contact`, a kept setting with no default: notifications cannot be turned on until it is set, and the console's own host name is never sent in its place.
+- The push service is told a contact for the sender. It is `[console] push_contact`, a kept setting with no default, holding a `mailto:` address or an `https` URL, which need not be personal. It goes to Apple, Google and Mozilla, so setting it is the owner's step: no role fills it in. Notifications cannot be turned on until it is set, and the console's own host name is never sent in its place.
 - A push service's "gone" answer removes the subscription. Another failure is retried three times over five minutes. System shows a trouble line while a device's sends are failing.
 
 Rejected: an outside notification service. Thread titles would pass through a third party in the clear. Rejected: the post's text in the notification. A lock screen is read by whoever holds the phone. Rejected: waiting for a native app. A permission card, and every question, expires or sits unseen until the console is opened.
@@ -1370,7 +1372,8 @@ Rejected: an outside notification service. Thread titles would pass through a th
 | Reads | `GET /api/push`: the public key, the settings and the devices `{id, label, added_at, last_sent_at, failing}` |
 | Requests | The console sends `X-Yard-Visible: 1` on a poll while its page is in view |
 | Config | `[console] push_hosts`, `[console] push_contact`: kept settings |
-| Store | `push_subscriptions`, `push_keys`, and the four switches |
+| Store | `push_subscriptions` and the four switches. The key pair is a file, not a row |
+| `yard push` | `rotate` |
 | Events | `push.subscribed`, `push.removed`, `push.failed` (device, status) |
 | `system` | `trouble[].kind` gains `push` |
 
@@ -1382,14 +1385,15 @@ Done when:
 - [ ] The subscription writes store and remove a device, refuse an unlisted host and refuse while `push_contact` is unset (tests).
 - [ ] Each sent case sends and each not-sent case does not, by the switches, mute, the 60-second rule and the in-view rule (tests against a fake push service).
 - [ ] The payload holds the role and the title only and is encrypted to the device's key; a permission card's command is not in it (tests).
-- [ ] The key pair is created once and its private half appears in no read, log or event (test). A "gone" answer removes the device; other failures retry and raise the trouble line (tests).
+- [ ] A push endpoint that never answers leaves posting and the console's reads unaffected, and the send ends at its limit (test).
+- [ ] The key pair is created once, as a 0600 file outside the database, and its private half appears in no read, log, event or store row (test). `yard push rotate` makes a new pair and removes every subscription (test). A "gone" answer removes the device; other failures retry and raise the trouble line (tests).
 
 ### 37. Notifications in the installed console
 
 Depends on 36.
 
 Done when:
-- [ ] A note in the PR states what an installed console on an iPhone does: that push needs the Home Screen install, that a press opens the thread, that a replaced notification replaces, and that the badge shows. Built only where it matches.
+- [ ] Owner step, which no lane can do: the ticket parks for the owner to try an installed console on their iPhone. A note in the PR then states what it does: that push needs the Home Screen install, that a press opens the thread, that a replaced notification replaces, and that the badge shows. Built only where it matches.
 - [ ] The sheet turns notifications on and off, lists and removes devices, holds the four switches and sends a test (tests).
 - [ ] The service worker shows a notification with the role and title, and a press opens that thread in the console (test).
 - [ ] The icon's badge follows the Needs you count (test). In a browser tab the sheet explains the install (test).
