@@ -798,7 +798,7 @@ One page; the hash routes as now, with `#needs`, `#w/<slug>`, `#general`, `#dm/<
 - Under 900px: the left column is a row of chips, the list fills the screen, and a thread covers it with Back.
 - A thread: the owner's posts to the right; a role's post is its coloured initial, name, time, headline, and the body behind "Show the detail" (in a thread the owner is a member of, the body in full: Amendment 2026-12-05 (2)); an `event` is one quiet line; a question is a card with its options, each with For and Against, and the recommendation; a quoted post is one line above the reply, shown only when `reply_to` is neither the post drawn directly above nor the thread's root (console-cards.md, A quoted post in Direct).
 - Mute: each thread has a Mute control in its header and on its row. Mute stops what a thread sends the owner and nothing else: a muted thread adds to no count, shows no unread mark and, once the app exists, sends no notification. It stays in its list, under a "Muted" heading at the foot of that list, and reads and takes replies as before. A question put to the owner in it, or a tag of the owner, lifts it back to its place and counts for as long as the owner owes; it stays muted and drops back after. Unmute is the same control. Muting is the owner's alone and changes nothing for the roles in the thread. Rejected: hiding a muted thread from the lists, which made the owner go and look for a thread they only wanted quiet.
-- Archive: each open thread has an Archive control, a box glyph with the accessible name "Archive", on its row in the thread list (shown on hover and focus from 900px, always under it) and in its header. It closes the thread (`POST /api/topics/{id}/close`) after one confirm. An archived thread is read-only and offers "Continue in a new thread", which starts one with `continues` set, so each thread links to the other.
+- Archive: each open thread has an Archive control, a box glyph with the accessible name "Archive", on its row in the thread list (shown on hover and focus from 900px, always under it) and in its header. It closes the thread (`POST /api/topics/{id}/close`) at one press, with no confirm, and can be undone (Amendment 2026-12-05 (3)). An archived thread is read-only and offers "Unarchive" and "Continue in a new thread", which starts one with `continues` set, so each thread links to the other.
 - New thread is not a form. It opens an empty thread in the right column with the usual composer; above the box are two optional chips, a piece of work or a role, and picking one clears the other: a role chip makes it a Direct conversation, which has no piece of work. To put a question to a role inside a piece of work, pick the piece of work and tag the role in the message. With neither chip the line under the box says the triage role will place it and bring in who should answer.
 - Sending: Enter sends and Shift+Enter makes a new line, in every composer. Enter during text composition (`isComposing`) does nothing, so an input method's own Enter is left alone. On a touch keyboard Enter makes a new line and the Send button sends. This is the one key handler a text box has; dictation and pasted text are untouched. It replaces Cmd-Enter and Ctrl-Enter above.
 - Typing `@` in a composer opens the role picker at once.
@@ -1053,4 +1053,38 @@ Done when:
 - [ ] The owner's post shows a grey tick, and a filled blue one when `picked_up_by_all`; the tick's label names each role and time.
 - [ ] The activity line shows at the foot of the thread and on its row, with the role's name, the state's words and the time since, and goes when the role posts (tests from the fixtures of ticket 23).
 - [ ] `console/shots.sh` takes a thread with both ticks and the activity line at 390px.
+
+## Amendment 2026-12-05 (3): archiving can be undone
+
+Archiving was final and asked for a confirm, and the archived threads sat behind the "all threads" link. It was final only because it was built on the board's close, which had no way back.
+
+| Item | Rule |
+|---|---|
+| Archive | One press, no confirm. A line at the foot says "Archived" with "Undo" for 8 seconds; Undo unarchives |
+| Archived | A row "Archived" in the left column above System, and in the phone's list of lists: every closed thread, newest first by when it was closed, 20 to a page, as the archive read already gives. Each row has an Unarchive control |
+| Unarchive | `POST /api/topics/{id}/reopen`, a session write. The thread is open again with every post and member it had. `yardd` appends an `event` post, "The owner unarchived this thread". Nobody owes a reply: a question in it that was answered stays answered, and one that was open when the thread was closed is open again and owed as before |
+| A thread that was continued | Unarchive is offered on it too. Both threads are then open and still link to each other |
+| Who | The owner, on the console, for any closed thread, whoever closed it. A role gets `yard topic reopen <post>` for a thread it is a member of, with `--why <text>` in the event |
+| What roles see | The `event` post. It starts no role and makes none owe; a role told of the thread's close is not told again |
+| Muted | A thread muted when archived is muted when it comes back |
+
+Rejected: keeping the confirm. A confirm guards what cannot be undone, and this can. Rejected: an archive that only hides a thread from the owner's lists and leaves it open for roles. A role would go on owing in a thread the owner has put away.
+
+### Contract changes
+
+| Where | Change |
+|---|---|
+| Writes | `POST /api/topics/{id}/reopen`, `{}`: 409 `open` when the topic is open |
+| `yard topic` | `reopen <post> --why <text>` |
+| Board | A topic's state goes from `closed` to `open` by a reopen; the `closed` post stays in the thread, followed by the event |
+
+### 26. Archiving can be undone
+
+Depends on 15 and 19.
+
+Done when:
+- [ ] `POST /api/topics/{id}/reopen` and `yard topic reopen` open a closed topic, append the event, start no role and add nothing owed; a question open at the close is owed again and an answered one is not (tests). Reopening an open topic is refused. A role that is not a member is refused.
+- [ ] Archive closes at one press with no confirm sheet, and shows "Archived" with "Undo" for 8 seconds; Undo reopens (test).
+- [ ] "Archived" is a row in the left column and in the phone's lists, shows closed threads newest first with paging, and each row and each archived thread's header has Unarchive (tests at 390px and 1280px).
+- [ ] A reopened thread is back in the lists it was in, muted when it was muted, and its reads show `state: open` with the `closed` post and the event in `posts`.
 
