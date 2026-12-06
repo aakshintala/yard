@@ -1,0 +1,181 @@
+//! Check receipts (`docs/design/pipeline.md`, section 5): a passed local
+//! check of a tree, by a command, on a host, which answers the next check of
+//! the same five values within the repo's `receipt_days`.
+
+use std::time::Duration;
+
+use rusqlite::{OptionalExtension, params};
+
+use super::{Store, StoreError};
+use crate::types::{JobId, TicketId};
+
+/// What a receipt is keyed by.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReceiptKey {
+    pub repo: String,
+    /// The git tree of the checked commit.
+    pub tree: String,
+    /// [`command_hash`] of the check's command line and `check_env`.
+    pub command_hash: String,
+    /// The host's tools version (worker.md section 9).
+    pub tools: String,
+    pub host: String,
+}
+
+/// The hex SHA-256 of `parts`, each ended by a NUL so no two lists hash
+/// alike: the check's command line, then each `check_env` entry as
+/// configured, yard's before the host's.
+pub fn command_hash(parts: &[String]) -> String {
+    let mut context = ring::digest::Context::new(&ring::digest::SHA256);
+    for part in parts {
+        context.update(part.as_bytes());
+        context.update(&[0]);
+    }
+    context
+        .finish()
+        .as_ref()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+impl Store {
+    /// Record that the check `job` passed for `key`.
+    pub fn write_receipt(&self, key: &ReceiptKey, job: JobId) -> Result<(), StoreError> {
+        self.conn.execute(
+            "INSERT INTO check_receipts (repo, tree, command_hash, tools, host, job, at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![
+                key.repo,
+                key.tree,
+                key.command_hash,
+                key.tools,
+                key.host,
+                job.0,
+                self.now().0
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// The job of the newest receipt for `key` written within `within`.
+    pub fn receipt(&self, key: &ReceiptKey, within: Duration) -> Result<Option<JobId>, StoreError> {
+        let within = i64::try_from(within.as_millis()).unwrap_or(i64::MAX);
+        let since = self.now().0.saturating_sub(within);
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT job FROM check_receipts
+                 WHERE repo = ?1 AND tree = ?2 AND command_hash = ?3 AND tools = ?4
+                   AND host = ?5 AND at >= ?6
+                 ORDER BY at DESC, id DESC LIMIT 1",
+                params![
+                    key.repo,
+                    key.tree,
+                    key.command_hash,
+                    key.tools,
+                    key.host,
+                    since
+                ],
+                |row| row.get(0),
+            )
+            .optional()?
+            .map(JobId))
+    }
+
+    /// Delete the receipts `ticket`'s checks wrote, and return how many.
+    pub fn forget_receipts(&self, ticket: TicketId) -> Result<usize, StoreError> {
+        self.ticket(ticket)?;
+        Ok(self.conn.execute(
+            "DELETE FROM check_receipts WHERE job IN (
+                 SELECT jobs.id FROM jobs JOIN runs ON runs.id = jobs.run_id
+                 WHERE runs.ticket_id = ?1)",
+            params![ticket.0],
+        )?)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ports::job_runner::JobKind;
+    use crate::store::testing::{store, ticket};
+
+    const DAYS_3: Duration = Duration::from_secs(3 * 24 * 60 * 60);
+
+    fn key(host: &str) -> ReceiptKey {
+        ReceiptKey {
+            repo: "example/widgets".to_string(),
+            tree: "t1".to_string(),
+            command_hash: command_hash(&["cargo test".to_string()]),
+            tools: String::new(),
+            host: host.to_string(),
+        }
+    }
+
+    fn check_job(store: &Store, ticket: TicketId) -> JobId {
+        let run = store.start_run(ticket, "a").unwrap();
+        store.new_job(run, ticket, JobKind::Check).unwrap().id
+    }
+
+    #[test]
+    fn a_receipt_answers_only_its_own_host_tree_and_command() {
+        let (store, _) = store();
+        let ticket = ticket(&store, "T", &[]).id;
+        let job = check_job(&store, ticket);
+        store.write_receipt(&key("a"), job).unwrap();
+        assert_eq!(store.receipt(&key("a"), DAYS_3).unwrap(), Some(job));
+        assert_eq!(store.receipt(&key("b"), DAYS_3).unwrap(), None);
+        let other_tree = ReceiptKey {
+            tree: "t2".to_string(),
+            ..key("a")
+        };
+        assert_eq!(store.receipt(&other_tree, DAYS_3).unwrap(), None);
+        let other_env = ReceiptKey {
+            command_hash: command_hash(&["cargo test".to_string(), "CI=1".to_string()]),
+            ..key("a")
+        };
+        assert_eq!(store.receipt(&other_env, DAYS_3).unwrap(), None);
+        let other_tools = ReceiptKey {
+            tools: "v2".to_string(),
+            ..key("a")
+        };
+        assert_eq!(store.receipt(&other_tools, DAYS_3).unwrap(), None);
+    }
+
+    #[test]
+    fn a_receipt_older_than_the_window_is_not_used() {
+        let (store, clock) = store();
+        let ticket = ticket(&store, "T", &[]).id;
+        let job = check_job(&store, ticket);
+        store.write_receipt(&key("a"), job).unwrap();
+        clock.advance(DAYS_3);
+        assert_eq!(store.receipt(&key("a"), DAYS_3).unwrap(), Some(job));
+        clock.advance(Duration::from_millis(1));
+        assert_eq!(store.receipt(&key("a"), DAYS_3).unwrap(), None);
+    }
+
+    #[test]
+    fn the_command_hash_tells_apart_lists_that_join_alike() {
+        let one = command_hash(&["ab".to_string(), "c".to_string()]);
+        let two = command_hash(&["a".to_string(), "bc".to_string()]);
+        assert_ne!(one, two);
+        assert_eq!(one.len(), 64);
+    }
+
+    #[test]
+    fn forget_deletes_the_ticket_s_receipts_and_no_other_s() {
+        let (store, _) = store();
+        let first = ticket(&store, "T", &[]).id;
+        let second = ticket(&store, "U", &[]).id;
+        store
+            .write_receipt(&key("a"), check_job(&store, first))
+            .unwrap();
+        let kept = check_job(&store, second);
+        store.write_receipt(&key("b"), kept).unwrap();
+        assert_eq!(store.forget_receipts(first).unwrap(), 1);
+        assert_eq!(store.receipt(&key("a"), DAYS_3).unwrap(), None);
+        assert_eq!(store.receipt(&key("b"), DAYS_3).unwrap(), Some(kept));
+        assert_eq!(store.forget_receipts(first).unwrap(), 0);
+    }
+}

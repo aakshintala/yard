@@ -67,6 +67,8 @@ const CACHE_READ_TOKENS: &str = "/result/usage/cacheReadTokens";
 const CACHE_WRITE_TOKENS: &str = "/result/usage/cacheWriteTokens";
 const COST_USD: &str = "/result/costUsd";
 const COST_ESTIMATED: &str = "/result/costEstimated";
+const BACKEND: &str = "/result/backend";
+const DURATION_MS: &str = "/result/durationMs";
 /// The total a job still running has used so far: `delegate watch` prints
 /// the record with this field on its timeout exit.
 const PROGRESS_TOKENS: &str = "/progress/tokensSoFar";
@@ -176,7 +178,7 @@ const STOP_WAIT: Duration = Duration::from_secs(2);
 /// first, which says whether a job that did not end is still running.
 /// Of these, the cache counts and the cost are optional: a record without
 /// them, or with one that is malformed, leaves that field unknown.
-pub const RECORD_FIELDS: [&str; 9] = [
+pub const RECORD_FIELDS: [&str; 11] = [
     STATUS,
     TEXT,
     INPUT_TOKENS,
@@ -185,6 +187,8 @@ pub const RECORD_FIELDS: [&str; 9] = [
     CACHE_WRITE_TOKENS,
     COST_USD,
     COST_ESTIMATED,
+    BACKEND,
+    DURATION_MS,
     PROGRESS_TOKENS,
 ];
 
@@ -1316,7 +1320,9 @@ impl LiveJobRunner {
     }
 
     /// Wait for a check. A check that fails and names failing tests runs them
-    /// again on the base when the repo sets `check_tests`, unless it ended
+    /// again on the base when the repo sets `check_tests` and the branch holds
+    /// the base's head (a branch behind it gets no base run: it is stale, and
+    /// the conductor merges the base in first), unless it ended
     /// some other way than a failed run (see [`CheckEnd`]): its result says
     /// which fail there too. A check that
     /// names no test, a build error for one, or that has no `check_tests`
@@ -1333,6 +1339,17 @@ impl LiveJobRunner {
         let failed = self.check_failed(key)?;
         let no_base = self.config.check_tests.is_none();
         if failed.is_empty() || no_base || CheckEnd::of(&ended) != CheckEnd::Failed {
+            self.stop_base(key)?;
+            return Ok(Some(JobState::Failed));
+        }
+        // A branch that lacks main's head is stale whatever failed: the
+        // conductor merges main in and checks again before any base verdict,
+        // so no base run is made for it (D-241-1).
+        let lane = self.lane(key)?;
+        if self
+            .git_for(key)
+            .lacks_base(&lane, &self.config.base_branch)?
+        {
             self.stop_base(key)?;
             return Ok(Some(JobState::Failed));
         }
@@ -2134,6 +2151,14 @@ fn usage(record: &Value) -> Usage {
             .and_then(Value::as_f64)
             .filter(|cost| cost.is_finite() && *cost >= 0.0),
         cost_estimated: record.pointer(COST_ESTIMATED).and_then(Value::as_bool),
+        // Claude Code reports a resumed session's cost so far; every other
+        // harness `delegate` runs reports the run's own (P-467, read from
+        // the job records of resumed sessions).
+        cost_per_session: record
+            .pointer(BACKEND)
+            .and_then(Value::as_str)
+            .map(|backend| backend == "claude"),
+        duration_ms: count(DURATION_MS),
     }
 }
 
@@ -2232,6 +2257,15 @@ pub(crate) fn check_key(key: &str) -> Result<(), PortError> {
 impl JobRunner for LiveJobRunner {
     fn pick(&self, spec: &JobSpec) -> Option<Pick> {
         self.pick_entry(spec)
+    }
+
+    fn check_command(&self) -> Option<Vec<String>> {
+        let check = self.check_order();
+        Some(
+            std::iter::once(check.check)
+                .chain(check.check_env)
+                .collect(),
+        )
     }
 
     fn start(&self, key: &str, spec: &JobSpec) -> Result<JobHandle, PortError> {

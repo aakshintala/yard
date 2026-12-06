@@ -58,8 +58,15 @@ pub enum Event {
     Built { job: JobId, commit: CommitSha },
     /// The local check passed on `commit`, the worktree's head when the
     /// check started; the head did not move while it ran.
+    /// With `receipt`, no check ran: the receipt that check `job` left on
+    /// the same tree answered it (pipeline.md section 5).
     #[serde(rename = "check.done")]
-    Checked { job: JobId, commit: CommitSha },
+    Checked {
+        job: JobId,
+        commit: CommitSha,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        receipt: Option<JobId>,
+    },
     /// The local check on `commit` failed in a way the lane can repair: a
     /// failed test the base does not share, or no test named. `tests` are the
     /// failed tests, `log` the check's full output. The job that made
@@ -585,7 +592,11 @@ impl Event {
                 if !matches!(row.name.as_str(), "review.done" | "verify.done") {
                     fields.remove("node");
                 }
-                fields.remove("outcome")
+                // `job.ended` carries its own `outcome` as a field.
+                match row.name.as_str() {
+                    "job.ended" => None,
+                    _ => fields.remove("outcome"),
+                }
             }
             _ => None,
         };

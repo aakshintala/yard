@@ -435,7 +435,7 @@ fn api_system_reads_slots_claims_and_memory_with_the_fixtures_fields() {
     );
     assert_eq!(
         value["launching"],
-        json!({"on": false, "paused_by": "owner", "reason": null})
+        json!({"on": false, "paused_by": "owner", "reason": null, "since": null})
     );
     assert_eq!(
         value["mains"],
@@ -933,6 +933,7 @@ mod parks;
 mod passkey;
 mod roles;
 mod rounds;
+mod system;
 mod threads;
 mod tickets;
 mod topics;
@@ -959,6 +960,7 @@ fn api_system_applies_the_workers_ceiling_to_the_caps() {
         lanes: Some(1),
         builds: Some(0),
         repos: Vec::new(),
+        check_env: Vec::new(),
     });
     assert_eq!(caps(), (json!(1), json!(0)));
 }

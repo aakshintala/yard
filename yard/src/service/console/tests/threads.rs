@@ -963,6 +963,51 @@ fn place_moves_a_thread_and_refuses_what_its_row_refuses() {
 }
 
 #[test]
+fn a_thread_started_with_no_role_is_triaged_and_is_trouble_after_an_hour_until_placed() {
+    let (world, phone) = enrolled_with("threads-triage", false);
+    let start = |body: Value| {
+        ok(&world, &phone, "/api/topics", body)["topic"]
+            .as_i64()
+            .unwrap()
+    };
+    let id = start(json!({"text": "Where does this go?"}));
+    let tagged = start(json!({"text": "Ask flywheel", "tags": ["flywheel"]}));
+    let direct = start(json!({"text": "Just you", "to": "flywheel"}));
+    assert!(world.store.is_triage_note(id).unwrap());
+    assert!(!world.store.is_triage_note(direct).unwrap());
+    let at = world.store.post(id).unwrap().at.0;
+    world.clock.advance(std::time::Duration::from_secs(3600));
+    let untriaged = |trouble: &Value| -> Vec<Value> {
+        trouble
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|t| t["kind"] == "untriaged")
+            .cloned()
+            .collect()
+    };
+    let trouble = json_of(&world, "/api/system")["trouble"].clone();
+    let expected =
+        json!({"kind": "untriaged", "role": "surveyor", "count": 1, "since": at, "topic": id});
+    assert_eq!(untriaged(&trouble)[0], expected, "{trouble}");
+    assert!(
+        untriaged(&trouble).iter().all(|t| t["topic"] != tagged),
+        "{trouble}"
+    );
+    ok(
+        &world,
+        &phone,
+        &format!("/api/topics/{id}/place"),
+        json!({"general": true}),
+    );
+    let trouble = json_of(&world, "/api/system")["trouble"].clone();
+    assert!(
+        untriaged(&trouble).iter().all(|t| t["topic"] != id),
+        "{trouble}"
+    );
+}
+
+#[test]
 fn works_opens_a_piece_of_work_in_a_session_and_a_stream_with_its_challenge() {
     let (world, phone) = enrolled_with("threads-works", false);
     let works = "/api/works";

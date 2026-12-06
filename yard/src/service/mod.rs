@@ -127,6 +127,10 @@ pub struct State {
     /// the actor the socket resolved (`admin` with none given). Cleared by a
     /// resume.
     pub paused_by: Option<String>,
+    /// When launching was paused, while paused: a second pause keeps it.
+    /// Cleared by a resume.
+    #[serde(skip)]
+    pub paused_since: Option<crate::types::Timestamp>,
     /// Repos whose main is red: nothing new launches there and merges wait.
     pub red: BTreeSet<String>,
     /// The PRs whose merge waited on each red main, counted when it turns
@@ -184,6 +188,27 @@ pub struct State {
     /// the operator once, not on every pass.
     #[serde(skip)]
     pub no_model: HashMap<TicketId, String>,
+}
+
+impl State {
+    /// Pause launching for `by`, holding `reason`. `paused_since` is kept
+    /// from the first pause while it lasts.
+    pub fn pause(&mut self, by: String, reason: Option<String>, now: crate::types::Timestamp) {
+        if !self.paused {
+            self.paused_since = Some(now);
+        }
+        self.paused = true;
+        self.pause_reason = reason;
+        self.paused_by = Some(by);
+    }
+
+    /// Resume launching, forgetting who paused, why and when.
+    pub fn resume(&mut self) {
+        self.paused = false;
+        self.pause_reason = None;
+        self.paused_by = None;
+        self.paused_since = None;
+    }
 }
 
 impl Shared {
@@ -254,6 +279,9 @@ impl Shared {
 
 /// What the service runs passes and reads main through. The live one wires
 /// the real adapters from the config; tests use the fakes.
+/// The live git and GitHub [`Lanes::move_ports`] gives.
+pub type MovePorts = (Box<dyn Git>, Box<dyn crate::ports::github::GitHub>);
+
 pub trait Lanes: Send + Sync {
     /// Run one conductor pass over the ticket on this host, through
     /// [`run_pass`].
@@ -287,6 +315,17 @@ pub trait Lanes: Send + Sync {
         Err(ConductorError::Port(PortError::Failed {
             port: "job_runner",
             message: format!("this yardd runs no jobs, so cannot stop {key}"),
+        }))
+    }
+
+    /// Live git and GitHub for the repo, as `yard export github` and
+    /// `yard ticket return` write them (move.md sections 6 and 8): git on
+    /// this box's clone, pushing with yard's credentials. Lanes with no
+    /// live adapters have none.
+    fn move_ports(&self, repo: &str) -> Result<MovePorts, ConductorError> {
+        Err(ConductorError::Port(PortError::Failed {
+            port: "git",
+            message: format!("this yardd has no live adapters to write {repo} with"),
         }))
     }
 
@@ -457,6 +496,7 @@ pub fn run_pass(
             environment_hints,
             docs,
             merge,
+            receipt_days: config.repos.get(&repo).map_or(0, |repo| repo.receipt_days),
         },
     };
     conductor.run(ticket)
@@ -712,6 +752,11 @@ impl Lanes for LiveLanes {
         stop_jobs(&store, host, shared, &*jobs, ticket, keys)
     }
 
+    fn move_ports(&self, repo: &str) -> Result<MovePorts, ConductorError> {
+        let live = live_ports(&self.config, &self.yard, Some(repo), &self.tokens)?;
+        Ok((Box::new(live.git), Box::new(live.github)))
+    }
+
     fn main_ci(&self, repo: &str) -> Result<BaseCi, ConductorError> {
         let live = live_ports(&self.config, &self.yard, Some(repo), &self.tokens)?;
         Ok(live.github.base_ci(repo)?)
@@ -921,6 +966,8 @@ pub enum ServiceError {
     },
     #[error("socket {0}: another yardd is serving it")]
     Running(PathBuf),
+    #[error("[service] socket_group {0}: no such group")]
+    SocketGroup(String),
     #[error("{0}")]
     Passkey(String),
     #[error("console {addr}: {source}")]
@@ -946,8 +993,16 @@ pub enum ServiceError {
 /// Bind the CLI's socket. A socket file nobody answers on is left from a
 /// yardd that died, and is replaced; one that answers is another yardd.
 /// The socket is readable and writable by its owner and group, so lanes
-/// running as another user in the group can reach it.
-pub fn bind(path: &Path) -> Result<UnixListener, ServiceError> {
+/// running as another user in the group can reach it. With `group` (the
+/// config's `[service] socket_group`), that group is the socket's.
+pub fn bind(path: &Path, group: Option<&str>) -> Result<UnixListener, ServiceError> {
+    let gid = match group {
+        None => None,
+        Some(name) => Some(
+            crate::accounts::group(name)
+                .ok_or_else(|| ServiceError::SocketGroup(name.to_string()))?,
+        ),
+    };
     if path.exists() {
         if std::os::unix::net::UnixStream::connect(path).is_ok() {
             return Err(ServiceError::Running(path.to_path_buf()));
@@ -957,7 +1012,7 @@ pub fn bind(path: &Path) -> Result<UnixListener, ServiceError> {
             source,
         })?;
     }
-    bind_new(path)
+    bind_new(path, gid)
 }
 
 /// The bytes a Unix socket address holds, its terminating NUL included, on
@@ -970,8 +1025,11 @@ const SUN_PATH: usize = 104;
 /// appears with the umask's mode, and a link fails where another yardd's
 /// socket appeared meanwhile. On Linux it is bound through the directory's
 /// `/proc/self/fd` entry, so the staging adds nothing to the address's
-/// length. A directory made for the socket is 0750.
-fn bind_new(path: &Path) -> Result<UnixListener, ServiceError> {
+/// length. With `gid` the socket is given that group before it is linked
+/// into place. A directory made for the socket is 0750, or 0711 with
+/// `gid`: a member of the group passes through to the socket's path, and
+/// nobody lists it.
+fn bind_new(path: &Path, gid: Option<u32>) -> Result<UnixListener, ServiceError> {
     use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
     let error = |source| ServiceError::Socket {
         path: path.to_path_buf(),
@@ -980,7 +1038,7 @@ fn bind_new(path: &Path) -> Result<UnixListener, ServiceError> {
     let dir = path.parent().unwrap_or(Path::new(""));
     std::fs::DirBuilder::new()
         .recursive(true)
-        .mode(0o750)
+        .mode(if gid.is_some() { 0o711 } else { 0o750 })
         .create(dir)
         .map_err(error)?;
     static BINDS: AtomicUsize = AtomicUsize::new(0);
@@ -1007,11 +1065,13 @@ fn bind_new(path: &Path) -> Result<UnixListener, ServiceError> {
         #[cfg(not(target_os = "linux"))]
         if at.as_os_str().len() >= SUN_PATH {
             let listener = UnixListener::bind(path)?;
+            std::os::unix::fs::chown(path, None, gid)?;
             std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o660))?;
             return Ok(listener);
         }
         let listener = UnixListener::bind(&at)?;
         drop(handle);
+        std::os::unix::fs::chown(&staged, None, gid)?;
         std::fs::set_permissions(&staged, std::fs::Permissions::from_mode(0o660))?;
         std::fs::hard_link(&staged, path)?;
         Ok(listener)
@@ -1115,7 +1175,10 @@ pub fn main() -> Result<(), ServiceError> {
         tokens: shared.tokens.clone(),
         lane_tokens: LaneTokens::default(),
     });
-    let listener = bind(&config.service.socket)?;
+    let listener = bind(
+        &config.service.socket,
+        config.service.socket_group.as_deref(),
+    )?;
     if let Some(addr) = config.service.worker_listen {
         let tcp = std::net::TcpListener::bind(addr)
             .map_err(|source| ServiceError::WorkerListen { addr, source })?;
@@ -1259,12 +1322,54 @@ mod tests {
     fn a_socket_appearing_after_the_check_is_not_replaced() {
         let dir = temp_dir("race");
         let socket = dir.join("yardd.sock");
-        let first = bind(&socket).unwrap();
+        let first = bind(&socket, None).unwrap();
         // The second yardd passed its check before the first bound.
-        assert!(matches!(bind_new(&socket), Err(ServiceError::Running(_))));
+        assert!(matches!(
+            bind_new(&socket, None),
+            Err(ServiceError::Running(_))
+        ));
         let _client = std::os::unix::net::UnixStream::connect(&socket).unwrap();
         first.set_nonblocking(true).unwrap();
         assert!(first.accept().is_ok(), "the first yardd lost its socket");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// With `[service] socket_group` the socket is 0660 in that group, a
+    /// directory made for it is 0711, and nothing but the socket is left in
+    /// it (identities.md section 3, D-62-1 5).
+    #[test]
+    fn a_socket_group_gives_the_socket_its_group_and_leaves_only_the_socket() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let dir = temp_dir("group");
+        let socket = dir.join("run").join("yardd.sock");
+        // A group this process may give a file: its own.
+        // SAFETY: no preconditions.
+        let gid = unsafe { libc::getegid() };
+        let group = crate::accounts::group_name(gid).unwrap();
+        let _listener = bind(&socket, Some(&group)).unwrap();
+        let meta = std::fs::symlink_metadata(&socket).unwrap();
+        assert_eq!(meta.mode() & 0o7777, 0o660);
+        assert_eq!(meta.gid(), gid);
+        let run = std::fs::metadata(dir.join("run")).unwrap();
+        assert_eq!(run.permissions().mode() & 0o7777, 0o711);
+        let left: Vec<_> = std::fs::read_dir(dir.join("run"))
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(left, ["yardd.sock"]);
+        std::os::unix::net::UnixStream::connect(&socket).unwrap();
+
+        // Without it, a directory made for the socket is 0750, as before.
+        let plain = dir.join("plain").join("yardd.sock");
+        let _plain = bind(&plain, None).unwrap();
+        let made = std::fs::metadata(dir.join("plain")).unwrap();
+        assert_eq!(made.permissions().mode() & 0o7777, 0o750);
+
+        let missing = bind(&dir.join("other.sock"), Some("no-such-group-yard-test"));
+        assert!(
+            matches!(&missing, Err(ServiceError::SocketGroup(name)) if name == "no-such-group-yard-test")
+        );
+        assert!(!dir.join("other.sock").exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1281,7 +1386,7 @@ mod tests {
         let pad = longest - dir.as_os_str().len() - 2 - name.len();
         let socket = dir.join("d".repeat(pad)).join(name);
         assert_eq!(socket.as_os_str().len(), longest);
-        let _listener = bind(&socket).unwrap();
+        let _listener = bind(&socket, None).unwrap();
         std::os::unix::net::UnixStream::connect(&socket).unwrap();
         let _ = std::fs::remove_dir_all(&dir);
     }

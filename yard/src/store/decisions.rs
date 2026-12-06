@@ -304,6 +304,10 @@ impl Store {
     /// finding takes cause `implementation`, `unparked` carries `not_a_gap`
     /// and `causes`, and the one miss per finding is against `review`.
     ///
+    /// On a `surveyor` park `unparked` names, as `findings`, the findings
+    /// held for surveyor: they leave the hold and one fix round runs with
+    /// the ruling in its brief (D-239-4).
+    ///
     /// On a `no_ci_job` park `proof` is required, and `unparked` carries
     /// its `ci_job` or `waive_proof`; on any other park it is refused
     /// (review-rounds.md, section 2c).
@@ -373,9 +377,12 @@ impl Store {
         // ahead of a spec gap, answers the repair of the host: the verify
         // that runs after it decides whether a gap still stands and asks its
         // taker then (review-rounds.md, section 1d).
-        let findings = match facts.environment_findings().is_empty() {
-            true => facts.spec_gaps(),
-            false => Vec::new(),
+        // A ruling on a `surveyor` park names the findings held for surveyor:
+        // they leave the hold and one fix round runs (D-239-4).
+        let findings = match open_park(&rows) {
+            Some(ParkReason::Surveyor) => facts.surveyor.clone(),
+            _ if facts.environment_findings().is_empty() => facts.spec_gaps(),
+            _ => Vec::new(),
         };
         let decision = self.insert_decision(ticket, kind, ruling, doc, Some(by), None)?;
         if let Some(body) = body {

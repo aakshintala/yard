@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::ports::job_runner::JobKind;
 use crate::types::Tier;
@@ -341,6 +341,11 @@ pub const CHARTER_WRAP_BYTES: usize = "## Charter\n\n".len() + "\n\n".len();
 /// and its "left out" lines fit in it, so rendering can hold any budget
 /// config load accepts.
 pub const MIN_PART_BYTES: usize = 512;
+
+/// The least `subject_max_bytes` of the triage role: its subject holds
+/// `briefs/triage.md` whole, the owner's note and every role's charter line
+/// (console-api.md ticket 16).
+pub const MIN_TRIAGE_SUBJECT_BYTES: usize = 8192;
 /// The longest a role name or a repo's `owner/name` may be. A left-out line
 /// names its role, or its repo, and must fit `MIN_PART_BYTES` with its
 /// heading and the other lines of its part, so a longer name is refused at
@@ -722,6 +727,11 @@ pub struct Service {
     /// host as down and yardd logs an alert, in seconds.
     #[serde(default = "default_host_alert_secs")]
     pub host_alert_secs: u64,
+    /// Optional: the group the socket is given, mode 0660, so its members
+    /// reach it (identities.md section 3). Absent, the socket keeps
+    /// `yardd`'s own group.
+    #[serde(default)]
+    pub socket_group: Option<String>,
 }
 
 fn default_worker_lease_secs() -> u64 {
@@ -836,9 +846,19 @@ pub struct Repo {
     /// outside.
     #[serde(default)]
     pub team_logins: Vec<String>,
+    /// The repo's milestones in release order (order.md section 3). Within
+    /// a priority level a ready ticket in an earlier one starts first; one
+    /// with no milestone, or one not listed, starts after every listed one.
+    /// A name listed twice fails the load.
+    #[serde(default)]
+    pub milestones: Vec<String>,
     /// `[repos.<repo>.import]`: how `yard import github` maps an issue.
     #[serde(default)]
     pub import: Import,
+    /// `[repos.<repo>.export]`: the process label `yard export github` and
+    /// `yard ticket return` put back for a ticket's state (move.md section 8).
+    #[serde(default)]
+    pub export: Export,
     /// Optional: this repo's most lanes on any one host, under the host's
     /// own cap (repos.md section 5). Unset, it may use the whole host.
     #[serde(default)]
@@ -854,6 +874,54 @@ pub struct Repo {
     /// of this repo starts, in GB: one cold build directory's size.
     #[serde(default)]
     pub build_free_gb: u64,
+    /// How many days a passed check's receipt answers a later check of the
+    /// same tree on the same host (pipeline.md section 5). 0 uses none.
+    #[serde(default = "default_receipt_days")]
+    pub receipt_days: u32,
+}
+
+fn default_receipt_days() -> u32 {
+    3
+}
+
+/// `[repos.<repo>.export]` (move.md section 8).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Export {
+    /// One process label per state. The import's map is many to one, so it
+    /// cannot be read backwards.
+    #[serde(default)]
+    pub state: BTreeMap<ExportState, String>,
+}
+
+/// The coarse state an export compares: never the taker (D-166-1, item 2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ExportState {
+    Ready,
+    Blocked,
+    Parked,
+}
+
+impl ExportState {
+    pub fn word(self) -> &'static str {
+        match self {
+            ExportState::Ready => "ready",
+            ExportState::Blocked => "blocked",
+            ExportState::Parked => "parked",
+        }
+    }
+}
+
+impl ImportState {
+    /// The coarse state this import entry gives.
+    pub fn coarse(&self) -> ExportState {
+        match self {
+            ImportState::Word(StateWord::Ready) => ExportState::Ready,
+            ImportState::Word(StateWord::Blocked) => ExportState::Blocked,
+            ImportState::Park { .. } => ExportState::Parked,
+        }
+    }
 }
 
 /// `[repos.<repo>.import]` (move.md section 3).
@@ -869,6 +937,12 @@ pub struct Import {
     /// An issue with one of these is never imported.
     #[serde(default)]
     pub skip_labels: Vec<String>,
+    /// An issue with one of these is imported `low` (order.md section 5).
+    #[serde(default)]
+    pub low_labels: Vec<String>,
+    /// An issue with one of these is imported marked `fixes_main`.
+    #[serde(default)]
+    pub fixes_main_labels: Vec<String>,
     /// The kind of an issue with no mapped label, or two that disagree.
     #[serde(default = "default_kind")]
     pub default_kind: crate::store::TicketKind,
@@ -905,6 +979,8 @@ impl Default for Import {
             kind: BTreeMap::new(),
             diagnose_first: Vec::new(),
             skip_labels: Vec::new(),
+            low_labels: Vec::new(),
+            fixes_main_labels: Vec::new(),
             default_kind: default_kind(),
             state: BTreeMap::new(),
             blockers: Vec::new(),
@@ -1792,11 +1868,25 @@ impl Config {
         Ok(config)
     }
 
+    /// Each repo's `milestones`, for the ready list's order.
+    pub fn milestones(&self) -> crate::store::Milestones {
+        self.repos
+            .iter()
+            .map(|(name, repo)| (name.clone(), repo.milestones.clone()))
+            .collect()
+    }
+
     /// Parse config text, reading relative paths against `base`.
     pub fn parse(text: &str, base: &Path) -> Result<Config, toml::de::Error> {
         let mut config: Config = toml::from_str(text)?;
         config.host_order = table_order(text, "hosts")?;
         for (name, repo) in &config.repos {
+            let mut listed = BTreeSet::new();
+            if let Some(twice) = repo.milestones.iter().find(|m| !listed.insert(*m)) {
+                return Err(serde::de::Error::custom(format!(
+                    "[repos.{name:?}] milestones lists {twice:?} twice"
+                )));
+            }
             repo.import.check().map_err(|error| {
                 serde::de::Error::custom(format!("[repos.{name:?}.import] {error}"))
             })?;
@@ -1930,6 +2020,15 @@ impl Config {
                 config.triage()
             )));
         }
+        let bytes = config.role(config.triage()).subject_max_bytes;
+        if bytes < MIN_TRIAGE_SUBJECT_BYTES {
+            return Err(serde::de::Error::custom(format!(
+                "[roles.{}] subject_max_bytes is {bytes}, less than the \
+                 {MIN_TRIAGE_SUBJECT_BYTES} bytes the triage role's subject needs for its \
+                 instructions and the roles' charters",
+                config.triage()
+            )));
+        }
         let filer = &config.tickets.unknown_filer;
         if filer.is_empty() {
             return Err(serde::de::Error::custom(
@@ -1994,7 +2093,10 @@ pub(crate) mod testing {
     /// The example config, `yard.example.toml`, with `database` as its
     /// database.
     pub(crate) fn text(database: &str) -> String {
-        let example = include_str!("../yard.example.toml");
+        // A single-host config: the example is the box's, with a worker.
+        let example = include_str!("../yard.example.toml")
+            .replace("worker_token = \"keys/lane-host.token\"\n", "")
+            .replace("worker_listen = \"100.64.0.1:7879\"\n", "");
         example.replacen(
             "database = \"yard.db\"",
             &format!("database = \"{database}\""),
@@ -2175,6 +2277,34 @@ mod tests {
         let text = testing::text("yard.db").replacen("\"delegate\"", "\"bin/delegate\"", 1);
         let beside = Config::parse(&text, Path::new("etc")).unwrap();
         assert_eq!(beside.jobs.delegate, PathBuf::from("etc/bin/delegate"));
+    }
+
+    #[test]
+    fn milestones_are_read_and_a_name_listed_twice_fails_the_load() {
+        let text = testing::text("yard.db");
+        let config = Config::parse(&text, Path::new("")).unwrap();
+        assert!(config.repos["example/widgets"].milestones.is_empty());
+
+        let line = "ci_start_minutes = 15\n";
+        let listed = text.replacen(
+            line,
+            "ci_start_minutes = 15\nmilestones = [\"v1\", \"v2\"]\n",
+            1,
+        );
+        let config = Config::parse(&listed, Path::new("")).unwrap();
+        assert_eq!(config.repos["example/widgets"].milestones, ["v1", "v2"]);
+        assert_eq!(config.milestones()["example/widgets"], ["v1", "v2"]);
+
+        let twice = text.replacen(
+            line,
+            "ci_start_minutes = 15\nmilestones = [\"v1\", \"v2\", \"v1\"]\n",
+            1,
+        );
+        let error = Config::parse(&twice, Path::new("")).unwrap_err();
+        assert!(
+            error.to_string().contains("milestones lists \"v1\" twice"),
+            "{error}"
+        );
     }
 
     #[test]
@@ -2413,11 +2543,14 @@ mod tests {
             ci_labels: Vec::new(),
             only_label: None,
             team_logins: Vec::new(),
+            milestones: Vec::new(),
             import: Import::default(),
+            export: Export::default(),
             lanes: None,
             builds: None,
             build_mem_gb: 0,
             build_free_gb: 0,
+            receipt_days: 3,
         };
         let touches = |paths: &[&str]| {
             let paths: Vec<String> = paths.iter().map(|path| path.to_string()).collect();
@@ -3039,6 +3172,22 @@ mod tests {
     }
 
     #[test]
+    fn the_triage_role_needs_room_for_its_instructions() {
+        let text = testing::text("yard.db");
+        let small = format!("{text}\n[roles.surveyor]\nsubject_max_bytes = 4000\n");
+        let error = Config::parse(&small, Path::new(""))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("[roles.surveyor] subject_max_bytes is 4000"),
+            "{error}"
+        );
+        // Another role keeps the general least.
+        let other = format!("{text}\n[roles.flywheel]\nsubject_max_bytes = 4000\n");
+        Config::parse(&other, Path::new("")).unwrap();
+    }
+
+    #[test]
     fn the_triage_role_is_surveyor_unless_console_names_a_configured_role() {
         let text = testing::text("yard.db");
         let config = Config::parse(&text, Path::new("")).unwrap();
@@ -3284,6 +3433,15 @@ mod tests {
             error.to_string().contains("missing field `check`"),
             "{error}"
         );
+    }
+
+    /// The example is the box's: its host has a worker token and yardd a
+    /// worker listener, so no job runs as yardd's user (D-62-1 4).
+    #[test]
+    fn the_example_gives_the_box_host_a_worker_token() {
+        let config = Config::load(Path::new("yard.example.toml")).unwrap();
+        assert!(config.remote(&config.service.host));
+        assert!(config.service.worker_listen.is_some());
     }
 
     #[test]

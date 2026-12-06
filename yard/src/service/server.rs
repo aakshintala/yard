@@ -33,6 +33,7 @@ use crate::config::{Config, Enforce};
 use crate::dispatcher::{self, admit, held_and_running, lanes_in_use, parked, pass};
 use crate::ports::clock::Clock;
 use crate::ports::github::live::{GhToken, TokenCache};
+use crate::ports::github::redact::{Redacting, Redactor};
 use crate::store::{Store, StoreError, TicketState};
 use crate::types::TicketId;
 
@@ -313,6 +314,9 @@ impl Server {
             authz::authorize(&caller.actor, command, &StoreFacts(self), &self.config).err(),
             claimed_name(command)
                 .filter(|claimed| *claimed != name)
+                // Admin adds a commitment or lesson for any role: the
+                // `--role` names the owner of the row, not the caller.
+                .filter(|_| !(name == "admin" && adds_for_a_role(command)))
                 .map(|claimed| {
                     authz::Refusal(format!(
                         "{word} names {claimed} but the caller is {name}: leave the name out"
@@ -419,6 +423,34 @@ impl Server {
                     &mut request.stdin.as_bytes(),
                 )
             }
+            // move.md sections 6 and 8: written through the box's clone and
+            // the agents App, with what the redactor keeps out of a PR body
+            // kept out of the comment too.
+            Command::Export { .. }
+            | Command::Ticket {
+                command: TicketCommand::Return { .. },
+            } => {
+                let store = Store::open_configured(&self.config, self.clock.clone())?
+                    .with_held_tokens(self.shared.tokens.clone());
+                let repo = match &request.command {
+                    Command::Ticket {
+                        command: TicketCommand::Return { ticket, .. },
+                    } => store.ticket(*ticket)?.repo,
+                    Command::Export {
+                        command: crate::cli::ExportCommand::Github { repo, .. },
+                    } => repo.clone(),
+                    _ => unreachable!("matched above"),
+                };
+                let (git, github) = self.lanes.move_ports(&repo)?;
+                let issued =
+                    |word: &str| !matches!(store.token_by_hash(&actor::hash(word)), Ok(None));
+                let redactor = Redactor::from_config(&self.config, Box::new(issued));
+                let github = Redacting {
+                    github: &*github,
+                    redactor: &redactor,
+                };
+                crate::cli::move_out(&request.command, &store, &self.config, &*git, &github)
+            }
             Command::Pause { reason, by } => {
                 let reason = super::pause_reason(reason.as_deref()).map_err(CliError::Usage)?;
                 let actor = by.clone().unwrap_or_else(|| "admin".to_string());
@@ -445,9 +477,7 @@ impl Server {
                         .with_held_tokens(self.shared.tokens.clone());
                     store.action_post(&actor, None, &super::pause_line(reason.as_deref()))?;
                 }
-                state.paused = true;
-                state.pause_reason = reason;
-                state.paused_by = Some(actor);
+                state.pause(actor, reason, self.clock.now());
                 drop(state);
                 self.status()
             }
@@ -477,9 +507,7 @@ impl Server {
                         })?;
                     }
                 }
-                state.paused = false;
-                state.pause_reason = None;
-                state.paused_by = None;
+                state.resume();
                 drop(state);
                 self.status()
             }
@@ -644,9 +672,16 @@ impl Server {
                 wait_output(&store, &pace, for_name, *after, *timeout, gone)
             }
             command => {
-                let store = Store::open_configured(&self.config, self.clock.clone())?
+                let mut store = Store::open_configured(&self.config, self.clock.clone())?
                     .with_held_tokens(self.shared.tokens.clone())
                     .with_branch_heads(super::branch_heads(self.lanes.clone()));
+                // A post an activation writes names it (D-170-1, 1).
+                if let Presented::Valid(token) = &caller.token
+                    && let Some(activation) = token.activation_id
+                {
+                    let role = actor::role_of(&token.identity).unwrap_or(&token.identity);
+                    store = store.with_activation(activation, role);
+                }
                 // The table's answer can depend on the ticket's record and
                 // claim. The write asks again inside its own transaction, so
                 // a record that changed since `admit` refuses it.
@@ -1087,6 +1122,7 @@ fn names_a_path(command: &Command) -> Option<&'static str> {
             | TicketCommand::Hold { .. }
             | TicketCommand::Ready
             | TicketCommand::Close { .. }
+            | TicketCommand::Return { .. }
             | TicketCommand::Tier { .. }
             | TicketCommand::Priority { .. }
             | TicketCommand::FixesMain { .. }
@@ -1116,6 +1152,7 @@ fn names_a_path(command: &Command) -> Option<&'static str> {
             .filter(|path| path.as_os_str() != "-")
             .map(|_| "form"),
         Command::Claim { .. }
+        | Command::Export { .. }
         | Command::Decision { .. }
         | Command::Settle { .. }
         | Command::Run { .. }
@@ -1148,7 +1185,8 @@ fn names_a_path(command: &Command) -> Option<&'static str> {
         | Command::Lane { .. }
         | Command::GhToken { .. }
         | Command::Credential { .. }
-        | Command::Pipeline { .. } => None,
+        | Command::Pipeline { .. }
+        | Command::Check { .. } => None,
     }
 }
 
@@ -1183,6 +1221,18 @@ fn command_word(command: &Command) -> String {
     }
 }
 
+/// `commitment add` and `lesson add`: their `--role` is the row's owner.
+fn adds_for_a_role(command: &Command) -> bool {
+    matches!(
+        command,
+        Command::Commitment {
+            command: CommitmentCommand::Add { .. }
+        } | Command::Lesson {
+            command: LessonCommand::Add { .. }
+        }
+    )
+}
+
 /// The actor a command names by argument, when it names one: `--by` on
 /// `ack`, `unpark`, `adopt`, `answer`, `settle`, `pause`, `close`,
 /// `ticket close`, `ticket tier`, `ticket edit` and `ticket priority`, `--from` on `post`, `--role` on `status`,
@@ -1196,6 +1246,9 @@ fn claimed_name(command: &Command) -> Option<&str> {
         | Command::Adopt { by, .. }
         | Command::Import {
             command: ImportCommand::Github { by, .. },
+        }
+        | Command::Export {
+            command: crate::cli::ExportCommand::Github { by, .. },
         }
         | Command::Answer { by, .. }
         | Command::Settle { by, .. }
@@ -1215,6 +1268,7 @@ fn claimed_name(command: &Command) -> Option<&str> {
         | Command::Ticket {
             command:
                 TicketCommand::Close { by, .. }
+                | TicketCommand::Return { by, .. }
                 | TicketCommand::Tier { by, .. }
                 | TicketCommand::Edit { by, .. }
                 | TicketCommand::Priority { by, .. }
@@ -1283,6 +1337,14 @@ impl Facts for StoreFacts<'_> {
 
     fn repo(&self, ticket: TicketId) -> Result<String, StoreError> {
         Facts::repo(&self.store()?, ticket)
+    }
+
+    fn commitment_role(&self, id: i64) -> Result<String, StoreError> {
+        self.store()?.commitment_role(id)
+    }
+
+    fn lesson_role(&self, id: i64) -> Result<String, StoreError> {
+        self.store()?.lesson_role(id)
     }
 }
 
@@ -1627,9 +1689,16 @@ pub(crate) mod tests {
             Command::new("git")
                 .args(args)
                 .current_dir(&dir)
+                .env("GIT_ALLOW_PROTOCOL", "file:http")
                 .env("GIT_TERMINAL_PROMPT", "0")
+                // The test server speaks plain http; a lane's own environment
+                // allows only file and https.
+                .env("GIT_ALLOW_PROTOCOL", "file:http")
                 .env("GIT_CONFIG_NOSYSTEM", "1")
                 .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                // The lane host may allow `file:https` only; this test's
+                // server is plain http on loopback.
+                .env_remove("GIT_ALLOW_PROTOCOL")
                 .env("GIT_AUTHOR_NAME", "lane")
                 .env("GIT_AUTHOR_EMAIL", "lane@example.test")
                 .env("GIT_COMMITTER_NAME", "lane")

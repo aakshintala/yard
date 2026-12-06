@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
 use clap::Parser;
@@ -26,6 +26,8 @@ use yard::types::{TicketId, Tier, Timestamp};
 
 /// Passes over the fakes. One pass at a time: each holds the fakes.
 struct FakeLanes {
+    /// The order a tick's passes run in, as `World::tick` launched them.
+    turns: Turns,
     config: Config,
     clock: Arc<FakeClock>,
     github: Mutex<FakeGitHub>,
@@ -40,6 +42,7 @@ struct FakeLanes {
 
 impl Lanes for FakeLanes {
     fn pass(&self, ticket: TicketId, shared: &Shared) -> Result<Report, ConductorError> {
+        let _turn = self.turns.wait(ticket);
         if self.errors.load(Ordering::SeqCst) > 0 {
             self.errors.fetch_sub(1, Ordering::SeqCst);
             return Err(ConductorError::Port(yard::ports::PortError::Failed {
@@ -118,6 +121,59 @@ impl Lanes for FakeLanes {
     }
 }
 
+/// Passes of one tick run in the order the tick launched them. Each pass
+/// holds the fakes, so they run one at a time anyway, but left to the
+/// threads their order varies, and `FakeGit` has one branch head for every
+/// ticket: a pass that runs second sees the first one's commit as its own.
+#[derive(Default)]
+struct Turns {
+    /// `None` outside a tick. In a tick, the launched tickets still to run,
+    /// or `None` until the tick has said which they are.
+    order: Mutex<Option<Option<std::collections::VecDeque<TicketId>>>>,
+    turn: Condvar,
+}
+
+impl Turns {
+    /// Hold passes until `run` gives their order.
+    fn hold(&self) {
+        *self.order.lock().unwrap() = Some(None);
+    }
+
+    fn run(&self, launched: &[TicketId]) {
+        *self.order.lock().unwrap() = Some(Some(launched.iter().copied().collect()));
+        self.turn.notify_all();
+    }
+
+    fn end(&self) {
+        *self.order.lock().unwrap() = None;
+        self.turn.notify_all();
+    }
+
+    /// Wait for `ticket`'s turn. The turn passes on when the guard drops.
+    fn wait(&self, ticket: TicketId) -> Turn<'_> {
+        let order = self.order.lock().unwrap();
+        let ours = |order: &Option<Option<std::collections::VecDeque<TicketId>>>| match order {
+            None => true,
+            Some(None) => false,
+            Some(Some(queue)) => queue.front().is_none_or(|first| *first == ticket),
+        };
+        drop(self.turn.wait_while(order, |order| !ours(order)).unwrap());
+        Turn(self)
+    }
+}
+
+struct Turn<'a>(&'a Turns);
+
+impl Drop for Turn<'_> {
+    fn drop(&mut self) {
+        let mut order = self.0.order.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(Some(queue)) = &mut *order {
+            queue.pop_front();
+        }
+        self.0.turn.notify_all();
+    }
+}
+
 /// A new, empty, owner-only directory under `/tmp`, named for this process,
 /// the clock and `name`.
 fn private_dir(name: &str) -> PathBuf {
@@ -161,7 +217,10 @@ impl World {
         // is new (`create_dir` fails on an existing one, so a stale directory
         // of another user is skipped, never reused) and private (0700).
         let dir = private_dir(name);
-        let example = include_str!("../yard.example.toml");
+        // A single-host config: the example is the box's, with a worker.
+        let example = include_str!("../yard.example.toml")
+            .replace("worker_token = \"keys/lane-host.token\"\n", "")
+            .replace("worker_listen = \"100.64.0.1:7879\"\n", "");
         let config_path = dir.join("yard.toml");
         std::fs::write(&config_path, edit(example.to_string())).unwrap();
         let config = Config::load(&config_path).unwrap();
@@ -173,6 +232,7 @@ impl World {
         let clock = Arc::new(FakeClock::new(Timestamp(1_000_000)));
         let store = Store::open(&config.database, clock.clone()).unwrap();
         let lanes = Arc::new(FakeLanes {
+            turns: Turns::default(),
             config: config.clone(),
             clock: clock.clone(),
             github: Mutex::new(FakeGitHub::new()),
@@ -216,9 +276,14 @@ impl World {
 
     /// One tick, then wait for the passes it launched.
     fn tick(&mut self) -> Vec<TicketId> {
-        let launched = self.dispatcher.tick().unwrap();
+        self.lanes.turns.hold();
+        let launched = self.dispatcher.tick();
+        self.lanes
+            .turns
+            .run(launched.as_deref().unwrap_or_default());
         self.dispatcher.settle();
-        launched
+        self.lanes.turns.end();
+        launched.unwrap()
     }
 
     fn server(&self) -> Server {
@@ -1320,7 +1385,10 @@ fn a_marked_ticket_is_urgent_first_only_while_main_is_red() {
     let mut world = World::new("fixes-order");
     world.pending_ci();
     let ready = |world: &World| -> Vec<(TicketId, String)> {
-        let ordered = world.store.ready_ordered().unwrap();
+        let ordered = world
+            .store
+            .ready_ordered(&yard::store::Milestones::new())
+            .unwrap();
         ordered
             .into_iter()
             .map(|(ticket, effective)| (ticket.id, effective.level.to_string()))
@@ -1460,6 +1528,30 @@ fn a_blocker_of_an_urgent_ticket_takes_the_only_lane_before_an_older_ticket() {
     set_priority(&world, target, "urgent", Some("main is failing"));
     assert_eq!(world.tick(), [blocker]);
     assert!(!world.store.held_by("run@lane-host").unwrap().contains(&old));
+}
+
+#[test]
+fn with_one_lane_the_ticket_in_the_earlier_milestone_starts_whatever_the_ids() {
+    let mut world = World::with("milestone-lane", |text| {
+        text.replacen("lanes = 2\n", "lanes = 1\n", 1).replacen(
+            "ci_start_minutes = 15\n",
+            "ci_start_minutes = 15\nmilestones = [\"v1\", \"v2\"]\n",
+            1,
+        )
+    });
+    world.pending_ci();
+    let later = world.ticket("later", TicketKind::Task);
+    let earlier = world.ticket("earlier", TicketKind::Task);
+    world.store.set_milestone(later, Some("v2")).unwrap();
+    world.store.set_milestone(earlier, Some("v1")).unwrap();
+    assert_eq!(world.tick(), [earlier]);
+    assert!(
+        !world
+            .store
+            .held_by("run@lane-host")
+            .unwrap()
+            .contains(&later)
+    );
 }
 
 #[test]
@@ -1610,7 +1702,8 @@ fn the_spend_brake_stops_a_ticket_at_three_times_the_median() {
         stop.payload,
         json!({
             "measure": "cost", "tokens": 100, "median_tokens": 100, "cost_usd": 3.5,
-            "median_cost_usd": 1.0, "estimated_share": 0.0, "estimated_jobs": 0,
+            "median_cost_usd": 1.0, "median_of": "all", "median_model": null,
+            "median_sample": 3, "estimated_share": 0.0, "estimated_jobs": 0,
             "jobs_at_zero": 0, "for": "flywheel"
         })
     );
@@ -1666,6 +1759,172 @@ fn braked(world: &World, ticket: TicketId) -> Option<serde_json::Value> {
         .find(|event| event.name == "spend.stopped");
     assert_eq!(stopped, stop.is_some());
     stop.map(|stop| stop.payload)
+}
+
+/// A build job on `id` run on `model` through `provider` that cost
+/// `cost_usd`.
+fn built_on(store: &Store, id: TicketId, model: &str, provider: &str, cost_usd: f64) {
+    let run = store.start_run(id, "lane-host").unwrap();
+    let job = store.new_job(run, id, JobKind::Build).unwrap();
+    let entry = JobModel {
+        model: model.to_string(),
+        family: "example".to_string(),
+        provider: provider.to_string(),
+    };
+    store.set_job_model(job.id, &entry, Tier::Normal).unwrap();
+    store.set_job_handle(job.id, "job").unwrap();
+    store
+        .finish_job_using(
+            job.id,
+            JobState::Succeeded,
+            "log",
+            Some(100),
+            &paid(cost_usd),
+        )
+        .unwrap();
+    store.end_run(run, "done").unwrap();
+}
+
+/// Six merged tickets built on a cheap model at $3.70, and one merged
+/// ticket on the dear model for each cost in `dear`, the first through
+/// another provider: entries with one model name are one group.
+fn merged_cheap_and_dear(world: &World, dear: &[f64]) {
+    let merge = |id: TicketId| {
+        let payload = json!({"pr": 1, "commit": "m"});
+        world
+            .store
+            .append_event(id, "merge.done", &payload)
+            .unwrap();
+    };
+    for n in 0..6 {
+        let id = world.ticket(&format!("cheap{n}"), TicketKind::Task);
+        built_on(&world.store, id, "example/cheap", "cheap-host", 3.7);
+        merge(id);
+    }
+    for (n, cost) in dear.iter().enumerate() {
+        let id = world.ticket(&format!("dear{n}"), TicketKind::Task);
+        let provider = if n == 0 { "other-host" } else { "dear-host" };
+        built_on(&world.store, id, "example/dear", provider, *cost);
+        merge(id);
+    }
+}
+
+/// DECISION-t243-1: a ticket is compared with merged tickets built on its
+/// own model, not with the all-tickets median.
+#[test]
+fn the_spend_brake_compares_a_ticket_with_tickets_built_on_its_model() {
+    let world = World::new("brake-model");
+    merged_cheap_and_dear(&world, &[11.5, 12.0, 12.5]);
+    // The all-tickets median is $3.70, three times which is $11.10.
+    let dear = world.ticket("dear", TicketKind::Task);
+    built_on(&world.store, dear, "example/dear", "dear-host", 12.5);
+    assert_eq!(braked(&world, dear), None);
+    // The same cost on the cheap model is past its own median.
+    let cheap = world.ticket("cheap", TicketKind::Task);
+    built_on(&world.store, cheap, "example/cheap", "cheap-host", 12.5);
+    let stop = braked(&world, cheap).unwrap();
+    assert_eq!(stop["median_of"], "model");
+    assert_eq!(stop["median_model"], "example/cheap");
+    assert_eq!(stop["median_sample"], 6);
+    assert_eq!(stop["median_cost_usd"], 3.7);
+}
+
+#[test]
+fn with_fewer_than_three_tickets_on_its_model_the_brake_uses_all_tickets() {
+    let world = World::new("brake-model-few");
+    merged_cheap_and_dear(&world, &[12.0, 12.0]);
+    let dear = world.ticket("dear", TicketKind::Task);
+    built_on(&world.store, dear, "example/dear", "dear-host", 12.5);
+    let stop = braked(&world, dear).unwrap();
+    assert_eq!(stop["median_of"], "all");
+    assert_eq!(stop["median_model"], serde_json::Value::Null);
+    assert_eq!(stop["median_sample"], 8);
+    assert_eq!(stop["median_cost_usd"], 3.7);
+}
+
+#[test]
+fn a_ticket_past_three_times_its_models_median_still_stops() {
+    let world = World::new("brake-model-past");
+    merged_cheap_and_dear(&world, &[11.5, 12.0, 12.5]);
+    let boundary = world.ticket("boundary", TicketKind::Task);
+    built_on(&world.store, boundary, "example/dear", "dear-host", 36.0);
+    assert_eq!(braked(&world, boundary), None);
+    let dear = world.ticket("dear", TicketKind::Task);
+    built_on(&world.store, dear, "example/dear", "dear-host", 36.5);
+    let stop = braked(&world, dear).unwrap();
+    assert_eq!(stop["measure"], "cost");
+    assert_eq!(stop["cost_usd"], 36.5);
+    assert_eq!(stop["median_of"], "model");
+    assert_eq!(stop["median_model"], "example/dear");
+    assert_eq!(stop["median_sample"], 3);
+    assert_eq!(stop["median_cost_usd"], 12.0);
+}
+
+fn merged(world: &World, id: TicketId) {
+    let payload = json!({"pr": 1, "commit": "m"});
+    world
+        .store
+        .append_event(id, "merge.done", &payload)
+        .unwrap();
+}
+
+/// D-243-1: the model is that of the ticket's latest build job, not its
+/// first, for the ticket braked.
+#[test]
+fn the_brake_groups_the_ticket_by_the_model_of_its_latest_build() {
+    let world = World::new("brake-latest-own");
+    merged_cheap_and_dear(&world, &[12.0, 12.0, 12.0]);
+    // Built first on the dear model, then fell back to the cheap one: the
+    // cost sums both builds, and the median is the cheap model's.
+    let ticket = world.ticket("fell-back", TicketKind::Task);
+    built_on(&world.store, ticket, "example/dear", "dear-host", 0.1);
+    built_on(&world.store, ticket, "example/cheap", "cheap-host", 12.5);
+    let stop = braked(&world, ticket).unwrap();
+    assert_eq!(stop["median_of"], "model");
+    assert_eq!(stop["median_model"], "example/cheap");
+    assert_eq!(stop["median_sample"], 6);
+    assert_eq!(stop["median_cost_usd"], 3.7);
+}
+
+/// D-243-1: the same for each merged ticket in the sample.
+#[test]
+fn the_brake_groups_merged_tickets_by_the_model_of_their_latest_build() {
+    let world = World::new("brake-latest-merged");
+    for n in 0..3 {
+        let id = world.ticket(&format!("m{n}"), TicketKind::Task);
+        built_on(&world.store, id, "example/old", "old-host", 0.1);
+        built_on(&world.store, id, "example/new", "new-host", 1.0);
+        merged(&world, id);
+    }
+    let ticket = world.ticket("t", TicketKind::Task);
+    built_on(&world.store, ticket, "example/new", "new-host", 3.5);
+    let stop = braked(&world, ticket).unwrap();
+    assert_eq!(stop["median_of"], "model");
+    assert_eq!(stop["median_model"], "example/new");
+    assert_eq!(stop["median_sample"], 3);
+    assert_eq!(stop["median_cost_usd"], 1.1);
+}
+
+/// D-243-1: entries with one model name are one group at any effort.
+#[test]
+fn the_brake_groups_by_model_name_whatever_the_effort() {
+    let world = World::new("brake-effort");
+    for (n, effort) in ["high", "high", "low"].into_iter().enumerate() {
+        let id = world.ticket(&format!("m{n}"), TicketKind::Task);
+        let model = format!("example/model:{effort}");
+        built_on(&world.store, id, &model, "host", 1.0);
+        merged(&world, id);
+    }
+    let other = world.ticket("other", TicketKind::Task);
+    built_on(&world.store, other, "example/else:high", "host", 9.0);
+    merged(&world, other);
+    let ticket = world.ticket("t", TicketKind::Task);
+    built_on(&world.store, ticket, "example/model:medium", "host", 3.5);
+    let stop = braked(&world, ticket).unwrap();
+    assert_eq!(stop["median_of"], "model");
+    assert_eq!(stop["median_model"], "example/model");
+    assert_eq!(stop["median_sample"], 3);
+    assert_eq!(stop["median_cost_usd"], 1.0);
 }
 
 /// A job with no cost counts at the median cost of the repo's jobs of its
@@ -2248,7 +2507,7 @@ fn a_peer_that_never_reads_its_answer_is_closed_after_the_timeout() {
     });
     let id = id.unwrap().id;
     let socket = world.config().service.socket.clone();
-    let listener = yard::service::bind(&socket).unwrap();
+    let listener = yard::service::bind(&socket, None).unwrap();
     let timeout = Duration::from_secs(1);
     let server = Server {
         response_timeout: timeout,
@@ -2346,11 +2605,11 @@ fn the_cli_writes_through_the_socket_and_direct_only_when_asked() {
     let error = cli::run(&cli(path, &["ticket", "list"])).unwrap_err();
     assert!(error.to_string().contains("--direct"), "{error}");
 
-    let listener = yard::service::bind(socket).unwrap();
+    let listener = yard::service::bind(socket, None).unwrap();
     let server = world.server();
     std::thread::spawn(move || server.serve(listener));
     assert!(matches!(
-        yard::service::bind(socket),
+        yard::service::bind(socket, None),
         Err(yard::service::ServiceError::Running(_))
     ));
 
@@ -2587,6 +2846,7 @@ fn full_usage() -> Usage {
         cache_write_tokens: Some(173_988),
         cost_usd: Some(4.23),
         cost_estimated: Some(false),
+        ..Usage::default()
     }
 }
 
@@ -3087,7 +3347,7 @@ fn wait_until(what: &str, check: impl Fn() -> bool) {
 fn a_wait_through_the_socket_returns_a_post_written_after_it_began() {
     let world = World::new("board-wait");
     let socket = world.config().service.socket.clone();
-    let listener = yard::service::bind(&socket).unwrap();
+    let listener = yard::service::bind(&socket, None).unwrap();
     let server = world.server();
     std::thread::spawn(move || server.serve(listener));
     let path = world.config_path.clone();
@@ -3142,7 +3402,7 @@ fn a_wait_through_the_socket_returns_a_post_written_after_it_began() {
 fn a_wait_with_a_timeout_too_long_to_count_gets_an_error_response_through_the_socket() {
     let world = World::new("board-cap");
     let socket = world.config().service.socket.clone();
-    let listener = yard::service::bind(&socket).unwrap();
+    let listener = yard::service::bind(&socket, None).unwrap();
     let server = world.server();
     std::thread::spawn(move || server.serve(listener));
 
@@ -3169,7 +3429,7 @@ fn a_wait_with_a_timeout_too_long_to_count_gets_an_error_response_through_the_so
 fn a_waiting_client_that_disconnects_leaves_nothing_running_in_yardd() {
     let world = World::new("board-gone");
     let socket = world.config().service.socket.clone();
-    let listener = yard::service::bind(&socket).unwrap();
+    let listener = yard::service::bind(&socket, None).unwrap();
     let server = world.server();
     std::thread::spawn(move || server.serve(listener));
 
@@ -3830,6 +4090,7 @@ pub fn fake_worker_with_lanes(
         lanes,
         builds: None,
         repos: repos.iter().map(ToString::to_string).collect(),
+        check_env: Vec::new(),
     });
     assert!(shared.workers.insert(connection));
     peer
@@ -4481,7 +4742,10 @@ fn a_role_is_still_refused_tokens_passkeys_and_another_roles_rows() {
         "--text",
         "x",
     ]);
-    assert!(error.contains("flywheel"), "{error}");
+    assert!(
+        error.contains("may not add a lesson for another role"),
+        "{error}"
+    );
     let error = refused(&[
         "commitment",
         "add",
@@ -4492,7 +4756,139 @@ fn a_role_is_still_refused_tokens_passkeys_and_another_roles_rows() {
         "--then",
         "T",
     ]);
-    assert!(error.contains("flywheel"), "{error}");
+    assert!(
+        error.contains("may not add a commitment for another role"),
+        "{error}"
+    );
+}
+
+/// Identities ticket 13: a lane reads the board and posts nothing; a role
+/// acts only on its own commitments and lessons; a role that is not a
+/// park's taker moves it and unparks it, and the record names that role.
+#[test]
+fn the_rows_the_later_designs_added_hold_by_the_callers_token() {
+    let world = enforcing("on-later-rows", "on");
+    let a = world.ticket("a", TicketKind::Task);
+    let as_role = |role: &str, args: &[&str]| {
+        let token = role_token(&world, role);
+        ask_as(&world, args, role_uid(), Some(&token))
+    };
+    let ok = |role: &str, args: &[&str]| match as_role(role, args) {
+        Response::Ok(output) => output,
+        Response::Error(error) => panic!("{role} {args:?}: {error}"),
+    };
+
+    // A lane reads and waits, and is refused a post and a close.
+    let lane = lane_token(&world, a);
+    let as_lane = |args: &[&str]| ask_as(&world, args, own() + 3, Some(&lane));
+    let post = |from: &str| {
+        [
+            "post", "--from", from, "--to", "flywheel", "--kind", "note", "--text", "hi",
+        ]
+        .map(String::from)
+    };
+    let args = post("lane:t-1");
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let error = refusal(as_lane(&args));
+    assert!(error.contains("may not post"), "{error}");
+    let args = post("surveyor");
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let root = ok("surveyor", &args).value["id"].as_i64().unwrap();
+    let root = root.to_string();
+    let error = refusal(as_lane(&["close", &root, "--by", "lane:t-1"]));
+    assert!(error.contains("close a thread"), "{error}");
+    match as_lane(&["read", "--for", "flywheel"]) {
+        Response::Ok(read) => assert!(read.text.contains("hi"), "{}", read.text),
+        Response::Error(error) => panic!("a lane reads: {error}"),
+    }
+
+    // Commitments: surveyor's own, which flywheel may not drop or finish.
+    let added = ok(
+        "surveyor",
+        &[
+            "commitment",
+            "add",
+            "--role",
+            "surveyor",
+            "--when",
+            "ticket:1:closed",
+            "--then",
+            "T",
+        ],
+    );
+    let id = format!("C-{}", added.value["id"].as_i64().unwrap());
+    let error = refusal(as_role(
+        "flywheel",
+        &["commitment", "drop", &id, "--why", "W"],
+    ));
+    assert!(error.contains("another role's commitment"), "{error}");
+    let error = refusal(as_role("flywheel", &["commitment", "done", &id]));
+    assert!(error.contains("another role's commitment"), "{error}");
+    ok("flywheel", &["commitment", "list", "--role", "surveyor"]);
+    ok("surveyor", &["commitment", "drop", &id, "--why", "W"]);
+    // Admin adds one for a role, through the service: the name it gives is
+    // the role's, not its own.
+    let admin = |args: &[&str]| ask_as(&world, args, own(), None);
+    match admin(&[
+        "commitment",
+        "add",
+        "--role",
+        "surveyor",
+        "--when",
+        "ticket:1:closed",
+        "--then",
+        "T",
+    ]) {
+        Response::Ok(_) => {}
+        Response::Error(error) => panic!("admin adds a commitment for a role: {error}"),
+    }
+
+    // Lessons: flywheel may not add one for surveyor or retire surveyor's.
+    let lesson = |role: &str| {
+        [
+            "lesson",
+            "add",
+            "--role",
+            role,
+            "--kind",
+            "fact",
+            "--scope",
+            "always",
+            "--evidence",
+            &format!("P-{root}"),
+            "--text",
+            "x",
+        ]
+        .map(String::from)
+    };
+    let args = lesson("surveyor");
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let error = refusal(as_role("flywheel", &args));
+    assert!(error.contains("lesson for another role"), "{error}");
+    match admin(&args) {
+        Response::Ok(_) => {}
+        Response::Error(error) => panic!("admin adds a lesson for a role: {error}"),
+    }
+    let added = ok("surveyor", &args);
+    let id = format!("L-{}", added.value["id"].as_i64().unwrap());
+    let error = refusal(as_role(
+        "flywheel",
+        &["lesson", "retire", &id, "--why", "W"],
+    ));
+    assert!(error.contains("another role's lesson"), "{error}");
+    ok("flywheel", &["lesson", "list", "--role", "surveyor"]);
+    ok("surveyor", &["lesson", "retire", &id, "--why", "W"]);
+
+    // A park for flywheel: surveyor moves it to switchyard, then unparks it
+    // with a note, and both records name surveyor.
+    park(&world, a, "job_failed");
+    ok(
+        "surveyor",
+        &["park", "move", "t-1", "--to", "switchyard", "--why", "W"],
+    );
+    assert_eq!(last_by(&world, a), ("park.moved".into(), "surveyor".into()));
+    ok("surveyor", &["unpark", "t-1", "--note", "go on"]);
+    assert_eq!(last_by(&world, a), ("unparked".into(), "surveyor".into()));
 }
 
 #[test]
@@ -4798,7 +5194,7 @@ fn a_request_over_the_limit_gets_an_error_and_is_not_buffered() {
     use yard::service::server::MAX_REQUEST;
     let world = World::new("socket-limit");
     let socket = world.config().service.socket.clone();
-    let listener = yard::service::bind(&socket).unwrap();
+    let listener = yard::service::bind(&socket, None).unwrap();
     let server = world.server();
     std::thread::spawn(move || server.serve(listener));
 
@@ -4834,7 +5230,7 @@ fn a_connection_over_the_cap_gets_an_error_and_an_idle_one_is_closed() {
     use yard::service::server::MAX_CONNECTIONS;
     let world = World::new("socket-cap");
     let socket = world.config().service.socket.clone();
-    let listener = yard::service::bind(&socket).unwrap();
+    let listener = yard::service::bind(&socket, None).unwrap();
     // Long enough that every idle connection is still open when the one over
     // the cap is accepted, even on a loaded host, and short enough that a
     // server closing after much longer than it fails the bound of ten times it
@@ -4895,7 +5291,7 @@ fn bind_makes_its_directory_closed_to_others_and_the_socket_0660() {
     use std::os::unix::fs::PermissionsExt;
     let world = World::new("socket-mode");
     let socket = world.dir.join("run/yard/yardd.sock");
-    let _listener = yard::service::bind(&socket).unwrap();
+    let _listener = yard::service::bind(&socket, None).unwrap();
     let dir = socket.parent().unwrap();
     let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
     assert_eq!(mode(dir) & 0o007, 0, "{:o}", mode(dir));
@@ -5918,6 +6314,7 @@ fn a_connected_worker_that_has_sent_no_capacity_has_no_caps_until_it_does() {
         lanes: Some(1),
         builds: None,
         repos: Vec::new(),
+        check_env: Vec::new(),
     });
     assert_eq!(
         caps(),
@@ -5942,6 +6339,7 @@ fn a_cap_over_a_workers_capacity_takes_effect_at_the_capacity() {
         lanes: Some(2),
         builds: Some(3),
         repos: vec!["example/widgets".to_string()],
+        check_env: Vec::new(),
     });
     assert!(world.shared.workers.insert(connection));
 
@@ -6033,6 +6431,7 @@ fn a_close_runs_though_its_hosts_lane_ceiling_fell_to_zero() {
         lanes: Some(0),
         builds: None,
         repos: vec!["example/widgets".to_string()],
+        check_env: Vec::new(),
     });
     assert!(world.shared.workers.insert(connection));
     let a = world.ticket("a", TicketKind::Task);
@@ -6138,6 +6537,7 @@ fn worker_with_ceiling(
         lanes: None,
         builds,
         repos: vec!["example/widgets".to_string()],
+        check_env: Vec::new(),
     });
     assert!(shared.workers.insert(connection.clone()));
     (connection, peer)
@@ -6193,6 +6593,7 @@ fn a_build_ceiling_lowered_between_ticks_holds_for_the_next_build_a_running_pass
                 lanes: None,
                 builds: Some(1),
                 repos: vec!["example/widgets".to_string()],
+                check_env: Vec::new(),
             });
         },
     );
@@ -6309,6 +6710,7 @@ fn a_hosts_caps_are_the_lower_of_yardds_and_its_workers_ceiling() {
         lanes,
         builds,
         repos: Vec::new(),
+        check_env: Vec::new(),
     };
     connection.receive(ceiling(Some(0), None));
     assert_eq!(
@@ -6617,6 +7019,71 @@ fn a_lane_token_is_refused_placing_a_thread_and_a_non_keeper_role_places_it() {
         panic!("a role places")
     };
     assert_eq!(placed.text, "Moved from Flakes to Console by switchyard");
+}
+
+/// Roles ticket R6, D-170-1: a post written with a running activation's
+/// token is stamped with that activation, and `yard activation cost`
+/// counts the role's stamped notes that reply to nothing.
+#[test]
+fn a_post_with_an_activation_token_is_stamped_and_counted_as_an_unprompted_note() {
+    let charter =
+        std::env::temp_dir().join(format!("yard-stamp-charter-{}.md", std::process::id()));
+    std::fs::write(&charter, "# Coordinator\n\nCoordinate.\n").unwrap();
+    let world = enforcing_with(
+        "stamp",
+        &format!(
+            "\n[roles.coordinator]\ncharter = {:?}\nmax_tokens_per_day = 1000000\n\
+             model = {{ model = \"model-a\", effort = \"medium\", family = \"family-a\" }}\n",
+            charter.display().to_string()
+        ),
+    );
+    let store = Store::open(&world.config().database, world.clock.clone())
+        .unwrap()
+        .with_routing(world.config().park_routing());
+    let subject = yard::store::Subject::parse("improve").unwrap();
+    let id = store
+        .start_activation("coordinator", subject, "admin")
+        .unwrap()
+        .id;
+    let started = yard::store::Started {
+        key: "act-1".to_string(),
+        model: None,
+        family: None,
+        brief_bytes: 0,
+        stable_bytes: 0,
+        stable_hash: "0".repeat(16),
+        lessons_applied: vec![],
+        lessons_left_out: vec![],
+    };
+    store.mark_running(id, &started).unwrap();
+    let hash = yard::service::actor::hash("yard_activation_1");
+    store
+        .issue_activation_token(id, "coordinator", &hash, Timestamp(i64::MAX))
+        .unwrap();
+    let role = role_token(&world, "coordinator");
+    let post = |token: &str, reply_to: Option<&str>| {
+        let mut args = vec!["post", "--from", "coordinator", "--text", "status"];
+        match reply_to {
+            Some(root) => args.extend(["--kind", "reply", "--reply-to", root]),
+            None => args.extend(["--kind", "note", "--to", "surveyor"]),
+        }
+        match ask_as(&world, &args, role_uid(), Some(token)) {
+            Response::Ok(output) => output.text,
+            refused => panic!("{refused:?}"),
+        }
+    };
+    let stamped = post("yard_activation_1", None);
+    post("yard_activation_1", Some(&stamped));
+    post(&role, None);
+
+    let output = world.ask(&["activation", "cost", "--role", "coordinator", "--days", "1"]);
+    assert_eq!(output.value[0]["unprompted_notes"], 1, "{}", output.value);
+    assert!(
+        output.text.contains("unprompted notes 1"),
+        "{}",
+        output.text
+    );
+    let _ = std::fs::remove_file(&charter);
 }
 
 /// A lane token minted under `holder`'s claim on `ticket`, as the conductor

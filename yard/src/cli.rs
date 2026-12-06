@@ -34,6 +34,7 @@ use crate::types::{
 };
 
 mod archive;
+pub mod check_perms;
 pub mod doctor;
 mod lessons;
 pub use archive::ArchiveCommand;
@@ -602,6 +603,12 @@ pub enum Command {
         #[command(subcommand)]
         command: ImportCommand,
     },
+    /// Send a repo's open tickets back to their issues for the old tools
+    /// (`docs/design/move.md`, section 8).
+    Export {
+        #[command(subcommand)]
+        command: ExportCommand,
+    },
     /// Search and read the closed issues and comments the import archived
     /// (`docs/design/move.md`, section 3). Read-only; never a ticket.
     Archive {
@@ -634,6 +641,22 @@ pub enum Command {
         #[command(subcommand)]
         command: PipelineCommand,
     },
+    /// The local check's receipts (`docs/design/pipeline.md`, section 5).
+    Check {
+        #[command(subcommand)]
+        command: CheckCommand,
+    },
+}
+
+#[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CheckCommand {
+    /// Delete the receipts a ticket's passed checks left, so no later check
+    /// of the same tree is taken as passed without running. A role's.
+    Forget {
+        #[arg(value_parser = parse_ticket)]
+        ticket: TicketId,
+    },
 }
 
 #[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
@@ -644,6 +667,24 @@ pub enum PipelineCommand {
     Show {
         /// The pipeline. Default: `default`.
         name: Option<String>,
+    },
+}
+
+#[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ExportCommand {
+    /// For each open ticket of the repo: push its saved head to its branch,
+    /// write its blockers, park, decisions and notes as one comment on its
+    /// issue, and put back a process label the old tools read. Refuses, and
+    /// writes nothing, while any ticket runs or any state has no label. A
+    /// second run edits the same comments.
+    Github {
+        /// The repo, `owner/name`, as the config names it.
+        repo: String,
+        /// The role exporting. Checked against the caller's token. Default:
+        /// the caller.
+        #[arg(long)]
+        by: Option<String>,
     },
 }
 
@@ -932,6 +973,23 @@ pub enum TicketCommand {
     },
     /// Print the ready list: open tickets with no open blocker and no live claim.
     Ready,
+    /// Send a ticket back to the old tools (`docs/design/move.md`, section
+    /// 6): its saved head pushed to its branch, one comment on its issue with
+    /// its blockers, park, decisions and notes, a process label put back and
+    /// the trial label taken off. Then the ticket closes, reason `returned`;
+    /// its issue stays open. Refused on a running ticket and one with no
+    /// issue.
+    Return {
+        #[arg(value_parser = parse_ticket)]
+        ticket: TicketId,
+        /// Why it goes back. Written into the comment.
+        #[arg(long, value_parser = parse_why)]
+        why: String,
+        /// The role sending it back. Checked against the caller's token: it
+        /// must be the caller's own name. Default: the caller.
+        #[arg(long)]
+        by: Option<String>,
+    },
     /// Ask for a ticket to close with no merge, and drop any claim on it.
     /// The next `yard run` posts the note on the issue and closes it.
     Close {
@@ -1128,7 +1186,8 @@ pub enum TopicCommand {
         /// The piece of work or stream, by slug.
         #[arg(long, required_unless_present = "general", conflicts_with = "general")]
         work: Option<String>,
-        /// Take it out of any piece of work, into General.
+        /// Put it in General: out of any piece of work, or a thread not
+        /// yet placed.
         #[arg(long)]
         general: bool,
         /// The role placing it. Checked against the caller's token: it must be the caller's own name.
@@ -1244,6 +1303,13 @@ fn parse_note(text: &str) -> Result<String, String> {
     }
 }
 
+fn parse_why(text: &str) -> Result<String, String> {
+    match text.trim().is_empty() {
+        true => Err("--why is blank".to_string()),
+        false => Ok(text.to_string()),
+    }
+}
+
 fn parse_kind(text: &str) -> Result<TicketKind, serde_json::Error> {
     serde_json::from_value(Value::String(text.to_string()))
 }
@@ -1295,6 +1361,16 @@ pub enum ActivationCommand {
         #[arg(value_parser = parse_activation)]
         id: i64,
     },
+    /// Per role and UTC day: the activations' tokens, wall time and cost,
+    /// the count of unprompted notes, and the long session's recorded day
+    /// beside them.
+    Cost {
+        #[arg(long)]
+        role: Option<String>,
+        /// How many days back, today included. Default: 7.
+        #[arg(long, default_value_t = 7)]
+        days: u32,
+    },
 }
 
 /// An activation id: `A-<n>` or `<n>`.
@@ -1305,6 +1381,44 @@ fn parse_activation(text: &str) -> Result<i64, String> {
         .ok()
         .filter(|id| *id > 0)
         .ok_or_else(|| format!("`{text}` is not an activation: write A-<n>"))
+}
+
+/// One line of `yard activation cost`: the activations' figures, then the
+/// long session's recorded day. An unknown figure prints as `-`.
+fn cost_line(day: &crate::store::CostDay) -> String {
+    let n = |figure: Option<i64>| figure.map_or("-".to_string(), |figure| figure.to_string());
+    let usd = |cost: Option<f64>| cost.map_or("-".to_string(), |cost| format!("${cost:.2}"));
+    let session = match &day.session {
+        Some(session) => format!(
+            "in {} cache read {} cache write {} out {} wall {} ms {} turns cost {}",
+            session.tokens_in,
+            session.cache_read,
+            session.cache_write,
+            session.tokens_out,
+            session.wall_ms,
+            session.turns,
+            usd(session.cost_usd)
+        ),
+        None => "none recorded".to_string(),
+    };
+    format!(
+        "{} {}\tactivations {}\tin {} cache read {} cache write {} out {} wall {} ms\t\
+         cost {} ({} with no cost)\tunprompted notes {}\tmisses {} by itself, {} by others\t\
+         long session: {session}",
+        day.role,
+        day.day,
+        day.activations,
+        n(day.tokens_in),
+        n(day.cache_read),
+        n(day.cache_write),
+        n(day.tokens_out),
+        n(day.wall_ms),
+        usd(day.cost_usd),
+        day.cost_missing,
+        day.unprompted_notes,
+        day.misses_by_role,
+        day.misses_by_others,
+    )
 }
 
 /// One line of `yard activation list`.
@@ -1345,6 +1459,15 @@ fn activation_command(
                 .map(activation_line)
                 .collect::<Vec<_>>()
                 .join("\n");
+            return Output::new(rows, text);
+        }
+        ActivationCommand::Cost { role, days } => {
+            let roles = match role {
+                Some(role) => vec![role.as_str()],
+                None => config.role_names(),
+            };
+            let rows = store.cost_days(&roles, *days)?;
+            let text = rows.iter().map(cost_line).collect::<Vec<_>>().join("\n");
             return Output::new(rows, text);
         }
         ActivationCommand::Show { id } => {
@@ -1389,12 +1512,14 @@ fn activation_command(
     let preamble = read(&config.jobs.briefs.join(crate::brief::PREAMBLE_FILE))?;
     let charter = read(charter_path)?;
     let subject = crate::store::Subject::parse(subject)?;
-    let brief = crate::brief::build(store, role, &settings, subject, &preamble, &charter).map_err(
-        |error| match error {
-            crate::brief::BriefError::Store(error) => CliError::from(error),
-            other => CliError::Usage(other.to_string()),
-        },
-    )?;
+    let triage = crate::brief::triage_for(store, config, role, subject).map_err(CliError::Usage)?;
+    let brief = crate::brief::build(
+        store, role, &settings, subject, &preamble, &charter, &triage,
+    )
+    .map_err(|error| match error {
+        crate::brief::BriefError::Store(error) => CliError::from(error),
+        other => CliError::Usage(other.to_string()),
+    })?;
     let text = brief.text();
     let value = json!({
         "brief": text,
@@ -1484,6 +1609,8 @@ pub enum CliError {
     Usage(String),
     #[error(transparent)]
     Import(#[from] crate::import::ImportError),
+    #[error(transparent)]
+    Export(#[from] crate::export::ExportError),
 }
 
 /// What a command prints, and the exit code.
@@ -1898,11 +2025,14 @@ pub fn live_ports(
         ci_labels: Vec::new(),
         only_label: None,
         team_logins: Vec::new(),
+        milestones: Vec::new(),
         import: crate::config::Import::default(),
+        export: crate::config::Export::default(),
         lanes: None,
         builds: None,
         build_mem_gb: 0,
         build_free_gb: 0,
+        receipt_days: 3,
     });
     let mut git = LiveGit::new(&config.clones, &config.worktrees);
     git.main = repo.base_branch.clone();
@@ -2002,6 +2132,10 @@ pub fn execute(command: &Command, env: &Env<'_>, stdin: &mut dyn Read) -> Result
         Command::Import { command } => {
             import_command(command, env.store, env.config, env.github, stdin)
         }
+        Command::Export { .. }
+        | Command::Ticket {
+            command: TicketCommand::Return { .. },
+        } => move_out(command, env.store, env.config, env.git, env.github),
         command => {
             let on_base = |repo: &str, path: &str| -> Result<bool, CliError> {
                 Ok(env
@@ -2012,6 +2146,28 @@ pub fn execute(command: &Command, env: &Env<'_>, stdin: &mut dyn Read) -> Result
             execute_store_on(command, env.store, env.config, stdin, &|| Ok(()), &on_base)
         }
     }
+}
+
+/// `yard export github` and `yard ticket return` (move.md sections 6 and
+/// 8), through `git` on the repo's clone and `github`.
+pub fn move_out(
+    command: &Command,
+    store: &Store,
+    config: &Config,
+    git: &dyn Git,
+    github: &dyn GitHub,
+) -> Result<Output, CliError> {
+    let report = match command {
+        Command::Export {
+            command: ExportCommand::Github { repo, .. },
+        } => crate::export::github(store, config, git, github, repo)?,
+        Command::Ticket {
+            command: TicketCommand::Return { ticket, why, by },
+        } => crate::export::return_ticket(store, config, git, github, *ticket, why, named(by)?)?,
+        _ => return Err(CliError::Usage("not an export or a return".to_string())),
+    };
+    let text = report.text.trim_end().to_string();
+    Output::new(report, text)
 }
 
 /// `yard import github`. Park files come from the directory named, or, for
@@ -2133,6 +2289,7 @@ pub fn execute_store_on(
         Command::Run { .. } => Err(CliError::NeedsService("run")),
         Command::Adopt { .. } => Err(CliError::NeedsService("adopt")),
         Command::Import { .. } => Err(CliError::NeedsService("import")),
+        Command::Export { .. } => Err(CliError::NeedsService("export")),
         Command::Pause { .. } => Err(CliError::NeedsService("pause")),
         Command::Resume { .. } => Err(CliError::NeedsService("resume")),
         Command::Caps { .. } => Err(CliError::NeedsService("caps")),
@@ -2158,6 +2315,16 @@ pub fn execute_store_on(
             "credential is git's helper and runs in the client".to_string(),
         )),
         Command::Pipeline { command } => pipeline_command(command),
+        Command::Check {
+            command: CheckCommand::Forget { ticket },
+        } => {
+            let forgotten = store.forget_receipts(*ticket)?;
+            let text = format!("{ticket}: {forgotten} check receipts deleted");
+            Output::new(
+                serde_json::json!({"ticket": ticket, "forgotten": forgotten}),
+                text,
+            )
+        }
         Command::Post {
             from,
             to,
@@ -3044,6 +3211,9 @@ pub fn by_of(command: &mut Command) -> Option<&mut Option<String>> {
         | Command::Import {
             command: ImportCommand::Github { by, .. },
         }
+        | Command::Export {
+            command: ExportCommand::Github { by, .. },
+        }
         | Command::Answer { by, .. }
         | Command::Settle { by, .. }
         | Command::Decision {
@@ -3061,6 +3231,7 @@ pub fn by_of(command: &mut Command) -> Option<&mut Option<String>> {
         | Command::Ticket {
             command:
                 TicketCommand::Close { by, .. }
+                | TicketCommand::Return { by, .. }
                 | TicketCommand::Tier { by, .. }
                 | TicketCommand::Edit { by, .. }
                 | TicketCommand::Priority { by, .. }
@@ -3663,7 +3834,8 @@ fn ticket_command(
             hold(store, *ticket, until.as_deref(), *sighting, issue, *clear)?;
             show(store, *ticket)
         }
-        TicketCommand::Ready => ready(store.ready_ordered()?),
+        TicketCommand::Ready => ready(store.ready_ordered(&config.milestones())?),
+        TicketCommand::Return { .. } => Err(CliError::NeedsService("ticket return")),
         TicketCommand::Close { ticket, note, by } => {
             let event = Event::CloseRequested {
                 reason: note.clone(),
@@ -3819,6 +3991,11 @@ fn run_pass(
             environment_hints,
             docs,
             merge,
+            receipt_days: env
+                .config
+                .repos
+                .get(&repo)
+                .map_or(0, |repo| repo.receipt_days),
         },
     };
     outcome(&conductor.run(ticket)?)
@@ -3871,6 +4048,9 @@ fn waiting_on(wait: &Wait) -> String {
         Wait::Rerun => "CI was asked to rerun the failed jobs".to_string(),
         Wait::FailedRunNotDone => "a failed run still has jobs running".to_string(),
         Wait::NoModel(why) => why.clone(),
+        Wait::StaleConflict => {
+            "GitHub still reports a conflict with main that is already merged".to_string()
+        }
         Wait::MainRed(failed) => format!("main is red, and what fails is main's: {failed}"),
     }
 }
@@ -4486,6 +4666,105 @@ mod tests {
         );
         let record = world.store.events(TicketId(1)).unwrap();
         assert_eq!(record.last().unwrap().payload["seen"], report["seen"]);
+    }
+
+    /// A ticket whose verify held its one finding for surveyor, driven to the
+    /// `surveyor` park.
+    fn parked_on_surveyor(name: &str) -> World {
+        let world = World::new(name);
+        world.new_ticket("Work", &[]);
+        let review = JobOutput::Review {
+            findings: vec![("doc line a user sees".to_string(), Cause::Implementation)],
+        };
+        world
+            .jobs
+            .script(JobKind::Review, JobState::Succeeded, review);
+        let verify = JobOutput::Verify {
+            quotes: quoted(&[FindingId(1)]),
+            reading: None,
+            open: vec![FindingId(1)],
+            new: Vec::new(),
+            surveyor: vec![FindingId(1)],
+            preexisting: Vec::new(),
+            causes: Vec::new(),
+            elsewhere: Vec::new(),
+        };
+        world
+            .jobs
+            .script(JobKind::Verify, JobState::Succeeded, verify);
+        let park = drive(&world);
+        assert_eq!(park.code, EXIT_PARK, "{}", park.text);
+        assert_eq!(park.value["report"]["reason"], "surveyor");
+        world
+    }
+
+    fn fix_briefs(world: &World) -> Vec<String> {
+        let started = world.jobs.started().into_iter();
+        started
+            .filter(|spec| spec.kind == JobKind::Fix)
+            .map(|spec| spec.brief)
+            .collect()
+    }
+
+    /// A ruling on a `surveyor` park takes the held finding out of the hold
+    /// and buys one fix round, whose brief names the park and the ruling
+    /// (D-239-4).
+    #[test]
+    fn a_ruling_on_a_surveyor_park_runs_a_fix_with_the_ruling() {
+        let world = parked_on_surveyor("surveyor-ruling");
+        assert_eq!(fix_briefs(&world).len(), 1);
+        let unpark = ["unpark", "t-1", "--by", "surveyor", "--ruling", NOTE];
+        world.yard(&unpark).unwrap();
+        let record = world.store.events(TicketId(1)).unwrap();
+        let unparked = &record.last().unwrap().payload;
+        assert_eq!(unparked["ruling"], "D-1-1");
+        assert_eq!(unparked["findings"], json!([1]));
+
+        let done = drive(&world);
+        assert_eq!(done.code, EXIT_DONE, "{}", done.text);
+        let briefs = fix_briefs(&world);
+        assert_eq!(briefs.len(), 2);
+        let brief = &briefs[1];
+        assert!(brief.contains("parked `surveyor`"), "{brief}");
+        assert!(
+            brief.contains(&format!("released with ruling D-1-1: {NOTE}")),
+            "{brief}"
+        );
+        let mut sent = world
+            .jobs
+            .started()
+            .into_iter()
+            .filter(|spec| spec.kind == JobKind::Fix);
+        let sent: Vec<FindingId> = sent
+            .next_back()
+            .unwrap()
+            .findings
+            .iter()
+            .map(|f| f.id)
+            .collect();
+        assert_eq!(sent, [FindingId(1)]);
+        assert!(world.store.open_findings(TicketId(1)).unwrap().is_empty());
+    }
+
+    /// `yard settle` on a `surveyor` park still closes the held finding with
+    /// no fix: it stays the path for a finding that is wrong.
+    #[test]
+    fn settling_a_finding_held_for_surveyor_closes_it_with_no_fix() {
+        let world = parked_on_surveyor("surveyor-settle");
+        let settle = [
+            "settle",
+            "t-1",
+            "--by",
+            "surveyor",
+            "1",
+            "--text",
+            "Not a defect.",
+        ];
+        world.yard(&settle).unwrap();
+        assert!(world.store.open_findings(TicketId(1)).unwrap().is_empty());
+        let done = drive(&world);
+        assert_eq!(done.code, EXIT_DONE, "{}", done.text);
+        assert_eq!(fix_briefs(&world).len(), 1);
     }
 
     /// Settling the one open finding of a ticket parked `round_limit` appends
@@ -7406,6 +7685,32 @@ mod tests {
     }
 
     #[test]
+    fn check_forget_deletes_the_ticket_s_receipts() {
+        let world = World::new("check-forget");
+        world.new_ticket("Work", &[]);
+        let ticket = TicketId(1);
+        let run = world.store.start_run(ticket, "a").unwrap();
+        let job = world
+            .store
+            .new_job(run, ticket, crate::ports::job_runner::JobKind::Check)
+            .unwrap()
+            .id;
+        let key = crate::store::ReceiptKey {
+            repo: "example/widgets".to_string(),
+            tree: "t1".to_string(),
+            command_hash: crate::store::command_hash(&["cargo test".to_string()]),
+            tools: String::new(),
+            host: "a".to_string(),
+        };
+        world.store.write_receipt(&key, job).unwrap();
+        let forgot = world.yard(&["check", "forget", "t-1"]).unwrap();
+        assert_eq!(forgot.value, json!({"ticket": "t-1", "forgotten": 1}));
+        assert_eq!(forgot.text, "t-1: 1 check receipts deleted");
+        let day = std::time::Duration::from_secs(24 * 60 * 60);
+        assert_eq!(world.store.receipt(&key, day).unwrap(), None);
+    }
+
+    #[test]
     fn claim_prints_the_claim_and_takes_the_ticket_off_the_ready_list() {
         let world = World::new("claim");
         world.new_ticket("Work", &[]);
@@ -8914,6 +9219,40 @@ esac
                 .turns,
             11
         );
+    }
+
+    /// The command roles.md section 6 documents records a day's cost with
+    /// `--cost`.
+    #[test]
+    fn a_session_day_records_its_cost_with_the_documented_cost_flag() {
+        let world = World::new("session-cost");
+        let rec = world
+            .yard(&[
+                "session",
+                "record",
+                "--role",
+                "coordinator",
+                "--day",
+                "2026-12-01",
+                "--in",
+                "1",
+                "--cache-read",
+                "2",
+                "--cache-write",
+                "3",
+                "--out",
+                "4",
+                "--wall-ms",
+                "5",
+                "--turns",
+                "6",
+                "--cost",
+                "1.25",
+                "--by",
+                "admin",
+            ])
+            .unwrap();
+        assert_eq!(rec.value["cost_usd"], 1.25);
     }
 
     #[test]
