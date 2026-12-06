@@ -677,6 +677,10 @@ impl JobRunner for Gated<'_> {
         self.jobs.can_resume(job)
     }
 
+    fn recorded_by(&self, kind: JobKind) -> Option<String> {
+        self.jobs.recorded_by(kind)
+    }
+
     /// Gated as a start is: a resume runs a model too.
     fn resume(
         &self,
@@ -818,6 +822,7 @@ mod tests {
         ended: Mutex<HashSet<String>>,
         changed: Condvar,
         stop_fails: AtomicBool,
+        heads: Mutex<Vec<Option<crate::types::CommitSha>>>,
     }
 
     impl Held {
@@ -851,8 +856,9 @@ mod tests {
                 list: Vec::new(),
             })
         }
-        fn start(&self, key: &str, _: &JobSpec) -> Result<JobHandle, PortError> {
+        fn start(&self, key: &str, spec: &JobSpec) -> Result<JobHandle, PortError> {
             let _ended = self.ended.lock().unwrap();
+            self.heads.lock().unwrap().push(spec.head.clone());
             let now = self.running.fetch_add(1, Ordering::SeqCst) + 1;
             self.most.fetch_max(now, Ordering::SeqCst);
             self.changed.notify_all();
@@ -892,6 +898,7 @@ mod tests {
 
     fn spec(kind: JobKind) -> JobSpec {
         JobSpec {
+            head: None,
             token: None,
             ticket: crate::types::TicketId(1),
             ticket_kind: crate::store::TicketKind::Task,
@@ -1002,6 +1009,21 @@ mod tests {
         slots.set_cap(1);
         waiting.join().unwrap();
         assert_eq!(slots.in_use(), 0);
+    }
+
+    #[test]
+    fn a_review_launched_through_the_gate_keeps_the_head_it_names() {
+        let jobs = Held::default();
+        let slots = BuildSlots::new(1);
+        gated(&jobs, &slots, FOREVER, |gate| {
+            let head = crate::types::CommitSha("abc123".to_string());
+            let review = JobSpec {
+                head: Some(head.clone()),
+                ..spec(JobKind::Review)
+            };
+            gate.start("r1", &review).unwrap();
+            assert_eq!(*jobs.heads.lock().unwrap(), [Some(head)]);
+        });
     }
 
     #[test]

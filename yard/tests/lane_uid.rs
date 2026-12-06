@@ -298,3 +298,112 @@ fn a_user_only_in_the_socket_group_connects_and_one_in_neither_is_refused() {
     );
     let _ = fs::remove_dir_all(&dir);
 }
+
+/// Reviews out of lanes' reach (identities.md ticket 6). The review runner's
+/// user (`yard-review-run`) and the lane user (`yard-lane`) are both played
+/// by `YARD_TEST_LANE_USER`, and the review worker's user (`yard-review`) by
+/// the test's own: neither of those can read the review worker's token file
+/// or its `/proc/<pid>/environ`. The lane user cannot read a review checkout
+/// that `Runner::review_checkout` makes, run here as the test's own user
+/// standing in for `yard-review-run`.
+#[test]
+fn the_review_runner_and_lanes_cannot_reach_the_review_token_and_lanes_cannot_read_review_checkouts()
+ {
+    let Ok(other) = std::env::var("YARD_TEST_LANE_USER") else {
+        eprintln!("skipped: set YARD_TEST_LANE_USER to a second user (Linux CI does)");
+        return;
+    };
+    let dir = temp_dir("review");
+
+    // The review worker's token file, 0600 as INSTALL.md says.
+    let token = dir.join("review.token");
+    fs::write(&token, "REVIEW-SECRET").unwrap();
+    mode(&token, 0o600);
+    let read = as_user(&other, &["cat", token.to_str().unwrap()]);
+    assert!(!read.status.success(), "{}", text(&read));
+    assert!(!String::from_utf8_lossy(&read.stdout).contains("REVIEW-SECRET"));
+
+    // A review checkout, made by the review runner's own code: the test's
+    // user plays `yard-review-run` here and the other user plays a lane. The
+    // runner fetches the head from a repo on disk, as it fetches from GitHub.
+    let origin = dir.join("remote/owner/name");
+    fs::create_dir_all(&origin).unwrap();
+    let git = |args: &[&str]| {
+        let done = Command::new("git")
+            .arg("-C")
+            .arg(&origin)
+            .args([
+                "-c",
+                "user.name=yard test",
+                "-c",
+                "user.email=t@example.invalid",
+            ])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(done.status.success(), "{}", text(&done));
+        String::from_utf8_lossy(&done.stdout).trim().to_string()
+    };
+    git(&["init", "--quiet", "-b", "main"]);
+    git(&["config", "uploadpack.allowAnySHA1InWant", "true"]);
+    fs::write(origin.join("main.rs"), "UNMERGED-CODE").unwrap();
+    git(&["add", "main.rs"]);
+    git(&["commit", "--quiet", "-m", "one"]);
+    let head = git(&["rev-parse", "HEAD"]);
+    let review_file = dir.join("review-worker.toml");
+    fs::write(
+        &review_file,
+        format!(
+            "yardd = \"127.0.0.1:7979\"\nhost = \"worker:review\"\ntoken_file = \"review.token\"\n\
+             yard = \"yard\"\ndelegate = \"delegate\"\nstate = \"review/jobs\"\n\
+             check_tmp = \"review/tmp\"\nclones = \"review/clones\"\n\
+             worktrees = \"review/worktrees\"\nreview = true\nremote = \"{}\"\n",
+            dir.join("remote").display()
+        ),
+    )
+    .unwrap();
+    let runner = yard::worker::runner::Runner::new(WorkerConfig::load(&review_file).unwrap());
+    let order: yard::ports::job_runner::live::Order = serde_json::from_value(serde_json::json!({
+        "kind": "review", "ticket": "t-1", "worktree": "", "findings": []
+    }))
+    .unwrap();
+    let review = yard::ports::job_runner::live::ReviewOrder {
+        repo: "owner/name".to_string(),
+        commit: yard::types::CommitSha(head),
+        base_branch: "main".to_string(),
+        fetch_token: None,
+    };
+    let made = runner.review_checkout(&order, &review).unwrap();
+    let worktrees = dir.join("review").join("worktrees");
+    let checkout = made.worktree;
+    let source = checkout.join("main.rs");
+    // The runner's own user reads it, so the denials below are the modes'.
+    assert_eq!(fs::read_to_string(&source).unwrap(), "UNMERGED-CODE");
+    // The lane user reaches `dir` and `dir/review`, but nothing under the
+    // worktrees root.
+    mode(&dir.join("review"), 0o755);
+    for path in [&worktrees, &checkout] {
+        let list = as_user(&other, &["ls", path.to_str().unwrap()]);
+        assert!(!list.status.success(), "{}", text(&list));
+    }
+    let read = as_user(&other, &["cat", source.to_str().unwrap()]);
+    assert!(!read.status.success(), "{}", text(&read));
+    assert!(!String::from_utf8_lossy(&read.stdout).contains("UNMERGED-CODE"));
+
+    if cfg!(target_os = "linux") {
+        let mut worker_process = Command::new("cat")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .env("GIT_CONFIG_VALUE_0", "AUTHORIZATION: basic FETCH-SECRET")
+            .spawn()
+            .unwrap();
+        let environ = format!("/proc/{}/environ", worker_process.id());
+        let read = as_user(&other, &["cat", &environ]);
+        assert!(worker_process.try_wait().unwrap().is_none());
+        drop(worker_process.stdin.take());
+        let _ = worker_process.wait();
+        assert!(!read.status.success(), "{}", text(&read));
+        assert!(!String::from_utf8_lossy(&read.stdout).contains("FETCH-SECRET"));
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
