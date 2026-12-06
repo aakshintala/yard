@@ -1502,3 +1502,73 @@ Done when:
 - [ ] At 1000px the rail covers the main column and the left column stays; at 390px nothing changes (tests).
 - [ ] Needs you in the main column lists every owed thread (test with seven).
 - [ ] The place and the open thread are restored from the address after a reload (test). `console/shots.sh` takes a channel at 1280px with the rail closed and open.
+
+## Amendment 2026-12-06 (11): search
+
+Nothing found an old thread but scrolling, and Amendment (10) leans on search: a done thread stays in its channel and a hidden channel is out of sight.
+
+| Decision | Chosen | Rejected |
+|---|---|---|
+| What a result is | One row per thread, with its best matching line and a count of matches | One row per post: one busy thread fills the list, and a thread here has a title the owner knows it by |
+| Narrowing | Three chips: kind, place, and who wrote it | Words only, which cannot ask what one role said; typed filters such as `from:`, which are awkward on a phone |
+| What is searched | Threads and tickets now. Each result has a kind, so pull request titles and session logs (harness.md, section 3) are added later as a kind each | Everything at once. Events are not a kind: they are many and are read by a role's query, not by eye |
+
+### What is searched and how
+
+| Item | Rule |
+|---|---|
+| Threads | A thread's title and the text of each post in it that is not an `event`. Open and done threads, muted ones, and threads in hidden channels |
+| Tickets | A ticket's id, title and body, open or closed |
+| Words | Every word of the query must be in the thread or the ticket; the last word matches the start of a word, so results follow typing. Case and accents are ignored. Punctuation separates words; nothing in the query is an operator |
+| Bounds | A query is 2 to 200 bytes after trimming. A shorter one returns nothing and is not an error |
+| Order | Results whose title holds every word come first, then the rest; each group by latest activity, newest first. 20 to a page |
+| The index | A full-text index in the store, written in the same transaction as the post, the title or the ticket it covers, and built from the existing rows when the store is upgraded |
+
+### On screen
+
+| Item | Rule |
+|---|---|
+| Where | Under 900px, a search row at the top of home; a press opens search over the whole screen with the box in focus. From 900px, "Search" in the left column and the shortcut Command-K (Control-K off the Mac) open a panel 640px wide at the top of the window |
+| Chips | Under the box. Kind: All, Conversations, Tickets. In: a channel, General or a role's page. From: a role or the owner. In and From describe posts, so with either set only conversations show. Opened from inside a channel or a role's page, In starts set to it; one press clears a chip |
+| A thread's row | The title; its place, with "Done" or "Hidden" where that holds; the best matching line as "<Sender>: <text>", cut to 140 bytes around the first match; "<n> matches" above one; the time of its latest post. Matching words are bold |
+| A ticket's row | Its id and title, its state, and the matching line of the body when the title does not hold the words |
+| Opening | A thread opens at its first matching post (in the rail from 900px), with the words marked and a control that steps to the next and the previous match and reads "2 of 4". A ticket opens its page |
+| Keys | From 900px, Up and Down move through the rows, Return opens, Escape closes the panel and returns focus to where it was |
+| While typing | The page asks 200 ms after the last key and drops an answer to an older query |
+| Nothing found | "No threads or tickets match", and which chips are set |
+
+### Contract changes
+
+| Where | Change |
+|---|---|
+| Reads | `GET /api/search?q=<words>&kind=<topic or ticket>&in=<work slug, "general" or "role:<name>">&from=<role or "owner">&before=<cursor>`. Returns `{"results": [...], "next_before": <cursor or null>}`. 400 `kind`, `in` or `from` for a value it does not know |
+| Reads | A `topic` result: `{"kind": "topic", "id", "title", "place": {"kind": "work", "general" or "role", "name", "slug", "hidden"}, "state", "muted", "matches": <count>, "line": {"post", "sender", "text", "at"}, "last_at", "in_title": <bool>}` |
+| Reads | A `ticket` result: `{"kind": "ticket", "id", "title", "state", "line": <text or null>, "last_at", "in_title"}` |
+| Reads | `GET /api/topics/{id}?q=<words>` adds `"matches": [<post id>, ...]`, oldest first |
+| Store | The full-text index over posts, titles and tickets |
+
+Search is a read like the others: it needs what they need and no more.
+
+### 41. Search: the index and the read
+
+Depends on 39.
+
+Done when:
+- [ ] The index is written with each post, title change and ticket write, in the same transaction, and is built from the existing rows on upgrade (tests, with an upgrade test over a store that holds posts).
+- [ ] `GET /api/search` returns the two shapes; every word must match and the last matches a prefix; case and accents are ignored; an `event` post is not searched; a query under 2 bytes returns nothing; operators and quotes in a query are plain text (tests, including a query of punctuation only).
+- [ ] `kind`, `in` and `from` narrow as ruled, and `in` or `from` leaves tickets out; an unknown value is 400 (tests).
+- [ ] Title matches come first, then latest activity; paging by `before` walks 45 results with none missed or repeated (test).
+- [ ] A done thread, a muted one and a thread in a hidden channel are found, with `state` and `place.hidden` set (test).
+- [ ] `GET /api/topics/{id}?q=` lists the matching posts (test). The fixtures hold a search answer.
+
+### 42. Search in the page
+
+Depends on 41 and 40.
+
+Done when:
+- [ ] At 390px the search row opens search over the screen; at 1280px Search and the shortcut open the panel; Escape closes it and focus returns (tests).
+- [ ] The three chips narrow as ruled; In starts set when opened from a channel or a role's page (tests).
+- [ ] A thread's row and a ticket's row hold what is ruled, with the matching words bold; the row is cut around the match (tests).
+- [ ] Opening a thread scrolls to the first match, marks the words and steps through matches with the count; at 1280px it opens in the rail (tests).
+- [ ] The page asks 200 ms after the last key and an older answer arriving late is dropped (test). Up, Down and Return work the list (test).
+- [ ] `console/shots.sh` takes search at 390px and at 1280px.

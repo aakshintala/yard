@@ -169,7 +169,7 @@ Depends on 3, 6, and console tickets 34 and 35 and cards ticket 3. Done when:
 
 **The owner starts using the app here**, on both devices: ticket 7 needs sign-in, which needs the install.
 
-The order after that: pictures (13) first, then acting on a thread, System and hidden channels, the Mac's own, the rest of the page and keeping up with Rune. Notifications (9, 10, 14) come after those: a notification only has to prompt the owner to open the app. Reading aloud and text size (16) and encrypted notifications (19) are last.
+The order after that: pictures (13) first, then acting on a thread, System and hidden channels, the Mac's own, search (20), the rest of the page and keeping up with Rune. Notifications (9, 10, 14) come after those: a notification only has to prompt the owner to open the app. Reading aloud and text size (16) and encrypted notifications (19) are last.
 
 ### 8. Install on the Mac and the iPhone
 
@@ -244,3 +244,10 @@ Depends on 9, 10. Done when:
 - [ ] A note in the PR states whether a notification extension can be built for the app, in Rust or as the Swift fallback. Built only if it can; otherwise the ticket stops and says so.
 - [ ] `yardd` encrypts the thread's title to a key the device registered, and the extension shows it; where it cannot, the role-only line shows.
 - [ ] A permission card's notification has "Allow once" and "Deny", each needing the device unlocked, and each writes the answer (tests; an owner step on the iPhone).
+
+### 20. Search
+
+Depends on 6, and console ticket 41. Done when:
+- [ ] Search opens from the row at the top of Home on iPhone, and from the left column and Command-K on the Mac, with the three chips of Amendment 2026-12-06 (11) of `console-api.md` (rendered tests at 390 points wide and at 1200).
+- [ ] A thread's row and a ticket's row are drawn as ruled; opening a thread goes to the first match, marks the words and steps through matches; on the Mac it opens in the rail (tests).
+- [ ] The app asks 200 ms after the last key and drops an older answer (test).
