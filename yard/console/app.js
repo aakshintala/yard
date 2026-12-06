@@ -13,7 +13,7 @@ const state = {
   pick: null,                  // { post, key }: the answer option selected
   tags: [], cc: [],            // names the next post tags and copies
   picker: null,                // "tag", "work" or "role": the open menu
-  nt: { work: null, role: null }, continues: null,
+  nt: { work: null, roles: [] }, continues: null,   // roles: the roles a new thread is to, any number
   shown: new Set()             // topics whose summary is shown
 };
 const data = {};   // endpoint name -> parsed JSON
@@ -216,6 +216,19 @@ async function send(path, body, done, signed, sheet) {
 const $ = s => document.querySelector(s);
 const esc = s => String(s == null ? "" : s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const hm = ms => ms == null ? "" : new Date(ms).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false });
+/* A post's or a row's time: today "04:10"; one to six calendar days back "Fri 04:10"; earlier this year "28 Nov 04:10";
+   an earlier year "28 Nov 2025". Calendar days in the device's time zone, never a count of hours. */
+const WEEKDAY = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+const MONTH = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+function when(ms, now = Date.now()) {
+  if (ms == null) return "";
+  const d = new Date(ms), n = new Date(now);
+  const days = Math.round((new Date(n.getFullYear(), n.getMonth(), n.getDate()) - new Date(d.getFullYear(), d.getMonth(), d.getDate())) / 864e5);   // round: a day across a clock change is 23 or 25 hours
+  if (days <= 0) return hm(ms);
+  if (days < 7) return `${WEEKDAY[d.getDay()]} ${hm(ms)}`;
+  if (d.getFullYear() === n.getFullYear()) return `${d.getDate()} ${MONTH[d.getMonth()]} ${hm(ms)}`;
+  return `${d.getDate()} ${MONTH[d.getMonth()]} ${d.getFullYear()}`;
+}
 const cap = s => s ? s[0].toUpperCase() + s.slice(1) : "";
 const nameOf = n => n === "owner" ? "You" : n === "yardd" ? "Yard" : cap(n);
 const andList = a => a.length < 2 ? a.join("") : `${a.slice(0, -1).join(", ")} and ${a[a.length - 1]}`;
@@ -245,6 +258,11 @@ const mark = (n, sm) => `<span class="mark${sm ? " sm" : ""}" data-role="${esc(n
 function toast(msg) {
   const t = $("#toast"); t.textContent = ""; t.textContent = msg;   // always rendered: a region that appears with its text is not announced
   clearTimeout(toast.h); toast.h = setTimeout(() => { t.textContent = ""; }, 2600);
+}
+/* A line at the foot with one action, for 8 seconds: Done's Undo (Amendment 2026-12-06 (10)). */
+function toastUndo(msg, id) {
+  const t = $("#toast"); t.textContent = ""; t.innerHTML = `${esc(msg)} <button type="button" class="undo" data-undo="${esc(id)}">Undo</button>`;
+  clearTimeout(toast.h); toast.h = setTimeout(() => { t.textContent = ""; }, 8000);
 }
 let footErr = false;
 function renderFoot() {
@@ -354,11 +372,14 @@ function threadRow(t, inWork) {
   const who = nameOf(t.last_from), asks = ask && t.last_from !== "owner" && t.owes.includes("owner") && t.kind === "question" ? " asks" : "";
   return `<div class="trow${t.muted ? " is-muted" : ""}" data-row="${esc(t.id)}">
     <button type="button" class="t${ask ? " ask" : ""}${unread(t) ? " unread" : ""}" data-open="topic" data-id="${esc(t.id)}"${cur ? ' aria-current="true"' : ""}>
-      <span class="title">${esc(t.title)}${t.muted ? '<span class="mlabel">muted</span>' : ""}</span><time>${hm(t.last_at)}</time>
+      <span class="title">${esc(t.title)}${t.muted ? '<span class="mlabel">muted</span>' : ""}</span><time>${when(t.last_at)}</time>
       <span class="last">${ask ? `<span class="needs-tag">Needs you.</span> ` : ""}${esc(who)}${asks}: ${esc(t.headline || t.last)}</span>
       <span class="in">${esc(rowWhere(t, inWork))}${unread(t) ? SR(". New posts") : ""}</span></button>
-    ${t.state === "open" ? `<span class="rowacts">${muteButton(t)}${archiveButton(t)}</span>` : ""}</div>`;
+    ${t.state === "open" ? `<span class="rowacts">${muteButton(t)}${archiveButton(t)}</span><button type="button" class="rowmenu" data-rowmenu="${esc(t.id)}" aria-haspopup="dialog">Actions for ${esc(t.title)}</button>${swipeActs(t)}` : ""}</div>`;
 }
+/* Under 900px a row has no buttons of its own: a swipe uncovers these, and a long press offers both in a sheet, which
+   is also how a screen reader reaches them (the "Actions" button, drawn only when it has focus). Hidden from 900px, where the row's hover controls stand. */
+const swipeActs = t => `<span class="swipe" aria-hidden="true"><button type="button" class="sw mute" tabindex="-1" data-mute="${esc(t.id)}" data-muted="${t.muted}">${t.muted ? "Unmute" : "Mute"}</button><button type="button" class="sw done" tabindex="-1" data-done="${esc(t.id)}"><span>✓</span> Done</button></span>`;
 /* Rows that need the owner first, then the rest, then muted ones under "Muted"; newest first in each. */
 function sortRows(ts) {
   const by = (a, b) => b.last_at - a.last_at;
@@ -481,19 +502,24 @@ function questionHtml(p, t, ctx) {
   const q = p.question, ans = p.answered != null ? ctx.posts.find(x => x.id === p.answered) : null;
   const toOwner = p.kind === "question" && p.to === "owner", addressee = p.to || "a role";
   const chose = ans ? firstLine(ans.text).split(".")[0].trim() : null;
-  const asked = toOwner ? (ans ? `<b>${esc(nameOf(p.sender))}</b> asked you, ${hm(p.at)}. You answered at ${hm(ans.at)}.` : `<b>${esc(nameOf(p.sender))}</b> asks you, ${hm(p.at)}`)
-    : `<b>${esc(nameOf(p.sender))}</b> asked ${esc(addressee)}, ${hm(p.at)}`;
+  const asked = toOwner ? (ans ? `<b>${esc(nameOf(p.sender))}</b> asked you, ${when(p.at)}. You answered at ${when(ans.at)}.` : `<b>${esc(nameOf(p.sender))}</b> asks you, ${when(p.at)}`)
+    : `<b>${esc(nameOf(p.sender))}</b> asked ${esc(addressee)}, ${when(p.at)}`;
   const opts = q.options.map(o => `<div class="opt${o.key === chose ? " chosen" : ""}"><span class="k">${esc(o.key)}</span><div>
       <p><b>${esc(o.label)}</b>${o.key === chose ? `<span class="chose">${ans.sender === "owner" ? "Your answer" : `${esc(nameOf(ans.sender))}'s answer`}</span>` : ""}</p>
       ${o.for.map(x => labelled("For:", x, ctx.ids, "pro")).join("")}${o.against.map(x => labelled("Against:", x, ctx.ids, "con")).join("")}
       ${o.recommended ? `<p class="rec">${esc(nameOf(p.sender))} recommends this.</p>` : ""}</div></div>`).join("");
+  // The answer buttons sit in the card, after its last line, and only on the question the owner owes; an answered card shows the answer there.
+  const open = ctx.thread && ctx.thread.posts ? openQuestion(ctx.thread) : null, picked = q.options.find(o => o.key === chose);
+  const answer = open && open.id === p.id ? `<div class="picks" role="group" aria-label="Your answer">${q.options.map(o =>
+      `<button type="button" class="pick" data-pick="${esc(o.key)}" data-q="${esc(p.id)}" aria-pressed="${!!state.pick && state.pick.post === p.id && state.pick.key === o.key}">${esc(o.key)}, ${esc(o.label)}</button>`).join("")}</div>`
+    : picked ? `<p class="answered"><b>${ans.sender === "owner" ? "Your answer" : `${esc(nameOf(ans.sender))}'s answer`}:</b> ${esc(picked.key)}, ${esc(picked.label)}</p>` : "";
   return `<section class="question ${toOwner && !ans ? "yours" : "quiet"}" id="post-${esc(p.id)}" aria-label="Question for ${toOwner ? "you" : esc(addressee)}">
     <div class="who">${asked}</div><p class="head">${esc(headOf(p))}</p>
     ${q.context.length ? `<ul class="ctx">${q.context.map(c => `<li>${mdHtml(c, ctx.ids)}</li>`).join("")}</ul>` : ""}${opts}
-    ${mdHtml(q.recommendation, ctx.ids, "recw")}${replyButton(p)}</section>`;
+    ${mdHtml(q.recommendation, ctx.ids, "recw")}${answer}${replyButton(p)}</section>`;
 }
 /* A Direct post of an archived thread takes no reply. */
-const replyButton = p => p.state === "closed" ? "" : `<button type="button" class="reply" data-sel="${esc(p.id)}" aria-pressed="${state.sel === p.id}" aria-label="Reply to ${esc(nameOf(p.sender))}, ${esc(hm(p.at))}">Reply</button>`;
+const replyButton = p => p.state === "closed" ? "" : `<button type="button" class="reply" data-sel="${esc(p.id)}" aria-pressed="${state.sel === p.id}" aria-label="Reply to ${esc(nameOf(p.sender))}, ${esc(when(p.at))}">Reply</button>`;
 function quoteLine(p) { return p ? `${nameOf(p.sender)}: ${headOf(p)}` : "the post it answers"; }
 /* A quote line only when the writer chose to quote: the owner's Reply control sets reply_to; a role's reply_to names what it answers and draws nothing. */
 function quotes(p, ctx) {
@@ -505,16 +531,16 @@ function postHtml(p, ctx) {
   const quote = q ? `<div class="quote">${esc(quoteLine(q))}</div>` : "";
   const tagged = [p.tags.length ? `tagged ${andList(p.tags.map(esc))}` : "", p.cc.length ? `copied ${andList(p.cc.map(esc))}` : ""].filter(Boolean).join(", ");
   if (p.kind === "event") return `<p class="event" id="post-${esc(p.id)}">${esc(p.text || headOf(p))}</p>`;
-  if (p.kind === "closed") return `<p class="event" id="post-${esc(p.id)}">${p.sender === "owner" ? "You archived this thread" : `${esc(nameOf(p.sender))} closed this thread`} at ${hm(p.at)}.${p.text ? ` “${esc(p.text)}”` : ""}</p>`;
+  if (p.kind === "closed") return `<p class="event" id="post-${esc(p.id)}">${p.sender === "owner" ? "You archived this thread" : `${esc(nameOf(p.sender))} closed this thread`} at ${when(p.at)}.${p.text ? ` “${esc(p.text)}”` : ""}</p>`;
   if (p.question) return questionHtml(p, ctx.thread || { id: null }, ctx);
   if (p.sender === "owner") {
     return `<div class="mine" id="post-${esc(p.id)}">${quote}<div class="bubble">${mdHtml(p.text, ctx.ids)}</div>
-      <span class="meta"><time>${hm(p.at)}</time>${tagged ? `, ${tagged}` : ""} ${replyButton(p)}</span></div>`;
+      <span class="meta"><time>${when(p.at)}</time>${tagged ? `, ${tagged}` : ""} ${replyButton(p)}</span></div>`;
   }
   // A post from before the headline column has none: its first line is the headline and the rest is the detail.
   const detail = p.headline ? (p.text && p.text !== p.headline ? p.text : "") : String(p.text || "").slice(firstLine(p.text).length).trim();
   return `<article class="post" id="post-${esc(p.id)}">${mark(p.sender)}<div>
-    <div class="who"><b>${esc(nameOf(p.sender))}</b>${p.kind === "answer" ? " answered" : ""} ${hm(p.at)}${tagged ? `, ${tagged}` : ""}</div>${quote}
+    <div class="who"><b>${esc(nameOf(p.sender))}</b>${p.kind === "answer" ? " answered" : ""} ${when(p.at)}${tagged ? `, ${tagged}` : ""}</div>${quote}
     <p class="head">${esc(headOf(p))}</p>
     ${detail ? `<details><summary><span class="more">Show the detail</span><span class="less">Hide the detail</span></summary><div class="body">${mdHtml(detail, ctx.ids)}</div></details>` : ""}
     ${replyButton(p)}</div></article>`;
@@ -538,7 +564,8 @@ function summaryHtml(t) {
 function whereHtml(t) {
   const others = t.members.filter(m => m !== "owner");
   const who = t.members.includes("owner") ? `You${others.length ? `, ${andList(others)}` : ""}` : `${cap(andList(others))}. You're not in this thread`;
-  const next = t.state === "open" && t.owes.length ? ` ${cap(andList(t.owes.map(o => o === "owner" ? "you" : o)))} ${t.owes.length > 1 ? "are" : "is"} next.` : "";
+  const next = t.state !== "open" || !t.owes.length ? "" : t.owes.length === 1 && t.owes[0] === "owner" ? " You're next."
+    : ` ${cap(andList(t.owes.map(o => o === "owner" ? "you" : o)))} ${t.owes.length > 1 ? "are" : "is"} next.`;
   const ticket = t.ticket ? ` About <a href="#${esc(state.view)}/t/${esc(t.ticket)}">${esc(t.ticket)}</a>.` : "";
   const links = (t.continues ? `<p class="where">Continues <a href="#${esc(state.view)}/topic/${esc(t.continues.id)}">${esc(t.continues.title)}</a>.</p>` : "")
     + t.continued_in.map(c => `<p class="where">Continued in <a href="#${esc(state.view)}/topic/${esc(c.id)}">${esc(c.title)}</a>.</p>`).join("");
@@ -549,10 +576,12 @@ function sumButton(t) {
   const label = pending && on ? "Summarising…" : on ? "Hide summary" : "Summarise";
   return `<button type="button" class="sum" data-sum="${esc(t.id)}" ${pending && on ? "disabled" : ""}>${label}</button>`;
 }
+/* From 900px the controls sit in the header; under it the header holds Back, the title and More, whose sheet holds the same actions. */
 function threadHead(t, back) {
   const open = t.state === "open";
   return `<header><div><h2>${back}<span id="thread-title">${esc(t.title)}</span></h2>${whereHtml(t)}</div>
-    <span class="tools">${open ? `<button type="button" class="sum" data-move="${esc(t.id)}" aria-label="Move to a piece of work">Move</button>` : ""}${sumButton(t)}${open ? muteButton(t) + archiveButton(t) : ""}</span></header>`;
+    <span class="tools">${open ? `<button type="button" class="sum" data-rename="${esc(t.id)}">Rename</button><button type="button" class="sum" data-move="${esc(t.id)}" aria-label="Move to a piece of work">Move</button>` : ""}${sumButton(t)}${open ? muteButton(t) + archiveButton(t) : ""}</span>
+    <button type="button" class="sum more" data-more="${esc(t.id)}" aria-haspopup="dialog">More</button></header>`;
 }
 /* Who the next post would start, and who is reading now. */
 function startsLine(reading, tags, cc) {
@@ -565,38 +594,40 @@ function startsLine(reading, tags, cc) {
 }
 function newLine() {
   const nt = state.nt, tl = startsLine([], state.tags, state.cc);
-  if (nt.role) return `Sending starts a session for ${nameOf(nt.role)}. A thread to one role has no piece of work.${state.tags.length ? " " + tl : ""}`;
+  if (nt.roles.length) return `Sending starts a session for ${andList(nt.roles.map(nameOf))}. A thread to ${nt.roles.length > 1 ? "named roles" : "one role"} has no piece of work.${state.tags.length ? " " + tl : ""}`;
   if (nt.work && state.tags.length) return tl;
   return `${nameOf(TRIAGE)} will place this and bring in who should answer.${tl ? " " + tl : ""}`;
 }
 /* The composer's parts that change while the owner types: answer options, the quoted post, the chips, the lines under the box.
    The box itself is drawn once per thread, so a redraw never touches what is being typed. */
 function composerTop(c) {
-  const t = c.thread, q = t && openQuestion(t);
+  const t = c.thread;
   let h = "";
-  if (q) h += `<div class="picks" role="group" aria-label="Your answer"><span>Answer</span>${q.question.options.map(o =>
-    `<button type="button" class="pick" data-pick="${esc(o.key)}" data-q="${esc(q.id)}" aria-pressed="${!!state.pick && state.pick.key === o.key}">${esc(o.key)}, ${esc(o.label)}</button>`).join("")}</div>`;
   if (c.isNew) h += `<div class="picks" role="group" aria-label="Where it goes, both optional">
-      <button type="button" class="pick${state.nt.work ? " set" : ""}" data-menu="work" aria-haspopup="true" aria-expanded="${state.picker === "work"}" ${state.nt.role ? "disabled" : ""}>${state.nt.work ? `Piece of work: ${esc(workOf(state.nt.work) ? workOf(state.nt.work).name : state.nt.work)}` : "Piece of work"}</button>
-      <button type="button" class="pick${state.nt.role ? " set" : ""}" data-menu="role" aria-haspopup="true" aria-expanded="${state.picker === "role"}">${state.nt.role ? `Role: ${esc(nameOf(state.nt.role))}` : "Role"}</button></div>`;
+      <button type="button" class="pick${state.nt.work ? " set" : ""}" data-menu="work" aria-haspopup="true" aria-expanded="${state.picker === "work"}" ${state.nt.roles.length ? "disabled" : ""}>${state.nt.work ? `Piece of work: ${esc(workOf(state.nt.work) ? workOf(state.nt.work).name : state.nt.work)}` : "Piece of work"}</button>
+      <button type="button" class="pick${state.nt.roles.length ? " set" : ""}" data-menu="role" aria-haspopup="true" aria-expanded="${state.picker === "role"}">${esc(roleChip(state.nt.roles))}</button></div>`;
   const sel = state.sel != null && (t ? t.posts : c.direct ? dmPosts(data[listSource()]) : []).find(p => p.id === state.sel);
   if (sel) h += `<div class="quote quoting"><span>Replying to ${esc(quoteLine(sel))}</span><button type="button" class="x" data-unsel aria-label="Stop quoting">×</button></div>`;
-  h += `<div class="chips" role="group" aria-label="Roles this post brings in">${state.tags.map(n => `<span class="chip">@${esc(n)}<button type="button" data-untag="${esc(n)}" aria-label="Don't tag ${esc(n)}">×</button></span>`).join("")}${state.cc.map(n => `<span class="chip cc">${esc(n)}, copied<button type="button" data-untag="${esc(n)}" aria-label="Don't copy ${esc(n)}">×</button></span>`).join("")}</div>`;
+  if (!c.isNew) h += `<div class="picks" role="group" aria-label="Roles this post brings in">
+      <button type="button" class="pick${state.tags.length ? " set" : ""}" data-menu="tag" aria-haspopup="true" aria-expanded="${state.picker === "tag"}">${esc(roleChip(state.tags))}</button></div>`;
+  h += `<div class="chips" role="group" aria-label="${c.isNew ? "Roles this post brings in" : "Roles copied in"}">${c.isNew ? state.tags.map(n => `<span class="chip">@${esc(n)}<button type="button" data-untag="${esc(n)}" aria-label="Don't tag ${esc(n)}">×</button></span>`).join("") : ""}${state.cc.map(n => `<span class="chip cc">${esc(n)}, copied<button type="button" data-untag="${esc(n)}" aria-label="Don't copy ${esc(n)}">×</button></span>`).join("")}</div>`;
   return h + pickerHtml();
 }
+/* The role control reads the roles picked: "Role: Design", "Roles: Design and Flywheel", past two "3 roles". */
+const roleChip = rs => !rs.length ? "Role" : rs.length === 1 ? `Role: ${nameOf(rs[0])}` : rs.length === 2 ? `Roles: ${andList(rs.map(nameOf))}` : `${rs.length} roles`;
 function pickerHtml() {
   if (state.picker === "tag") return `<ul class="picker" aria-label="Bring a role in"><li class="ph">Tag a role to ask it to answer. Copy one in to let it read.</li>${roles().map(r =>
-    `<li><button type="button" class="tagit" data-tag="${esc(r)}">${mark(r, true)}${esc(nameOf(r))}</button><button type="button" class="ccit" data-cc="${esc(r)}" aria-label="Copy in ${esc(nameOf(r))}">Copy in</button></li>`).join("")}</ul>`;
+    `<li><button type="button" class="tagit" data-tag="${esc(r)}" aria-pressed="${state.tags.includes(r)}">${mark(r, true)}${esc(nameOf(r))}<span class="on" aria-hidden="true">✓</span></button><button type="button" class="ccit" data-cc="${esc(r)}" aria-label="Copy in ${esc(nameOf(r))}">Copy in</button></li>`).join("")}</ul>`;
   if (state.picker === "work") return `<ul class="picker" aria-label="Piece of work"><li class="ph">Optional. Without one, ${TRIAGE} places it.</li>
     <li><button type="button" class="tagit" data-ntwork="">Let ${TRIAGE} choose</button></li>${works().filter(w => w.kind === "work").map(w => `<li><button type="button" class="tagit" data-ntwork="${esc(w.slug)}">${esc(w.name)}</button></li>`).join("")}</ul>`;
-  if (state.picker === "role") return `<ul class="picker" aria-label="Role"><li class="ph">Optional. Pick one to write to it directly.</li>
-    <li><button type="button" class="tagit" data-ntrole="">Nobody yet</button></li>${roles().map(r => `<li><button type="button" class="tagit" data-ntrole="${esc(r)}">${mark(r, true)}${esc(nameOf(r))}</button></li>`).join("")}</ul>`;
+  if (state.picker === "role") return `<ul class="picker" aria-label="Roles"><li class="ph">Optional. Pick any number to write to them directly; press again to take one off.</li>
+    <li><button type="button" class="tagit" data-ntrole="">Nobody yet</button></li>${roles().map(r => `<li><button type="button" class="tagit" data-ntrole="${esc(r)}" aria-pressed="${state.nt.roles.includes(r)}">${mark(r, true)}${esc(nameOf(r))}<span class="on" aria-hidden="true">✓</span></button></li>`).join("")}</ul>`;
   return "";
 }
 function composerFoot(c) {
   const t = c.thread;
   const line = c.isNew ? newLine() : startsLine(t ? t.reading : [], state.tags, state.cc);
-  const hint = c.isNew ? "" : t && t.reading.length ? `${andList(t.reading.map(r => nameOf(r.role)))} ${t.reading.length > 1 ? "are" : "is"} reading now.` : "Replies take a few minutes.";
+  const hint = !c.isNew && t && t.reading.length ? `${andList(t.reading.map(r => nameOf(r.role)))} ${t.reading.length > 1 ? "are" : "is"} reading now.` : "";
   return `<p class="starts"${line ? "" : " hidden"}>${esc(line)}</p>${hint ? `<p class="hint">${esc(hint)}</p>` : ""}`;
 }
 const sendLabel = () => state.pick ? "Send answer" : "Send";
@@ -638,7 +669,7 @@ function topicView(t) {
     : `<div class="archbar"><p>This thread is archived.</p><button type="button" class="send" data-continue="${esc(t.id)}">Continue in a new thread</button></div>`;
   return `${threadHead(t, BACK)}<div class="posts" id="posts">${posts}</div><div id="parkbar">${parkBar(t)}</div>${foot}`;
 }
-const newWhere = () => `${state.nt.work ? esc((workOf(state.nt.work) || {}).name || state.nt.work) + ". " : ""}${state.nt.role ? `You and ${esc(state.nt.role)}.` : "Only you so far."}`;
+const newWhere = () => `${state.nt.work ? esc((workOf(state.nt.work) || {}).name || state.nt.work) + ". " : ""}${state.nt.roles.length ? `You and ${esc(andList(state.nt.roles.map(nameOf)))}.` : "Only you so far."}`;
 function newThreadView() {
   const c = state.continues;
   return `<header><div><h2>${BACK}New thread</h2><p class="where">${newWhere()}</p></div></header>
@@ -751,8 +782,8 @@ function resetComposer(open) {
   state.sel = null; state.pick = null; state.tags = []; state.cc = []; state.picker = null;
   if (open && open.kind === "new") {
     state.nt = { work: state.view.startsWith("w/") && (workOf(state.view.slice(2)) || {}).kind !== "stream" ? state.view.slice(2) : (state.continues && state.continues.work) || null,
-      role: state.view.startsWith("dm/") ? state.view.slice(3) : null };
-    if (state.nt.role) state.nt.work = null;
+      roles: state.view.startsWith("dm/") ? [state.view.slice(3)] : [] };
+    if (state.nt.roles.length) state.nt.work = null;
   } else state.continues = null;
 }
 window.addEventListener("hashchange", () => applyRoute(parseRoute(location.hash)));
@@ -936,7 +967,50 @@ function openSheet(html, onConfirm, confirmLabel, plain, check) {
   $("#sheet-body").innerHTML = html + (plain ? "" : PASSKEY) + `
     <div class="acts"><button type="button" class="new" data-sheet="cancel">Cancel</button><button type="button" class="send" data-sheet="ok">${esc(confirmLabel)}</button></div>`;
   s._ok = onConfirm; s._check = check || null;
-  s.showModal();
+  if (!s.open) s.showModal();   // a sheet opened from another sheet (More, then Move) takes its place
+}
+/* A sheet of actions, each one press: More on a thread's header and a long press on a row. */
+function actionSheet(title, buttons) {
+  const s = $("#sheet");
+  $("#sheet-body").innerHTML = `<h3 id="sheet-title">${esc(title)}</h3><div class="acts list-acts">${buttons}<button type="button" class="new" data-sheet="cancel">Cancel</button></div>`;
+  s._ok = null; s._check = null;
+  if (!s.open) s.showModal();
+}
+const doneButton = id => `<button type="button" class="new" data-done="${esc(id)}"><span aria-hidden="true">✓</span> Done</button>`;
+const muteLabel = t => `<button type="button" class="new" data-mute="${esc(t.id)}" data-muted="${t.muted}">${t.muted ? "Unmute" : "Mute"}</button>`;
+function moreSheet(id) {
+  const t = data[`topics/${id}`];
+  if (!t) return;
+  const s = t.summary, on = state.shown.has(t.id), pending = s && s.pending && !s.text;
+  const sum = `<button type="button" class="new" data-sum="${esc(t.id)}" ${pending && on ? "disabled" : ""}>${pending && on ? "Summarising…" : on ? "Hide summary" : "Summarise"}</button>`;
+  actionSheet(t.title, t.state === "open"
+    ? `<button type="button" class="new" data-rename="${esc(t.id)}">Rename</button><button type="button" class="new" data-move="${esc(t.id)}">Move</button>${sum}${muteLabel(t)}${doneButton(t.id)}`
+    : sum);
+}
+/* A long press on a row: the two actions a swipe gives. */
+function rowSheet(id) {
+  const t = rowTopic(id);
+  if (!t || t.state !== "open") return;
+  actionSheet(t.title, muteLabel(t) + doneButton(t.id));
+}
+const rowTopic = id => [data[listSource()], data[`topics/${id}`]].flatMap(d => d ? d.topics || [d] : []).find(t => String(t.id) === String(id));
+/* A title is one line of 1 to 120 bytes after trimming, as yardd takes it. */
+const titleOf = () => { const i = $("#rn-title"); return i ? i.value.trim() : ""; };
+function renameSheet(id) {
+  const t = data[`topics/${id}`];
+  if (!t) return;
+  openSheet(`<h3 id="sheet-title">Rename this thread</h3><div class="field"><label for="rn-title">Title</label><input type="text" id="rn-title" value="${esc(t.title)}"></div>`,
+    () => send(`topics/${t.id}/title`, { title: titleOf() }, "Renamed"), "Rename", true, () => {
+      const v = titleOf();
+      if (v && !/\n/.test(v) && new TextEncoder().encode(v).length <= 120) return true;
+      $("#rn-title").focus(); toast(v ? "Keep the title under 120 characters" : "Give it a title"); return false;
+    });
+}
+/* Done: the board's close, one press, no confirm (Amendment 2026-12-06 (10)). */
+async function done(id) {
+  if ($("#sheet").open) $("#sheet").close();
+  const sent = await send(`topics/${id}/close`, {}, "Done");
+  if (sent) { draft.set(String(id), ""); toastUndo("Done", id); }
 }
 function moveSheet(id) {
   const t = data[`topics/${id}`];
@@ -1014,7 +1088,8 @@ async function sendComposer(b) {
     if (!text) { ta.focus(); toast("Write something first"); return; }
     if (c.isNew) {
       path = "topics"; done = "Thread started";
-      body = { text, work: state.nt.role ? null : state.nt.work, to: state.nt.role, tags: state.tags, cc: state.cc, continues: state.continues ? state.continues.id : null };
+      const rs = state.nt.roles;   // one role is sent as its name, several as a list
+      body = { text, work: rs.length ? null : state.nt.work, to: rs.length > 1 ? rs.slice() : rs[0] || null, tags: state.tags, cc: state.cc, continues: state.continues ? state.continues.id : null };
     } else if (c.direct) {
       // The reply goes to the thread of the post it quotes, else to the newest open one; reply_to is only sent into its own thread.
       const all = dmPosts(data[listSource()]), quoted = state.sel != null ? all.find(p => p.id === state.sel && p.state === "open") : null;
@@ -1071,7 +1146,7 @@ document.addEventListener("change", e => {
 function addName(list, other, n) {
   state[other] = state[other].filter(x => x !== n);
   if (!state[list].includes(n)) state[list].push(n);
-  state.picker = null;
+  if (list !== "tags") state.picker = null;   // the tag list is a set of toggles and stays open
   const ta = $("#reply-text");
   if (ta && /@$/.test(ta.value.slice(0, ta.selectionStart ?? ta.value.length))) {   // the @ that opened the picker becomes @name
     const at = ta.selectionStart ?? ta.value.length;
@@ -1095,7 +1170,12 @@ document.addEventListener("click", async e => {
   if (d.ext && FIXTURES) { e.preventDefault(); toast(`Opens ${d.ext} on GitHub`); return; }
   if (d.post && b.getAttribute("href").startsWith("#post-")) { e.preventDefault(); const p = $(`#post-${d.post}`); if (p) { p.scrollIntoView({ block: "center" }); } return; }
   if (d.open) { navigate(state.view, { kind: d.open, id: d.id }); return; }
-  if (d.mute) { const m = d.muted === "true"; await send(`topics/${d.mute}/mute`, { muted: !m }, m ? "Unmuted" : "Muted"); return; }
+  if (d.mute) { const m = d.muted === "true"; if ($("#sheet").open) $("#sheet").close(); await send(`topics/${d.mute}/mute`, { muted: !m }, m ? "Unmuted" : "Muted"); return; }
+  if (d.done) { await done(d.done); return; }
+  if (d.undo) { $("#toast").textContent = ""; await send(`topics/${d.undo}/reopen`, {}, "Reopened"); return; }
+  if (d.more) { moreSheet(d.more); return; }
+  if (d.rowmenu) { rowSheet(d.rowmenu); return; }
+  if (d.rename) { renameSheet(d.rename); return; }
   if (d.archive) { archiveSheet(d.archive); return; }
   if (d.move) { moveSheet(d.move); return; }
   if (d.sum) {
@@ -1105,6 +1185,7 @@ document.addEventListener("click", async e => {
       state.shown.add(id);
       if (!t || !t.summary || t.summary.upto !== t.last_id) send(`topics/${d.sum}/summary`, {}, "Summarising");
     }
+    if ($("#sheet").open) $("#sheet").close();
     renderOpen(false); return;
   }
   if (d.continue) {
@@ -1114,13 +1195,21 @@ document.addEventListener("click", async e => {
   }
   if (d.sel) { const id = Number(d.sel); state.sel = state.sel === id ? null : id; renderOpen(false); syncComposer(); const ta = $("#reply-text"); if (ta && state.sel != null) ta.focus(); return; }
   if (d.unsel !== undefined) { state.sel = null; renderOpen(false); syncComposer(); return; }
-  if (d.pick) { const on = state.pick && state.pick.key === d.pick; state.pick = on ? null : { post: Number(d.q), key: d.pick }; syncComposer(); return; }
-  if (d.tag) { addName("tags", "cc", d.tag); return; }
+  if (d.pick) { const on = state.pick && state.pick.key === d.pick; state.pick = on ? null : { post: Number(d.q), key: d.pick }; renderOpen(false); syncComposer(); return; }
+  if (d.tag) {   // a second press on a tagged role takes the tag off
+    if (state.tags.includes(d.tag)) { state.tags = state.tags.filter(x => x !== d.tag); syncComposer(); } else addName("tags", "cc", d.tag);
+    return;
+  }
   if (d.cc) { addName("cc", "tags", d.cc); return; }
   if (d.untag) { state.tags = state.tags.filter(x => x !== d.untag); state.cc = state.cc.filter(x => x !== d.untag); syncComposer(); return; }
   if (d.menu) { state.picker = state.picker === d.menu ? null : d.menu; syncComposer(); return; }
-  if (d.ntwork !== undefined) { state.nt = { work: d.ntwork || null, role: null }; state.picker = null; renderOpen(true); return; }
-  if (d.ntrole !== undefined) { state.nt = { work: null, role: d.ntrole || null }; state.picker = null; renderOpen(true); return; }
+  if (d.ntwork !== undefined) { state.nt = { work: d.ntwork || null, roles: [] }; state.picker = null; renderOpen(true); return; }
+  if (d.ntrole !== undefined) {   // each row is a toggle and the list stays open; "Nobody yet" clears it and closes
+    const rs = state.nt.roles, r = d.ntrole;
+    state.nt = { work: null, roles: !r ? [] : rs.includes(r) ? rs.filter(x => x !== r) : rs.concat(r) };
+    if (!r) state.picker = null;
+    renderOpen(false); return;
+  }
   if (d.send) { await sendComposer(b); return; }
   if (d.openWork !== undefined) { await openWork(); return; }
   if (d.action === "pause") { if (!b.disabled) pauseSheet(); return; }
@@ -1197,6 +1286,70 @@ document.addEventListener("click", async e => {
       if (sent !== false || FIXTURES) s.close();
     } else s.close();
   }
+});
+
+/* ---------- swipes and long presses on a row (under 900px) ----------
+   Left uncovers Done and a full swipe does it; right uncovers Mute or Unmute and a full swipe does it. A press held
+   still for half a second opens both as a sheet. A mostly vertical move is a scroll and does nothing here. */
+const SWIPE = { slop: 10, show: 60, full: 0.6, hold: 500, open: 96 };
+/* What a swipe of dx pixels on a row width px wide does when the finger lifts. */
+function swipeEnd(dx, width) {
+  if (dx <= -SWIPE.full * width) return "done";
+  if (dx >= SWIPE.full * width) return "mute";
+  if (dx <= -SWIPE.show) return "show-done";
+  if (dx >= SWIPE.show) return "show-mute";
+  return null;
+}
+let gesture = null;
+const slide = (row, x) => { const t = row.querySelector(".t"); if (t) t.style.transform = x ? `translateX(${x}px)` : ""; };
+function unswipe(except) {
+  for (const r of document.querySelectorAll(".trow[data-swiped]")) if (r !== except) { delete r.dataset.swiped; slide(r, 0); }
+}
+document.addEventListener("touchstart", e => {
+  const row = e.target.closest && e.target.closest(".trow");
+  unswipe(row);
+  if (!row || wide() || e.touches.length !== 1 || (e.target.closest(".sw") && row.dataset.swiped)) { gesture = null; return; }
+  const p = e.touches[0], id = row.dataset.row;
+  gesture = { row, id, x: p.clientX, y: p.clientY, dx: 0, axis: null, held: false, was: row.dataset.swiped };
+  const g = gesture;
+  g.timer = setTimeout(() => { if (gesture === g && !g.axis) { g.held = true; rowSheet(id); } }, SWIPE.hold);
+});
+document.addEventListener("touchmove", e => {
+  const g = gesture;
+  if (!g || g.held) return;
+  const p = e.touches[0], dx = p.clientX - g.x, dy = p.clientY - g.y;
+  if (!g.axis && Math.max(Math.abs(dx), Math.abs(dy)) > SWIPE.slop) { g.axis = Math.abs(dx) > Math.abs(dy) ? "x" : "y"; clearTimeout(g.timer); }
+  if (g.axis !== "x") return;
+  const t = rowTopic(g.id);
+  if (!t || t.state !== "open") return;
+  e.preventDefault();
+  g.dx = dx + (g.row.dataset.swiped === "done" ? -SWIPE.open : g.row.dataset.swiped === "mute" ? SWIPE.open : 0);
+  slide(g.row, g.dx);
+}, { passive: false });   // a sideways swipe must not also scroll the page
+document.addEventListener("touchend", e => {
+  const g = gesture;
+  gesture = null;
+  if (!g) return;
+  clearTimeout(g.timer);
+  if (g.held) { e.preventDefault(); return; }   // the sheet is open: the lifted finger must not open the thread too
+  if (g.axis !== "x") {   // a tap on an uncovered row covers it again and opens nothing
+    if (!g.axis && g.was) { e.preventDefault(); delete g.row.dataset.swiped; slide(g.row, 0); }
+    return;
+  }
+  e.preventDefault();
+  const t = rowTopic(g.id), act = t && t.state === "open" ? swipeEnd(g.dx, g.row.offsetWidth || 390) : null;
+  delete g.row.dataset.swiped; slide(g.row, 0);
+  if (act === "done") done(g.id);
+  else if (act === "mute") send(`topics/${g.id}/mute`, { muted: !t.muted }, t.muted ? "Unmuted" : "Muted");
+  else if (act) { g.row.dataset.swiped = act.slice(5); slide(g.row, act === "show-done" ? -SWIPE.open : SWIPE.open); }
+}, { passive: false });
+document.addEventListener("touchcancel", () => {   // an interrupted swipe leaves the row as it stood before it
+  const g = gesture;
+  gesture = null;
+  if (!g) return;
+  clearTimeout(g.timer);
+  const w = g.row.dataset.swiped;
+  slide(g.row, w === "done" ? -SWIPE.open : w === "mute" ? SWIPE.open : 0);
 });
 
 /* ---------- keys ----------
