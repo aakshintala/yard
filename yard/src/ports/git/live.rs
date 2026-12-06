@@ -21,6 +21,8 @@ use super::{
 use crate::ports::PortError;
 use crate::types::{CommitSha, TicketId};
 
+pub mod bundle;
+
 const REMOTE: &str = "origin";
 
 /// What `commit` says when the job left nothing to commit.
@@ -485,6 +487,53 @@ impl LiveGit {
             return Err(gone());
         }
         Err(push.failure(&args))
+    }
+
+    /// The commit [`Git::save_wip`] saves: the head when the worktree holds
+    /// nothing uncommitted, else a commit of its files on top of the head.
+    fn wip_commit(&self, worktree: &Worktree) -> Result<CommitSha, PortError> {
+        let path = &worktree.path;
+        let head = self.head(path)?;
+        let status = self.git(path, &["status", "--porcelain", "--untracked-files=all"])?;
+        Ok(match status.is_empty() {
+            true => head,
+            false => {
+                // A temporary index in the worktree's own git dir, so the
+                // worktree's index is never touched.
+                let dir = PathBuf::from(self.git(path, &["rev-parse", "--absolute-git-dir"])?);
+                let index = dir.join("yard-wip-index");
+                let _ = fs::remove_file(&index);
+                let env = [("GIT_INDEX_FILE", index.as_os_str())];
+                // Starts from the worktree's own index, not the head: a file
+                // the job force-added past `.gitignore` is in it, and
+                // `add --all` alone would leave it out.
+                let real = PathBuf::from(self.git(
+                    path,
+                    &["rev-parse", "--path-format=absolute", "--git-path", "index"],
+                )?);
+                let started = match fs::copy(&real, &index) {
+                    Ok(_) => Ok(String::new()),
+                    Err(_) => self.git_env(path, &["read-tree", "HEAD"], &env),
+                };
+                let made = started
+                    .and_then(|_| self.git_env(path, &["add", "--all"], &env))
+                    .and_then(|_| self.git_env(path, &["write-tree"], &env))
+                    .and_then(|tree| {
+                        let message = format!("{WIP_SUBJECT}\n\n{WIP_TRAILER}");
+                        let args = ["commit-tree", &tree, "-p", &head.0, "-m", &message];
+                        self.git(path, &args)
+                    });
+                let _ = fs::remove_file(&index);
+                CommitSha(made?)
+            }
+        })
+    }
+
+    /// The commit [`Git::save_closed`] saves: the worktree's files as they
+    /// stand, on top of its head.
+    fn closed_commit(&self, worktree: &Worktree, ticket: TicketId) -> Result<CommitSha, PortError> {
+        let message = format!("yard: {ticket} as it stood when it was closed");
+        self.snapshot(&worktree.path, &message)
     }
 
     /// The paths of the uncommitted files in the worktree at `dir`, untracked
@@ -1591,45 +1640,11 @@ impl Git for LiveGit {
     }
 
     fn save_wip(&self, worktree: &Worktree) -> Result<CommitSha, PortError> {
-        let path = &worktree.path;
-        let head = self.head(path)?;
-        let status = self.git(path, &["status", "--porcelain", "--untracked-files=all"])?;
-        let commit = match status.is_empty() {
-            true => head,
-            false => {
-                // A temporary index in the worktree's own git dir, so the
-                // worktree's index is never touched.
-                let dir = PathBuf::from(self.git(path, &["rev-parse", "--absolute-git-dir"])?);
-                let index = dir.join("yard-wip-index");
-                let _ = fs::remove_file(&index);
-                let env = [("GIT_INDEX_FILE", index.as_os_str())];
-                // Starts from the worktree's own index, not the head: a file
-                // the job force-added past `.gitignore` is in it, and
-                // `add --all` alone would leave it out.
-                let real = PathBuf::from(self.git(
-                    path,
-                    &["rev-parse", "--path-format=absolute", "--git-path", "index"],
-                )?);
-                let started = match fs::copy(&real, &index) {
-                    Ok(_) => Ok(String::new()),
-                    Err(_) => self.git_env(path, &["read-tree", "HEAD"], &env),
-                };
-                let made = started
-                    .and_then(|_| self.git_env(path, &["add", "--all"], &env))
-                    .and_then(|_| self.git_env(path, &["write-tree"], &env))
-                    .and_then(|tree| {
-                        let message = format!("{WIP_SUBJECT}\n\n{WIP_TRAILER}");
-                        let args = ["commit-tree", &tree, "-p", &head.0, "-m", &message];
-                        self.git(path, &args)
-                    });
-                let _ = fs::remove_file(&index);
-                CommitSha(made?)
-            }
-        };
+        let commit = self.wip_commit(worktree)?;
         let _clone = self.lock_clone_of(worktree)?;
         // Forced: a save of uncommitted work is replaced by the next one.
         let refspec = format!("+{}:{}", commit.0, wip_ref(&worktree.branch));
-        self.git(path, &["push", "--quiet", REMOTE, &refspec])?;
+        self.git(&worktree.path, &["push", "--quiet", REMOTE, &refspec])?;
         Ok(commit)
     }
 
@@ -2306,8 +2321,7 @@ impl Git for LiveGit {
         if !worktree.path.exists() {
             return Ok(None);
         }
-        let message = format!("yard: {ticket} as it stood when it was closed");
-        let commit = self.snapshot(&worktree.path, &message)?;
+        let commit = self.closed_commit(&worktree, ticket)?;
         let _clone = self.lock_clone_of(&worktree)?;
         // The ref is yard's own: a second close replaces what a first one
         // that failed later left there.

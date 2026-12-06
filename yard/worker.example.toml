@@ -1,6 +1,7 @@
 # An example `yard worker` config (worker.toml), read from
 # $YARD_WORKER_CONFIG or `yard worker --config <file>`, and by `yard runner`.
-# Every key but lanes, builds, runner, lease, tools and [skills] is required; an unknown key
+# Every key but url, lanes, builds, runner, lease, tools, bare, disks,
+# min_avail_mem_pct, max_mem_pressure, check_env and [skills] is required; an unknown key
 # is an error. A relative path is read against this file's directory. See
 # docs/design/worker.md.
 
@@ -47,6 +48,15 @@ worktrees = "worktrees"
 # that user must not be able to write it: the worker refuses to start if it
 # can. Absent, or with no [tools] in yard.toml, jobs start unpinned.
 # tools = "/var/lib/yard-worker/tools"
+# Optional: the directory of the worker's bare repositories, one per repo.
+# Every push and remote branch delete runs there, from a bundle the runner
+# writes, never in a lane's worktree or clone. Default `bare` in the lease's
+# directory (<state>/bare when lease is unset). The
+# worker makes it mode 0700 and refuses to start when it has another owner or
+# a wider mode, and when a directory above it is one another user could
+# write. Where the runner runs as another user, so `state` is the runner's,
+# set it to a directory only the worker's user can write.
+# bare = "/var/lib/yard-worker/bare"
 # Optional: this host's guards (docs/design/repos.md, section 5). Past one,
 # the host takes no ticket and starts no build. The lanes disk (worktrees) is
 # guarded at 20 GB unless an entry names it.
