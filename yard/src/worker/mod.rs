@@ -123,10 +123,10 @@ pub struct WorkerConfig {
     #[serde(default, deserialize_with = "api_url")]
     pub url: Option<String>,
     /// Optional: the directory of the worker's own bare repositories, one
-    /// per repo, which every push and remote delete goes from; `<state>/bare`
-    /// when absent. The worker makes it at start, mode 0700, and refuses to
-    /// start when it is another user's or open to others (identities.md,
-    /// ticket 16).
+    /// per repo, which every push and remote delete goes from; `bare` in the
+    /// lease's directory (`<state>/bare` when `lease` is unset) when absent.
+    /// The worker makes it at start, mode 0700, and refuses to start when it
+    /// is another user's or open to others (identities.md, ticket 16).
     #[serde(default)]
     pub bare: Option<PathBuf>,
 }
@@ -262,9 +262,20 @@ impl WorkerConfig {
             .unwrap_or_else(|| self.state.join("lease"))
     }
 
-    /// The root of the worker's bare repositories.
+    /// The root of the worker's bare repositories: `bare`, else `bare` in
+    /// the directory of the lease, which is `state` when `lease` is unset.
+    /// The lease's directory is one the worker writes, so an existing
+    /// `worker.toml` whose `state` is the runner's, and that sets `lease` as
+    /// INSTALL.md says, starts unchanged.
     pub fn bare(&self) -> PathBuf {
-        self.bare.clone().unwrap_or_else(|| self.state.join("bare"))
+        self.bare.clone().unwrap_or_else(|| {
+            let lease = self.lease();
+            lease
+                .parent()
+                .filter(|dir| !dir.as_os_str().is_empty())
+                .unwrap_or(&self.state)
+                .join("bare")
+        })
     }
 }
 
@@ -1029,10 +1040,14 @@ impl Worker {
 
     fn record_imported(&self, ticket: TicketId, branch: &str) -> Result<(), PortError> {
         let file = self.imported_file(ticket);
+        // Written whole under another name and renamed over the file, so a
+        // crash leaves the old value or the new one, never a prefix of it.
+        let temp = file.with_extension("tmp");
         let written = file
             .parent()
             .map_or(Ok(()), fs::create_dir_all)
-            .and_then(|()| fs::write(&file, branch));
+            .and_then(|()| fs::write(&temp, branch))
+            .and_then(|()| fs::rename(&temp, &file));
         written.map_err(|e| PortError::Failed {
             port: "git",
             message: format!("{}: {e}", file.display()),

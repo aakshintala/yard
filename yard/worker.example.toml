@@ -44,7 +44,8 @@ worktrees = "worktrees"
 # lease = "/var/lib/yard-worker/lease"
 # Optional: the directory of the worker's bare repositories, one per repo.
 # Every push and remote branch delete runs there, from a bundle the runner
-# writes, never in a lane's worktree or clone. Default <state>/bare. The
+# writes, never in a lane's worktree or clone. Default `bare` in the lease's
+# directory (<state>/bare when lease is unset). The
 # worker makes it mode 0700 and refuses to start when it has another owner or
 # a wider mode, and when a directory above it is one another user could
 # write. Where the runner runs as another user, so `state` is the runner's,

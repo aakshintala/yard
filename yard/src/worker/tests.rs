@@ -2579,6 +2579,50 @@ fn the_worker_makes_its_bare_root_private_and_refuses_one_open_to_others() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+/// An existing install whose `state` is the runner's, which the worker cannot
+/// enter, and whose `worker.toml` sets `lease` but no `bare`, starts
+/// unchanged: the bare root defaults next to the lease, not inside `state`.
+#[test]
+fn an_unchanged_config_with_a_state_the_worker_cannot_enter_still_starts() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = temp_dir("bare-default");
+    let state = dir.join("runner-state");
+    fs::create_dir_all(&state).unwrap();
+    fs::set_permissions(&state, fs::Permissions::from_mode(0o000)).unwrap();
+    let mut config = worker_config(&dir, "127.0.0.1:1", RIGHT);
+    config.bare = None;
+    config.state = state.clone();
+    config.lease = Some(dir.join("worker-home/lease"));
+    assert_eq!(config.bare(), dir.join("worker-home/bare"));
+    let started = Worker::new(config.clone());
+    fs::set_permissions(&state, fs::Permissions::from_mode(0o700)).unwrap();
+    drop(started.unwrap());
+    assert!(dir.join("worker-home/bare").is_dir());
+    assert!(!state.join("bare").exists());
+    config.lease = None;
+    assert_eq!(config.bare(), state.join("bare"));
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// The branch yardd imported a ticket on is written whole or not at all: a
+/// half-written value left by a crash is never read as the branch, so a push
+/// cannot go to `feat` when the ticket was imported on `feat-x`.
+#[test]
+fn the_imported_branch_is_replaced_whole_and_a_partial_write_is_never_read() {
+    let dir = temp_dir("imported-atomic");
+    let worker = Worker::new(worker_config(&dir, "127.0.0.1:1", RIGHT)).unwrap();
+    let ticket: TicketId = "t-1".parse().unwrap();
+    worker.record_imported(ticket, "feat-x").unwrap();
+    // What a crash mid-write leaves: a prefix, under the temp name.
+    let file = worker.imported_file(ticket);
+    fs::write(file.with_extension("tmp"), "feat").unwrap();
+    assert_eq!(worker.imported(ticket).as_deref(), Some("feat-x"));
+    worker.record_imported(ticket, "feat-y").unwrap();
+    assert_eq!(worker.imported(ticket).as_deref(), Some("feat-y"));
+    assert!(!file.with_extension("tmp").exists());
+    let _ = fs::remove_dir_all(&dir);
+}
+
 /// A directory that others can write, above the root, lets a lane rename the
 /// root's directory and put its own in its place: the worker will not start
 /// there, and says which key to set.
