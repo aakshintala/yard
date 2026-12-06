@@ -275,7 +275,7 @@ Where roles share `yardd`'s account. A role's session that runs under `yardd`'s 
 | Stale | A park whose topic has no post from its taker for `[parks] stale_hours` (default 4) |
 | A taker that is not there | The limit is `[parks] absent_minutes` (default 30) while the taker has no running activation and no connected `yard wait`. A taker is connected while a `yard wait --for <taker>` call is open, and for 60 seconds after one returns. A taker that is working gets the 4 hours; one that is gone is reported at once |
 | What happens | One `alert` post to `owner`, naming the ticket, the reason, the taker and the age. Not repeated for that park |
-| With activations (R5) | An activation on a park that ends unsettled twice already alerts the owner (roles.md section 3); the stale rule covers a taker that never started |
+| With activations (R5) | An activation on a park that ends unsettled twice already posts its alert (roles.md section 3; console-api.md Amendment 15 says who gets it); the stale rule covers a taker that never started |
 | A parked ticket and its lane | A parked ticket does not take a lane (#131), so a stale park costs a ticket's time and no capacity |
 
 ## 5. What to measure

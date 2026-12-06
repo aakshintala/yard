@@ -1895,11 +1895,13 @@ Amendment 14 left one thing open: five cards `yardd` sends the owner describe fa
 
 The post to the role is the post Amendment 14 describes, less the lines written to the owner ("Nothing is needed from you"): the same first line, what it means, and the detail. It is an `alert`, posted once, and it closes itself as before.
 
+The role can answer it. Today only an alert to the owner is the root of a topic, so a role cannot reply to one sent to it. An alert from `yardd` to a role becomes a root too, with `yardd` and the role its members: the role's reply is its mark that it has the fault, and its notes on the fault stay with the alert.
+
 When the owner gets one. Three ways, and in each the owner gets one `alert`, built by Amendment 14's table, whose "what it means" opens with why it came:
 
 | Way | Rule | The opening line |
 |---|---|---|
-| The role hands it on | The role posts to `owner` with `reply_to` the alert, as it asks the owner anything. Its words are the card's text, above the alert's own | The role's words |
+| The role hands it on | `yard alert hand <post> --why <text>`, by the alert's role or any role. `yardd` posts the owner's card and adds the role that ran it as a member of that card's topic, so the owner's reply reaches it. Refused on a post that is not one of these five alerts, on one whose cause has ended, and on one the owner already has | "<Role>: <its words>" |
 | The role is not there | When the alert is due, the role it would go to is the role the card is about, or cannot be reached: it has no connected `yard wait` (parks.md section 4) and no activation can start for it, because it has none configured, is past its token cap, or was not restarted after failing twice. The alert goes to `owner` at once and not to the role | "<Role> would have had this and is not running." |
 | The role does not answer | The cause is still open `[alerts] owner_after_minutes` (default 60) after the post, and the role has posted nothing with `reply_to` the alert. A reply of any kind counts: it says the role has seen it | "<Role> was told <duration> ago and has not answered." |
 
@@ -1922,10 +1924,11 @@ Depends on 49.
 Done when:
 - [ ] `[alerts] host`, `github_repo`, `ci_queued`, `token_cap`, `activation_failed` and `owner_after_minutes` are settings as settings.md gives them, each role key refused at load unless it names a configured role.
 - [ ] Each of the five alerts is posted to its role and not to `owner` (a test per card), with the text this amendment gives.
-- [ ] A role's post to `owner` with `reply_to` the alert makes the owner's card, the role's words first (test).
+- [ ] An alert from `yardd` to a role is a topic root with both as members, and the role's reply on it is accepted (test).
+- [ ] `yard alert hand <post> --why <text>` makes the owner's card with the role's words first and the role a member of its topic, and is refused on any other post, on an ended cause and on an alert the owner already has (tests).
 - [ ] When the role is the card's subject, or has no connected waiter and no activation can start for it, the alert goes to `owner` at once with the opening line (tests: the role's own token cap; a host down with the role not running; the role running gets it).
 - [ ] An alert with no reply from its role after `owner_after_minutes`, its cause still open, is sent to `owner` once with the opening line; a reply, or the cause ending, stops that (tests for each).
 - [ ] The clearing note reaches the role and the owner when both got the alert (test).
 - [ ] The owner's reply on a handed-on card goes to the role that handed it on (test).
-- [ ] contracts.md carries the settings and the three ways; parks.md section 1, worker.md section 5 and roles.md section 3 read as this PR edits them.
+- [ ] contracts.md carries the settings, the command and the three ways; parks.md section 1, worker.md section 5 and roles.md section 3 read as this PR edits them.
 
