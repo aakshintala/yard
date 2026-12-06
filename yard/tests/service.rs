@@ -7445,6 +7445,40 @@ fn a_lane_token_is_refused_placing_a_thread_and_a_non_keeper_role_places_it() {
     assert_eq!(placed.text, "Moved from Flakes to Console by switchyard");
 }
 
+/// roles.md sections 4 and 9: a role marks a miss on its own post with its
+/// own token, recorded with itself as `by`, which the per-day counts split
+/// from the misses others mark.
+#[test]
+fn under_on_a_role_marks_a_miss_on_its_own_post_with_its_own_token() {
+    let world = enforcing("on-own-miss", "on");
+    let post = world
+        .store
+        .new_post(&yard::store::NewPost {
+            sender: "surveyor".to_string(),
+            addressee: Some("owner".to_string()),
+            kind: yard::store::PostKind::Note,
+            ticket: None,
+            reply_to: None,
+            body: "t-4 is done".to_string(),
+        })
+        .unwrap();
+    let surveyor = role_token(&world, "surveyor");
+    let id = format!("P-{}", post.id);
+    let args = ["miss", &id, "--kind", "commitment", "--why", "it was not"];
+    let marked = ask_as(&world, &args, role_uid(), Some(&surveyor));
+    assert!(matches!(marked, Response::Ok(_)), "{marked:?}");
+    let others = ["miss", &id, "--kind", "context", "--why", "missed t-3"];
+    let marked = ask_as(&world, &others, own(), None);
+    assert!(matches!(marked, Response::Ok(_)), "{marked:?}");
+    let [day] = world
+        .store
+        .miss_days("surveyor", yard::types::Timestamp(0))
+        .unwrap()
+        .try_into()
+        .unwrap();
+    assert_eq!((day.misses_by_role, day.misses_by_others), (1, 1));
+}
+
 /// Roles ticket R6, D-170-1: a post written with a running activation's
 /// token is stamped with that activation, and `yard activation cost`
 /// counts the role's stamped notes that reply to nothing.

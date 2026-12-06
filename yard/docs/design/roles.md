@@ -389,7 +389,7 @@ An activation is one session `yardd` starts for one subject.
 | `topic` | A topic is opened to the role, or a reply makes the role owe the next post (issue #66) | Root post id | The topic's ticket |
 | `post` | A `note` from `owner`, or an `alert` or `decision` post (a decision to ratify), is addressed to the role | Post id | The post's ticket |
 | `park` | A ticket parks with a reason in the role's `parks` | The `parked` event's seq | The ticket |
-| `due` | A commitment fires, or a `wake_on` trigger matches | Commitment id, or the matched record | The trigger's ticket |
+| `due` | A commitment fires, or a `wake_on` trigger matches | Commitment id, or the matched record; for a match of a repeating commitment's trigger, its `due` post, written `due:F-<post id>`, so two matches before the role starts are two activations, each with its own ticket (an `every:` fire has no match and keeps the commitment id) | The trigger's ticket |
 | `improve` | The self-improvement run is due (section 4) | None | None |
 
 A `note` from `owner` wakes the role (spec 4.8), and it is how the owner asks for a change to the role's lessons or commitments (section 2, "What the owner sees").
