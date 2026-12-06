@@ -10,7 +10,9 @@ Type=simple
 User=yard
 Group=yard
 Environment=YARD_CONFIG=/etc/yard/yard.toml
-# /run/yard holds the socket: group yard may enter it, nobody else.
+# /run/yard holds the socket: group yard may enter it, nobody else. With
+# [service] socket_group set (the box), yardd.service.d/socket-group.conf
+# adds that group to this unit and opens the directory to pass through.
 RuntimeDirectory=yard
 RuntimeDirectoryMode=0750
 # The App keys, from a directory only root reads, copied at each start to
@@ -21,11 +23,14 @@ LoadCredential=reviewer.pem:/etc/yard/credentials/reviewer.pem
 ExecStart=/usr/local/bin/yardd
 Restart=on-failure
 RestartSec=5
+# On the box every job, check and git command in a worktree runs in
+# yard-runner.service, as yard-lane: the box's host has a worker_token. On
+# a single-host install, which has none, they run in this unit.
 # A stop kills yardd alone. Job supervisors and the checks they run are
 # its children but outlive it: the next start adopts each by its key, so a
 # deploy does not record an in-flight check as failed.
 KillMode=process
-# Jobs run in this unit. systemd's default, OOMPolicy=stop, stops the whole
+# On a single-host install jobs run in this unit. systemd's default, OOMPolicy=stop, stops the whole
 # unit when the kernel kills one process for memory, such as a compiler's link
 # step: yardd would restart with every job dead. Continue instead.
 OOMPolicy=continue

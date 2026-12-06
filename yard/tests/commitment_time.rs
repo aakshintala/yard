@@ -40,7 +40,11 @@ fn a_time_trigger_fires_once_on_the_first_tick_at_or_after_its_time() {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("yard.toml");
-    std::fs::write(&path, include_str!("../yard.example.toml")).unwrap();
+    // A single-host config: the example is the box's, with a worker.
+    let text = include_str!("../yard.example.toml")
+        .replace("worker_token = \"keys/lane-host.token\"\n", "")
+        .replace("worker_listen = \"100.64.0.1:7879\"\n", "");
+    std::fs::write(&path, text).unwrap();
     let config = Config::load(&path).unwrap();
     // 2026-12-03T00:00Z.
     let clock = Arc::new(FakeClock::new(Timestamp(1_796_256_000_000)));

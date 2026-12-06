@@ -237,6 +237,10 @@ pub trait Git {
     /// merge in progress and any uncommitted change to a tracked file.
     fn reset(&self, worktree: &Worktree, to: &CommitSha) -> Result<(), PortError>;
 
+    /// The git tree `commit` points at: its files, whatever commit holds
+    /// them.
+    fn tree(&self, worktree: &Worktree, commit: &CommitSha) -> Result<String, PortError>;
+
     /// The parents of `commit`, first parent first.
     fn parents(&self, worktree: &Worktree, commit: &CommitSha)
     -> Result<Vec<CommitSha>, PortError>;

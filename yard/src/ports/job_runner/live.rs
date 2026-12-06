@@ -2255,6 +2255,15 @@ impl JobRunner for LiveJobRunner {
         self.pick_entry(spec)
     }
 
+    fn check_command(&self) -> Option<Vec<String>> {
+        let check = self.check_order();
+        Some(
+            std::iter::once(check.check)
+                .chain(check.check_env)
+                .collect(),
+        )
+    }
+
     fn start(&self, key: &str, spec: &JobSpec) -> Result<JobHandle, PortError> {
         check_key(key)?;
         if let Some(started) = self.find(key)? {
