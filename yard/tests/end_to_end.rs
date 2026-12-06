@@ -7060,7 +7060,10 @@ impl FullHost {
 /// the runner has no job for are ended as not started, and the slots begin
 /// empty. The config names the one local host the passes run on.
 fn restart_yardd(world: &World) -> FullHost {
-    let text = include_str!("../yard.example.toml").replace("lane-host", "test-host");
+    let text = include_str!("../yard.example.toml")
+        .replace("worker_token = \"keys/lane-host.token\"\n", "")
+        .replace("worker_listen = \"100.64.0.1:7879\"\n", "")
+        .replace("lane-host", "test-host");
     let config = yard::config::Config::parse(&text, &world.passes).unwrap();
     assert!(!config.remote("test-host"));
     let shared = yard::service::Shared::new(1);

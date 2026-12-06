@@ -385,6 +385,19 @@ impl Store {
     }
 
     fn connect(path: &Path) -> Result<Connection, StoreError> {
+        // A new store is made 0600, which its `-wal` and `-shm` files copy,
+        // so it is `yard`'s alone even outside its 0700 directory
+        // (deploy/INSTALL.md, paths and modes). One that exists keeps its
+        // mode, and a directory that is missing or closed is left to SQLite
+        // to report.
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            let _ = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(path);
+        }
         let conn = Connection::open(path)?;
         conn.busy_timeout(Duration::from_secs(5))?;
         let mode: String = conn.query_row("PRAGMA journal_mode = WAL", [], |row| row.get(0))?;

@@ -34,6 +34,7 @@ use crate::types::{
 };
 
 mod archive;
+pub mod check_perms;
 pub mod doctor;
 mod lessons;
 pub use archive::ArchiveCommand;
