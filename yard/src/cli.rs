@@ -1338,6 +1338,16 @@ pub enum ActivationCommand {
         #[arg(value_parser = parse_activation)]
         id: i64,
     },
+    /// Per role and UTC day: the activations' tokens, wall time and cost,
+    /// the count of unprompted notes, and the long session's recorded day
+    /// beside them.
+    Cost {
+        #[arg(long)]
+        role: Option<String>,
+        /// How many days back, today included. Default: 7.
+        #[arg(long, default_value_t = 7)]
+        days: u32,
+    },
 }
 
 /// An activation id: `A-<n>` or `<n>`.
@@ -1348,6 +1358,44 @@ fn parse_activation(text: &str) -> Result<i64, String> {
         .ok()
         .filter(|id| *id > 0)
         .ok_or_else(|| format!("`{text}` is not an activation: write A-<n>"))
+}
+
+/// One line of `yard activation cost`: the activations' figures, then the
+/// long session's recorded day. An unknown figure prints as `-`.
+fn cost_line(day: &crate::store::CostDay) -> String {
+    let n = |figure: Option<i64>| figure.map_or("-".to_string(), |figure| figure.to_string());
+    let usd = |cost: Option<f64>| cost.map_or("-".to_string(), |cost| format!("${cost:.2}"));
+    let session = match &day.session {
+        Some(session) => format!(
+            "in {} cache read {} cache write {} out {} wall {} ms {} turns cost {}",
+            session.tokens_in,
+            session.cache_read,
+            session.cache_write,
+            session.tokens_out,
+            session.wall_ms,
+            session.turns,
+            usd(session.cost_usd)
+        ),
+        None => "none recorded".to_string(),
+    };
+    format!(
+        "{} {}\tactivations {}\tin {} cache read {} cache write {} out {} wall {} ms\t\
+         cost {} ({} with no cost)\tunprompted notes {}\tmisses {} by itself, {} by others\t\
+         long session: {session}",
+        day.role,
+        day.day,
+        day.activations,
+        n(day.tokens_in),
+        n(day.cache_read),
+        n(day.cache_write),
+        n(day.tokens_out),
+        n(day.wall_ms),
+        usd(day.cost_usd),
+        day.cost_missing,
+        day.unprompted_notes,
+        day.misses_by_role,
+        day.misses_by_others,
+    )
 }
 
 /// One line of `yard activation list`.
@@ -1388,6 +1436,15 @@ fn activation_command(
                 .map(activation_line)
                 .collect::<Vec<_>>()
                 .join("\n");
+            return Output::new(rows, text);
+        }
+        ActivationCommand::Cost { role, days } => {
+            let roles = match role {
+                Some(role) => vec![role.as_str()],
+                None => config.role_names(),
+            };
+            let rows = store.cost_days(&roles, *days)?;
+            let text = rows.iter().map(cost_line).collect::<Vec<_>>().join("\n");
             return Output::new(rows, text);
         }
         ActivationCommand::Show { id } => {
@@ -9098,6 +9155,40 @@ esac
                 .turns,
             11
         );
+    }
+
+    /// The command roles.md section 6 documents records a day's cost with
+    /// `--cost`.
+    #[test]
+    fn a_session_day_records_its_cost_with_the_documented_cost_flag() {
+        let world = World::new("session-cost");
+        let rec = world
+            .yard(&[
+                "session",
+                "record",
+                "--role",
+                "coordinator",
+                "--day",
+                "2026-12-01",
+                "--in",
+                "1",
+                "--cache-read",
+                "2",
+                "--cache-write",
+                "3",
+                "--out",
+                "4",
+                "--wall-ms",
+                "5",
+                "--turns",
+                "6",
+                "--cost",
+                "1.25",
+                "--by",
+                "admin",
+            ])
+            .unwrap();
+        assert_eq!(rec.value["cost_usd"], 1.25);
     }
 
     #[test]

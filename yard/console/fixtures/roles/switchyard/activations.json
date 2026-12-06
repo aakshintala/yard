@@ -1,0 +1,89 @@
+{
+  "days": [
+    {
+      "activations": 0,
+      "cache_read": null,
+      "cache_write": null,
+      "day": "2026-12-02",
+      "misses_by_others": 0,
+      "misses_by_role": 0,
+      "session": null,
+      "tokens_in": null,
+      "tokens_out": null,
+      "wall_ms": null
+    },
+    {
+      "activations": 0,
+      "cache_read": null,
+      "cache_write": null,
+      "day": "2026-12-01",
+      "misses_by_others": 0,
+      "misses_by_role": 0,
+      "session": null,
+      "tokens_in": null,
+      "tokens_out": null,
+      "wall_ms": null
+    },
+    {
+      "activations": 0,
+      "cache_read": null,
+      "cache_write": null,
+      "day": "2026-11-30",
+      "misses_by_others": 0,
+      "misses_by_role": 0,
+      "session": null,
+      "tokens_in": null,
+      "tokens_out": null,
+      "wall_ms": null
+    },
+    {
+      "activations": 0,
+      "cache_read": null,
+      "cache_write": null,
+      "day": "2026-11-29",
+      "misses_by_others": 0,
+      "misses_by_role": 0,
+      "session": null,
+      "tokens_in": null,
+      "tokens_out": null,
+      "wall_ms": null
+    },
+    {
+      "activations": 0,
+      "cache_read": null,
+      "cache_write": null,
+      "day": "2026-11-28",
+      "misses_by_others": 0,
+      "misses_by_role": 0,
+      "session": null,
+      "tokens_in": null,
+      "tokens_out": null,
+      "wall_ms": null
+    },
+    {
+      "activations": 0,
+      "cache_read": null,
+      "cache_write": null,
+      "day": "2026-11-27",
+      "misses_by_others": 0,
+      "misses_by_role": 0,
+      "session": null,
+      "tokens_in": null,
+      "tokens_out": null,
+      "wall_ms": null
+    },
+    {
+      "activations": 0,
+      "cache_read": null,
+      "cache_write": null,
+      "day": "2026-11-26",
+      "misses_by_others": 0,
+      "misses_by_role": 0,
+      "session": null,
+      "tokens_in": null,
+      "tokens_out": null,
+      "wall_ms": null
+    }
+  ],
+  "rows": []
+}

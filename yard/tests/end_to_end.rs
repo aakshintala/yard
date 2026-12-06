@@ -3022,6 +3022,7 @@ fn a_close_keeps_the_usage_of_the_job_it_stops() {
         cache_write_tokens: Some(173_988),
         cost_usd: Some(4.23),
         cost_estimated: Some(false),
+        ..Default::default()
     };
     world.jobs.use_usage(usage);
 

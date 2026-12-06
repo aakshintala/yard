@@ -222,6 +222,28 @@ The owner changes lessons and commitments only by a note to the role (`docs/desi
 
 Posts are today's posts sent by the role, of kinds `decision`, `alert` and `report`. The sheet's open topics with the owner come from `GET /api/topics?state=open&role=<name>`, each showing who owes the next post; they take the place of separate lists of questions and notes.
 
+### GET /api/roles/{name}/activations
+
+A role's usage per UTC day and its activations in those days (`docs/design/roles.md`, section 6). Fixture: `fixtures/roles/*/activations.json`. Query `days`, 1 to 90, default 7; anything else is 400. Unknown role: 404. Cost and unprompted notes are in `yard activation cost` only (D-170-1, 3).
+
+| Field | Type | Meaning | Source |
+|---|---|---|---|
+| `days[].day` | string | `YYYY-MM-DD`, UTC; every day of the range, newest first | |
+| `days[].activations` | integer | Activations that ended that day | activations.ended_at |
+| `days[].tokens_in`, `days[].cache_read`, `days[].cache_write`, `days[].tokens_out` | integer or null | Sums over those activations; `null` when none recorded it | activations |
+| `days[].wall_ms` | integer or null | Sum of their wall times | activations.wall_ms |
+| `days[].misses_by_role`, `days[].misses_by_others` | integer | Misses marked that day against the role's posts, by the role itself and by anyone else | misses.by, posts.sender |
+| `days[].session` | object or null | The long session's recorded day | session_days |
+| `days[].session.tokens_in`, `days[].session.cache_read`, `days[].session.cache_write`, `days[].session.tokens_out`, `days[].session.wall_ms`, `days[].session.turns` | integer | As recorded | session_days |
+| `rows[].id` | string | `A-<id>`; each activation queued or ended in the range, newest first, so every activation a day's totals count is listed | activations.id |
+| `rows[].subject` | string | Its subject as `yard activation list` prints it: `<kind>` or `<kind>:<id>` | activations.subject_kind, subject_id |
+| `rows[].ticket` | string or null | `t-<n>` | activations.ticket |
+| `rows[].end_reason` | string or null | `settled`, `waiting`, `unsettled`, `timeout`, `failed`, `stopped`; `null` until it ends | activations.end_reason |
+| `rows[].resumed` | bool | Whether it resumed an earlier harness session | activations.resumed |
+| `rows[].started_at` | ms or null | When it started | activations.started_at |
+| `rows[].tokens_in`, `rows[].cache_read`, `rows[].cache_write`, `rows[].tokens_out`, `rows[].wall_ms` | integer or null | From its job record; `null` when the record lacks it | activations |
+| `rows[].stable_hash` | string or null | First 8 hex of its stable part's hash | activations.stable_hash |
+
 ### GET /api/activity
 
 Today's record: yardd's events and every role's posts, newest first, without pushes and CI results; `?all=1` returns those too, for debugging. Fixture: `fixtures/activity.json`.

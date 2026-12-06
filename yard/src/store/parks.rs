@@ -1247,6 +1247,7 @@ mod tests {
             held: None,
             branch_heads: None,
             tools_repo: None,
+            activation: None,
         };
         let all = super::super::MIGRATIONS;
         let upto = all
@@ -1347,6 +1348,7 @@ mod tests {
             held: None,
             branch_heads: None,
             tools_repo: None,
+            activation: None,
         };
         let all = super::super::MIGRATIONS;
         let upto = all
