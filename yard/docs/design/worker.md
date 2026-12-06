@@ -162,7 +162,9 @@ A second fault, in the same place. A ticket that is unparked needs a free lane, 
 | After a restart | `yardd` counts the model jobs its hosts report running (`register.jobs`, or its own job rows for a host in process) before it admits any, as it does for build slots |
 | A repo's ceiling | `[repos.<name>] lanes` and `builds` stay. A repo gets no job ceiling |
 | A sweep | Its rule stays on lanes: a sweep holds its whole repo against other lanes, running or not |
-| `yard status` | Each host shows `jobs: <n> of <cap>` beside `lanes: <n> of <cap>`; the JSON key is `job_slots` |
+| `yard status` | Each host shows `jobs: <n> of <cap>` beside `lanes: <n> of <cap>`, and `waiting: <n>` for the lanes held with no job running (on CI, between steps, or for a job slot); the JSON keys are `job_slots` and `lanes.waiting` |
+| The spend brake and the quota share | Neither reads a cap. The spend brake compares a ticket's cost, summed over its jobs; the quota share sums tokens by kind of session. More lanes changes neither; more jobs spends faster and is what a role watches them for |
+| How many lanes a base branch bears | A role reads it from the record, not from a rule: the share of a repo's passes that are merge repairs, which `GET /api/rounds` gives. Lanes are raised while that share holds and lowered when it climbs |
 
 What a role does with it: raise a host's lanes to what its disk and its base branch bear, and set its jobs to what its memory bears beside its build slots. Both are `yard caps`, under the worker's ceilings.
 
@@ -445,7 +447,7 @@ Done when:
 - [ ] After `yardd` restarts with model jobs running, they count against the job cap before any job is admitted (test: a restart with the cap full admits none).
 - [ ] The cap falls back as section 6a's row says for each source left unset, a host in process included (table test).
 - [ ] A placed ticket never parked is ordered by its placement time against one that was unparked (test).
-- [ ] `yard status` prints `jobs: <n> of <cap>` beside `lanes: <n> of <cap>` for each host, and its JSON carries `job_slots: {in_use, cap}`; `yard caps` prints the job cap asked for and the one in effect.
+- [ ] `yard status` prints `jobs: <n> of <cap>` and `waiting: <n>` beside `lanes: <n> of <cap>` for each host, and its JSON carries `job_slots: {in_use, cap}` and `lanes.waiting`; `yard caps` prints the job cap asked for and the one in effect.
 - [ ] contracts.md's Service lines on the lane cap, and repos.md section 5's table of who sets a cap, are edited in this ticket's PR to read as section 6a says.
 
 ## Owner's steps
