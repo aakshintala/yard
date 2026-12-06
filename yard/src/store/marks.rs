@@ -376,25 +376,43 @@ mod tests {
         let again = store.marks(&ROLES).unwrap();
         assert_eq!(first, again);
         assert!(first.values().all(|mark| !mark.picked));
-        // The pair is a fixed function of the name: pinned, so a change to
-        // the hash or the file's order shows here.
-        let set = mark_set();
-        assert_eq!(set.derived_index("flywheel"), set.derived_index("flywheel"));
-        let pinned: Vec<(String, String)> = ROLES
+        // The pair is a fixed function of the name. These are written out,
+        // not computed by the code under test, so a change to the hash, the
+        // glyph or colour order, or a name's removal changes the mark of every
+        // role that picked none, and fails here (Amendment D-278-1 (4)).
+        let pinned = |role: &str| {
+            let mark = &resolve(&[role], &BTreeMap::new())[role].mark;
+            (mark.glyph.clone(), mark.colour.clone())
+        };
+        for (role, glyph, colour) in [
+            ("flywheel", "crown", "rose"),
+            ("surveyor", "key", "green"),
+            ("switchyard", "pill", "teal"),
+            ("coordinator", "flag", "rose"),
+            ("design", "arrow", "slate"),
+            ("a", "drop", "blue"),
+            ("scout", "circle", "teal"),
+        ] {
+            assert_eq!(
+                pinned(role),
+                (glyph.to_string(), colour.to_string()),
+                "{role}"
+            );
+        }
+        // The store reads the same pairs (no collision among these three).
+        let from_store: Vec<(&str, &str)> = ROLES
             .iter()
             .map(|role| {
-                let mark = &first[*role].mark;
-                (mark.glyph.clone(), mark.colour.clone())
+                (
+                    first[*role].mark.glyph.as_str(),
+                    first[*role].mark.colour.as_str(),
+                )
             })
             .collect();
-        let expected: Vec<(String, String)> = ROLES
-            .iter()
-            .map(|role| {
-                let mark = set.pair(set.derived_index(role));
-                (mark.glyph, mark.colour)
-            })
-            .collect();
-        assert_eq!(pinned, expected);
+        assert_eq!(
+            from_store,
+            [("crown", "rose"), ("key", "green"), ("pill", "teal")]
+        );
         // Another store, as another run, gives the same.
         let (other, _) = crate::store::testing::store();
         assert_eq!(other.marks(&ROLES).unwrap(), first);

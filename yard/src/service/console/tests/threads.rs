@@ -1065,6 +1065,60 @@ fn nav_carries_each_roles_mark_and_needs_you_names_who_asked() {
     assert!(by.iter().any(|(_, who)| who == "yardd"), "{by:?}");
 }
 
+/// The asker is read with the thread's reopen event: a tag from before the
+/// close is settled, so the owner's debt is the later tagger's.
+#[test]
+fn asked_by_ignores_what_a_close_and_reopen_settled() {
+    let (world, _phone) = enrolled_with("threads-asked-reopen", false);
+    let tag = ["owner".to_string()];
+    let root = world
+        .store
+        .new_post_tagged(
+            &post(
+                "surveyor",
+                "flywheel",
+                PostKind::Note,
+                None,
+                "Look at this.",
+            ),
+            &tag,
+            &[],
+        )
+        .unwrap()
+        .id;
+    reply(&world, "flywheel", root, "Looking.");
+    world.store.close_topic(root, "surveyor", None).unwrap();
+    world.store.reopen_topic(root, "owner", None).unwrap();
+    let asked = |world: &World| {
+        json_of(world, "/api/needs-you")["topics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["id"] == root)
+            .map(|row| row["asked_by"].clone())
+    };
+    // The reopen settled Surveyor's tag: the owner owes nothing yet.
+    assert_eq!(asked(&world), None);
+    world
+        .store
+        .new_post_tagged(
+            &NewPost {
+                addressee: None,
+                ..post(
+                    "flywheel",
+                    "all",
+                    PostKind::Reply,
+                    Some(root),
+                    "Over to you.",
+                )
+            },
+            &tag,
+            &[],
+        )
+        .unwrap();
+    assert_eq!(asked(&world), Some(json!("flywheel")));
+}
+
 #[test]
 fn starting_a_thread_refuses_what_its_row_refuses_and_continues_both_ways() {
     let (world, phone) = enrolled_with("threads-open", false);

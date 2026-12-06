@@ -4,6 +4,7 @@
 //! takes part in, as the board counts taking part.
 
 use std::cmp::Reverse;
+use std::collections::BTreeMap;
 
 use serde_json::{Value, json};
 
@@ -114,16 +115,29 @@ fn summary(store: &Store, topic: &Topic) -> Result<Value, StoreError> {
 
 /// `GET /api/needs-you`.
 pub fn needs_you(store: &Store) -> Result<Value, StoreError> {
-    let open = shown(store.open_topics(OWNER)?);
+    let all = store.open_topics(OWNER)?;
+    // The sender of the oldest post the owner still owes for: the one that
+    // has waited longest; `yardd` for its own alert. Read before the events
+    // are left out, as the last reopen is an event and settles what it
+    // follows.
+    let asked_by: BTreeMap<i64, Option<String>> = all
+        .iter()
+        .filter(|topic| topic.owed_by(OWNER))
+        .map(|topic| {
+            (
+                topic.root.id,
+                topic.owed_since(OWNER).map(|post| post.sender.clone()),
+            )
+        })
+        .collect();
+    let open = shown(all);
     let mut owed: Vec<&Topic> = open.iter().filter(|topic| topic.owed_by(OWNER)).collect();
     owed.sort_by_key(|topic| (last_at(topic), topic.root.id));
     let topics = owed
         .into_iter()
         .map(|topic| {
             let mut value = summary(store, topic)?;
-            // The sender of the oldest post the owner still owes for: the one
-            // that has waited longest; `yardd` for its own alert.
-            value["asked_by"] = json!(topic.owed_since(OWNER).map(|post| post.sender.clone()));
+            value["asked_by"] = json!(asked_by.get(&topic.root.id));
             Ok(value)
         })
         .collect::<Result<Vec<_>, StoreError>>()?;

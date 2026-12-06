@@ -528,6 +528,7 @@ function live(posts, reply = () => ({ ok: true, text: "done", topic: 99 })) {
       else posts.push(write);
       return { ok: true, status: 200, json: async () => reply(u) };
     }
+    if (u === "marks.json") return { ok: true, status: 200, text: async () => fs.readFileSync(path.join(__dirname, "marks.json"), "utf8") };
     try { const text = fs.readFileSync(path.join(__dirname, "fixtures", apiFixture(u.replace(/^api\//, ""))), "utf8"); return { ok: true, status: 200, text: async () => text }; } catch { return down(); }
   };
 }
@@ -1260,6 +1261,76 @@ test("opening a thread tells yardd the newest post seen, once per post, and agai
   page.run(`data["topics/70"].last_id = 72; markSeen()`); await settle();
   assert.deepEqual(seen().pop(), ["api/topics/70/seen", { post: 72 }, false]);
   assert.equal(page.store.get("yard.seen.70") ?? null, null);   // nothing is kept in the browser
+});
+
+test("a seen write refused with sign_in signs in and goes again; the row keeps its unread mark until yardd takes it", async () => {
+  const calls = [];
+  let session = false;
+  const base = live([]);
+  const reply = (status, body) => ({ ok: status < 300, status, json: async () => body });
+  const page = boot({ fixtures: false, wide: true, hash: "#needs/topic/70", fetch: async (u, o) => {
+    const path = String(u).replace("https://yard.example/", "");
+    if (o && o.method === "POST") {
+      calls.push(path);
+      if (path === "auth/login/options") return reply(200, { publicKey: { challenge: "login" } });
+      if (path === "auth/login") { session = true; return reply(200, { ok: true }); }
+      return session ? reply(200, { ok: true }) : reply(401, { error: "sign_in" });
+    }
+    return base(u, o);
+  } });
+  await settle();
+  assert.deepEqual(calls, ["api/topics/70/seen", "auth/login/options", "auth/login", "api/topics/70/seen"]);
+  assert.equal(page.run("seenOk[70]"), 71);
+  // A refused sign-in is not asked again on every poll, and the row stays unread.
+  const refused = boot({ fixtures: false, wide: true, hash: "#needs/topic/70", get: async () => { throw new Error("cancelled"); }, fetch: async (u, o) =>
+    o && o.method === "POST" ? (/seen$/.test(u) ? reply(401, { error: "sign_in" }) : /auth\/login\/options$/.test(u) ? reply(200, { publicKey: {} }) : reply(500, {})) : base(u, o) });
+  await settle();
+  refused.run(`data[listSource()].topics.find(t => t.id === 70).unread = true`);
+  assert.equal(refused.run(`unread(data[listSource()].topics.find(t => t.id === 70))`), true);
+  const asked = refused.run("told[70]");
+  await refused.run("refresh()"); await settle();
+  assert.equal(refused.run("told[70]"), asked);
+});
+
+test("marks: a role is drawn with the glyph and colour nav gives it, the owner and yardd with their fixed glyphs", async () => {
+  const page = await liveAt("#needs", []);
+  const file = JSON.parse(fs.readFileSync(path.join(__dirname, "marks.json"), "utf8"));
+  const surveyor = page.run(`mark("surveyor")`), want = file.colours.find(c => c.name === "green").light;
+  assert.match(surveyor, new RegExp(`style="--role:${want}"`));
+  assert.ok(surveyor.includes(`d="${file.glyphs.find(g => g.name === "key").path}"`), "the key glyph");
+  assert.doesNotMatch(surveyor, />S</);
+  const owner = page.run(`mark("owner")`), yard = page.run(`mark("yardd")`);
+  assert.ok(owner.includes(file.fixed.find(g => g.name === "owner").path) && owner.includes(" fixed"));
+  assert.ok(yard.includes(file.fixed.find(g => g.name === "yard").path) && yard.includes(" fixed"));
+  // Setting a role's mark changes what is drawn.
+  page.run(`data.nav.roles.surveyor.mark = { glyph: "star", colour: "violet" }`);
+  const picked = page.run(`mark("surveyor")`);
+  assert.ok(picked.includes(file.glyphs.find(g => g.name === "star").path));
+  assert.match(picked, new RegExp(`--role:${file.colours.find(c => c.name === "violet").light}`));
+  // The Direct list's dot carries the colour too.
+  assert.match(page.el("#nav").innerHTML, /<i class="dot" data-role="coordinator" style="--role:#[0-9a-f]{6}"/i);
+});
+
+test("Direct: a thread that starts after Show older does not drop the one that leaves the newest page", async () => {
+  const mk = id => ({ ...fixture("direct/coordinator.json").topics[0], id, title: `thread ${id}` });
+  let ids = Array.from({ length: 30 }, (_, i) => i + 1);   // thread ids; pages of 20 by the smallest id, as yardd pages them
+  const pageOf = before => {
+    const all = ids.filter(i => !before || i < Number(before)).sort((a, b) => b - a), pg = all.slice(0, 20).reverse();
+    return { role: "coordinator", topics: pg.map(mk), next_before: all.length > 20 ? pg[0] : null };
+  };
+  const base = live([]);
+  const page = boot({ fixtures: false, wide: true, hash: "#dm/coordinator", fetch: async (u, o) => {
+    const m = /direct\/coordinator(?:\?before=(\d+))?$/.exec(u);
+    return m ? { ok: true, status: 200, text: async () => JSON.stringify(pageOf(m[1])) } : base(u, o);
+  } });
+  await settle();
+  const first = page.run(`data["direct/coordinator"].next_before`);
+  await page.click({ dataset: { dmOlder: String(first) } });
+  const shownIds = () => new Set(page.run(`dmTopics(data["direct/coordinator"]).concat(data["direct/coordinator"].topics).map(t => t.id)`));
+  assert.equal(shownIds().size, 30);
+  ids = [...ids, 31];   // a thread starts: the newest page now begins one higher
+  await page.run("refresh()"); await settle();
+  assert.deepEqual([...shownIds()].sort((a, b) => a - b), ids);
 });
 
 test("a question not put to the owner is not an owner card, and is labelled with who it was put to", async () => {

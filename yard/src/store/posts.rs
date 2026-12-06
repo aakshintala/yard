@@ -270,12 +270,16 @@ impl Topic {
     }
 
     /// The oldest post in the open topic that `name` still owes for: the
-    /// one that has waited longest. `None` when `name` owes nothing.
+    /// one that has waited longest. `None` when `name` owes nothing. The
+    /// topic must hold its `event` posts: the last reopen is one, and it
+    /// settles what came before.
     pub fn owed_since(&self, name: &str) -> Option<&Post> {
         if !self.owed_by(name) {
             return None;
         }
-        if self.root.kind == PostKind::Park {
+        // An open park the owner took is owed from its root; a reopened one
+        // owes only what a post since the reopen adds.
+        if self.root.kind == PostKind::Park && last_reopen(&self.replies).is_none() {
             return Some(&self.root);
         }
         let posts: Vec<&Post> = std::iter::once(&self.root)

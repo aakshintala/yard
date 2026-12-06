@@ -1160,6 +1160,35 @@ mod tests {
     }
 
     #[test]
+    fn a_reopened_park_is_owed_to_the_owner_from_the_post_that_tags_it_not_the_root() {
+        let (store, _) = store();
+        let id = ticket(&store, "one", &[]).id;
+        park(&store, id, "ci_failed", "ci red");
+        let root = store.open_park(id).unwrap().unwrap();
+        store
+            .append_event(id, "unparked", &json!({"by": "flywheel"}))
+            .unwrap();
+        store.reopen_topic(root.id, "owner", None).unwrap();
+        let tag = store
+            .new_post_tagged(
+                &NewPost {
+                    sender: "flywheel".to_string(),
+                    addressee: None,
+                    kind: PostKind::Reply,
+                    ticket: Some(id),
+                    reply_to: Some(root.id),
+                    body: "Your call.".to_string(),
+                },
+                &["owner".to_string()],
+                &[],
+            )
+            .unwrap();
+        let topic = store.topic(root.id).unwrap();
+        assert!(topic.owed_by("owner"));
+        assert_eq!(topic.owed_since("owner").map(|post| post.id), Some(tag.id));
+    }
+
+    #[test]
     fn park_moves_are_counted_per_reason_and_pair_of_roles_in_the_window() {
         let (store, clock) = store();
         let id = ticket(&store, "one", &[]).id;
