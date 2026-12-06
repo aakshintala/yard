@@ -466,7 +466,7 @@ fn ended(status: ExitStatus) -> String {
     }
 }
 
-pub(super) fn append(path: &Path, text: &str) -> io::Result<()> {
+pub fn append(path: &Path, text: &str) -> io::Result<()> {
     OpenOptions::new()
         .append(true)
         .create(true)
@@ -477,7 +477,7 @@ pub(super) fn append(path: &Path, text: &str) -> io::Result<()> {
 /// Write `text` to a temp file beside `path`, then rename it over `path`.
 /// The temp name carries the pid and a per-call counter, so two threads
 /// writing the same `path` at once never share a temp file.
-pub(super) fn write_atomic(path: &Path, text: &str) -> io::Result<()> {
+pub fn write_atomic(path: &Path, text: &str) -> io::Result<()> {
     static CALLS: AtomicU64 = AtomicU64::new(0);
     let call = CALLS.fetch_add(1, Ordering::Relaxed);
     let mut temp = path.as_os_str().to_owned();

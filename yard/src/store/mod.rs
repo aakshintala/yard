@@ -38,7 +38,7 @@ mod slots;
 mod tickets;
 mod tokens;
 mod tools;
-pub use tools::{JobOnTools, ToolsWanted};
+pub use tools::{JobOnTools, ToolsMove, ToolsWanted};
 mod triage;
 mod workflow_edits;
 mod works;

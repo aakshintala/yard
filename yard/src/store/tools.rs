@@ -27,6 +27,15 @@ pub struct JobOnTools {
     pub version: String,
 }
 
+/// A `yard job retool` asked for, written before the worker moves the link.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ToolsMove {
+    /// The version asked for; none for `current`.
+    pub to: Option<String>,
+    pub by: String,
+    pub why: String,
+}
+
 fn wanted_from(row: &rusqlite::Row) -> rusqlite::Result<ToolsWanted> {
     Ok(ToolsWanted {
         n: row.get(0)?,
@@ -173,6 +182,52 @@ impl Store {
             Some((version, unpinned)) => Ok(Some((version, serde_json::from_str(&unpinned)?))),
             None => Ok(None),
         }
+    }
+
+    /// Write down the move of `job` that is about to reach its worker.
+    pub fn begin_job_move(&self, job: JobId, moving: &ToolsMove) -> Result<(), StoreError> {
+        self.conn.execute(
+            "UPDATE job_tools SET moving = ?2 WHERE job_id = ?1",
+            params![job.0, serde_json::to_string(moving)?],
+        )?;
+        Ok(())
+    }
+
+    /// The move of `job` written down and not yet recorded.
+    pub fn job_move(&self, job: JobId) -> Result<Option<ToolsMove>, StoreError> {
+        let row: Option<Option<String>> = self
+            .conn
+            .query_row(
+                "SELECT moving FROM job_tools WHERE job_id = ?1",
+                [job.0],
+                |row| row.get(0),
+            )
+            .optional()?;
+        match row.flatten() {
+            Some(text) => Ok(Some(serde_json::from_str(&text)?)),
+            None => Ok(None),
+        }
+    }
+
+    /// Clear the move of `job`: it is recorded, or it never reached the link.
+    pub fn end_job_move(&self, job: JobId) -> Result<(), StoreError> {
+        self.conn.execute(
+            "UPDATE job_tools SET moving = NULL WHERE job_id = ?1",
+            [job.0],
+        )?;
+        Ok(())
+    }
+
+    /// Every unfinished job with a move written down and not recorded.
+    pub fn moving_jobs(&self) -> Result<Vec<JobId>, StoreError> {
+        let mut statement = self.conn.prepare(
+            "SELECT job_tools.job_id FROM job_tools JOIN jobs ON jobs.id = job_tools.job_id
+             WHERE job_tools.moving IS NOT NULL AND jobs.state IS NULL ORDER BY jobs.id",
+        )?;
+        let jobs = statement
+            .query_map([], |row| Ok(JobId(row.get(0)?)))?
+            .collect::<Result<_, _>>()?;
+        Ok(jobs)
     }
 
     /// Every unfinished pinned job, oldest first.

@@ -9,7 +9,9 @@ use std::time::{Duration, Instant};
 
 use crate::config::Config;
 use crate::ports::job_runner::remote::Workers;
-use crate::store::{NewPost, PostKind, Store, StoreError, ToolsWanted, YARDD, fit_headline};
+use crate::store::{
+    NewPost, PostKind, Store, StoreError, ToolsMove, ToolsWanted, YARDD, fit_headline,
+};
 use crate::worker::protocol::Message;
 
 /// How long a deploy waits for hosts before its note names those that did
@@ -77,6 +79,9 @@ impl Deployer {
         let Some(tools) = self.config.tools.clone() else {
             return Ok(());
         };
+        if let Err(error) = settle_moves(store, &self.config, &self.workers) {
+            eprintln!("yardd: settling a tools move: {error}");
+        }
         let Some(newest) = store.newest_tools()? else {
             return Ok(());
         };
@@ -399,6 +404,16 @@ pub fn deploy(
     ))
 }
 
+/// Where [`retool_staged`] is, for a test that must see one retool wait on
+/// another.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Stage {
+    /// About to wait for the one move at a time.
+    Waiting,
+    /// Holding it.
+    Holding,
+}
+
 /// `yard job retool`: move a running job to another tools version on its
 /// host, append `tools.changed`, and report to flywheel when another name
 /// moved it.
@@ -411,33 +426,91 @@ pub fn retool(
     why: &str,
     by: &str,
 ) -> Result<crate::cli::Output, crate::cli::CliError> {
+    retool_staged(store, config, workers, job, to, why, by, &|_| {})
+}
+
+/// [`retool`], telling `stage` where it is.
+///
+/// The move is written down before the worker is asked to make it, and
+/// cleared when `tools.changed` is recorded. A `yardd` killed, or a
+/// connection dropped, between the link's move and its record leaves the
+/// written move behind; [`settle_moves`] reads the link and records what it
+/// finds, so no job runs a version its record does not name for longer than
+/// that.
+#[allow(clippy::too_many_arguments)]
+pub fn retool_staged(
+    store: &Store,
+    config: &Config,
+    workers: &Workers,
+    job: crate::types::JobId,
+    to: Option<&str>,
+    why: &str,
+    by: &str,
+    stage: &dyn Fn(Stage),
+) -> Result<crate::cli::Output, crate::cli::CliError> {
     use crate::cli::CliError;
     // One move at a time, from the read of the job's record to its commit:
     // two overlapping would move the link in one order and record in the
     // other, so the record and the events would not say where the link is.
+    stage(Stage::Waiting);
     let _moving = MOVING.lock().unwrap_or_else(PoisonError::into_inner);
+    stage(Stage::Holding);
     let (job, ticket, host) = store
         .job_placed(job)?
         .ok_or_else(|| CliError::Service(format!("no job {}", job.0)))?;
     if job.state.is_some() {
         return Err(CliError::Service(format!("job {} has ended", job.id.0)));
     }
+    if store.job_tools(job.id)?.is_none() {
+        return Err(CliError::Service(format!(
+            "job {} runs no tools version, so it cannot move",
+            job.id.0
+        )));
+    }
+    let connection = workers
+        .get(&host)
+        .ok_or_else(|| CliError::Service(format!("{host}'s worker is not connected")))?;
+    // An earlier move of this job that died before its record is recorded
+    // first, so this one starts from where the link is.
+    settle_job(store, config, &connection, &job, ticket)?;
     let Some((recorded, unpinned)) = store.job_tools(job.id)? else {
         return Err(CliError::Service(format!(
             "job {} runs no tools version, so it cannot move",
             job.id.0
         )));
     };
-    let connection = workers
-        .get(&host)
-        .ok_or_else(|| CliError::Service(format!("{host}'s worker is not connected")))?;
-    let reply = connection
-        .call(|id| Message::Retool {
-            id,
-            key: job.key.clone(),
+    store.begin_job_move(
+        job.id,
+        &ToolsMove {
             to: to.map(str::to_string),
-        })
-        .map_err(|error| CliError::Service(format!("retool job {}: {error}", job.id.0)))?;
+            by: by.to_string(),
+            why: why.to_string(),
+        },
+    )?;
+    let reply = connection.call(|id| Message::Retool {
+        id,
+        key: job.key.clone(),
+        to: to.map(str::to_string),
+    });
+    let reply = match reply {
+        Ok(reply) => reply,
+        // The worker refused: the link did not move.
+        Err(error @ crate::ports::PortError::Failed { .. }) => {
+            store.end_job_move(job.id)?;
+            return Err(CliError::Service(format!(
+                "retool job {}: {error}",
+                job.id.0
+            )));
+        }
+        // No answer: the link may have moved. The written move stays, for
+        // `settle_moves` to read the link against.
+        Err(error) => {
+            return Err(CliError::Service(format!(
+                "retool job {}: {error}",
+                job.id.0
+            )));
+        }
+    };
     let Message::Reply { ok, .. } = reply else {
         return Err(CliError::Service(format!(
             "unexpected reply to retool: {reply:?}"
@@ -452,23 +525,48 @@ pub fn retool(
     // the one the worker says it moved from: a retool that moved the link and
     // died before this record is run again, finds the link already there,
     // and still records the move from where the record had the job.
-    let from = recorded;
-    if from == to {
+    if recorded == to {
+        store.end_job_move(job.id)?;
         return Ok(output(
-            serde_json::json!({"job": job.id.0, "from": from, "to": to, "by": by, "why": why}),
+            serde_json::json!({"job": job.id.0, "from": recorded, "to": to, "by": by, "why": why}),
             format!("job {} is on tools {to} already", job.id.0),
         ));
     }
+    let payload = record_move(
+        store, config, job.id, ticket, &recorded, to, &unpinned, by, why,
+    )?;
+    Ok(output(
+        payload,
+        format!("job {} moved from tools {recorded} to {to}", job.id.0),
+    ))
+}
+
+/// Append `tools.changed` for `job`'s move from `from` to `to`, record the
+/// version, clear the written move and report to flywheel, in one
+/// transaction.
+#[allow(clippy::too_many_arguments)]
+fn record_move(
+    store: &Store,
+    config: &Config,
+    job: crate::types::JobId,
+    ticket: crate::types::TicketId,
+    from: &str,
+    to: &str,
+    unpinned: &[String],
+    by: &str,
+    why: &str,
+) -> Result<serde_json::Value, StoreError> {
     let payload = serde_json::json!({
-        "job": job.id.0, "from": from, "to": to, "by": by, "why": why,
+        "job": job.0, "from": from, "to": to, "by": by, "why": why,
     });
     // The report's headline is one line of at most 140 bytes whatever the
     // explanation holds: a post the store refuses would undo the move's
     // record after the link moved.
-    let headline = fit_headline(&format!("{by} moved job {} to tools {to}", job.id.0));
+    let headline = fit_headline(&format!("{by} moved job {} to tools {to}", job.0));
     store.atomically(|| {
         store.append_event(ticket, "tools.changed", &payload)?;
-        store.set_job_tools(job.id, to, &unpinned)?;
+        store.set_job_tools(job, to, unpinned)?;
+        store.end_job_move(job)?;
         if by != FLYWHEEL && config.role_names().contains(&FLYWHEEL) {
             store.new_post_headed(
                 &NewPost {
@@ -477,10 +575,7 @@ pub fn retool(
                     kind: PostKind::Report,
                     ticket: Some(ticket),
                     reply_to: None,
-                    body: format!(
-                        "{by} moved job {} from tools {from} to {to}: {why}",
-                        job.id.0
-                    ),
+                    body: format!("{by} moved job {} from tools {from} to {to}: {why}", job.0),
                 },
                 &[],
                 &[],
@@ -489,10 +584,80 @@ pub fn retool(
         }
         Ok::<_, StoreError>(())
     })?;
-    Ok(output(
-        payload.clone(),
-        format!("job {} moved from tools {from} to {to}", job.id.0),
-    ))
+    Ok(payload)
+}
+
+/// Settle the written move of `job`, if any, against the link on its host:
+/// the version the worker reports is recorded as the move's result when it
+/// is not the recorded one, and the written move is cleared either way.
+/// The caller holds [`MOVING`].
+fn settle_job(
+    store: &Store,
+    config: &Config,
+    connection: &crate::ports::job_runner::remote::Connection,
+    job: &crate::store::Job,
+    ticket: crate::types::TicketId,
+) -> Result<(), crate::cli::CliError> {
+    use crate::cli::CliError;
+    let Some(moving) = store.job_move(job.id)? else {
+        return Ok(());
+    };
+    let Some((recorded, unpinned)) = store.job_tools(job.id)? else {
+        return Ok(store.end_job_move(job.id)?);
+    };
+    let reply = connection
+        .call(|id| Message::ToolsOf {
+            id,
+            key: job.key.clone(),
+        })
+        .map_err(|error| CliError::Service(format!("reading job {}'s tools: {error}", job.id.0)))?;
+    let Message::Reply { ok, .. } = reply else {
+        return Err(CliError::Service(format!(
+            "unexpected reply to tools_of: {reply:?}"
+        )));
+    };
+    match ok["version"].as_str() {
+        Some(actual) if actual != recorded => {
+            record_move(
+                store,
+                config,
+                job.id,
+                ticket,
+                &recorded,
+                actual,
+                &unpinned,
+                &moving.by,
+                &format!("{} (recorded after the move was interrupted)", moving.why),
+            )?;
+        }
+        _ => store.end_job_move(job.id)?,
+    }
+    Ok(())
+}
+
+/// Settle every written move whose worker is connected. The deployer's pass
+/// runs it, so a `yardd` that died between a link's move and its record
+/// records the move at its next start.
+pub fn settle_moves(
+    store: &Store,
+    config: &Config,
+    workers: &Workers,
+) -> Result<(), crate::cli::CliError> {
+    let moving = store.moving_jobs()?;
+    if moving.is_empty() {
+        return Ok(());
+    }
+    let _moving = MOVING.lock().unwrap_or_else(PoisonError::into_inner);
+    for id in moving {
+        let Some((job, ticket, host)) = store.job_placed(id)? else {
+            continue;
+        };
+        let Some(connection) = workers.get(&host) else {
+            continue;
+        };
+        settle_job(store, config, &connection, &job, ticket)?;
+    }
+    Ok(())
 }
 
 /// Held by [`retool`] from its read of a job's record to its commit.
@@ -526,6 +691,13 @@ pub fn show(
         && !unpinned.is_empty()
     {
         text.push_str(&format!("\nskills not pinned for: {}", unpinned.join(", ")));
+    }
+    if let Some(moving) = store.job_move(job.id)? {
+        text.push_str(&format!(
+            "\na retool to {} by {} is not recorded yet; yardd records it when the host answers",
+            moving.to.as_deref().unwrap_or("current"),
+            moving.by
+        ));
     }
     Ok(output(
         serde_json::json!({
@@ -1018,6 +1190,121 @@ mod tests {
         assert_eq!(store.job_tools(job.id).unwrap().unwrap().0, to);
     }
 
+    /// The connection drops after the worker was asked and before its answer:
+    /// the link may have moved. The move was written down before the worker
+    /// was asked, so when the host's worker is back `yardd` reads the link,
+    /// records `tools.changed` from the recorded version, and clears it.
+    #[test]
+    fn a_retool_interrupted_after_the_link_moved_is_recorded_when_the_host_answers() {
+        let (config, store, workers, job, ticket, mut worker, connection) = retool_world();
+        let (old, to) = ("aaaaaaaaaaaa-11111111", "bbbbbbbbbbbb-22222222");
+        let dropping = std::thread::spawn({
+            let connection = connection.clone();
+            move || {
+                assert!(matches!(read(&mut worker), Message::Retool { .. }));
+                // The worker moved the link; the connection fails before it
+                // answers.
+                connection.close();
+            }
+        });
+        let error = retool(
+            &store,
+            &config,
+            &workers,
+            job.id,
+            Some(to),
+            "gate",
+            "surveyor",
+        );
+        dropping.join().unwrap();
+        assert!(error.is_err());
+        // Nothing recorded the move, and the written move is what is left.
+        assert_eq!(store.job_tools(job.id).unwrap().unwrap().0, old);
+        assert_eq!(
+            store.job_move(job.id).unwrap().unwrap().to.as_deref(),
+            Some(to)
+        );
+        assert!(
+            !store
+                .events(ticket)
+                .unwrap()
+                .iter()
+                .any(|event| event.name == "tools.changed")
+        );
+        // A yardd that was killed has the same store: the worker is not
+        // there, so nothing settles; its pass leaves the move written.
+        settle_moves(&store, &config, &Workers::default()).unwrap();
+        assert!(store.job_move(job.id).unwrap().is_some());
+        // The worker is back, with its link on `to`.
+        let (back, mut worker) = connect(&workers, &host(&config));
+        let answering = std::thread::spawn(move || {
+            let Message::ToolsOf { id, .. } = read(&mut worker) else {
+                panic!("not a tools_of");
+            };
+            back.receive(Message::Reply {
+                id,
+                ok: serde_json::json!({"version": to, "unpinned": []}),
+            });
+        });
+        settle_moves(&store, &config, &workers).unwrap();
+        answering.join().unwrap();
+        let changed: Vec<_> = store
+            .events(ticket)
+            .unwrap()
+            .into_iter()
+            .filter(|event| event.name == "tools.changed")
+            .collect();
+        assert_eq!(changed.len(), 1);
+        assert_eq!(changed[0].payload["from"], old);
+        assert_eq!(changed[0].payload["to"], to);
+        assert_eq!(changed[0].payload["by"], "surveyor");
+        assert_eq!(store.job_tools(job.id).unwrap().unwrap().0, to);
+        assert_eq!(store.job_move(job.id).unwrap(), None);
+        // Settled once: another pass records nothing more.
+        settle_moves(&store, &config, &workers).unwrap();
+    }
+
+    /// A worker that refuses the move clears what was written: the link did
+    /// not move, so no move is left to settle.
+    #[test]
+    fn a_worker_that_refuses_a_retool_leaves_no_written_move() {
+        let (config, store, workers, job, ticket, mut worker, connection) = retool_world();
+        let refusing = std::thread::spawn(move || {
+            let Message::Retool { id, .. } = read(&mut worker) else {
+                panic!("not a retool");
+            };
+            connection.receive(Message::Error {
+                id,
+                error: crate::worker::protocol::CallError::from_port(
+                    &crate::ports::PortError::Failed {
+                        port: "job_runner",
+                        message: "tools version bbbbbbbbbbbb is not installed".to_string(),
+                    },
+                ),
+            });
+        });
+        let error = retool(
+            &store,
+            &config,
+            &workers,
+            job.id,
+            Some("bbbbbbbbbbbb-22222222"),
+            "gate",
+            "surveyor",
+        )
+        .unwrap_err();
+        refusing.join().unwrap();
+        assert!(error.to_string().contains("not installed"), "{error}");
+        assert_eq!(store.job_move(job.id).unwrap(), None);
+        assert!(
+            !store
+                .events(ticket)
+                .unwrap()
+                .iter()
+                .any(|event| event.name == "tools.changed")
+        );
+    }
+
     /// Two retools of one job run one after the other: the second reads the
     /// record the first wrote, so the events chain and the record names the
     /// version the link is on. Each runs on a connection to the store of its
@@ -1052,27 +1339,48 @@ mod tests {
             connection.receive(Message::Reply { id, ok });
             to
         };
+        let (waiting_tx, waiting_rx) = std::sync::mpsc::channel();
+        let (holding_tx, holding_rx) = std::sync::mpsc::channel();
         std::thread::scope(|scope| {
-            let run = |to: &'static str| {
-                let (config, workers, job) = (&config, &workers, job.id);
-                let store = open();
-                scope.spawn(move || {
-                    retool(&store, config, workers, job, Some(to), "why", "surveyor").unwrap();
-                })
-            };
-            run(v2);
-            // The first is with the worker; the second is held until it is
-            // answered, so nothing else reaches the worker meanwhile.
-            let first = read(&mut worker);
-            run(v3);
-            std::thread::sleep(Duration::from_millis(300));
-            worker
-                .get_ref()
-                .set_read_timeout(Some(Duration::from_millis(300)))
+            let (config, workers, job) = (&config, &workers, job.id);
+            let store_one = open();
+            scope.spawn(move || {
+                retool(
+                    &store_one,
+                    config,
+                    workers,
+                    job,
+                    Some(v2),
+                    "why",
+                    "surveyor",
+                )
                 .unwrap();
-            let mut line = String::new();
-            assert!(worker.read_line(&mut line).is_err(), "{line}");
-            worker.get_ref().set_read_timeout(None).unwrap();
+            });
+            // The first is with the worker, holding the one move at a time.
+            let first = read(&mut worker);
+            let store_two = open();
+            scope.spawn(move || {
+                retool_staged(
+                    &store_two,
+                    config,
+                    workers,
+                    job,
+                    Some(v3),
+                    "why",
+                    "surveyor",
+                    &|stage| {
+                        let _ = match stage {
+                            Stage::Waiting => waiting_tx.send(()),
+                            Stage::Holding => holding_tx.send(()),
+                        };
+                    },
+                )
+                .unwrap();
+            });
+            // The second is at the lock and running; the first has not been
+            // answered, so the second must not get past it.
+            waiting_rx.recv().unwrap();
+            let held = holding_rx.recv_timeout(Duration::from_millis(500)).is_ok();
             let Message::Retool { id, to, .. } = first else {
                 panic!("not a retool");
             };
@@ -1081,7 +1389,13 @@ mod tests {
                 id,
                 ok: serde_json::json!({"from": "?", "to": to}),
             });
+            // Only now does the second reach the worker. It is answered
+            // before the check, so a failure ends the test and not hangs it.
             asked.push(answer(&mut worker));
+            assert!(
+                !held,
+                "the second retool held the move while the first was with the worker"
+            );
         });
         assert_eq!(asked, [Some(v2.to_string()), Some(v3.to_string())]);
         let changed: Vec<_> = store

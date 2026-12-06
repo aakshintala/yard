@@ -5763,6 +5763,39 @@ fn the_runner_fetches_a_missing_tools_commit_with_the_github_token_of_that_call_
     );
 }
 
+/// The GitHub token a split host's worker sends the runner for a tools fetch
+/// is asked of `yardd` as `yard gh-token --read-only`: what a lane's own git
+/// call gets for that repo, never the worker's own conductor set, which
+/// writes (D-213-5, finding 1108). The worker's `yard` token reaches only
+/// that one process.
+#[test]
+fn the_runner_gets_a_read_only_github_token_never_the_workers_own_set() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = temp_dir("tools-token-read-only");
+    let asked = dir.join("asked");
+    let yard = dir.join("fake-yard");
+    fs::write(
+        &yard,
+        format!(
+            "#!/bin/sh\necho \"$@ token=$YARD_TOKEN git=$YARD_GIT_TOKEN\" > {asked:?}\n\
+             echo ghs_readonly\n"
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&yard, fs::Permissions::from_mode(0o755)).unwrap();
+    let mut config = worker_config(&dir, "127.0.0.1:1", RIGHT);
+    config.yard = yard;
+    let worker = Worker::new(config).unwrap();
+    assert_eq!(worker.github_token("o/tools").unwrap(), "ghs_readonly");
+    let line = fs::read_to_string(&asked).unwrap();
+    assert!(
+        line.starts_with("gh-token --read-only --repo o/tools "),
+        "{line}"
+    );
+    assert!(line.contains(&format!("token={RIGHT}")), "{line}");
+    assert!(!line.contains("credential"), "{line}");
+}
+
 /// With no `[tools]` in yard.toml (the order's `pin_tools` is false) a job
 /// starts unpinned, however the host's worker.toml keeps tools.
 #[test]
@@ -5954,6 +5987,192 @@ fn a_host_with_no_skills_table_reports_its_model_jobs_skills_unpinned() {
         .insert("one".to_string(), "ONE_DIR".to_string());
     config.skills.insert("two".to_string(), String::new());
     assert_eq!(unpinned(&config, "t-1-build-1000-1"), ["two"]);
+}
+
+/// A `delegate`-backed model job whose `delegate run` ended well has written
+/// `exit` while its supervisor still holds the `delegate` job: it runs. When
+/// its tools version is gone for good the worker's `fail` must stop it, not
+/// take the exit file for the job's end, and the reason is where a model job's
+/// failure is read from: the log of a job that failed before `delegate` ran
+/// it, and the timeout marker whose note the job's result appends.
+#[test]
+fn a_running_delegate_job_with_its_exit_written_is_stopped_and_fails_naming_the_version() {
+    use crate::ports::job_runner::live::process_start;
+    use std::os::unix::fs::PermissionsExt;
+    let dir = temp_dir("tools-fail-delegate-held");
+    fs::create_dir_all(dir.join("bin")).unwrap();
+    // The host's `delegate`: `cancel` is noted, and the job is cancelled.
+    let cancelled = dir.join("cancelled");
+    fs::write(
+        dir.join("bin/delegate"),
+        format!(
+            "#!/bin/sh\ncase \"$1\" in cancel) echo \"$2\" > {cancelled:?} ;; \
+             status) echo \"$2: cancelled\" ;; esac\n"
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(dir.join("bin/delegate"), fs::Permissions::from_mode(0o755)).unwrap();
+    let runner = runner::Runner::new(worker_config(&dir, "127.0.0.1:1", RIGHT));
+    let state = &runner.config.state;
+    // A model job: its `delegate run` printed the job's id and exited 0, and
+    // its supervisor (this process stands in) holds it.
+    let job = |key: &str, lock: String| {
+        let at = state.join(key);
+        fs::create_dir_all(&at).unwrap();
+        fs::write(at.join("kind"), "build").unwrap();
+        fs::write(at.join("stdout"), "dj-1\n").unwrap();
+        fs::write(at.join("exit"), "0").unwrap();
+        fs::write(at.join("lock"), lock).unwrap();
+        at
+    };
+    let me = std::process::id();
+    let held = format!("{me} {}", process_start(me).unwrap());
+    let running = job("t-1-build-1000-1", held);
+    // The same job after its supervisor is gone: it has ended.
+    let ended = job("t-1-build-1000-2", "999999999".to_string());
+
+    let entry = |key: &str| runner.jobs().into_iter().find(|j| j.key == key).unwrap();
+    assert_eq!(entry("t-1-build-1000-1").state, JobDirState::Running);
+    assert_eq!(entry("t-1-build-1000-2").state, JobDirState::Ended);
+
+    let note = "tools version v1 is gone and could not be installed again: the delegate changed";
+    runner.fail("t-1-build-1000-2", note).unwrap();
+    assert!(!cancelled.exists(), "an ended job was stopped");
+    assert!(!ended.join("timeout").exists());
+
+    runner.fail("t-1-build-1000-1", note).unwrap();
+    assert_eq!(
+        fs::read_to_string(&cancelled).unwrap().trim(),
+        "dj-1",
+        "the running delegate job was not cancelled"
+    );
+    // The reason is where a model job's failure reads it from.
+    let stderr = fs::read_to_string(running.join("stderr")).unwrap();
+    assert!(stderr.contains(note), "{stderr}");
+    let marker = fs::read_to_string(running.join("timeout")).unwrap();
+    assert!(marker.contains("v1"), "{marker}");
+    // What the job's end hands yardd: failed, with a log that names it.
+    let ended = runner.ended("t-1-build-1000-1").unwrap().unwrap();
+    assert_eq!(ended.state, crate::ports::job_runner::JobState::Failed);
+    let log = fs::read_to_string(running.join(&ended.log)).unwrap();
+    assert!(log.contains("v1") && log.contains(TOOLS_GONE_AGAIN), "{log}");
+}
+
+/// A check whose shell has ended is still being waited on: that wait starts
+/// its base run, which runs through the check's link. Between the shell's
+/// `exit` and the base run's dir, no entry names the version, so the GC would
+/// take it.
+#[test]
+fn a_check_being_waited_on_keeps_its_version_between_its_exit_and_its_base_run() {
+    let dir = temp_dir("tools-check-base-window");
+    let runner = runner::Runner::new(worker_config(&dir, "127.0.0.1:1", RIGHT));
+    let state = &runner.config.state;
+    let key = "t-1-check-1000-1";
+    let check = state.join(key);
+    fs::create_dir_all(&check).unwrap();
+    fs::write(check.join("kind"), "check").unwrap();
+    std::os::unix::fs::symlink(dir.join("tools/v1"), check.join("tools")).unwrap();
+    fs::write(check.join("exit"), "1").unwrap();
+    fs::write(check.join("lock"), "1").unwrap();
+    let entry = |runner: &runner::Runner| {
+        runner
+            .jobs()
+            .into_iter()
+            .find(|job| job.key == key)
+            .unwrap()
+    };
+    // Waited on, no base run yet: it still counts.
+    runner.lock_watching().insert(key.to_string());
+    let waiting = entry(&runner);
+    assert_eq!(waiting.state, JobDirState::Running);
+    assert_eq!(waiting.tools.as_deref(), Some("v1"));
+    // The wait is over (the base run started and ended, or none was due):
+    // the check has ended, and so does its claim on the version.
+    runner.lock_watching().remove(key);
+    assert_eq!(entry(&runner).state, JobDirState::Ended);
+}
+
+/// A host set to pin that has no `current` (removed after the worker
+/// registered holding one) starts no new job: it waits for a deploy, and
+/// the error says which host, as yardd's own check does. It starts no job
+/// dir.
+#[test]
+fn a_new_pinned_job_on_a_host_with_no_current_waits_for_a_deploy() {
+    let dir = temp_dir("tools-no-current");
+    let shas = tools_repo(&dir, &[("one", "skill one")]);
+    let lane = dir.join("lane");
+    fs::create_dir_all(&lane).unwrap();
+    let (worker, _listener, mut yardd, _thread) = connected_pinned(&dir);
+    let v1 = version_of(&deploy(&mut yardd, &shas[0], 1));
+    let tools = tools::Tools::new(worker.config.tools.as_ref().unwrap());
+    // `current` is removed; the version directory is still there.
+    fs::remove_file(worker.config.tools.as_ref().unwrap().join("current")).unwrap();
+    assert!(tools.has(&v1) && tools.current().is_none());
+
+    let key = "t-1-check-1000-1";
+    match launched(&mut yardd, 1, key, pinned_check(&lane, "a")) {
+        Message::Error { error, .. } => {
+            assert_eq!(error.kind, "no_tools", "{error:?}");
+            assert!(
+                matches!(
+                    error.into_port("job_runner"),
+                    PortError::NoTools { host } if host == "lane-host"
+                ),
+                "the wait names the host"
+            );
+        }
+        other => panic!("started unpinned: {other:?}"),
+    }
+    assert!(!worker.config.state.join(key).exists(), "no job dir");
+    yardd.drop_connection();
+}
+
+/// A harness the job's order names that `worker.toml`'s `[skills]` leaves out
+/// reads its live skills dir: the job's record says so, as it does for one
+/// listed with no variable.
+#[test]
+fn a_harness_left_out_of_the_skills_table_is_recorded_unpinned() {
+    let dir = temp_dir("tools-skills-omitted");
+    let mut config = worker_config(&dir, "127.0.0.1:1", RIGHT);
+    let key = "t-1-build-1000-1";
+    let job = config.state.join(key);
+    fs::create_dir_all(&job).unwrap();
+    fs::write(job.join("kind"), "build").unwrap();
+    std::os::unix::fs::symlink(dir.join("tools/v1"), job.join("tools")).unwrap();
+    let mut order = check_order(&dir);
+    order.kind = JobKind::Build;
+    order.harness = Some(crate::ports::job_runner::live::HarnessOrder {
+        name: "omitted".to_string(),
+        program: "p".to_string(),
+        builtin: false,
+        model: "m".to_string(),
+        effort: None,
+        idle_secs: 1,
+        tool_idle_secs: 1,
+    });
+    fs::write(
+        job.join("order.json"),
+        serde_json::to_string(&order).unwrap(),
+    )
+    .unwrap();
+    config
+        .skills
+        .insert("listed".to_string(), "LISTED_DIR".to_string());
+    let unpinned = |config: &WorkerConfig| {
+        runner::Runner::new(config.clone())
+            .job_tools(key)
+            .unwrap()
+            .unpinned
+    };
+    assert_eq!(unpinned(&config), ["omitted"]);
+    // Listed with a variable: pinned.
+    config
+        .skills
+        .insert("omitted".to_string(), "OMITTED_DIR".to_string());
+    assert!(unpinned(&config).is_empty());
+    // Listed with none: unpinned, once.
+    config.skills.insert("omitted".to_string(), String::new());
+    assert_eq!(unpinned(&config), ["omitted"]);
 }
 
 /// A launch picking a version holds the gate the GC takes exclusively from

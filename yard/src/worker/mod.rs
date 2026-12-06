@@ -1319,42 +1319,31 @@ impl Worker {
         Tools::new(root).install(repo, sha, n, &tree, &bytes, forbid)
     }
 
-    /// A 1-hour GitHub token for `repo` from `yardd`, asked as git's
-    /// credential helper does, with the worker's token in this one process's
-    /// environment.
+    /// A 1-hour GitHub token for `repo` from `yardd`, limited to reading
+    /// the repo's contents (`yard gh-token --read-only`): what a lane's own
+    /// git call gets, and all a fetch needs. The worker's own token is in
+    /// this one process's environment; the worker's own GitHub set, which
+    /// writes, is never asked for, since the token goes to the runner where
+    /// jobs run.
     fn github_token(&self, repo: &str) -> Result<String, String> {
-        use std::io::Write;
         use std::process::{Command, Stdio};
         let mut command = Command::new(&self.config.yard);
         command
-            .args(["credential", "get"])
+            .args(["gh-token", "--read-only", "--repo", repo])
             .env("YARD_TOKEN", &self.token)
             .env_remove("YARD_GIT_TOKEN")
-            .stdin(Stdio::piped())
+            .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         if let Some(url) = &self.config.url {
             command.env("YARD_URL", url).env_remove("YARD_CONFIG");
         }
-        let mut child = command
-            .spawn()
+        let output = command
+            .output()
             .map_err(|e| format!("{}: {e}", self.config.yard.display()))?;
-        if let Some(mut stdin) = child.stdin.take() {
-            let request = format!("protocol=https\nhost=github.com\npath={repo}.git\n\n");
-            stdin
-                .write_all(request.as_bytes())
-                .map_err(|e| format!("asking yardd for a GitHub token: {e}"))?;
-        }
-        let output = child
-            .wait_with_output()
-            .map_err(|e| format!("asking yardd for a GitHub token: {e}"))?;
-        let text = String::from_utf8_lossy(&output.stdout);
-        let token = text
-            .lines()
-            .find_map(|line| line.strip_prefix("password="))
-            .filter(|token| !token.is_empty());
-        match (output.status.success(), token) {
-            (true, Some(token)) => Ok(token.to_string()),
+        let token = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        match (output.status.success(), token.is_empty()) {
+            (true, false) => Ok(token),
             _ => Err(format!(
                 "yardd gave no GitHub token for {repo}: {}",
                 String::from_utf8_lossy(&output.stderr).trim()

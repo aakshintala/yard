@@ -634,6 +634,12 @@ pub enum Command {
         #[arg(long)]
         #[serde(default)]
         workflows: bool,
+        /// Limit the token to reading the repo's contents, whoever asks: a
+        /// caller whose own set is wider (a lane host's worker) takes this
+        /// for a fetch that needs no more.
+        #[arg(long, conflicts_with = "workflows")]
+        #[serde(default)]
+        read_only: bool,
     },
     /// git's credential helper: answers `get` for a GitHub repo the config
     /// names with a token from `gh-token`, and nothing else. `store` and
@@ -1864,6 +1870,7 @@ fn credential_helper(
             command: Command::GhToken {
                 repo: repo.to_string(),
                 workflows: false,
+                read_only: false,
             },
             stdin: String::new(),
             token: token(config, env_token)?,
@@ -4691,6 +4698,7 @@ mod tests {
         let gh_token = Command::GhToken {
             repo: "example/widgets".to_string(),
             workflows: false,
+            read_only: false,
         };
         let url = |config: Option<&Config>, command: &Command, env: Option<String>| {
             api_url(config, command, env)

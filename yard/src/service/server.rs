@@ -354,11 +354,16 @@ impl Server {
                 let store = Store::open_configured(&self.config, self.clock.clone())?;
                 owner_command(command, caller, &store)
             }
-            Command::GhToken { repo, workflows } => gh_token(
+            Command::GhToken {
+                repo,
+                workflows,
+                read_only,
+            } => gh_token(
                 &self.config,
                 &caller.actor,
                 repo,
                 *workflows,
+                *read_only,
                 &self.shared.tokens,
             ),
             Command::Run {
@@ -988,9 +993,10 @@ pub fn gh_token(
     actor: &actor::Actor,
     repo: &str,
     workflows: bool,
+    read_only: bool,
     tokens: &TokenCache,
 ) -> Result<Output, CliError> {
-    let result = issue_gh_token(config, actor, repo, workflows, tokens);
+    let result = issue_gh_token(config, actor, repo, workflows, read_only, tokens);
     let outcome = match &result {
         Ok(_) => "granted",
         Err((outcome, _)) => outcome,
@@ -1034,6 +1040,7 @@ fn issue_gh_token(
     actor: &actor::Actor,
     repo: &str,
     workflows: bool,
+    read_only: bool,
     tokens: &TokenCache,
 ) -> Result<GhToken, (&'static str, CliError)> {
     let name = actor.name();
@@ -1041,10 +1048,11 @@ fn issue_gh_token(
         let error = CliError::Service(format!("{repo} is not a repo yard serves"));
         return Err(("unconfigured", error));
     };
-    let permissions = authz::gh_token_permissions(actor, workflows, config).ok_or_else(|| {
-        let error = CliError::Service(format!("{name} may not get a GitHub token"));
-        ("refused", error)
-    })?;
+    let permissions =
+        authz::gh_token_permissions(actor, workflows, read_only, config).ok_or_else(|| {
+            let error = CliError::Service(format!("{name} may not get a GitHub token"));
+            ("refused", error)
+        })?;
     let github_error = |error: CliError| ("github_error", error);
     let github = crate::cli::live_github(config, &served.base_branch, tokens)
         .map_err(|error| github_error(error.into()))?
@@ -1687,7 +1695,7 @@ pub(crate) mod tests {
         let lane = actor::Actor::Identity("lane:t-1".to_string());
 
         let tokens = TokenCache::default();
-        let output = gh_token(&config, &lane, "example/widgets", false, &tokens).unwrap();
+        let output = gh_token(&config, &lane, "example/widgets", false, false, &tokens).unwrap();
 
         assert_eq!(output.text, "ghs_1");
         // The conductor's adapter shares the cache, so its redactor sees the
@@ -1714,6 +1722,55 @@ pub(crate) mod tests {
                 .all(|(_, call)| call.actor.as_deref() == Some("lane:t-1"))
         );
         assert_eq!(calls[2].1.outcome.as_deref(), Some("granted"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A lane-host worker's token is the conductor's set; asked `--read-only`
+    /// it is a lane's, `contents` read, so a fetch the worker has a runner
+    /// make never puts a write token where jobs run (D-213-5, worker.md
+    /// section 3).
+    #[test]
+    fn a_workers_read_only_gh_token_is_contents_read_and_nothing_wider() {
+        use crate::ports::github::live::stub::{Stub, reply};
+        use crate::ports::github::live::tests::key_file;
+        let stub = Stub::start(vec![
+            reply(
+                "GET /repos/example/widgets/installation",
+                200,
+                r#"{"id": 42, "app_slug": "agents"}"#,
+            ),
+            reply(
+                "POST /app/installations/42/access_tokens",
+                201,
+                r#"{"token": "ghs_1", "expires_at": "2026-12-01T13:00:00Z"}"#,
+            ),
+            reply(
+                "POST /app/installations/42/access_tokens",
+                201,
+                r#"{"token": "ghs_2", "expires_at": "2026-12-01T13:00:00Z"}"#,
+            ),
+        ]);
+        let dir = std::env::temp_dir().join(format!("yard-gh-token-ro-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let key = key_file("server-gh-token-ro");
+        let text = crate::config::testing::text("yard.db")
+            .replacen(
+                "api = \"https://api.github.com\"",
+                &format!("api = {:?}", stub.url),
+                1,
+            )
+            .replacen("\"keys/agents.pem\"", &format!("{key:?}"), 1);
+        let config = Config::parse(&text, &dir).unwrap();
+        let worker = actor::Actor::Identity("worker:mac".to_string());
+        let tokens = TokenCache::default();
+        gh_token(&config, &worker, "example/widgets", false, true, &tokens).unwrap();
+        let sent: serde_json::Value = serde_json::from_str(&stub.sent()[1].body).unwrap();
+        assert_eq!(sent["permissions"], json!({ "contents": "read" }));
+        // Asked for nothing narrower, the worker's set is the conductor's.
+        gh_token(&config, &worker, "example/widgets", false, false, &tokens).unwrap();
+        let sent: serde_json::Value = serde_json::from_str(&stub.sent()[2].body).unwrap();
+        assert_eq!(sent["permissions"]["contents"], "write");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1841,6 +1898,7 @@ pub(crate) mod tests {
             &lane,
             "example/widgets",
             false,
+            false,
             &TokenCache::default(),
         )
         .unwrap();
@@ -1946,7 +2004,7 @@ pub(crate) mod tests {
         // yardd's one cache: `gh-token` and every conductor pass share it.
         let tokens = Shared::new(1).tokens.clone();
 
-        let output = gh_token(&config, &lane, "example/widgets", false, &tokens).unwrap();
+        let output = gh_token(&config, &lane, "example/widgets", false, false, &tokens).unwrap();
         assert_eq!(output.text, SCOPED);
 
         // A pass's adapter, wrapped in the redactor `run_pass` builds.
@@ -1990,6 +2048,7 @@ pub(crate) mod tests {
                 &surveyor,
                 "example/widgets",
                 false,
+                false,
                 &TokenCache::default()
             )
             .is_err()
@@ -1999,6 +2058,7 @@ pub(crate) mod tests {
                 &config,
                 &lane,
                 "example/unknown",
+                false,
                 false,
                 &TokenCache::default()
             )

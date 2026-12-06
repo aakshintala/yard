@@ -64,7 +64,7 @@ pub enum JobDirState {
 /// How a call failed, as `PortError` names it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CallError {
-    /// `failed`, `head_moved`, `rate_limited`, `not_mergeable`, `claim_lost` or `branch_missing`.
+    /// `failed`, `head_moved`, `rate_limited`, `not_mergeable`, `claim_lost`, `branch_missing` or `no_tools`.
     pub kind: String,
     /// The error's message without its port, which the receiving side adds.
     pub message: String,
@@ -84,9 +84,11 @@ impl CallError {
             PortError::Failed { message, .. } => ("failed", message.clone(), None),
             PortError::ClaimLost { message, .. } => ("claim_lost", message.clone(), None),
             PortError::BranchMissing { message, .. } => ("branch_missing", message.clone(), None),
-            PortError::NotImplemented { .. }
-            | PortError::HostDown { .. }
-            | PortError::NoTools { .. } => ("failed", error.to_string(), None),
+            // The host's name alone, so the receiver says it as its own.
+            PortError::NoTools { host } => ("no_tools", host.clone(), None),
+            PortError::NotImplemented { .. } | PortError::HostDown { .. } => {
+                ("failed", error.to_string(), None)
+            }
         };
         CallError {
             kind: kind.to_string(),
@@ -102,6 +104,7 @@ impl CallError {
             "not_mergeable" => PortError::NotMergeable { port, message },
             "claim_lost" => PortError::ClaimLost { port, message },
             "branch_missing" => PortError::BranchMissing { port, message },
+            "no_tools" => PortError::NoTools { host: message },
             "rate_limited" => PortError::RateLimited {
                 port,
                 wait: std::time::Duration::from_secs(self.wait_secs.unwrap_or(0)),

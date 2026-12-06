@@ -528,12 +528,18 @@ pub fn authorize(
 /// worker get the conductor's set. Asked for `workflows`, a role holding the
 /// grant gets the conductor's set plus `workflows` write, and anyone else
 /// none. Never `administration` or `statuses` write. `None` for an actor that
-/// gets none.
+/// gets none. Asked `read_only`, any actor that gets a token gets a lane's
+/// set, `contents` read, and `workflows` is refused.
 pub fn gh_token_permissions(
     actor: &Actor,
     workflows: bool,
+    read_only: bool,
     config: &Config,
 ) -> Option<serde_json::Value> {
+    if read_only {
+        let set = gh_token_permissions(actor, workflows, false, config)?;
+        return (set.get("workflows").is_none()).then(|| serde_json::json!({ "contents": "read" }));
+    }
     let conductor = serde_json::json!({
         "contents": "write",
         "pull_requests": "write",
@@ -1198,7 +1204,7 @@ mod tests {
         let worker = Actor::Identity("worker:mac".to_string());
         let review = Actor::Identity("worker:review".to_string());
         let config = config();
-        let perms = |actor: &Actor| gh_token_permissions(actor, false, &config);
+        let perms = |actor: &Actor| gh_token_permissions(actor, false, false, &config);
         assert_eq!(
             perms(&lane),
             Some(serde_json::json!({ "contents": "read" }))
@@ -1211,6 +1217,36 @@ mod tests {
         assert!(conductor.get("administration").is_none());
         assert_eq!(perms(&review), None);
         assert_eq!(perms(&Actor::Identity("surveyor".to_string())), None);
+    }
+
+    /// `gh-token --read-only` narrows any actor's set to `contents` read and
+    /// never widens one: an actor with no token gets none.
+    #[test]
+    fn a_read_only_token_is_contents_read_for_every_actor_that_gets_a_token() {
+        let config = config();
+        let read = Some(serde_json::json!({ "contents": "read" }));
+        for actor in [
+            Actor::Admin,
+            Actor::Identity("lane:t-1".to_string()),
+            Actor::Identity("worker:mac".to_string()),
+        ] {
+            assert_eq!(
+                gh_token_permissions(&actor, false, true, &config),
+                read,
+                "{actor:?}"
+            );
+            // `workflows` and `read_only` together are refused.
+            assert_eq!(gh_token_permissions(&actor, true, true, &config), None);
+        }
+        assert_eq!(
+            gh_token_permissions(
+                &Actor::Identity("worker:review".to_string()),
+                false,
+                true,
+                &config
+            ),
+            None
+        );
     }
 
     /// D-161-1: `gh-token --workflows` gives the conductor's set plus
@@ -1227,11 +1263,14 @@ mod tests {
         );
         let config = config();
         let switchyard = Actor::Identity("role:switchyard".to_string());
-        let held = gh_token_permissions(&switchyard, true, &config).unwrap();
+        let held = gh_token_permissions(&switchyard, true, false, &config).unwrap();
         assert_eq!(held["workflows"], "write");
         assert_eq!(held["contents"], "write");
         assert!(held.get("administration").is_none());
-        assert_eq!(gh_token_permissions(&switchyard, false, &config), None);
+        assert_eq!(
+            gh_token_permissions(&switchyard, false, false, &config),
+            None
+        );
         for actor in [
             Actor::Admin,
             Actor::Identity("role:surveyor".to_string()),
@@ -1239,12 +1278,12 @@ mod tests {
             Actor::Identity("worker:mac".to_string()),
         ] {
             assert_eq!(
-                gh_token_permissions(&actor, true, &config),
+                gh_token_permissions(&actor, true, false, &config),
                 None,
                 "{actor:?}"
             );
             assert!(
-                gh_token_permissions(&actor, false, &config)
+                gh_token_permissions(&actor, false, false, &config)
                     .is_none_or(|set| set.get("workflows").is_none())
             );
         }

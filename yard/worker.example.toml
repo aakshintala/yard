@@ -86,7 +86,8 @@ worktrees = "worktrees"
 # Optional: by harness, the environment variable it reads its skills dir
 # from, set for each job to <its tools>/skills. An empty name says the
 # harness has none, and its jobs' skills are unpinned. List every harness a
-# lane on this host uses: one left out reads its live skills dir, unrecorded.
+# lane on this host uses: one left out reads its live skills dir, and a job
+# whose order names it is recorded as unpinned, as one with an empty name is.
 # With no [skills] at all, each model job's record says its skills are
 # unpinned. Must be the last
 # table in this file.

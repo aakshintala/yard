@@ -36,7 +36,6 @@ use std::collections::HashMap;
 use std::ffi::OsString;
 use std::fs;
 use std::io;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -435,16 +434,6 @@ pub const TOOLS_LINK: &str = "tools";
 /// What a check's base run's key adds to the check's.
 pub const BASE_SUFFIX: &str = "-base";
 
-/// The dir in a job dir that a job may write: anything the runner hands a
-/// job to write goes here, never to the job dir itself.
-pub const SCRATCH: &str = "scratch";
-
-/// A job dir: the runner's user writes it, anyone may read and enter it.
-pub const JOB_DIR_MODE: u32 = 0o755;
-
-/// [`SCRATCH`]: any user may write it, the runner's user included.
-pub const SCRATCH_MODE: u32 = 0o777;
-
 /// How long an order `yardd` sends stays valid.
 pub const START_WITHIN_SECS: u64 = 60;
 
@@ -726,13 +715,6 @@ impl LiveJobRunner {
         let temp = state.join(format!(".{key}.{}.{n}.tmp", std::process::id()));
         let written = fs::create_dir(&temp)
             .map_err(io_failed(&temp))
-            // The runner's user alone writes a job dir, whatever its umask
-            // says; the job writes in `scratch` (`docs/design/worker.md`,
-            // section 9, D-213-4).
-            .and_then(|()| {
-                fs::set_permissions(&temp, fs::Permissions::from_mode(JOB_DIR_MODE))
-                    .map_err(io_failed(&temp))
-            })
             .and_then(|()| fill(&temp));
         let dir = self.dir(key);
         let renamed = written.and_then(|()| match fs::rename(&temp, &dir) {
@@ -1707,13 +1689,6 @@ fn fill_inputs(temp: &Path, order: &Order) -> Result<(), PortError> {
     };
     let text = serde_json::to_string(order).map_err(|e| failed(format!("an order: {e}")))?;
     fs::write(&order_path, text).map_err(io_failed(&order_path))?;
-    // The one place in the job dir a job may write. The runner's user owns
-    // the rest, so a lane's user, where it is another, cannot move the tools
-    // link (a `yard job retool` is the only way), and can write here.
-    let scratch = temp.join(SCRATCH);
-    fs::create_dir(&scratch).map_err(io_failed(&scratch))?;
-    fs::set_permissions(&scratch, fs::Permissions::from_mode(SCRATCH_MODE))
-        .map_err(io_failed(&scratch))?;
     if let Some(tools) = &order.tools {
         let link = temp.join(TOOLS_LINK);
         std::os::unix::fs::symlink(&tools.dir, &link).map_err(io_failed(&link))?;
@@ -1878,7 +1853,7 @@ fn wait_pid(pid: libc::pid_t, timeout: Duration) -> io::Result<bool> {
 /// no such process, or it has ended and only waits to be reaped. With the pid
 /// it names one process: a pid another process has since taken has another
 /// start time.
-pub(super) fn process_start(pid: u32) -> Option<String> {
+pub(crate) fn process_start(pid: u32) -> Option<String> {
     let out = Command::new("ps")
         .args(["-o", "stat=,lstart=", "-p", &pid.to_string()])
         .env("LC_ALL", "C")

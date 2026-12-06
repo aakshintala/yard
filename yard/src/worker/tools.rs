@@ -225,7 +225,7 @@ impl Tools {
         let _held = INSTALL.lock().unwrap_or_else(PoisonError::into_inner);
         let version = version_name(sha, delegate);
         let io = |what: &Path, e: std::io::Error| format!("{}: {e}", what.display());
-        fs::create_dir_all(&self.root).map_err(|e| io(&self.root, e))?;
+        ensure_dir(&self.root).map_err(|e| io(&self.root, e))?;
         write_atomic(
             &self.root.join(REPO),
             &serde_json::json!([repo, forbid]).to_string(),
@@ -258,7 +258,7 @@ impl Tools {
             .root
             .join(format!("{STAGING}{}-{n}", std::process::id()));
         let written = (|| -> std::io::Result<()> {
-            fs::create_dir(&staging)?;
+            make_dir(&staging)?;
             for (entry, data) in decoded {
                 let path = staging.join(&entry.path);
                 if let Some(parent) = path.parent() {
@@ -315,7 +315,7 @@ impl Tools {
             return Ok(false);
         }
         let deploys = self.root.join(DEPLOYS);
-        fs::create_dir_all(&deploys)?;
+        ensure_dir(&deploys)?;
         let deploy = deploys.join(n.to_string());
         replace_link(&Path::new("..").join(version), &deploy)?;
         replace_link(
@@ -666,6 +666,32 @@ fn stays_inside(path: &Path, target: &Path) -> bool {
     true
 }
 
+/// The mode of every dir the worker makes under `tools`: the lane's user
+/// reads and enters it, and writes nothing in it. Set outright, since the
+/// umask of the worker's service would otherwise decide: `0002` leaves a dir
+/// the lane's group can write, `0077` one the lane's user cannot read.
+const DIR_MODE: u32 = 0o755;
+
+/// The mode of a file the worker writes under `tools` outside a tree.
+const FILE_MODE: u32 = 0o644;
+
+/// Make the one dir `path`, with [`DIR_MODE`] whatever the umask says.
+fn make_dir(path: &Path) -> std::io::Result<()> {
+    fs::create_dir(path)?;
+    fs::set_permissions(path, fs::Permissions::from_mode(DIR_MODE))
+}
+
+/// Make `path` and any parents it lacks if it is not there, and give `path`
+/// itself [`DIR_MODE`] when this made it. A dir already there is the
+/// owner's and keeps its mode.
+fn ensure_dir(path: &Path) -> std::io::Result<()> {
+    if path.is_dir() {
+        return Ok(());
+    }
+    fs::create_dir_all(path)?;
+    fs::set_permissions(path, fs::Permissions::from_mode(DIR_MODE))
+}
+
 /// Make `dir` under `root`, refusing a part of it that is a link: a write
 /// under it would land wherever the link goes.
 fn make_dirs(root: &Path, dir: &Path) -> std::io::Result<()> {
@@ -681,7 +707,7 @@ fn make_dirs(root: &Path, dir: &Path) -> std::io::Result<()> {
                     at.display()
                 )));
             }
-            Err(_) => fs::create_dir(&at)?,
+            Err(_) => make_dir(&at)?,
         }
     }
     Ok(())
@@ -718,6 +744,7 @@ pub fn replace_link(target: &Path, link: &Path) -> std::io::Result<()> {
 fn write_atomic(path: &Path, text: &str) -> std::io::Result<()> {
     let temp = path.with_extension(format!("{}.tmp", std::process::id()));
     fs::write(&temp, text)?;
+    fs::set_permissions(&temp, fs::Permissions::from_mode(FILE_MODE))?;
     fs::rename(&temp, path)
 }
 
@@ -763,6 +790,80 @@ mod tests {
         assert_eq!(fs::read(dir.join("bin/delegate")).unwrap(), b"delegate");
         assert_eq!(tools.current().unwrap().version, version);
         assert_eq!(tools.repo().unwrap().0, "o/t");
+    }
+
+    /// Every dir an install makes is `0755` and every file it writes outside
+    /// a tree `0644`, whatever the umask of the worker's service is: `0002`
+    /// would leave dirs the lane's group can write, `0077` ones its user
+    /// cannot read. The umask is process-wide and tests run in threads, so
+    /// each is tried in a process of its own: this test starts the test
+    /// binary on [`dir_modes_under_the_umask_of_the_environment`] per umask.
+    #[test]
+    fn installed_dirs_are_readable_and_not_writable_under_any_umask() {
+        let exe = std::env::current_exe().unwrap();
+        let module = module_path!().split_once("::").unwrap().1;
+        let child = format!("{module}::dir_modes_under_the_umask_of_the_environment");
+        for umask in ["002", "077", "000"] {
+            let out = Command::new(&exe)
+                .args(["--exact", child.as_str(), "--test-threads=1"])
+                .env(UMASK_CHILD, umask)
+                .output()
+                .unwrap();
+            let text = String::from_utf8_lossy(&out.stdout);
+            assert!(out.status.success(), "umask {umask}: {text}");
+            assert!(
+                text.contains("1 passed"),
+                "umask {umask} ran nothing: {text}"
+            );
+        }
+    }
+
+    /// What the test above sets in the child it starts: the umask, in octal.
+    const UMASK_CHILD: &str = "YARD_TEST_TOOLS_UMASK_CHILD";
+
+    /// The child of the test above. Without [`UMASK_CHILD`] it passes at once.
+    #[test]
+    fn dir_modes_under_the_umask_of_the_environment() {
+        let Ok(umask) = std::env::var(UMASK_CHILD) else {
+            return;
+        };
+        let umask = u32::from_str_radix(&umask, 8).unwrap();
+        // SAFETY: umask takes an integer and cannot fail; this process runs
+        // this test alone.
+        unsafe { libc::umask(umask as libc::mode_t) };
+        // A root that does not exist yet, so the install makes it.
+        let root = temp("umask").join("tools");
+        let tools = Tools::new(&root);
+        let entries = [
+            entry("bin/run", "100755", "x"),
+            entry("lib/deep/a.md", "100644", "y"),
+        ];
+        let version = tools
+            .install("o/t", &"a".repeat(40), Some(1), &entries, b"d", &[])
+            .unwrap();
+        let mut seen = Vec::new();
+        let mut stack = vec![root.clone()];
+        while let Some(path) = stack.pop() {
+            let meta = fs::symlink_metadata(&path).unwrap();
+            let mode = meta.mode() & 0o7777;
+            if meta.is_dir() {
+                assert_eq!(mode, 0o755, "umask {umask:o}: {}", path.display());
+                for entry in fs::read_dir(&path).unwrap().flatten() {
+                    stack.push(entry.path());
+                }
+            } else if meta.is_file() {
+                assert!(
+                    mode == 0o755 || mode == 0o644,
+                    "umask {umask:o}: {} is {mode:o}",
+                    path.display()
+                );
+            }
+            seen.push(path);
+        }
+        // The root, `.deploys`, the version, `bin`, `lib`, `lib/deep`.
+        assert!(seen.contains(&root.join(DEPLOYS)));
+        assert!(seen.contains(&tools.dir(&version).join("lib/deep")));
+        assert_eq!(fs::metadata(root.join(REPO)).unwrap().mode() & 0o777, 0o644);
     }
 
     #[test]
