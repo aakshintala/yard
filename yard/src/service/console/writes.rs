@@ -12,7 +12,9 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
 use super::topics::OWNER;
-use crate::store::{DecisionKind, NewPost, NewWork, PostKind, QuestionBody, Store, StoreError};
+use crate::store::{
+    DecisionKind, NewPost, NewWork, PostKind, QuestionBody, Store, StoreError, check_title,
+};
 use crate::types::TicketId;
 
 /// A write endpoint, with the id or name its path carries, unparsed.
@@ -28,6 +30,8 @@ pub enum Target {
     Mute(String),
     /// `POST /api/topics/{id}/seen`: the owner's last look.
     Seen(String),
+    /// `POST /api/topics/{id}/title`: rename the thread.
+    Title(String),
     Reply(String),
     Close(String),
     Answer(String),
@@ -57,6 +61,7 @@ impl Target {
             ("topics", "place") => Some(Target::Place(id)),
             ("topics", "mute") => Some(Target::Mute(id)),
             ("topics", "seen") => Some(Target::Seen(id)),
+            ("topics", "title") => Some(Target::Title(id)),
             ("topics", "close") => Some(Target::Close(id)),
             ("questions", "answer") => Some(Target::Answer(id)),
             ("roles", "notes") => Some(Target::Note(id)),
@@ -174,7 +179,7 @@ struct Open {
     #[serde(default)]
     work: Option<String>,
     #[serde(default)]
-    to: Option<String>,
+    to: Option<To>,
     #[serde(default)]
     tags: Vec<String>,
     #[serde(default)]
@@ -182,6 +187,20 @@ struct Open {
     /// A closed topic this one continues.
     #[serde(default)]
     continues: Option<i64>,
+}
+
+/// `to` of `POST /api/topics`: one role, or a list of roles.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum To {
+    One(String),
+    Many(Vec<String>),
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Title {
+    title: String,
 }
 
 #[derive(Deserialize)]
@@ -249,14 +268,6 @@ pub fn slug_of(name: &str) -> String {
         }
     }
     slug.trim_matches('-').to_string()
-}
-
-/// The role `name`, or 404.
-fn role<'a>(roles: &[&str], name: &'a str) -> Result<&'a str, Refusal> {
-    match roles.contains(&name) {
-        true => Ok(name),
-        false => Err(Refusal::new(404, format!("no role is named {name}"))),
-    }
 }
 
 /// The body as `T`. Serde reads a struct from an array too, by position, so
@@ -342,7 +353,7 @@ pub fn run(
                 text,
                 work,
                 to,
-                tags,
+                mut tags,
                 cc,
                 continues,
             } = parse(body)?;
@@ -352,9 +363,39 @@ pub fn run(
                     "a thread to a role is Direct and has no piece of work: send `to` or `work`, not both",
                 ));
             }
-            if let Some(to) = &to {
-                role(roles, to)?;
+            // A list names each role once, in the order given. One role is
+            // the string form; with several the root is addressed to `all`
+            // and each is tagged, so each owes (D-275-1).
+            let named = match to {
+                None => Vec::new(),
+                Some(To::One(name)) => vec![name],
+                Some(To::Many(names)) if names.is_empty() => {
+                    return Err(Refusal::new(400, "`to` is an empty list: name a role"));
+                }
+                Some(To::Many(names)) => names.into_iter().fold(Vec::new(), |mut once, name| {
+                    if !once.contains(&name) {
+                        once.push(name);
+                    }
+                    once
+                }),
+            };
+            for name in &named {
+                if !roles.contains(&name.as_str()) {
+                    return Err(Refusal::new(400, format!("no role is named {name}")));
+                }
             }
+            let to = match &named[..] {
+                [] => None,
+                [one] => Some(one.clone()),
+                several => {
+                    for name in several.iter().rev() {
+                        if !tags.contains(name) {
+                            tags.insert(0, name.clone());
+                        }
+                    }
+                    Some("all".to_string())
+                }
+            };
             if let Some(slug) = &work {
                 store
                     .work(slug)
@@ -412,7 +453,10 @@ pub fn run(
             })?;
             let reply = json!({
                 "ok": true,
-                "text": format!("Thread started with {addressee}"),
+                "text": format!("Thread started with {}", match named.len() {
+                    0 | 1 => addressee,
+                    _ => named.join(", "),
+                }),
                 "topic": post.id,
             });
             Ok((reply, Some(post.id)))
@@ -491,6 +535,20 @@ pub fn run(
                         error => error.into(),
                     })?;
             Ok((json!({ "ok": true, "text": event.body }), Some(event.id)))
+        }
+        Target::Title(id) => {
+            let Title { title } = parse(body)?;
+            check_title(&title).map_err(|reason| Refusal::coded(400, "title", &reason))?;
+            let event =
+                store
+                    .rename_topic(post_id(id)?, OWNER, &title)
+                    .map_err(|error| match error {
+                        StoreError::TopicClosed(_) => {
+                            Refusal::coded(409, "closed", &error.to_string())
+                        }
+                        error => error.into(),
+                    })?;
+            Ok((json!({ "ok": true, "text": "Renamed" }), Some(event.id)))
         }
         Target::Mute(id) => {
             let Mute { muted } = parse(body)?;

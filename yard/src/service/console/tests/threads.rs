@@ -1082,7 +1082,7 @@ fn starting_a_thread_refuses_what_its_row_refuses_and_continues_both_ways() {
         &phone,
         open,
         json!({"text": "Hi.", "to": "nobody"}),
-        "404",
+        "400",
     );
     refused(
         &world,
@@ -1722,4 +1722,154 @@ fn a_roles_plain_reply_asks_the_owner_nothing_and_a_question_or_an_alert_does() 
         json!({"text": "Thanks."}),
     );
     assert_eq!(needs_you(), 0);
+}
+
+#[test]
+fn a_rename_stores_the_title_writes_the_event_and_changes_every_read() {
+    let (world, phone) = enrolled_with("threads-rename", false);
+    let first = ok(
+        &world,
+        &phone,
+        "/api/topics",
+        json!({"text": "Old name.\nMore words.", "to": "flywheel"}),
+    )["topic"]
+        .as_i64()
+        .unwrap();
+    let path = format!("/api/topics/{first}/title");
+    let reply = ok(&world, &phone, &path, json!({"title": "  New name  "}));
+    assert_eq!(reply["ok"], true, "{reply}");
+
+    let thread = json_of(&world, &format!("/api/topics/{first}"));
+    assert_eq!(thread["title"], "New name");
+    let event = thread["posts"].as_array().unwrap().last().unwrap().clone();
+    assert_eq!(
+        (&event["kind"], &event["sender"]),
+        (&json!("event"), &json!("yardd"))
+    );
+    assert_eq!(
+        event["text"],
+        "The owner renamed this thread from Old name."
+    );
+    assert_eq!(
+        thread["posts"][0]["text"], "Old name.\nMore words.",
+        "posts stay as written"
+    );
+    let listed = json_of(&world, "/api/topics?all=1");
+    let row = listed["topics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == first)
+        .unwrap()
+        .clone();
+    assert_eq!(row["title"], "New name");
+
+    // A role renames a thread it is a member of; its event names it.
+    let event = world
+        .store
+        .rename_topic(first, "flywheel", "Newer name")
+        .unwrap();
+    assert_eq!(event.body, "Flywheel renamed this thread from New name");
+    assert_eq!(world.store.topic(first).unwrap().title(), "Newer name");
+    // A role that is not a member is refused.
+    assert!(
+        world
+            .store
+            .rename_topic(first, "switchyard", "Mine")
+            .is_err()
+    );
+
+    // The bounds: empty, over 120 bytes, more than one line.
+    for title in ["   ", &"x".repeat(121), "one\ntwo"] {
+        let (code, value) = write(&world, &phone, &path, &json!({ "title": title }));
+        assert_eq!((code.as_str(), &value["error"]), ("400", &json!("title")));
+    }
+    ok(&world, &phone, &path, json!({"title": "x".repeat(120)}));
+
+    // A closed topic is refused, and nothing changes.
+    ok(
+        &world,
+        &phone,
+        &format!("/api/topics/{first}/close"),
+        json!({"text": ""}),
+    );
+    let before = world.store.topic(first).unwrap();
+    let (code, value) = write(&world, &phone, &path, &json!({"title": "Late"}));
+    assert_eq!((code.as_str(), &value["error"]), ("409", &json!("closed")));
+    assert_eq!(world.store.topic(first).unwrap(), before);
+}
+
+#[test]
+fn starting_a_thread_to_several_roles_tags_each_and_each_owes() {
+    let (world, phone) = enrolled_with("threads-several", false);
+    let open = "/api/topics";
+    let posts = || {
+        world
+            .store
+            .posts_since(crate::types::Timestamp(0))
+            .unwrap()
+            .len()
+    };
+
+    // An unknown name in the list, and an empty list: nothing is written.
+    let before = posts();
+    refused(
+        &world,
+        &phone,
+        open,
+        json!({"text": "Hi.", "to": ["flywheel", "nobody"]}),
+        "400",
+    );
+    refused(
+        &world,
+        &phone,
+        open,
+        json!({"text": "Hi.", "to": []}),
+        "400",
+    );
+    refused(
+        &world,
+        &phone,
+        open,
+        json!({"text": "Hi.", "to": ["flywheel", "switchyard"], "work": "eval"}),
+        "400",
+    );
+    assert_eq!(posts(), before);
+
+    // Two roles, one named twice: addressed to `all`, each tagged once and
+    // each owes. It is in no role's Direct view.
+    let reply = ok(
+        &world,
+        &phone,
+        open,
+        json!({"text": "Both of you?", "to": ["flywheel", "switchyard", "flywheel"]}),
+    );
+    assert_eq!(reply["text"], "Thread started with flywheel, switchyard");
+    let several = reply["topic"].as_i64().unwrap();
+    let thread = json_of(&world, &format!("/api/topics/{several}"));
+    assert_eq!(thread["to"], "all");
+    assert_eq!(thread["owes"], json!(["flywheel", "switchyard"]));
+    assert_eq!(
+        thread["members"],
+        json!(["flywheel", "owner", "switchyard"]),
+        "{thread}"
+    );
+    assert_eq!(world.store.post(several).unwrap().tags.len(), 2);
+    for role in ["flywheel", "switchyard"] {
+        let direct = json_of(&world, &format!("/api/direct/{role}"));
+        assert!(!ids(&direct).contains(&several), "{direct}");
+    }
+
+    // A list of one is the string form: addressed to that role.
+    let one = ok(
+        &world,
+        &phone,
+        open,
+        json!({"text": "Just you.", "to": ["flywheel"]}),
+    )["topic"]
+        .as_i64()
+        .unwrap();
+    let thread = json_of(&world, &format!("/api/topics/{one}"));
+    assert_eq!(thread["to"], "flywheel");
+    assert_eq!(thread["owes"], json!(["flywheel"]));
 }

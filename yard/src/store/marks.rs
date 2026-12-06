@@ -536,6 +536,7 @@ mod tests {
             conn,
             clock: std::sync::Arc::new(FakeClock::new(Timestamp(1_000))),
             ending: Default::default(),
+            only_marked: Default::default(),
             routing: Default::default(),
             hints: Default::default(),
             redactor: None,

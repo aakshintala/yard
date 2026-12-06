@@ -965,6 +965,7 @@ fn api_system_applies_the_workers_ceiling_to_the_caps() {
         lanes: Some(1),
         builds: Some(0),
         repos: Vec::new(),
+        only_marked: false,
         refuse_harness: Vec::new(),
         check_env: Vec::new(),
     });

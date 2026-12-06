@@ -97,8 +97,8 @@ pub use pause::Pause;
 pub use posts::{
     HEADLINE_MAX, MAIN_GREEN_HEADLINE, MAIN_RED_HEADLINE, NewPost, OWNER, Post, PostActivation,
     PostFilter, PostKind, QuestionBody, QuestionOption, Topic, Unstarted, check_headline,
-    closed_headline, fit_headline, outside_comments_headline, post_activations, post_headline,
-    red_main_title, replaced_text_headline,
+    check_title, closed_headline, fit_headline, outside_comments_headline, post_activations,
+    post_headline, red_main_title, replaced_text_headline,
 };
 pub use reach::{NewReach, Reach, ReachKind, RepoDecision, RepoDecisionState};
 pub use receipts::{ReceiptKey, command_hash};
@@ -112,8 +112,8 @@ pub use service::{
 pub use slots::Caps;
 pub use tickets::{
     Effective, Hold, Milestones, Moved, NewTicket, PRIORITY_WHY_MAX, RETURNED, TICKET_BODY_CHANGED,
-    TICKET_EDITED, TICKET_FIXES_MAIN, TICKET_RETURNED, Ticket, TicketEdit, TicketKind, TicketState,
-    UNKNOWN_FILER,
+    TICKET_EDITED, TICKET_FIXES_MAIN, TICKET_MARKED, TICKET_RETURNED, Ticket, TicketEdit,
+    TicketKind, TicketState, UNKNOWN_FILER, mark_bar,
 };
 pub use tokens::{NewToken, Revoke, Token};
 pub use triage::{TriageFacts, Untriaged, WorkFacts};
@@ -342,6 +342,11 @@ pub struct Store {
     /// set where yardd writes a post for a caller that may have asked
     /// for one.
     held: Option<crate::ports::github::live::TokenCache>,
+    /// The hosts whose claims (`run@<host>`) take only tickets marked for
+    /// them whose text came from inside the team (identities.md section 3).
+    /// [`Store::claim`] holds a claim to it inside its transaction. Empty
+    /// for a store that claims for no host.
+    only_marked: std::collections::BTreeSet<String>,
     /// How yardd reads a remote branch's head with its own token, to
     /// release a `workflow_edit` park: none in a store opened elsewhere.
     branch_heads: Option<workflow_edits::BranchHeads>,
@@ -397,7 +402,18 @@ impl Store {
         let store = Store::open_backed_up(&config.database, clock, &config.service.backup_dir)?
             .try_with_routing(config.park_routing())?
             .with_environment_hints(config)
-            .with_redactor(crate::ports::github::redact::Known::from_config(config));
+            .with_redactor(crate::ports::github::redact::Known::from_config(config))
+            // Until a caller that hears the workers says otherwise, a host
+            // that runs through a worker is taken to take only marked
+            // tickets, as `dispatcher::only_marked` takes one not heard from.
+            .with_only_marked(
+                config
+                    .hosts
+                    .keys()
+                    .filter(|host| config.remote(host))
+                    .cloned()
+                    .collect(),
+            );
         store.route_backfilled()?;
         Ok(store)
     }
@@ -441,6 +457,7 @@ impl Store {
             hints: Default::default(),
             redactor: None,
             held: None,
+            only_marked: Default::default(),
             branch_heads: None,
             activation: None,
         };
@@ -1003,6 +1020,7 @@ mod tests {
             hints: Default::default(),
             redactor: None,
             held: None,
+            only_marked: Default::default(),
             branch_heads: None,
             activation: None,
         };
@@ -1326,6 +1344,7 @@ mod tests {
             hints: Default::default(),
             redactor: None,
             held: None,
+            only_marked: Default::default(),
             branch_heads: None,
             activation: None,
         };

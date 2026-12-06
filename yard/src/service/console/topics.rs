@@ -86,10 +86,7 @@ fn summary(store: &Store, topic: &Topic) -> Result<Value, StoreError> {
         (Some(_), None) => "question".to_string(),
         (None, None) => "note".to_string(),
     };
-    let title = match &question {
-        Some(question) => question.title.clone(),
-        None => first_line(&root.body).to_string(),
-    };
+    let title = topic.title();
     let last = match topic.replies.last() {
         Some(post) => first_line(&post.body).to_string(),
         None => title.clone(),
@@ -492,14 +489,6 @@ fn text_of(post: &Post) -> String {
     }
 }
 
-/// A topic's title: its root question's title, or its root's first line.
-fn title_of(topic: &Topic) -> String {
-    match question_of(&topic.root) {
-        Some(question) => question.title,
-        None => first_line(&topic.root.body).to_string(),
-    }
-}
-
 /// The thread summary: the shape of `GET /api/topics`.
 fn thread_summary(store: &Store, roles: &[&str], thread: &Thread) -> Result<Value, StoreError> {
     let topic = &thread.topic;
@@ -668,7 +657,7 @@ fn answers(topic: &Topic) -> Vec<(i64, i64)> {
 /// `{id, title}` of the topic of root `root`.
 fn pointer(store: &Store, root: i64) -> Result<Value, StoreError> {
     let topic = store.topic(root)?;
-    Ok(json!({ "id": topic.root.id, "title": title_of(&topic) }))
+    Ok(json!({ "id": topic.root.id, "title": topic.title() }))
 }
 
 /// `GET /api/topics/{id}`; `None` for a post in no topic. Any topic is
