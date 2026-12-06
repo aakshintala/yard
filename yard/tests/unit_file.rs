@@ -336,6 +336,42 @@ fn the_mac_is_started_by_hand_with_a_config_that_parses_and_no_plist_ships() {
     ] {
         assert!(section.contains(needed), "the Mac section lacks {needed:?}");
     }
+    // The network API the Mac's git and jobs call: enabled on the box, behind
+    // HTTPS, with a token `yardd` issued, not one `openssl` made, since the
+    // API accepts only issued tokens.
+    let console = section
+        .split("```toml\n")
+        .filter_map(|block| block.split_once("```").map(|(body, _)| body))
+        .find(|body| body.starts_with("[console]"))
+        .expect("the Mac section does not enable [console] listen");
+    let table: toml::Table = toml::from_str(console).unwrap();
+    let console: yard::config::Console = table["console"].clone().try_into().unwrap();
+    assert!(console.listen.ip().is_loopback());
+    assert!(
+        console
+            .origin
+            .as_deref()
+            .is_some_and(|o| o.starts_with("https://"))
+    );
+    assert!(section.contains("tailscale serve"));
+    assert!(section.contains("yard token issue --identity worker:mac"));
+    assert!(
+        !section.contains("openssl"),
+        "an unissued token is refused by the network API"
+    );
+    // On the Mac: the binary is installed where the config names it, and the
+    // clone's parent exists before `git clone`.
+    let at = |needle: &str| {
+        section
+            .find(needle)
+            .unwrap_or_else(|| panic!("no {needle:?}"))
+    };
+    assert!(
+        at("install -m 755 target/release/yard /usr/local/bin/yard") < at("yard runner --config")
+    );
+    assert!(at("mkdir -p ~/yard/clones/owner") < at("clone https://github.com/owner/name.git"));
+    // The lease can be written by a job on the Mac, and the guide says so.
+    assert!(section.contains("outlives a lost worker"));
     let toml = section
         .split("```toml\n")
         .filter_map(|block| block.split_once("```").map(|(body, _)| body))
