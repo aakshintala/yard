@@ -3876,6 +3876,7 @@ impl Conductor<'_> {
             self.store.set_job_handle(job.id, &handle.0)?;
             break (job, handle);
         };
+        let key = job.key.clone();
         let job = job.id;
         // Wait in slices of half the lease, renewing the claim between them.
         let state = loop {
@@ -3888,9 +3889,19 @@ impl Conductor<'_> {
                 // `hold_claim` does, past them.
                 None if match step == Step::AfterMerge {
                     true => self.store.renew_claim(spec.ticket, holder, lease)?,
-                    false => self
-                        .store
-                        .renew_claim_for_work(spec.ticket, holder, lease)?,
+                    false => match self.store.renew_claim_for_work(spec.ticket, holder, lease) {
+                        Ok(renewed) => renewed,
+                        // The rule now bars this work on this host: the
+                        // job stops with the pass, and is not left running
+                        // for a later pass to adopt.
+                        Err(StoreError::Refused { ticket, reason }) => {
+                            self.jobs.stop(&key)?;
+                            let log = format!("stopped: {reason}");
+                            self.store.finish_job(job, JobState::Failed, &log, None)?;
+                            return Err(StoreError::Refused { ticket, reason }.into());
+                        }
+                        Err(other) => return Err(other.into()),
+                    },
                 } => {}
                 None => Err(StoreError::ClaimLost {
                     ticket: spec.ticket,

@@ -162,8 +162,9 @@ impl Store {
             generation,
         };
         tx.execute(
-            "INSERT OR REPLACE INTO claims (ticket_id, holder, claimed_at, expires_at, gen)
-             VALUES (?1, ?2, ?3, ?4, ?5)",
+            "INSERT OR REPLACE INTO claims
+                 (ticket_id, holder, claimed_at, expires_at, gen, seen_seq)
+             VALUES (?1, ?2, ?3, ?4, ?5, (SELECT COALESCE(MAX(seq), 0) FROM events))",
             params![
                 ticket.0,
                 claim.holder,
@@ -273,15 +274,14 @@ impl Store {
     }
 
     /// Whether an unmarked ticket under a live claim drains on its host: no
-    /// mark was set or cleared since its last claim, so the host turning
+    /// mark was set or cleared since that claim was taken, so the host turning
     /// `only_marked` is the only change and bars no work already admitted
     /// (D-162-2). A mark changed after the claim bars it (identities.md
     /// section 3).
     pub fn drains(&self, ticket: TicketId) -> Result<bool, StoreError> {
         let changed: bool = self.conn.query_row(
             "SELECT EXISTS (SELECT 1 FROM events WHERE ticket_id = ?1 AND name = ?2
-                 AND seq > COALESCE((SELECT MAX(seq) FROM events
-                                     WHERE ticket_id = ?1 AND name = 'claim.done'), 0))",
+                 AND seq > COALESCE((SELECT seen_seq FROM claims WHERE ticket_id = ?1), 0))",
             params![ticket.0, super::TICKET_MARKED],
             |row| row.get(0),
         )?;
@@ -450,6 +450,26 @@ mod tests {
         }
         // A close renews regardless.
         assert!(store.renew_claim(id, "run@mac", LEASE).unwrap());
+    }
+
+    /// D-162-2: only a mark changed after the claim in force bars it. A mark
+    /// set and cleared before an unmarked ticket was claimed is history: the
+    /// host turning `only_marked` then drains it.
+    #[test]
+    fn a_mark_cleared_before_the_claim_does_not_stop_the_drain() {
+        let (store, _) = store();
+        let id = ticket(&store, "work", &[]).id;
+        store.set_host_mark(id, Some("mac"), "surveyor").unwrap();
+        store.set_host_mark(id, None, "surveyor").unwrap();
+        store.claim(id, "run@mac", LEASE).unwrap();
+        let store = store.with_only_marked(["mac".to_string()].into());
+
+        assert!(store.drains(id).unwrap());
+        assert!(store.renew_claim_for_work(id, "run@mac", LEASE).unwrap());
+        // A mark changed after the claim does bar it.
+        store.set_host_mark(id, Some("mac"), "surveyor").unwrap();
+        store.set_host_mark(id, None, "surveyor").unwrap();
+        assert!(!store.drains(id).unwrap());
     }
 
     #[test]
