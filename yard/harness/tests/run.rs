@@ -211,12 +211,13 @@ fn a_silent_harness_is_stopped_after_the_idle_window() {
 }
 
 /// The one test on real time. It asserts only that the window fires
-/// eventually; a slow machine makes it slower, never wrong.
+/// eventually; a slow machine makes it slower, never wrong. The stand-in
+/// never exits by itself, so only the watchdog can end the run.
 #[test]
 fn the_idle_window_fires_on_real_time() {
     let _serial = serial();
     let dir = fake();
-    std::fs::write(dir.join("1.sh"), HOLD).unwrap();
+    std::fs::write(dir.join("1.sh"), "sleep 3600\n").unwrap();
     let mut s = spec(&dir);
     s.idle = Duration::from_secs(1);
     let done = harness::run(&s, &Handle::default(), &mut |_| {});

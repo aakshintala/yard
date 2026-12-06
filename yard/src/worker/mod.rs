@@ -61,9 +61,10 @@ fn epoch_ms(at: SystemTime) -> u128 {
         .map_or(0, |since| since.as_millis())
 }
 
-/// `worker.toml`. Every key but `lanes` and `builds` is required and an
-/// unknown key is an error. A relative path is read against the file's
-/// directory.
+/// `worker.toml`. Every key but `url`, `lanes`, `builds`, `runner`, `lease`,
+/// `bare`, `disks`, `min_avail_mem_pct`, `max_mem_pressure`, `check_env` and
+/// `refuse_harness` is required and an unknown key is an error. A relative
+/// path is read against the file's directory.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WorkerConfig {
