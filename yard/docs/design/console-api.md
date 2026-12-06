@@ -1895,7 +1895,7 @@ Amendment 14 left one thing open: five cards `yardd` sends the owner describe fa
 
 The post to the role is the post Amendment 14 describes, less the lines written to the owner ("Nothing is needed from you"): the same first line, what it means, and the detail. It is an `alert`, posted once, and it closes itself as before.
 
-The role can answer it. Today only an alert to the owner is the root of a topic, so a role cannot reply to one sent to it. An alert from `yardd` to a role becomes a root too, with `yardd` and the role its members: the role's reply is its mark that it has the fault, and its notes on the fault stay with the alert. It starts one activation, not two: roles.md section 3 starts a `post` activation for an alert addressed to a role and a `topic` one for a topic opened to it, and this alert is both. The `post` trigger owns it, and the topic trigger does not fire for a root that `yardd` wrote as an alert.
+The role can answer it. Today only an alert to the owner is the root of a topic, so a role cannot reply to one sent to it. An alert from `yardd` to a role becomes a root too, with `yardd` and the role its members: the role's reply is its mark that it has the fault, and its notes on the fault stay with the alert. It starts one activation, not two: roles.md section 3 starts a `post` activation for an alert addressed to a role and a `topic` one for a topic opened to it, and this alert is both. This holds for every alert `yardd` sends a role, the condition alerts of parks.md section 1 included, and the clearing line is the `closed` post that ends the topic: the role may also close it. The `post` trigger owns it, and the topic trigger does not fire for a root that `yardd` wrote as an alert.
 
 When the owner gets one. Three ways, and in each the owner gets one `alert`, built by Amendment 14's table, whose "what it means" opens with why it came:
 
@@ -1907,7 +1907,7 @@ When the owner gets one. Three ways, and in each the owner gets one `alert`, bui
 
 - The owner gets a card at most once per alert, whichever way comes first.
 - A waiter on the host that is down does not count. For a host's alert, a `yard wait` whose connection comes from that host is not a connected waiter, since a dead machine's connection can stay half open. A role that runs only there is not there, and the owner gets the card at once.
-- The clearing note goes to everyone the alert went to.
+- The clearing line closes the role's topic and, when the owner got a card, the owner's.
 - A host that is down: the role decides whether the machine may return. Forgetting a host loses work that was not pushed, and hardware is the owner's, so the role hands the card on when the machine needs hands or is gone for good. Amendment 14's host card is what the owner then reads.
 - The token cap: the role decides whether the work can wait for the reset, and hands the card on when it cannot, since the number is the owner's (roles.md).
 - The stale-park, red-main, failing-check, recorded-answer and main-fix cards are unchanged, and so is a park or question whose taker is the owner.
@@ -1932,7 +1932,7 @@ Done when:
 - [ ] The owner's reply on a card about a ticket with an open park goes to the park's taker when no role handed the card on (test).
 - [ ] An alert whose cause is still open is sent to `owner` once, with the opening line, when `owner_after_minutes` have passed since it or since the role's last reply on it; a reply starts the time again and the cause ending stops it (tests for each).
 - [ ] A host's alert goes to `owner` at once when the role's only connected waiter is on that host (test).
-- [ ] The clearing note reaches the role and the owner when both got the alert (test).
+- [ ] When the cause ends `yardd` closes the role's topic, and the owner's when the owner got a card, with the clearing line (test); a `ci:<repo>` or `main:<repo>` alert is a root the role can reply on and is closed the same way (test).
 - [ ] The owner's reply on a handed-on card goes to the role that handed it on (test).
 - [ ] contracts.md carries the settings, the command and the three ways; parks.md section 1, worker.md section 5 and roles.md section 3 read as this PR edits them.
 
