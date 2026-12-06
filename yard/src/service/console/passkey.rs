@@ -285,6 +285,7 @@ impl Console {
             Some(
                 Target::Reply(_)
                 | Target::Close(_)
+                | Target::Reopen(_)
                 | Target::Note(_)
                 | Target::Retract(_)
                 | Target::Open
