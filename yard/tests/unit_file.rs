@@ -310,3 +310,65 @@ fn the_move_off_yardds_user_orders_the_group_before_the_units_and_voids_old_toke
     assert!(at("yard token revoke --all") < at("yard token issue --identity role:<name>"));
     assert!(at("yard token issue --identity role:<name>") < at("then let lanes run"));
 }
+
+/// The Mac's install (worker.md, ticket W7): the worker and runner are started
+/// by hand with the commands given, its `worker.toml` as written parses and
+/// takes only marked tickets, reaches `yardd` by URL and puts the runner's
+/// socket where macOS can make it; its clone stores no credential; and no
+/// launchd plist ships.
+#[test]
+fn the_mac_is_started_by_hand_with_a_config_that_parses_and_no_plist_ships() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let text = std::fs::read_to_string(root.join("deploy/INSTALL.md")).unwrap();
+    let from = text
+        .find("## 11. The Mac as a second lane host")
+        .expect("INSTALL.md has no section for the Mac");
+    let section = &text[from..];
+    let section = &section[..section[1..]
+        .find("\n## ")
+        .map_or(section.len(), |at| at + 1)];
+    for needed in [
+        "yard runner --config ~/yard/worker.toml",
+        "yard worker --config ~/yard/worker.toml",
+        "worker_token = \"/etc/yard/mac-worker.token\"",
+        "yard ticket mark <id> host:mac",
+        "-c credential.helper= -c 'credential.helper=!yard credential'",
+    ] {
+        assert!(section.contains(needed), "the Mac section lacks {needed:?}");
+    }
+    let toml = section
+        .split("```toml\n")
+        .filter_map(|block| block.split_once("```").map(|(body, _)| body))
+        .find(|body| body.starts_with("yardd = "))
+        .expect("the Mac section has no worker.toml");
+    let config = yard::worker::WorkerConfig::parse(toml, Path::new("/Users/owner/yard")).unwrap();
+    assert!(config.only_marked);
+    assert!(config.url.is_some());
+    assert_eq!(config.host, "mac");
+    assert!(!config.runner.starts_with("/run"), "{:?}", config.runner);
+    assert_eq!(
+        config.token_file,
+        Path::new("/Users/owner/yard/worker.token")
+    );
+    // A clone made by the section's command keeps no helper, token or
+    // password in its config: `-c` lasts for that one git process.
+    assert!(!section.contains("git config credential"));
+    let plists: Vec<_> = walk(&root.join("deploy"))
+        .into_iter()
+        .filter(|path| path.extension().is_some_and(|ext| ext == "plist"))
+        .collect();
+    assert!(plists.is_empty(), "{plists:?}");
+}
+
+fn walk(dir: &Path) -> Vec<std::path::PathBuf> {
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            found.extend(walk(&path));
+        } else {
+            found.push(path);
+        }
+    }
+    found
+}
