@@ -1211,6 +1211,7 @@ fn names_a_path(command: &Command) -> Option<&'static str> {
         | Command::Wait { .. }
         | Command::Work { .. }
         | Command::Topic { .. }
+        | Command::Role { .. }
         | Command::Token { .. }
         | Command::Owner { .. }
         | Command::Commitment { .. }
@@ -1332,6 +1333,9 @@ fn claimed_name(command: &Command) -> Option<&str> {
         }
         | Command::Activation {
             command: ActivationCommand::Start { by, .. },
+        }
+        | Command::Role {
+            command: crate::cli::RoleCommand::Mark { by, .. },
         } => by.as_deref(),
         Command::Ticket {
             command: TicketCommand::New(new),

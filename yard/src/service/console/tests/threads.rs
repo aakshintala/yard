@@ -62,6 +62,29 @@ fn refused(world: &World, phone: &Authenticator, path: &str, body: Value, code: 
     assert!(value["error"].as_str().is_some_and(|e| !e.is_empty()));
 }
 
+/// `value` with only the fields `keys`.
+fn only(value: &Value, keys: &[&str]) -> Value {
+    keys.iter()
+        .map(|key| (key.to_string(), value[*key].clone()))
+        .collect::<serde_json::Map<_, _>>()
+        .into()
+}
+
+/// A path with a role's name under `roles` made `*`, so the fixtures'
+/// roles and the test config's compare.
+fn any_role(paths: BTreeSet<String>) -> BTreeSet<String> {
+    paths
+        .into_iter()
+        .map(|path| match path.split_once('.') {
+            Some(("roles", rest)) => match rest.split_once('.') {
+                Some((_, tail)) => format!("roles.*.{tail}"),
+                None => "roles.*".to_string(),
+            },
+            _ => path,
+        })
+        .collect()
+}
+
 fn post(sender: &str, to: &str, kind: PostKind, reply_to: Option<i64>, body: &str) -> NewPost {
     NewPost {
         sender: sender.to_string(),
@@ -288,7 +311,11 @@ fn thread_reads_have_every_field_of_the_screens_fixtures() {
     );
 
     let nav = json_of(&world, "/api/nav");
-    assert_eq!(paths_of([&nav]), paths_of([&fixture("nav.json")]), "nav");
+    assert_eq!(
+        any_role(paths_of([&nav])),
+        any_role(paths_of([&fixture("nav.json")])),
+        "nav"
+    );
 
     let list = json_of(&world, "/api/topics?all=1&state=any");
     let mut theirs = paths_of([&fixture("threads.json")]);
@@ -407,7 +434,7 @@ fn nav_counts_works_general_and_direct_and_states_the_system() {
         .as_i64()
         .unwrap();
     let surveyor = json_of(&world, "/api/direct/surveyor");
-    assert_eq!(surveyor["posts"][0]["topic"], triaged);
+    assert_eq!(surveyor["topics"][0]["id"], triaged);
     let direct = ok(
         &world,
         &phone,
@@ -426,14 +453,22 @@ fn nav_counts_works_general_and_direct_and_states_the_system() {
         .new_post_tagged(&hello, &["owner".to_string()], &[])
         .unwrap();
     let nav = json_of(&world, "/api/nav");
-    assert_eq!(nav["general"], json!({"open": 1, "needs_you": 0}));
-    let rows: Vec<&Value> = nav["direct"].as_array().unwrap().iter().collect();
+    assert_eq!(
+        only(&nav["general"], &["open", "needs_you"]),
+        json!({"open": 1, "needs_you": 0})
+    );
+    let rows: Vec<Value> = nav["direct"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| only(row, &["role", "needs_you", "reading"]))
+        .collect();
     assert_eq!(
         rows,
         [
-            &json!({"role": "surveyor", "needs_you": 0, "reading": false}),
-            &json!({"role": "flywheel", "needs_you": 1, "reading": false}),
-            &json!({"role": "switchyard", "needs_you": 0, "reading": false}),
+            json!({"role": "surveyor", "needs_you": 0, "reading": false}),
+            json!({"role": "flywheel", "needs_you": 1, "reading": false}),
+            json!({"role": "switchyard", "needs_you": 0, "reading": false}),
         ]
     );
     assert_eq!(nav["needs_you"], 2);
@@ -587,9 +622,14 @@ fn the_list_queries_select_by_work_general_needs_and_all() {
         (&muted["id"], &muted["muted"]),
         (&json!(general), &json!(true))
     );
+    let general_row = json_of(&world, "/api/nav")["general"].clone();
     assert_eq!(
-        json_of(&world, "/api/nav")["general"],
-        json!({"open": 0, "needs_you": 0})
+        (
+            &general_row["open"],
+            &general_row["needs_you"],
+            &general_row["unread"]
+        ),
+        (&json!(0), &json!(0), &json!(0))
     );
     // In a thread of three a reply owes nobody unless it tags.
     world
@@ -610,7 +650,10 @@ fn the_list_queries_select_by_work_general_needs_and_all() {
         )
         .unwrap();
     let nav = json_of(&world, "/api/nav");
-    assert_eq!(nav["general"], json!({"open": 1, "needs_you": 1}));
+    assert_eq!(
+        only(&nav["general"], &["open", "needs_you"]),
+        json!({"open": 1, "needs_you": 1})
+    );
     assert_eq!(nav["needs_you"], 2);
     // The clock stands still, so the order is by id.
     assert_eq!(list("needs=1"), [general, asked]);
@@ -695,37 +738,29 @@ fn state_any_pages_open_and_closed_together_by_the_last_post() {
 }
 
 #[test]
-fn direct_reads_the_owners_threads_with_a_role_50_to_a_page() {
+fn direct_reads_the_owners_threads_with_a_role_as_rows_30_to_a_page_in_started_order() {
     let (world, phone) = enrolled_with("threads-direct", false);
     open_work(&world, "eval", None);
-    let first = ok(
-        &world,
-        &phone,
-        "/api/topics",
-        json!({"text": "Post 0.", "to": "flywheel"}),
-    )["topic"]
-        .as_i64()
-        .unwrap();
-    for n in 1..30 {
-        reply(&world, "flywheel", first, &format!("Post {n}."));
+    let mut started = Vec::new();
+    for n in 0..32 {
+        let id = ok(
+            &world,
+            &phone,
+            "/api/topics",
+            json!({"text": format!("Thread {n}."), "to": "flywheel"}),
+        )["topic"]
+            .as_i64()
+            .unwrap();
+        started.push(id);
     }
+    // The first is closed: a role's page holds done threads too.
+    reply(&world, "flywheel", started[0], "Yes.");
     ok(
         &world,
         &phone,
-        &format!("/api/topics/{first}/close"),
+        &format!("/api/topics/{}/close", started[0]),
         json!({"text": "Done."}),
     );
-    let second = ok(
-        &world,
-        &phone,
-        "/api/topics",
-        json!({"text": "Post 31.", "to": "flywheel"}),
-    )["topic"]
-        .as_i64()
-        .unwrap();
-    for n in 32..60 {
-        reply(&world, "flywheel", second, &format!("Post {n}."));
-    }
     // Not Direct: in a piece of work, or with a third member.
     ok(
         &world,
@@ -742,36 +777,25 @@ fn direct_reads_the_owners_threads_with_a_role_50_to_a_page() {
 
     let page = json_of(&world, "/api/direct/flywheel");
     assert_eq!(page["role"], "flywheel");
-    let posts = page["posts"].as_array().unwrap();
-    assert_eq!(posts.len(), 50);
-    let ids: Vec<i64> = posts
-        .iter()
-        .map(|post| post["id"].as_i64().unwrap())
-        .collect();
-    assert!(ids.windows(2).all(|pair| pair[0] < pair[1]), "oldest first");
-    assert_eq!(posts.last().unwrap()["text"], "Post 59.");
+    let rows = ids(&page);
+    assert_eq!(rows, started[2..].to_vec(), "the newest 30, oldest first");
+    assert_eq!(page["next_before"], started[2]);
+    assert_eq!(page["topics"][29]["title"], "Thread 31.");
+    let older = json_of(
+        &world,
+        &format!("/api/direct/flywheel?before={}", started[2]),
+    );
+    assert_eq!(ids(&older), started[..2].to_vec());
+    assert_eq!(older["next_before"], Value::Null);
     assert_eq!(
         (
-            &posts.last().unwrap()["topic"],
-            &posts.last().unwrap()["state"]
+            &older["topics"][0]["state"],
+            &older["topics"][0]["repliers"]
         ),
-        (&json!(second), &json!("open"))
-    );
-    assert_eq!(page["next_before"], ids[0]);
-    let older = json_of(&world, &format!("/api/direct/flywheel?before={}", ids[0]));
-    let older = older["posts"].as_array().unwrap();
-    // 31 posts in the first thread with its close, 29 in the second: 60.
-    assert_eq!(older.len(), 10);
-    assert_eq!(
-        (&older[0]["text"], &older[0]["state"]),
-        (&json!("Post 0."), &json!("closed"))
+        (&json!("closed"), &json!(["flywheel"]))
     );
     assert_eq!(
-        json_of(&world, &format!("/api/direct/flywheel?before={}", ids[0]))["next_before"],
-        Value::Null
-    );
-    assert_eq!(
-        json_of(&world, "/api/direct/switchyard")["posts"],
+        json_of(&world, "/api/direct/switchyard")["topics"],
         json!([])
     );
     assert_eq!(status(&get(world.addr, "/api/direct/nobody")), "404");
@@ -779,6 +803,266 @@ fn direct_reads_the_owners_threads_with_a_role_50_to_a_page() {
         status(&get(world.addr, "/api/direct/flywheel?before=x")),
         "400"
     );
+}
+
+/// The rows a channel and a role's page draw: the root's text cut at 600
+/// bytes, the roles that replied, and `order=started` paged by `before`.
+#[test]
+fn rows_carry_the_root_text_and_repliers_and_order_started_pages_by_before() {
+    let (world, phone) = enrolled_with("threads-started", false);
+    open_work(&world, "eval", None);
+    let long = "é".repeat(400);
+    let first = ok(
+        &world,
+        &phone,
+        "/api/topics",
+        json!({"text": long, "work": "eval", "tags": ["flywheel", "surveyor", "switchyard"]}),
+    )["topic"]
+        .as_i64()
+        .unwrap();
+    for sender in ["flywheel", "surveyor", "switchyard", "flywheel"] {
+        reply(&world, sender, first, "Seen.");
+    }
+    let mut ids_made = vec![first];
+    for n in 1..33 {
+        let id = ok(
+            &world,
+            &phone,
+            "/api/topics",
+            json!({"text": format!("Short {n}."), "work": "eval"}),
+        )["topic"]
+            .as_i64()
+            .unwrap();
+        ids_made.push(id);
+    }
+    let page = json_of(&world, "/api/topics?work=eval&state=any&order=started");
+    assert_eq!(ids(&page), ids_made[3..].to_vec());
+    assert_eq!(page["next_before"], ids_made[3]);
+    let older = json_of(
+        &world,
+        &format!(
+            "/api/topics?work=eval&state=any&order=started&before={}",
+            ids_made[3]
+        ),
+    );
+    assert_eq!(ids(&older), ids_made[..3].to_vec());
+    assert_eq!(older["next_before"], Value::Null);
+    let row = &older["topics"][0];
+    let text = row["root_text"].as_str().unwrap();
+    // 600 bytes is 300 two-byte characters.
+    assert_eq!((text.len(), text.chars().count()), (600, 300));
+    assert_eq!(row["root_more"], true);
+    assert_eq!(
+        row["repliers"],
+        json!(["flywheel", "switchyard", "surveyor"])
+    );
+    let short = &page["topics"][0];
+    assert_eq!(
+        (&short["root_text"], &short["root_more"], &short["repliers"]),
+        (&json!("Short 3."), &json!(false), &json!([]))
+    );
+    assert_eq!(status(&get(world.addr, "/api/topics?order=newest")), "400");
+}
+
+/// Unread follows the owner's last look, kept by the server: a role's post
+/// after it makes the thread unread, the owner's own does not, and the
+/// look only moves forward.
+#[test]
+fn unread_follows_the_owners_last_look_and_ignores_the_owners_own_posts() {
+    let (world, phone) = enrolled_with("threads-unread", false);
+    open_work(&world, "eval", None);
+    let note = ok(
+        &world,
+        &phone,
+        "/api/topics",
+        json!({"text": "Run it.", "to": "flywheel"}),
+    )["topic"]
+        .as_i64()
+        .unwrap();
+    let row = |world: &World| json_of(world, "/api/direct/flywheel")["topics"][0].clone();
+    let nav_unread = |world: &World| {
+        json_of(world, "/api/nav")["direct"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["role"] == "flywheel")
+            .unwrap()["unread"]
+            .clone()
+    };
+    // The owner's own root, never looked at: not unread.
+    assert_eq!(row(&world)["unread"], false);
+    let answer = reply(&world, "flywheel", note, "On it.");
+    assert_eq!(row(&world)["unread"], true);
+    assert_eq!(nav_unread(&world), 1);
+    assert_eq!(
+        json_of(&world, &format!("/api/topics/{note}"))["unread"],
+        true
+    );
+    ok(
+        &world,
+        &phone,
+        &format!("/api/topics/{note}/seen"),
+        json!({"post": answer}),
+    );
+    assert_eq!(row(&world)["unread"], false);
+    assert_eq!(nav_unread(&world), 0);
+    // A lower id is accepted and changes nothing.
+    ok(
+        &world,
+        &phone,
+        &format!("/api/topics/{note}/seen"),
+        json!({"post": note}),
+    );
+    assert_eq!(row(&world)["unread"], false);
+    // The owner's reply after the look leaves it read.
+    ok(
+        &world,
+        &phone,
+        &format!("/api/topics/{note}/reply"),
+        json!({"text": "Thanks."}),
+    );
+    assert_eq!(row(&world)["unread"], false);
+    // A role's next post makes it unread again; muting hides it.
+    reply(&world, "flywheel", note, "Done.");
+    assert_eq!(row(&world)["unread"], true);
+    ok(
+        &world,
+        &phone,
+        &format!("/api/topics/{note}/mute"),
+        json!({"muted": true}),
+    );
+    assert_eq!(row(&world)["unread"], false);
+    assert_eq!(nav_unread(&world), 0);
+
+    // A channel's count and its latest post.
+    let eval = ok(
+        &world,
+        &phone,
+        "/api/topics",
+        json!({"text": "Eval?", "work": "eval", "tags": ["surveyor"]}),
+    )["topic"]
+        .as_i64()
+        .unwrap();
+    let late = reply(&world, "surveyor", eval, "Yes.");
+    let nav = json_of(&world, "/api/nav");
+    let work = &nav["works"][0];
+    assert_eq!(
+        (&work["slug"], &work["unread"]),
+        (&json!("eval"), &json!(1))
+    );
+    let at = world.store.post(late).unwrap().at.0;
+    assert_eq!(work["last_at"], at);
+    assert_eq!(nav["general"]["last_at"], Value::Null);
+
+    // A post in another thread, a post that is no post and a stranger's
+    // write are refused.
+    refused(
+        &world,
+        &phone,
+        &format!("/api/topics/{note}/seen"),
+        json!({"post": late}),
+        "400",
+    );
+    refused(
+        &world,
+        &phone,
+        "/api/topics/9999/seen",
+        json!({"post": 9999}),
+        "404",
+    );
+    let stranger = request(
+        world.addr,
+        None,
+        "POST",
+        &format!("/api/topics/{eval}/seen"),
+        &json!({"post": late}).to_string(),
+        None,
+    );
+    assert_eq!(status(&stranger), "401");
+}
+
+/// Nav carries every role's mark, the same on every read, and a picked
+/// one once set; needs-you names who asked.
+#[test]
+fn nav_carries_each_roles_mark_and_needs_you_names_who_asked() {
+    let (world, phone) = enrolled_with("threads-marks", false);
+    let first = json_of(&world, "/api/nav");
+    assert_eq!(json_of(&world, "/api/nav")["roles"], first["roles"]);
+    let marks = &first["roles"];
+    let flywheel = &marks["flywheel"]["mark"];
+    assert!(flywheel["glyph"].is_string() && flywheel["colour"].is_string());
+    let direct = first["direct"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["role"] == "flywheel")
+        .unwrap();
+    assert_eq!(&direct["mark"], flywheel);
+    assert_eq!(direct["activity"], Value::Null);
+    world
+        .store
+        .set_mark(
+            &world.config.role_names(),
+            "flywheel",
+            Some("star"),
+            Some("teal"),
+            "flywheel",
+        )
+        .unwrap();
+    assert_eq!(
+        json_of(&world, "/api/nav")["roles"]["flywheel"]["mark"],
+        json!({"glyph": "star", "colour": "teal"})
+    );
+
+    // A question to the owner, then a role's tag of the owner in the
+    // same thread: the older one has waited longest.
+    let asked = world
+        .store
+        .new_post(&post(
+            "surveyor",
+            "owner",
+            PostKind::Question,
+            None,
+            &question("Ship it?"),
+        ))
+        .unwrap()
+        .id;
+    let _ = phone;
+    world
+        .store
+        .new_post_tagged(
+            &NewPost {
+                addressee: None,
+                ..post("flywheel", "all", PostKind::Reply, Some(asked), "Me too.")
+            },
+            &["owner".to_string()],
+            &[],
+        )
+        .ok();
+    world
+        .store
+        .new_post(&post(
+            "yardd",
+            "owner",
+            PostKind::Alert,
+            None,
+            "Main is red.",
+        ))
+        .unwrap();
+    let needs = json_of(&world, "/api/needs-you");
+    let by: Vec<(i64, String)> = needs["topics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| {
+            (
+                row["id"].as_i64().unwrap(),
+                row["asked_by"].as_str().unwrap().to_string(),
+            )
+        })
+        .collect();
+    assert!(by.contains(&(asked, "surveyor".to_string())), "{by:?}");
+    assert!(by.iter().any(|(_, who)| who == "yardd"), "{by:?}");
 }
 
 #[test]

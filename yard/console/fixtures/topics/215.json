@@ -40,12 +40,16 @@
   ],
   "question": null,
   "reading": [],
+  "repliers": [],
   "replies": 0,
+  "root_more": false,
+  "root_text": "t-38 parked twice on the same step: merge conflict after updating from main.",
   "sightings_7d": null,
   "state": "open",
   "summary": null,
   "ticket": "t-38",
   "title": "t-38 parked twice on the same step: merge conflict after updating from main.",
   "to": "owner",
+  "unread": true,
   "work": null
 }

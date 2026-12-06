@@ -248,6 +248,27 @@ impl Topic {
             .is_some_and(|owes| owes.split(',').any(|owing| owing == name))
     }
 
+    /// The oldest post in the open topic that `name` still owes for: the
+    /// one that has waited longest. `None` when `name` owes nothing.
+    pub fn owed_since(&self, name: &str) -> Option<&Post> {
+        if !self.owed_by(name) {
+            return None;
+        }
+        if self.root.kind == PostKind::Park {
+            return Some(&self.root);
+        }
+        let posts: Vec<&Post> = std::iter::once(&self.root)
+            .chain(&self.replies)
+            .filter(|post| post.kind != PostKind::Event && !post.quiet)
+            .collect();
+        posts.iter().enumerate().find_map(|(i, post)| {
+            let later = &posts[i + 1..];
+            owes_for(post, later, &self.root, &self.replies, &self.members)
+                .contains(&name)
+                .then_some(*post)
+        })
+    }
+
     /// Whether `name` waits on another in this open topic: someone else owes,
     /// or `name`'s newest post went to the owner and the owner has not written
     /// since. The owner owes nothing for it but is still the one who writes
@@ -316,30 +337,7 @@ fn owing(root: &Post, replies: &[Post], members: &[String]) -> Option<String> {
         .collect();
     let mut owes: Vec<&str> = Vec::new();
     for (i, post) in posts.iter().enumerate() {
-        let later = &posts[i + 1..];
-        let answered = |question: &Post| {
-            replies.iter().any(|answer| {
-                answer.kind == PostKind::Answer && answered_by(answer, root, replies) == question.id
-            })
-        };
-        if post.kind == PostKind::Question && post.addressee != "all" && !answered(post) {
-            owes.push(&post.addressee);
-        }
-        if post.addressee == "all" {
-            if members.len() <= 2 && later.is_empty() {
-                owes.push("all");
-            }
-        } else {
-            let written = later.iter().any(|next| next.sender == post.addressee);
-            if post.addressee != post.sender && !written && owed_by_address(post, root) {
-                owes.push(&post.addressee);
-            }
-        }
-        for tag in &post.tags {
-            if *tag != post.sender && !later.iter().any(|next| next.sender == *tag) {
-                owes.push(tag);
-            }
-        }
+        owes.extend(owes_for(post, &posts[i + 1..], root, replies, members));
     }
     let rank = |name: &&str| {
         members
@@ -350,6 +348,41 @@ fn owing(root: &Post, replies: &[Post], members: &[String]) -> Option<String> {
     owes.sort_by_key(rank);
     owes.dedup();
     (!owes.is_empty()).then(|| owes.join(","))
+}
+
+/// The names `post` makes owe, with `later` the counted posts after it.
+fn owes_for<'a>(
+    post: &'a Post,
+    later: &[&Post],
+    root: &Post,
+    replies: &[Post],
+    members: &[String],
+) -> Vec<&'a str> {
+    let mut owes: Vec<&str> = Vec::new();
+    let answered = |question: &Post| {
+        replies.iter().any(|answer| {
+            answer.kind == PostKind::Answer && answered_by(answer, root, replies) == question.id
+        })
+    };
+    if post.kind == PostKind::Question && post.addressee != "all" && !answered(post) {
+        owes.push(&post.addressee);
+    }
+    if post.addressee == "all" {
+        if members.len() <= 2 && later.is_empty() {
+            owes.push("all");
+        }
+    } else {
+        let written = later.iter().any(|next| next.sender == post.addressee);
+        if post.addressee != post.sender && !written && owed_by_address(post, root) {
+            owes.push(&post.addressee);
+        }
+    }
+    for tag in &post.tags {
+        if *tag != post.sender && !later.iter().any(|next| next.sender == *tag) {
+            owes.push(tag);
+        }
+    }
+    owes
 }
 
 /// Who a post by `sender` in the topic of `root` is addressed to. In a topic

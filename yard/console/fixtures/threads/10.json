@@ -201,5 +201,13 @@
   },
   "continues": null,
   "continued_in": [],
-  "reading": []
+  "reading": [],
+  "root_text": "Touch ID needed for every decision I send is ridiculous. What's the threat model?",
+  "root_more": false,
+  "repliers": [
+    "design",
+    "switchyard",
+    "flywheel"
+  ],
+  "unread": true
 }

@@ -24,12 +24,16 @@
       "owes": [
         "owner"
       ],
+      "repliers": [],
       "replies": 0,
+      "root_more": false,
+      "root_text": "May I install yardd as a systemd service on the box, so it starts at boot with no login?",
       "sightings_7d": null,
       "state": "open",
       "ticket": null,
       "title": "May I install yardd as a systemd service on the box, so it starts at boot with no login?",
       "to": "owner",
+      "unread": true,
       "work": null
     },
     {
@@ -55,12 +59,16 @@
       "owes": [
         "flywheel"
       ],
+      "repliers": [],
       "replies": 0,
+      "root_more": false,
+      "root_text": "Why is t-58 behind t-56? It is fiber and touches nothing in the dispatcher.",
       "sightings_7d": null,
       "state": "open",
       "ticket": "t-58",
       "title": "Why is t-58 behind t-56? It is fiber and touches nothing in the dispatcher.",
       "to": "flywheel",
+      "unread": false,
       "work": null
     },
     {
@@ -86,12 +94,16 @@
       "owes": [
         "switchyard"
       ],
+      "repliers": [],
       "replies": 0,
+      "root_more": false,
+      "root_text": "Check the Mac's free disk before the next Mac lane. It was at 88% yesterday.",
       "sightings_7d": null,
       "state": "open",
       "ticket": null,
       "title": "Check the Mac's free disk before the next Mac lane. It was at 88% yesterday.",
       "to": "switchyard",
+      "unread": false,
       "work": null
     },
     {
@@ -115,12 +127,18 @@
       ],
       "muted": false,
       "owes": [],
+      "repliers": [
+        "flywheel"
+      ],
       "replies": 1,
+      "root_more": false,
+      "root_text": "Can t-55 go before t-56? It is the smaller change.",
       "sightings_7d": null,
       "state": "open",
       "ticket": null,
       "title": "Can t-55 go before t-56? It is the smaller change.",
       "to": "flywheel",
+      "unread": true,
       "work": null
     },
     {
@@ -146,12 +164,18 @@
       "owes": [
         "owner"
       ],
+      "repliers": [
+        "surveyor"
+      ],
       "replies": 2,
+      "root_more": false,
+      "root_text": "When a pane is renamed, should its tab show the new name only, or the name plus the running command?",
       "sightings_7d": null,
       "state": "open",
       "ticket": "t-49",
       "title": "When a pane is renamed, should its tab show the new name only, or the name plus the running command?",
       "to": "owner",
+      "unread": true,
       "work": null
     },
     {
@@ -177,12 +201,16 @@
       "owes": [
         "owner"
       ],
+      "repliers": [],
       "replies": 0,
+      "root_more": false,
+      "root_text": "t-38 parked twice on the same step: merge conflict after updating from main.",
       "sightings_7d": null,
       "state": "open",
       "ticket": "t-38",
       "title": "t-38 parked twice on the same step: merge conflict after updating from main.",
       "to": "owner",
+      "unread": true,
       "work": null
     },
     {
@@ -206,12 +234,18 @@
       ],
       "muted": false,
       "owes": [],
+      "repliers": [
+        "surveyor"
+      ],
       "replies": 2,
+      "root_more": false,
+      "root_text": "Is t-58 small enough to skip a plan?",
       "sightings_7d": null,
       "state": "closed",
       "ticket": null,
       "title": "Is t-58 small enough to skip a plan?",
       "to": "surveyor",
+      "unread": false,
       "work": null
     },
     {
@@ -235,12 +269,16 @@
       ],
       "muted": false,
       "owes": [],
+      "repliers": [],
       "replies": 1,
+      "root_more": false,
+      "root_text": "Should lanes on the Mac pause while it runs on battery?",
       "sightings_7d": null,
       "state": "closed",
       "ticket": null,
       "title": "Should lanes on the Mac pause while it runs on battery?",
       "to": "owner",
+      "unread": false,
       "work": null
     }
   ]

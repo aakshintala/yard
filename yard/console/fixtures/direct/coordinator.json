@@ -1,37 +1,39 @@
 {
   "role": "coordinator",
-  "posts": [
+  "topics": [
     {
       "id": 90,
-      "at": 1796214000000,
-      "sender": "owner",
       "kind": "note",
-      "text": "How long until the Touch ID prompt is gone?",
-      "headline": null,
-      "tags": [],
-      "cc": [],
-      "reply_to": null,
-      "question": null,
-      "answered": null,
-      "topic": 90,
+      "at": 1796214000000,
+      "last_at": 1796214180000,
+      "from": "owner",
+      "to": "coordinator",
+      "ticket": null,
+      "label": "note",
+      "keep_list": false,
+      "title": "How long until the Touch ID prompt is gone?",
       "state": "open",
-      "to": null
-    },
-    {
-      "id": 91,
-      "at": 1796214180000,
-      "sender": "coordinator",
-      "kind": "reply",
-      "text": "About two hours.",
+      "owes": [],
+      "replies": 1,
+      "last": "About two hours. The ticket is ready and ninth in line.",
+      "closed_at": null,
+      "closed_by": null,
+      "muted": false,
+      "work": null,
       "headline": "About two hours. The ticket is ready and ninth in line.",
-      "tags": [],
-      "cc": [],
-      "reply_to": null,
-      "question": null,
-      "answered": null,
-      "topic": 90,
-      "state": "open",
-      "to": null
+      "members": [
+        "owner",
+        "coordinator"
+      ],
+      "sightings_7d": null,
+      "last_id": 91,
+      "last_from": "coordinator",
+      "root_text": "How long until the Touch ID prompt is gone?",
+      "root_more": false,
+      "repliers": [
+        "coordinator"
+      ],
+      "unread": true
     }
   ],
   "next_before": null

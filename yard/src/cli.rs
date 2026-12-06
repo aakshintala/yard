@@ -464,6 +464,11 @@ pub enum Command {
         #[command(subcommand)]
         command: TopicCommand,
     },
+    /// A role's mark on the console.
+    Role {
+        #[command(subcommand)]
+        command: RoleCommand,
+    },
     /// Block until a post for a name, or for `all`, has an id above `--after`,
     /// then print every such post in the `read` format. Prints nothing at the
     /// timeout.
@@ -1179,6 +1184,34 @@ pub enum WorkCommand {
     /// List every piece of work, then every stream: slug, kind, `current` or
     /// `finished`, open threads, keeper or `-`, and name.
     List,
+}
+
+#[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RoleCommand {
+    /// Print a role's mark, or set it with `--glyph`, `--colour` or both:
+    /// the part not given stays as the mark has it now, and the whole pair
+    /// is stored as picked. A pair another role holds is refused with its
+    /// name. `--list` prints the glyphs and colours to pick from.
+    Mark {
+        /// The role. Default: the caller. A role sets only its own; admin
+        /// any role's.
+        #[arg(long)]
+        role: Option<String>,
+        /// A glyph name from `--list`.
+        #[arg(long, conflicts_with = "list")]
+        glyph: Option<String>,
+        /// A colour name from `--list`.
+        #[arg(long, conflicts_with = "list")]
+        colour: Option<String>,
+        /// Print the glyphs and colours of the set.
+        #[arg(long)]
+        list: bool,
+        /// Who sets it. Checked against the caller's token: it must be the
+        /// caller's own name. Default: the caller.
+        #[arg(long)]
+        by: Option<String>,
+    },
 }
 
 #[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
@@ -2635,6 +2668,24 @@ pub fn execute_store_on(
             let text = work.slug.clone();
             Output::new(work, text)
         }
+        Command::Role {
+            command:
+                RoleCommand::Mark {
+                    role,
+                    glyph,
+                    colour,
+                    list,
+                    by,
+                },
+        } => role_mark(
+            store,
+            config,
+            role.as_deref().or(by.as_deref()),
+            glyph.as_deref(),
+            colour.as_deref(),
+            *list,
+            by.as_deref(),
+        ),
         Command::Work {
             command: WorkCommand::List,
         } => {
@@ -3340,12 +3391,57 @@ pub fn by_of(command: &mut Command) -> Option<&mut Option<String>> {
         }
         | Command::Activation {
             command: ActivationCommand::Start { by, .. },
+        }
+        | Command::Role {
+            command: RoleCommand::Mark { by, .. },
         } => Some(by),
         Command::Ticket {
             command: TicketCommand::New(new),
         } => Some(&mut new.by),
         _ => None,
     }
+}
+
+/// `yard role mark`: print the set with `list`, print `role`'s mark with
+/// neither `glyph` nor `colour`, else set it as `role` itself.
+fn role_mark(
+    store: &Store,
+    config: &Config,
+    role: Option<&str>,
+    glyph: Option<&str>,
+    colour: Option<&str>,
+    list: bool,
+    by: Option<&str>,
+) -> Result<Output, CliError> {
+    let set = crate::store::mark_set();
+    if list {
+        let names = serde_json::json!({
+            "glyphs": set.glyphs.iter().map(|g| &g.name).collect::<Vec<_>>(),
+            "colours": set.colours.iter().map(|c| &c.name).collect::<Vec<_>>(),
+        });
+        return Output::new(names, set.listing());
+    }
+    let role = role.ok_or_else(|| CliError::Usage("give --role".to_string()))?;
+    let roles = config.role_names();
+    if glyph.is_none() && colour.is_none() {
+        let marks = store.marks(&roles)?;
+        let mark = marks
+            .get(role)
+            .ok_or_else(|| CliError::Usage(format!("{role} is not a configured role")))?;
+        let text = format!(
+            "{} {}{}",
+            mark.mark.colour,
+            mark.mark.glyph,
+            if mark.picked { "" } else { " (derived)" }
+        );
+        return Output::new(mark.clone(), text);
+    }
+    let change = store.set_mark(&roles, role, glyph, colour, by.unwrap_or(role))?;
+    let text = format!(
+        "{}: {} {} (was {} {})",
+        change.role, change.new.colour, change.new.glyph, change.old.colour, change.old.glyph
+    );
+    Output::new(change, text)
 }
 
 /// Who a `yard job stop` reports to: the role a `stopped` park is for.
@@ -4564,6 +4660,60 @@ mod tests {
 
     /// `yard settle` refuses a finding of another ticket and one already
     /// closed, writing nothing; it takes an open finding no verify held.
+    /// `yard role mark`: `--list` prints the set; with no flag it prints the
+    /// role's mark, the same derived one each time; one flag keeps the other
+    /// part and stores the pair; a taken pair names its holder; an unknown
+    /// name is refused.
+    #[test]
+    fn role_mark_lists_prints_sets_and_refuses_a_taken_pair_or_an_unknown_name() {
+        let world = World::new("role-mark");
+        let roles = world.config.role_names();
+        let (one, two) = (roles[0], roles[1]);
+        let list = world.yard(&["role", "mark", "--list"]).unwrap();
+        assert!(list.text.starts_with("glyphs:\n  circle"), "{}", list.text);
+        assert!(list.text.contains("colours:\n  crimson"), "{}", list.text);
+        assert_eq!(list.value["glyphs"].as_array().unwrap().len(), 24);
+        let shown = world.value(&["role", "mark", "--role", one]);
+        assert_eq!(world.value(&["role", "mark", "--role", one]), shown);
+        assert_eq!(shown["picked"], false);
+        let colour = shown["mark"]["colour"].as_str().unwrap().to_string();
+        let glyph = if shown["mark"]["glyph"] == "star" {
+            "moon"
+        } else {
+            "star"
+        };
+        let set = world
+            .yard(&["role", "mark", "--role", one, "--glyph", glyph])
+            .unwrap();
+        assert_eq!(
+            set.value["new"],
+            serde_json::json!({"glyph": glyph, "colour": colour})
+        );
+        let now = world.value(&["role", "mark", "--role", one]);
+        assert_eq!(
+            (&now["mark"], &now["picked"]),
+            (&set.value["new"], &Value::Bool(true))
+        );
+        let taken = world
+            .yard(&[
+                "role", "mark", "--role", two, "--glyph", glyph, "--colour", &colour,
+            ])
+            .unwrap_err()
+            .to_string();
+        assert!(taken.contains(one), "{taken}");
+        for flag in [
+            ["--glyph", "blob"],
+            ["--colour", "yellow"],
+            ["--glyph", "owner"],
+        ] {
+            let refused = world
+                .yard(&["role", "mark", "--role", two, flag[0], flag[1]])
+                .unwrap_err()
+                .to_string();
+            assert!(refused.contains(flag[1]), "{refused}");
+        }
+    }
+
     #[test]
     fn yard_url_decides_without_a_config_and_for_gh_token_only_with_one() {
         let text = testing::text("yard.db").replacen(

@@ -3,8 +3,8 @@
 
 use super::actor::{Actor, role_of};
 use crate::cli::{
-    ActivationCommand, Command, CommitmentCommand, JobCommand, LessonCommand, TicketCommand,
-    TokenCommand, WorkCommand,
+    ActivationCommand, Command, CommitmentCommand, JobCommand, LessonCommand, RoleCommand,
+    TicketCommand, TokenCommand, WorkCommand,
 };
 use crate::conductor::{Event, ParkReason};
 use crate::config::Config;
@@ -384,6 +384,24 @@ pub fn authorize(
         Command::Work {
             command: WorkCommand::List,
         } => Ok(()),
+        // A role's mark (console-api.md, Role marks): anyone reads one or
+        // the set; a role sets its own, admin any role's.
+        Command::Role {
+            command:
+                RoleCommand::Mark {
+                    role: named,
+                    glyph,
+                    colour,
+                    ..
+                },
+        } => match (glyph.is_some() || colour.is_some(), who) {
+            (false, _) | (true, Admin) => Ok(()),
+            (true, Who::Role(own)) => check(
+                Ok(named.as_deref().is_none_or(|named| named == own)),
+                "set another role's mark",
+            ),
+            _ => refuse("set a role's mark: only the role itself or admin may"),
+        },
         // Not in the table (console-api.md, "Pieces of work and streams"):
         // a role or the owner opens a piece of work and places a thread; the
         // store holds a stream and most placements to the triage role and
@@ -627,6 +645,8 @@ pub fn always_applied(command: &Command) -> bool {
             | Command::Work {
                 command: WorkCommand::Open { .. }
             }
+            // New with marks: its row holds under every `enforce` value.
+            | Command::Role { .. }
             | Command::Activation {
                 command: ActivationCommand::Start { .. } | ActivationCommand::Stop { .. }
             }
@@ -1120,6 +1140,38 @@ mod tests {
             &facts,
             "yyyyyyyy-",
         );
+    }
+
+    /// A role sets its own mark, admin any role's, and nobody else; anyone
+    /// reads one.
+    #[test]
+    fn a_role_sets_only_its_own_mark_and_admin_any() {
+        let facts = holding();
+        let flywheel = Actor::Identity("role:flywheel".to_string());
+        let set = |role: &str| command(&["role", "mark", "--role", role, "--glyph", "star"]);
+        assert_eq!(
+            authorize(&flywheel, &set("flywheel"), &facts, &config()),
+            Ok(())
+        );
+        assert_eq!(
+            authorize(
+                &flywheel,
+                &command(&["role", "mark", "--colour", "teal"]),
+                &facts,
+                &config()
+            ),
+            Ok(())
+        );
+        let refused = authorize(&flywheel, &set("surveyor"), &facts, &config()).unwrap_err();
+        assert!(refused.0.contains("another role"), "{refused}");
+        assert_eq!(
+            authorize(&Actor::Admin, &set("surveyor"), &facts, &config()),
+            Ok(())
+        );
+        assert!(authorize(&Actor::Owner, &set("surveyor"), &facts, &config()).is_err());
+        let read = command(&["role", "mark", "--role", "surveyor"]);
+        assert_eq!(authorize(&flywheel, &read, &facts, &config()), Ok(()));
+        assert!(always_applied(&set("flywheel")));
     }
 
     /// `own role`: a role is refused another role's `lesson add` and

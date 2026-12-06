@@ -101,10 +101,14 @@ function systemSources() {
   if (state.view !== "system") return [];
   return ["roles", ...(data.roles ? data.roles.roles.filter(r => r.name !== "owner").map(r => missSource(r.name)) : [])];
 }
-/* The open thread is read as soon as it is on screen, before the list is drawn, so its row shows no unread mark. */
+/* The open thread is read as soon as it is on screen: the page tells yardd the newest post it shows, when the
+   thread opens and when a post arrives in it (console-api.md, Amendment 5). yardd keeps the highest. */
+const told = {};
 function markSeen() {
   const o = state.open, v = o && o.kind === "topic" ? data[`topics/${o.id}`] : null;
-  if (v) seen.set(v.id, v.last_id);
+  if (!v || FIXTURES || told[v.id] >= v.last_id) return;
+  told[v.id] = v.last_id;
+  postJSON(`api/topics/${v.id}/seen`, { post: v.last_id }).then(([r]) => { if (!r.ok) delete told[v.id]; }, () => delete told[v.id]);
 }
 /* Polls what is on screen, plus nav for the counts. */
 let loading = false, again = false;
@@ -228,12 +232,8 @@ const store = {
   set: (k, v) => { try { v ? localStorage.setItem(k, v) : localStorage.removeItem(k); } catch { /* storage off */ } }
 };
 const draft = { get: k => store.get(DRAFT(k)) || "", set: (k, v) => store.set(DRAFT(k), v) };
-/* Unread is the page's own: the last post id seen per thread, so it is per device and feeds no count. */
-const seen = { get: id => { const v = store.get(`yard.seen.${id}`); return v == null ? null : Number(v); }, set: (id, last) => store.set(`yard.seen.${id}`, String(last)) };
-function unread(t) {
-  const s = seen.get(t.id);   // never opened on this device: every post is newer than what was seen
-  return !t.muted && t.last_from !== "owner" && t.last_id > (s === null ? 0 : s);
-}
+/* Unread is yardd's, from the owner's last look; the open thread's row shows none while the page tells yardd. */
+const unread = t => t.unread && !(state.open && state.open.kind === "topic" && String(state.open.id) === String(t.id));
 const httpsOnly = u => typeof u === "string" && u.startsWith("https://") ? u : null;
 const failed = name => `<div class="empty">${errors[name] ? `Could not load: ${esc(errors[name])}` : "Loading…"}</div>`;
 const works = () => (data.nav ? data.nav.works : []);
@@ -389,14 +389,14 @@ function listHtml() {
   if (g.muted.length) h += subhead("Muted") + g.muted.map(t => threadRow(t, inWork)).join("");
   return h;
 }
-/* Pages of a Direct conversation older than the one the poll reads, fetched by "Show older". */
-const dmOlder = { posts: [], next: undefined };
-const dmPosts = d => (d ? dmOlder.posts.concat(d.posts) : []);
+/* A Direct page lists the threads with the role, oldest first; "Show older" fetches the page before by `next_before`. */
+const dmOlder = { topics: [], next: undefined };
+const dmTopics = d => (d ? dmOlder.topics.concat(d.topics) : []);
 function directPostsHtml(d) {
-  const role = state.view.slice(3), posts = dmPosts(d), ids = new Set(posts.map(p => p.id));
+  const role = state.view.slice(3), topics = dmTopics(d);
   const next = dmOlder.next === undefined ? d.next_before : dmOlder.next;
   return (next != null ? `<button type="button" class="btn" data-dm-older="${esc(next)}">Show older</button>` : "")
-    + (posts.length ? posts.map(p => postHtml(p, { posts, ids })).join("") : `<p class="empty">Nothing between you and ${esc(role)} yet.</p>`);
+    + (topics.length ? topics.map(t => threadRow(t, true)).join("") : `<p class="empty">Nothing between you and ${esc(role)} yet.</p>`);
 }
 function directHtml(d) {
   const role = state.view.slice(3);
@@ -579,7 +579,7 @@ function composerTop(c) {
   if (c.isNew) h += `<div class="picks" role="group" aria-label="Where it goes, both optional">
       <button type="button" class="pick${state.nt.work ? " set" : ""}" data-menu="work" aria-haspopup="true" aria-expanded="${state.picker === "work"}" ${state.nt.role ? "disabled" : ""}>${state.nt.work ? `Piece of work: ${esc(workOf(state.nt.work) ? workOf(state.nt.work).name : state.nt.work)}` : "Piece of work"}</button>
       <button type="button" class="pick${state.nt.role ? " set" : ""}" data-menu="role" aria-haspopup="true" aria-expanded="${state.picker === "role"}">${state.nt.role ? `Role: ${esc(nameOf(state.nt.role))}` : "Role"}</button></div>`;
-  const sel = state.sel != null && (t ? t.posts : c.direct ? dmPosts(data[listSource()]) : []).find(p => p.id === state.sel);
+  const sel = state.sel != null && (t ? t.posts : []).find(p => p.id === state.sel);
   if (sel) h += `<div class="quote quoting"><span>Replying to ${esc(quoteLine(sel))}</span><button type="button" class="x" data-unsel aria-label="Stop quoting">×</button></div>`;
   h += `<div class="chips" role="group" aria-label="Roles this post brings in">${state.tags.map(n => `<span class="chip">@${esc(n)}<button type="button" data-untag="${esc(n)}" aria-label="Don't tag ${esc(n)}">×</button></span>`).join("")}${state.cc.map(n => `<span class="chip cc">${esc(n)}, copied<button type="button" data-untag="${esc(n)}" aria-label="Don't copy ${esc(n)}">×</button></span>`).join("")}</div>`;
   return h + pickerHtml();
@@ -730,7 +730,7 @@ function navigate(view, open) {
 }
 function applyRoute({ view, open }) {
   const viewChanged = view !== state.view;
-  if (viewChanged) { state.view = view; window.scrollTo(0, 0); dmOlder.posts = []; dmOlder.next = undefined; }
+  if (viewChanged) { state.view = view; window.scrollTo(0, 0); dmOlder.topics = []; dmOlder.next = undefined; }
   const o = state.open, same = open && o && o.kind === open.kind && String(o.id) === String(open.id);
   if (!same) {
     const had = o;
@@ -1016,12 +1016,8 @@ async function sendComposer(b) {
       path = "topics"; done = "Thread started";
       body = { text, work: state.nt.role ? null : state.nt.work, to: state.nt.role, tags: state.tags, cc: state.cc, continues: state.continues ? state.continues.id : null };
     } else if (c.direct) {
-      // The reply goes to the thread of the post it quotes, else to the newest open one; reply_to is only sent into its own thread.
-      const all = dmPosts(data[listSource()]), quoted = state.sel != null ? all.find(p => p.id === state.sel && p.state === "open") : null;
-      const open = quoted || all.filter(p => p.state === "open").pop();
-      if (open) { path = `topics/${open.topic}/reply`; body = { text, reply_to: quoted ? quoted.id : null, tags: state.tags, cc: state.cc }; }
-      else { path = "topics"; body = { text, work: null, to: c.direct, tags: state.tags, cc: state.cc, continues: null }; }
-      done = "Sent";
+      // Writing on a role's page starts a thread with it; a reply goes in the thread itself.
+      path = "topics"; body = { text, work: null, to: c.direct, tags: state.tags, cc: state.cc, continues: null }; done = "Thread started";
     } else if (c.thread) {
       path = `topics/${c.thread.id}/reply`; body = { text, reply_to: state.sel, tags: state.tags, cc: state.cc }; done = "Sent";
     } else return;
@@ -1137,8 +1133,8 @@ document.addEventListener("click", async e => {
       const role = state.view.slice(3), r = await getJSON(source(`direct/${encodeURIComponent(role)}?before=${encodeURIComponent(d.dmOlder)}`));
       if (!r.ok) throw new Error(`HTTP ${r.status}`);
       const j = JSON.parse(await r.text());
-      if (state.view === `dm/${role}`) { dmOlder.posts = j.posts.concat(dmOlder.posts); dmOlder.next = j.next_before; renderPane(); }
-    } catch (err) { toast(`Could not load older posts: ${err.message}`); }
+      if (state.view === `dm/${role}`) { dmOlder.topics = j.topics.concat(dmOlder.topics); dmOlder.next = j.next_before; renderPane(); }
+    } catch (err) { toast(`Could not load older threads: ${err.message}`); }
     b.disabled = false;
     return;
   }

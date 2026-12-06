@@ -40,12 +40,16 @@
   ],
   "question": null,
   "reading": [],
+  "repliers": [],
   "replies": 0,
+  "root_more": false,
+  "root_text": "Why is t-58 behind t-56? It is fiber and touches nothing in the dispatcher.",
   "sightings_7d": null,
   "state": "open",
   "summary": null,
   "ticket": "t-58",
   "title": "Why is t-58 behind t-56? It is fiber and touches nothing in the dispatcher.",
   "to": "flywheel",
+  "unread": false,
   "work": null
 }
