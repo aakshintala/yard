@@ -117,12 +117,16 @@
     "recommendation": "A. A flat battery costs more than a wait."
   },
   "reading": [],
+  "repliers": [],
   "replies": 1,
+  "root_more": false,
+  "root_text": "Should lanes on the Mac pause while it runs on battery?",
   "sightings_7d": null,
   "state": "closed",
   "summary": null,
   "ticket": null,
   "title": "Should lanes on the Mac pause while it runs on battery?",
   "to": "owner",
+  "unread": false,
   "work": null
 }
