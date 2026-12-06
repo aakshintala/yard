@@ -48,14 +48,14 @@ One role triages all 10 once, before either arm starts, and writes each issue's 
 
 | Rule | Detail |
 |---|---|
-| Pool | Issues open on the product repo, filed after a cutoff date the triage role names, that no lane has started |
+| Pool | Issues open on the product repo, filed after a cutoff date the triage role names, that no lane has started: none with a lane at work, an open pull request or a claim at the cutoff, since holding it would throw away work in flight. The triage role lists each issue it leaves out of the pool, with the rule that left it out, in `eval/` before the draw |
 | Sizes | The triage role gives every pool issue a size before the draw, and the assignment is written into `eval/` with the seed: needs-plan is the label; small is an expected diff of at most 100 lines in at most 3 files; medium is anything larger. A size judged after the draw is not random |
 | Strata | By size only: 4 small, 4 medium, 2 that need a plan |
 | Draw | At random within each stratum, by a seed. Nobody hand-picks. The same seed also draws two reserves for each stratum, in order (section 8). A reserve meets every rule of this table against the 10 and the other reserves, the left-out rules among them, or the next issue in the seed's order is taken |
 | Type check | The draw stands when it holds at least 2 bugs, 2 test-only tickets and 2 enhancements, and one bug whose fix a user sees. Otherwise it is drawn again with the seed plus one. Every seed tried is in the report |
 | A short pool | If the pool cannot fill the strata, the eval waits for it. The left-out rules are not relaxed |
-| Held on the real repo | From the draw until the run ends, the 10 and the reserves are marked blocked on the product repo with a one-line comment naming the eval, so no real lane starts one and no ruling written there reaches both arms |
-| Left out | Anything that must run on macOS; anything behind an open blocker; any two tickets whose expected files overlap; anything whose fix touches CI or the gate; flake tickets, whose outcome is luck |
+| Held on the real repo | From the draw until the run ends, the 10 and the reserves are marked blocked on the product repo with a one-line comment that says it is held for an evaluation run and is released when the run ends, and names no evaluator, arm or model, so no real lane starts one and no ruling written there reaches both arms |
+| Left out | Anything that must run on macOS; anything behind an open blocker or waiting on a decision; an issue that fixes a red main; an issue that an open ticket of the next release is blocked on, since holding either would stall main or the release; any two tickets whose expected files overlap; anything whose fix touches CI or the gate; flake tickets, whose outcome is luck |
 | Not covered | Diagnosis of an intermittent failure. An optional eleventh item, outside the 10 and outside every total: a closed flake whose fix commit names its cause, with its own pair of mirrors pinned at that fix's parent, scored on whether each arm names the known cause |
 
 ## 5. Holding the models equal
@@ -160,6 +160,7 @@ The report leads with the measured figure. Where the two figures give different 
 | Stopping a ticket | An arm's ticket stops when it has cost more than three times the dearer arm's median so far, or, until three pairs have ended, more than `eval/config`'s fixed cap (40 dollars to start), or has waited 24 hours on anything but quota or a ruling. It is recorded as not merged, with the reason |
 | A bug in a system | A tooling bug that stops a ticket is that arm's result for that ticket. It is filed and may be fixed, but the ticket is not run again |
 | A bug in the eval's setup | A fault in a mirror's CI or in a script of E3 is fixed, and that ticket is dropped from the run in both arms. Its pair of mirrors is archived, and the next reserve of its stratum takes its place in a new pair. The ticket is not run again: an archived mirror can still be listed and read, so a lane could find the first attempt's answer, and deleting a mirror needs a credential the eval is not given. No other pair is touched. Whether a fault is the setup's or a system's is the ruling role's call, made from the fault's description with the arm removed. The ruling role is shown neither arm's state on that ticket, so the call is blind to outcomes even when the other arm has already ended. A dropped ticket's rulings are kept out of replay: a like question from another pair is answered fresh and marked as also asked in the dropped one. When a third ticket would be dropped, the run stops and its result is Not ready. The report lists every ticket dropped and why |
+| A held issue turns urgent | If an issue of the 10 or a reserve comes to fix a red main, or an open ticket of the next release comes to be blocked on it, the triage role removes its mark so a real lane can take it. The cause is a fact on the product repo, and it is logged with the time. A reserve is struck from the list. A ticket of the 10 that has ended in both arms keeps its result. One that has not is dropped in both arms and the next reserve of its stratum takes its place, as for a bug in the eval's setup, and it counts among the dropped tickets of that rule. The triage role is not shown either arm's state on the ticket |
 | Frozen systems | Before the smoke pair, the commit of each system is recorded, and neither system changes until the run ends. A system's bug found in mid-run is that arm's result for the ticket, as above, and is fixed after the run. If an arm cannot go on at all without a fix, the run stops: its result is Not ready when the arm is `yard`, and Not settled when it is `old`, and a later run starts from new recorded commits |
 | The real repo | Untouched. The fence of move.md section 6 and the old tools' own guards stay as they are; the eval's sessions are configured for the mirrors only |
 
@@ -259,10 +260,11 @@ A lane cannot do the draw itself: it may not mark issues on the product repo, fi
 
 Blocked on E1 to E4 and on section 11. Done when:
 
-- [ ] Before either arm starts, the triage role has run the draw with E4's tools, in this order: it names the cutoff and sizes the pool; it draws; it writes each drawn issue's frozen text; it marks the 10 and the reserves on the product repo; it files each pair's issue on both mirrors. The pool, the seeds, the draw and the frozen text are merged into `eval/` by a pull request before the first ticket of either arm is claimed.
+- [ ] Before either arm starts, the triage role has run the draw with E4's tools, in this order: it names the cutoff, lists what the pool leaves out and sizes the pool; it draws; it writes each drawn issue's frozen text; it marks the 10 and the reserves on the product repo; it files each pair's issue on both mirrors. The pool, the seeds, the draw and the frozen text are merged into `eval/` by a pull request before the first ticket of either arm is claimed.
 - [ ] The run ends by removing the mark from the product repo.
 - [ ] Each of the 10, or the reserve that took its place, has ended in both arms, merged or stopped, under section 8.
 - [ ] The ruling log is complete and every replay is marked.
+- [ ] Every issue whose mark was removed during the run is logged with its cause, its time and what took its place.
 
 ### E6. The report
 
