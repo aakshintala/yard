@@ -250,6 +250,14 @@ How the conductor reads it: `JobOutput::Diagnosis` parses the block as `review` 
 
 How it is recorded: `diagnose.done` gains `verdict` (`confirmed` or `not_found`), `file`, `line`, `test`, `command`, `local`, `ci_job` and `ruled_out`, each absent where the verdict has none. A `diagnose.done` with no `verdict` (records from before this design) is read as `confirmed`, so nothing in flight parks. The build brief's diagnosis section (`with_diagnosis` in `drive.rs`) quotes the file, line and reproduction ahead of the report path, and the build brief adds: "The reproduction above must pass when you are done; keep it as a test."
 
+A cause with no reproduction. A diagnosis can find the cause by reading and still have nothing that fails today: no test covers the code, and the diagnose job writes no file (`briefs/diagnose.md`), so it cannot add one. Its block then fails the parse and the ticket parks `job_failed`. That is the intended end, not a defect in the parse: a `bug` builds only against a reproduction that already fails.
+
+What the taker does with it:
+- Close the ticket and file the work as a `task`, with the cause in its body and "a test that fails on main for this cause" as its first done-when item. A `task` has no diagnosis step, so the build writes the test first.
+- The same goes for a defect whose cause a role has already confirmed before filing: it is filed as a `task` with the cause and the failing test as the first item, not as a `bug`. `bug` means the cause is not yet known.
+
+Rejected for now: a third verdict that names a test to be written, or a `--cause-file` on `yard ticket new`. Each is a second path into the build with a cause no run has checked. It has come up once (t-242). The self-improvement run counts `job_failed` parks at the diagnose step whose error is the missing reproduction; three in a week reopens this.
+
 ### 2b. `CAUSE NOT FOUND` parks
 
 | Item | Value |

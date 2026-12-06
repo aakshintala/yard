@@ -1,0 +1,1 @@
+claude -p --output-format stream-json --verbose --model claude-haiku-5-5 --permission-mode auto --session-id c384f141-c1af-4294-ba2d-579499ea429b 

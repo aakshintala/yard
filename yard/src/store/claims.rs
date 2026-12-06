@@ -41,6 +41,13 @@ fn renew(conn: &Connection, held: Held<'_>, now: Timestamp) -> rusqlite::Result<
 }
 
 impl Store {
+    /// The store with the hosts whose claims take only marked tickets: the
+    /// ones [`Store::claim`] holds to identities.md section 3.
+    pub fn with_only_marked(mut self, hosts: std::collections::BTreeSet<String>) -> Store {
+        self.only_marked = hosts;
+        self
+    }
+
     /// Run `write` under the claim, as one transaction: renew `held`, then
     /// write. When the holder has no live claim the transaction fails with
     /// [`StoreError::ClaimLost`] before `write` runs, and nothing is written.
@@ -109,10 +116,15 @@ impl Store {
     ) -> Result<Claim, StoreError> {
         let now = self.now();
         let tx = self.transaction()?;
-        if self.ticket(ticket)?.state == TicketState::Closed {
+        let row = self.ticket(ticket)?;
+        if row.state == TicketState::Closed {
             return Err(StoreError::Closed(ticket));
         }
         if unblocked {
+            // The host marks, read in this transaction: a mark set or
+            // cleared after admission is seen here, and one set after this
+            // commits waits for it (identities.md section 3).
+            self.refuse_marked(&row, holder, false)?;
             let by = self.open_blockers(ticket)?;
             if !by.is_empty() {
                 return Err(StoreError::Blocked { ticket, by });
@@ -150,8 +162,9 @@ impl Store {
             generation,
         };
         tx.execute(
-            "INSERT OR REPLACE INTO claims (ticket_id, holder, claimed_at, expires_at, gen)
-             VALUES (?1, ?2, ?3, ?4, ?5)",
+            "INSERT OR REPLACE INTO claims
+                 (ticket_id, holder, claimed_at, expires_at, gen, seen_seq)
+             VALUES (?1, ?2, ?3, ?4, ?5, (SELECT COALESCE(MAX(seq), 0) FROM events))",
             params![
                 ticket.0,
                 claim.holder,
@@ -208,6 +221,18 @@ impl Store {
         )?)
     }
 
+    /// The generation of `ticket`'s live claim, if it has one.
+    pub fn live_claim_gen(&self, ticket: TicketId) -> Result<Option<i64>, StoreError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT gen FROM claims WHERE ticket_id = ?1 AND expires_at > ?2",
+                params![ticket.0, self.now().0],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
     /// Extend `holder`'s live claim to `lease` from now. Returns false, and
     /// changes nothing, when `holder` has no live claim on the ticket.
     pub fn renew_claim(
@@ -222,6 +247,98 @@ impl Store {
             lease,
         };
         Ok(renew(&self.conn, held, self.now())?)
+    }
+
+    /// Refuse work for `holder` on a ticket the host marks bar it from: the
+    /// check of [`Store::claim`] and [`Store::renew_claim_for_work`].
+    fn refuse_marked(
+        &self,
+        row: &super::Ticket,
+        holder: &str,
+        draining: bool,
+    ) -> Result<(), StoreError> {
+        let ticket = row.id;
+        let bar = match holder.strip_prefix("run@") {
+            Some(host) => super::mark_bar(row, host, self.only_marked.contains(host), draining),
+            None => row.host_mark.as_ref().map(|marked| {
+                format!("{ticket} is marked for host {marked}: it is claimed only as run@{marked}")
+            }),
+        };
+        match bar {
+            Some(bar) => Err(StoreError::Refused {
+                ticket,
+                reason: format!("{ticket} not claimed: {bar}"),
+            }),
+            None => Ok(()),
+        }
+    }
+
+    /// Whether an unmarked ticket under a live claim drains on its host: no
+    /// mark was set or cleared since that claim was taken, so the host turning
+    /// `only_marked` is the only change and bars no work already admitted
+    /// (D-162-2). A mark changed after the claim bars it (identities.md
+    /// section 3).
+    pub fn drains(&self, ticket: TicketId) -> Result<bool, StoreError> {
+        let changed: bool = self.conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM events WHERE ticket_id = ?1 AND name = ?2
+                 AND seq > COALESCE((SELECT seen_seq FROM claims WHERE ticket_id = ?1), 0))",
+            params![ticket.0, super::TICKET_MARKED],
+            |row| row.get(0),
+        )?;
+        Ok(!changed)
+    }
+
+    /// [`Store::renew_claim`] for work: the host marks are read in the
+    /// renewal's own transaction, so a mark set between admission and the
+    /// pass's first renewal keeps a held ticket from running on a host it
+    /// bars (identities.md section 3). A close renews with
+    /// [`Store::renew_claim`], which they do not hold. A held unmarked
+    /// ticket drains on a host that turned `only_marked` ([`Store::drains`]).
+    pub fn renew_claim_for_work(
+        &self,
+        ticket: TicketId,
+        holder: &str,
+        lease: Duration,
+    ) -> Result<bool, StoreError> {
+        let tx = self.transaction()?;
+        self.refuse_marked(&self.ticket(ticket)?, holder, self.drains(ticket)?)?;
+        let held = Held {
+            ticket,
+            holder,
+            lease,
+        };
+        let renewed = renew(&self.conn, held, self.now())?;
+        tx.commit()?;
+        Ok(renewed)
+    }
+
+    /// Extend `claim` to `lease` from now, only while it is still live and
+    /// still the ticket's claim: the same holder and generation. False, and
+    /// nothing changed, when it lapsed or another claim replaced it.
+    pub fn renew_own_claim(&self, claim: &Claim, lease: Duration) -> Result<bool, StoreError> {
+        let now = self.now();
+        let changed = self.conn.execute(
+            "UPDATE claims SET expires_at = ?5
+             WHERE ticket_id = ?1 AND holder = ?2 AND gen = ?3 AND expires_at > ?4",
+            params![
+                claim.ticket.0,
+                claim.holder,
+                claim.generation,
+                now.0,
+                now.plus(lease).0
+            ],
+        )?;
+        Ok(changed == 1)
+    }
+
+    /// Give up `claim`, matched on holder and generation: a later claim by the
+    /// same or another holder stays.
+    pub fn release_own_claim(&self, claim: &Claim) -> Result<(), StoreError> {
+        self.conn.execute(
+            "DELETE FROM claims WHERE ticket_id = ?1 AND holder = ?2 AND gen = ?3",
+            params![claim.ticket.0, claim.holder, claim.generation],
+        )?;
+        Ok(())
     }
 
     /// Give up `holder`'s claim. Does nothing when `holder` has none.
@@ -240,6 +357,120 @@ mod tests {
     use crate::store::testing::{store, ticket};
 
     const LEASE: Duration = Duration::from_secs(60);
+
+    /// identities.md section 3, D-162-1: the claim itself holds the host
+    /// marks, in its own transaction, so a mark cleared or changed after
+    /// admission is seen at the claim, and a close is not held to them.
+    #[test]
+    fn a_claim_is_refused_the_host_marks_as_they_stand_when_it_is_written() {
+        let (store, _) = store();
+        let store = store.with_only_marked(["mac".to_string()].into());
+        let id = ticket(&store, "work", &[]).id;
+        let refused = |holder: &str| match store.claim(id, holder, LEASE) {
+            Err(StoreError::Refused { reason, .. }) => reason,
+            other => panic!("{holder}: expected a refusal, got {other:?}"),
+        };
+
+        // Unmarked: the host that takes only marked tickets is refused, one
+        // that takes any ticket is not.
+        assert!(refused("run@mac").contains("mac takes only tickets marked host:mac"));
+        store.claim(id, "run@box", LEASE).unwrap();
+        store.release_claim(id, "run@box").unwrap();
+
+        // Marked for mac: only mac's holder claims it.
+        store.set_host_mark(id, Some("mac"), "surveyor").unwrap();
+        assert!(refused("run@box").contains("marked for host mac, not box"));
+        assert!(refused("someone").contains("claimed only as run@mac"));
+
+        // Cleared between admission and the claim: refused.
+        store.set_host_mark(id, None, "surveyor").unwrap();
+        assert!(refused("run@mac").contains("takes only tickets marked"));
+        // Moved to another host: refused.
+        store.set_host_mark(id, Some("box"), "surveyor").unwrap();
+        assert!(refused("run@mac").contains("marked for host box, not mac"));
+
+        // Marked for mac and from inside the team: claimed. Outside: not.
+        store.set_host_mark(id, Some("mac"), "surveyor").unwrap();
+        store.claim(id, "run@mac", LEASE).unwrap();
+        store.release_claim(id, "run@mac").unwrap();
+        store
+            .conn
+            .execute("UPDATE tickets SET outside = 1", [])
+            .unwrap();
+        assert!(refused("run@mac").contains("came from outside the team"));
+        // A close starts no work: it claims whatever the marks say.
+        store.claim_for_close(id, "run@mac", LEASE).unwrap();
+    }
+
+    /// identities.md section 3: a held ticket marked for another host after
+    /// admission is not renewed for work there; a close renews regardless.
+    #[test]
+    fn a_renewal_for_work_is_refused_a_mark_set_after_admission() {
+        let (store, _) = store();
+        let id = ticket(&store, "work", &[]).id;
+        store.claim(id, "run@box", LEASE).unwrap();
+        assert!(store.renew_claim_for_work(id, "run@box", LEASE).unwrap());
+
+        store.set_host_mark(id, Some("mac"), "surveyor").unwrap();
+        match store.renew_claim_for_work(id, "run@box", LEASE) {
+            Err(StoreError::Refused { reason, .. }) => {
+                assert!(reason.contains("marked for host mac, not box"), "{reason}")
+            }
+            other => panic!("expected a refusal, got {other:?}"),
+        }
+        assert!(store.renew_claim(id, "run@box", LEASE).unwrap());
+    }
+
+    /// D-162-2: a host that turns `only_marked` drains the unmarked ticket it
+    /// holds, and a mark set then cleared while it runs ends that.
+    #[test]
+    fn a_held_unmarked_ticket_drains_on_a_host_that_turned_only_marked() {
+        let (store, _) = store();
+        let id = ticket(&store, "work", &[]).id;
+        store.claim(id, "run@mac", LEASE).unwrap();
+        let store = store.with_only_marked(["mac".to_string()].into());
+
+        // The renewal goes on; a new claim of another unmarked ticket does not.
+        assert!(store.renew_claim_for_work(id, "run@mac", LEASE).unwrap());
+        let other = ticket(&store, "other", &[]).id;
+        assert!(matches!(
+            store.claim(other, "run@mac", LEASE),
+            Err(StoreError::Refused { .. })
+        ));
+
+        // A mark set and cleared while it runs: the host no longer takes it.
+        store.set_host_mark(id, Some("mac"), "surveyor").unwrap();
+        assert!(store.renew_claim_for_work(id, "run@mac", LEASE).unwrap());
+        store.set_host_mark(id, None, "surveyor").unwrap();
+        match store.renew_claim_for_work(id, "run@mac", LEASE) {
+            Err(StoreError::Refused { reason, .. }) => {
+                assert!(reason.contains("takes only tickets marked"), "{reason}")
+            }
+            other => panic!("expected a refusal, got {other:?}"),
+        }
+        // A close renews regardless.
+        assert!(store.renew_claim(id, "run@mac", LEASE).unwrap());
+    }
+
+    /// D-162-2: only a mark changed after the claim in force bars it. A mark
+    /// set and cleared before an unmarked ticket was claimed is history: the
+    /// host turning `only_marked` then drains it.
+    #[test]
+    fn a_mark_cleared_before_the_claim_does_not_stop_the_drain() {
+        let (store, _) = store();
+        let id = ticket(&store, "work", &[]).id;
+        store.set_host_mark(id, Some("mac"), "surveyor").unwrap();
+        store.set_host_mark(id, None, "surveyor").unwrap();
+        store.claim(id, "run@mac", LEASE).unwrap();
+        let store = store.with_only_marked(["mac".to_string()].into());
+
+        assert!(store.drains(id).unwrap());
+        assert!(store.renew_claim_for_work(id, "run@mac", LEASE).unwrap());
+        // A mark changed after the claim does bar it.
+        store.set_host_mark(id, Some("mac"), "surveyor").unwrap();
+        store.set_host_mark(id, None, "surveyor").unwrap();
+        assert!(!store.drains(id).unwrap());
+    }
 
     #[test]
     fn a_ticket_is_claimed_only_while_the_lease_runs() {

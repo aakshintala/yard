@@ -361,3 +361,54 @@ Each ticket is done when its boxes are. H1 comes first; the edges are in each he
 ### H11. Sessions on the console (after H8)
 
 - [ ] A section of console-api.md for a ticket's sessions and a search, and the pages for them.
+
+## Amendment 2026-12-05: a permission prompt reaches the owner
+
+A role's session runs with nobody at its terminal. When its harness asks "may I run this", nobody can answer, and the call is refused or the run stalls. With the harness started by yard (section 1), yard can take the question and put it to the owner on the console.
+
+### What is routed
+
+| Case | Rule |
+|---|---|
+| A role's activation, on a `builtin` harness that can hand a prompt to a tool | The prompt goes to the owner as a card (console-api.md, Amendment 2026-12-05 (8)). The session waits for the answer |
+| A ticket job on a lane | Started with no prompt tool, so the harness itself refuses a call that would prompt, as it does today. A lane never holds a worker on a person. The refusal is in the session log; yard stores no request |
+| A harness still run through `delegate`, or one with no such hook | As today: yard is not asked |
+| A call the harness decides without asking: its deny rules, its allow rules, its permission mode, a hook that runs before a tool, or its safety classifier | Never reaches yard. Yard sees the outcome only in the session log. The flags and settings a session is started with therefore decide how often the owner is asked at all, and this design changes none of them |
+| A prompt from a subagent of the session | H12 finds out whether it reaches the tool. Where it does, it is a request like any other and the card names the subagent. Where it does not, the harness refuses it as on a lane |
+
+Yard does not change the harness's own settings or rules. It only answers what the harness would have asked a person.
+
+### How
+
+For Claude Code the hook is its permission prompt tool, an MCP tool. In print mode the harness is started with `--permission-prompt-tool mcp__<server>__<tool>` and an MCP config that holds that server; where a session is started with a strict MCP config, yard's server is in it. The harness calls the tool with the tool name and input it wants to use and takes back one text block of JSON: `{"behavior":"allow","updatedInput":{...}}`, where yard returns the input it was given, unchanged, or `{"behavior":"deny","message":"..."}`. This is from Claude Code's documentation and has not been run here; H12 starts by confirming it on the installed version, and reports before building if it differs.
+
+- `yard supervise` serves that MCP server to the session it started. The tool sends the request to `yardd` with the activation's token: the harness tool's name, its input, the session's id, and a `reason`: the last text the model wrote before the call, cut at 300 bytes. The reason is the role's own words and is shown as such; yard writes no explanation of its own.
+- `yardd` stores a `permission` request and writes a post of kind `permission` from the role, in the role's direct thread with the owner, which the owner owes. The input shown has passed the secret removal of section 3, and the request stores how many values were removed. `allow` runs the input as the session asked it, so the card says when the owner is not seeing all of it.
+- The owner answers `allow` or `deny`, with a note on a deny. The message a deny returns to the model is: "Denied by the owner<: note>. Do not retry this action in another form or in parts. Say what you could not do." No answer and a limit are not the owner's refusal and are worded apart from one, below. Only the owner's console session may answer. No role, admin token or CLI command can.
+- `allow` lets that one call run, with the input exactly as asked. Nothing is stored as a rule, and the next identical call asks again. There is no "always".
+- With no answer in `[owner] permission_wait_secs`, default 600, the request is `expired`. The harness has to be told `deny` to carry on, and the message says what happened: "The owner has not answered in 10 minutes. This is not a refusal. Do not retry it in this session, in this form or another; say what you could not do. It may be asked again in a later session." An expired request is never recorded or counted as the owner's deny, so a rule about a second refusal being final does not apply to it. A request denied for a limit is worded the same way.
+- The wait is not idleness: the `tool_idle_secs` watchdog does not count it. It does count toward the activation's timeout, so `permission_wait_secs` above the activation's timeout is refused at config load.
+- A session may have several requests open, since a harness can ask for several calls in one turn; each is its own card. At most `[owner] permission_open` requests, default 5, are open across all sessions. Past that, a request is denied with "too many requests are waiting".
+- An MCP tool call has a client timeout of its own. The session is started with that timeout set above `permission_wait_secs`, so the wait ends by yard's deny and never by the call failing, which the harness would treat as an error.
+
+The owner learns of a waiting card from Needs you. The console has no way yet to reach a phone that is not open on it, so until it does, a request made while the owner is away expires, and that is the expected outcome: a role told "no answer" says what it could not do and the owner sees it later. A notification for a waiting permission card belongs to the console's notifications, which are not designed.
+
+Rejected: allowing on no answer. Rejected: "always allow" on the card: a standing rule is a widening of permission and is not made by a tap on a phone. Rejected: one role answering another's prompt.
+
+### Contract changes
+
+| Where | Change |
+|---|---|
+| Events | `permission.asked` (activation, role, tool, a hash of the input), `permission.answered` (answer, by, waited ms), `permission.expired` |
+| Config | `[owner] permission_wait_secs`, `[owner] permission_open`: kept settings in the sense of settings.md, read from the file only. A role cannot change how long or how many requests may wait on the owner |
+| Store | `permission_requests`: id, activation, role, tool, input as shown, values removed, reason, asked at, answer, note, answered at |
+
+### H12. A permission prompt is put to the owner (after H1)
+
+Done when:
+- [ ] A note in the PR states what the installed Claude Code version does with a prompt tool: the flag, the request and the answer shapes, and what it does when the call times out or errors, which rules and modes decide before the tool is asked, and whether a subagent's prompt reaches it. Built only if it matches the section above.
+- [ ] An activation on a `builtin` harness whose session asks for a tool gets a stored request and a `permission` post the owner owes; `allow` runs the call with the input unchanged and `deny` returns the note (tests with a fake harness).
+- [ ] The stored request holds the count of removed values; the deny text is as ruled; two prompts from one turn make two requests (tests).
+- [ ] No answer in `permission_wait_secs` denies; the idle watchdog does not fire during the wait; the open limits deny (tests).
+- [ ] A lane job is started with no prompt tool, and no request is stored for it (test). The session's MCP timeout is above `permission_wait_secs` (test).
+- [ ] An answer from a role token, the admin token or the CLI is refused (tests). The three events are written.

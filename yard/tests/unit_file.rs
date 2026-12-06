@@ -138,6 +138,11 @@ fn the_worker_unit_requires_the_runner_and_starts_after_it() {
         "{service:?}"
     );
     assert!(service.contains(&"ExecStart=/usr/local/bin/yard worker".to_string()));
+    // Its bare repositories' git asks `yard credential`, which reads this.
+    assert!(
+        service.contains(&"Environment=YARD_CONFIG=/etc/yard/yard.toml".to_string()),
+        "{service:?}"
+    );
 }
 
 /// The runner runs as the lane user in the lanes slice, and checks at start
@@ -193,6 +198,271 @@ fn the_install_steps_set_up_the_worker_and_the_runner() {
         "install -m 400 -o yard-worker -g yard-worker",
         "systemctl enable --now yard-runner yard-worker",
         "loginctl enable-linger yard-lane",
+    ] {
+        assert!(text.contains(needed), "INSTALL.md lacks {needed:?}");
+    }
+    // `useradd -g yard-review` gives the runner user no group of its own, so
+    // the directories it owns are installed in `yard-review`.
+    assert!(
+        text.contains("--shell /usr/sbin/nologin -g yard-review yard-review-run"),
+        "the runner user's group changed"
+    );
+    assert!(
+        text.contains("install -d -o yard-review-run -g yard-review -m 0700")
+            && !text.contains("-g yard-review-run"),
+        "INSTALL.md names a group `yard-review-run` that no command creates"
+    );
+}
+
+/// On the box the socket is 0660 in `yard-clients`, in a `/run/yard` a
+/// member passes through and nobody lists; yardd, the worker and the runner
+/// are each in the group (identities.md ticket 5, D-62-1 5). yardd's side is
+/// a drop-in installed only where `socket_group` is set: the unit alone
+/// names no group that may not exist and keeps today's directory mode.
+#[test]
+fn yardd_the_worker_and_the_runner_are_in_the_socket_group() {
+    let yardd = section_of("yardd.service", "Service");
+    assert!(
+        yardd.contains(&"RuntimeDirectoryMode=0750".to_string()),
+        "{yardd:?}"
+    );
+    assert!(
+        !yardd
+            .iter()
+            .any(|line| line.starts_with("SupplementaryGroups")),
+        "{yardd:?}"
+    );
+    let drop_in = section_of("yardd.service.d/socket-group.conf", "Service");
+    assert!(
+        drop_in.contains(&"RuntimeDirectoryMode=0711".to_string()),
+        "{drop_in:?}"
+    );
+    assert!(
+        drop_in.contains(&"SupplementaryGroups=yard-clients".to_string()),
+        "{drop_in:?}"
+    );
+    for unit in ["yard-worker.service", "yard-runner.service"] {
+        let service = section_of(unit, "Service");
+        assert!(
+            service.contains(&"SupplementaryGroups=yard-clients".to_string()),
+            "{unit}: {service:?}"
+        );
+    }
+    // The runner holds no token: nothing in its unit names one.
+    let runner = section_of("yard-runner.service", "Service");
+    assert!(
+        !runner
+            .iter()
+            .any(|line| line.contains("TOKEN") || line.contains("token")),
+        "{runner:?}"
+    );
+}
+
+/// The install gives the box's host a worker token, so no job runs in
+/// yardd, sets the socket group, and lists and checks every path's owner
+/// and mode (D-62-1 2 and 4).
+#[test]
+fn the_install_keeps_jobs_off_yardds_user_and_checks_the_paths() {
+    let text =
+        std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("deploy/INSTALL.md"))
+            .unwrap();
+    for needed in [
+        "groupadd --system yard-clients",
+        "| `[service] socket_group` | `yard-clients` |",
+        "| `[hosts.<name>] worker_token` | `/etc/yard/yardd-worker.token`",
+        "install -m 600 -o yard -g yard <token-file> /etc/yard/yardd-worker.token",
+        "## 10. Paths, owners and modes",
+        "| `/etc/yard/worker.token`: the worker's token | `token_file` in `worker.toml` | `yard-worker` | 0400 |",
+        "| `/var/lib/yard-worker/bare`: the worker's bare repositories | `bare` in `worker.toml` | `yard-worker` | 0700 |",
+        "bare = \"/var/lib/yard-worker/bare\"",
+        "sudo yard check-perms --config /etc/yard/yard.toml --worker-config /etc/yard/worker.toml",
+        "for user in yard yard-worker yard-lane; do sudo usermod -aG yard-clients \"$user\"; done",
+        "deploy/systemd/yardd.service.d/socket-group.conf /etc/systemd/system/yardd.service.d/",
+    ] {
+        assert!(text.contains(needed), "INSTALL.md lacks {needed:?}");
+    }
+}
+
+/// The move off `yardd`'s user makes the group before it installs the units
+/// that name it, stops every lane first, and ends by revoking every token
+/// and issuing fresh ones before lanes run (identities.md section 6, step 5).
+#[test]
+fn the_move_off_yardds_user_orders_the_group_before_the_units_and_voids_old_tokens() {
+    let text =
+        std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("deploy/INSTALL.md"))
+            .unwrap();
+    let from = text
+        .find("### Moving an install off `yardd`'s user")
+        .expect("INSTALL.md has no section for the move");
+    let section = &text[from..];
+    let section = &section[..section.find("\n## ").unwrap_or(section.len())];
+    let at = |needle: &str| {
+        section
+            .find(needle)
+            .unwrap_or_else(|| panic!("the move lacks {needle:?}"))
+    };
+    // A reader of the plain upgrade is sent here before its first command.
+    let plain = text.find("## Upgrade").unwrap();
+    assert!(
+        text[plain..]
+            .find("Moving an install off `yardd`'s user")
+            .unwrap()
+            < text[plain..].find("sudo systemctl stop yardd").unwrap()
+    );
+    let stop = at("sudo systemctl stop yardd");
+    assert!(at("yard lane stop") < stop);
+    assert!(stop < at("pgrep -u yard"));
+    assert!(at("pgrep -u yard") < at("Make the group and users, with"));
+    assert!(
+        at("Make the group and users, with") < at("Install the new binaries, briefs and units")
+    );
+    assert!(at("Install the new binaries, briefs and units") < at("Start `yardd`"));
+    assert!(at("Start `yardd`") < at("yard token revoke --all"));
+    assert!(at("yard token revoke --all") < at("yard token issue --identity role:<name>"));
+    assert!(at("yard token issue --identity role:<name>") < at("then let lanes run"));
+}
+
+/// The Mac's install (worker.md, ticket W7): the worker and runner are started
+/// by hand with the commands given, its `worker.toml` as written parses and
+/// takes only marked tickets, reaches `yardd` by URL and puts the runner's
+/// socket where macOS can make it; its clone stores no credential; and no
+/// launchd plist ships.
+#[test]
+fn the_mac_is_started_by_hand_with_a_config_that_parses_and_no_plist_ships() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let text = std::fs::read_to_string(root.join("deploy/INSTALL.md")).unwrap();
+    let from = text
+        .find("## 11. The Mac as a second lane host")
+        .expect("INSTALL.md has no section for the Mac");
+    let section = &text[from..];
+    let section = &section[..section[1..]
+        .find("\n## ")
+        .map_or(section.len(), |at| at + 1)];
+    for needed in [
+        "yard runner --config ~/yard/worker.toml",
+        "yard worker --config ~/yard/worker.toml",
+        "worker_token = \"/etc/yard/mac-worker.token\"",
+        "yard ticket mark <id> host:mac",
+        "-c credential.helper= -c 'credential.helper=!yard credential'",
+    ] {
+        assert!(section.contains(needed), "the Mac section lacks {needed:?}");
+    }
+    // The network API the Mac's git and jobs call: enabled on the box, behind
+    // HTTPS, with a token `yardd` issued, not one `openssl` made, since the
+    // API accepts only issued tokens.
+    let console = section
+        .split("```toml\n")
+        .filter_map(|block| block.split_once("```").map(|(body, _)| body))
+        .find(|body| body.starts_with("[console]"))
+        .expect("the Mac section does not enable [console] listen");
+    let table: toml::Table = toml::from_str(console).unwrap();
+    let console: yard::config::Console = table["console"].clone().try_into().unwrap();
+    assert!(console.listen.ip().is_loopback());
+    assert!(
+        console
+            .origin
+            .as_deref()
+            .is_some_and(|o| o.starts_with("https://"))
+    );
+    assert!(section.contains("tailscale serve"));
+    assert!(section.contains("yard token issue --identity worker:mac"));
+    assert!(
+        !section.contains("openssl"),
+        "an unissued token is refused by the network API"
+    );
+    // On the Mac: the binary is installed where the config names it, and the
+    // clone's parent exists before `git clone`.
+    let at = |needle: &str| {
+        section
+            .find(needle)
+            .unwrap_or_else(|| panic!("no {needle:?}"))
+    };
+    assert!(
+        at("install -m 755 target/release/yard /usr/local/bin/yard") < at("yard runner --config")
+    );
+    assert!(at("mkdir -p ~/yard/clones/owner") < at("clone https://github.com/owner/name.git"));
+    // The lease can be written by a job on the Mac, and the guide says so.
+    assert!(section.contains("outlives a lost worker"));
+    assert!(section.contains(
+        "the lease is a timer for an honest job and not a control. The box's two users make it binding there."
+    ));
+    let toml = section
+        .split("```toml\n")
+        .filter_map(|block| block.split_once("```").map(|(body, _)| body))
+        .find(|body| body.starts_with("yardd = "))
+        .expect("the Mac section has no worker.toml");
+    let config = yard::worker::WorkerConfig::parse(toml, Path::new("/Users/owner/yard")).unwrap();
+    assert!(config.only_marked);
+    assert!(config.url.is_some());
+    assert_eq!(config.host, "mac");
+    assert!(!config.runner.starts_with("/run"), "{:?}", config.runner);
+    assert_eq!(
+        config.token_file,
+        Path::new("/Users/owner/yard/worker.token")
+    );
+    // A clone made by the section's command keeps no helper, token or
+    // password in its config: `-c` lasts for that one git process.
+    assert!(!section.contains("git config credential"));
+    let plists: Vec<_> = walk(&root.join("deploy"))
+        .into_iter()
+        .filter(|path| path.extension().is_some_and(|ext| ext == "plist"))
+        .collect();
+    assert!(plists.is_empty(), "{plists:?}");
+}
+
+fn walk(dir: &Path) -> Vec<std::path::PathBuf> {
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            found.extend(walk(&path));
+        } else {
+            found.push(path);
+        }
+    }
+    found
+}
+
+/// The review worker runs as `yard-review` with its 0600 token file, and its
+/// runner as `yard-review-run` with no token (identities.md ticket 6).
+#[test]
+fn the_review_worker_and_its_runner_run_as_their_own_users() {
+    let unit = section_of("yard-review-worker.service", "Unit");
+    assert!(
+        unit.contains(&"Requires=yard-review-runner.service".to_string()),
+        "{unit:?}"
+    );
+    let worker = section_of("yard-review-worker.service", "Service");
+    for line in [
+        "User=yard-review",
+        "Environment=YARD_WORKER_CONFIG=/etc/yard/review-worker.toml",
+        "ExecStart=/usr/local/bin/yard worker",
+    ] {
+        assert!(worker.contains(&line.to_string()), "no {line}: {worker:?}");
+    }
+    let runner = section_of("yard-review-runner.service", "Service");
+    for line in [
+        "User=yard-review-run",
+        "Group=yard-review",
+        "RuntimeDirectory=yard-review-runner",
+        "ExecStart=/usr/local/bin/yard runner --confined",
+    ] {
+        assert!(runner.contains(&line.to_string()), "no {line}: {runner:?}");
+    }
+    assert!(
+        !runner
+            .iter()
+            .any(|line| line.contains("TOKEN") || line.contains("token")),
+        "{runner:?}"
+    );
+    let text =
+        std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("deploy/INSTALL.md"))
+            .unwrap();
+    for needed in [
+        "yard review trust-on",
+        "yard token issue --identity worker:review",
+        "install -m 600 -o yard-review -g yard-review <token-file> /etc/yard/review.token",
+        "runner = \"/run/yard-review-runner/runner.sock\"",
     ] {
         assert!(text.contains(needed), "INSTALL.md lacks {needed:?}");
     }

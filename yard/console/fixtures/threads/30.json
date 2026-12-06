@@ -11,7 +11,8 @@
   "title": "Moving the merge queue to the box",
   "state": "open",
   "owes": [
-    "flywheel"
+    "flywheel",
+    "coordinator"
   ],
   "replies": 8,
   "last": "A third slower is fine for a week. Go ahead, @flywheel.",
@@ -45,7 +46,14 @@
       "reply_to": null,
       "question": null,
       "answered": null,
-      "to": null
+      "to": null,
+      "picked_up": [
+        {
+          "role": "surveyor",
+          "at": 1796205610000
+        }
+      ],
+      "picked_up_by_all": true
     },
     {
       "id": 31,
@@ -59,7 +67,9 @@
       "reply_to": null,
       "question": null,
       "answered": null,
-      "to": null
+      "to": null,
+      "picked_up": [],
+      "picked_up_by_all": false
     },
     {
       "id": 32,
@@ -73,21 +83,25 @@
       "reply_to": null,
       "question": null,
       "answered": null,
-      "to": null
+      "to": null,
+      "picked_up": [],
+      "picked_up_by_all": false
     },
     {
       "id": 33,
       "at": 1796206320000,
       "sender": "yardd",
       "kind": "event",
-      "text": "Flywheel added switchyard.",
-      "headline": "Flywheel added switchyard.",
+      "text": "Flywheel recorded your answer: \"Install it on the box.\nThen restart the queue, and tell me when the first lane has picked up a ticket from the new queue. If it does not pick one up within the hour, stop it.\"",
+      "headline": "Flywheel recorded your answer: \"Install it on the box. Then restart the queue, and tell me when the first lane has picked up a ticket from the new…",
       "tags": [],
       "cc": [],
       "reply_to": null,
       "question": null,
       "answered": null,
-      "to": null
+      "to": null,
+      "picked_up": [],
+      "picked_up_by_all": false
     },
     {
       "id": 34,
@@ -130,7 +144,9 @@
         "recommendation": "B: no slowdown, and a week is short."
       },
       "answered": 35,
-      "to": "switchyard"
+      "to": "switchyard",
+      "picked_up": [],
+      "picked_up_by_all": false
     },
     {
       "id": 35,
@@ -144,7 +160,9 @@
       "reply_to": 34,
       "question": null,
       "answered": null,
-      "to": null
+      "to": null,
+      "picked_up": [],
+      "picked_up_by_all": false
     },
     {
       "id": 36,
@@ -158,7 +176,9 @@
       "reply_to": null,
       "question": null,
       "answered": null,
-      "to": null
+      "to": null,
+      "picked_up": [],
+      "picked_up_by_all": false
     },
     {
       "id": 37,
@@ -174,7 +194,9 @@
       "reply_to": null,
       "question": null,
       "answered": null,
-      "to": null
+      "to": null,
+      "picked_up": [],
+      "picked_up_by_all": false
     },
     {
       "id": 38,
@@ -184,7 +206,8 @@
       "text": "A third slower is fine for a week. Go ahead, @flywheel.",
       "headline": null,
       "tags": [
-        "flywheel"
+        "flywheel",
+        "coordinator"
       ],
       "cc": [
         "design"
@@ -192,7 +215,14 @@
       "reply_to": 32,
       "question": null,
       "answered": null,
-      "to": null
+      "to": null,
+      "picked_up": [
+        {
+          "role": "flywheel",
+          "at": 1796208730000
+        }
+      ],
+      "picked_up_by_all": false
     }
   ],
   "summary": {
@@ -207,6 +237,18 @@
     {
       "role": "flywheel",
       "since": 1796208840000
+    }
+  ],
+  "activity": [
+    {
+      "role": "flywheel",
+      "state": "working",
+      "since": 1796208800000
+    },
+    {
+      "role": "surveyor",
+      "state": "has_it",
+      "since": 1796208900000
     }
   ]
 }

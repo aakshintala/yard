@@ -9,6 +9,34 @@ pub const ALERT_AT: u32 = 4;
 /// acknowledged.
 pub const STOP_AT: u32 = 6;
 
+/// A pipeline node's `limit`: the round from which each new round alerts
+/// the roles, the round that parks with `reason` unless acknowledged.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Limit {
+    pub alert: Option<u32>,
+    pub park: u32,
+    pub reason: super::step::ParkReason,
+}
+
+impl Limit {
+    /// Today's round rule (contracts.md): the `fix` node's limit in the
+    /// default pipeline.
+    pub const ROUNDS: Limit = Limit {
+        alert: Some(ALERT_AT),
+        park: STOP_AT,
+        reason: super::step::ParkReason::RoundLimit,
+    };
+
+    /// About to start `round` under this limit.
+    pub fn starting(self, round: u32, acknowledged: bool) -> Rounds {
+        Rounds {
+            round,
+            alert: self.alert.is_some_and(|alert| round >= alert),
+            stop: round >= self.park && !acknowledged,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Rounds {
     /// The round the ticket is in, or is about to start. 0 before any fix.
@@ -31,11 +59,7 @@ impl Rounds {
 
     /// About to start `round`.
     pub fn starting(round: u32, acknowledged: bool) -> Rounds {
-        Rounds {
-            round,
-            alert: round >= ALERT_AT,
-            stop: round >= STOP_AT && !acknowledged,
-        }
+        Limit::ROUNDS.starting(round, acknowledged)
     }
 }
 

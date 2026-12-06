@@ -35,6 +35,8 @@ struct Stops(
     std::sync::Mutex<Vec<TicketId>>,
     /// What every worktree holds, as the stop reads it.
     std::sync::Mutex<Option<crate::ports::git::WorktreeState>>,
+    /// What a pass reports, for a test that runs one.
+    std::sync::Mutex<Option<crate::conductor::Report>>,
 );
 
 impl Stops {
@@ -49,7 +51,10 @@ impl Lanes for Stops {
         _: TicketId,
         _: &Shared,
     ) -> Result<crate::conductor::Report, crate::conductor::ConductorError> {
-        unreachable!("the console runs no pass")
+        match self.5.lock().unwrap().clone() {
+            Some(report) => Ok(report),
+            None => unreachable!("the console runs no pass"),
+        }
     }
 
     fn main_ci(
@@ -77,6 +82,10 @@ impl Lanes for Stops {
             true => Err(crate::service::ServiceError::UnknownHost("down".into())),
             false => Ok(()),
         }
+    }
+
+    fn stop_job(&self, _: TicketId, _: &str) -> Result<(), crate::conductor::ConductorError> {
+        Ok(())
     }
 
     fn worktree_state(
@@ -168,6 +177,8 @@ fn world_from(
         idle_close_days: 14,
         signed_writes: false,
         triage: "surveyor".to_string(),
+        yardd_replies_to: None,
+        workflow_diff_max_lines: crate::config::DEFAULT_WORKFLOW_DIFF_MAX_LINES,
     });
     let fake = Arc::new(FakeClock::new(Timestamp(1_000_000)));
     let clock: Arc<dyn Clock> = fake.clone();
@@ -186,6 +197,8 @@ fn world_from(
             idle_close_days: 14,
             signed_writes,
             triage: "surveyor".to_string(),
+            yardd_replies_to: None,
+            workflow_diff_max_lines: crate::config::DEFAULT_WORKFLOW_DIFF_MAX_LINES,
         });
     }
     let lanes = Arc::new(Stops::default());
@@ -267,6 +280,11 @@ fn the_page_and_its_files_are_served_with_their_types() {
         ("/app.js", "text/javascript; charset=utf-8", APP_JS),
         ("/app.css", "text/css; charset=utf-8", APP_CSS),
         ("/origin.js", "text/javascript; charset=utf-8", ORIGIN_JS),
+        (
+            "/vendor/markdown-it.min.js",
+            "text/javascript; charset=utf-8",
+            MARKDOWN_JS,
+        ),
     ] {
         let answer = get(world.addr, path);
         assert_eq!(status(&answer), "200", "{path}");
@@ -426,7 +444,7 @@ fn api_system_reads_slots_claims_and_memory_with_the_fixtures_fields() {
     );
     assert_eq!(
         value["launching"],
-        json!({"on": false, "paused_by": "owner", "reason": null})
+        json!({"on": false, "paused_by": "owner", "reason": null, "since": null})
     );
     assert_eq!(
         value["mains"],
@@ -445,7 +463,8 @@ fn api_system_reads_slots_claims_and_memory_with_the_fixtures_fields() {
 
 /// `recorded_answers` lists the owner answers recorded in session in the
 /// last 30 days by when they were recorded, newest first, retracted ones
-/// marked; one recorded 31 days ago is gone.
+/// marked; one recorded 31 days ago is gone, though it still replaces an
+/// answer the owner said before it, and each says whether it holds.
 #[test]
 fn api_system_lists_the_answers_recorded_in_the_last_30_days() {
     let world = world("system-answers", Duration::from_secs(5));
@@ -484,6 +503,7 @@ fn api_system_lists_the_answers_recorded_in_the_last_30_days() {
                 "recorded_at": 130 * day,
                 "topic": null,
                 "retracted": true,
+                "holds": false,
             },
             {
                 "decision": live.name(),
@@ -493,6 +513,9 @@ fn api_system_lists_the_answers_recorded_in_the_last_30_days() {
                 "recorded_at": 102 * day,
                 "topic": null,
                 "retracted": false,
+                // "Too old." was recorded before the window but said later,
+                // on the same ticket, so it holds over this one.
+                "holds": false,
             },
         ])
     );
@@ -578,6 +601,7 @@ fn api_system_lists_a_topic_only_answer_by_its_topic_and_name() {
             "recorded_at": said_at.0,
             "topic": topic,
             "retracted": false,
+            "holds": true,
         }])
     );
 }
@@ -913,10 +937,12 @@ fn a_client_that_sends_slowly_is_dropped_at_its_deadline() {
 }
 
 mod activity;
+mod command;
 mod parks;
 mod passkey;
 mod roles;
 mod rounds;
+mod system;
 mod threads;
 mod tickets;
 mod topics;
@@ -943,6 +969,9 @@ fn api_system_applies_the_workers_ceiling_to_the_caps() {
         lanes: Some(1),
         builds: Some(0),
         repos: Vec::new(),
+        only_marked: false,
+        refuse_harness: Vec::new(),
+        check_env: Vec::new(),
     });
     assert_eq!(caps(), (json!(1), json!(0)));
 }

@@ -12,9 +12,7 @@ use std::sync::Arc;
 
 use serde_json::{Value, json};
 
-use super::{
-    EventRow, Held, NewPost, PostKind, QuestionBody, QuestionOption, Store, StoreError, YARDD,
-};
+use super::{EventRow, Held, NewPost, PostKind, Store, StoreError, YARDD};
 use crate::conductor::WorkflowEdits;
 use crate::types::{CommitSha, TicketId};
 
@@ -25,8 +23,7 @@ use crate::types::{CommitSha, TicketId};
 /// question post, null when none).
 pub const PUSH_HELD: &str = "push.held";
 
-/// The key of the option of the owner's question that approves the push.
-const APPROVE: &str = "A";
+use super::workflow_question::APPROVE;
 
 /// Reads the head of `branch` of `repo` on the remote, as yardd with its own
 /// token: `None` when the branch is not there.
@@ -62,7 +59,7 @@ impl Store {
             let question = match (asked, edits.permissions.is_empty()) {
                 (Some(asked), _) => Some(asked),
                 (None, true) => None,
-                (None, false) => Some(self.ask_owner(held.ticket, commit, edits)?),
+                (None, false) => Some(self.ask_owner(held.ticket, edits)?),
             };
             let payload = json!({
                 "commit": commit,
@@ -76,45 +73,17 @@ impl Store {
         })
     }
 
-    /// Post the owner's question for a `permissions:` change.
-    fn ask_owner(
-        &self,
-        ticket: TicketId,
-        commit: &CommitSha,
-        edits: &WorkflowEdits,
-    ) -> Result<i64, StoreError> {
-        let repo = self.ticket(ticket)?.repo;
-        let paths = edits.permissions.join(", ");
-        let option = |key: &str, label: &str| QuestionOption {
-            key: key.to_string(),
-            label: label.to_string(),
-            recommended: false,
-            for_: Vec::new(),
-            against: Vec::new(),
-        };
-        let body = QuestionBody {
-            topic: repo,
-            keep_list: true,
-            title: format!(
-                "May {ticket}'s push of {} change the `permissions:` of {paths}?",
-                commit.0
-            ),
-            context: vec![
-                format!("{ticket}'s change edits the workflow permissions of {paths}."),
-                "A workflow's permissions set what its token may do in the repo. Yard does \
-                 not tell a narrowing from a widening, so every change asks."
-                    .to_string(),
-                format!(
-                    "The holder of the `workflows` grant pushes it once you approve: {}.",
-                    edits.paths.join(", ")
-                ),
-            ],
-            options: vec![
-                option(APPROVE, "Approve the push"),
-                option("B", "Do not approve"),
-            ],
-            recommendation: format!("Read the change to {paths} at {} first.", commit.0),
-        };
+    /// Post the owner's question for a `permissions:` change, built from
+    /// the two sides of each changed file (console-api.md Amendment 14).
+    fn ask_owner(&self, ticket: TicketId, edits: &WorkflowEdits) -> Result<i64, StoreError> {
+        let record = self.ticket(ticket)?;
+        let body = super::workflow_question::permissions_question(
+            &record.title,
+            ticket,
+            &record.repo,
+            &edits.changes,
+            self.routing.workflow_diff_max_lines,
+        );
         let post = self.new_post(&NewPost {
             sender: YARDD.to_string(),
             addressee: Some("owner".to_string()),
@@ -165,7 +134,11 @@ impl Store {
         let repo = self.ticket(ticket).map_err(|e| e.to_string())?.repo;
         match heads(&repo, branch)? {
             Some(remote) if remote.0 == commit => {
-                Ok(vec![("push.done".to_string(), json!({ "commit": commit }))])
+                // As `Event::Pushed` is recorded: the publish node's result.
+                Ok(vec![(
+                    "push.done".to_string(),
+                    json!({ "commit": commit, "node": "publish", "outcome": "done" }),
+                )])
             }
             Some(remote) => Err(format!(
                 "{ticket}'s branch {branch} is at {} on the remote, not at the held head {commit}: \

@@ -8,6 +8,7 @@ use serde::Serialize;
 
 use super::commitments::YARDD;
 use super::posts::{CLOSES, NewPost, OWNER, Post, PostKind, Topic, check_name};
+use super::triage::{MOVED_PREFIX, PLACED_PREFIX};
 use super::{Store, StoreError};
 use crate::types::Timestamp;
 
@@ -341,7 +342,8 @@ impl Store {
 
     /// Place the open topic `id` is in into the piece of work or stream
     /// `work` names, or with none into General, and write an `event` in the
-    /// topic naming who placed it. The triage role and the owner place any
+    /// topic naming who placed it; a thread never placed may be placed in
+    /// General. The triage role and the owner place any
     /// thread; any configured role places a thread out of a stream. Fails,
     /// writing nothing, for anyone else, on a closed topic, on a thread
     /// already there, and on a keyed thread whose key the target stream
@@ -369,7 +371,10 @@ impl Store {
                 root.id
             )));
         }
-        if from.as_ref().map(|work| work.id) == to.as_ref().map(|work| work.id) {
+        // A thread never placed is in no place yet, so `--general` places it
+        // (console-api.md ticket 16, D-125-1).
+        let placed = from.is_some() || self.is_placed(root.id)?;
+        if placed && from.as_ref().map(|work| work.id) == to.as_ref().map(|work| work.id) {
             let place = to.as_ref().map_or("General", |work| work.slug.as_str());
             return Err(StoreError::Board(format!(
                 "thread {} is in {place} already",
@@ -397,9 +402,9 @@ impl Store {
             work.as_ref()
                 .map_or("General".to_string(), |work| work.name.clone())
         };
-        let body = match &from {
-            None => format!("Placed in {} by {by}", name(&to)),
-            Some(_) => format!("Moved from {} to {} by {by}", name(&from), name(&to)),
+        let body = match placed {
+            false => format!("{PLACED_PREFIX}{} by {by}", name(&to)),
+            true => format!("{MOVED_PREFIX}{} to {} by {by}", name(&from), name(&to)),
         };
         let event = self.insert_post(Post {
             id: 0,

@@ -376,8 +376,9 @@ pub struct Redacting<'a> {
 }
 
 impl Redacting<'_> {
-    /// `text` redacted, with the tokens the GitHub adapter holds now.
-    fn clean(&self, text: &str) -> String {
+    /// `text` redacted, with the tokens the GitHub adapter holds now: the
+    /// text as GitHub receives it, which is also what a sync compares with.
+    pub fn clean(&self, text: &str) -> String {
         self.redactor.redact_with(text, &self.github.held_tokens())
     }
 }
@@ -487,12 +488,86 @@ impl GitHub for Redacting<'_> {
         self.github.issue_state(repo, issue)
     }
 
+    fn issues_since(
+        &self,
+        repo: &str,
+        since: Option<&str>,
+    ) -> Result<Vec<crate::ports::github::PolledIssue>, PortError> {
+        self.github.issues_since(repo, since)
+    }
+
+    fn own_login(&self, repo: &str) -> Result<String, PortError> {
+        self.github.own_login(repo)
+    }
+
+    fn polled_issue(
+        &self,
+        repo: &str,
+        issue: IssueNumber,
+    ) -> Result<crate::ports::github::PolledIssue, PortError> {
+        self.github.polled_issue(repo, issue)
+    }
+
+    fn create_issue(
+        &self,
+        issue: &crate::ports::github::NewIssue,
+    ) -> Result<IssueNumber, PortError> {
+        let issue = crate::ports::github::NewIssue {
+            title: self.clean(&issue.title),
+            body: self.clean(&issue.body),
+            ..issue.clone()
+        };
+        self.github.create_issue(&issue)
+    }
+
+    fn write_issue(
+        &self,
+        repo: &str,
+        issue: IssueNumber,
+        write: &crate::ports::github::IssueWrite,
+    ) -> Result<(), PortError> {
+        let write = crate::ports::github::IssueWrite {
+            title: write.title.as_deref().map(|title| self.clean(title)),
+            body: write.body.as_deref().map(|body| self.clean(body)),
+            ..write.clone()
+        };
+        self.github.write_issue(repo, issue, &write)
+    }
+
+    fn upsert_comment(
+        &self,
+        repo: &str,
+        issue: IssueNumber,
+        marker: &str,
+        body: &str,
+    ) -> Result<crate::ports::github::CommentWrite, PortError> {
+        self.github
+            .upsert_comment(repo, issue, marker, &self.clean(body))
+    }
+
+    fn add_label(&self, repo: &str, issue: IssueNumber, label: &str) -> Result<(), PortError> {
+        self.github.add_label(repo, issue, label)
+    }
+
+    fn remove_label(&self, repo: &str, issue: IssueNumber, label: &str) -> Result<(), PortError> {
+        self.github.remove_label(repo, issue, label)
+    }
+
     fn base_failed(&self, repo: &str) -> Result<Vec<Check>, PortError> {
         self.github.base_failed(repo)
     }
 
     fn base_head(&self, repo: &str) -> Result<Option<CommitSha>, PortError> {
         self.github.base_head(repo)
+    }
+
+    fn merged_pr(
+        &self,
+        repo: &str,
+        commit: &CommitSha,
+        pr: Option<crate::types::PrNumber>,
+    ) -> Result<Option<crate::ports::github::PrText>, PortError> {
+        self.github.merged_pr(repo, commit, pr)
     }
 
     fn pending_runs(&self, repo: &str, reference: &str) -> Result<Vec<Check>, PortError> {

@@ -12,6 +12,10 @@ use crate::types::Tier;
 /// the test gave one.
 type Scripted = (JobState, JobOutput, Option<String>);
 
+/// What a test runs as a job starts, given the job's key: the job's own
+/// `yard job end`, say.
+type OnStart = Box<dyn FnOnce(&str) + Send>;
+
 /// A job runner that runs nothing. Every job succeeds at once with empty
 /// output (a review approves, a verify closes every finding) unless a test
 /// scripted that kind's next job with [`FakeJobRunner::script`].
@@ -26,16 +30,30 @@ pub struct FakeJobRunner {
     fail_start: std::cell::Cell<Option<bool>>,
     models: RefCell<HashMap<JobKind, JobModel>>,
     lists: RefCell<HashMap<(JobKind, Tier), Vec<live::Model>>>,
+    /// The harnesses this runner's host refuses, read off each list entry's
+    /// own `harness`.
+    refused: RefCell<Vec<String>>,
     resumable: std::cell::Cell<bool>,
     resumed: RefCell<Vec<(JobHandle, String)>>,
     usage: RefCell<Usage>,
     tokens: std::cell::Cell<Option<u64>>,
     held: std::cell::Cell<bool>,
+    tools: RefCell<HashMap<String, crate::worker::protocol::JobTools>>,
+    on_start: RefCell<HashMap<JobKind, VecDeque<OnStart>>>,
+    check_command: RefCell<Option<Vec<String>>>,
+    through_tool: std::cell::Cell<bool>,
 }
 
 impl FakeJobRunner {
+    /// Say that this runner's jobs can run `yard job end`, as a live
+    /// runner's do: a build must then record its result through it.
+    pub fn through_tool(&self) {
+        self.through_tool.set(true);
+    }
+
     pub fn new() -> FakeJobRunner {
         FakeJobRunner {
+            through_tool: std::cell::Cell::new(false),
             scripted: RefCell::new(HashMap::new()),
             jobs: RefCell::new(Vec::new()),
             keys: RefCell::new(Vec::new()),
@@ -45,11 +63,15 @@ impl FakeJobRunner {
             fail_start: std::cell::Cell::new(None),
             models: RefCell::new(HashMap::new()),
             lists: RefCell::new(HashMap::new()),
+            refused: RefCell::new(Vec::new()),
             resumable: std::cell::Cell::new(false),
             resumed: RefCell::new(Vec::new()),
             usage: RefCell::new(Usage::default()),
             tokens: std::cell::Cell::new(Some(100)),
             held: std::cell::Cell::new(false),
+            tools: RefCell::new(HashMap::new()),
+            on_start: RefCell::new(HashMap::new()),
+            check_command: RefCell::new(None),
         }
     }
 
@@ -57,6 +79,18 @@ impl FakeJobRunner {
     /// for a job that reports no usage. 100 until set.
     pub fn use_tokens(&self, tokens: Option<u64>) {
         self.tokens.set(tokens);
+    }
+
+    /// Say what the job `handle` runs with, as its host would read it.
+    pub fn set_tools(&self, handle: &str, tools: crate::worker::protocol::JobTools) {
+        self.tools.borrow_mut().insert(handle.to_string(), tools);
+    }
+
+    /// Say what [`JobRunner::check_command`] gives from now on: `None`, the
+    /// default, for no receipts.
+    pub fn use_check_command(&self, command: Option<&[&str]>) {
+        *self.check_command.borrow_mut() =
+            command.map(|parts| parts.iter().map(|part| part.to_string()).collect());
     }
 
     /// Hold every job running: [`JobRunner::wait_for`] says it still runs
@@ -83,6 +117,12 @@ impl FakeJobRunner {
         self.lists.borrow_mut().insert((kind, tier), list);
     }
 
+    /// Say that this runner's host refuses the harnesses `names` from now
+    /// on: a list entry whose `harness` is one of them is passed over.
+    pub fn refuse_harness(&self, names: &[&str]) {
+        *self.refused.borrow_mut() = names.iter().map(ToString::to_string).collect();
+    }
+
     /// Set how the next unscripted job of `kind` ends.
     pub fn script(&self, kind: JobKind, state: JobState, output: JobOutput) {
         self.scripted
@@ -100,6 +140,16 @@ impl FakeJobRunner {
             .entry(kind)
             .or_default()
             .push_back((state, output, Some(text.to_string())));
+    }
+
+    /// Run `hook` with the key of the next job of `kind` as it starts, before
+    /// it ends: what the job itself does while it runs.
+    pub fn on_start(&self, kind: JobKind, hook: impl FnOnce(&str) + Send + 'static) {
+        self.on_start
+            .borrow_mut()
+            .entry(kind)
+            .or_default()
+            .push_back(Box::new(hook));
     }
 
     /// The spec of every job started so far, oldest first.
@@ -158,6 +208,14 @@ impl FakeJobRunner {
             Some(text) => Some(write_text(&text)?),
             None => None,
         };
+        let hook = self
+            .on_start
+            .borrow_mut()
+            .get_mut(&spec.kind)
+            .and_then(VecDeque::pop_front);
+        if let Some(hook) = hook {
+            hook(key);
+        }
         let mut jobs = self.jobs.borrow_mut();
         jobs.push((spec.clone(), (state, output, log)));
         Ok(JobHandle(format!("job-{}", jobs.len())))
@@ -202,6 +260,7 @@ fn default_output(kind: JobKind) -> JobOutput {
             findings: Vec::new(),
         },
         JobKind::Verify => JobOutput::Verify {
+            quotes: Vec::new(),
             reading: None,
             open: Vec::new(),
             new: Vec::new(),
@@ -228,15 +287,28 @@ fn default_output(kind: JobKind) -> JobOutput {
 }
 
 impl JobRunner for FakeJobRunner {
+    fn ends_through_tool(&self) -> bool {
+        self.through_tool.get()
+    }
+
+    fn check_command(&self) -> Option<Vec<String>> {
+        self.check_command.borrow().clone()
+    }
+
     fn pick(&self, spec: &JobSpec) -> Option<Pick> {
         if let Some(list) = self.lists.borrow().get(&(spec.kind, spec.tier)) {
-            return Some(live::pick_from(list, spec));
+            let refused = self.refused.borrow();
+            return Some(live::pick_refused(list, spec, |entry| {
+                entry.harness.clone().filter(|name| refused.contains(name))
+            }));
         }
         let chosen = self.models.borrow().get(&spec.kind).cloned()?;
         Some(Pick {
             chosen: Some(chosen),
             skipped: Vec::new(),
             list: Vec::new(),
+            marked: Vec::new(),
+            harness_gap: false,
         })
     }
 
@@ -253,6 +325,10 @@ impl JobRunner for FakeJobRunner {
                 })
             }
         }
+    }
+
+    fn tools(&self, job: &JobHandle) -> Option<crate::worker::protocol::JobTools> {
+        self.tools.borrow().get(&job.0).cloned()
     }
 
     fn can_resume(&self, job: &JobHandle) -> bool {
@@ -329,7 +405,7 @@ impl JobRunner for FakeJobRunner {
         Ok(JobResult {
             log: log.unwrap_or_else(|| format!("logs/{}.log", job.0)),
             tokens: self.tokens.get(),
-            usage: *self.usage.borrow(),
+            usage: self.usage.borrow().clone(),
             output,
         })
     }

@@ -47,15 +47,17 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use super::builtin;
 use super::reading::host_reading;
 use super::supervise::{self, LOCKED, STOPPED, TIMED_OUT};
 use super::{
     Blocked, BlockedKind, CheckEnd, CheckFailure, Description, Diagnosis, JobHandle, JobKind,
-    JobModel, JobOutput, JobResult, JobRunner, JobSpec, JobState, LaneToken, Pick, Usage,
+    JobModel, JobOutput, JobResult, JobRunner, JobSpec, JobState, LaneToken, Pick, Quote, Usage,
 };
+use crate::config::{Harness, Via};
 use crate::ports::PortError;
 use crate::ports::git::live::LiveGit;
-use crate::ports::github::failed_tests;
+use crate::ports::github::{FailedTestPattern, failed_tests};
 use crate::store::{Cause, Finding, TicketKind};
 use crate::types::{FindingId, TicketId, Tier};
 
@@ -67,6 +69,8 @@ const CACHE_READ_TOKENS: &str = "/result/usage/cacheReadTokens";
 const CACHE_WRITE_TOKENS: &str = "/result/usage/cacheWriteTokens";
 const COST_USD: &str = "/result/costUsd";
 const COST_ESTIMATED: &str = "/result/costEstimated";
+const BACKEND: &str = "/result/backend";
+const DURATION_MS: &str = "/result/durationMs";
 /// The total a job still running has used so far: `delegate watch` prints
 /// the record with this field on its timeout exit.
 const PROGRESS_TOKENS: &str = "/progress/tokensSoFar";
@@ -135,6 +139,22 @@ fn rustc_wrapper(cwd: &Path, env: &impl Fn(&str) -> Option<OsString>) -> Option<
     None
 }
 
+/// Write a cargo config with an empty rustc wrapper into `root`. Every cargo
+/// config search from a directory under `root` stops there, so no check a
+/// test runs under `root` finds the machine's own sccache in
+/// `~/.cargo/config.toml` and starts the shared server under a `TMPDIR` the
+/// test deletes. `RUSTC_WRAPPER` is not one of `CHECK_ENV`, so a check sees
+/// it only when the test's `check_env` names it.
+#[cfg(test)]
+pub(crate) fn no_rustc_wrapper(root: &Path) {
+    fs::create_dir_all(root.join(".cargo")).unwrap();
+    fs::write(
+        root.join(".cargo/config.toml"),
+        "[build]\nrustc-wrapper = \"\"\n",
+    )
+    .unwrap();
+}
+
 /// The sccache a check run in `cwd` may use: the one `rustc_wrapper` names for
 /// `cwd`, or for any directory under it with a `.cargo` of its own, since the
 /// check's shell may `cd` there before it runs cargo. Hidden directories are
@@ -166,6 +186,9 @@ fn sccache_wrapper(cwd: &Path, env: &impl Fn(&str) -> Option<OsString>) -> Optio
 /// How long a supervisor may take to lock its job dir once started.
 const LOCK_WAIT: Duration = Duration::from_secs(10);
 const POLL: Duration = Duration::from_millis(20);
+/// How long a stop waits for a `builtin` job's supervisor to stop its
+/// harness and record the end, before its session is killed.
+const CTL_STOP_WAIT: Duration = Duration::from_secs(15);
 /// How long a lost job's session has to end after each signal.
 const STOP_WAIT: Duration = Duration::from_secs(2);
 
@@ -176,7 +199,7 @@ const STOP_WAIT: Duration = Duration::from_secs(2);
 /// first, which says whether a job that did not end is still running.
 /// Of these, the cache counts and the cost are optional: a record without
 /// them, or with one that is malformed, leaves that field unknown.
-pub const RECORD_FIELDS: [&str; 9] = [
+pub const RECORD_FIELDS: [&str; 11] = [
     STATUS,
     TEXT,
     INPUT_TOKENS,
@@ -185,6 +208,8 @@ pub const RECORD_FIELDS: [&str; 9] = [
     CACHE_WRITE_TOKENS,
     COST_USD,
     COST_ESTIMATED,
+    BACKEND,
+    DURATION_MS,
     PROGRESS_TOKENS,
 ];
 
@@ -221,6 +246,9 @@ pub struct Model {
     pub family: String,
     /// The subscription the model draws on.
     pub provider: String,
+    /// The entry's `harness` key: a ticket marked `not-harness:` with it
+    /// skips the entry (move.md section 9).
+    pub harness: Option<String>,
 }
 
 impl Model {
@@ -264,10 +292,16 @@ pub struct LiveConfig {
     /// The root of the per-lane temp directories the check runs with.
     pub check_tmp: PathBuf,
     /// Environment names the check inherits besides the built-in list
-    /// (`PATH`, `HOME`, `USER`, `LANG`, `CARGO_HOME`, `RUSTUP_HOME`).
+    /// (`PATH`, `HOME`, `USER`, `LANG`, `CARGO_HOME`, `RUSTUP_HOME`), and
+    /// `NAME=value` entries it is given.
     pub check_env: Vec<String>,
     /// How long a check may run before it is killed and fails.
     pub check_timeout: Duration,
+    /// How long a failed check's base run may run before it is killed.
+    pub base_timeout: Duration,
+    /// The repo's `failed_test_pattern`: a regex whose first group names a
+    /// failed test in the check's log. `None`: the libtest line.
+    pub failed_test_pattern: Option<String>,
     /// How long a model job may run before it is cancelled and fails: `None`
     /// for no limit. A worker sets none: each order brings its own.
     pub job_timeout: Option<Duration>,
@@ -275,6 +309,72 @@ pub struct LiveConfig {
     /// (`yard supervise --lease`): a worker's `<state>/lease`. `None` in
     /// `yardd`, whose own jobs hold no lease.
     pub lease: Option<PathBuf>,
+    /// The harnesses model jobs run in, and the ones this host refuses.
+    pub harness: Harnesses,
+    /// The yard config the git credential helper reads on `yardd`'s own
+    /// host; `$YARD_CONFIG` when `None`.
+    pub credential_config: Option<PathBuf>,
+    /// On another host: the network API's address, which every job and git
+    /// process gets as `YARD_URL` in place of a config path.
+    pub url: Option<String>,
+    /// The lane's token, which jobs and git get as `YARD_TOKEN` beside
+    /// `url`. Never written to disk.
+    pub token: Option<String>,
+}
+
+/// `[harness]` as config sets it, the idle windows of a `builtin` one, and
+/// the harnesses a host runs no job on (`worker.toml`'s `refuse_harness`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Harnesses {
+    pub table: std::collections::BTreeMap<String, Harness>,
+    pub idle_secs: u64,
+    pub tool_idle_secs: u64,
+    pub refuse: Vec<String>,
+}
+
+impl Harnesses {
+    /// The harness that serves `entry`, a model name with its effort when
+    /// it has one.
+    fn serving(&self, entry: &str) -> Option<HarnessOrder> {
+        let (model, effort) = split_effort(entry);
+        let (name, harness) = self.table.iter().find(|(_, h)| h.serves(model))?;
+        Some(HarnessOrder {
+            name: name.clone(),
+            program: harness.program.clone(),
+            builtin: harness.via == Via::Builtin,
+            model: model.to_string(),
+            effort: effort.map(String::from),
+            idle_secs: self.idle_secs,
+            tool_idle_secs: self.tool_idle_secs,
+        })
+    }
+}
+
+/// The harness a model job runs in, as its order carries it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HarnessOrder {
+    /// Its `[harness.<name>]`.
+    pub name: String,
+    pub program: String,
+    /// `via = "builtin"`: `yard supervise` holds it, not `delegate`.
+    pub builtin: bool,
+    /// The model, without its effort.
+    pub model: String,
+    /// The entry's effort, which the harness is started with.
+    #[serde(default)]
+    pub effort: Option<String>,
+    pub idle_secs: u64,
+    pub tool_idle_secs: u64,
+}
+
+/// A `--model` argument as the model and the `:<effort>` an entry may add.
+fn split_effort(name: &str) -> (&str, Option<&str>) {
+    match name.rsplit_once(':') {
+        Some((model, effort)) if ["low", "medium", "high", "xhigh", "max"].contains(&effort) => {
+            (model, Some(effort))
+        }
+        _ => (name, None),
+    }
 }
 
 /// Everything policy decides about one job, resolved where the job is asked
@@ -320,6 +420,58 @@ pub struct Order {
     /// `YARD_TOKEN` and never written to the job dir.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub token: Option<LaneToken>,
+    /// The tools version the job runs with, as its host's runner chose it:
+    /// the job dir gets a [`TOOLS_LINK`] to it, and the job's `PATH`,
+    /// `YARD_TOOLS` and skills variables read through that link
+    /// (`docs/design/worker.md`, section 9). `None`: the job is unpinned.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tools: Option<OrderTools>,
+    /// Whether `yardd` has `[tools]` set: the host's runner pins a new job
+    /// to a tools version only then. Absent: no, the job starts unpinned
+    /// whatever the host keeps (`docs/design/worker.md`, section 9).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pin_tools: bool,
+    /// For a review, behaviour or verify job sent to the review worker
+    /// (identities.md ticket 6): what its runner fetches into a checkout of
+    /// its own, which the job then runs in. `None` for every other job.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review: Option<ReviewOrder>,
+    /// A model job's harness. `None` in older orders, and for a model no
+    /// configured harness serves: such a job runs through `delegate`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub harness: Option<HarnessOrder>,
+}
+
+/// The tools a job is pinned to: the version's dir, and the variables each
+/// harness on the host reads its skills dir from.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OrderTools {
+    pub dir: PathBuf,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skills: Vec<String>,
+}
+
+/// The link in a pinned job's dir to its tools version. A `yard job retool`
+/// replaces it whole.
+pub const TOOLS_LINK: &str = "tools";
+
+/// What a check's base run's key adds to the check's.
+pub const BASE_SUFFIX: &str = "-base";
+
+/// The commit a review runner fetches, and from where.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReviewOrder {
+    /// The repo, `owner/name`.
+    pub repo: String,
+    /// The pushed head the job judges.
+    pub commit: crate::types::CommitSha,
+    /// The repo's base branch, fetched beside it for the diff.
+    pub base_branch: String,
+    /// A 1-hour `contents` read token the review worker asked `yardd` for
+    /// and adds as it forwards the launch: set only in the `git fetch`'s
+    /// environment, and never written to disk.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fetch_token: Option<LaneToken>,
 }
 
 /// How long an order `yardd` sends stays valid.
@@ -333,6 +485,12 @@ pub struct CheckOrder {
     pub base_branch: String,
     pub check_timeout_ms: u64,
     pub check_env: Vec<String>,
+    /// The base run's timeout. Absent, in older orders: the check's.
+    #[serde(default)]
+    pub base_timeout_ms: Option<u64>,
+    /// The repo's `failed_test_pattern`. Absent: the libtest line.
+    #[serde(default)]
+    pub failed_test_pattern: Option<String>,
 }
 
 impl LiveConfig {
@@ -343,6 +501,9 @@ impl LiveConfig {
         self.base_branch = check.base_branch.clone();
         self.check_timeout = Duration::from_millis(check.check_timeout_ms);
         self.check_env = check.check_env.clone();
+        self.base_timeout =
+            Duration::from_millis(check.base_timeout_ms.unwrap_or(check.check_timeout_ms));
+        self.failed_test_pattern = check.failed_test_pattern.clone();
         self
     }
 }
@@ -363,6 +524,10 @@ pub struct LiveJobRunner {
     /// The lane token each launched check was given, by key, so its base run
     /// gets the same one. Held in memory only: never written to the job dir.
     tokens: Tokens,
+    /// Whether the jobs it starts can run `yard job end`: set for `yardd`,
+    /// whose jobs get a lane token. A `--direct` run has no service to take
+    /// the call.
+    through_tool: bool,
 }
 
 /// Lane tokens in memory, by job key.
@@ -394,15 +559,54 @@ struct Watched {
     raw: String,
 }
 
+/// The environment a check gets from its `check_env` entries, after the
+/// built-in names: an entry `NAME` passes on the worker's own `NAME`, when it
+/// has one, and `NAME=value` sets it, so a host's entry, which comes later,
+/// overrides the repo's. `path` stands for `PATH`.
+fn check_env_values<'a>(
+    entries: impl Iterator<Item = &'a str>,
+    path: Option<&OsString>,
+) -> Vec<(&'a str, std::ffi::OsString)> {
+    let mut values: Vec<(&str, std::ffi::OsString)> = Vec::new();
+    for entry in entries {
+        let (name, value) = match entry.split_once('=') {
+            Some((name, value)) => (name, Some(value.into())),
+            None => match (entry, path) {
+                ("PATH", Some(path)) => (entry, Some(path.into())),
+                _ => (entry, std::env::var_os(entry)),
+            },
+        };
+        if let Some(value) = value {
+            values.retain(|(known, _)| *known != name);
+            values.push((name, value));
+        }
+    }
+    values
+}
+
 impl LiveJobRunner {
     pub fn new(config: LiveConfig) -> LiveJobRunner {
-        let git = LiveGit::new(config.clones.clone(), config.worktrees.clone());
+        let mut git = LiveGit::new(config.clones.clone(), config.worktrees.clone());
+        git.yard = Some(crate::ports::git::live::cli_binary(&config.yard));
+        git.credential_config = config
+            .credential_config
+            .clone()
+            .or(git.credential_config.take());
+        git.url = config.url.clone();
+        git.token = config.token.clone();
         LiveJobRunner {
             config,
             git,
             setups: Mutex::new(HashMap::new()),
             tokens: Tokens::default(),
+            through_tool: false,
         }
+    }
+
+    /// This runner for `yardd`: its jobs end through `yard job end`.
+    pub fn through_tool(mut self) -> LiveJobRunner {
+        self.through_tool = true;
+        self
     }
 
     /// This runner sharing `tokens` with others, so a runner made to wait on a
@@ -425,6 +629,17 @@ impl LiveJobRunner {
     fn forget_token(&self, key: &str) {
         let mut tokens = self.tokens.lock().unwrap_or_else(PoisonError::into_inner);
         tokens.remove(key);
+    }
+
+    /// The git adapter as lane `key`'s: with the token its check was
+    /// launched with, which this runner keeps for the check's base run. A
+    /// runner rebuilt to wait on the check has none of its own.
+    fn git_for(&self, key: &str) -> LiveGit {
+        let mut git = self.git.clone();
+        if let Some(token) = self.lane_token(key) {
+            git.token = Some(token.0);
+        }
+        git
     }
 
     fn lane_token(&self, key: &str) -> Option<LaneToken> {
@@ -466,15 +681,24 @@ impl LiveJobRunner {
     /// The pick over the list of `spec`'s kind at its tier. `None` for a
     /// kind with no list.
     fn pick_entry(&self, spec: &JobSpec) -> Option<Pick> {
+        self.pick_refusing(spec, &self.config.harness.refuse)
+    }
+
+    /// The pick as on a host that refuses the harnesses `refused`: an entry
+    /// whose harness it refuses is passed over, with that reason.
+    pub fn pick_refusing(&self, spec: &JobSpec, refused: &[String]) -> Option<Pick> {
         let list = self.config.models.get(&(spec.kind, spec.tier))?;
-        Some(pick_from(list, spec))
+        Some(pick_refused(list, spec, |entry| {
+            let harness = self.config.harness.serving(&entry.model)?;
+            refused.contains(&harness.name).then_some(harness.name)
+        }))
     }
 
     /// The `--model` argument for `spec`'s job: the picked entry, or why
     /// none may run.
-    fn model(&self, spec: &JobSpec) -> Result<String, PortError> {
+    fn model(&self, spec: &JobSpec, refused: &[String]) -> Result<String, PortError> {
         let (kind, tier) = (spec.kind, spec.tier);
-        match self.pick_entry(spec) {
+        match self.pick_refusing(spec, refused) {
             None => Err(failed(format!(
                 "no model configured for {kind} jobs at tier {tier}"
             ))),
@@ -547,45 +771,125 @@ impl LiveJobRunner {
             .as_deref()
             .ok_or_else(|| failed(format!("the order for a {kind} job names no model")))?;
         let prompt = dir.join("prompt.md");
+        // A pinned job runs the `delegate` its version holds, through its
+        // link, so a retool moves it too.
+        let delegate = match &order.tools {
+            Some(_) => dir.join(TOOLS_LINK).join("bin").join("delegate"),
+            None => self.config.delegate.clone(),
+        };
         let mut command = self.supervisor(dir);
         if let Some(limit) = order.job_timeout_ms {
             command.arg("--job-timeout-ms").arg(limit.to_string());
         }
-        match &order.resume {
-            // `delegate resume` takes no `--cwd`: the session keeps its own,
-            // and the supervisor runs where the job's worktree is.
-            Some(from) => {
-                let id = self.resumable_id(from)?;
-                command
-                    .arg("--cwd")
-                    .arg(&order.worktree)
-                    .arg("--")
-                    .arg(&self.config.delegate)
-                    .args(["resume", &id, "--model", model]);
+        if is_builtin(order) {
+            // The supervisor reads the order and the resumed job's session
+            // from the job dirs itself.
+            if let Some(from) = &order.resume {
+                self.resumable_id(from, true)?;
             }
-            None => {
-                command
-                    .arg("--")
-                    .arg(&self.config.delegate)
-                    .args(["run", "--model", model, "--cwd"])
-                    .arg(&order.worktree);
+            command.arg("--builtin");
+        } else {
+            // What watches and cancels the job is never its pinned version
+            // (`docs/design/worker.md`, section 9): the supervisor holds the
+            // job with the host's own `delegate`, by a path no link moves.
+            command.arg("--control").arg(self.control_delegate());
+            match &order.resume {
+                // `delegate resume` takes no `--cwd`: the session keeps its own,
+                // and the supervisor runs where the job's worktree is.
+                Some(from) => {
+                    let id = self.resumable_id(from, false)?;
+                    command
+                        .arg("--cwd")
+                        .arg(&order.worktree)
+                        .arg("--")
+                        .arg(&delegate)
+                        .args(["resume", &id, "--model", model]);
+                }
+                None => {
+                    command
+                        .arg("--")
+                        .arg(&delegate)
+                        .args(["run", "--model", model, "--cwd"])
+                        .arg(&order.worktree);
+                }
             }
+            command.arg("--prompt-file").arg(&prompt);
         }
-        command.arg("--prompt-file").arg(&prompt);
         if let Some(path) = &self.config.path {
             command.env("PATH", path);
         }
+        self.git_env(&mut command)?;
         for (name, value) in &order.env {
             command.env(name, value);
         }
+        let skills = order.tools.as_ref().map_or(&[][..], |tools| &tools.skills);
+        self.tools_env(&mut command, dir, skills);
         Ok(command)
+    }
+
+    /// The host's own `delegate`, as a path: a bare name is looked up on
+    /// the runner's `PATH` here, since a pinned job's `PATH` starts with its
+    /// version's `bin`, which holds another `delegate`.
+    fn control_delegate(&self) -> PathBuf {
+        let configured = &self.config.delegate;
+        if configured.components().count() > 1 {
+            return configured.clone();
+        }
+        let path = self
+            .config
+            .path
+            .clone()
+            .or_else(|| std::env::var_os("PATH"))
+            .unwrap_or_default();
+        std::env::split_paths(&path)
+            .map(|dir| dir.join(configured))
+            .find(|candidate| candidate.is_file())
+            .unwrap_or_else(|| configured.clone())
+    }
+
+    /// Point `command` at the tools of the job whose dir is `dir`, when it
+    /// has a [`TOOLS_LINK`]: `<link>/bin` first on `PATH`, `YARD_TOOLS` at the
+    /// link, no `.pyc` written into the version, and each of `skills` at
+    /// `<link>/skills`. Every path goes through the link, so a script a job
+    /// runs later finds the version the link names then.
+    fn tools_env(&self, command: &mut Command, dir: &Path, skills: &[String]) {
+        let link = dir.join(TOOLS_LINK);
+        if fs::symlink_metadata(&link).is_err() {
+            return;
+        }
+        let base = self
+            .config
+            .path
+            .clone()
+            .or_else(|| std::env::var_os("PATH"))
+            .unwrap_or_default();
+        let paths = std::iter::once(link.join("bin")).chain(std::env::split_paths(&base));
+        if let Ok(path) = std::env::join_paths(paths) {
+            command.env("PATH", path);
+        }
+        command
+            .env("YARD_TOOLS", &link)
+            .env("PYTHONDONTWRITEBYTECODE", "1");
+        for name in skills {
+            command.env(name, link.join("skills"));
+        }
     }
 
     /// The supervisor command for a check run in `cwd`: `/bin/sh` with `shell`
     /// as its arguments, a clean environment and a per-job `TMPDIR` the
     /// supervisor makes and removes.
-    fn check_command(&self, key: &str, dir: &Path, cwd: &Path, shell: &[String]) -> Command {
-        self.check_command_for(key, dir, cwd, shell, &self.check_order())
+    /// A base run's command: this runner's check settings, under the base
+    /// run's own timeout.
+    fn base_command(
+        &self,
+        key: &str,
+        dir: &Path,
+        cwd: &Path,
+        shell: &[String],
+    ) -> Result<Command, PortError> {
+        let mut order = self.check_order();
+        order.check_timeout_ms = order.base_timeout_ms.unwrap_or(order.check_timeout_ms);
+        self.check_command_for(key, dir, cwd, shell, &order)
     }
 
     fn check_command_for(
@@ -595,7 +899,7 @@ impl LiveJobRunner {
         cwd: &Path,
         shell: &[String],
         check: &CheckOrder,
-    ) -> Command {
+    ) -> Result<Command, PortError> {
         let tmp = self.config.check_tmp.join(key);
         let mut command = self.supervisor(dir);
         command
@@ -611,24 +915,23 @@ impl LiveJobRunner {
             .into_iter()
             .chain(check.check_env.iter().map(String::as_str));
         let mut env = HashMap::new();
-        for name in names {
-            let value = match (name, &self.config.path) {
-                ("PATH", Some(path)) => Some(path.clone()),
-                _ => std::env::var_os(name),
-            };
-            if let Some(value) = value {
-                command.env(name, &value);
-                env.insert(name, value);
-            }
+        for (name, value) in check_env_values(names, self.config.path.as_ref()) {
+            command.env(name, &value);
+            env.insert(name, value);
         }
         command.env("TMPDIR", &tmp);
+        self.git_env(&mut command)?;
         command.args(["--", "/bin/sh"]);
         // A cargo that finds no sccache server starts one, and the server
         // keeps that cargo's `TMPDIR`. The run's own `TMPDIR` is removed when
         // it ends, which would break every later build on the machine, so the
         // shared server is started first under the parent of every run's
         // `TMPDIR`. One already running refuses, and the run's cargo uses it.
-        // The server is shared: it is never stopped here.
+        // The server is shared: it is never stopped here. Tests must not use
+        // the real wrapper: a test's `check_tmp` is inside a temp dir it
+        // deletes, so a test that starts the server here breaks every later
+        // build on the machine. Each test that runs a check puts
+        // `no_rustc_wrapper` at the root of its temp dir.
         if let Some(wrapper) = sccache_wrapper(cwd, &|name| env.get(name).cloned()) {
             command
                 .args(["-c", START_SCCACHE, "sh"])
@@ -637,7 +940,20 @@ impl LiveJobRunner {
                 .arg("/bin/sh");
         }
         command.args(shell);
-        command
+        Ok(command)
+    }
+
+    /// Give a job what every git process yard starts gets: yard's own git
+    /// config in place of the host's, and on another host the network API
+    /// and the lane's token in place of a config path.
+    fn git_env(&self, command: &mut Command) -> Result<(), PortError> {
+        for (name, value) in self.git.env()? {
+            match value {
+                Some(value) => command.env(name, value),
+                None => command.env_remove(name),
+            };
+        }
+        Ok(())
     }
 
     /// Start the supervisor and return once it holds the job's lock, or
@@ -733,12 +1049,23 @@ impl LiveJobRunner {
             }
             return supervise::write_atomic(&exit, STOPPED).map_err(io_failed(&exit));
         }
+        let builtin = self.builtin(key)?;
+        if builtin && read(&exit)?.is_none() && builtin::stop(&dir) {
+            // Asked to stop, the supervisor stops its harness and records
+            // the end; its session is killed after, if it has not.
+            let until = Instant::now() + CTL_STOP_WAIT;
+            while read(&exit)?.is_none() && Instant::now() < until {
+                thread::sleep(POLL / 4);
+            }
+        }
         if read(&exit)?.is_none() {
             stop_session(lock)?;
         }
         if self.kind(key)? == JobKind::Check {
             let tmp = self.config.check_tmp.join(key);
             supervise::remove_tree(&tmp).map_err(io_failed(&tmp))?;
+        } else if builtin {
+            // The harness ran in the supervisor's session: nothing else to stop.
         } else if let Some(id) = self.delegate_id(key)? {
             self.cancel(&id)?;
         }
@@ -773,15 +1100,25 @@ impl LiveJobRunner {
         Ok((!id.is_empty()).then(|| id.to_string()))
     }
 
-    /// The `delegate` id of the ended model job `key`, when its session can
-    /// be resumed: it was a model job and `delegate run` printed an id.
-    fn resumable_id(&self, key: &str) -> Result<String, PortError> {
+    /// The id a job resuming the ended model job `key` continues, when its
+    /// session can be resumed: for a `builtin` resume the harness's session
+    /// id that job's stream showed, else the id its `delegate run` printed.
+    fn resumable_id(&self, key: &str, builtin: bool) -> Result<String, PortError> {
         check_key(key)?;
-        let id = match self.kind(key)? {
-            JobKind::Check => None,
-            _ => self.delegate_id(key)?,
+        let id = match (self.kind(key)?, builtin) {
+            (JobKind::Check, _) => None,
+            (_, true) => builtin::session(&self.dir(key)),
+            (_, false) => self.delegate_id(key)?,
         };
-        id.ok_or_else(|| failed(format!("job {key} has no delegate session to resume")))
+        let what = if builtin { "harness" } else { "delegate" };
+        id.ok_or_else(|| failed(format!("job {key} has no {what} session to resume")))
+    }
+
+    /// Whether the job `key` runs on a `builtin` harness, as its order says.
+    fn builtin(&self, key: &str) -> Result<bool, PortError> {
+        let order = read(&self.dir(key).join(ORDER))?;
+        let order: Option<Order> = order.and_then(|text| serde_json::from_str(&text).ok());
+        Ok(order.as_ref().is_some_and(is_builtin))
     }
 
     /// The ids of the findings the job `key` was sent.
@@ -807,6 +1144,36 @@ impl LiveJobRunner {
             return Ok(Some(Err(JobState::Failed)));
         }
         Ok(Some(self.delegate_id(key)?.ok_or(JobState::Failed)))
+    }
+
+    /// The model job's result once it has ended, waiting at most `timeout`:
+    /// `None` while it runs, `Err(state)` when it is decided without one. A
+    /// `builtin` job's is the record its supervisor kept; a `delegate` one's
+    /// is what `delegate watch` printed.
+    fn ended_record(
+        &self,
+        key: &str,
+        timeout: Duration,
+    ) -> Result<Option<Result<Watched, JobState>>, PortError> {
+        if self.builtin(key)? {
+            let Some(ended) = self.supervised(key, timeout)? else {
+                return Ok(None);
+            };
+            if ended.trim() != "0" {
+                return Ok(Some(Err(JobState::Failed)));
+            }
+            let record = builtin::read_record(&self.dir(key));
+            let raw = String::new();
+            return Ok(Some(Ok(Watched { record, raw })));
+        }
+        let begun = Instant::now();
+        Ok(match self.model_id(key, timeout)? {
+            None => None,
+            Some(Err(state)) => Some(Err(state)),
+            Some(Ok(id)) => self
+                .watch(&id, timeout.saturating_sub(begun.elapsed()))?
+                .map(Ok),
+        })
     }
 
     /// Wait up to `timeout` for a `delegate` job and return what `watch`
@@ -874,11 +1241,6 @@ impl LiveJobRunner {
         }
     }
 
-    fn ended(&self, id: &str) -> Result<Watched, PortError> {
-        let watched = self.watch(id, Duration::from_secs(1))?;
-        watched.ok_or_else(|| failed(format!("job {id} has not ended")))
-    }
-
     /// The lane worktree a check ran in, as its inputs recorded it.
     fn lane(&self, key: &str) -> Result<PathBuf, PortError> {
         let path = self.dir(key).join("worktree");
@@ -890,7 +1252,12 @@ impl LiveJobRunner {
     /// The tests a check's log names as failed. Empty when it has no log.
     fn check_failed(&self, key: &str) -> Result<Vec<String>, PortError> {
         let log = read(&self.dir(key).join("stdout"))?.unwrap_or_default();
-        Ok(failed_tests(&log))
+        match &self.config.failed_test_pattern {
+            Some(pattern) => Ok(FailedTestPattern::new(pattern)
+                .map_err(failed)?
+                .failed_tests(&log)),
+            None => Ok(failed_tests(&log)),
+        }
     }
 
     /// The inputs of a check's base run, written once.
@@ -980,7 +1347,7 @@ impl LiveJobRunner {
         let checkout = dir.join("checkout");
         // Always through the clone's lock, which tests for the checkout: a
         // checkout that exists may be one another start is still writing.
-        self.git
+        self.git_for(key)
             .add_base_worktree(&lane, &checkout, &self.config.base_branch)?;
         // Read after the checkout: a stop that claimed the run before this read
         // has locked it, and one that claims it later removes the checkout.
@@ -991,7 +1358,9 @@ impl LiveJobRunner {
             let script = format!("{tests} \"$@\"");
             let mut shell = vec!["-c".to_string(), script, "sh".to_string()];
             shell.extend(names.iter().cloned());
-            let command = self.check_command(base, &dir, &checkout, &shell);
+            let mut command = self.base_command(base, &dir, &checkout, &shell)?;
+            // The base run uses its check's tools.
+            self.tools_env(&mut command, &self.dir(key), &[]);
             let command = Self::with_lane_token(command, self.lane_token(key).as_ref());
             self.spawn_supervisor(&dir, command)?;
         }
@@ -1005,12 +1374,12 @@ impl LiveJobRunner {
             return Ok(());
         }
         let lane = self.lane(key)?;
-        self.git
+        self.git_for(key)
             .remove_base_worktree(&lane, &self.dir(base).join("checkout"))
     }
 
     /// The check settings this runner's config gives.
-    fn check_order(&self) -> CheckOrder {
+    pub(crate) fn check_order(&self) -> CheckOrder {
         let config = &self.config;
         CheckOrder {
             check: config.check.clone(),
@@ -1018,6 +1387,10 @@ impl LiveJobRunner {
             base_branch: config.base_branch.clone(),
             check_timeout_ms: u64::try_from(config.check_timeout.as_millis()).unwrap_or(u64::MAX),
             check_env: config.check_env.clone(),
+            base_timeout_ms: Some(
+                u64::try_from(config.base_timeout.as_millis()).unwrap_or(u64::MAX),
+            ),
+            failed_test_pattern: config.failed_test_pattern.clone(),
         }
     }
 
@@ -1025,6 +1398,22 @@ impl LiveJobRunner {
     /// after the cross-family rule, and its filled brief; for a check the
     /// repo's check settings.
     pub fn prepare(&self, spec: &JobSpec) -> Result<Order, PortError> {
+        self.prepare_refusing(spec, &self.config.harness.refuse)
+    }
+
+    /// [`LiveJobRunner::prepare`] for a host that refuses the harnesses
+    /// `refused`: no entry on one of them is picked, and an activation
+    /// whose model runs on one is refused.
+    pub fn prepare_refusing(&self, spec: &JobSpec, refused: &[String]) -> Result<Order, PortError> {
+        let mut order = self.prepare_order(spec, refused)?;
+        if let Some(model) = &order.model {
+            order.harness = self.config.harness.serving(model);
+        }
+        refuse(&order, refused, "the job")?;
+        Ok(order)
+    }
+
+    fn prepare_order(&self, spec: &JobSpec, refused: &[String]) -> Result<Order, PortError> {
         let mut order = Order {
             kind: spec.kind,
             ticket: spec.ticket,
@@ -1038,6 +1427,10 @@ impl LiveJobRunner {
             env: Vec::new(),
             start_within_secs: Some(START_WITHIN_SECS),
             token: spec.token.clone(),
+            tools: None,
+            pin_tools: false,
+            review: None,
+            harness: None,
         };
         if spec.kind == JobKind::Check {
             order.check = Some(self.check_order());
@@ -1059,7 +1452,7 @@ impl LiveJobRunner {
             ];
             return Ok(order);
         }
-        order.model = Some(self.model(spec)?);
+        order.model = Some(self.model(spec, refused)?);
         order.job_timeout_ms = self
             .config
             .job_timeout
@@ -1084,7 +1477,7 @@ impl LiveJobRunner {
             let section = repair_section(&section, failure, &output);
             spec.brief = format!("{}\n\n{}", spec.brief, section);
         }
-        order.prompt = Some(fill(&template, &spec));
+        order.prompt = Some(fill(&template, &spec, &self.config.base_branch));
         Ok(order)
     }
 
@@ -1095,13 +1488,15 @@ impl LiveJobRunner {
         if let Some(started) = self.find(key)? {
             return Ok(started);
         }
+        let refused = &self.config.harness.refuse;
+        refuse(order, refused, &format!("job {key}"))?;
         let dir = self.dir(key);
         if !dir.exists() {
             // Checked before the job dir exists: a resume that cannot start
             // leaves no inputs behind, so the fresh start under this key is
             // not bound to the resume's order.
             if let Some(from) = &order.resume {
-                self.resumable_id(from)?;
+                self.resumable_id(from, is_builtin(order))?;
             }
             self.write_order(key, order)?;
         }
@@ -1110,14 +1505,22 @@ impl LiveJobRunner {
         // from it to process the result are the ones the job ran with.
         let recorded = read(&dir.join(ORDER))?;
         let recorded: Option<Order> = recorded.and_then(|text| serde_json::from_str(&text).ok());
-        // The token is not on disk: it comes with this launch.
-        let token = order.token.clone();
+        // The token is not on disk: it comes with this launch, in the order
+        // or, on another host, beside the API's address.
+        let token = order
+            .token
+            .clone()
+            .or_else(|| self.config.token.clone().map(LaneToken));
         let order = recorded.as_ref().unwrap_or(order);
+        refuse(order, refused, &format!("job {key}"))?;
         let kind = self.kind(key)?;
         let command = match (kind, &order.check) {
             (JobKind::Check, Some(check)) => {
                 let shell = ["-c".to_string(), check.check.clone()];
-                self.check_command_for(key, &dir, &order.worktree, &shell, check)
+                let mut command =
+                    self.check_command_for(key, &dir, &order.worktree, &shell, check)?;
+                self.tools_env(&mut command, &dir, &[]);
+                command
             }
             (JobKind::Check, None) => {
                 return Err(failed(format!("the order for check {key} has no check")));
@@ -1132,11 +1535,15 @@ impl LiveJobRunner {
         }
         // An activation's token is in its order's environment: no lane
         // token to set, and none to remove.
-        let command = if kind == JobKind::Activation {
+        let mut command = if kind == JobKind::Activation {
             command
         } else {
             Self::with_lane_token(command, token.as_ref())
         };
+        // A model job names itself to `yard job end` by its key.
+        if !matches!(kind, JobKind::Activation | JobKind::Check) {
+            command.env("YARD_JOB", key);
+        }
         self.spawn_supervisor(&dir, command)?;
         Ok(JobHandle(key.to_string()))
     }
@@ -1170,6 +1577,20 @@ impl LiveJobRunner {
         }
         let lock = read(&lock_path)?.ok_or_else(|| failed(format!("no lock under key {key}")))?;
         self.end(key, &lock, "stopped", "the job was stopped")
+    }
+
+    /// Stop a job and, for a check, its base run and the base checkout.
+    fn stop_job_and_base(&self, key: &str) -> Result<(), PortError> {
+        self.stop_run(key)?;
+        if self.kind(key)? == JobKind::Check {
+            // A check's base run goes with it. Claimed before any checkout is
+            // made, so a start that comes later finds it stopped.
+            let base = base_key(key);
+            self.write_base_inputs(&base)?;
+            self.stop_run(&base)?;
+            self.drop_base(key, &base)?;
+        }
+        Ok(())
     }
 
     /// Stop the base run of a check, if one was started, and remove its
@@ -1226,7 +1647,9 @@ impl LiveJobRunner {
     }
 
     /// Wait for a check. A check that fails and names failing tests runs them
-    /// again on the base when the repo sets `check_tests`, unless it ended
+    /// again on the base when the repo sets `check_tests` and the branch holds
+    /// the base's head (a branch behind it gets no base run: it is stale, and
+    /// the conductor merges the base in first), unless it ended
     /// some other way than a failed run (see [`CheckEnd`]): its result says
     /// which fail there too. A check that
     /// names no test, a build error for one, or that has no `check_tests`
@@ -1243,6 +1666,17 @@ impl LiveJobRunner {
         let failed = self.check_failed(key)?;
         let no_base = self.config.check_tests.is_none();
         if failed.is_empty() || no_base || CheckEnd::of(&ended) != CheckEnd::Failed {
+            self.stop_base(key)?;
+            return Ok(Some(JobState::Failed));
+        }
+        // A branch that lacks main's head is stale whatever failed: the
+        // conductor merges main in and checks again before any base verdict,
+        // so no base run is made for it (D-241-1).
+        let lane = self.lane(key)?;
+        if self
+            .git_for(key)
+            .lacks_base(&lane, &self.config.base_branch)?
+        {
             self.stop_base(key)?;
             return Ok(Some(JobState::Failed));
         }
@@ -1279,10 +1713,18 @@ fn fill_inputs(temp: &Path, order: &Order) -> Result<(), PortError> {
     }
     let order = &Order {
         token: None,
+        review: order.review.clone().map(|review| ReviewOrder {
+            fetch_token: None,
+            ..review
+        }),
         ..order.clone()
     };
     let text = serde_json::to_string(order).map_err(|e| failed(format!("an order: {e}")))?;
     fs::write(&order_path, text).map_err(io_failed(&order_path))?;
+    if let Some(tools) = &order.tools {
+        let link = temp.join(TOOLS_LINK);
+        std::os::unix::fs::symlink(&tools.dir, &link).map_err(io_failed(&link))?;
+    }
     if order.kind == JobKind::Check {
         let lane = order
             .worktree
@@ -1298,9 +1740,37 @@ fn fill_inputs(temp: &Path, order: &Order) -> Result<(), PortError> {
     Ok(())
 }
 
+/// Refuse a model job on a harness the host refuses (`refuse_harness`),
+/// whichever path the harness takes. Where refusals are set, a model job
+/// whose order names no harness is refused too: its harness is unknown.
+fn refuse(order: &Order, refused: &[String], job: &str) -> Result<(), PortError> {
+    if refused.is_empty() || order.kind == JobKind::Check {
+        return Ok(());
+    }
+    match &order.harness {
+        Some(harness) if refused.contains(&harness.name) => Err(failed(format!(
+            "this host refuses harness {}: {job} is not started",
+            harness.name
+        ))),
+        Some(_) => Ok(()),
+        None => Err(failed(format!(
+            "{job} names no harness, and this host refuses harnesses ({}): it is not started",
+            refused.join(", ")
+        ))),
+    }
+}
+
+/// Whether the order names a `builtin` harness.
+fn is_builtin(order: &Order) -> bool {
+    order
+        .harness
+        .as_ref()
+        .is_some_and(|harness| harness.builtin)
+}
+
 /// The key of a failed check's base run.
 fn base_key(key: &str) -> String {
-    format!("{key}-base")
+    format!("{key}{BASE_SUFFIX}")
 }
 
 fn watched(stdout: &[u8]) -> Watched {
@@ -1415,7 +1885,7 @@ fn wait_pid(pid: libc::pid_t, timeout: Duration) -> io::Result<bool> {
 /// no such process, or it has ended and only waits to be reaped. With the pid
 /// it names one process: a pid another process has since taken has another
 /// start time.
-pub(super) fn process_start(pid: u32) -> Option<String> {
+pub(crate) fn process_start(pid: u32) -> Option<String> {
     let out = Command::new("ps")
         .args(["-o", "stat=,lstart=", "-p", &pid.to_string()])
         .env("LC_ALL", "C")
@@ -1596,7 +2066,8 @@ fn check_output(state: &Path, log: &str) -> String {
         .unwrap_or_else(|error| format!("(the log cannot be read: {error})"))
 }
 
-fn fill(template: &str, spec: &JobSpec) -> String {
+/// `base` is the repo's base branch, the value of `{{base}}`.
+fn fill(template: &str, spec: &JobSpec, base: &str) -> String {
     let findings: String = spec
         .findings
         .iter()
@@ -1631,6 +2102,7 @@ fn fill(template: &str, spec: &JobSpec) -> String {
         let value = [
             ("{{ticket}}", ticket.as_str()),
             ("{{main}}", main.as_str()),
+            ("{{base}}", base),
             ("{{files}}", files.as_str()),
             ("{{findings}}", findings.as_str()),
             ("{{docs}}", spec.docs.as_str()),
@@ -1736,6 +2208,8 @@ struct VerifyBlock {
     causes: std::collections::BTreeMap<i64, Cause>,
     #[serde(default)]
     elsewhere: Vec<String>,
+    #[serde(default)]
+    quotes: std::collections::BTreeMap<i64, Quote>,
 }
 
 #[derive(Deserialize)]
@@ -1902,10 +2376,16 @@ fn parse(kind: JobKind, text: &str, sent: &[FindingId]) -> Result<JobOutput, Unp
                     "the `{VERIFY_BLOCK}` block gives a cause a verify may not give: {cause}"
                 )));
             }
+            let quotes: Vec<(FindingId, Quote)> = parsed
+                .quotes
+                .into_iter()
+                .map(|(id, quote)| (FindingId(id), quote))
+                .collect();
             let known = open
                 .iter()
                 .chain(&preexisting)
                 .chain(causes.iter().map(|(id, _)| id))
+                .chain(quotes.iter().map(|(id, _)| id))
                 .all(|id| sent.contains(id));
             let once = distinct(&open) && distinct(&surveyor) && distinct(&preexisting);
             // A finding held for surveyor stays open until surveyor settles it.
@@ -1924,6 +2404,7 @@ fn parse(kind: JobKind, text: &str, sent: &[FindingId]) -> Result<JobOutput, Unp
                     preexisting,
                     causes,
                     elsewhere: parsed.elsewhere,
+                    quotes,
                 }),
                 false => Err(Unparsed::Invalid),
             }
@@ -2025,6 +2506,12 @@ fn tokens(record: &Value) -> Result<Option<u64>, ()> {
 /// unknown.
 fn usage(record: &Value) -> Usage {
     let count = |field| record.pointer(field).and_then(Value::as_u64);
+    let string = |field| {
+        record
+            .pointer(field)
+            .and_then(Value::as_str)
+            .map(String::from)
+    };
     Usage {
         input_tokens: count(INPUT_TOKENS),
         output_tokens: count(OUTPUT_TOKENS),
@@ -2035,6 +2522,23 @@ fn usage(record: &Value) -> Usage {
             .and_then(Value::as_f64)
             .filter(|cost| cost.is_finite() && *cost >= 0.0),
         cost_estimated: record.pointer(COST_ESTIMATED).and_then(Value::as_bool),
+        // Only a `builtin` job's record has these.
+        session_id: string("/yard/sessionId"),
+        harness: string("/yard/harness"),
+        harness_version: string("/yard/harnessVersion"),
+        model_reported: string("/yard/modelReported"),
+        retries: record
+            .pointer("/yard/retries")
+            .and_then(Value::as_u64)
+            .and_then(|n| u32::try_from(n).ok()),
+        // Claude Code reports a resumed session's cost so far; every other
+        // harness `delegate` runs reports the run's own (P-467, read from
+        // the job records of resumed sessions).
+        cost_per_session: record
+            .pointer(BACKEND)
+            .and_then(Value::as_str)
+            .map(|backend| backend == "claude"),
+        duration_ms: count(DURATION_MS),
     }
 }
 
@@ -2060,7 +2564,9 @@ fn record_state(kind: JobKind, record: Option<&Value>, sent: &[FindingId]) -> Jo
 }
 
 /// Walk `list` in order and take the first entry the family rules allow
-/// (`docs/design/models.md`, section 3): a review, behaviour or verify job
+/// (`docs/design/models.md`, section 3), passing over an entry whose
+/// `harness` the ticket is marked `not-harness:` for (move.md section 9):
+/// a review, behaviour or verify job
 /// never runs on a family recorded on the ticket's build and fix jobs; a fix
 /// job takes the build's family when the list has an entry of it.
 pub fn pick_from(list: &[Model], spec: &JobSpec) -> Pick {
@@ -2068,11 +2574,14 @@ pub fn pick_from(list: &[Model], spec: &JobSpec) -> Pick {
         spec.kind,
         JobKind::Review | JobKind::Behaviour | JobKind::Verify
     );
+    // The build's family counts only when the list has an entry of it the
+    // ticket's marks leave: an entry passed over for its harness is not one
+    // the fix could take.
     let builder = match spec.kind {
-        JobKind::Fix => spec
-            .builder
-            .as_ref()
-            .filter(|family| list.iter().any(|entry| &entry.family == *family)),
+        JobKind::Fix => spec.builder.as_ref().filter(|family| {
+            list.iter()
+                .any(|entry| &entry.family == *family && !marked_off(entry, spec))
+        }),
         _ => None,
     };
     let mut skipped = Vec::new();
@@ -2080,8 +2589,17 @@ pub fn pick_from(list: &[Model], spec: &JobSpec) -> Pick {
         .iter()
         .map(|entry| (entry.model.clone(), entry.provider.clone()))
         .collect();
+    let marked: Vec<String> = list
+        .iter()
+        .filter(|entry| marked_off(entry, spec))
+        .map(Model::name)
+        .collect();
     for entry in list {
         let why = match builder {
+            _ if marked_off(entry, spec) => format!(
+                "{MARKED_OFF}{}",
+                entry.harness.as_deref().unwrap_or_default()
+            ),
             _ if reviews && spec.authors.contains(&entry.family) => {
                 format!("family {} wrote the change", entry.family)
             }
@@ -2096,6 +2614,8 @@ pub fn pick_from(list: &[Model], spec: &JobSpec) -> Pick {
                     chosen: Some(chosen),
                     skipped,
                     list: listed,
+                    marked,
+                    harness_gap: false,
                 };
             }
         };
@@ -2105,7 +2625,57 @@ pub fn pick_from(list: &[Model], spec: &JobSpec) -> Pick {
         chosen: None,
         skipped,
         list: listed,
+        marked,
+        harness_gap: false,
     }
+}
+
+/// What a pick says of an entry passed over for its harness, before the
+/// harness's name.
+pub const MARKED_OFF: &str = "the ticket is marked not-harness:";
+
+/// Whether the ticket's `not-harness:` marks pass `entry` over.
+fn marked_off(entry: &Model, spec: &JobSpec) -> bool {
+    entry
+        .harness
+        .as_ref()
+        .is_some_and(|harness| spec.not_harness.contains(harness))
+}
+
+/// [`pick_from`] over `list` on a host that refuses the harness `refuses`
+/// names for an entry: such an entry is passed over, with that reason, and
+/// the pick is a harness gap when no entry is chosen and the ticket's
+/// `not-harness` marks pass over each entry the host leaves (D-164-1).
+pub fn pick_refused(
+    list: &[Model],
+    spec: &JobSpec,
+    refuses: impl Fn(&Model) -> Option<String>,
+) -> Pick {
+    let usable: Vec<Model> = list
+        .iter()
+        .filter(|entry| refuses(entry).is_none())
+        .cloned()
+        .collect();
+    let mut pick = pick_from(&usable, spec);
+    pick.harness_gap = pick.chosen.is_none()
+        && !list.is_empty()
+        && usable.iter().all(|entry| marked_off(entry, spec));
+    for entry in list {
+        if let Some(name) = refuses(entry) {
+            let why = format!("this host refuses harness {name}");
+            pick.skipped.push((entry.name(), why));
+        }
+    }
+    pick.list = list
+        .iter()
+        .map(|entry| (entry.model.clone(), entry.provider.clone()))
+        .collect();
+    pick.marked = list
+        .iter()
+        .filter(|entry| marked_off(entry, spec))
+        .map(Model::name)
+        .collect();
+    pick
 }
 
 /// Why no entry of a step's list may run: each entry and the rule that
@@ -2135,6 +2705,15 @@ impl JobRunner for LiveJobRunner {
         self.pick_entry(spec)
     }
 
+    fn check_command(&self) -> Option<Vec<String>> {
+        let check = self.check_order();
+        Some(
+            std::iter::once(check.check)
+                .chain(check.check_env)
+                .collect(),
+        )
+    }
+
     fn start(&self, key: &str, spec: &JobSpec) -> Result<JobHandle, PortError> {
         check_key(key)?;
         if let Some(started) = self.find(key)? {
@@ -2148,8 +2727,12 @@ impl JobRunner for LiveJobRunner {
 
     /// A job exists once its supervisor, or a stop, has taken the job dir's
     /// lock.
+    fn ends_through_tool(&self) -> bool {
+        self.through_tool
+    }
+
     fn can_resume(&self, job: &JobHandle) -> bool {
-        self.resumable_id(&job.0).is_ok()
+        self.resumable_id(&job.0, false).is_ok() || self.resumable_id(&job.0, true).is_ok()
     }
 
     /// A new job under `key` that runs `delegate resume` on `from`'s session
@@ -2191,17 +2774,11 @@ impl JobRunner for LiveJobRunner {
         if !self.dir(key).is_dir() {
             return Ok(());
         }
+        // The token is forgotten after the base checkout is removed, which
+        // runs git as the lane.
+        let stopped = self.stop_job_and_base(key);
         self.forget_token(key);
-        self.stop_run(key)?;
-        if self.kind(key)? == JobKind::Check {
-            // A check's base run goes with it. Claimed before any checkout is
-            // made, so a start that comes later finds it stopped.
-            let base = base_key(key);
-            self.write_base_inputs(&base)?;
-            self.stop_run(&base)?;
-            self.drop_base(key, &base)?;
-        }
-        Ok(())
+        stopped
     }
 
     fn wait(&self, job: &JobHandle) -> Result<JobState, PortError> {
@@ -2230,13 +2807,12 @@ impl JobRunner for LiveJobRunner {
         if self.dir(key).join(TIMED_OUT).exists() {
             return self.time_out(key).map(Some);
         }
-        let begun = Instant::now();
         let left = self.time_left(key)?;
         let timeout = left.map_or(timeout, |left| timeout.min(left));
-        let ended = match self.model_id(key, timeout)? {
+        let ended = match self.ended_record(key, timeout)? {
             None => None,
             Some(Err(state)) => return Ok(Some(state)),
-            Some(Ok(id)) => self.watch(&id, timeout.saturating_sub(begun.elapsed()))?,
+            Some(Ok(watched)) => Some(watched),
         };
         let Some(watched) = ended else {
             return match self.time_left(key)? {
@@ -2260,6 +2836,13 @@ impl JobRunner for LiveJobRunner {
         check_key(key)?;
         if self.kind(key)? == JobKind::Check {
             return Ok(None);
+        }
+        if self.builtin(key)? {
+            let dir = self.dir(key);
+            return Ok(match builtin::read_record(&dir) {
+                Some(record) => tokens(&record).ok().flatten(),
+                None => builtin::tokens_so_far(&dir),
+            });
         }
         let Some(id) = self.delegate_id(key)? else {
             return Ok(None);
@@ -2313,12 +2896,22 @@ impl JobRunner for LiveJobRunner {
                 },
             });
         }
-        let id = match self.model_id(key, Duration::ZERO)? {
+        let watched = match self.ended_record(key, Duration::ZERO)? {
             None => return Err(failed(format!("job {key} has not ended"))),
-            Some(Err(_)) => return Ok(failed_launch("stderr")),
-            Some(Ok(id)) => id,
+            Some(Err(_)) => {
+                let mut result = failed_launch("stderr");
+                // A stopped, timed out or lease-lost builtin job still has
+                // the turns it ran: its supervisor kept them in the record.
+                if self.builtin(key)?
+                    && let Some(record) = builtin::read_record(&dir)
+                {
+                    result.tokens = tokens(&record).ok().flatten();
+                    result.usage = usage(&record);
+                }
+                return Ok(result);
+            }
+            Some(Ok(watched)) => watched,
         };
-        let watched = self.ended(&id)?;
         let timed_out = read(&dir.join(TIMED_OUT))?;
         let record = watched.record.as_ref();
         let kept = record.and_then(text).unwrap_or(&watched.raw);
