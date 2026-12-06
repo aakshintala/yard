@@ -2432,6 +2432,7 @@ fn a_worker_never_gets_a_file_it_names_read_back_in_a_prompt() {
         builds: None,
         repos: Vec::new(),
         only_marked: false,
+        check_env: Vec::new(),
     });
     let workers = Arc::new(Workers::default());
     assert!(workers.insert(connection));
@@ -2683,6 +2684,7 @@ impl ScriptedWorker {
             builds,
             repos: Vec::new(),
             only_marked: false,
+            check_env: Vec::new(),
         };
         self.stream.write_all(capacity.line().as_bytes()).unwrap();
     }
@@ -4785,6 +4787,61 @@ fn the_hosts_check_env_is_appended_to_the_repos() {
         order.check.unwrap().check_env,
         ["CI", "RUST_LOG", "CARGO_BUILD_JOBS"]
     );
+}
+
+/// A receipt's command is what the worker runs: a host entry the repo's list
+/// already holds is not appended, so repo `A=1 A=2` with host `A=1` is
+/// `A=1 A=2`, not the list of repo `A=1 A=2 A=1`.
+#[test]
+fn the_receipt_command_holds_the_host_env_as_the_worker_appends_it() {
+    use crate::ports::job_runner::remote::Connection;
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    let _server = listener.accept().unwrap();
+    let connection = Arc::new(Connection::new("lane-host", client));
+    connection.receive(Message::Capacity {
+        lanes: None,
+        builds: None,
+        repos: Vec::new(),
+        only_marked: false,
+        check_env: vec!["A=1".to_string()],
+    });
+    let workers = Arc::new(Workers::default());
+    assert!(workers.insert(connection));
+    let dir = temp_dir("receipt-command");
+    let env = |entries: &[&str]| entries.iter().map(|e| e.to_string()).collect::<Vec<_>>();
+    let command = |repo: &[&str], host: &[&str]| {
+        let mut config = worker_config(&dir, "127.0.0.1:1", RIGHT);
+        config.check_env = env(host);
+        let mut order = check_order(&dir);
+        order.check.as_mut().unwrap().check_env = env(repo);
+        let ran = runner::Runner::new(config).with_host_env(&order);
+        let check = ran.check.unwrap();
+        (check.check, check.check_env)
+    };
+    let remote = |repo: &[&str]| {
+        let mut check = check_order(&dir).check.unwrap();
+        check.check_env = env(repo);
+        RemoteJobRunner {
+            lane_token: no_lane_token(),
+            workers: workers.clone(),
+            host: "lane-host".to_string(),
+            policy: LiveJobRunner::new(
+                worker_config(&dir, "127.0.0.1:1", RIGHT)
+                    .live()
+                    .with_check(&check),
+            ),
+        }
+        .check_command()
+        .unwrap()
+    };
+    let (check, ran) = command(&["A=1", "A=2"], &["A=1"]);
+    let first = remote(&["A=1", "A=2"]);
+    assert_eq!(first[0], check);
+    assert_eq!(first[1..], ran[..]);
+    // The repo's own repeat is kept: it runs with the last value.
+    assert_ne!(remote(&["A=1", "A=2", "A=1"]), first);
 }
 
 /// The worker reads its lanes disk and memory for each heartbeat.

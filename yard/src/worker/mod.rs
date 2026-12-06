@@ -745,6 +745,7 @@ impl Worker {
             builds,
             repos,
             only_marked,
+            check_env: self.config.check_env.clone(),
         });
     }
 

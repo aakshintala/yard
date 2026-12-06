@@ -57,8 +57,8 @@ pub struct Facts {
     /// (`check.main_red`): once main is green it is merged in and the check
     /// runs again.
     pub check_main_red: Option<CommitSha>,
-    /// The commits a check was lost on since the last `unparked`, one entry
-    /// per loss.
+    /// The commits a check was lost on in a row: one entry per loss, cleared by
+    /// an `unparked`, a new head and any check result that is not a loss.
     pub lost: Vec<CommitSha>,
     /// The commit last pushed.
     pub pushed: Option<CommitSha>,
@@ -441,6 +441,7 @@ impl Facts {
                 | Event::JobStopped { .. } => facts.unparked,
                 _ => false,
             };
+            let head = facts.head.clone();
             match event {
                 // A pick comes before every model job, so it would break any run.
                 // A wip save follows every job, so it would break any run too.
@@ -1037,6 +1038,16 @@ impl Facts {
                 | Event::Other { .. }
                 | Event::Unknown => {}
             }
+            // The losses count in a row on one head: a new head, or a check
+            // that ran to a result of its own, ends the streak.
+            if facts.head != head
+                || matches!(
+                    event,
+                    Event::Checked { .. } | Event::CheckFailed { .. } | Event::CheckMainRed { .. }
+                )
+            {
+                facts.lost.clear();
+            }
         }
         facts.repeated = repeated.map(|(event, count)| (event.clone(), count));
         facts
@@ -1577,6 +1588,7 @@ mod tests {
             Event::Checked {
                 job: JobId(2),
                 commit: sha(commit),
+                receipt: None,
             },
             Event::Pushed {
                 commit: sha(commit),
@@ -1585,6 +1597,56 @@ mod tests {
                 commit: sha(commit),
             },
         ]
+    }
+
+    fn lost(commit: &str) -> Event {
+        Event::CheckLost {
+            job: JobId(2),
+            commit: sha(commit),
+        }
+    }
+
+    fn built(commit: &str) -> Event {
+        Event::Built {
+            job: JobId(1),
+            commit: sha(commit),
+        }
+    }
+
+    #[test]
+    fn a_check_result_that_is_not_a_loss_ends_the_streak_of_lost_checks() {
+        let main_red = Event::CheckMainRed {
+            job: JobId(3),
+            commit: sha("c1"),
+            what: "main is red".to_string(),
+        };
+        let failed = Event::CheckFailed {
+            job: JobId(3),
+            commit: sha("c1"),
+            tests: Vec::new(),
+            log: String::new(),
+        };
+        for between in [main_red, failed] {
+            let events = [built("c1"), lost("c1"), lost("c1"), between, lost("c1")];
+            assert_eq!(Facts::fold(&events).lost.len(), 1);
+        }
+        let passed = shipped("c1")[0].clone();
+        let events = [built("c1"), lost("c1"), lost("c1"), passed, lost("c1")];
+        assert_eq!(Facts::fold(&events).lost.len(), 1);
+    }
+
+    #[test]
+    fn a_new_head_ends_the_streak_of_lost_checks() {
+        let events = [
+            built("c1"),
+            lost("c1"),
+            lost("c1"),
+            built("c2"),
+            built("c1"),
+        ];
+        assert!(Facts::fold(&events).lost.is_empty());
+        let events = [built("c1"), lost("c1"), lost("c1"), lost("c1")];
+        assert_eq!(Facts::fold(&events).lost.len(), 3);
     }
 
     fn reviewed(findings: &[i64]) -> Event {
@@ -1710,6 +1772,7 @@ mod tests {
                 Event::Checked {
                     job: JobId(2),
                     commit: sha("c1"),
+                    receipt: None,
                 },
                 Step::Push,
             ),
@@ -1754,6 +1817,7 @@ mod tests {
         events.push(Event::Checked {
             job: JobId(9),
             commit: sha("c1"),
+            receipt: None,
         });
         assert_eq!(at(&events, Some(&green)), Position::Run(Step::WaitCi));
     }
@@ -1992,6 +2056,7 @@ mod tests {
             Event::Checked {
                 job: JobId(2),
                 commit: sha("c1abcdef99"),
+                receipt: None,
             },
             Event::Pushed {
                 commit: sha("c1abcdef99"),
@@ -3825,6 +3890,7 @@ mod tests {
             Event::Checked {
                 job: JobId(2),
                 commit: sha("c1"),
+                receipt: None,
             },
         ]
     }

@@ -60,6 +60,7 @@ fn host_reports(world: &World) {
         builds: None,
         repos: Vec::new(),
         only_marked: false,
+        check_env: Vec::new(),
     });
     // The worker's end stays open for the test.
     std::mem::forget(peer);
