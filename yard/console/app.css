@@ -3,7 +3,7 @@
 @font-face { font-family: "Atkinson Hyperlegible Next"; font-weight: 700; font-style: normal; font-display: swap; src: url("fonts/AtkinsonHyperlegibleNext-Bold.woff2") format("woff2"); }
 :root {
   --ballast: #E9ECE6; --sheet: #FBFCFA; --ink: #1C2A24; --quiet: #5F6C65; --rule: #D3D9D1;
-  --lamp: #F2B705; --lamp-soft: #FCEFC2; --owner: #1E5A44; --owner-ink: #F3F8F4; --red: #A8201A;
+  --lamp: #F2B705; --lamp-soft: #FCEFC2; --owner: #1E5A44; --owner-ink: #F3F8F4; --tick: #2563C9; --red: #A8201A;
 }
 * { box-sizing: border-box; }
 html, body { height: 100%; }
@@ -115,16 +115,27 @@ summary::-webkit-details-marker { display: none; }
 details[open] summary .more { display: none; }
 details:not([open]) summary .less { display: none; }
 .body { margin-top: 8px; font-size: 15px; color: #33423B; border-left: 3px solid var(--rule); padding-left: 12px; }
-.body p, .bubble p { margin: 0 0 8px; white-space: pre-wrap; }
 .bubble p:last-child { margin: 0; }
 .body a { font-weight: 700; }
 .reply { background: none; border: 0; padding: 4px 0; min-height: 30px; color: var(--quiet); font-size: 13px; text-decoration: underline; text-underline-offset: 3px; }
 .reply[aria-pressed="true"] { color: var(--ink); font-weight: 700; }
 .mine { display: flex; flex-direction: column; align-items: flex-end; margin: 0 0 20px 0; max-width: none; }
-.mine .bubble { background: var(--owner); color: var(--owner-ink); border-radius: 14px 14px 3px 14px; padding: 10px 14px; font-size: 17px; line-height: 1.4; max-width: 52ch; }
+.mine .bubble { background: var(--owner); color: var(--owner-ink); border-radius: 14px 14px 3px 14px; padding: 10px 14px; font-size: 17px; line-height: 1.4; max-width: min(52ch, 100%); min-width: 0; }
 .mine .bubble a { color: var(--owner-ink); }
 .mine .meta { font-size: 13px; color: var(--quiet); margin-top: 4px; }
-.event { color: var(--quiet); font-size: 14px; margin: 0 0 20px 42px; }
+/* The owner's tick: a grey ring once stored, a filled blue disc once every owing role has picked the post up. */
+.tick { display: inline-flex; vertical-align: -3px; margin-left: 4px; }
+.tick svg { fill: none; stroke: var(--quiet); stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+.tick.read svg circle { fill: var(--tick); stroke: var(--tick); }
+.tick.read svg path { stroke: #fff; stroke-width: 2; }
+/* Whether anything is being done: the indicator moves while a role works, and is a still ring while roles only hold the post. */
+.activity { display: inline-flex; align-items: center; gap: 7px; color: var(--quiet); }
+.activity .ind { flex: none; width: 9px; height: 9px; border-radius: 50%; border: 1.5px solid currentColor; }
+.activity.moving .ind { background: var(--owner); border-color: var(--owner); }
+p.act { margin: 0 0 16px; font-size: 14px; }
+@media (prefers-reduced-motion: no-preference) { .activity.moving .ind { animation: act-pulse 1.4s ease-in-out infinite; } }
+@keyframes act-pulse { 50% { opacity: .35; transform: scale(.7); } }
+.event { color: var(--quiet); font-size: 14px; margin: 0 0 20px 42px; white-space: pre-line; overflow-wrap: anywhere; }
 .event.first { margin-left: 0; }
 .question { background: var(--lamp-soft); border-radius: 12px; padding: 16px 18px 6px; margin: 6px 0 20px; box-shadow: inset 5px 0 0 var(--lamp); }
 .question .who { color: #5E5320; }
@@ -136,6 +147,23 @@ details:not([open]) summary .less { display: none; }
 .opt .pro, .opt .con { font-size: 15px; color: #4A4424; }
 .opt .rec, .recw { font-size: 14px; font-weight: 700; }
 .recw { margin: 0 0 8px; }
+/* Markdown (console-cards.md). A wide table or a long code line scrolls inside the post; the page never scrolls sideways. */
+.md { min-width: 0; max-width: 100%; }
+.md > :first-child { margin-top: 0; }
+.md > :last-child { margin-bottom: 0; }
+.md p, .md ul, .md ol, .md blockquote, .md pre, .md table { margin: 0 0 8px; }
+.md ul, .md ol { padding-left: 22px; }
+.md li > ul, .md li > ol { margin: 2px 0 0; }
+.md h1, .md h2, .md h3, .md h4, .md h5, .md h6 { font-size: 1em; font-weight: 700; margin: 12px 0 6px; }
+.md blockquote { border-left: 3px solid var(--rule); padding-left: 10px; margin-left: 0; margin-right: 0; }
+.md code { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: .88em; background: rgba(0, 0, 0, .06); border-radius: 4px; padding: 0 3px; }
+.md pre { max-width: 100%; overflow-x: auto; white-space: pre; overflow-wrap: normal; background: rgba(0, 0, 0, .06); border-radius: 6px; padding: 8px 10px; }
+.md pre code { background: none; padding: 0; border-radius: 0; }
+.md table { display: block; max-width: 100%; overflow-x: auto; border-collapse: collapse; overflow-wrap: normal; }
+.md th, .md td { border: 1px solid var(--rule); padding: 4px 8px; text-align: left; vertical-align: top; }
+.md hr { border: 0; border-top: 1px solid var(--rule); margin: 12px 0; }
+.said { margin: 0 0 6px; padding-left: 10px; border-left: 3px solid var(--rule); }
+.sysgrid li .said p { color: var(--ink); margin: 0 0 6px; }
 .opt .chose { display: inline-block; font-size: 13px; font-weight: 700; border: 1.5px solid var(--ink); border-radius: 6px; padding: 0 6px; margin-left: 6px; background: var(--sheet); }
 .question.quiet { background: var(--ballast); box-shadow: inset 5px 0 0 var(--rule); }
 .question.quiet .who, .question.quiet .opt:not(.chosen), .question.quiet .opt:not(.chosen) .pro, .question.quiet .opt:not(.chosen) .con { color: var(--quiet); }
@@ -215,7 +243,6 @@ h3.sec { font-size: 14px; color: var(--quiet); font-weight: 400; margin: 18px 0 
 .tag { display: inline-block; font-size: 12px; font-weight: 700; padding: 1px 7px; border-radius: 99px; border: 1px solid var(--rule); color: var(--quiet); }
 .id { font-variant-numeric: tabular-nums; font-size: 13px; color: var(--quiet); }
 .id.small { font-size: 11px; margin-top: 2px; }
-.row.decision .dtext { white-space: pre-wrap; }
 details.replaced > summary { color: var(--quiet); margin-top: 8px; min-height: 44px; display: flex; align-items: center; }
 .pos.red { color: var(--red); } .pos.amber { color: #7A4F00; } .pos.green { color: #17702F; }
 dl.kv { display: grid; grid-template-columns: auto 1fr; gap: 4px 12px; margin: 4px 0; }

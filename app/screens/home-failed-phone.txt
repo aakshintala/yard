@@ -1,0 +1,8 @@
+home "" 0 0 390 844 bg=#e0e0e0 ink=#202020
+- "Home" 16 14 211 21 bg=#e0e0e0 ink=#202020
+home-origin "https://yard.example.ts.net" 235 18 139 12 bg=#e0e0e0 ink=#808080
+home-error "Could not reach Yard at https://yard.example.ts.net" 16 56 358 20 bg=#e0e0e0 ink=#202020
+try-again "" 16 88 82 24 bg=#e0e0e0 ink=#202020 label="Try again"
+- "Try again" 28 90 58 20 bg=#e0e0e0 ink=#202020
+change-address "" 106 88 126 24 bg=#e0e0e0 ink=#202020 label="Change address"
+- "Change address" 118 90 102 20 bg=#e0e0e0 ink=#202020

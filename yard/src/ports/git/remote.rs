@@ -149,6 +149,11 @@ impl Git for RemoteGit {
         self.in_worktree(worktree, |worktree| GitCall::Reset { worktree, to })
     }
 
+    fn tree(&self, worktree: &Worktree, commit: &CommitSha) -> Result<String, PortError> {
+        let commit = commit.clone();
+        self.in_worktree(worktree, |worktree| GitCall::Tree { worktree, commit })
+    }
+
     fn parents(
         &self,
         worktree: &Worktree,
@@ -242,9 +247,29 @@ impl Git for RemoteGit {
         self.in_worktree(worktree, |worktree| GitCall::DiffStat { worktree })
     }
 
+    fn uncommitted(&self, worktree: &Worktree) -> Result<String, PortError> {
+        self.in_worktree(worktree, |worktree| GitCall::Uncommitted { worktree })
+    }
+
     fn on_main(&self, worktree: &Worktree, paths: &[String]) -> Result<Vec<String>, PortError> {
         let paths = paths.to_vec();
         self.in_worktree(worktree, |worktree| GitCall::OnMain { worktree, paths })
+    }
+
+    fn has_line(
+        &self,
+        worktree: &Worktree,
+        commit: &CommitSha,
+        path: &str,
+        line: &str,
+    ) -> Result<bool, PortError> {
+        let (commit, path, line) = (commit.clone(), path.to_string(), line.to_string());
+        self.in_worktree(worktree, |worktree| GitCall::HasLine {
+            worktree,
+            commit,
+            path,
+            line,
+        })
     }
 
     fn exists_on_base(&self, repo: &str, path: &str) -> Result<bool, PortError> {

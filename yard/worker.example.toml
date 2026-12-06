@@ -1,7 +1,9 @@
 # An example `yard worker` config (worker.toml), read from
 # $YARD_WORKER_CONFIG or `yard worker --config <file>`, and by `yard runner`.
-# Every key but lanes, builds, runner and lease is required; an unknown key
-# is an error. A relative path is read against this file's directory. See
+# Every key but url, lanes, builds, only_marked, runner, lease, tools, bare,
+# disks, min_avail_mem_pct, max_mem_pressure, check_env, refuse_harness and
+# [skills] is required; an unknown key is an error. A relative path is read
+# against this file's directory. See
 # docs/design/worker.md.
 
 # yardd's [service] worker_listen address, as host:port.
@@ -33,6 +35,10 @@ worktrees = "worktrees"
 # lower of these and its own cap. Absent is no ceiling. Reread on SIGHUP.
 # lanes = 2
 # builds = 1
+# Optional: take only tickets marked `host:<host>` (`yard ticket mark`) whose
+# text came from inside the team. Set it on a host whose lanes run as the
+# owner's own account. Default false. Reread on SIGHUP.
+# only_marked = true
 # Optional: the runner's socket, which the worker forwards every job, check
 # and git call to. Default /run/yard-runner/runner.sock. The runner reads this
 # same file and ignores token_file.
@@ -41,3 +47,60 @@ worktrees = "worktrees"
 # read. Default <state>/lease. Where the runner runs as another user, put it
 # in a directory only the worker's user can write.
 # lease = "/var/lib/yard-worker/lease"
+# Optional: where this host keeps its tools' versions, one dir each, which
+# the worker writes. Each job runs with the version it started with
+# (docs/design/worker.md section 9). Where the runner runs as another user,
+# that user must not be able to write it: the worker refuses to start if it
+# can. Absent, or with no [tools] in yard.toml, jobs start unpinned.
+# tools = "/var/lib/yard-worker/tools"
+# Optional: the harnesses ([harness.<name>] in yard.toml) this host runs no
+# job on. yard does not read delegate's own settings: a harness that delegate
+# refuses here is refused here only by this list. Set it before any harness
+# in yard.toml is changed to via = "builtin". yardd offers this host no job
+# on a listed harness, and the runner refuses one on either path. Default
+# none.
+# refuse_harness = ["example-agent"]
+# Optional: the directory of the worker's bare repositories, one per repo.
+# Every push and remote branch delete runs there, from a bundle the runner
+# writes, never in a lane's worktree or clone. Default `bare` in the lease's
+# directory (<state>/bare when lease is unset). The
+# worker makes it mode 0700 and refuses to start when it has another owner or
+# a wider mode, and when a directory above it is one another user could
+# write. Where the runner runs as another user, so `state` is the runner's,
+# set it to a directory only the worker's user can write.
+# bare = "/var/lib/yard-worker/bare"
+# Optional: this host's guards (docs/design/repos.md, section 5). Past one,
+# the host takes no ticket and starts no build. The lanes disk (worktrees) is
+# guarded at 20 GB unless an entry names it.
+# [[disks]]
+# path = "/var"
+# min_free_gb = 10
+# Available memory under this share of the host's memory. Default 10.
+# min_avail_mem_pct = 10
+# Linux only: memory pressure (some avg60) over this. Default none.
+# max_mem_pressure = 40
+# Optional: entries this host adds to each check's environment, after the
+# order's own. A name passes on the worker's own value; NAME=value sets it,
+# so a small host can lower a build's threads for itself.
+# check_env = ["CARGO_BUILD_JOBS=2"]
+# Optional: true makes this the review worker (deploy/INSTALL.md section 12):
+# it registers with the review scope and takes only review, behaviour review
+# and verify jobs, each fetched into a checkout of the runner's own.
+# review = false
+# Optional, review worker only: yardd's socket, which the worker asks for each
+# fetch token when `url` is unset (the worker's user is in the socket's group;
+# its runner's is not). One of `socket` and `url` is needed.
+# socket = "/run/yard/yardd.sock"
+# Optional, review worker only: where the runner fetches <owner>/<name> from.
+# Default https://github.com.
+# remote = "https://github.com"
+# Optional: by harness, the environment variable it reads its skills dir
+# from, set for each job to <its tools>/skills. An empty name says the
+# harness has none, and its jobs' skills are unpinned. List every harness a
+# lane on this host uses: one left out reads its live skills dir, and a job
+# whose order names it is recorded as unpinned, as one with an empty name is.
+# With no [skills] at all, each model job's record says its skills are
+# unpinned. Must be the last
+# table in this file.
+# [skills]
+# example-harness = "EXAMPLE_SKILLS_DIR"

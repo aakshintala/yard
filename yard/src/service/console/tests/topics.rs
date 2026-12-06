@@ -114,6 +114,7 @@ fn to_fix(world: &World, id: TicketId, fixes: u32) {
             Event::Checked {
                 job: JobId(2),
                 commit: sha(commit),
+                receipt: None,
             },
             Event::Pushed {
                 commit: sha(commit),
@@ -168,6 +169,7 @@ fn to_fix(world: &World, id: TicketId, fixes: u32) {
         });
         events.extend(checked(&commit));
         events.push(Event::Verified {
+            unquoted: Vec::new(),
             node: None,
             reading: None,
             job: JobId(5),
@@ -271,9 +273,10 @@ fn topic_reads_rebuild_the_fixtures() {
 
     let needs = json_of(&world, "/api/needs-you");
     rebuilt("needs-you.json", &needs);
-    // Oldest first by the last post: 2 (asked), 100 (flywheel replied), 1
-    // (surveyor replied), 215 (the alert to the owner, a topic root).
-    assert_eq!(ids(&needs["topics"]), [2, 100, 1, 215]);
+    // Oldest first by the last post: 2 (asked), 1 (surveyor replied, its
+    // question still open), 215 (the alert to the owner, a topic root). 100,
+    // where flywheel only replied to the owner's note, asks the owner nothing.
+    assert_eq!(ids(&needs["topics"]), [2, 1, 215]);
     let alerts: Vec<(&str, &Value, &Value)> = needs["alerts"]
         .as_array()
         .unwrap()

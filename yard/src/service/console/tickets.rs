@@ -143,6 +143,79 @@ pub fn list(store: &Store) -> Result<Value, StoreError> {
     Ok(json!({ "tickets": tickets }))
 }
 
+/// `merging` on `GET /api/system`: the tickets in flight at the merge step
+/// (`now`), and those at the CI wait that would go to it once CI passes on
+/// their head (`waiting`): every review approves, as after a merge of main.
+pub fn merging(store: &Store) -> Result<Value, StoreError> {
+    let (mut now, mut waiting) = (0, 0);
+    for read in read_all(store)?
+        .iter()
+        .filter(|read| read.group == Some(Group::Flight))
+    {
+        match running_step(derived(read)) {
+            Some(Step::Merge) => now += 1,
+            Some(Step::WaitCi) => {
+                let mut facts = read.facts.clone();
+                facts.ci_passed = facts.head.clone();
+                let passed = place(Shape::from(&read.ticket), &facts, None).position;
+                if running_step(passed) == Some(Step::Merge) {
+                    waiting += 1;
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(json!({ "now": now, "waiting": waiting }))
+}
+
+/// The step a position runs or waits at; `None` for a park or the end.
+fn running_step(position: Position) -> Option<Step> {
+    match position {
+        Position::Run(step) | Position::Wait { step, .. } => Some(step),
+        Position::Park(_) | Position::Finished => None,
+    }
+}
+
+/// `waiting` on `GET /api/system`: each parked ticket with its taker, then
+/// each open ticket that is not parked and has an open blocker; the owner's
+/// first, then a role's, then the blocked, oldest first in each.
+pub fn waiting(store: &Store) -> Result<Vec<Value>, StoreError> {
+    let mut rows: Vec<(u8, Timestamp, TicketId, &str, String)> = Vec::new();
+    let mut parked = std::collections::BTreeSet::new();
+    for park in store.parks()? {
+        if !parked.insert(park.ticket) {
+            continue;
+        }
+        let (rank, kind) = match park.taker.as_str() {
+            "owner" => (0, "owner"),
+            _ => (1, "role"),
+        };
+        rows.push((rank, park.since, park.ticket, kind, park.taker));
+    }
+    for ticket in store.list_tickets()? {
+        if ticket.state != TicketState::Open || parked.contains(&ticket.id) {
+            continue;
+        }
+        let blockers = store.open_blockers(ticket.id)?;
+        if !blockers.is_empty() {
+            let on: Vec<String> = blockers.iter().map(ToString::to_string).collect();
+            rows.push((2, ticket.created_at, ticket.id, "blocker", on.join(", ")));
+        }
+    }
+    rows.sort_by_key(|(rank, since, ticket, ..)| (*rank, *since, *ticket));
+    rows.into_iter()
+        .map(|(_, since, ticket, kind, on)| {
+            Ok(json!({
+                "ticket": ticket.to_string(),
+                "title": store.ticket(ticket)?.title,
+                "kind": kind,
+                "on": on,
+                "since": since.0,
+            }))
+        })
+        .collect()
+}
+
 /// `GET /api/tickets/{id}`; `None` for a ticket the store does not have. Any
 /// ticket it has is shown, listed or not.
 pub fn one(store: &Store, models: &Models, id: TicketId) -> Result<Option<Value>, StoreError> {
@@ -540,6 +613,9 @@ fn step_text(event: &Event) -> Option<String> {
         Event::Diagnosed { .. } => "Diagnosed".to_string(),
         Event::DiagnoseAgain { by } => format!("Diagnosis run again on the deep list by {by}"),
         Event::Built { .. } => "Built".to_string(),
+        Event::Checked {
+            receipt: Some(job), ..
+        } => format!("Checked locally: passed before on the same files (check job {job})"),
         Event::Checked { .. } => "Checked locally".to_string(),
         Event::CheckFailed { tests, .. } => match tests.len() {
             0 => "Local check failed".to_string(),
@@ -561,6 +637,7 @@ fn step_text(event: &Event) -> Option<String> {
         Event::RerunRequested { .. } => "CI failed: rerun asked".to_string(),
         Event::JobRetried { kind, .. } => format!("Job retried once: {kind}"),
         Event::JobStopped { by, .. } => format!("Job stopped by {by}"),
+        Event::JobEnded { outcome, .. } => format!("Job ended: {outcome}"),
         Event::MainMerged { .. } => "Merged main into the branch".to_string(),
         Event::MergeRepairStarted { files, .. } => {
             format!(
@@ -575,7 +652,7 @@ fn step_text(event: &Event) -> Option<String> {
         Event::MergeResolved { full: Some(_), .. } => {
             "Merge of main resolved: the code and behaviour reviews run again".to_string()
         }
-        Event::MainMergedBeforeRerun { .. } => "CI failed: merged main before a rerun".to_string(),
+        Event::MainMergedBeforeRerun { .. } => "Merged main before a rerun".to_string(),
         Event::FlakeSeen { test, .. } => format!("Flaky test: {test}"),
         Event::FlakeFiled { test, ticket } => format!("Filed {ticket} for flaky {test}"),
         Event::HostFiled { test, ticket } => format!("Filed {ticket} for host failure {test}"),

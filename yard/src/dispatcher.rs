@@ -38,6 +38,7 @@ use crate::conductor::{
     Wait, place,
 };
 use crate::config::Config;
+use crate::gauges::Limit;
 use crate::ports::clock::Clock;
 use crate::ports::github::{BaseCi, main_counted};
 use crate::service::{Lanes, ServiceError, Shared, State, holder};
@@ -84,6 +85,8 @@ pub struct Dispatcher {
     passes: Vec<JoinHandle<()>>,
     /// When the last backup was made, on the clock's monotonic reading.
     last_backup: Option<Duration>,
+    /// When each repo's issues were last polled, on the same clock.
+    last_poll: HashMap<String, Duration>,
     /// Where the once-per-ticket "placed nowhere" line goes; stderr unless a
     /// test takes it.
     unplaced_log: Box<dyn Fn(&str) + Send>,
@@ -116,6 +119,7 @@ impl Dispatcher {
             shared,
             passes: Vec::new(),
             last_backup: None,
+            last_poll: HashMap::new(),
             unplaced_log: Box::new(|line| eprintln!("{line}")),
         })
     }
@@ -162,6 +166,7 @@ impl Dispatcher {
             eprintln!("yardd: releasing idle condition holders: {error}");
         }
         self.read_main();
+        self.sync_issues();
         self.read_hosts();
         if let Err(error) = self
             .store
@@ -173,7 +178,9 @@ impl Dispatcher {
         crate::service::hosts::alert_down(&self.store, &self.config, &self.shared, down_now);
         self.delete_old_saves(now);
         self.stop_again();
+        self.read_local_gauges();
         let launched = self.launch();
+        self.read_guards();
         backup?;
         Ok(launched?)
     }
@@ -227,6 +234,26 @@ impl Dispatcher {
                 });
             if let Err(error) = deleted {
                 eprintln!("yardd: deleting {ticket}'s saved work: {error}");
+            }
+        }
+    }
+
+    /// Sync each repo's issues and tickets, polling the issues every
+    /// `[github] issue_poll_secs` (`docs/design/move.md`, section 5). A
+    /// poll that fails is tried again when the next one is due.
+    fn sync_issues(&mut self) {
+        let every = Duration::from_secs(self.config.github.issue_poll_secs);
+        let now = self.clock.monotonic();
+        for repo in self.config.repos.keys() {
+            let poll = self
+                .last_poll
+                .get(repo)
+                .is_none_or(|last| now >= *last + every);
+            if poll {
+                self.last_poll.insert(repo.clone(), now);
+            }
+            if let Err(error) = self.lanes.sync_issues(repo, poll) {
+                eprintln!("yardd: syncing the issues of {repo}: {error}");
             }
         }
     }
@@ -483,6 +510,70 @@ impl Dispatcher {
         }
     }
 
+    /// Read the disks and memory of each host that runs in this process,
+    /// as a worker reads its own for its heartbeat. Off in tests, which set
+    /// a host's reading themselves.
+    fn read_local_gauges(&self) {
+        if !self.shared.reads_local_gauges() {
+            return;
+        }
+        for (name, host) in &self.config.hosts {
+            if !self.config.remote(name) {
+                let gauges = host.guards().read(&self.config.worktrees);
+                self.shared.slots(name).set_gauges(Some(gauges));
+            }
+        }
+    }
+
+    /// Keep `host:<name>:disk` and `host:<name>:memory` (repos.md section
+    /// 5; D-180-1): open once work waited on a limit the host is past, with
+    /// the tickets placed on the host that it held; closed once the host is
+    /// back within the limit. A host past a limit that nothing waited on
+    /// opens no record.
+    fn read_guards(&self) {
+        for name in self.config.hosts.keys() {
+            let slots = self.shared.slots(name);
+            for limit in Limit::ALL {
+                let condition = limit.condition(name);
+                let kept = match slots.passed(limit) {
+                    None => {
+                        slots.clear_guarded(limit);
+                        self.store.condition_close(&condition).map(drop)
+                    }
+                    Some(why) => match slots.guarded(limit) {
+                        None => Ok(()),
+                        Some(held) => self.waiting_on(name, &held).and_then(|tickets| {
+                            self.store.condition_set(&condition, &tickets, Some(&why))
+                        }),
+                    },
+                };
+                if let Err(error) = kept {
+                    eprintln!("yardd: the {condition} condition: {error}");
+                }
+            }
+        }
+    }
+
+    /// Of `held`, the tickets still open, not stopped and placed on `host`.
+    fn waiting_on(
+        &self,
+        host: &str,
+        held: &BTreeSet<TicketId>,
+    ) -> Result<Vec<TicketId>, StoreError> {
+        let mut waiting = Vec::new();
+        for id in held {
+            if self.store.ticket(*id)?.state != TicketState::Open {
+                continue;
+            }
+            let events = self.store.events(*id)?;
+            if stopped(&events).is_none() && pinned(&events, &self.config).as_deref() == Some(host)
+            {
+                waiting.push(*id);
+            }
+        }
+        Ok(waiting)
+    }
+
     fn is_open(&self, name: &str) -> Result<bool, StoreError> {
         Ok(self
             .store
@@ -551,7 +642,7 @@ impl Dispatcher {
             }
         }
         // In start order (`docs/design/order.md`, section 3).
-        let ready = self.store.ready_ordered()?;
+        let ready = self.store.ready_ordered(&self.config.milestones())?;
         candidates.extend(ready.iter().map(|(ticket, _)| (ticket.id, None)));
         let closing = self.store.close_requested()?;
         candidates.extend(closing.iter().map(|id| (*id, None)));
@@ -620,6 +711,26 @@ impl Dispatcher {
                 }
                 _ => {}
             }
+            // A marked ticket that holds a claim is no ready ticket, so
+            // placement says nothing of it: its host is down, or the mark
+            // now bars the host it is held on.
+            if !is_ready
+                && !closing.contains(&id)
+                && let Some(marked) = &ticket.host_mark
+            {
+                let on = host.as_deref().unwrap_or(&self.config.service.host);
+                let down = on == marked
+                    && (!connected(&self.config, &self.shared, on) || state.awaiting.contains(on));
+                let why = match mark_bars(&self.config, &self.shared, &ticket, on, false) {
+                    Some(bar) => Some(bar),
+                    None if down => Some("down".to_string()),
+                    None => None,
+                };
+                if let Some(why) = why {
+                    let why = format!("held for host {marked}: {why}");
+                    unplaced.insert(id, (ticket.repo.clone(), why));
+                }
+            }
             // In backoff or paused, nothing starts; the unplaced list above
             // stays current.
             if state.paused || state.not_before.get(&id).is_some_and(|at| *at > now) {
@@ -634,7 +745,15 @@ impl Dispatcher {
                 host.as_deref(),
                 &mut medians,
             )?;
-            if admitted.is_err() {
+            if let Err(why) = admitted {
+                // A ready ticket, or one held and waiting after an unpark,
+                // marked for a host that cannot take it now (its lanes are
+                // full) says so, as one placed nowhere does.
+                let waiting = is_ready || standing(&self.store, id)? == Standing::Waiting;
+                if let (true, Some(marked)) = (waiting, &ticket.host_mark) {
+                    let why = format!("held for host {marked}: {why}");
+                    unplaced.insert(id, (ticket.repo.clone(), why));
+                }
                 continue;
             }
             if self.start(id) {
@@ -829,6 +948,66 @@ pub fn serves(config: &Config, shared: &Shared, host: &str, repo: &str) -> bool 
     }
 }
 
+/// Whether `host` takes only tickets marked for it: its worker's
+/// `only_marked`. A host that runs in this process never does; a worker not
+/// connected, or connected with no `capacity` heard yet, is taken to.
+pub fn only_marked(config: &Config, shared: &Shared, host: &str) -> bool {
+    config.remote(host)
+        && shared
+            .workers
+            .get(host)
+            .and_then(|connection| connection.capacity())
+            .is_none_or(|capacity| capacity.only_marked)
+}
+
+/// Why `ticket` may not be claimed on `host` under the host marks
+/// (identities.md section 3), or `None` when it may: a ticket marked for a
+/// host runs on no other, and a host that takes only marked tickets takes
+/// only those marked for it whose text came from inside the team. A ticket
+/// already admitted on the host (`draining`) is not turned off by the host
+/// turning `only_marked` (D-162-2).
+pub fn mark_bars(
+    config: &Config,
+    shared: &Shared,
+    ticket: &Ticket,
+    host: &str,
+    draining: bool,
+) -> Option<String> {
+    crate::store::mark_bar(ticket, host, only_marked(config, shared, host), draining)
+}
+
+/// The hosts that take only marked tickets ([`only_marked`]), for a store
+/// that claims for them ([`Store::with_only_marked`]).
+pub fn only_marked_hosts(config: &Config, shared: &Shared) -> BTreeSet<String> {
+    config
+        .hosts
+        .keys()
+        .filter(|host| only_marked(config, shared, host))
+        .cloned()
+        .collect()
+}
+
+/// Why a ticket marked for `marked` is not placed there, as `yard status`
+/// and `yard ticket show` print it: "held for host <name>: <reason>".
+fn held_for(
+    config: &Config,
+    shared: &Shared,
+    awaiting: &BTreeSet<String>,
+    ticket: &Ticket,
+    marked: &str,
+) -> String {
+    let why = if !config.hosts.contains_key(marked) {
+        "it is not in [hosts]".to_string()
+    } else if !connected(config, shared, marked) || awaiting.contains(marked) {
+        "down".to_string()
+    } else if !serves(config, shared, marked, &ticket.repo) {
+        format!("it does not list {}", ticket.repo)
+    } else {
+        mark_bars(config, shared, ticket, marked, false).unwrap_or_else(|| "no lane".to_string())
+    };
+    format!("held for host {marked}: {why}")
+}
+
 /// The host a ticket is pinned to: the one its `placed` names, else
 /// `[service] host` once it has a worktree (it started before placement
 /// was recorded). `None` while it can still go anywhere.
@@ -891,8 +1070,9 @@ pub fn in_flight(
 /// The host a ready `ticket` goes to: of the connected hosts that serve its
 /// repo, the one with the most free lanes, ties in config order. A host with
 /// none free where the ticket, the fix for a red main, may start over the cap
-/// ([`may_pass_cap`]) ranks above one where it may not. `Err` says why none
-/// does.
+/// ([`may_pass_cap`]) ranks above one where it may not. A host the host
+/// marks bar ([`mark_bars`]) is never chosen. `Err` says why none does: for
+/// a marked ticket, why its host does not take it.
 pub fn place_ready(
     store: &Store,
     config: &Config,
@@ -902,7 +1082,15 @@ pub fn place_ready(
     let repo = ticket.repo.as_str();
     let in_flight = in_flight(store, config, shared, Some(ticket.id))?;
     let awaiting = shared.lock().awaiting.clone();
+    // Where the ticket is placed already: a guard that holds it there holds
+    // this ticket, which the condition counts.
+    let placed_on = pinned(&store.events(ticket.id)?, config);
     let mut best: Option<(i64, String)> = None;
+    let mut barred = false;
+    // The best of the hosts past a guard, which are offered no ticket.
+    let mut guarded: Option<(i64, String, Limit, String)> = None;
+    // A connected worker that has sent no reading of its host yet.
+    let mut unread: Option<&String> = None;
     for host in config.host_order() {
         if !connected(config, shared, host)
             || awaiting.contains(host)
@@ -910,24 +1098,82 @@ pub fn place_ready(
         {
             continue;
         }
+        if mark_bars(config, shared, ticket, host, false).is_some() {
+            barred = true;
+            continue;
+        }
+        if shared.slots(host).unread() {
+            unread.get_or_insert(host);
+            continue;
+        }
         let used = in_flight.iter().filter(|(on, _)| on == host).count();
         let lanes = caps(store, config, shared, host)?.lanes;
-        let free = i64::from(lanes) - used as i64;
+        let mut free = i64::from(lanes) - used as i64;
+        // The repo's own ceiling on the host, under the host's cap: not one
+        // the marked fix passes.
+        let mut repo_full = false;
+        if let Some(most) = config.repos.get(repo).and_then(|settings| settings.lanes) {
+            let room = i64::from(most) - repo_lanes(&in_flight, host, repo) as i64;
+            repo_full = room <= 0;
+            free = free.min(room);
+        }
         // A host the marked fix may start on over its cap beats one at its
         // cap that it may not, but not one with a lane free.
         let score = match free <= 0
+            && !repo_full
             && may_pass_cap(config, shared, ticket, &in_flight, host, used, lanes)
         {
             true => 1,
             false => free * 2,
         };
+        if let Some((limit, why)) = shared.slots(host).past_a_limit() {
+            if guarded.as_ref().is_none_or(|(most, ..)| score > *most) {
+                guarded = Some((score, host.clone(), limit, why));
+            }
+            continue;
+        }
         if best.as_ref().is_none_or(|(most, _)| score > *most) {
             best = Some((score, host.clone()));
         }
     }
+    // A host past a guard that would have taken the ticket, where no other
+    // host can, holds it: the guard's wait condition opens. A ticket not yet
+    // placed there is not one of the condition's tickets.
+    if let Some((score, host, limit, why)) = guarded
+        && score > 0
+        && best.as_ref().is_none_or(|(most, _)| *most <= 0)
+    {
+        shared.slots(&host).note_guarded(
+            limit,
+            (placed_on.as_deref() == Some(host.as_str())).then_some(ticket.id),
+        );
+        if best.is_none() {
+            return Ok(Err(format!(
+                "{host} is past its {} floor: {why}",
+                limit.name()
+            )));
+        }
+    }
     Ok(best
         .map(|(_, host)| host)
-        .ok_or_else(|| format!("no connected host lists {repo}")))
+        .ok_or_else(|| match &ticket.host_mark {
+            Some(marked) => held_for(config, shared, &awaiting, ticket, marked),
+            None if barred => {
+                format!("every connected host that lists {repo} takes only tickets marked for it")
+            }
+            None => match unread {
+                Some(host) => format!("{host} has sent no reading of its disks and memory yet"),
+                None => format!("no connected host lists {repo}"),
+            },
+        }))
+}
+
+/// How many of `in_flight` on `host` are of `repo`.
+fn repo_lanes(in_flight: &[(String, Ticket)], host: &str, repo: &str) -> usize {
+    in_flight
+        .iter()
+        .filter(|(on, other)| on == host && other.repo == repo)
+        .count()
 }
 
 /// Admission: whether a pass over `id` may start now, and on which host,
@@ -997,14 +1243,25 @@ pub fn admit(
     if let Some(refused) = refused(&shared.lock(), config, shared, judged, id) {
         return Ok(Err(refused));
     }
+    // The close in force: a request no park has followed. A close that
+    // parked and was unparked is over, so the ticket is ordinary work again.
+    let closing = store.close_requested()?.contains(&id);
+    // The host marks bind every pass that does the ticket's work, the
+    // dispatcher's, an explicit `yard run` and an asked host's alike
+    // (identities.md section 3). A close starts no work. A ticket `yard host
+    // forget` took from its host is judged where it would run now: marked
+    // for the host it was taken from, it runs on no other.
+    // A ticket this host already holds drains across the host turning
+    // `only_marked`, unless a mark changed since its claim (D-162-2).
+    let draining = store.held_by(&holder(&host))?.contains(&id) && store.drains(id)?;
+    if !closing && let Some(bar) = mark_bars(config, shared, &ticket, &host, draining) {
+        return Ok(Err(bar));
+    }
     if let Some(stop) = stopped(&events) {
         return Ok(Err(format!(
             "{id} is stopped by {stop}: yard unpark it first"
         )));
     }
-    // The close in force: a request no park has followed. A close that
-    // parked and was unparked is over, so the ticket is ordinary work again.
-    let closing = store.close_requested()?.contains(&id);
     // A hold keeps ordinary work off the ticket; closing it on request goes on.
     if store.is_held(id)? && !closing {
         return Ok(Err(format!(
@@ -1039,6 +1296,35 @@ pub fn admit(
         let over_cap = may_pass_cap(config, shared, &ticket, &in_flight, &host, used, lanes);
         if used >= lanes as usize && !closing && !over_cap {
             return Ok(Err(format!("all {lanes} lanes on {host} are taken")));
+        }
+        // The repo's own ceiling on any one host (repos.md section 5), which
+        // keeps a lane for the other repos sharing the host.
+        let ceiling = config.repos.get(&ticket.repo).and_then(|repo| repo.lanes);
+        if let Some(most) = ceiling
+            && repo_lanes(&in_flight, &host, &ticket.repo) >= most as usize
+            && !closing
+        {
+            return Ok(Err(format!(
+                "{} has its {most} lanes on {host}",
+                ticket.repo
+            )));
+        }
+        if !closing && shared.slots(&host).unread() {
+            return Ok(Err(format!(
+                "{host} has sent no reading of its disks and memory yet"
+            )));
+        }
+        // A host past a guard takes no new ticket; its running work goes on.
+        // A ticket placed there is held by the guard's wait condition.
+        if !closing && let Some((limit, why)) = shared.slots(&host).past_a_limit() {
+            let placed_here = pinned(&events, config).as_deref() == Some(host.as_str());
+            shared
+                .slots(&host)
+                .note_guarded(limit, placed_here.then_some(id));
+            return Ok(Err(format!(
+                "{host} is past its {} floor: {why}",
+                limit.name()
+            )));
         }
         if sweep_conflict(&ticket, in_flight.iter().map(|(_, other)| other)) {
             return Ok(Err(format!("a sweep keeps {} to itself", ticket.repo)));
@@ -1580,8 +1866,15 @@ pub fn park_stopped(store: &Store, id: TicketId, by: &str, seen: String) -> Resu
 pub type Medians = HashMap<String, RepoSpends>;
 
 /// The spend brake: stop the ticket when its cost passes [`SPEND_FACTOR`]
-/// times the upper median cost of its repo's merged tickets, by appending
-/// [`SPEND_STOPPED`]. Cost is each model job's recorded cost, and a started
+/// times the upper median cost of its repo's merged tickets whose latest
+/// build job ran on the model of the ticket's latest build job, by appending
+/// [`SPEND_STOPPED`]. Entries with the same model name are one group across
+/// providers and at any effort (`<model>:<effort>` is recorded). With fewer than [`MIN_MERGED`] such tickets, the median of all
+/// the repo's merged tickets is used (DECISION-t243-1). The ticket's cost
+/// still sums every job across entries, so one that spent on a cheap model
+/// and then fell back to a dearer one is compared with the dearer model's
+/// median while carrying the cheap spend too: that errs toward braking and is
+/// accepted (D-243-1). Cost is each model job's recorded cost, and a started
 /// job with none at the median of its step and tier, else of its step, else
 /// $0 ([`BrakeSpend`]), on both sides. Checked at launch and before each job
 /// starts. Wall time is not spend and is not braked on. Once a role unparks
@@ -1599,8 +1892,21 @@ pub fn brake(store: &Store, ticket: TicketId, medians: &mut Medians) -> Result<b
         medians.insert(repo.clone(), store.repo_spends(&repo)?);
     }
     let spends = &medians[&repo];
-    let Some(median) = median(&spends.merged) else {
-        return Ok(false);
+    let recorded = store.build_model(ticket)?;
+    let model = recorded.as_deref().map(model_name);
+    let same_model: Vec<BrakeSpend> = spends
+        .merged
+        .iter()
+        .filter(|merged| model.is_some() && merged.build_model.as_deref().map(model_name) == model)
+        .map(|merged| merged.spend)
+        .collect();
+    let all: Vec<BrakeSpend> = spends.merged.iter().map(|merged| merged.spend).collect();
+    let (median_of, sample, median) = match median(&same_model) {
+        Some(median) => ("model", same_model.len(), median),
+        None => match median(&all) {
+            Some(median) => ("all", all.len(), median),
+            None => return Ok(false),
+        },
     };
     let spend = store.brake_spend(ticket, &spends.medians)?;
     // A cost of zero is a cost, so a median of $0 stops a ticket that spent
@@ -1614,12 +1920,22 @@ pub fn brake(store: &Store, ticket: TicketId, medians: &mut Medians) -> Result<b
         "median_tokens": median.tokens,
         "cost_usd": spend.cost_usd,
         "median_cost_usd": median.cost_usd,
+        "median_of": median_of,
+        "median_model": if median_of == "model" { model } else { None },
+        "median_sample": sample,
         "estimated_share": spend.runner_estimated_usd / spend.cost_usd,
         "estimated_jobs": spend.estimated_jobs,
         "jobs_at_zero": spend.zero_jobs,
     });
     store.append_event(ticket, SPEND_STOPPED, &payload)?;
     Ok(true)
+}
+
+/// The model name of a recorded model, `<model>:<effort>` or the model alone:
+/// the brake groups entries by name, whatever their effort (D-243-1). A name
+/// that itself holds a colon is cut at its last one.
+fn model_name(recorded: &str) -> &str {
+    recorded.rsplit_once(':').map_or(recorded, |(name, _)| name)
 }
 
 /// A sweep keeps its repo to itself: it does not start beside another lane

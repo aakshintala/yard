@@ -28,6 +28,9 @@ pub struct Token {
     /// The token this one replaces: set by a rotate, and live until this one
     /// is first used.
     pub replaces: Option<i64>,
+    /// The activation the token was issued for, while it runs (section 7
+    /// of `docs/design/roles.md`); `None` for every other token.
+    pub activation_id: Option<i64>,
 }
 
 impl Token {
@@ -59,7 +62,7 @@ pub enum Revoke<'a> {
 }
 
 const COLUMNS: &str = "id, identity, scope, bind_uid, ticket_id, claim_gen, created_at, \
-     expires_at, revoked_at, revoked_by, last_used_at, last_used_from, replaces";
+     expires_at, revoked_at, revoked_by, last_used_at, last_used_from, replaces, activation_id";
 
 fn token_from(row: &Row<'_>) -> rusqlite::Result<Token> {
     let scope: String = row.get(2)?;
@@ -83,6 +86,7 @@ fn token_from(row: &Row<'_>) -> rusqlite::Result<Token> {
         last_used_at: time(10)?,
         last_used_from: row.get(11)?,
         replaces: row.get(12)?,
+        activation_id: row.get(13)?,
     })
 }
 
@@ -256,7 +260,7 @@ impl Store {
             .query_row(
                 &format!("SELECT {COLUMNS}, hash FROM tokens WHERE hash = ?1"),
                 [hash],
-                |row| Ok((token_from(row)?, row.get::<_, String>(13)?)),
+                |row| Ok((token_from(row)?, row.get::<_, String>(14)?)),
             )
             .optional()?;
         Ok(found
@@ -398,6 +402,29 @@ impl Store {
         holder: &str,
         hash: &str,
     ) -> Result<Token, StoreError> {
+        self.issue_lane_token_scoped(ticket, holder, hash, Value::Object(Default::default()))
+    }
+
+    /// [`Store::issue_lane_token`] for the job started under `job`: the
+    /// token's scope names it, and `yard job end` takes no other job's key
+    /// from it.
+    pub fn issue_job_token(
+        &self,
+        ticket: TicketId,
+        holder: &str,
+        hash: &str,
+        job: &str,
+    ) -> Result<Token, StoreError> {
+        self.issue_lane_token_scoped(ticket, holder, hash, serde_json::json!({ "job": job }))
+    }
+
+    fn issue_lane_token_scoped(
+        &self,
+        ticket: TicketId,
+        holder: &str,
+        hash: &str,
+        scope: Value,
+    ) -> Result<Token, StoreError> {
         let tx = self.join()?;
         let now = self.now();
         let generation: Option<i64> = self
@@ -417,7 +444,7 @@ impl Store {
         let new = NewToken {
             identity: format!("lane:{ticket}"),
             hash: hash.to_string(),
-            scope: Value::Object(Default::default()),
+            scope,
             bind_uid: None,
             ticket: Some(ticket),
             claim_gen: Some(generation),
@@ -493,7 +520,19 @@ impl Store {
         for token in &unused {
             audit(&tx, actor, "token.revoke", &subject(token), now)?;
         }
-        let token = self.insert_token(&tx, new, Some(old))?;
+        let mut token = self.insert_token(&tx, new, Some(old))?;
+        // The replacement belongs to the same activation, so its posts are
+        // stamped and it ends with it (D-170-1, 1).
+        tx.execute(
+            "UPDATE tokens SET activation_id =
+                 (SELECT activation_id FROM tokens WHERE id = ?1) WHERE id = ?2",
+            params![old, token.id],
+        )?;
+        token.activation_id = tx.query_row(
+            "SELECT activation_id FROM tokens WHERE id = ?1",
+            [token.id],
+            |row| row.get(0),
+        )?;
         let what = format!("token {old} to {}", subject(&token));
         audit(&tx, actor, "token.rotate", &what, now)?;
         tx.commit()?;
@@ -664,6 +703,27 @@ mod tests {
         );
     }
 
+    /// A rotated activation token keeps its activation, so the posts it
+    /// writes are stamped and it is revoked when the activation ends.
+    #[test]
+    fn a_rotated_activation_token_keeps_its_activation() {
+        let (store, _) = store();
+        let activation =
+            crate::store::testing::ended_activation(&store, "surveyor", (0, 1), [None; 5], "h");
+        let old = store
+            .issue_activation_token(activation, "surveyor", "h1", Timestamp(i64::MAX))
+            .unwrap();
+        let new = store
+            .rotate_token(old.id, &new("role:surveyor", "h2"), "role:surveyor")
+            .unwrap()
+            .unwrap();
+        assert_eq!(new.activation_id, Some(activation));
+        assert_eq!(
+            store.token_by_hash("h2").unwrap().unwrap().activation_id,
+            Some(activation)
+        );
+    }
+
     #[test]
     fn a_replacement_revoked_after_its_lookup_is_not_used_and_keeps_the_old_token() {
         let (store, _) = store();
@@ -699,6 +759,20 @@ mod tests {
 
     fn works(store: &Store, id: i64) -> bool {
         store.token_used(id, "socket:1").unwrap()
+    }
+
+    #[test]
+    fn a_job_token_names_its_job_in_its_scope() {
+        let (store, _) = store();
+        let t = crate::store::testing::ticket(&store, "a", &[]).id;
+        store.claim(t, "run@box", LEASE).unwrap();
+        let job = store
+            .issue_job_token(t, "run@box", "h1", "t-1-build-1")
+            .unwrap();
+        let plain = store.issue_lane_token(t, "run@box", "h2").unwrap();
+        assert_eq!(job.scope, serde_json::json!({"job": "t-1-build-1"}));
+        assert_eq!(plain.scope, serde_json::json!({}));
+        assert_eq!(job.ticket, Some(t));
     }
 
     #[test]

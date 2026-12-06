@@ -508,6 +508,20 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn the_document_ticket_of_a_repo_decision_wants_an_issue() {
+        let (store, _) = store();
+        let subject = ticket(&store, "subject", &[]);
+        let post = store
+            .new_post_reaching(
+                &decision(Some(subject.id), "Rule."),
+                Some(&repo_reach("docs/a.md")),
+            )
+            .unwrap();
+        let doc = post.decision.unwrap().doc_ticket.unwrap();
+        assert!(store.issues_wanted(&subject.repo).unwrap().contains(&doc));
+    }
+
+    #[test]
     fn a_repo_decision_is_pending_then_recorded_lapsed_or_replaced() {
         let (store, _) = store();
         let subject = ticket(&store, "subject", &[]).id;

@@ -92,8 +92,14 @@ function openSources() {
   if (!o || o.kind === "new") return [];
   const id = encodeURIComponent(o.id);
   if (o.kind === "t") return [`tickets/${id}`, `topics?state=open&ticket=${id}`, `topics?state=closed&ticket=${id}`];
-  if (o.kind === "r") return [`roles/${id}`, `topics?state=open&role=${id}`];
+  if (o.kind === "r") return [`roles/${id}`, `topics?state=open&role=${id}`, `roles/${id}/activations?days=7`];
   return [`topics/${id}`];
+}
+/* System's misses table (roles.md section 9): the role list, then each role's last 7 days. */
+const missSource = name => `roles/${encodeURIComponent(name)}/activations?days=7`;
+function systemSources() {
+  if (state.view !== "system") return [];
+  return ["roles", ...(data.roles ? data.roles.roles.filter(r => r.name !== "owner").map(r => missSource(r.name)) : [])];
 }
 /* The open thread is read as soon as it is on screen, before the list is drawn, so its row shows no unread mark. */
 function markSeen() {
@@ -110,7 +116,9 @@ async function refresh() {
       again = false;
       const names = new Set(["nav", listSource()]);
       openSources().forEach(n => names.add(n));
+      systemSources().forEach(n => names.add(n));
       const changed = await Promise.all([...names].map(load));
+      if (systemSources().some(n => !names.has(n))) again = true;   // the role list just arrived: read each role's days too
       for (const n of Object.keys(errors)) if (!names.has(n)) delete errors[n];   // an endpoint no longer on screen is not polled, so its error would never clear
       if (await syncOlder()) changed.push(true);
       if (![...names].some(n => errors[n])) updatedAt = Date.now();
@@ -248,21 +256,55 @@ function renderFoot() {
     ? `Could not reach yardd (${errs[0][1]}).${updatedAt ? ` Showing data from ${hm(updatedAt)}.` : ""}`
     : FIXTURES ? "Fixtures: fake data. Nothing is sent." : updatedAt ? `Updated ${hm(updatedAt)}` : "";
 }
-/* A post's text as text: a URL becomes a link that opens in a new tab with no referrer, and #<post id> a link to that post.
-   Nothing else is markup, so a body holding <img> or <script> shows those characters and loads nothing. */
-function bodyHtml(text, inThread) {
-  // Matched on the raw text and escaped piece by piece, so a quote or bracket ends a link and never leaks into its href.
-  return String(text || "").split(/\n{2,}/).map(par => {
-    let out = "", at = 0;
-    for (const m of par.matchAll(/(https:\/\/[^\s<>"'`]+[^\s<>"'`.,;:!?)])|(^|[\s(])#(\d+)\b/g)) {
-      const [all, url, pre, id] = m;
-      out += esc(par.slice(at, m.index)) + (url
-        ? `<a href="${esc(url)}" target="_blank" rel="noopener noreferrer">${esc(url)}</a>`
-        : `${esc(pre)}<a href="${inThread && inThread.has(Number(id)) ? `#post-${id}` : `#${esc(state.view)}/topic/${id}`}" data-post="${id}">#${id}</a>`);
-      at = m.index + all.length;
+/* Markdown (console-cards.md, Markdown in the page): the vendored parser, HTML off, so raw HTML is drawn as its
+   characters. A single newline stays a line break. Only http and https become links, each opening in a new tab with
+   no referrer; an image is drawn as its link and any other link as text, so nothing a post names is loaded.
+   #<post id> outside code jumps to that post: in this thread when it is here, else to its thread. */
+const md = markdownit({ html: false, breaks: true, linkify: true });
+md.disable("image");
+md.linkify.set({ fuzzyLink: false, fuzzyEmail: false });
+md.validateLink = url => /^https?:\/\//i.test(url);
+md.renderer.rules.link_open = (tokens, i, opts, env, self) => {
+  if (!tokens[i].attrGet("data-post")) { tokens[i].attrSet("target", "_blank"); tokens[i].attrSet("rel", "noopener noreferrer"); }
+  return self.renderToken(tokens, i, opts);
+};
+md.core.ruler.push("post_ref", s => {
+  const text = c => { const x = new s.Token("text", "", 0); x.content = c; return x; };
+  for (const block of s.tokens) {
+    if (block.type !== "inline") continue;
+    const out = [];
+    let inLink = 0, last = "";   // last: the last visible character before this token; a tag such as <strong> adds none
+    for (const t of block.children) {
+      if (t.type === "link_open") inLink++;
+      if (t.type === "link_close") inLink--;
+      if (t.type !== "text" || inLink) {
+        if (/break$/.test(t.type)) last = "";
+        else if (t.type === "code_inline" || t.type === "link_close") last = "x";
+        out.push(t);
+        continue;
+      }
+      const opens = !last || /[\s(]/.test(last);   // a ref may open the visible text or follow a space or "("
+      let at = 0;
+      for (const m of t.content.matchAll(/(^|[\s(])#(\d+)\b/g)) {
+        if (!m[1] && !(m.index === 0 && opens)) continue;
+        out.push(text(t.content.slice(at, m.index + m[1].length)));
+        const open = new s.Token("link_open", "a", 1), id = m[2];
+        open.attrs = [["href", s.env.ids && s.env.ids.has(Number(id)) ? `#post-${id}` : `#${state.view}/topic/${id}`], ["data-post", id]];
+        out.push(open, text(`#${id}`), new s.Token("link_close", "a", -1));
+        at = m.index + m[0].length;
+      }
+      out.push(at ? text(t.content.slice(at)) : t);
+      if (t.content) last = t.content.slice(-1);
     }
-    return `<p>${out + esc(par.slice(at))}</p>`;
-  }).join("");
+    block.children = out;
+  }
+});
+/* Text a role or the owner wrote, as Markdown, in a div of class cls. ids: the posts on screen, which a #<id> jumps to in place. */
+const mdHtml = (text, ids, cls) => `<div class="${cls ? cls + " " : ""}md">${md.render(String(text == null ? "" : text), { ids })}</div>`;
+/* Markdown led by a plain label ("For:") in its first paragraph. */
+function labelled(label, text, ids, cls) {
+  const h = md.render(String(text == null ? "" : text), { ids });
+  return `<div class="${cls} md">${h.startsWith("<p>") ? `<p>${esc(label)} ${h.slice(3)}` : `<p>${esc(label)}</p>${h}`}</div>`;
 }
 
 /* ---------- the left column ---------- */
@@ -296,6 +338,16 @@ const GLYPH = {
   archive: '<svg viewBox="0 0 20 20" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2.5" y="3.5" width="15" height="4" rx="1"/><path d="M4 7.5v8a1 1 0 0 0 1 1h10a1 1 0 0 0 1-1v-8M8 11h4"/></svg>'
 };
 const muteButton = t => `<button type="button" class="ico${t.muted ? " un" : ""}" data-mute="${esc(t.id)}" data-muted="${t.muted}" aria-label="${t.muted ? "Unmute" : "Mute"}" title="${t.muted ? "Unmute" : "Mute: show nothing from this thread unless it asks you something"}">${GLYPH.mute}<span class="mt" aria-hidden="true">Muted</span></button>`;
+/* Whether anything is being done (Amendment 13, How activity is drawn): one indicator, then the roles' names in the list's order.
+   It moves while any role is working and is still when every one only holds the post. A single object is read as a list of one. */
+function activityHtml(a) {
+  const list = a == null ? [] : Array.isArray(a) ? a : [a];
+  if (!list.length) return "";
+  const names = list.map(x => x.role).join(", "), moving = list.some(x => x.state === "working");
+  const said = moving ? `${names} working` : `${names} ${list.length > 1 ? "have" : "has"} this`;
+  return `<span class="activity${moving ? " moving" : ""}"><span class="ind" aria-hidden="true"></span><span aria-hidden="true">${esc(names)}</span>${SR(esc(said))}</span>`;
+}
+const activityFoot = a => { const h = activityHtml(a); return h ? `<p class="act" id="activity">${h}</p>` : ""; };
 const archiveButton = t => `<button type="button" class="ico" data-archive="${esc(t.id)}" aria-label="Archive" title="Archive">${GLYPH.archive}</button>`;
 function rowWhere(t, inWork) {
   const roleNames = t.members.filter(m => m !== "owner" && m !== "yardd");
@@ -313,7 +365,7 @@ function threadRow(t, inWork) {
   return `<div class="trow${t.muted ? " is-muted" : ""}" data-row="${esc(t.id)}">
     <button type="button" class="t${ask ? " ask" : ""}${unread(t) ? " unread" : ""}" data-open="topic" data-id="${esc(t.id)}"${cur ? ' aria-current="true"' : ""}>
       <span class="title">${esc(t.title)}${t.muted ? '<span class="mlabel">muted</span>' : ""}</span><time>${hm(t.last_at)}</time>
-      <span class="last">${ask ? `<span class="needs-tag">Needs you.</span> ` : ""}${esc(who)}${asks}: ${esc(t.headline || t.last)}</span>
+      <span class="last">${activityHtml(t.activity) || `${ask ? `<span class="needs-tag">Needs you.</span> ` : ""}${esc(who)}${asks}: ${esc(t.headline || t.last)}`}</span>
       <span class="in">${esc(rowWhere(t, inWork))}${unread(t) ? SR(". New posts") : ""}</span></button>
     ${t.state === "open" ? `<span class="rowacts">${muteButton(t)}${archiveButton(t)}</span>` : ""}</div>`;
 }
@@ -354,7 +406,8 @@ function directPostsHtml(d) {
   const role = state.view.slice(3), posts = dmPosts(d), ids = new Set(posts.map(p => p.id));
   const next = dmOlder.next === undefined ? d.next_before : dmOlder.next;
   return (next != null ? `<button type="button" class="btn" data-dm-older="${esc(next)}">Show older</button>` : "")
-    + (posts.length ? posts.map(p => postHtml(p, { posts, ids })).join("") : `<p class="empty">Nothing between you and ${esc(role)} yet.</p>`);
+    + (posts.length ? posts.map(p => postHtml(p, { posts, ids })).join("") : `<p class="empty">Nothing between you and ${esc(role)} yet.</p>`)
+    + activityFoot(d.activity);
 }
 function directHtml(d) {
   const role = state.view.slice(3);
@@ -443,33 +496,54 @@ function questionHtml(p, t, ctx) {
     : `<b>${esc(nameOf(p.sender))}</b> asked ${esc(addressee)}, ${hm(p.at)}`;
   const opts = q.options.map(o => `<div class="opt${o.key === chose ? " chosen" : ""}"><span class="k">${esc(o.key)}</span><div>
       <p><b>${esc(o.label)}</b>${o.key === chose ? `<span class="chose">${ans.sender === "owner" ? "Your answer" : `${esc(nameOf(ans.sender))}'s answer`}</span>` : ""}</p>
-      ${o.for.map(x => `<p class="pro">For: ${esc(x)}</p>`).join("")}${o.against.map(x => `<p class="con">Against: ${esc(x)}</p>`).join("")}
+      ${o.for.map(x => labelled("For:", x, ctx.ids, "pro")).join("")}${o.against.map(x => labelled("Against:", x, ctx.ids, "con")).join("")}
       ${o.recommended ? `<p class="rec">${esc(nameOf(p.sender))} recommends this.</p>` : ""}</div></div>`).join("");
   return `<section class="question ${toOwner && !ans ? "yours" : "quiet"}" id="post-${esc(p.id)}" aria-label="Question for ${toOwner ? "you" : esc(addressee)}">
     <div class="who">${asked}</div><p class="head">${esc(headOf(p))}</p>
-    ${q.context.length ? `<ul class="ctx">${q.context.map(c => `<li>${esc(c)}</li>`).join("")}</ul>` : ""}${opts}
-    <p class="recw">${esc(q.recommendation)}</p>${replyButton(p)}</section>`;
+    ${q.context.length ? `<ul class="ctx">${q.context.map(c => `<li>${mdHtml(c, ctx.ids)}</li>`).join("")}</ul>` : ""}${opts}
+    ${mdHtml(q.recommendation, ctx.ids, "recw")}${wholeChange(q.diffs || [])}${replyButton(p)}</section>`;
+}
+/* A question's diffs under "The whole change": each file's first `shown` lines, the rest opening in place. */
+function wholeChange(diffs) {
+  if (!diffs.length) return "";
+  const code = lines => `<pre><code>${esc(lines.join("\n"))}</code></pre>`;
+  return `<div class="whole md"><p><b>The whole change</b></p>${diffs.map(d => {
+    const lines = d.text.replace(/\n$/, "").split("\n"), rest = lines.slice(d.shown);
+    return `<p><code>${esc(d.path)}</code></p>${code(lines.slice(0, d.shown))}${rest.length ? `<details><summary>${rest.length} more lines</summary>${code(rest)}</details>` : ""}`;
+  }).join("")}</div>`;
 }
 /* A Direct post of an archived thread takes no reply. */
 const replyButton = p => p.state === "closed" ? "" : `<button type="button" class="reply" data-sel="${esc(p.id)}" aria-pressed="${state.sel === p.id}" aria-label="Reply to ${esc(nameOf(p.sender))}, ${esc(hm(p.at))}">Reply</button>`;
 function quoteLine(p) { return p ? `${nameOf(p.sender)}: ${headOf(p)}` : "the post it answers"; }
+/* A quote line only when the writer chose to quote: the owner's Reply control sets reply_to; a role's reply_to names what it answers and draws nothing. */
+function quotes(p, ctx) {
+  if (p.sender !== "owner" || p.reply_to == null || p.kind === "question" || p.kind === "answer") return null;
+  return ctx.posts.find(x => x.id === p.reply_to) || null;
+}
+/* The owner's post carries one tick: grey once stored, filled blue once every role that owes the next post has picked it up. */
+function tickHtml(p) {
+  if (!Array.isArray(p.picked_up)) return "";
+  const all = !!p.picked_up_by_all, lines = p.picked_up.map(x => `Picked up by ${x.role}, ${hm(x.at)}`);
+  const label = (all ? lines : ["Sent", ...lines]).join("\n");
+  return `<span class="tick${all ? " read" : ""}" role="img" aria-label="${esc(label.replace(/\n/g, ". "))}" title="${esc(label)}"><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><circle cx="8" cy="8" r="6.5"/><path d="M5 8.2l2 2 4-4.4"/></svg></span>`;
+}
 function postHtml(p, ctx) {
-  const q = p.reply_to != null && ctx.posts.find(x => x.id === p.reply_to);
-  const quote = p.reply_to != null && p.kind !== "question" && p.kind !== "answer" && q ? `<div class="quote">${esc(quoteLine(q))}</div>` : "";
+  const q = quotes(p, ctx);
+  const quote = q ? `<div class="quote">${esc(quoteLine(q))}</div>` : "";
   const tagged = [p.tags.length ? `tagged ${andList(p.tags.map(esc))}` : "", p.cc.length ? `copied ${andList(p.cc.map(esc))}` : ""].filter(Boolean).join(", ");
-  if (p.kind === "event") return `<p class="event" id="post-${esc(p.id)}">${esc(headOf(p))}</p>`;
-  if (p.kind === "closed") return `<p class="event" id="post-${esc(p.id)}">${p.sender === "owner" ? "You archived this thread" : `${esc(nameOf(p.sender))} closed this thread`} at ${hm(p.at)}.${p.text ? ` “${esc(p.text)}”` : ""}</p>`;
+  if (p.kind === "event") return `<p class="event" id="post-${esc(p.id)}">${esc(p.text || headOf(p))}</p>`;
+  if (p.kind === "closed") return `<p class="event" id="post-${esc(p.id)}">${p.sender === "owner" ? "You archived this thread" : `${esc(nameOf(p.sender))} closed this thread`} at ${hm(p.at)}.${p.text ? ` “${esc(p.text)}”` : ""}${p.sender === "owner" ? tickHtml(p) : ""}</p>`;
   if (p.question) return questionHtml(p, ctx.thread || { id: null }, ctx);
   if (p.sender === "owner") {
-    return `<div class="mine" id="post-${esc(p.id)}">${quote}<div class="bubble">${bodyHtml(p.text, ctx.ids)}</div>
-      <span class="meta"><time>${hm(p.at)}</time>${tagged ? `, ${tagged}` : ""} ${replyButton(p)}</span></div>`;
+    return `<div class="mine" id="post-${esc(p.id)}">${quote}<div class="bubble">${mdHtml(p.text, ctx.ids)}</div>
+      <span class="meta"><time>${hm(p.at)}</time>${tickHtml(p)}${tagged ? `, ${tagged}` : ""} ${replyButton(p)}</span></div>`;
   }
   // A post from before the headline column has none: its first line is the headline and the rest is the detail.
   const detail = p.headline ? (p.text && p.text !== p.headline ? p.text : "") : String(p.text || "").slice(firstLine(p.text).length).trim();
   return `<article class="post" id="post-${esc(p.id)}">${mark(p.sender)}<div>
     <div class="who"><b>${esc(nameOf(p.sender))}</b>${p.kind === "answer" ? " answered" : ""} ${hm(p.at)}${tagged ? `, ${tagged}` : ""}</div>${quote}
     <p class="head">${esc(headOf(p))}</p>
-    ${detail ? `<details><summary><span class="more">Show the detail</span><span class="less">Hide the detail</span></summary><div class="body">${bodyHtml(detail, ctx.ids)}</div></details>` : ""}
+    ${detail ? `<details><summary><span class="more">Show the detail</span><span class="less">Hide the detail</span></summary><div class="body">${mdHtml(detail, ctx.ids)}</div></details>` : ""}
     ${replyButton(p)}</div></article>`;
 }
 /* The question in a thread the owner still owes an answer to, if any. */
@@ -584,9 +658,9 @@ function parkBar(t) {
   return `<div class="archbar"><p>${esc(t.ticket)} is parked. Unpark lets it run again; Move hands the park to a role, with your reason.</p>
     <span><button type="button" class="new" data-parkmove="${esc(t.id)}">Move the park</button> <button type="button" class="send" data-unpark="${esc(t.id)}">Unpark ${esc(t.ticket)}</button></span></div>`;
 }
+const threadPosts = t => { const ctx = threadCtx(t); return summaryHtml(t) + t.posts.map(p => postHtml(p, ctx)).join("") + activityFoot(t.activity); };
 function topicView(t) {
-  const ctx = threadCtx(t);
-  const posts = summaryHtml(t) + t.posts.map(p => postHtml(p, ctx)).join("");
+  const posts = threadPosts(t);
   const foot = t.state === "open" ? composerHtml({ id: String(t.id), thread: t })
     : `<div class="archbar"><p>This thread is archived.</p><button type="button" class="send" data-continue="${esc(t.id)}">Continue in a new thread</button></div>`;
   return `${threadHead(t, BACK)}<div class="posts" id="posts">${posts}</div><div id="parkbar">${parkBar(t)}</div>${foot}`;
@@ -637,9 +711,8 @@ function renderOpen(full) {
     const shown = col.querySelector("#posts"), box = col.querySelector("#reply-text");
     if (!full && v && shown && box && col.dataset.state === v.state && col.dataset.topic === String(v.id)) {
       const regions = [col.querySelector("header"), shown], key = focusKey(regions);
-      const ctx = threadCtx(v);
       col.querySelector("header").outerHTML = threadHead(v, BACK);
-      shown.innerHTML = summaryHtml(v) + v.posts.map(p => postHtml(p, ctx)).join("");
+      shown.innerHTML = threadPosts(v);
       const bar = col.querySelector("#parkbar");
       if (bar) bar.innerHTML = parkBar(v);
       syncComposer();
@@ -653,7 +726,7 @@ function renderOpen(full) {
     return;
   }
   const regions = [col], key = focusKey(regions);
-  const body = !v ? failed(name) : o.kind === "t" ? ticketView(v, more.map(n => data[n])) : roleView(v, data[more[0]]);
+  const body = !v ? failed(name) : o.kind === "t" ? ticketView(v, more.map(n => data[n])) : roleView(v, data[more[0]], data[more[1]]);
   col.innerHTML = `<header><div><h2>${BACK}${esc(o.kind === "t" ? o.id : nameOf(o.id))}</h2></div></header><div class="screen">${body}</div>`;
   restoreFocus(key, regions);
 }
@@ -711,19 +784,26 @@ function resetComposer(open) {
 window.addEventListener("hashchange", () => applyRoute(parseRoute(location.hash)));
 
 /* ---------- System, the ticket page and the role sheet (reached by links) ---------- */
-/* Each card or line whose field yardd does not serve yet is left out (launching.since, merging, stuck, waiting: t-131). */
+/* Each card or line whose field yardd does not serve is left out. */
 const PASSKEY_KIND = { built_in: "Built into this kind of device", separate: "Separate key or another device", unknown: "Not recorded" };
 const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
 function pausedBy(l) {
   const who = l.paused_by === "owner" ? "You paused it" : l.paused_by === "red-main" ? "A red main branch paused it" : `${cap(l.paused_by || "someone")} paused it`;
   return `${who}${l.since != null ? ` at ${hm(l.since)}` : ""}${l.reason ? `: “${esc(l.reason)}”` : "."}`;
 }
+/* Each role's misses against its posts in the last 7 days, by the role and by others; a role whose days did not load is left out. */
+function missRows() {
+  return (data.roles ? data.roles.roles : []).filter(r => r.name !== "owner" && data[missSource(r.name)]).map(r => {
+    const days = data[missSource(r.name)].days;
+    return { role: r.name, by_role: days.reduce((n, x) => n + x.misses_by_role, 0), by_others: days.reduce((n, x) => n + x.misses_by_others, 0) };
+  });
+}
 function systemHtml(d) {
   const l = d.launching, on = l.on, held = d.hosts.reduce((n, h) => n + h.lanes_held_parked, 0), merged = data.nav ? data.nav.merged_today : null;
   const cards = [];
-  if (merged != null) cards.push(`<div><h3>Today</h3><p class="big">${Number(merged)}</p><p>merged.${d.merging ? ` ${d.merging.now} ${d.merging.now === 1 ? "is" : "are"} merging now, ${d.merging.waiting} ${d.merging.waiting === 1 ? "is" : "are"} waiting their turn.` : ""}</p></div>`);
+  if (merged != null) cards.push(`<div><h3>Today</h3><p class="big">${Number(merged)}</p><p>merged.${d.merging ? ` ${d.merging.now} ${d.merging.now === 1 ? "is" : "are"} merging now, ${d.merging.waiting} ${d.merging.waiting === 1 ? "is" : "are"} waiting on CI.` : ""}</p></div>`);
   cards.push(`<div><h3>Main branch</h3><dl>${d.mains.map(m => `<dt>${esc(m.repo)}</dt><dd class="${m.state === "red" ? "bad" : ""}">${esc(m.state)}</dd>`).join("")}</dl>${d.mains.filter(m => m.note).map(m => `<p class="mnote">${esc(cap(m.repo))}: ${esc(m.note)}</p>`).join("")}</div>`);
-  cards.push(`<div><h3>Workers</h3><dl>${d.hosts.map(h => `<dt>${esc(cap(h.name))}, busy</dt><dd>${h.lanes_busy} of ${h.lanes}</dd>`).join("")}${d.stuck != null ? `<dt>Stuck over an hour</dt><dd class="${d.stuck ? "bad" : ""}">${d.stuck}</dd>` : ""}</dl></div>`);
+  cards.push(`<div><h3>Workers</h3><dl>${d.hosts.map(h => `<dt>${esc(cap(h.name))}, busy</dt><dd>${h.lanes_busy} of ${h.lanes}</dd>${(h.past || []).length ? `<dt>${esc(cap(h.name))}, takes no work</dt><dd class="bad">past its ${esc(h.past.join(" and "))} floor</dd>` : ""}`).join("")}${d.stuck != null ? `<dt>Stuck over an hour</dt><dd class="${d.stuck ? "bad" : ""}">${d.stuck}</dd>` : ""}</dl></div>`);
   if (d.waiting) {
     const by = k => d.waiting.filter(w => w.kind === k).length;
     cards.push(`<div><h3>Waiting on someone</h3><dl><dt>On you</dt><dd>${by("owner")}</dd><dt>On a role</dt><dd>${by("role")}</dd><dt>On a blocker</dt><dd>${by("blocker")}</dd></dl>
@@ -731,10 +811,12 @@ function systemHtml(d) {
   }
   const waits = d.conditions || [];
   cards.push(`<div><h3>Waits that clear by themselves</h3>${waits.length ? `<ul class="waits">${waits.map(c => `<li>${esc(c.name)}: ${plural(c.tickets.length, "ticket waits", "tickets wait")} since ${hm(c.since)}; ${c.alerted ? `${esc(cap(c.role))} was told` : "no alert yet"}.${c.detail ? ` ${esc(c.detail)}` : ""}</li>`).join("")}</ul>` : "<p>None.</p>"}</div>`);
+  const misses = missRows();
+  if (misses.length) cards.push(`<div><h3>Misses marked, last 7 days</h3><table><thead><tr><th>Role</th><th>By the role</th><th>By others</th></tr></thead><tbody>${misses.map(m => `<tr><td>${esc(nameOf(m.role))}</td><td>${m.by_role}</td><td>${m.by_others}</td></tr>`).join("")}</tbody></table></div>`);
   cards.push(`<div><h3>Subscriptions</h3>${d.quota.length ? d.quota.map(q => `<p>${esc(q.name)}: ${Number(q.left)}% left. ${esc(q.reset)}</p>`).join("") : "<p>Not known.</p>"}</div>`);
   cards.push(`<div><h3>Store</h3><p>${d.backup.last_at ? `Last backup ${hm(d.backup.last_at)} to ${esc(d.backup.target)}.` : "No backup yet."}</p></div>`);
   cards.push(`<div class="wide"><h3>Answers recorded for you</h3><p>What roles recorded in your name in the last 30 days. Nothing here needs you; press "Not what I said" if one is wrong.</p>
-    ${d.recorded_answers.length ? `<ul class="answers">${d.recorded_answers.map(a => `<li><q>${esc(a.text)}</q><p>Recorded by ${esc(nameOf(a.role))}, said ${hm(a.said_at)}${a.topic != null ? `, <a href="#system/topic/${esc(a.topic)}">in its thread</a>` : ""}.${a.retracted ? " You said it was not what you said." : ""}</p>
+    ${d.recorded_answers.length ? `<ul class="answers">${d.recorded_answers.map(a => `<li>${mdHtml(a.text, null, "said")}<p>Recorded by ${esc(nameOf(a.role))}, said ${hm(a.said_at)}${a.topic != null ? `, <a href="#system/topic/${esc(a.topic)}">in its thread</a>` : ""}.${a.retracted ? " You said it was not what you said." : ""}</p>
       ${a.retracted ? "" : `<button type="button" class="new" data-retract="${esc(a.decision)}" aria-label="Not what I said: ${esc(a.text)}">Not what I said</button>`}</li>`).join("")}</ul>` : "<p>None in the last 30 days.</p>"}</div>`);
   cards.push(`<div><h3>Passkeys</h3>${(d.passkeys || []).length ? `<dl>${d.passkeys.map(k => `<dt>${esc(k.label)}<br><span class="note">${PASSKEY_KIND[k.kind] || PASSKEY_KIND.unknown}</span></dt><dd>${k.last_used_at ? `used ${hm(k.last_used_at)}` : "not used yet"}</dd>`).join("")}</dl>
     <a class="btn" href="enrol">Add another passkey</a>` : `<p>None registered. Run <code>yard owner enroll</code> on the yardd host, then open <a href="enrol">Register a passkey</a>.</p>`}</div>`);
@@ -743,15 +825,18 @@ function systemHtml(d) {
   const banner = on ? "" : `<div class="banner" role="status"><div><p><b>Yard is paused.</b> ${pausedBy(l)}</p><p class="q">New work waits. Work already running finishes.</p></div>
     <button type="button" class="new" data-action="resume">Resume yard</button></div>`;
   const heldLine = held > 0 ? `<p class="held">${held === 1 ? "1 ticket is" : `${held} tickets are`} waiting on someone and still holding a worker.</p>` : "";
-  // A role with no daily budget that posts to it did not start (console-api.md ticket 21): one line each, at the top.
-  const trouble = (d.trouble || []).map(t => `<p class="held">${esc(nameOf(t.role))} has no daily budget: ${plural(t.count, "post", "posts")} to it since ${hm(t.since)} started nothing.</p>`).join("");
+  // A role with no daily budget that posts to it did not start (console-api.md ticket 21), and a thread the owner
+  // started that triage left unplaced and untagged for an hour (ticket 16): one line each, at the top.
+  const trouble = (d.trouble || []).map(t => t.kind === "untriaged"
+    ? `<p class="held">${esc(nameOf(t.role))} has not placed <a href="#system/topic/${esc(t.topic)}">a thread you started at ${hm(t.since)}</a> or brought anyone in.</p>`
+    : `<p class="held">${esc(nameOf(t.role))} has no daily budget: ${plural(t.count, "post", "posts")} to it since ${hm(t.since)} started nothing.</p>`).join("");
   const lede = on ? "Everything is running. Trouble shows up as a thread under Needs you; this page is for when you want to look." : "Paused. Trouble still shows up as a thread under Needs you.";
   return `${banner}${heldLine}${trouble}<h2>System</h2><p class="lede">${lede}</p><div class="sysgrid">${cards.join("")}</div>`;
 }
 const TONE = { normal: "", warn: "amber", bad: "red", good: "green" };
 const tagFor = k => ({ decision: "green", alert: "red", report: "plain" }[k] || "plain");
 function oldPostHtml(p) {
-  const body = p.kind === "report" ? `<ul class="facts">${p.lines.map(b => `<li>${esc(b)}</li>`).join("")}</ul>` : p.lines.map(b => `<div class="pos">${esc(b)}</div>`).join("");
+  const body = p.kind === "report" || p.kind === "decision" ? mdHtml(p.lines.join("\n")) : p.lines.map(b => `<div class="pos">${esc(b)}</div>`).join("");
   const d = p.decision;
   return body + (d ? `<div class="by">Decided by ${esc(p.sender)} ${hm(p.at)}; ${d.ratified_by ? `ratified by ${esc(d.ratified_by)} ${hm(d.ratified_at)}` : "not yet ratified"}</div>` : "");
 }
@@ -769,7 +854,7 @@ const day = ms => new Date(ms).toLocaleDateString([], { day: "numeric", month: "
 function decisionRow(d) {
   const by = d.kind === "owner" ? "You" : d.decided_by || d.kind;
   const line = [by, d.ratified_by ? `ratified by ${d.ratified_by}` : d.kind === "team" ? "not yet ratified" : "", day(d.at)].filter(Boolean).join(", ");
-  return `<div class="row decision${d.replaced_by ? " replaced" : ""}"><div class="dtext">${esc(d.text)}</div>
+  return `<div class="row decision${d.replaced_by ? " replaced" : ""}">${mdHtml(d.text, null, "dtext")}
     <div class="meta">${esc(line)}${d.replaced_by ? ` · replaced by ${esc(d.replaced_by)}` : ""}</div><div class="id small">${esc(d.id)}</div></div>`;
 }
 /* A ticket's cost and tokens by kind: sums of what its jobs recorded, each marked partial with the jobs behind it. */
@@ -788,11 +873,10 @@ function ticketView(t, [openTs, closedTs]) {
   if (t.group === "ready") h += `<div class="card"><h3>Position</h3><p>On the ready list. Nothing blocks it.${t.note ? " " + esc(t.note) : ""}</p></div>`;
   if (t.park) h += `<div class="card"><h3>Parked</h3><dl class="kv"><dt>Reason</dt><dd>${esc(t.park.reason)}</dd><dt>Seen</dt><dd>${esc(t.park.seen)}</dd><dt>Who has it</dt><dd>${esc(t.park.who || "not known")}</dd></dl>
       ${t.question != null ? `<button class="btn primary" type="button" data-open="topic" data-id="${esc(t.question)}">Answer the question</button>` : ""}</div>`;
-  const para = x => x.split(/\n{2,}/).map(p => `<p>${esc(p)}</p>`).join("");
-  if (t.problem != null) h += `<div class="card" data-part="problem"><h3>Problem</h3>${para(t.problem)}</div>`;
-  if (t.after != null) h += `<div class="card" data-part="after"><h3>After this</h3>${para(t.after)}</div>`;
-  if (t.problem == null && t.after == null) h += `<div class="card" data-part="intro"><h3>What it is for</h3>${t.intro ? para(t.intro) : `<p class="meta">This ticket does not say what it is for.</p>`}</div>`;
-  if (t.done_when.length) h += `<div class="card" data-part="done-when"><h3>Done when</h3><ul>${t.done_when.map(x => `<li>${esc(x)}</li>`).join("")}</ul></div>`;
+  if (t.problem != null) h += `<div class="card" data-part="problem"><h3>Problem</h3>${mdHtml(t.problem)}</div>`;
+  if (t.after != null) h += `<div class="card" data-part="after"><h3>After this</h3>${mdHtml(t.after)}</div>`;
+  if (t.problem == null && t.after == null) h += `<div class="card" data-part="intro"><h3>What it is for</h3>${t.intro ? mdHtml(t.intro) : `<p class="meta">This ticket does not say what it is for.</p>`}</div>`;
+  if (t.done_when.length) h += `<div class="card" data-part="done-when"><h3>Done when</h3><ul>${t.done_when.map(x => `<li>${mdHtml(x)}</li>`).join("")}</ul></div>`;
   h += `<div class="card" data-part="review"><h3>Review</h3><p>${esc(reviewSentence(t.review))}</p></div>`;
   if (t.spend && t.spend.jobs) h += spendCard(t.spend);
   const live = t.decisions.filter(d => !d.replaced_by), replaced = t.decisions.filter(d => d.replaced_by);
@@ -807,12 +891,22 @@ function ticketView(t, [openTs, closedTs]) {
   if (t.group === "flight" || t.group === "parked") h += `<button type="button" class="btn danger" data-action="stop-lane" data-lane="${esc(t.id)}">Stop this lane</button>`;
   return h;
 }
-function roleView(r, topics) {
+/* A role's usage per day (roles.md section 6): its activations beside the long session's recorded day. */
+const count = n => n == null ? "–" : Number(n).toLocaleString("en");
+const usage = u => `in ${count(u.tokens_in)} · cache read ${count(u.cache_read)} · cache write ${count(u.cache_write)} · out ${count(u.tokens_out)} · wall ${u.wall_ms == null ? "–" : `${Math.round(u.wall_ms / 60000)} min`}`;
+function usageDays(a) {
+  if (!a) return failed(openSources()[2]);
+  return `<div class="list">${a.days.map(d => `<div class="row"><div class="l1"><span class="id">${esc(d.day)}</span><span class="meta">${d.activations} activation${d.activations === 1 ? "" : "s"} · misses ${d.misses_by_role} by itself, ${d.misses_by_others} by others</span></div>
+    ${d.activations ? `<div class="meta">Activations: ${usage(d)}</div>` : ""}<div class="meta">Long session: ${d.session ? `${usage(d.session)} · ${count(d.session.turns)} turns` : "not recorded"}</div></div>`).join("")}</div>`;
+}
+function roleView(r, topics, activations) {
   return `<div class="card"><div class="doing">${esc(r.doing || "no status set")}</div><div class="meta">${r.since ? `since ${hm(r.since)}` : ""}</div></div>
     <h3 class="sec">Waiting on</h3><div class="list">${r.waiting.length ? r.waiting.map(w => `<div class="row">${esc(w)}</div>`).join("") : `<div class="row meta">Nothing.</div>`}</div>
     <h3 class="sec">Open threads with you</h3>${topics ? topicList(topics.topics, "None open.") : failed(openSources()[1])}
-    <h3 class="sec">Repo rules not yet in a document</h3><div class="list">${(r.repo_decisions || []).length ? r.repo_decisions.map(d => `<div class="row"><div class="l1"><span class="id">${esc(d.id)}</span><span class="tag ${d.state === "lapsed" ? "red" : "amber"}">${esc(d.state)}</span><span class="meta">${esc(d.repo)} · ${esc(d.doc)} · ${esc(d.doc_ticket)}</span></div><div>${esc(d.text)}</div></div>`).join("") : `<div class="row meta">None.</div>`}</div>
-    <h3 class="sec">Posted today</h3><div class="list">${r.posts.length ? r.posts.map(p => `<div class="row"><span class="meta">${hm(p.at)}</span> <span class="tag ${tagFor(p.kind)}">${esc(p.kind)}</span>${oldPostHtml(p)}</div>`).join("") : `<div class="row meta">Nothing yet.</div>`}</div>`;
+    <h3 class="sec">Commitments</h3><div class="list">${(r.commitments || []).length ? r.commitments.map(c => `<div class="row"><div class="l1"><span class="id">${esc(c.id)}</span><span class="tag ${c.state === "fired" ? "amber" : ""}">${esc(c.state)}</span><span class="meta">${esc(c.trigger)}${c.repeat ? ` · repeats · fired ${esc(c.fires)} ${c.fires === 1 ? "time" : "times"} · ${esc(c.tokens)} tokens` : ""}</span></div><div>${esc(c.text)}</div></div>`).join("") : `<div class="row meta">None.</div>`}</div>
+    <h3 class="sec">Repo rules not yet in a document</h3><div class="list">${(r.repo_decisions || []).length ? r.repo_decisions.map(d => `<div class="row"><div class="l1"><span class="id">${esc(d.id)}</span><span class="tag ${d.state === "lapsed" ? "red" : "amber"}">${esc(d.state)}</span><span class="meta">${esc(d.repo)} · ${esc(d.doc)} · ${esc(d.doc_ticket)}</span></div>${mdHtml(d.text)}</div>`).join("") : `<div class="row meta">None.</div>`}</div>
+    <h3 class="sec">Posted today</h3><div class="list">${r.posts.length ? r.posts.map(p => `<div class="row"><span class="meta">${hm(p.at)}</span> <span class="tag ${tagFor(p.kind)}">${esc(p.kind)}</span>${oldPostHtml(p)}</div>`).join("") : `<div class="row meta">Nothing yet.</div>`}</div>
+    <h3 class="sec">Usage, last 7 days</h3>${usageDays(activations)}`;
 }
 /* Closed pages after the first on a ticket page, fetched by "Show older"; polling refreshes only the first. */
 const older = [];
@@ -919,7 +1013,7 @@ function pauseSheet() {
 /* "Not what I said": the role's record of an answer in the owner's name stops counting (identities.md section 4a). */
 function retractSheet(id) {
   const a = ((data.system || {}).recorded_answers || []).find(x => x.decision === id);
-  openSheet(`<h3 id="sheet-title">Not what you said?</h3>${a ? `<p><q>${esc(a.text)}</q></p><p class="q">Recorded by ${esc(nameOf(a.role))}.</p>` : ""}
+  openSheet(`<h3 id="sheet-title">Not what you said?</h3>${a ? `${mdHtml(a.text, null, "said")}<p class="q">Recorded by ${esc(nameOf(a.role))}.</p>` : ""}
     <p>The answer stops counting. A ticket it let go on that has not merged waits on you again, and ${a ? esc(nameOf(a.role)) : "the role"} is told.</p>`,
   () => send(`decisions/${encodeURIComponent(id)}/retract`, {}, "Retracted"), "Not what I said", true);
 }

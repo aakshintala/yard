@@ -945,6 +945,7 @@ impl World {
             Step::Check => Event::Checked {
                 job: self.job(),
                 commit: head,
+                receipt: None,
             },
             Step::Push => Event::Pushed { commit: head },
             Step::OpenPr => Event::PrOpened { pr: PrNumber(5) },
@@ -1073,6 +1074,7 @@ impl World {
                     open.push(self.finding());
                 }
                 Event::Verified {
+                    unquoted: Vec::new(),
                     node: None,
                     reading: None,
                     job: self.job(),
@@ -1206,7 +1208,11 @@ fn any_event(rng: &mut Rng) -> Event {
             verdict: None,
         },
         4 => Event::Built { job, commit },
-        5 => Event::Checked { job, commit },
+        5 => Event::Checked {
+            job,
+            commit,
+            receipt: None,
+        },
         6 => Event::CheckFailed {
             job,
             commit,
@@ -1262,6 +1268,7 @@ fn any_event(rng: &mut Rng) -> Event {
             evidence_notes: Vec::new(),
         },
         20 => Event::Verified {
+            unquoted: Vec::new(),
             node: None,
             reading: None,
             job,
@@ -1443,6 +1450,7 @@ fn reviewed(findings: &[i64]) -> Vec<Event> {
         Event::Checked {
             job: JobId(2),
             commit: commit.clone(),
+            receipt: None,
         },
         Event::Pushed {
             commit: commit.clone(),
@@ -1462,6 +1470,7 @@ fn shipped(commit: &str) -> Vec<Event> {
         Event::Checked {
             job: JobId(4),
             commit: sha(commit),
+            receipt: None,
         },
         Event::Pushed {
             commit: sha(commit),
@@ -1563,6 +1572,7 @@ fn the_ci_check_fails_on_a_merge_before_ci_on_the_fixed_head() {
 
     // A verify read f1 but CI on f1 never passed.
     events.push(Event::Verified {
+        unquoted: Vec::new(),
         node: None,
         reading: None,
         job: JobId(6),

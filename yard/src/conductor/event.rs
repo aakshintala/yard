@@ -58,8 +58,15 @@ pub enum Event {
     Built { job: JobId, commit: CommitSha },
     /// The local check passed on `commit`, the worktree's head when the
     /// check started; the head did not move while it ran.
+    /// With `receipt`, no check ran: the receipt that check `job` left on
+    /// the same tree answered it (pipeline.md section 5).
     #[serde(rename = "check.done")]
-    Checked { job: JobId, commit: CommitSha },
+    Checked {
+        job: JobId,
+        commit: CommitSha,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        receipt: Option<JobId>,
+    },
     /// The local check on `commit` failed in a way the lane can repair: a
     /// failed test the base does not share, or no test named. `tests` are the
     /// failed tests, `log` the check's full output. The job that made
@@ -283,6 +290,12 @@ pub enum Event {
         /// Absent otherwise.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reading: Option<String>,
+        /// Of `open`, the findings the verify kept open with no line quoted
+        /// from `commit` that still shows them (D-203-1). The first verify of
+        /// a fix that has one is not counted toward `finding_stuck`: the
+        /// verify runs again. Absent when none.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        unquoted: Vec<FindingId>,
         /// The `review` node whose findings this verify judged. Absent in
         /// records from before pipelines, and read as the default
         /// pipeline's first review node.
@@ -394,6 +407,15 @@ pub enum Event {
         head: Option<CommitSha>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         uncommitted: Vec<String>,
+    },
+    /// `yard job end`: the job `job` recorded `outcome` with its form, the
+    /// handoff `handoff` (`docs/design/pipeline.md`, section 2). Appended by
+    /// the lane while the job runs, not by the conductor.
+    #[serde(rename = "job.ended")]
+    JobEnded {
+        job: JobId,
+        outcome: String,
+        handoff: i64,
     },
     /// A close with no merge saved the worktree as it stood, uncommitted
     /// files included, as `commit` under `reference` on the remote, before
@@ -570,7 +592,11 @@ impl Event {
                 if !matches!(row.name.as_str(), "review.done" | "verify.done") {
                     fields.remove("node");
                 }
-                fields.remove("outcome")
+                // `job.ended` carries its own `outcome` as a field.
+                match row.name.as_str() {
+                    "job.ended" => None,
+                    _ => fields.remove("outcome"),
+                }
             }
             _ => None,
         };
@@ -685,6 +711,7 @@ mod tests {
             surveyor: Vec::new(),
             causes: Causes::default(),
             reading: None,
+            unquoted: Vec::new(),
             node: Some("behaviour_review".to_string()),
         };
         let (name, payload) = verify.to_record().unwrap();

@@ -1,4 +1,5 @@
 {
+  "activity": [],
   "at": 1796195000000,
   "closed_at": null,
   "closed_by": null,
@@ -19,9 +20,7 @@
     "owner"
   ],
   "muted": false,
-  "owes": [
-    "owner"
-  ],
+  "owes": [],
   "posts": [
     {
       "answered": null,
@@ -30,6 +29,8 @@
       "headline": null,
       "id": 100,
       "kind": "note",
+      "picked_up": [],
+      "picked_up_by_all": false,
       "question": null,
       "reply_to": null,
       "sender": "owner",
@@ -44,6 +45,8 @@
       "headline": "Yes. t-55 takes the next free lane; t-56 still waits on t-38. Say if you want t-56 first instead.",
       "id": 211,
       "kind": "reply",
+      "picked_up": [],
+      "picked_up_by_all": false,
       "question": null,
       "reply_to": 100,
       "sender": "flywheel",

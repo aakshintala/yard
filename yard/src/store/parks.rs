@@ -57,7 +57,8 @@ pub fn open_stop(events: &[EventRow]) -> Option<usize> {
 /// Whether a record only annotates what the ticket last did: a move changes
 /// who takes a park, a retraction (`decision.retracted`) withdraws an owner
 /// answer, an edit (`ticket.edited`) changes the ticket's text, a mark
-/// (`ticket.fixes_main`) says it fixes a red main, and a wip save records
+/// (`ticket.fixes_main`) says it fixes a red main, a host mark
+/// (`ticket.marked`) names where it runs, and a wip save records
 /// where a job's work is kept; none is the ticket doing anything.
 pub fn is_annotation(name: &str) -> bool {
     [
@@ -66,6 +67,7 @@ pub fn is_annotation(name: &str) -> bool {
         super::TICKET_EDITED,
         super::TICKET_BODY_CHANGED,
         super::TICKET_FIXES_MAIN,
+        super::TICKET_MARKED,
         WIP_SAVED,
         WIP_FAILED,
     ]
@@ -73,7 +75,8 @@ pub fn is_annotation(name: &str) -> bool {
 }
 
 /// The last record of a ticket that is not `park.moved`,
-/// `decision.retracted`, `ticket.edited` or `ticket.fixes_main`, so a check
+/// `decision.retracted`, `ticket.edited`, `ticket.fixes_main` or
+/// `ticket.marked`, so a check
 /// that the last record is a given park
 /// looks past them.
 pub fn last_record(rows: &[EventRow]) -> Option<&EventRow> {
@@ -92,6 +95,13 @@ pub struct ParkRouting {
     /// note of a ticket whose filer is not a configured role
     /// (`docs/design/descriptions.md`, section 3).
     pub unknown_filer: String,
+    /// The role that reads the owner's reply to a post from `yardd` when no
+    /// role takes the ticket's open park: `[console] yardd_replies_to`, and
+    /// when that is not set `unknown_filer` (console-api.md Amendment 14).
+    pub yardd_replies_to: Option<String>,
+    /// `[console] workflow_diff_max_lines`: the lines of a workflow file's
+    /// diff a permissions question draws first.
+    pub workflow_diff_max_lines: usize,
     /// Roles with `activations` on and no `max_tokens_per_day`: a role's
     /// tag of one is refused (console-api.md, "Changes to the board"), and
     /// a role's post to one starts no activation (console-api.md, ticket 21).
@@ -120,6 +130,8 @@ impl Default for ParkRouting {
             parks: BTreeMap::new(),
             workflows: vec!["switchyard".to_string()],
             unknown_filer: "surveyor".to_string(),
+            yardd_replies_to: None,
+            workflow_diff_max_lines: crate::config::DEFAULT_WORKFLOW_DIFF_MAX_LINES,
             unbudgeted: Vec::new(),
             budgeted: Vec::new(),
             starting: Vec::new(),
@@ -1141,6 +1153,22 @@ mod tests {
     }
 
     #[test]
+    fn the_owner_reopens_a_closed_park_topic_and_it_owes_no_one() {
+        let (store, _) = store();
+        let id = ticket(&store, "one", &[]).id;
+        park(&store, id, "ci_failed", "ci red");
+        let root = store.open_park(id).unwrap().unwrap();
+        store
+            .append_event(id, "unparked", &json!({"by": "flywheel"}))
+            .unwrap();
+        assert!(!store.topic(root.id).unwrap().open);
+        store.reopen_topic(root.id, "owner", None).unwrap();
+        let topic = store.topic(root.id).unwrap();
+        assert!(topic.open);
+        assert_eq!(topic.owes, None);
+    }
+
+    #[test]
     fn park_moves_are_counted_per_reason_and_pair_of_roles_in_the_window() {
         let (store, clock) = store();
         let id = ticket(&store, "one", &[]).id;
@@ -1245,7 +1273,11 @@ mod tests {
             hints: Default::default(),
             redactor: None,
             held: None,
+            only_marked: Default::default(),
             branch_heads: None,
+            tools_repo: None,
+            activation: None,
+            caller: None,
         };
         let all = super::super::MIGRATIONS;
         let upto = all
@@ -1344,7 +1376,11 @@ mod tests {
             hints: Default::default(),
             redactor: None,
             held: None,
+            only_marked: Default::default(),
             branch_heads: None,
+            tools_repo: None,
+            activation: None,
+            caller: None,
         };
         let all = super::super::MIGRATIONS;
         let upto = all

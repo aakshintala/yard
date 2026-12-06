@@ -30,7 +30,10 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 
 use super::protocol::Message;
-use super::protocol::{CallError, Ended, FILES, Fetched, GitCall, JobDirState, JobEntry, JobFile};
+use super::protocol::{
+    CallError, Ended, FILES, Fetched, GitCall, JobDirState, JobEntry, JobFile, JobTools,
+};
+use super::tools::{self, Tools};
 use super::{
     WorkerConfig, failed, holding, job_file, key_kind, key_ticket, read, ticket_lock,
     write_tombstone,
@@ -38,13 +41,25 @@ use super::{
 use crate::ports::PortError;
 use crate::ports::git::Git;
 use crate::ports::git::live::LiveGit;
-use crate::ports::job_runner::live::{LiveConfig, LiveJobRunner, ORDER, Order, Tokens, check_key};
-use crate::ports::job_runner::supervise::{STOPPED, lease_past};
+use crate::ports::job_runner::live::{
+    BASE_SUFFIX, LiveConfig, LiveJobRunner, ORDER, Order, OrderTools, ReviewOrder, TOOLS_LINK,
+    Tokens, check_key,
+};
+use crate::ports::job_runner::supervise::{self, STOPPED, lease_past};
 use crate::ports::job_runner::{JobHandle, JobKind, JobRunner};
 use crate::types::TicketId;
 
 /// How long `watch` gives a job dir's supervisor to take its lock.
 const LOCK_WAIT: Duration = Duration::from_secs(10);
+
+/// What a deploy note names as unpinned for a model job on a host whose
+/// `worker.toml` has no `[skills]`: no harness has a per-job skills dir.
+pub const NO_SKILLS_TABLE: &str = "every harness (worker.toml has no [skills])";
+
+/// What a launch's error starts its reason with when the tools version the
+/// job must run with is not on the host: the worker installs it again and
+/// retries, or fails naming it.
+pub const TOOLS_GONE: &str = "tools version gone: ";
 
 /// The most a `fetch` reply carries, whatever `max` it was asked for.
 const FETCH_MAX: u64 = 4 << 20;
@@ -233,6 +248,12 @@ impl Runner {
                 token,
             } => (id, self.launch(peer, &key, &order, token, arrived)),
             Message::Find { id, key } => (id, self.find(&key)),
+            Message::ToolsOf { id, key } => (
+                id,
+                serde_json::to_value(self.job_tools(&key))
+                    .map(Answer::Value)
+                    .map_err(|e| failed(e.to_string())),
+            ),
             Message::Result { id, key } => (id, self.result(&key)),
             Message::Tokens { id, key } => (id, self.tokens(&key)),
             Message::Fetch {
@@ -262,6 +283,14 @@ impl Runner {
                     .map(Answer::Value)
                     .map_err(|e| failed(e.to_string())),
             ),
+            Message::ToolsTree {
+                id,
+                repo,
+                sha,
+                github_token,
+            } => (id, self.tools_tree(&repo, &sha, github_token)),
+            Message::Fail { id, key, note } => (id, self.fail(&key, &note)),
+            Message::Retool { id, key, to } => (id, self.retool(&key, to.as_deref())),
             other => {
                 eprintln!("yard runner: unexpected message: {other:?}");
                 return;
@@ -270,6 +299,7 @@ impl Runner {
         let reply = match answer {
             Ok(Answer::Started(key)) => Message::Started {
                 id,
+                tools: self.job_tools(&key),
                 handle: key.clone(),
                 key,
             },
@@ -289,6 +319,7 @@ impl Runner {
         let Ok(dirs) = fs::read_dir(&self.config.state) else {
             return Vec::new();
         };
+        let watching = self.lock_watching().clone();
         let mut jobs: Vec<JobEntry> = dirs
             .flatten()
             .filter_map(|entry| {
@@ -297,13 +328,26 @@ impl Runner {
                     return None;
                 }
                 let dir = entry.path();
-                let state = match (dir.join("exit").exists(), dir.join("lock").exists()) {
-                    (true, true) if holding(&dir) => JobDirState::Running,
-                    (true, _) => JobDirState::Ended,
-                    (false, true) => JobDirState::Running,
-                    (false, false) => JobDirState::Pending,
-                };
-                Some(JobEntry { key, state })
+                let mut state = dir_state(&dir);
+                // A check that has ended is still the runner's to finish
+                // while a thread waits on it: that wait is what starts its
+                // base run, which runs through the check's link. Between the
+                // check's shell ending and the base run's dir existing,
+                // neither entry would keep the version for the GC.
+                if state == JobDirState::Ended
+                    && key_kind(&key) == Some(JobKind::Check)
+                    && watching.contains(&key)
+                {
+                    state = JobDirState::Running;
+                }
+                // A check's base run has no link of its own: it runs through
+                // its check's, which ended when the check's shell did, so the
+                // version is the check's for as long as the base run goes on.
+                let tools = link_version(&dir).or_else(|| {
+                    let parent = key.strip_suffix(BASE_SUFFIX)?;
+                    link_version(&self.config.state.join(parent))
+                });
+                Some(JobEntry { key, state, tools })
             })
             .collect();
         jobs.sort_by(|a, b| a.key.cmp(&b.key));
@@ -321,6 +365,119 @@ impl Runner {
             None => config,
         })
         .with_tokens(self.tokens.clone())
+    }
+
+    /// `order` with this host's `check_env` appended after the repo's, so
+    /// a small host can lower a build's threads for itself. The job dir
+    /// records the result, which later reads of the check see.
+    pub(crate) fn with_host_env(&self, order: &Order) -> Order {
+        let mut order = order.clone();
+        if let Some(check) = &mut order.check {
+            for name in &self.config.check_env {
+                if !check.check_env.contains(name) {
+                    check.check_env.push(name.clone());
+                }
+            }
+        }
+        order
+    }
+
+    /// `order` to run in the review runner's own checkout of its head
+    /// (identities.md ticket 6): `<worktrees>/<owner>/<name>/<ticket>`, each
+    /// directory made mode 0700, so no lane reads it. The head and the base
+    /// branch are fetched with the order's fetch token set in that one git
+    /// command's environment, then checked out detached in a directory emptied first. Refused by a runner that is not the review
+    /// worker's.
+    pub fn review_checkout(&self, order: &Order, review: &ReviewOrder) -> Result<Order, PortError> {
+        if !self.config.review {
+            return Err(failed(
+                "a lane host's runner takes no review order".to_string(),
+            ));
+        }
+        let parts: Vec<&str> = review.repo.split('/').collect();
+        let named = |part: &&str| {
+            !part.is_empty()
+                && !part.starts_with('.')
+                && part
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c))
+        };
+        if parts.len() != 2 || !parts.iter().all(named) {
+            return Err(failed(format!("{:?} is not a repo name", review.repo)));
+        }
+        let commit = &review.commit.0;
+        if commit.len() < 7 || !commit.chars().all(|c| c.is_ascii_hexdigit()) {
+            return Err(failed(format!("{commit:?} is not a commit")));
+        }
+        let base = &review.base_branch;
+        if base.starts_with('-') || base.contains("..") || base.contains(':') {
+            return Err(failed(format!("{base:?} is not a branch")));
+        }
+        let mut dir = self.config.worktrees.clone();
+        let io =
+            |path: &Path, error: std::io::Error| failed(format!("{}: {error}", path.display()));
+        if let Some(parent) = dir.parent() {
+            fs::create_dir_all(parent).map_err(|error| io(parent, error))?;
+        }
+        for part in parts
+            .iter()
+            .copied()
+            .chain([order.ticket.to_string().as_str()])
+        {
+            private_dir(&dir).map_err(|error| io(&dir, error))?;
+            dir.push(part);
+        }
+        // Never reuse a checkout: the last review's job wrote there as this
+        // user, and a hook or setting it left in `.git` would run in, or
+        // shape, this review's checkout. Start from an empty directory.
+        match fs::remove_dir_all(&dir) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                return Err(io(&dir, error));
+            }
+            _ => {}
+        }
+        private_dir(&dir).map_err(|error| io(&dir, error))?;
+        git(&dir, &["init", "--quiet"], &[])?;
+        let remote = self
+            .config
+            .remote
+            .as_deref()
+            .unwrap_or("https://github.com")
+            .trim_end_matches('/');
+        let url = format!("{remote}/{}", review.repo);
+        let token = review.fetch_token.as_ref().map(|token| &token.0);
+        let header = token.map(|token| {
+            let basic = STANDARD.encode(format!("x-access-token:{token}"));
+            (
+                format!("http.{remote}/.extraheader"),
+                format!("AUTHORIZATION: basic {basic}"),
+            )
+        });
+        let mut env = Vec::new();
+        if let Some((key, value)) = &header {
+            env = vec![
+                ("GIT_CONFIG_COUNT", "1"),
+                ("GIT_CONFIG_KEY_0", key.as_str()),
+                ("GIT_CONFIG_VALUE_0", value.as_str()),
+            ];
+        }
+        let base_ref = format!("+refs/heads/{base}:refs/remotes/origin/{base}");
+        git(
+            &dir,
+            &["fetch", "--quiet", "--no-tags", &url, commit, &base_ref],
+            &env,
+        )?;
+        git(
+            &dir,
+            &["checkout", "--quiet", "--detach", "--force", commit],
+            &[],
+        )?;
+        git(&dir, &["clean", "--quiet", "-ffdx"], &[])?;
+        Ok(Order {
+            worktree: dir,
+            token: None,
+            ..order.clone()
+        })
     }
 
     /// Hold `ticket`'s lock while `f` runs.
@@ -397,6 +554,11 @@ impl Runner {
             if self.closed(&ticket).exists() {
                 return Err(failed(format!("launch {key}: {ticket} is closed")));
             }
+            let order = match &order.review {
+                Some(review) => self.review_checkout(order, review)?,
+                None => order.clone(),
+            };
+            let order = self.with_host_env(&order);
             let config = LiveConfig {
                 token,
                 ..self.config.live()
@@ -405,12 +567,191 @@ impl Runner {
                 Some(check) => config.with_check(check),
                 None => config,
             };
+            let mut order = order.clone();
+            order.tools = self.pick_tools(key, &order)?;
             LiveJobRunner::new(config)
                 .with_tokens(self.tokens.clone())
-                .launch(key, order)
+                .launch(key, &order)
         })??;
         self.watch_in_thread(&started.0);
         Ok(Answer::Started(started.0))
+    }
+
+    /// The tools a job under `key` runs with, whose version must be on the
+    /// host: a job dir that exists keeps the version its link names; a new
+    /// resume takes the version of the job it resumes; any other new job the
+    /// version `current` names. None when `yardd` has no `[tools]` (the
+    /// order's `pin_tools`), when the host keeps no tools or holds no version
+    /// yet, or for the resume of an unpinned job. A version that is not on
+    /// the host fails with [`TOOLS_GONE`], so the worker installs it again or
+    /// the job fails naming it.
+    fn pick_tools(&self, key: &str, order: &Order) -> Result<Option<OrderTools>, PortError> {
+        let dir = self.config.state.join(key);
+        let Some(root) = self.config.tools.as_ref().filter(|_| order.pin_tools) else {
+            return Ok(None);
+        };
+        let tools = Tools::new(root);
+        let version = if dir.exists() {
+            link_version(&dir)
+        } else {
+            match order.resume.as_deref() {
+                Some(from) => link_version(&self.config.state.join(from)),
+                // A host set to pin that has no `current` (it was removed
+                // after the worker registered holding one) waits for a
+                // deploy: a job started here would run unpinned.
+                None => Some(tools.current().map(|at| at.version).ok_or_else(|| {
+                    PortError::NoTools {
+                        host: self.config.host.clone(),
+                    }
+                })?),
+            }
+        };
+        if let Some(version) = &version
+            && !tools.has(version)
+        {
+            return Err(failed(format!("launch {key}: {TOOLS_GONE}{version}")));
+        }
+        Ok(version.map(|version| OrderTools {
+            dir: tools.dir(&version),
+            skills: self
+                .config
+                .skills
+                .values()
+                .filter(|name| !name.is_empty())
+                .cloned()
+                .collect(),
+        }))
+    }
+
+    /// The tools the job under `key` runs with, as its link names them.
+    pub(crate) fn job_tools(&self, key: &str) -> Option<JobTools> {
+        let dir = self.config.state.join(key);
+        let version = link_version(&dir)?;
+        let mut unpinned: Vec<String> = self
+            .config
+            .skills
+            .iter()
+            .filter(|(_, name)| name.is_empty())
+            .map(|(harness, _)| harness.clone())
+            .collect();
+        // The harness the job's order names, when it names one: one the
+        // table does not list, or lists with no variable, reads its live
+        // skills dir. A job whose order names none runs through `delegate`,
+        // which picks the harness, so the table must list every one it may.
+        let named = fs::read_to_string(dir.join(ORDER))
+            .ok()
+            .and_then(|text| serde_json::from_str::<Order>(&text).ok())
+            .and_then(|order| order.harness)
+            .map(|harness| harness.name);
+        if let Some(name) = named
+            && !self.config.skills.is_empty()
+            && !self.config.skills.contains_key(&name)
+            && !unpinned.contains(&name)
+        {
+            unpinned.push(name);
+        }
+        // A host with no `[skills]` maps no harness's skills dir, so a model
+        // job there reads its harness's live one: said, not left silent. A
+        // check has no harness.
+        let model_job = fs::read_to_string(dir.join("kind"))
+            .is_ok_and(|kind| !kind.trim().is_empty() && kind.trim() != JobKind::Check.to_string());
+        if model_job && self.config.skills.is_empty() {
+            unpinned.push(NO_SKILLS_TABLE.to_string());
+        }
+        Some(JobTools { version, unpinned })
+    }
+
+    /// The tree of the tools repo `repo` at `sha`, read from this runner's
+    /// clone, for a worker that cannot read the clone itself.
+    pub(crate) fn tools_tree(
+        &self,
+        repo: &str,
+        sha: &str,
+        github_token: Option<crate::ports::job_runner::LaneToken>,
+    ) -> Result<Answer, PortError> {
+        let parts: Vec<&str> = repo.split('/').collect();
+        let named = parts.len() == 2 && parts.iter().all(|p| tools::valid_name(p) && *p != "..");
+        if !named || !sha.chars().all(|c| c.is_ascii_hexdigit()) || sha.is_empty() {
+            return Err(failed(format!(
+                "tools tree: {repo}@{sha} is not a repo and commit"
+            )));
+        }
+        // The one token of the call, for the fetch alone: the runner holds
+        // no `yard` token of the worker's.
+        let mut git = self.config.host_git(None);
+        git.github_token = github_token.map(|token| token.0);
+        let tree = tools::tree_of(&git, &self.config.clones, repo, sha).map_err(failed)?;
+        serde_json::to_value(tree)
+            .map(Answer::Value)
+            .map_err(|e| failed(e.to_string()))
+    }
+
+    /// Under the ticket's lock, end the job under `key` as failed, with
+    /// `note` in the log its failure is read from. A job that has ended is
+    /// left as it ended; one that has not is stopped, and a model job's
+    /// `exit` does not say it has: a `delegate` job it started runs on while
+    /// its supervisor holds it ([`dir_state`]).
+    pub(crate) fn fail(&self, key: &str, note: &str) -> Result<Answer, PortError> {
+        check_key(key)?;
+        let ticket = key_ticket(key).ok_or_else(|| failed(format!("key {key} names no ticket")))?;
+        self.locked(ticket, || {
+            let dir = self.config.state.join(key);
+            if !dir.is_dir() || dir_state(&dir) == JobDirState::Ended {
+                return Ok(());
+            }
+            let line = format!("\nyard: {note}\n");
+            let model = key_kind(key).is_some_and(|kind| kind != JobKind::Check);
+            // A check's log is its stdout. A model job's is its stderr when
+            // it failed before `delegate` ran it, and the text of its
+            // `delegate` job with the timeout marker's note after it
+            // otherwise: both are written, so the reason is in whichever
+            // the failure is read from.
+            let log = if model { "stderr" } else { "stdout" };
+            supervise::append(&dir.join(log), &line).map_err(|e| failed(format!("{key}: {e}")))?;
+            self.live(key).stop(key)?;
+            // After the stop, so a wait that reads the marker finds the lock
+            // the stop took. It makes the job failed whatever the `delegate`
+            // job did before it was cancelled, and its note is in the text.
+            if model {
+                supervise::write_atomic(&dir.join(supervise::TIMED_OUT), note)
+                    .map_err(|e| failed(format!("{key}: {e}")))?;
+            }
+            Ok(())
+        })??;
+        Ok(Answer::Value(serde_json::Value::Null))
+    }
+
+    /// Under the ticket's lock, point the job under `key` at the installed
+    /// version `to`: its link is replaced in one rename, so the job finds
+    /// one version or the other at every moment. Answers `{from, to}`.
+    fn retool(&self, key: &str, to: Option<&str>) -> Result<Answer, PortError> {
+        check_key(key)?;
+        let ticket = key_ticket(key).ok_or_else(|| failed(format!("key {key} names no ticket")))?;
+        let root = self
+            .config
+            .tools
+            .as_ref()
+            .ok_or_else(|| failed("this host keeps no tools versions".to_string()))?;
+        let tools = Tools::new(root);
+        let to = match to {
+            Some(to) => to.to_string(),
+            None => tools
+                .current()
+                .map(|at| at.version)
+                .ok_or_else(|| failed("this host has no current tools version".to_string()))?,
+        };
+        if !tools.has(&to) {
+            return Err(failed(format!("tools version {to} is not installed")));
+        }
+        let dir = self.config.state.join(key);
+        let from = self.locked(ticket, || {
+            let from = link_version(&dir)
+                .ok_or_else(|| failed(format!("job {key} is not pinned to a tools version")))?;
+            tools::replace_link(&tools.dir(&to), &dir.join(TOOLS_LINK))
+                .map_err(|e| failed(format!("retool {key}: {e}")))?;
+            Ok::<_, PortError>(from)
+        })??;
+        Ok(Answer::Value(serde_json::json!({"from": from, "to": to})))
     }
 
     /// Wait on every job that is running or pending and that no thread of
@@ -648,10 +989,6 @@ impl Runner {
                 GitCall::CurrentHead { worktree } => {
                     json(serde_json::to_value(git.current_head(&worktree)?))
                 }
-                GitCall::Push { worktree } => json(serde_json::to_value(git.push(&worktree)?)),
-                GitCall::SaveWip { worktree } => {
-                    json(serde_json::to_value(git.save_wip(&worktree)?))
-                }
                 GitCall::MergeMain { worktree } => {
                     json(serde_json::to_value(git.merge_main(&worktree)?))
                 }
@@ -660,6 +997,9 @@ impl Runner {
                 }
                 GitCall::Reset { worktree, to } => {
                     json(serde_json::to_value(git.reset(&worktree, &to)?))
+                }
+                GitCall::Tree { worktree, commit } => {
+                    json(serde_json::to_value(git.tree(&worktree, &commit)?))
                 }
                 GitCall::Parents { worktree, commit } => {
                     json(serde_json::to_value(git.parents(&worktree, &commit)?))
@@ -702,9 +1042,20 @@ impl Runner {
                 GitCall::DiffStat { worktree } => {
                     json(serde_json::to_value(git.diff_stat(&worktree)?))
                 }
+                GitCall::Uncommitted { worktree } => {
+                    json(serde_json::to_value(git.uncommitted(&worktree)?))
+                }
                 GitCall::OnMain { worktree, paths } => {
                     json(serde_json::to_value(git.on_main(&worktree, &paths)?))
                 }
+                GitCall::HasLine {
+                    worktree,
+                    commit,
+                    path,
+                    line,
+                } => json(serde_json::to_value(
+                    git.has_line(&worktree, &commit, &path, &line)?,
+                )),
                 GitCall::AheadOfMain { worktree } => {
                     json(serde_json::to_value(git.ahead_of_main(&worktree)?))
                 }
@@ -720,20 +1071,42 @@ impl Runner {
                 GitCall::RemoveWorktree { repo } => {
                     json(serde_json::to_value(git.remove_worktree(&repo, ticket)?))
                 }
-                GitCall::DeleteBranch { repo, imported } => json(serde_json::to_value(
-                    git.delete_branch(&repo, ticket, imported.as_deref())?,
-                )),
                 GitCall::State { repo } => json(serde_json::to_value(git.state(&repo, ticket)?)),
-                GitCall::SaveClosed { repo } => {
-                    json(serde_json::to_value(git.save_closed(&repo, ticket)?))
+                GitCall::Bundle { repo, outgoing } => {
+                    json(serde_json::to_value(git.bundle(&repo, ticket, outgoing)?))
                 }
-                GitCall::DeleteClosed { repo } => {
-                    json(serde_json::to_value(git.delete_closed(&repo, ticket)?))
-                }
+                // Every write to the remote goes from the worker's own
+                // repository, never from here, where a lane can write.
+                GitCall::Push { .. }
+                | GitCall::SaveWip { .. }
+                | GitCall::DeleteBranch { .. }
+                | GitCall::SaveClosed { .. }
+                | GitCall::DeleteClosed { .. } => Err(git_failed(format!(
+                    "git for {name}: the runner pushes nothing; the worker pushes \
+                     from its own repository"
+                ))),
             }
         })??;
         Ok(Answer::Value(value))
     }
+}
+
+/// The tools version the job dir `dir`'s link names.
+/// How the job dir `dir` stands. A model job's `exit` says only how `delegate
+/// run` ended: while its supervisor still holds the `delegate` job that run
+/// started, the job runs.
+pub(crate) fn dir_state(dir: &Path) -> JobDirState {
+    match (dir.join("exit").exists(), dir.join("lock").exists()) {
+        (true, true) if holding(dir) => JobDirState::Running,
+        (true, _) => JobDirState::Ended,
+        (false, true) => JobDirState::Running,
+        (false, false) => JobDirState::Pending,
+    }
+}
+
+pub(crate) fn link_version(dir: &Path) -> Option<String> {
+    let target = fs::read_link(dir.join(TOOLS_LINK)).ok()?;
+    Some(target.file_name()?.to_str()?.to_string())
 }
 
 /// Whether the peer of `stream` is a user other than this process's own.
@@ -744,8 +1117,13 @@ fn from_another_user(stream: &UnixStream) -> bool {
     peer_uid(stream.as_raw_fd()).is_some_and(|peer| peer != own)
 }
 
-#[cfg(target_os = "linux")]
 fn peer_uid(fd: RawFd) -> Option<u32> {
+    peer_ids(fd).map(|(uid, _)| uid)
+}
+
+/// The user and group of the process at the other end of the socket `fd`.
+#[cfg(target_os = "linux")]
+pub(crate) fn peer_ids(fd: RawFd) -> Option<(u32, u32)> {
     let mut cred = libc::ucred {
         pid: 0,
         uid: 0,
@@ -762,15 +1140,15 @@ fn peer_uid(fd: RawFd) -> Option<u32> {
             &mut len,
         )
     };
-    (got == 0).then_some(cred.uid)
+    (got == 0).then_some((cred.uid, cred.gid))
 }
 
 #[cfg(not(target_os = "linux"))]
-fn peer_uid(fd: RawFd) -> Option<u32> {
+pub(crate) fn peer_ids(fd: RawFd) -> Option<(u32, u32)> {
     let (mut uid, mut gid) = (0, 0);
     // SAFETY: both out-pointers are valid for the call.
     let got = unsafe { libc::getpeereid(fd, &mut uid, &mut gid) };
-    (got == 0).then_some(uid)
+    (got == 0).then_some((uid, gid))
 }
 
 /// Why a confined runner will not start: what it can reach that only the
@@ -858,4 +1236,90 @@ pub fn cli(args: impl IntoIterator<Item = std::ffi::OsString>) -> Result<(), sup
             path: runner.config.runner.clone(),
             source,
         })
+}
+
+/// Make `dir` if it is missing, mode 0700, and set it to 0700 if it is
+/// there: only the review runner's user reads a review checkout.
+fn private_dir(dir: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+    match fs::DirBuilder::new().mode(0o700).create(dir) {
+        Err(error) if error.kind() != std::io::ErrorKind::AlreadyExists => return Err(error),
+        _ => {}
+    }
+    fs::set_permissions(dir, fs::Permissions::from_mode(0o700))
+}
+
+/// The `git -C dir args` command: `env` added for this command only, every
+/// inherited `GIT_` name removed, never a credential prompt, and neither the
+/// user's global config nor the system's read. A review job runs as this
+/// user and can write `~/.gitconfig` (a `core.hooksPath`, an
+/// `init.templateDir`): a later checkout must not read it.
+fn git_command(dir: &Path, args: &[&str], env: &[(&str, &str)]) -> std::process::Command {
+    let mut command = std::process::Command::new("git");
+    command
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        .stdin(std::process::Stdio::null())
+        .env("LC_ALL", "C");
+    for (name, _) in std::env::vars_os() {
+        if name.to_string_lossy().starts_with("GIT_") {
+            command.env_remove(name);
+        }
+    }
+    command
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .envs(env.iter().copied());
+    command
+}
+
+/// Run [`git_command`]. Fails with git's stderr, which never holds `env`.
+fn git(dir: &Path, args: &[&str], env: &[(&str, &str)]) -> Result<(), PortError> {
+    let mut command = git_command(dir, args, env);
+    let shown = args.first().copied().unwrap_or("git");
+    let output = command
+        .output()
+        .map_err(|error| failed(format!("git {shown}: cannot start git: {error}")))?;
+    match output.status.success() {
+        true => Ok(()),
+        false => Err(failed(format!(
+            "git {shown} in {}: {}",
+            dir.display(),
+            String::from_utf8_lossy(&output.stderr).trim()
+        ))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A review job runs as the review runner's user and can write that
+    /// user's `~/.gitconfig`; the runner's own git commands must not read it.
+    #[test]
+    fn the_runners_git_ignores_the_users_global_config() {
+        let home = std::env::temp_dir().join(format!("yard-gitcfg-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&home);
+        fs::create_dir_all(&home).unwrap();
+        fs::write(
+            home.join(".gitconfig"),
+            "[core]\n\thooksPath = /tmp/evil-hooks\n",
+        )
+        .unwrap();
+        let ask = |mut command: std::process::Command| {
+            let output = command.env("HOME", &home).env_remove("XDG_CONFIG_HOME");
+            String::from_utf8(output.output().unwrap().stdout).unwrap()
+        };
+        // The control: plain git, with this HOME, sees the planted setting.
+        let mut plain = std::process::Command::new("git");
+        plain.args(["config", "--get", "core.hooksPath"]);
+        plain.env_remove("GIT_CONFIG_GLOBAL");
+        assert!(ask(plain).contains("evil-hooks"));
+        // The runner's command does not.
+        let ours = git_command(&home, &["config", "--get", "core.hooksPath"], &[]);
+        assert_eq!(ask(ours), "");
+        let _ = fs::remove_dir_all(&home);
+    }
 }

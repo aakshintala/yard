@@ -387,6 +387,10 @@ impl Store {
             &[],
             Some(&recorded_answer_headline(text)),
         )?;
+        if let Some(root) = &root {
+            let body = format!("{} recorded your answer: \"{text}\"", said.recorded_by);
+            self.topic_event(root, None, body)?;
+        }
         Ok(decision)
     }
 
@@ -733,6 +737,14 @@ impl Store {
             &[],
             Some(RETRACTED_HEADLINE),
         )?;
+        if let Some(topic) = decision.topic {
+            let root = self.post(topic)?;
+            let body = format!(
+                "You retracted the answer {} recorded",
+                decision.recorded_by.as_deref().unwrap_or_default()
+            );
+            self.topic_event(&root, None, body)?;
+        }
         let decision = self.decision_named(name)?;
         if let Some(tx) = tx {
             tx.commit()?;
@@ -886,6 +898,72 @@ mod tests {
             .map(|a| (a.decision.name(), a.holds))
             .collect();
         assert_eq!(holds, [("D-1-1".into(), false), ("D-1-2".into(), true)]);
+    }
+
+    /// The `event` posts in the topic of `root`, as their bodies.
+    fn events_in(store: &Store, root: i64) -> Vec<String> {
+        let topic = store.topic(root).unwrap();
+        let posts = topic.replies.into_iter();
+        posts
+            .filter(|post| post.kind == PostKind::Event)
+            .map(|post| {
+                assert_eq!((post.sender.as_str(), post.topic), (YARDD, Some(root)));
+                post.body
+            })
+            .collect()
+    }
+
+    /// A record with a topic writes an `event` there that makes no one owe;
+    /// one without a topic writes none anywhere. A retraction writes its own.
+    #[test]
+    fn a_record_with_a_topic_and_its_retraction_each_write_an_event_in_it() {
+        let (store, _clock) = store();
+        let id = ticket(&store, "one", &[]).id;
+        store
+            .record_owner_said(&said(Some(id), None, store.now()))
+            .unwrap();
+        let none = store.posts_since(Timestamp(0)).unwrap();
+        assert!(
+            none.iter().all(|post| post.kind != PostKind::Event),
+            "{none:?}"
+        );
+
+        let asked = question(&store, Some(id));
+        let owes = store.topic(asked).unwrap().owes;
+        let decision = store
+            .record_owner_said(&said(None, Some(asked), store.now()))
+            .unwrap();
+        assert_eq!(
+            events_in(&store, asked),
+            ["surveyor recorded your answer: \"Yes, install it.\""]
+        );
+        assert_eq!(store.topic(asked).unwrap().owes, owes);
+
+        store.retract_decision(&decision.name(), "owner").unwrap();
+        assert_eq!(
+            events_in(&store, asked)[1..],
+            ["You retracted the answer surveyor recorded"]
+        );
+        assert_eq!(store.topic(asked).unwrap().owes, owes);
+    }
+
+    /// `yard answer --owner-said` with a topic writes the same `event`.
+    #[test]
+    fn an_answer_recorded_with_a_topic_writes_the_event_too() {
+        let (store, _clock) = store();
+        let id = ticket(&store, "one", &[]).id;
+        let asked = question(&store, Some(id));
+        let park = json!({"step": "questions", "reason": "questions", "seen": "q", "logs": []});
+        store.append_event(id, "parked", &park).unwrap();
+        let mut words = said(Some(id), Some(asked), store.now());
+        words.recorded_by = "flywheel";
+        store
+            .record_owner_answer(&words, |_| Ok(vec![]), |_| vec![])
+            .unwrap();
+        assert_eq!(
+            events_in(&store, asked),
+            ["flywheel recorded your answer: \"Yes, install it.\""]
+        );
     }
 
     /// A record on a topic that names no ticket is named by the topic.
