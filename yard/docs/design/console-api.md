@@ -1824,7 +1824,7 @@ The permissions question was one case. `yardd` writes eight other kinds of post 
 
 | Part | Rule |
 |---|---|
-| The first line | What happened, as a sentence a person outside the factory can read. A ticket is named by its title, with its id after; a host and a repo by name. This line is the headline and the row under Needs you. Where it would pass the headline's 140 bytes the title is cut, at a character, and ends with "…"; the id and what happened are never cut |
+| The first line | What happened, as a sentence a person outside the factory can read. A ticket is named by its title, with its id after; a host and a repo by name. This line is the headline and the row under Needs you. Where it would pass the headline's 140 bytes, the parts filled in from data (a title, a check's name, a repo, a host, what a role was doing) are cut, the longest first, each at a character and ending with "…", until it fits; the template's own words and a ticket's id are never cut, and no template's fixed words with an id pass 100 bytes |
 | What it means | One sentence on what is stopped or at risk: "<n> tickets on it wait", "Yard will not merge it", "Its work waits until tomorrow" |
 | What you can do | Each way out as a control on the card with one line on its effect. A card with no control says "Nothing is needed from you" and who has it. Where that is always so the post is a `report`, which owes nothing, and not an `alert`. A card that names a role carries "Ask <role>", which starts a thread to that role with the card's first line quoted, so a report can be followed up too |
 | The evidence | The facts the first lines rest on, set out: check names, paths, counts. A time is the owner's local time and how long ago; a duration is in minutes, hours or days. Never a count of seconds or milliseconds, never a full commit id (seven characters, linked when the commit is on GitHub) |
@@ -1856,9 +1856,9 @@ Whether the owner should get the host, GitHub, queued-check, token-cap and faile
 Depends on the bug ticket for the permissions question.
 
 Done when:
-- [ ] A first line with a title too long for the headline keeps its id and what happened, and cuts the title (test).
+- [ ] A first line too long for the headline keeps its id and the template's words and cuts the filled-in parts, the longest first (tests with a long title and a long check name).
 - [ ] Each post `yardd` addresses to `owner`, and each park topic whose taker is the owner, is built by the rule and the table above; a test per card asserts its first line, its "what it means" line and its controls or its "Nothing is needed" line.
-- [ ] No such post's text outside "Show the detail" holds a `yard` command, a count of seconds or milliseconds, a full commit id or a park's `seen` text (one test walks every builder). The rule is on the words `yardd` composes: a workflow's diff is quoted source and is outside it.
+- [ ] No such post's text outside "Show the detail" holds a `yard` command, a count of seconds or milliseconds, a full commit id or a park's `seen` text (one test walks every builder). The rule is on the words `yardd` composes: text it quotes, a workflow's diff or the words of a recorded answer, is outside it.
 - [ ] The post carries its detail apart from its text, and the console draws it closed under "Show the detail" (rendered test at 390px).
 - [ ] A park moved to the owner shows who moved it and why, and the two controls with their effects; the controls make the writes parks.md names (tests).
 - [ ] The token-cap card links to the setting; the failed-activation card names the role and carries "Ask <role>".
