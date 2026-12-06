@@ -361,3 +361,49 @@ Each ticket is done when its boxes are. H1 comes first; the edges are in each he
 ### H11. Sessions on the console (after H8)
 
 - [ ] A section of console-api.md for a ticket's sessions and a search, and the pages for them.
+
+## Amendment 2026-12-05: a permission prompt reaches the owner
+
+A role's session runs with nobody at its terminal. When its harness asks "may I run this", nobody can answer, and the call is refused or the run stalls. With the harness started by yard (section 1), yard can take the question and put it to the owner on the console.
+
+### What is routed
+
+| Case | Rule |
+|---|---|
+| A role's activation, on a `builtin` harness that can hand a prompt to a tool | The prompt goes to the owner as a card (console-api.md, Amendment 2026-12-05 (8)). The session waits for the answer |
+| A ticket job on a lane | Answered `deny` at once, with "a lane job does not wait for a person", and recorded. A lane never holds a worker on a person |
+| A harness still run through `delegate`, or one with no such hook | As today: yard is not asked |
+| A call the harness's own deny rules or its safety classifier refuse | Never reaches yard. The harness tells the model, and yard sees it only in the session log |
+
+Yard does not change the harness's own settings or rules. It only answers what the harness would have asked a person.
+
+### How
+
+For Claude Code the hook is its permission prompt tool: the harness is started with a tool named for prompts, calls it with the tool name and input it wants to use, and takes back `allow` or `deny` with a message. This is from Claude Code's documentation and has not been run here; H12 starts by confirming it on the installed version, and reports before building if it differs.
+
+- `yard supervise` serves that tool to the session it started. The tool sends the request to `yardd` with the activation's token: the harness tool's name, its input, and the session's id.
+- `yardd` stores a `permission` request and writes a post of kind `permission` from the role, in the role's direct thread with the owner, which the owner owes. The input shown has passed the secret removal of section 3.
+- The owner answers `allow` or `deny`, with a note on a deny. Only the owner's console session may answer. No role, admin token or CLI command can.
+- `allow` lets that one call run, with the input exactly as asked. Nothing is stored as a rule, and the next identical call asks again. There is no "always".
+- With no answer in `[owner] permission_wait_secs`, default 600, the answer is `deny` with "no answer in 10 minutes". The role carries on and is expected to say what it could not do.
+- The wait is not idleness: the `tool_idle_secs` watchdog does not count it. It does count toward the activation's timeout, so `permission_wait_secs` above the activation's timeout is refused at config load.
+- At most one request per session is open at a time, and at most `[owner] permission_open` requests, default 5, across all sessions. Past that, a request is denied with "too many requests are waiting".
+
+Rejected: allowing on no answer. Rejected: "always allow" on the card: a standing rule is a widening of permission and is not made by a tap on a phone. Rejected: one role answering another's prompt.
+
+### Contract changes
+
+| Where | Change |
+|---|---|
+| Events | `permission.asked` (activation, role, tool, a hash of the input), `permission.answered` (answer, by, waited ms), `permission.expired` |
+| Config | `[owner] permission_wait_secs`, `[owner] permission_open`: operating settings in the sense of settings.md |
+| Store | `permission_requests`: id, activation, role, tool, input as shown, asked at, answer, note, answered at |
+
+### H12. A permission prompt is put to the owner (after H1)
+
+Done when:
+- [ ] A note in the PR states what the installed Claude Code version does with a prompt tool: the flag, the request and the answer shapes, and what it does on a timeout. Built only if it matches the section above.
+- [ ] An activation on a `builtin` harness whose session asks for a tool gets a stored request and a `permission` post the owner owes; `allow` runs the call with the input unchanged and `deny` returns the note (tests with a fake harness).
+- [ ] No answer in `permission_wait_secs` denies; the idle watchdog does not fire during the wait; the open limits deny (tests).
+- [ ] A lane job's prompt is denied at once and recorded (test).
+- [ ] An answer from a role token, the admin token or the CLI is refused (tests). The three events are written.
