@@ -961,10 +961,12 @@ fn a_check_starts_sccache_with_a_temp_dir_that_outlives_the_run() {
 }
 
 /// No test that runs a live check reaches the machine's sccache. The tests
-/// that run one outside this module run again here as a child of this test
-/// binary, with the machine's wrapper a stub `sccache` that logs its
+/// that run one, here and outside this module, run again as a child of this
+/// test binary, with the machine's wrapper a stub `sccache` that logs its
 /// arguments: named by `RUSTC_WRAPPER`, by the `HOME`'s cargo config, and
-/// first on `PATH`. The stub is never asked to start the shared server.
+/// first on `PATH`. The stub is never asked to start the shared server. The
+/// tests here that start a server on purpose use stubs of their own, which log
+/// under their own roots, not to this test's log.
 #[test]
 fn no_live_check_test_starts_the_machines_sccache_server() {
     let setup = Setup::new("no-test-sccache");
@@ -990,6 +992,9 @@ fn no_live_check_test_starts_the_machines_sccache_server() {
         .args([
             "cli::tests::run_wires_the_live_adapters_from_the_config",
             "worker::tests::",
+            "ports::job_runner::live::tests::",
+            "--skip",
+            "no_live_check_test_starts_the_machines_sccache_server",
         ])
         .env("PATH", path)
         .env("HOME", &home)
