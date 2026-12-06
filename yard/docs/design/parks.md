@@ -253,10 +253,11 @@ Closing the ticket. `ticket close` saves the worktree to `refs/yard/closed/<tick
 | Before the save's push | `yardd` runs the push step's compare on the commit to be saved, against the remote branch's head and the base branch |
 | No workflow change | The save is pushed as today |
 | A workflow change | `yardd` does not try the push. The ticket parks `workflow_edit` for that reason's taker, with `seen` naming `refs/yard/closed/<ticket>`, the commit and the paths. The close request stands |
-| The taker's move | Push that commit to that ref with a `workflows` token, then `yard unpark`. `yardd` reads the remote ref; when it equals the commit it appends `close.saved` and the close goes on. Otherwise the unpark is refused, naming both shas |
+| The taker's move | Push the commit `seen` names to that ref with a `workflows` token, then `yard unpark`. `yardd` then saves again with its own token, as any retried close does: once the workflow change is on the remote, GitHub accepts a later commit that holds the same change from a token without `workflows`, so the save need not be the commit the taker pushed. An accepted save appends `close.saved` and the close goes on. A refused one leaves the park, with GitHub's message |
 | A refusal GitHub gives anyway | A save refused for want of `workflows` that the compare did not foresee parks the same way, with GitHub's message in `seen` |
 
 - A `permissions:` change asks the owner nothing here. A ref under `refs/yard/closed/` is not a branch, starts no workflow and merges nowhere.
+- Seen on the first such close: the push to `refs/yard/closed/` was refused in the words GitHub uses for a branch, and after one push of the change by a holder of `workflows`, the App's push of a later commit holding the same change was accepted. Not tried: a later commit that edits the workflow again; a fresh refusal is expected, and parks as the last row says.
 - The job-end save to `refs/yard/wip/<branch>` is unchanged: a refused save appends `wip.failed` and the ticket goes on. A ticket with a workflow change therefore cannot move hosts until the branch is pushed, which the refused move already says.
 
 Rejected: dropping the workflow paths from the saved commit, always or by a flag on `ticket close`. Always loses work without anyone choosing to. A flag would let an install with no grant holder close such a ticket without the owner's push; that install is the temporary one, and the flag would outlive it.
@@ -377,6 +378,6 @@ Depends on: identities.md ticket 11 (merged) and ticket 17's close save (merged)
 Done when:
 - [ ] `yard unpark --ruling` on a `workflow_edit` park follows the first table of section 3b. Tests: each of its four rows; the fix job's brief holds the ruling and the paths; a fix that removes the change pushes with the conductor's token; a fix that keeps it parks again; the round is not counted against the review's limit.
 - [ ] A `permissions:` question the park opened is closed by `yardd` when the ticket's next push holds no `permissions:` change, and an earlier approving answer does not satisfy a later park (tests).
-- [ ] `ticket close` on a ticket whose saved commit changes a workflow parks `workflow_edit` without trying the push; an unpark after the taker's push of that commit to `refs/yard/closed/<ticket>` records `close.saved` and finishes the close; an unpark with the ref absent or at another commit is refused naming both (tests on the fake `GitHub`).
+- [ ] `ticket close` on a ticket whose saved commit changes a workflow parks `workflow_edit` without trying the push; an unpark after the taker's push to `refs/yard/closed/<ticket>` saves again with `yardd`'s token, records `close.saved` and finishes the close, when the worktree changed since the taker's push included; an unpark whose save is refused leaves the park with the refusal in `seen` (tests on the fake `GitHub`, which refuses a workflow change the remote does not hold and accepts one it does).
 - [ ] A save GitHub refuses for want of `workflows` parks `workflow_edit` with the message in `seen` (test).
 - [ ] contracts.md and identities.md are amended in the same PR.
