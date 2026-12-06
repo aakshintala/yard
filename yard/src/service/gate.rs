@@ -858,6 +858,8 @@ mod tests {
                 chosen,
                 skipped: Vec::new(),
                 list: Vec::new(),
+                marked: Vec::new(),
+                harness_gap: false,
             })
         }
         fn start(&self, key: &str, spec: &JobSpec) -> Result<JobHandle, PortError> {
@@ -902,6 +904,7 @@ mod tests {
 
     fn spec(kind: JobKind) -> JobSpec {
         JobSpec {
+            not_harness: Vec::new(),
             head: None,
             token: None,
             ticket: crate::types::TicketId(1),

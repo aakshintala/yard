@@ -60,6 +60,9 @@ struct Read {
     /// When it closed, for a done ticket: its last `after_merge.done` or
     /// `close.requested`.
     closed_at: Option<Timestamp>,
+    /// For a ticket in flight: the host whose `host:<name>:harness` wait it
+    /// holds (D-164-1).
+    harness_wait: Option<String>,
 }
 
 fn read(
@@ -106,6 +109,13 @@ fn read(
         Some(Group::Done) => closed_at.is_some_and(|at| at >= today),
         group => group.is_some(),
     };
+    let harness_wait = match group {
+        Some(Group::Flight) => store
+            .conditions_held(ticket.id)?
+            .iter()
+            .find_map(|name| crate::store::harness_host(name).map(String::from)),
+        _ => None,
+    };
     Ok(Read {
         ticket,
         rows,
@@ -115,6 +125,7 @@ fn read(
         listed,
         blockers,
         closed_at,
+        harness_wait,
     })
 }
 
@@ -504,7 +515,10 @@ fn position(read: &Read) -> (String, &'static str) {
             }
             _ => ("parked: spend brake".to_string(), "bad"),
         },
-        Some(Group::Flight) => (doing(read), "normal"),
+        Some(Group::Flight) => match &read.harness_wait {
+            Some(host) => (format!("waits for a harness on {host}"), "warn"),
+            None => (doing(read), "normal"),
+        },
     }
 }
 

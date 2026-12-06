@@ -64,6 +64,10 @@ pub struct Ticket {
     /// The one host the ticket runs on, from `yard ticket mark <id>
     /// host:<name>` (identities.md section 3); `None` when unmarked.
     pub host_mark: Option<String>,
+    /// The harnesses every job of the ticket skips, from `yard ticket mark
+    /// <id> not-harness:<name>` (move.md section 9), sorted; empty when
+    /// unmarked.
+    pub not_harness: Vec<String>,
     /// Who filed the ticket (`docs/design/descriptions.md`, section 3): the
     /// caller of `yard ticket new`, `yardd` for a ticket the conductor filed,
     /// `unknown` for one filed before the column or with no caller named.
@@ -162,6 +166,10 @@ pub const TICKET_BODY_CHANGED: &str = "ticket.body_changed";
 pub const TICKET_FIXES_MAIN: &str = "ticket.fixes_main";
 /// Appended by `yard ticket mark`: `{by, host}`, `host` null when cleared.
 pub const TICKET_MARKED: &str = "ticket.marked";
+/// Appended by `yard ticket mark` for a `not-harness:` mark: `{by,
+/// not_harness, cleared}`. Its own name, so a host's drain reads host marks
+/// only ([`Store::drains`]).
+pub const TICKET_NOT_HARNESS: &str = "ticket.not_harness";
 
 /// Why `ticket` may not be claimed as host `host`'s pass under the host marks
 /// (identities.md section 3), or `None` when it may: a ticket marked for a
@@ -217,7 +225,7 @@ pub struct NewTicket {
 const COLUMNS: &str = "id, github_issue, repo, title, body, state, kind, internal, created_at, \
      tier, filed_by, priority, priority_by, priority_why, priority_at, labels, milestone, branch, \
      rounds_before, diagnose_first, revision, imported_label, fixes_main_by, fixes_main_why, \
-     fixes_main_at, outside, host_mark";
+     fixes_main_at, outside, host_mark, not_harness";
 
 /// A held ticket, as SQL over `tickets.id` with the clock at `?now`: a hold
 /// row that is not a date already reached.
@@ -258,6 +266,9 @@ fn ticket_from(row: &Row<'_>) -> rusqlite::Result<Ticket> {
         fixes_main_at: row.get::<_, Option<i64>>(24)?.map(Timestamp),
         outside: row.get(25)?,
         host_mark: row.get(26)?,
+        not_harness: serde_json::from_str(&row.get::<_, String>(27)?).map_err(|error| {
+            rusqlite::Error::FromSqlConversionFailure(27, rusqlite::types::Type::Text, error.into())
+        })?,
     })
 }
 
@@ -821,6 +832,73 @@ impl Store {
             tx.commit()?;
         }
         Ok(row)
+    }
+
+    /// Add the mark `not-harness:<harness>` to a ticket, or with `clear`
+    /// remove it (move.md section 9). The caller has checked the name.
+    pub fn set_not_harness(
+        &self,
+        id: TicketId,
+        harness: &str,
+        clear: bool,
+        by: &str,
+    ) -> Result<EventRow, StoreError> {
+        let tx = self.join()?;
+        let ticket = self.ticket(id)?;
+        if ticket.state == TicketState::Closed {
+            return Err(StoreError::Closed(id));
+        }
+        let row = self.write_not_harness(&ticket, harness, clear, by)?;
+        if let Some(tx) = tx {
+            tx.commit()?;
+        }
+        Ok(row)
+    }
+
+    /// Remove the mark `not-harness:<harness>` from every ticket of `repo`
+    /// that carries it, open or closed, for the day its cause is fixed
+    /// (move.md section 9). Returns the tickets it was removed from.
+    pub fn clear_not_harness_all(
+        &self,
+        repo: &str,
+        harness: &str,
+        by: &str,
+    ) -> Result<Vec<TicketId>, StoreError> {
+        let tx = self.join()?;
+        let mut cleared = Vec::new();
+        for ticket in self.list_tickets()? {
+            if ticket.repo == repo && ticket.not_harness.iter().any(|name| name == harness) {
+                self.write_not_harness(&ticket, harness, true, by)?;
+                cleared.push(ticket.id);
+            }
+        }
+        if let Some(tx) = tx {
+            tx.commit()?;
+        }
+        Ok(cleared)
+    }
+
+    fn write_not_harness(
+        &self,
+        ticket: &Ticket,
+        harness: &str,
+        clear: bool,
+        by: &str,
+    ) -> Result<EventRow, StoreError> {
+        let mut names: BTreeSet<&str> = ticket.not_harness.iter().map(String::as_str).collect();
+        match clear {
+            true => names.remove(harness),
+            false => names.insert(harness),
+        };
+        self.conn.execute(
+            "UPDATE tickets SET not_harness = ?1 WHERE id = ?2",
+            params![serde_json::to_string(&names)?, ticket.id.0],
+        )?;
+        self.append_event(
+            ticket.id,
+            TICKET_NOT_HARNESS,
+            &serde_json::json!({ "by": by, "not_harness": harness, "cleared": clear }),
+        )
     }
 
     /// The repos whose main the store last recorded red.
