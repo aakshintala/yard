@@ -28,7 +28,7 @@ The file a role writes has three keys. `yardd` stores it with `"v": 1`.
 | Key | Holds |
 |---|---|
 | `fields` | 1 to 30 fields, drawn top to bottom in order |
-| `buttons` | 1 to 4 buttons. Each has an `id`, a `label`, and `says`: the sentence recorded as the owner's answer ("Schedule the maintenance window"), so it says what pressing does. At most one has `"primary": true` |
+| `buttons` | 1 to 4 buttons. Each has an `id`, unique in the card, a `label`, and `says`: the sentence recorded as the owner's answer ("Schedule the maintenance window"), so it says what pressing does. At most one has `"primary": true` |
 | `values` | The starting value of every field that takes one, by the field's `key` |
 
 Field types:
@@ -40,14 +40,14 @@ Field types:
 | `number` | A number box, or a slider when both bounds are given | `min`, `max`, `step`, each optional | A number inside the bounds |
 | `date` | A date picker | `time`: true adds a time; `min`, `max`, each optional | `YYYY-MM-DD`, or `YYYY-MM-DDTHH:MM` with `time` |
 | `check` | One tick box | | true or false |
-| `pick` | A list to choose from | `options`: 2 to 50 of `{"label", "value"}`; `many`: true allows several | One option's `value`, or an array of them with `many` |
+| `pick` | A list to choose from | `options`: 2 to 50 of `{"label", "value"}`; `many`: true allows several | One option's `value` or `null` (nothing chosen), or an array of them with `many`, which may be empty |
 
 Every field but `note` has a `key`, unique in the card, and a `label`. A key is lowercase letters, digits and `_`.
 
 | Rule | Detail |
 |---|---|
 | Unknown keys | Refused, at every level. `yardd` checks a card with typed structures of its own |
-| Starting values | Each must be valid for its field. A `text` may start empty; a `pick` without `many` may start `null` (nothing chosen) |
+| Starting values | Each must be valid for its field. A `text` may start empty and a `pick` with nothing chosen, and each may be sent back so: no field must be filled before a press (see Later) |
 | Size | The file is at most 16 KB |
 | Nothing loaded | No field type takes a URL, an image or markup. A `note` and a `label` are drawn as plain text |
 | No secrets | There is no hidden or password field. No secret goes through the board |
@@ -257,7 +257,7 @@ Depends on nothing. Done when:
 - [ ] `yard post --kind question --to owner --card <file>` stores the card with `v`; each refusal in "The format" and "Who may post one" has a test, and the error names the field or key.
 - [ ] `yard card check <file>` gives the same verdict and prints the text form.
 - [ ] `yard read` prints the text form; the reads above carry `card`, `card_text` and `card_answer`, and the fixtures hold them.
-- [ ] `POST /api/questions/{id}/answer` with `source` and `values` writes the answer and `card_answer` by the four steps, `changed` and `signed` included; each 400 has a test: a missing key, an extra key, a value wrong for each field type, and the 24 KB bound.
+- [ ] `POST /api/questions/{id}/answer` with `source` and `values` writes the answer and `card_answer` by the four steps, `changed` and `signed` included; each 400 has a test: a missing key, an extra key, a value wrong for each field type, and the 24 KB bound. A card with two buttons of one `id` is refused; an answer that leaves a `pick` at `null` is written (tests).
 - [ ] A `keep_list` question with a card takes the same tier as one without. An answer whose request body is 24 KB as sent, its text mostly quote marks and backslashes, gets its challenge and is written; one whose body is over 24 KB is refused with 400 (tests).
 - [ ] A question with a card that a role answers with `yard answer --owner-said` or `yard decision record --owner-said` is answered as now, with `card_answer` null; closing its thread works as for any question.
 
