@@ -6608,6 +6608,203 @@ fn ticket_mark_refuses_a_mark_no_host_would_take_and_replaces_or_clears() {
     assert_eq!(world.store.ticket(a).unwrap().host_mark, None);
 }
 
+/// A ticket placed on far-host, which holds its claim, and whose worker is
+/// gone: the ticket a role moves to lane-host.
+fn placed_far(world: &World, title: &str) -> TicketId {
+    let ticket = world.ticket(title, TicketKind::Task);
+    let payload = json!({"host": "far-host"});
+    world
+        .store
+        .append_event(ticket, "placed", &payload)
+        .unwrap();
+    let lease = std::time::Duration::from_secs(600);
+    world.store.claim(ticket, "run@far-host", lease).unwrap();
+    ticket
+}
+
+/// A job of `ticket` on far-host, ended: its id.
+fn ended_job(world: &World, ticket: TicketId) -> i64 {
+    let run = world.store.start_run(ticket, "far-host").unwrap();
+    let job = world.store.new_job(run, ticket, JobKind::Build).unwrap();
+    world
+        .store
+        .finish_job(job.id, JobState::Failed, "failed", None)
+        .unwrap();
+    job.id.0
+}
+
+fn wip(world: &World, ticket: TicketId, name: &str, job: i64) {
+    let payload = match name {
+        "wip.saved" => json!({"commit": format!("saved{job}"), "after_job": job}),
+        _ => json!({"error": "refused", "after_job": job}),
+    };
+    world.store.append_event(ticket, name, &payload).unwrap();
+}
+
+fn last_event(world: &World, ticket: TicketId, name: &str) -> serde_json::Value {
+    let events = world.store.events(ticket).unwrap();
+    events
+        .into_iter()
+        .rfind(|row| row.name == name)
+        .unwrap()
+        .payload
+}
+
+/// parks.md section 3, "Moving a placed ticket" (t-199, D-141-1): a ticket
+/// that is not parked and has had no job end moves with no `--from-branch`;
+/// the move releases the old host's claim and the ticket runs on the new one.
+#[test]
+fn a_placed_ticket_with_no_job_ended_moves_with_saved_none() {
+    let mut world = two_hosts("move-none", |text| text);
+    let a = placed_far(&world, "a");
+
+    let moved = world.ask(&["ticket", "mark", "t-1", "host:lane-host"]);
+    assert_eq!(moved.value["name"], "placement.moved");
+    assert_eq!(
+        moved.value["payload"],
+        json!({"from": "far-host", "to": "lane-host", "by": "admin", "saved": "none"})
+    );
+    assert!(
+        moved.text.contains("t-1 moved from far-host to lane-host"),
+        "{}",
+        moved.text
+    );
+    assert_eq!(placed_on(&world, a).as_deref(), Some("lane-host"));
+    assert_eq!(
+        world.store.ticket(a).unwrap().host_mark.as_deref(),
+        Some("lane-host")
+    );
+    assert!(world.store.held_by("run@far-host").unwrap().is_empty());
+
+    assert_eq!(world.tick(), [a]);
+    assert_eq!(world.store.held_by("run@lane-host").unwrap(), [a]);
+    assert_eq!(placed_on(&world, a).as_deref(), Some("lane-host"));
+}
+
+/// D-199-1: a ticket parked `environment` moves; the park stays open with
+/// its taker and gets one line, and the unpark runs it on the new host.
+#[test]
+fn a_ticket_parked_environment_moves_and_its_park_stays_open() {
+    let mut world = two_hosts("move-parked", |text| text);
+    let a = placed_far(&world, "a");
+    let job = ended_job(&world, a);
+    wip(&world, a, "wip.saved", job);
+    park(&world, a, "environment");
+    let taker = world.store.parks().unwrap()[0].taker.clone();
+
+    world.ask(&["ticket", "mark", "t-1", "host:lane-host"]);
+    let moved = last_event(&world, a, "placement.moved");
+    assert_eq!(moved["saved"], format!("saved{job}"));
+    assert_eq!(placed_on(&world, a).as_deref(), Some("lane-host"));
+    let parks = world.store.parks().unwrap();
+    assert_eq!(parks.len(), 1);
+    assert_eq!(
+        (parks[0].reason.as_str(), &parks[0].taker),
+        ("environment", &taker)
+    );
+    let topic = world.store.topic(parks[0].topic).unwrap();
+    assert!(topic.open);
+    let lines: Vec<_> = topic
+        .replies
+        .iter()
+        .map(|post| post.body.as_str())
+        .collect();
+    // The board writes host names as `[host]`.
+    assert_eq!(lines, ["Moved from [host] to [host] by admin"]);
+    assert!(world.store.parked(a).unwrap());
+    assert_eq!(world.tick(), []);
+
+    world.ask(&["unpark", "t-1"]);
+    assert_eq!(world.tick(), [a]);
+    assert_eq!(world.store.held_by("run@lane-host").unwrap(), [a]);
+    assert_eq!(placed_on(&world, a).as_deref(), Some("lane-host"));
+}
+
+/// parks.md section 3: a move whose saved work may be stale is refused and
+/// writes nothing, and `--from-branch` lets each through.
+#[test]
+fn a_move_with_no_save_after_the_last_job_is_refused_unless_from_branch() {
+    let world = two_hosts("move-unsaved", |text| text);
+    type Setup = fn(&World, TicketId);
+    let cases: [(&str, Setup, &str); 3] = [
+        (
+            "no record",
+            |world, t| {
+                ended_job(world, t);
+            },
+            "ended and nothing saved its work",
+        ),
+        (
+            "failed",
+            |world, t| {
+                let job = ended_job(world, t);
+                wip(world, t, "wip.failed", job);
+            },
+            "failed (refused)",
+        ),
+        (
+            "older",
+            |world, t| {
+                let job = ended_job(world, t);
+                wip(world, t, "wip.saved", job);
+                ended_job(world, t);
+            },
+            "the last save is older than job",
+        ),
+    ];
+    for (n, (case, setup, why)) in cases.into_iter().enumerate() {
+        let ticket = placed_far(&world, case);
+        setup(&world, ticket);
+        let id = format!("t-{}", n + 1);
+        let before = world.store.events(ticket).unwrap().len();
+        let error = refused(&world, &["ticket", "mark", &id, "host:lane-host"]);
+        assert!(
+            error.contains(why) && error.contains("--from-branch"),
+            "{case}: {error}"
+        );
+        assert_eq!(world.store.events(ticket).unwrap().len(), before, "{case}");
+        assert_eq!(placed_on(&world, ticket).as_deref(), Some("far-host"));
+        assert_eq!(world.store.ticket(ticket).unwrap().host_mark, None);
+
+        world.ask(&["ticket", "mark", &id, "host:lane-host", "--from-branch"]);
+        assert_eq!(
+            last_event(&world, ticket, "placement.moved")["saved"],
+            "branch"
+        );
+        assert_eq!(placed_on(&world, ticket).as_deref(), Some("lane-host"));
+    }
+}
+
+/// parks.md section 3: a ticket whose job has not ended is not moved, nor
+/// one parked `workflow_edit`, whose held commit is on the old host
+/// (D-199-1).
+#[test]
+fn a_move_is_refused_while_a_job_runs_and_for_a_workflow_edit_park() {
+    let world = two_hosts("move-refused", |text| text);
+    let a = placed_far(&world, "a");
+    let run = world.store.start_run(a, "far-host").unwrap();
+    let job = world.store.new_job(run, a, JobKind::Build).unwrap();
+    let error = refused(&world, &["ticket", "mark", "t-1", "host:lane-host"]);
+    assert!(
+        error.contains(&format!("job {} has not ended", job.id.0))
+            && error.contains("yard job cancel"),
+        "{error}"
+    );
+    assert_eq!(placed_on(&world, a).as_deref(), Some("far-host"));
+
+    let b = placed_far(&world, "b");
+    park(&world, b, "workflow_edit");
+    let error = refused(
+        &world,
+        &["ticket", "mark", "t-2", "host:lane-host", "--from-branch"],
+    );
+    assert!(
+        error.contains("parked workflow_edit") && error.contains("yard park bundle t-2"),
+        "{error}"
+    );
+    assert_eq!(placed_on(&world, b).as_deref(), Some("far-host"));
+}
+
 #[test]
 fn a_ticket_whose_repo_is_not_configured_is_logged_once_and_listed_as_unplaced() {
     let mut world = World::new("unconfigured");

@@ -1162,6 +1162,10 @@ pub enum TicketCommand {
         /// Remove the ticket's host mark.
         #[arg(long)]
         clear: bool,
+        /// On a placed ticket: move it even though its last job's work is not
+        /// saved, giving that work up and starting from the branch's head.
+        #[arg(long, conflicts_with = "clear")]
+        from_branch: bool,
         /// The role setting it. Checked against the caller's token: it must be the caller's own name.
         /// Default: the caller.
         #[arg(long)]

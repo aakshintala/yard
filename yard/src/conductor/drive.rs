@@ -2431,6 +2431,16 @@ impl Conductor<'_> {
         Ok(true)
     }
 
+    /// [`Git::locate`] for the ticket: from its saved work unless its newest
+    /// move gave that up ([`crate::dispatcher::saved_given_up`]).
+    fn locate(&self, ticket: &Ticket, recorded: &Worktree) -> Result<Located, ConductorError> {
+        let from_saved = !crate::dispatcher::saved_given_up(&self.store.events(ticket.id)?);
+        let branch = ticket.branch.as_deref();
+        Ok(self
+            .git
+            .locate(&ticket.repo, ticket.id, recorded, branch, from_saved)?)
+    }
+
     /// Once a pass, before the first step that uses the worktree: when the
     /// recorded one is not on its host under the roots, as after the ticket
     /// moved hosts or the roots changed, the runner makes one from the
@@ -2451,8 +2461,7 @@ impl Conductor<'_> {
         if *located || facts.worktree_removed || matches!(step, Step::Claim | Step::AfterMerge) {
             return Ok(false);
         }
-        let branch = ticket.branch.as_deref();
-        match self.git.locate(&ticket.repo, ticket.id, recorded, branch)? {
+        match self.locate(ticket, recorded)? {
             Located::Here => {
                 *located = true;
                 Ok(false)
@@ -2504,8 +2513,7 @@ impl Conductor<'_> {
             return Ok(false);
         };
         // A worktree not where the record has it is re-rooted by the step.
-        let branch = ticket.branch.as_deref();
-        if self.git.locate(&ticket.repo, ticket.id, worktree, branch)? != Located::Here {
+        if self.locate(ticket, worktree)? != Located::Here {
             return Ok(false);
         }
         let ticket = ticket.id;

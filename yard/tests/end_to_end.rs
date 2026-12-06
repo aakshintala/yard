@@ -12467,3 +12467,43 @@ fn a_review_left_behind_from_before_trust_on_is_discarded_and_sent_to_the_review
         [(sha("c1"), ReviewStatus::Approved)]
     );
 }
+
+/// Appends a `placement.moved` to the ticket's own host with `saved`, as
+/// `yard ticket mark <t> host:<name>` writes it (parks.md section 3).
+fn moved(world: &World, ticket: TicketId, saved: &str) {
+    let events = world.store.events(ticket).unwrap();
+    let placed = events.iter().find(|event| event.name == "placed").unwrap();
+    let host = placed.payload["host"].as_str().unwrap();
+    let payload =
+        serde_json::json!({ "from": "gone", "to": host, "by": "flywheel", "saved": saved });
+    world
+        .store
+        .append_event(ticket, "placement.moved", &payload)
+        .unwrap();
+}
+
+#[test]
+fn a_move_from_the_branch_relocates_without_the_saved_work() {
+    let world = World::new();
+    let ticket = parked_at_check(&world);
+    let before = world.git.located_from_saved().len();
+    moved(&world, ticket, "branch");
+
+    assert_eq!(world.run(ticket), done());
+    let from_saved = world.git.located_from_saved().split_off(before);
+    assert!(!from_saved.is_empty());
+    assert!(from_saved.iter().all(|saved| !saved), "{from_saved:?}");
+}
+
+#[test]
+fn a_move_from_a_saved_commit_relocates_from_the_saved_work() {
+    let world = World::new();
+    let ticket = parked_at_check(&world);
+    let before = world.git.located_from_saved().len();
+    moved(&world, ticket, "abc123");
+
+    assert_eq!(world.run(ticket), done());
+    let from_saved = world.git.located_from_saved().split_off(before);
+    assert!(!from_saved.is_empty());
+    assert!(from_saved.iter().all(|saved| *saved), "{from_saved:?}");
+}

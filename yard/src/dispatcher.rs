@@ -65,6 +65,10 @@ pub const UNPARKED: &str = "unparked";
 /// Appended by the Claim step under the claim, before the worktree is made:
 /// `{host}`, the host the ticket runs on from then on.
 pub const PLACED: &str = "placed";
+/// Appended by `yard ticket mark <id> host:<name>` on a placed ticket:
+/// `{from, to, by, saved}`, the host it runs on from then on (parks.md
+/// section 3, "Moving a placed ticket").
+pub const PLACEMENT_MOVED: &str = "placement.moved";
 /// The spend brake stops a ticket past this many times the median.
 pub const SPEND_FACTOR: i64 = 3;
 /// The brake needs this many merged tickets before a median means anything.
@@ -1555,8 +1559,8 @@ fn said(panic: &(dyn Any + Send)) -> &str {
     }
 }
 
-/// The host the ticket's latest `placed` names, if any and if `yard host
-/// forget` has not taken the ticket from it since.
+/// The host the ticket's latest `placed` or `placement.moved` names, if
+/// any and if `yard host forget` has not taken the ticket from it since.
 pub fn placed(events: &[EventRow]) -> Option<&str> {
     match forgotten(events) {
         Some(_) => None,
@@ -1578,9 +1582,32 @@ pub fn forgotten(events: &[EventRow]) -> Option<&str> {
 /// The reason `yard host forget` parks a ticket with.
 pub const HOST_LOST: &str = "host_lost";
 
+/// Whether the ticket's newest `placement.moved` gave its saved work up
+/// (`--from-branch`, `saved: "branch"`) and no `wip.saved` has come since:
+/// the new host then starts from the branch's head, not the wip ref
+/// (parks.md section 3).
+pub fn saved_given_up(events: &[EventRow]) -> bool {
+    let Some(at) = events
+        .iter()
+        .rposition(|event| event.name == PLACEMENT_MOVED)
+    else {
+        return false;
+    };
+    events[at].payload["saved"] == "branch"
+        && !events[at..]
+            .iter()
+            .any(|event| event.name == crate::store::WIP_SAVED)
+}
+
 fn last_placed(events: &[EventRow]) -> Option<(usize, &str)> {
-    let at = events.iter().rposition(|event| event.name == PLACED)?;
-    events[at].payload["host"].as_str().map(|host| (at, host))
+    let at = events
+        .iter()
+        .rposition(|event| event.name == PLACED || event.name == PLACEMENT_MOVED)?;
+    let field = match events[at].name.as_str() {
+        PLACED => "host",
+        _ => "to",
+    };
+    events[at].payload[field].as_str().map(|host| (at, host))
 }
 
 /// The name of the last stop in `events` when no release follows it: any
