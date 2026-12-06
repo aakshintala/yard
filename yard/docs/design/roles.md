@@ -1021,7 +1021,7 @@ Done when:
 - [ ] `yardd` queues an activation for each subject event in section 3's table for a role with `activations = true`, including a `note` from `owner` to the role, and starts it as job kind `activation` on `[service] host` through the job runner, with `YARD_ACTIVATION` set.
 - [ ] Moving an activation to `running` sets `last_applied_at` and `last_applied_activation` on every lesson in its brief and fills `lessons_applied` and `lessons_left_out`, in one transaction.
 - [ ] The rules of section 5 hold: one per subject, one per ticket, `max_parallel`; a test shows two parks on one ticket run in turn and two tickets run together.
-- [ ] End reasons are recorded from the store at job end; one restart after `unsettled`, `timeout` or `failed`, then an alert to `owner`.
+- [ ] End reasons are recorded from the store at job end; one restart after `unsettled`, `timeout` or `failed`, then an alert. (It went to `owner` as built; console-api.md Amendment 15 and its ticket 50 send it to a role.)
 - [ ] The rules for starts and stops of section 3 hold, with a test each: `yard activation stop` ends `stopped` with no restart and no alert, and a later event on the subject starts an activation; the cap counts a UTC day, a blocked start runs when the day turns, three blocked starts give one alert, and an owner's note starts past the cap; a park starts one activation and a post in its topic starts no second; a `wake_on` match settles on a clean exit.
 - [ ] `activation_max_minutes` and `max_tokens_per_day` hold, with tests on the fake runner and clock.
 - [ ] `yard activation list|show|start|stop` exist.
