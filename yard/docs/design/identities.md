@@ -653,7 +653,7 @@ Section 5 lets `worker:review` have a GitHub token for a job only when `yardd` s
 | Item | Rule |
 |---|---|
 | The counter | `review_trust_epoch` in the store: 0 until `yard review trust-on`, which raises it in the transaction that writes the switch |
-| The lock | One lock in `yardd`, the review gate. `trust-on` holds it while it writes. Posting `yard/review` and starting a merge each hold it from their check to the end of their call to GitHub |
+| The lock | One lock in `yardd`, the review gate, held shared or alone. Posting `yard/review` and starting a merge each hold it shared from their check to the end of their call to GitHub, so they do not wait on each other. `trust-on` holds it alone while it writes, so it waits only for the posts and merges already under way. A call to GitHub made under the gate ends within `limits.github_timeout_secs`; one that times out has not posted or merged as far as the pass knows, and the next pass reads the head again |
 | A pass | Reads the counter with its events. Before it posts `yard/review` or merges, under the gate, it reads the counter again; if it moved, the pass does neither, records `review.pass_fenced`, and ends. The next pass reads afresh |
 | A status already posted | Each `yard/review` that `yardd` posts is recorded with the counter's value. A merge is refused while the status on its head carries a lower value than the counter: the conductor asks for review and verify again on that head, as D-63-1 says for a ticket past review when `trust-on` runs |
 | After `trust-on` | The status is posted only from counted records, as section 5 says |
@@ -678,6 +678,7 @@ Done when:
 - [ ] `gh-token` for `worker:review` is granted for the receipt's repo only, with contents read only, and refused once the job has ended; each refusal is in `github_calls` (tests).
 - [ ] `review.done` and `verify.done` count only with a receipt whose head is theirs (tests, with a record on another head).
 - [ ] `jobs.review_sent` is gone, and a test fails if any grant reads a column written at the send.
+- [ ] Two passes post and merge under the gate at once; `trust-on` waits for a call under way and for no longer than the GitHub timeout (tests).
 - [ ] `trust-on` raises the counter under the gate. A pass that read its events before `trust-on` and reaches the status post or the merge after it does neither and writes `review.pass_fenced`; a test holds the pass between its read and its act, runs `trust-on`, and lets it go (test for each act).
 - [ ] A head whose `yard/review` was posted under a lower counter is not merged, and review and verify are asked for again on it (test).
 - [ ] Section 5, ticket 6's lines and worker.md read as above.
