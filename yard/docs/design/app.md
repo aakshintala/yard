@@ -142,14 +142,14 @@ Depends on 1, 2, 8. Done when:
 ### 4. Home
 
 Depends on 1, and console ticket 29. Done when:
-- [ ] Home draws the Needs you card, Roles and Channels, with the bottom bar on iPhone and the same parts as the left column on the Mac, by Amendment (5) (rendered tests at 390 points wide and at 1200).
+- [ ] Home draws the Needs you card, Roles and Channels, with the bottom bar on iPhone and the same parts as the left column on the Mac, by Amendment (5) (rendered tests at 390 points wide and at 1200). On the Mac the window is two columns with a rail for the open thread, by Amendment 2026-12-06 (10) of `console-api.md`.
 - [ ] A row opens its channel, role page or thread; iPhone has a back stack with the edge swipe; the Mac keeps the list beside the thread.
 - [ ] A role's mark is drawn; pull to refresh on iPhone; the lists refresh on the page's schedule.
 
 ### 5. A channel and a role's page
 
 Depends on 4, and console tickets 30 and 31. Done when:
-- [ ] One entry per open thread with its reply line, the "needs you" tag and the button for threads with new replies (rendered tests).
+- [ ] One entry per thread with its reply line, the "needs you" tag and the button for threads with new replies (rendered tests). A done thread is drawn once console ticket 38 has merged.
 - [ ] The box at the foot starts a thread, with the role list as a multi-select.
 
 ### 6. A thread
@@ -158,6 +158,7 @@ Depends on 5, and console ticket 33 and cards ticket 2. Done when:
 - [ ] Posts draw in the one layout, with Markdown, day lines, grouping and ticks; a wide table and a long code line scroll inside the post (rendered tests over the fixtures).
 - [ ] The view stays at the newest post while the owner is there, keeps its place while the owner reads back, and loads older posts on reaching the top (tests).
 - [ ] The reply box sends; it grows to eight lines; on iPhone it sits above the keyboard; a draft survives leaving the thread.
+- [ ] On the Mac the thread opens in the rail beside the channel and keeps its place while another channel is picked; under 1100 points wide it covers the main column (rendered tests at 1200 and 1000).
 - [ ] Owner step: typing, autocorrect and dictation in the reply box on the iPhone and the Mac.
 
 ### 7. Cards
@@ -168,7 +169,7 @@ Depends on 3, 6, and console tickets 34 and 35 and cards ticket 3. Done when:
 
 **The owner starts using the app here**, on both devices: ticket 7 needs sign-in, which needs the install.
 
-The order after that: pictures (13) first, then acting on a thread, Archived and System, the Mac's own, the rest of the page and keeping up with Rune. Notifications (9, 10, 14) come after those: a notification only has to prompt the owner to open the app. Reading aloud and text size (16) and encrypted notifications (19) are last.
+The order after that: pictures (13) first, then acting on a thread, System and hidden channels, the Mac's own, search (20), the rest of the page and keeping up with Rune. Notifications (9, 10, 14) come after those: a notification only has to prompt the owner to open the app. Reading aloud and text size (16) and encrypted notifications (19) are last.
 
 ### 8. Install on the Mac and the iPhone
 
@@ -194,14 +195,14 @@ Depends on console ticket 36. Done when:
 
 ### 11. Acting on a thread
 
-Depends on 6, and console tickets 26, 27 and 28. Done when:
-- [ ] Swipe left archives and right mutes on iPhone, with the 8-second Undo; a long press, and a right click on the Mac, offer both.
-- [ ] More holds Rename, Move, Summarise, Mute and Archive, as a sheet on iPhone and a menu on the Mac (tests of each write).
+Depends on 6, and console tickets 26, 27, 28 and 38. Done when:
+- [ ] Swipe left marks a thread Done and right mutes on iPhone, with the 8-second Undo; a long press, and a right click on the Mac, offer both.
+- [ ] More holds Rename, Move, Summarise, Mute and Done, as a sheet on iPhone and a menu on the Mac (tests of each write). A done thread is drawn in its channel and reopened by a reply, by console ticket 38.
 
-### 12. Archived and System
+### 12. System and hidden channels
 
-Depends on 4, and console ticket 26. Done when:
-- [ ] The Archived list, with reopen; the System page as the page draws it (rendered tests).
+Depends on 4, and console ticket 39. Done when:
+- [ ] The System page as the page draws it; Hide on a channel, the Hidden channels list and "Show in sidebar" (rendered tests).
 
 ### 13. Pictures
 
@@ -217,7 +218,7 @@ Depends on 9. Done when:
 ### 15. The Mac's own
 
 Depends on 7. Done when:
-- [ ] A menu bar with the standard items and a shortcut for each of: new thread, next and previous thread, next thread that needs the owner, reply, archive, find in thread. The window remembers its size and place.
+- [ ] A menu bar with the standard items and a shortcut for each of: new thread, next and previous thread, next thread that needs the owner, reply, done, find in thread. The window remembers its size and place.
 - [ ] The app keeps running with its window closed and shows the Needs you count on its Dock icon.
 
 ### 16. Reading aloud and text size
@@ -243,3 +244,10 @@ Depends on 9, 10. Done when:
 - [ ] A note in the PR states whether a notification extension can be built for the app, in Rust or as the Swift fallback. Built only if it can; otherwise the ticket stops and says so.
 - [ ] `yardd` encrypts the thread's title to a key the device registered, and the extension shows it; where it cannot, the role-only line shows.
 - [ ] A permission card's notification has "Allow once" and "Deny", each needing the device unlocked, and each writes the answer (tests; an owner step on the iPhone).
+
+### 20. Search
+
+Depends on 6, and console ticket 41. Done when:
+- [ ] Search opens from the row at the top of Home on iPhone, and from the left column and Command-K on the Mac, with the three chips of Amendment 2026-12-06 (11) of `console-api.md` (rendered tests at 390 points wide and at 1200).
+- [ ] A thread's row and a ticket's row are drawn as ruled; opening a thread goes to the first match, marks the words and steps through matches; on the Mac it opens in the rail (tests).
+- [ ] The app asks 200 ms after the last key and drops an older answer (test).

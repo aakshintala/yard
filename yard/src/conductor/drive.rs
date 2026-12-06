@@ -1046,7 +1046,11 @@ impl Conductor<'_> {
     /// request is taken even while it has open blockers.
     fn hold_claim(&self, ticket: TicketId, closing: bool) -> Result<(), StoreError> {
         let Config { holder, lease, .. } = &self.config;
-        if !self.store.renew_claim(ticket, holder, *lease)? {
+        let renewed = match closing {
+            true => self.store.renew_claim(ticket, holder, *lease)?,
+            false => self.store.renew_claim_for_work(ticket, holder, *lease)?,
+        };
+        if !renewed {
             match closing {
                 true => self.store.claim_for_close(ticket, holder, *lease)?,
                 false => self.store.claim(ticket, holder, *lease)?,
@@ -3898,13 +3902,33 @@ impl Conductor<'_> {
             self.record_tools(job.id, &handle)?;
             break (job, handle);
         };
+        let key = job.key.clone();
         let job = job.id;
         // Wait in slices of half the lease, renewing the claim between them.
         let state = loop {
             let (holder, lease) = (&self.config.holder, self.config.lease);
             match self.jobs.wait_for(&handle, lease / 2)? {
                 Some(state) => break state,
-                None if self.store.renew_claim(spec.ticket, holder, lease)? => {}
+                // The host marks are read at every renewal, so a mark set,
+                // changed or cleared while the job runs ends the pass at the
+                // next one (identities.md section 3). A close job renews as
+                // `hold_claim` does, past them.
+                None if match step == Step::AfterMerge {
+                    true => self.store.renew_claim(spec.ticket, holder, lease)?,
+                    false => match self.store.renew_claim_for_work(spec.ticket, holder, lease) {
+                        Ok(renewed) => renewed,
+                        // The rule now bars this work on this host: the
+                        // job stops with the pass, and is not left running
+                        // for a later pass to adopt.
+                        Err(StoreError::Refused { ticket, reason }) => {
+                            self.jobs.stop(&key)?;
+                            let log = format!("stopped: {reason}");
+                            self.store.finish_job(job, JobState::Failed, &log, None)?;
+                            return Err(StoreError::Refused { ticket, reason }.into());
+                        }
+                        Err(other) => return Err(other.into()),
+                    },
+                } => {}
                 None => Err(StoreError::ClaimLost {
                     ticket: spec.ticket,
                     holder: holder.clone(),

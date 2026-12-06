@@ -1089,8 +1089,9 @@ Depends on 15 and 19.
 
 Done when:
 - [ ] `POST /api/topics/{id}/reopen` and `yard topic reopen` open a closed topic, append the event, start no role and add nothing owed; a question open at the close is owed again and an answered one is not (tests). Reopening an open topic is refused. A role that is not a member is refused.
-- [ ] Archive closes at one press with no confirm sheet, and shows "Archived" with "Undo" for 8 seconds; Undo reopens (test).
-- [ ] "Archived" is a row in the left column and in the phone's lists, shows closed threads newest first with paging, and each row and each archived thread's header has Unarchive (tests at 390px and 1280px).
+- [ ] A role's `yard topic reopen` without `--why`, or with an empty one, is refused; its event reads "<Role name> reopened this thread: <why>" (test).
+- [ ] A thread reopened more than `idle_close_days` after its last post is not closed by the next sweep: the sweep measures from the reopen (test).
+- [ ] The Archive control, the Archived list and Unarchive are not part of this ticket: Amendment 2026-12-06 (10) replaces them, and ticket 38 builds what stands.
 - [ ] A reopened thread is back in the lists it was in, muted when it was muted, and its reads show `state: open` with the `closed` post and the event in `posts`.
 
 
@@ -1135,7 +1136,7 @@ Depends on 27 and 26.
 Done when:
 - [ ] At 390px the header shows Back, the title and More; the sheet holds the five actions and each works (test).
 - [ ] Answer buttons are in the card and nothing is pinned above the reply box; an answered card shows the answer (test).
-- [ ] A row swipes to Archive and to Mute, a long press gives both, and the row holds no icon buttons below 900px (tests).
+- [ ] A row swipes to Done (Amendment 2026-12-06 (10)) and to Mute, a long press gives both, and the row holds no icon buttons below 900px (tests).
 - [ ] The role control toggles rows, sends every selected role and reads their names (test).
 - [ ] The two wording changes, one text size, and the day on an older time (tests). `console/shots.sh` takes a question thread and the role list at 390px.
 
@@ -1210,7 +1211,7 @@ Done when:
 - [ ] At 390px home shows the header, the Needs you card, Roles, Channels and the bottom bar as ruled; the strip of tabs is gone (test).
 - [ ] The card holds at most five rows and "<n> more", and reads "Nothing needs you" when empty (test).
 - [ ] Counts, bold names, the session dot and the activity word follow the reads (test).
-- [ ] From 900px the left column holds the same parts (test at 1280px).
+- [ ] From 900px the left column holds the same parts (test at 1280px). The bar and the column hold no Archived entry (Amendment 2026-12-06 (10)).
 - [ ] Light and dark follow the device (tests in both). `console/shots.sh` takes home at 390px in both.
 
 ### 31. A channel as a chat
@@ -1218,7 +1219,7 @@ Done when:
 Depends on 29 and 28.
 
 Done when:
-- [ ] A channel and a role's page show one entry per open thread in started order with day lines, and open at the newest (test).
+- [ ] A channel and a role's page show one entry per thread, open or done (Amendment 2026-12-06 (10)), in started order with day lines, and open at the newest (test).
 - [ ] An entry shows the root text, cut with "Show more", and the reply line with count, marks and last time (test).
 - [ ] The "needs you" tag, the bold reply line and the new-replies button follow the reads (tests).
 - [ ] The box starts a thread in that channel or with that role (test). Older entries load on scroll up (test).
@@ -1403,3 +1404,171 @@ Done when:
 - [ ] The service worker shows a notification for every push it receives, with the role and title, and a press opens that thread in the console (tests, with a push it cannot parse still showing one).
 - [ ] The sheet says where the contact goes, and System shows the key's fingerprint (tests).
 - [ ] The icon's badge follows the Needs you count (test). In a browser tab the sheet explains the install (test).
+
+## Amendment 2026-12-06 (10): Done, hidden channels, and two columns with a rail
+
+Three changes, each replacing a rule above where the two differ.
+
+### Done replaces Archive
+
+Archive did three things: it took a thread out of the list, it ended what anyone owed in it, and it locked it. A channel now reads as a chat, where an old thread scrolls away by itself, so the first is not needed and the third only made Unarchive necessary. What is left is the second.
+
+| Item | Rule |
+|---|---|
+| Done | The control that was Archive reads "Done", with a tick, everywhere it stood: a thread's header, the More sheet, a swipe left on a row or an entry, and a row's hover controls. One press, no confirm. It is the board's close, `POST /api/topics/{id}/close`, unchanged: nobody owes in the thread and it leaves Needs you. A line at the foot says "Done" with "Undo" for 8 seconds; Undo reopens |
+| Where a done thread is | Where it was. A channel and a role's page draw one entry per thread, open or done, in started order. A done entry is dimmed and reads "Done" beside the name; it is never unread and never carries the "needs you" tag. A thread closed by anyone, a role or `yardd`, is drawn the same way |
+| Opening a done thread | It opens as any thread. Its header says "Done" and offers "Reopen" where Done stood. A question that was open at the close is drawn without answer buttons |
+| Replying | The owner's reply to a done thread reopens it and posts, in one write: the reopen's event, then the reply. The event reads "The owner reopened this thread", which replaces "The owner unarchived this thread" everywhere. A role's reply to a closed thread is refused as today; a role reopens first, with its reason |
+| After a reopen | Only a question that was open at the close is owed again. Tags, addressed posts and answer hand-offs pending at the close stay cleared, and the fold does not run over the old posts again. The idle clock, where it is set, starts from the reopen |
+| A role's reopen | `yard topic reopen <post> --why <text>`: `--why` is required and an empty one is refused. The event reads "<Role name> reopened this thread: <why>" |
+| A role's rename | The event reads "<Role name> renamed this thread from <old>" |
+| Several roles on a new thread | With two or more roles in `to`, the root is addressed to `all` and each role is tagged, is a member and owes; the thread is in its channel and on no role's page. A list of one role is the string form. A role named twice counts once; an empty list is 400 |
+| The Archived list | Removed from the left column, the bottom bar and the phone's lists. The bottom bar holds Home, System and the new-thread button. `GET /api/topics?state=closed` stays for other readers |
+| The idle sweep | `[console] idle_close_days` defaults to 0, which is off. The setting stays for an install that wants it |
+
+Rejected: keeping Archive with its list. It is the habit of a list of threads carried into a chat, and it needs Unarchive, a second list and a sweep to hold it up. Rejected: removing the action and adding nothing, because the only way to clear a thread from Needs you would be to reply to it. Rejected: a Done that leaves the board's topic open and only hides it from Needs you. Closing is what stops a role being started for the thread and what ends a role's commitment on it, and a second state beside it would have to repeat both.
+
+### A hidden channel
+
+| Item | Rule |
+|---|---|
+| Hide | A channel's header has "Hide" under More. The channel leaves the Channels list and its threads leave every count. It stays stored, and every read of it works as before |
+| What still reaches the owner | A thread in a hidden channel that the owner owes is in Needs you and sends its notification, as from any channel. Nothing else brings the channel back: a new post in it does not |
+| Finding it | "Hidden channels" is a row at the foot of Channels while any is hidden. It lists them by latest post; a press opens the channel, whose header then offers "Show in sidebar". Search, when it is built, finds a hidden channel and its threads |
+| A finished piece of work | `yardd` hides its channel when the work finishes. This replaces "it is under Archived" |
+| Which | A piece of work or a stream. General and a role's page cannot be hidden |
+| Stored | On the work, by `yardd`, so every device agrees |
+
+Rejected: a hidden channel that returns on any new post. A channel that keeps coming back is not hidden, and Needs you already carries what asks for the owner. Rejected: hiding kept on the device, because the page and the app would disagree.
+
+### Two columns and a rail, from 900px
+
+The three columns of Amendment (5) and of "Screen" are replaced. A channel is a chat on every device, and a third column showed a list of threads beside it.
+
+| Item | Rule |
+|---|---|
+| Columns | The left column, as ruled, and one main column showing what is picked on the left: a channel, a role's page, Needs you, System, or Hidden channels. Prose in the main column keeps the 72-character measure |
+| Needs you | The main column lists every thread the owner owes, one row each as on the home card, with no limit of five |
+| The rail | A press on an entry or a row opens that thread in a rail on the right, 440px wide, and marks the entry (`aria-current="true"`). The rail holds the thread's header, posts and reply box. It closes with its close control or Escape, and the main column takes the width back |
+| Moving about | The rail keeps its thread while the owner picks another place on the left. It changes only when another thread is opened or it is closed |
+| Narrower windows | From 900px to 1099px the rail covers the main column and the left column stays. Under 900px nothing changes: the thread covers the screen |
+| The address | The place and the open thread are both in the address, so a reload or a link restores both |
+| System | Fills the window beside the left column as a grid of cards. An open rail is not drawn while System shows; its thread is kept and the rail is back when the owner picks another place |
+
+Rejected: a middle column of threads with the thread beside it. It scans well, and it is the list again; the owner asked for the shape of a chat with a thread that comes and goes.
+
+### Contract changes
+
+| Where | Change |
+|---|---|
+| Writes | `POST /api/topics/{id}/reply` from the owner on a closed topic reopens it and posts in one transaction, in place of 409 `closed`. `POST /api/topics/{id}/reopen` reopens, by the owner for any closed topic and by a member role through `yard topic reopen`. Every other write on a closed topic is refused as before |
+| Writes | `POST /api/works/{slug}/hidden`, `{"hidden": true}` or `false`, a session write: 404 for an unknown work, 400 `general` for General |
+| Reads | `GET /api/nav`: each `works[]` row gains `hidden`; a hidden row's `unread` is 0. `needs_you` counts a hidden channel's threads as before |
+| Reads | The topics of a channel and of `GET /api/direct/{role}` include closed ones, each with `state`; they page 30 at a time by the root's id |
+| Events | The reopen event's text for the owner is "The owner reopened this thread" |
+| Config | `[console] idle_close_days` defaults to 0 |
+| Board | A work gains `hidden`; `yardd` sets it when the work finishes |
+| `yard work` | `hide <slug>` and `show <slug>`, by `owner` |
+
+### 38. Done in place of Archive
+
+Depends on 26 and 31.
+
+Done when:
+- [ ] The owner's reply to a closed topic reopens it and posts in one transaction, with the event before the reply; a role's reply is still refused (tests).
+- [ ] The reopen event reads "The owner reopened this thread"; `idle_close_days` defaults to 0 and the sweep does nothing at 0 (tests).
+- [ ] A channel's and a role's reads include closed topics with `state`, paged (test of 45 topics, open and closed).
+- [ ] The control reads "Done" in the header, the More sheet, the swipe and the hover controls; the foot line says "Done" with Undo for 8 seconds (tests at 390px and 1280px).
+- [ ] A done entry is drawn dimmed with "Done", is never unread and never tagged; a done thread's header offers Reopen and its open question has no buttons (tests).
+- [ ] No Archived entry in the left column, the bottom bar or the phone's lists; no Archive or Unarchive wording is left in the page (test over the page's text).
+
+### 39. Hidden channels
+
+Depends on 30.
+
+Done when:
+- [ ] The hidden write stores the flag on the work and refuses General; `yard work hide` and `show` do the same (tests).
+- [ ] `yardd` hides a work's channel when the work finishes (test).
+- [ ] A hidden channel is not in Channels and adds to no unread count; a thread in it that the owner owes is in Needs you and its notification is sent; a new post in it does not show it again (tests).
+- [ ] "Hidden channels" shows only while one is hidden and lists them; a hidden channel opened from it offers "Show in sidebar" (tests at 390px and 1280px).
+
+### 40. Two columns and a rail
+
+Depends on 30, 31 and 38.
+
+Done when:
+- [ ] At 1280px the page shows the left column and one main column; a press on an entry opens the thread in a 440px rail and marks the entry; the close control and Escape close it (tests).
+- [ ] The rail keeps its thread when another place is picked on the left (test).
+- [ ] At 1000px the rail covers the main column and the left column stays; at 390px nothing changes (tests).
+- [ ] Needs you in the main column lists every owed thread (test with seven).
+- [ ] The place and the open thread are restored from the address after a reload (test). `console/shots.sh` takes a channel at 1280px with the rail closed and open.
+
+## Amendment 2026-12-06 (11): search
+
+Nothing found an old thread but scrolling, and Amendment (10) leans on search: a done thread stays in its channel and a hidden channel is out of sight.
+
+| Decision | Chosen | Rejected |
+|---|---|---|
+| What a result is | One row per thread, with its best matching line and a count of matches | One row per post: one busy thread fills the list, and a thread here has a title the owner knows it by |
+| Narrowing | Three chips: kind, place, and who wrote it | Words only, which cannot ask what one role said; typed filters such as `from:`, which are awkward on a phone |
+| What is searched | Threads and tickets now. Each result has a kind, so pull request titles and session logs (harness.md, section 3) are added later as a kind each | Everything at once. Events are not a kind: they are many and are read by a role's query, not by eye |
+
+### What is searched and how
+
+| Item | Rule |
+|---|---|
+| Threads | A thread's title and the text of each post in it that is not an `event`. Open and done threads, muted ones, and threads in hidden channels |
+| Tickets | A ticket's id, title and body, open or closed |
+| Words | Every word of the query must be in the thread or the ticket; the last word matches the start of a word, so results follow typing. Case and accents are ignored. Punctuation separates words; nothing in the query is an operator |
+| Bounds | A query is 2 to 200 bytes after trimming. A shorter one returns nothing and is not an error |
+| Order | Results whose title holds every word come first, then the rest; each group by latest activity, newest first. 20 to a page |
+| The index | A full-text index in the store, written in the same transaction as the post, the title or the ticket it covers, and built from the existing rows when the store is upgraded |
+
+### On screen
+
+| Item | Rule |
+|---|---|
+| Where | Under 900px, a search row at the top of home; a press opens search over the whole screen with the box in focus. From 900px, "Search" in the left column and the shortcut Command-K (Control-K off the Mac) open a panel 640px wide at the top of the window |
+| Chips | Under the box. Kind: All, Conversations, Tickets. In: a channel, General or a role's page. From: a role or the owner. In and From describe posts, so with either set only conversations show. Opened from inside a channel or a role's page, In starts set to it; one press clears a chip |
+| A thread's row | The title; its place, with "Done" or "Hidden" where that holds; the best matching line as "<Sender>: <text>", cut to 140 bytes around the first match; "<n> matches" above one; the time of its latest post. Matching words are bold |
+| A ticket's row | Its id and title, its state, and the matching line of the body when the title does not hold the words |
+| Opening | A thread opens at its first matching post (in the rail from 900px), with the words marked and a control that steps to the next and the previous match and reads "2 of 4". A ticket opens its page |
+| Keys | From 900px, Up and Down move through the rows, Return opens, Escape closes the panel and returns focus to where it was |
+| While typing | The page asks 200 ms after the last key and drops an answer to an older query |
+| Nothing found | "No threads or tickets match", and which chips are set |
+
+### Contract changes
+
+| Where | Change |
+|---|---|
+| Reads | `GET /api/search?q=<words>&kind=<topic or ticket>&in=<work slug, "general" or "role:<name>">&from=<role or "owner">&before=<cursor>`. Returns `{"results": [...], "next_before": <cursor or null>}`. 400 `kind`, `in` or `from` for a value it does not know |
+| Reads | A `topic` result: `{"kind": "topic", "id", "title", "place": {"kind": "work", "general" or "role", "name", "slug", "hidden"}, "state", "muted", "matches": <count>, "line": {"post", "sender", "text", "at"}, "last_at", "in_title": <bool>}` |
+| Reads | A `ticket` result: `{"kind": "ticket", "id", "title", "state", "line": <text or null>, "last_at", "in_title"}` |
+| Reads | `GET /api/topics/{id}?q=<words>` adds `"matches": [<post id>, ...]`, oldest first |
+| Store | The full-text index over posts, titles and tickets |
+
+Search is a read like the others: it needs what they need and no more.
+
+### 41. Search: the index and the read
+
+Depends on 39.
+
+Done when:
+- [ ] The index is written with each post, title change and ticket write, in the same transaction, and is built from the existing rows on upgrade (tests, with an upgrade test over a store that holds posts).
+- [ ] `GET /api/search` returns the two shapes; every word must match and the last matches a prefix; case and accents are ignored; an `event` post is not searched; a query under 2 bytes returns nothing; operators and quotes in a query are plain text (tests, including a query of punctuation only).
+- [ ] `kind`, `in` and `from` narrow as ruled, and `in` or `from` leaves tickets out; an unknown value is 400 (tests).
+- [ ] Title matches come first, then latest activity; paging by `before` walks 45 results with none missed or repeated (test).
+- [ ] A done thread, a muted one and a thread in a hidden channel are found, with `state` and `place.hidden` set (test).
+- [ ] `GET /api/topics/{id}?q=` lists the matching posts (test). The fixtures hold a search answer.
+
+### 42. Search in the page
+
+Depends on 41 and 40.
+
+Done when:
+- [ ] At 390px the search row opens search over the screen; at 1280px Search and the shortcut open the panel; Escape closes it and focus returns (tests).
+- [ ] The three chips narrow as ruled; In starts set when opened from a channel or a role's page (tests).
+- [ ] A thread's row and a ticket's row hold what is ruled, with the matching words bold; the row is cut around the match (tests).
+- [ ] Opening a thread scrolls to the first match, marks the words and steps through matches with the count; at 1280px it opens in the rail (tests).
+- [ ] The page asks 200 ms after the last key and an older answer arriving late is dropped (test). Up, Down and Return work the list (test).
+- [ ] `console/shots.sh` takes search at 390px and at 1280px.

@@ -174,9 +174,10 @@ pub struct State {
     /// a ticket in `running` is read.
     #[serde(skip)]
     pub on_host: HashMap<TicketId, String>,
-    /// Ready tickets whose repo no connected host lists, and tickets placed
-    /// on a host not in `[hosts]`, as the last tick found them, with the
-    /// repo and why.
+    /// Ready tickets whose repo no connected host lists, ready tickets held
+    /// for the host they are marked for ("held for host <name>: <why>"),
+    /// and tickets placed on a host not in `[hosts]`, as the last tick found
+    /// them, with the repo and why.
     #[serde(skip)]
     pub unplaced: std::collections::BTreeMap<TicketId, (String, String)>,
     /// Tickets logged as unplaced in this run of yardd: each is logged once.
@@ -757,8 +758,11 @@ pub struct LiveLanes {
 
 impl Lanes for LiveLanes {
     fn pass(&self, ticket: TicketId, shared: &Shared) -> Result<Report, ConductorError> {
+        // The conductor's claims are held to the host marks as the workers
+        // say now which hosts take only marked tickets.
         let store = Store::open_configured(&self.config, Arc::new(SystemClock))?
-            .with_held_tokens(self.tokens.clone());
+            .with_held_tokens(self.tokens.clone())
+            .with_only_marked(dispatcher::only_marked_hosts(&self.config, shared));
         let repo = store.ticket(ticket)?.repo;
         let live = live_ports(&self.config, &self.yard, Some(&repo), &self.tokens)?;
         let host = &shared.host_of(ticket, &self.config);

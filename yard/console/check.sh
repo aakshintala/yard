@@ -1,11 +1,14 @@
 #!/usr/bin/env bash
 # Checks the console without a browser or a dependency:
 #   - app.js parses, and app.test.js runs it against a stub page (when node is installed);
+#   - browser.test.js runs the page in headless Chrome: no request leaves the origin, and a wide table and long code
+#     scroll inside the post at 390px (skipped, with a line saying so, when no Chrome is found);
 #   - every fixture parses and has every field docs/design/console-api.md names;
 #   - every ticket, role and topic in a list has its detail fixture;
 #   - a null appears only where the contract says "or null";
 #   - no fixture names a home directory;
 #   - app.css and index.html keep the zoom, wrapping and live-region rules (a text check, no browser);
+#   - the vendored Markdown parser is the pinned file, by SHA-256, with its licence beside it;
 #   - bad fixtures, written to a temp directory, are rejected (self-test).
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -13,12 +16,44 @@ here="$(cd "$(dirname "$0")" && pwd)"
 if command -v node >/dev/null 2>&1; then
   node --check "$here/app.js"
   node "$here/app.test.js"
+  node "$here/browser.test.js"
 else
   echo "check.sh: node not found, skipping the app.js syntax check"
 fi
 
 python3 -I - "$here" "$here/../docs/design/console-api.md" <<'PY'
-import copy, glob, json, os, re, shutil, sys, tempfile
+import copy, glob, hashlib, json, os, re, shutil, sys, tempfile
+
+# The vendored Markdown parser (console-cards.md, Markdown in the page): markdown-it 14.1.0, MIT licence
+# (vendor/markdown-it.LICENSE), dist/markdown-it.min.js from the npm tarball. A new version changes this pin.
+VENDORED = {"vendor/markdown-it.min.js": "38c70a1e7ca91ab40e2d9e6e60129851a717ed1c7d4acbbdd41bf9503791cf68"}
+LICENCES = ["vendor/markdown-it.LICENSE"]
+
+
+def check_vendor(root):
+    errors = []
+    for name, want in VENDORED.items():
+        try:
+            got = hashlib.sha256(open(os.path.join(root, name), "rb").read()).hexdigest()
+        except OSError as e:
+            errors.append(f"{name}: {e.strerror}")
+            continue
+        if got != want:
+            errors.append(f"{name}: SHA-256 is {got}, but check.sh pins {want}")
+    errors += [f"{name}: missing" for name in LICENCES if not os.path.exists(os.path.join(root, name))]
+    return errors
+
+
+def selftest_vendor(root):
+    with tempfile.TemporaryDirectory() as tmp:
+        os.mkdir(os.path.join(tmp, "vendor"))
+        for name in VENDORED:
+            open(os.path.join(tmp, name), "wb").write(open(os.path.join(root, name), "rb").read() + b"\n")
+        for name in LICENCES:
+            shutil.copy(os.path.join(root, name), os.path.join(tmp, name))
+        if not any("SHA-256" in e for e in check_vendor(tmp)):
+            sys.exit("check.sh: self-test: the vendor check accepted a changed parser")
+
 
 HOME_RE = re.compile(r"(?<![\w.-])/(Users|home)(?![\w-])")
 NOT_BUILT_RE = re.compile(r"not built \(t-\d+\)")
@@ -224,8 +259,10 @@ root, doc = sys.argv[1], sys.argv[2]
 selftest(root, doc)
 css, html = open(os.path.join(root, "app.css")).read(), open(os.path.join(root, "index.html")).read()
 selftest_page(css, html)
+selftest_vendor(root)
 errors, checked = check_all(root, doc)
 errors += check_page(css, html)
+errors += check_vendor(root)
 for e in errors:
     print("check.sh:", e)
 if errors:
