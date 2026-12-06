@@ -1251,6 +1251,7 @@ mod tests {
             only_marked: Default::default(),
             branch_heads: None,
             activation: None,
+            caller: None,
         };
         let all = super::super::MIGRATIONS;
         let upto = all
@@ -1352,6 +1353,7 @@ mod tests {
             only_marked: Default::default(),
             branch_heads: None,
             activation: None,
+            caller: None,
         };
         let all = super::super::MIGRATIONS;
         let upto = all

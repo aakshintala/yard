@@ -4867,6 +4867,47 @@ fn a_role_is_still_refused_tokens_passkeys_and_another_roles_rows() {
     );
 }
 
+/// Console ticket 23: a post reaches a role when the role's own token reads
+/// it, with no activation behind the token; a read made for a role by a lane
+/// or by admin is not its pick-up.
+#[test]
+fn a_roles_own_token_picks_a_post_up_and_a_read_for_it_by_another_caller_does_not() {
+    let world = enforcing("on-pick-up", "on");
+    let as_role = |role: &str, args: &[&str]| {
+        let token = role_token(&world, role);
+        ask_as(&world, args, role_uid(), Some(&token))
+    };
+    let posted = as_role(
+        "surveyor",
+        &[
+            "post", "--from", "surveyor", "--to", "flywheel", "--kind", "note", "--text", "hi",
+        ],
+    );
+    let Response::Ok(posted) = posted else {
+        panic!("post refused")
+    };
+    let id = posted.value["id"].as_i64().unwrap();
+    let pickups = || world.store.pickups_in(id).unwrap();
+
+    let admin = ask_as(&world, &["read", "--for", "flywheel"], own(), None);
+    assert!(matches!(admin, Response::Ok(_)));
+    let lane = lane_token(&world, world.ticket("a", TicketKind::Task));
+    let by_lane = ask_as(
+        &world,
+        &["read", "--for", "flywheel"],
+        own() + 3,
+        Some(&lane),
+    );
+    assert!(matches!(by_lane, Response::Ok(_)));
+    assert!(pickups().is_empty(), "{:?}", pickups());
+
+    let read = as_role("flywheel", &["read", "--id", &id.to_string()]);
+    assert!(matches!(read, Response::Ok(_)));
+    let held = pickups();
+    assert_eq!(held[&id].len(), 1);
+    assert_eq!(held[&id][0].role, "flywheel");
+}
+
 /// Identities ticket 13: a lane reads the board and posts nothing; a role
 /// acts only on its own commitments and lessons; a role that is not a
 /// park's taker moves it and unparks it, and the record names that role.

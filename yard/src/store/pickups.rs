@@ -41,13 +41,24 @@ impl Store {
         Ok(())
     }
 
-    /// As [`Store::pick_up`], for the role whose activation's token made
-    /// this request; nothing for any other caller, whose name the store does
-    /// not know.
+    /// As [`Store::pick_up`], for the caller of the request: a role whose
+    /// token made it, activation or not. Nothing when the caller is not
+    /// known or is not a role.
     pub fn pick_up_as_caller(&self, posts: &[i64]) -> Result<(), StoreError> {
-        match &self.activation {
-            Some((_, role)) => self.pick_up(role, posts),
+        match &self.caller {
+            Some(name) => self.pick_up(name, posts),
             None => Ok(()),
+        }
+    }
+
+    /// As [`Store::pick_up`], for the posts a `--for <role>` read or wait
+    /// returned: they reach `role` only when `role` is the caller. A call
+    /// whose caller is known to be anyone else (the owner, an admin, a
+    /// lane, another role) records nothing.
+    pub fn pick_up_for(&self, role: &str, posts: &[i64]) -> Result<(), StoreError> {
+        match &self.caller {
+            Some(name) if name != role => Ok(()),
+            _ => self.pick_up(role, posts),
         }
     }
 

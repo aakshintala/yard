@@ -44,9 +44,11 @@
     }
   ],
   "next_before": null,
-  "activity": {
-    "role": "coordinator",
-    "state": "working",
-    "since": 1796214240000
-  }
+  "activity": [
+    {
+      "role": "coordinator",
+      "state": "working",
+      "since": 1796214240000
+    }
+  ]
 }

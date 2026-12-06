@@ -2655,7 +2655,7 @@ pub fn execute_store_on(
                     kind: *kind,
                     open_questions: *open_questions,
                 })?;
-                store.pick_up(name, &posts.iter().map(|post| post.id).collect::<Vec<_>>())?;
+                store.pick_up_for(name, &posts.iter().map(|post| post.id).collect::<Vec<_>>())?;
                 Output::new(posts.clone(), post_lines(&posts))
             }
             (None, None, None) => Err(CliError::Usage("read needs --for, --id or --topic".into())),
@@ -3622,7 +3622,7 @@ pub fn wait_output(
 ) -> Result<Output, CliError> {
     let timeout = timeout.map(Duration::from_secs);
     let posts = wait_for_posts(store, pace, for_name, after, timeout, gone)?;
-    store.pick_up(
+    store.pick_up_for(
         for_name,
         &posts.iter().map(|post| post.id).collect::<Vec<_>>(),
     )?;
@@ -4569,6 +4569,23 @@ mod tests {
 
         fn yard(&self, args: &[&str]) -> Result<Output, CliError> {
             self.yard_with_stdin(args, "")
+        }
+
+        /// `args` run as `caller`, whom yardd would name from the token.
+        fn yard_as(&self, caller: &str, args: &[&str]) -> Result<Output, CliError> {
+            let store = Store::open(&self.config.database, self.clock.clone())
+                .unwrap()
+                .with_caller(caller);
+            let env = Env {
+                store: &store,
+                config: &self.config,
+                github: &self.github,
+                jobs: &self.jobs,
+                git: &self.git,
+            };
+            let args = ["yard", "--config", "unused.toml"].iter().chain(args);
+            let cli = Cli::try_parse_from(args).unwrap();
+            execute(&cli.command, &env, &mut "".as_bytes())
         }
 
         fn yard_with_stdin(&self, args: &[&str], stdin: &str) -> Result<Output, CliError> {
@@ -9920,10 +9937,50 @@ esac
             .unwrap();
         world.yard(&["read", "--for", "flywheel"]).unwrap();
         let first = world.store.pickups_in(1).unwrap();
+        world.clock.advance(Duration::from_secs(60));
         world.yard(&["read", "--for", "flywheel"]).unwrap();
         assert_eq!(first[&1].len(), 1);
         assert_eq!(first[&1][0].role, "flywheel");
+        assert_eq!(first[&1][0].at, Timestamp(1_000));
         assert_eq!(world.store.pickups_in(1).unwrap(), first);
+    }
+
+    #[test]
+    fn a_read_for_a_role_by_another_caller_records_no_pick_up_by_that_role() {
+        let world = World::new("board-pick-up-other");
+        world
+            .yard(&[
+                "post", "--from", "owner", "--to", "flywheel", "--kind", "note", "--text", "look",
+            ])
+            .unwrap();
+        world
+            .yard_as("admin", &["read", "--for", "flywheel"])
+            .unwrap();
+        assert!(world.store.pickups_in(1).unwrap().is_empty());
+        world
+            .yard_as("flywheel", &["read", "--for", "flywheel"])
+            .unwrap();
+        assert_eq!(world.store.pickups_in(1).unwrap()[&1].len(), 1);
+    }
+
+    #[test]
+    fn a_read_by_id_or_topic_records_a_pick_up_by_the_calling_role_only() {
+        let world = World::new("board-pick-up-id");
+        world
+            .yard(&[
+                "post", "--from", "owner", "--to", "flywheel", "--kind", "note", "--text", "look",
+            ])
+            .unwrap();
+        world.yard(&["read", "--id", "1"]).unwrap();
+        assert!(world.store.pickups_in(1).unwrap().is_empty());
+        world.yard_as("owner", &["read", "--id", "1"]).unwrap();
+        assert!(world.store.pickups_in(1).unwrap().is_empty());
+        world
+            .yard_as("flywheel", &["read", "--topic", "1"])
+            .unwrap();
+        let picked = world.store.pickups_in(1).unwrap();
+        assert_eq!(picked[&1].len(), 1);
+        assert_eq!(picked[&1][0].role, "flywheel");
     }
 
     #[test]

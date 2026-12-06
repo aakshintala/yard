@@ -58,9 +58,11 @@
   },
   "continued_in": [],
   "reading": [],
-  "activity": {
-    "role": "design",
-    "state": "has_it",
-    "since": 1796215260000
-  }
+  "activity": [
+    {
+      "role": "design",
+      "state": "has_it",
+      "since": 1796215260000
+    }
+  ]
 }

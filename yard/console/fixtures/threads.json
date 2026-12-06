@@ -30,7 +30,7 @@
       "last_id": 1,
       "last_from": "coordinator",
       "closed_post": null,
-      "activity": null
+      "activity": []
     },
     {
       "id": 10,
@@ -66,7 +66,7 @@
       "last_id": 18,
       "last_from": "design",
       "closed_post": null,
-      "activity": null
+      "activity": []
     },
     {
       "id": 30,
@@ -102,11 +102,18 @@
       "last_id": 38,
       "last_from": "owner",
       "closed_post": null,
-      "activity": {
-        "role": "flywheel",
-        "state": "working",
-        "since": 1796208800000
-      }
+      "activity": [
+        {
+          "role": "flywheel",
+          "state": "working",
+          "since": 1796208800000
+        },
+        {
+          "role": "surveyor",
+          "state": "has_it",
+          "since": 1796208900000
+        }
+      ]
     },
     {
       "id": 50,
@@ -136,7 +143,7 @@
       "last_id": 52,
       "last_from": "switchyard",
       "closed_post": null,
-      "activity": null
+      "activity": []
     },
     {
       "id": 55,
@@ -165,7 +172,7 @@
       "last_id": 55,
       "last_from": "flywheel",
       "closed_post": null,
-      "activity": null
+      "activity": []
     },
     {
       "id": 58,
@@ -194,7 +201,7 @@
       "last_id": 58,
       "last_from": "coordinator",
       "closed_post": null,
-      "activity": null
+      "activity": []
     },
     {
       "id": 60,
@@ -228,7 +235,7 @@
       "last_id": 62,
       "last_from": "flywheel",
       "closed_post": null,
-      "activity": null
+      "activity": []
     },
     {
       "id": 70,
@@ -259,7 +266,7 @@
       "last_id": 71,
       "last_from": "flywheel",
       "closed_post": null,
-      "activity": null
+      "activity": []
     },
     {
       "id": 75,
@@ -289,7 +296,7 @@
       "last_id": 77,
       "last_from": "owner",
       "closed_post": null,
-      "activity": null
+      "activity": []
     },
     {
       "id": 80,
@@ -319,7 +326,7 @@
       "last_id": 82,
       "last_from": "owner",
       "closed_post": 82,
-      "activity": null
+      "activity": []
     },
     {
       "id": 85,
@@ -351,11 +358,13 @@
       "last_id": 85,
       "last_from": "owner",
       "closed_post": null,
-      "activity": {
-        "role": "design",
-        "state": "has_it",
-        "since": 1796215260000
-      }
+      "activity": [
+        {
+          "role": "design",
+          "state": "has_it",
+          "since": 1796215260000
+        }
+      ]
     },
     {
       "id": 90,
@@ -385,11 +394,13 @@
       "last_id": 91,
       "last_from": "coordinator",
       "closed_post": null,
-      "activity": {
-        "role": "coordinator",
-        "state": "working",
-        "since": 1796214240000
-      }
+      "activity": [
+        {
+          "role": "coordinator",
+          "state": "working",
+          "since": 1796214240000
+        }
+      ]
     }
   ],
   "next_before": null

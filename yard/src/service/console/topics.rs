@@ -125,27 +125,47 @@ fn named_at(post: &Post, name: &str) -> usize {
         .unwrap_or(usize::MAX)
 }
 
-/// A thread's `activity` (console-api.md, Whether anything is being done;
-/// D-271-1): one role, `working` while a job of it started by this thread
-/// runs, since the job started; else `has_it` while it has picked up the
-/// owner's newest post in the open thread and posted nothing after it, since
-/// the pick-up. `working` comes first; among roles in one state, the one
-/// whose state began earliest, so the row does not flip between them; a tie
-/// goes to the role the owner's newest post names first. `null` when no
-/// role is in either state.
-fn activity(store: &Store, topic: &Topic) -> Result<Value, StoreError> {
-    let posts: Vec<&Post> = std::iter::once(&topic.root).chain(&topic.replies).collect();
-    let started_here = |subject: &str| match subject.split_once(':') {
-        Some(("topic", id)) => id.parse() == Ok(topic.root.id),
-        Some(("post", id)) => id
-            .parse::<i64>()
-            .is_ok_and(|id| posts.iter().any(|post| post.id == id)),
-        _ => false,
+/// The root of the park topic a job with subject `park:<seq>` works in, when
+/// the event `seq` is a stop that has one.
+fn park_root(store: &Store, seq: i64) -> Result<Option<i64>, StoreError> {
+    let Some(ticket) = store.event_ticket(seq)? else {
+        return Ok(None);
     };
-    // (0 for `working`, 1 for `has_it`; since; role)
+    let event = store
+        .events(TicketId(ticket))?
+        .into_iter()
+        .find(|event| event.seq == seq && crate::store::is_stop_event(&event.name));
+    match event {
+        Some(event) => store.park_topic(&event),
+        None => Ok(None),
+    }
+}
+
+/// A thread's `activity` entries (console-api.md, Whether anything is being
+/// done; D-271-1, P-809), as `(state, since, role)`, 0 for `working` and 1
+/// for `has_it`: one per role. A role is `working` while a job of it started
+/// by this thread runs (a topic or post subject, or a park subject whose
+/// topic this is), since the job started; else `has_it` while it has picked
+/// up the owner's newest post in the open thread and posted nothing after
+/// it, since the pick-up. Ordered `working` first, then the earliest state,
+/// so the row does not flip between roles; a tie goes to the role the
+/// owner's newest post names first. Empty when no role is in either state.
+fn activity_entries(store: &Store, topic: &Topic) -> Result<Vec<(u8, i64, String)>, StoreError> {
+    let posts: Vec<&Post> = std::iter::once(&topic.root).chain(&topic.replies).collect();
     let mut held: Vec<(u8, i64, String)> = Vec::new();
     for job in store.running_activations()? {
-        if !started_here(&job.subject) {
+        let started_here = match job.subject.split_once(':') {
+            Some(("topic", id)) => id.parse() == Ok(topic.root.id),
+            Some(("post", id)) => id
+                .parse::<i64>()
+                .is_ok_and(|id| posts.iter().any(|post| post.id == id)),
+            Some(("park", seq)) if topic.root.kind == PostKind::Park => seq
+                .parse::<i64>()
+                .map(|seq| park_root(store, seq))
+                .is_ok_and(|root| root.ok().flatten() == Some(topic.root.id)),
+            _ => false,
+        };
+        if !started_here {
             continue;
         }
         let since = job.started_at.unwrap_or(job.queued_at).0;
@@ -170,13 +190,21 @@ fn activity(store: &Store, topic: &Topic) -> Result<Value, StoreError> {
     }
     let named = |role: &str| asked.map_or(usize::MAX, |post| named_at(post, role));
     held.sort_by(|a, b| (a.0, a.1, named(&a.2), &a.2).cmp(&(b.0, b.1, named(&b.2), &b.2)));
-    Ok(held.first().map_or(Value::Null, |(state, since, role)| {
-        json!({
-            "role": role,
-            "state": if *state == 0 { "working" } else { "has_it" },
-            "since": since,
-        })
-    }))
+    Ok(held)
+}
+
+fn entry_json((state, since, role): &(u8, i64, String)) -> Value {
+    json!({
+        "role": role,
+        "state": if *state == 0 { "working" } else { "has_it" },
+        "since": since,
+    })
+}
+
+/// A thread's `activity`: [`activity_entries`] as a list.
+fn activity(store: &Store, topic: &Topic) -> Result<Value, StoreError> {
+    let entries = activity_entries(store, topic)?;
+    Ok(json!(entries.iter().map(entry_json).collect::<Vec<_>>()))
 }
 
 /// `GET /api/needs-you`.
@@ -592,28 +620,19 @@ pub fn list(store: &Store, roles: &[&str], query: &Query) -> Result<Value, Store
 }
 
 /// On the owner's post, who picked it up and whether every role whose
-/// pick-up counts has: each role it is addressed to or tags, and for a post
-/// to `all` in a thread of two members the other one, as these are who owe
-/// the next post (`owing`). `[]` and `false` on every other post.
-fn picked_up(
-    post: &Post,
-    members: &[String],
-    pickups: &HashMap<i64, Vec<Pickup>>,
-) -> (Value, bool) {
+/// pick-up counts has: each role that owed the next post once it was written
+/// (`Topic::owing_at`), so a role still owing from an earlier post counts
+/// with the roles the post names. `[]` and `false` on every other post.
+fn picked_up(post: &Post, topic: &Topic, pickups: &HashMap<i64, Vec<Pickup>>) -> (Value, bool) {
     if post.sender != OWNER {
         return (json!([]), false);
     }
     let picked = pickups.get(&post.id).map_or(&[][..], Vec::as_slice);
-    let to_all = (post.addressee == "all" && members.len() <= 2).then_some(members);
-    let counted: Vec<&String> = std::iter::once(&post.addressee)
-        .chain(&post.tags)
-        .chain(to_all.into_iter().flatten())
-        .filter(|name| !matches!(name.as_str(), OWNER | "all"))
-        .collect();
+    let counted = topic.owing_at(post.id);
     let all = !counted.is_empty()
         && counted
             .iter()
-            .all(|name| picked.iter().any(|pickup| pickup.role == **name));
+            .all(|name| picked.iter().any(|pickup| pickup.role == *name));
     let list: Vec<Value> = picked
         .iter()
         .map(|pickup| json!({ "role": pickup.role, "at": pickup.at.0 }))
@@ -622,15 +641,14 @@ fn picked_up(
 }
 
 /// A post as a thread shows it. `answers` are the topic's answers, each
-/// with the question it answers; `members` the topic's members;
-/// `pickups` the topic's pick-ups by post.
+/// with the question it answers; `pickups` the topic's pick-ups by post.
 fn post_json(
     post: &Post,
     answers: &[(i64, i64)],
-    members: &[String],
+    topic: &Topic,
     pickups: &HashMap<i64, Vec<Pickup>>,
 ) -> Value {
-    let (picked, by_all) = picked_up(post, members, pickups);
+    let (picked, by_all) = picked_up(post, topic, pickups);
     let question = question_of(post);
     let answered = question.as_ref().and_then(|_| {
         answers
@@ -696,7 +714,7 @@ pub fn one(store: &Store, roles: &[&str], id: i64) -> Result<Option<Value>, Stor
     let pickups = store.pickups_in(topic.root.id)?;
     let posts: Vec<Value> = std::iter::once(&topic.root)
         .chain(&topic.replies)
-        .map(|post| post_json(post, &answers, &topic.members, &pickups))
+        .map(|post| post_json(post, &answers, &topic, &pickups))
         .collect();
     let continues = match topic.root.reply_to.map(|id| store.topic(id)) {
         Some(Ok(from)) => Some(pointer(store, from.root.id)?),
@@ -738,10 +756,10 @@ pub fn direct(
     }
     let mut posts: Vec<Value> = Vec::new();
     let mut ids: Vec<i64> = Vec::new();
-    // The role's activity over its Direct threads: `working` first, then
-    // the newest `since`, as the conversation should show the latest
-    // (D-278-1).
-    let mut activity: Option<(u8, Reverse<i64>, Value)> = None;
+    // The activity over its Direct threads, one entry per role as in a
+    // thread: `working` first, then the newest `since`, as the conversation
+    // should show the latest (D-278-1).
+    let mut activity: Vec<(u8, i64, String)> = Vec::new();
     for thread in threads(store)? {
         if !thread.direct_with(role) {
             continue;
@@ -750,22 +768,20 @@ pub fn direct(
         let answers = answers(topic);
         let pickups = store.pickups_in(topic.root.id)?;
         let state = if topic.open { "open" } else { "closed" };
-        let now = self::activity(store, topic)?;
-        if !now.is_null() {
-            let rank = u8::from(now["state"] != "working");
-            let key = (rank, Reverse(now["since"].as_i64().unwrap_or_default()));
-            if activity
-                .as_ref()
-                .is_none_or(|(held, since, _)| key < (*held, *since))
-            {
-                activity = Some((key.0, key.1, now));
+        for entry in activity_entries(store, topic)? {
+            match activity.iter_mut().find(|(_, _, role)| *role == entry.2) {
+                Some(held) if (entry.0, Reverse(entry.1)) < (held.0, Reverse(held.1)) => {
+                    *held = entry;
+                }
+                Some(_) => {}
+                None => activity.push(entry),
             }
         }
         for post in std::iter::once(&topic.root).chain(&topic.replies) {
             if before.is_some_and(|before| post.id >= before) {
                 continue;
             }
-            let mut value = post_json(post, &answers, &topic.members, &pickups);
+            let mut value = post_json(post, &answers, &topic, &pickups);
             value["topic"] = json!(topic.root.id);
             value["state"] = json!(state);
             ids.push(post.id);
@@ -781,7 +797,8 @@ pub fn direct(
         false => None,
     };
     let posts: Vec<Value> = page.into_iter().map(|(_, post)| post).collect();
-    let activity = activity.map_or(Value::Null, |(_, _, value)| value);
+    activity.sort_by(|a, b| (a.0, Reverse(a.1), &a.2).cmp(&(b.0, Reverse(b.1), &b.2)));
+    let activity: Vec<Value> = activity.iter().map(entry_json).collect();
     Ok(Some(json!({
         "role": role,
         "posts": posts,
@@ -959,37 +976,41 @@ mod tests {
         clock.now().0
     }
 
+    fn entry(role: &str, state: &str, since: i64) -> Value {
+        json!({"role": role, "state": state, "since": since})
+    }
+
     #[test]
     fn a_role_has_it_once_it_picks_up_and_works_while_its_job_runs_and_its_post_clears_it() {
         let (store, clock) = store();
         let root = post(&store, OWNER, "flywheel", None, &[]).id;
-        assert_eq!(activity_of(&store, root), Value::Null);
+        assert_eq!(activity_of(&store, root), json!([]));
         let picked = later(&clock);
         store.pick_up("flywheel", &[root]).unwrap();
         assert_eq!(
             activity_of(&store, root),
-            json!({"role": "flywheel", "state": "has_it", "since": picked})
+            json!([entry("flywheel", "has_it", picked)])
         );
         let started = later(&clock);
         let job = run(&store, "flywheel", root);
         assert_eq!(
             activity_of(&store, root),
-            json!({"role": "flywheel", "state": "working", "since": started}),
-            "a role working that has also picked up is working"
+            json!([entry("flywheel", "working", started)]),
+            "a role working that has also picked up is working, once"
         );
         stop(&store, job);
-        assert_eq!(activity_of(&store, root)["state"], "has_it");
+        assert_eq!(activity_of(&store, root)[0]["state"], "has_it");
         post(&store, "flywheel", "all", Some(root), &[]);
-        assert_eq!(activity_of(&store, root), Value::Null, "its post clears it");
+        assert_eq!(activity_of(&store, root), json!([]), "its post clears it");
         // The owner's next post, picked up again, is held again.
         let next = post(&store, OWNER, "all", Some(root), &[]).id;
-        assert_eq!(activity_of(&store, root), Value::Null);
+        assert_eq!(activity_of(&store, root), json!([]));
         store.pick_up("flywheel", &[next]).unwrap();
-        assert_eq!(activity_of(&store, root)["state"], "has_it");
+        assert_eq!(activity_of(&store, root)[0]["state"], "has_it");
     }
 
     #[test]
-    fn of_two_roles_working_the_earlier_start_shows_and_hands_over_when_it_stops() {
+    fn two_roles_working_are_listed_by_the_earlier_start_and_the_first_hands_over_when_it_stops() {
         let (store, clock) = store();
         let root = post(&store, OWNER, "all", None, &["switchyard", "flywheel"]).id;
         let first = later(&clock);
@@ -998,12 +1019,15 @@ mod tests {
         run(&store, "switchyard", root);
         assert_eq!(
             activity_of(&store, root),
-            json!({"role": "flywheel", "state": "working", "since": first})
+            json!([
+                entry("flywheel", "working", first),
+                entry("switchyard", "working", second)
+            ])
         );
         stop(&store, job);
         assert_eq!(
             activity_of(&store, root),
-            json!({"role": "switchyard", "state": "working", "since": second})
+            json!([entry("switchyard", "working", second)])
         );
     }
 
@@ -1013,11 +1037,18 @@ mod tests {
         let root = post(&store, OWNER, "all", None, &["switchyard", "flywheel"]).id;
         store.pick_up("flywheel", &[root]).unwrap();
         store.pick_up("switchyard", &[root]).unwrap();
-        assert_eq!(activity_of(&store, root)["role"], "switchyard");
+        let listed = activity_of(&store, root);
+        let roles: Vec<&str> = listed
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|entry| entry["role"].as_str().unwrap())
+            .collect();
+        assert_eq!(roles, ["switchyard", "flywheel"]);
     }
 
     #[test]
-    fn a_role_working_shows_before_one_that_has_held_it_longer() {
+    fn a_role_working_is_listed_before_one_that_has_held_it_longer() {
         let (store, clock) = store();
         let root = post(&store, OWNER, "all", None, &["flywheel", "switchyard"]).id;
         store.pick_up("flywheel", &[root]).unwrap();
@@ -1025,12 +1056,59 @@ mod tests {
         let job = run(&store, "switchyard", root);
         assert_eq!(
             activity_of(&store, root),
-            json!({"role": "switchyard", "state": "working", "since": started})
+            json!([
+                entry("switchyard", "working", started),
+                entry("flywheel", "has_it", 1_000)
+            ])
         );
         stop(&store, job);
         assert_eq!(
             activity_of(&store, root),
-            json!({"role": "flywheel", "state": "has_it", "since": 1_000})
+            json!([entry("flywheel", "has_it", 1_000)])
+        );
+    }
+
+    #[test]
+    fn a_job_a_post_in_a_park_thread_started_shows_its_role_working_there() {
+        let (store, clock) = store();
+        let ticket = crate::store::testing::ticket(&store, "one", &[]).id;
+        let payload = json!({"step": "build", "reason": "ci_failed", "seen": "red", "logs": []});
+        store.append_event(ticket, "parked", &payload).unwrap();
+        let root = store.open_park(ticket).unwrap().unwrap();
+        let taker = root.addressee.clone();
+        let seq = store
+            .events(ticket)
+            .unwrap()
+            .iter()
+            .rev()
+            .find(|event| event.name == "parked")
+            .unwrap()
+            .seq;
+        let reply = NewPost {
+            sender: OWNER.to_string(),
+            addressee: None,
+            kind: PostKind::Reply,
+            ticket: Some(ticket),
+            reply_to: Some(root.id),
+            body: "Go on.".to_string(),
+        };
+        store.new_post(&reply).unwrap();
+        assert_eq!(activity_of(&store, root.id), json!([]));
+        let started = later(&clock);
+        let queued = store
+            .activations(Some(&taker), None)
+            .unwrap()
+            .into_iter()
+            .find(|row| row.subject == format!("park:{seq}"))
+            .unwrap();
+        let key = Started {
+            key: "A-park".to_string(),
+            ..Started::default()
+        };
+        store.mark_running(queued.id, &key).unwrap();
+        assert_eq!(
+            activity_of(&store, root.id),
+            json!([entry(&taker, "working", started)])
         );
     }
 
@@ -1082,13 +1160,64 @@ mod tests {
         let direct = |store: &Store| direct(store, &ROLES, "flywheel", None).unwrap().unwrap();
         assert_eq!(
             direct(&store)["activity"],
-            json!({"role": "flywheel", "state": "has_it", "since": newer})
+            json!([entry("flywheel", "has_it", newer)])
         );
         let started = later(&clock);
         run(&store, "flywheel", one);
         assert_eq!(
             direct(&store)["activity"],
-            json!({"role": "flywheel", "state": "working", "since": started})
+            json!([entry("flywheel", "working", started)])
         );
+    }
+
+    /// Each owner post of `root`'s thread with its `picked_up_by_all`.
+    fn by_all(store: &Store, root: i64) -> Vec<(i64, bool)> {
+        let thread = one(store, &ROLES, root).unwrap().unwrap();
+        thread["posts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|post| post["from"] == OWNER || post["sender"] == OWNER)
+            .map(|post| {
+                (
+                    post["id"].as_i64().unwrap(),
+                    post["picked_up_by_all"].as_bool().unwrap(),
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_reply_counts_the_roles_still_owing_from_an_earlier_post() {
+        let (store, _clock) = store();
+        // An unanswered question to flywheel, then the owner's reply to all
+        // that tags switchyard: both owe, so both must pick it up.
+        let root = store
+            .new_post(&NewPost {
+                sender: "switchyard".to_string(),
+                addressee: Some("flywheel".to_string()),
+                kind: PostKind::Question,
+                ticket: None,
+                reply_to: None,
+                body: "Which?".to_string(),
+            })
+            .unwrap()
+            .id;
+        let reply = post(&store, OWNER, "all", Some(root), &["switchyard"]).id;
+        store.pick_up("switchyard", &[reply]).unwrap();
+        assert_eq!(by_all(&store, root), [(reply, false)]);
+        store.pick_up("flywheel", &[reply]).unwrap();
+        assert_eq!(by_all(&store, root), [(reply, true)]);
+    }
+
+    #[test]
+    fn an_owner_reply_to_all_with_no_tags_counts_the_roles_an_earlier_post_tagged() {
+        let (store, _clock) = store();
+        let root = post(&store, OWNER, "all", None, &["flywheel", "switchyard"]).id;
+        let reply = post(&store, OWNER, "all", Some(root), &[]).id;
+        store.pick_up("flywheel", &[root, reply]).unwrap();
+        assert_eq!(by_all(&store, root), [(root, false), (reply, false)]);
+        store.pick_up("switchyard", &[root, reply]).unwrap();
+        assert_eq!(by_all(&store, root), [(root, true), (reply, true)]);
     }
 }

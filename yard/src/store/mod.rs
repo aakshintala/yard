@@ -353,6 +353,11 @@ pub struct Store {
     /// The activation whose token this request carries, and its role: the
     /// posts that role writes are stamped with it (D-170-1, 1).
     activation: Option<(i64, String)>,
+    /// The name the request's actor resolves to (`flywheel`, `owner`,
+    /// `admin`, `lane:t-1`), set where yardd serves a call; `None` in a
+    /// store opened by the CLI itself, whose caller is not known. Pick-ups
+    /// by the caller are recorded for it (console-api.md, ticket 23).
+    caller: Option<String>,
 }
 
 impl Store {
@@ -460,6 +465,7 @@ impl Store {
             only_marked: Default::default(),
             branch_heads: None,
             activation: None,
+            caller: None,
         };
         store.migrate()?;
         Ok(store)
@@ -1023,6 +1029,7 @@ mod tests {
             only_marked: Default::default(),
             branch_heads: None,
             activation: None,
+            caller: None,
         };
         store
             .conn
@@ -1347,6 +1354,7 @@ mod tests {
             only_marked: Default::default(),
             branch_heads: None,
             activation: None,
+            caller: None,
         };
         let list = [
             ("0001_a", "CREATE TABLE a (x INTEGER);"),

@@ -237,9 +237,16 @@
       "since": 1796208840000
     }
   ],
-  "activity": {
-    "role": "flywheel",
-    "state": "working",
-    "since": 1796208800000
-  }
+  "activity": [
+    {
+      "role": "flywheel",
+      "state": "working",
+      "since": 1796208800000
+    },
+    {
+      "role": "surveyor",
+      "state": "has_it",
+      "since": 1796208900000
+    }
+  ]
 }
