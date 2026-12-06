@@ -512,15 +512,24 @@ fn read_link(path: &Path) -> Option<PathBuf> {
 }
 
 /// Whether the link at `path` (relative to the tree's root) to `target`
-/// names a place inside the tree: a relative target that never climbs
-/// above the root.
+/// names a place inside the tree: a relative target of `..` parts that never
+/// climb above the root, then names. A `..` after a name is refused: the name
+/// may be another link, and `e/..` of a link `e -> .` is above the root while
+/// reading as inside it. With the climb first, every part resolves from a
+/// real dir of the tree, and a link met on the way down is held to the same
+/// rule.
 fn stays_inside(path: &Path, target: &Path) -> bool {
     use std::path::Component;
     let mut depth = path.components().count().saturating_sub(1) as i64;
+    let mut descended = false;
     for part in target.components() {
         match part {
-            Component::Normal(_) => depth += 1,
+            Component::Normal(_) => {
+                depth += 1;
+                descended = true;
+            }
             Component::CurDir => {}
+            Component::ParentDir if descended => return false,
             Component::ParentDir => depth -= 1,
             _ => return false,
         }
@@ -792,6 +801,14 @@ mod tests {
                     .is_err()
             );
         }
+        // A `..` after a name can leave through a link: `e` is the root, so
+        // `e/..` is above it.
+        let sha = "7".repeat(40);
+        let escape = [entry("e", "120000", "."), entry("l", "120000", "e/..")];
+        let refused = tools
+            .install("o/t", &sha, Some(4), &escape, b"d", &[])
+            .unwrap_err();
+        assert!(refused.contains("leaves the tree"), "{refused}");
         // One that stays inside is kept.
         let fine = [entry("bin/x", "100755", "x"), entry("bin/y", "120000", "x")];
         let version = tools
