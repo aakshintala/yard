@@ -542,7 +542,7 @@ fn post_entry(post: &Post, new_since: Option<Timestamp>) -> String {
         post.addressee,
         when(post.at)
     );
-    format!("{head}{}\n\n", post.body.trim_end())
+    format!("{head}{}\n\n", post.brief_body().trim_end())
 }
 
 /// An entry ending in a blank line, cut to `max` bytes when it is longer.

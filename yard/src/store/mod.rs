@@ -16,6 +16,7 @@ mod experiment;
 mod filings;
 mod github_calls;
 mod import;
+mod issue_sync;
 mod lessons;
 #[cfg(test)]
 mod migration_checks;
@@ -60,7 +61,7 @@ pub use brief_facts::EarlierActivation;
 pub use claims::{Claim, Held};
 pub use commitments::{
     Commitment, CommitmentState, TEXT_MAX_BYTES, TRIGGER_FORMS, Trigger, YARDD, format_at,
-    parse_day,
+    parse_day, stamp_before,
 };
 pub use conditions::{OpenCondition, condition_roles};
 pub use decisions::{
@@ -70,6 +71,7 @@ pub use events::EventRow;
 pub use experiment::{CostDay, Miss, MissDay, MissKind, SessionDay, SpecGapMiss};
 pub use github_calls::GithubCall;
 pub use import::{FromLabels, GATE_BODY, IMPORT_BY, ImportedText, ImportedTicket, TicketNote};
+pub use issue_sync::Published;
 pub use lessons::{
     ALWAYS_HEADING, Lesson, LessonKind, Matched, NewLesson, SCOPE_FORMS, Scope, Subject,
     SubjectKind, Wake, always_part_len, render_always,
@@ -89,7 +91,8 @@ pub use parks::{
 pub use posts::{
     HEADLINE_MAX, MAIN_GREEN_HEADLINE, MAIN_RED_HEADLINE, NewPost, OWNER, Post, PostActivation,
     PostFilter, PostKind, QuestionBody, QuestionOption, Topic, Unstarted, check_headline,
-    closed_headline, fit_headline, post_activations, post_headline, red_main_title,
+    closed_headline, fit_headline, outside_comments_headline, post_activations, post_headline,
+    red_main_title, replaced_text_headline,
 };
 pub use reach::{NewReach, Reach, ReachKind, RepoDecision, RepoDecisionState};
 pub use receipts::{ReceiptKey, command_hash};

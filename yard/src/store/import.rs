@@ -209,6 +209,20 @@ impl Store {
         }
         self.set_from_labels(id, &imported.from_labels)?;
         let ticket = self.ticket(id)?;
+        // The issue holds this text now: later, a difference between the
+        // issue and what yard last published is an edit on GitHub, however
+        // the ticket changed in yard before the next sync.
+        if ticket.github_issue.is_some() {
+            self.set_published(
+                id,
+                &super::Published {
+                    title: ticket.title.clone(),
+                    body: ticket.body.clone(),
+                    labels: ticket.labels.clone(),
+                    milestone: ticket.milestone.clone(),
+                },
+            )?;
+        }
         tx.commit()?;
         Ok(Some(ticket))
     }
