@@ -1259,6 +1259,20 @@ pub enum TopicCommand {
         #[arg(long)]
         by: Option<String>,
     },
+    /// Reopen a closed topic you are a member of: every post and member
+    /// stays, an event says who reopened it and why, and nobody owes a reply
+    /// but the asked party of a question still unanswered.
+    Reopen {
+        /// The topic's root, or any post in it.
+        topic: i64,
+        /// Why it is open again: required, and written in the event.
+        #[arg(long)]
+        why: String,
+        /// The role reopening it. Checked against the caller's token: it must be the caller's
+        /// own name. Default: the caller.
+        #[arg(long)]
+        by: Option<String>,
+    },
     /// Detach a live session from a topic: a later reply starts an
     /// activation again.
     Detach {
@@ -2758,6 +2772,13 @@ pub fn execute_store_on(
             )
         }
         Command::Topic {
+            command: TopicCommand::Reopen { topic, why, by },
+        } => {
+            let event = store.reopen_topic(*topic, named(by)?, Some(why))?;
+            let text = event.body.clone();
+            Output::new(event, text)
+        }
+        Command::Topic {
             command: TopicCommand::Detach { topic, by },
         } => {
             let by = named(by)?;
@@ -3378,6 +3399,7 @@ pub fn by_of(command: &mut Command) -> Option<&mut Option<String>> {
                 TopicCommand::Place { by, .. }
                 | TopicCommand::Rename { by, .. }
                 | TopicCommand::Attach { by, .. }
+                | TopicCommand::Reopen { by, .. }
                 | TopicCommand::Detach { by, .. },
         }
         | Command::Activation {
@@ -9001,6 +9023,35 @@ esac
             yard(&["work", "list"]).unwrap(),
             "console\twork\tcurrent\t2\t-\tConsole\nflakes\tstream\tcurrent\t0\tflywheel\tFlaky tests"
         );
+    }
+
+    #[test]
+    fn topic_reopen_opens_a_closed_thread_for_a_member_that_says_why() {
+        let world = World::new("topic-reopen");
+        let yard = |args: &[&str]| world.yard(args).map(|out| out.text);
+        let root = yard(&[
+            "post", "--from", "flywheel", "--to", "surveyor", "--kind", "note", "--text", "hi",
+        ])
+        .unwrap();
+        let reopen =
+            |by: &str, why: &str| yard(&["topic", "reopen", &root, "--why", why, "--by", by]);
+        let open = reopen("surveyor", "again").unwrap_err();
+        assert!(open.to_string().contains("is open"), "{open}");
+        yard(&["close", &root, "--by", "flywheel"]).unwrap();
+        assert!(reopen("switchyard", "again").is_err());
+        let blank = reopen("surveyor", " ").unwrap_err();
+        assert!(blank.to_string().contains("--why"), "{blank}");
+        assert_eq!(
+            reopen("surveyor", "the fix did not hold").unwrap(),
+            "Surveyor reopened this thread: the fix did not hold"
+        );
+        let id: i64 = root.parse().unwrap();
+        let topic = world.store.topic(id).unwrap();
+        assert!(topic.open);
+        assert_eq!(topic.owes, None);
+        // `--why` is required by the parser.
+        let args = ["yard", "--config", "c", "topic", "reopen", "1"];
+        assert!(Cli::try_parse_from(args).is_err());
     }
 
     #[test]

@@ -1441,6 +1441,57 @@ fn a_roles_plain_reply_asks_the_owner_nothing_and_a_question_or_an_alert_does() 
 }
 
 #[test]
+fn unarchive_reopens_a_thread_into_the_lists_it_was_in_and_refuses_an_open_one() {
+    let (world, phone) = enrolled_with("threads-reopen", false);
+    open_work(&world, "eval", None);
+    let id = placed(&world, "owner", "surveyor", "eval", None, "Is eval green?");
+    reply(&world, "surveyor", id, "Checking.");
+    ok(
+        &world,
+        &phone,
+        &format!("/api/topics/{id}/mute"),
+        json!({"muted": true}),
+    );
+    let reopen = format!("/api/topics/{id}/reopen");
+    refused(&world, &phone, &reopen, json!({}), "409");
+    let (_, open) = write(&world, &phone, &reopen, &json!({}));
+    assert_eq!(open["error"], "open", "{open}");
+    ok(
+        &world,
+        &phone,
+        &format!("/api/topics/{id}/close"),
+        json!({}),
+    );
+    assert!(ids(&json_of(&world, "/api/topics?work=eval")).is_empty());
+    assert_eq!(ids(&json_of(&world, "/api/topics?state=closed")), [id]);
+    refused(&world, &phone, &reopen, json!({"why": "x"}), "400");
+    refused(&world, &phone, "/api/topics/9999/reopen", json!({}), "404");
+    let done = ok(&world, &phone, &reopen, json!({}));
+    assert_eq!(done["text"], "Unarchived");
+    // Back in its list, muted, with nothing owed.
+    let list = json_of(&world, "/api/topics?work=eval");
+    assert_eq!(ids(&list), [id]);
+    assert_eq!(list["topics"][0]["muted"], true);
+    assert_eq!(list["topics"][0]["owes"], json!([]));
+    assert!(ids(&json_of(&world, "/api/topics?state=closed")).is_empty());
+    let thread = json_of(&world, &format!("/api/topics/{id}"));
+    assert_eq!(thread["state"], "open");
+    assert_eq!(thread["closed_at"], Value::Null);
+    let kinds: Vec<&str> = thread["posts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|post| post["kind"].as_str().unwrap())
+        .collect();
+    assert_eq!(&kinds[kinds.len() - 2..], ["closed", "event"]);
+    assert_eq!(
+        thread["posts"].as_array().unwrap().last().unwrap()["text"],
+        "The owner unarchived this thread"
+    );
+    refused(&world, &phone, &reopen, json!({}), "409");
+}
+
+#[test]
 fn a_rename_stores_the_title_writes_the_event_and_changes_every_read() {
     let (world, phone) = enrolled_with("threads-rename", false);
     let first = ok(
