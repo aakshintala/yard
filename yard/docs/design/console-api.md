@@ -1663,7 +1663,7 @@ System was one long page: counts, then every waiting ticket one by one, then the
 | Head | "System", and one button: "Pause", or "Resume" while paused. The sheets are the ones the buttons have today |
 | The sentence | Up to three sentences in the text colour, 17px. First, what it is doing: "Yard is working on <n> tickets across <m> pieces of work.", "Yard is idle." with nothing running, or "Yard is paused by <who>: <reason>." Second, what is wrong: each trouble below in its own words, or "Nothing is stuck and main is green." with none. Third, drawn in yellow and only when it applies: "<Subscription> runs out first: <n>% left until <day>." for the subscription with the least left, when that is under `[console] quota_warn_pct` (an operating setting, default 20) |
 | Trouble | A red main, by repo. A job running longer than `console.stuck_minutes`, by ticket. A host that is not connected. A host past its disk or memory guard. A backup that failed or is over 36 hours old. Each `conditions[]` and `trouble[]` entry the read already gives. A trouble sentence links to its ticket or thread when it has one |
-| Subscriptions | One tile each from `quota[]`: its name, the percent left of its tightest window, and a bar; yellow under the warn value. A press shows each window and when it resets. With `quota[]` empty the tiles are not drawn and nothing is said in their place |
+| Subscriptions | One tile each from `quota[]`: its name, the percent left, and a bar; yellow under the warn value. A press shows when it resets. With `quota[]` empty the tiles are not drawn and nothing is said in their place |
 | Working on | One row per group that has a running ticket: the group's name, the running tickets' titles joined by commas with the group's own words removed, and one dot per running ticket. A press opens the group's running tickets, each with its step, host and time so far, and each opens its ticket screen. A role with a session running is a row after the groups: its mark, its name, and "Working in <thread>" |
 | A group | A ticket's piece of work when it has one (`work`, below). Otherwise the words of its title before its number, when the title reads `<words> <n>: <rest>`. Otherwise its repo |
 | Today | Two rows. "<n> merged", with the latest one's title and time; it opens today's merges. "<n> waiting their turn", with "None waits on you" or "<n> wait on you"; it opens the queue |
@@ -1716,8 +1716,9 @@ Each row opens a screen of its own.
 | `GET /api/system` | Gains `running[]`: `{ticket, title, group, step, host, since}`, one per ticket with a job running or a lane held and not parked; `roles_running[]`: `{role, topic, title, since}`; `merged_today`: `{count, latest: {ticket, title, at} or null}`; `quota_warn_pct`; `version`. `waiting[]`, `passkeys[]`, `backup` and `recorded_answers[]` stay |
 | `GET /api/tickets/{id}` | Gains `work_group`, the name of its group as System reads it; `journey[]`: `{stage, state, at, since, times, line, link, jobs, checks}` with `state` one of `done`, `now`, `todo`, `jobs[]` as `{step, model, host, state, started_at, ended_at}` and `checks[]` as `{name, state, since}`; `holds_up`: the count of open tickets it blocks; `done_when_met`: a list of booleans beside `done_when`, or `null` when no review recorded them |
 | Tickets | A ticket may carry `work`, the slug of a piece of work: `yard ticket file --work <slug>`, `yard ticket edit --work <slug>`. It is optional and nothing requires it |
+| `POST /api/topics` | The body gains `"ticket": "t-<n>"` or `null`: the thread is about that ticket and is listed on it, as a thread a role opened with a ticket is. 404 for an unknown ticket |
 | `GET /api/settings` | New. `operating[]`: `{key, value, default, bound, set_by, why, at}`; `kept[]`: `{key, value}` for the kept settings the console shows. No secret is in it |
-| `POST /api/settings` | New, a session write: `{"key", "value", "why"}`, or `{"key", "clear": true}`. Refused as `yard set` refuses, with the same words |
+| `POST /api/settings` | New, a session write: `{"key", "value", "why"}`, or `{"key", "clear": true, "why"}`. `why` is required in both, as `yard set` requires it. Refused as `yard set` refuses, with the same words |
 | `POST /api/passkeys/{id}` | New, a session write: `{"label"}` renames; `{"remove": true}` removes, refused for the last one |
 | Config | `[console] quota_warn_pct`, an operating setting: 1 to 100, default 20 |
 
@@ -1763,7 +1764,7 @@ Depends on 45, and on settings.md's ticket 1.
 Done when:
 - [ ] `GET /api/settings` gives every operating setting with its value, default, bound, who set it and why, and the kept settings the console shows; a test shows that no key path, token or key is in it.
 - [ ] A role's `yard set` on a value the owner holds is refused with "set by owner at <time>", and `yard settings` shows the holder; the owner may move a one-way key either way within its bound (tests).
-- [ ] `POST /api/settings` sets and clears as `yard set` by `owner` does, refuses out of bound with `yard set`'s words, and a value it set is refused to a role until it is cleared (tests).
+- [ ] `POST /api/settings` sets and clears as `yard set` by `owner` does, refuses a blank `why`, refuses out of bound with `yard set`'s words, and a value it set is refused to a role until it is cleared (tests).
 - [ ] `POST /api/passkeys/{id}` renames and removes, and refuses the last one (tests).
 - [ ] The screen holds the five groups and the foot; each row opens its screen; the gear is at the top of home under 900px and at the foot of the left column from 900px; `#settings` opens it (rendered tests at 390px and 1280px).
 - [ ] The three stopping controls work from Settings with the sheets they have today (tests).
@@ -1778,5 +1779,5 @@ Done when:
 - [ ] The screen draws the head, the line under the title, what it is for, the journey, the decisions and the two controls by the rules above, for each fixture (rendered tests at 390px and 1280px).
 - [ ] The current stage is open with its jobs, its review rounds or its checks, and a finished stage opens to the same; the fixtures hold a stage with a running job, a review with one reviewer still reading, and CI with one check waiting (rendered tests).
 - [ ] A decision's line skips a first line that starts "Read at:"; three are shown and the rest are behind "<n> more"; a replaced one is left out (tests).
-- [ ] "Ask about this" opens the new-thread box with the title and the addressee set, and the thread it starts is listed on the ticket (test).
+- [ ] `POST /api/topics` takes `ticket`, refuses an unknown one, and the thread is in the ticket's topics; "Ask about this" opens the new-thread box with the title, the addressee and the ticket set (tests).
 - [ ] "Show the full history" holds the steps, the spend, the review rounds and the topics.
