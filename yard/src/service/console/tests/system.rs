@@ -42,6 +42,7 @@ fn pushed(world: &World, id: TicketId) {
             Event::Checked {
                 job: JobId(3),
                 commit: sha("a"),
+                receipt: None,
             },
             Event::Pushed { commit: sha("a") },
             Event::PrOpened { pr: PrNumber(7) },
@@ -104,6 +105,7 @@ fn api_system_serves_merging_stuck_and_each_kind_of_waiting() {
             Event::Checked {
                 job: JobId(6),
                 commit: sha("b"),
+                receipt: None,
             },
             Event::Pushed { commit: sha("b") },
         ],

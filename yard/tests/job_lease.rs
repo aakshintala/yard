@@ -132,6 +132,7 @@ impl World {
                 environment_hints: Vec::new(),
                 docs: Default::default(),
                 merge: Default::default(),
+                receipt_days: 0,
             },
         };
         conductor.run(ticket).map(|report| report.outcome)

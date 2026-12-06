@@ -4089,6 +4089,7 @@ pub fn fake_worker_with_lanes(
         lanes,
         builds: None,
         repos: repos.iter().map(ToString::to_string).collect(),
+        check_env: Vec::new(),
     });
     assert!(shared.workers.insert(connection));
     peer
@@ -6177,6 +6178,7 @@ fn a_connected_worker_that_has_sent_no_capacity_has_no_caps_until_it_does() {
         lanes: Some(1),
         builds: None,
         repos: Vec::new(),
+        check_env: Vec::new(),
     });
     assert_eq!(
         caps(),
@@ -6201,6 +6203,7 @@ fn a_cap_over_a_workers_capacity_takes_effect_at_the_capacity() {
         lanes: Some(2),
         builds: Some(3),
         repos: vec!["example/widgets".to_string()],
+        check_env: Vec::new(),
     });
     assert!(world.shared.workers.insert(connection));
 
@@ -6292,6 +6295,7 @@ fn a_close_runs_though_its_hosts_lane_ceiling_fell_to_zero() {
         lanes: Some(0),
         builds: None,
         repos: vec!["example/widgets".to_string()],
+        check_env: Vec::new(),
     });
     assert!(world.shared.workers.insert(connection));
     let a = world.ticket("a", TicketKind::Task);
@@ -6397,6 +6401,7 @@ fn worker_with_ceiling(
         lanes: None,
         builds,
         repos: vec!["example/widgets".to_string()],
+        check_env: Vec::new(),
     });
     assert!(shared.workers.insert(connection.clone()));
     (connection, peer)
@@ -6452,6 +6457,7 @@ fn a_build_ceiling_lowered_between_ticks_holds_for_the_next_build_a_running_pass
                 lanes: None,
                 builds: Some(1),
                 repos: vec!["example/widgets".to_string()],
+                check_env: Vec::new(),
             });
         },
     );
@@ -6568,6 +6574,7 @@ fn a_hosts_caps_are_the_lower_of_yardds_and_its_workers_ceiling() {
         lanes,
         builds,
         repos: Vec::new(),
+        check_env: Vec::new(),
     };
     connection.receive(ceiling(Some(0), None));
     assert_eq!(
