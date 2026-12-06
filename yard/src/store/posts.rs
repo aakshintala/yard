@@ -269,6 +269,39 @@ impl Topic {
             .is_some_and(|owes| owes.split(',').any(|owing| owing == name))
     }
 
+    /// The oldest post in the open topic that `name` still owes for: the
+    /// one that has waited longest. `None` when `name` owes nothing. The
+    /// topic must hold its `event` posts: the last reopen is one, and it
+    /// settles what came before.
+    pub fn owed_since(&self, name: &str) -> Option<&Post> {
+        if !self.owed_by(name) {
+            return None;
+        }
+        // An open park the owner took is owed from its root; a reopened one
+        // owes only what a post since the reopen adds.
+        if self.root.kind == PostKind::Park && last_reopen(&self.replies).is_none() {
+            return Some(&self.root);
+        }
+        let posts: Vec<&Post> = std::iter::once(&self.root)
+            .chain(&self.replies)
+            .filter(|post| post.kind != PostKind::Event && !post.quiet)
+            .collect();
+        let reopened = last_reopen(&self.replies).unwrap_or(0);
+        posts.iter().enumerate().find_map(|(i, post)| {
+            let later = &posts[i + 1..];
+            owes_for(
+                post,
+                later,
+                &self.root,
+                &self.replies,
+                &self.members,
+                reopened,
+            )
+            .contains(&name)
+            .then_some(*post)
+        })
+    }
+
     /// The roles that owed the next post once the post `id` was written: who
     /// [`owing`] names for the topic as it stood at that post, by the same
     /// rule as `owes`, with `all` read as the members in a topic of two
@@ -428,39 +461,14 @@ fn owing(root: &Post, replies: &[Post], members: &[String]) -> Option<String> {
         .collect();
     let mut owes: Vec<&str> = Vec::new();
     for (i, post) in posts.iter().enumerate() {
-        let later = &posts[i + 1..];
-        let answered = |question: &Post| {
-            replies.iter().any(|answer| {
-                answer.kind == PostKind::Answer && answered_by(answer, root, replies) == question.id
-            })
-        };
-        if post.kind == PostKind::Question && post.addressee != "all" && !answered(post) {
-            owes.push(&post.addressee);
-        }
-        // Before the reopen only a question still open counts: the close
-        // settled every other hand-off, and the close itself is not a post
-        // written after the question.
-        let settled = post.id < reopened;
-        if post.addressee == "all" {
-            let open_question = post.kind == PostKind::Question && !answered(post);
-            let after = later.iter().filter(|next| next.kind != PostKind::Closed);
-            if members.len() <= 2 && (!settled || open_question) && after.count() == 0 {
-                owes.push("all");
-            }
-        } else if !settled {
-            let written = later.iter().any(|next| next.sender == post.addressee);
-            if post.addressee != post.sender && !written && owed_by_address(post, root) {
-                owes.push(&post.addressee);
-            }
-        }
-        if settled {
-            continue;
-        }
-        for tag in &post.tags {
-            if *tag != post.sender && !later.iter().any(|next| next.sender == *tag) {
-                owes.push(tag);
-            }
-        }
+        owes.extend(owes_for(
+            post,
+            &posts[i + 1..],
+            root,
+            replies,
+            members,
+            reopened,
+        ));
     }
     let rank = |name: &&str| {
         members
@@ -471,6 +479,52 @@ fn owing(root: &Post, replies: &[Post], members: &[String]) -> Option<String> {
     owes.sort_by_key(rank);
     owes.dedup();
     (!owes.is_empty()).then(|| owes.join(","))
+}
+
+/// The names `post` makes owe, with `later` the counted posts after it and
+/// `reopened` the id of the last reopen (0 if none).
+fn owes_for<'a>(
+    post: &'a Post,
+    later: &[&Post],
+    root: &Post,
+    replies: &[Post],
+    members: &[String],
+    reopened: i64,
+) -> Vec<&'a str> {
+    let mut owes: Vec<&str> = Vec::new();
+    let answered = |question: &Post| {
+        replies.iter().any(|answer| {
+            answer.kind == PostKind::Answer && answered_by(answer, root, replies) == question.id
+        })
+    };
+    if post.kind == PostKind::Question && post.addressee != "all" && !answered(post) {
+        owes.push(&post.addressee);
+    }
+    // Before the reopen only a question still open counts: the close
+    // settled every other hand-off, and the close itself is not a post
+    // written after the question.
+    let settled = post.id < reopened;
+    if post.addressee == "all" {
+        let open_question = post.kind == PostKind::Question && !answered(post);
+        let after = later.iter().filter(|next| next.kind != PostKind::Closed);
+        if members.len() <= 2 && (!settled || open_question) && after.count() == 0 {
+            owes.push("all");
+        }
+    } else if !settled {
+        let written = later.iter().any(|next| next.sender == post.addressee);
+        if post.addressee != post.sender && !written && owed_by_address(post, root) {
+            owes.push(&post.addressee);
+        }
+    }
+    if settled {
+        return owes;
+    }
+    for tag in &post.tags {
+        if *tag != post.sender && !later.iter().any(|next| next.sender == *tag) {
+            owes.push(tag);
+        }
+    }
+    owes
 }
 
 /// Who a post by `sender` in the topic of `root` is addressed to. In a topic

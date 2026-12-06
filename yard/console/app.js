@@ -101,10 +101,30 @@ function systemSources() {
   if (state.view !== "system") return [];
   return ["roles", ...(data.roles ? data.roles.roles.filter(r => r.name !== "owner").map(r => missSource(r.name)) : [])];
 }
-/* The open thread is read as soon as it is on screen, before the list is drawn, so its row shows no unread mark. */
+/* The open thread is read as soon as it is on screen: the page tells yardd the newest post it shows, when the
+   thread opens and when a post arrives in it (console-api.md, Amendment 5). yardd keeps the highest.
+   The write signs in and goes again like any other when the session is gone. The thread's row drops its unread mark
+   only once yardd has taken the write (seenOk), so a refused one leaves it. A refused sign-in is not asked again
+   until a newer post arrives, so a poll does not raise the passkey prompt every few seconds. */
+const told = {}, seenOk = {};
+async function sendSeen(id, post) {
+  const path = `api/topics/${id}/seen`;
+  let [r, j] = await postJSON(path, { post });
+  if (needsSignIn(r, j)) {
+    try { await signIn(); } catch { return "refused"; }
+    [r, j] = await postJSON(path, { post });
+  }
+  return r.ok;
+}
 function markSeen() {
   const o = state.open, v = o && o.kind === "topic" ? data[`topics/${o.id}`] : null;
-  if (v) seen.set(v.id, v.last_id);
+  if (!v || told[v.id] >= v.last_id) return;
+  told[v.id] = v.last_id;
+  const post = v.last_id;
+  if (FIXTURES) { seenOk[v.id] = post; return; }   // fixtures send nothing: the open thread counts as seen
+  sendSeen(v.id, post).then(ok => {
+    if (ok === true) { seenOk[v.id] = Math.max(seenOk[v.id] || 0, post); render(); } else if (ok !== "refused") delete told[v.id];
+  }, () => delete told[v.id]);
 }
 /* Polls what is on screen, plus nav for the counts. */
 let loading = false, again = false;
@@ -117,10 +137,11 @@ async function refresh() {
       const names = new Set(["nav", listSource()]);
       openSources().forEach(n => names.add(n));
       systemSources().forEach(n => names.add(n));
-      const changed = await Promise.all([...names].map(load));
+      const changed = await Promise.all([...names].map(load).concat(marksFile ? [] : [loadMarks()]));
       if (systemSources().some(n => !names.has(n))) again = true;   // the role list just arrived: read each role's days too
       for (const n of Object.keys(errors)) if (!names.has(n)) delete errors[n];   // an endpoint no longer on screen is not polled, so its error would never clear
       if (await syncOlder()) changed.push(true);
+      if (await syncDmOlder()) changed.push(true);
       if (![...names].some(n => errors[n])) updatedAt = Date.now();
       markSeen();
       if (changed.some(Boolean)) { render(); renderOpen(false); }
@@ -228,19 +249,44 @@ const store = {
   set: (k, v) => { try { v ? localStorage.setItem(k, v) : localStorage.removeItem(k); } catch { /* storage off */ } }
 };
 const draft = { get: k => store.get(DRAFT(k)) || "", set: (k, v) => store.set(DRAFT(k), v) };
-/* Unread is the page's own: the last post id seen per thread, so it is per device and feeds no count. */
-const seen = { get: id => { const v = store.get(`yard.seen.${id}`); return v == null ? null : Number(v); }, set: (id, last) => store.set(`yard.seen.${id}`, String(last)) };
-function unread(t) {
-  const s = seen.get(t.id);   // never opened on this device: every post is newer than what was seen
-  return !t.muted && t.last_from !== "owner" && t.last_id > (s === null ? 0 : s);
-}
+/* Unread is yardd's, from the owner's last look; the open thread's row shows none while the page tells yardd. */
+const unread = t => t.unread && !(state.open && state.open.kind === "topic" && String(state.open.id) === String(t.id) && seenOk[t.id] >= (t.last_id || 0));
 const httpsOnly = u => typeof u === "string" && u.startsWith("https://") ? u : null;
 const failed = name => `<div class="empty">${errors[name] ? `Could not load: ${esc(errors[name])}` : "Loading…"}</div>`;
 const works = () => (data.nav ? data.nav.works : []);
 const workOf = slug => works().find(w => w.slug === slug);
 const roles = () => (data.nav ? data.nav.direct.map(d => d.role) : []);
 const placeOf = t => t.work ? (workOf(t.work) ? workOf(t.work).name : t.work) : isDirect(t) ? `Direct with ${nameOf(t.members.find(m => m !== "owner"))}` : "General";
-const mark = (n, sm) => `<span class="mark${sm ? " sm" : ""}" data-role="${esc(n)}" aria-hidden="true">${esc(nameOf(n)[0])}</span>`;
+/* Role marks (console-api.md, Role marks): yardd's nav gives each role's glyph and colour names, and marks.json,
+   the file yardd embeds, holds their drawings and values. The owner and yardd have fixed glyphs in the text colour.
+   Until the file has loaded, or for a name it does not hold, a mark is the sender's initial. */
+let marksFile = null;
+async function loadMarks() {
+  try {
+    const r = await getJSON("marks.json");
+    if (!r.ok) return false;
+    marksFile = JSON.parse(await r.text());
+    return true;
+  } catch { return false; }
+}
+function markOf(n) {
+  if (n === "owner") return { glyph: "owner" };
+  if (n === "yardd") return { glyph: "yard" };   // a role may be named yard: only yardd's posts take the glyph
+  const nav = data.nav || {}, row = (nav.direct || []).find(d => d.role === n);
+  return ((nav.roles || {})[n] || {}).mark || (row && row.mark) || null;
+}
+function markDraw(n) {
+  const m = markOf(n), f = marksFile;
+  if (!m || !f) return null;
+  const g = f.glyphs.concat(f.fixed).find(x => x.name === m.glyph), c = m.colour ? f.colours.find(x => x.name === m.colour) : null;
+  return g ? { path: g.path, colour: c ? c.light : null } : null;   // the page has one light theme: the light value
+}
+const roleStyle = n => { const d = markDraw(n); return d && d.colour ? ` style="--role:${esc(d.colour)}"` : ""; };
+const mark = (n, sm) => {
+  const d = markDraw(n), cls = `mark${sm ? " sm" : ""}`;
+  if (!d) return `<span class="${cls}" data-role="${esc(n)}" aria-hidden="true">${esc(nameOf(n)[0])}</span>`;
+  return `<span class="${cls} glyph${d.colour ? "" : " fixed"}" data-role="${esc(n)}"${roleStyle(n)} aria-hidden="true"><svg viewBox="0 0 24 24" fill-rule="evenodd"><path d="${esc(d.path)}"/></svg></span>`;
+};
 
 function toast(msg) {
   const t = $("#toast"); t.textContent = ""; t.textContent = msg;   // always rendered: a region that appears with its text is not announced
@@ -327,7 +373,7 @@ function renderNav() {
     <button type="button" class="add" data-go="new-work" ${state.open && state.open.kind === "new" && state.open.id === "work" ? 'aria-current="true"' : ""}>New piece of work</button>
     ${ss.length ? `<h2>Streams</h2>${ss.map(w => navButton(`w/${w.slug}`, w.name, w.open, { cls: "stream", needs: w.needs_you })).join("")}` : ""}
     <h2>Direct</h2>
-    ${d.direct.map(r => navButton(`dm/${r.role}`, nameOf(r.role), r.reading ? "reading" : "", { cls: "dm", needs: r.needs_you, extra: `<i class="dot" data-role="${esc(r.role)}" aria-hidden="true"></i>` })).join("")}
+    ${d.direct.map(r => navButton(`dm/${r.role}`, nameOf(r.role), r.reading ? "reading" : "", { cls: "dm", needs: r.needs_you, extra: `<i class="dot" data-role="${esc(r.role)}"${roleStyle(r.role)} aria-hidden="true"></i>` })).join("")}
     <div class="foot">${navButton("system", "System", sys[1], { cls: "sys", extra: `<i class="dot ${sys[0]}" aria-hidden="true"></i>` })}
       <p><a href="#all">All threads</a></p></div>`;
 }
@@ -389,14 +435,42 @@ function listHtml() {
   if (g.muted.length) h += subhead("Muted") + g.muted.map(t => threadRow(t, inWork)).join("");
   return h;
 }
-/* Pages of a Direct conversation older than the one the poll reads, fetched by "Show older". */
-const dmOlder = { posts: [], next: undefined };
-const dmPosts = d => (d ? dmOlder.posts.concat(d.posts) : []);
+/* A Direct page lists the threads with the role, oldest first; "Show older" fetches the page before by `next_before`. */
+const dmOlder = { topics: [], next: undefined };
+const dmTopics = d => (d ? dmOlder.topics.concat(d.topics) : []);
+async function directPage(role, before) {
+  const r = await getJSON(source(`direct/${encodeURIComponent(role)}?before=${encodeURIComponent(before)}`));
+  if (!r.ok) throw new Error(`HTTP ${r.status}`);
+  return JSON.parse(await r.text());
+}
+/* Older pages are read again on every poll, from the newest page's cursor down to the oldest held: a thread that starts
+   shifts the newest page by one, and a reply, close or read in a held thread, here or on another device, changes its
+   row without moving any cursor. True when the list changed. */
+async function syncDmOlder() {
+  const view = state.view, first = view.startsWith("dm/") ? data[listSource()] : null;
+  if (!first || !dmOlder.topics.length) return false;
+  const role = view.slice(3), held = dmOlder.next;
+  try {
+    const got = [];
+    let before = first.next_before, next = before;
+    while (before != null) {
+      const j = await directPage(role, before);
+      got.unshift(...j.topics); next = before = j.next_before;
+      if (held != null && before != null && Number(before) <= Number(held)) break;
+    }
+    if (state.view !== view) return false;
+    const onFirst = new Set(first.topics.map(t => t.id));
+    const kept = got.filter(t => !onFirst.has(t.id));
+    const same = dmOlder.next === next && JSON.stringify(dmOlder.topics) === JSON.stringify(kept);
+    dmOlder.topics = kept; dmOlder.next = next;
+    return !same;
+  } catch (e) { errors[listSource()] = e.message; return false; }
+}
 function directPostsHtml(d) {
-  const role = state.view.slice(3), posts = dmPosts(d), ids = new Set(posts.map(p => p.id));
+  const role = state.view.slice(3), topics = dmTopics(d);
   const next = dmOlder.next === undefined ? d.next_before : dmOlder.next;
   return (next != null ? `<button type="button" class="btn" data-dm-older="${esc(next)}">Show older</button>` : "")
-    + (posts.length ? posts.map(p => postHtml(p, { posts, ids })).join("") : `<p class="empty">Nothing between you and ${esc(role)} yet.</p>`);
+    + (topics.length ? topics.map(t => threadRow(t, true)).join("") : `<p class="empty">Nothing between you and ${esc(role)} yet.</p>`);
 }
 function directHtml(d) {
   const role = state.view.slice(3);
@@ -579,7 +653,7 @@ function composerTop(c) {
   if (c.isNew) h += `<div class="picks" role="group" aria-label="Where it goes, both optional">
       <button type="button" class="pick${state.nt.work ? " set" : ""}" data-menu="work" aria-haspopup="true" aria-expanded="${state.picker === "work"}" ${state.nt.role ? "disabled" : ""}>${state.nt.work ? `Piece of work: ${esc(workOf(state.nt.work) ? workOf(state.nt.work).name : state.nt.work)}` : "Piece of work"}</button>
       <button type="button" class="pick${state.nt.role ? " set" : ""}" data-menu="role" aria-haspopup="true" aria-expanded="${state.picker === "role"}">${state.nt.role ? `Role: ${esc(nameOf(state.nt.role))}` : "Role"}</button></div>`;
-  const sel = state.sel != null && (t ? t.posts : c.direct ? dmPosts(data[listSource()]) : []).find(p => p.id === state.sel);
+  const sel = state.sel != null && (t ? t.posts : []).find(p => p.id === state.sel);
   if (sel) h += `<div class="quote quoting"><span>Replying to ${esc(quoteLine(sel))}</span><button type="button" class="x" data-unsel aria-label="Stop quoting">×</button></div>`;
   h += `<div class="chips" role="group" aria-label="Roles this post brings in">${state.tags.map(n => `<span class="chip">@${esc(n)}<button type="button" data-untag="${esc(n)}" aria-label="Don't tag ${esc(n)}">×</button></span>`).join("")}${state.cc.map(n => `<span class="chip cc">${esc(n)}, copied<button type="button" data-untag="${esc(n)}" aria-label="Don't copy ${esc(n)}">×</button></span>`).join("")}</div>`;
   return h + pickerHtml();
@@ -730,11 +804,12 @@ function navigate(view, open) {
 }
 function applyRoute({ view, open }) {
   const viewChanged = view !== state.view;
-  if (viewChanged) { state.view = view; window.scrollTo(0, 0); dmOlder.posts = []; dmOlder.next = undefined; }
+  if (viewChanged) { state.view = view; window.scrollTo(0, 0); dmOlder.topics = []; dmOlder.next = undefined; }
   const o = state.open, same = open && o && o.kind === open.kind && String(o.id) === String(open.id);
   if (!same) {
     const had = o;
     state.open = open;
+    if (open && open.kind === "topic") delete told[open.id];   // a sign-in refused earlier is asked again when the thread is opened again
     if (!open || !had || had.kind !== open.kind || String(had.id) !== String(open.id)) resetComposer(open);
     older.length = 0; older.next = undefined; older.start = undefined;
     renderOpen(true);
@@ -1016,12 +1091,8 @@ async function sendComposer(b) {
       path = "topics"; done = "Thread started";
       body = { text, work: state.nt.role ? null : state.nt.work, to: state.nt.role, tags: state.tags, cc: state.cc, continues: state.continues ? state.continues.id : null };
     } else if (c.direct) {
-      // The reply goes to the thread of the post it quotes, else to the newest open one; reply_to is only sent into its own thread.
-      const all = dmPosts(data[listSource()]), quoted = state.sel != null ? all.find(p => p.id === state.sel && p.state === "open") : null;
-      const open = quoted || all.filter(p => p.state === "open").pop();
-      if (open) { path = `topics/${open.topic}/reply`; body = { text, reply_to: quoted ? quoted.id : null, tags: state.tags, cc: state.cc }; }
-      else { path = "topics"; body = { text, work: null, to: c.direct, tags: state.tags, cc: state.cc, continues: null }; }
-      done = "Sent";
+      // Writing on a role's page starts a thread with it; a reply goes in the thread itself.
+      path = "topics"; body = { text, work: null, to: c.direct, tags: state.tags, cc: state.cc, continues: null }; done = "Thread started";
     } else if (c.thread) {
       path = `topics/${c.thread.id}/reply`; body = { text, reply_to: state.sel, tags: state.tags, cc: state.cc }; done = "Sent";
     } else return;
@@ -1134,11 +1205,11 @@ document.addEventListener("click", async e => {
     if (b.disabled) return;
     b.disabled = true;
     try {
-      const role = state.view.slice(3), r = await getJSON(source(`direct/${encodeURIComponent(role)}?before=${encodeURIComponent(d.dmOlder)}`));
-      if (!r.ok) throw new Error(`HTTP ${r.status}`);
-      const j = JSON.parse(await r.text());
-      if (state.view === `dm/${role}`) { dmOlder.posts = j.posts.concat(dmOlder.posts); dmOlder.next = j.next_before; renderPane(); }
-    } catch (err) { toast(`Could not load older posts: ${err.message}`); }
+      const role = state.view.slice(3), j = await directPage(role, d.dmOlder);
+      if (state.view === `dm/${role}`) {
+        dmOlder.topics = j.topics.concat(dmOlder.topics); dmOlder.next = j.next_before; renderPane();
+      }
+    } catch (err) { toast(`Could not load older threads: ${err.message}`); }
     b.disabled = false;
     return;
   }

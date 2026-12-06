@@ -101,6 +101,9 @@ a { color: var(--owner); }
 .post { display: grid; grid-template-columns: 30px minmax(0, 1fr); column-gap: 12px; margin: 0 0 20px; }
 .post:target, .mine:target { background: var(--ballast); border-radius: 10px; box-shadow: 0 0 0 8px var(--ballast); }
 .mark { width: 30px; height: 30px; border-radius: 7px; color: #fff; background: var(--role); font-weight: 700; font-size: 15px; display: grid; place-items: center; margin-top: 2px; }
+.mark.glyph { background: none; color: var(--role); }
+.mark.glyph.fixed { color: var(--ink); }
+.mark.glyph svg { width: 100%; height: 100%; fill: currentColor; }
 .mark.sm { width: 24px; height: 24px; font-size: 13px; border-radius: 6px; margin: 0; flex: none; }
 .who { font-size: 14px; color: var(--quiet); }
 .who b { color: var(--ink); }

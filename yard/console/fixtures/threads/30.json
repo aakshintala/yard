@@ -237,6 +237,14 @@
       "since": 1796208840000
     }
   ],
+  "root_text": "Can the merge queue run on the box now, or is the box still too small?",
+  "root_more": false,
+  "repliers": [
+    "coordinator",
+    "switchyard",
+    "flywheel"
+  ],
+  "unread": false,
   "activity": [
     {
       "role": "flywheel",

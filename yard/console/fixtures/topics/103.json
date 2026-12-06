@@ -43,12 +43,16 @@
   ],
   "question": null,
   "reading": [],
+  "repliers": [],
   "replies": 0,
+  "root_more": false,
+  "root_text": "Check the Mac's free disk before the next Mac lane. It was at 88% yesterday.",
   "sightings_7d": null,
   "state": "open",
   "summary": null,
   "ticket": null,
   "title": "Check the Mac's free disk before the next Mac lane. It was at 88% yesterday.",
   "to": "switchyard",
+  "unread": false,
   "work": null
 }

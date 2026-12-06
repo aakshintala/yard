@@ -4,7 +4,7 @@
 //! takes part in, as the board counts taking part.
 
 use std::cmp::Reverse;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use serde_json::{Value, json};
 
@@ -209,13 +209,32 @@ fn activity(store: &Store, topic: &Topic) -> Result<Value, StoreError> {
 
 /// `GET /api/needs-you`.
 pub fn needs_you(store: &Store) -> Result<Value, StoreError> {
-    let open = shown(store.open_topics(OWNER)?);
+    let all = store.open_topics(OWNER)?;
+    // The sender of the oldest post the owner still owes for: the one that
+    // has waited longest; `yardd` for its own alert. Read before the events
+    // are left out, as the last reopen is an event and settles what it
+    // follows.
+    let asked_by: BTreeMap<i64, Option<String>> = all
+        .iter()
+        .filter(|topic| topic.owed_by(OWNER))
+        .map(|topic| {
+            (
+                topic.root.id,
+                topic.owed_since(OWNER).map(|post| post.sender.clone()),
+            )
+        })
+        .collect();
+    let open = shown(all);
     let mut owed: Vec<&Topic> = open.iter().filter(|topic| topic.owed_by(OWNER)).collect();
     owed.sort_by_key(|topic| (last_at(topic), topic.root.id));
     let topics = owed
         .into_iter()
-        .map(|topic| summary(store, topic))
-        .collect::<Result<Vec<_>, _>>()?;
+        .map(|topic| {
+            let mut value = summary(store, topic)?;
+            value["asked_by"] = json!(asked_by.get(&topic.root.id));
+            Ok(value)
+        })
+        .collect::<Result<Vec<_>, StoreError>>()?;
     let mut alerts = alert_posts(store)?;
     alerts.extend(round_alerts(store)?);
     alerts.extend(note_alerts(store, &open)?);
@@ -338,8 +357,14 @@ fn note_alerts(store: &Store, open: &[Topic]) -> Result<Vec<Value>, StoreError> 
     Ok(alerts)
 }
 
-/// Posts to a page of `GET /api/direct/{role}`.
-pub const DIRECT_PAGE: usize = 50;
+/// Threads to a page in started order: `order=started`, and Direct.
+pub const STARTED_PAGE: usize = 30;
+
+/// The bytes of a root's text a row carries.
+const ROOT_TEXT_MAX: usize = 600;
+
+/// The roles a row names as having replied.
+const REPLIERS_MAX: usize = 3;
 
 /// How far back `sightings_7d` counts.
 const SIGHTINGS_MS: i64 = 7 * 24 * 60 * 60 * 1000;
@@ -369,6 +394,8 @@ pub struct Query {
     pub needs: bool,
     /// Every topic, the owner a member or not.
     pub all: bool,
+    /// `order=started`: by when each thread started, paged by the root's id.
+    pub started: bool,
 }
 
 impl Query {
@@ -383,6 +410,7 @@ impl Query {
             general: false,
             needs: false,
             all: false,
+            started: false,
         };
         for pair in query.split('&').filter(|pair| !pair.is_empty()) {
             let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
@@ -402,6 +430,10 @@ impl Query {
                 "general" => parsed.general = value == "1",
                 "needs" => parsed.needs = value == "1",
                 "all" => parsed.all = value == "1",
+                "order" => match value {
+                    "started" => parsed.started = true,
+                    _ => return None,
+                },
                 _ => {}
             }
         }
@@ -418,6 +450,8 @@ struct Thread {
     work: Option<Work>,
     key: Option<String>,
     muted: bool,
+    /// The newest post the owner has seen in it, `None` when never.
+    read: Option<i64>,
 }
 
 impl Thread {
@@ -427,6 +461,7 @@ impl Thread {
             work: store.work_of(root)?,
             key: store.key_of(root)?,
             muted: store.muted(root, OWNER)?,
+            read: store.read_of(root)?,
             topic: without_events(topic),
         })
     }
@@ -473,6 +508,49 @@ impl Thread {
     fn last(&self) -> &Post {
         self.topic.replies.last().unwrap_or(&self.topic.root)
     }
+
+    /// Unread: open, not muted, the owner a member, and holding a post
+    /// newer than the owner's last look that the owner did not write. A
+    /// thread the owner never looked at is unread by any such post.
+    fn unread(&self) -> bool {
+        self.topic.open
+            && !self.muted
+            && self.member(OWNER)
+            && std::iter::once(&self.topic.root)
+                .chain(&self.topic.replies)
+                .any(|post| post.sender != OWNER && self.read.is_none_or(|read| post.id > read))
+    }
+}
+
+/// `text` cut to at most `max` bytes at a character boundary, and whether
+/// it was cut.
+fn cut(text: &str, max: usize) -> (&str, bool) {
+    if text.len() <= max {
+        return (text, false);
+    }
+    let mut end = max;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    (&text[..end], true)
+}
+
+/// Threads in started order: a page of [`STARTED_PAGE`] below `before` by
+/// the root's id, oldest first within the page; and the next page's
+/// cursor, the page's smallest root id, when there is one.
+fn started_page(mut listed: Vec<Thread>, before: Option<i64>) -> (Vec<Thread>, Option<i64>) {
+    if let Some(before) = before {
+        listed.retain(|thread| thread.topic.root.id < before);
+    }
+    listed.sort_by_key(|thread| Reverse(thread.topic.root.id));
+    let more = listed.len() > STARTED_PAGE;
+    listed.truncate(STARTED_PAGE);
+    listed.reverse();
+    let next = match more {
+        true => listed.first().map(|thread| thread.topic.root.id),
+        false => None,
+    };
+    (listed, next)
 }
 
 fn threads(store: &Store) -> Result<Vec<Thread>, StoreError> {
@@ -539,6 +617,16 @@ fn thread_summary(store: &Store, roles: &[&str], thread: &Thread) -> Result<Valu
             .filter(|post| roles.contains(&post.sender.as_str()) && post.at.0 >= since)
             .count()
     });
+    let full = text_of(&topic.root);
+    let (root_text, root_more) = cut(&full, ROOT_TEXT_MAX);
+    let mut repliers: Vec<&str> = Vec::new();
+    for post in topic.replies.iter().rev() {
+        let sender = post.sender.as_str();
+        if roles.contains(&sender) && !repliers.contains(&sender) {
+            repliers.push(sender);
+        }
+    }
+    repliers.truncate(REPLIERS_MAX);
     let fields = json!({
         "last_at": last.at.0,
         "owes": owes,
@@ -553,6 +641,10 @@ fn thread_summary(store: &Store, roles: &[&str], thread: &Thread) -> Result<Valu
         "sightings_7d": sightings,
         "last_id": last.id,
         "last_from": last.sender,
+        "root_text": root_text,
+        "root_more": root_more,
+        "repliers": repliers,
+        "unread": thread.unread(),
     });
     if let (Value::Object(value), Value::Object(fields)) = (&mut value, fields) {
         value.extend(fields);
@@ -595,6 +687,11 @@ pub fn list(store: &Store, roles: &[&str], query: &Query) -> Result<Value, Store
         _ => thread.last().id,
     };
     let next_before = match query.state {
+        _ if query.started => {
+            let (page, next) = started_page(listed, query.before);
+            listed = page;
+            next
+        }
         State::Open => {
             listed.sort_by_key(|thread| (thread.last().at, thread.topic.root.id));
             None
@@ -742,9 +839,9 @@ pub fn one(store: &Store, roles: &[&str], id: i64) -> Result<Option<Value>, Stor
     Ok(Some(value))
 }
 
-/// `GET /api/direct/{role}`: the posts of every Direct thread with `role`,
-/// oldest first, the newest page of 50 below `before`; `None` for a name
-/// that is no configured role.
+/// `GET /api/direct/{role}`: every Direct thread with `role`, open or
+/// closed, as thread rows in started order, 30 to a page below `before`;
+/// `None` for a name that is no configured role.
 pub fn direct(
     store: &Store,
     roles: &[&str],
@@ -754,21 +851,16 @@ pub fn direct(
     if !roles.contains(&role) {
         return Ok(None);
     }
-    let mut posts: Vec<Value> = Vec::new();
-    let mut ids: Vec<i64> = Vec::new();
-    // The activity over its Direct threads, one entry per role as in a
+    let listed: Vec<Thread> = threads(store)?
+        .into_iter()
+        .filter(|thread| thread.direct_with(role))
+        .collect();
+    // The activity over all its Direct threads, one entry per role as in a
     // thread: `working` first, then the newest `since`, as the conversation
     // should show the latest (D-278-1).
     let mut activity: Vec<(u8, i64, String)> = Vec::new();
-    for thread in threads(store)? {
-        if !thread.direct_with(role) {
-            continue;
-        }
-        let topic = &store.topic(thread.topic.root.id)?;
-        let answers = answers(topic);
-        let pickups = store.pickups_in(topic.root.id)?;
-        let state = if topic.open { "open" } else { "closed" };
-        for entry in activity_entries(store, topic)? {
+    for thread in &listed {
+        for entry in activity_entries(store, &thread.topic)? {
             match activity.iter_mut().find(|(_, _, role)| *role == entry.2) {
                 Some(held) if (entry.0, Reverse(entry.1)) < (held.0, Reverse(held.1)) => {
                     *held = entry;
@@ -777,31 +869,17 @@ pub fn direct(
                 None => activity.push(entry),
             }
         }
-        for post in std::iter::once(&topic.root).chain(&topic.replies) {
-            if before.is_some_and(|before| post.id >= before) {
-                continue;
-            }
-            let mut value = post_json(post, &answers, topic, &pickups);
-            value["topic"] = json!(topic.root.id);
-            value["state"] = json!(state);
-            ids.push(post.id);
-            posts.push(value);
-        }
     }
-    let mut both: Vec<(i64, Value)> = ids.into_iter().zip(posts).collect();
-    both.sort_by_key(|(id, _)| *id);
-    let more = both.len() > DIRECT_PAGE;
-    let page: Vec<(i64, Value)> = both.split_off(both.len().saturating_sub(DIRECT_PAGE));
-    let next_before = match more {
-        true => page.first().map(|(id, _)| *id),
-        false => None,
-    };
-    let posts: Vec<Value> = page.into_iter().map(|(_, post)| post).collect();
     activity.sort_by(|a, b| (a.0, Reverse(a.1), &a.2).cmp(&(b.0, Reverse(b.1), &b.2)));
     let activity: Vec<Value> = activity.iter().map(entry_json).collect();
+    let (page, next_before) = started_page(listed, before);
+    let topics = page
+        .iter()
+        .map(|thread| thread_summary(store, roles, thread))
+        .collect::<Result<Vec<_>, _>>()?;
     Ok(Some(json!({
         "role": role,
-        "posts": posts,
+        "topics": topics,
         "next_before": next_before,
         "activity": activity,
     })))
@@ -839,6 +917,12 @@ pub fn nav(store: &Store, roles: &[&str], paused: bool) -> Result<Value, StoreEr
                         .as_deref()
                         .is_none_or(|owes| owes.split(',').all(|name| name == OWNER))
                 });
+            let unread = held.iter().filter(|thread| thread.unread()).count();
+            let last_at = all
+                .iter()
+                .filter(|thread| in_work(thread, work))
+                .map(|thread| thread.last().at.0)
+                .max();
             json!({
                 "slug": work.slug,
                 "name": work.name,
@@ -848,13 +932,20 @@ pub fn nav(store: &Store, roles: &[&str], paused: bool) -> Result<Value, StoreEr
                 "open": held.iter().filter(|thread| thread.counted()).count(),
                 "needs_you": held.iter().filter(|thread| thread.owed()).count(),
                 "waiting": waiting,
+                "unread": unread,
+                "last_at": last_at,
             })
         })
         .collect();
-    let general: Vec<&&Thread> = open
+    let is_general =
+        |thread: &Thread| thread.mine() && thread.work.is_none() && !thread.direct(roles);
+    let general: Vec<&&Thread> = open.iter().filter(|thread| is_general(thread)).collect();
+    let general_last = all
         .iter()
-        .filter(|thread| thread.mine() && thread.work.is_none() && !thread.direct(roles))
-        .collect();
+        .filter(|thread| is_general(thread))
+        .map(|thread| thread.last().at.0)
+        .max();
+    let marks = store.marks(roles)?;
     let direct: Vec<Value> = roles
         .iter()
         .map(|role| {
@@ -862,9 +953,36 @@ pub fn nav(store: &Store, roles: &[&str], paused: bool) -> Result<Value, StoreEr
                 .iter()
                 .filter(|thread| thread.direct_with(role) && thread.owed())
                 .count();
-            // Until activations and live sessions are recorded, nobody reads.
-            json!({ "role": role, "needs_you": owed, "reading": false })
+            let unread = open
+                .iter()
+                .filter(|thread| thread.direct_with(role) && thread.unread())
+                .count();
+            // The role's own state over those threads: `working` before
+            // `has_it`, then the newest `since` (D-278-1).
+            let mut activity: Option<(u8, i64)> = None;
+            for thread in open.iter().filter(|thread| thread.direct_with(role)) {
+                for (state, since, who) in activity_entries(store, &thread.topic)? {
+                    if who == *role
+                        && activity.is_none_or(|(held, at)| (state, Reverse(since)) < (held, Reverse(at)))
+                    {
+                        activity = Some((state, since));
+                    }
+                }
+            }
+            // Until live sessions are recorded, nobody reads.
+            Ok(json!({
+                "role": role,
+                "needs_you": owed,
+                "reading": false,
+                "unread": unread,
+                "mark": marks[*role].mark,
+                "activity": activity.map(|(state, _)| if state == 0 { "working" } else { "has_it" }),
+            }))
         })
+        .collect::<Result<Vec<Value>, StoreError>>()?;
+    let role_marks: serde_json::Map<String, Value> = marks
+        .iter()
+        .map(|(role, mark)| (role.clone(), json!({ "mark": mark.mark })))
         .collect();
     let alert = open.iter().any(|thread| {
         thread.topic.root.kind == PostKind::Alert && thread.topic.root.sender == "yardd"
@@ -883,8 +1001,11 @@ pub fn nav(store: &Store, roles: &[&str], paused: bool) -> Result<Value, StoreEr
         "general": {
             "open": general.iter().filter(|thread| thread.counted()).count(),
             "needs_you": general.iter().filter(|thread| thread.owed()).count(),
+            "unread": general.iter().filter(|thread| thread.unread()).count(),
+            "last_at": general_last,
         },
         "direct": direct,
+        "roles": role_marks,
         "system": { "state": state },
     }))
 }
@@ -1167,6 +1288,60 @@ mod tests {
         assert_eq!(
             direct(&store)["activity"],
             json!([entry("flywheel", "working", started)])
+        );
+    }
+
+    #[test]
+    fn nav_gives_a_role_working_before_has_it_over_its_open_direct_threads() {
+        let (store, clock) = store();
+        let row = |store: &Store| {
+            nav(store, &ROLES, false).unwrap()["direct"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|row| row["role"] == "flywheel")
+                .unwrap()["activity"]
+                .clone()
+        };
+        assert_eq!(row(&store), Value::Null);
+        let one = post(&store, OWNER, "flywheel", None, &[]).id;
+        let two = post(&store, OWNER, "flywheel", None, &[]).id;
+        store.pick_up("flywheel", &[one]).unwrap();
+        later(&clock);
+        store.pick_up("flywheel", &[two]).unwrap();
+        assert_eq!(row(&store), json!("has_it"));
+        // A job on the older thread outranks the newer pick-up.
+        later(&clock);
+        run(&store, "flywheel", one);
+        assert_eq!(row(&store), json!("working"));
+        // Another role's work in the thread is not the role's own.
+        let other = post(&store, OWNER, "switchyard", None, &[]).id;
+        store.pick_up("switchyard", &[other]).unwrap();
+        let direct = nav(&store, &ROLES, false).unwrap()["direct"].clone();
+        let of = |role: &str| {
+            direct
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|row| row["role"] == role)
+                .unwrap()["activity"]
+                .clone()
+        };
+        assert_eq!(
+            (of("flywheel"), of("switchyard")),
+            (json!("working"), json!("has_it"))
+        );
+        // A closed thread has none.
+        store.close_topic(other, OWNER, None).unwrap();
+        let after = nav(&store, &ROLES, false).unwrap()["direct"].clone();
+        assert_eq!(
+            after
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|row| row["role"] == "switchyard")
+                .unwrap()["activity"],
+            Value::Null
         );
     }
 

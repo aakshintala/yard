@@ -436,6 +436,9 @@ impl Console {
             "/" => Answer::asset("text/html; charset=utf-8", INDEX),
             "/app.js" => Answer::asset("text/javascript; charset=utf-8", APP_JS),
             "/app.css" => Answer::asset("text/css; charset=utf-8", APP_CSS),
+            "/marks.json" => {
+                Answer::asset("application/json; charset=utf-8", crate::store::MARKS_JSON)
+            }
             "/enrol" => Answer::asset("text/html; charset=utf-8", ENROL),
             "/enrol.js" => Answer::asset("text/javascript; charset=utf-8", ENROL_JS),
             "/origin.js" => Answer::asset("text/javascript; charset=utf-8", ORIGIN_JS),

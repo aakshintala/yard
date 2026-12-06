@@ -28,6 +28,8 @@ pub enum Target {
     Place(String),
     /// `POST /api/topics/{id}/mute`.
     Mute(String),
+    /// `POST /api/topics/{id}/seen`: the owner's last look.
+    Seen(String),
     /// `POST /api/topics/{id}/title`: rename the thread.
     Title(String),
     Reply(String),
@@ -60,6 +62,7 @@ impl Target {
             ("topics", "reply") => Some(Target::Reply(id)),
             ("topics", "place") => Some(Target::Place(id)),
             ("topics", "mute") => Some(Target::Mute(id)),
+            ("topics", "seen") => Some(Target::Seen(id)),
             ("topics", "title") => Some(Target::Title(id)),
             ("topics", "close") => Some(Target::Close(id)),
             ("topics", "reopen") => Some(Target::Reopen(id)),
@@ -228,6 +231,12 @@ pub(super) struct Works {
 #[serde(deny_unknown_fields)]
 struct Mute {
     muted: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Seen {
+    post: i64,
 }
 
 #[derive(Deserialize)]
@@ -553,6 +562,23 @@ pub fn run(
                 false => "Unmuted",
             };
             Ok((json!({ "ok": true, "text": text }), None))
+        }
+        Target::Seen(id) => {
+            let Seen { post } = parse(body)?;
+            let root = store.topic(post_id(id)?)?.root.id;
+            // The post must be in the thread; a lower id than the one held
+            // is accepted and changes nothing.
+            match store.topic(post) {
+                Ok(topic) if topic.root.id == root => {}
+                _ => {
+                    return Err(Refusal::new(
+                        400,
+                        format!("post {post} is not in topic {root}"),
+                    ));
+                }
+            }
+            store.mark_read(root, post)?;
+            Ok((json!({ "ok": true, "text": "Seen" }), None))
         }
         Target::Reply(id) => {
             let Reply {
