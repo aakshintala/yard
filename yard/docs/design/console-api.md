@@ -1903,9 +1903,10 @@ When the owner gets one. Three ways, and in each the owner gets one `alert`, bui
 |---|---|---|
 | The role hands it on | `yard alert hand <post> --why <text>`, by the alert's role or any role. `yardd` posts the owner's card and adds the role that ran it as a member of that card's topic, so the owner's reply reaches it. Refused on a post that is not one of these five alerts, on one whose cause has ended, and on one the owner already has | "<Role>: <its words>" |
 | The role is not there | When the alert is due, the role it would go to is the role the card is about, or cannot be reached: it has no connected `yard wait` (parks.md section 4) and no activation can start for it, because it has none configured, is past its token cap, or was not restarted after failing twice. The alert goes to `owner` at once and not to the role | "<Role> would have had this and is not running." |
-| The role does not answer | The cause is still open `[alerts] owner_after_minutes` (default 60) after the post, and the role has posted nothing with `reply_to` the alert. A reply of any kind counts: it says the role has seen it | "<Role> was told <duration> ago and has not answered." |
+| The role goes quiet | The cause is still open and `[alerts] owner_after_minutes` (default 60) have passed since the alert or the role's last reply on it, whichever is later. A reply of any kind counts and starts the time again, so a role that answered once and then stalled does not leave the fault unwatched | "<Role> has had this for <duration> and last answered <duration> ago." (or "has not answered") |
 
 - The owner gets a card at most once per alert, whichever way comes first.
+- A waiter on the host that is down does not count. For a host's alert, a `yard wait` whose connection comes from that host is not a connected waiter, since a dead machine's connection can stay half open. A role that runs only there is not there, and the owner gets the card at once.
 - The clearing note goes to everyone the alert went to.
 - A host that is down: the role decides whether the machine may return. Forgetting a host loses work that was not pushed, and hardware is the owner's, so the role hands the card on when the machine needs hands or is gone for good. Amendment 14's host card is what the owner then reads.
 - The token cap: the role decides whether the work can wait for the reset, and hands the card on when it cannot, since the number is the owner's (roles.md).
@@ -1927,7 +1928,8 @@ Done when:
 - [ ] An alert from `yardd` to a role is a topic root with both as members, and the role's reply on it is accepted (test).
 - [ ] `yard alert hand <post> --why <text>` makes the owner's card with the role's words first and the role a member of its topic, and is refused on any other post, on an ended cause and on an alert the owner already has (tests).
 - [ ] When the role is the card's subject, or has no connected waiter and no activation can start for it, the alert goes to `owner` at once with the opening line (tests: the role's own token cap; a host down with the role not running; the role running gets it).
-- [ ] An alert with no reply from its role after `owner_after_minutes`, its cause still open, is sent to `owner` once with the opening line; a reply, or the cause ending, stops that (tests for each).
+- [ ] An alert whose cause is still open is sent to `owner` once, with the opening line, when `owner_after_minutes` have passed since it or since the role's last reply on it; a reply starts the time again and the cause ending stops it (tests for each).
+- [ ] A host's alert goes to `owner` at once when the role's only connected waiter is on that host (test).
 - [ ] The clearing note reaches the role and the owner when both got the alert (test).
 - [ ] The owner's reply on a handed-on card goes to the role that handed it on (test).
 - [ ] contracts.md carries the settings, the command and the three ways; parks.md section 1, worker.md section 5 and roles.md section 3 read as this PR edits them.
