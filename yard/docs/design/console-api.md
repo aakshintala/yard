@@ -1865,7 +1865,7 @@ The cards, by that rule:
 | Recorded as your answer | "<Role> recorded an answer as yours" | The words, quoted, and when. "If you did not say this, retract it under Settings, Answers recorded for you." |
 | A ticket ran as main's fix while main was red | Unchanged (order.md gives it) | A report; nothing is needed |
 
-Whether the owner should get the host, GitHub, queued-check, token-cap and failed-activation cards at all, when a role is the one that acts on them, is not settled here: they keep their addressee.
+Whether the owner should get the host, GitHub, queued-check, token-cap and failed-activation cards at all, when a role is the one that acts on them, is settled in Amendment 15: a role gets them, and this table is what the owner reads when one is sent on.
 
 ### 49. Cards from `yardd` to the owner read by one rule
 
@@ -1880,3 +1880,52 @@ Done when:
 - [ ] The token-cap card links to the setting; the failed-activation card names the role and carries "Ask <role>".
 - [ ] A card on which there is never anything for the owner to do is a `report` and is not under Needs you (the host card is not one: it stays an alert); one that can end closes itself when its cause ends (tests for the host and the failing-check cards).
 - [ ] The Headlines table and parks.md's body-fields lines are edited in this ticket's PR to read as this rule says.
+
+## Amendment 2026-12-07 (15): a role gets the cards a role acts on
+
+Amendment 14 left one thing open: five cards `yardd` sends the owner describe faults a role repairs. They now go to that role, and reach the owner only when the role cannot or does not take them.
+
+| Card | Goes to | Setting, with its default |
+|---|---|---|
+| A host is down | The role that runs the machines | `[alerts] host = "switchyard"` |
+| GitHub does not answer for a repo | The same | `[alerts] github_repo = "switchyard"` |
+| A check has been queued too long | The same | `[alerts] ci_queued = "switchyard"` |
+| A role reached its day's token cap | The role that paces the work | `[alerts] token_cap = "flywheel"` |
+| An activation ended badly twice | The role that runs the machines | `[alerts] activation_failed = "switchyard"` |
+
+The post to the role is the post Amendment 14 describes, less the lines written to the owner ("Nothing is needed from you"): the same first line, what it means, and the detail. It is an `alert`, posted once, and it closes itself as before.
+
+When the owner gets one. Three ways, and in each the owner gets one `alert`, built by Amendment 14's table, whose "what it means" opens with why it came:
+
+| Way | Rule | The opening line |
+|---|---|---|
+| The role hands it on | The role posts to `owner` with `reply_to` the alert, as it asks the owner anything. Its words are the card's text, above the alert's own | The role's words |
+| The role is not there | When the alert is due, the role it would go to is the role the card is about, or cannot be reached: it has no connected `yard wait` (parks.md section 4) and no activation can start for it, because it has none configured, is past its token cap, or was not restarted after failing twice. The alert goes to `owner` at once and not to the role | "<Role> would have had this and is not running." |
+| The role does not answer | The cause is still open `[alerts] owner_after_minutes` (default 60) after the post, and the role has posted nothing with `reply_to` the alert. A reply of any kind counts: it says the role has seen it | "<Role> was told <duration> ago and has not answered." |
+
+- The owner gets a card at most once per alert, whichever way comes first.
+- The clearing note goes to everyone the alert went to.
+- A host that is down: the role decides whether the machine may return. Forgetting a host loses work that was not pushed, and hardware is the owner's, so the role hands the card on when the machine needs hands or is gone for good. Amendment 14's host card is what the owner then reads.
+- The token cap: the role decides whether the work can wait for the reset, and hands the card on when it cannot, since the number is the owner's (roles.md).
+- The stale-park, red-main, failing-check, recorded-answer and main-fix cards are unchanged, and so is a park or question whose taker is the owner.
+- Amendment 14's reply rule is unchanged: a reply the owner writes on a card from `yardd` goes to the role `console.yardd_replies_to` names, or to the role that handed the card on when one did.
+
+Rejected:
+- All five stay with the owner. The owner's queue then carries cards that can only be forwarded, and a queue read that way is skimmed.
+- A second role before the owner. One more hop of delay on a fault that already has no one on it.
+- Sending the owner a copy at once. That is today's rule with one more post.
+
+### 50. A role gets the cards a role acts on
+
+Depends on 49.
+
+Done when:
+- [ ] `[alerts] host`, `github_repo`, `ci_queued`, `token_cap`, `activation_failed` and `owner_after_minutes` are settings as settings.md gives them, each role key refused at load unless it names a configured role.
+- [ ] Each of the five alerts is posted to its role and not to `owner` (a test per card), with the text this amendment gives.
+- [ ] A role's post to `owner` with `reply_to` the alert makes the owner's card, the role's words first (test).
+- [ ] When the role is the card's subject, or has no connected waiter and no activation can start for it, the alert goes to `owner` at once with the opening line (tests: the role's own token cap; a host down with the role not running; the role running gets it).
+- [ ] An alert with no reply from its role after `owner_after_minutes`, its cause still open, is sent to `owner` once with the opening line; a reply, or the cause ending, stops that (tests for each).
+- [ ] The clearing note reaches the role and the owner when both got the alert (test).
+- [ ] The owner's reply on a handed-on card goes to the role that handed it on (test).
+- [ ] contracts.md carries the settings and the three ways; parks.md section 1, worker.md section 5 and roles.md section 3 read as this PR edits them.
+

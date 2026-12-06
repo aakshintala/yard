@@ -130,7 +130,7 @@ One table per moved role. A role with no `[roles.<name>]` table, or with `activa
 | `wake_on` | `[]` | Standing triggers (section 2) set in config, such as `["ticket:*:new"]`. A role adds its own with a repeating commitment |
 | `max_parallel` | `2` | Activations of this role running at once |
 | `activation_max_minutes` | `30` | An activation running longer is stopped, end reason `timeout` |
-| `max_tokens_per_day` | none | Past it, `yardd` starts no activation for the role and posts an alert to `owner`. Required before the role may hold a repeating commitment |
+| `max_tokens_per_day` | none | Past it, `yardd` starts no activation for the role and posts an alert to the role `[alerts] token_cap` names (console-api.md Amendment 15 says when the owner gets it). Required before the role may hold a repeating commitment |
 | `compact_window_tokens` | `150000` | The context size at which the harness compacts a session of this role (section 10) |
 | `compaction_hooks` | `true` | Whether the role's harness runs the two compaction hooks of section 10. `false` applies the rule there for a harness that cannot |
 | `restore_posts_max_bytes` | `12000` | Budget for the newest posts of the session's subject put back after a compaction (section 10) |
@@ -447,7 +447,7 @@ The session ends when its process exits. The preamble tells it to stop once the 
 | `timeout` | Stopped at `activation_max_minutes` |
 | `failed` | The job failed (`delegate` status other than `DONE` or `DONE_WITH_CONCERNS`) |
 
-An `unsettled`, `timeout` or `failed` activation is started once more, fresh, with the earlier activation's final text added to the subject. A second one in a row on the same subject posts an `alert` to `owner` and starts nothing more.
+An `unsettled`, `timeout` or `failed` activation is started once more, fresh, with the earlier activation's final text added to the subject. A second one in a row on the same subject posts an `alert` to the role `[alerts] activation_failed` names (console-api.md Amendment 15 says when the owner gets it) and starts nothing more.
 
 ### Rules for starts and stops
 
