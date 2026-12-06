@@ -42,6 +42,7 @@ fn question(topic: &Topic) -> Option<QuestionBody> {
             context: Vec::new(),
             options: Vec::new(),
             recommendation: String::new(),
+            diffs: Vec::new(),
         }),
     )
 }
@@ -571,12 +572,13 @@ fn question_of(post: &Post) -> Option<QuestionBody> {
             context: Vec::new(),
             options: Vec::new(),
             recommendation: String::new(),
+            diffs: Vec::new(),
         })
     })
 }
 
 fn question_json(question: &QuestionBody) -> Value {
-    json!({
+    let mut value = json!({
         "context": question.context,
         "options": question.options.iter().map(|option| json!({
             "key": option.key,
@@ -586,7 +588,23 @@ fn question_json(question: &QuestionBody) -> Value {
             "against": option.against,
         })).collect::<Vec<_>>(),
         "recommendation": question.recommendation,
-    })
+    });
+    // Only a workflow-permissions question carries its diffs
+    // (console-api.md Amendment 14, "The whole change").
+    if !question.diffs.is_empty() {
+        value["diffs"] = json!(
+            question
+                .diffs
+                .iter()
+                .map(|diff| json!({
+                    "path": diff.path,
+                    "text": diff.text,
+                    "shown": diff.shown,
+                }))
+                .collect::<Vec<_>>()
+        );
+    }
+    value
 }
 
 /// A post's text: a question's title, else its body.

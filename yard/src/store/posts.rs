@@ -141,6 +141,21 @@ pub struct QuestionBody {
     pub options: Vec<QuestionOption>,
     /// The recommendation and why.
     pub recommendation: String,
+    /// The whole change the question is about, file by file, drawn under
+    /// "The whole change" (console-api.md Amendment 14). Most questions
+    /// carry none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub diffs: Vec<QuestionDiff>,
+}
+
+/// One file's diff in a question: all of it, and how many of its lines the
+/// card draws before "<n> more lines", which opens the rest in place.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct QuestionDiff {
+    pub path: String,
+    pub text: String,
+    pub shown: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -928,6 +943,7 @@ impl Store {
         if quiet {
             self.check_quiet(new, tags, cc)?;
         }
+        let mut tagged = tags.to_vec();
         let headline =
             post_headline(&new.sender, new.kind, &new.body, headline).map_err(StoreError::Board)?;
         if let Some(addressee) = &new.addressee
@@ -979,6 +995,16 @@ impl Store {
                         self.check_quiet_in(&root, id, &new.sender)?;
                         "all".to_string()
                     }
+                    // `yardd` reads nothing: the owner's reply in its thread
+                    // goes to a role, tagged so it owes an answer
+                    // (console-api.md Amendment 14, "A reply to yardd").
+                    false if root.sender == super::commitments::YARDD && new.sender == OWNER => {
+                        let reader = self.yardd_reader(&root)?;
+                        if !tagged.contains(&reader) {
+                            tagged.push(reader.clone());
+                        }
+                        reader
+                    }
                     false => self.addressee_in(&root, &new.sender, tags)?,
                 };
                 check_given(new.addressee.as_deref(), &derived, root.id)?;
@@ -1004,6 +1030,7 @@ impl Store {
                 (addressee, None)
             }
         };
+        let tags = tagged.as_slice();
         let reach = match new.kind {
             PostKind::Decision => Some(self.check_reach(new, asked)?),
             _ if asked.is_some() => return Err(StoreError::ReachNotDecision),
@@ -1204,6 +1231,23 @@ impl Store {
             name: name.to_string(),
             topic: root.id,
         })
+    }
+
+    /// The role that reads the owner's reply in a thread `yardd` started:
+    /// the taker of the open park of the thread's ticket when that is a
+    /// role, else `[console] yardd_replies_to`, else `unknown_filer`.
+    fn yardd_reader(&self, root: &Post) -> Result<String, StoreError> {
+        if let Some(ticket) = root.ticket
+            && let Some(park) = self.open_park(ticket)?
+            && self.routing.roles.contains(&park.addressee)
+        {
+            return Ok(park.addressee);
+        }
+        let routing = &self.routing;
+        Ok(routing
+            .yardd_replies_to
+            .clone()
+            .unwrap_or_else(|| routing.unknown_filer.clone()))
     }
 
     /// Who a reply by `sender` in the topic of `root` goes to: `all` once
@@ -2045,6 +2089,15 @@ impl Store {
                 })
                 .collect(),
             recommendation: self.redacted(&question.recommendation),
+            diffs: question
+                .diffs
+                .iter()
+                .map(|diff| QuestionDiff {
+                    path: self.redacted(&diff.path),
+                    text: self.redacted(&diff.text),
+                    shown: diff.shown,
+                })
+                .collect(),
         };
         match redacted == question {
             true => body.to_string(),

@@ -13,11 +13,24 @@ use yaml_rust2::{Yaml, YamlLoader};
 use crate::ports::git::WorkflowFile;
 
 /// The workflow paths a push changes, and of those the ones whose
-/// `permissions:` change.
+/// `permissions:` change, with the two sides each path was compared on.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct WorkflowEdits {
     pub paths: Vec<String>,
     pub permissions: Vec<String>,
+    pub changes: Vec<WorkflowChange>,
+}
+
+/// A workflow file a push changes: its text on the side the push is measured
+/// against (the remote branch's, else the base branch's) and at the head to
+/// be pushed, and whether its `permissions:` change. `None` is a side with
+/// no file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkflowChange {
+    pub path: String,
+    pub before: Option<String>,
+    pub after: Option<String>,
+    pub permissions: bool,
 }
 
 /// What `files` say a push of their head changes. A `permissions:` change is
@@ -32,17 +45,24 @@ pub fn workflow_edits(files: &[WorkflowFile]) -> WorkflowEdits {
             continue;
         }
         edits.paths.push(file.path.clone());
-        let Some(head) = &file.head else {
-            continue;
-        };
         // Against what the push changes: the remote branch's file, or, with
         // none there, the base branch's. A file the branch pushed with its
         // permissions approved is not asked again by a fix round, and one
         // that puts the base's permissions back over a changed remote is.
         let reference = file.remote.as_ref().or(file.base.as_ref());
-        if Some(permissions(head)) != reference.map(|text| permissions(text)) {
+        let changed = file
+            .head
+            .as_ref()
+            .is_some_and(|head| Some(permissions(head)) != reference.map(|text| permissions(text)));
+        if changed {
             edits.permissions.push(file.path.clone());
         }
+        edits.changes.push(WorkflowChange {
+            path: file.path.clone(),
+            before: reference.cloned(),
+            after: file.head.clone(),
+            permissions: changed,
+        });
     }
     edits
 }
@@ -199,6 +219,34 @@ mod tests {
             "      - run: |\n          echo permissions: none\n",
         );
         assert!(edits(Some(&script), None, Some(CI)).permissions.is_empty());
+    }
+
+    #[test]
+    fn every_changed_path_is_in_changes_and_only_the_permissions_ones_ask() {
+        let steps = CI.replace("cargo test", "cargo test --all");
+        let wider = CI.replace("contents: read", "contents: write");
+        let mut app = file(Some(&wider), None, Some(CI));
+        app.path = ".github/workflows/app.yml".to_string();
+        let ci = file(Some(&steps), None, Some(CI));
+        let mut gone = file(None, Some(CI), Some(CI));
+        gone.path = ".github/workflows/old.yml".to_string();
+        let edit = workflow_edits(&[app, ci, gone]);
+        assert_eq!(edit.permissions, [".github/workflows/app.yml"]);
+        let seen: Vec<_> = edit
+            .changes
+            .iter()
+            .map(|c| (c.path.as_str(), c.permissions))
+            .collect();
+        assert_eq!(
+            seen,
+            [
+                (".github/workflows/app.yml", true),
+                (".github/workflows/ci.yml", false),
+                (".github/workflows/old.yml", false)
+            ]
+        );
+        assert_eq!(edit.changes[2].after, None);
+        assert_eq!(edit.changes[2].before.as_deref(), Some(CI));
     }
 
     #[test]

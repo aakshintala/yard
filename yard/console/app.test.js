@@ -728,6 +728,19 @@ test("a question draws its context, For, Against and recommendation as Markdown;
   assert.match(html, /<div class="recw md"><p>A: <strong>now<\/strong><\/p>/);
 });
 
+test("a question's diffs draw under The whole change, cut at shown lines with the rest opening in place", async () => {
+  const page = boot({ fixtures: true, fetch: down });
+  await tick();
+  const text = ["@@ -0,0 +1,3 @@", "+on: push", "+permissions:", "+  contents: <read>"].join("\n") + "\n";
+  const p = { id: 8, at: 1, sender: "yardd", kind: "question", to: "owner", text: "T", headline: "T", tags: [], cc: [], reply_to: null, answered: null,
+    question: { context: [], recommendation: "R", options: [], diffs: [{ path: ".github/workflows/app.yml", text, shown: 2 }] } };
+  const html = page.run(`questionHtml(${JSON.stringify(p)}, { id: null }, { posts: [], ids: new Set() })`);
+  assert.match(html, /<p><b>The whole change<\/b><\/p><p><code>\.github\/workflows\/app\.yml<\/code><\/p><pre><code>@@ -0,0 \+1,3 @@\n\+on: push<\/code><\/pre>/);
+  assert.match(html, /<details><summary>2 more lines<\/summary><pre><code>\+permissions:\n\+  contents: &lt;read&gt;<\/code><\/pre><\/details>/);
+  const none = { ...p, question: { ...p.question, diffs: undefined } };
+  assert.doesNotMatch(page.run(`questionHtml(${JSON.stringify(none)}, { id: null }, { posts: [], ids: new Set() })`), /The whole change/);
+});
+
 test("the owner's post, a ticket's body and every full decision text draw Markdown; a title and an event line do not", async () => {
   const page = boot({ fixtures: true, fetch: down });
   await tick();
