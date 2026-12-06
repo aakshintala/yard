@@ -248,14 +248,19 @@ In yard's repo under `eval/`. Done when:
 
 Done when:
 
-- [ ] The pool with each issue's size, every seed tried, the 10 drawn and each stratum's two reserves in order are in a file in `eval/`, with the check of each reserve against section 4's rules; the triage role has written each issue's frozen text.
-- [ ] The 10 and the reserves are marked blocked on the product repo with a comment naming the eval; E5 ends by removing the mark.
-- [ ] Each pair's issue carries the pair's number on both of its mirrors.
+A lane cannot do the draw itself: it may not mark issues on the product repo, file on the mirrors, or write the triage role's text. So this ticket builds the tools, and a role runs them as E5's first step (D-188-3).
+
+- [ ] One command draws: from a pool file with each issue's size and a seed it writes, into `eval/`, every seed tried, the 10 drawn and each stratum's two reserves in order, with the check of each reserve against section 4's rules. Tests cover the type check, a redraw with the seed plus one, and a reserve that fails a rule.
+- [ ] One command marks the 10 and the reserves blocked on the product repo with a comment naming the eval, and one removes the mark; removing it keeps a label the eval did not add (D-188-2). Tests run against the fake `GitHub`.
+- [ ] One command files each pair's issue on both of its mirrors from the frozen text, so it carries the pair's number on both (test).
+- [ ] The README in `eval/` gives the steps in order, with the exact commands, for the role that runs them.
 
 ### E5. The run
 
 Blocked on E1 to E4 and on section 11. Done when:
 
+- [ ] Before either arm starts, the triage role has run the draw with E4's tools, in this order: it names the cutoff and sizes the pool; it draws; it writes each drawn issue's frozen text; it marks the 10 and the reserves on the product repo; it files each pair's issue on both mirrors. The pool, the seeds, the draw and the frozen text are merged into `eval/` by a pull request before the first ticket of either arm is claimed.
+- [ ] The run ends by removing the mark from the product repo.
 - [ ] Each of the 10, or the reserve that took its place, has ended in both arms, merged or stopped, under section 8.
 - [ ] The ruling log is complete and every replay is marked.
 
