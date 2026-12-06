@@ -8149,6 +8149,7 @@ esac
             merge_review: None,
             activation: None,
             docs: String::new(),
+            head: None,
         };
         let order = |config: &Config| {
             let live = live_ports(
