@@ -533,6 +533,25 @@ impl GitHub for Redacting<'_> {
         self.github.write_issue(repo, issue, &write)
     }
 
+    fn upsert_comment(
+        &self,
+        repo: &str,
+        issue: IssueNumber,
+        marker: &str,
+        body: &str,
+    ) -> Result<crate::ports::github::CommentWrite, PortError> {
+        self.github
+            .upsert_comment(repo, issue, marker, &self.clean(body))
+    }
+
+    fn add_label(&self, repo: &str, issue: IssueNumber, label: &str) -> Result<(), PortError> {
+        self.github.add_label(repo, issue, label)
+    }
+
+    fn remove_label(&self, repo: &str, issue: IssueNumber, label: &str) -> Result<(), PortError> {
+        self.github.remove_label(repo, issue, label)
+    }
+
     fn base_failed(&self, repo: &str) -> Result<Vec<Check>, PortError> {
         self.github.base_failed(repo)
     }

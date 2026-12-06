@@ -24,9 +24,9 @@ use serde_json::{Value, json};
 use ureq::http::{Request, Response};
 
 use super::{
-    BaseCi, Check, CheckState, FailedLog, GitHub, Issue, IssueClose, IssueComment, IssueState,
-    IssueWrite, NewIssue, OpenPr, PolledIssue, PrSnapshot, PrState, Rerun, Reruns, ReviewStatus,
-    RunAttempt,
+    BaseCi, Check, CheckState, CommentWrite, FailedLog, GitHub, Issue, IssueClose, IssueComment,
+    IssueState, IssueWrite, NewIssue, OpenPr, PolledIssue, PrSnapshot, PrState, Rerun, Reruns,
+    ReviewStatus, RunAttempt,
 };
 use crate::ports::PortError;
 use crate::ports::clock::Clock;
@@ -662,24 +662,24 @@ impl LiveGitHub {
     }
 
     /// The open PR from the request's branch, if there is one.
-    /// Comment `body` on issue or PR `number` after `marker`, unless the agents
-    /// App has already commented with `marker` as its first line. Reads the
-    /// comments a page of 100 at a time. Only the App's own comment counts:
-    /// anyone can write a marker, so a forged or quoted one does not suppress
-    /// the post.
-    fn post_once(
+    /// The agents App's own comment on issue or PR `number` whose first line
+    /// is `marker`: its id and text. Reads the comments a page of 100 at a
+    /// time. Only the App's own comment counts: anyone can write a marker, so
+    /// a forged or quoted one is not it.
+    fn marked_comment(
         &self,
         repo: &str,
         number: impl Display,
         marker: &str,
-        body: &str,
-    ) -> Result<(), PortError> {
+    ) -> Result<Option<(i64, String)>, PortError> {
         #[derive(Deserialize)]
         struct Author {
             login: String,
         }
         #[derive(Deserialize)]
         struct Comment {
+            #[serde(default)]
+            id: i64,
             body: Option<String>,
             user: Option<Author>,
         }
@@ -703,7 +703,7 @@ impl LiveGitHub {
                 .json(&what)?;
             // The calls above have found the installation, so its login is known.
             let me = self.login(App::Agents, repo)?;
-            let posted = comments.iter().any(|comment| {
+            let found = comments.iter().find(|comment| {
                 let mine = comment.user.as_ref().is_some_and(|user| user.login == me);
                 let marked = comment
                     .body
@@ -712,20 +712,39 @@ impl LiveGitHub {
                     .is_some_and(|line| line == marker);
                 mine && marked
             });
-            if posted {
-                return Ok(());
+            if let Some(comment) = found {
+                return Ok(Some((comment.id, comment.body.clone().unwrap_or_default())));
             }
             if comments.len() < PAGE {
                 break;
             }
         }
+        Ok(None)
+    }
+
+    /// Comment `body` on issue or PR `number` after `marker`, unless the agents
+    /// App has already commented with `marker` as its first line.
+    fn post_once(
+        &self,
+        repo: &str,
+        number: impl Display,
+        marker: &str,
+        body: &str,
+    ) -> Result<(), PortError> {
+        if self.marked_comment(repo, &number, marker)?.is_some() {
+            return Ok(());
+        }
+        self.post_comment(repo, number, &format!("{marker}\n\n{body}"))
+    }
+
+    fn post_comment(&self, repo: &str, number: impl Display, text: &str) -> Result<(), PortError> {
         self.call(
             App::Agents,
             repo,
             "POST",
-            route,
-            &path,
-            Some(&json!({ "body": format!("{marker}\n\n{body}") })),
+            "/repos/{owner}/{repo}/issues/{issue_number}/comments",
+            &format!("/repos/{repo}/issues/{number}/comments"),
+            Some(&json!({ "body": text })),
         )?
         .expect_ok(&format!("comment on #{number}"))?;
         Ok(())
@@ -1120,6 +1139,21 @@ impl LiveGitHub {
     }
 }
 
+/// `text` percent-encoded: every byte but the unreserved ones, so it is one
+/// query value or one path segment.
+fn encode(text: &str) -> String {
+    let mut out = String::new();
+    for byte in text.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
+                out.push(byte as char)
+            }
+            _ => out.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    out
+}
+
 /// A query string with every name and value percent-encoded, so a branch
 /// named `fix/a&b` is searched as that and not as `fix/a`.
 /// `text` as one segment of a URL path: every byte but an unreserved one
@@ -1189,18 +1223,6 @@ impl ListedIssue {
 }
 
 fn query(pairs: &[(&str, &str)]) -> String {
-    fn encode(text: &str) -> String {
-        let mut out = String::new();
-        for byte in text.bytes() {
-            match byte {
-                b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
-                    out.push(byte as char)
-                }
-                _ => out.push_str(&format!("%{byte:02X}")),
-            }
-        }
-        out
-    }
     let pairs: Vec<String> = pairs
         .iter()
         .map(|(name, value)| format!("{}={}", encode(name), encode(value)))
@@ -1526,6 +1548,65 @@ impl GitHub for LiveGitHub {
         body: &str,
     ) -> Result<(), PortError> {
         self.post_once(repo, issue, marker, body)
+    }
+
+    fn upsert_comment(
+        &self,
+        repo: &str,
+        issue: IssueNumber,
+        marker: &str,
+        body: &str,
+    ) -> Result<CommentWrite, PortError> {
+        let text = format!("{marker}\n\n{body}");
+        match self.marked_comment(repo, issue, marker)? {
+            Some((_, posted)) if posted == text => Ok(CommentWrite::Unchanged),
+            Some((id, _)) => {
+                self.call(
+                    App::Agents,
+                    repo,
+                    "PATCH",
+                    "/repos/{owner}/{repo}/issues/comments/{comment_id}",
+                    &format!("/repos/{repo}/issues/comments/{id}"),
+                    Some(&json!({ "body": text })),
+                )?
+                .expect_ok(&format!("edit comment {id} on #{issue}"))?;
+                Ok(CommentWrite::Edited)
+            }
+            None => {
+                self.post_comment(repo, issue, &text)?;
+                Ok(CommentWrite::Posted)
+            }
+        }
+    }
+
+    fn add_label(&self, repo: &str, issue: IssueNumber, label: &str) -> Result<(), PortError> {
+        self.call(
+            App::Agents,
+            repo,
+            "POST",
+            "/repos/{owner}/{repo}/issues/{issue_number}/labels",
+            &format!("/repos/{repo}/issues/{issue}/labels"),
+            Some(&json!({ "labels": [label] })),
+        )?
+        .expect_ok(&format!("label #{issue} {label}"))?;
+        Ok(())
+    }
+
+    /// A 404 is a label the issue does not carry: removed, as asked.
+    fn remove_label(&self, repo: &str, issue: IssueNumber, label: &str) -> Result<(), PortError> {
+        let answer = self.call(
+            App::Agents,
+            repo,
+            "DELETE",
+            "/repos/{owner}/{repo}/issues/{issue_number}/labels/{name}",
+            &format!("/repos/{repo}/issues/{issue}/labels/{}", encode(label)),
+            None,
+        )?;
+        if answer.status == 404 {
+            return Ok(());
+        }
+        answer.expect_ok(&format!("take {label} off #{issue}"))?;
+        Ok(())
     }
 
     fn close_pr(
