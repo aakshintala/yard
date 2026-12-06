@@ -164,7 +164,7 @@ A second fault, in the same place. A ticket that is unparked needs a free lane, 
 | A sweep | Its rule stays on lanes: a sweep holds its whole repo against other lanes, running or not |
 | `yard status` | Each host shows `jobs: <n> of <cap>` beside `lanes: <n> of <cap>`, and `waiting: <n>` for the lanes held with no job running (on CI, between steps, or for a job slot); the JSON keys are `job_slots` and `lanes.waiting` |
 | The spend brake and the quota share | Neither reads a cap. The spend brake compares a ticket's cost, summed over its jobs; the quota share sums tokens by kind of session. More lanes changes neither; more jobs spends faster and is what a role watches them for |
-| How many lanes a base branch bears | A role reads it from the record, not from a rule: the share of a repo's passes that are merge repairs, which `GET /api/rounds` gives. Lanes are raised while that share holds and lowered when it climbs |
+| How many lanes a base branch bears | A role reads it from the record, not from a rule: how often a ticket parks `merge_conflict` and how long those parks last, which `GET /api/rounds` gives in the `merge_conflict` row of `parks[]`, set against the tickets merged in the same window. Lanes are raised while that holds and lowered when it climbs |
 
 What a role does with it: raise a host's lanes to what its disk and its base branch bear, and set its jobs to what its memory bears beside its build slots. Both are `yard caps`, under the worker's ceilings.
 
