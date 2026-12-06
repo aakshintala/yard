@@ -8,7 +8,10 @@ use serde::{Deserialize, Serialize};
 
 use super::activations::WakeOn;
 use super::posts::check_sender;
-use super::{EventRow, Post, PostKind, Store, StoreError, Ticket, TicketState, parsed, text};
+use super::{
+    EventRow, Post, PostKind, Store, StoreError, Subject, SubjectKind, Ticket, TicketState, Wake,
+    parsed, text,
+};
 use crate::conductor::ParkReason;
 use crate::types::{TicketId, Timestamp};
 
@@ -603,14 +606,24 @@ impl Store {
         Ok(())
     }
 
-    /// The tokens of the activations a commitment's fires started: the sum
-    /// of their `tokens_in`, `cache_read`, `cache_write` and `tokens_out`.
+    /// The tokens of the activations a commitment's fires started, by its
+    /// id or by a fire's `due` post, which opens with the commitment's name:
+    /// the sum of their `tokens_in`, `cache_read`, `cache_write` and `tokens_out`.
     pub fn commitment_tokens(&self, commitment: &Commitment) -> Result<i64, StoreError> {
         Ok(self.conn.query_row(
             "SELECT COALESCE(SUM(COALESCE(tokens_in, 0) + COALESCE(cache_read, 0)
                                  + COALESCE(cache_write, 0) + COALESCE(tokens_out, 0)), 0)
-             FROM activations WHERE role = ?1 AND subject_kind = 'due' AND subject_id = ?2",
-            params![commitment.role, commitment.id.to_string()],
+             FROM activations
+             WHERE role = ?1 AND subject_kind = 'due'
+               AND (subject_id = ?2
+                    OR (subject_id LIKE 'F-%'
+                        AND (SELECT body FROM posts WHERE id = CAST(substr(subject_id, 3) AS INTEGER))
+                            LIKE ?3))",
+            params![
+                commitment.role,
+                commitment.id.to_string(),
+                format!("{}: %", commitment.name())
+            ],
             |row| row.get(0),
         )?)
     }
@@ -789,11 +802,6 @@ impl Store {
             if inner_answer && matches!(trigger, Trigger::TopicClosed(_)) {
                 continue;
             }
-            // A role's own post does not wake it, as with `wake_on`: a
-            // standing wake on its own posts would rebuild a polling loop.
-            if commitment.repeat && post.sender == commitment.role {
-                continue;
-            }
             if trigger.matches_post(&commitment.role, post) {
                 self.fire(&commitment, &format!("post: {}", post.id), post.ticket)?;
             }
@@ -916,7 +924,18 @@ impl Store {
              WHERE id = ?1",
             params![commitment.id, text_of(state)?, at.0, post.id, next],
         )?;
-        self.activate_on_fire(&commitment.role, commitment.id, post.ticket)?;
+        // A match of a repeating trigger is its own subject: the activation
+        // keeps that match and its ticket, and a second match does not fold
+        // into the first. An `every:` fire has no match, so its fires fold.
+        let subject = match (commitment.repeat, Repeating::parse(&commitment.trigger)) {
+            (true, Ok(Repeating::Wake(_))) => Subject {
+                kind: SubjectKind::Due,
+                id: Some(post.id),
+                wake: Some(Wake::Fire),
+            },
+            _ => Subject::of(SubjectKind::Due, Some(commitment.id)),
+        };
+        self.activate_on_fire(&commitment.role, subject, post.ticket)?;
         Ok(Some(post))
     }
 }
@@ -1786,12 +1805,12 @@ mod tests {
             .unwrap();
         note(&store, "owner", "surveyor", Some(one));
         note(&store, "owner", "all", None);
-        // Its own post does not wake it.
+        // Its own post to all matches too.
         note(&store, "surveyor", "all", None);
 
         let posts = due(&store, "surveyor");
         let bodies: Vec<&str> = posts.iter().map(|post| post.body.as_str()).collect();
-        assert_eq!(posts.len(), 6, "{bodies:#?}");
+        assert_eq!(posts.len(), 7, "{bodies:#?}");
         assert_eq!(
             posts[0].body,
             format!(
@@ -1802,13 +1821,13 @@ mod tests {
         assert_eq!(posts[2].ticket, Some(one));
         assert!(posts[2].body.ends_with(&format!("event: parked on {one}")));
         assert_eq!(posts[3].ticket, Some(two));
-        for (c, fires) in [(&parks, 2), (&news, 2), (&notes, 2)] {
+        for (c, fires) in [(&parks, 2), (&news, 2), (&notes, 3)] {
             let now = store.commitment(c.id).unwrap();
             assert_eq!((now.state, now.fires), (CommitmentState::Open, fires));
         }
         assert_eq!(
             store.commitment(notes.id).unwrap().fired_post,
-            Some(posts[5].id)
+            Some(posts[6].id)
         );
 
         // Done is refused and says to drop it; drop ends it.
@@ -1827,7 +1846,7 @@ mod tests {
         store
             .append_event(one, "parked", &parked("ci_failed"))
             .unwrap();
-        assert_eq!(due(&store, "surveyor").len(), 6);
+        assert_eq!(due(&store, "surveyor").len(), 7);
     }
 
     #[test]

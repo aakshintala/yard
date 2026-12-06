@@ -574,11 +574,10 @@ impl Store {
     pub(super) fn activate_on_fire(
         &self,
         role: &str,
-        commitment: i64,
+        subject: Subject,
         ticket: Option<TicketId>,
     ) -> Result<(), StoreError> {
         if self.activating(role).is_some() {
-            let subject = Subject::of(SubjectKind::Due, Some(commitment));
             self.queue_activation(role, subject, ticket, false, YARDD)?;
         }
         Ok(())
@@ -642,6 +641,10 @@ impl Store {
                         ticket.id, ticket.title, ticket.body
                     ),
                 ))
+            }
+            Some(Wake::Fire) => {
+                let post = self.post(id)?;
+                Ok((post.ticket, post.body))
             }
             None => Err(StoreError::BadSubject(subject.to_string())),
         }
@@ -1068,6 +1071,14 @@ impl Store {
     /// Section 3's end reason of a job that exited.
     fn end_reason(&self, row: &Activation, succeeded: bool) -> Result<EndReason, StoreError> {
         let subject = row.subject()?;
+        // A repeating commitment stays open through its fires: a clean exit
+        // settles the fire, any other ends it `failed` (section 3).
+        if subject.kind == SubjectKind::Due && subject.wake == Some(Wake::Fire) {
+            return Ok(match succeeded {
+                true => EndReason::Settled,
+                false => EndReason::Failed,
+            });
+        }
         let wake = subject.kind == SubjectKind::Due && subject.wake.is_some();
         // A `wake_on` match has nothing to settle: a clean exit settles it,
         // any other is `unsettled` (D-169-1, 5).

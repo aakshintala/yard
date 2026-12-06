@@ -247,6 +247,8 @@ A role's usage per UTC day and its activations in those days (`docs/design/roles
 | `rows[].tokens_in`, `rows[].cache_read`, `rows[].cache_write`, `rows[].tokens_out`, `rows[].wall_ms` | integer or null | From its job record; `null` when the record lacks it | activations |
 | `rows[].stable_hash` | string or null | First 8 hex of its stable part's hash | activations.stable_hash |
 
+The System tab reads `days=7` of this endpoint for each role (not `owner`) and shows one table, "Misses marked, last 7 days": a row per role with the sums of `misses_by_role` and `misses_by_others`. A role whose read failed is left out of the table.
+
 ### GET /api/activity
 
 Today's record: yardd's events and every role's posts, newest first, without pushes and CI results; `?all=1` returns those too, for debugging. Fixture: `fixtures/activity.json`.
