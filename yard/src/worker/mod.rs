@@ -853,6 +853,7 @@ impl Worker {
             lanes,
             builds,
             repos,
+            check_env: self.config.check_env.clone(),
         });
     }
 

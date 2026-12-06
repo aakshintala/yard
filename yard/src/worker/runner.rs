@@ -801,6 +801,9 @@ impl Runner {
                 GitCall::Reset { worktree, to } => {
                     json(serde_json::to_value(git.reset(&worktree, &to)?))
                 }
+                GitCall::Tree { worktree, commit } => {
+                    json(serde_json::to_value(git.tree(&worktree, &commit)?))
+                }
                 GitCall::Parents { worktree, commit } => {
                     json(serde_json::to_value(git.parents(&worktree, &commit)?))
                 }

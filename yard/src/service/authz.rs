@@ -228,6 +228,12 @@ pub fn authorize(
             _ if role => Ok(()),
             _ => refuse("acknowledge a round alert"),
         },
+        // pipeline.md section 5: a role that distrusts a receipt.
+        Command::Check { .. } => match who {
+            Admin => Ok(()),
+            _ if role => Ok(()),
+            _ => refuse("forget a ticket's check receipts: only a role or admin may"),
+        },
         // An override acts under a team decision two roles made: only a
         // role records one, never a lane, a worker or the owner's console.
         Command::Unpark {
@@ -540,6 +546,7 @@ pub fn always_applied(command: &Command) -> bool {
             | Command::Job { .. }
             | Command::Tools { .. }
             | Command::Host { .. }
+            | Command::Check { .. }
             | Command::Restart { .. }
             | Command::Lane { .. }
             | Command::Caps { .. }
@@ -841,6 +848,7 @@ mod tests {
         row(&["claim", "t-1", "--lease-secs", "60"], &facts, "-y----y--");
         row(&["run", "t-1"], &facts, "-yyyyyy--");
         row(&["ack", "t-1"], &facts, "-yyyy----");
+        row(&["check", "forget", "t-1"], &facts, "-yyyy----");
         row(&["unpark", "t-1"], &facts, "yyyyyy---");
         row(&["answer", "t-1", "--text", "A"], &facts, "-yyyy----");
         row(&["settle", "t-1", "3", "--text", "R"], &facts, "-yyyy----");

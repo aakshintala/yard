@@ -100,6 +100,7 @@ fn to_ci(world: &World, id: TicketId, pr: i64) {
             Event::Checked {
                 job: JobId(3),
                 commit: sha("a"),
+                receipt: None,
             },
             Event::Pushed { commit: sha("a") },
             Event::PrOpened { pr: PrNumber(pr) },

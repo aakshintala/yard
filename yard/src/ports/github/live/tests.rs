@@ -1342,6 +1342,7 @@ fn one_ticket_from_open_pr_to_merge_logs_twenty_one_calls() {
             environment_hints: Vec::new(),
             docs: Default::default(),
             merge: Default::default(),
+            receipt_days: 0,
         },
     };
 
