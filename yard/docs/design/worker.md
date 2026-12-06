@@ -172,6 +172,68 @@ What neither cap does. A subscription's quota and GitHub's hourly request limit 
 
 Rejected: renaming `lanes` to a count of tickets in flight and giving `lanes` the new meaning. Every config, `yard caps` call and document would change to say what they say now. Rejected: deriving one cap from the other (in flight as twice the jobs). The two track different things, disk and memory, and hosts differ in both. Rejected: a limit on how long a parked ticket keeps its place. A parked ticket takes no lane; its place costs nothing until it is unparked, and the tickets that resume ahead of new work are never more than the host held. Rejected: letting a waiting-on-CI ticket give up its lane. It would then need one to take its fix round, and a ticket one fix from done would wait behind new work, which is the fault above.
 
+## 6b. Why a ticket waited (amendment, 2026-12-07)
+
+The problem. A ticket that could run and does not is held by one limit at a time: a cap, a floor, a build slot, GitHub, the spend brake. `yardd` works out which one every tick and keeps none of it. The reason a ticket is not placed lives in memory (`unplaced`), a run that ended in a wait records only the word `wait`, and a condition's row is deleted when it closes. So nobody can say where a week's waiting went, and a cap is tuned by guess.
+
+The rule: `yardd` records each stretch a ready ticket spent waiting, with the one limit that held it.
+
+| Piece | Rule |
+|---|---|
+| Which tickets | An open ticket that is not parked, not held (`yard ticket hold`) and has no open blocker, from the tick it is first ready until it closes. A parked, held or blocked ticket is not waiting on a limit; parks.md section 5 reports parks |
+| What a stretch is | A row of `ticket_waits`: `ticket`, `reason`, `host` (null when no host is in question), `cause` (null, or a fixed word or words the reason's row below gives; it holds no measurement), `detail` (null, or the text `yardd` gives today for that refusal, as it stood when the row opened; free memory and the like go here), `holds_lane` (whether the ticket counted against its host's lane cap when the row opened, by the lane-cap rule of contracts.md; a placed ticket that was unparked and waits to get a lane back does not), `started_at`, `ended_at` (null while open). A ticket has at most one open row, and a ready ticket with no job always has one: `tick` when nothing refused it. A ticket with a model job running has none. A job of any kind that takes a build slot (a check, a build, a fix) and is reserved but still waits for the slot is the "Inside a pass" row below |
+| When it is written | Not per tick. Each tick the dispatcher has, for every such ticket with no job, the first refusal it met; when that reason, host, `cause` or `holds_lane` differs from the ticket's open row it closes the row and opens another, in one transaction. So an `outranked` ticket gets a new row each time a different ticket takes the slot. A job starting, a park, a hold, a blocker or a close ends the open row |
+| Between passes | A pass that ends in a wait opens the row with the reason of its `Wait`. Until the time `yardd` set for the retry, the dispatcher leaves that row alone, whatever it would refuse: the ticket is waiting on what the pass met. From the retry time the ticket is judged like any other, so the next pass ends the row, or the dispatcher's refusal (`paused`, say) replaces it |
+| Inside a pass | The time any job spends waiting for a build slot is a row too, with reason `build_slot` and the cause in `cause`, opened when `take` first holds it, split when the cause it is held for changes (full, then memory), and closed when it gets the slot or gives up. It is the one row a ticket may have while a pass runs |
+| After a restart | `yardd` keeps one row of `yardd_runs` per run: `started_at`, `first_tick_at` (null until the run's first tick) and `last_seen_at`, rewritten at each tick and in each transaction that opens or ends a row of `ticket_waits`. A run writes no row of `ticket_waits` before its first tick, since ticks start the passes, so every time in a row of a run lies between that run's `first_tick_at` and its `last_seen_at`. On start `yardd` ends every open row at the last run's `last_seen_at` (a run that never ticked has none open) and writes the new run's row, in one transaction, so a crash during start leaves either both or neither; the first tick opens new rows |
+| Time recorded | A run recorded from its `first_tick_at` to its `last_seen_at`; the run that is answering recorded to now, as its open rows count to now; a run that never ticked recorded nothing. Everything else in a window is not recorded: `yardd` was stopped, was starting, or ran for up to one tick before it stopped. It is reported as not recorded, not as down, and no row lies in it |
+| How long rows are kept | `[store] wait_days`, default 90 and at most 90, the longest window `GET /api/rounds` takes; older closed rows are deleted once a day. A read over a longer window says so: it carries `held_from`, the latest of the window's start, the first `started_at` in `yardd_runs` (when recording began) and the time the daily delete last cut at, which the store keeps and which only moves forward. It is not read from the rows or from the setting, so an old open row, an empty table or a `wait_days` raised after rows were deleted does not move it back, and System and `yard waits` print "since <date>" when that is not the window's start |
+
+The reasons are a closed list in code. A refusal `yardd` gains later gets a name here before it merges.
+
+| Reason | The limit | Today's source |
+|---|---|---|
+| `lane_cap` | Every lane on the host was taken for the whole tick. `cause` is `placed` for a ticket resuming and `unplaced` for a new one | admission |
+| `outranked` | A lane or job slot was free or came free in this tick and went to a ticket ranked above this one. `cause` is that ticket and the key that ranked it (`t-12 priority`), one per key of order.md section 3 and section 6a: `priority`, `main_fix`, `urgent_time`, `placed`, `waited_longer`, `claimed_earlier` (a job slot, section 6a), `milestone` or `id` | admission |
+| `repo_lanes` | The repo is at its lane ceiling | admission |
+| `job_cap` | Every job slot on the host was taken for the whole tick (section 6a). `cause` as for `lane_cap` | admission |
+| `build_slot` | No build slot: full, the repo's share, a guard, memory or disk: `cause` is `full`, `repo_full`, `guard_disk`, `guard_memory`, `unread`, `memory` or `disk`, one per variant of `HeldBack` and per limit a guard holds for, and the figures are in `detail` | `HeldBack` |
+| `memory`, `disk` | The host is past that floor | placement, admission |
+| `host` | No connected host lists the repo, the host is down, or it has sent no reading | placement, admission, `Wait::HostDown` |
+| `no_tools` | The host has no tools version yet (section 9) | `Wait::NoTools` |
+| `paused` | Launching is paused | admission |
+| `sweep` | A sweep ticket holds the repo, or this one is the sweep and lanes are busy | admission |
+| `spend` | The spend brake | admission |
+| `backoff` | `yardd` is waiting before it retries a failed launch | `not_before` |
+| `ci` | Checks are running, or a run is being started again or has not finished failing | `Wait::ChecksPending` when not `ci_queued`; `Rerun`, `FailedRunNotDone` |
+| `ci_queued` | A required check is waiting for a runner, as far as `yardd` has sighted it: from its queued sighting, which comes well before the alert's threshold. This design adds no reading of GitHub. A wait is `ci` until the sighting is written, so a queue that clears between two reads is counted as `ci`. It is what `queue_clock` answers today, called and not written again: the wait is `ci_queued` when that function gives the queue a start for it, which leaves out a sighting for an earlier head or step and one from before the event that started this wait. `yardd` records a queued sighting only on `ChecksPending`, and this reason follows it: it is not given for the other two | `Wait::ChecksPending`, with that event |
+| `github` | GitHub refused, limited or did not answer a call, or its read of the pull request is stale | `Wait::RateLimited`, `Pr`, `PrNotRead`, `StaleConflict` |
+| `main_red` | A merge held while main is red | `Wait::MainRed` |
+| `merge` | GitHub refused the merge for another reason | `Wait::MergeRefused` |
+| `own_limit` | `yardd`'s own limit on a port | `Wait::Held` |
+| `no_model` | No model on the step's list can be used | `Wait::NoModel` |
+| `pass` | Another pass of the ticket is still running | `Wait::PassRunning` |
+| `tick` | Nothing refused it: it waits for the dispatcher's next tick | the dispatcher |
+
+`Wait::Held` is given for four limits today or by section 6a: a port's limit, every build slot taken, a merge held while main is red, and a full job cap. It gains a field naming which, and maps to `own_limit`, `build_slot`, `main_red` or `job_cap` by it.
+
+Where it is read:
+
+| Place | What it shows |
+|---|---|
+| `GET /api/rounds` | `held[]`, over the window: per reason and host, the number of tickets, the total time, the median and 90th percentile stretch, and the most tickets waiting at once. An open row counts to now. Each row also gives `lane_secs`, the part of its total spent by tickets that held a lane while they waited, so a large `ci` or `job_cap` row reads as lanes held with no job. `unseen_secs` is the time not recorded in the window: the window from `held_from` to now, less the time recorded by the rule above, so the totals are not read as all the waiting there was. It sits beside `waits[]` (parks.md section 5), which counts conditions |
+| The System tab | A table from `held[]`, "Where waiting went", largest total first, with a last line, "Not recorded", and a link to the parks report beside it, since stopped tickets are not in this table |
+| `yard ticket show` and `GET /api/tickets/<id>` | The open row: `waiting: <reason> on <host> since <time>`, and in JSON `waiting: {reason, host, cause, detail, since}` or null |
+| `yard waits [--days <n>] [--repo <repo>] [--json]` | `held[]` as a table, for a role with no browser |
+
+What a role does with it: a cap or a floor is raised when its reason leads the table and lowered when it never appears. The numbers also decide whether quota needs a rule of its own: `no_model` and `spend` are the quota's two marks here.
+
+Rejected:
+- A record per tick. Thirty seconds times every waiting ticket is a table nobody reads, and the stretch is what is asked for.
+- Events in `events`. A stretch has a start and an end, and summing pairs of events over a week is a query written once per reader.
+- Keeping the closed conditions. A condition is shared by many tickets and names no cap: it cannot say a ticket waited for a lane.
+- Counting parked, held and blocked time here. Those are decisions, not limits, and parks.md already reports them.
+
 ## 7. Linux pieces
 
 Four units, all system units, so they start at boot with nobody logged in. `yardd` runs as `yard`. The worker is two processes, as identities.md section 3 requires:
@@ -454,6 +516,33 @@ Done when:
 - [ ] A placed ticket never parked is ordered by its placement time against one that was unparked (test).
 - [ ] `yard status` prints `jobs: <n> of <cap>` and `waiting: <n>` beside `lanes: <n> of <cap>` for each host, and its JSON carries `job_slots: {in_use, cap}` and `lanes.waiting`; `yard caps` prints the job cap asked for and the one in effect.
 - [ ] contracts.md's Service lines on the lane cap, and repos.md section 5's table of who sets a cap, are edited in this ticket's PR to read as section 6a says.
+
+### W10. Why a ticket waited
+
+Depends on: W9.
+
+Section 6b.
+
+Done when:
+- [ ] `ticket_waits` exists as section 6b gives it, with at most one open row per ticket, and the dispatcher opens, changes and ends rows as the "When it is written" row says (tests: a ticket refused for a lane, then for a job slot, then started, has two closed rows whose times meet; a tick that finds the same reason writes nothing).
+- [ ] Every refusal in admission and placement and every `Wait` maps to one reason of the section's list, by a match with no catch-all arm, so a new refusal does not compile until it is named (test over each variant).
+- [ ] A slot that frees in a tick and goes to a higher-ranked ticket gives the others waiting on it an `outranked` row naming that ticket and the rule; a tick in which no slot was free or freed gives `lane_cap` or `job_cap`, with `placed` or `unplaced` in `cause` (a test for each of the eight keys, with one where claim order and placement order differ, and one where two tickets meet one slot already free: the loser is `outranked`).
+- [ ] A ready ticket with no job and no refusal has a `tick` row (test).
+- [ ] Rows record `holds_lane`; `held[]` rows carry `lane_secs`; the read carries `unseen_secs`, summed from `yardd_runs` (tests: a ticket holding a lane and refused a job slot counts in `lane_secs`; an unparked ticket waiting to get a lane back does not, and its row splits when it gets one; two restarts inside the window both count).
+- [ ] `Wait::Held` names its limit, and a full job cap is recorded as `job_cap`, a merge held on a red main as `main_red` (tests).
+- [ ] A reason that leaves and comes back (`lane_cap`, `job_cap`, `lane_cap`) gives three rows, and an `outranked` ticket passed over by two different tickets gives two (tests).
+- [ ] A pass that ends in a wait opens the row with its reason, and the next pass of the ticket ends it; a pause set before the retry time leaves the row, and one still set at the retry time replaces it with `paused` (tests).
+- [ ] A check, a build and a fix job held for a build slot each have a `build_slot` row for the time they were held, with the cause in `cause` (a test per `HeldBack` variant, `unread` included, and one where the guard changes from disk to memory), and a cause that changes while it is held splits the row; a memory refusal whose free-memory figure changes does not (tests).
+- [ ] Checks pending are `ci_queued` from the `ci.queued_seen` sighting for the pass's head and step, before any alert, and `ci` before that sighting and after `ci.queued_gone`; a sighting from an earlier visit to the same head and step does not count, as `queue_clock` has it (tests).
+- [ ] A `ci.queued_seen` for an earlier head or step does not make the current head's wait `ci_queued` (test).
+- [ ] `unseen_secs` is the window less the time recorded, as section 6b's "Time recorded" row gives it (tests: the first run's start to its first tick counts; a run that never ticked records nothing and two of them between two that ticked are counted once; the time since the live run's last tick does not count).
+- [ ] No row lies in time counted in `unseen_secs` (tests: a row opened between the last tick and a crash; one opened and ended in that time).
+- [ ] A parked, held or blocked ticket has no open row, and parking, holding or blocking ends one (tests).
+- [ ] After a restart every open row ends at the last run's `last_seen_at`, and the first tick opens new rows (tests: the time `yardd` was down is in no row; a crash between ending the rows and writing the run leaves neither done; a row opened after the last tick ends no earlier than it started).
+- [ ] `[store] wait_days` (default 90, from 1 to 90) is a setting as settings.md gives one, and closed rows older than it are deleted daily; a window longer than what is kept returns `held_from` and prints "since <date>"; `held_from` does not move for an open row older than the kept time or for an empty table, and does not move back when `wait_days` is lowered, rows are deleted and it is raised again (tests).
+- [ ] `GET /api/rounds` returns `held[]` with the fields of section 6b, an open row counted to now (test with rows that cross the window's start).
+- [ ] The System tab shows the table, largest total first, and an empty window says so.
+- [ ] `yard ticket show`, `GET /api/tickets/<id>` and `yard waits` print what section 6b gives; contracts.md carries the table, the reasons, `held[]`, `waiting` and the command.
 
 ## Owner's steps
 
