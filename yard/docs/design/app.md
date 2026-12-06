@@ -256,5 +256,5 @@ Depends on 6, and console ticket 41. Done when:
 
 Depends on 13, and console ticket 43. Done when:
 - [ ] An image on a post draws within the bounds of Amendment 2026-12-06 (12) of `console-api.md`, reserves its space, and opens at full size with pinch to zoom on iPhone (rendered tests).
-- [ ] Another kind draws as a row; a press opens the viewer's address for a text kind, or a PDF's own, in the system's browser (test of the address; the opening behind `platform`).
+- [ ] Another kind draws as a row; a press opens the viewer's address in the system's browser (test of the address; the opening behind `platform`).
 - [ ] The reply box and the new-thread box attach a photo, a file and a pasted image, on iPhone from the photo library and the Files picker and on the Mac by a picker, paste and a drop on the window (tests of the upload; the pickers behind `platform`).
