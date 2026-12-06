@@ -813,6 +813,18 @@ pub(crate) mod testing {
             .unwrap();
     }
 
+    /// Mark activation `id` as following `earlier` without resuming its
+    /// harness session: a fresh conversation.
+    pub(crate) fn set_follows(store: &Store, id: i64, earlier: i64) {
+        store
+            .conn
+            .execute(
+                "UPDATE activations SET resumes = ?2, resumed = 0 WHERE id = ?1",
+                rusqlite::params![id, earlier],
+            )
+            .unwrap();
+    }
+
     /// Mark lesson `id` as last loaded into a brief at `at`, as an
     /// activation's start will.
     pub(crate) fn set_applied(store: &Store, id: i64, at: i64) {

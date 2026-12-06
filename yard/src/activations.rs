@@ -1533,6 +1533,61 @@ mod tests {
         }
     }
 
+    /// A fresh conversation with no cost, followed by its cumulative resume,
+    /// adds the resume's whole figure: the older conversation's total is not
+    /// taken off it.
+    #[test]
+    fn the_cost_table_stops_at_a_fresh_conversation() {
+        let h = harness("");
+        let usage = |cost: Option<f64>| Usage {
+            cost_usd: cost,
+            cost_per_session: Some(true),
+            ..Usage::default()
+        };
+        let old = settled_run(&h, usage(Some(0.10)));
+        let mut earlier = old;
+        for (cost, resumes) in [(None, false), (Some(0.25), true)] {
+            h.jobs.use_usage(usage(cost));
+            let note = h.post("owner", ROLE, PostKind::Note, None);
+            let [later] = h.tick().try_into().unwrap();
+            if resumes {
+                crate::store::testing::set_resumed(&h.store, later, earlier);
+            } else {
+                crate::store::testing::set_follows(&h.store, later, earlier);
+            }
+            h.post(ROLE, "", PostKind::Reply, Some(note));
+            h.tick();
+            earlier = later;
+        }
+        let [today] = h.store.cost_days(&[ROLE], 1).unwrap().try_into().unwrap();
+        let cost = today.cost_usd.unwrap();
+        assert!((cost - 0.35).abs() < 1e-9, "{cost}");
+        assert_eq!(today.cost_missing, 1);
+    }
+
+    /// A resumed run whose record has no cost and no cost shape is counted as
+    /// missing; it does not fail the table.
+    #[test]
+    fn the_cost_table_counts_a_resumed_run_with_no_cost_or_shape_as_missing() {
+        let h = harness("");
+        let earlier = settled_run(
+            &h,
+            Usage {
+                cost_usd: Some(0.10),
+                cost_per_session: Some(true),
+                ..Usage::default()
+            },
+        );
+        h.jobs.use_usage(Usage::default());
+        let note = h.post("owner", ROLE, PostKind::Note, None);
+        let [later] = h.tick().try_into().unwrap();
+        crate::store::testing::set_resumed(&h.store, later, earlier);
+        h.post(ROLE, "", PostKind::Reply, Some(note));
+        h.tick();
+        let [today] = h.store.cost_days(&[ROLE], 1).unwrap().try_into().unwrap();
+        assert_eq!((today.cost_usd, today.cost_missing), (Some(0.10), 1));
+    }
+
     #[test]
     fn the_cost_table_counts_stamped_unprompted_notes_splits_misses_and_shows_the_session_day() {
         let mut h = harness("");

@@ -285,18 +285,21 @@ impl Store {
     }
 
     /// The cost of the nearest run, from `run` back along the chain of
-    /// resumes, that recorded one; 0 when none did.
+    /// resumes, that recorded one; 0 when none did. The walk ends at the run
+    /// that began the session (`resumed` false).
     fn last_recorded_cost(&self, mut run: Option<i64>) -> Result<f64, StoreError> {
         while let Some(id) = run {
-            let (cost, earlier): (Option<f64>, Option<i64>) = self.conn.query_row(
-                "SELECT cost_usd, resumes FROM activations WHERE id = ?1",
+            let (cost, resumed, earlier): (Option<f64>, bool, Option<i64>) = self.conn.query_row(
+                "SELECT cost_usd, resumed, resumes FROM activations WHERE id = ?1",
                 [id],
-                |row| Ok((row.get(0)?, row.get(1)?)),
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             )?;
             if let Some(cost) = cost {
                 return Ok(cost);
             }
-            run = earlier;
+            // A run that did not resume starts its session: nothing before
+            // it belongs to the same total.
+            run = if resumed { earlier } else { None };
         }
         Ok(0.0)
     }
@@ -362,7 +365,7 @@ impl Store {
         // run in between with no cost neither counts nor resets it.
         let mut statement = self.conn.prepare(
             "SELECT a.role, date(a.ended_at / 1000, 'unixepoch') AS day, a.cost_usd,
-                    a.cost_per_session = 1 AND a.resumed = 1, a.resumes
+                    coalesce(a.cost_per_session, 0) = 1 AND a.resumed = 1, a.resumes
              FROM activations a
              WHERE a.state = 'ended' AND date(a.ended_at / 1000, 'unixepoch') >= ?1",
         )?;
