@@ -599,7 +599,7 @@ test("a thread draws each kind of post: headline and detail, events, a quote, ta
   assert.match(html, /<p class="head">The box can take the queue/);
   assert.match(html, /<summary><span class="more">Show the detail<\/span>/);
   assert.match(html, /<div class="quote">Flywheel: The box can take the queue/);
-  assert.match(html, /tagged flywheel, copied design/);
+  assert.match(html, /tagged flywheel and coordinator, copied design/);
   assert.match(html, /<b>Flywheel<\/b> asked switchyard/);
   assert.match(html, /class="opt chosen"><span class="k">A<\/span>[\s\S]*?Switchyard's answer/);
   assert.match(html, /Flywheel is reading now\./);
@@ -1636,4 +1636,49 @@ test("in Direct a role's reply shows no quote line, the owner's Reply does", asy
   ];
   page.run(`data["direct/coordinator"] = { ...data["direct/coordinator"], posts: ${JSON.stringify(posts)} }; renderPane()`);
   assert.deepEqual(quoted(page.el("#dm-posts").innerHTML), ['<div class="quote">You: Root</div>', '<div class="quote">Coordinator: Later</div>']);
+});
+
+test("the owner's post shows a grey tick, a filled blue one when picked up by all, and a label naming each role and time", async () => {
+  const page = await at("#w/fiber-cutover/topic/30");
+  const html = page.el("#thread").innerHTML, tickOf = id => html.match(new RegExp(`id="post-${id}"[^]*?<span class="meta">[^]*?</span></div>`))[0];
+  const hm = ms => page.run(`hm(${ms})`);   // the page's own clock format, so the test holds under any locale
+  assert.ok(tickOf(30).includes(`class="tick read" role="img" aria-label="Picked up by surveyor, ${hm(1796205610000)}"`));
+  assert.ok(tickOf(38).includes(`class="tick" role="img" aria-label="Sent. Picked up by flywheel, ${hm(1796208730000)}"`));
+  assert.doesNotMatch(html, /id="post-32"[^]*?class="tick[^]*?id="post-33"/, "a role's post has no tick");
+  const both = page.run(`tickHtml({ picked_up: [{ role: "design", at: 1796210470000 }, { role: "switchyard", at: 1796210500000 }], picked_up_by_all: true })`);
+  assert.ok(both.includes(`title="Picked up by design, ${hm(1796210470000)}\nPicked up by switchyard, ${hm(1796210500000)}"`), "one line per role");
+  assert.match(page.run(`tickHtml({ picked_up: [], picked_up_by_all: false })`), /class="tick" role="img" aria-label="Sent"/);
+});
+
+test("the owner's closing post carries a grey tick; a role's closing post carries none", async () => {
+  const page = await at("#w/identities/topic/80");
+  const closed = page.el("#thread").innerHTML.match(/<p class="event" id="post-82">[^]*?<\/p>/)[0];
+  assert.match(closed, /You archived this thread at [^.]*\.<span class="tick" role="img" aria-label="Sent"/);
+  assert.doesNotMatch(page.run(`postHtml({ id: 9, at: 1, sender: "flywheel", kind: "closed", text: "", tags: [], cc: [], picked_up: [], picked_up_by_all: false }, threadCtx({ id: 1, posts: [] }))`), /tick/);
+});
+
+test("the activity line: the indicator, then the names in the list's order, at the foot of the thread and on its row", async () => {
+  const page = await at("#w/fiber-cutover/topic/30");
+  const foot = page.el("#thread").innerHTML.split('id="activity"')[1];
+  assert.match(foot, /^><span class="activity moving"><span class="ind" aria-hidden="true"><\/span><span aria-hidden="true">flywheel, surveyor<\/span><span class="sr">flywheel, surveyor working<\/span>/);
+  assert.doesNotMatch(foot, /is working|has it|min/);
+  const row = page.el("#list").innerHTML.split('data-row="30"')[1].split("</div>")[0];
+  assert.match(row, /<span class="last"><span class="activity moving">[^]*flywheel, surveyor working<\/span><\/span><\/span>/, "in place of the last line");
+  page.go("w/identities/topic/85"); await settle();
+  assert.match(page.el("#thread").innerHTML, /<span class="activity"><span class="ind"[^>]*><\/span><span aria-hidden="true">design<\/span><span class="sr">design has this<\/span>/);
+  assert.match(page.run(`activityHtml([{ role: "design", state: "has_it", since: 1 }, { role: "surveyor", state: "has_it", since: 2 }])`), /<span class="activity">[^]*design, surveyor have this/);
+  page.go("needs/topic/10"); await settle();
+  assert.doesNotMatch(page.el("#thread").innerHTML, /class="activity/, "nothing drawn for an empty list");
+  assert.equal(page.run("activityHtml(null)"), "");
+  assert.match(page.run(`activityHtml({ role: "flywheel", state: "working", since: 1 })`), /class="activity moving"[^]*flywheel working/, "one object is a list of one");
+});
+
+test("the activity line goes when the role posts, and Direct draws it too", async () => {
+  const page = await liveAt("#w/fiber-cutover/topic/30", []);
+  assert.match(page.el("#thread").innerHTML, /id="activity"/);
+  page.run(`data["topics/30"] = { ...data["topics/30"], activity: [], posts: data["topics/30"].posts.concat([{ id: 39, at: 1796209000000, sender: "flywheel", kind: "reply", text: "Moved.", headline: "Moved.", tags: [], cc: [], reply_to: 38, question: null, answered: null, to: null, picked_up: [], picked_up_by_all: false }]) }; renderOpen(false)`);
+  assert.match(page.el("#posts").innerHTML, /Moved\./);
+  assert.doesNotMatch(page.el("#posts").innerHTML, /id="activity"/);
+  const dm = await liveAt("#dm/coordinator", []);
+  assert.match(dm.el("#dm-posts").innerHTML, /class="activity moving"[^]*coordinator working/);
 });
