@@ -16,6 +16,8 @@ This replaces two lines of `console-cards.md`: that the app waits until the scre
 | A native notification names the role and nothing else, and has no buttons | The thread's title in it: the push service reads what a native notification says. Encrypting it is a later ticket (19), and brings the title and the buttons |
 | App tickets are normal priority and never queue ahead of other work | |
 
+The Mac is the owner's main device: several threads in view, the keyboard, long replies. The iPhone is for what needs the owner, short replies and notifications. Both are built from the same parts, and each ticket covers both unless it says otherwise.
+
 ## What is fixed and what is not
 
 The app draws what the page draws, by `console-api.md` and its amendments. A screen's layout is decided on the page and in that document; this one never restates it. Where the app cannot do what the page does, the ticket says so and the difference is recorded here.
