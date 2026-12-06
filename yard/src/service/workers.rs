@@ -185,10 +185,16 @@ impl Listener {
         });
         // The place is held until the token is proven or the peer is
         // refused and closed.
+        let mut review_hash = None;
         let (host, jobs) = match read_message(&mut reader, MAX_REGISTER) {
             Ok(Some(message)) => match self.check(&message) {
                 Ok(host) => match message {
-                    Message::Register { jobs, .. } => (host, jobs),
+                    Message::Register { jobs, token, .. } => {
+                        if host == REVIEW_WORKER {
+                            review_hash = Some(super::actor::hash(&token));
+                        }
+                        (host, jobs)
+                    }
                     _ => (host, Vec::new()),
                 },
                 Err(refusal) => {
@@ -279,7 +285,19 @@ impl Listener {
             self.reserve(&host, connection.clone(), jobs);
         }
         loop {
-            match read_message(&mut reader, MAX_LINE) {
+            let read = read_message(&mut reader, MAX_LINE);
+            // The review worker's token is checked at register and again at
+            // every message after it: a token revoked while the connection
+            // and a job are live ends the connection, and what the worker
+            // sent after the revoke is dropped, so it never counts.
+            if let (Some(hash), Ok(Some(_))) = (&review_hash, &read)
+                && let Err(refusal) = self.review_token_live(hash)
+            {
+                eprintln!("yardd: dropping the review worker: {}", refusal.detail);
+                refuse("the review worker's token is no longer live".to_string());
+                break;
+            }
+            match read {
                 Ok(Some(Message::Heartbeat { seq, gauges, .. })) => {
                     if connection.send(&Message::HeartbeatAck { seq }).is_ok() {
                         self.shared.workers.ack(&host);
@@ -441,10 +459,32 @@ impl Listener {
     /// taken only once `yard review trust-on` has run. It connects as the
     /// host [`REVIEW_WORKER`].
     fn check_review(&self, token: &str, version: &str) -> Result<String, Refusal> {
+        self.review_token_live(&super::actor::hash(token))?;
+        if version != VERSION {
+            return Err(Refusal::proven(format!(
+                "worker version {version} is not yardd's {VERSION}"
+            )));
+        }
+        let store = Store::open_configured(&self.config, Arc::new(SystemClock))
+            .map_err(|error| Refusal::unproven(format!("reading the store: {error}")))?;
+        if !store
+            .review_trusted()
+            .map_err(|e| Refusal::proven(e.to_string()))?
+        {
+            return Err(Refusal::proven(
+                "review trust is off: run `yard review trust-on` first".to_string(),
+            ));
+        }
+        Ok(REVIEW_WORKER.to_string())
+    }
+
+    /// Whether the store still holds the live review-scope token of
+    /// [`REVIEW_WORKER`] with this hash: not revoked, not expired.
+    fn review_token_live(&self, hash: &str) -> Result<(), Refusal> {
         let store = Store::open_configured(&self.config, Arc::new(SystemClock))
             .map_err(|error| Refusal::unproven(format!("reading the store: {error}")))?;
         let held = store
-            .token_by_hash(&super::actor::hash(token))
+            .token_by_hash(hash)
             .map_err(|error| Refusal::unproven(format!("reading the store: {error}")))?;
         let now = store.now();
         let Some(held) = held.filter(|held| held.live(now)) else {
@@ -456,20 +496,7 @@ impl Listener {
                 held.identity
             )));
         }
-        if version != VERSION {
-            return Err(Refusal::proven(format!(
-                "worker version {version} is not yardd's {VERSION}"
-            )));
-        }
-        if !store
-            .review_trusted()
-            .map_err(|e| Refusal::proven(e.to_string()))?
-        {
-            return Err(Refusal::proven(
-                "review trust is off: run `yard review trust-on` first".to_string(),
-            ));
-        }
-        Ok(REVIEW_WORKER.to_string())
+        Ok(())
     }
 
     /// On a host's first registration, hold its unfinished jobs' build slots
@@ -715,6 +742,79 @@ mod tests {
         let answer = register_review(&addr, &token);
         assert!(answer.contains("registered"), "{answer}");
         assert!(answer.contains("\"stop\":[]"), "{answer}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Identities 6: the review worker's token is checked at every message,
+    /// not only at register. Revoked while the connection is live, the next
+    /// message is answered `refused`, never acked, and the connection leaves
+    /// the table, so what it sent does not reach the conductor.
+    #[test]
+    fn a_review_token_revoked_while_connected_ends_the_connection() {
+        let dir = std::env::temp_dir().join(format!("yard-listen-{}-revoked", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let tcp = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = tcp.local_addr().unwrap().to_string();
+        let shared = Arc::new(Shared::new(1));
+        let listener = Listener {
+            config: config(&dir, &addr, TOKEN),
+            yard: PathBuf::from("yard"),
+            shared: shared.clone(),
+            silence: SILENCE,
+        };
+        std::thread::spawn(move || listener.serve(tcp));
+        let store =
+            Store::open_configured(&config(&dir, &addr, TOKEN), Arc::new(SystemClock)).unwrap();
+        store.trust_reviews("admin").unwrap();
+        let token = review_token(&dir, &addr);
+        let mut stream = TcpStream::connect(&addr).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
+        let register = Message::Register {
+            host: "review".to_string(),
+            token,
+            version: VERSION.to_string(),
+            clones: PathBuf::from("clones"),
+            worktrees: PathBuf::from("review"),
+            jobs: Vec::new(),
+            scope: crate::worker::protocol::Scope { review: true },
+        };
+        stream.write_all(register.line().as_bytes()).unwrap();
+        let mut reader = BufReader::new(stream.try_clone().unwrap());
+        let mut line = String::new();
+        reader.read_line(&mut line).unwrap();
+        assert!(line.contains("registered"), "{line}");
+        let beat = |seq| Message::Heartbeat {
+            seq,
+            running: 0,
+            gauges: None,
+        };
+        // Live: acked.
+        stream.write_all(beat(1).line().as_bytes()).unwrap();
+        line.clear();
+        reader.read_line(&mut line).unwrap();
+        assert!(line.contains("heartbeat_ack"), "{line}");
+        assert!(shared.workers.get(REVIEW_WORKER).is_some());
+
+        store
+            .revoke_tokens(&crate::store::Revoke::Identity(REVIEW_WORKER), "admin")
+            .unwrap();
+        stream.write_all(beat(2).line().as_bytes()).unwrap();
+        line.clear();
+        reader.read_line(&mut line).unwrap();
+        assert!(line.contains("refused"), "{line}");
+        assert!(!line.contains("heartbeat_ack"), "{line}");
+        line.clear();
+        assert_eq!(reader.read_line(&mut line).unwrap(), 0, "{line}");
+        for _ in 0..100 {
+            if shared.workers.get(REVIEW_WORKER).is_none() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(shared.workers.get(REVIEW_WORKER).is_none());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

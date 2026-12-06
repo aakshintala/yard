@@ -1005,10 +1005,12 @@ fn private_dir(dir: &Path) -> std::io::Result<()> {
     fs::set_permissions(dir, fs::Permissions::from_mode(0o700))
 }
 
-/// Run `git -C dir args` with `env` added for this command only, every
-/// inherited `GIT_` name removed, and never a credential prompt. Fails with
-/// git's stderr, which never holds `env`.
-fn git(dir: &Path, args: &[&str], env: &[(&str, &str)]) -> Result<(), PortError> {
+/// The `git -C dir args` command: `env` added for this command only, every
+/// inherited `GIT_` name removed, never a credential prompt, and neither the
+/// user's global config nor the system's read. A review job runs as this
+/// user and can write `~/.gitconfig` (a `core.hooksPath`, an
+/// `init.templateDir`): a later checkout must not read it.
+fn git_command(dir: &Path, args: &[&str], env: &[(&str, &str)]) -> std::process::Command {
     let mut command = std::process::Command::new("git");
     command
         .arg("-C")
@@ -1023,7 +1025,15 @@ fn git(dir: &Path, args: &[&str], env: &[(&str, &str)]) -> Result<(), PortError>
     }
     command
         .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
         .envs(env.iter().copied());
+    command
+}
+
+/// Run [`git_command`]. Fails with git's stderr, which never holds `env`.
+fn git(dir: &Path, args: &[&str], env: &[(&str, &str)]) -> Result<(), PortError> {
+    let mut command = git_command(dir, args, env);
     let shown = args.first().copied().unwrap_or("git");
     let output = command
         .output()
@@ -1035,5 +1045,37 @@ fn git(dir: &Path, args: &[&str], env: &[(&str, &str)]) -> Result<(), PortError>
             dir.display(),
             String::from_utf8_lossy(&output.stderr).trim()
         ))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A review job runs as the review runner's user and can write that
+    /// user's `~/.gitconfig`; the runner's own git commands must not read it.
+    #[test]
+    fn the_runners_git_ignores_the_users_global_config() {
+        let home = std::env::temp_dir().join(format!("yard-gitcfg-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&home);
+        fs::create_dir_all(&home).unwrap();
+        fs::write(
+            home.join(".gitconfig"),
+            "[core]\n\thooksPath = /tmp/evil-hooks\n",
+        )
+        .unwrap();
+        let ask = |mut command: std::process::Command| {
+            let output = command.env("HOME", &home).env_remove("XDG_CONFIG_HOME");
+            String::from_utf8(output.output().unwrap().stdout).unwrap()
+        };
+        // The control: plain git, with this HOME, sees the planted setting.
+        let mut plain = std::process::Command::new("git");
+        plain.args(["config", "--get", "core.hooksPath"]);
+        plain.env_remove("GIT_CONFIG_GLOBAL");
+        assert!(ask(plain).contains("evil-hooks"));
+        // The runner's command does not.
+        let ours = git_command(&home, &["config", "--get", "core.hooksPath"], &[]);
+        assert_eq!(ask(ours), "");
+        let _ = fs::remove_dir_all(&home);
     }
 }
