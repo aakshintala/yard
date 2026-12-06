@@ -1781,3 +1781,86 @@ Done when:
 - [ ] A decision's line skips a first line that starts "Read at:"; three are shown and the rest are behind "<n> more"; a replaced one is left out (tests).
 - [ ] `POST /api/topics` takes `ticket`, refuses an unknown one, and the thread is in the ticket's topics; "Ask about this" opens the new-thread box with the title, the addressee and the ticket set (tests).
 - [ ] "Show the full history" holds the steps, the spend, the review rounds and the topics.
+
+## Amendment 2026-12-06 (14): what `yardd` puts in front of the owner
+
+A push that changes a workflow's `permissions:` asks the owner (identities.md section 5). The question said that the permissions changed and told the owner to read the change first; it did not show it, so the owner could not answer from the card. The owner's reply in words then went to a thread whose only other party was `yardd`, which reads nothing, and no role was told.
+
+### The question
+
+| Part | Rule |
+|---|---|
+| Title | "<Ticket title> (<id>): a workflow's permissions change" |
+| What is compared | What each job may do, before and after. "Before" is the side identities.md section 5 measures against: the file at the remote branch's head when it is there, otherwise at the base branch's commit. Every part of the card, the diff included, uses that one pair. A job with its own `permissions:` has exactly that block; a job without one has the workflow's block; where neither is set the job has the repository's default, which the card calls "the repository's default". `yardd` does not know what it allows, so a job with the default on either side is never shown as narrowed. A job that is new had no access before, and one that is removed has none after: a new job with no block of its own or its workflow's is a job that ends on the repository's default, and is reported as one that falls back to it. A side that cannot be read as YAML, or whose `permissions:` or jobs are not in a form GitHub documents, gives no comparison: the card says "Yard cannot read <path> <before or after> the change", shows no lines in words, says "Cannot tell" for what it widens, recommends nothing and still carries the diff. Inside a block a scope not listed is none. `read-all`, `write-all` and `{}` are read as GitHub reads them |
+| What changed | For each changed workflow file, its path, then the `permissions:` it had and the `permissions:` it will have, as two short blocks: the workflow's own and each job's that has one. "New file" or "File removed" stands in for the side that is absent. "None set" stands for a workflow with no `permissions:` key, with the line "Jobs without their own block then get the repository's default"; a job with no key is not listed, because it takes the workflow's |
+| In words | One line per job and scope whose access differs: "<scope> is added with read", "<scope> is added with write", "<scope> goes from read to write", "<scope> goes from write to read", "<scope> is removed". When every job changes alike the job's name is left off. A job that moves to the repository's default reads "<job> falls back to the repository's default, which may allow writes"; one that moves off it reads "<job> moves from the repository's default to <block>" |
+| What it widens | One line: "Nothing is widened." when no job gains access and no job whose access differs has the repository's default on either side (a job the change leaves alone does not count): every line is a removal or a step from write to read. Otherwise "Widens: <scopes>", "Widens: the repository's default" for a job that falls back to it, or "Cannot tell: <job> had the repository's default" for a job that moves off it, which is not a narrowing Yard can prove. A change that does several of these says each: the line lists every widened scope and every job it cannot tell about. A new file counts each scope of each job as added. A removed `permissions:` key is judged like any other change, by what each job may do after it: it widens when a job falls back to the repository's default or to a wider workflow block, and narrows when the job then takes a tighter workflow block |
+| A recommendation | "Approve" is recommended only when nothing is widened. For anything else the card recommends nothing: what a workflow may do is the owner's to weigh |
+| The whole change | After those lines, under "The whole change", each changed workflow file's diff, before to after, as a code block, cut at `console.workflow_diff_max_lines` lines a file with "<n> more lines" after it, which opens the rest in place: `yardd` records the whole diff with the question, and the setting bounds only what is drawn first. `yardd` holds both sides from the compare that parked the push. The card carries no link to GitHub: the commit is not pushed while the question is open, and may be on the lane's host only |
+| Left out | The ticket's body, the job's output and the park's `seen` text. The card holds the change and nothing the owner has to dig through to find it |
+
+### A reply to `yardd`
+
+| Item | Rule |
+|---|---|
+| Who reads it | The owner's reply in a thread whose root is from `yardd` is addressed to a role, which is tagged and owes an answer: the taker of the ticket's open park when the thread is about a parked ticket and the taker is a role; otherwise the role named by `console.yardd_replies_to` |
+| The setting | `console.yardd_replies_to`, an operating setting (settings.md): a role's name. Where it is not set, the role `unknown_filer` names, which every file has and which must be a role |
+| What the role does | It answers in the thread. It cannot answer the question for the owner: the owner's own answer on the card is still what unparks |
+| The question stays open | A reply in words does not close a question. The card stays under Needs you until the owner answers it or the park ends another way |
+
+### Contract changes
+
+| Where | Change |
+|---|---|
+| The `permissions:` question (identities.md section 5, ticket 11) | Its text is built by the rules above |
+| `POST /api/topics/{id}/reply` | In a thread rooted by `yardd`, the reply's addressee is chosen as above |
+| settings.md | Rows for `console.yardd_replies_to` and `console.workflow_diff_max_lines`, and for `console.quota_warn_pct` of Amendment (13) |
+
+The rules above have no new ticket: the bug ticket filed for the question carries them as its done-when. The rule below has ticket 49.
+
+### Every card `yardd` opens for the owner
+
+The permissions question was one case. `yardd` writes eight other kinds of post that reach the owner, and their text was built for a role at a terminal: an id where a title belongs, a command as the way out, a time as a count of milliseconds, the park's recorded text as the body. One rule now holds for every post `yardd` addresses to `owner`, and for a park whose taker is the owner.
+
+| Part | Rule |
+|---|---|
+| The first line | What happened, as a sentence a person outside the factory can read. A ticket is named by its title, with its id after; a host and a repo by name. This line is the headline and the row under Needs you. Where it would pass the headline's 140 bytes, the parts filled in from data (a title, a check's name, a repo, a host, what a role was doing) are cut, the longest first, each at a character and ending with "…", until it fits; the template's own words and a ticket's id are never cut, and no template's fixed words with an id pass 100 bytes |
+| What it means | One sentence on what is stopped or at risk: "<n> tickets on it wait", "Yard will not merge it", "Its work waits until tomorrow" |
+| What you can do | Each way out as a control on the card with one line on its effect. A card with no control says "Nothing is needed from you" and who has it. Where that is always so the post is a `report`, which owes nothing, and not an `alert`. A card that names a role carries "Ask <role>", which starts a thread to that role with the card's first line quoted, so a report can be followed up too |
+| The evidence | The facts the first lines rest on, set out: check names, paths, counts. A time is the owner's local time and how long ago; a duration is in minutes, hours or days. Never a count of seconds or milliseconds, never a full commit id (seven characters, linked when the commit is on GitHub) |
+| The detail | A park's `seen` text, a command, a job's log names, a working directory and JSON go under "Show the detail", closed. Nothing above it depends on reading it |
+| Commands | A `yard` command is never the owner's way out. Where only a command does it, the card names the role that runs it, and the owner's reply reaches that role (above) |
+| Links | The ticket opens the ticket screen. A pull request and a failed check link to GitHub when they exist there |
+| When it ends | A card whose cause ends closes itself with one line saying so, as a wait's alert does today |
+
+The cards, by that rule:
+
+| Card | First line | What it means, and what you can do |
+|---|---|---|
+| A park whose taker is the owner | "<Title> (<id>) is stopped: <the reason's headline>" | Who handed it over and why, when it was moved. Controls: "Let it continue" and "Hand to a role", the two console writes parks.md gives the owner, each with its effect. The fields `reason`, `step`, `seen`, `logs` and the count are the detail |
+| The `permissions:` question | As above | As above |
+| A host is down | "<Host> has been unreachable since <time>" | "<n> tickets on it wait." It stays an alert: only the owner may know the machine is gone for good. Nothing is needed while it may return; the card names the role that forgets a host, and says what forgetting does: its tickets stop and go to roles, and work on it that was not pushed is lost |
+| GitHub does not answer for a repo; a check has been queued too long | "GitHub has not answered for <repo> for <duration>", "CI has been queued for <duration> on <title> (<id>)" | How many tickets wait. "Nothing is needed from you: Yard carries on when it answers." |
+| A taker has left a park unanswered (parks.md, the stale alert) | "<Role> has not answered <title> (<id>) for <duration>" | "The ticket is stopped until someone takes it." Why it stopped, by the reason's headline. Control: "Hand to a role", with its effect |
+| Main is red (the root a later alert ticket writes; its closing line exists today) | "Main is red on <repo>: <check> failed" | "Merges are held until it is green." The check, linked, and the commit that turned it red. "Nothing is needed from you: <role> has it." It closes itself with "Main is green again; <n> merges were held" |
+| A pull request can merge only past a failing check | "<Title> (<id>) can merge only past a failing check" | The checks by name, linked. "Yard will not merge it. <Role> has the failure. Merging past it is yours alone, on GitHub", with the pull request's link |
+| A role reached its day's token cap | "<Role> has used its tokens for today" | Used and cap in words ("12.4 of 12 million"). "Its work waits until <local time>." The cap is the setting `max_tokens_per_day`, with a link to it in Settings |
+| An activation ended badly twice | "<Role> failed twice on <what it was doing> and was not restarted" | How it ended, in words. "Yard will not start it again by itself." No control: restarting a role acts only on one that is running, and this one is not. The card names the role `console.yardd_replies_to` gives, which looks at why, with "Ask <role>" |
+| Recorded as your answer | "<Role> recorded an answer as yours" | The words, quoted, and when. "If you did not say this, retract it under Settings, Answers recorded for you." |
+| A ticket ran as main's fix while main was red | Unchanged (order.md gives it) | A report; nothing is needed |
+
+Whether the owner should get the host, GitHub, queued-check, token-cap and failed-activation cards at all, when a role is the one that acts on them, is not settled here: they keep their addressee.
+
+### 49. Cards from `yardd` to the owner read by one rule
+
+Depends on the bug ticket for the permissions question.
+
+Done when:
+- [ ] A first line too long for the headline keeps its id and the template's words and cuts the filled-in parts, the longest first (tests with a long title and a long check name).
+- [ ] Each post `yardd` addresses to `owner`, and each park topic whose taker is the owner, is built by the rule and the table above; a test per card asserts its first line, its "what it means" line and its controls or its "Nothing is needed" line.
+- [ ] No such post's text outside "Show the detail" holds a `yard` command, a count of seconds or milliseconds, a full commit id or a park's `seen` text (one test walks every builder). The rule is on the words `yardd` composes: text it quotes, a workflow's diff or the words of a recorded answer, is outside it.
+- [ ] The post carries its detail apart from its text, and the console draws it closed under "Show the detail" (rendered test at 390px).
+- [ ] A park moved to the owner shows who moved it and why, and the two controls with their effects; the controls make the writes parks.md names (tests).
+- [ ] The token-cap card links to the setting; the failed-activation card names the role and carries "Ask <role>".
+- [ ] A card on which there is never anything for the owner to do is a `report` and is not under Needs you (the host card is not one: it stays an alert); one that can end closes itself when its cause ends (tests for the host and the failing-check cards).
+- [ ] The Headlines table and parks.md's body-fields lines are edited in this ticket's PR to read as this rule says.
