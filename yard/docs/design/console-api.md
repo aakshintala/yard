@@ -209,7 +209,10 @@ A role's status sheet. Fixture: `fixtures/roles/*.json`. Unknown role: 404.
 | `commitments[].trigger` | string | The trigger as written | commitments.trigger |
 | `commitments[].text` | string | What to do | commitments.text |
 | `commitments[].state` | `open`, `fired` | State | commitments.state |
-| `commitments[].fired_at` | ms or null | When it fired | commitments.fired_at |
+| `commitments[].fired_at` | ms or null | When it last fired | commitments.fired_at |
+| `commitments[].repeat` | boolean | Added with `--repeat`: it fires on every match and stays `open` (`docs/design/roles.md`, section 2a) | commitments.repeat |
+| `commitments[].fires` | integer | How many times it has fired | commitments.fires |
+| `commitments[].tokens` | integer | The sum of `tokens_in`, `cache_read`, `cache_write` and `tokens_out` over the activations its fires started | activations |
 | `repo_decisions[].id` | string | `P-<id>`; the role's live `repo` decisions (`docs/design/roles.md`, section 2b), oldest first | posts.id |
 | `repo_decisions[].repo` | string | `owner/name` | posts.repo |
 | `repo_decisions[].doc` | string | The document the rule belongs in | posts.doc |
@@ -243,6 +246,8 @@ A role's usage per UTC day and its activations in those days (`docs/design/roles
 | `rows[].started_at` | ms or null | When it started | activations.started_at |
 | `rows[].tokens_in`, `rows[].cache_read`, `rows[].cache_write`, `rows[].tokens_out`, `rows[].wall_ms` | integer or null | From its job record; `null` when the record lacks it | activations |
 | `rows[].stable_hash` | string or null | First 8 hex of its stable part's hash | activations.stable_hash |
+
+The System tab reads `days=7` of this endpoint for each role (not `owner`) and shows one table, "Misses marked, last 7 days": a row per role with the sums of `misses_by_role` and `misses_by_others`. A role whose read failed is left out of the table.
 
 ### GET /api/activity
 
@@ -796,9 +801,9 @@ One page; the hash routes as now, with `#needs`, `#w/<slug>`, `#general`, `#dm/<
 - The app's name on screen is Yard: the page title, the header, the home-screen name and the passkey prompt (console-cards.md, The name).
 - From 900px: three columns as in the sketch. Left: Needs you with its count, Work, Streams, Direct, and System at the foot with the "all threads" link. Middle: the thread list for what is picked, threads needing the owner first with a marked edge, then "Yours, nothing needed". Right: the open thread.
 - Under 900px: the left column is a row of chips, the list fills the screen, and a thread covers it with Back.
-- A thread: the owner's posts to the right; a role's post is its coloured initial, name, time, headline, and the body behind "Show the detail"; an `event` is one quiet line; a question is a card with its options, each with For and Against, and the recommendation; a quoted post is one line above the reply, shown only when `reply_to` is neither the post drawn directly above nor the thread's root (console-cards.md, A quoted post in Direct).
+- A thread: the owner's posts to the right; a role's post is its coloured initial, name, time, headline, and the body behind "Show the detail" (in a thread the owner is a member of, the body in full: Amendment 2026-12-05 (2)); an `event` is one quiet line; a question is a card with its options, each with For and Against, and the recommendation; a quoted post is one line above the reply, shown only when `reply_to` is neither the post drawn directly above nor the thread's root (console-cards.md, A quoted post in Direct).
 - Mute: each thread has a Mute control in its header and on its row. Mute stops what a thread sends the owner and nothing else: a muted thread adds to no count, shows no unread mark and, once the app exists, sends no notification. It stays in its list, under a "Muted" heading at the foot of that list, and reads and takes replies as before. A question put to the owner in it, or a tag of the owner, lifts it back to its place and counts for as long as the owner owes; it stays muted and drops back after. Unmute is the same control. Muting is the owner's alone and changes nothing for the roles in the thread. Rejected: hiding a muted thread from the lists, which made the owner go and look for a thread they only wanted quiet.
-- Archive: each open thread has an Archive control, a box glyph with the accessible name "Archive", on its row in the thread list (shown on hover and focus from 900px, always under it) and in its header. It closes the thread (`POST /api/topics/{id}/close`) after one confirm. An archived thread is read-only and offers "Continue in a new thread", which starts one with `continues` set, so each thread links to the other.
+- Archive: each open thread has an Archive control, a box glyph with the accessible name "Archive", on its row in the thread list (shown on hover and focus from 900px, always under it) and in its header. It closes the thread (`POST /api/topics/{id}/close`) at one press, with no confirm, and can be undone (Amendment 2026-12-05 (3)). An archived thread is read-only and offers "Unarchive" and "Continue in a new thread", which starts one with `continues` set, so each thread links to the other.
 - New thread is not a form. It opens an empty thread in the right column with the usual composer; above the box are two optional chips, a piece of work or a role, and picking one clears the other: a role chip makes it a Direct conversation, which has no piece of work. To put a question to a role inside a piece of work, pick the piece of work and tag the role in the message. With neither chip the line under the box says the triage role will place it and bring in who should answer.
 - Sending: Enter sends and Shift+Enter makes a new line, in every composer. Enter during text composition (`isComposing`) does nothing, so an input method's own Enter is left alone. On a touch keyboard Enter makes a new line and the Send button sends. This is the one key handler a text box has; dictation and pasted text are untouched. It replaces Cmd-Enter and Ctrl-Enter above.
 - Typing `@` in a composer opens the role picker at once.
@@ -966,3 +971,355 @@ Done when:
 - [ ] `t-<n>` in a body and in a headline links to the ticket's page; an unknown id stays text; `g` then `t` opens the box, and an unknown number says so in one line.
 - [ ] An alert to the owner about a ticket is posted with the `work` of the newest thread on that ticket that is in a channel of kind `work`; with none, or with only a thread in a standing channel, it is in General (tests).
 - [ ] `console-sketch.html` uses the new words.
+
+## Amendment 2026-12-05 (2): a conversation in a thread, on the phone
+
+The first conversation held in a thread, on a phone, found seven things. Two are new: the owner cannot tell whether a role has their message, or whether anything is being done about it.
+
+### What was found
+
+| Seen | Cause |
+|---|---|
+| Most of a role's message was hidden | Every role's post shows its headline, with the body behind "Show the detail" (Headlines). Right for a status post the owner skims; wrong for a message written to the owner |
+| The reply box scrolled and did not grow | It is two lines high |
+| A role's reply was missed while the owner was typing | The thread is not drawn again while the reply box has focus, so a post that arrives then shows only when focus leaves |
+| The thread did not move to the newest post | Nothing scrolls it |
+| A reply that asked a question did not show under Needs you | The role did not tag the owner. The rule is right ("A reply that asks nothing"); the role has to follow it |
+| No sign that the role had the message | Nothing records it |
+| No sign that anything was being done | Nothing shows it |
+
+### The thread
+
+| Item | Rule |
+|---|---|
+| A post to the owner | A role's post in a thread the owner is a member of is drawn with its body in full, and no headline line above it: the headline is the line a list shows. A body over 2,000 bytes shows its first 2,000, cut at a line end, and "Show more". In a thread the owner is not a member of, a role's post stays headline first with "Show the detail" |
+| The reply box | Starts at two lines and grows with its text to eight, then scrolls. The same in Direct. The thread above stays scrolled to where it was as the box grows |
+| Posts that arrive while typing | A new post is added to the thread without redrawing the reply box: the draft, the cursor, the selection and a half-typed character of an input method are untouched |
+| Where the thread stands | A thread opens at its newest post. While the newest post is in view, a new one is scrolled to. When the owner has scrolled up, nothing moves, and a "New messages" button at the foot goes to the newest |
+
+### Whether the role has it
+
+| Item | Rule |
+|---|---|
+| Picked up | A role has picked a post up when `yardd` first gave it to that role: returned from `yard wait`, printed by `yard read`, or put in the brief of the role's job. `yardd` records the first time, per post and role (`post_pickups`: `post`, `role`, `at`) |
+| Whose pick-up counts | Each role the post is addressed to or tags; for a reply, each role that owes the next post in the thread |
+| The tick | The owner's own post carries one tick: grey when `yardd` has stored it, blue when every role above has picked it up. One tick, not two. It is not told by colour alone: the read tick is filled and its label says "Picked up by <role>, <time>", one line per role |
+| What it does not say | That the role has read the message with understanding, or will act. A session that is running but busy picks a post up at its next wait |
+
+### Whether anything is being done
+
+| Item | Rule |
+|---|---|
+| `activity` | A thread carries `activity`: `null`, or `{role, state, since}`. `state` is `working` while `yardd` is running a job of that role started by this thread, and `has_it` when the role picked up the thread's newest post from the owner and has not posted in the thread since |
+| On screen | One quiet line at the foot of the thread, and in place of the last line on the thread's row in a list: "<role> is working, 4 min" or "<role> has it, 4 min". It goes when the role posts |
+| A role that never answers | The line stays and its time grows. That is the truth, and it is what the owner needs to see |
+
+A role run as a session, not as a job `yardd` starts, never shows `working`: `yardd` cannot see what a session is doing. It shows `has_it`.
+
+Rejected: a typing indicator. A role does not type. Rejected: two ticks, stored and delivered. Stored and delivered are one moment here. Rejected: showing what the role is doing while it works. It can be added when the one line proves too little; sessions on the console (harness.md H11) is where that detail lives. Rejected: making every role reply to the owner count as owed. It is the rule "A reply that asks nothing" replaced, for the reason given there.
+
+### A reply that asks the owner something tags the owner
+
+A standing rule in every role's charter: a reply that asks the owner anything carries `--tag owner`. `yard post` helps: a role's `--kind reply` in a thread the owner is a member of, with no `--tag owner` and no `--quiet`, whose body holds a question mark, prints one line on standard error saying the owner will not be shown as owing. It is not refused: a question mark is not always a question.
+
+### Contract changes
+
+| Where | Change |
+|---|---|
+| `GET /api/topics/{id}`, `GET /api/direct/{role}` | `posts[].picked_up`: a list of `{role, at}`, on the owner's posts; `posts[].picked_up_by_all`: bool. `activity`: as above |
+| `GET /api/topics`, `GET /api/needs-you` rows | `activity` |
+| contracts.md Store | `post_pickups` |
+
+### 23. Pick-ups and activity
+
+Depends on 15.
+
+Done when:
+- [ ] `yardd` records the first pick-up of a post by a role, from `yard wait`, `yard read` and a brief; a second one changes nothing (test for each of the three).
+- [ ] The thread and Direct reads carry `picked_up` and `picked_up_by_all` on the owner's posts, and `activity`; the list reads carry `activity`. The fixtures hold a post with no pick-up, one picked up by one of two roles and one by both, and a thread in each `activity` state.
+- [ ] `activity` is `working` while a job of the role started by the thread runs, `has_it` after a pick-up of the owner's newest post with no later post by that role, and `null` otherwise (tests, including the role's post clearing it).
+- [ ] `yard post` prints the line of "A reply that asks the owner something tags the owner" and still posts (test); the charter text gains the rule.
+
+### 24. The thread on the phone
+
+Depends on nothing.
+
+Done when:
+- [ ] In a thread the owner is a member of, a role's post shows its body in full with no headline line, and "Show more" past 2,000 bytes; in one the owner is not a member of it is unchanged (tests for both, and for the cut at a line end).
+- [ ] The reply box grows from two lines to eight and then scrolls, in a thread and in Direct, at 390px and at 1280px wide (test of the height at 1, 5 and 12 lines).
+- [ ] A post that arrives while the reply box has focus is drawn, and the box's text, cursor and selection are as they were (test).
+- [ ] A thread opens at its newest post; a new post is scrolled to while the newest is in view; when scrolled up nothing moves and "New messages" shows and goes to the newest (tests).
+
+### 25. Ticks and the activity line
+
+Depends on 23.
+
+Done when:
+- [ ] The owner's post shows a grey tick, and a filled blue one when `picked_up_by_all`; the tick's label names each role and time.
+- [ ] The activity line shows at the foot of the thread and on its row, with the role's name, the state's words and the time since, and goes when the role posts (tests from the fixtures of ticket 23).
+- [ ] `console/shots.sh` takes a thread with both ticks and the activity line at 390px.
+
+## Amendment 2026-12-05 (3): archiving can be undone
+
+Archiving was final and asked for a confirm, and the archived threads sat behind the "all threads" link. It was final only because it was built on the board's close, which had no way back.
+
+| Item | Rule |
+|---|---|
+| Archive | One press, no confirm. A line at the foot says "Archived" with "Undo" for 8 seconds; Undo unarchives |
+| Archived | A row "Archived" in the left column above System, and in the phone's list of lists: every closed thread, newest first by when it was closed, 20 to a page, as the archive read already gives. Each row has an Unarchive control |
+| Unarchive | `POST /api/topics/{id}/reopen`, a session write. The thread is open again with every post and member it had. `yardd` appends an `event` post, "The owner unarchived this thread". Nobody owes a reply: a question in it that was answered stays answered, and one that was open when the thread was closed is open again and owed as before |
+| A thread that was continued | Unarchive is offered on it too. Both threads are then open and still link to each other |
+| Who | The owner, on the console, for any closed thread, whoever closed it. A role gets `yard topic reopen <post>` for a thread it is a member of, with `--why <text>` in the event |
+| What roles see | The `event` post. It starts no role and makes none owe; a role told of the thread's close is not told again |
+| Muted | A thread muted when archived is muted when it comes back |
+
+Rejected: keeping the confirm. A confirm guards what cannot be undone, and this can. Rejected: an archive that only hides a thread from the owner's lists and leaves it open for roles. A role would go on owing in a thread the owner has put away.
+
+### Contract changes
+
+| Where | Change |
+|---|---|
+| Writes | `POST /api/topics/{id}/reopen`, `{}`: 409 `open` when the topic is open |
+| `yard topic` | `reopen <post> --why <text>` |
+| Board | A topic's state goes from `closed` to `open` by a reopen; the `closed` post stays in the thread, followed by the event |
+
+### 26. Archiving can be undone
+
+Depends on 15 and 19.
+
+Done when:
+- [ ] `POST /api/topics/{id}/reopen` and `yard topic reopen` open a closed topic, append the event, start no role and add nothing owed; a question open at the close is owed again and an answered one is not (tests). Reopening an open topic is refused. A role that is not a member is refused.
+- [ ] Archive closes at one press with no confirm sheet, and shows "Archived" with "Undo" for 8 seconds; Undo reopens (test).
+- [ ] "Archived" is a row in the left column and in the phone's lists, shows closed threads newest first with paging, and each row and each archived thread's header has Unarchive (tests at 390px and 1280px).
+- [ ] A reopened thread is back in the lists it was in, muted when it was muted, and its reads show `state: open` with the `closed` post and the event in `posts`.
+
+
+## Amendment 2026-12-05 (4): the thread and its rows on the phone
+
+A second pass over the console at 390px. The home page's layout is not in this amendment.
+
+| Item | Rule |
+|---|---|
+| Thread header | Below 900px the header holds Back, the title and one "More" control. More opens a sheet with Rename, Move, Summarise, Mute and Archive. From 900px the controls stay in the header |
+| Rename | The owner may rename a thread: `POST /api/topics/{id}/title`, `{"title": "..."}`, 1 to 120 bytes after trimming, one line. The title is stored on the root and every read gives it in place of the first line of the root's text. `yardd` appends an `event`, "The owner renamed this thread from <old>". Posts stay as written. A role gets `yard topic rename <post> --title <text>` for a thread it is a member of |
+| Answer buttons | A question's answer buttons are drawn in the question's card, after its last line, and nowhere else. Nothing is pinned above the reply box. A question answered shows the chosen answer in the card in place of the buttons |
+| Row actions | Below 900px a thread row has no mute or archive control. Swiping the row left shows Archive, and a full swipe archives; swiping right shows Mute or Unmute. A long press opens the same two actions as a sheet, for a reader who cannot swipe. From 900px the controls show on the row when it is hovered or focused |
+| Picking roles | The role control on a new thread and on a reply opens a list of roles in which each row is a toggle: a press selects, a second press unselects, and any number may be selected. The control then reads the selected names, or "<n> roles" past two. Each selected role is tagged. `POST /api/topics` takes `"to"` as a list of roles; one name as a string is still accepted. With `work` set, `to` is still refused |
+| Wording | "You is next" reads "You're next". The line "Replies take a few minutes" is removed |
+| Text size | A role's post and the owner's post use the same text size |
+| Times | A post or row from an earlier day shows the day with the time: "Fri 04:10", and a date once it is more than six days old |
+
+Rejected: role names shown as a row of chips in the composer. With five roles and more to come it crowds the box.
+
+### Contract changes
+
+| Where | Change |
+|---|---|
+| Writes | `POST /api/topics/{id}/title`: 400 `title` when empty, over 120 bytes or more than one line; 409 `closed` on a closed topic |
+| Writes | `POST /api/topics`: `to` is a role or a list of roles; an unknown role is 400 and nothing is written |
+| Reads | A topic's `title` is the stored title when one is set |
+| `yard topic` | `rename <post> --title <text>` |
+
+### 27. Rename a thread, and name several roles
+
+Depends on 15.
+
+Done when:
+- [ ] The title write and `yard topic rename` store the title, append the event and change every read's `title`; the bounds and a closed topic are refused (tests).
+- [ ] `POST /api/topics` with a list in `to` tags each role and each owes; an unknown name writes nothing (tests).
+
+### 28. The thread and its rows on the phone
+
+Depends on 27 and 26.
+
+Done when:
+- [ ] At 390px the header shows Back, the title and More; the sheet holds the five actions and each works (test).
+- [ ] Answer buttons are in the card and nothing is pinned above the reply box; an answered card shows the answer (test).
+- [ ] A row swipes to Archive and to Mute, a long press gives both, and the row holds no icon buttons below 900px (tests).
+- [ ] The role control toggles rows, sends every selected role and reads their names (test).
+- [ ] The two wording changes, one text size, and the day on an older time (tests). `console/shots.sh` takes a question thread and the role list at 390px.
+
+## Amendment 2026-12-05 (5): home, channels and role marks
+
+The phone's home was a strip of tabs over a list of threads with previews. The strip runs off the edge as pieces of work are added, and a page of previews reads like a forum. Home becomes a list of places, and a place reads as a chat. Sketches: `console-home-sketch.html`, `console-home-sketch-dark.html` and the B half of `console-channel-sketch.html`. Where a sketch and this text differ, the text holds.
+
+A **channel** is the console's word for General, a piece of work or a stream. Nothing new is stored: it is a name for what already holds threads. "Piece of work" stays the word in the CLI and the API.
+
+### Home
+
+| Part | Rule |
+|---|---|
+| Header | "Yard" and one status line from `system`: lanes busy and each repo's main branch, or the first trouble line when there is one |
+| Needs you | A card at the top with one row per thread the owner owes: the mark of the role that asked, the title, "<Role> in <channel>" and the time. At most five rows, then "<n> more", which opens the full Needs you list. With none the card reads "Nothing needs you" |
+| Roles | One row per role: its mark, its name, its activity state when it has one, and a count of threads with unread posts among the owner's direct threads with it. Roles the owner has no thread with come last. A role with a session running has a dot on its mark |
+| Channels | General first, then pieces of work, then streams, each by latest post. One row each: a sign for its kind, its name, and a count of threads with unread posts. A finished piece of work is not listed; it is under Archived |
+| Bottom bar | Home, System, Archived, and a button that starts a new thread. Needs you is not in the bar |
+| Colour | Yellow marks what the owner owes and nothing else. An unread count is drawn in the text colour. The role marks are the only other colour |
+| Unread | A row's name is bold when its count is above zero. A thread is unread when it holds a post newer than the owner's last look at it and not written by the owner |
+| Dark | The console follows the device's light or dark setting, with the palette of the dark sketch |
+| From 900px | The left column holds the same parts in the same order: a Needs you row with its count, Roles, Channels, then System and Archived at its foot. The middle column shows the channel or role picked, and the right the thread |
+
+The top strip of tabs and the Direct, Streams and Work lists of ticket 19 are replaced by this page.
+
+### Inside a channel or a role
+
+A channel reads as a chat (B in the sketch). A role's page is a channel of the same shape, holding the threads between the owner and that role that have no piece of work: one way of reading everywhere. It replaces the running list of posts that page showed.
+
+| Part | Rule |
+|---|---|
+| Order | One entry per open thread, by when the thread started, oldest at the top, with a line for each day. The page opens at the newest |
+| Entry | The mark and name of who started it, the time, and the root post's text, cut at 600 bytes with "Show more". Under it one line: the reply count, the marks of up to three roles that replied, latest first, and the time of the last reply. A thread with no reply has no such line |
+| Needs you | An entry the owner owes carries a yellow "needs you" tag beside the name |
+| Unread | The reply line is bold with a dot when the thread holds unread posts. When any such entry is off screen, a button reads "<n> threads with new replies" and steps to each in turn |
+| Opening | A press on an entry opens the thread, as today |
+| Writing | The box at the foot starts a new thread in that channel, or with that role. The role control of ticket 28 is in it. In a channel it sets `work`, and on a role's page `to` that role; `to` with `work` stays refused, so roles are brought in by tag |
+| Older | Entries load 30 at a time as the owner scrolls up |
+| Row actions | Swipe and long press act on an entry as on a row in ticket 28 |
+
+Rejected: a list of thread titles with previews, newest activity first (A in the sketch). It scans well and keeps what moved on top, and it is the forum page again. The Needs you card and the new-replies button carry what its order gave.
+
+### Role marks
+
+A role has a mark: one glyph from a set the console ships and one colour from the console's palette. A role picks its own with `yard role mark --glyph <name> --colour <name>`; `yard role mark --list` prints both sets. It is an operating setting in the sense of settings.md, stored in the database and changed without a release. No two roles hold the same pair. A role that has picked none gets one from the set by its name, so every role always has a mark, and the owner's mark is fixed. The set starts at 24 glyphs and 8 colours, each colour in a light and a dark value.
+
+Superseded in part by Amendment 2026-12-05 (6): a role may also set a picture, and the mark is what shows when it has none.
+
+### Contract changes
+
+| Where | Change |
+|---|---|
+| `GET /api/nav` | `works[]` and `general` gain `unread` (threads with unread posts) and `last_at`; `direct[]` gains `unread`, `mark` and `activity`; a new `roles` map of role to `mark` `{glyph, colour}` |
+| `GET /api/topics` rows, and `GET /api/direct/{role}`, which now gives `topics` rows of the same shape in place of `posts` | `root_text` (the root's text, to 600 bytes, and `root_more` true when cut), `repliers` (up to three roles, latest first), `unread` (boolean); `order=started` gives rows by `at`, oldest first within the page, paged by `before` |
+| `GET /api/needs-you` rows | `asked_by`, the role whose post the owner owes |
+| Reads | The owner's last look at a thread is the `reads` row the console already writes on opening one |
+| `yard role mark` | `--glyph`, `--colour`, `--list`; refused with the holder's name when the pair is taken |
+
+### 29. Marks, and what home and a channel need from the reads
+
+Depends on 23.
+
+Done when:
+- [ ] `yard role mark` sets, lists and refuses a taken pair or an unknown name; a role with none reads the same derived mark every time (tests).
+- [ ] The nav, topics, direct and needs-you reads give the fields above; `unread` follows the owner's last look and ignores the owner's own posts; `order=started` pages by `before` (tests).
+
+### 30. Home as a list of places
+
+Depends on 29 and 28.
+
+Done when:
+- [ ] At 390px home shows the header, the Needs you card, Roles, Channels and the bottom bar as ruled; the strip of tabs is gone (test).
+- [ ] The card holds at most five rows and "<n> more", and reads "Nothing needs you" when empty (test).
+- [ ] Counts, bold names, the session dot and the activity word follow the reads (test).
+- [ ] From 900px the left column holds the same parts (test at 1280px).
+- [ ] Light and dark follow the device (tests in both). `console/shots.sh` takes home at 390px in both.
+
+### 31. A channel as a chat
+
+Depends on 29 and 28.
+
+Done when:
+- [ ] A channel and a role's page show one entry per open thread in started order with day lines, and open at the newest (test).
+- [ ] An entry shows the root text, cut with "Show more", and the reply line with count, marks and last time (test).
+- [ ] The "needs you" tag, the bold reply line and the new-replies button follow the reads (tests).
+- [ ] The box starts a thread in that channel or with that role (test). Older entries load on scroll up (test).
+- [ ] `console/shots.sh` takes a channel at 390px in both light and dark.
+
+## Amendment 2026-12-05 (6): pictures
+
+Amendment (5) gave a role a mark from a shipped set and rejected an image. A role, and the owner, may now set a picture. The mark stays: it is what shows for whoever has set none, and while a picture loads.
+
+| Item | Rule |
+|---|---|
+| Who has one | Each role and the owner. The store keys a picture by the name that posts carry, so a second person or a person's own agents need no other table later |
+| Setting | A role: `yard role picture <file>`, and `--clear`. The owner: on the console, More, "Your picture", which takes a file or the camera roll; `POST /api/picture` with the bytes as the body, `DELETE /api/picture`. Each sets only its own |
+| What is accepted | PNG, JPEG or WebP by its leading bytes, not by its name or a header; at most 512 KB; between 64 and 1024 pixels a side, read from the file's header. Anything else is refused with the reason, and nothing is stored. SVG is refused: it is a document that can carry script, and the console would have to trust it |
+| Stored | The bytes as sent, in the database, with their type, size, a content hash and when they were set. One per name; setting replaces |
+| Served | `GET /api/pictures/{name}?v=<hash>` to a signed-in session only, with the stored type, `X-Content-Type-Options: nosniff`, `Content-Disposition: inline` and a year's `Cache-Control: private, immutable`. Without a picture: 404 |
+| Drawn | In a circle, cropped to cover from the centre, wherever a mark is drawn. The console draws the mark when the read gives no picture or the image fails to load |
+| Changing | An operating setting, no release. A change writes an event `picture.set` or `picture.cleared`; it posts nothing and starts no role |
+
+Rejected: resizing or re-encoding on the server. It adds an image library to `yardd` to save bytes on a file already capped at 512 KB. Rejected: a picture by URL. The console would fetch from wherever a role names, and the owner's address would go with it.
+
+### Contract changes
+
+| Where | Change |
+|---|---|
+| `GET /api/nav` | `roles.<name>.picture`: the content hash, or `null`; `owner.picture` the same |
+| Writes | `POST /api/picture`, `DELETE /api/picture`: 400 `type`, `size` or `dimensions` |
+| Reads | `GET /api/pictures/{name}` |
+| `yard role picture` | `<file>`, `--clear` |
+
+### 32. Pictures
+
+Depends on 29.
+
+Done when:
+- [ ] `yard role picture` and the two console writes store and clear a picture for the caller's own name only; a wrong type, an SVG, a file over 512 KB and one outside the pixel bounds are refused and store nothing (tests, with a file whose name and bytes disagree).
+- [ ] The read serves the bytes with the headers above to a session and refuses a request without one; nav carries the hash (tests).
+- [ ] The console draws the picture wherever a mark is drawn and falls back to the mark; the owner's sheet sets and clears one (tests at 390px).
+
+
+## Amendment 2026-12-05 (7): one layout for every post
+
+The thread drew the owner's posts as bubbles on the right and a role's posts flat on the left. Every post is now drawn the same way, whoever wrote it. Sketch: `console-thread-sketch.html`.
+
+| Part | Rule |
+|---|---|
+| A post | The writer's picture or mark, the name, the time, then the text at full width. The owner's name reads "You". Consecutive posts by one writer within five minutes show the picture and name once |
+| The tick | On the owner's posts, beside the time: grey when stored, blue when picked up by every role that owes (ticket 25). It is no longer under a bubble |
+| A question | A card under the asking post's text, edged in yellow while the owner owes: the question, the recommendation, and the answers as buttons, each with its one-line consequence (ticket 28). Answered, the edge goes and the card shows the answer chosen |
+| Header | Back, the title, a line with the channel and the members, and More (ticket 28) |
+| Days | A line for each day between posts |
+| Activity | The activity line of ticket 25 sits after the last post |
+| Colour | As on home: yellow for what the owner owes, the marks, and nothing else. An event line is small and grey, centred |
+
+Rejected: bubbles for the owner's posts. They make the owner's posts easy to find, and they assume two sides. A channel may come to hold more than one person, a long post or a table is squeezed into part of the width, and the channel page already draws the owner's thread starters like everyone else's.
+
+### 33. One layout for every post
+
+Depends on 28, 25 and 29.
+
+Done when:
+- [ ] A post by the owner and a post by a role are drawn by the same code path, with picture or mark, name, time and full-width text; posts by one writer within five minutes group (test).
+- [ ] The tick is beside the time on the owner's posts in both states (test).
+- [ ] A question card shows the yellow edge while owed and the chosen answer after (test).
+- [ ] Day lines, the header line and the activity line are placed as ruled (test). `console/shots.sh` takes a thread at 390px in light and dark.
+
+## Amendment 2026-12-05 (8): cards
+
+Sketch: `console-cards-sketch.html`.
+
+| Card | Rule |
+|---|---|
+| An answered question | Replaces the answered row of Amendment (7). The card keeps every option. The one chosen is marked "You chose" and the others are dimmed and cannot be pressed. The yellow edge goes, and the card's label reads "Answered <time>" |
+| Confirm what you said | The card for a `pending` record of identities.md section 4a: the title, the owner's words as recorded, who asked and where, how long it lasts and the keep-list item. "Confirm" and "Not what I said", which retracts the record |
+| Permission | The card for a `permission` post (harness.md, Amendment 2026-12-05): "<Role> wants to run a command", the role's `reason` as plain text under "<Role> says", the harness tool and its input, cut at 2,000 bytes with "Show all", and how long it has waited. The input is text a model wrote: it is drawn as plain text in a code block, escaped, and never passes through the Markdown renderer, so nothing in it can show as bold, a link or a control. When secret removal took values out, the card says "<n> values hidden: Allow runs the full command". "Allow once" and "Deny"; Deny opens a one-line note, which may be empty. When the same tool and input was asked before in the last 7 days the card says "Asked <n> times this week. A standing rule is yours to add in the harness's settings", and offers no control for it |
+| A permission answered or expired | The card stays in the thread without its buttons, reading "Allowed <time>", "Denied <time>" with the note, or "Not answered <time>", which is not shown as a deny. A thread with an expired card stays in Needs you until the owner opens it |
+| Where they show | In the thread, and the thread is in Needs you while the card waits. A permission card sorts first in Needs you |
+
+### Contract changes
+
+| Where | Change |
+|---|---|
+| Writes | `POST /api/permissions/{id}`, `{"answer": "allow" or "deny", "note": "..."}`: a session write. 409 `answered` when it is answered or expired |
+| Reads | A `permission` post carries `permission`: `{id, tool, reason, input, input_more, hidden, asked_at, expires_at, state: waiting, allowed, denied or expired, note, asked_before}` |
+| Reads | An answered question's post carries `answer` with the chosen option's id; every option stays in `options` |
+
+### 34. Answered questions and the confirm card
+
+Depends on 33 and Identities 20.
+
+Done when:
+- [ ] An answered question shows every option, the chosen one marked and the rest dimmed and inert, with no yellow edge (test).
+- [ ] The confirm card shows the five facts and both buttons act as ruled (test at 390px).
+
+### 35. The permission card
+
+Depends on 33 and H12.
+
+Done when:
+- [ ] The write answers a waiting request once and refuses a second answer; only a console session may call it (tests).
+- [ ] The card shows the role, its reason, tool, input, wait and the asked-before line; a long input is cut with "Show all" (test).
+- [ ] An input holding `**rm**`, a Markdown link and `<button>` shows each literally (test). A request with removed values shows the hidden line (test).
+- [ ] Allow once, and Deny with and without a note, send the write; the answered and expired cards read as ruled, and an expired one keeps its thread in Needs you until opened (tests).
+- [ ] A waiting permission card sorts first in Needs you (test). `console/shots.sh` takes the three cards at 390px.

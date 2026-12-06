@@ -105,6 +105,7 @@ fn the_box(dir: &Path) -> (Config, WorkerConfig, PathBuf) {
         (&config.service.backup_dir, 0o700),
         (&config.worktrees, 0o750),
         (&worker.worktrees, 0o700),
+        (&worker.bare(), 0o700),
     ] {
         fs::create_dir_all(path).unwrap();
         mode(path, bits);
@@ -163,6 +164,7 @@ fn a_box_laid_out_as_install_md_says_passes_every_line() {
             "worktrees root (the runner's)",
             "worker token (yardd's copy, host lane-host)",
             "worker token (the worker's)",
+            "worker's bare repositories",
             role,
         ]
     );
@@ -181,6 +183,7 @@ fn a_mismatch_exits_1_and_names_what_the_path_has() {
     let (config, worker, credentials) = the_box(&dir);
     mode(&dir.join("store"), 0o755);
     mode(&worker.token_file, 0o440);
+    mode(&worker.bare(), 0o750);
     // No socket either: a mismatch still decides the code.
     let lines = lines(&config, Some(&worker), &credentials, &Fake::new());
     let found = outcomes(&lines);
@@ -191,6 +194,10 @@ fn a_mismatch_exits_1_and_names_what_the_path_has() {
     assert_eq!(
         found["worker token (the worker's)"],
         Outcome::Mismatch("yard 0440".to_string())
+    );
+    assert_eq!(
+        found["worker's bare repositories"],
+        Outcome::Mismatch("yard 0750".to_string())
     );
     assert!(matches!(found["socket"], Outcome::CannotCheck(_)));
     assert_eq!(exit_code(&lines), 1);
@@ -292,6 +299,7 @@ fn a_single_host_install_skips_the_box_only_lines() {
         "worktrees root (the runner's)",
         "worker token (yardd's copy)",
         "worker token (the worker's)",
+        "worker's bare repositories",
         "role token ([client] token_file)",
     ] {
         assert!(

@@ -254,6 +254,16 @@ pub fn lines(
             "no worker config given",
         ),
     });
+    let label = "worker's bare repositories";
+    out.push(match worker {
+        Some(worker) => check(plain(label, &worker.bare(), user(WORKER), 0o700), accounts),
+        None => skipped(
+            label,
+            None,
+            format!("{WORKER} 0700"),
+            "no worker config given",
+        ),
+    });
     let label = "role token ([client] token_file)";
     out.push(match &config.client.token_file {
         Some(path) => check(
