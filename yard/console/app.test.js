@@ -684,6 +684,35 @@ test("Markdown keeps a single newline as a break and links a bare URL and #<id>,
   assert.doesNotMatch(md("<mailto:a@example.com> www.example.com a@example.com [x](/relative) [y](#here)"), /<a /, "only http and https are links");
 });
 
+test("a #<id> inside emphasis links, judged by the visible text before it", async () => {
+  const page = boot({ fixtures: true, fetch: down });
+  await tick();
+  const md = text => page.run(`mdHtml(${JSON.stringify(text)}, new Set([50]))`);
+  const ref = `<a href="#post-50" data-post="50">#50</a>`;
+  assert.match(md("**#50**"), new RegExp(`<strong>${ref}</strong>`));
+  assert.match(md("*#50* and ~~#50~~"), new RegExp(`<em>${ref}</em> and <s>${ref}</s>`));
+  assert.match(md("See **#50** and (*#50*)"), new RegExp(`See <strong>${ref}</strong> and \\(<em>${ref}</em>\\)`));
+  assert.match(md("one\n**#50**"), new RegExp(`one<br>\\s*<strong>${ref}</strong>`));
+  assert.doesNotMatch(md("**a**#50 and `x`#50 and **a#50**"), /data-post/, "text before it, in or out of emphasis, makes it part of a word");
+  assert.doesNotMatch(md("**`#50`**"), /data-post/, "not in code");
+});
+
+test("a report's full body in the role sheet draws Markdown, and a done-when item does too", async () => {
+  const page = boot({ fixtures: true, fetch: down });
+  await tick();
+  const role = { ...fixture("roles/flywheel.json") };
+  role.posts = [{ at: 1, decision: null, id: 3, kind: "report", lines: ["Merged **t-56**", "", "```", "yard card check", "```", "", "[the PR](https://example.com/pull/56)"], sender: "flywheel", ticket: "t-56" }];
+  const rv = page.run(`roleView(${JSON.stringify(role)}, { topics: [] })`);
+  assert.match(rv, /<div class="md"><p>Merged <strong>t-56<\/strong><\/p>\s*<pre><code>yard card check\n<\/code><\/pre>/);
+  assert.match(rv, /<a href="https:\/\/example\.com\/pull\/56" target="_blank" rel="noopener noreferrer">the PR<\/a>/);
+  assert.doesNotMatch(rv, /<li>Merged/, "not one list item per line");
+  page.run(`state.open = { kind: "t", id: "t-44" }`);
+  const t = { ...fixture("tickets/t-44.json"), done_when: ["Run `yard card check` and **pass**", "See [docs](https://example.com/d)"] };
+  const tv = page.run(`ticketView(${JSON.stringify(t)}, [{ topics: [] }, { topics: [], next_before: null }])`);
+  assert.match(tv, /<li><div class="md"><p>Run <code>yard card check<\/code> and <strong>pass<\/strong><\/p>\s*<\/div><\/li>/);
+  assert.match(tv, /<li><div class="md"><p>See <a href="https:\/\/example\.com\/d" target="_blank" rel="noopener noreferrer">docs<\/a><\/p>/);
+});
+
 test("a question draws its context, For, Against and recommendation as Markdown; a headline and an option label stay text", async () => {
   const page = boot({ fixtures: true, fetch: down });
   await tick();

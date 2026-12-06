@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Checks the console without a browser or a dependency:
 #   - app.js parses, and app.test.js runs it against a stub page (when node is installed);
+#   - browser.test.js runs the page in headless Chrome: no request leaves the origin, and a wide table and long code
+#     scroll inside the post at 390px (skipped, with a line saying so, when no Chrome is found);
 #   - every fixture parses and has every field docs/design/console-api.md names;
 #   - every ticket, role and topic in a list has its detail fixture;
 #   - a null appears only where the contract says "or null";
@@ -14,6 +16,7 @@ here="$(cd "$(dirname "$0")" && pwd)"
 if command -v node >/dev/null 2>&1; then
   node --check "$here/app.js"
   node "$here/app.test.js"
+  node "$here/browser.test.js"
 else
   echo "check.sh: node not found, skipping the app.js syntax check"
 fi

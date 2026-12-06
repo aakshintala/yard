@@ -273,16 +273,20 @@ md.core.ruler.push("post_ref", s => {
   for (const block of s.tokens) {
     if (block.type !== "inline") continue;
     const out = [];
-    let inLink = 0;
+    let inLink = 0, last = "";   // last: the last visible character before this token; a tag such as <strong> adds none
     for (const t of block.children) {
       if (t.type === "link_open") inLink++;
       if (t.type === "link_close") inLink--;
-      const prev = out[out.length - 1];
-      if (t.type !== "text" || inLink) { out.push(t); continue; }
-      const lineStart = !prev || /break$/.test(prev.type);   // a ref may open the text only at the start of a line
+      if (t.type !== "text" || inLink) {
+        if (/break$/.test(t.type)) last = "";
+        else if (t.type === "code_inline" || t.type === "link_close") last = "x";
+        out.push(t);
+        continue;
+      }
+      const opens = !last || /[\s(]/.test(last);   // a ref may open the visible text or follow a space or "("
       let at = 0;
       for (const m of t.content.matchAll(/(^|[\s(])#(\d+)\b/g)) {
-        if (!m[1] && !lineStart) continue;
+        if (!m[1] && !(m.index === 0 && opens)) continue;
         out.push(text(t.content.slice(at, m.index + m[1].length)));
         const open = new s.Token("link_open", "a", 1), id = m[2];
         open.attrs = [["href", s.env.ids && s.env.ids.has(Number(id)) ? `#post-${id}` : `#${state.view}/topic/${id}`], ["data-post", id]];
@@ -290,6 +294,7 @@ md.core.ruler.push("post_ref", s => {
         at = m.index + m[0].length;
       }
       out.push(at ? text(t.content.slice(at)) : t);
+      if (t.content) last = t.content.slice(-1);
     }
     block.children = out;
   }
@@ -800,8 +805,7 @@ function systemHtml(d) {
 const TONE = { normal: "", warn: "amber", bad: "red", good: "green" };
 const tagFor = k => ({ decision: "green", alert: "red", report: "plain" }[k] || "plain");
 function oldPostHtml(p) {
-  const body = p.kind === "report" ? `<ul class="facts">${p.lines.map(b => `<li>${esc(b)}</li>`).join("")}</ul>`
-    : p.kind === "decision" ? mdHtml(p.lines.join("\n")) : p.lines.map(b => `<div class="pos">${esc(b)}</div>`).join("");
+  const body = p.kind === "report" || p.kind === "decision" ? mdHtml(p.lines.join("\n")) : p.lines.map(b => `<div class="pos">${esc(b)}</div>`).join("");
   const d = p.decision;
   return body + (d ? `<div class="by">Decided by ${esc(p.sender)} ${hm(p.at)}; ${d.ratified_by ? `ratified by ${esc(d.ratified_by)} ${hm(d.ratified_at)}` : "not yet ratified"}</div>` : "");
 }
@@ -841,7 +845,7 @@ function ticketView(t, [openTs, closedTs]) {
   if (t.problem != null) h += `<div class="card" data-part="problem"><h3>Problem</h3>${mdHtml(t.problem)}</div>`;
   if (t.after != null) h += `<div class="card" data-part="after"><h3>After this</h3>${mdHtml(t.after)}</div>`;
   if (t.problem == null && t.after == null) h += `<div class="card" data-part="intro"><h3>What it is for</h3>${t.intro ? mdHtml(t.intro) : `<p class="meta">This ticket does not say what it is for.</p>`}</div>`;
-  if (t.done_when.length) h += `<div class="card" data-part="done-when"><h3>Done when</h3><ul>${t.done_when.map(x => `<li>${esc(x)}</li>`).join("")}</ul></div>`;
+  if (t.done_when.length) h += `<div class="card" data-part="done-when"><h3>Done when</h3><ul>${t.done_when.map(x => `<li>${mdHtml(x)}</li>`).join("")}</ul></div>`;
   h += `<div class="card" data-part="review"><h3>Review</h3><p>${esc(reviewSentence(t.review))}</p></div>`;
   if (t.spend && t.spend.jobs) h += spendCard(t.spend);
   const live = t.decisions.filter(d => !d.replaced_by), replaced = t.decisions.filter(d => d.replaced_by);
