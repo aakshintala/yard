@@ -61,7 +61,7 @@ a { color: var(--owner); }
 .t { display: block; width: 100%; text-align: left; background: none; border: 0; border-top: 1px solid var(--rule); padding: 13px 18px 14px; position: relative; }
 .t:hover { background: #E8ECE5; }
 .t[aria-current="true"] { background: var(--sheet); }
-.t .title { display: block; font-weight: 700; font-size: 16px; line-height: 1.3; padding-right: 52px; overflow-wrap: anywhere; }
+.t .title { display: block; font-weight: 700; font-size: 16px; line-height: 1.3; padding-right: 96px; overflow-wrap: anywhere; }
 .t .last { display: block; color: var(--quiet); font-size: 14px; margin-top: 3px; overflow-wrap: anywhere; }
 .t .in { display: block; color: var(--quiet); font-size: 13px; margin-top: 5px; padding-right: 80px; }
 .t time { position: absolute; right: 18px; top: 14px; font-size: 13px; color: var(--quiet); }
@@ -90,6 +90,7 @@ a { color: var(--owner); }
 .thread .where { color: var(--quiet); font-size: 14px; margin: 3px 0 0; }
 .thread > header > div { flex: 1 1 260px; min-width: 0; }
 .thread .tools { display: flex; gap: 8px; flex: none; justify-content: flex-end; align-items: center; flex-wrap: wrap; }
+.more, .swipe { display: none; }   /* phone only: More in a thread's header, and the actions a swipe uncovers on a row */
 .back { display: none; background: none; border: 0; padding: 0 8px 0 0; font-size: 16px; color: var(--owner); font-weight: 700; }
 .sum { background: none; border: 1px solid var(--ink); border-radius: 8px; padding: 6px 12px; font-size: 14px; white-space: nowrap; }
 .posts { flex: 1; overflow: auto; padding: 22px 28px 8px; overflow-wrap: anywhere; }
@@ -135,6 +136,8 @@ details:not([open]) summary .less { display: none; }
 .opt .pro, .opt .con { font-size: 15px; color: #4A4424; }
 .opt .rec, .recw { font-size: 14px; font-weight: 700; }
 .recw { margin: 0 0 8px; }
+.question .picks { margin: 4px 0 6px; }
+.question .answered { margin: 4px 0 8px; font-size: 15px; }
 /* Markdown (console-cards.md). A wide table or a long code line scrolls inside the post; the page never scrolls sideways. */
 .md { min-width: 0; max-width: 100%; }
 .md > :first-child { margin-top: 0; }
@@ -181,6 +184,9 @@ textarea:focus, select:focus, input:not([type=checkbox]):not([type=radio]):focus
 .picker li { display: flex; align-items: center; gap: 6px; padding: 2px 8px; }
 .picker .tagit { flex: 1; display: flex; align-items: center; gap: 10px; background: none; border: 0; border-radius: 8px; padding: 6px 8px; text-align: left; }
 .picker .tagit:hover, .picker .ccit:hover { background: var(--ballast); }
+.picker .tagit .on { margin-left: auto; visibility: hidden; font-weight: 700; }
+.picker .tagit[aria-pressed="true"] { font-weight: 700; }
+.picker .tagit[aria-pressed="true"] .on { visibility: visible; }
 .picker .ccit { background: none; border: 1px solid var(--rule); border-radius: 8px; padding: 4px 10px; font-size: 14px; color: var(--quiet); }
 
 /* forms */
@@ -259,6 +265,7 @@ dialog.sheet::backdrop { background: rgba(28, 42, 36, .35); }
 .choice input { width: 18px; height: 18px; accent-color: var(--owner); }
 .acts { display: flex; gap: 10px; justify-content: flex-end; flex-wrap: wrap; margin-top: 16px; }
 .acts .new { padding: 10px 16px; font-size: 15px; border-radius: 10px; }
+.acts.list-acts { flex-direction: column; align-items: stretch; }
 .pk { background: var(--lamp-soft); padding: 8px 10px; border-radius: 8px; margin-top: 10px; font-weight: 700; font-size: 14px; }
 .note { font-size: 13px; color: var(--quiet); }
 kbd { font: 13px ui-monospace, Menlo, monospace; border: 1px solid var(--rule); border-bottom-width: 2px; border-radius: 4px; padding: 0 5px; }
@@ -285,7 +292,13 @@ dl.keys { grid-template-columns: max-content 1fr; gap: 8px 14px; }
   .back { display: inline-flex; align-items: center; min-height: 44px; vertical-align: middle; }
   .thread > header { padding: 14px 16px 12px; position: sticky; top: 0; background: var(--sheet); z-index: 2; gap: 8px; }
   .thread h2 { font-size: 19px; }
-  .thread > header > div { flex-basis: 100%; }
+  .thread > header { flex-wrap: nowrap; align-items: center; }
+  .thread > header > div { flex: 1 1 0; }
+  .thread > header .tools { display: none; }
+  .more { display: inline-flex; align-items: center; flex: none; }
+  /* A role's post reads at the owner's size, the phone's reading size; code keeps the size it had (.88 of 15px). */
+  .post .head, .post .body { font-size: 17px; }
+  .post .body .md code { font-size: 13.2px; }
   .posts { padding: 18px 16px 4px; overflow: visible; }
   .composer { padding: 12px 16px 16px; position: sticky; bottom: 0; }
   .picker { left: 16px; width: calc(100% - 32px); }
@@ -293,9 +306,18 @@ dl.keys { grid-template-columns: max-content 1fr; gap: 8px 14px; }
   .archbar { padding: 12px 16px 16px; position: sticky; bottom: 0; background: var(--sheet); }
   .new, .sum, .send, .pick, .picker .tagit, .picker .ccit, .choice, .reply { min-height: 44px; }
   .chip button, .x { min-width: 44px; min-height: 44px; }
-  .rowacts { opacity: 1; bottom: 2px; right: 6px; }
   .ico { min-width: 44px; height: 44px; }
-  .t .in { padding-right: 100px; }
+  /* A row holds no buttons: a swipe slides it aside to uncover Mute on the left and Done on the right. */
+  .rowacts { display: none; }
+  .t .in { padding-right: 0; }
+  .trow { overflow: hidden; -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; }
+  .trow .t { background: #F2F4EF; z-index: 1; touch-action: pan-y; }
+  .trow.is-muted .t { opacity: 1; }
+  .trow.is-muted .t > * { opacity: .78; }   /* the row stays opaque over the swipe actions */
+  .swipe { display: flex; justify-content: space-between; position: absolute; inset: 0; }
+  .sw { border: 0; min-width: 96px; font-weight: 700; font-size: 15px; }
+  .sw.mute { background: var(--quiet); color: #fff; }
+  .sw.done { background: var(--owner); color: var(--owner-ink); }
 }
 @media (prefers-reduced-motion: no-preference) { .t, .work button, .pick { transition: background-color .12s; } }
 
