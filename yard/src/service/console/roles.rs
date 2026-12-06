@@ -63,7 +63,7 @@ const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 /// `GET /api/roles/{name}/activations?days=<n>` (`docs/design/roles.md`,
 /// section 6): per UTC day, newest first, the role's activations and their
 /// usage beside the long session's recorded day, then each activation
-/// queued in those days, newest first. `None` for a name not in `roles`.
+/// queued or ended in those days, newest first. `None` for a name not in `roles`.
 pub fn activations(
     store: &Store,
     roles: &[&str],
@@ -102,7 +102,7 @@ pub fn activations(
     let now = store.now().0;
     let since = Timestamp(now - now.rem_euclid(DAY_MS) - (i64::from(days) - 1) * DAY_MS);
     let rows: Vec<Value> = store
-        .activations(Some(name), Some(since))?
+        .activations_queued_or_ended_since(Some(name), since)?
         .iter()
         .map(|row| {
             json!({

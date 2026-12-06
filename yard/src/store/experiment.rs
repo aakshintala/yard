@@ -284,6 +284,23 @@ impl Store {
             .collect()
     }
 
+    /// The cost of the nearest run, from `run` back along the chain of
+    /// resumes, that recorded one; 0 when none did.
+    fn last_recorded_cost(&self, mut run: Option<i64>) -> Result<f64, StoreError> {
+        while let Some(id) = run {
+            let (cost, earlier): (Option<f64>, Option<i64>) = self.conn.query_row(
+                "SELECT cost_usd, resumes FROM activations WHERE id = ?1",
+                [id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )?;
+            if let Some(cost) = cost {
+                return Ok(cost);
+            }
+            run = earlier;
+        }
+        Ok(0.0)
+    }
+
     /// Each of `roles` on each of the last `days` UTC days, newest first
     /// within each role: its activations' usage and cost, its unprompted
     /// notes and the misses against its posts, beside the long session's
@@ -318,18 +335,11 @@ impl Store {
             out.iter()
                 .position(|row| row.role == role && row.day == day)
         };
-        // A run whose cost is its session's total so far, resumed from an
-        // earlier run, adds only what the total grew by: the session is
-        // counted once, at its latest figure (P-467).
         let mut statement = self.conn.prepare(
             "SELECT a.role, date(a.ended_at / 1000, 'unixepoch') AS day, count(*),
                     SUM(a.tokens_in), SUM(a.cache_read), SUM(a.cache_write), SUM(a.tokens_out),
-                    SUM(a.wall_ms),
-                    SUM(CASE WHEN a.cost_per_session = 1 AND a.resumed = 1
-                             THEN a.cost_usd - COALESCE(earlier.cost_usd, 0)
-                             ELSE a.cost_usd END),
-                    SUM(a.cost_usd IS NULL)
-             FROM activations a LEFT JOIN activations earlier ON earlier.id = a.resumes
+                    SUM(a.wall_ms)
+             FROM activations a
              WHERE a.state = 'ended' AND date(a.ended_at / 1000, 'unixepoch') >= ?1
              GROUP BY a.role, day",
         )?;
@@ -344,9 +354,37 @@ impl Store {
                 entry.cache_write = row.get(5)?;
                 entry.tokens_out = row.get(6)?;
                 entry.wall_ms = row.get(7)?;
-                entry.cost_usd = row.get(8)?;
-                entry.cost_missing = row.get(9)?;
             }
+        }
+        // One cost figure per session (P-467). A run whose cost is its
+        // session's total so far, resumed from an earlier run, adds only what
+        // the total grew by since the last earlier run that recorded one: a
+        // run in between with no cost neither counts nor resets it.
+        let mut statement = self.conn.prepare(
+            "SELECT a.role, date(a.ended_at / 1000, 'unixepoch') AS day, a.cost_usd,
+                    a.cost_per_session = 1 AND a.resumed = 1, a.resumes
+             FROM activations a
+             WHERE a.state = 'ended' AND date(a.ended_at / 1000, 'unixepoch') >= ?1",
+        )?;
+        let mut rows = statement.query(params![first])?;
+        while let Some(row) = rows.next()? {
+            let (role, day): (String, String) = (row.get(0)?, row.get(1)?);
+            let (cost, cumulative, resumes): (Option<f64>, bool, Option<i64>) =
+                (row.get(2)?, row.get(3)?, row.get(4)?);
+            let Some(at) = find(&mut out, &role, &day) else {
+                continue;
+            };
+            let entry = &mut out[at];
+            let Some(cost) = cost else {
+                entry.cost_missing += 1;
+                continue;
+            };
+            let earlier = if cumulative {
+                self.last_recorded_cost(resumes)?
+            } else {
+                0.0
+            };
+            entry.cost_usd = Some(entry.cost_usd.unwrap_or(0.0) + cost - earlier);
         }
         let mut statement = self.conn.prepare(
             "SELECT a.role, date(p.at / 1000, 'unixepoch') AS day, count(*)

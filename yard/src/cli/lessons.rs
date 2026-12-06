@@ -102,7 +102,7 @@ pub enum SessionCommand {
         #[arg(long)]
         turns: i64,
         /// The day's cost in USD as the transcript reports it.
-        #[arg(long)]
+        #[arg(long = "cost", alias = "cost-usd")]
         cost_usd: Option<f64>,
         /// Who records it. Default: the caller.
         #[arg(long)]

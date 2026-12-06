@@ -1504,6 +1504,35 @@ mod tests {
         }
     }
 
+    /// A run in the middle of a resume chain that recorded no cost neither
+    /// counts as zero nor hides the earlier total: the session is its latest
+    /// figure, and the run with none is counted as missing.
+    #[test]
+    fn the_cost_table_counts_a_resumed_session_once_across_a_run_with_no_cost() {
+        for last in [0.25, 0.30] {
+            let h = harness("");
+            let usage = |cost: Option<f64>| Usage {
+                cost_usd: cost,
+                cost_per_session: Some(true),
+                ..Usage::default()
+            };
+            let mut earlier = settled_run(&h, usage(Some(0.10)));
+            for cost in [None, Some(last)] {
+                h.jobs.use_usage(usage(cost));
+                let note = h.post("owner", ROLE, PostKind::Note, None);
+                let [later] = h.tick().try_into().unwrap();
+                crate::store::testing::set_resumed(&h.store, later, earlier);
+                h.post(ROLE, "", PostKind::Reply, Some(note));
+                h.tick();
+                earlier = later;
+            }
+            let [today] = h.store.cost_days(&[ROLE], 1).unwrap().try_into().unwrap();
+            let cost = today.cost_usd.unwrap();
+            assert!((cost - last).abs() < 1e-9, "{last}: {cost}");
+            assert_eq!((today.activations, today.cost_missing), (3, 1));
+        }
+    }
+
     #[test]
     fn the_cost_table_counts_stamped_unprompted_notes_splits_misses_and_shows_the_session_day() {
         let mut h = harness("");

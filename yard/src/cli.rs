@@ -9050,6 +9050,40 @@ esac
         );
     }
 
+    /// The command roles.md section 6 documents records a day's cost with
+    /// `--cost`.
+    #[test]
+    fn a_session_day_records_its_cost_with_the_documented_cost_flag() {
+        let world = World::new("session-cost");
+        let rec = world
+            .yard(&[
+                "session",
+                "record",
+                "--role",
+                "coordinator",
+                "--day",
+                "2026-12-01",
+                "--in",
+                "1",
+                "--cache-read",
+                "2",
+                "--cache-write",
+                "3",
+                "--out",
+                "4",
+                "--wall-ms",
+                "5",
+                "--turns",
+                "6",
+                "--cost",
+                "1.25",
+                "--by",
+                "admin",
+            ])
+            .unwrap();
+        assert_eq!(rec.value["cost_usd"], 1.25);
+    }
+
     #[test]
     fn a_wait_returns_a_reply_and_a_close_addressed_to_the_waiter() {
         let (store, clock) = crate::store::testing::store();

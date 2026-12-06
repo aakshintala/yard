@@ -679,3 +679,22 @@ fn a_roles_activations_rebuild_the_fixture() {
         assert_eq!(status(&answer), "400", "{bad}: {answer}");
     }
 }
+
+/// An activation queued before the window that ended inside it is in the
+/// day's totals, so it is in the rows too.
+#[test]
+fn an_activation_queued_before_the_window_and_ended_in_it_is_listed() {
+    let world = world("roles-activations-edge", Duration::from_secs(5));
+    let today = 1_796_169_600_000;
+    crate::store::testing::ended_activation(
+        &world.store,
+        "flywheel",
+        (today - 3_600_000, today + 3_600_000),
+        [Some(1), Some(2), Some(3), Some(4), Some(5)],
+        "4c1f9a7e20d1b6aa",
+    );
+    at(&world, today + 7_200_000);
+    let table = json_of(&world, "/api/roles/flywheel/activations?days=1");
+    assert_eq!(table["days"][0]["activations"], 1);
+    assert_eq!(table["rows"].as_array().unwrap().len(), 1);
+}

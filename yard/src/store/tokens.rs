@@ -497,7 +497,19 @@ impl Store {
         for token in &unused {
             audit(&tx, actor, "token.revoke", &subject(token), now)?;
         }
-        let token = self.insert_token(&tx, new, Some(old))?;
+        let mut token = self.insert_token(&tx, new, Some(old))?;
+        // The replacement belongs to the same activation, so its posts are
+        // stamped and it ends with it (D-170-1, 1).
+        tx.execute(
+            "UPDATE tokens SET activation_id =
+                 (SELECT activation_id FROM tokens WHERE id = ?1) WHERE id = ?2",
+            params![old, token.id],
+        )?;
+        token.activation_id = tx.query_row(
+            "SELECT activation_id FROM tokens WHERE id = ?1",
+            [token.id],
+            |row| row.get(0),
+        )?;
         let what = format!("token {old} to {}", subject(&token));
         audit(&tx, actor, "token.rotate", &what, now)?;
         tx.commit()?;
@@ -665,6 +677,27 @@ mod tests {
                 "token.rotate",
                 "token.revoke"
             ]
+        );
+    }
+
+    /// A rotated activation token keeps its activation, so the posts it
+    /// writes are stamped and it is revoked when the activation ends.
+    #[test]
+    fn a_rotated_activation_token_keeps_its_activation() {
+        let (store, _) = store();
+        let activation =
+            crate::store::testing::ended_activation(&store, "surveyor", (0, 1), [None; 5], "h");
+        let old = store
+            .issue_activation_token(activation, "surveyor", "h1", Timestamp(i64::MAX))
+            .unwrap();
+        let new = store
+            .rotate_token(old.id, &new("role:surveyor", "h2"), "role:surveyor")
+            .unwrap()
+            .unwrap();
+        assert_eq!(new.activation_id, Some(activation));
+        assert_eq!(
+            store.token_by_hash("h2").unwrap().unwrap().activation_id,
+            Some(activation)
         );
     }
 

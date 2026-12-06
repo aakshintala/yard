@@ -724,12 +724,35 @@ impl Store {
         role: Option<&str>,
         since: Option<Timestamp>,
     ) -> Result<Vec<Activation>, StoreError> {
+        self.activations_since(role, since, false)
+    }
+
+    /// Like [`Store::activations`], and also every activation that ended at
+    /// or after `since`, so each one a day's totals count is listed.
+    pub fn activations_queued_or_ended_since(
+        &self,
+        role: Option<&str>,
+        since: Timestamp,
+    ) -> Result<Vec<Activation>, StoreError> {
+        self.activations_since(role, Some(since), true)
+    }
+
+    fn activations_since(
+        &self,
+        role: Option<&str>,
+        since: Option<Timestamp>,
+        or_ended: bool,
+    ) -> Result<Vec<Activation>, StoreError> {
         let mut statement = self.conn.prepare(&format!(
             "SELECT {COLUMNS} FROM activations
-             WHERE (?1 IS NULL OR role = ?1) AND (?2 IS NULL OR queued_at >= ?2)
+             WHERE (?1 IS NULL OR role = ?1)
+               AND (?2 IS NULL OR queued_at >= ?2 OR (?3 AND ended_at >= ?2))
              ORDER BY id DESC"
         ))?;
-        let rows = statement.query_map(params![role, since.map(|at| at.0)], row_activation)?;
+        let rows = statement.query_map(
+            params![role, since.map(|at| at.0), or_ended],
+            row_activation,
+        )?;
         Ok(rows.collect::<Result<_, _>>()?)
     }
 

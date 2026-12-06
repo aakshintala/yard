@@ -235,7 +235,7 @@ A role's usage per UTC day and its activations in those days (`docs/design/roles
 | `days[].misses_by_role`, `days[].misses_by_others` | integer | Misses marked that day against the role's posts, by the role itself and by anyone else | misses.by, posts.sender |
 | `days[].session` | object or null | The long session's recorded day | session_days |
 | `days[].session.tokens_in`, `days[].session.cache_read`, `days[].session.cache_write`, `days[].session.tokens_out`, `days[].session.wall_ms`, `days[].session.turns` | integer | As recorded | session_days |
-| `rows[].id` | string | `A-<id>`; each activation queued in the range, newest first | activations.id |
+| `rows[].id` | string | `A-<id>`; each activation queued or ended in the range, newest first, so every activation a day's totals count is listed | activations.id |
 | `rows[].subject` | string | Its subject as `yard activation list` prints it: `<kind>` or `<kind>:<id>` | activations.subject_kind, subject_id |
 | `rows[].ticket` | string or null | `t-<n>` | activations.ticket |
 | `rows[].end_reason` | string or null | `settled`, `waiting`, `unsettled`, `timeout`, `failed`, `stopped`; `null` until it ends | activations.end_reason |
