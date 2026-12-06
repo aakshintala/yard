@@ -4842,13 +4842,14 @@ fn deploy(yardd: &mut FakeYardd, sha: &str, n: u64) -> Message {
 }
 
 /// A check in `lane` that runs `hello` and reads its skill into
-/// `<name>.before`, waits for `<name>.go`, then does so again into
-/// `<name>.after`.
+/// `<name>.before`, makes `<name>.ready` once that is written whole, waits
+/// for `<name>.go`, then does so again into `<name>.after`.
 fn pinned_check(lane: &Path, name: &str) -> Order {
     let mut order = check_order(lane);
     order.pin_tools = true;
     order.check.as_mut().unwrap().check = format!(
         "{{ hello; cat \"$YARD_TOOLS/skills/s.md\"; }} > {name}.before; \
+         : > {name}.ready; \
          while [ ! -f {name}.go ]; do sleep 0.05; done; \
          {{ hello; cat \"$YARD_TOOLS/skills/s.md\"; }} > {name}.after"
     );
@@ -4901,7 +4902,7 @@ fn a_job_keeps_the_tools_it_started_with_across_a_deploy() {
     let v1 = version_of(&deploy(&mut yardd, &shas[0], 1));
     let before = launched(&mut yardd, 1, "t-1-check-1000-1", pinned_check(&lane, "a"));
     assert_eq!(version_of(&before), v1);
-    wait_until("job a to start", || lane.join("a.before").exists());
+    wait_until("job a to start", || lane.join("a.ready").exists());
 
     let v2 = version_of(&deploy(&mut yardd, &shas[1], 2));
     assert_ne!(v1, v2);
@@ -4931,7 +4932,7 @@ fn retool_moves_a_running_job_to_the_current_version() {
     let v1 = version_of(&deploy(&mut yardd, &shas[0], 1));
     let key = "t-1-check-1000-1";
     launched(&mut yardd, 1, key, pinned_check(&lane, "a"));
-    wait_until("the job to start", || lane.join("a.before").exists());
+    wait_until("the job to start", || lane.join("a.ready").exists());
     let v2 = version_of(&deploy(&mut yardd, &shas[1], 2));
     let retool = Message::Retool {
         id: 2,
@@ -5223,7 +5224,7 @@ fn a_version_a_job_dir_names_is_installed_again_when_it_is_gone() {
     let tools = tools::Tools::new(worker.config.tools.as_ref().unwrap());
     let key = "t-1-check-1000-1";
     launched(&mut yardd, 1, key, pinned_check(&lane, "a"));
-    wait_until("the job to start", || lane.join("a.before").exists());
+    wait_until("the job to start", || lane.join("a.ready").exists());
     // `current` has moved on, so it cannot stand in for the job's version.
     let v2 = version_of(&deploy(&mut yardd, &shas[1], 2));
     assert_ne!(v1, v2);
@@ -5265,7 +5266,7 @@ fn a_version_goes_when_the_last_job_on_it_ends() {
     let v1 = version_of(&deploy(&mut yardd, &shas[0], 1));
     let key = "t-1-check-1000-1";
     launched(&mut yardd, 1, key, pinned_check(&lane, "a"));
-    wait_until("the job to start", || lane.join("a.before").exists());
+    wait_until("the job to start", || lane.join("a.ready").exists());
     for (n, sha) in shas.iter().enumerate().skip(1) {
         version_of(&deploy(&mut yardd, sha, n as u64 + 1));
     }
