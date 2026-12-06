@@ -781,7 +781,7 @@ pub fn direct(
             if before.is_some_and(|before| post.id >= before) {
                 continue;
             }
-            let mut value = post_json(post, &answers, &topic, &pickups);
+            let mut value = post_json(post, &answers, topic, &pickups);
             value["topic"] = json!(topic.root.id);
             value["state"] = json!(state);
             ids.push(post.id);
