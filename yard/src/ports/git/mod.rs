@@ -389,4 +389,22 @@ pub trait Git {
     /// Delete [`closed_ref`] from the remote. A ref already gone is deleted
     /// with success.
     fn delete_closed(&self, repo: &str, ticket: TicketId) -> Result<(), PortError>;
+
+    /// Put `saved`, the ticket's head saved under the [`wip_ref`] of its own
+    /// branch, on the remote branch `branch`, from the repo's clone and with
+    /// no worktree (move.md section 8). Never forces: a branch that holds
+    /// `saved` already is left alone and gives false, and one that has moved
+    /// past it on another path fails. True when it pushed.
+    fn push_saved(
+        &self,
+        _repo: &str,
+        _ticket: TicketId,
+        _saved: &CommitSha,
+        _branch: &str,
+    ) -> Result<bool, PortError> {
+        Err(PortError::Failed {
+            port: "git",
+            message: "this git adapter cannot push a saved head".to_string(),
+        })
+    }
 }
