@@ -231,7 +231,7 @@ Depends on 7. Done when:
 
 ### 17. The rest of the page
 
-Depends on 12, 25, and console tickets 32, 38, 39, 41, 43, 46, 47 and 48. Done when:
+Depends on 11, 12, 13, 14, 20, 21, 22, 23, 25, and console tickets 32, 39, 41, 43, 46, 47 and 48. Done when:
 - [ ] A list in the PR names every screen and control of the page, each marked as in the app or as left out with its reason; whatever is neither is built here.
 - [ ] Ticket 25's check lists no fixture as unchecked and no stub is left; a difference it finds is fixed here.
 
@@ -283,8 +283,8 @@ Depends on 1. Done when:
 
 ### 25. The first screens against the server
 
-Depends on 3, 4, 5, 6, 7, and console tickets 29, 30, 31, 33, 34 and 35 and cards ticket 3. Done when:
-- [ ] A test starts `yardd` on a store filled to match the fixtures and compares each fixture with the server's answer to the same read: the same keys and kinds of value. It fails on a difference, and lists as unchecked a fixture whose read the server does not have yet.
+Depends on 3, 4, 5, 6, 7, and console tickets 29, 30, 31, 33, 34, 35 and 38 and cards ticket 3. Done when:
+- [ ] A test starts `yardd` on a store filled to match the fixtures and compares each fixture with the server's answer to the same read: the same keys and the same values, leaving out the fields one list in the test names as changing from run to run (times and generated ids), which are compared by kind. It fails on a difference, and lists as unchecked a fixture whose read the server does not have yet.
 - [ ] The same test sends each write of tickets 4 to 7 through the client and reads the result back.
 - [ ] Every difference found for Home, a channel, a thread and cards is fixed here, in the app.
 - [ ] Owner step: Home, a channel, a thread and a card on the iPhone and the Mac, signed in. **The owner starts using the app here.**
