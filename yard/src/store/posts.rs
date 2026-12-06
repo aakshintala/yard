@@ -411,6 +411,16 @@ pub fn outside_comments_headline(issue: crate::types::IssueNumber) -> String {
     format!("{OUTSIDE_COMMENTS}{}", issue.0)
 }
 
+/// The start of the headline of a topic holding the text of an issue that
+/// yard wrote over (`docs/design/move.md`, section 5).
+const REPLACED_TEXT: &str = "Outside text replaced on #";
+
+/// The headline of the topic the issue poll opens when it writes yard's
+/// text over an edit of `issue`'s title or body.
+pub fn replaced_text_headline(issue: crate::types::IssueNumber) -> String {
+    format!("{REPLACED_TEXT}{}", issue.0)
+}
+
 impl Post {
     /// The body a brief shows. A topic of outside comments is text from
     /// outside the team, which never enters a brief: its headline and where
@@ -418,10 +428,9 @@ impl Post {
     pub fn brief_body(&self) -> std::borrow::Cow<'_, str> {
         let outside = self.sender == super::commitments::YARDD
             && self.kind == PostKind::Note
-            && self
-                .headline
-                .as_deref()
-                .is_some_and(|headline| headline.starts_with(OUTSIDE_COMMENTS));
+            && self.headline.as_deref().is_some_and(|headline| {
+                headline.starts_with(OUTSIDE_COMMENTS) || headline.starts_with(REPLACED_TEXT)
+            });
         match outside {
             true => format!(
                 "{}: text from outside the team, left out of briefs; read it with \

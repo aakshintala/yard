@@ -92,7 +92,7 @@ pub use posts::{
     HEADLINE_MAX, MAIN_GREEN_HEADLINE, MAIN_RED_HEADLINE, NewPost, OWNER, Post, PostActivation,
     PostFilter, PostKind, QuestionBody, QuestionOption, Topic, Unstarted, check_headline,
     closed_headline, fit_headline, outside_comments_headline, post_activations, post_headline,
-    red_main_title,
+    red_main_title, replaced_text_headline,
 };
 pub use reach::{NewReach, Reach, ReachKind, RepoDecision, RepoDecisionState};
 pub use receipts::{ReceiptKey, command_hash};

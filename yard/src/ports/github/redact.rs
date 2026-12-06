@@ -495,6 +495,10 @@ impl GitHub for Redacting<'_> {
         self.github.issues_since(repo, since)
     }
 
+    fn own_login(&self, repo: &str) -> Result<String, PortError> {
+        self.github.own_login(repo)
+    }
+
     fn polled_issue(
         &self,
         repo: &str,

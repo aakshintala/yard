@@ -20,6 +20,12 @@ fn config() -> Config {
 /// The repo's config with the carried `labels` (a TOML array), its
 /// `only_label` and its triage role.
 fn config_with(labels: &str, only_label: Option<&str>, triage: &str) -> Config {
+    config_import(labels, only_label, triage, "")
+}
+
+/// [`config_with`], and `import` lines (TOML) added to the repo's import
+/// table.
+fn config_import(labels: &str, only_label: Option<&str>, triage: &str, import: &str) -> Config {
     let only = only_label.map_or(String::new(), |label| format!("only_label = \"{label}\"\n"));
     let text = crate::config::testing::text("yard.db").replacen(
         "[repos.\"example/widgets\"]\n",
@@ -29,7 +35,7 @@ fn config_with(labels: &str, only_label: Option<&str>, triage: &str) -> Config {
         ),
         1,
     ) + &format!(
-        "\n[repos.\"example/widgets\".import]\nkind = {{ \"bug\" = \"bug\" }}\ntriage = \"{triage}\"\n"
+        "\n[repos.\"example/widgets\".import]\nkind = {{ \"bug\" = \"bug\" }}\ntriage = \"{triage}\"\n{import}"
     );
     Config::parse(&text, Path::new("etc")).unwrap()
 }
@@ -663,4 +669,391 @@ fn text_taken_from_an_edit_of_a_team_members_issue_is_outside_text() {
     let ticket = store.ticket(id).unwrap();
     assert_eq!(ticket.body, "From a stranger.");
     assert!(ticket.outside);
+}
+
+fn priority_config() -> Config {
+    config_import(
+        "[\"bug\", \"area:*\"]",
+        Some("yard"),
+        "surveyor",
+        "low_labels = [\"later\"]\nfixes_main_labels = [\"red-main\"]\n",
+    )
+}
+
+fn named(store: &Store, id: TicketId, name: &str) -> Vec<serde_json::Value> {
+    store
+        .events(id)
+        .unwrap()
+        .into_iter()
+        .filter(|event| event.name == name)
+        .map(|event| event.payload)
+        .collect()
+}
+
+#[test]
+fn the_poll_maps_low_and_fixes_main_labels_at_creation_only() {
+    use crate::types::Priority;
+    let (store, _clock) = store();
+    let github = FakeGitHub::new();
+    let config = priority_config();
+    github.add_issue(issue(1, "stranger", &["yard", "later"]));
+    github.add_issue(issue(2, "stranger", &["yard", "red-main"]));
+    github.add_issue(issue(3, "stranger", &["yard"]));
+    let made = poll(&store, &config, &github, REPO, &same).unwrap().made;
+    assert_eq!(made.len(), 3);
+    let [low, fix, plain] = [0, 1, 2].map(|n| store.ticket(made[n]).unwrap());
+    assert_eq!(low.priority, Priority::Low);
+    assert_eq!(low.priority_by.as_deref(), Some("import"));
+    assert_eq!(low.priority_why.as_deref(), Some("label later"));
+    assert_eq!(
+        named(&store, low.id, "ticket.priority"),
+        vec![json!({"level": "low", "by": "import", "why": "label later"})]
+    );
+    assert!(fix.fixes_main);
+    assert_eq!(fix.fixes_main_by.as_deref(), Some("import"));
+    assert_eq!(fix.fixes_main_why.as_deref(), Some("label red-main"));
+    assert_eq!(
+        named(&store, fix.id, "ticket.fixes_main"),
+        vec![json!({"by": "import", "set": true, "why": "label red-main"})]
+    );
+    assert_eq!(plain.priority, Priority::Normal);
+    assert!(!plain.fixes_main);
+
+    // A later label change on GitHub moves no ticket.
+    github.edit_issue(IssueNumber(1), |issue| {
+        issue.labels.retain(|l| l != "later")
+    });
+    github.edit_issue(IssueNumber(2), |issue| {
+        issue.labels.retain(|l| l != "red-main")
+    });
+    github.edit_issue(IssueNumber(3), |issue| {
+        issue.labels.push("later".into());
+        issue.labels.push("red-main".into());
+    });
+    assert!(
+        poll(&store, &config, &github, REPO, &same)
+            .unwrap()
+            .made
+            .is_empty()
+    );
+    assert_eq!(store.ticket(low.id).unwrap().priority, Priority::Low);
+    assert!(store.ticket(fix.id).unwrap().fixes_main);
+    let plain = store.ticket(plain.id).unwrap();
+    assert_eq!(plain.priority, Priority::Normal);
+    assert!(!plain.fixes_main);
+    assert!(named(&store, plain.id, "ticket.priority").is_empty());
+    assert!(named(&store, plain.id, "ticket.fixes_main").is_empty());
+}
+
+fn redacted<R>(github: &FakeGitHub, run: impl FnOnce(&dyn GitHub) -> R) -> R {
+    let redactor = crate::ports::github::redact::Redactor::new(
+        Vec::new(),
+        Box::new(|_| false),
+        None,
+        Vec::new(),
+    );
+    run(&crate::ports::github::redact::Redacting {
+        github,
+        redactor: &redactor,
+    })
+}
+
+#[test]
+fn a_filing_lost_before_its_number_was_recorded_is_recovered_through_the_redactor() {
+    let (store, _clock) = store();
+    let github = FakeGitHub::new();
+    let id = filed_and_lost(&store, &github);
+    redacted(&github, |github| {
+        publish(&store, &config(), github, REPO, &same).unwrap()
+    });
+    assert_eq!(store.ticket(id).unwrap().github_issue, Some(IssueNumber(1)));
+    assert!(github.issue(IssueNumber(2)).is_none());
+
+    // An unlinked issue with a filing line does not stop the poll either.
+    let (other, _clock) = crate::store::testing::store();
+    let github = FakeGitHub::new();
+    let id = filed_and_lost(&other, &github);
+    let store = other;
+    redacted(&github, |github| {
+        assert!(
+            poll(&store, &config(), github, REPO, &same)
+                .unwrap()
+                .made
+                .is_empty()
+        )
+    });
+    assert_eq!(store.ticket(id).unwrap().github_issue, Some(IssueNumber(1)));
+}
+
+fn skip_config() -> Config {
+    config_import(
+        "[\"bug\", \"area:*\"]",
+        Some("yard"),
+        "surveyor",
+        "skip_labels = [\"security\"]\n",
+    )
+}
+
+fn rename(store: &Store, id: TicketId, title: &str) {
+    let at = store.ticket(id).unwrap().revision;
+    store
+        .edit_ticket(
+            id,
+            &TicketEdit {
+                at: Some(at),
+                title: Some(title),
+                body: None,
+                by: "surveyor",
+                running: false,
+            },
+        )
+        .unwrap();
+}
+
+#[test]
+fn a_publish_leaves_an_issue_with_a_skip_label_alone() {
+    let (store, _clock) = store();
+    let github = FakeGitHub::new();
+    let config = skip_config();
+    github.add_issue(issue(1, "member", &["yard"]));
+    let id = poll(&store, &config, &github, REPO, &same).unwrap().made[0];
+    triage(&store, id);
+    github.edit_issue(IssueNumber(1), |issue| {
+        issue.labels.push("security".into());
+        issue.body = "A sensitive replacement.".into();
+    });
+    rename(&store, id, "Renamed");
+    publish(&store, &config, &github, REPO, &same).unwrap();
+    assert!(github.issue_writes().is_empty());
+    assert_eq!(github.issue(IssueNumber(1)).unwrap().title, "Issue 1");
+    let archived = store.archived_issue(REPO, IssueNumber(1)).unwrap();
+    assert!(
+        !archived
+            .iter()
+            .any(|row| row.body.contains("A sensitive replacement."))
+    );
+}
+
+#[test]
+fn a_claimed_filing_is_left_to_its_claimant_until_the_claim_runs_out() {
+    let (store, clock) = store();
+    let github = FakeGitHub::new();
+    let id = made_in_yard(&store, "Public");
+    assert!(store.claim_filing(id, FILING_LEASE).unwrap());
+    // A second sync, whose connection read the ticket as wanting its issue.
+    assert!(!store.claim_filing(id, FILING_LEASE).unwrap());
+    publish(&store, &config(), &github, REPO, &same).unwrap();
+    assert!(github.issue(IssueNumber(1)).is_none());
+    clock.advance(FILING_LEASE + std::time::Duration::from_secs(1));
+    publish(&store, &config(), &github, REPO, &same).unwrap();
+    assert_eq!(store.ticket(id).unwrap().github_issue, Some(IssueNumber(1)));
+    assert!(github.issue(IssueNumber(2)).is_none());
+}
+
+#[test]
+fn a_failed_filing_gives_up_its_claim_for_the_next_sync() {
+    let (store, _clock) = store();
+    let github = FakeGitHub::new();
+    let id = filed_and_lost(&store, &github);
+    assert!(store.claim_filing(id, FILING_LEASE).unwrap());
+}
+
+#[test]
+fn a_ticket_closed_before_filing_is_linked_only_once_its_issue_is_closed() {
+    let (store, _clock) = store();
+    let github = FakeGitHub::new();
+    let id = made_in_yard(&store, "Public");
+    store.close_ticket(id).unwrap();
+    github.fail_next_close_issue();
+    assert!(publish(&store, &config(), &github, REPO, &same).is_err());
+    assert_eq!(store.ticket(id).unwrap().github_issue, None);
+    // The retry finds the issue by its word, closes it and links it.
+    publish(&store, &config(), &github, REPO, &same).unwrap();
+    assert_eq!(store.ticket(id).unwrap().github_issue, Some(IssueNumber(1)));
+    assert_eq!(
+        github.closed_issues(),
+        vec![(IssueNumber(1), IssueClose::NotPlanned)]
+    );
+    assert!(github.issue(IssueNumber(2)).is_none());
+}
+
+#[test]
+fn an_issue_filed_for_a_closed_ticket_is_closed_when_the_poll_links_it() {
+    let (store, _clock) = store();
+    let github = FakeGitHub::new();
+    let id = filed_and_lost(&store, &github);
+    store.close_ticket(id).unwrap();
+    run_poll(&store, &github);
+    assert_eq!(store.ticket(id).unwrap().github_issue, Some(IssueNumber(1)));
+    assert_eq!(
+        github.closed_issues(),
+        vec![(IssueNumber(1), IssueClose::NotPlanned)]
+    );
+}
+
+#[test]
+fn a_change_made_before_a_ticket_closed_is_still_written() {
+    let (store, _clock) = store();
+    let github = FakeGitHub::new();
+    github.add_issue(issue(1, "member", &["yard"]));
+    let id = run_poll(&store, &github).made[0];
+    triage(&store, id);
+    rename(&store, id, "Renamed before the close");
+    store.close_ticket(id).unwrap();
+    publish(&store, &config(), &github, REPO, &same).unwrap();
+    assert_eq!(
+        github.issue(IssueNumber(1)).unwrap().title,
+        "Renamed before the close"
+    );
+    // A closed ticket with nothing to write costs no write.
+    let writes = github.issue_writes().len();
+    publish(&store, &config(), &github, REPO, &same).unwrap();
+    assert_eq!(github.issue_writes().len(), writes);
+}
+
+#[test]
+fn a_ticket_made_without_yard_ticket_new_still_gets_its_issue() {
+    let (store, _clock) = store();
+    let github = FakeGitHub::new();
+    let id = store
+        .new_ticket(&NewTicket {
+            github_issue: None,
+            repo: REPO.to_string(),
+            title: "Made by a path that never asked".to_string(),
+            body: String::new(),
+            kind: TicketKind::Task,
+            internal: false,
+            blocked_by: Vec::new(),
+            tier: Tier::default(),
+        })
+        .unwrap()
+        .id;
+    publish(&store, &config(), &github, REPO, &same).unwrap();
+    assert!(store.ticket(id).unwrap().github_issue.is_some());
+}
+
+#[test]
+fn labels_the_repo_does_not_carry_stay_off_the_issue_and_on_it() {
+    let (store, _clock) = store();
+    let github = FakeGitHub::new();
+    github.add_issue(issue(1, "member", &["yard", "bug"]));
+    let id = run_poll(&store, &github).made[0];
+    triage(&store, id);
+    // A label the repo does not carry is not added.
+    store.label(id, "wontfix", false).unwrap();
+    store.label(id, "area:core", false).unwrap();
+    publish(&store, &config(), &github, REPO, &same).unwrap();
+    let mut labels = github.issue(IssueNumber(1)).unwrap().labels;
+    labels.sort();
+    assert_eq!(labels, vec!["area:core", "bug", "yard"]);
+    // Nor is one taken off that someone added there.
+    github.edit_issue(IssueNumber(1), |issue| issue.labels.push("wontfix".into()));
+    store.label(id, "wontfix", true).unwrap();
+    store.label(id, "area:core", true).unwrap();
+    publish(&store, &config(), &github, REPO, &same).unwrap();
+    let mut labels = github.issue(IssueNumber(1)).unwrap().labels;
+    labels.sort();
+    assert_eq!(labels, vec!["bug", "wontfix", "yard"]);
+}
+
+#[test]
+fn a_new_issue_is_filed_with_only_carried_labels() {
+    let (store, _clock) = store();
+    let github = FakeGitHub::new();
+    let id = made_in_yard(&store, "Public");
+    store.label(id, "wontfix", false).unwrap();
+    store.label(id, "bug", false).unwrap();
+    publish(&store, &config(), &github, REPO, &same).unwrap();
+    let mut labels = github.issue(IssueNumber(1)).unwrap().labels;
+    labels.sort();
+    assert_eq!(labels, vec!["bug", "yard"]);
+}
+
+#[test]
+fn a_close_that_parked_and_was_unparked_is_asked_again_by_a_close_on_github() {
+    let (store, _clock) = store();
+    let github = FakeGitHub::new();
+    github.add_issue(issue(1, "stranger", &["yard"]));
+    let id = run_poll(&store, &github).made[0];
+    store
+        .request_close(
+            id,
+            "close.requested",
+            &json!({"by": "surveyor", "reason": "x"}),
+        )
+        .unwrap();
+    store
+        .append_event(id, "parked", &json!({"step": "close", "reason": "unsaved"}))
+        .unwrap();
+    store
+        .append_event(id, crate::dispatcher::UNPARKED, &json!({}))
+        .unwrap();
+    assert!(store.close_requested().unwrap().is_empty());
+    github.close_by(IssueNumber(1), "maintainer");
+    run_poll(&store, &github);
+    assert_eq!(store.close_requested().unwrap(), vec![id]);
+}
+
+#[test]
+fn a_comment_by_a_login_outside_the_team_reaches_triage_bot_or_not() {
+    let (store, _clock) = store();
+    let github = FakeGitHub::new();
+    github.add_issue(issue(1, "member", &["yard"]));
+    run_poll(&store, &github);
+    github.add_comment(IssueNumber(1), comment(1, "some-app[bot]", "From an App."));
+    github.add_comment(IssueNumber(1), comment(2, "member", "A team comment."));
+    let topics = run_poll(&store, &github).topics;
+    assert_eq!(topics.len(), 1);
+    let body = store.post(topics[0]).unwrap().body;
+    assert!(body.contains("From an App."));
+    assert!(!body.contains("A team comment."));
+}
+
+#[test]
+fn text_written_over_after_triage_is_shown_to_triage_and_out_of_briefs() {
+    let (store, _clock) = store();
+    let github = FakeGitHub::new();
+    github.add_issue(issue(1, "stranger", &["yard"]));
+    let id = run_poll(&store, &github).made[0];
+    triage(&store, id);
+    github.edit_issue(IssueNumber(1), |issue| issue.body = "Rewritten.".into());
+    run_poll(&store, &github);
+    let replaced = |store: &Store| -> Vec<crate::store::Post> {
+        store
+            .posts_since(crate::types::Timestamp(0))
+            .unwrap()
+            .into_iter()
+            .filter(|post| {
+                post.headline
+                    .as_deref()
+                    .is_some_and(|headline| headline.starts_with("Outside text replaced on #1"))
+            })
+            .collect()
+    };
+    let posts = replaced(&store);
+    assert_eq!(posts.len(), 1);
+    assert_eq!(posts[0].addressee, "surveyor");
+    assert_eq!(posts[0].ticket, Some(id));
+    assert!(posts[0].body.contains("Rewritten."));
+    assert!(!posts[0].brief_body().contains("Rewritten."));
+    // The same edit read again tells nobody twice.
+    run_poll(&store, &github);
+    assert_eq!(replaced(&store).len(), 1);
+}
+
+#[test]
+fn a_copied_filing_line_stays_in_the_text_of_the_outsiders_issue() {
+    let (store, _clock) = store();
+    let github = FakeGitHub::new();
+    let body = format!("Hello\n\n{MARK}00ff00ff -->");
+    github.add_issue(Issue {
+        number: IssueNumber(9),
+        title: "Copied".into(),
+        body: body.clone(),
+        labels: vec!["yard".into()],
+        milestone: None,
+        author: "stranger".into(),
+    });
+    let id = run_poll(&store, &github).made[0];
+    assert_eq!(store.ticket(id).unwrap().body, body);
 }

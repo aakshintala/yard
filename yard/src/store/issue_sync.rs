@@ -2,6 +2,8 @@
 //! ticks: each repo's poll cursor, and per ticket the text, carried labels
 //! and milestone yard last wrote to the ticket's issue.
 
+use std::time::Duration;
+
 use rusqlite::{OptionalExtension, params};
 
 use super::parks::{open_stop, stop_reason};
@@ -135,6 +137,29 @@ impl Store {
         Ok(statement
             .query_map([repo], |row| Ok(TicketId(row.get(0)?)))?
             .collect::<Result<_, _>>()?)
+    }
+
+    /// Take the claim on filing `ticket`'s issue for `lease`: true for one
+    /// caller at a time, in any connection, until the claim runs out or the
+    /// issue is recorded. A claim that is not taken is another sync's.
+    pub fn claim_filing(&self, ticket: TicketId, lease: Duration) -> Result<bool, StoreError> {
+        let now = self.now();
+        let claimed = self.conn.execute(
+            "UPDATE issue_published SET claimed_until = ?2
+             WHERE ticket_id = ?1 AND title IS NULL
+               AND (claimed_until IS NULL OR claimed_until <= ?3)",
+            params![ticket.0, now.plus(lease).0, now.0],
+        )?;
+        Ok(claimed == 1)
+    }
+
+    /// Give up the claim of [`Store::claim_filing`], so the next sync files.
+    pub fn release_filing(&self, ticket: TicketId) -> Result<(), StoreError> {
+        self.conn.execute(
+            "UPDATE issue_published SET claimed_until = NULL WHERE ticket_id = ?1",
+            [ticket.0],
+        )?;
+        Ok(())
     }
 
     /// The word written into the issue filed for `ticket`, if a filing was

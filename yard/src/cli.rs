@@ -3694,11 +3694,6 @@ fn ticket_command(
             };
             let ticket = store.atomically(|| {
                 let ticket = store.new_ticket_moved_by(new.by.as_deref(), &fields, &moved)?;
-                // Not internal and no issue yet: yardd files its issue
-                // (`docs/design/move.md`, section 5).
-                if !ticket.internal && ticket.github_issue.is_none() {
-                    store.want_issue(ticket.id)?;
-                }
                 let by = new.by.as_deref().unwrap_or(UNKNOWN_FILER);
                 if let Some(level) = new.priority {
                     store.set_priority(ticket.id, level, by, new.why.as_deref())?;
