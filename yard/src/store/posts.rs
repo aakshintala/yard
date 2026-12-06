@@ -1354,7 +1354,7 @@ impl Store {
     /// as written. Fails, writing nothing, on a title [`check_title`]
     /// refuses and on a closed topic.
     pub fn rename_topic(&self, id: i64, by: &str, title: &str) -> Result<Post, StoreError> {
-        let title = check_title(title).map_err(StoreError::Board)?;
+        let title = self.redacted(&check_title(title).map_err(StoreError::Board)?);
         if by != OWNER && !self.routing.roles.iter().any(|role| role == by) {
             return Err(StoreError::Board(format!(
                 "{by} may not rename a thread: only a configured role or the owner may"
@@ -2285,6 +2285,23 @@ mod tests {
             store.post_headline(asked.id).unwrap().as_deref(),
             Some(clean)
         );
+    }
+
+    #[test]
+    fn a_renamed_title_is_redacted_like_a_post() {
+        let (store, _) = store();
+        let store = store.with_redactor(Known::new(
+            vec!["ghp_loadedsecret1234".to_string()],
+            None,
+            vec![],
+        ));
+        let root = store
+            .new_post(&post("surveyor", "owner", PostKind::Note, "hi"))
+            .unwrap();
+        store
+            .rename_topic(root.id, "owner", "token ghp_loadedsecret1234 here")
+            .unwrap();
+        assert_eq!(store.topic(root.id).unwrap().title(), "token [redacted] here");
     }
 
     fn question_json(title: &str, context: &str) -> String {
