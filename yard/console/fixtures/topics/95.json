@@ -1,4 +1,5 @@
 {
+  "activity": null,
   "at": 1796192000000,
   "closed_at": 1796204000000,
   "closed_by": "owner",
@@ -28,6 +29,8 @@
       "headline": "Should lanes on the Mac pause while it runs on battery?",
       "id": 95,
       "kind": "question",
+      "picked_up": [],
+      "picked_up_by_all": false,
       "question": {
         "context": [
           "Two Mac lanes ran down the battery to 9% on 1 December.",
@@ -72,6 +75,8 @@
       "headline": null,
       "id": 199,
       "kind": "answer",
+      "picked_up": [],
+      "picked_up_by_all": false,
       "question": null,
       "reply_to": 95,
       "sender": "owner",

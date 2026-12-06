@@ -92,6 +92,10 @@ pub struct Brief {
     pub lessons_left_out: Vec<i64>,
     /// The `always` lessons rendered in part 3.
     pub lessons_always: Vec<i64>,
+    /// The posts the subject part shows, each by its entry's `### P-<id>`
+    /// head: what the role picks up with this brief (console-api.md,
+    /// ticket 23).
+    pub posts: Vec<i64>,
 }
 
 impl Brief {
@@ -226,6 +230,7 @@ pub fn build(
         Some(note) => triage_subject(store, name, role, subject, note, triage)?,
         None => subject_part(store, name, role, subject, &about)?,
     });
+    let posts = shown_posts(&subject_part.text);
     let (lessons, cut) = matched(store, name, role, subject, &subject_part.text)?;
     let ids = |lessons: &[Lesson]| lessons.iter().map(|lesson| lesson.id).collect();
     let (applied, left_out) = (ids(&cut.kept), ids(&cut.left_out));
@@ -251,7 +256,16 @@ pub fn build(
         lessons_applied: applied,
         lessons_left_out: left_out,
         lessons_always,
+        posts,
     })
+}
+
+/// The ids of the post entries in `text`: each line that opens with
+/// `### P-<id> `, the head [`post_entry`] writes and a cut entry keeps.
+fn shown_posts(text: &str) -> Vec<i64> {
+    text.lines()
+        .filter_map(|line| line.strip_prefix("### P-")?.split(' ').next()?.parse().ok())
+        .collect()
 }
 
 /// `part` cut to its budget at a character boundary, whatever its text

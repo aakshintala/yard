@@ -27,6 +27,7 @@
   ],
   "topics": [
     {
+      "activity": null,
       "at": 1796190000000,
       "closed_at": null,
       "closed_by": null,
@@ -45,6 +46,7 @@
       "to": "owner"
     },
     {
+      "activity": null,
       "at": 1796188000000,
       "closed_at": null,
       "closed_by": null,
@@ -63,6 +65,7 @@
       "to": "owner"
     },
     {
+      "activity": null,
       "at": 1796219700000,
       "closed_at": null,
       "closed_by": null,

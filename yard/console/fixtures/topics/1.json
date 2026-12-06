@@ -1,4 +1,5 @@
 {
+  "activity": null,
   "at": 1796188000000,
   "closed_at": null,
   "closed_by": null,
@@ -30,6 +31,8 @@
       "headline": "When a pane is renamed, should its tab show the new name only, or the name plus the running command?",
       "id": 1,
       "kind": "question",
+      "picked_up": [],
+      "picked_up_by_all": false,
       "question": {
         "context": [
           "t-49 makes a renamed pane's tab title follow the new name. Today the tab keeps the command name.",
@@ -79,6 +82,8 @@
       "headline": null,
       "id": 212,
       "kind": "reply",
+      "picked_up": [],
+      "picked_up_by_all": false,
       "question": null,
       "reply_to": 1,
       "sender": "owner",
@@ -93,6 +98,8 @@
       "headline": "While it runs: t-49 keeps the tooltip as it is today, the command and its start time. Once it exits the tooltip shows the exit code.",
       "id": 214,
       "kind": "reply",
+      "picked_up": [],
+      "picked_up_by_all": false,
       "question": null,
       "reply_to": 1,
       "sender": "surveyor",

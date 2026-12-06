@@ -52,6 +52,9 @@ Open topics in which the owner owes the next post, then alerts. Fixture: `fixtur
 | `topics[].last` | string | First line of the newest post | posts.body |
 | `topics[].closed_at` | ms or null | When it was closed | the `answer` or `closed` post |
 | `topics[].closed_by` | string or null | Who closed it | that post's sender |
+| `topics[].activity` | object or null | One role and whether it is working on the thread or has it (Whether anything is being done; D-271-1); `null` when no role is in either state | activations, post_pickups |
+| `topics[].activity.role`, `topics[].activity.since` | string, ms | The role, and when its state began: its job's start for `working`, its pick-up for `has_it` | as above |
+| `topics[].activity.state` | `working` or `has_it` | `working` while a job of the role started by this thread runs; else `has_it` | as above |
 | `alerts[].at` | ms | When it was raised | posts.at, or the note's last post |
 | `alerts[].kind` | `alert` or `note` | An alert post, or the owner's note a role has owed a reply to for over an hour | posts.kind; `note`: the topic's owes and last post |
 | `alerts[].state` | `open`, `info`, `clear` | Whether it still needs attention | not stored yet: an alert post has no state. Until it is, every alert post of the last 24 hours is `open` |
@@ -721,6 +724,9 @@ The thread list. Fixture: `fixtures/threads.json` (every thread; in fixtures mod
 | `topics[].sightings_7d` | integer or null | For a thread in a stream with a key, its root and replies from configured roles in the last 7 days (a reply carries no key; the owner's posts, a root included, and `yardd`'s events are not counted); `null` elsewhere | posts |
 | `topics[].last_id` | integer | The newest post's id | posts.id |
 | `topics[].last_from` | string | The newest post's sender | posts.sender |
+| `topics[].activity` | object or null | One role and whether it is working on the thread or has it (Whether anything is being done; D-271-1); `null` when no role is in either state | activations, post_pickups |
+| `topics[].activity.role`, `topics[].activity.since` | string, ms | The role, and when its state began: its job's start for `working`, its pick-up for `has_it` | as above |
+| `topics[].activity.state` | `working` or `has_it` | `working` while a job of the role started by this thread runs; else `has_it` | as above |
 | `next_before` | integer or null | As in `GET /api/topics` | as there |
 
 The row reads "Seen <n> times in 7 days" from `sightings_7d`, and "Seen once in 7 days" for 1.
@@ -742,6 +748,11 @@ One thread. Fixture: `fixtures/threads/*.json`.
 | `posts[].question` | object or null | For a question, its structured body, as `question` | the post's body |
 | `posts[].answered` | integer or null | For a question, its answer's post id | posts |
 | `posts[].to` | string or null | For a question, the name it is put to: `owner` or a role. A question's owner card shows only when this is `owner`. `null` for every other kind | posts.addressee |
+| `posts[].picked_up[].role`, `posts[].picked_up[].at` | string, ms | On the owner's post, each role that picked it up and when, oldest first; `[]` on every other post (Whether the role has it) | post_pickups |
+| `posts[].picked_up_by_all` | bool | Every role whose pick-up counts has picked the owner's post up; `false` on every other post | post_pickups |
+| `activity` | object or null | One role and whether it is working on the thread or has it (Whether anything is being done; D-271-1); `null` when no role is in either state | activations, post_pickups |
+| `activity.role`, `activity.since` | string, ms | The role, and when its state began: its job's start for `working`, its pick-up for `has_it` | as above |
+| `activity.state` | `working` or `has_it` | `working` while a job of the role started by this thread runs; else `has_it` | as above |
 | `summary` | object or null | The stored summary, or a job running. Always `null` until ticket 17 (Summarise) lands | topic_summaries |
 | `summary.text`, `summary.upto`, `summary.at` | string, integer, ms, each or null | The text, the newest post it covers, when written; `null` while the first job runs | topic_summaries |
 | `summary.pending` | bool | A summary job is running | jobs |
@@ -762,7 +773,12 @@ Fixture: `fixtures/direct/*.json`.
 | `posts[].question`, `posts[].answered`, `posts[].to` | each or null | As in a thread | posts |
 | `posts[].topic` | integer | The thread it is in | posts |
 | `posts[].state` | `open` or `closed` | That thread's state | topics |
+| `posts[].picked_up[].role`, `posts[].picked_up[].at` | string, ms | On the owner's post, each role that picked it up and when, oldest first; `[]` on every other post (Whether the role has it) | post_pickups |
+| `posts[].picked_up_by_all` | bool | Every role whose pick-up counts has picked the owner's post up; `false` on every other post | post_pickups |
 | `next_before` | integer or null | Pass as `before` for the next page of 50; `null` on the last | posts.id |
+| `activity` | object or null | As a thread's, for the role's Direct thread whose activity shows: one where it is `working` first, then the newest `since` (D-278-1) | as a thread's |
+| `activity.role`, `activity.since` | string, ms | As a thread's | as a thread's |
+| `activity.state` | `working` or `has_it` | As a thread's | as a thread's |
 
 ### What the thread reads change
 

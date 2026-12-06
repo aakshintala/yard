@@ -26,6 +26,7 @@ mod owner;
 mod owner_said;
 mod parks;
 mod pause;
+mod pickups;
 mod posts;
 mod reach;
 mod receipts;
@@ -92,6 +93,7 @@ pub use parks::{
     is_wip, last_record, open_stop,
 };
 pub use pause::Pause;
+pub use pickups::Pickup;
 pub use posts::{
     HEADLINE_MAX, MAIN_GREEN_HEADLINE, MAIN_RED_HEADLINE, NewPost, OWNER, Post, PostActivation,
     PostFilter, PostKind, QuestionBody, QuestionOption, Topic, Unstarted, check_headline,

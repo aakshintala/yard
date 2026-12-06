@@ -26,7 +26,7 @@ use crate::ports::job_runner::{JobKind, JobRunner, JobState};
 use crate::service::server::{self, Request};
 use crate::store::{
     Commitment, CommitmentState, Effective, EventRow, Hold, Moved, NewPost, NewReach, NewTicket,
-    NewWork, OwnerSaid, Post, PostFilter, PostKind, QuestionBody, ReachKind, Spent, Store,
+    NewWork, OWNER, OwnerSaid, Post, PostFilter, PostKind, QuestionBody, ReachKind, Spent, Store,
     StoreError, Ticket, TicketEdit, TicketKind, Topic, UNKNOWN_FILER, WorkKind, format_at,
 };
 use crate::types::{
@@ -2507,7 +2507,7 @@ pub fn execute_store_on(
                 asked.as_ref(),
                 *quiet,
             )?;
-            let notes = store
+            let mut notes: Vec<String> = store
                 .post_activations(&post)
                 .into_iter()
                 .filter_map(|activation| match activation {
@@ -2519,6 +2519,24 @@ pub fn execute_store_on(
                     crate::store::PostActivation::Starts(_) => None,
                 })
                 .collect();
+            // A reply that asks the owner something tags the owner
+            // (console-api.md): a question mark is not always a question, so
+            // this only says so.
+            if post.kind == PostKind::Reply
+                && !post.quiet
+                && post.body.contains('?')
+                && !post.tags.iter().any(|tag| tag == OWNER)
+                && config.role_names().contains(&post.sender.as_str())
+                && let Some(root) = post.topic
+                && store.members(root)?.iter().any(|name| name == OWNER)
+            {
+                notes.push(
+                    "this reply holds a question mark and does not tag the owner, so the \
+                     owner will not be shown as owing an answer; if it asks the owner \
+                     anything, post it with --tag owner"
+                        .to_string(),
+                );
+            }
             let text = post.id.to_string();
             Ok(Output {
                 notes,
@@ -2553,6 +2571,7 @@ pub fn execute_store_on(
             }
             (Some(id), _, _) => {
                 let post = store.post(*id)?;
+                store.pick_up_as_caller(&[post.id])?;
                 let text = post.body.clone();
                 Output::raw(post, text)
             }
@@ -2591,6 +2610,11 @@ pub fn execute_store_on(
             }
             (None, Some(id), _) => {
                 let topic = store.topic(*id)?;
+                let ids: Vec<i64> = std::iter::once(&topic.root)
+                    .chain(&topic.replies)
+                    .map(|post| post.id)
+                    .collect();
+                store.pick_up_as_caller(&ids)?;
                 let text = topic_lines(&topic);
                 Output::new(topic, text)
             }
@@ -2631,6 +2655,7 @@ pub fn execute_store_on(
                     kind: *kind,
                     open_questions: *open_questions,
                 })?;
+                store.pick_up(name, &posts.iter().map(|post| post.id).collect::<Vec<_>>())?;
                 Output::new(posts.clone(), post_lines(&posts))
             }
             (None, None, None) => Err(CliError::Usage("read needs --for, --id or --topic".into())),
@@ -3597,6 +3622,10 @@ pub fn wait_output(
 ) -> Result<Output, CliError> {
     let timeout = timeout.map(Duration::from_secs);
     let posts = wait_for_posts(store, pace, for_name, after, timeout, gone)?;
+    store.pick_up(
+        for_name,
+        &posts.iter().map(|post| post.id).collect::<Vec<_>>(),
+    )?;
     Output::new(posts.clone(), post_lines(&posts))
 }
 
@@ -9855,6 +9884,91 @@ esac
                 .unwrap()
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn a_wait_records_the_waiters_first_pick_up_and_a_second_changes_nothing() {
+        let (store, clock) = crate::store::testing::store();
+        let pace = Pace {
+            clock: clock.as_ref(),
+            sleep: &|_| {},
+        };
+        let note = store
+            .new_post(&board_post("owner", "flywheel", "look"))
+            .unwrap();
+        let wait = || wait_output(&store, &pace, "flywheel", 0, Some(0), &mut || false).unwrap();
+        wait();
+        clock.advance(Duration::from_secs(60));
+        wait();
+        let pickups = store.pickups_in(note.id).unwrap();
+        assert_eq!(
+            pickups[&note.id],
+            [crate::store::Pickup {
+                role: "flywheel".to_string(),
+                at: Timestamp(1_000)
+            }]
+        );
+    }
+
+    #[test]
+    fn a_read_records_the_readers_first_pick_up_and_a_second_changes_nothing() {
+        let world = World::new("board-pick-up");
+        world
+            .yard(&[
+                "post", "--from", "owner", "--to", "flywheel", "--kind", "note", "--text", "look",
+            ])
+            .unwrap();
+        world.yard(&["read", "--for", "flywheel"]).unwrap();
+        let first = world.store.pickups_in(1).unwrap();
+        world.yard(&["read", "--for", "flywheel"]).unwrap();
+        assert_eq!(first[&1].len(), 1);
+        assert_eq!(first[&1][0].role, "flywheel");
+        assert_eq!(world.store.pickups_in(1).unwrap(), first);
+    }
+
+    #[test]
+    fn a_reply_with_a_question_mark_that_does_not_tag_the_owner_says_so_and_still_posts() {
+        let mut world = World::new("untagged-question");
+        world
+            .config
+            .roles
+            .get_or_insert_default()
+            .insert("flywheel".to_string(), crate::config::Role::default());
+        world
+            .yard(&[
+                "post", "--from", "owner", "--to", "flywheel", "--kind", "note", "--text", "look",
+            ])
+            .unwrap();
+        let reply = [
+            "post",
+            "--from",
+            "flywheel",
+            "--kind",
+            "reply",
+            "--reply-to",
+            "1",
+        ];
+        let untagged = world
+            .yard(&[&reply[..], &["--text", "Merge it?"]].concat())
+            .unwrap();
+        assert_eq!(untagged.code, 0);
+        assert_eq!(untagged.text, "2");
+        assert!(
+            untagged
+                .notes
+                .iter()
+                .any(|note| note.contains("--tag owner")),
+            "{:?}",
+            untagged.notes
+        );
+        let tagged = world
+            .yard(&[&reply[..], &["--text", "Merge it?", "--tag", "owner"]].concat())
+            .unwrap();
+        assert!(!tagged.notes.iter().any(|note| note.contains("--tag owner")));
+        let plain = world
+            .yard(&[&reply[..], &["--text", "Merged."]].concat())
+            .unwrap();
+        assert!(!plain.notes.iter().any(|note| note.contains("--tag owner")));
     }
 
     #[test]

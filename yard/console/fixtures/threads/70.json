@@ -35,12 +35,21 @@
       "kind": "note",
       "text": "Nothing has merged since noon. What's stuck?",
       "headline": null,
-      "tags": [],
+      "tags": [
+        "flywheel"
+      ],
       "cc": [],
       "reply_to": null,
       "question": null,
       "answered": null,
-      "to": null
+      "to": null,
+      "picked_up": [
+        {
+          "role": "flywheel",
+          "at": 1796214700000
+        }
+      ],
+      "picked_up_by_all": false
     },
     {
       "id": 71,
@@ -54,11 +63,14 @@
       "reply_to": null,
       "question": null,
       "answered": null,
-      "to": null
+      "to": null,
+      "picked_up": [],
+      "picked_up_by_all": false
     }
   ],
   "summary": null,
   "continues": null,
   "continued_in": [],
-  "reading": []
+  "reading": [],
+  "activity": null
 }

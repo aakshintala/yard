@@ -15,7 +15,14 @@
       "answered": null,
       "topic": 90,
       "state": "open",
-      "to": null
+      "to": null,
+      "picked_up": [
+        {
+          "role": "coordinator",
+          "at": 1796214060000
+        }
+      ],
+      "picked_up_by_all": true
     },
     {
       "id": 91,
@@ -31,8 +38,15 @@
       "answered": null,
       "topic": 90,
       "state": "open",
-      "to": null
+      "to": null,
+      "picked_up": [],
+      "picked_up_by_all": false
     }
   ],
-  "next_before": null
+  "next_before": null,
+  "activity": {
+    "role": "coordinator",
+    "state": "working",
+    "since": 1796214240000
+  }
 }

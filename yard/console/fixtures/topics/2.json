@@ -1,4 +1,5 @@
 {
+  "activity": null,
   "at": 1796190000000,
   "closed_at": null,
   "closed_by": null,
@@ -30,6 +31,8 @@
       "headline": "May I install yardd as a systemd service on the box, so it starts at boot with no login?",
       "id": 2,
       "kind": "question",
+      "picked_up": [],
+      "picked_up_by_all": false,
       "question": {
         "context": [
           "Keep list: anything that keeps running after a session ends is yours to approve.",

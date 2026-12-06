@@ -41,7 +41,14 @@
       "reply_to": 80,
       "question": null,
       "answered": null,
-      "to": null
+      "to": null,
+      "picked_up": [
+        {
+          "role": "design",
+          "at": 1796215260000
+        }
+      ],
+      "picked_up_by_all": true
     }
   ],
   "summary": null,
@@ -50,5 +57,10 @@
     "title": "Sign-in page wording"
   },
   "continued_in": [],
-  "reading": []
+  "reading": [],
+  "activity": {
+    "role": "design",
+    "state": "has_it",
+    "since": 1796215260000
+  }
 }
