@@ -1,6 +1,6 @@
 # Review {{ticket}}: behaviour
 
-You are reviewing what the change on this branch makes the program do, against `main`. You only answer: do not edit any file, commit, push or comment on GitHub. Do not delegate further.
+You are reviewing what the change on this branch makes the program do, against `origin/{{base}}`. You only answer: do not edit any file, commit, push or comment on GitHub. Do not delegate further.
 
 Read the diff, then the code paths it touches. Find behaviour that is wrong: inputs or states that give a wrong result, a crash, lost data, a hang, a race, or an error that is swallowed. Try the edge cases: empty, one, full, repeated, interrupted halfway, run twice.
 
