@@ -351,12 +351,14 @@ pub fn run(
                     .work(slug)
                     .map_err(|_| Refusal::new(404, format!("no piece of work has slug {slug}")))?;
             }
-            // With no role named it goes to triage; with a piece of work and
-            // a tag, to the first role tagged, so triage is not started.
-            let addressee = match (&to, &work, tags.first()) {
-                (Some(to), _, _) => to.clone(),
-                (None, Some(_), Some(tagged)) => tagged.clone(),
-                _ => triage.to_string(),
+            // With no role named it goes to triage, which triages it (and
+            // only it: a Direct note to the same role is not triaged,
+            // D-125-1); with a piece of work and a tag, to the first role
+            // tagged, so triage is not started.
+            let (addressee, triaged) = match (&to, &work, tags.first()) {
+                (Some(to), _, _) => (to.clone(), false),
+                (None, Some(_), Some(tagged)) => (tagged.clone(), false),
+                _ => (triage.to_string(), true),
             };
             let from = match continues {
                 None => None,
@@ -376,23 +378,29 @@ pub fn run(
                     Some(topic.root.id)
                 }
             };
-            let post = store.new_post_placed(
-                &NewPost {
-                    sender: OWNER.to_string(),
-                    addressee: Some(addressee.clone()),
-                    kind: PostKind::Note,
-                    ticket: None,
-                    reply_to: from,
-                    body: text,
-                },
-                &tags,
-                &cc,
-                work.as_deref(),
-                None,
-            )?;
-            if let Some(from) = from {
-                store.note_continued(from, post.id)?;
-            }
+            let post = store.joined(|| {
+                let post = store.new_post_placed(
+                    &NewPost {
+                        sender: OWNER.to_string(),
+                        addressee: Some(addressee.clone()),
+                        kind: PostKind::Note,
+                        ticket: None,
+                        reply_to: from,
+                        body: text,
+                    },
+                    &tags,
+                    &cc,
+                    work.as_deref(),
+                    None,
+                )?;
+                if triaged {
+                    store.mark_triage(post.id)?;
+                }
+                if let Some(from) = from {
+                    store.note_continued(from, post.id)?;
+                }
+                Ok::<_, StoreError>(post)
+            })?;
             let reply = json!({
                 "ok": true,
                 "text": format!("Thread started with {addressee}"),
@@ -648,6 +656,7 @@ pub fn run(
                     None,
                     None,
                     false,
+                    None,
                     || Ok(()),
                 )
                 .map_err(not_parked)?;

@@ -220,6 +220,18 @@ impl Store {
         )?)
     }
 
+    /// The generation of `ticket`'s live claim, if it has one.
+    pub fn live_claim_gen(&self, ticket: TicketId) -> Result<Option<i64>, StoreError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT gen FROM claims WHERE ticket_id = ?1 AND expires_at > ?2",
+                params![ticket.0, self.now().0],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
     /// Extend `holder`'s live claim to `lease` from now. Returns false, and
     /// changes nothing, when `holder` has no live claim on the ticket.
     pub fn renew_claim(
