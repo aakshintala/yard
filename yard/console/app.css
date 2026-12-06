@@ -3,7 +3,7 @@
 @font-face { font-family: "Atkinson Hyperlegible Next"; font-weight: 700; font-style: normal; font-display: swap; src: url("fonts/AtkinsonHyperlegibleNext-Bold.woff2") format("woff2"); }
 :root {
   --ballast: #E9ECE6; --sheet: #FBFCFA; --ink: #1C2A24; --quiet: #5F6C65; --rule: #D3D9D1;
-  --lamp: #F2B705; --lamp-soft: #FCEFC2; --owner: #1E5A44; --owner-ink: #F3F8F4; --red: #A8201A;
+  --lamp: #F2B705; --lamp-soft: #FCEFC2; --owner: #1E5A44; --owner-ink: #F3F8F4; --tick: #2563C9; --red: #A8201A;
 }
 * { box-sizing: border-box; }
 html, body { height: 100%; }
@@ -124,6 +124,18 @@ details:not([open]) summary .less { display: none; }
 .mine .bubble { background: var(--owner); color: var(--owner-ink); border-radius: 14px 14px 3px 14px; padding: 10px 14px; font-size: 17px; line-height: 1.4; max-width: min(52ch, 100%); min-width: 0; }
 .mine .bubble a { color: var(--owner-ink); }
 .mine .meta { font-size: 13px; color: var(--quiet); margin-top: 4px; }
+/* The owner's tick: a grey ring once stored, a filled blue disc once every owing role has picked the post up. */
+.tick { display: inline-flex; vertical-align: -3px; margin-left: 4px; }
+.tick svg { fill: none; stroke: var(--quiet); stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+.tick.read svg circle { fill: var(--tick); stroke: var(--tick); }
+.tick.read svg path { stroke: #fff; stroke-width: 2; }
+/* Whether anything is being done: the indicator moves while a role works, and is a still ring while roles only hold the post. */
+.activity { display: inline-flex; align-items: center; gap: 7px; color: var(--quiet); }
+.activity .ind { flex: none; width: 9px; height: 9px; border-radius: 50%; border: 1.5px solid currentColor; }
+.activity.moving .ind { background: var(--owner); border-color: var(--owner); }
+p.act { margin: 0 0 16px; font-size: 14px; }
+@media (prefers-reduced-motion: no-preference) { .activity.moving .ind { animation: act-pulse 1.4s ease-in-out infinite; } }
+@keyframes act-pulse { 50% { opacity: .35; transform: scale(.7); } }
 .event { color: var(--quiet); font-size: 14px; margin: 0 0 20px 42px; white-space: pre-line; overflow-wrap: anywhere; }
 .event.first { margin-left: 0; }
 .question { background: var(--lamp-soft); border-radius: 12px; padding: 16px 18px 6px; margin: 6px 0 20px; box-shadow: inset 5px 0 0 var(--lamp); }

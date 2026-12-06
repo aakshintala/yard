@@ -55,6 +55,11 @@ pub struct Config {
     /// Optional: the console over HTTP. Absent, `yardd` opens no TCP port.
     #[serde(default)]
     pub console: Option<Console>,
+    /// Optional: the tools' repo, whose versions each worker installs and
+    /// each job is pinned to (`docs/design/worker.md`, section 9). Absent,
+    /// jobs start unpinned.
+    #[serde(default)]
+    pub tools: Option<Tools>,
     /// How long a wait lasts before the owner hears of it.
     #[serde(default)]
     pub waits: Waits,
@@ -78,6 +83,22 @@ pub struct Config {
     /// config from a check's clean environment.
     #[serde(skip)]
     pub source: Option<PathBuf>,
+}
+
+/// `[tools]` (`docs/design/worker.md`, section 9).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Tools {
+    /// The tools' repo, `owner/name`: one of `[repos]`.
+    pub repo: String,
+    /// The roles a deploy's note and a `tools_failed` alert go to. Absent:
+    /// every role.
+    #[serde(default)]
+    pub notify: Option<Vec<String>>,
+    /// Strings no file under a version's `bin/` may hold: a worker refuses
+    /// such a version.
+    #[serde(default)]
+    pub forbid: Vec<String>,
 }
 
 /// `[waits]` (`docs/design/parks.md`, section 1): when a wait that lasts
@@ -2143,6 +2164,29 @@ impl Config {
         if jobs.delegate.components().count() > 1 {
             resolve(&mut jobs.delegate);
         }
+        if let Some(tools) = &config.tools {
+            if !config.repos.contains_key(&tools.repo) {
+                return Err(serde::de::Error::custom(format!(
+                    "[tools] repo {:?} is not one of [repos]",
+                    tools.repo
+                )));
+            }
+            if let Some(role) = tools
+                .notify
+                .iter()
+                .flatten()
+                .find(|role| !config.role_names().contains(&role.as_str()))
+            {
+                return Err(serde::de::Error::custom(format!(
+                    "[tools] notify names {role:?}, which is not a configured role"
+                )));
+            }
+            if tools.forbid.iter().any(String::is_empty) {
+                return Err(serde::de::Error::custom(
+                    "[tools] forbid holds an empty string, which every file holds",
+                ));
+            }
+        }
         config.check_harnesses().map_err(serde::de::Error::custom)?;
         for (key, secs) in [
             ("idle_secs", config.jobs.idle_secs),
@@ -2194,6 +2238,15 @@ impl Config {
 
     pub fn lease(&self) -> Duration {
         Duration::from_secs(self.lease_secs)
+    }
+
+    /// The roles a tools deploy's note and alerts go to: `[tools] notify`,
+    /// else every role.
+    pub fn tools_notify(&self) -> Vec<String> {
+        match self.tools.as_ref().and_then(|tools| tools.notify.clone()) {
+            Some(roles) => roles,
+            None => self.role_names().into_iter().map(str::to_string).collect(),
+        }
     }
 
     /// The harness that serves `model`, by name.

@@ -63,4 +63,6 @@ done
 # The phone's thread and its rows (console-api.md ticket 28): a question with its answer buttons in the card, and the role list.
 shot question "/console/index.html?fixtures=1#needs/topic/1" 390 844
 shot roles "/console/index.html?fixtures=1#general/new/thread" 390 844 '[data-menu="role"]'
+# A thread with a grey tick, a blue tick and the activity line, tall enough to hold its foot.
+shot thread "/console/index.html?fixtures=1#w/fiber-cutover/topic/30" 390 3200
 echo "shots.sh: wrote $(ls "$out"/*.png | wc -l | tr -d ' ') screenshots to $out"

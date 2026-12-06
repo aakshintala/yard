@@ -1980,6 +1980,57 @@ impl GitHub for LiveGitHub {
 
     /// The base branch's head, from its combined status, which names the
     /// commit it was read on.
+    fn merged_pr(
+        &self,
+        repo: &str,
+        commit: &CommitSha,
+        pr: Option<PrNumber>,
+    ) -> Result<Option<crate::ports::github::PrText>, PortError> {
+        #[derive(Deserialize)]
+        struct Text {
+            #[serde(default)]
+            title: String,
+            #[serde(default)]
+            body: Option<String>,
+            #[serde(default)]
+            merged_at: Option<String>,
+        }
+        let text = |pull: Text| crate::ports::github::PrText {
+            title: pull.title,
+            body: pull.body.unwrap_or_default(),
+        };
+        let what = format!("read the PR that made {commit}");
+        let Some(pr) = pr else {
+            let pulls: Vec<Text> = self
+                .call(
+                    App::Agents,
+                    repo,
+                    "GET",
+                    "/repos/{owner}/{repo}/commits/{commit_sha}/pulls",
+                    &format!("/repos/{repo}/commits/{commit}/pulls"),
+                    None,
+                )?
+                .expect_ok(&what)?
+                .json(&what)?;
+            return Ok(pulls
+                .into_iter()
+                .find(|pull| pull.merged_at.is_some())
+                .map(text));
+        };
+        let pull: Text = self
+            .call(
+                App::Agents,
+                repo,
+                "GET",
+                "/repos/{owner}/{repo}/pulls/{pull_number}",
+                &format!("/repos/{repo}/pulls/{pr}"),
+                None,
+            )?
+            .expect_ok(&what)?
+            .json(&what)?;
+        Ok(Some(text(pull)))
+    }
+
     fn base_head(&self, repo: &str) -> Result<Option<CommitSha>, PortError> {
         #[derive(Deserialize)]
         struct Head {
