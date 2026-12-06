@@ -1206,7 +1206,7 @@ Superseded in part by Amendment 2026-12-05 (6): a role may also set a picture, a
 | Where | Change |
 |---|---|
 | `GET /api/nav` | `works[]` and `general` gain `unread` (threads with unread posts) and `last_at`; `direct[]` gains `unread`, `mark` and `activity`; a new `roles` map of role to `mark` `{glyph, colour}` |
-| `GET /api/topics` rows, and `GET /api/direct/{role}`, which now gives `topics` rows of the same shape in place of `posts` | `root_text` (the root's text, to 600 bytes, and `root_more` true when cut), `repliers` (up to three roles, latest first), `unread` (boolean); `order=started` gives rows by `at`, oldest first within the page, paged by `before` |
+| `GET /api/topics` rows, and `GET /api/direct/{role}`, which now gives `topics` rows of the same shape in place of `posts` | `root_text` (the root's text, to 600 bytes, and `root_more` true when cut), `repliers` (up to three roles, latest first), `unread` (boolean); `order=started` gives rows by the id of the thread's root post, the order threads started (`at` is shown and never sorted on), oldest first within the page, paged by `before` |
 | `GET /api/needs-you` rows | `asked_by`, the role whose post the owner owes |
 | Reads | The owner's last look at a thread is the `reads` row the console already writes on opening one |
 | `yard role mark` | `--glyph`, `--colour`, `--list`; refused with the holder's name when the pair is taken |
