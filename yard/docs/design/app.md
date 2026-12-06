@@ -169,7 +169,7 @@ Depends on 3, 6, and console tickets 34 and 35 and cards ticket 3. Done when:
 
 **The owner starts using the app here**, on both devices: ticket 7 needs sign-in, which needs the install.
 
-The order after that: pictures (13) first, then acting on a thread, System and hidden channels, the Mac's own, search (20), the rest of the page and keeping up with Rune. Notifications (9, 10, 14) come after those: a notification only has to prompt the owner to open the app. Reading aloud and text size (16) and encrypted notifications (19) are last.
+The order after that: pictures (13) and files (21) first, then acting on a thread, System and hidden channels, the Mac's own, search (20), the rest of the page and keeping up with Rune. Notifications (9, 10, 14) come after those: a notification only has to prompt the owner to open the app. Reading aloud and text size (16) and encrypted notifications (19) are last.
 
 ### 8. Install on the Mac and the iPhone
 
@@ -251,3 +251,10 @@ Depends on 6, and console ticket 41. Done when:
 - [ ] Search opens from the row at the top of Home on iPhone, and from the left column and Command-K on the Mac, with the three chips of Amendment 2026-12-06 (11) of `console-api.md` (rendered tests at 390 points wide and at 1200).
 - [ ] A thread's row and a ticket's row are drawn as ruled; opening a thread goes to the first match, marks the words and steps through matches; on the Mac it opens in the rail (tests).
 - [ ] The app asks 200 ms after the last key and drops an older answer (test).
+
+### 21. Files on a post
+
+Depends on 13, and console ticket 43. Done when:
+- [ ] An image on a post draws within the bounds of Amendment 2026-12-06 (12) of `console-api.md`, reserves its space, and opens at full size with pinch to zoom on iPhone (rendered tests).
+- [ ] Another kind draws as a row; a press opens the console's address for the file in the system's browser (test of the address; the opening behind `platform`).
+- [ ] The reply box attaches a photo, a file and a pasted image, on iPhone from the photo library and the Files picker and on the Mac by a picker, paste and a drop on the window (tests of the upload; the pickers behind `platform`).
