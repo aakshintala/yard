@@ -217,7 +217,10 @@ impl World {
         // is new (`create_dir` fails on an existing one, so a stale directory
         // of another user is skipped, never reused) and private (0700).
         let dir = private_dir(name);
-        let example = include_str!("../yard.example.toml");
+        // A single-host config: the example is the box's, with a worker.
+        let example = include_str!("../yard.example.toml")
+            .replace("worker_token = \"keys/lane-host.token\"\n", "")
+            .replace("worker_listen = \"100.64.0.1:7879\"\n", "");
         let config_path = dir.join("yard.toml");
         std::fs::write(&config_path, edit(example.to_string())).unwrap();
         let config = Config::load(&config_path).unwrap();
@@ -2504,7 +2507,7 @@ fn a_peer_that_never_reads_its_answer_is_closed_after_the_timeout() {
     });
     let id = id.unwrap().id;
     let socket = world.config().service.socket.clone();
-    let listener = yard::service::bind(&socket).unwrap();
+    let listener = yard::service::bind(&socket, None).unwrap();
     let timeout = Duration::from_secs(1);
     let server = Server {
         response_timeout: timeout,
@@ -2602,11 +2605,11 @@ fn the_cli_writes_through_the_socket_and_direct_only_when_asked() {
     let error = cli::run(&cli(path, &["ticket", "list"])).unwrap_err();
     assert!(error.to_string().contains("--direct"), "{error}");
 
-    let listener = yard::service::bind(socket).unwrap();
+    let listener = yard::service::bind(socket, None).unwrap();
     let server = world.server();
     std::thread::spawn(move || server.serve(listener));
     assert!(matches!(
-        yard::service::bind(socket),
+        yard::service::bind(socket, None),
         Err(yard::service::ServiceError::Running(_))
     ));
 
@@ -3343,7 +3346,7 @@ fn wait_until(what: &str, check: impl Fn() -> bool) {
 fn a_wait_through_the_socket_returns_a_post_written_after_it_began() {
     let world = World::new("board-wait");
     let socket = world.config().service.socket.clone();
-    let listener = yard::service::bind(&socket).unwrap();
+    let listener = yard::service::bind(&socket, None).unwrap();
     let server = world.server();
     std::thread::spawn(move || server.serve(listener));
     let path = world.config_path.clone();
@@ -3398,7 +3401,7 @@ fn a_wait_through_the_socket_returns_a_post_written_after_it_began() {
 fn a_wait_with_a_timeout_too_long_to_count_gets_an_error_response_through_the_socket() {
     let world = World::new("board-cap");
     let socket = world.config().service.socket.clone();
-    let listener = yard::service::bind(&socket).unwrap();
+    let listener = yard::service::bind(&socket, None).unwrap();
     let server = world.server();
     std::thread::spawn(move || server.serve(listener));
 
@@ -3425,7 +3428,7 @@ fn a_wait_with_a_timeout_too_long_to_count_gets_an_error_response_through_the_so
 fn a_waiting_client_that_disconnects_leaves_nothing_running_in_yardd() {
     let world = World::new("board-gone");
     let socket = world.config().service.socket.clone();
-    let listener = yard::service::bind(&socket).unwrap();
+    let listener = yard::service::bind(&socket, None).unwrap();
     let server = world.server();
     std::thread::spawn(move || server.serve(listener));
 
@@ -5067,7 +5070,7 @@ fn a_request_over_the_limit_gets_an_error_and_is_not_buffered() {
     use yard::service::server::MAX_REQUEST;
     let world = World::new("socket-limit");
     let socket = world.config().service.socket.clone();
-    let listener = yard::service::bind(&socket).unwrap();
+    let listener = yard::service::bind(&socket, None).unwrap();
     let server = world.server();
     std::thread::spawn(move || server.serve(listener));
 
@@ -5103,7 +5106,7 @@ fn a_connection_over_the_cap_gets_an_error_and_an_idle_one_is_closed() {
     use yard::service::server::MAX_CONNECTIONS;
     let world = World::new("socket-cap");
     let socket = world.config().service.socket.clone();
-    let listener = yard::service::bind(&socket).unwrap();
+    let listener = yard::service::bind(&socket, None).unwrap();
     // Long enough that every idle connection is still open when the one over
     // the cap is accepted, even on a loaded host, and short enough that a
     // server closing after much longer than it fails the bound of ten times it
@@ -5164,7 +5167,7 @@ fn bind_makes_its_directory_closed_to_others_and_the_socket_0660() {
     use std::os::unix::fs::PermissionsExt;
     let world = World::new("socket-mode");
     let socket = world.dir.join("run/yard/yardd.sock");
-    let _listener = yard::service::bind(&socket).unwrap();
+    let _listener = yard::service::bind(&socket, None).unwrap();
     let dir = socket.parent().unwrap();
     let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
     assert_eq!(mode(dir) & 0o007, 0, "{:o}", mode(dir));

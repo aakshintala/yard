@@ -727,6 +727,11 @@ pub struct Service {
     /// host as down and yardd logs an alert, in seconds.
     #[serde(default = "default_host_alert_secs")]
     pub host_alert_secs: u64,
+    /// Optional: the group the socket is given, mode 0660, so its members
+    /// reach it (identities.md section 3). Absent, the socket keeps
+    /// `yardd`'s own group.
+    #[serde(default)]
+    pub socket_group: Option<String>,
 }
 
 fn default_worker_lease_secs() -> u64 {
@@ -2036,7 +2041,10 @@ pub(crate) mod testing {
     /// The example config, `yard.example.toml`, with `database` as its
     /// database.
     pub(crate) fn text(database: &str) -> String {
-        let example = include_str!("../yard.example.toml");
+        // A single-host config: the example is the box's, with a worker.
+        let example = include_str!("../yard.example.toml")
+            .replace("worker_token = \"keys/lane-host.token\"\n", "")
+            .replace("worker_listen = \"100.64.0.1:7879\"\n", "");
         example.replacen(
             "database = \"yard.db\"",
             &format!("database = \"{database}\""),
@@ -3371,6 +3379,15 @@ mod tests {
             error.to_string().contains("missing field `check`"),
             "{error}"
         );
+    }
+
+    /// The example is the box's: its host has a worker token and yardd a
+    /// worker listener, so no job runs as yardd's user (D-62-1 4).
+    #[test]
+    fn the_example_gives_the_box_host_a_worker_token() {
+        let config = Config::load(Path::new("yard.example.toml")).unwrap();
+        assert!(config.remote(&config.service.host));
+        assert!(config.service.worker_listen.is_some());
     }
 
     #[test]

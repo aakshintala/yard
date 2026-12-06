@@ -1697,6 +1697,7 @@ pub(crate) mod tests {
             Command::new("git")
                 .args(args)
                 .current_dir(&dir)
+                .env("GIT_ALLOW_PROTOCOL", "file:http")
                 .env("GIT_TERMINAL_PROMPT", "0")
                 .env("GIT_CONFIG_NOSYSTEM", "1")
                 .env("GIT_CONFIG_GLOBAL", "/dev/null")
