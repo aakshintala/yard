@@ -1845,7 +1845,7 @@ The cards, by that rule:
 | Main is red (the root a later alert ticket writes; its closing line exists today) | "Main is red on <repo>: <check> failed" | "Merges are held until it is green." The check, linked, and the commit that turned it red. "Nothing is needed from you: <role> has it." It closes itself with "Main is green again; <n> merges were held" |
 | A pull request can merge only past a failing check | "<Title> (<id>) can merge only past a failing check" | The checks by name, linked. "Yard will not merge it. <Role> has the failure. Merging past it is yours alone, on GitHub", with the pull request's link |
 | A role reached its day's token cap | "<Role> has used its tokens for today" | Used and cap in words ("12.4 of 12 million"). "Its work waits until <local time>." The cap is the setting `max_tokens_per_day`, with a link to it in Settings |
-| An activation ended badly twice | "<Role> failed twice on <what it was doing> and was not restarted" | How it ended, in words. Control: "Restart <role>", the Settings control |
+| An activation ended badly twice | "<Role> failed twice on <what it was doing> and was not restarted" | How it ended, in words. "Yard will not start it again by itself." No control: restarting a role acts only on one that is running, and this one is not. The card names the role `console.yardd_replies_to` gives, which looks at why, with "Ask <role>" |
 | Recorded as your answer | "<Role> recorded an answer as yours" | The words, quoted, and when. "If you did not say this, retract it under Settings, Answers recorded for you." |
 | A ticket ran as main's fix while main was red | Unchanged (order.md gives it) | A report; nothing is needed |
 
@@ -1861,6 +1861,6 @@ Done when:
 - [ ] No such post's text outside "Show the detail" holds a `yard` command, a count of seconds or milliseconds, a full commit id or a park's `seen` text (one test walks every builder). The rule is on the words `yardd` composes: a workflow's diff is quoted source and is outside it.
 - [ ] The post carries its detail apart from its text, and the console draws it closed under "Show the detail" (rendered test at 390px).
 - [ ] A park moved to the owner shows who moved it and why, and the two controls with their effects; the controls make the writes parks.md names (tests).
-- [ ] The token-cap card links to the setting; the failed-activation card's control restarts the role through the Settings write.
+- [ ] The token-cap card links to the setting; the failed-activation card names the role and carries "Ask <role>".
 - [ ] A card on which there is never anything for the owner to do is a `report` and is not under Needs you (the host card is not one: it stays an alert); one that can end closes itself when its cause ends (tests for the host and the failing-check cards).
 - [ ] The Headlines table and parks.md's body-fields lines are edited in this ticket's PR to read as this rule says.
