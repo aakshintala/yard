@@ -1328,6 +1328,7 @@ fn claimed_name(command: &Command) -> Option<&str> {
             command:
                 TopicCommand::Place { by, .. }
                 | TopicCommand::Attach { by, .. }
+                | TopicCommand::Reopen { by, .. }
                 | TopicCommand::Detach { by, .. },
         }
         | Command::Activation {

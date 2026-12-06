@@ -4,7 +4,7 @@
 //! A topic is a root post, a question or a note, and every `reply`, `answer`
 //! and `closed` post that replies into it. Each of those carries the root's
 //! id in `topic`. A topic is open until an `answer` or a `closed` post is in
-//! it.
+//! it, and open again once a reopen `event` answers that post.
 
 use rusqlite::{OptionalExtension, Row, params};
 use serde::{Deserialize, Serialize};
@@ -280,19 +280,35 @@ fn answered_by(answer: &Post, root: &Post, replies: &[Post]) -> i64 {
 }
 
 /// Whether `post` closes its topic: a `closed` post, or an answer to the
-/// root's question.
+/// root's question, that no reopen has undone.
 fn closes(post: &Post, root: &Post, replies: &[Post]) -> bool {
-    match post.kind {
+    let closing = match post.kind {
         PostKind::Closed => true,
         PostKind::Answer => answered_by(post, root, replies) == root.id,
         _ => false,
-    }
+    };
+    closing && !replies.iter().any(|later| reopens(later, post))
 }
 
-/// SQL: post `c`, in a topic, closes it. An answer to a question inside the
-/// topic closes only that question.
-pub(super) const CLOSES: &str = "(c.kind = 'closed' OR (c.kind = 'answer' AND NOT EXISTS
-     (SELECT 1 FROM posts q WHERE q.id = c.reply_to AND q.kind = 'question' AND q.topic IS NOT NULL)))";
+/// Whether `event` is the reopen of the close `close`: an `event` whose
+/// `reply_to` names that close (console-api.md, Amendment 2026-12-05 (3)).
+/// No other event names a close: a placement names the root, a member added
+/// the post that brought it in, which is never a close, and a continuation
+/// the new thread's root.
+fn reopens(event: &Post, close: &Post) -> bool {
+    matches!(close.kind, PostKind::Closed | PostKind::Answer)
+        && event.kind == PostKind::Event
+        && event.reply_to == Some(close.id)
+        && event.id > close.id
+}
+
+/// SQL: post `c`, in a topic, closes it, and no reopen `event` names it
+/// since. An answer to a question inside the topic closes only that
+/// question.
+pub(super) const CLOSES: &str = "((c.kind = 'closed' OR (c.kind = 'answer' AND NOT EXISTS
+     (SELECT 1 FROM posts q WHERE q.id = c.reply_to AND q.kind = 'question' AND q.topic IS NOT NULL)))
+     AND NOT EXISTS (SELECT 1 FROM posts o WHERE o.topic = c.topic AND o.kind = 'event'
+                     AND o.reply_to = c.id AND o.id > c.id))";
 
 /// Whether being the addressee of `post` makes its addressee owe. The owner
 /// owes only for what asks it something: a question or a tag (counted
@@ -308,8 +324,14 @@ fn owed_by_address(post: &Post, root: &Post) -> bool {
 /// answers nothing. A post to `all` makes `all` owe only while the topic has
 /// at most two members, until anyone writes after it. A quiet reply asks
 /// nothing and answers nothing: it is left out, so it neither makes anyone
-/// owe nor clears anyone's owing (console-api.md ticket 21).
+/// owe nor clears anyone's owing (console-api.md ticket 21). Before the
+/// last reopen only an unanswered question counts: the close settled every
+/// other hand-off, and a reopen adds nothing owed (D-274-1, 2).
 fn owing(root: &Post, replies: &[Post], members: &[String]) -> Option<String> {
+    let reopened = replies
+        .iter()
+        .rfind(|event| replies.iter().any(|close| reopens(event, close)))
+        .map_or(0, |event| event.id);
     let posts: Vec<&Post> = std::iter::once(root)
         .chain(replies)
         .filter(|post| post.kind != PostKind::Event && !post.quiet)
@@ -324,6 +346,9 @@ fn owing(root: &Post, replies: &[Post], members: &[String]) -> Option<String> {
         };
         if post.kind == PostKind::Question && post.addressee != "all" && !answered(post) {
             owes.push(&post.addressee);
+        }
+        if post.id < reopened {
+            continue;
         }
         if post.addressee == "all" {
             if members.len() <= 2 && later.is_empty() {
@@ -1315,6 +1340,72 @@ impl Store {
         Ok(post)
     }
 
+    /// Reopen the closed topic `id` is in, by appending an `event` from
+    /// `yardd` whose `reply_to` is the post that closed it. Every post and
+    /// member stays; the event makes no one owe and starts nothing, and an
+    /// unanswered question is owed again by the fold (console-api.md,
+    /// Amendment 2026-12-05 (3)). The owner reopens any topic, with no why;
+    /// a configured role reopens one it is a member of and says why. Fails,
+    /// writing nothing, on an open topic, a park's topic, and a keyed
+    /// thread whose key its stream holds open in another thread.
+    pub fn reopen_topic(&self, id: i64, by: &str, why: Option<&str>) -> Result<Post, StoreError> {
+        check_sender(by)?;
+        let tx = self.join()?;
+        let topic = self.topic(id)?;
+        let root = &topic.root;
+        if topic.open {
+            return Err(StoreError::TopicOpen(root.id));
+        }
+        if root.kind == PostKind::Park {
+            return Err(StoreError::ParkReopened(root.id));
+        }
+        let body = match by {
+            OWNER => "The owner unarchived this thread".to_string(),
+            role => {
+                if !self.routing.roles.iter().any(|known| known == role) {
+                    return Err(StoreError::Board(format!(
+                        "{role} may not reopen a thread: only a configured role or the owner may"
+                    )));
+                }
+                if !self.is_member(root.id, role)? {
+                    return Err(StoreError::NotAParty {
+                        name: role.to_string(),
+                        topic: root.id,
+                    });
+                }
+                let why = why.map(str::trim).unwrap_or_default();
+                if why.is_empty() {
+                    return Err(StoreError::BlankWhy);
+                }
+                let mut name = role.chars();
+                let name: String = name
+                    .next()
+                    .map(|first| first.to_uppercase().chain(name).collect())
+                    .unwrap_or_default();
+                format!("{name} reopened this thread: {why}")
+            }
+        };
+        let close = topic
+            .replies
+            .iter()
+            .rev()
+            .find(|post| closes(post, root, &topic.replies))
+            .ok_or(StoreError::TopicOpen(root.id))?;
+        let key: Option<String> =
+            self.conn
+                .query_row("SELECT key FROM posts WHERE id = ?1", [root.id], |row| {
+                    row.get(0)
+                })?;
+        if let (Some(key), Some(work)) = (key, self.work_of(root.id)?) {
+            self.check_key(Some(&work), &key, Some(root.id))?;
+        }
+        let event = self.topic_event(root, Some(close.id), body)?;
+        if let Some(tx) = tx {
+            tx.commit()?;
+        }
+        Ok(event)
+    }
+
     /// The topic any of its posts is in.
     pub fn topic(&self, id: i64) -> Result<Topic, StoreError> {
         let root = self.topic_root(id)?;
@@ -1499,8 +1590,9 @@ const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 impl Store {
     /// Close, from `yardd`, each open topic the owner started and each
     /// alert root from `yardd` to the owner that has had no post but events
-    /// for `days` days and holds no unanswered question. Returns the
-    /// `closed` posts.
+    /// for `days` days and holds no unanswered question. A reopen counts as
+    /// a post, so a thread reopened today waits `days` again (D-274-1, 1).
+    /// Returns the `closed` posts.
     pub fn idle_close(&self, days: u32) -> Result<Vec<Post>, StoreError> {
         let mut closed = Vec::new();
         for id in self.idle_candidates(days, None)? {
@@ -1523,7 +1615,10 @@ impl Store {
                    AND EXISTS (SELECT 1 FROM topic_members m WHERE m.topic = r.id)
                    AND NOT EXISTS (SELECT 1 FROM posts c WHERE c.topic = r.id AND {CLOSES})
                    AND (SELECT MAX(p.at) FROM posts p
-                        WHERE (p.id = r.id OR p.topic = r.id) AND p.kind <> 'event') <= ?1
+                        WHERE (p.id = r.id OR p.topic = r.id)
+                          AND (p.kind <> 'event' OR EXISTS
+                               (SELECT 1 FROM posts c WHERE c.id = p.reply_to AND c.topic = r.id
+                                  AND c.kind IN ('closed', 'answer')))) <= ?1
                    AND (?2 IS NULL OR r.id = ?2)
                  ORDER BY r.id"
             ))?
@@ -3313,6 +3408,156 @@ mod thread_tests {
         for open in [roles, asking, fresh] {
             assert!(store.topic(open).unwrap().open, "{open}");
         }
+    }
+
+    #[test]
+    fn a_reopen_opens_the_topic_keeps_its_posts_and_adds_nothing_owed() {
+        let (store, _) = store();
+        let root = store.new_post(&note("owner", "surveyor")).unwrap().id;
+        store
+            .new_post_tagged(&reply("owner", root), &names(&["flywheel"]), &[])
+            .unwrap();
+        store.set_muted(root, "owner", true).unwrap();
+        let close = store.close_topic(root, "owner", None).unwrap();
+        let event = store.reopen_topic(root, "owner", None).unwrap();
+        assert_eq!(event.body, "The owner unarchived this thread");
+        assert_eq!(
+            (event.kind, event.sender.as_str(), event.reply_to),
+            (PostKind::Event, "yardd", Some(close.id))
+        );
+        // It starts no role.
+        assert!(store.post_activations(&event).is_empty());
+        let topic = store.topic(root).unwrap();
+        assert!(topic.open);
+        // The note to surveyor and the tag of flywheel were settled by the
+        // close: nobody owes.
+        assert_eq!(topic.owes, None);
+        assert_eq!(
+            topic
+                .replies
+                .iter()
+                .map(|post| post.kind)
+                .collect::<Vec<_>>(),
+            [
+                PostKind::Reply,
+                PostKind::Event,
+                PostKind::Closed,
+                PostKind::Event
+            ]
+        );
+        assert_eq!(
+            store.members(root).unwrap(),
+            names(&["flywheel", "owner", "surveyor"])
+        );
+        assert!(store.muted(root, "owner").unwrap());
+        assert!(
+            store
+                .open_topics("surveyor")
+                .unwrap()
+                .iter()
+                .any(|t| t.root.id == root)
+        );
+        assert!(store.closed_topics("surveyor").unwrap().is_empty());
+        // A post after the reopen is folded as usual.
+        store
+            .new_post_tagged(&reply("owner", root), &names(&["switchyard"]), &[])
+            .unwrap();
+        assert_eq!(
+            store.topic(root).unwrap().owes.as_deref(),
+            Some("switchyard")
+        );
+        // It closes again, and the newest close is what a reopen answers.
+        let again = store.close_topic(root, "owner", None).unwrap();
+        assert!(!store.topic(root).unwrap().open);
+        let event = store.reopen_topic(root, "owner", None).unwrap();
+        assert_eq!(event.reply_to, Some(again.id));
+        assert!(store.topic(root).unwrap().open);
+    }
+
+    #[test]
+    fn a_question_open_at_the_close_is_owed_again_and_an_answered_one_is_not() {
+        let (store, _) = store();
+        let root = store.new_post(&note("owner", "surveyor")).unwrap().id;
+        let answered = store
+            .new_post(&question("owner", "surveyor", Some(root)))
+            .unwrap()
+            .id;
+        store.new_post(&answer("surveyor", answered)).unwrap();
+        store
+            .new_post(&question("surveyor", "owner", Some(root)))
+            .unwrap();
+        store.close_topic(root, "owner", None).unwrap();
+        store.reopen_topic(root, "owner", None).unwrap();
+        assert_eq!(store.topic(root).unwrap().owes.as_deref(), Some("owner"));
+        // A root question closed unanswered is owed again too.
+        let asked = store
+            .new_post(&question("surveyor", "owner", None))
+            .unwrap()
+            .id;
+        store.close_topic(asked, "owner", None).unwrap();
+        store.reopen_topic(asked, "owner", None).unwrap();
+        assert_eq!(store.topic(asked).unwrap().owes.as_deref(), Some("owner"));
+        // A root question answered stays answered: the topic opens and
+        // nobody owes.
+        let done = store
+            .new_post(&question("surveyor", "owner", None))
+            .unwrap()
+            .id;
+        store.new_post(&answer("owner", done)).unwrap();
+        store.reopen_topic(done, "owner", None).unwrap();
+        let topic = store.topic(done).unwrap();
+        assert!(topic.open);
+        assert_eq!(topic.owes, None);
+    }
+
+    #[test]
+    fn reopening_an_open_topic_or_as_a_non_member_or_without_why_is_refused() {
+        let (store, _) = store();
+        let root = store.new_post(&note("flywheel", "surveyor")).unwrap().id;
+        assert!(matches!(
+            store.reopen_topic(root, "owner", None),
+            Err(StoreError::TopicOpen(id)) if id == root
+        ));
+        store.close_topic(root, "flywheel", None).unwrap();
+        assert!(matches!(
+            store.reopen_topic(root, "switchyard", Some("why")),
+            Err(StoreError::NotAParty { .. })
+        ));
+        for why in [None, Some(""), Some("  ")] {
+            assert!(matches!(
+                store.reopen_topic(root, "surveyor", why),
+                Err(StoreError::BlankWhy)
+            ));
+        }
+        board(
+            store.reopen_topic(root, "stranger", Some("why")),
+            "only a configured role or the owner",
+        );
+        assert!(!store.topic(root).unwrap().open);
+        let event = store
+            .reopen_topic(root, "surveyor", Some("the fix did not hold"))
+            .unwrap();
+        assert_eq!(
+            event.body,
+            "Surveyor reopened this thread: the fix did not hold"
+        );
+        assert!(store.topic(root).unwrap().open);
+    }
+
+    #[test]
+    fn a_reopen_restarts_the_idle_clock() {
+        let (store, clock) = store();
+        let root = store.new_post(&note("owner", "surveyor")).unwrap().id;
+        clock.advance(Duration::from_secs(15 * 24 * 3600));
+        assert_eq!(store.idle_close(14).unwrap().len(), 1);
+        clock.advance(Duration::from_secs(30 * 24 * 3600));
+        store.reopen_topic(root, "owner", None).unwrap();
+        assert!(store.idle_close(14).unwrap().is_empty());
+        assert!(store.topic(root).unwrap().open);
+        clock.advance(Duration::from_secs(13 * 24 * 3600));
+        assert!(store.idle_close(14).unwrap().is_empty());
+        clock.advance(Duration::from_secs(2 * 24 * 3600));
+        assert_eq!(store.idle_close(14).unwrap().len(), 1);
     }
 
     #[test]

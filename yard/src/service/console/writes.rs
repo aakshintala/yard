@@ -28,6 +28,8 @@ pub enum Target {
     Mute(String),
     Reply(String),
     Close(String),
+    /// `POST /api/topics/{id}/reopen`: Unarchive.
+    Reopen(String),
     Answer(String),
     Note(String),
     Unpark(String),
@@ -55,6 +57,7 @@ impl Target {
             ("topics", "place") => Some(Target::Place(id)),
             ("topics", "mute") => Some(Target::Mute(id)),
             ("topics", "close") => Some(Target::Close(id)),
+            ("topics", "reopen") => Some(Target::Reopen(id)),
             ("questions", "answer") => Some(Target::Answer(id)),
             ("roles", "notes") => Some(Target::Note(id)),
             ("tickets", "unpark") => Some(Target::Unpark(id)),
@@ -130,7 +133,8 @@ impl From<StoreError> for Refusal {
     fn from(error: StoreError) -> Refusal {
         let status = match &error {
             StoreError::NoPost(_) | StoreError::NotInTopic(_) | StoreError::NotAQuestion(_) => 404,
-            StoreError::TopicClosed(_) => 409,
+            StoreError::TopicClosed(_) | StoreError::ParkReopened(_) => 409,
+            StoreError::TopicOpen(_) => return Refusal::coded(409, "open", &error.to_string()),
             StoreError::NotAParty { .. } | StoreError::MayNotClose { .. } => 403,
             StoreError::BlankPost | StoreError::BlankWhy => 400,
             // A board rule refused it: a tag of a name that is no role, say.
@@ -538,6 +542,11 @@ pub fn run(
             let Close { text } = parse(body)?;
             let post = store.close_topic(post_id(id)?, OWNER, Some(&text))?;
             Ok((json!({ "ok": true, "text": "Topic closed" }), Some(post.id)))
+        }
+        Target::Reopen(id) => {
+            let Nothing {} = parse(body)?;
+            let event = store.reopen_topic(post_id(id)?, OWNER, None)?;
+            Ok((json!({ "ok": true, "text": "Unarchived" }), Some(event.id)))
         }
         Target::Answer(id) => {
             let Choice { option, text } = parse(body)?;
