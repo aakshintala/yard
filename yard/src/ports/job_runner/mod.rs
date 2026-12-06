@@ -1,6 +1,7 @@
 //! Jobs: one fresh piece of work per step. The real runner shells out to the
 //! `delegate` binary; yard never embeds it.
 
+pub mod builtin;
 pub mod fake;
 pub mod live;
 pub mod reading;
@@ -260,7 +261,7 @@ impl Description {
 
 /// What a job's record says it used. A field the record lacks is `None`:
 /// unknown, never 0.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Usage {
     pub input_tokens: Option<u64>,
     pub output_tokens: Option<u64>,
@@ -269,6 +270,20 @@ pub struct Usage {
     pub cost_usd: Option<f64>,
     /// Whether `cost_usd` is the runner's estimate rather than a billed figure.
     pub cost_estimated: Option<bool>,
+    /// The harness's session id, the harness that ran the job, its version
+    /// and the model id its stream gave. Set for a `builtin` harness only.
+    #[serde(default)]
+    pub session_id: Option<String>,
+    #[serde(default)]
+    pub harness: Option<String>,
+    #[serde(default)]
+    pub harness_version: Option<String>,
+    #[serde(default)]
+    pub model_reported: Option<String>,
+    /// How many times a passing failure was retried; the counts above are
+    /// summed over the attempts.
+    #[serde(default)]
+    pub retries: Option<u32>,
     /// Whether `cost_usd` is the harness session's total rather than this
     /// run's own: a resumed job on Claude Code reports the session's cost
     /// so far (`docs/design/roles.md`, section 10; P-467). `None` when the

@@ -498,6 +498,7 @@ fn a_session_alone_cannot_answer_a_keep_list_question_or_press_a_button() {
     }
     assert_eq!(posts(&world), before, "nothing written");
     assert!(!world.shared.lock().paused);
+    assert_eq!(world.store.pause().unwrap(), None, "no pause stored");
 }
 
 #[test]
@@ -661,6 +662,11 @@ fn with_signed_writes_off_a_session_and_a_challenge_answer_a_keep_list_question_
     let system: Value = serde_json::from_str(body(&get(world.addr, "/api/system"))).unwrap();
     assert_eq!(system["launching"]["on"], false, "{system}");
     assert_eq!(system["launching"]["reason"], "box upgrade", "{system}");
+    // The press is stored, so a restarted yardd is still paused.
+    let stored = world.store.pause().unwrap().expect("a stored pause");
+    assert_eq!(stored.by, "owner");
+    assert_eq!(stored.reason.as_deref(), Some("box upgrade"));
+    assert_eq!(Some(stored.since), world.shared.lock().paused_since);
 }
 
 #[test]

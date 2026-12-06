@@ -61,6 +61,8 @@ pub struct Capacity {
     pub lanes: Option<u32>,
     pub builds: Option<u32>,
     pub repos: Vec<String>,
+    /// The harnesses the host runs no job on.
+    pub refuse_harness: Vec<String>,
     /// The host's `worker.toml` `check_env`, as configured.
     pub check_env: Vec<String>,
 }
@@ -163,12 +165,14 @@ impl Connection {
                 lanes,
                 builds,
                 repos,
+                refuse_harness,
                 check_env,
             } => {
                 let capacity = Capacity {
                     lanes: *lanes,
                     builds: *builds,
                     repos: repos.clone(),
+                    refuse_harness: refuse_harness.clone(),
                     check_env: check_env.clone(),
                 };
                 *self.capacity.lock().unwrap_or_else(PoisonError::into_inner) = Some(capacity);
@@ -531,13 +535,6 @@ impl RemoteJobRunner {
             })
     }
 
-    /// The connection to launch a job on. Until yardd has read this
-    /// connection's first `capacity`, the host's own ceiling is unknown: a
-    /// build slot taken on the caps of a moment before (the host down, or
-    /// an earlier connection) may be over it. So the host launches nothing
-    /// and fails as a down host does, and the pass waits and asks again on
-    /// the caps the `capacity` sets. A worker sends `capacity` as its first
-    /// line after `registered`, so the wait is short.
     /// `order` as the review worker takes it: the head it fetches, and no
     /// lane token or lane worktree. Unchanged for a lane host's worker.
     fn for_review(&self, order: &mut Order, spec: &JobSpec) -> Result<(), PortError> {
@@ -575,6 +572,19 @@ impl RemoteJobRunner {
         }
     }
 
+    /// The harnesses the host refuses, as its latest `capacity` said; none
+    /// while it is down or has sent none.
+    fn refused(&self) -> Vec<String> {
+        self.connection().map(|c| refused(&c)).unwrap_or_default()
+    }
+
+    /// The connection to launch a job on. Until yardd has read this
+    /// connection's first `capacity`, the host's own ceiling is unknown: a
+    /// build slot taken on the caps of a moment before (the host down, or
+    /// an earlier connection) may be over it. So the host launches nothing
+    /// and fails as a down host does, and the pass waits and asks again on
+    /// the caps the `capacity` sets. A worker sends `capacity` as its first
+    /// line after `registered`, so the wait is short.
     fn ready(&self) -> Result<Arc<Connection>, PortError> {
         let connection = self.connection()?;
         match connection.capacity() {
@@ -586,9 +596,19 @@ impl RemoteJobRunner {
     }
 }
 
+/// The harnesses `connection`'s host refuses.
+fn refused(connection: &Connection) -> Vec<String> {
+    connection
+        .capacity()
+        .map(|capacity| capacity.refuse_harness)
+        .unwrap_or_default()
+}
+
 impl JobRunner for RemoteJobRunner {
+    /// The pick as the host's latest `capacity` allows: no entry on a
+    /// harness the host refuses.
     fn pick(&self, spec: &JobSpec) -> Option<Pick> {
-        JobRunner::pick(&self.policy, spec)
+        self.policy.pick_refusing(spec, &self.refused())
     }
 
     /// yardd's check settings, then the host's own `check_env`, which the
@@ -612,7 +632,7 @@ impl JobRunner for RemoteJobRunner {
         if let Some(handle) = self.find(key)? {
             return Ok(handle);
         }
-        let mut order = self.policy.prepare(spec)?;
+        let mut order = self.policy.prepare_refusing(spec, &refused(&connection))?;
         self.for_review(&mut order, spec)?;
         let key = key.to_string();
         let token = self.launch_token(spec)?;
@@ -653,7 +673,7 @@ impl JobRunner for RemoteJobRunner {
         if let Some(handle) = self.find(key)? {
             return Ok(handle);
         }
-        let mut order = self.policy.prepare(spec)?;
+        let mut order = self.policy.prepare_refusing(spec, &refused(&connection))?;
         order.prompt = Some(prompt.to_string());
         order.resume = Some(from.0.clone());
         self.for_review(&mut order, spec)?;

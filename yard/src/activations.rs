@@ -1540,6 +1540,7 @@ mod tests {
             cost_estimated: Some(false),
             cost_per_session: Some(true),
             duration_ms: Some(22_811),
+            ..Usage::default()
         };
         let row = h.row(settled_run(&h, full));
         assert_eq!(

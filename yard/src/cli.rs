@@ -2080,6 +2080,12 @@ pub fn live_ports(
         check_timeout: config.check_timeout(),
         job_timeout: Some(config.job_timeout()),
         lease: None,
+        harness: live_jobs::Harnesses {
+            table: config.harness.clone(),
+            idle_secs: config.jobs.idle_secs,
+            tool_idle_secs: config.jobs.tool_idle_secs,
+            refuse: Vec::new(),
+        },
         credential_config: config.source.clone(),
         url: None,
         token: None,
