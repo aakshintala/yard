@@ -179,6 +179,7 @@ fn world_from(
         triage: "surveyor".to_string(),
         yardd_replies_to: None,
         workflow_diff_max_lines: crate::config::DEFAULT_WORKFLOW_DIFF_MAX_LINES,
+        utc_offset_minutes: None,
     });
     let fake = Arc::new(FakeClock::new(Timestamp(1_000_000)));
     let clock: Arc<dyn Clock> = fake.clone();
@@ -199,6 +200,7 @@ fn world_from(
             triage: "surveyor".to_string(),
             yardd_replies_to: None,
             workflow_diff_max_lines: crate::config::DEFAULT_WORKFLOW_DIFF_MAX_LINES,
+            utc_offset_minutes: None,
         });
     }
     let lanes = Arc::new(Stops::default());

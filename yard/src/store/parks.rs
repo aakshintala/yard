@@ -567,6 +567,8 @@ impl Store {
         (body, detail): (&str, Option<String>),
         headline: &str,
     ) -> Result<Post, StoreError> {
+        // `body` and `detail` together keep the post size limit.
+        let detail = detail.map(|detail| super::cards::fit_detail(body, &detail, None));
         let post = self.insert_post(Post {
             id: 0,
             at: self.now(),
@@ -1593,5 +1595,133 @@ mod tests {
         let store = store.with_routing(routing(&["switchyard"], &["switchyard"], &[]));
         store.route_backfilled().unwrap();
         assert_eq!(takers(&store), ["owner", "surveyor"]);
+    }
+
+    #[test]
+    fn a_failing_check_card_with_a_long_detail_keeps_its_key_and_the_size_limit() {
+        use crate::store::cards::{FailedCheck, POST_MAX_BYTES, red_check_card, red_check_key};
+
+        let (store, _) = store();
+        let id = ticket(&store, "Fix it", &[]).id;
+        park(&store, id, "ci_failed", "red");
+        let checks = [FailedCheck {
+            name: "test".into(),
+            url: None,
+        }];
+        let key = red_check_key(id, "aaa");
+        let seen = "x".repeat(POST_MAX_BYTES * 2);
+        let make = || {
+            red_check_card(
+                "Fix it",
+                id,
+                (4, "https://github.com/o/r/pull/4"),
+                &checks,
+                "flywheel",
+                &seen,
+            )
+        };
+        let post = store
+            .card_once(PostKind::Alert, OWNER, Some(id), &key, make())
+            .unwrap()
+            .expect("a new card");
+        let detail = post.detail.as_deref().unwrap();
+        assert!(
+            detail.ends_with(&format!("\ncard: {key}")),
+            "the key ends it"
+        );
+        assert!(post.body.len() + detail.len() <= POST_MAX_BYTES);
+        assert_eq!(store.open_card(&key).unwrap(), Some(post.id));
+        // Found again: not written twice, and closed when the head changes.
+        assert!(
+            store
+                .card_once(PostKind::Alert, OWNER, Some(id), &key, make())
+                .unwrap()
+                .is_none()
+        );
+        store
+            .append_event(id, "push.done", &json!({"commit": "bbb"}))
+            .unwrap();
+        assert!(!store.topic(post.id).unwrap().open);
+    }
+
+    #[test]
+    fn a_park_with_long_seen_text_keeps_the_post_size_limit() {
+        use crate::store::cards::POST_MAX_BYTES;
+
+        let (store, _) = store();
+        let id = ticket(&store, "Fix it", &[]).id;
+        park(&store, id, "ci_failed", &"y".repeat(POST_MAX_BYTES * 2));
+        let root = store.open_park(id).unwrap().unwrap();
+        let detail = root.detail.as_deref().unwrap();
+        assert!(
+            root.body.len() + detail.len() <= POST_MAX_BYTES,
+            "{} + {}",
+            root.body.len(),
+            detail.len()
+        );
+    }
+
+    #[test]
+    fn a_card_the_owner_closed_and_reopened_closes_itself_when_its_cause_ends() {
+        let (store, _) = store();
+        let key = "host lane-host";
+        let post = store
+            .card_once(
+                PostKind::Alert,
+                OWNER,
+                None,
+                key,
+                Card {
+                    first: "Lane-host is unreachable".into(),
+                    ..Card::default()
+                },
+            )
+            .unwrap()
+            .expect("a new card");
+        store.close_topic(post.id, OWNER, Some("done")).unwrap();
+        assert_eq!(store.open_card(key).unwrap(), None, "closed by the owner");
+        store.reopen_topic(post.id, OWNER, None).unwrap();
+        assert_eq!(store.open_card(key).unwrap(), Some(post.id), "reopened");
+        let closed = store.close_card(key, None, "It is back").unwrap();
+        assert!(closed.is_some());
+        assert!(!store.topic(post.id).unwrap().open);
+    }
+
+    #[test]
+    fn a_host_alert_from_before_cards_had_a_detail_is_found_and_closed() {
+        use crate::store::cards::host_legacy_prefix;
+
+        let (store, _) = store();
+        let old = store
+            .new_post(&NewPost {
+                sender: "yardd".into(),
+                addressee: Some(OWNER.into()),
+                kind: PostKind::Alert,
+                ticket: None,
+                reply_to: None,
+                body: "Host lane-host has had no worker for over 600 s (down since 5 ms since \
+                       the epoch). If it will not return, `yard host forget lane-host` parks \
+                       its tickets."
+                    .into(),
+            })
+            .unwrap();
+        let key = "host lane-host";
+        assert_eq!(store.open_card(key).unwrap(), None, "only by its words");
+        let legacy = host_legacy_prefix("lane-host", false);
+        assert_eq!(
+            store.open_card_or_legacy(key, Some(&legacy)).unwrap(),
+            Some(old.id)
+        );
+        assert_eq!(
+            store
+                .open_card_or_legacy(key, Some(&host_legacy_prefix("other", false)))
+                .unwrap(),
+            None
+        );
+        store
+            .close_card(key, Some(&legacy), "Lane-host is reachable again")
+            .unwrap()
+            .expect("the old alert closes");
+        assert!(!store.topic(old.id).unwrap().open);
     }
 }

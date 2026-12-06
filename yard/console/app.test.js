@@ -1266,7 +1266,7 @@ test("a post with no headline shows its first line and keeps the rest behind the
 
 test("a card shows its text open and its detail closed under Show the detail, as written and never as Markdown", async () => {
   const page = await at("#needs");
-  const card = post({ sender: "yardd", kind: "park", headline: "Fix it (t-5) is stopped: CI failed",
+  const card = post({ sender: "yardd", kind: "park", card: true, headline: "Fix it (t-5) is stopped: CI failed",
     text: "Fix it (t-5) is stopped: CI failed\n\nIt waits on **you**.", detail: "reason: ci_failed\nseen: *not* <b>bold</b>" });
   const html = page.run(`postHtml(${JSON.stringify(card)}, { posts: [], ids: new Set() })`);
   assert.match(html, /<p class="head">Fix it \(t-5\) is stopped: CI failed<\/p>/);
@@ -1274,8 +1274,38 @@ test("a card shows its text open and its detail closed under Show the detail, as
   assert.doesNotMatch(html, /<div class="body">[^]*is stopped: CI failed/, "the first line is not drawn twice");
   assert.match(html, /<details><summary><span class="more">Show the detail<\/span>[^]*<pre class="detail">reason: ci_failed\nseen: \*not\* &lt;b&gt;bold&lt;\/b&gt;<\/pre><\/details>/);
   assert.doesNotMatch(html, /<details open/);
-  const none = page.run(`postHtml(${JSON.stringify({ ...card, detail: "" })}, { posts: [], ids: new Set() })`);
+  const none = page.run(`postHtml(${JSON.stringify({ ...card, detail: null })}, { posts: [], ids: new Set() })`);
   assert.doesNotMatch(none, /<details>/);
+  assert.match(none, /<div class="body"><div class="md"><p>It waits on <strong>you<\/strong>\./, "a card with no detail still reads its text open");
+});
+
+test("a card with no detail, such as a GitHub outage, shows what it means and that nothing is needed, not a closed disclosure", async () => {
+  const page = await at("#needs");
+  const text = "GitHub has not answered for o/r for 45 minutes\n\n2 tickets wait.\n\nNothing is needed from you: Yard carries on when it answers.";
+  const card = post({ sender: "yardd", kind: "alert", card: true, headline: "GitHub has not answered for o/r for 45 minutes", text, detail: null });
+  const html = page.run(`postHtml(${JSON.stringify(card)}, { posts: [], ids: new Set() })`);
+  assert.match(html, /<div class="body"><div class="md"><p>2 tickets wait\.<\/p>\n?<p>Nothing is needed from you/);
+  assert.doesNotMatch(html, /<details/);
+  // A post from before cards, with the same shape and no card flag, keeps the rest behind the disclosure.
+  const old = page.run(`postHtml(${JSON.stringify({ ...card, card: false })}, { posts: [], ids: new Set() })`);
+  assert.match(old, /<details>/);
+  assert.doesNotMatch(old, /<div class="body"><div class="md"><p>2 tickets wait/);
+});
+
+test("a card's Open Settings control opens Settings, which names max_tokens_per_day; #settings is a route", async () => {
+  const page = await at("#needs");
+  const text = "Builder has used its tokens for today\n\nIts work waits until 05:00.\n\nOpen Settings: shows the setting max_tokens_per_day, the most tokens a role may use in a day\n\nAsk builder: starts a thread to builder with this card quoted";
+  const card = post({ sender: "yardd", kind: "alert", card: true, headline: "Builder has used its tokens for today", text, detail: null });
+  const html = page.run(`postHtml(${JSON.stringify(card)}, { posts: [], ids: new Set() })`);
+  assert.match(html, /<button type="button" class="new" data-go="settings">Open Settings<\/button>/);
+  assert.match(html, /data-ask="builder"/);
+  assert.doesNotMatch(html, /href="#settings"|\]\(#/, "no link the Markdown renderer would draw as text");
+  assert.equal(page.run(`parseRoute("#settings").view`), "settings");
+  await page.click({ dataset: { go: "settings" } });
+  page.go(page.ctx.location.hash); await settle();
+  assert.match(page.ctx.location.hash, /^#?settings$/);
+  assert.equal(page.run("state.view"), "settings");
+  assert.match(page.el("#thread").innerHTML, /<h2>Settings<\/h2>[^]*max_tokens_per_day/);
 });
 
 test("a card naming a role to ask offers Ask <role>, which starts a thread to it with the card quoted", async () => {

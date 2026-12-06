@@ -734,7 +734,10 @@ pub fn one(store: &Store, roles: &[&str], id: i64) -> Result<Option<Value>, Stor
         .chain(&topic.replies)
         .map(|post| {
             let mut value = post_json(post, &answers, &topic, &pickups);
-            value["detail"] = json!(post.detail);
+            // A card from `yardd` stores a detail, empty when it has none:
+            // that, and not the detail, says it is a card.
+            value["detail"] = json!(post.detail.as_ref().filter(|detail| !detail.is_empty()));
+            value["card"] = json!(post.detail.is_some());
             value
         })
         .collect();

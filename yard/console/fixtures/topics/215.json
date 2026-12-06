@@ -29,6 +29,7 @@
       "at": 1796219700000,
       "cc": [],
       "detail": null,
+      "card": false,
       "headline": "t-38 parked twice on the same step: merge conflict after updating from main.",
       "id": 215,
       "kind": "alert",

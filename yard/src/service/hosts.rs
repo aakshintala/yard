@@ -6,7 +6,7 @@ use crate::conductor::ParkReason;
 use crate::config::Config;
 use crate::dispatcher;
 use crate::ports::job_runner::Usage;
-use crate::store::cards::{host_back, host_card};
+use crate::store::cards::{host_back, host_card, host_legacy_prefix};
 use crate::store::{EventRow, OWNER, PostKind, REVIEW_WORKER, Store, StoreError, TicketState};
 use crate::types::{TicketId, Timestamp};
 
@@ -121,7 +121,11 @@ pub fn alert_down(store: &Store, config: &Config, shared: &Shared, now: i64) {
             }
         };
         if since.is_none()
-            && let Err(error) = store.close_card(&down_key(host), &host_back(host, is_review))
+            && let Err(error) = store.close_card(
+                &down_key(host),
+                Some(&host_legacy_prefix(host, is_review)),
+                &host_back(host, is_review),
+            )
         {
             eprintln!("yardd: closing the alert for {host}: {error}");
         }
@@ -150,7 +154,9 @@ pub fn alert_down(store: &Store, config: &Config, shared: &Shared, now: i64) {
         .keyed(&down_key(host));
         eprintln!("yardd: alert: {}", card.first);
         // A card already open for this host, from before a restart, stands.
-        let posted = match store.open_card(&down_key(host)) {
+        let posted = match store
+            .open_card_or_legacy(&down_key(host), Some(&host_legacy_prefix(host, is_review)))
+        {
             Ok(Some(_)) => Ok(()),
             Ok(None) => store
                 .write_card(PostKind::Alert, OWNER, None, None, &card)

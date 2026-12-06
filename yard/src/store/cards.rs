@@ -7,9 +7,11 @@
 //! A park's `seen`, commands, log names and ids go to the post's `detail`,
 //! which the console draws closed under "Show the detail".
 
+use std::sync::atomic::{AtomicI32, Ordering};
+
 use rusqlite::{OptionalExtension, params};
 
-use super::posts::{HEADLINE_MAX, NewPost, Post, PostKind};
+use super::posts::{CLOSES, HEADLINE_MAX, NewPost, Post, PostKind};
 use super::{Store, StoreError};
 use crate::types::{TicketId, Timestamp};
 
@@ -97,15 +99,64 @@ pub fn duration_words(ms: i64) -> String {
     super::commitments::age_words(ms.max(0))
 }
 
-/// The broken-down local time of `at` on `yardd`'s host.
-fn local(at: Timestamp) -> libc::tm {
-    let secs = (at.0.div_euclid(1000)) as libc::time_t;
-    // SAFETY: `localtime_r` writes only the `tm` it is given, and both
-    // pointers are valid for the call.
-    unsafe {
-        let mut tm: libc::tm = std::mem::zeroed();
-        libc::localtime_r(&secs, &mut tm);
-        tm
+/// The owner's offset from UTC in minutes, `[console] utc_offset_minutes`;
+/// [`HOST_ZONE`] until `yardd` has read its config.
+static OWNER_OFFSET: AtomicI32 = AtomicI32::new(HOST_ZONE);
+
+/// No offset is set: times are written in the host's own zone.
+const HOST_ZONE: i32 = i32::MIN;
+
+/// Set the zone the times on cards are written in: the owner's offset from
+/// UTC in minutes, or none for the zone of the host `yardd` runs on.
+pub fn set_owner_utc_offset(minutes: Option<i32>) {
+    OWNER_OFFSET.store(minutes.unwrap_or(HOST_ZONE), Ordering::Relaxed);
+}
+
+/// A time as the wall clock shows it: the day (a number that changes at
+/// midnight), the hour and minute, and the month and day of the month.
+struct Wall {
+    day: i64,
+    hour: i64,
+    minute: i64,
+    month: usize,
+    mday: i64,
+}
+
+/// `at` on the wall clock `offset` minutes from UTC, or on the host's own
+/// when none is given.
+fn wall(at: Timestamp, offset: Option<i32>) -> Wall {
+    let secs = at.0.div_euclid(1000);
+    let Some(offset) = offset else {
+        let secs = secs as libc::time_t;
+        // SAFETY: `localtime_r` writes only the `tm` it is given, and both
+        // pointers are valid for the call.
+        let tm = unsafe {
+            let mut tm: libc::tm = std::mem::zeroed();
+            libc::localtime_r(&secs, &mut tm);
+            tm
+        };
+        return Wall {
+            day: i64::from(tm.tm_year) * 400 + i64::from(tm.tm_yday),
+            hour: i64::from(tm.tm_hour),
+            minute: i64::from(tm.tm_min),
+            month: tm.tm_mon.clamp(0, 11) as usize,
+            mday: i64::from(tm.tm_mday),
+        };
+    };
+    let local = secs + i64::from(offset) * 60;
+    let (day, rest) = (local.div_euclid(86_400), local.rem_euclid(86_400));
+    // The civil date of a day count (Howard Hinnant's `civil_from_days`).
+    let z = day + 719_468;
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    Wall {
+        day,
+        hour: rest / 3_600,
+        minute: rest % 3_600 / 60,
+        month: (if mp < 10 { mp + 2 } else { mp - 10 }) as usize,
+        mday: doy - (153 * mp + 2) / 5 + 1,
     }
 }
 
@@ -113,18 +164,20 @@ const MONTHS: [&str; 12] = [
     "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
 ];
 
-/// A time as a card shows it: the local time, `14:05`, with the day before
-/// it when it is not today, `5 Dec 14:05`.
+/// A time as a card shows it: the owner's local time, `14:05`, with the day
+/// before it when it is not today, `5 Dec 14:05`.
 pub fn clock_words(at: Timestamp, now: Timestamp) -> String {
-    let (then, today) = (local(at), local(now));
-    let hm = format!("{:02}:{:02}", then.tm_hour, then.tm_min);
-    match (then.tm_year, then.tm_yday) == (today.tm_year, today.tm_yday) {
+    let offset = OWNER_OFFSET.load(Ordering::Relaxed);
+    clock_in(at, now, (offset != HOST_ZONE).then_some(offset))
+}
+
+/// [`clock_words`] in the zone `offset` minutes from UTC.
+fn clock_in(at: Timestamp, now: Timestamp, offset: Option<i32>) -> String {
+    let (then, today) = (wall(at, offset), wall(now, offset));
+    let hm = format!("{:02}:{:02}", then.hour, then.minute);
+    match then.day == today.day {
         true => hm,
-        false => format!(
-            "{} {} {hm}",
-            then.tm_mday,
-            MONTHS[then.tm_mon.clamp(0, 11) as usize]
-        ),
+        false => format!("{} {} {hm}", then.mday, MONTHS[then.month]),
     }
 }
 
@@ -156,6 +209,13 @@ pub fn ask(role: &str) -> String {
     )
 }
 
+/// The "Open Settings" control: the console's Settings screen, at the
+/// setting `key`. The console draws a line that starts `Open Settings: ` as
+/// a button, as it does "Ask <role>".
+pub fn open_settings(key: &str, what: &str) -> String {
+    control("Open Settings", &format!("shows the setting {key}, {what}"))
+}
+
 /// A card: what `yardd` puts in front of the owner.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Card {
@@ -169,6 +229,9 @@ pub struct Card {
     pub evidence: Vec<String>,
     /// What goes under "Show the detail": `seen`, commands, logs, ids.
     pub detail: Option<String>,
+    /// The key by which the card is found again, to close it or not to
+    /// write it twice. It ends the stored detail and is never cut with it.
+    pub key: Option<String>,
 }
 
 impl Card {
@@ -190,15 +253,23 @@ impl Card {
         parts.join("\n\n")
     }
 
-    /// The detail with `key` as its last line, `card: <key>`, by which the
-    /// card is found again to close it or not to write it twice.
+    /// The card found again by `key`: the stored detail ends with the line
+    /// `card: <key>`.
     pub fn keyed(mut self, key: &str) -> Card {
-        let line = key_line(key);
-        self.detail = Some(match self.detail.take() {
-            Some(detail) if !detail.is_empty() => format!("{detail}\n{line}"),
-            _ => line,
-        });
+        self.key = Some(key.to_string());
         self
+    }
+
+    /// What the post stores as its detail: the detail cut so that it and
+    /// the text keep [`POST_MAX_BYTES`], then the key line, which is never
+    /// cut. Empty for a card with neither; a post from `yardd` that is a
+    /// card is the one with a stored detail.
+    pub fn stored_detail(&self) -> String {
+        fit_detail(
+            &self.body(),
+            self.detail.as_deref().unwrap_or(""),
+            self.key.as_deref(),
+        )
     }
 }
 
@@ -206,11 +277,20 @@ fn key_line(key: &str) -> String {
     format!("card: {key}")
 }
 
-/// The detail cut so that `body` and it together keep [`POST_MAX_BYTES`].
-fn fit_detail(body: &str, detail: Option<&str>) -> Option<String> {
-    let detail = detail?;
-    let room = POST_MAX_BYTES.saturating_sub(body.len());
-    Some(cut(detail, room))
+/// `detail` cut so that `body`, it and the `key` line after it keep
+/// [`POST_MAX_BYTES`]; the key line is whole.
+pub(super) fn fit_detail(body: &str, detail: &str, key: Option<&str>) -> String {
+    let tail = key.map(key_line);
+    let tail_len = tail.as_ref().map_or(0, |line| line.len() + 1);
+    let room = POST_MAX_BYTES
+        .saturating_sub(body.len())
+        .saturating_sub(tail_len);
+    let detail = cut(detail, room);
+    match tail {
+        Some(line) if detail.is_empty() => line,
+        Some(line) => format!("{detail}\n{line}"),
+        None => detail,
+    }
 }
 
 /// Which open topic roots a key line names: `detail` ends with it.
@@ -246,7 +326,7 @@ impl Store {
             &[],
             Some(&card.first),
         )?;
-        let post = self.set_detail(post, fit_detail(&body, card.detail.as_deref()))?;
+        let post = self.set_detail(post, Some(card.stored_detail()))?;
         if let Some(tx) = tx {
             tx.commit()?;
         }
@@ -307,29 +387,46 @@ impl Store {
 
     /// The open topic root from `yardd` to the owner keyed by `key`.
     pub fn open_card(&self, key: &str) -> Result<Option<i64>, StoreError> {
+        self.open_card_or_legacy(key, None)
+    }
+
+    /// [`Store::open_card`], and an open post written before cards had a
+    /// detail whose text starts with `legacy`.
+    pub fn open_card_or_legacy(
+        &self,
+        key: &str,
+        legacy: Option<&str>,
+    ) -> Result<Option<i64>, StoreError> {
         Ok(self
             .conn
             .query_row(
                 &format!(
                     "SELECT r.id FROM posts r
                      WHERE r.topic IS NULL AND r.sender = 'yardd' AND r.addressee = 'owner'
-                       AND {KEYED}
+                       AND ({KEYED} OR (?2 <> '' AND r.detail IS NULL
+                                        AND substr(r.body, 1, length(?2)) = ?2))
                        AND NOT EXISTS (SELECT 1 FROM posts c
-                                       WHERE c.topic = r.id AND c.kind IN ('answer', 'closed'))
+                                       WHERE c.topic = r.id AND {CLOSES})
                      ORDER BY r.id DESC LIMIT 1"
                 ),
-                [key_line(key)],
+                params![key_line(key), legacy.unwrap_or("")],
                 |row| row.get(0),
             )
             .optional()?)
     }
 
-    /// The card keyed by `key` has ended: close its open topic from `yardd`
-    /// with `text`, the one line saying what ended. Nothing when none is
-    /// open. Returns the `closed` post.
-    pub fn close_card(&self, key: &str, text: &str) -> Result<Option<Post>, StoreError> {
+    /// The card keyed by `key` (or the post [`Store::open_card_or_legacy`]
+    /// finds by `legacy`) has ended: close its open topic from `yardd` with
+    /// `text`, the one line saying what ended. Nothing when none is open.
+    /// Returns the `closed` post.
+    pub fn close_card(
+        &self,
+        key: &str,
+        legacy: Option<&str>,
+        text: &str,
+    ) -> Result<Option<Post>, StoreError> {
         let tx = self.join()?;
-        let Some(root) = self.open_card(key)? else {
+        let Some(root) = self.open_card_or_legacy(key, legacy)? else {
             return Ok(None);
         };
         let closed = self.close_topic(root, super::commitments::YARDD, Some(text))?;
@@ -359,14 +456,13 @@ impl Store {
     /// The open cards from `yardd` to the owner whose key starts with
     /// `prefix`, each as its key and root id.
     pub fn open_cards(&self, prefix: &str) -> Result<Vec<(String, i64)>, StoreError> {
-        let mut statement = self.conn.prepare(
+        let mut statement = self.conn.prepare(&format!(
             "SELECT r.id, r.detail FROM posts r
              WHERE r.topic IS NULL AND r.sender = 'yardd' AND r.addressee = 'owner'
                AND r.detail IS NOT NULL
-               AND NOT EXISTS (SELECT 1 FROM posts c
-                               WHERE c.topic = r.id AND c.kind IN ('answer', 'closed'))
-             ORDER BY r.id",
-        )?;
+               AND NOT EXISTS (SELECT 1 FROM posts c WHERE c.topic = r.id AND {CLOSES})
+             ORDER BY r.id"
+        ))?;
         let rows: Vec<(i64, String)> = statement
             .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
             .collect::<Result<_, _>>()?;
@@ -463,6 +559,7 @@ pub fn park_card(
         act,
         evidence: Vec::new(),
         detail: Some(detail),
+        key: None,
     }
 }
 
@@ -487,6 +584,7 @@ pub fn host_card(
             act: vec![nothing_needed("Yard carries on when it connects.")],
             evidence: vec![format!("Down since {}", when_words(since, now))],
             detail: None,
+            key: None,
         };
     }
     Card {
@@ -506,6 +604,15 @@ pub fn host_card(
         ],
         evidence: vec![format!("Down since {}", when_words(since, now))],
         detail: Some(format!("yard host forget {host}")),
+        key: None,
+    }
+}
+
+/// How a host alert written before cards had a detail starts.
+pub fn host_legacy_prefix(host: &str, review: bool) -> String {
+    match review {
+        true => "The review worker has not been connected for over ".to_string(),
+        false => format!("Host {host} has had no worker for over "),
     }
 }
 
@@ -530,6 +637,7 @@ pub fn github_card(repo: &str, open_ms: i64, waiting: usize, detail: Option<&str
         act: vec![nothing_needed("Yard carries on when it answers.")],
         evidence: Vec::new(),
         detail: detail.map(str::to_string),
+        key: None,
     }
 }
 
@@ -554,6 +662,7 @@ pub fn queued_card(
         act: vec![nothing_needed("Yard carries on when it starts.")],
         evidence: Vec::new(),
         detail: detail.map(str::to_string),
+        key: None,
     }
 }
 
@@ -607,6 +716,7 @@ pub fn red_check_card(
             })
             .collect(),
         detail: Some(seen.to_string()),
+        key: None,
     }
 }
 
@@ -643,12 +753,16 @@ pub fn token_cap_card(role: &str, used: u64, cap: u64, turns: Timestamp, now: Ti
             words(" has used its tokens for today"),
         ]),
         means: format!("Its work waits until {}.", clock_words(turns, now)),
-        act: vec![control(
-            "The cap",
-            "the setting max_tokens_per_day, in [Settings](#settings)",
-        )],
+        act: vec![
+            open_settings(
+                "max_tokens_per_day",
+                "the most tokens a role may use in a day",
+            ),
+            ask(role),
+        ],
         evidence: vec![format!("Used {} tokens", tokens_words(used, cap))],
         detail: None,
+        key: None,
     }
 }
 
@@ -679,6 +793,7 @@ pub fn failed_twice_card(role: &str, doing: Vec<Part>, reason: &str, looker: &st
         act: vec![format!("{} looks at why.", cap(looker)), ask(looker)],
         evidence: vec![format!("It ended {} both times", ended_words(reason))],
         detail: None,
+        key: None,
     }
 }
 
@@ -690,12 +805,14 @@ pub fn recorded_answer_card(role: &str, text: &str, said: Timestamp, now: Timest
         act: vec![
             "If you did not say this, retract it under Settings, Answers recorded for you."
                 .to_string(),
+            ask(role),
         ],
         evidence: vec![
             format!("\"{}\"", text.trim()),
             format!("Said at {}", when_words(said, now)),
         ],
         detail: None,
+        key: None,
     }
 }
 
@@ -768,12 +885,14 @@ mod tests {
             act: vec![nothing_needed("flywheel has it.")],
             evidence: vec!["one".into(), "two".into()],
             detail: Some("seen".into()),
+            key: None,
         };
         assert_eq!(
             card.body(),
             "First\n\nIt means\n\nNothing is needed from you: flywheel has it.\n\n- one\n- two"
         );
-        assert_eq!(card.keyed("k").detail.as_deref(), Some("seen\ncard: k"));
+        assert_eq!(card.stored_detail(), "seen");
+        assert_eq!(card.keyed("k").stored_detail(), "seen\ncard: k");
     }
 
     const NOW: Timestamp = Timestamp(1_796_216_400_000);
@@ -1098,8 +1217,14 @@ mod tests {
         );
         assert_eq!(
             card.act,
-            vec!["The cap: the setting max_tokens_per_day, in [Settings](#settings)".to_string()]
+            vec![
+                "Open Settings: shows the setting max_tokens_per_day, the most tokens a role may \
+                 use in a day"
+                    .to_string(),
+                ask("builder"),
+            ]
         );
+        assert!(!card.body().contains("](#"), "no link the page cannot draw");
         assert_eq!(
             card.evidence,
             vec!["Used 12.4 of 12 million tokens".to_string()]
@@ -1147,7 +1272,8 @@ mod tests {
             card.act,
             vec![
                 "If you did not say this, retract it under Settings, Answers recorded for you."
-                    .to_string()
+                    .to_string(),
+                ask("surveyor"),
             ]
         );
         assert_eq!(
@@ -1157,6 +1283,46 @@ mod tests {
                 format!("Said at {}", when_words(said, NOW))
             ]
         );
+    }
+
+    #[test]
+    fn a_time_is_written_in_the_owners_zone_not_the_hosts() {
+        // 2026-12-06 00:30 UTC.
+        let at = Timestamp(1_796_517_000_000);
+        let later = Timestamp(at.0 + 2 * HOUR);
+        assert_eq!(clock_in(at, later, Some(0)), "00:30");
+        // In Los Angeles it is still the 5th: the day shows.
+        assert_eq!(clock_in(at, later, Some(-480)), "16:30");
+        let next_day = Timestamp(at.0 + 20 * HOUR);
+        assert_eq!(clock_in(at, next_day, Some(-480)), "5 Dec 16:30");
+        // Where it is already the 6th at both times, only the time shows.
+        assert_eq!(clock_in(at, later, Some(330)), "06:00");
+        assert_eq!(clock_in(Timestamp(0), later, Some(-480)), "31 Dec 16:00");
+        assert_eq!(
+            clock_in(Timestamp(951_782_400_000), later, Some(0)),
+            "29 Feb 00:00"
+        );
+    }
+
+    #[test]
+    fn a_key_is_never_cut_with_a_long_detail() {
+        let long = "d".repeat(POST_MAX_BYTES * 2);
+        let card = Card {
+            first: "First".into(),
+            detail: Some(long),
+            ..Card::default()
+        }
+        .keyed("red-check t-5 head abc");
+        let stored = card.stored_detail();
+        assert!(
+            stored.ends_with("\ncard: red-check t-5 head abc"),
+            "{}",
+            &stored[stored.len() - 60..]
+        );
+        assert!(card.body().len() + stored.len() <= POST_MAX_BYTES);
+        let bare = Card::default().keyed("k");
+        assert_eq!(bare.stored_detail(), "card: k");
+        assert_eq!(Card::default().stored_detail(), "");
     }
 
     #[test]

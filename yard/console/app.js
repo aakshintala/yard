@@ -449,7 +449,7 @@ function restoreFocus(sel, regions) {
 }
 const wide = () => !!(window.matchMedia && window.matchMedia("(min-width: 900px)").matches);
 const touch = () => !!(window.matchMedia && window.matchMedia("(pointer: coarse)").matches);
-const pane = () => state.view === "system" || state.view.startsWith("dm/");   // a view with no list spans both right columns
+const pane = () => state.view === "system" || state.view === "settings" || state.view.startsWith("dm/");   // a view with no list spans both right columns
 function render() {
   const regions = [$("#nav"), $("#list")], key = focusKey(regions);
   renderNav();
@@ -463,9 +463,17 @@ function render() {
   } else if (!state.open) renderPane();
   restoreFocus(key, regions);
 }
+/* Settings: the setting a card from yardd links to. The screen that lists every operating setting is console-api.md ticket 47; until it lands this names the one a card points at. */
+function settingsHtml() {
+  return `<h2>Settings</h2><section class="card" id="setting-max_tokens_per_day"><h3 class="sec">max_tokens_per_day</h3>
+    <p>The most tokens a role's activations may use in a UTC day. When a role reaches it, Yard starts nothing for that role until the day turns, and tells you once.</p>
+    <p>It is set in the role's table in Yard's configuration, one value for each role.</p></section>
+    <button type="button" class="btn" data-go="needs">Back to Needs you</button>`;
+}
 /* System and Direct have no list: they take the list and thread columns together. */
 function renderPane() {
   const name = listSource(), d = data[name], col = $("#thread");
+  if (state.view === "settings") { col.dataset.pane = "settings"; col.dataset.topic = ""; col.innerHTML = `<div class="screen">${settingsHtml()}</div>`; return; }
   const direct = state.view.startsWith("dm/"), posts = col.querySelector("#dm-posts");
   if (d && direct && col.dataset.pane === state.view && posts) {   // a poll redraws the posts and the composer's parts, never the box
     const regions = [posts], key = focusKey(regions);
@@ -540,8 +548,8 @@ function postHtml(p, ctx) {
   }
   const more = s => `<details><summary><span class="more">Show the detail</span><span class="less">Hide the detail</span></summary>${s}</details>`;
   let shown = "", hidden = "";
-  if (p.detail != null) {
-    // A card: its text is read open, below the headline its first line repeats; its detail is kept apart, closed, as written.
+  if (p.card) {
+    // A card: its text is read open, below the headline its first line repeats; its detail, when it has one, is kept apart, closed, as written.
     const text = String(p.text || ""), rest = firstLine(text) === headOf(p) ? text.slice(firstLine(text).length).trim() : text;
     shown = rest ? `<div class="body">${mdHtml(rest, ctx.ids)}</div>` : "";
     hidden = p.detail ? more(`<pre class="detail">${esc(p.detail)}</pre>`) : "";
@@ -556,10 +564,12 @@ function postHtml(p, ctx) {
     ${shown}${hidden}
     ${replyButton(p)}${askButton(p)}</div></article>`;
 }
-/* A card from yardd that names a role to ask: a button that starts a thread to that role with the card's first line quoted. */
+/* A card from yardd draws the controls its text names: "Ask <role>", a button that starts a thread to that role with the card's first line quoted, and "Open Settings", a button that opens the Settings screen. */
 function askButton(p) {
-  const m = p.sender === "yardd" && /^Ask ([a-z][\w-]*): /m.exec(String(p.text || ""));
-  return m ? ` <button type="button" class="new" data-ask="${esc(m[1])}" data-asked="${esc(headOf(p))}">Ask ${esc(m[1])}</button>` : "";
+  if (p.sender !== "yardd") return "";
+  const text = String(p.text || ""), m = /^Ask ([a-z][\w-]*): /m.exec(text);
+  return (m ? ` <button type="button" class="new" data-ask="${esc(m[1])}" data-asked="${esc(headOf(p))}">Ask ${esc(m[1])}</button>` : "")
+    + (/^Open Settings: /m.test(text) ? ` <button type="button" class="new" data-go="settings">Open Settings</button>` : "");
 }
 /* The question in a thread the owner still owes an answer to, if any. */
 function openQuestion(t) {
@@ -749,7 +759,7 @@ function renderOpen(full) {
 /* ---------- routing ----------
    The hash names the view and the open item: #needs, #w/eval/topic/1, #general/new/thread, #dm/design/r/design.
    Every change goes through it, so a reload or a pasted link restores the view and Back works. */
-const VIEWS = ["needs", "general", "system", "all"];
+const VIEWS = ["needs", "general", "system", "settings", "all"];
 const KINDS = ["topic", "new", "t", "r"];
 function parseRoute(hash) {
   const parts = String(hash || "").replace(/^#\/?/, "").split("/");

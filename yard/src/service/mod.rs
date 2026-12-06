@@ -1304,6 +1304,12 @@ pub fn started(
 pub fn main() -> Result<(), ServiceError> {
     let args = Args::parse();
     let config = Config::load(&args.config)?;
+    crate::store::cards::set_owner_utc_offset(
+        config
+            .console
+            .as_ref()
+            .and_then(|console| console.utc_offset_minutes),
+    );
     check_install(&config)?;
     let keys = load_keys(&config).map_err(ServiceError::Key)?;
     workers::check_tokens(&config).map_err(ServiceError::WorkerToken)?;

@@ -3816,7 +3816,7 @@ fn session_answer_line(answer: &crate::store::SessionAnswer) -> String {
 /// A post's text as the CLI prints it: the body, then a blank line and the
 /// detail when it has one.
 fn post_text(post: &Post) -> String {
-    match &post.detail {
+    match post.detail.as_deref().filter(|detail| !detail.is_empty()) {
         Some(detail) => format!("{}\n\n{detail}", post.body),
         None => post.body.clone(),
     }

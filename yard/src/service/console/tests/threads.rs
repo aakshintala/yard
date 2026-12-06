@@ -1651,3 +1651,35 @@ fn starting_a_thread_to_several_roles_tags_each_and_each_owes() {
     assert_eq!(thread["to"], "flywheel");
     assert_eq!(thread["owes"], json!(["flywheel"]));
 }
+
+#[test]
+fn a_card_from_yardd_says_it_is_a_card_whether_or_not_it_has_a_detail() {
+    use crate::store::cards::Card;
+
+    let (world, _phone) = enrolled_with("threads-card-flag", false);
+    let card = |first: &str, detail: Option<&str>| {
+        let card = Card {
+            first: first.to_string(),
+            detail: detail.map(str::to_string),
+            ..Card::default()
+        };
+        world
+            .store
+            .write_card(PostKind::Alert, "owner", None, None, &card)
+            .unwrap()
+            .id
+    };
+    let plain = card("GitHub has not answered for o/r for 45 minutes", None);
+    let detailed = card("Fix it (t-5) is stopped: CI failed", Some("seen: red"));
+    let read = |id: i64| json_of(&world, &format!("/api/topics/{id}"))["posts"][0].clone();
+    let (plain, detailed) = (read(plain), read(detailed));
+    assert_eq!(plain["card"], true, "{plain}");
+    assert_eq!(plain["detail"], Value::Null, "{plain}");
+    assert_eq!(detailed["card"], true, "{detailed}");
+    assert_eq!(detailed["detail"], "seen: red", "{detailed}");
+    open_work(&world, "eval", None);
+    let owner = placed(&world, "owner", "surveyor", "eval", None, "A note");
+    let note = json_of(&world, &format!("/api/topics/{owner}"))["posts"][0].clone();
+    assert_eq!(note["card"], false, "{note}");
+    assert_eq!(note["detail"], Value::Null, "{note}");
+}
