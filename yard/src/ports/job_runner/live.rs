@@ -67,6 +67,8 @@ const CACHE_READ_TOKENS: &str = "/result/usage/cacheReadTokens";
 const CACHE_WRITE_TOKENS: &str = "/result/usage/cacheWriteTokens";
 const COST_USD: &str = "/result/costUsd";
 const COST_ESTIMATED: &str = "/result/costEstimated";
+const BACKEND: &str = "/result/backend";
+const DURATION_MS: &str = "/result/durationMs";
 /// The total a job still running has used so far: `delegate watch` prints
 /// the record with this field on its timeout exit.
 const PROGRESS_TOKENS: &str = "/progress/tokensSoFar";
@@ -176,7 +178,7 @@ const STOP_WAIT: Duration = Duration::from_secs(2);
 /// first, which says whether a job that did not end is still running.
 /// Of these, the cache counts and the cost are optional: a record without
 /// them, or with one that is malformed, leaves that field unknown.
-pub const RECORD_FIELDS: [&str; 9] = [
+pub const RECORD_FIELDS: [&str; 11] = [
     STATUS,
     TEXT,
     INPUT_TOKENS,
@@ -185,6 +187,8 @@ pub const RECORD_FIELDS: [&str; 9] = [
     CACHE_WRITE_TOKENS,
     COST_USD,
     COST_ESTIMATED,
+    BACKEND,
+    DURATION_MS,
     PROGRESS_TOKENS,
 ];
 
@@ -2143,6 +2147,14 @@ fn usage(record: &Value) -> Usage {
             .and_then(Value::as_f64)
             .filter(|cost| cost.is_finite() && *cost >= 0.0),
         cost_estimated: record.pointer(COST_ESTIMATED).and_then(Value::as_bool),
+        // Claude Code reports a resumed session's cost so far; every other
+        // harness `delegate` runs reports the run's own (P-467, read from
+        // the job records of resumed sessions).
+        cost_per_session: record
+            .pointer(BACKEND)
+            .and_then(Value::as_str)
+            .map(|backend| backend == "claude"),
+        duration_ms: count(DURATION_MS),
     }
 }
 

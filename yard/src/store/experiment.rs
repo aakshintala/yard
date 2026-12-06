@@ -1,6 +1,6 @@
 //! The records the roles experiment compares (`docs/design/roles.md`,
-//! sections 6 and 9): misses marked against posts, and a long session's
-//! usage per day.
+//! sections 6 and 9): misses marked against posts, a long session's usage
+//! per day, and the activations' usage per day beside it.
 
 use rusqlite::{OptionalExtension, Row, params};
 use serde::{Deserialize, Serialize};
@@ -54,7 +54,7 @@ pub struct SpecGapMiss {
 }
 
 /// One role's long-session usage for one day.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SessionDay {
     pub role: String,
     /// `YYYY-MM-DD`.
@@ -65,8 +65,48 @@ pub struct SessionDay {
     pub tokens_out: i64,
     pub wall_ms: i64,
     pub turns: i64,
+    /// The day's cost as the transcript reports it; `None` when not
+    /// recorded.
+    #[serde(default)]
+    pub cost_usd: Option<f64>,
     pub recorded_by: String,
     pub recorded_at: Timestamp,
+}
+
+// A cost is read from a flag or JSON, which has no NaN.
+impl Eq for SessionDay {}
+
+/// One role's activations on one UTC day, beside its long session's
+/// recorded day (`yard activation cost`, section 6 of `docs/design/roles.md`).
+/// An activation counts on the day it ended. A usage sum is `None` when no
+/// activation of the day gave that figure.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct CostDay {
+    pub role: String,
+    /// `YYYY-MM-DD`.
+    pub day: String,
+    pub activations: i64,
+    pub tokens_in: Option<i64>,
+    pub cache_read: Option<i64>,
+    pub cache_write: Option<i64>,
+    pub tokens_out: Option<i64>,
+    pub wall_ms: Option<i64>,
+    /// The sum of one cost per harness session, as the job records give it
+    /// (D-170-1, 2; P-467): a resumed run whose figure is the session's total
+    /// adds only what it grew by. `None` when no run gave a cost.
+    pub cost_usd: Option<f64>,
+    /// The ended activations that gave no cost, so a missing figure is not
+    /// read as zero.
+    pub cost_missing: i64,
+    /// `note` posts from the role's activations with no `reply_to`
+    /// (section 9; D-170-1, 1).
+    pub unprompted_notes: i64,
+    /// Misses marked that day against the role's posts, by the role and by
+    /// anyone else.
+    pub misses_by_role: i64,
+    pub misses_by_others: i64,
+    /// The long session's recorded day, if any.
+    pub session: Option<SessionDay>,
 }
 
 fn row_miss(row: &Row<'_>) -> rusqlite::Result<Miss> {
@@ -92,8 +132,12 @@ fn row_day(row: &Row<'_>) -> rusqlite::Result<SessionDay> {
         turns: row.get(7)?,
         recorded_by: row.get(8)?,
         recorded_at: Timestamp(row.get(9)?),
+        cost_usd: row.get(10)?,
     })
 }
+
+const DAY_COLUMNS: &str = "role, day, tokens_in, cache_read, cache_write, tokens_out, wall_ms, turns, recorded_by, \
+     recorded_at, cost_usd";
 
 impl Store {
     /// Mark post `post_id` as a miss of `kind` (`context` or `commitment`),
@@ -167,7 +211,11 @@ impl Store {
             day.wall_ms,
             day.turns,
         ];
-        if counts.iter().any(|count| *count < 0) {
+        if counts.iter().any(|count| *count < 0)
+            || day
+                .cost_usd
+                .is_some_and(|cost| !(cost >= 0.0 && cost.is_finite()))
+        {
             return Err(StoreError::NegativeCount);
         }
         let tx = self.transaction()?;
@@ -182,13 +230,14 @@ impl Store {
         }
         self.conn.execute(
             "INSERT INTO session_days (role, day, tokens_in, cache_read, cache_write, tokens_out,
-                 wall_ms, turns, recorded_by, recorded_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+                 wall_ms, turns, recorded_by, recorded_at, cost_usd)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
              ON CONFLICT (role, day) DO UPDATE SET
                  tokens_in = excluded.tokens_in, cache_read = excluded.cache_read,
                  cache_write = excluded.cache_write, tokens_out = excluded.tokens_out,
                  wall_ms = excluded.wall_ms, turns = excluded.turns,
-                 recorded_by = excluded.recorded_by, recorded_at = excluded.recorded_at",
+                 recorded_by = excluded.recorded_by, recorded_at = excluded.recorded_at,
+                 cost_usd = excluded.cost_usd",
             params![
                 day.role,
                 day.day,
@@ -199,7 +248,8 @@ impl Store {
                 day.wall_ms,
                 day.turns,
                 day.recorded_by,
-                self.now().0
+                self.now().0,
+                day.cost_usd
             ],
         )?;
         let recorded = self
@@ -214,13 +264,161 @@ impl Store {
         Ok(self
             .conn
             .query_row(
-                "SELECT role, day, tokens_in, cache_read, cache_write, tokens_out, wall_ms,
-                     turns, recorded_by, recorded_at
-                 FROM session_days WHERE role = ?1 AND day = ?2",
+                &format!("SELECT {DAY_COLUMNS} FROM session_days WHERE role = ?1 AND day = ?2"),
                 params![role, day],
                 row_day,
             )
             .optional()?)
+    }
+
+    /// The UTC days of the last `days`, today first, as `YYYY-MM-DD`.
+    pub fn last_days(&self, days: u32) -> Result<Vec<String>, StoreError> {
+        (0..days)
+            .map(|back| {
+                Ok(self.conn.query_row(
+                    "SELECT date(?1 / 1000, 'unixepoch', ?2)",
+                    params![self.now().0, format!("-{back} days")],
+                    |row| row.get(0),
+                )?)
+            })
+            .collect()
+    }
+
+    /// The cost of the nearest run, from `run` back along the chain of
+    /// resumes, that recorded one; 0 when none did. The walk ends at the run
+    /// that began the session (`resumed` false).
+    fn last_recorded_cost(&self, mut run: Option<i64>) -> Result<f64, StoreError> {
+        while let Some(id) = run {
+            let (cost, resumed, earlier): (Option<f64>, bool, Option<i64>) = self.conn.query_row(
+                "SELECT cost_usd, resumed, resumes FROM activations WHERE id = ?1",
+                [id],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )?;
+            if let Some(cost) = cost {
+                return Ok(cost);
+            }
+            // A run that did not resume starts its session: nothing before
+            // it belongs to the same total.
+            run = if resumed { earlier } else { None };
+        }
+        Ok(0.0)
+    }
+
+    /// Each of `roles` on each of the last `days` UTC days, newest first
+    /// within each role: its activations' usage and cost, its unprompted
+    /// notes and the misses against its posts, beside the long session's
+    /// recorded day.
+    pub fn cost_days(&self, roles: &[&str], days: u32) -> Result<Vec<CostDay>, StoreError> {
+        let window = self.last_days(days)?;
+        let Some(first) = window.last() else {
+            return Ok(Vec::new());
+        };
+        let mut out = Vec::new();
+        for role in roles {
+            for day in &window {
+                out.push(CostDay {
+                    role: role.to_string(),
+                    day: day.clone(),
+                    activations: 0,
+                    tokens_in: None,
+                    cache_read: None,
+                    cache_write: None,
+                    tokens_out: None,
+                    wall_ms: None,
+                    cost_usd: None,
+                    cost_missing: 0,
+                    unprompted_notes: 0,
+                    misses_by_role: 0,
+                    misses_by_others: 0,
+                    session: self.session_day(role, day)?,
+                });
+            }
+        }
+        let find = |out: &mut Vec<CostDay>, role: &str, day: &str| -> Option<usize> {
+            out.iter()
+                .position(|row| row.role == role && row.day == day)
+        };
+        let mut statement = self.conn.prepare(
+            "SELECT a.role, date(a.ended_at / 1000, 'unixepoch') AS day, count(*),
+                    SUM(a.tokens_in), SUM(a.cache_read), SUM(a.cache_write), SUM(a.tokens_out),
+                    SUM(a.wall_ms)
+             FROM activations a
+             WHERE a.state = 'ended' AND date(a.ended_at / 1000, 'unixepoch') >= ?1
+             GROUP BY a.role, day",
+        )?;
+        let mut rows = statement.query(params![first])?;
+        while let Some(row) = rows.next()? {
+            let (role, day): (String, String) = (row.get(0)?, row.get(1)?);
+            if let Some(at) = find(&mut out, &role, &day) {
+                let entry = &mut out[at];
+                entry.activations = row.get(2)?;
+                entry.tokens_in = row.get(3)?;
+                entry.cache_read = row.get(4)?;
+                entry.cache_write = row.get(5)?;
+                entry.tokens_out = row.get(6)?;
+                entry.wall_ms = row.get(7)?;
+            }
+        }
+        // One cost figure per session (P-467). A run whose cost is its
+        // session's total so far, resumed from an earlier run, adds only what
+        // the total grew by since the last earlier run that recorded one: a
+        // run in between with no cost neither counts nor resets it.
+        let mut statement = self.conn.prepare(
+            "SELECT a.role, date(a.ended_at / 1000, 'unixepoch') AS day, a.cost_usd,
+                    coalesce(a.cost_per_session, 0) = 1 AND a.resumed = 1, a.resumes
+             FROM activations a
+             WHERE a.state = 'ended' AND date(a.ended_at / 1000, 'unixepoch') >= ?1",
+        )?;
+        let mut rows = statement.query(params![first])?;
+        while let Some(row) = rows.next()? {
+            let (role, day): (String, String) = (row.get(0)?, row.get(1)?);
+            let (cost, cumulative, resumes): (Option<f64>, bool, Option<i64>) =
+                (row.get(2)?, row.get(3)?, row.get(4)?);
+            let Some(at) = find(&mut out, &role, &day) else {
+                continue;
+            };
+            let entry = &mut out[at];
+            let Some(cost) = cost else {
+                entry.cost_missing += 1;
+                continue;
+            };
+            let earlier = if cumulative {
+                self.last_recorded_cost(resumes)?
+            } else {
+                0.0
+            };
+            entry.cost_usd = Some(entry.cost_usd.unwrap_or(0.0) + cost - earlier);
+        }
+        let mut statement = self.conn.prepare(
+            "SELECT a.role, date(p.at / 1000, 'unixepoch') AS day, count(*)
+             FROM posts p JOIN activations a ON a.id = p.activation
+             WHERE p.kind = 'note' AND p.reply_to IS NULL
+               AND date(p.at / 1000, 'unixepoch') >= ?1
+             GROUP BY a.role, day",
+        )?;
+        let mut rows = statement.query(params![first])?;
+        while let Some(row) = rows.next()? {
+            let (role, day): (String, String) = (row.get(0)?, row.get(1)?);
+            if let Some(at) = find(&mut out, &role, &day) {
+                out[at].unprompted_notes = row.get(2)?;
+            }
+        }
+        let mut statement = self.conn.prepare(
+            "SELECT p.sender, date(m.at / 1000, 'unixepoch') AS day,
+                    SUM(m.by = p.sender), SUM(m.by != p.sender)
+             FROM misses m JOIN posts p ON p.id = m.post_id
+             WHERE date(m.at / 1000, 'unixepoch') >= ?1
+             GROUP BY p.sender, day",
+        )?;
+        let mut rows = statement.query(params![first])?;
+        while let Some(row) = rows.next()? {
+            let (role, day): (String, String) = (row.get(0)?, row.get(1)?);
+            if let Some(at) = find(&mut out, &role, &day) {
+                out[at].misses_by_role = row.get(2)?;
+                out[at].misses_by_others = row.get(3)?;
+            }
+        }
+        Ok(out)
     }
 }
 
@@ -242,6 +440,7 @@ mod tests {
             tokens_out: 4,
             wall_ms: 5,
             turns,
+            cost_usd: None,
             recorded_by: "admin".to_string(),
             recorded_at: Timestamp(0),
         }
