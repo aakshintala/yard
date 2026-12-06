@@ -5028,12 +5028,26 @@ fn a_running_job_whose_version_is_gone_for_good_is_failed_naming_it() {
     let tools = tools::Tools::new(worker.config.tools.as_ref().unwrap());
     fs::remove_dir_all(tools.dir(&v1)).unwrap();
     fs::write(dir.join("bin/delegate"), "#!/bin/sh\n# newer\n").unwrap();
-    // The next deploy's GC finds the job's version gone.
-    version_of(&deploy(&mut yardd, &shas[1], 2));
-    let ended = yardd.until("the failed job's end", |line| match line {
-        Message::Finished { key: got, ended } if got == key => Some(ended),
-        _ => None,
+    // The next deploy's GC finds the job's version gone. It runs before the
+    // deploy is answered, so the job's end may come first: keep both.
+    yardd.send(&Message::Tools {
+        sha: shas[1].clone(),
+        n: 2,
+        repo: "o/tools".to_string(),
+        forbid: vec!["/home/".to_string()],
     });
+    let (mut deployed, mut ended) = (false, None);
+    while !deployed || ended.is_none() {
+        yardd.until("the deploy's answer and the failed job's end", |line| {
+            match line {
+                Message::ToolsOk { n: 2, .. } => deployed = true,
+                Message::Finished { key: got, ended: end } if got == key => ended = Some(end),
+                _ => return None,
+            }
+            Some(())
+        });
+    }
+    let ended = ended.unwrap();
     assert_eq!(ended.state, crate::ports::job_runner::JobState::Failed);
     let log = fs::read_to_string(worker.config.state.join(key).join("stdout")).unwrap();
     assert!(log.contains(&v1), "{log}");
