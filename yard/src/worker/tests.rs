@@ -6055,7 +6055,10 @@ fn a_running_delegate_job_with_its_exit_written_is_stopped_and_fails_naming_the_
     let ended = runner.ended("t-1-build-1000-1").unwrap().unwrap();
     assert_eq!(ended.state, crate::ports::job_runner::JobState::Failed);
     let log = fs::read_to_string(running.join(&ended.log)).unwrap();
-    assert!(log.contains("v1") && log.contains(TOOLS_GONE_AGAIN), "{log}");
+    assert!(
+        log.contains("v1") && log.contains(TOOLS_GONE_AGAIN),
+        "{log}"
+    );
 }
 
 /// A check whose shell has ended is still being waited on: that wait starts
