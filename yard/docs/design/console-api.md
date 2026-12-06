@@ -1088,3 +1088,48 @@ Done when:
 - [ ] "Archived" is a row in the left column and in the phone's lists, shows closed threads newest first with paging, and each row and each archived thread's header has Unarchive (tests at 390px and 1280px).
 - [ ] A reopened thread is back in the lists it was in, muted when it was muted, and its reads show `state: open` with the `closed` post and the event in `posts`.
 
+
+## Amendment 2026-12-05 (4): the thread and its rows on the phone
+
+A second pass over the console at 390px. The home page's layout is not in this amendment.
+
+| Item | Rule |
+|---|---|
+| Thread header | Below 900px the header holds Back, the title and one "More" control. More opens a sheet with Rename, Move, Summarise, Mute and Archive. From 900px the controls stay in the header |
+| Rename | The owner may rename a thread: `POST /api/topics/{id}/title`, `{"title": "..."}`, 1 to 120 bytes after trimming, one line. The title is stored on the root and every read gives it in place of the first line of the root's text. `yardd` appends an `event`, "The owner renamed this thread from <old>". Posts stay as written. A role gets `yard topic rename <post> --title <text>` for a thread it is a member of |
+| Answer buttons | A question's answer buttons are drawn in the question's card, after its last line, and nowhere else. Nothing is pinned above the reply box. A question answered shows the chosen answer in the card in place of the buttons |
+| Row actions | Below 900px a thread row has no mute or archive control. Swiping the row left shows Archive, and a full swipe archives; swiping right shows Mute or Unmute. A long press opens the same two actions as a sheet, for a reader who cannot swipe. From 900px the controls show on the row when it is hovered or focused |
+| Picking roles | The role control on a new thread and on a reply opens a list of roles in which each row is a toggle: a press selects, a second press unselects, and any number may be selected. The control then reads the selected names, or "<n> roles" past two. Each selected role is tagged. `POST /api/topics` takes `"to"` as a list of roles; one name as a string is still accepted. With `work` set, `to` is still refused |
+| Wording | "You is next" reads "You're next". The line "Replies take a few minutes" is removed |
+| Text size | A role's post and the owner's post use the same text size |
+| Times | A post or row from an earlier day shows the day with the time: "Fri 04:10", and a date once it is more than six days old |
+
+Rejected: role names shown as a row of chips in the composer. With five roles and more to come it crowds the box.
+
+### Contract changes
+
+| Where | Change |
+|---|---|
+| Writes | `POST /api/topics/{id}/title`: 400 `title` when empty, over 120 bytes or more than one line; 409 `closed` on a closed topic |
+| Writes | `POST /api/topics`: `to` is a role or a list of roles; an unknown role is 400 and nothing is written |
+| Reads | A topic's `title` is the stored title when one is set |
+| `yard topic` | `rename <post> --title <text>` |
+
+### 27. Rename a thread, and name several roles
+
+Depends on 15.
+
+Done when:
+- [ ] The title write and `yard topic rename` store the title, append the event and change every read's `title`; the bounds and a closed topic are refused (tests).
+- [ ] `POST /api/topics` with a list in `to` tags each role and each owes; an unknown name writes nothing (tests).
+
+### 28. The thread and its rows on the phone
+
+Depends on 27 and 26.
+
+Done when:
+- [ ] At 390px the header shows Back, the title and More; the sheet holds the five actions and each works (test).
+- [ ] Answer buttons are in the card and nothing is pinned above the reply box; an answered card shows the answer (test).
+- [ ] A row swipes to Archive and to Mute, a long press gives both, and the row holds no icon buttons below 900px (tests).
+- [ ] The role control toggles rows, sends every selected role and reads their names (test).
+- [ ] The two wording changes, one text size, and the day on an older time (tests). `console/shots.sh` takes a question thread and the role list at 390px.
