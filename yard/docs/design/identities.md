@@ -196,7 +196,7 @@ The Mac worker has the same worker and runner split as the box. Both run as the 
 
 Mac lanes stay on the owner's account, narrowed by three rules that `yardd` enforces at claim:
 - A host takes a ticket only when its worker config says so. The Mac's `worker.toml` sets `only_marked = true`, and such a host is offered only tickets carrying the mark `host:<name>` (`yard ticket mark <id> host:<name>`, role or admin). The Mac is for work that needs a Mac: a Mac-only bug, a Mac compatibility check.
-- A host with `only_marked = true` is never offered a ticket whose text came from outside the team. A ticket records `outside: true` when its GitHub issue's author is not the owner, a yard App or a configured role, or when any comment a role did not write is folded into its brief. Outside text is how a lane is talked into misusing the account it runs under.
+- A host with `only_marked = true` is never offered a ticket whose text came from outside the team. A ticket records `outside: true` when its GitHub issue's author is not the owner, a yard App or a configured role, or when any comment folded into its brief was written by someone else. Outside text is how a lane is talked into misusing the account it runs under.
 - Git on the Mac uses tokens from `yardd` (worker.md section 3), so a lane's push comes from the agents App and needs nothing from the owner's GitHub login.
 
 The `host:` mark (D-162-1):
