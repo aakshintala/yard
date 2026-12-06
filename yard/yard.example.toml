@@ -151,6 +151,32 @@ check_env = []
 # is looked up on. Default yardd's own, which under systemd has neither
 # rustup's cargo nor anything outside the system directories.
 # path = "/var/lib/yard/.cargo/bin:/usr/local/bin:/usr/bin:/bin"
+# Optional: how long a model job on a builtin harness may give no output
+# before it is stopped and fails, in seconds. Default 300.
+# idle_secs = 300
+# Optional: the same while a tool the model called runs. Default 1800.
+# tool_idle_secs = 1800
+
+# The program each model's jobs run in. Every model of every list, the
+# model steps below and the roles' own, is served by exactly one harness:
+# its name, or a prefix of it, is in that harness's models.
+# via: "delegate" (the default) runs the job through `delegate run`;
+# "builtin" has `yard supervise` start and hold the harness itself, which
+# yard can do for "claude" only. Before you set via = "builtin", write the
+# harnesses each lane host must not run into that host's worker.toml
+# refuse_harness (deploy/INSTALL.md): a builtin job does not pass through
+# delegate's own refusals.
+# Optional: carries_env = false marks a harness whose jobs do not get the
+# caller's environment. Default true.
+[harness.claude]
+program = "claude"
+models = ["claude-"]
+via = "delegate"
+# via = "builtin"
+
+[harness.example-agent]
+program = "example-agent"
+models = ["model-a", "model-b"]
 
 # The models per model job kind, as `delegate models` ids, with an optional
 # effort (low, medium, high, xhigh or max) and the model's family. A step is

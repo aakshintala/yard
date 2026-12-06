@@ -1,8 +1,9 @@
 # An example `yard worker` config (worker.toml), read from
 # $YARD_WORKER_CONFIG or `yard worker --config <file>`, and by `yard runner`.
 # Every key but url, lanes, builds, runner, lease, bare, disks,
-# min_avail_mem_pct, max_mem_pressure and check_env is required; an unknown key
-# is an error. A relative path is read against this file's directory. See
+# min_avail_mem_pct, max_mem_pressure, check_env and refuse_harness is required;
+# an unknown key is an error. A relative path is read against this file's
+# directory. See
 # docs/design/worker.md.
 
 # yardd's [service] worker_listen address, as host:port.
@@ -42,6 +43,13 @@ worktrees = "worktrees"
 # read. Default <state>/lease. Where the runner runs as another user, put it
 # in a directory only the worker's user can write.
 # lease = "/var/lib/yard-worker/lease"
+# Optional: the harnesses ([harness.<name>] in yard.toml) this host runs no
+# job on. yard does not read delegate's own settings: a harness that delegate
+# refuses here is refused here only by this list. Set it before any harness
+# in yard.toml is changed to via = "builtin". yardd offers this host no job
+# on a listed harness, and the runner refuses one on either path. Default
+# none.
+# refuse_harness = ["example-agent"]
 # Optional: the directory of the worker's bare repositories, one per repo.
 # Every push and remote branch delete runs there, from a bundle the runner
 # writes, never in a lane's worktree or clone. Default `bare` in the lease's

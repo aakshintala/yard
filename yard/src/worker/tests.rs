@@ -82,6 +82,7 @@ pub(crate) fn worker_config(dir: &Path, yardd: &str, token: &str) -> WorkerConfi
         bare: Some(dir.join("worker/bare")),
         runner: runner_socket_for(dir),
         lease: None,
+        refuse_harness: Vec::new(),
         // A floor of 0 on the test's own worktrees, so no worker test holds
         // its builds on the host's free disk.
         disks: vec![crate::gauges::DiskFloor {
@@ -263,6 +264,7 @@ fn check_order(lane: &Path) -> Order {
         resume: None,
         env: Vec::new(),
         start_within_secs: Some(60),
+        harness: None,
         token: None,
     }
 }
@@ -2880,6 +2882,7 @@ fn a_worker_never_gets_a_file_it_names_read_back_in_a_prompt() {
         lanes: None,
         builds: None,
         repos: Vec::new(),
+        refuse_harness: Vec::new(),
         check_env: Vec::new(),
     });
     let workers = Arc::new(Workers::default());
@@ -3131,6 +3134,7 @@ impl ScriptedWorker {
             lanes: None,
             builds,
             repos: Vec::new(),
+            refuse_harness: Vec::new(),
             check_env: Vec::new(),
         };
         self.stream.write_all(capacity.line().as_bytes()).unwrap();
@@ -5251,6 +5255,7 @@ fn the_receipt_command_holds_the_host_env_as_the_worker_appends_it() {
         lanes: None,
         builds: None,
         repos: Vec::new(),
+        refuse_harness: Vec::new(),
         check_env: vec!["A=1".to_string()],
     });
     let workers = Arc::new(Workers::default());
@@ -5331,5 +5336,127 @@ fn the_first_heartbeat_with_its_reading_goes_as_the_worker_connects() {
     });
     assert!(gauges.is_some_and(|gauges| !gauges.disks.is_empty()));
     yardd.drop_connection();
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// A host whose `capacity` refuses a harness is offered no job on it:
+/// the pick passes its entries over, and a start sends no launch.
+#[test]
+fn a_host_refusing_a_harness_is_offered_none_of_its_jobs() {
+    use crate::config::{Harness, Via};
+    use crate::ports::job_runner::live::Model;
+    use crate::ports::job_runner::remote::Connection;
+    use crate::ports::job_runner::{JobKind, JobSpec};
+    use std::sync::mpsc;
+
+    let dir = temp_dir("refuse-harness");
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    let (server, _) = listener.accept().unwrap();
+    let connection = Arc::new(Connection::new("lane-host", client.try_clone().unwrap()));
+    let receiving = connection.clone();
+    std::thread::spawn(move || {
+        let mut reader = BufReader::new(client);
+        while let Ok(Some(message)) = read(&mut reader) {
+            receiving.receive(message);
+        }
+    });
+    let (launches, launched) = mpsc::channel();
+    let mut replies = server.try_clone().unwrap();
+    std::thread::spawn(move || {
+        let mut reader = BufReader::new(server);
+        while let Ok(Some(message)) = read(&mut reader) {
+            let reply = match message {
+                Message::Find { id, .. } => Message::Reply {
+                    id,
+                    ok: serde_json::Value::Null,
+                },
+                Message::Launch { id, key, .. } => {
+                    launches.send(key.clone()).unwrap();
+                    Message::Started {
+                        id,
+                        handle: key.clone(),
+                        key,
+                    }
+                }
+                other => panic!("{other:?}"),
+            };
+            replies.write_all(reply.line().as_bytes()).unwrap();
+        }
+    });
+    connection.receive(Message::Capacity {
+        lanes: None,
+        builds: None,
+        repos: Vec::new(),
+        refuse_harness: vec!["claude".to_string()],
+        check_env: Vec::new(),
+    });
+    let workers = Arc::new(Workers::default());
+    assert!(workers.insert(connection));
+    let mut config = worker_config(&dir, "127.0.0.1:1", RIGHT).live();
+    config.state = dir.join("yardd-jobs");
+    config.briefs = Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs");
+    let model = Model {
+        model: "example/builder".to_string(),
+        effort: None,
+        family: "example".to_string(),
+        provider: "model:example/builder".to_string(),
+    };
+    config
+        .models
+        .insert((JobKind::Build, Tier::Normal), vec![model]);
+    config.harness.table.insert(
+        "claude".to_string(),
+        Harness {
+            program: "claude".to_string(),
+            models: vec!["example/".to_string()],
+            via: Via::Builtin,
+            carries_env: true,
+        },
+    );
+    let runner = RemoteJobRunner {
+        lane_token: no_lane_token(),
+        workers,
+        host: "lane-host".to_string(),
+        policy: LiveJobRunner::new(config),
+    };
+    let spec = JobSpec {
+        token: None,
+        ticket: TicketId(1),
+        ticket_kind: TicketKind::Task,
+        kind: JobKind::Build,
+        worktree: dir.join("worktrees/t-1"),
+        brief: "Add the widget".to_string(),
+        revision: 1,
+        findings: Vec::new(),
+        authors: Vec::new(),
+        builder: None,
+        tier: Tier::Normal,
+        repair: None,
+        conflict: None,
+        merge_review: None,
+        activation: None,
+        docs: String::new(),
+    };
+    let pick = runner.pick(&spec).unwrap();
+    assert_eq!(pick.chosen, None);
+    assert_eq!(pick.skipped[0].1, "this host refuses harness claude");
+    let error = runner.start("t-1-build-1-1", &spec).unwrap_err();
+    assert!(
+        error.to_string().contains("refuses harness claude"),
+        "{error}"
+    );
+    assert!(launched.recv_timeout(Duration::from_millis(200)).is_err());
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// `refuse_harness` is read from worker.toml and reaches the runner.
+#[test]
+fn refuse_harness_reaches_the_runner() {
+    let dir = temp_dir("refuse-config");
+    let mut config = worker_config(&dir, "127.0.0.1:1", RIGHT);
+    assert!(config.live().harness.refuse.is_empty());
+    config.refuse_harness = vec!["claude".to_string()];
+    assert_eq!(config.live().harness.refuse, ["claude"]);
     let _ = fs::remove_dir_all(&dir);
 }

@@ -47,12 +47,14 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use super::builtin;
 use super::reading::host_reading;
 use super::supervise::{self, LOCKED, STOPPED, TIMED_OUT};
 use super::{
     Blocked, BlockedKind, CheckEnd, CheckFailure, Description, Diagnosis, JobHandle, JobKind,
     JobModel, JobOutput, JobResult, JobRunner, JobSpec, JobState, LaneToken, Pick, Quote, Usage,
 };
+use crate::config::{Harness, Via};
 use crate::ports::PortError;
 use crate::ports::git::live::LiveGit;
 use crate::ports::github::failed_tests;
@@ -168,6 +170,9 @@ fn sccache_wrapper(cwd: &Path, env: &impl Fn(&str) -> Option<OsString>) -> Optio
 /// How long a supervisor may take to lock its job dir once started.
 const LOCK_WAIT: Duration = Duration::from_secs(10);
 const POLL: Duration = Duration::from_millis(20);
+/// How long a stop waits for a `builtin` job's supervisor to stop its
+/// harness and record the end, before its session is killed.
+const CTL_STOP_WAIT: Duration = Duration::from_secs(15);
 /// How long a lost job's session has to end after each signal.
 const STOP_WAIT: Duration = Duration::from_secs(2);
 
@@ -280,6 +285,8 @@ pub struct LiveConfig {
     /// (`yard supervise --lease`): a worker's `<state>/lease`. `None` in
     /// `yardd`, whose own jobs hold no lease.
     pub lease: Option<PathBuf>,
+    /// The harnesses model jobs run in, and the ones this host refuses.
+    pub harness: Harnesses,
     /// The yard config the git credential helper reads on `yardd`'s own
     /// host; `$YARD_CONFIG` when `None`.
     pub credential_config: Option<PathBuf>,
@@ -289,6 +296,61 @@ pub struct LiveConfig {
     /// The lane's token, which jobs and git get as `YARD_TOKEN` beside
     /// `url`. Never written to disk.
     pub token: Option<String>,
+}
+
+/// `[harness]` as config sets it, the idle windows of a `builtin` one, and
+/// the harnesses a host runs no job on (`worker.toml`'s `refuse_harness`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Harnesses {
+    pub table: std::collections::BTreeMap<String, Harness>,
+    pub idle_secs: u64,
+    pub tool_idle_secs: u64,
+    pub refuse: Vec<String>,
+}
+
+impl Harnesses {
+    /// The harness that serves `entry`, a model name with its effort when
+    /// it has one.
+    fn serving(&self, entry: &str) -> Option<HarnessOrder> {
+        let (model, effort) = split_effort(entry);
+        let (name, harness) = self.table.iter().find(|(_, h)| h.serves(model))?;
+        Some(HarnessOrder {
+            name: name.clone(),
+            program: harness.program.clone(),
+            builtin: harness.via == Via::Builtin,
+            model: model.to_string(),
+            effort: effort.map(String::from),
+            idle_secs: self.idle_secs,
+            tool_idle_secs: self.tool_idle_secs,
+        })
+    }
+}
+
+/// The harness a model job runs in, as its order carries it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HarnessOrder {
+    /// Its `[harness.<name>]`.
+    pub name: String,
+    pub program: String,
+    /// `via = "builtin"`: `yard supervise` holds it, not `delegate`.
+    pub builtin: bool,
+    /// The model, without its effort.
+    pub model: String,
+    /// The entry's effort, which the harness is started with.
+    #[serde(default)]
+    pub effort: Option<String>,
+    pub idle_secs: u64,
+    pub tool_idle_secs: u64,
+}
+
+/// A `--model` argument as the model and the `:<effort>` an entry may add.
+fn split_effort(name: &str) -> (&str, Option<&str>) {
+    match name.rsplit_once(':') {
+        Some((model, effort)) if ["low", "medium", "high", "xhigh", "max"].contains(&effort) => {
+            (model, Some(effort))
+        }
+        _ => (name, None),
+    }
 }
 
 /// Everything policy decides about one job, resolved where the job is asked
@@ -334,6 +396,10 @@ pub struct Order {
     /// `YARD_TOKEN` and never written to the job dir.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub token: Option<LaneToken>,
+    /// A model job's harness. `None` in older orders, and for a model no
+    /// configured harness serves: such a job runs through `delegate`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub harness: Option<HarnessOrder>,
 }
 
 /// How long an order `yardd` sends stays valid.
@@ -534,15 +600,41 @@ impl LiveJobRunner {
     /// The pick over the list of `spec`'s kind at its tier. `None` for a
     /// kind with no list.
     fn pick_entry(&self, spec: &JobSpec) -> Option<Pick> {
+        self.pick_refusing(spec, &self.config.harness.refuse)
+    }
+
+    /// The pick as on a host that refuses the harnesses `refused`: an entry
+    /// whose harness it refuses is passed over, with that reason.
+    pub fn pick_refusing(&self, spec: &JobSpec, refused: &[String]) -> Option<Pick> {
         let list = self.config.models.get(&(spec.kind, spec.tier))?;
-        Some(pick_from(list, spec))
+        let refuses = |entry: &Model| {
+            let harness = self.config.harness.serving(&entry.model)?;
+            refused.contains(&harness.name).then_some(harness.name)
+        };
+        let usable: Vec<Model> = list
+            .iter()
+            .filter(|entry| refuses(entry).is_none())
+            .cloned()
+            .collect();
+        let mut pick = pick_from(&usable, spec);
+        for entry in list {
+            if let Some(name) = refuses(entry) {
+                let why = format!("this host refuses harness {name}");
+                pick.skipped.push((entry.name(), why));
+            }
+        }
+        pick.list = list
+            .iter()
+            .map(|entry| (entry.model.clone(), entry.provider.clone()))
+            .collect();
+        Some(pick)
     }
 
     /// The `--model` argument for `spec`'s job: the picked entry, or why
     /// none may run.
-    fn model(&self, spec: &JobSpec) -> Result<String, PortError> {
+    fn model(&self, spec: &JobSpec, refused: &[String]) -> Result<String, PortError> {
         let (kind, tier) = (spec.kind, spec.tier);
-        match self.pick_entry(spec) {
+        match self.pick_refusing(spec, refused) {
             None => Err(failed(format!(
                 "no model configured for {kind} jobs at tier {tier}"
             ))),
@@ -619,27 +711,36 @@ impl LiveJobRunner {
         if let Some(limit) = order.job_timeout_ms {
             command.arg("--job-timeout-ms").arg(limit.to_string());
         }
-        match &order.resume {
-            // `delegate resume` takes no `--cwd`: the session keeps its own,
-            // and the supervisor runs where the job's worktree is.
-            Some(from) => {
-                let id = self.resumable_id(from)?;
-                command
-                    .arg("--cwd")
-                    .arg(&order.worktree)
-                    .arg("--")
-                    .arg(&self.config.delegate)
-                    .args(["resume", &id, "--model", model]);
+        if is_builtin(order) {
+            // The supervisor reads the order and the resumed job's session
+            // from the job dirs itself.
+            if let Some(from) = &order.resume {
+                self.resumable_id(from, true)?;
             }
-            None => {
-                command
-                    .arg("--")
-                    .arg(&self.config.delegate)
-                    .args(["run", "--model", model, "--cwd"])
-                    .arg(&order.worktree);
+            command.arg("--builtin");
+        } else {
+            match &order.resume {
+                // `delegate resume` takes no `--cwd`: the session keeps its own,
+                // and the supervisor runs where the job's worktree is.
+                Some(from) => {
+                    let id = self.resumable_id(from, false)?;
+                    command
+                        .arg("--cwd")
+                        .arg(&order.worktree)
+                        .arg("--")
+                        .arg(&self.config.delegate)
+                        .args(["resume", &id, "--model", model]);
+                }
+                None => {
+                    command
+                        .arg("--")
+                        .arg(&self.config.delegate)
+                        .args(["run", "--model", model, "--cwd"])
+                        .arg(&order.worktree);
+                }
             }
+            command.arg("--prompt-file").arg(&prompt);
         }
-        command.arg("--prompt-file").arg(&prompt);
         if let Some(path) = &self.config.path {
             command.env("PATH", path);
         }
@@ -816,12 +917,23 @@ impl LiveJobRunner {
             }
             return supervise::write_atomic(&exit, STOPPED).map_err(io_failed(&exit));
         }
+        let builtin = self.builtin(key)?;
+        if builtin && read(&exit)?.is_none() && builtin::stop(&dir) {
+            // Asked to stop, the supervisor stops its harness and records
+            // the end; its session is killed after, if it has not.
+            let until = Instant::now() + CTL_STOP_WAIT;
+            while read(&exit)?.is_none() && Instant::now() < until {
+                thread::sleep(POLL / 4);
+            }
+        }
         if read(&exit)?.is_none() {
             stop_session(lock)?;
         }
         if self.kind(key)? == JobKind::Check {
             let tmp = self.config.check_tmp.join(key);
             supervise::remove_tree(&tmp).map_err(io_failed(&tmp))?;
+        } else if builtin {
+            // The harness ran in the supervisor's session: nothing else to stop.
         } else if let Some(id) = self.delegate_id(key)? {
             self.cancel(&id)?;
         }
@@ -856,15 +968,25 @@ impl LiveJobRunner {
         Ok((!id.is_empty()).then(|| id.to_string()))
     }
 
-    /// The `delegate` id of the ended model job `key`, when its session can
-    /// be resumed: it was a model job and `delegate run` printed an id.
-    fn resumable_id(&self, key: &str) -> Result<String, PortError> {
+    /// The id a job resuming the ended model job `key` continues, when its
+    /// session can be resumed: for a `builtin` resume the harness's session
+    /// id that job's stream showed, else the id its `delegate run` printed.
+    fn resumable_id(&self, key: &str, builtin: bool) -> Result<String, PortError> {
         check_key(key)?;
-        let id = match self.kind(key)? {
-            JobKind::Check => None,
-            _ => self.delegate_id(key)?,
+        let id = match (self.kind(key)?, builtin) {
+            (JobKind::Check, _) => None,
+            (_, true) => builtin::session(&self.dir(key)),
+            (_, false) => self.delegate_id(key)?,
         };
-        id.ok_or_else(|| failed(format!("job {key} has no delegate session to resume")))
+        let what = if builtin { "harness" } else { "delegate" };
+        id.ok_or_else(|| failed(format!("job {key} has no {what} session to resume")))
+    }
+
+    /// Whether the job `key` runs on a `builtin` harness, as its order says.
+    fn builtin(&self, key: &str) -> Result<bool, PortError> {
+        let order = read(&self.dir(key).join(ORDER))?;
+        let order: Option<Order> = order.and_then(|text| serde_json::from_str(&text).ok());
+        Ok(order.as_ref().is_some_and(is_builtin))
     }
 
     /// The ids of the findings the job `key` was sent.
@@ -890,6 +1012,36 @@ impl LiveJobRunner {
             return Ok(Some(Err(JobState::Failed)));
         }
         Ok(Some(self.delegate_id(key)?.ok_or(JobState::Failed)))
+    }
+
+    /// The model job's result once it has ended, waiting at most `timeout`:
+    /// `None` while it runs, `Err(state)` when it is decided without one. A
+    /// `builtin` job's is the record its supervisor kept; a `delegate` one's
+    /// is what `delegate watch` printed.
+    fn ended_record(
+        &self,
+        key: &str,
+        timeout: Duration,
+    ) -> Result<Option<Result<Watched, JobState>>, PortError> {
+        if self.builtin(key)? {
+            let Some(ended) = self.supervised(key, timeout)? else {
+                return Ok(None);
+            };
+            if ended.trim() != "0" {
+                return Ok(Some(Err(JobState::Failed)));
+            }
+            let record = builtin::read_record(&self.dir(key));
+            let raw = String::new();
+            return Ok(Some(Ok(Watched { record, raw })));
+        }
+        let begun = Instant::now();
+        Ok(match self.model_id(key, timeout)? {
+            None => None,
+            Some(Err(state)) => Some(Err(state)),
+            Some(Ok(id)) => self
+                .watch(&id, timeout.saturating_sub(begun.elapsed()))?
+                .map(Ok),
+        })
     }
 
     /// Wait up to `timeout` for a `delegate` job and return what `watch`
@@ -955,11 +1107,6 @@ impl LiveJobRunner {
             JobKind::Verify => self.sent(key),
             _ => Ok(Vec::new()),
         }
-    }
-
-    fn ended(&self, id: &str) -> Result<Watched, PortError> {
-        let watched = self.watch(id, Duration::from_secs(1))?;
-        watched.ok_or_else(|| failed(format!("job {id} has not ended")))
     }
 
     /// The lane worktree a check ran in, as its inputs recorded it.
@@ -1108,6 +1255,22 @@ impl LiveJobRunner {
     /// after the cross-family rule, and its filled brief; for a check the
     /// repo's check settings.
     pub fn prepare(&self, spec: &JobSpec) -> Result<Order, PortError> {
+        self.prepare_refusing(spec, &self.config.harness.refuse)
+    }
+
+    /// [`LiveJobRunner::prepare`] for a host that refuses the harnesses
+    /// `refused`: no entry on one of them is picked, and an activation
+    /// whose model runs on one is refused.
+    pub fn prepare_refusing(&self, spec: &JobSpec, refused: &[String]) -> Result<Order, PortError> {
+        let mut order = self.prepare_order(spec, refused)?;
+        if let Some(model) = &order.model {
+            order.harness = self.config.harness.serving(model);
+        }
+        refuse(&order, refused, "the job")?;
+        Ok(order)
+    }
+
+    fn prepare_order(&self, spec: &JobSpec, refused: &[String]) -> Result<Order, PortError> {
         let mut order = Order {
             kind: spec.kind,
             ticket: spec.ticket,
@@ -1121,6 +1284,7 @@ impl LiveJobRunner {
             env: Vec::new(),
             start_within_secs: Some(START_WITHIN_SECS),
             token: spec.token.clone(),
+            harness: None,
         };
         if spec.kind == JobKind::Check {
             order.check = Some(self.check_order());
@@ -1142,7 +1306,7 @@ impl LiveJobRunner {
             ];
             return Ok(order);
         }
-        order.model = Some(self.model(spec)?);
+        order.model = Some(self.model(spec, refused)?);
         order.job_timeout_ms = self
             .config
             .job_timeout
@@ -1178,13 +1342,15 @@ impl LiveJobRunner {
         if let Some(started) = self.find(key)? {
             return Ok(started);
         }
+        let refused = &self.config.harness.refuse;
+        refuse(order, refused, &format!("job {key}"))?;
         let dir = self.dir(key);
         if !dir.exists() {
             // Checked before the job dir exists: a resume that cannot start
             // leaves no inputs behind, so the fresh start under this key is
             // not bound to the resume's order.
             if let Some(from) = &order.resume {
-                self.resumable_id(from)?;
+                self.resumable_id(from, is_builtin(order))?;
             }
             self.write_order(key, order)?;
         }
@@ -1200,6 +1366,7 @@ impl LiveJobRunner {
             .clone()
             .or_else(|| self.config.token.clone().map(LaneToken));
         let order = recorded.as_ref().unwrap_or(order);
+        refuse(order, refused, &format!("job {key}"))?;
         let kind = self.kind(key)?;
         let command = match (kind, &order.check) {
             (JobKind::Check, Some(check)) => {
@@ -1414,6 +1581,34 @@ fn fill_inputs(temp: &Path, order: &Order) -> Result<(), PortError> {
         fs::write(&prompt, text).map_err(io_failed(&prompt))?;
     }
     Ok(())
+}
+
+/// Refuse a model job on a harness the host refuses (`refuse_harness`),
+/// whichever path the harness takes. Where refusals are set, a model job
+/// whose order names no harness is refused too: its harness is unknown.
+fn refuse(order: &Order, refused: &[String], job: &str) -> Result<(), PortError> {
+    if refused.is_empty() || order.kind == JobKind::Check {
+        return Ok(());
+    }
+    match &order.harness {
+        Some(harness) if refused.contains(&harness.name) => Err(failed(format!(
+            "this host refuses harness {}: {job} is not started",
+            harness.name
+        ))),
+        Some(_) => Ok(()),
+        None => Err(failed(format!(
+            "{job} names no harness, and this host refuses harnesses ({}): it is not started",
+            refused.join(", ")
+        ))),
+    }
+}
+
+/// Whether the order names a `builtin` harness.
+fn is_builtin(order: &Order) -> bool {
+    order
+        .harness
+        .as_ref()
+        .is_some_and(|harness| harness.builtin)
 }
 
 /// The key of a failed check's base run.
@@ -2152,6 +2347,12 @@ fn tokens(record: &Value) -> Result<Option<u64>, ()> {
 /// unknown.
 fn usage(record: &Value) -> Usage {
     let count = |field| record.pointer(field).and_then(Value::as_u64);
+    let string = |field| {
+        record
+            .pointer(field)
+            .and_then(Value::as_str)
+            .map(String::from)
+    };
     Usage {
         input_tokens: count(INPUT_TOKENS),
         output_tokens: count(OUTPUT_TOKENS),
@@ -2162,6 +2363,15 @@ fn usage(record: &Value) -> Usage {
             .and_then(Value::as_f64)
             .filter(|cost| cost.is_finite() && *cost >= 0.0),
         cost_estimated: record.pointer(COST_ESTIMATED).and_then(Value::as_bool),
+        // Only a `builtin` job's record has these.
+        session_id: string("/yard/sessionId"),
+        harness: string("/yard/harness"),
+        harness_version: string("/yard/harnessVersion"),
+        model_reported: string("/yard/modelReported"),
+        retries: record
+            .pointer("/yard/retries")
+            .and_then(Value::as_u64)
+            .and_then(|n| u32::try_from(n).ok()),
         // Claude Code reports a resumed session's cost so far; every other
         // harness `delegate` runs reports the run's own (P-467, read from
         // the job records of resumed sessions).
@@ -2297,7 +2507,7 @@ impl JobRunner for LiveJobRunner {
     }
 
     fn can_resume(&self, job: &JobHandle) -> bool {
-        self.resumable_id(&job.0).is_ok()
+        self.resumable_id(&job.0, false).is_ok() || self.resumable_id(&job.0, true).is_ok()
     }
 
     /// A new job under `key` that runs `delegate resume` on `from`'s session
@@ -2372,13 +2582,12 @@ impl JobRunner for LiveJobRunner {
         if self.dir(key).join(TIMED_OUT).exists() {
             return self.time_out(key).map(Some);
         }
-        let begun = Instant::now();
         let left = self.time_left(key)?;
         let timeout = left.map_or(timeout, |left| timeout.min(left));
-        let ended = match self.model_id(key, timeout)? {
+        let ended = match self.ended_record(key, timeout)? {
             None => None,
             Some(Err(state)) => return Ok(Some(state)),
-            Some(Ok(id)) => self.watch(&id, timeout.saturating_sub(begun.elapsed()))?,
+            Some(Ok(watched)) => Some(watched),
         };
         let Some(watched) = ended else {
             return match self.time_left(key)? {
@@ -2402,6 +2611,13 @@ impl JobRunner for LiveJobRunner {
         check_key(key)?;
         if self.kind(key)? == JobKind::Check {
             return Ok(None);
+        }
+        if self.builtin(key)? {
+            let dir = self.dir(key);
+            return Ok(match builtin::read_record(&dir) {
+                Some(record) => tokens(&record).ok().flatten(),
+                None => builtin::tokens_so_far(&dir),
+            });
         }
         let Some(id) = self.delegate_id(key)? else {
             return Ok(None);
@@ -2455,12 +2671,22 @@ impl JobRunner for LiveJobRunner {
                 },
             });
         }
-        let id = match self.model_id(key, Duration::ZERO)? {
+        let watched = match self.ended_record(key, Duration::ZERO)? {
             None => return Err(failed(format!("job {key} has not ended"))),
-            Some(Err(_)) => return Ok(failed_launch("stderr")),
-            Some(Ok(id)) => id,
+            Some(Err(_)) => {
+                let mut result = failed_launch("stderr");
+                // A stopped, timed out or lease-lost builtin job still has
+                // the turns it ran: its supervisor kept them in the record.
+                if self.builtin(key)?
+                    && let Some(record) = builtin::read_record(&dir)
+                {
+                    result.tokens = tokens(&record).ok().flatten();
+                    result.usage = usage(&record);
+                }
+                return Ok(result);
+            }
+            Some(Ok(watched)) => watched,
         };
-        let watched = self.ended(&id)?;
         let timed_out = read(&dir.join(TIMED_OUT))?;
         let record = watched.record.as_ref();
         let kept = record.and_then(text).unwrap_or(&watched.raw);

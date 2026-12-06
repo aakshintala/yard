@@ -2986,7 +2986,7 @@ fn a_close_keeps_the_usage_of_the_job_it_stops() {
         cost_estimated: Some(false),
         ..Default::default()
     };
-    world.jobs.use_usage(usage);
+    world.jobs.use_usage(usage.clone());
 
     assert_eq!(world.run(ticket), done());
 
