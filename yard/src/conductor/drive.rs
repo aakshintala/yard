@@ -1673,7 +1673,7 @@ impl Conductor<'_> {
                 {
                     let edits = super::WorkflowEdits {
                         paths,
-                        permissions: Vec::new(),
+                        ..Default::default()
                     };
                     let branch = pr_branch(ticket, worktree);
                     self.store

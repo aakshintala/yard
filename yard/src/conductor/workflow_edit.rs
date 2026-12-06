@@ -13,11 +13,22 @@ use yaml_rust2::{Yaml, YamlLoader};
 use crate::ports::git::WorkflowFile;
 
 /// The workflow paths a push changes, and of those the ones whose
-/// `permissions:` change.
+/// `permissions:` change, with the two sides each was compared on.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct WorkflowEdits {
     pub paths: Vec<String>,
     pub permissions: Vec<String>,
+    pub changes: Vec<WorkflowChange>,
+}
+
+/// A workflow file whose `permissions:` change: its text on the side the
+/// push is measured against (the remote branch's, else the base branch's)
+/// and at the head to be pushed. `None` is a side with no file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkflowChange {
+    pub path: String,
+    pub before: Option<String>,
+    pub after: Option<String>,
 }
 
 /// What `files` say a push of their head changes. A `permissions:` change is
@@ -42,6 +53,11 @@ pub fn workflow_edits(files: &[WorkflowFile]) -> WorkflowEdits {
         let reference = file.remote.as_ref().or(file.base.as_ref());
         if Some(permissions(head)) != reference.map(|text| permissions(text)) {
             edits.permissions.push(file.path.clone());
+            edits.changes.push(WorkflowChange {
+                path: file.path.clone(),
+                before: reference.cloned(),
+                after: Some(head.clone()),
+            });
         }
     }
     edits
