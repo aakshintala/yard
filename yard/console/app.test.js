@@ -1653,12 +1653,13 @@ test("the fixture nav lists no muted thread and no thread whose newest post is t
 });
 
 test("a thread's header names who owes, reads or wrote in 7 days; and N more opens the rest", async () => {
-  const page = await at("#w/identities/topic/10");
-  const day = 24 * 60 * 60 * 1000, now = Date.now();
+  const day = 24 * 60 * 60 * 1000, now = Date.UTC(2026, 11, 6, 12, 0);   // a fixed clock, so "7 days" does not depend on today's date
+  const page = await at("#w/identities/topic/10", { now });
   page.run(`data["topics/10"] = { ...data["topics/10"], owes: [], reading: [], members: ["owner", "design", "flywheel", "coordinator"],
     posts: [{ ...data["topics/10"].posts[0], id: 1, sender: "flywheel", kind: "note", at: ${now - 8 * day} },
             { ...data["topics/10"].posts[0], id: 2, sender: "coordinator", kind: "reply", at: ${now - 8 * day} },
             { ...data["topics/10"].posts[0], id: 3, sender: "design", kind: "reply", at: ${now - day} },
+            { ...data["topics/10"].posts[0], id: 5, sender: "owner", kind: "reply", at: ${now - day} },
             { ...data["topics/10"].posts[0], id: 4, sender: "coordinator", kind: "event", at: ${now - 60000} }] }; renderOpen(false)`);
   let where = page.run(`whereHtml(data["topics/10"])`);
   assert.match(where, /You, design <button type="button" class="linkish" data-everyone="10" aria-label="Show the 2 other members">and 2 more<\/button>/);
@@ -1667,6 +1668,25 @@ test("a thread's header names who owes, reads or wrote in 7 days; and N more ope
   where = page.run(`whereHtml(data["topics/10"])`);
   assert.match(where, /You, design, flywheel and coordinator/);
   assert.doesNotMatch(where, /data-everyone/);
+});
+
+test("the owner is named in a thread's header by the same rule as a role: a silent owner who owes nothing is behind 'more'", async () => {
+  const day = 24 * 60 * 60 * 1000, now = Date.UTC(2026, 11, 6, 12, 0);
+  const page = await at("#w/identities/topic/10", { now });
+  const set = (owes, ownerAt) => page.run(`data["topics/10"] = { ...data["topics/10"], owes: ${JSON.stringify(owes)}, reading: [], members: ["owner", "design", "flywheel"],
+    posts: [{ ...data["topics/10"].posts[0], id: 1, sender: "owner", kind: "note", at: ${now - ownerAt * day} },
+            { ...data["topics/10"].posts[0], id: 2, sender: "design", kind: "reply", at: ${now - day} },
+            { ...data["topics/10"].posts[0], id: 3, sender: "flywheel", kind: "reply", at: ${now - 8 * day} }] }; whereHtml(data["topics/10"])`);
+  let where = set([], 8);
+  assert.match(where, /Design <button type="button" class="linkish" data-everyone="10" aria-label="Show the 2 other members">and 2 more<\/button>/);
+  assert.doesNotMatch(where, /You/);
+  where = set(["owner"], 8);   // owing makes the owner active
+  assert.match(where, /You, design <button[^>]*>and 1 more<\/button>/);
+  where = set([], 1);   // writing in the last 7 days does too
+  assert.match(where, /You, design <button[^>]*>and 1 more<\/button>/);
+  await page.click({ dataset: { everyone: "10" } });
+  set([], 8);
+  assert.match(page.run(`whereHtml(data["topics/10"])`), /You, design and flywheel/);
 });
 
 test("Direct with a standing topic replies into it, unless a post of a split-out thread is selected; with none the old rule holds", async () => {
@@ -1684,15 +1704,56 @@ test("Direct with a standing topic replies into it, unless a post of a split-out
 
 test("t-<n> links to a ticket yardd holds, in a body and a headline; an unknown id stays text", async () => {
   const page = await at("#w/identities/topic/10");
-  page.run(`mdHtml("see t-49 and t-9999")`);
-  for (let i = 0; i < 5; i++) await tick();
+  await Promise.all(["t-49", "t-9999"].map(id => page.run(`askTicket(${JSON.stringify(id)})`)));   // each lookup, awaited
   const html = page.run(`mdHtml("see t-49 and t-9999")`);
   assert.match(html, /see <a href="#w\/identities\/t\/t-49" data-ticket="t-49">t-49<\/a> and t-9999<\/p>/);
   page.run(`const q = data["topics/10"].posts.at(-1), p = data["topics/10"].posts.filter(p => p.kind !== "event" && p !== q).at(-1);
-    q.headline = "About t-49 now"; p.headline = "A note"; p.text = "Body names t-49 and t-9999."; renderOpen(true)`);
+    q.headline = "About t-49 now, not PR #123"; p.headline = "A note"; p.text = "Body names t-49 and t-9999."; renderOpen(true)`);
   const thread = page.el("#thread").innerHTML;
+  assert.match(thread, /About <a href="#w\/identities\/t\/t-49" data-ticket="t-49">t-49<\/a> now, not PR #123<\/p>/, "a #<id> in a headline stays text");
   assert.match(thread, /About <a href="#w\/identities\/t\/t-49" data-ticket="t-49">t-49<\/a> now/);
   assert.match(thread, /Body names <a href="#w\/identities\/t\/t-49" data-ticket="t-49">t-49<\/a> and t-9999\./);
+});
+
+test("a ticket yardd did not hold becomes a link once it does, without a reload", async () => {
+  let created = false;
+  const page = boot({ fixtures: true, wide: true, hash: "#needs", fetch: async url => /fixtures\/tickets\/t-77\.json$/.test(url) ? (created ? { ok: true, status: 200, text: async () => "{}", json: async () => ({}) } : down()) : fromFixtures(url) });
+  await settle();
+  await page.run(`askTicket("t-77")`);
+  assert.doesNotMatch(page.run(`mdHtml("see t-77")`), /<a /);
+  created = true;
+  await page.run(`refresh()`);   // each refresh asks again about an id that was text
+  assert.match(page.run(`mdHtml("see t-77")`), /<a href="#needs\/t\/t-77" data-ticket="t-77">t-77<\/a>/);
+});
+
+test("displaying Direct marks the threads shown there as seen, and the row's mark goes", async () => {
+  const page = await at("#needs");
+  assert.match(navClass(page, "dm/coordinator"), /\bunread\b/);
+  assert.equal(page.store.get("yard.seen.90"), undefined);
+  page.go("dm/coordinator"); await settle();
+  assert.equal(page.store.get("yard.seen.90"), "91");
+  assert.doesNotMatch(navClass(page, "dm/coordinator"), /unread/);
+  // A newer post in that thread, shown at the next poll, is seen too and the mark does not come back.
+  page.run(`data.nav.direct.find(r => r.role === "coordinator").unseen = [{ topic: 90, last_id: 95 }]; data["direct/coordinator"].posts.push({ ...data["direct/coordinator"].posts[1], id: 95 }); render()`);
+  assert.equal(page.store.get("yard.seen.90"), "95");
+  assert.doesNotMatch(navClass(page, "dm/coordinator"), /unread/);
+});
+
+test("New standing channel is its own control, with or without standing channels, and opens the form with the switch on", async () => {
+  const nav = fixture("nav.json");
+  nav.works = nav.works.filter(w => w.kind === "work");
+  const page = boot({ fixtures: true, wide: true, hash: "#needs", fetch: async url => /fixtures\/nav\.json$/.test(url) ? { ok: true, status: 200, text: async () => JSON.stringify(nav) } : fromFixtures(url) });
+  await settle();
+  assert.match(page.el("#nav").innerHTML, /<h2>Standing<\/h2>\s*<button type="button" class="add" data-go="new-stream" >New standing channel<\/button>/);
+  await page.click({ dataset: { go: "new-stream" } });
+  assert.equal(page.ctx.location.hash, "needs/new/stream");
+  page.go("needs/new/stream");   // the browser's hashchange
+  const form = page.el("#thread").innerHTML;
+  assert.match(form, /<span id="nw-title">New standing channel<\/span>/);
+  assert.match(form, /id="nw-stream" data-stream checked/);
+  assert.match(form, /id="nw-keeper-field">/);
+  assert.match(form, />Open standing channel<\/button>/);
+  assert.match(page.el("#nav").innerHTML, /data-go="new-stream" aria-current="true"/);
 });
 
 test("g then t opens a box; an unknown number says so in one line and a known one opens the ticket", async () => {

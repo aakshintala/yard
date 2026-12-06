@@ -102,10 +102,15 @@ function systemSources() {
   if (state.view !== "system") return [];
   return ["roles", ...(data.roles ? data.roles.roles.filter(r => r.name !== "owner").map(r => missSource(r.name)) : [])];
 }
-/* The open thread is read as soon as it is on screen, before the list is drawn, so its row shows no unread mark. */
+/* What is on screen is read before the list is drawn, so its row shows no unread mark: the open thread, or each thread
+   whose posts the Direct conversation shows (the newest of them is the thread's last). */
 function markSeen() {
   const o = state.open, v = o && o.kind === "topic" ? data[`topics/${o.id}`] : null;
   if (v) seen.set(v.id, v.last_id);
+  if (o || !state.view.startsWith("dm/") || !data[listSource()]) return;
+  const newest = new Map();
+  for (const p of dmPosts(data[listSource()])) if (p.topic != null && p.id > (newest.get(p.topic) ?? 0)) newest.set(p.topic, p.id);
+  for (const [topic, id] of newest) if (id > (seen.get(topic) ?? 0)) seen.set(topic, id);
 }
 /* Polls what is on screen, plus nav for the counts. */
 let loading = false, again = false;
@@ -115,6 +120,7 @@ async function refresh() {
   try {
     do {
       again = false;
+      await Promise.all([...ticketIds].filter(([, known]) => known === false).map(([id]) => askTicket(id)));
       const names = new Set(["nav", listSource()]);
       openSources().forEach(n => names.add(n));
       systemSources().forEach(n => names.add(n));
@@ -331,7 +337,8 @@ function labelled(label, text, ids, cls) {
   const h = md.render(String(text == null ? "" : text), { ids });
   return `<div class="${cls} md">${h.startsWith("<p>") ? `<p>${esc(label)} ${h.slice(3)}` : `<p>${esc(label)}</p>${h}`}</div>`;
 }
-/* Which ticket ids yardd holds: true or false once it answered, null while asking. An id stays text until it is known. */
+/* Which ticket ids yardd holds: true or false once it answered, null while asking. An id stays text until it is known;
+   one yardd did not hold is asked again at each refresh, since the ticket may be opened while the page stays open. */
 const ticketIds = new Map();
 function ticketKnown(id) {
   const known = ticketIds.get(id);
@@ -347,15 +354,13 @@ async function askTicket(id) {
     if (r.ok) { render(); renderOpen(false); }
   } catch { ticketIds.delete(id); }   // not answered: asked again at the next draw
 }
-/* A headline as text: #<post id> and t-<n> become links as in a body (a ticket only once yardd says it holds it); nothing else is markup. */
-function headHtml(text, ids) {
+/* A headline as text: t-<n> becomes a link as in a body, once yardd says it holds the ticket; nothing else is markup, and #<id> stays text. */
+function headHtml(text) {
   const par = String(text || "");
   let out = "", at = 0;
-  for (const m of par.matchAll(/(^|[\s(])(?:#(\d+)|(t-\d+))\b/g)) {
-    const [all, pre, id, ticket] = m;
-    out += esc(par.slice(at, m.index)) + esc(pre) + (ticket
-      ? (ticketKnown(ticket) ? `<a href="#${esc(state.view)}/t/${esc(ticket)}" data-ticket="${esc(ticket)}">${esc(ticket)}</a>` : esc(ticket))
-      : `<a href="${ids && ids.has(Number(id)) ? `#post-${id}` : `#${esc(state.view)}/topic/${id}`}" data-post="${id}">#${id}</a>`);
+  for (const m of par.matchAll(/(^|[\s(])(t-\d+)\b/g)) {
+    const [all, pre, ticket] = m;
+    out += esc(par.slice(at, m.index)) + esc(pre) + (ticketKnown(ticket) ? `<a href="#${esc(state.view)}/t/${esc(ticket)}" data-ticket="${esc(ticket)}">${esc(ticket)}</a>` : esc(ticket));
     at = m.index + all.length;
   }
   return out + esc(par.slice(at));
@@ -363,8 +368,9 @@ function headHtml(text, ids) {
 
 /* ---------- the left column ---------- */
 const SR = s => `<span class="sr">${s}</span>`;
+const newWork = id => !!state.open && state.open.kind === "new" && state.open.id === id;
 function navButton(go, label, n, { cls = "", needs = 0, extra = "", unseen = false } = {}) {
-  const cur = state.view === go || (go === "new-work" && state.open && state.open.kind === "new" && state.open.id === "work");
+  const cur = state.view === go;
   return `<button type="button" class="${cls}${needs ? " needs" : ""}${unseen ? " unread" : ""}" data-go="${esc(go)}" ${cur ? 'aria-current="true"' : ""}>
     <span>${extra}${esc(label)}${unseen ? SR(", unread") : ""}</span>${needs ? `<span class="n ask">${needs}${SR(" need you")}</span>` : n !== "" ? `<span class="n">${n}</span>` : ""}</button>`;
 }
@@ -378,8 +384,10 @@ function renderNav() {
     <h2>Channels</h2>
     ${ws.map(w => navButton(`w/${w.slug}`, w.name, w.waiting ? "waiting" : w.open, { needs: w.needs_you, cls: w.waiting ? "waiting" : "", unseen: rowUnread(w) })).join("")}
     ${navButton("general", "General", d.general.open, { needs: d.general.needs_you, unseen: rowUnread(d.general) })}
-    <button type="button" class="add" data-go="new-work" ${state.open && state.open.kind === "new" && state.open.id === "work" ? 'aria-current="true"' : ""}>New channel</button>
-    ${ss.length ? `<h2>Standing</h2>${ss.map(w => navButton(`w/${w.slug}`, w.name, w.open, { cls: "stream", needs: w.needs_you, unseen: rowUnread(w) })).join("")}` : ""}
+    <button type="button" class="add" data-go="new-work" ${newWork("work") ? 'aria-current="true"' : ""}>New channel</button>
+    <h2>Standing</h2>
+    ${ss.map(w => navButton(`w/${w.slug}`, w.name, w.open, { cls: "stream", needs: w.needs_you, unseen: rowUnread(w) })).join("")}
+    <button type="button" class="add" data-go="new-stream" ${newWork("stream") ? 'aria-current="true"' : ""}>New standing channel</button>
     <h2>Direct</h2>
     ${d.direct.map(r => navButton(`dm/${r.role}`, nameOf(r.role), r.reading ? "reading" : "", { cls: "dm", needs: r.needs_you, unseen: rowUnread(r), extra: `<i class="dot" data-role="${esc(r.role)}" aria-hidden="true"></i>` })).join("")}
     <div class="foot">${navButton("system", "System", sys[1], { cls: "sys", extra: `<i class="dot ${sys[0]}" aria-hidden="true"></i>` })}
@@ -509,6 +517,7 @@ const touch = () => !!(window.matchMedia && window.matchMedia("(pointer: coarse)
 const pane = () => state.view === "system" || state.view.startsWith("dm/");   // a view with no list spans both right columns
 function render() {
   const regions = [$("#nav"), $("#list")], key = focusKey(regions);
+  markSeen();
   renderNav();
   const n = data.nav ? data.nav.needs_you : 0;
   document.title = n ? `(${n}) Yard` : "Yard";
@@ -561,7 +570,7 @@ function questionHtml(p, t, ctx) {
       `<button type="button" class="pick" data-pick="${esc(o.key)}" data-q="${esc(p.id)}" aria-pressed="${!!state.pick && state.pick.post === p.id && state.pick.key === o.key}">${esc(o.key)}, ${esc(o.label)}</button>`).join("")}</div>`
     : picked ? `<p class="answered"><b>${ans.sender === "owner" ? "Your answer" : `${esc(nameOf(ans.sender))}'s answer`}:</b> ${esc(picked.key)}, ${esc(picked.label)}</p>` : "";
   return `<section class="question ${toOwner && !ans ? "yours" : "quiet"}" id="post-${esc(p.id)}" aria-label="Question for ${toOwner ? "you" : esc(addressee)}">
-    <div class="who">${asked}</div><p class="head">${headHtml(headOf(p), ctx.ids)}</p>
+    <div class="who">${asked}</div><p class="head">${headHtml(headOf(p))}</p>
     ${q.context.length ? `<ul class="ctx">${q.context.map(c => `<li>${mdHtml(c, ctx.ids)}</li>`).join("")}</ul>` : ""}${opts}
     ${mdHtml(q.recommendation, ctx.ids, "recw")}${wholeChange(q.diffs || [])}${answer}${replyButton(p)}</section>`;
 }
@@ -604,7 +613,7 @@ function postHtml(p, ctx) {
   const detail = p.headline ? (p.text && p.text !== p.headline ? p.text : "") : String(p.text || "").slice(firstLine(p.text).length).trim();
   return `<article class="post" id="post-${esc(p.id)}">${mark(p.sender)}<div>
     <div class="who"><b>${esc(nameOf(p.sender))}</b>${p.kind === "answer" ? " answered" : ""} ${when(p.at)}${tagged ? `, ${tagged}` : ""}</div>${quote}
-    <p class="head">${headHtml(headOf(p), ctx.ids)}</p>
+    <p class="head">${headHtml(headOf(p))}</p>
     ${detail ? `<details><summary><span class="more">Show the detail</span><span class="less">Hide the detail</span></summary><div class="body">${mdHtml(detail, ctx.ids)}</div></details>` : ""}
     ${replyButton(p)}</div></article>`;
 }
@@ -631,12 +640,12 @@ function activeMembers(t) {
   const wrote = new Set(t.posts.filter(p => p.kind !== "event" && p.at >= since).map(p => p.sender));
   return t.members.filter(m => t.owes.includes(m) || reading.includes(m) || wrote.has(m));
 }
-/* "You, design and 2 more": the active members by name, the rest behind a control that names them all. */
+/* "You, design and 2 more": the active members by name, the owner among them by the same rule, the rest behind a control that names them all. */
 function membersHtml(t) {
-  const mine = t.members.includes("owner"), others = t.members.filter(m => m !== "owner"), active = activeMembers(t);
-  const named = state.everyone.has(t.id) ? others : others.filter(m => active.includes(m)), more = others.length - named.length;
-  const names = (mine ? ["You"] : []).concat(named).map(esc);
-  if (!mine && names.length) names[0] = cap(names[0]);
+  const mine = t.members.includes("owner"), active = activeMembers(t);
+  const shown = (state.everyone.has(t.id) ? t.members : active).slice().sort((a, b) => (b === "owner") - (a === "owner")), more = t.members.length - shown.length;
+  const names = shown.map(m => m === "owner" ? "You" : m).map(esc);
+  if (names.length) names[0] = cap(names[0]);
   const rest = more ? `<button type="button" class="linkish" data-everyone="${esc(t.id)}" aria-label="Show the ${more} other members">${names.length ? "and " : ""}${more} more</button>` : "";
   const list = more ? (names.length ? `${names.join(", ")} ${rest}` : rest) : andList(names);
   return `${list}${mine ? "" : ". You're not in this thread"}`;
@@ -762,18 +771,19 @@ function fillKeepers() {
   sel.value = v;
 }
 const keeperOptions = k => `<option value="">Pick a role</option>${k.map(r => `<option value="${esc(r)}">${esc(nameOf(r))}</option>`).join("")}`;
-function newWorkView() {
+const STREAM_LINE = "Opening it asks you to confirm. A standing channel is never removed.";
+function newWorkView(stream) {
   const k = roles();
-  return `<header><div><h2>${BACK}<span id="nw-title">New channel</span></h2><p class="where">Something that ends, such as a design being built. It holds threads.</p></div></header>
+  return `<header><div><h2>${BACK}<span id="nw-title">${stream ? "New standing channel" : "New channel"}</span></h2><p class="where">Something that ends, such as a design being built. It holds threads.</p></div></header>
     <form class="formbody" id="form-work" onsubmit="return false">
       <div class="field"><label for="nw-name">Name</label><input type="text" id="nw-name" maxlength="140" required></div>
       <div class="field"><label for="nw-scope">Scope <span class="note">One line saying what belongs in it.</span></label><input type="text" id="nw-scope" maxlength="140" required></div>
-      <div class="field"><label class="toggle"><input type="checkbox" role="switch" class="switch" id="nw-stream" data-stream>Standing channel</label>
+      <div class="field"><label class="toggle"><input type="checkbox" role="switch" class="switch" id="nw-stream" data-stream${stream ? " checked" : ""}>Standing channel</label>
         <span class="note">A flow of like threads that never ends, such as flaky tests. Its threads stay out of your lists unless one needs you.</span></div>
-      <div class="field" id="nw-keeper-field" hidden><label for="nw-keeper">Keeper <span class="note">The role that looks after its threads, and moves one out when it stops being routine.</span></label>
-        <select id="nw-keeper" data-n="${k.length}" disabled>${keeperOptions(k)}</select></div>
-      <p class="formline q" id="nw-line" hidden></p>
-      <button type="button" class="send" id="nw-send" data-open-work>Open</button>
+      <div class="field" id="nw-keeper-field"${stream ? "" : " hidden"}><label for="nw-keeper">Keeper <span class="note">The role that looks after its threads, and moves one out when it stops being routine.</span></label>
+        <select id="nw-keeper" data-n="${k.length}"${stream ? "" : " disabled"}>${keeperOptions(k)}</select></div>
+      <p class="formline q" id="nw-line"${stream ? "" : " hidden"}>${stream ? STREAM_LINE : ""}</p>
+      <button type="button" class="send" id="nw-send" data-open-work>${stream ? "Open standing channel" : "Open"}</button>
     </form>`;
 }
 /* full: rebuild the whole column. A poll never redraws over text the owner is typing: in a thread it redraws the header and posts and leaves the composer alone. */
@@ -782,8 +792,8 @@ function renderOpen(full) {
   if (o) col.dataset.pane = "";
   if (!o) { if (!pane()) col.innerHTML = `<p class="placeholder">Pick a thread to read it.</p>`; else if (!full) renderPane(); return; }
   if (o.kind === "new") {   // only a navigation redraws it; a poll fills in the keeper list and leaves the fields as typed
-    if (full) col.innerHTML = o.id === "work" ? newWorkView() : newThreadView();
-    else if (o.id === "work") fillKeepers();
+    if (full) col.innerHTML = o.id === "thread" ? newThreadView() : newWorkView(o.id === "stream");
+    else if (o.id !== "thread") fillKeepers();
     else { col.querySelector("header .where").innerHTML = newWhere(); syncComposer(); }   // nav may have just named the channel
     return;
   }
@@ -827,7 +837,7 @@ function parseRoute(hash) {
   const [kind, ...id] = rest;
   let open = null;
   if (KINDS.includes(kind) && id.length && id[0]) { try { open = { kind, id: decodeURIComponent(id.join("/")) }; } catch { /* a bad escape: nothing open */ } }
-  if (open && open.kind === "new" && !["thread", "work"].includes(open.id)) open = null;
+  if (open && open.kind === "new" && !["thread", "work", "stream"].includes(open.id)) open = null;
   return { view, open };
 }
 const enc = v => v.split("/").map(encodeURIComponent).join("/");
@@ -1244,7 +1254,7 @@ document.addEventListener("change", e => {
     $("#nw-keeper-field").hidden = !s; $("#nw-keeper").disabled = !s;
     $("#nw-send").textContent = s ? "Open standing channel" : "Open";
     $("#nw-title").textContent = s ? "New standing channel" : "New channel";
-    const l = $("#nw-line"); l.hidden = !s; l.textContent = s ? "Opening it asks you to confirm. A standing channel is never removed." : "";
+    const l = $("#nw-line"); l.hidden = !s; l.textContent = s ? STREAM_LINE : "";
   }
 });
 function addName(list, other, n) {
@@ -1265,7 +1275,7 @@ document.addEventListener("click", async e => {
   if (!b) return;
   const d = b.dataset;
   if (d.go !== undefined) {
-    if (d.go === "new-work") { navigate(state.view, { kind: "new", id: "work" }); return; }
+    if (d.go === "new-work" || d.go === "new-stream") { navigate(state.view, { kind: "new", id: d.go === "new-work" ? "work" : "stream" }); return; }
     const m = d.go.match(/^(.*)\/new\/thread$/);
     if (m) { navigate(m[1], { kind: "new", id: "thread" }); return; }
     navigate(d.go, null); return;
