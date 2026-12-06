@@ -1781,3 +1781,38 @@ Done when:
 - [ ] A decision's line skips a first line that starts "Read at:"; three are shown and the rest are behind "<n> more"; a replaced one is left out (tests).
 - [ ] `POST /api/topics` takes `ticket`, refuses an unknown one, and the thread is in the ticket's topics; "Ask about this" opens the new-thread box with the title, the addressee and the ticket set (tests).
 - [ ] "Show the full history" holds the steps, the spend, the review rounds and the topics.
+
+## Amendment 2026-12-06 (14): a workflow-permissions question shows the change, and a reply to `yardd` has a reader
+
+A push that changes a workflow's `permissions:` asks the owner (identities.md section 5). The question said that the permissions changed and told the owner to read the change first; it did not show it, so the owner could not answer from the card. The owner's reply in words then went to a thread whose only other party was `yardd`, which reads nothing, and no role was told.
+
+### The question
+
+| Part | Rule |
+|---|---|
+| Title | "<Ticket title>: a workflow's permissions change" |
+| What changed | For each changed workflow file, its path, then the `permissions:` it had and the `permissions:` it will have, as two short blocks: the workflow's own and each job's that differs. "New file" or "File removed" stands in for the side that is absent, and "none set" for a file with no `permissions:` key, with the line "GitHub then gives the repository's default" |
+| In words | One line per scope that differs: "<scope> is added with read", "<scope> is added with write", "<scope> goes from read to write", "<scope> goes from write to read", "<scope> is removed". A change that ends with no `permissions:` key where there was one reads "The limits are removed" |
+| What it widens | One line: "Nothing is widened." when every line is a removal or a step from write to read; otherwise "Widens: <scopes>". A new file counts each of its scopes as added |
+| A recommendation | "Approve" is recommended only when nothing is widened. For anything else the card recommends nothing: what a workflow may do is the owner's to weigh |
+| Links | The file at the parked commit, and the comparison with the base branch |
+| Left out | The ticket's body, the job's output and the park's `seen` text. The card holds the change and nothing the owner has to dig through to find it |
+
+### A reply to `yardd`
+
+| Item | Rule |
+|---|---|
+| Who reads it | The owner's reply in a thread whose root is from `yardd` is addressed to a role, which is tagged and owes an answer: the taker of the ticket's open park when the thread is about a parked ticket and the taker is a role; otherwise the role named by `console.yardd_replies_to` |
+| The setting | `console.yardd_replies_to`, an operating setting (settings.md): a role's name. The file gives the default |
+| What the role does | It answers in the thread. It cannot answer the question for the owner: the owner's own answer on the card is still what unparks |
+| The question stays open | A reply in words does not close a question. The card stays under Needs you until the owner answers it or the park ends another way |
+
+### Contract changes
+
+| Where | Change |
+|---|---|
+| The `permissions:` question (identities.md section 5, ticket 11) | Its text is built by the rules above |
+| `POST /api/topics/{id}/reply` | In a thread rooted by `yardd`, the reply's addressee is chosen as above |
+| settings.md | Rows for `console.yardd_replies_to`, and for `console.quota_warn_pct` of Amendment (13) |
+
+No new ticket: the bug ticket filed for this carries these rules as its done-when.
