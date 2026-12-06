@@ -55,7 +55,7 @@ Operating settings, the whole list:
 | `limits.github_timeout_secs` | 30 | 5 to 300 |
 | `console.stuck_minutes` | 60 | At least 5. When a running job is called stuck |
 | `console.quota_warn_pct` | 20 | 1 to 100. Under this percent left, System names the subscription that runs out first (console-api.md Amendment 13) |
-| `console.yardd_replies_to` | The file's | A configured role's name. Who reads the owner's reply to a post from `yardd` (console-api.md Amendment 14) |
+| `console.yardd_replies_to` | The role `unknown_filer` names | A configured role's name. Who reads the owner's reply to a post from `yardd` (console-api.md Amendment 14) |
 | `console.workflow_diff_max_lines` | 200 | At least 20. Lines of a workflow file's diff a permissions question shows (console-api.md Amendment 14) |
 
 `[limits]` and `console.stuck_minutes` are new keys; today their values are constants. A key joins this list by a change to this page.
