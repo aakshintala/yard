@@ -1689,7 +1689,7 @@ Each row opens a screen of its own.
 
 | Item | Rule |
 |---|---|
-| Changing an operating setting | The owner may set any operating setting from its row, within the bound settings.md gives, with a reason. It is `yard set` by `owner`, and the value is held as one admin set: a role cannot change it. "Use the default" clears it, and a role may set it again. settings.md listed this under Later; it is now here |
+| Changing an operating setting | The owner may set any operating setting from its row, within the bound settings.md gives, with a reason. It is `yard set` by `owner`, and the value is held as one admin set: a role cannot change it. "Use the default" clears it, and a role may set it again. The rules that let a role move a value one way only do not bind the owner, as they do not bind admin. A role's refused `yard set` names who holds the value and since when, and `yard settings` and the row show the same. settings.md listed this under Later; it is now here |
 | A kept setting | Shown with its value and the line "Changed in the config file". Never a secret: a key file's path and a token are not in the read |
 | An empty group | A row with nothing to show says so on the row ("None in 30 days") and still opens |
 
@@ -1762,6 +1762,7 @@ Depends on 45, and on settings.md's ticket 1.
 
 Done when:
 - [ ] `GET /api/settings` gives every operating setting with its value, default, bound, who set it and why, and the kept settings the console shows; a test shows that no key path, token or key is in it.
+- [ ] A role's `yard set` on a value the owner holds is refused with "set by owner at <time>", and `yard settings` shows the holder; the owner may move a one-way key either way within its bound (tests).
 - [ ] `POST /api/settings` sets and clears as `yard set` by `owner` does, refuses out of bound with `yard set`'s words, and a value it set is refused to a role until it is cleared (tests).
 - [ ] `POST /api/passkeys/{id}` renames and removes, and refuses the last one (tests).
 - [ ] The screen holds the five groups and the foot; each row opens its screen; the gear is at the top of home under 900px and at the foot of the left column from 900px; `#settings` opens it (rendered tests at 390px and 1280px).
