@@ -49,14 +49,15 @@ The push address is the one place the app changes Rune from outside: iOS deliver
 ## Where the code lives
 
 - `app/` at the root of the repository, a Cargo workspace of its own, so building `yardd` never builds Rune.
-- `app/src/platform/` holds every call to an Apple API. The rest of the app is plain Rust and builds on Linux.
+- `app/src/platform/` holds every call to an Apple API. The rest of the app is plain Rust and builds on Linux and on the Mac, so an app ticket runs on any lane host.
 - The app speaks JSON to `yardd` and shares no crate with it. The contract is the document.
 - Nothing that names a person, a team, a device or a host is committed. The console's address is typed at first launch. Signing settings are a file outside the repository (Install).
 
 ## How it is checked
 
-- Every screen has a test that renders it with no window from the console's fixtures and compares the result, on Linux, in CI. This is where a lane works.
-- On the Mac a lane replays input in the real window and looks at what it drew.
+- Every screen has a test that renders it with no window from the console's fixtures and compares the result. A test that presses, types or scrolls replays that input with no window too. These run on any lane host, Mac or Linux, and in CI, and they are the whole of what a lane must pass.
+- No done-when line needs a real window from a lane: a lane's shell may have no screen to open one on. A real window is looked at in an owner step, or by a role in its own session.
+- The repository's check command covers `app/` as well as `yard/`, so a lane's gate compiles and tests the app. The CI job for `app/` runs on every pull request, ends early when nothing under `app/` changed, and is a required check.
 - Nothing can press a control on an iPhone or in its simulator from a script. Each ticket that needs a hand on the phone names an owner step, and parks for it.
 
 ## Sign-in
@@ -110,7 +111,9 @@ Each app ticket needs the console ticket whose screen it draws to be merged, sin
 ### 1. The app starts
 
 Depends on nothing. Done when:
-- [ ] `app/` is its own workspace with Rune pinned to one commit, and a CI job builds it and runs its tests on Linux with no window.
+- [ ] `app/` is its own workspace with Rune pinned to one commit. A CI job builds it and runs its tests on Linux with no window on every pull request, and ends early when nothing under `app/` changed.
+- [ ] Install steps, named in the PR for whoever runs the yard: the repository's check command gains `app/`, and the CI job joins the required checks.
+- [ ] The PR reports the cold build time and the size of the build directory, on the Mac and on Linux.
 - [ ] A client reads `GET /api/nav` and one thread from a console address, with tests against the console's fixtures; times draw in the device's zone.
 - [ ] The app opens a window on the Mac and in the iPhone simulator showing the address field at first launch and a placeholder Home after it (rendered tests; a note in the PR with a screenshot of each).
 - [ ] Run scripts for the Mac and the simulator, and a README of the app's layout and how to check a screen.
