@@ -168,6 +168,8 @@ Depends on 3, 6, and console tickets 34 and 35 and cards ticket 3. Done when:
 
 **The owner starts using the app here**, on both devices: ticket 7 needs sign-in, which needs the install.
 
+The order after that: pictures (13) first, then acting on a thread, Archived and System, the Mac's own, the rest of the page and keeping up with Rune. Notifications (9, 10, 14) come after those: a notification only has to prompt the owner to open the app. Reading aloud and text size (16) and encrypted notifications (19) are last.
+
 ### 8. Install on the Mac and the iPhone
 
 Depends on 1. Done when:
