@@ -76,10 +76,10 @@ Rejected: opening the console's sign-in page inside the app. A passkey prompt in
 
 ## Install
 
-- A script builds the app, signs it and installs it: on the Mac into Applications, on the iPhone over the cable or the network. It reads the team, the bundle identifier, the profile and the console's host from a settings file outside the repository.
+- A script builds the app, signs it and installs it: on the Mac into Applications, on the iPhone over the cable or the network. It reads one settings file outside the repository, `~/.config/yard/app/signing.toml` unless a flag or the environment names another: `team`, `bundle_id` and `console_host`, a `profile` path under `[mac]` and under `[iphone]` (read from the file's directory when not absolute), and optionally `identity` and `[iphone] device`. Before it builds it checks that each profile's identifier and team are the file's, and says which differs.
 - Signing uses the owner's certificate and may stop on a Keychain prompt, so running the script is the owner's step until the owner says a role may. No lane signs.
 - The script's first act is a preflight: the Rust targets for iOS and the simulator, the toolchain's version, and the settings file. It says what is missing and how to add it.
-- The iPhone needs Developer Mode on and, under Developer in Settings, Associated Domains Development; the Mac needs its own developer mode for associated domains. The profile lasts a year. The app shows the day its profile ends on its About sheet, and from 14 days before on Home.
+- The iPhone needs Developer Mode on and, under Developer in Settings, Associated Domains Development; the Mac needs its own developer mode for associated domains. The profile lasts a year. The app reads the profile inside its own bundle and shows the day it ends on its About sheet, and from 14 days before on Home as one line above the Needs you card that cannot be dismissed: "Profile ends in N days", then "Profile ended on" and the day. A build with no profile shows neither. About opens from "About Yard" in the Mac's menu and from a row at the foot of Home on iPhone, until Settings (ticket 22) holds it. Rejected: the script writing the day into the build, a second source that goes stale; a warning that can be dismissed, for a day after which the app does not start.
 - The first install on each device is an owner step: registering the device, the app identifier with push and associated domains, and the profile.
 
 ## Notifications
@@ -176,7 +176,7 @@ The first four screens (4 to 7), the install (8), sign-in (3) and ticket 25 come
 
 Depends on 1. Done when:
 - [ ] One script builds, signs and installs for each platform from a settings file outside the repository; the repository holds an example of the file with no real value in it (test that the script refuses the example).
-- [ ] The About sheet shows the version, the commit and the day the profile ends; Home warns from 14 days before.
+- [ ] The About sheet shows the version, the commit and the day the profile ends, read from the bundle; Home shows the line from 14 days before; a build with no profile shows neither (rendered tests). About opens as Install says.
 - [ ] Owner step, from a step list in the PR: the paid membership, the device, the identifier with push and associated domains, the profile, Developer Mode and the two associated-domain switches, then the first install.
 
 ### 9. Notifications in the app
@@ -266,7 +266,7 @@ Depends on 13. Done when:
 Depends on 24. Done when:
 - [ ] The Settings screen of console-api.md Amendment (13), reached from the gear on home and, on the Mac, from "Settings…" in the app's menu on Command-comma; each row opens its screen, and Notifications is the sheet of ticket 14, a stub until that ticket merges (rendered tests).
 - [ ] An operating setting is set and cleared from the app; the stopping controls ask before they act (tests).
-- [ ] The foot holds the app's version beside the server's, and "Change address", which opens the address field of ticket 1.
+- [ ] The foot holds the app's version beside the server's, and "Change address", which opens the address field of ticket 1. The version opens the About sheet, and the About row leaves the foot of Home on iPhone.
 
 ### 23. The ticket screen
 
@@ -278,7 +278,8 @@ Depends on 24. Done when:
 
 Depends on 1. Done when:
 - [ ] `ui` holds the list of screens and the choice between them in one file, and each screen in a file of its own; each read has its own file in the client and its own fixture file. A new screen adds one line to each shared file.
-- [ ] A stub screen takes the name of a screen that is not built and draws it with a way back; the README says where a new screen, read and fixture go.
+- [ ] The stack of open screens is here: a screen that opens another pushes it, and back pops to the one that opened it. Every screen ticket uses it; ticket 4 adds the edge swipe on top of it (tests: back returns to the opener, one step at a time from two deep).
+- [ ] A stub screen takes the name of a screen that is not built and draws that name, "Not built yet" and a Back button, with no button when nothing is under it; the README says where a new screen, read and fixture go.
 - [ ] The rendered screens of ticket 1 are unchanged.
 
 ### 25. The first screens against the server
