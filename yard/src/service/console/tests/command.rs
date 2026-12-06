@@ -116,22 +116,35 @@ fn command(argv: &[&str]) -> Command {
     crate::cli::request(&cli.command).unwrap()
 }
 
-/// Whether two answers are one. An error that quotes the real clock, as
-/// `host forget` does, is the same error with other digits.
+/// Whether two answers are one. Each world stamps its own start from the real
+/// clock, so a time in ms since the epoch (13 digits or more: `down_since`, in
+/// the value and in its text) is the same time with other digits, and so is
+/// an error that quotes the clock, as `host forget` does.
 fn same(socket: &Response, http: &Response) -> bool {
-    let flat = |response: &Response| match response {
-        Response::Error(error) => {
-            let mut flat = String::new();
-            for c in error.chars() {
-                if !c.is_ascii_digit() || !flat.ends_with('#') {
-                    flat.push(if c.is_ascii_digit() { '#' } else { c });
-                }
+    let collapse = |text: &str, from: usize| {
+        let mut flat = String::new();
+        let mut run = String::new();
+        for c in text.chars().chain(std::iter::once(' ')) {
+            if c.is_ascii_digit() {
+                run.push(c);
+                continue;
             }
-            Response::Error(flat)
+            if run.len() >= from {
+                flat.push('#');
+            } else {
+                flat.push_str(&run);
+            }
+            run.clear();
+            flat.push(c);
         }
-        ok => ok.clone(),
+        flat.pop();
+        flat
     };
-    serde_json::to_value(flat(socket)).unwrap() == serde_json::to_value(flat(http)).unwrap()
+    let flat = |response: &Response| match response {
+        Response::Error(error) => collapse(&serde_json::to_string(error).unwrap(), 1),
+        ok => collapse(&serde_json::to_string(ok).unwrap(), 13),
+    };
+    flat(socket) == flat(http)
 }
 
 /// The example config with `enforce = "on"` and its GitHub App pointed at
