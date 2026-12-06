@@ -1604,6 +1604,7 @@ pub(crate) mod tests {
                 .env("GIT_TERMINAL_PROMPT", "0")
                 .env("GIT_CONFIG_NOSYSTEM", "1")
                 .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .env("GIT_ALLOW_PROTOCOL", "file:http")
                 .env("GIT_AUTHOR_NAME", "lane")
                 .env("GIT_AUTHOR_EMAIL", "lane@example.test")
                 .env("GIT_COMMITTER_NAME", "lane")

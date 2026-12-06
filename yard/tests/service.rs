@@ -4737,7 +4737,10 @@ fn a_role_is_still_refused_tokens_passkeys_and_another_roles_rows() {
         "--text",
         "x",
     ]);
-    assert!(error.contains("flywheel"), "{error}");
+    assert!(
+        error.contains("may not add a lesson for another role"),
+        "{error}"
+    );
     let error = refused(&[
         "commitment",
         "add",
@@ -4748,7 +4751,10 @@ fn a_role_is_still_refused_tokens_passkeys_and_another_roles_rows() {
         "--then",
         "T",
     ]);
-    assert!(error.contains("flywheel"), "{error}");
+    assert!(
+        error.contains("may not add a commitment for another role"),
+        "{error}"
+    );
 }
 
 /// Identities ticket 13: a lane reads the board and posts nothing; a role
