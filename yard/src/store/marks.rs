@@ -3,8 +3,10 @@
 //!
 //! A mark is one glyph and one colour from `console/marks.json`, the file
 //! the page reads too. A role that picked none has the pair its name gives:
-//! a stable hash over the 192 pairs, so it is the same in every run and
-//! release. No two roles hold the same pair.
+//! a stable hash over the 192 pairs of the file's first 24 glyphs and first
+//! 8 colours, so it is the same in every run and release, and a glyph or
+//! colour added at the end of the file changes no derived mark. No two
+//! roles hold the same pair.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::OnceLock;
@@ -62,25 +64,30 @@ pub struct RoleMark {
     pub picked: bool,
 }
 
-impl MarkSet {
-    fn pairs(&self) -> usize {
-        self.glyphs.len() * self.colours.len()
-    }
+/// The glyphs and colours, from the start of the file, that derived marks
+/// range over. A name added to the file lands after them, so it can be
+/// picked but never derived, and the derived marks of existing roles stay.
+const DERIVED_GLYPHS: usize = 24;
+const DERIVED_COLOURS: usize = 8;
+const DERIVED_PAIRS: usize = DERIVED_GLYPHS * DERIVED_COLOURS;
 
+impl MarkSet {
     /// The pair at `index` in the file's order: glyph by glyph, each with
-    /// every colour in turn.
+    /// every colour in turn, over the first [`DERIVED_PAIRS`].
     fn pair(&self, index: usize) -> Mark {
-        let colours = self.colours.len();
         Mark {
-            glyph: self.glyphs[index / colours].name.clone(),
-            colour: self.colours[index % colours].name.clone(),
+            glyph: self.glyphs[index / DERIVED_COLOURS].name.clone(),
+            colour: self.colours[index % DERIVED_COLOURS].name.clone(),
         }
     }
 
+    /// Where `mark` stands among the derived pairs; `None` for a pair that
+    /// uses a name added later.
     fn index(&self, mark: &Mark) -> Option<usize> {
         let glyph = self.glyphs.iter().position(|g| g.name == mark.glyph)?;
         let colour = self.colours.iter().position(|c| c.name == mark.colour)?;
-        Some(glyph * self.colours.len() + colour)
+        (glyph < DERIVED_GLYPHS && colour < DERIVED_COLOURS)
+            .then_some(glyph * DERIVED_COLOURS + colour)
     }
 
     /// The index of the pair `name` gives: FNV-1a over its bytes, which no
@@ -91,7 +98,7 @@ impl MarkSet {
             hash ^= u64::from(byte);
             hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
         }
-        (hash % self.pairs() as u64) as usize
+        (hash % DERIVED_PAIRS as u64) as usize
     }
 
     /// The text `yard role mark --list` prints: the glyphs, then the
@@ -113,7 +120,14 @@ impl MarkSet {
 /// pick, in byte order of its name, the pair its name gives, or when a role
 /// holds that one the next pair in the file's order that none holds.
 pub fn resolve(roles: &[&str], picked: &BTreeMap<String, Mark>) -> BTreeMap<String, RoleMark> {
-    let set = mark_set();
+    resolve_in(mark_set(), roles, picked)
+}
+
+fn resolve_in(
+    set: &MarkSet,
+    roles: &[&str],
+    picked: &BTreeMap<String, Mark>,
+) -> BTreeMap<String, RoleMark> {
     let mut held: BTreeSet<usize> = picked.values().filter_map(|mark| set.index(mark)).collect();
     let mut marks: BTreeMap<String, RoleMark> = picked
         .iter()
@@ -138,11 +152,11 @@ pub fn resolve(roles: &[&str], picked: &BTreeMap<String, Mark>) -> BTreeMap<Stri
     for role in unpicked {
         let mut index = set.derived_index(role);
         // More roles than pairs would loop for ever: past that, share.
-        for _ in 0..set.pairs() {
+        for _ in 0..DERIVED_PAIRS {
             if !held.contains(&index) {
                 break;
             }
-            index = (index + 1) % set.pairs();
+            index = (index + 1) % DERIVED_PAIRS;
         }
         held.insert(index);
         marks.insert(
@@ -313,7 +327,7 @@ mod tests {
     fn the_set_has_24_glyphs_and_8_colours_each_named_once_with_owner_and_yard_fixed() {
         let set = mark_set();
         assert_eq!(
-            (set.glyphs.len(), set.colours.len(), set.pairs()),
+            (set.glyphs.len(), set.colours.len(), DERIVED_PAIRS),
             (24, 8, 192)
         );
         let mut names: Vec<&str> = set
@@ -418,6 +432,26 @@ mod tests {
         assert_eq!(other.marks(&ROLES).unwrap(), first);
     }
 
+    /// A glyph or colour added to the file changes no derived mark, nor
+    /// the next free pair a collision takes.
+    #[test]
+    fn adding_a_glyph_or_a_colour_changes_no_derived_mark() {
+        let names: Vec<String> = (0..300).map(|n| format!("role{n}")).collect();
+        let roles: Vec<&str> = names.iter().map(String::as_str).collect();
+        let before = resolve_in(mark_set(), &roles, &BTreeMap::new());
+        let mut grown = mark_set().clone();
+        grown.glyphs.push(Glyph {
+            name: "newglyph".into(),
+            path: "M0 0".into(),
+        });
+        grown.colours.push(Colour {
+            name: "newcolour".into(),
+            light: "#000000".into(),
+            dark: "#ffffff".into(),
+        });
+        assert_eq!(resolve_in(&grown, &roles, &BTreeMap::new()), before);
+    }
+
     #[test]
     fn two_unpicked_roles_on_one_pair_the_later_name_takes_the_next_free_pair() {
         let set = mark_set();
@@ -440,12 +474,12 @@ mod tests {
         let index = set.derived_index(&first);
         let marks = resolve(&[later.as_str(), first.as_str()], &BTreeMap::new());
         assert_eq!(marks[&first].mark, set.pair(index));
-        assert_eq!(marks[&later].mark, set.pair((index + 1) % set.pairs()));
+        assert_eq!(marks[&later].mark, set.pair((index + 1) % DERIVED_PAIRS));
         // A picked pair is skipped too.
         let mut picked = BTreeMap::new();
-        picked.insert("other".to_string(), set.pair((index + 1) % set.pairs()));
+        picked.insert("other".to_string(), set.pair((index + 1) % DERIVED_PAIRS));
         let marks = resolve(&[later.as_str(), first.as_str(), "other"], &picked);
-        assert_eq!(marks[&later].mark, set.pair((index + 2) % set.pairs()));
+        assert_eq!(marks[&later].mark, set.pair((index + 2) % DERIVED_PAIRS));
     }
 
     #[test]

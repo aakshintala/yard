@@ -712,7 +712,7 @@ The left column. Fixture: `fixtures/nav.json`.
 | `direct[].reading` | bool | An activation or live session of the role is running on one of its Direct threads. Always `false` until the tickets that build `reading[]` land | as `reading[]` below |
 | `direct[].unread` | integer | The owner's Direct threads with the role that hold unread posts | topics, reads |
 | `direct[].mark` | object | The role's mark, `glyph` and `colour` | role_marks, else derived |
-| `direct[].activity` | string or null | The role's activity among its Direct threads: working before has it, then newest since. Always `null` until ticket 23 lands | not built (t-23) |
+| `direct[].activity` | `working`, `has_it` or null | The role's own state among its open Direct threads with the owner, the set `unread` counts: `working` before `has_it`, then the newest `since` (D-278-1); `null` when it is in neither | activations, post_pickups |
 | `roles` | object | Each configured role's name to `{"mark": {"glyph", "colour"}}`, for the marks drawn beside a sender | role_marks, else derived |
 | `system.state` | `running`, `paused`, `trouble` | The dot beside System: `trouble` while `yardd` has an open alert topic or any open `conditions[]` entry (an alert that is not a root is history and does not count), else `paused` while paused, else `running` | memory, open `yardd` alert roots, conditions |
 
@@ -741,7 +741,7 @@ The thread list. Fixture: `fixtures/threads.json` (every thread; in fixtures mod
 | `topics[].activity[].state` | `working` or `has_it` | `working` while a job of the role started by this thread (or by a post in its park thread) runs; else `has_it` | as above |
 | `next_before` | integer or null | As in `GET /api/topics`. With `order=started`, the smallest root id on the page while older threads remain | as there |
 
-`order=started` lists rows by when the thread started, 30 to a page: the newest 30 roots below `before` (a root id), oldest first within the page. Any other `order` is refused with 400.
+`order=started` lists rows by when the thread started, 30 to a page: the newest 30 roots below `before` (a root id), oldest first within the page. A thread's place is its root id, which is the order the roots were made and the cursor `before` takes; a clock that steps back gives a later root an earlier `at` and does not move it, so no page skips or repeats a thread. Any other `order` is refused with 400.
 
 The row reads "Seen <n> times in 7 days" from `sightings_7d`, and "Seen once in 7 days" for 1.
 

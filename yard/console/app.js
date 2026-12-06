@@ -271,7 +271,7 @@ async function loadMarks() {
 }
 function markOf(n) {
   if (n === "owner") return { glyph: "owner" };
-  if (n === "yardd" || n === "yard") return { glyph: "yard" };
+  if (n === "yardd") return { glyph: "yard" };   // a role may be named yard: only yardd's posts take the glyph
   const nav = data.nav || {}, row = (nav.direct || []).find(d => d.role === n);
   return ((nav.roles || {})[n] || {}).mark || (row && row.mark) || null;
 }
@@ -436,19 +436,19 @@ function listHtml() {
   return h;
 }
 /* A Direct page lists the threads with the role, oldest first; "Show older" fetches the page before by `next_before`. */
-const dmOlder = { topics: [], next: undefined, start: undefined };   // start: the newest page's cursor when the older pages were fetched
+const dmOlder = { topics: [], next: undefined };
 const dmTopics = d => (d ? dmOlder.topics.concat(d.topics) : []);
 async function directPage(role, before) {
   const r = await getJSON(source(`direct/${encodeURIComponent(role)}?before=${encodeURIComponent(before)}`));
   if (!r.ok) throw new Error(`HTTP ${r.status}`);
   return JSON.parse(await r.text());
 }
-/* A thread that starts while older pages are held shifts the newest page by one: its oldest thread leaves it and is on
-   neither list. When the newest page's cursor is not the one the older pages were fetched under, fetch them again from
-   the new cursor down to the oldest held. True when the list changed. */
+/* Older pages are read again on every poll, from the newest page's cursor down to the oldest held: a thread that starts
+   shifts the newest page by one, and a reply, close or read in a held thread, here or on another device, changes its
+   row without moving any cursor. True when the list changed. */
 async function syncDmOlder() {
   const view = state.view, first = view.startsWith("dm/") ? data[listSource()] : null;
-  if (!first || !dmOlder.topics.length || String(first.next_before) === String(dmOlder.start)) return false;
+  if (!first || !dmOlder.topics.length) return false;
   const role = view.slice(3), held = dmOlder.next;
   try {
     const got = [];
@@ -460,8 +460,10 @@ async function syncDmOlder() {
     }
     if (state.view !== view) return false;
     const onFirst = new Set(first.topics.map(t => t.id));
-    dmOlder.topics = got.filter(t => !onFirst.has(t.id)); dmOlder.next = next; dmOlder.start = first.next_before;
-    return true;
+    const kept = got.filter(t => !onFirst.has(t.id));
+    const same = dmOlder.next === next && JSON.stringify(dmOlder.topics) === JSON.stringify(kept);
+    dmOlder.topics = kept; dmOlder.next = next;
+    return !same;
   } catch (e) { errors[listSource()] = e.message; return false; }
 }
 function directPostsHtml(d) {
@@ -802,7 +804,7 @@ function navigate(view, open) {
 }
 function applyRoute({ view, open }) {
   const viewChanged = view !== state.view;
-  if (viewChanged) { state.view = view; window.scrollTo(0, 0); dmOlder.topics = []; dmOlder.next = undefined; dmOlder.start = undefined; }
+  if (viewChanged) { state.view = view; window.scrollTo(0, 0); dmOlder.topics = []; dmOlder.next = undefined; }
   const o = state.open, same = open && o && o.kind === open.kind && String(o.id) === String(open.id);
   if (!same) {
     const had = o;
@@ -1205,7 +1207,6 @@ document.addEventListener("click", async e => {
     try {
       const role = state.view.slice(3), j = await directPage(role, d.dmOlder);
       if (state.view === `dm/${role}`) {
-        if (!dmOlder.topics.length) dmOlder.start = (data[listSource()] || {}).next_before;
         dmOlder.topics = j.topics.concat(dmOlder.topics); dmOlder.next = j.next_before; renderPane();
       }
     } catch (err) { toast(`Could not load older threads: ${err.message}`); }

@@ -868,6 +868,34 @@ fn rows_carry_the_root_text_and_repliers_and_order_started_pages_by_before() {
     assert_eq!(status(&get(world.addr, "/api/topics?order=newest")), "400");
 }
 
+/// Started order is the order roots were made, by root id, the same as the
+/// page's cursor: a clock that steps back between two threads does not
+/// reorder them, skip one or repeat one across pages.
+#[test]
+fn order_started_follows_creation_when_the_clock_steps_back() {
+    let (world, phone) = enrolled_with("threads-started-clock", false);
+    open_work(&world, "eval", None);
+    let make = |text: &str| {
+        ok(
+            &world,
+            &phone,
+            "/api/topics",
+            json!({"text": text, "work": "eval"}),
+        )["topic"]
+            .as_i64()
+            .unwrap()
+    };
+    let older = make("First.");
+    let at = json_of(&world, &format!("/api/topics/{older}"))["at"]
+        .as_i64()
+        .unwrap();
+    world.clock.step(crate::types::Timestamp(at - 3_600_000));
+    let newer = make("Second.");
+    let page = json_of(&world, "/api/topics?work=eval&state=any&order=started");
+    assert_eq!(ids(&page), [older, newer]);
+    assert!(page["topics"][1]["at"].as_i64().unwrap() < page["topics"][0]["at"].as_i64().unwrap());
+}
+
 /// Unread follows the owner's last look, kept by the server: a role's post
 /// after it makes the thread unread, the owner's own does not, and the
 /// look only moves forward.
@@ -1032,7 +1060,20 @@ fn nav_carries_each_roles_mark_and_needs_you_names_who_asked() {
         .unwrap()
         .id;
     let _ = phone;
+    // Flywheel joins by the surveyor's tag, then tags the owner: a second
+    // debt, newer than the question.
     world
+        .store
+        .new_post_tagged(
+            &NewPost {
+                addressee: None,
+                ..post("surveyor", "all", PostKind::Reply, Some(asked), "Flywheel?")
+            },
+            &["flywheel".to_string()],
+            &[],
+        )
+        .unwrap();
+    let newer = world
         .store
         .new_post_tagged(
             &NewPost {
@@ -1042,7 +1083,9 @@ fn nav_carries_each_roles_mark_and_needs_you_names_who_asked() {
             &["owner".to_string()],
             &[],
         )
-        .ok();
+        .unwrap()
+        .id;
+    assert!(newer > asked);
     world
         .store
         .new_post(&post(
@@ -1067,6 +1110,25 @@ fn nav_carries_each_roles_mark_and_needs_you_names_who_asked() {
         .collect();
     assert!(by.contains(&(asked, "surveyor".to_string())), "{by:?}");
     assert!(by.iter().any(|(_, who)| who == "yardd"), "{by:?}");
+
+    // A role that picked up the owner's post in a Direct thread has it.
+    let flywheel_row = |world: &World| {
+        json_of(world, "/api/nav")["direct"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["role"] == "flywheel")
+            .unwrap()["activity"]
+            .clone()
+    };
+    assert_eq!(flywheel_row(&world), Value::Null);
+    let ask = world
+        .store
+        .new_post(&post("owner", "flywheel", PostKind::Note, None, "Look."))
+        .unwrap()
+        .id;
+    world.store.pick_up("flywheel", &[ask]).unwrap();
+    assert_eq!(flywheel_row(&world), json!("has_it"));
 }
 
 /// The asker is read with the thread's reopen event: a tag from before the

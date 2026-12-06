@@ -1307,6 +1307,11 @@ test("marks: a role is drawn with the glyph and colour nav gives it, the owner a
   const picked = page.run(`mark("surveyor")`);
   assert.ok(picked.includes(file.glyphs.find(g => g.name === "star").path));
   assert.match(picked, new RegExp(`--role:${file.colours.find(c => c.name === "violet").light}`));
+  // A role named yard is a role: it has its own mark, not yardd's glyph.
+  page.run(`data.nav.roles.yard = { mark: { glyph: "star", colour: "teal" } }`);
+  const yardRole = page.run(`mark("yard")`);
+  assert.ok(yardRole.includes(file.glyphs.find(g => g.name === "star").path) && !yardRole.includes(" fixed"));
+  assert.match(yardRole, new RegExp(`--role:${file.colours.find(c => c.name === "teal").light}`));
   // The Direct list's dot carries the colour too.
   assert.match(page.el("#nav").innerHTML, /<i class="dot" data-role="coordinator" style="--role:#[0-9a-f]{6}"/i);
 });
@@ -1331,6 +1336,26 @@ test("Direct: a thread that starts after Show older does not drop the one that l
   ids = [...ids, 31];   // a thread starts: the newest page now begins one higher
   await page.run("refresh()"); await settle();
   assert.deepEqual([...shownIds()].sort((a, b) => a - b), ids);
+});
+
+test("Direct: an older thread read or replied to elsewhere is refreshed by the next poll, with no new thread", async () => {
+  const mk = (id, extra = {}) => ({ ...fixture("direct/coordinator.json").topics[0], id, title: `thread ${id}`, unread: false, ...extra });
+  let unreadOlder = true;
+  const pageOf = before => before
+    ? { role: "coordinator", topics: [mk(5, { unread: unreadOlder }), mk(6)], next_before: null }
+    : { role: "coordinator", topics: [mk(90), mk(91)], next_before: 7 };
+  const base = live([]);
+  const page = boot({ fixtures: false, wide: true, hash: "#dm/coordinator", fetch: async (u, o) => {
+    const m = /direct\/coordinator(?:\?before=(\d+))?$/.exec(u);
+    return m ? { ok: true, status: 200, text: async () => JSON.stringify(pageOf(m[1])) } : base(u, o);
+  } });
+  await settle();
+  await page.click({ dataset: { dmOlder: "7" } });
+  assert.match(page.el("#dm-posts").innerHTML, /class="t unread"[^>]*data-id="5"/);
+  unreadOlder = false;   // read on another device: the newest page's cursor does not move
+  await page.run("refresh()"); await settle();
+  assert.doesNotMatch(page.el("#dm-posts").innerHTML, /class="t unread"[^>]*data-id="5"/);
+  assert.match(page.el("#dm-posts").innerHTML, /data-id="5"/);
 });
 
 test("a question not put to the owner is not an owner card, and is labelled with who it was put to", async () => {

@@ -957,18 +957,29 @@ pub fn nav(store: &Store, roles: &[&str], paused: bool) -> Result<Value, StoreEr
                 .iter()
                 .filter(|thread| thread.direct_with(role) && thread.unread())
                 .count();
-            // Until activations and live sessions are recorded, nobody
-            // reads; `activity` waits on the pick-ups of ticket 23.
-            json!({
+            // The role's own state over those threads: `working` before
+            // `has_it`, then the newest `since` (D-278-1).
+            let mut activity: Option<(u8, i64)> = None;
+            for thread in open.iter().filter(|thread| thread.direct_with(role)) {
+                for (state, since, who) in activity_entries(store, &thread.topic)? {
+                    if who == *role
+                        && activity.is_none_or(|(held, at)| (state, Reverse(since)) < (held, Reverse(at)))
+                    {
+                        activity = Some((state, since));
+                    }
+                }
+            }
+            // Until live sessions are recorded, nobody reads.
+            Ok(json!({
                 "role": role,
                 "needs_you": owed,
                 "reading": false,
                 "unread": unread,
                 "mark": marks[*role].mark,
-                "activity": null,
-            })
+                "activity": activity.map(|(state, _)| if state == 0 { "working" } else { "has_it" }),
+            }))
         })
-        .collect();
+        .collect::<Result<Vec<Value>, StoreError>>()?;
     let role_marks: serde_json::Map<String, Value> = marks
         .iter()
         .map(|(role, mark)| (role.clone(), json!({ "mark": mark.mark })))
@@ -1277,6 +1288,60 @@ mod tests {
         assert_eq!(
             direct(&store)["activity"],
             json!([entry("flywheel", "working", started)])
+        );
+    }
+
+    #[test]
+    fn nav_gives_a_role_working_before_has_it_over_its_open_direct_threads() {
+        let (store, clock) = store();
+        let row = |store: &Store| {
+            nav(store, &ROLES, false).unwrap()["direct"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|row| row["role"] == "flywheel")
+                .unwrap()["activity"]
+                .clone()
+        };
+        assert_eq!(row(&store), Value::Null);
+        let one = post(&store, OWNER, "flywheel", None, &[]).id;
+        let two = post(&store, OWNER, "flywheel", None, &[]).id;
+        store.pick_up("flywheel", &[one]).unwrap();
+        later(&clock);
+        store.pick_up("flywheel", &[two]).unwrap();
+        assert_eq!(row(&store), json!("has_it"));
+        // A job on the older thread outranks the newer pick-up.
+        later(&clock);
+        run(&store, "flywheel", one);
+        assert_eq!(row(&store), json!("working"));
+        // Another role's work in the thread is not the role's own.
+        let other = post(&store, OWNER, "switchyard", None, &[]).id;
+        store.pick_up("switchyard", &[other]).unwrap();
+        let direct = nav(&store, &ROLES, false).unwrap()["direct"].clone();
+        let of = |role: &str| {
+            direct
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|row| row["role"] == role)
+                .unwrap()["activity"]
+                .clone()
+        };
+        assert_eq!(
+            (of("flywheel"), of("switchyard")),
+            (json!("working"), json!("has_it"))
+        );
+        // A closed thread has none.
+        store.close_topic(other, OWNER, None).unwrap();
+        let after = nav(&store, &ROLES, false).unwrap()["direct"].clone();
+        assert_eq!(
+            after
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|row| row["role"] == "switchyard")
+                .unwrap()["activity"],
+            Value::Null
         );
     }
 
