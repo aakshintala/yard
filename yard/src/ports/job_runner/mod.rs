@@ -190,10 +190,11 @@ pub struct Pick {
     /// effort left out, so a later reader knows which list the job used.
     /// Empty from a runner that keeps no list.
     pub list: Vec<(String, String)>,
-    /// No entry was chosen, and an entry this host refuses the harness of
-    /// was passed over with nothing left once the ticket's `not-harness`
-    /// marks were applied too: the host can run no harness entry of the
-    /// step (`host:<name>:harness`, parks.md section 1).
+    /// No entry was chosen, and every entry the host does not refuse the
+    /// harness of is passed over by the ticket's `not-harness` marks (or the
+    /// host refuses them all): the host can run no harness entry of the
+    /// step (`host:<name>:harness`, parks.md section 1). Whether the host
+    /// itself refused any is no part of it.
     pub harness_gap: bool,
 }
 

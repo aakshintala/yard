@@ -165,6 +165,9 @@ impl Dispatcher {
         if let Err(error) = self.release_idle_holders() {
             eprintln!("yardd: releasing idle condition holders: {error}");
         }
+        if let Err(error) = self.end_harness_waits() {
+            eprintln!("yardd: reading the harness waits: {error}");
+        }
         self.read_main();
         self.sync_issues();
         self.read_hosts();
@@ -463,6 +466,33 @@ impl Dispatcher {
                         && (self.store.is_held(id)? || !self.store.open_blockers(id)?.is_empty()));
                 if idle {
                     self.store.condition_release(&open.name, id)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// End each `host:<name>:harness` holder whose gap has gone (D-164-1): the
+    /// host reads the holder's step again, as a pick does, under the ticket's
+    /// marks as they stand, and a holder with a harness entry to run lets go
+    /// on this tick, whatever keeps its pass from starting (a pause, a
+    /// backoff, a full host). A host that is not connected, or whose reading
+    /// fails, leaves its holders as they are. A holder that let go needs a
+    /// lane again: its admission checks the cap as a start does.
+    fn end_harness_waits(&self) -> Result<(), StoreError> {
+        for open in self.store.open_conditions()? {
+            let Some(host) = crate::store::harness_host(&open.name) else {
+                continue;
+            };
+            let known = connected(&self.config, &self.shared, host)
+                && !self.shared.lock().awaiting.contains(host);
+            if !known {
+                continue;
+            }
+            for (id, kind, tier) in self.store.harness_holders(&open.name)? {
+                if self.lanes.harness_gap(id, host, kind, tier) == Some(false) {
+                    self.store.condition_release(&open.name, id)?;
+                    self.shared.lock().harness_resumed.insert(id);
                 }
             }
         }
@@ -792,6 +822,7 @@ impl Dispatcher {
         match spawned {
             Ok(pass) => {
                 self.passes.push(pass);
+                self.shared.lock().harness_resumed.remove(&id);
                 true
             }
             Err(error) => {
@@ -1290,7 +1321,9 @@ pub fn admit(
     let in_flight = in_flight(store, config, shared, Some(id))?;
     // A ticket this host does not hold, or one unparked and waiting, takes a
     // lane and its repo's share with a sweep when its pass starts.
-    let starting = !held.contains(&id) || standing(store, id)? == Standing::Waiting;
+    let starting = !held.contains(&id)
+        || standing(store, id)? == Standing::Waiting
+        || shared.lock().harness_resumed.contains(&id);
     if starting {
         let lanes = caps(store, config, shared, &host)?.lanes;
         let used = in_flight.iter().filter(|(on, _)| *on == host).count();
@@ -1477,8 +1510,9 @@ enum Standing {
     /// and takes no lane.
     Parked,
     /// An unpark followed its last park or spend stop and no run has
-    /// started since, whatever else was recorded after the unpark: it needs
-    /// a lane, and takes none until its pass starts.
+    /// started since, whatever else was recorded after the unpark, or it
+    /// waits on a `host:<name>:harness` condition: it needs a lane, and takes
+    /// none until its pass starts.
     Waiting,
 }
 
@@ -1495,7 +1529,14 @@ fn standing(store: &Store, id: TicketId) -> Result<Standing, StoreError> {
                 .iter()
                 .find(|event| event.name == UNPARKED)
         });
+    // A ticket that waits on a host's harness holds no lane (D-164-1): its
+    // claim stays, and its pass takes a lane again when it starts.
+    let harness = store
+        .conditions_held(id)?
+        .iter()
+        .any(|name| crate::store::harness_host(name).is_some());
     match unpark {
+        _ if harness => Ok(Standing::Waiting),
         Some(unpark) if !store.ran_after(id, unpark.seq)? => Ok(Standing::Waiting),
         _ => Ok(Standing::Taking),
     }
@@ -3308,7 +3349,7 @@ mod tests {
         let (mut dispatcher, shared) = on_main(&config, &clock, &main);
         shared.lock().paused = true;
         let name = crate::store::harness_condition(&host);
-        store.harness_hold(&name, id, "build").unwrap();
+        store.harness_hold(&name, id, "build", crate::types::Tier::Normal).unwrap();
         dispatcher.tick().unwrap();
         let open = store.open_conditions().unwrap();
         assert_eq!(open.len(), 1, "{open:?}");
@@ -3316,6 +3357,122 @@ mod tests {
         store.set_host_mark(id, None, "surveyor").unwrap();
         dispatcher.tick().unwrap();
         assert!(store.open_conditions().unwrap().is_empty());
+    }
+
+    /// Lanes that read each harness gap as the test says, and launch nothing.
+    struct Gap(Mutex<Option<bool>>);
+
+    impl Lanes for Gap {
+        fn pass(&self, _: TicketId, _: &Shared) -> Result<Report, ConductorError> {
+            unreachable!("no ticket to launch")
+        }
+
+        fn main_ci(&self, _: &str) -> Result<BaseCi, ConductorError> {
+            Ok(BaseCi::Green)
+        }
+
+        fn harness_gap(
+            &self,
+            _: TicketId,
+            _: &str,
+            _: crate::ports::job_runner::JobKind,
+            _: crate::types::Tier,
+        ) -> Option<bool> {
+            *self.0.lock().unwrap()
+        }
+
+        fn adopt(
+            &self,
+            _: TicketId,
+            _: &str,
+            _: &str,
+        ) -> Result<Vec<crate::store::EventRow>, ConductorError> {
+            unreachable!("no adoption in this test")
+        }
+    }
+
+    /// A ticket marked for the first host, holding its harness wait at a
+    /// build, and a dispatcher over `lanes` that is paused: no pass follows.
+    fn harness_waiter(
+        name: &str,
+        lanes: Arc<Gap>,
+    ) -> (
+        Dispatcher,
+        Arc<Shared>,
+        Store,
+        Arc<crate::ports::clock::fake::FakeClock>,
+        TicketId,
+        String,
+    ) {
+        let config = config(name);
+        let repo = config.repos.keys().next().unwrap().clone();
+        let fake = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
+        let clock: Arc<dyn Clock> = fake.clone();
+        let store = Store::open(&config.database, clock.clone()).unwrap();
+        let mut new = crate::store::testing::new_ticket("marked", &[]);
+        new.repo = repo;
+        let id = store.new_ticket(&new).unwrap().id;
+        let host = config.hosts.keys().next().unwrap().clone();
+        store.set_host_mark(id, Some(&host), "surveyor").unwrap();
+        let shared = Arc::new(Shared::new(1));
+        let dispatcher = Dispatcher::new(config, clock, lanes, shared.clone()).unwrap();
+        shared.lock().paused = true;
+        let name = crate::store::harness_condition(&host);
+        store
+            .harness_hold(&name, id, "build", crate::types::Tier::Normal)
+            .unwrap();
+        (dispatcher, shared, store, fake, id, name)
+    }
+
+    /// D-164-1: a harness wait ends on the tick where the host reads a
+    /// harness entry to run, though a pause keeps every pass from starting,
+    /// and no alert follows for a wait already over. A reading that fails
+    /// leaves the wait as it is.
+    #[test]
+    fn a_harness_wait_ends_on_the_tick_its_gap_goes_though_no_pass_starts() {
+        let lanes = Arc::new(Gap(Mutex::new(None)));
+        let (mut dispatcher, shared, store, fake, id, _) = harness_waiter("harness-gap", lanes.clone());
+        dispatcher.tick().unwrap();
+        assert_eq!(store.open_conditions().unwrap().len(), 1);
+        *lanes.0.lock().unwrap() = Some(true);
+        dispatcher.tick().unwrap();
+        assert_eq!(store.open_conditions().unwrap().len(), 1);
+        // The wait is past its alert time and the entry appears: the tick
+        // closes the wait before it alerts.
+        fake.advance(Duration::from_secs(3600 * 24));
+        *lanes.0.lock().unwrap() = Some(false);
+        dispatcher.tick().unwrap();
+        assert!(store.open_conditions().unwrap().is_empty());
+        let alerts = store
+            .read_posts(&crate::store::PostFilter {
+                addressee: "switchyard",
+                after: 0,
+                kind: None,
+                open_questions: false,
+            })
+            .unwrap();
+        assert!(
+            alerts.iter().all(|post| !post.body.contains("can run no harness")),
+            "{alerts:?}"
+        );
+        // It is to be admitted against the lane cap again as it starts.
+        assert!(shared.lock().harness_resumed.contains(&id));
+    }
+
+    /// D-164-1: a ticket that waits on a harness holds no lane, so with a
+    /// cap of one another ticket may start; it takes one again once the wait
+    /// ends.
+    #[test]
+    fn a_ticket_that_waits_for_a_harness_takes_no_lane() {
+        let lanes = Arc::new(Gap(Mutex::new(None)));
+        let (_, _, store, _, id, name) = harness_waiter("harness-lane", lanes);
+        let running = BTreeSet::new();
+        let used = lanes_in_use(&store, &[id], &running, None).unwrap();
+        assert!(used.taking.is_empty(), "{used:?}");
+        assert!(!takes_lane(&store, id).unwrap());
+        store.condition_release(&name, id).unwrap();
+        let used = lanes_in_use(&store, &[id], &running, None).unwrap();
+        assert_eq!(used.taking, [id]);
     }
 
     /// parks.md section 1: a brief names a red main's failed checks as its

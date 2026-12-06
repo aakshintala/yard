@@ -23,7 +23,8 @@ use rusqlite::{OptionalExtension, params};
 
 use super::posts::{NewPost, PostKind};
 use super::{Store, StoreError};
-use crate::types::{TicketId, Timestamp};
+use crate::ports::job_runner::JobKind;
+use crate::types::{TicketId, Tier, Timestamp};
 
 /// An open wait condition, as `yard status` and a brief show it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -201,14 +202,48 @@ impl Store {
     /// Record that `ticket` waits on harness condition `name` at the step
     /// whose job is `kind`: held as [`Self::condition_hold`] holds, and the
     /// detail its alert names is one `<ticket> at <kind>` per holder.
-    pub fn harness_hold(&self, name: &str, ticket: TicketId, kind: &str) -> Result<(), StoreError> {
+    pub fn harness_hold(
+        &self,
+        name: &str,
+        ticket: TicketId,
+        kind: &str,
+        tier: Tier,
+    ) -> Result<(), StoreError> {
         let tx = self.join()?;
         self.condition_hold(name, ticket)?;
+        self.conn.execute(
+            "UPDATE condition_holders SET kind = ?3, tier = ?4 WHERE key = ?1 AND ticket = ?2",
+            params![self.condition_key(name)?, ticket.0, kind, tier.to_string()],
+        )?;
         self.harness_detail(name, Some((ticket, kind)))?;
         if let Some(tx) = tx {
             tx.commit()?;
         }
         Ok(())
+    }
+
+    /// Each holder of harness condition `name` with the kind of job and the
+    /// tier it waits at, oldest ticket first. A holder with none recorded is
+    /// left out.
+    pub fn harness_holders(&self, name: &str) -> Result<Vec<(TicketId, JobKind, Tier)>, StoreError> {
+        let key = self.condition_key(name)?;
+        let rows: Vec<(i64, Option<String>, Option<String>)> = self
+            .conn
+            .prepare(
+                "SELECT ticket, kind, tier FROM condition_holders WHERE key = ?1 ORDER BY ticket",
+            )?
+            .query_map([&key], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
+            .collect::<Result<_, _>>()?;
+        fn word<T: serde::de::DeserializeOwned>(text: String) -> serde_json::Result<T> {
+            serde_json::from_value(serde_json::Value::String(text))
+        }
+        let mut holders = Vec::new();
+        for (ticket, kind, tier) in rows {
+            if let (Some(kind), Some(tier)) = (kind, tier) {
+                holders.push((TicketId(ticket), word(kind)?, word(tier)?));
+            }
+        }
+        Ok(holders)
     }
 
     /// Rewrite harness condition `name`'s detail: the line of each ticket
@@ -716,9 +751,9 @@ mod tests {
         let name = harness_condition("mac");
         assert_eq!(harness_host(&name), Some("mac"));
         assert_eq!(harness_host("host:mac:disk"), None);
-        store.harness_hold(&name, a, "build").unwrap();
-        store.harness_hold(&name, b, "review").unwrap();
-        store.harness_hold(&name, a, "build").unwrap();
+        store.harness_hold(&name, a, "build", Tier::Normal).unwrap();
+        store.harness_hold(&name, b, "review", Tier::Deep).unwrap();
+        store.harness_hold(&name, a, "build", Tier::Normal).unwrap();
         let open = store.open_conditions().unwrap();
         assert_eq!(open.len(), 1, "{open:?}");
         assert_eq!(open[0].tickets, [a, b]);

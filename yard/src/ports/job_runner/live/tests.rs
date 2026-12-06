@@ -2325,8 +2325,35 @@ fn a_not_harness_mark_skips_that_harnesses_entries_for_every_kind() {
         let pick = runner.pick(&spec).unwrap();
         assert_eq!(pick.chosen, None);
         assert_eq!(pick.skipped.len(), 2);
-        assert!(!pick.harness_gap);
+        // The marks leave nothing, and the host refused none: still a gap
+        // for a ticket marked for a host (D-164-1).
+        assert!(pick.harness_gap);
     }
+}
+
+/// A fix whose build's family has an entry the ticket's marks pass over takes
+/// the next entry of another family instead of waiting for the first.
+#[test]
+fn a_fix_does_not_wait_for_a_build_family_entry_the_marks_pass_over() {
+    let setup = Setup::new("not-harness-fix");
+    let mut config = setup.config();
+    let list = vec![
+        harnessed_entry("example/a-1", "a", "fiber"),
+        harnessed_entry("example/b-1", "b", "codex"),
+    ];
+    config.models.insert((JobKind::Fix, Tier::Normal), list);
+    let runner = LiveJobRunner::new(config);
+    let mut spec = setup.spec(JobKind::Fix);
+    spec.authors.clear();
+    spec.builder = Some("a".to_string());
+    assert_eq!(
+        runner.pick(&spec).unwrap().chosen.unwrap().model,
+        "example/a-1"
+    );
+    spec.not_harness = vec!["fiber".to_string()];
+    let pick = runner.pick(&spec).unwrap();
+    assert_eq!(pick.chosen.unwrap().model, "example/b-1");
+    assert!(!pick.harness_gap);
 }
 
 /// D-164-1: a host that refuses a harness, with the ticket's marks taking

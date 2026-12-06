@@ -6800,6 +6800,95 @@ fn a_host_with_no_harness_entry_for_its_marked_tickets_opens_one_wait() {
     assert!(world.store.open_conditions().unwrap().is_empty());
 }
 
+/// D-164-1: a ticket marked for a host whose marks pass over every entry of
+/// its step holds the host's harness wait though the host refuses none.
+#[test]
+fn a_host_marked_ticket_with_every_entry_marked_off_opens_the_wait() {
+    let world = World::new();
+    world.jobs.use_list(
+        JobKind::Build,
+        Tier::Normal,
+        vec![
+            on_harness("a-1", "a", "fiber"),
+            on_harness("b-1", "b", "codex"),
+        ],
+    );
+    let lane = world.conductor("run@mac");
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    world
+        .store
+        .set_host_mark(ticket, Some("mac"), "surveyor")
+        .unwrap();
+    for harness in ["fiber", "codex"] {
+        world
+            .store
+            .set_not_harness(ticket, harness, false, "surveyor")
+            .unwrap();
+    }
+    let outcome = drive_with(&world, &lane, ticket);
+    assert!(
+        matches!(
+            &outcome,
+            Outcome::Wait {
+                on: Wait::NoModel(_),
+                ..
+            }
+        ),
+        "{outcome:?}"
+    );
+    let open = world.store.open_conditions().unwrap();
+    assert_eq!(open.len(), 1, "{open:?}");
+    assert_eq!(open[0].name, yard::store::harness_condition("mac"));
+    assert_eq!(open[0].tickets, [ticket]);
+}
+
+/// A job a pass started on an entry and left with its inputs written, before
+/// any supervisor took them, is discarded once the ticket is marked off that
+/// entry's harness: the next pass reserves another job on an entry the mark
+/// allows, not the saved order.
+#[test]
+fn a_saved_launch_order_on_a_harness_now_marked_off_is_discarded() {
+    let world = World::new();
+    world.jobs.use_list(
+        JobKind::Questions,
+        Tier::Normal,
+        vec![
+            on_harness("a-1", "a", "fiber"),
+            on_harness("b-1", "b", "codex"),
+        ],
+    );
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    // The pass picks a-1, writes its start, and dies before the runner
+    // takes the job.
+    world.jobs.fail_next_start(false);
+    assert!(world.conductor("lane-a").run(ticket).is_err());
+    let left = world.store.jobs(ticket).unwrap();
+    assert_eq!(left.len(), 1);
+    assert_eq!(left[0].model.as_deref(), Some("a-1"));
+
+    world
+        .store
+        .set_not_harness(ticket, "fiber", false, "surveyor")
+        .unwrap();
+    assert_eq!(world.run(ticket), done());
+    let jobs = world.store.jobs(ticket).unwrap();
+    assert_eq!(jobs[0].state, Some(JobState::Failed), "{jobs:?}");
+    assert!(
+        jobs[0]
+            .log
+            .as_deref()
+            .is_some_and(|log| log.contains("discarded")),
+        "{jobs:?}"
+    );
+    let questions: Vec<_> = jobs
+        .iter()
+        .filter(|job| job.kind == JobKind::Questions)
+        .collect();
+    assert_eq!(questions.len(), 2, "{jobs:?}");
+    assert_ne!(questions[0].key, questions[1].key);
+    assert_eq!(questions[1].model.as_deref(), Some("b-1"));
+}
+
 /// A ticket at the CI wait on `c1`, its PR now conflicting with main.
 fn conflicting_at_ci_wait(world: &World) -> TicketId {
     let ticket = world.ticket(TicketKind::Task, &[]);
