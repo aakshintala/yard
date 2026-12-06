@@ -527,7 +527,7 @@ function questionHtml(p, t, ctx) {
   return `<section class="question ${toOwner && !ans ? "yours" : "quiet"}" id="post-${esc(p.id)}" aria-label="Question for ${toOwner ? "you" : esc(addressee)}">
     <div class="who">${asked}</div><p class="head">${esc(headOf(p))}</p>
     ${q.context.length ? `<ul class="ctx">${q.context.map(c => `<li>${mdHtml(c, ctx.ids)}</li>`).join("")}</ul>` : ""}${opts}
-    ${mdHtml(q.recommendation, ctx.ids, "recw")}${answer}${wholeChange(q.diffs || [])}${replyButton(p)}</section>`;
+    ${mdHtml(q.recommendation, ctx.ids, "recw")}${wholeChange(q.diffs || [])}${answer}${replyButton(p)}</section>`;
 }
 /* A question's diffs under "The whole change": each file's first `shown` lines, the rest opening in place. */
 function wholeChange(diffs) {

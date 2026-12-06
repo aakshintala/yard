@@ -741,6 +741,17 @@ test("a question's diffs draw under The whole change, cut at shown lines with th
   assert.doesNotMatch(page.run(`questionHtml(${JSON.stringify(none)}, { id: null }, { posts: [], ids: new Set() })`), /The whole change/);
 });
 
+test("on a question with a whole change, the answer buttons follow the change", async () => {
+  const page = boot({ fixtures: true, fetch: down });
+  await tick();
+  const opt = k => ({ key: k, label: "L" + k, for: [], against: [], recommended: false });
+  const p = { id: 9, at: 1, sender: "yardd", kind: "question", to: "owner", text: "T", headline: "T", tags: [], cc: [], reply_to: null, answered: null,
+    question: { context: [], recommendation: "R", options: [opt("A"), opt("B")], diffs: [{ path: "w.yml", text: "+a\n", shown: 1 }] } };
+  const t = { state: "open", owes: ["owner"], posts: [p] };
+  const html = page.run(`questionHtml(${JSON.stringify(p)}, ${JSON.stringify(t)}, { thread: ${JSON.stringify(t)}, posts: [], ids: new Set() })`);
+  assert.match(html, /The whole change[\s\S]*<div class="picks"[\s\S]*<button type="button" class="reply"/, "the change, then the buttons, then Reply");
+});
+
 test("the owner's post, a ticket's body and every full decision text draw Markdown; a title and an event line do not", async () => {
   const page = boot({ fixtures: true, fetch: down });
   await tick();
