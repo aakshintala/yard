@@ -68,15 +68,18 @@ The app signs in with the passkey the console already holds. Reads need no sign-
 - `yardd` answers a sign-in from the app with a session token. The app keeps it in the Keychain and sends it as `Authorization: Bearer`. A request that carries one is not held to the `Origin` rule, which exists for browsers; every other rule on a write stands.
 - A device lets an app use a passkey for a site only when the site names the app. `yardd` serves `/.well-known/apple-app-site-association`, listing the identifiers in `[console] app_ids`, a kept setting with no default.
 - That file is normally fetched through the platform maker's servers, which cannot reach a console on a tailnet. The app's entitlement names the console's host with `?mode=developer`, which makes the device fetch it directly. Apple's documentation: "only apps that you sign with a development profile can use developer mode, and users must opt-in on any device they use." This is why the app is installed signed for development.
-- Not confirmed: that the Mac behaves as the iPhone does here, and what origin the device writes into the assertion. Ticket 3 confirms both first.
+- The device must be on the tailnet to fetch that file and to sign in. A notification still arrives off it, since the push service is not on the tailnet.
+- Both capabilities the app needs, push and associated domains, need a paid Apple developer membership; a free team has neither.
+- Not confirmed, and ticket 3 confirms each first: that the Mac behaves as the iPhone does here (its developer mode is switched on with `swcutil developer-mode`, which needs an administrator); what origin the device writes into the assertion; and whether an associated domain may name a port. If it may not, the file is served on port 443 of the console's host.
 
 Rejected: opening the console's sign-in page inside the app. A passkey prompt in an embedded page is the same check, with a web view added.
 
 ## Install
 
 - A script builds the app, signs it and installs it: on the Mac into Applications, on the iPhone over the cable or the network. It reads the team, the bundle identifier, the profile and the console's host from a settings file outside the repository.
-- Signing uses the owner's certificate, so running the script is the owner's step until the owner says a role may.
-- The iPhone needs Developer Mode on, and the profile lasts a year. The app shows the day its profile ends on its About sheet, and from 14 days before on Home.
+- Signing uses the owner's certificate and may stop on a Keychain prompt, so running the script is the owner's step until the owner says a role may. No lane signs.
+- The script's first act is a preflight: the Rust targets for iOS and the simulator, the toolchain's version, and the settings file. It says what is missing and how to add it.
+- The iPhone needs Developer Mode on and, under Developer in Settings, Associated Domains Development; the Mac needs its own developer mode for associated domains. The profile lasts a year. The app shows the day its profile ends on its About sheet, and from 14 days before on Home.
 - The first install on each device is an owner step: registering the device, the app identifier with push and associated domains, and the profile.
 
 ## Notifications
@@ -93,15 +96,19 @@ Rejected: opening the console's sign-in page inside the app. A passkey prompt in
 
 `yardd` sends to Apple's push service with a key the owner places in its key directory: `[console] apns_key_file`, `apns_key_id`, `apns_team_id` and `apns_topic`, kept settings with no default. Apple's two push hosts join `[console] push_hosts`.
 
-A device that holds both the installed page and the app would be sent each notification twice. Turning notifications on in the app turns that device's page subscription off, and says so.
+A device registered at development signing has an address only Apple's sandbox push host accepts, so a subscription records its `environment` and `yardd` picks the host by it.
+
+The key is a credential. `yardd` does not load a key file that its group or others can read, and says so on System; the key and the tokens signed with it appear in no log, read or event; a signed token is renewed between 20 and 60 minutes after it was made.
+
+A device that holds both the installed page and the app would be sent each notification twice, and `yardd` cannot tell that two subscriptions are one device. When notifications are turned on in the app, its sheet lists the devices and says to remove the page's entry for this one.
 
 ## Server
 
 | Where | Change |
 |---|---|
 | `/auth/login` | Answers a request that asks for one with a session token; `Authorization: Bearer` is accepted wherever the session cookie is |
-| `GET /.well-known/apple-app-site-association` | The `webcredentials` list from `[console] app_ids`; 404 while it is unset |
-| `POST /api/push/subscriptions` | Takes `{"kind": "apns", "token", "environment", "label"}` beside the Web Push form |
+| `GET /.well-known/apple-app-site-association` | The `webcredentials` list from `[console] app_ids`, as `application/json` with no redirect; 404 while it is unset |
+| `POST /api/push/subscriptions` | Takes `{"kind": "apns", "token", "environment", "label"}` beside the Web Push form; `environment` is `sandbox` or `production` |
 | Config | `[console] app_ids`, `apns_key_file`, `apns_key_id`, `apns_team_id`, `apns_topic`: kept settings |
 
 ## Tickets
@@ -113,7 +120,7 @@ Each app ticket needs the console ticket whose screen it draws to be merged, sin
 Depends on nothing. Done when:
 - [ ] `app/` is its own workspace with Rune pinned to one commit. A CI job builds it and runs its tests on Linux with no window on every pull request, and ends early when nothing under `app/` changed.
 - [ ] Install steps, named in the PR for whoever runs the yard: the repository's check command gains `app/`, and the CI job joins the required checks.
-- [ ] The PR reports the cold build time and the size of the build directory, on the Mac and on Linux.
+- [ ] The PR reports the cold build time and the size of the build directory, on the Mac and on Linux, and lists the system packages Rune needs on a Linux host. Installing them on a lane host needs an administrator and is an install step; the CI job installs its own.
 - [ ] A client reads `GET /api/nav` and one thread from a console address, with tests against the console's fixtures; times draw in the device's zone.
 - [ ] The app opens a window on the Mac and in the iPhone simulator showing the address field at first launch and a placeholder Home after it (rendered tests; a note in the PR with a screenshot of each).
 - [ ] Run scripts for the Mac and the simulator, and a README of the app's layout and how to check a screen.
@@ -126,8 +133,8 @@ Depends on nothing. Done when:
 
 ### 3. Sign-in with the passkey
 
-Depends on 1, 2. Done when:
-- [ ] A note in the PR states what the Mac and the iPhone do: whether the developer mode of an associated domain works on each, and the origin in the assertion. Built only where it matches; if the Mac differs, the ticket stops and says so.
+Depends on 1, 2, 8. Done when:
+- [ ] A note in the PR states what the Mac and the iPhone do: whether the developer mode of an associated domain works on each, whether the entry may name a port, and the origin in the assertion. Built only where it matches; if the Mac differs, the ticket stops and says so.
 - [ ] Owner step: the owner signs in on each device once.
 - [ ] The app signs in, keeps the token in the Keychain, sends it on writes, and shows the sign-in sheet on 401 `sign_in` (tests with a fake authenticator behind `platform`).
 - [ ] A signed write asks for a fresh assertion (test).
@@ -155,31 +162,32 @@ Depends on 5, and console ticket 33 and cards ticket 2. Done when:
 
 ### 7. Cards
 
-Depends on 6, and console tickets 34 and 35 and cards ticket 3. Done when:
+Depends on 3, 6, and console tickets 34 and 35 and cards ticket 3. Done when:
 - [ ] A question's card, a confirm card and a permission card draw and answer as on the page, each with its answered and expired states (rendered tests; tests of each write).
 - [ ] A card of a version the app does not draw shows its text form.
 
-**The owner starts using the app here**, on the Mac after 7 and on the iPhone after 8.
+**The owner starts using the app here**, on both devices: ticket 7 needs sign-in, which needs the install.
 
 ### 8. Install on the Mac and the iPhone
 
 Depends on 1. Done when:
 - [ ] One script builds, signs and installs for each platform from a settings file outside the repository; the repository holds an example of the file with no real value in it (test that the script refuses the example).
 - [ ] The About sheet shows the version, the commit and the day the profile ends; Home warns from 14 days before.
-- [ ] Owner step: the device, the identifier and the profile, then the first install, from a step list in the PR.
+- [ ] Owner step, from a step list in the PR: the paid membership, the device, the identifier with push and associated domains, the profile, Developer Mode and the two associated-domain switches, then the first install.
 
 ### 9. Notifications in the app
 
 Depends on 3, 8, 10. Done when:
 - [ ] The app asks permission from a press, registers its push address and sends it to the console; at start it checks that Rune's delegate can still take the two methods and says so where it cannot (tests behind `platform`).
 - [ ] A notification shows the role's name and one of the two fixed lines; a press opens its thread, with the app running, in the background and closed.
-- [ ] The badge follows the Needs you count. Turning notifications on turns the same device's page subscription off.
+- [ ] The badge follows the Needs you count, with the app open and, from the notification's own count, with it closed. The sheet lists the devices and says to remove the page's entry for this one.
 - [ ] Owner step: one notification of each kind on the iPhone and the Mac.
 
 ### 10. Server: sending to Apple's push service
 
 Depends on console ticket 36. Done when:
-- [ ] `yardd` sends to an `apns` subscription with the key from `[console] apns_key_file`, under every rule of Amendment (9); the payload holds the role's name, one of the two fixed lines and the thread's id, and nothing else (tests against a fake push service).
+- [ ] `yardd` sends to an `apns` subscription with the key from `[console] apns_key_file`, under every rule of Amendment (9), to the host its `environment` names. The payload holds the role's name, one of the two fixed lines, the thread's id and the Needs you count as the badge, and nothing else (tests against a fake push service).
+- [ ] A key file readable by its group or others is not loaded; a token is renewed inside 20 to 60 minutes (tests).
 - [ ] Nothing is sent, and the Notifications sheet says why, while a key setting is unset. The key appears in no read, log or event (tests).
 
 ### 11. Acting on a thread
@@ -225,7 +233,7 @@ Depends on 12. Done when:
 ### 18. Keeping up with Rune
 
 Depends on 1. Done when:
-- [ ] A script bumps the pin, builds for each platform, runs the tests and the start check of ticket 9, and writes what changed in the rendered screens; a README says when to run it.
+- [ ] A script bumps the pin, builds for each platform, runs the tests and, once ticket 9 has merged, its start check. It writes what changed in the rendered screens and a summary of what changed in Rune between the two commits, for the bump's pull request; a README says when to run it.
 
 ### 19. Encrypted notifications, with the title and buttons
 
