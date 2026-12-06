@@ -183,9 +183,9 @@ The rule: `yardd` records each stretch a ready ticket spent waiting, with the on
 | Which tickets | An open ticket that is not parked, not held (`yard ticket hold`) and has no open blocker, from the tick it is first ready until it closes. A parked, held or blocked ticket is not waiting on a limit; parks.md section 5 reports parks |
 | What a stretch is | A row of `ticket_waits`: `ticket`, `reason`, `host` (null when no host is in question), `detail` (null, or the text `yardd` gives today for that refusal), `started_at`, `ended_at` (null while open). A ticket has at most one open row, and a ready ticket with no job always has one: `tick` when nothing refused it. A ticket with a job running or pending has none |
 | When it is written | Not per tick. Each tick the dispatcher has, for every such ticket with no job, the first refusal it met; when that reason or host differs from the ticket's open row it closes the row and opens another, in one transaction. A job starting, a park, a hold, a blocker or a close ends the open row |
-| Between passes | A pass that ends in a wait opens the row with the reason of its `Wait`, and it stays open until the next pass of that ticket starts |
+| Between passes | A pass that ends in a wait opens the row with the reason of its `Wait`. Until the time `yardd` set for the retry, the dispatcher leaves that row alone, whatever it would refuse: the ticket is waiting on what the pass met. From the retry time the ticket is judged like any other, so the next pass ends the row, or the dispatcher's refusal (`paused`, say) replaces it |
 | Inside a pass | The time a check spends waiting for a build slot is a row too, with reason `build_slot` and the cause in `detail`, opened when `take` first holds it and closed when it gets the slot or gives up. It is the one row a ticket may have while a pass runs |
-| After a restart | `yardd` writes the time of its last tick in the store. On start it ends every open row at that time, and the first tick opens new ones. Time `yardd` was down is in no row |
+| After a restart | `yardd` writes the time of its last tick in the store. On start it ends every open row at that time, or at the row's own start when it was opened after that tick, so no row ends before it starts; the first tick opens new ones. Time `yardd` was down is in no row |
 | How long rows are kept | `[store] wait_days`, default 90; older closed rows are deleted once a day |
 
 The reasons are a closed list in code. A refusal `yardd` gains later gets a name here before it merges.
@@ -199,13 +199,14 @@ The reasons are a closed list in code. A refusal `yardd` gains later gets a name
 | `build_slot` | No build slot: full, the repo's share, a guard, memory or disk, named in `detail` | `HeldBack` |
 | `memory`, `disk` | The host is past that floor | placement, admission |
 | `host` | No connected host lists the repo, the host is down, or it has sent no reading | placement, admission, `Wait::HostDown` |
+| `no_tools` | The host has no tools version yet (section 9) | `Wait::NoTools` |
 | `paused` | Launching is paused | admission |
 | `sweep` | A sweep ticket holds the repo, or this one is the sweep and lanes are busy | admission |
 | `spend` | The spend brake | admission |
 | `backoff` | `yardd` is waiting before it retries a failed launch | `not_before` |
 | `ci` | Checks are running | `Wait::ChecksPending`, `Rerun`, `FailedRunNotDone` |
 | `ci_queued` | Checks are waiting for a runner | the `ci-queued:<repo>` condition |
-| `github` | GitHub refused, limited or did not answer a call | `Wait::RateLimited`, `Pr`, `PrNotRead` |
+| `github` | GitHub refused, limited or did not answer a call, or its read of the pull request is stale | `Wait::RateLimited`, `Pr`, `PrNotRead`, `StaleConflict` |
 | `main_red` | A merge held while main is red | `Wait::MainRed` |
 | `merge` | GitHub refused the merge for another reason | `Wait::MergeRefused` |
 | `own_limit` | `yardd`'s own limit on a port | `Wait::Held` |
@@ -525,10 +526,10 @@ Done when:
 - [ ] A slot that frees in a tick and goes to a higher-ranked ticket gives the others waiting on it an `outranked` row naming that ticket and the rule; a tick in which nothing freed gives `lane_cap` or `job_cap`, with `placed` or `unplaced` in `detail` (tests for each rule).
 - [ ] A ready ticket with no job and no refusal has a `tick` row (test).
 - [ ] `held[]` rows carry `holds_lane`, and the read carries `held_down_secs` (test with a restart inside the window).
-- [ ] A pass that ends in a wait opens the row with its reason, and the next pass of the ticket ends it (test).
+- [ ] A pass that ends in a wait opens the row with its reason, and the next pass of the ticket ends it; a pause set before the retry time leaves the row, and one still set at the retry time replaces it with `paused` (tests).
 - [ ] A check held for a build slot has a `build_slot` row for the time it was held, with the cause in `detail` (test).
 - [ ] A parked, held or blocked ticket has no open row, and parking, holding or blocking ends one (tests).
-- [ ] After a restart every open row ends at the last tick written before it, and the first tick opens new rows (test: the time `yardd` was down is in no row).
+- [ ] After a restart every open row ends at the last tick written before it, and the first tick opens new rows (tests: the time `yardd` was down is in no row; a row opened after the last tick ends at its own start).
 - [ ] `[store] wait_days` (default 90) is a setting as settings.md gives one, and closed rows older than it are deleted daily (test).
 - [ ] `GET /api/rounds` returns `held[]` with the fields of section 6b, an open row counted to now (test with rows that cross the window's start).
 - [ ] The System tab shows the table, largest total first, and an empty window says so.
