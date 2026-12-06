@@ -30,6 +30,9 @@ pub struct FakeJobRunner {
     fail_start: std::cell::Cell<Option<bool>>,
     models: RefCell<HashMap<JobKind, JobModel>>,
     lists: RefCell<HashMap<(JobKind, Tier), Vec<live::Model>>>,
+    /// The harnesses this runner's host refuses, read off each list entry's
+    /// own `harness`.
+    refused: RefCell<Vec<String>>,
     resumable: std::cell::Cell<bool>,
     resumed: RefCell<Vec<(JobHandle, String)>>,
     usage: RefCell<Usage>,
@@ -60,6 +63,7 @@ impl FakeJobRunner {
             fail_start: std::cell::Cell::new(None),
             models: RefCell::new(HashMap::new()),
             lists: RefCell::new(HashMap::new()),
+            refused: RefCell::new(Vec::new()),
             resumable: std::cell::Cell::new(false),
             resumed: RefCell::new(Vec::new()),
             usage: RefCell::new(Usage::default()),
@@ -111,6 +115,12 @@ impl FakeJobRunner {
     /// runner's rules from now on.
     pub fn use_list(&self, kind: JobKind, tier: Tier, list: Vec<live::Model>) {
         self.lists.borrow_mut().insert((kind, tier), list);
+    }
+
+    /// Say that this runner's host refuses the harnesses `names` from now
+    /// on: a list entry whose `harness` is one of them is passed over.
+    pub fn refuse_harness(&self, names: &[&str]) {
+        *self.refused.borrow_mut() = names.iter().map(ToString::to_string).collect();
     }
 
     /// Set how the next unscripted job of `kind` ends.
@@ -287,13 +297,18 @@ impl JobRunner for FakeJobRunner {
 
     fn pick(&self, spec: &JobSpec) -> Option<Pick> {
         if let Some(list) = self.lists.borrow().get(&(spec.kind, spec.tier)) {
-            return Some(live::pick_from(list, spec));
+            let refused = self.refused.borrow();
+            return Some(live::pick_refused(list, spec, |entry| {
+                entry.harness.clone().filter(|name| refused.contains(name))
+            }));
         }
         let chosen = self.models.borrow().get(&spec.kind).cloned()?;
         Some(Pick {
             chosen: Some(chosen),
             skipped: Vec::new(),
             list: Vec::new(),
+            marked: Vec::new(),
+            harness_gap: false,
         })
     }
 

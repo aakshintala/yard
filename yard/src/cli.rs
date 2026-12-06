@@ -1154,14 +1154,24 @@ pub enum TicketCommand {
     /// only tickets marked for it whose text came from inside the team. A
     /// host not in [hosts], one that does not list the ticket's repo, and an
     /// `outside` ticket for an `only_marked` host are refused.
+    ///
+    /// `not-harness:<name>` keeps every job of the ticket, reviews and
+    /// verifies included, off the model list entries whose `harness` is that
+    /// name; with none left the ticket waits. A name no entry carries is
+    /// refused. `--clear` removes it from the ticket, and `--clear
+    /// not-harness:<name> --all <repo>` from every ticket of the repo.
     Mark {
-        #[arg(value_parser = parse_ticket)]
-        ticket: TicketId,
-        /// `host:<name>`, or `host` with --clear.
-        mark: String,
-        /// Remove the ticket's host mark.
+        /// The ticket, then the mark: `host:<name>`, `host` with --clear, or
+        /// `not-harness:<name>`. With --all, the mark alone.
+        #[arg(required = true, num_args = 1..=2, value_names = ["TICKET", "MARK"])]
+        args: Vec<String>,
+        /// Remove the mark.
         #[arg(long)]
         clear: bool,
+        /// With --clear and a `not-harness:` mark: remove it from every
+        /// ticket of this repo.
+        #[arg(long, requires = "clear", value_name = "REPO")]
+        all: Option<String>,
         /// The role setting it. Checked against the caller's token: it must be the caller's own name.
         /// Default: the caller.
         #[arg(long)]
@@ -1691,7 +1701,7 @@ fn parse_since(text: &str) -> Result<i64, String> {
         .ok_or_else(bad)
 }
 
-fn parse_ticket(text: &str) -> Result<TicketId, BadTicketId> {
+pub(crate) fn parse_ticket(text: &str) -> Result<TicketId, BadTicketId> {
     text.parse()
         .or_else(|error| format!("t-{text}").parse().map_err(|_| error))
 }
@@ -2246,6 +2256,7 @@ fn models(models: &crate::config::Models) -> HashMap<(JobKind, Tier), Vec<live_j
         effort: model.effort.clone(),
         family: model.family.clone(),
         provider: model.provider(),
+        harness: model.harness.clone(),
     };
     let steps = [
         (JobKind::Diagnose, &models.diagnose),
@@ -4493,6 +4504,9 @@ fn show(store: &Store, id: TicketId) -> Result<Output, CliError> {
     if let Some(host) = &ticket.host_mark {
         text += &format!("\nmarked: host:{host}");
     }
+    for harness in &ticket.not_harness {
+        text += &format!("\nmarked: not-harness:{harness}");
+    }
     let holds = store.holds(id)?;
     for hold in &holds {
         text += &format!("\nheld {}", hold_line(hold));
@@ -5935,6 +5949,7 @@ mod tests {
         let list = list
             .iter()
             .map(|entry| crate::ports::job_runner::live::Model {
+                harness: None,
                 model: entry.model.clone(),
                 effort: entry.effort.clone(),
                 family: "family-a".to_string(),
@@ -7583,6 +7598,7 @@ mod tests {
                 "imported_label": null,
                 "outside": false,
                 "host_mark": null,
+                "not_harness": [],
             })
         );
         let body = world.dir.join("body.md");
@@ -8426,6 +8442,7 @@ esac
         let repo = &config.repos["example/widgets"];
         assert_eq!(repo.check_timeout_secs, Some(5400));
         let spec = JobSpec {
+            not_harness: Vec::new(),
             token: None,
             ticket: TicketId(1),
             ticket_kind: crate::store::TicketKind::Task,
