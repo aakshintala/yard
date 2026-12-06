@@ -1044,8 +1044,12 @@ impl Conductor<'_> {
         Ok(())
     }
 
+    /// The ticket's record as the conductor reads it: with review trust on,
+    /// without the review and verify records the review worker did not
+    /// write, so the head they judged is reviewed again (identities.md
+    /// ticket 6).
     fn events(&self, ticket: TicketId) -> Result<Vec<Event>, ConductorError> {
-        let rows = self.store.events(ticket)?;
+        let rows = crate::store::counting(self.store.events(ticket)?, self.store.review_trusted()?);
         let read = |row| {
             Event::from_row(&row).map_err(|source| ConductorError::BadEvent {
                 seq: row.seq,
@@ -1323,6 +1327,7 @@ impl Conductor<'_> {
         // since this pass started, and a step may launch more than one job.
         let job_on = |kind, worktree: &Worktree, brief, findings, on: Option<&CommitSha>| {
             let spec = JobSpec {
+                head: None,
                 token: None,
                 ticket: ticket.id,
                 ticket_kind: ticket.kind,
@@ -1549,6 +1554,7 @@ impl Conductor<'_> {
                 }
                 let commit = commit.clone();
                 let spec = JobSpec {
+                    head: None,
                     token: None,
                     ticket: ticket.id,
                     ticket_kind: ticket.kind,
@@ -1902,6 +1908,7 @@ impl Conductor<'_> {
                             sections.push(resolution_section(ticket, resolved, &resolution));
                         }
                         let spec = JobSpec {
+                            head: None,
                             token: None,
                             ticket: ticket.id,
                             ticket_kind: ticket.kind,
@@ -1941,6 +1948,10 @@ impl Conductor<'_> {
                         node: Some(Pipeline::default_pipeline().review_node(kind).to_string()),
                     }
                     .to_record()
+                };
+                let by = self.jobs.recorded_by(job_kind);
+                let event = |review, findings: &[FindingId]| {
+                    event(review, findings).map(|record| recorded_by(record, by.as_deref()))
                 };
                 let held = self.held(ticket.id);
                 self.store
@@ -2133,6 +2144,10 @@ impl Conductor<'_> {
                     preexisting: &preexisting,
                     causes: &causes,
                     elsewhere: &elsewhere,
+                };
+                let by = self.jobs.recorded_by(JobKind::Verify);
+                let event = |open: &[FindingId], surveyor: &[FindingId], causes: &Causes| {
+                    event(open, surveyor, causes).map(|record| recorded_by(record, by.as_deref()))
                 };
                 self.store
                     .record_verify(self.held(ticket.id), verdict, event)?;
@@ -2719,6 +2734,7 @@ impl Conductor<'_> {
         };
         let brief = self.with_answered_park(ticket.id, facts, brief)?;
         let spec = JobSpec {
+            head: None,
             token: None,
             ticket: ticket.id,
             ticket_kind: ticket.kind,
@@ -2848,6 +2864,7 @@ impl Conductor<'_> {
             None => {
                 let brief = self.with_answered_park(ticket.id, facts, brief)?;
                 let spec = JobSpec {
+                    head: None,
                     token: None,
                     ticket: ticket.id,
                     ticket_kind: ticket.kind,
@@ -3673,6 +3690,8 @@ impl Conductor<'_> {
         if kind != JobKind::Check {
             filled.docs = self.docs(spec.ticket, kind)?;
         }
+        // The head the job judges: a review runner fetches it by itself.
+        filled.head = on.cloned();
         let spec = &filled;
         let (job, handle) = loop {
             let (job, left_behind) = loop {
@@ -4330,6 +4349,18 @@ fn latest_blocks<'a>(
         check = describe::block(&report, "CHECK").or(check);
     }
     Ok((changed, check))
+}
+
+/// `record` with `by`, the actor of the review or verify it records, in its
+/// payload: the review worker's identity once trust is on, and nothing before.
+fn recorded_by(
+    (name, mut payload): (String, serde_json::Value),
+    by: Option<&str>,
+) -> (String, serde_json::Value) {
+    if let (Some(by), serde_json::Value::Object(fields)) = (by, &mut payload) {
+        fields.insert("by".to_string(), serde_json::json!(by));
+    }
+    (name, payload)
 }
 
 /// A job's report, for a brief. Decoded lossily: a copy cut to its last

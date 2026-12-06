@@ -123,6 +123,10 @@ pub struct JobSpec {
     /// Minted by yardd as the job starts, under the ticket's live claim;
     /// `None` until then.
     pub token: Option<LaneToken>,
+    /// The commit the job is for, when the step names one: the head a
+    /// review or verify judges. The review worker fetches it into a
+    /// checkout of its own (identities.md ticket 6). `None` otherwise.
+    pub head: Option<crate::types::CommitSha>,
 }
 
 /// A lane token, on its way to a job's environment. Its `Debug` never
@@ -569,6 +573,16 @@ pub trait JobRunner {
     fn can_resume(&self, job: &JobHandle) -> bool {
         let _ = job;
         false
+    }
+
+    /// The actor the record of a `kind` job's result carries: the identity
+    /// of the worker the job ran in when that worker writes the record, as
+    /// the review worker does for review and verify jobs once trust is on
+    /// (identities.md ticket 6). `None`: the conductor's own record, with
+    /// no actor, as before trust.
+    fn recorded_by(&self, kind: JobKind) -> Option<String> {
+        let _ = kind;
+        None
     }
 
     /// Resume the ended job `from` under `key` with `prompt`, as a new job of

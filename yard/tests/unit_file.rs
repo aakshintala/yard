@@ -303,3 +303,48 @@ fn the_move_off_yardds_user_orders_the_group_before_the_units_and_voids_old_toke
     assert!(at("yard token revoke --all") < at("yard token issue --identity role:<name>"));
     assert!(at("yard token issue --identity role:<name>") < at("then let lanes run"));
 }
+
+/// The review worker runs as `yard-review` with its 0600 token file, and its
+/// runner as `yard-review-run` with no token (identities.md ticket 6).
+#[test]
+fn the_review_worker_and_its_runner_run_as_their_own_users() {
+    let unit = section_of("yard-review-worker.service", "Unit");
+    assert!(
+        unit.contains(&"Requires=yard-review-runner.service".to_string()),
+        "{unit:?}"
+    );
+    let worker = section_of("yard-review-worker.service", "Service");
+    for line in [
+        "User=yard-review",
+        "Environment=YARD_WORKER_CONFIG=/etc/yard/review-worker.toml",
+        "ExecStart=/usr/local/bin/yard worker",
+    ] {
+        assert!(worker.contains(&line.to_string()), "no {line}: {worker:?}");
+    }
+    let runner = section_of("yard-review-runner.service", "Service");
+    for line in [
+        "User=yard-review-run",
+        "Group=yard-review",
+        "RuntimeDirectory=yard-review-runner",
+        "ExecStart=/usr/local/bin/yard runner --confined",
+    ] {
+        assert!(runner.contains(&line.to_string()), "no {line}: {runner:?}");
+    }
+    assert!(
+        !runner
+            .iter()
+            .any(|line| line.contains("TOKEN") || line.contains("token")),
+        "{runner:?}"
+    );
+    let text =
+        std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("deploy/INSTALL.md"))
+            .unwrap();
+    for needed in [
+        "yard review trust-on",
+        "yard token issue --identity worker:review",
+        "install -m 600 -o yard-review -g yard-review <token-file> /etc/yard/review.token",
+        "runner = \"/run/yard-review-runner/runner.sock\"",
+    ] {
+        assert!(text.contains(needed), "INSTALL.md lacks {needed:?}");
+    }
+}

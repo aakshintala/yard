@@ -668,6 +668,10 @@ impl JobRunner for Gated<'_> {
         self.jobs.can_resume(job)
     }
 
+    fn recorded_by(&self, kind: JobKind) -> Option<String> {
+        self.jobs.recorded_by(kind)
+    }
+
     /// Gated as a start is: a resume runs a model too.
     fn resume(
         &self,
@@ -762,6 +766,7 @@ impl Gated<'_> {
                 // start refused or queued above leaves no token or audit row.
                 let token = self.lane_token(spec.ticket)?;
                 go(&JobSpec {
+                    head: None,
                     token: Some(token),
                     ..spec.clone()
                 })
@@ -883,6 +888,7 @@ mod tests {
 
     fn spec(kind: JobKind) -> JobSpec {
         JobSpec {
+            head: None,
             token: None,
             ticket: crate::types::TicketId(1),
             ticket_kind: crate::store::TicketKind::Task,

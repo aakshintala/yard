@@ -586,6 +586,11 @@ pub enum Command {
         #[command(subcommand)]
         command: HostCommand,
     },
+    /// The review worker's switch (identities.md ticket 6). yardd only.
+    Review {
+        #[command(subcommand)]
+        command: ReviewCommand,
+    },
     /// The console's restart buttons, from the CLI: a role's session, or
     /// every connected worker. yardd only.
     Restart {
@@ -748,6 +753,17 @@ pub enum LaneCommand {
         #[arg(long)]
         why: String,
     },
+}
+
+#[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReviewCommand {
+    /// From now on, count only the review worker's review and verify
+    /// records, run those jobs on it, and post `yard/review` only from its
+    /// records. Refused while `[identity] enforce` is not `on`, while yardd
+    /// runs jobs as its own children, or while the store holds any
+    /// `worker:review` token or record. It is never turned off. Admin only.
+    TrustOn,
 }
 
 #[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
@@ -2094,6 +2110,7 @@ pub fn execute_store_on(
         Command::Activation { command } => activation_command(command, store, config),
         Command::Job { .. } => Err(CliError::NeedsService("job stop")),
         Command::Host { .. } => Err(CliError::NeedsService("host forget")),
+        Command::Review { .. } => Err(CliError::NeedsService("review trust-on")),
         Command::Restart { .. } => Err(CliError::NeedsService("restart")),
         Command::Lane { .. } => Err(CliError::NeedsService("lane stop")),
         Command::Claim {

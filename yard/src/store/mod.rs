@@ -25,6 +25,7 @@ mod owner_said;
 mod parks;
 mod posts;
 mod reach;
+mod review_trust;
 mod reviews;
 mod roles;
 mod rounds;
@@ -91,6 +92,9 @@ pub use posts::{
     closed_headline, fit_headline, post_activations, post_headline, red_main_title,
 };
 pub use reach::{NewReach, Reach, ReachKind, RepoDecision, RepoDecisionState};
+pub use review_trust::{
+    REVIEW_WORKER, Trust, counting, is_review_record, may_write_review_record, record_actor,
+};
 pub use reviews::{Cause, Causes, Finding, FindingState, ReviewKind, Verdict};
 pub use roles::RoleStatus;
 pub use rounds::RoundsReport;

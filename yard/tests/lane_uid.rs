@@ -298,3 +298,70 @@ fn a_user_only_in_the_socket_group_connects_and_one_in_neither_is_refused() {
     );
     let _ = fs::remove_dir_all(&dir);
 }
+
+/// Reviews out of lanes' reach (identities.md ticket 6). The review runner's
+/// user (`yard-review-run`) and the lane user (`yard-lane`) are both played
+/// by `YARD_TEST_LANE_USER`, and the review worker's user (`yard-review`) by
+/// the test's own: neither of those can read the review worker's token file
+/// or its `/proc/<pid>/environ`, and the lane user cannot read a review
+/// checkout the runner made with `private_dir`'s 0700.
+#[test]
+fn the_review_runner_and_lanes_cannot_reach_the_review_token_and_lanes_cannot_read_review_checkouts()
+ {
+    let Ok(other) = std::env::var("YARD_TEST_LANE_USER") else {
+        eprintln!("skipped: set YARD_TEST_LANE_USER to a second user (Linux CI does)");
+        return;
+    };
+    let dir = temp_dir("review");
+
+    // The review worker's token file, 0600 as INSTALL.md says.
+    let token = dir.join("review.token");
+    fs::write(&token, "REVIEW-SECRET").unwrap();
+    mode(&token, 0o600);
+    let read = as_user(&other, &["cat", token.to_str().unwrap()]);
+    assert!(!read.status.success(), "{}", text(&read));
+    assert!(!String::from_utf8_lossy(&read.stdout).contains("REVIEW-SECRET"));
+
+    // A review checkout: worktrees/<owner>/<name>/<ticket>, each level 0700.
+    let worktrees = dir.join("review").join("worktrees");
+    let mut checkout = worktrees.clone();
+    fs::create_dir_all(dir.join("review")).unwrap();
+    mode(&dir.join("review"), 0o755);
+    for part in ["owner", "name", "t-1"] {
+        checkout = checkout.join(part);
+        fs::create_dir_all(&checkout).unwrap();
+    }
+    let mut level = worktrees.clone();
+    mode(&level, 0o700);
+    for part in ["owner", "name", "t-1"] {
+        level = level.join(part);
+        mode(&level, 0o700);
+    }
+    let source = checkout.join("main.rs");
+    fs::write(&source, "UNMERGED-CODE").unwrap();
+    mode(&source, 0o644);
+    for path in [&worktrees, &checkout] {
+        let list = as_user(&other, &["ls", path.to_str().unwrap()]);
+        assert!(!list.status.success(), "{}", text(&list));
+    }
+    let read = as_user(&other, &["cat", source.to_str().unwrap()]);
+    assert!(!read.status.success(), "{}", text(&read));
+    assert!(!String::from_utf8_lossy(&read.stdout).contains("UNMERGED-CODE"));
+
+    if cfg!(target_os = "linux") {
+        let mut worker_process = Command::new("cat")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .env("GIT_CONFIG_VALUE_0", "AUTHORIZATION: basic FETCH-SECRET")
+            .spawn()
+            .unwrap();
+        let environ = format!("/proc/{}/environ", worker_process.id());
+        let read = as_user(&other, &["cat", &environ]);
+        assert!(worker_process.try_wait().unwrap().is_none());
+        drop(worker_process.stdin.take());
+        let _ = worker_process.wait();
+        assert!(!read.status.success(), "{}", text(&read));
+        assert!(!String::from_utf8_lossy(&read.stdout).contains("FETCH-SECRET"));
+    }
+    let _ = fs::remove_dir_all(&dir);
+}

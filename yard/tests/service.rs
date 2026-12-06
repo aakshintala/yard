@@ -2791,6 +2791,7 @@ fn a_restart_reserves_a_slot_for_each_unfinished_build_or_check_on_its_host_the_
     let build = world.store.new_job(here, a, JobKind::Build).unwrap();
     let jobs = world.lanes.jobs.lock().unwrap();
     let spec = JobSpec {
+        head: None,
         token: None,
         ticket: a,
         ticket_kind: TicketKind::Task,
@@ -2982,6 +2983,7 @@ impl World {
         let run = self.store.start_run(ticket, "lane-host").unwrap();
         let build = self.store.new_job(run, ticket, JobKind::Build).unwrap();
         let spec = JobSpec {
+            head: None,
             token: None,
             ticket,
             ticket_kind: TicketKind::Task,
@@ -7281,4 +7283,69 @@ fn a_build_found_after_a_restart_counts_against_its_repos_build_ceiling() {
         matches!(held, Err(yard::service::gate::HeldBack::RepoFull { .. })),
         "{held:?}"
     );
+}
+
+/// A world whose one host runs its jobs through a worker, under `enforce`.
+fn worker_world(name: &str, enforce: &str) -> World {
+    World::with(name, |text| {
+        text.replace(
+            "[hosts.lane-host]\n",
+            "[hosts.lane-host]\nworker_token = \"keys/lane-host.token\"\n",
+        )
+        .replace(
+            "host = \"lane-host\"\n",
+            "host = \"lane-host\"\nworker_listen = \"127.0.0.1:7879\"\n",
+        )
+        .replace("enforce = \"off\"", &format!("enforce = \"{enforce}\""))
+    })
+}
+
+/// What the service answers `args` with, refused or not.
+fn answer(world: &World, args: &[&str]) -> Result<Output, String> {
+    let cli = Cli::try_parse_from(["yard", "--config", "c"].iter().chain(args)).unwrap();
+    let request = Request {
+        command: cli.command,
+        stdin: String::new(),
+        token: None,
+    };
+    match world.server().answer(&request) {
+        Response::Ok(output) => Ok(output),
+        Response::Error(error) => Err(error),
+    }
+}
+
+/// Identities 6: `yard review trust-on` is refused while yardd runs jobs
+/// as its own children, while `enforce` is not `on`, and while the store
+/// holds a record by `worker:review`; each refusal writes nothing.
+#[test]
+fn review_trust_on_is_refused_until_nothing_can_pass_as_the_review_worker() {
+    let trust_on = ["review", "trust-on"];
+    let in_process = World::new("trust-in-process");
+    let refused = answer(&in_process, &trust_on).unwrap_err();
+    assert!(refused.contains("own children"), "{refused}");
+    assert!(!in_process.store.review_trusted().unwrap());
+
+    let warn = worker_world("trust-warn", "warn");
+    let refused = answer(&warn, &trust_on).unwrap_err();
+    assert!(refused.contains("enforce"), "{refused}");
+    assert!(!warn.store.review_trusted().unwrap());
+
+    let traced = worker_world("trust-traced", "on");
+    let ticket = traced.ticket("Reviewed as admin", TicketKind::Task);
+    let payload = serde_json::json!({
+        "job": 1, "review": 1, "commit": "c1", "findings": [], "by": "worker:review"
+    });
+    traced
+        .store
+        .append_event(ticket, "review.done", &payload)
+        .unwrap();
+    let refused = answer(&traced, &trust_on).unwrap_err();
+    assert!(refused.contains("worker:review"), "{refused}");
+    assert!(!traced.store.review_trusted().unwrap());
+
+    let clean = worker_world("trust-clean", "on");
+    answer(&clean, &trust_on).unwrap();
+    assert!(clean.store.review_trusted().unwrap());
+    let again = answer(&clean, &trust_on).unwrap_err();
+    assert!(again.contains("on already"), "{again}");
 }

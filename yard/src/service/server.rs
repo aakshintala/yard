@@ -25,8 +25,9 @@ use super::{Lanes, Shared, holder};
 use crate::cli::{
     ActivationCommand, CliError, Command, CommitmentCommand, DecisionCommand, DiagnoseCommand,
     HostCommand, ImportCommand, JobCommand, LaneCommand, LessonCommand, Output, Pace, ParkCommand,
-    RestartCommand, SessionCommand, TicketCommand, TopicCommand, WorkCommand, adopted,
-    execute_store_on, named, outcome, record_lane_stop, set_by, stop_jobs, stop_why, wait_output,
+    RestartCommand, ReviewCommand, SessionCommand, TicketCommand, TopicCommand, WorkCommand,
+    adopted, execute_store_on, named, outcome, record_lane_stop, set_by, stop_jobs, stop_why,
+    wait_output,
 };
 use crate::conductor::ParkReason;
 use crate::config::{Config, Enforce};
@@ -536,6 +537,24 @@ impl Server {
                 })?;
                 stop_jobs(&store, *ticket, by, why, state, &|key| {
                     self.lanes.stop_job(*ticket, key)
+                })
+            }
+            Command::Review {
+                command: ReviewCommand::TrustOn,
+            } => {
+                if let Some(why) = self.config.review_trust_refusal() {
+                    return Err(CliError::Service(format!("review trust-on: {why}")));
+                }
+                let store = Store::open_configured(&self.config, self.clock.clone())?;
+                let trust = store.trust_reviews("admin")?;
+                Ok(Output {
+                    value: json!({"at": trust.at.0, "by": trust.by}),
+                    text: "review trust is on: only worker:review's review and verify \
+                           records count from now on"
+                        .to_string(),
+                    code: 0,
+                    raw: false,
+                    notes: Vec::new(),
                 })
             }
             Command::Host {
@@ -1110,6 +1129,7 @@ fn names_a_path(command: &Command) -> Option<&'static str> {
         | Command::Activation { .. }
         | Command::Job { .. }
         | Command::Host { .. }
+        | Command::Review { .. }
         | Command::Restart { .. }
         | Command::Lane { .. }
         | Command::GhToken { .. }
@@ -1249,6 +1269,10 @@ impl Facts for StoreFacts<'_> {
 
     fn repo(&self, ticket: TicketId) -> Result<String, StoreError> {
         Facts::repo(&self.store()?, ticket)
+    }
+
+    fn review_launched(&self, repo: &str) -> Result<bool, StoreError> {
+        self.store()?.review_launched(repo)
     }
 }
 

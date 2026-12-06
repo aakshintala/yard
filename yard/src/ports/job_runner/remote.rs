@@ -16,9 +16,10 @@ use std::time::{Duration, Instant};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 
-use super::live::{LiveJobRunner, check_key};
+use super::live::{LiveJobRunner, Order, ReviewOrder, check_key};
 use super::{JobHandle, JobKind, JobOutput, JobResult, JobRunner, JobSpec, JobState, Pick};
 use crate::ports::PortError;
+use crate::store::REVIEW_WORKER;
 use crate::types::TicketId;
 use crate::worker::key_kind;
 use crate::worker::protocol::{Ended, FILES, Fetched, JobFile, Message};
@@ -376,6 +377,89 @@ pub struct RemoteJobRunner {
     pub lane_token: LaneToken,
     /// Picks models and fills briefs; never launches.
     pub policy: LiveJobRunner,
+    /// For the review worker (identities.md ticket 6): the repo whose
+    /// pushed head each order names, for its runner to fetch into a
+    /// checkout of its own. `None` for a lane host's worker.
+    pub review: Option<String>,
+}
+
+/// Whether a job of `kind` is the review worker's once trust is on: a
+/// review, behaviour or verify job.
+pub fn reviews(kind: JobKind) -> bool {
+    matches!(kind, JobKind::Review | JobKind::Behaviour | JobKind::Verify)
+}
+
+/// A pass's jobs once review trust is on: review, behaviour and verify jobs
+/// go to the review worker, every other job to the ticket's host.
+pub struct ReviewRouter<'a> {
+    pub lanes: &'a dyn JobRunner,
+    pub review: RemoteJobRunner,
+}
+
+impl ReviewRouter<'_> {
+    fn by_kind(&self, kind: Option<JobKind>) -> &dyn JobRunner {
+        match kind {
+            Some(kind) if reviews(kind) => &self.review,
+            _ => self.lanes,
+        }
+    }
+
+    fn by_key(&self, key: &str) -> &dyn JobRunner {
+        self.by_kind(key_kind(key))
+    }
+}
+
+impl JobRunner for ReviewRouter<'_> {
+    fn pick(&self, spec: &JobSpec) -> Option<Pick> {
+        self.by_kind(Some(spec.kind)).pick(spec)
+    }
+
+    fn start(&self, key: &str, spec: &JobSpec) -> Result<JobHandle, PortError> {
+        self.by_kind(Some(spec.kind)).start(key, spec)
+    }
+
+    fn find(&self, key: &str) -> Result<Option<JobHandle>, PortError> {
+        self.by_key(key).find(key)
+    }
+
+    fn stop(&self, key: &str) -> Result<(), PortError> {
+        self.by_key(key).stop(key)
+    }
+
+    fn wait(&self, job: &JobHandle) -> Result<JobState, PortError> {
+        self.by_key(&job.0).wait(job)
+    }
+
+    fn wait_for(&self, job: &JobHandle, timeout: Duration) -> Result<Option<JobState>, PortError> {
+        self.by_key(&job.0).wait_for(job, timeout)
+    }
+
+    fn result(&self, job: &JobHandle) -> Result<JobResult, PortError> {
+        self.by_key(&job.0).result(job)
+    }
+
+    fn reported_tokens(&self, job: &JobHandle) -> Result<Option<u64>, PortError> {
+        self.by_key(&job.0).reported_tokens(job)
+    }
+
+    fn can_resume(&self, job: &JobHandle) -> bool {
+        self.by_key(&job.0).can_resume(job)
+    }
+
+    fn recorded_by(&self, kind: JobKind) -> Option<String> {
+        self.by_kind(Some(kind)).recorded_by(kind)
+    }
+
+    fn resume(
+        &self,
+        key: &str,
+        from: &JobHandle,
+        spec: &JobSpec,
+        prompt: &str,
+    ) -> Result<JobHandle, PortError> {
+        self.by_kind(Some(spec.kind))
+            .resume(key, from, spec, prompt)
+    }
 }
 
 impl RemoteJobRunner {
@@ -394,6 +478,38 @@ impl RemoteJobRunner {
     /// and fails as a down host does, and the pass waits and asks again on
     /// the caps the `capacity` sets. A worker sends `capacity` as its first
     /// line after `registered`, so the wait is short.
+    /// `order` as the review worker takes it: the head it fetches, and no
+    /// lane token or lane worktree. Unchanged for a lane host's worker.
+    fn for_review(&self, order: &mut Order, spec: &JobSpec) -> Result<(), PortError> {
+        let Some(repo) = &self.review else {
+            return Ok(());
+        };
+        let commit = spec.head.clone().ok_or_else(|| {
+            failed(format!(
+                "a {:?} job of {} names no head to fetch",
+                spec.kind, spec.ticket
+            ))
+        })?;
+        order.token = None;
+        order.worktree = std::path::PathBuf::new();
+        order.review = Some(ReviewOrder {
+            repo: repo.clone(),
+            commit,
+            base_branch: self.policy.check_order().base_branch,
+            fetch_token: None,
+        });
+        Ok(())
+    }
+
+    /// The lane token a launch carries: none to the review worker, whose
+    /// jobs write nothing as the lane.
+    fn launch_token(&self, ticket: TicketId) -> Result<Option<String>, PortError> {
+        match self.review {
+            Some(_) => Ok(None),
+            None => (self.lane_token)(ticket),
+        }
+    }
+
     fn ready(&self) -> Result<Arc<Connection>, PortError> {
         let connection = self.connection()?;
         match connection.capacity() {
@@ -415,9 +531,10 @@ impl JobRunner for RemoteJobRunner {
         if let Some(handle) = self.find(key)? {
             return Ok(handle);
         }
-        let order = self.policy.prepare(spec)?;
+        let mut order = self.policy.prepare(spec)?;
+        self.for_review(&mut order, spec)?;
         let key = key.to_string();
-        let token = (self.lane_token)(spec.ticket)?;
+        let token = self.launch_token(spec.ticket)?;
         match connection.call(|id| Message::Launch {
             id,
             key,
@@ -427,6 +544,10 @@ impl JobRunner for RemoteJobRunner {
             Message::Started { handle, .. } => Ok(JobHandle(handle)),
             other => Err(failed(format!("unexpected reply to launch: {other:?}"))),
         }
+    }
+
+    fn recorded_by(&self, kind: JobKind) -> Option<String> {
+        (self.review.is_some() && reviews(kind)).then(|| REVIEW_WORKER.to_string())
     }
 
     /// A model job's session lives on its worker, which says at launch
@@ -450,8 +571,9 @@ impl JobRunner for RemoteJobRunner {
         let mut order = self.policy.prepare(spec)?;
         order.prompt = Some(prompt.to_string());
         order.resume = Some(from.0.clone());
+        self.for_review(&mut order, spec)?;
         let key = key.to_string();
-        let token = (self.lane_token)(spec.ticket)?;
+        let token = self.launch_token(spec.ticket)?;
         match connection.call(|id| Message::Launch {
             id,
             key,

@@ -28,8 +28,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use serde::Deserialize;
 
 use crate::ports::PortError;
-use crate::ports::job_runner::JobKind;
 use crate::ports::job_runner::live::LiveConfig;
+use crate::ports::job_runner::{self, JobKind};
 use protocol::{CallError, Ended, FILES, JobDirState, JobEntry, Message, VERSION};
 
 /// Where the runner listens when the config names no `runner`.
@@ -119,6 +119,16 @@ pub struct WorkerConfig {
     /// `YARD_TOKEN`, and no yard config path.
     #[serde(default, deserialize_with = "api_url")]
     pub url: Option<String>,
+    /// Optional: `true` for the review worker (identities.md ticket 6). It
+    /// registers with `scope.review` under a `worker:review` token, asks
+    /// `url` for each review's fetch token, and its runner fetches each
+    /// review's head into a checkout under `worktrees`.
+    #[serde(default)]
+    pub review: bool,
+    /// Optional: where a review runner fetches a repo from, as
+    /// `<remote>/<owner>/<name>`. Default `https://github.com`.
+    #[serde(default)]
+    pub remote: Option<String>,
 }
 
 fn api_url<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<String>, D::Error> {
@@ -577,6 +587,9 @@ impl Worker {
             clones: self.config.clones.clone(),
             worktrees: self.config.worktrees.clone(),
             jobs,
+            scope: protocol::Scope {
+                review: self.config.review,
+            },
         };
         writer
             .write_all(register.line().as_bytes())
@@ -839,6 +852,11 @@ impl Worker {
                     let spent = arrived.elapsed().as_secs_f64().ceil() as u64;
                     *within = within.saturating_sub(spent);
                 }
+                if let Err(error) = self.fetch_token(&mut order) {
+                    let error = CallError::from_port(&error);
+                    self.reply(number, Message::Error { id, error });
+                    return;
+                }
                 self.forward(
                     link,
                     Message::Launch {
@@ -861,13 +879,56 @@ impl Worker {
                 return;
             }
         };
-        // A reply goes back on the connection that carried the call.
+        self.reply(number, message);
+    }
+
+    /// Send `message` back on connection `number`, the one that carried
+    /// the call it answers.
+    fn reply(&self, number: u64, message: Message) {
         let mut held = self.lock_writer();
         if let Some((n, writer)) = held.as_mut()
             && *n == number
         {
             let _ = writer.write_all(message.line().as_bytes());
         }
+    }
+
+    /// For the review worker, the order with the fetch token its runner
+    /// fetches the head with: a 1-hour `contents` read token for the repo,
+    /// asked of `yardd` with this worker's own token, which `yardd` gives
+    /// only for a repo it sent a review or verify job of (identities.md
+    /// ticket 6). The review worker takes only review orders, and a lane
+    /// host's worker none.
+    fn fetch_token(&self, order: &mut job_runner::live::Order) -> Result<(), PortError> {
+        let review = match (self.config.review, order.review.as_mut()) {
+            (false, None) => return Ok(()),
+            (true, Some(review)) => review,
+            (true, None) => {
+                return Err(failed(
+                    "the review worker takes only an order with a head to fetch".to_string(),
+                ));
+            }
+            (false, Some(_)) => {
+                return Err(failed(
+                    "a lane host's worker takes no review order".to_string(),
+                ));
+            }
+        };
+        let url = self.config.url.as_deref().ok_or_else(|| {
+            failed("the review worker has no url to ask for its fetch token".to_string())
+        })?;
+        let request = crate::service::server::Request {
+            command: crate::cli::Command::GhToken {
+                repo: review.repo.clone(),
+                workflows: false,
+            },
+            stdin: String::new(),
+            token: Some(self.token.clone()),
+        };
+        let issued = crate::service::server::ask_url(url, &request)
+            .map_err(|error| failed(format!("the fetch token for {}: {error}", review.repo)))?;
+        review.fetch_token = Some(job_runner::LaneToken(issued.text.trim().to_string()));
+        Ok(())
     }
 
     /// The runner's reply to `call`, or an `error` saying why there is none.
