@@ -1258,3 +1258,68 @@ Done when:
 - [ ] The read serves the bytes with the headers above to a session and refuses a request without one; nav carries the hash (tests).
 - [ ] The console draws the picture wherever a mark is drawn and falls back to the mark; the owner's sheet sets and clears one (tests at 390px).
 
+
+## Amendment 2026-12-05 (7): one layout for every post
+
+The thread drew the owner's posts as bubbles on the right and a role's posts flat on the left. Every post is now drawn the same way, whoever wrote it. Sketch: `console-thread-sketch.html`.
+
+| Part | Rule |
+|---|---|
+| A post | The writer's picture or mark, the name, the time, then the text at full width. The owner's name reads "You". Consecutive posts by one writer within five minutes show the picture and name once |
+| The tick | On the owner's posts, beside the time: grey when stored, blue when picked up by every role that owes (ticket 25). It is no longer under a bubble |
+| A question | A card under the asking post's text, edged in yellow while the owner owes: the question, the recommendation, and the answers as buttons, each with its one-line consequence (ticket 28). Answered, the edge goes and the card shows the answer chosen |
+| Header | Back, the title, a line with the channel and the members, and More (ticket 28) |
+| Days | A line for each day between posts |
+| Activity | The activity line of ticket 25 sits after the last post |
+| Colour | As on home: yellow for what the owner owes, the marks, and nothing else. An event line is small and grey, centred |
+
+Rejected: bubbles for the owner's posts. They make the owner's posts easy to find, and they assume two sides. A channel may come to hold more than one person, a long post or a table is squeezed into part of the width, and the channel page already draws the owner's thread starters like everyone else's.
+
+### 33. One layout for every post
+
+Depends on 28, 25 and 29.
+
+Done when:
+- [ ] A post by the owner and a post by a role are drawn by the same code path, with picture or mark, name, time and full-width text; posts by one writer within five minutes group (test).
+- [ ] The tick is beside the time on the owner's posts in both states (test).
+- [ ] A question card shows the yellow edge while owed and the chosen answer after (test).
+- [ ] Day lines, the header line and the activity line are placed as ruled (test). `console/shots.sh` takes a thread at 390px in light and dark.
+
+## Amendment 2026-12-05 (8): cards
+
+Sketch: `console-cards-sketch.html`.
+
+| Card | Rule |
+|---|---|
+| An answered question | Replaces the answered row of Amendment (7). The card keeps every option. The one chosen is marked "You chose" and the others are dimmed and cannot be pressed. The yellow edge goes, and the card's label reads "Answered <time>" |
+| Confirm what you said | The card for a `pending` record of identities.md section 4a: the title, the owner's words as recorded, who asked and where, how long it lasts and the keep-list item. "Confirm" and "Not what I said", which retracts the record |
+| Permission | The card for a `permission` post (harness.md, Amendment 2026-12-05): "<Role> wants to run a command", the role's `reason` as plain text under "<Role> says", the harness tool and its input, cut at 2,000 bytes with "Show all", and how long it has waited. The input is text a model wrote: it is drawn as plain text in a code block, escaped, and never passes through the Markdown renderer, so nothing in it can show as bold, a link or a control. When secret removal took values out, the card says "<n> values hidden: Allow runs the full command". "Allow once" and "Deny"; Deny opens a one-line note, which may be empty. When the same tool and input was asked before in the last 7 days the card says "Asked <n> times this week. A standing rule is yours to add in the harness's settings", and offers no control for it |
+| A permission answered or expired | The card stays in the thread without its buttons, reading "Allowed <time>", "Denied <time>" with the note, or "Not answered <time>", which is not shown as a deny. A thread with an expired card stays in Needs you until the owner opens it |
+| Where they show | In the thread, and the thread is in Needs you while the card waits. A permission card sorts first in Needs you |
+
+### Contract changes
+
+| Where | Change |
+|---|---|
+| Writes | `POST /api/permissions/{id}`, `{"answer": "allow" or "deny", "note": "..."}`: a session write. 409 `answered` when it is answered or expired |
+| Reads | A `permission` post carries `permission`: `{id, tool, reason, input, input_more, hidden, asked_at, expires_at, state: waiting, allowed, denied or expired, note, asked_before}` |
+| Reads | An answered question's post carries `answer` with the chosen option's id; every option stays in `options` |
+
+### 34. Answered questions and the confirm card
+
+Depends on 33 and Identities 20.
+
+Done when:
+- [ ] An answered question shows every option, the chosen one marked and the rest dimmed and inert, with no yellow edge (test).
+- [ ] The confirm card shows the five facts and both buttons act as ruled (test at 390px).
+
+### 35. The permission card
+
+Depends on 33 and H12.
+
+Done when:
+- [ ] The write answers a waiting request once and refuses a second answer; only a console session may call it (tests).
+- [ ] The card shows the role, its reason, tool, input, wait and the asked-before line; a long input is cut with "Show all" (test).
+- [ ] An input holding `**rm**`, a Markdown link and `<button>` shows each literally (test). A request with removed values shows the hidden line (test).
+- [ ] Allow once, and Deny with and without a note, send the write; the answered and expired cards read as ruled, and an expired one keeps its thread in Needs you until opened (tests).
+- [ ] A waiting permission card sorts first in Needs you (test). `console/shots.sh` takes the three cards at 390px.
