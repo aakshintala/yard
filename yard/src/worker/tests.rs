@@ -81,7 +81,12 @@ pub(crate) fn worker_config(dir: &Path, yardd: &str, token: &str) -> WorkerConfi
         url: None,
         runner: runner_socket_for(dir),
         lease: None,
-        disks: Vec::new(),
+        // A floor of 0 on the test's own worktrees, so no worker test holds
+        // its builds on the host's free disk.
+        disks: vec![crate::gauges::DiskFloor {
+            path: dir.join("worker/worktrees"),
+            min_free_gb: 0,
+        }],
         min_avail_mem_pct: 10,
         max_mem_pressure: None,
         check_env: Vec::new(),
@@ -4834,11 +4839,24 @@ fn the_worker_reads_its_lanes_disk_and_memory() {
     let dir = temp_dir("gauges");
     let mut config = worker_config(&dir, "127.0.0.1:1", RIGHT);
     config.worktrees = dir.to_path_buf();
+    config.disks = Vec::new();
     let gauges = config.gauges();
     assert_eq!(gauges.disks.len(), 1);
     assert!(gauges.disks[0].lanes);
     assert_eq!(gauges.disks[0].min_free_gb, 20);
     assert!(gauges.memory.is_some());
+}
+
+/// The test config keeps no floor on its own worktrees, so a host with less
+/// free disk than the product's lanes floor still starts every test's build.
+#[test]
+fn the_test_config_keeps_no_floor_on_its_lanes_disk() {
+    let dir = temp_dir("test-floor");
+    let config = worker_config(&dir, "127.0.0.1:1", RIGHT);
+    let gauges = config.gauges();
+    assert_eq!(gauges.disks.len(), 1);
+    assert!(gauges.disks[0].lanes);
+    assert_eq!(gauges.disks[0].min_free_gb, 0);
 }
 
 /// repos.md section 5: the first heartbeat, with the host's reading of its
