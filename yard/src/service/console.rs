@@ -75,6 +75,8 @@ const TEST_WRITE: &str = "/api/test/write";
 const ENROL: &str = include_str!("../../console/enrol.html");
 const ENROL_JS: &str = include_str!("../../console/enrol.js");
 const ORIGIN_JS: &str = include_str!("../../console/origin.js");
+/// The Markdown parser, vendored: `check.sh` pins its SHA-256.
+const MARKDOWN_JS: &str = include_str!("../../console/vendor/markdown-it.min.js");
 /// The typeface, served from here so the page loads nothing from another origin.
 const FONT_REGULAR: &[u8] =
     include_bytes!("../../console/fonts/AtkinsonHyperlegibleNext-Regular.woff2");
@@ -437,6 +439,9 @@ impl Console {
             "/enrol" => Answer::asset("text/html; charset=utf-8", ENROL),
             "/enrol.js" => Answer::asset("text/javascript; charset=utf-8", ENROL_JS),
             "/origin.js" => Answer::asset("text/javascript; charset=utf-8", ORIGIN_JS),
+            "/vendor/markdown-it.min.js" => {
+                Answer::asset("text/javascript; charset=utf-8", MARKDOWN_JS)
+            }
             "/fonts/AtkinsonHyperlegibleNext-Regular.woff2" => {
                 Answer::asset("font/woff2", FONT_REGULAR)
             }

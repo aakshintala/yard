@@ -78,6 +78,7 @@ pub(crate) fn worker_config(dir: &Path, yardd: &str, token: &str) -> WorkerConfi
         worktrees: dir.join("worker/worktrees"),
         lanes: None,
         builds: None,
+        only_marked: false,
         url: None,
         bare: Some(dir.join("worker/bare")),
         runner: runner_socket_for(dir),
@@ -361,6 +362,13 @@ fn worker_toml_requires_every_key_refuses_unknown_ones_and_reads_paths_against_t
     let ceilings = format!("{example}\nlanes = 2\nbuilds = 1\n");
     let config = WorkerConfig::parse(&ceilings, Path::new("")).unwrap();
     assert_eq!((config.lanes, config.builds), (Some(2), Some(1)));
+    assert!(!config.only_marked);
+    let marked = format!("{example}\nonly_marked = true\n");
+    assert!(
+        WorkerConfig::parse(&marked, Path::new(""))
+            .unwrap()
+            .only_marked
+    );
     let unknown = format!("{example}\nlane_cap = 2\n");
     let error = WorkerConfig::parse(&unknown, Path::new("")).unwrap_err();
     assert!(error.to_string().contains("unknown field"), "{error}");
@@ -2905,6 +2913,7 @@ fn a_worker_never_gets_a_file_it_names_read_back_in_a_prompt() {
         lanes: None,
         builds: None,
         repos: Vec::new(),
+        only_marked: false,
         refuse_harness: Vec::new(),
         check_env: Vec::new(),
     });
@@ -3160,6 +3169,7 @@ impl ScriptedWorker {
             lanes: None,
             builds,
             repos: Vec::new(),
+            only_marked: false,
             refuse_harness: Vec::new(),
             check_env: Vec::new(),
         };
@@ -5286,6 +5296,7 @@ fn the_receipt_command_holds_the_host_env_as_the_worker_appends_it() {
         lanes: None,
         builds: None,
         repos: Vec::new(),
+        only_marked: false,
         refuse_harness: Vec::new(),
         check_env: vec!["A=1".to_string()],
     });
@@ -5801,6 +5812,7 @@ fn once_trust_is_on_review_jobs_go_to_the_review_worker() {
         lanes: None,
         builds: None,
         repos: Vec::new(),
+        only_marked: false,
         refuse_harness: Vec::new(),
         check_env: Vec::new(),
     });
@@ -5874,6 +5886,7 @@ fn a_host_refusing_a_harness_is_offered_none_of_its_jobs() {
         lanes: None,
         builds: None,
         repos: Vec::new(),
+        only_marked: false,
         refuse_harness: vec!["claude".to_string()],
         check_env: Vec::new(),
     });

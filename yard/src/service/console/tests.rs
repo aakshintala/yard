@@ -276,6 +276,11 @@ fn the_page_and_its_files_are_served_with_their_types() {
         ("/app.js", "text/javascript; charset=utf-8", APP_JS),
         ("/app.css", "text/css; charset=utf-8", APP_CSS),
         ("/origin.js", "text/javascript; charset=utf-8", ORIGIN_JS),
+        (
+            "/vendor/markdown-it.min.js",
+            "text/javascript; charset=utf-8",
+            MARKDOWN_JS,
+        ),
     ] {
         let answer = get(world.addr, path);
         assert_eq!(status(&answer), "200", "{path}");
@@ -960,6 +965,7 @@ fn api_system_applies_the_workers_ceiling_to_the_caps() {
         lanes: Some(1),
         builds: Some(0),
         repos: Vec::new(),
+        only_marked: false,
         refuse_harness: Vec::new(),
         check_env: Vec::new(),
     });

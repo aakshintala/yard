@@ -120,6 +120,7 @@ Each app ticket needs the console ticket whose screen it draws to be merged, sin
 Depends on nothing. Done when:
 - [ ] `app/` is its own workspace with Rune pinned to one commit. A CI job builds it and runs its tests on Linux with no window on every pull request, and ends early when nothing under `app/` changed.
 - [ ] Install steps, named in the PR for whoever runs the yard: the repository's check command gains `app/`, and the CI job joins the required checks.
+- [ ] The typed address: a bare host is read as `https://`, `http://` is refused, and only the origin is kept. It is kept once `GET <origin>/api/nav` answers 200 with the nav read within 10 seconds; otherwise the field stays with "Could not reach Yard at <origin>" or "That address did not answer as Yard". On a later launch home opens at once, and when its read fails it shows "Try again" and "Change address"; a kept address is replaced only by one that passes (tests).
 - [ ] The PR reports the cold build time and the size of the build directory, on the Mac and on Linux, and lists the system packages Rune needs on a Linux host. Installing them on a lane host needs an administrator and is an install step; the CI job installs its own.
 - [ ] A client reads `GET /api/nav` and one thread from a console address, with tests against the console's fixtures; times draw in the device's zone.
 - [ ] The app opens a window on the Mac and in the iPhone simulator showing the address field at first launch and a placeholder Home after it (rendered tests; a note in the PR with a screenshot of each).
@@ -169,7 +170,7 @@ Depends on 3, 6, and console tickets 34 and 35 and cards ticket 3. Done when:
 
 **The owner starts using the app here**, on both devices: ticket 7 needs sign-in, which needs the install.
 
-The order after that: pictures (13) first, then acting on a thread, System and hidden channels, the Mac's own, the rest of the page and keeping up with Rune. Notifications (9, 10, 14) come after those: a notification only has to prompt the owner to open the app. Reading aloud and text size (16) and encrypted notifications (19) are last.
+The order after that: pictures (13) and files (21) first, then acting on a thread, System and hidden channels, the ticket screen (23), Settings (22), the Mac's own, search (20), the rest of the page and keeping up with Rune. Notifications (9, 10, 14) come after those: a notification only has to prompt the owner to open the app. Reading aloud and text size (16) and encrypted notifications (19) are last.
 
 ### 8. Install on the Mac and the iPhone
 
@@ -201,8 +202,8 @@ Depends on 6, and console tickets 26, 27, 28 and 38. Done when:
 
 ### 12. System and hidden channels
 
-Depends on 4, and console ticket 39. Done when:
-- [ ] The System page as the page draws it; Hide on a channel, the Hidden channels list and "Show in sidebar" (rendered tests).
+Depends on 4, and console tickets 39 and 46. Done when:
+- [ ] The System page as the page draws it after console ticket 46: the sentence, the tiles, Working on, Today, Machines, the queue, and Pause in the head; Hide on a channel, the Hidden channels list and "Show in sidebar" (rendered tests).
 
 ### 13. Pictures
 
@@ -244,3 +245,31 @@ Depends on 9, 10. Done when:
 - [ ] A note in the PR states whether a notification extension can be built for the app, in Rust or as the Swift fallback. Built only if it can; otherwise the ticket stops and says so.
 - [ ] `yardd` encrypts the thread's title to a key the device registered, and the extension shows it; where it cannot, the role-only line shows.
 - [ ] A permission card's notification has "Allow once" and "Deny", each needing the device unlocked, and each writes the answer (tests; an owner step on the iPhone).
+
+### 20. Search
+
+Depends on 6, and console ticket 41. Done when:
+- [ ] Search opens from the row at the top of Home on iPhone, and from the left column and Command-K on the Mac, with the three chips of Amendment 2026-12-06 (11) of `console-api.md` (rendered tests at 390 points wide and at 1200).
+- [ ] A thread's row and a ticket's row are drawn as ruled; opening a thread goes to the first match, marks the words and steps through matches; on the Mac it opens in the rail (tests).
+- [ ] The app asks 200 ms after the last key and drops an older answer (test).
+
+### 21. Files on a post
+
+Depends on 13, and console ticket 43. Done when:
+- [ ] An image on a post draws within the bounds of Amendment 2026-12-06 (12) of `console-api.md`, reserves its space, and opens at full size with pinch to zoom on iPhone (rendered tests).
+- [ ] Another kind draws as a row; a press opens the viewer's address in the system's browser (test of the address; the opening behind `platform`).
+- [ ] The reply box and the new-thread box attach a photo, a file and a pasted image, on iPhone from the photo library and the Files picker and on the Mac by a picker, paste and a drop on the window (tests of the upload; the pickers behind `platform`).
+
+### 22. Settings
+
+Depends on 14, and console ticket 47. Done when:
+- [ ] The Settings screen of console-api.md Amendment (13), reached from the gear on home and, on the Mac, from "Settings…" in the app's menu on Command-comma; each row opens its screen, and Notifications is the sheet of ticket 14 (rendered tests).
+- [ ] An operating setting is set and cleared from the app; the stopping controls ask before they act (tests).
+- [ ] The foot holds the app's version beside the server's, and "Change address", which opens the address field of ticket 1.
+
+### 23. The ticket screen
+
+Depends on 6, and console ticket 48. Done when:
+- [ ] The ticket screen of console-api.md Amendment (13): the head, what it is for, the journey, the decisions and the two controls, for each fixture (rendered tests).
+- [ ] A ticket id in a post, a row of System and a search result each open it; "Pull request" and the issue open in the system's browser.
+

@@ -698,6 +698,33 @@ impl Server {
             Command::Lane {
                 command: LaneCommand::Stop { ticket, by, why },
             } => self.stop_lane(*ticket, named(by)?, why),
+            Command::Ticket {
+                command:
+                    TicketCommand::Mark {
+                        ticket,
+                        mark,
+                        clear,
+                        by,
+                    },
+            } => self.mark(*ticket, mark, *clear, named(by)?),
+            Command::Ticket {
+                command: TicketCommand::Show { ticket },
+            } => {
+                let store = Store::open_configured(&self.config, self.clock.clone())?;
+                let mut output = crate::cli::execute_store(
+                    &request.command,
+                    &store,
+                    &self.config,
+                    &mut request.stdin.as_bytes(),
+                )?;
+                // Why the last tick placed it nowhere, such as "held for
+                // host <name>: down".
+                if let Some((_, why)) = self.shared.lock().unplaced.get(ticket) {
+                    output.text += &format!("\nunplaced: {why}");
+                    output.value["unplaced"] = json!(why);
+                }
+                Ok(output)
+            }
             Command::Wait {
                 for_name,
                 after,
@@ -712,8 +739,12 @@ impl Server {
                 wait_output(&store, &pace, for_name, *after, *timeout, gone)
             }
             command => {
+                // A claim is held to the host marks inside its own
+                // transaction, as the workers say now which hosts take only
+                // marked tickets.
                 let mut store = Store::open_configured(&self.config, self.clock.clone())?
                     .with_held_tokens(self.shared.tokens.clone())
+                    .with_only_marked(dispatcher::only_marked_hosts(&self.config, &self.shared))
                     .with_branch_heads(super::branch_heads(self.lanes.clone()));
                 // A post an activation writes names it (D-170-1, 1).
                 if let Presented::Valid(token) = &caller.token
@@ -797,6 +828,77 @@ impl Server {
                 }
             }
         }
+    }
+
+    /// `yard ticket mark <id> host:<name>`, or `host --clear`. A mark that
+    /// could never be placed is refused and nothing is written: a host not
+    /// in `[hosts]`, a ticket already placed on another host, and, for a
+    /// host whose worker has said what it takes, a repo it does not list or
+    /// an `outside` ticket for a host that takes only marked tickets
+    /// (identities.md section 3). What is known only later is said at
+    /// placement ([`dispatcher::place_ready`]).
+    fn mark(&self, id: TicketId, mark: &str, clear: bool, by: &str) -> Result<Output, CliError> {
+        let host = match (mark, clear) {
+            ("host", true) => None,
+            (_, true) => {
+                return Err(CliError::Usage(
+                    "--clear removes the host mark: give `host --clear`".to_string(),
+                ));
+            }
+            (mark, false) => match mark.strip_prefix("host:").filter(|name| !name.is_empty()) {
+                Some(name) => Some(name),
+                None => {
+                    return Err(CliError::Usage(format!(
+                        "{mark} is not a mark: give host:<name>"
+                    )));
+                }
+            },
+        };
+        let store = Store::open_configured(&self.config, self.clock.clone())?;
+        let ticket = store.ticket(id)?;
+        if let Some(host) = host {
+            let refuse = |why: String| Err(CliError::Service(format!("{id} not marked: {why}")));
+            if !self.config.hosts.contains_key(host) {
+                return refuse(format!("host {host} is not in yardd's [hosts]"));
+            }
+            if let Some(placed) =
+                dispatcher::pinned(&store.events(id)?, &self.config).filter(|placed| placed != host)
+            {
+                return refuse(format!("it is placed on {placed}"));
+            }
+            // A worker's repos and `only_marked` are known once it has sent
+            // its `capacity`; a host in this process lists every repo.
+            let heard = !self.config.remote(host)
+                || self
+                    .shared
+                    .workers
+                    .get(host)
+                    .and_then(|connection| connection.capacity())
+                    .is_some();
+            if heard {
+                if !dispatcher::serves(&self.config, &self.shared, host, &ticket.repo) {
+                    return refuse(format!("{host} does not list {}", ticket.repo));
+                }
+                if ticket.outside && dispatcher::only_marked(&self.config, &self.shared, host) {
+                    return refuse(format!(
+                        "{host} takes only marked tickets, and {id}'s text came from outside \
+                         the team"
+                    ));
+                }
+            }
+        }
+        let row = store.set_host_mark(id, host, by)?;
+        let text = match host {
+            Some(host) => format!("{id} marked host:{host} by {by}"),
+            None => format!("{id} host mark cleared by {by}"),
+        };
+        Ok(Output {
+            value: serde_json::to_value(row).map_err(StoreError::from)?,
+            text,
+            code: 0,
+            raw: false,
+            notes: Vec::new(),
+        })
     }
 
     /// `yard lane stop`: the console's stop-lane press for a caller that
@@ -1185,6 +1287,7 @@ fn names_a_path(command: &Command) -> Option<&'static str> {
             | TicketCommand::Tier { .. }
             | TicketCommand::Priority { .. }
             | TicketCommand::FixesMain { .. }
+            | TicketCommand::Mark { .. }
             | TicketCommand::Block { .. }
             | TicketCommand::Unblock { .. } => None,
         },
@@ -1332,7 +1435,8 @@ fn claimed_name(command: &Command) -> Option<&str> {
                 | TicketCommand::Tier { by, .. }
                 | TicketCommand::Edit { by, .. }
                 | TicketCommand::Priority { by, .. }
-                | TicketCommand::FixesMain { by, .. },
+                | TicketCommand::FixesMain { by, .. }
+                | TicketCommand::Mark { by, .. },
         }
         | Command::Park {
             command: ParkCommand::Move { by, .. },
@@ -1347,7 +1451,9 @@ fn claimed_name(command: &Command) -> Option<&str> {
         | Command::Topic {
             command:
                 TopicCommand::Place { by, .. }
+                | TopicCommand::Rename { by, .. }
                 | TopicCommand::Attach { by, .. }
+                | TopicCommand::Reopen { by, .. }
                 | TopicCommand::Detach { by, .. },
         }
         | Command::Activation {

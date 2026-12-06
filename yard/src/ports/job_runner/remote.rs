@@ -61,6 +61,8 @@ pub struct Capacity {
     pub lanes: Option<u32>,
     pub builds: Option<u32>,
     pub repos: Vec<String>,
+    /// The host takes only tickets marked for it (identities.md section 3).
+    pub only_marked: bool,
     /// The harnesses the host runs no job on.
     pub refuse_harness: Vec<String>,
     /// The host's `worker.toml` `check_env`, as configured.
@@ -165,6 +167,7 @@ impl Connection {
                 lanes,
                 builds,
                 repos,
+                only_marked,
                 refuse_harness,
                 check_env,
             } => {
@@ -172,6 +175,7 @@ impl Connection {
                     lanes: *lanes,
                     builds: *builds,
                     repos: repos.clone(),
+                    only_marked: *only_marked,
                     refuse_harness: refuse_harness.clone(),
                     check_env: check_env.clone(),
                 };

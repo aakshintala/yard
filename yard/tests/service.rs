@@ -4173,6 +4173,18 @@ pub fn fake_worker_with_lanes(
     repos: &[&str],
     lanes: Option<u32>,
 ) -> std::net::TcpStream {
+    fake_worker_with(shared, host, repos, lanes, false)
+}
+
+/// [`fake_worker_with_lanes`] whose `capacity` also says whether the host
+/// takes only marked tickets.
+pub fn fake_worker_with(
+    shared: &Shared,
+    host: &str,
+    repos: &[&str],
+    lanes: Option<u32>,
+    only_marked: bool,
+) -> std::net::TcpStream {
     use yard::ports::job_runner::remote::Connection;
     use yard::worker::protocol::Message;
     let tcp = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -4183,6 +4195,7 @@ pub fn fake_worker_with_lanes(
         lanes,
         builds: None,
         repos: repos.iter().map(ToString::to_string).collect(),
+        only_marked,
         refuse_harness: Vec::new(),
         check_env: Vec::new(),
     });
@@ -6149,6 +6162,411 @@ fn a_ticket_pinned_to_a_full_host_waits_while_another_host_has_a_lane() {
     );
 }
 
+/// The error a request gets, or a panic when it succeeds.
+fn refused(world: &World, args: &[&str]) -> String {
+    let cli = Cli::try_parse_from(["yard", "--config", "c"].iter().chain(args)).unwrap();
+    let request = Request {
+        command: cli.command,
+        stdin: String::new(),
+        token: None,
+    };
+    match world.server().answer(&request) {
+        Response::Error(error) => error,
+        Response::Ok(output) => panic!("{args:?} was not refused: {}", output.text),
+    }
+}
+
+/// A ticket of `example/widgets` whose text came from outside the team.
+fn outside_ticket(world: &World, title: &str) -> TicketId {
+    let new = NewTicket {
+        github_issue: None,
+        repo: "example/widgets".to_string(),
+        title: title.to_string(),
+        body: String::new(),
+        kind: TicketKind::Task,
+        internal: false,
+        blocked_by: Vec::new(),
+        tier: Tier::Normal,
+    };
+    let moved = yard::store::Moved {
+        outside: true,
+        ..Default::default()
+    };
+    world.store.new_ticket_moved(&new, &moved).unwrap().id
+}
+
+/// identities.md section 3, ticket 12: a host whose worker sets
+/// `only_marked` is offered only tickets marked for it whose text came from
+/// inside the team, by the dispatcher and by `yard run --host` alike.
+#[test]
+fn a_host_that_takes_only_marked_tickets_is_offered_only_inside_tickets_marked_for_it() {
+    // lane-host runs through a worker that is not connected; far-host's
+    // worker takes only marked tickets.
+    let mut world = two_hosts("only-marked", |text| {
+        text.replacen(
+            "builds = 1\n",
+            "builds = 1\nworker_token = \"keys/lane.token\"\n",
+            1,
+        )
+    });
+    let _far = fake_worker_with(&world.shared, "far-host", &["example/widgets"], None, true);
+    let unmarked = world.ticket("unmarked", TicketKind::Task);
+    let outside = outside_ticket(&world, "outside");
+    let marked = world.ticket("marked", TicketKind::Task);
+    // The command refuses to mark an outside ticket for this host; the mark
+    // is set under it, as for a ticket that became outside after its mark.
+    let error = refused(&world, &["ticket", "mark", "t-2", "host:far-host"]);
+    assert!(
+        error.contains("t-2's text came from outside the team"),
+        "{error}"
+    );
+    world
+        .store
+        .set_host_mark(outside, Some("far-host"), "surveyor")
+        .unwrap();
+    world.ask(&["ticket", "mark", "t-3", "host:far-host"]);
+
+    assert_eq!(world.tick(), [marked]);
+    assert_eq!(placed_on(&world, marked).as_deref(), Some("far-host"));
+    assert_eq!(placed_on(&world, unmarked), None);
+    assert_eq!(placed_on(&world, outside), None);
+    let status = world.ask(&["status"]);
+    assert_eq!(
+        status.value["unplaced"],
+        json!([
+            {"ticket": "t-1", "repo": "example/widgets",
+             "why": "every connected host that lists example/widgets takes only tickets marked for it"},
+            {"ticket": "t-2", "repo": "example/widgets",
+             "why": "held for host far-host: far-host takes only marked tickets, and t-2's text came from outside the team"},
+        ])
+    );
+    let show = world.ask(&["ticket", "show", "t-2"]);
+    assert!(
+        show.text.contains("\nmarked: host:far-host")
+            && show
+                .text
+                .contains("\nunplaced: held for host far-host: far-host takes only"),
+        "{}",
+        show.text
+    );
+
+    // An explicit run on the host is held to the same rules, and writes nothing.
+    let error = refused(&world, &["run", "t-1", "--host", "far-host"]);
+    assert!(
+        error.contains("far-host takes only tickets marked host:far-host"),
+        "{error}"
+    );
+    let error = refused(&world, &["run", "t-2", "--host", "far-host"]);
+    assert!(error.contains("came from outside the team"), "{error}");
+    // So is a claim as the host's holder.
+    let error = refused(
+        &world,
+        &[
+            "claim",
+            "t-1",
+            "--holder",
+            "run@far-host",
+            "--lease-secs",
+            "60",
+        ],
+    );
+    assert!(
+        error.contains("t-1 not claimed: far-host takes only"),
+        "{error}"
+    );
+    for ticket in [unmarked, outside] {
+        assert_eq!(placed_on(&world, ticket), None);
+        assert!(
+            world
+                .store
+                .held_by("run@far-host")
+                .unwrap()
+                .iter()
+                .all(|id| *id != ticket)
+        );
+    }
+}
+
+/// identities.md section 3, ticket 12: a ticket marked for a host runs on
+/// no other, and while its host cannot take it the reason is shown.
+#[test]
+fn a_ticket_marked_for_a_host_runs_on_no_other_and_says_why_it_waits() {
+    let mut world = two_hosts("marked-elsewhere", |text| text);
+    let a = world.ticket("a", TicketKind::Task);
+    // far-host's worker is not connected: the mark is taken, and the ticket
+    // is held for its host, not run on lane-host, which has a lane free.
+    let marked = world.ask(&["ticket", "mark", "t-1", "host:far-host"]);
+    assert_eq!(marked.value["name"], "ticket.marked");
+    assert_eq!(
+        world.store.ticket(a).unwrap().host_mark.as_deref(),
+        Some("far-host")
+    );
+    assert_eq!(world.tick(), []);
+    let status = world.ask(&["status"]);
+    assert_eq!(
+        status.value["unplaced"],
+        json!([{"ticket": "t-1", "repo": "example/widgets", "why": "held for host far-host: down"}])
+    );
+    assert!(
+        status
+            .text
+            .contains("unplaced: t-1 (example/widgets): held for host far-host: down"),
+        "{}",
+        status.text
+    );
+    let error = refused(&world, &["run", "t-1", "--host", "lane-host"]);
+    assert!(
+        error.contains("t-1 is marked for host far-host, not lane-host"),
+        "{error}"
+    );
+    let error = refused(&world, &["run", "t-1"]);
+    assert!(error.contains("marked for host far-host"), "{error}");
+    let error = refused(
+        &world,
+        &[
+            "claim",
+            "t-1",
+            "--holder",
+            "run@lane-host",
+            "--lease-secs",
+            "60",
+        ],
+    );
+    assert!(
+        error.contains("marked for host far-host, not lane-host"),
+        "{error}"
+    );
+    let error = refused(
+        &world,
+        &["claim", "t-1", "--holder", "someone", "--lease-secs", "60"],
+    );
+    assert!(error.contains("claimed only as run@far-host"), "{error}");
+    assert_eq!(placed_on(&world, a), None);
+
+    // Its host back, it runs there.
+    let _far = fake_worker(&world.shared, "far-host", &["example/widgets"]);
+    assert_eq!(world.tick(), [a]);
+    assert_eq!(placed_on(&world, a).as_deref(), Some("far-host"));
+}
+
+/// identities.md section 3, D-162-1: a ticket marked for a host that
+/// `yard host forget` took it from, and unparked, runs on no other host; and
+/// a marked ticket that holds a claim says why it waits as a ready one does.
+#[test]
+fn a_forgotten_marked_ticket_runs_on_no_other_host_and_a_held_one_says_why_it_waits() {
+    let mut world = two_hosts("mark-forgotten", |text| text);
+    let far = fake_worker(&world.shared, "far-host", &["example/widgets"]);
+    let a = world.ticket("a", TicketKind::Task);
+    world.ask(&["ticket", "mark", "t-1", "host:far-host"]);
+    assert_eq!(world.tick(), [a]);
+    assert_eq!(world.store.held_by("run@far-host").unwrap(), [a]);
+
+    // Its host drops: the ticket holds a claim, so it is no ready ticket,
+    // and still says why it does not run.
+    let connection = world.shared.workers.get("far-host").unwrap();
+    world.shared.workers.remove(&connection);
+    world.tick();
+    let status = world.ask(&["status"]);
+    assert_eq!(
+        status.value["unplaced"],
+        json!([{"ticket": "t-1", "repo": "example/widgets", "why": "held for host far-host: down"}])
+    );
+    drop(far);
+
+    // `host forget` parks it host_lost and drops the claim; unparked, it is
+    // judged where it would run now, the service host, and refused there.
+    park(&world, a, "host_lost");
+    world.store.release_claim(a, "run@far-host").unwrap();
+    world.ask(&["unpark", "t-1", "--by", "flywheel"]);
+    let mut medians = yard::dispatcher::Medians::new();
+    let admitted = yard::dispatcher::admit(
+        &world.store,
+        world.config(),
+        &*world.lanes,
+        &world.shared,
+        a,
+        None,
+        &mut medians,
+    )
+    .unwrap();
+    let why = admitted.unwrap_err();
+    assert!(
+        why.contains("t-1 is marked for host far-host, not lane-host"),
+        "{why}"
+    );
+}
+
+/// identities.md section 3, D-162-2: a host that turns `only_marked` drains
+/// the unmarked ticket it holds and takes no new unmarked one; a ticket whose
+/// mark was set and cleared after its claim is not drained.
+#[test]
+fn a_host_that_turns_only_marked_drains_what_it_holds_and_takes_nothing_new() {
+    let world = two_hosts("mark-drain", |text| text);
+    let far = fake_worker(&world.shared, "far-host", &["example/widgets"]);
+    let [a, b, c] = ["a", "b", "c"].map(|title| world.ticket(title, TicketKind::Task));
+    let lease = std::time::Duration::from_secs(600);
+    world.store.claim(a, "run@far-host", lease).unwrap();
+    world.store.claim(c, "run@far-host", lease).unwrap();
+    // Its worker reports `only_marked` after the claims.
+    world
+        .shared
+        .workers
+        .remove(&world.shared.workers.get("far-host").unwrap());
+    drop(far);
+    let _far = fake_worker_with(&world.shared, "far-host", &["example/widgets"], None, true);
+    world.ask(&["ticket", "mark", "t-3", "host:far-host"]);
+    world.ask(&["ticket", "mark", "t-3", "host", "--clear"]);
+
+    let admit = |ticket| {
+        let mut medians = yard::dispatcher::Medians::new();
+        yard::dispatcher::admit(
+            &world.store,
+            world.config(),
+            &*world.lanes,
+            &world.shared,
+            ticket,
+            Some("far-host"),
+            &mut medians,
+        )
+        .unwrap()
+    };
+    assert_eq!(admit(a), Ok("far-host".to_string()));
+    let why = admit(b).unwrap_err();
+    assert!(why.contains("far-host takes only tickets marked"), "{why}");
+    let why = admit(c).unwrap_err();
+    assert!(why.contains("far-host takes only tickets marked"), "{why}");
+}
+
+/// identities.md section 3, D-162-1: a marked ticket that keeps its claim
+/// through a park, unparked while its host's lanes are full, says it is held
+/// for the host.
+#[test]
+fn a_held_marked_ticket_waiting_for_a_lane_says_it_is_held_for_its_host() {
+    let mut world = two_hosts("mark-waiting", |text| text);
+    let _far = fake_worker(&world.shared, "far-host", &["example/widgets"]);
+    let [a, b] = ["a", "b"].map(|title| world.ticket(title, TicketKind::Task));
+    world.ask(&["ticket", "mark", "t-1", "host:far-host"]);
+    world.ask(&["ticket", "mark", "t-2", "host:far-host"]);
+    assert_eq!(world.tick(), [a]);
+    // a parks and frees far-host's one lane for b; unparked, it waits.
+    park(&world, a, "job_failed");
+    assert_eq!(world.tick(), [b]);
+    world.ask(&["unpark", "t-1", "--by", "flywheel"]);
+    world.clock.advance(WAIT);
+    // b's pass goes on; a's is refused for want of a lane.
+    assert_eq!(world.tick(), [b]);
+    assert_eq!(world.store.held_by("run@far-host").unwrap(), [a, b]);
+
+    let status = world.ask(&["status"]);
+    let unplaced = status.value["unplaced"].as_array().unwrap();
+    assert_eq!(unplaced.len(), 1, "{unplaced:?}");
+    assert_eq!(unplaced[0]["ticket"], "t-1");
+    let why = unplaced[0]["why"].as_str().unwrap();
+    assert!(why.starts_with("held for host far-host: "), "{why}");
+    assert!(why.contains("far-host"), "{why}");
+}
+
+/// identities.md section 3, D-162-1: the mark is read when the claim is
+/// written. A mark cleared after admission lets nothing through to a host
+/// that takes only marked tickets.
+#[test]
+fn a_mark_cleared_after_admission_is_seen_at_the_claim() {
+    let world = two_hosts("mark-cleared", |text| text);
+    let _far = fake_worker_with(&world.shared, "far-host", &["example/widgets"], None, true);
+    let a = world.ticket("a", TicketKind::Task);
+    world.ask(&["ticket", "mark", "t-1", "host:far-host"]);
+    let mut medians = yard::dispatcher::Medians::new();
+    let admitted = yard::dispatcher::admit(
+        &world.store,
+        world.config(),
+        &*world.lanes,
+        &world.shared,
+        a,
+        Some("far-host"),
+        &mut medians,
+    )
+    .unwrap();
+    assert_eq!(admitted, Ok("far-host".to_string()));
+
+    world.ask(&["ticket", "mark", "t-1", "host", "--clear"]);
+
+    // The conductor's store, as `LiveLanes::pass` opens it.
+    let conductor = Store::open_configured(world.config(), world.clock.clone())
+        .unwrap()
+        .with_only_marked(yard::dispatcher::only_marked_hosts(
+            world.config(),
+            &world.shared,
+        ));
+    let error = conductor
+        .claim(a, "run@far-host", std::time::Duration::from_secs(60))
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains("t-1 not claimed: far-host takes only tickets marked"),
+        "{error}"
+    );
+    assert!(world.store.held_by("run@far-host").unwrap().is_empty());
+}
+
+/// identities.md section 3, D-162-1: `yard ticket mark` refuses a mark that
+/// could never be placed, replaces a mark, and `host --clear` removes it.
+#[test]
+fn ticket_mark_refuses_a_mark_no_host_would_take_and_replaces_or_clears() {
+    let world = two_hosts("mark-command", |text| text);
+    let _far = fake_worker_with(&world.shared, "far-host", &["example/other"], None, true);
+    let a = world.ticket("a", TicketKind::Task);
+    let _outside = outside_ticket(&world, "outside");
+    let events = || world.store.events(a).unwrap().len();
+    let before = events();
+    for (args, why) in [
+        (
+            &["ticket", "mark", "t-1", "host:nowhere"][..],
+            "host nowhere is not in yardd's [hosts]",
+        ),
+        (
+            &["ticket", "mark", "t-1", "host:far-host"],
+            "far-host does not list example/widgets",
+        ),
+        (
+            &["ticket", "mark", "t-1", "far-host"],
+            "far-host is not a mark: give host:<name>",
+        ),
+        (&["ticket", "mark", "t-1", "host:"], "is not a mark"),
+        (
+            &["ticket", "mark", "t-1", "host:lane-host", "--clear"],
+            "give `host --clear`",
+        ),
+    ] {
+        let error = refused(&world, args);
+        assert!(error.contains(why), "{args:?}: {error}");
+    }
+    assert_eq!(events(), before);
+    assert_eq!(world.store.ticket(a).unwrap().host_mark, None);
+
+    // An outside ticket marked for a host that takes any ticket is fine.
+    world.ask(&["ticket", "mark", "t-2", "host:lane-host"]);
+    world.ask(&["ticket", "mark", "t-1", "host:lane-host"]);
+    let show = world.ask(&["ticket", "show", "t-1"]);
+    assert_eq!(show.value["host_mark"], "lane-host");
+    // A second mark replaces the first; a clear removes it.
+    world
+        .shared
+        .workers
+        .remove(&world.shared.workers.get("far-host").unwrap());
+    world.ask(&["ticket", "mark", "t-1", "host:far-host"]);
+    assert_eq!(
+        world.store.ticket(a).unwrap().host_mark.as_deref(),
+        Some("far-host")
+    );
+    let cleared = world.ask(&["ticket", "mark", "t-1", "host", "--clear"]);
+    assert!(
+        cleared.text.contains("host mark cleared"),
+        "{}",
+        cleared.text
+    );
+    assert_eq!(world.store.ticket(a).unwrap().host_mark, None);
+}
+
 #[test]
 fn a_ticket_whose_repo_is_not_configured_is_logged_once_and_listed_as_unplaced() {
     let mut world = World::new("unconfigured");
@@ -6408,6 +6826,7 @@ fn a_connected_worker_that_has_sent_no_capacity_has_no_caps_until_it_does() {
         lanes: Some(1),
         builds: None,
         repos: Vec::new(),
+        only_marked: false,
         refuse_harness: Vec::new(),
         check_env: Vec::new(),
     });
@@ -6434,6 +6853,7 @@ fn a_cap_over_a_workers_capacity_takes_effect_at_the_capacity() {
         lanes: Some(2),
         builds: Some(3),
         repos: vec!["example/widgets".to_string()],
+        only_marked: false,
         refuse_harness: Vec::new(),
         check_env: Vec::new(),
     });
@@ -6527,6 +6947,7 @@ fn a_close_runs_though_its_hosts_lane_ceiling_fell_to_zero() {
         lanes: Some(0),
         builds: None,
         repos: vec!["example/widgets".to_string()],
+        only_marked: false,
         refuse_harness: Vec::new(),
         check_env: Vec::new(),
     });
@@ -6634,6 +7055,7 @@ fn worker_with_ceiling(
         lanes: None,
         builds,
         repos: vec!["example/widgets".to_string()],
+        only_marked: false,
         refuse_harness: Vec::new(),
         check_env: Vec::new(),
     });
@@ -6691,6 +7113,7 @@ fn a_build_ceiling_lowered_between_ticks_holds_for_the_next_build_a_running_pass
                 lanes: None,
                 builds: Some(1),
                 repos: vec!["example/widgets".to_string()],
+                only_marked: false,
                 refuse_harness: Vec::new(),
                 check_env: Vec::new(),
             });
@@ -6809,6 +7232,7 @@ fn a_hosts_caps_are_the_lower_of_yardds_and_its_workers_ceiling() {
         lanes,
         builds,
         repos: Vec::new(),
+        only_marked: false,
         refuse_harness: Vec::new(),
         check_env: Vec::new(),
     };
