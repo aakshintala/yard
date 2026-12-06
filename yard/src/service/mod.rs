@@ -280,6 +280,9 @@ impl Shared {
 
 /// What the service runs passes and reads main through. The live one wires
 /// the real adapters from the config; tests use the fakes.
+/// The live git and GitHub [`Lanes::move_ports`] gives.
+pub type MovePorts = (Box<dyn Git>, Box<dyn crate::ports::github::GitHub>);
+
 pub trait Lanes: Send + Sync {
     /// Run one conductor pass over the ticket on this host, through
     /// [`run_pass`].
@@ -313,6 +316,17 @@ pub trait Lanes: Send + Sync {
         Err(ConductorError::Port(PortError::Failed {
             port: "job_runner",
             message: format!("this yardd runs no jobs, so cannot stop {key}"),
+        }))
+    }
+
+    /// Live git and GitHub for the repo, as `yard export github` and
+    /// `yard ticket return` write them (move.md sections 6 and 8): git on
+    /// this box's clone, pushing with yard's credentials. Lanes with no
+    /// live adapters have none.
+    fn move_ports(&self, repo: &str) -> Result<MovePorts, ConductorError> {
+        Err(ConductorError::Port(PortError::Failed {
+            port: "git",
+            message: format!("this yardd has no live adapters to write {repo} with"),
         }))
     }
 
@@ -747,6 +761,11 @@ impl Lanes for LiveLanes {
             live_ports(&self.config, &self.yard, Some(&repo), &self.tokens)?.jobs,
         )?;
         stop_jobs(&store, host, shared, &*jobs, ticket, keys)
+    }
+
+    fn move_ports(&self, repo: &str) -> Result<MovePorts, ConductorError> {
+        let live = live_ports(&self.config, &self.yard, Some(repo), &self.tokens)?;
+        Ok((Box::new(live.git), Box::new(live.github)))
     }
 
     fn main_ci(&self, repo: &str) -> Result<BaseCi, ConductorError> {

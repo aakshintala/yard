@@ -281,6 +281,23 @@ pub enum IssueState {
     Closed,
 }
 
+/// What [`GitHub::upsert_comment`] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CommentWrite {
+    Posted,
+    Edited,
+    /// The comment was there with the same text.
+    Unchanged,
+}
+
+fn writes_no_issues() -> PortError {
+    PortError::Failed {
+        port: "github",
+        message: "this GitHub adapter writes no issue comments or labels".to_string(),
+    }
+}
+
 fn reads_no_issues() -> PortError {
     PortError::Failed {
         port: "github",
@@ -403,6 +420,38 @@ pub trait GitHub {
     /// Whether the issue is open or closed.
     fn issue_state(&self, _repo: &str, _issue: IssueNumber) -> Result<IssueState, PortError> {
         Err(reads_no_issues())
+    }
+
+    /// Make the agents App's comment on the issue whose first line is
+    /// `marker` read `marker`, a blank line, then `body`: posted when there
+    /// is none, edited in place when its text differs, left alone when it
+    /// is the same. Only the App's own comment counts, as for
+    /// [`GitHub::post_resolution`]. One comment per marker, however many
+    /// calls (move.md section 8).
+    fn upsert_comment(
+        &self,
+        _repo: &str,
+        _issue: IssueNumber,
+        _marker: &str,
+        _body: &str,
+    ) -> Result<CommentWrite, PortError> {
+        Err(writes_no_issues())
+    }
+
+    /// Put `label` on the issue. One it carries already stays.
+    fn add_label(&self, _repo: &str, _issue: IssueNumber, _label: &str) -> Result<(), PortError> {
+        Err(writes_no_issues())
+    }
+
+    /// Take `label` off the issue. One it does not carry is removed with
+    /// success.
+    fn remove_label(
+        &self,
+        _repo: &str,
+        _issue: IssueNumber,
+        _label: &str,
+    ) -> Result<(), PortError> {
+        Err(writes_no_issues())
     }
 
     /// The failed checks on the head of the base branch, each with its run,
@@ -573,6 +622,24 @@ impl GitHub for ForTicket<'_> {
 
     fn issue_state(&self, repo: &str, issue: IssueNumber) -> Result<IssueState, PortError> {
         self.scoped(|github| github.issue_state(repo, issue))
+    }
+
+    fn upsert_comment(
+        &self,
+        repo: &str,
+        issue: IssueNumber,
+        marker: &str,
+        body: &str,
+    ) -> Result<CommentWrite, PortError> {
+        self.scoped(|github| github.upsert_comment(repo, issue, marker, body))
+    }
+
+    fn add_label(&self, repo: &str, issue: IssueNumber, label: &str) -> Result<(), PortError> {
+        self.scoped(|github| github.add_label(repo, issue, label))
+    }
+
+    fn remove_label(&self, repo: &str, issue: IssueNumber, label: &str) -> Result<(), PortError> {
+        self.scoped(|github| github.remove_label(repo, issue, label))
     }
 
     fn base_failed(&self, repo: &str) -> Result<Vec<Check>, PortError> {

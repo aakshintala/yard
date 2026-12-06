@@ -609,6 +609,12 @@ pub enum Command {
         #[command(subcommand)]
         command: ImportCommand,
     },
+    /// Send a repo's open tickets back to their issues for the old tools
+    /// (`docs/design/move.md`, section 8).
+    Export {
+        #[command(subcommand)]
+        command: ExportCommand,
+    },
     /// Search and read the closed issues and comments the import archived
     /// (`docs/design/move.md`, section 3). Read-only; never a ticket.
     Archive {
@@ -667,6 +673,24 @@ pub enum PipelineCommand {
     Show {
         /// The pipeline. Default: `default`.
         name: Option<String>,
+    },
+}
+
+#[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ExportCommand {
+    /// For each open ticket of the repo: push its saved head to its branch,
+    /// write its blockers, park, decisions and notes as one comment on its
+    /// issue, and put back a process label the old tools read. Refuses, and
+    /// writes nothing, while any ticket runs or any state has no label. A
+    /// second run edits the same comments.
+    Github {
+        /// The repo, `owner/name`, as the config names it.
+        repo: String,
+        /// The role exporting. Checked against the caller's token. Default:
+        /// the caller.
+        #[arg(long)]
+        by: Option<String>,
     },
 }
 
@@ -851,12 +875,19 @@ pub enum CommitmentCommand {
         /// ticket:<id>:closed, ticket:<id>:merged, ticket:<id>:parked,
         /// ticket:<id>:parked:<reason>, post:<kind>, post:<kind>:<ticket>,
         /// topic:<id>:closed, at:<YYYY-MM-DDTHH:MMZ> (UTC), or in:<n>m,
-        /// in:<n>h, in:<n>d (stored as at:).
+        /// in:<n>h, in:<n>d (stored as at:). With --repeat: ticket:*:new,
+        /// ticket:*:closed, ticket:*:merged, ticket:*:parked[:<reason>],
+        /// post:<kind> (not post:due), every:<n>h or every:<n>d.
         #[arg(long)]
         when: String,
         /// What to do when it fires, at most 400 bytes.
         #[arg(long)]
         then: String,
+        /// Fire on every match and stay open until dropped. Needs the
+        /// role's max_tokens_per_day; every: is at least 1 hour; at most
+        /// 10 per role.
+        #[arg(long)]
+        repeat: bool,
     },
     /// Print commitments, oldest first. Default: open and fired.
     List {
@@ -974,6 +1005,23 @@ pub enum TicketCommand {
     },
     /// Print the ready list: open tickets with no open blocker and no live claim.
     Ready,
+    /// Send a ticket back to the old tools (`docs/design/move.md`, section
+    /// 6): its saved head pushed to its branch, one comment on its issue with
+    /// its blockers, park, decisions and notes, a process label put back and
+    /// the trial label taken off. Then the ticket closes, reason `returned`;
+    /// its issue stays open. Refused on a running ticket and one with no
+    /// issue.
+    Return {
+        #[arg(value_parser = parse_ticket)]
+        ticket: TicketId,
+        /// Why it goes back. Written into the comment.
+        #[arg(long, value_parser = parse_why)]
+        why: String,
+        /// The role sending it back. Checked against the caller's token: it
+        /// must be the caller's own name. Default: the caller.
+        #[arg(long)]
+        by: Option<String>,
+    },
     /// Ask for a ticket to close with no merge, and drop any claim on it.
     /// The next `yard run` posts the note on the issue and closes it.
     Close {
@@ -1287,6 +1335,13 @@ fn parse_note(text: &str) -> Result<String, String> {
     }
 }
 
+fn parse_why(text: &str) -> Result<String, String> {
+    match text.trim().is_empty() {
+        true => Err("--why is blank".to_string()),
+        false => Ok(text.to_string()),
+    }
+}
+
 fn parse_kind(text: &str) -> Result<TicketKind, serde_json::Error> {
     serde_json::from_value(Value::String(text.to_string()))
 }
@@ -1586,6 +1641,8 @@ pub enum CliError {
     Usage(String),
     #[error(transparent)]
     Import(#[from] crate::import::ImportError),
+    #[error(transparent)]
+    Export(#[from] crate::export::ExportError),
 }
 
 /// What a command prints, and the exit code.
@@ -1999,6 +2056,7 @@ pub fn live_ports(
         team_logins: Vec::new(),
         milestones: Vec::new(),
         import: crate::config::Import::default(),
+        export: crate::config::Export::default(),
         lanes: None,
         builds: None,
         build_mem_gb: 0,
@@ -2103,6 +2161,10 @@ pub fn execute(command: &Command, env: &Env<'_>, stdin: &mut dyn Read) -> Result
         Command::Import { command } => {
             import_command(command, env.store, env.config, env.github, stdin)
         }
+        Command::Export { .. }
+        | Command::Ticket {
+            command: TicketCommand::Return { .. },
+        } => move_out(command, env.store, env.config, env.git, env.github),
         command => {
             let on_base = |repo: &str, path: &str| -> Result<bool, CliError> {
                 Ok(env
@@ -2113,6 +2175,28 @@ pub fn execute(command: &Command, env: &Env<'_>, stdin: &mut dyn Read) -> Result
             execute_store_on(command, env.store, env.config, stdin, &|| Ok(()), &on_base)
         }
     }
+}
+
+/// `yard export github` and `yard ticket return` (move.md sections 6 and
+/// 8), through `git` on the repo's clone and `github`.
+pub fn move_out(
+    command: &Command,
+    store: &Store,
+    config: &Config,
+    git: &dyn Git,
+    github: &dyn GitHub,
+) -> Result<Output, CliError> {
+    let report = match command {
+        Command::Export {
+            command: ExportCommand::Github { repo, .. },
+        } => crate::export::github(store, config, git, github, repo)?,
+        Command::Ticket {
+            command: TicketCommand::Return { ticket, why, by },
+        } => crate::export::return_ticket(store, config, git, github, *ticket, why, named(by)?)?,
+        _ => return Err(CliError::Usage("not an export or a return".to_string())),
+    };
+    let text = report.text.trim_end().to_string();
+    Output::new(report, text)
 }
 
 /// `yard import github`. Park files come from the directory named, or, for
@@ -2230,6 +2314,7 @@ pub fn execute_store_on(
         Command::Run { .. } => Err(CliError::NeedsService("run")),
         Command::Adopt { .. } => Err(CliError::NeedsService("adopt")),
         Command::Import { .. } => Err(CliError::NeedsService("import")),
+        Command::Export { .. } => Err(CliError::NeedsService("export")),
         Command::Pause { .. } => Err(CliError::NeedsService("pause")),
         Command::Resume { .. } => Err(CliError::NeedsService("resume")),
         Command::Caps { .. } => Err(CliError::NeedsService("caps")),
@@ -3151,6 +3236,9 @@ pub fn by_of(command: &mut Command) -> Option<&mut Option<String>> {
         | Command::Import {
             command: ImportCommand::Github { by, .. },
         }
+        | Command::Export {
+            command: ExportCommand::Github { by, .. },
+        }
         | Command::Answer { by, .. }
         | Command::Settle { by, .. }
         | Command::Decision {
@@ -3171,6 +3259,7 @@ pub fn by_of(command: &mut Command) -> Option<&mut Option<String>> {
         | Command::Ticket {
             command:
                 TicketCommand::Close { by, .. }
+                | TicketCommand::Return { by, .. }
                 | TicketCommand::Tier { by, .. }
                 | TicketCommand::Edit { by, .. }
                 | TicketCommand::Priority { by, .. }
@@ -3635,9 +3724,24 @@ fn commitment_command(
     config: &Config,
 ) -> Result<Output, CliError> {
     let commitment = match command {
-        CommitmentCommand::Add { role, when, then } => {
-            let cap = config.role(role).commitments_cap;
-            store.add_commitment(role, when, then, cap)?
+        CommitmentCommand::Add {
+            role,
+            when,
+            then,
+            repeat,
+        } => {
+            let role_config = config.role(role);
+            let cap = role_config.commitments_cap;
+            match repeat {
+                true => store.add_repeating_commitment(
+                    role,
+                    when,
+                    then,
+                    cap,
+                    role_config.max_tokens_per_day,
+                )?,
+                false => store.add_commitment(role, when, then, cap)?,
+            }
         }
         CommitmentCommand::List { role, state } => {
             let states: &[CommitmentState] = match state.as_deref() {
@@ -3676,13 +3780,17 @@ fn commitment_command(
 }
 
 /// One commitment: `C-<id>`, role, state, trigger and the text escaped,
-/// tab-separated.
+/// tab-separated. A repeating one's state reads `open, repeats, fired <n>`.
 fn commitment_line(commitment: &Commitment) -> String {
+    let mut state = word(&commitment.state).unwrap_or_default();
+    if commitment.repeat {
+        state = format!("{state}, repeats, fired {}", commitment.fires);
+    }
     format!(
         "{}\t{}\t{}\t{}\t{}",
         commitment.name(),
         commitment.role,
-        word(&commitment.state).unwrap_or_default(),
+        state,
         commitment.trigger,
         escape(&commitment.text)
     )
@@ -3774,6 +3882,7 @@ fn ticket_command(
             show(store, *ticket)
         }
         TicketCommand::Ready => ready(store.ready_ordered(&config.milestones())?),
+        TicketCommand::Return { .. } => Err(CliError::NeedsService("ticket return")),
         TicketCommand::Close { ticket, note, by } => {
             let event = Event::CloseRequested {
                 reason: note.clone(),
@@ -8826,6 +8935,45 @@ esac
         assert_eq!(all.value.as_array().unwrap().len(), 3);
         let live = world.yard(&["commitment", "list"]).unwrap();
         assert_eq!(live.value.as_array().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn add_repeat_reads_the_roles_budget_and_list_shows_its_fires() {
+        let mut world = World::new("repeat");
+        world.config.roles.get_or_insert_default().insert(
+            "flywheel".to_string(),
+            crate::config::Role {
+                max_tokens_per_day: Some(1_000_000),
+                ..crate::config::Role::default()
+            },
+        );
+        let add = |role: &str| {
+            world.yard(&[
+                "commitment",
+                "add",
+                "--role",
+                role,
+                "--when",
+                "ticket:*:new",
+                "--then",
+                "triage it",
+                "--repeat",
+            ])
+        };
+        let refused = add("surveyor").unwrap_err();
+        assert!(
+            refused.to_string().contains("no max_tokens_per_day"),
+            "{refused}"
+        );
+        add("flywheel").unwrap();
+        world.new_ticket("one", &[]);
+        let listed = world.yard(&["commitment", "list"]).unwrap();
+        assert_eq!(
+            listed.text,
+            "C-1\tflywheel\topen, repeats, fired 1\tticket:*:new\ttriage it"
+        );
+        let done = world.yard(&["commitment", "done", "C-1"]).unwrap_err();
+        assert!(done.to_string().contains("commitment drop"), "{done}");
     }
 
     #[test]

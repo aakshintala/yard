@@ -34,6 +34,7 @@ use crate::config::{Config, Enforce};
 use crate::dispatcher::{self, admit, held_and_running, lanes_in_use, parked, pass};
 use crate::ports::clock::Clock;
 use crate::ports::github::live::{GhToken, TokenCache};
+use crate::ports::github::redact::{Redacting, Redactor};
 use crate::store::{Store, StoreError, TicketState};
 use crate::types::TicketId;
 
@@ -422,6 +423,34 @@ impl Server {
                     &github,
                     &mut request.stdin.as_bytes(),
                 )
+            }
+            // move.md sections 6 and 8: written through the box's clone and
+            // the agents App, with what the redactor keeps out of a PR body
+            // kept out of the comment too.
+            Command::Export { .. }
+            | Command::Ticket {
+                command: TicketCommand::Return { .. },
+            } => {
+                let store = Store::open_configured(&self.config, self.clock.clone())?
+                    .with_held_tokens(self.shared.tokens.clone());
+                let repo = match &request.command {
+                    Command::Ticket {
+                        command: TicketCommand::Return { ticket, .. },
+                    } => store.ticket(*ticket)?.repo,
+                    Command::Export {
+                        command: crate::cli::ExportCommand::Github { repo, .. },
+                    } => repo.clone(),
+                    _ => unreachable!("matched above"),
+                };
+                let (git, github) = self.lanes.move_ports(&repo)?;
+                let issued =
+                    |word: &str| !matches!(store.token_by_hash(&actor::hash(word)), Ok(None));
+                let redactor = Redactor::from_config(&self.config, Box::new(issued));
+                let github = Redacting {
+                    github: &*github,
+                    redactor: &redactor,
+                };
+                crate::cli::move_out(&request.command, &store, &self.config, &*git, &github)
             }
             Command::Pause { reason, by } => {
                 let reason = super::pause_reason(reason.as_deref()).map_err(CliError::Usage)?;
@@ -1096,6 +1125,7 @@ fn names_a_path(command: &Command) -> Option<&'static str> {
             | TicketCommand::Hold { .. }
             | TicketCommand::Ready
             | TicketCommand::Close { .. }
+            | TicketCommand::Return { .. }
             | TicketCommand::Tier { .. }
             | TicketCommand::Priority { .. }
             | TicketCommand::FixesMain { .. }
@@ -1119,6 +1149,7 @@ fn names_a_path(command: &Command) -> Option<&'static str> {
             .filter(|path| path.as_os_str() != "-")
             .map(|_| "parks"),
         Command::Claim { .. }
+        | Command::Export { .. }
         | Command::Decision { .. }
         | Command::Settle { .. }
         | Command::Run { .. }
@@ -1214,6 +1245,9 @@ fn claimed_name(command: &Command) -> Option<&str> {
         | Command::Import {
             command: ImportCommand::Github { by, .. },
         }
+        | Command::Export {
+            command: crate::cli::ExportCommand::Github { by, .. },
+        }
         | Command::Answer { by, .. }
         | Command::Settle { by, .. }
         | Command::Decision {
@@ -1235,6 +1269,7 @@ fn claimed_name(command: &Command) -> Option<&str> {
         | Command::Ticket {
             command:
                 TicketCommand::Close { by, .. }
+                | TicketCommand::Return { by, .. }
                 | TicketCommand::Tier { by, .. }
                 | TicketCommand::Edit { by, .. }
                 | TicketCommand::Priority { by, .. }
@@ -1657,6 +1692,9 @@ pub(crate) mod tests {
                 .current_dir(&dir)
                 .env("GIT_ALLOW_PROTOCOL", "file:http")
                 .env("GIT_TERMINAL_PROMPT", "0")
+                // The test server speaks plain http; a lane's own environment
+                // allows only file and https.
+                .env("GIT_ALLOW_PROTOCOL", "file:http")
                 .env("GIT_CONFIG_NOSYSTEM", "1")
                 .env("GIT_CONFIG_GLOBAL", "/dev/null")
                 // The fake server speaks plain http, which a host that

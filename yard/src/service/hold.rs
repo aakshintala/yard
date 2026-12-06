@@ -158,6 +158,24 @@ impl GitHub for HoldMerges<'_> {
         self.github.issue_state(repo, issue)
     }
 
+    fn upsert_comment(
+        &self,
+        repo: &str,
+        issue: IssueNumber,
+        marker: &str,
+        body: &str,
+    ) -> Result<crate::ports::github::CommentWrite, PortError> {
+        self.github.upsert_comment(repo, issue, marker, body)
+    }
+
+    fn add_label(&self, repo: &str, issue: IssueNumber, label: &str) -> Result<(), PortError> {
+        self.github.add_label(repo, issue, label)
+    }
+
+    fn remove_label(&self, repo: &str, issue: IssueNumber, label: &str) -> Result<(), PortError> {
+        self.github.remove_label(repo, issue, label)
+    }
+
     fn base_failed(&self, repo: &str) -> Result<Vec<Check>, PortError> {
         self.github.base_failed(repo)
     }

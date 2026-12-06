@@ -69,7 +69,7 @@ pub use decisions::{
     Decision, DecisionKind, Proof, RoleDecision, Standing, round_limit_acknowledgement,
 };
 pub use events::EventRow;
-pub use experiment::{CostDay, Miss, MissKind, SessionDay, SpecGapMiss};
+pub use experiment::{CostDay, Miss, MissDay, MissKind, SessionDay, SpecGapMiss};
 pub use github_calls::GithubCall;
 pub use import::{FromLabels, GATE_BODY, IMPORT_BY, ImportedText, ImportedTicket, TicketNote};
 pub use lessons::{
@@ -104,8 +104,9 @@ pub use service::{
 };
 pub use slots::Caps;
 pub use tickets::{
-    Effective, Hold, Milestones, Moved, NewTicket, PRIORITY_WHY_MAX, TICKET_BODY_CHANGED,
-    TICKET_EDITED, TICKET_FIXES_MAIN, Ticket, TicketEdit, TicketKind, TicketState, UNKNOWN_FILER,
+    Effective, Hold, Milestones, Moved, NewTicket, PRIORITY_WHY_MAX, RETURNED, TICKET_BODY_CHANGED,
+    TICKET_EDITED, TICKET_FIXES_MAIN, TICKET_RETURNED, Ticket, TicketEdit, TicketKind, TicketState,
+    UNKNOWN_FILER,
 };
 pub use tokens::{NewToken, Revoke, Token};
 pub use triage::{TriageFacts, Untriaged, WorkFacts};
@@ -230,6 +231,9 @@ pub enum StoreError {
     PastTime(String),
     #[error("{role} has {cap} open commitments, the cap: mark one done or drop it first")]
     CommitmentCap { role: String, cap: u32 },
+    /// A limit on repeating commitments (roles.md section 2a) refused it.
+    #[error("{0}")]
+    Repeat(String),
     #[error("the text is blank")]
     BlankCommitmentText,
     #[error("the text is {0} bytes; at most {max} are allowed", max = commitments::TEXT_MAX_BYTES)]
