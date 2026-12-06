@@ -4821,6 +4821,22 @@ fn the_rows_the_later_designs_added_hold_by_the_callers_token() {
     assert!(error.contains("another role's commitment"), "{error}");
     ok("flywheel", &["commitment", "list", "--role", "surveyor"]);
     ok("surveyor", &["commitment", "drop", &id, "--why", "W"]);
+    // Admin adds one for a role, through the service: the name it gives is
+    // the role's, not its own.
+    let admin = |args: &[&str]| ask_as(&world, args, own(), None);
+    match admin(&[
+        "commitment",
+        "add",
+        "--role",
+        "surveyor",
+        "--when",
+        "ticket:1:closed",
+        "--then",
+        "T",
+    ]) {
+        Response::Ok(_) => {}
+        Response::Error(error) => panic!("admin adds a commitment for a role: {error}"),
+    }
 
     // Lessons: flywheel may not add one for surveyor or retire surveyor's.
     let lesson = |role: &str| {
@@ -4844,6 +4860,10 @@ fn the_rows_the_later_designs_added_hold_by_the_callers_token() {
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let error = refusal(as_role("flywheel", &args));
     assert!(error.contains("lesson for another role"), "{error}");
+    match admin(&args) {
+        Response::Ok(_) => {}
+        Response::Error(error) => panic!("admin adds a lesson for a role: {error}"),
+    }
     let added = ok("surveyor", &args);
     let id = format!("L-{}", added.value["id"].as_i64().unwrap());
     let error = refusal(as_role(
