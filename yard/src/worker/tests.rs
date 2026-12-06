@@ -2579,6 +2579,191 @@ fn the_worker_makes_its_bare_root_private_and_refuses_one_open_to_others() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+/// A directory that others can write, above the root, lets a lane rename the
+/// root's directory and put its own in its place: the worker will not start
+/// there, and says which key to set.
+#[test]
+fn the_worker_refuses_a_bare_root_under_a_directory_another_user_can_write() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = temp_dir("bare-ancestor");
+    let open = dir.join("open");
+    fs::create_dir_all(&open).unwrap();
+    fs::set_permissions(&open, fs::Permissions::from_mode(0o777)).unwrap();
+    let mut config = worker_config(&dir, "127.0.0.1:1", RIGHT);
+    config.bare = Some(open.join("bare"));
+    let Err(error) = Worker::new(config.clone()) else {
+        panic!("a worker started on a bare root under a world-writable directory");
+    };
+    let error = error.to_string();
+    assert!(
+        error.contains("could rename") || error.contains("another user could"),
+        "{error}"
+    );
+    assert!(error.contains("set `bare` in worker.toml"), "{error}");
+
+    // The same under the default, `<state>/bare`, when state is open.
+    config.bare = None;
+    config.state = open.join("state");
+    assert!(Worker::new(config).is_err());
+
+    // A directory only the worker writes is fine.
+    fs::set_permissions(&open, fs::Permissions::from_mode(0o755)).unwrap();
+    let mut config = worker_config(&dir, "127.0.0.1:1", RIGHT);
+    config.bare = Some(open.join("bare"));
+    drop(Worker::new(config).unwrap());
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// A push that waited for the repository's lock behind another ticket's, and
+/// whose connection dropped meanwhile, goes nowhere: a close on the next
+/// connection could by then have removed the branch it would make again.
+#[test]
+fn a_push_that_waited_for_the_repository_lock_goes_nowhere_after_its_connection_dropped() {
+    use crate::ports::git::Worktree;
+    use crate::types::CommitSha;
+
+    let dir = temp_dir("stale-push");
+    seed_repo(&dir);
+    let (worker, _listener, mut yardd, thread) = connected(&dir);
+    let repo = "example/widgets".to_string();
+    let worktree: Worktree = git_ok(&mut yardd, 1, GitCall::Worktree { repo });
+    fs::write(worktree.path.join("widget.txt"), "built\n").unwrap();
+    let message = "Add the widget".to_string();
+    let wt = worktree.clone();
+    let _: CommitSha = git_ok(
+        &mut yardd,
+        2,
+        GitCall::Commit {
+            worktree: wt,
+            message,
+        },
+    );
+
+    // Another ticket's push holds the repository's lock.
+    let lock = worker.config.bare().join(".yard-locks/example/widgets");
+    fs::create_dir_all(lock.parent().unwrap()).unwrap();
+    let held = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&lock)
+        .unwrap();
+    held.lock().unwrap();
+    yardd.send(&Message::Git {
+        id: 3,
+        ticket: TicketId(1),
+        base_branch: "main".to_string(),
+        call: GitCall::Push { worktree },
+        token: None,
+    });
+    wait_until("the push to wait on the lock", || {
+        worker.in_flight.load(Ordering::SeqCst) > 0
+    });
+    std::thread::sleep(Duration::from_millis(300));
+    yardd.drop_connection();
+    thread.join().unwrap();
+
+    held.unlock().unwrap();
+    wait_until("the push to end", || {
+        worker.in_flight.load(Ordering::SeqCst) == 0
+    });
+    assert!(!on_remote(&dir, "refs/heads/yard/t-1"));
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// A lane can write its worktree's `branch.<name>.merge`, so it cannot pick
+/// the branch a push goes to: not another branch of the remote, and not
+/// instead of the one yardd imported the ticket on.
+#[test]
+fn a_push_goes_only_to_the_branch_yardd_named_whatever_the_worktrees_config_says() {
+    use crate::ports::git::Worktree;
+    use crate::types::CommitSha;
+
+    let dir = temp_dir("push-target");
+    seed_repo(&dir);
+    let remote = dir.join("remote.git");
+    git(&remote, &["branch", "other", "main"]);
+    git(&remote, &["branch", "feature", "main"]);
+    let other = git_out(&remote, &["rev-parse", "refs/heads/other"]);
+    let (_worker, _listener, mut yardd, _thread) = connected(&dir);
+    let repo = "example/widgets".to_string();
+
+    // Its own branch, with its config pointed at another branch.
+    let worktree: Worktree = git_ok(&mut yardd, 1, GitCall::Worktree { repo: repo.clone() });
+    fs::write(worktree.path.join("widget.txt"), "built\n").unwrap();
+    let message = "Add the widget".to_string();
+    let wt = worktree.clone();
+    let _: CommitSha = git_ok(
+        &mut yardd,
+        2,
+        GitCall::Commit {
+            worktree: wt,
+            message,
+        },
+    );
+    let path = &worktree.path;
+    git(path, &["config", "branch.yard/t-1.remote", "origin"]);
+    git(
+        path,
+        &["config", "branch.yard/t-1.merge", "refs/heads/other"],
+    );
+    let wt = worktree.clone();
+    let error = git_err(&mut yardd, 3, GitCall::Push { worktree: wt });
+    assert!(error.contains("never imported"), "{error}");
+    assert_eq!(git_out(&remote, &["rev-parse", "refs/heads/other"]), other);
+    assert!(!on_remote(&dir, "refs/heads/yard/t-1"));
+
+    yardd.drop_connection();
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// A ticket imported on a remote branch pushes to it, as a fast-forward, and
+/// a lane that rewrites its worktree's config to name another branch still
+/// does not move the push.
+#[test]
+fn a_push_for_an_imported_ticket_goes_to_its_imported_branch_whatever_the_config_says() {
+    use crate::ports::git::Worktree;
+    use crate::types::CommitSha;
+
+    let dir = temp_dir("push-imported");
+    seed_repo(&dir);
+    let remote = dir.join("remote.git");
+    git(&remote, &["branch", "other", "main"]);
+    git(&remote, &["branch", "feature", "main"]);
+    let other = git_out(&remote, &["rev-parse", "refs/heads/other"]);
+    let (_worker, _listener, mut yardd, _thread) = connected(&dir);
+    let repo = "example/widgets".to_string();
+    let branch = "feature".to_string();
+    let worktree: Option<Worktree> = git_ok(&mut yardd, 1, GitCall::WorktreeOn { repo, branch });
+    let worktree = worktree.unwrap();
+    fs::write(worktree.path.join("widget.txt"), "built\n").unwrap();
+    let message = "Add the widget".to_string();
+    let wt = worktree.clone();
+    let commit: CommitSha = git_ok(
+        &mut yardd,
+        2,
+        GitCall::Commit {
+            worktree: wt,
+            message,
+        },
+    );
+    git(
+        &worktree.path,
+        &["config", "branch.yard/t-1.merge", "refs/heads/other"],
+    );
+    let wt = worktree.clone();
+    let pushed: CommitSha = git_ok(&mut yardd, 3, GitCall::Push { worktree: wt });
+    assert_eq!(pushed, commit);
+    assert_eq!(
+        git_out(&remote, &["rev-parse", "refs/heads/feature"]),
+        commit.0
+    );
+    assert_eq!(git_out(&remote, &["rev-parse", "refs/heads/other"]), other);
+    assert!(!on_remote(&dir, "refs/heads/yard/t-1"));
+    yardd.drop_connection();
+    let _ = fs::remove_dir_all(&dir);
+}
+
 /// A worker that names a file of `yardd`'s as a check's log gets it neither
 /// as the job's log nor quoted in the repair job's prompt: `result` refuses a
 /// log that is not a job file, and `prepare` reads a log only inside

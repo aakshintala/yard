@@ -46,8 +46,9 @@ worktrees = "worktrees"
 # Every push and remote branch delete runs there, from a bundle the runner
 # writes, never in a lane's worktree or clone. Default <state>/bare. The
 # worker makes it mode 0700 and refuses to start when it has another owner or
-# a wider mode. Where the runner runs as another user, put it in a directory
-# only the worker's user can write.
+# a wider mode, and when a directory above it is one another user could
+# write. Where the runner runs as another user, so `state` is the runner's,
+# set it to a directory only the worker's user can write.
 # bare = "/var/lib/yard-worker/bare"
 # Optional: this host's guards (docs/design/repos.md, section 5). Past one,
 # the host takes no ticket and starts no build. The lanes disk (worktrees) is
