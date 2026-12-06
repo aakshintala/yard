@@ -29,6 +29,9 @@ pub struct FakeGit {
     /// The next `push` fails as GitHub refuses a workflow push.
     refuse_workflow_push: Cell<bool>,
     merge_main: RefCell<MergeMain>,
+    /// How many `merge_main` calls still find main in the branch before
+    /// `merge_main` holds; see [`FakeGit::set_merge_main_after`].
+    merge_main_after: Cell<u32>,
     /// Each merge of main, with the commit it merged onto.
     main_merges: RefCell<HashMap<CommitSha, CommitSha>>,
     removed: RefCell<Vec<Worktree>>,
@@ -51,6 +54,9 @@ pub struct FakeGit {
     workflow_files: RefCell<Vec<WorkflowFile>>,
     /// Paths `on_main` leaves out: every other path is at main.
     not_on_main: RefCell<Vec<String>>,
+    /// Lines `has_line` finds in no file: every other non-empty line is
+    /// in every file.
+    absent_lines: RefCell<Vec<String>>,
     /// Calls to `is_ancestor` left before the head moves, and where to.
     moves_on_ancestor: RefCell<Option<(u32, CommitSha)>>,
     /// A conflicted merge left in progress: the head, main and the paths.
@@ -138,6 +144,7 @@ impl FakeGit {
             refuse_workflow_push: Cell::new(false),
             fail_commit: Cell::new(false),
             merge_main: RefCell::new(MergeMain::UpToDate),
+            merge_main_after: Cell::new(0),
             main_merges: RefCell::new(HashMap::new()),
             removed: RefCell::new(Vec::new()),
             fail_remove: Cell::new(false),
@@ -152,6 +159,7 @@ impl FakeGit {
             workflows: RefCell::new(Vec::new()),
             workflow_files: RefCell::new(Vec::new()),
             not_on_main: RefCell::new(Vec::new()),
+            absent_lines: RefCell::new(Vec::new()),
             moves_on_ancestor: RefCell::new(None),
             merging: RefCell::new(None),
             repair: Cell::new(FakeRepair::Merged),
@@ -296,6 +304,12 @@ impl FakeGit {
         *self.not_on_main.borrow_mut() = paths.iter().map(|path| path.to_string()).collect();
     }
 
+    /// Lines `has_line` finds in no file from now on, compared trimmed.
+    pub fn set_absent_lines(&self, lines: &[&str]) {
+        *self.absent_lines.borrow_mut() =
+            lines.iter().map(|line| line.trim().to_string()).collect();
+    }
+
     /// What `changed_paths` returns from now on: the files the branch changes
     /// against main.
     pub fn set_changed_paths(&self, paths: &[&str]) {
@@ -307,6 +321,14 @@ impl FakeGit {
     /// `UpToDate`.
     pub fn set_merge_main(&self, result: MergeMain) {
         *self.merge_main.borrow_mut() = result;
+    }
+
+    /// As [`FakeGit::set_merge_main`], once `calls` more `merge_main` calls
+    /// have found main in the branch: main moves on after them, as after a
+    /// claim.
+    pub fn set_merge_main_after(&self, calls: u32, result: MergeMain) {
+        self.merge_main_after.set(calls);
+        self.set_merge_main(result);
     }
 
     /// What the job sent a conflicted merge leaves in the worktree. The
@@ -451,6 +473,28 @@ impl FakeGit {
         let commit = self.new_commit();
         self.parents.borrow_mut().insert(commit.clone(), parent);
         commit
+    }
+
+    /// Whether the branch's history holds the main a `merge_main` would
+    /// merge: the `Merged` commit itself, or a merge whose second parent is
+    /// the `Conflict`'s main.
+    fn holds_main(&self, merge: &MergeMain) -> bool {
+        let (parents, merges) = (self.parents.borrow(), self.merges.borrow());
+        let mut at = self.head.borrow().clone();
+        while let Some(commit) = at {
+            let held = match merge {
+                MergeMain::Merged(merged) => &commit == merged,
+                MergeMain::Conflict { main, .. } => merges
+                    .get(&commit)
+                    .is_some_and(|parents| parents.get(1) == Some(main)),
+                MergeMain::UpToDate => true,
+            };
+            if held {
+                return true;
+            }
+            at = parents.get(&commit).cloned();
+        }
+        false
     }
 
     fn branch_head(&self) -> CommitSha {
@@ -636,6 +680,22 @@ impl Git for FakeGit {
             .collect())
     }
 
+    fn has_line(
+        &self,
+        _worktree: &Worktree,
+        _commit: &CommitSha,
+        _path: &str,
+        line: &str,
+    ) -> Result<bool, PortError> {
+        let line = line.trim();
+        Ok(!line.is_empty()
+            && !self
+                .absent_lines
+                .borrow()
+                .iter()
+                .any(|absent| absent == line))
+    }
+
     fn exists_on_base(&self, _repo: &str, path: &str) -> Result<bool, PortError> {
         Ok(!self
             .not_on_main
@@ -726,12 +786,18 @@ impl Git for FakeGit {
                 message: "merge_main failed".to_string(),
             });
         }
+        if self.merge_main_after.get() > 0 {
+            self.merge_main_after.set(self.merge_main_after.get() - 1);
+            return Ok(MergeMain::UpToDate);
+        }
         let result = self.merge_main.borrow().clone();
+        // A branch that holds main already, as a merge of it or a repaired
+        // merge of it, is up to date, as git finds.
+        if self.holds_main(&result) {
+            return Ok(MergeMain::UpToDate);
+        }
         match &result {
             MergeMain::Merged(commit) => {
-                if self.head.borrow().as_ref() == Some(commit) {
-                    return Ok(MergeMain::UpToDate);
-                }
                 let onto = self.branch_head();
                 self.main_merges.borrow_mut().insert(commit.clone(), onto);
                 *self.head.borrow_mut() = Some(commit.clone());

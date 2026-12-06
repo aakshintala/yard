@@ -181,6 +181,7 @@ fn a_review_counts_its_findings_across_fix_rounds_and_survives_a_new_head() {
             &findings,
             |review, ids| {
                 Event::Reviewed {
+                    node: None,
                     job: job.id,
                     review,
                     commit: sha("a"),
@@ -257,6 +258,7 @@ fn a_reviewer_is_named_by_its_review_entry_whatever_an_earlier_entry_says() {
         &world,
         id,
         &[Event::Reviewed {
+            node: None,
             job: job.id,
             review: ReviewId(1),
             commit: sha("a"),
@@ -301,6 +303,7 @@ fn a_reviewer_takes_no_display_from_another_tiers_entry() {
         &world,
         id,
         &[Event::Reviewed {
+            node: None,
             job: job.id,
             review: ReviewId(1),
             commit: sha("a"),
@@ -364,6 +367,7 @@ fn ticket_reads_give_each_group_with_the_fixtures_fields() {
         &[
             Event::CiPassed { commit: sha("a") },
             Event::Reviewed {
+                node: None,
                 job: job.id,
                 review: ReviewId(1),
                 commit: sha("a"),
