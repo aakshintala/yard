@@ -778,12 +778,47 @@ pub fn failed_tests(log: &str) -> Vec<String> {
         let Some(name) = line[start + 5..].trim_end().strip_suffix(" ... FAILED") else {
             continue;
         };
-        let name = name.trim();
-        if !name.is_empty() && !name.contains(' ') && !names.iter().any(|known| known == name) {
-            names.push(name.to_string());
+        // libtest names have no space; a line that has one is not a test.
+        if !name.trim().contains(' ') {
+            push_name(&mut names, name);
         }
     }
     names
+}
+
+fn push_name(names: &mut Vec<String>, name: &str) {
+    let name = name.trim();
+    if !name.is_empty() && !names.iter().any(|known| known == name) {
+        names.push(name.to_string());
+    }
+}
+
+/// A repo's `failed_test_pattern`: a regex whose first group is a failed
+/// test's name, matched against each line of a check's log.
+#[derive(Debug, Clone)]
+pub struct FailedTestPattern(regex::Regex);
+
+impl FailedTestPattern {
+    /// The pattern, refused when it does not compile or has no group.
+    pub fn new(pattern: &str) -> Result<FailedTestPattern, String> {
+        let regex =
+            regex::Regex::new(pattern).map_err(|error| format!("failed_test_pattern: {error}"))?;
+        if regex.captures_len() < 2 {
+            return Err(format!("failed_test_pattern {pattern:?} has no group"));
+        }
+        Ok(FailedTestPattern(regex))
+    }
+
+    /// The tests `log` names as failed, in order, each once.
+    pub fn failed_tests(&self, log: &str) -> Vec<String> {
+        let mut names: Vec<String> = Vec::new();
+        for line in log.lines() {
+            if let Some(name) = self.0.captures(line).and_then(|found| found.get(1)) {
+                push_name(&mut names, name.as_str());
+            }
+        }
+        names
+    }
 }
 
 #[cfg(test)]
@@ -821,6 +856,36 @@ mod tests {
                    test store::b ... FAILED\n";
         assert_eq!(failed_tests(log), ["store::b", "conductor::c"]);
         assert!(failed_tests("error: could not compile").is_empty());
+    }
+
+    #[test]
+    fn a_pattern_for_another_runner_names_its_failed_tests() {
+        // nextest's line: `        FAIL [   0.004s] crate::module::test`.
+        let pattern = FailedTestPattern::new(r"^\s*FAIL \[[^\]]*\] (?:\S+ )?(\S+)$").unwrap();
+        let log = "        PASS [   0.003s] widgets store::a\n\
+                   \x20       FAIL [   0.004s] widgets store::b\n\
+                   test store::c ... FAILED\n";
+        assert_eq!(pattern.failed_tests(log), ["store::b"]);
+    }
+
+    #[test]
+    fn a_pattern_keeps_a_test_name_with_spaces() {
+        let pattern = FailedTestPattern::new(r"^FAIL (.+)$").unwrap();
+        let log = "FAIL tests/test_widget.py::test_label[hello world]\nFAIL adds two numbers\n";
+        assert_eq!(
+            pattern.failed_tests(log),
+            [
+                "tests/test_widget.py::test_label[hello world]",
+                "adds two numbers"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_pattern_that_does_not_compile_or_has_no_group_is_refused() {
+        assert!(FailedTestPattern::new("(").is_err());
+        let error = FailedTestPattern::new("FAIL .*").unwrap_err();
+        assert!(error.contains("no group"), "{error}");
     }
 
     #[test]

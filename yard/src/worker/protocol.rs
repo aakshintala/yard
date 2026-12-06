@@ -791,6 +791,8 @@ mod tests {
                 base_branch: "main".to_string(),
                 check_timeout_ms: 1000,
                 check_env: vec!["CI".to_string()],
+                base_timeout_ms: None,
+                failed_test_pattern: None,
             }),
             job_timeout_ms: None,
             resume: None,

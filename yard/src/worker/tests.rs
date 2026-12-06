@@ -261,6 +261,8 @@ fn check_order(lane: &Path) -> Order {
             base_branch: "main".to_string(),
             check_timeout_ms: 60_000,
             check_env: Vec::new(),
+            base_timeout_ms: None,
+            failed_test_pattern: None,
         }),
         job_timeout_ms: None,
         resume: None,
@@ -1636,6 +1638,8 @@ fn concurrent_ended_calls_on_a_failed_check_add_the_base_checkout_once_and_run_a
         base_branch: "main".to_string(),
         check_timeout_ms: 60_000,
         check_env: Vec::new(),
+        base_timeout_ms: None,
+        failed_test_pattern: None,
     });
 
     let key = "t-1-check-1000-1";
@@ -1710,6 +1714,8 @@ fn a_base_run_started_by_a_waiting_runner_gets_the_token_its_check_was_launched_
         base_branch: "main".to_string(),
         check_timeout_ms: 60_000,
         check_env: Vec::new(),
+        base_timeout_ms: None,
+        failed_test_pattern: None,
     });
     order.token = Some(crate::ports::job_runner::LaneToken(
         "yard_lane_w".to_string(),

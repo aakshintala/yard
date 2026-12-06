@@ -143,6 +143,8 @@ impl Setup {
             worktrees: self.root.join("worktrees"),
             check_tmp: self.root.join("tmp"),
             check_timeout: Duration::from_secs(30),
+            base_timeout: Duration::from_secs(30),
+            failed_test_pattern: None,
             job_timeout: None,
             lease: None,
             harness: Harnesses::default(),
@@ -1215,6 +1217,47 @@ fn every_brief_with_the_ticket_fills_the_docs_section() {
         !prompt.contains("{{") && !prompt.contains("Repo docs"),
         "{prompt}"
     );
+}
+
+/// Both review briefs compare against the repo's own base branch.
+#[test]
+fn a_review_for_a_repo_on_develop_names_origin_develop() {
+    let setup = Setup::new("base-branch");
+    let mut config = LiveConfig {
+        base_branch: "develop".to_string(),
+        ..setup.config()
+    };
+    let reviewer = config.models[&(JobKind::Review, Tier::Normal)].clone();
+    config
+        .models
+        .insert((JobKind::Behaviour, Tier::Normal), reviewer);
+    let runner = LiveJobRunner::new(config);
+    for kind in [JobKind::Review, JobKind::Behaviour] {
+        let prompt = runner.prepare(&setup.spec(kind)).unwrap().prompt.unwrap();
+        assert!(
+            prompt.contains("against `origin/develop`"),
+            "{kind}: {prompt}"
+        );
+        assert!(!prompt.contains("{{"), "{kind}: {prompt}");
+    }
+}
+
+/// A check's failed tests are read with the repo's `failed_test_pattern`.
+#[test]
+fn a_check_reads_its_failed_tests_with_the_repos_pattern() {
+    let setup = Setup::new("failed-pattern");
+    let runner = LiveJobRunner::new(LiveConfig {
+        failed_test_pattern: Some(r"^\s*FAIL \[[^\]]*\] (?:\S+ )?(\S+)$".to_string()),
+        ..setup.config()
+    });
+    let dir = setup.root.join("state").join("t-3-check-1-1");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(
+        dir.join("stdout"),
+        "        PASS [   0.003s] widgets store::a\n        FAIL [   0.004s] widgets store::b\n",
+    )
+    .unwrap();
+    assert_eq!(runner.check_failed("t-3-check-1-1").unwrap(), ["store::b"]);
 }
 
 /// The question pass runs after every claim and usually finds nothing, so its
@@ -2806,7 +2849,7 @@ fn a_failed_check_that_names_no_test_reports_none_and_runs_no_base() {
 }
 
 #[test]
-fn a_base_run_is_killed_at_the_check_timeout_and_names_nothing_failing_there() {
+fn a_base_run_is_killed_at_the_base_timeout_and_names_nothing_failing_there() {
     let setup = Setup::new("check-base-timeout");
     let lane = setup.repo();
     let mut config = setup.config();
@@ -2816,7 +2859,7 @@ fn a_base_run_is_killed_at_the_check_timeout_and_names_nothing_failing_there() {
          echo 'test widgets::a ... FAILED'\n\
          exit 101\n",
     );
-    config.check_timeout = Duration::from_secs(1);
+    config.base_timeout = Duration::from_secs(1);
     config.check_tests = Some(config.check.clone());
     let runner = LiveJobRunner::new(config);
     let key = "t-3-check-1-1";
@@ -2841,6 +2884,130 @@ fn a_base_run_is_killed_at_the_check_timeout_and_names_nothing_failing_there() {
         }
     );
     assert!(!base.join("checkout").exists());
+}
+
+#[test]
+fn a_base_run_gets_the_base_timeout_not_the_check_timeout() {
+    let setup = Setup::new("check-base-longer");
+    let lane = setup.repo();
+    let mut config = setup.config();
+    config.check = setup.script(
+        "check.sh",
+        "if [ \"$(git rev-parse --abbrev-ref HEAD)\" = HEAD ]; then sleep 3; fi\n\
+         echo 'test widgets::a ... FAILED'\n\
+         exit 101\n",
+    );
+    config.check_timeout = Duration::from_secs(1);
+    config.base_timeout = Duration::from_secs(30);
+    config.check_tests = Some(config.check.clone());
+    let runner = LiveJobRunner::new(config);
+    let key = "t-3-check-1-1";
+    let spec = JobSpec {
+        token: None,
+        worktree: lane,
+        ..setup.spec(JobKind::Check)
+    };
+    let job = runner.start(key, &spec).unwrap();
+    assert_eq!(
+        runner.wait_for(&job, MINUTE).unwrap(),
+        Some(JobState::Failed)
+    );
+    assert_eq!(
+        runner.result(&job).unwrap().output,
+        JobOutput::Check {
+            failed: vec!["widgets::a".to_string()],
+            failed_on_base: vec!["widgets::a".to_string()],
+            exit: "exit 101".to_string(),
+        }
+    );
+}
+
+/// A check launched from an order runs under the order's timeouts, not the
+/// runner's own: the runner here is built the way a worker builds it, from
+/// the order's check settings.
+fn run_check_under_order_timeouts(
+    name: &str,
+    script: &str,
+    check_timeout_ms: u64,
+    base_timeout_ms: u64,
+) -> (Setup, String, JobOutput) {
+    let setup = Setup::new(name);
+    let lane = setup.repo();
+    let mut config = setup.config();
+    config.check = setup.script("check.sh", script);
+    config.check_tests = Some(config.check.clone());
+    let spec = JobSpec {
+        token: None,
+        worktree: lane,
+        ..setup.spec(JobKind::Check)
+    };
+    let mut order = LiveJobRunner::new(config.clone()).prepare(&spec).unwrap();
+    let check = order.check.as_mut().unwrap();
+    check.check_timeout_ms = check_timeout_ms;
+    check.base_timeout_ms = Some(base_timeout_ms);
+    let runner = LiveJobRunner::new(config.with_check(order.check.as_ref().unwrap()));
+    let key = "t-3-check-1-1";
+    let job = runner.launch(key, &order).unwrap();
+    assert_eq!(
+        runner.wait_for(&job, MINUTE).unwrap(),
+        Some(JobState::Failed)
+    );
+    let output = runner.result(&job).unwrap().output;
+    (setup, key.to_string(), output)
+}
+
+#[test]
+fn a_check_launched_from_an_order_is_killed_at_the_orders_check_timeout() {
+    let (setup, key, output) =
+        run_check_under_order_timeouts("order-check-timeout", "sleep 30 & wait\n", 1_000, 30_000);
+    let exit = fs::read_to_string(setup.root.join(format!("state/{key}/exit"))).unwrap();
+    assert_eq!(exit, "timeout");
+    assert!(matches!(output, JobOutput::Check { .. }));
+}
+
+#[test]
+fn a_base_run_from_an_order_is_killed_at_the_orders_base_timeout() {
+    let (setup, key, output) = run_check_under_order_timeouts(
+        "order-base-timeout",
+        "if [ \"$(git rev-parse --abbrev-ref HEAD)\" = HEAD ]; then sleep 30 & wait; fi\n\
+         echo 'test widgets::a ... FAILED'\n\
+         exit 101\n",
+        30_000,
+        1_000,
+    );
+    let base = setup.root.join(format!("state/{key}-base"));
+    assert_eq!(fs::read_to_string(base.join("exit")).unwrap(), "timeout");
+    assert_eq!(
+        output,
+        JobOutput::Check {
+            failed: vec!["widgets::a".to_string()],
+            failed_on_base: Vec::new(),
+            exit: "exit 101".to_string(),
+        }
+    );
+}
+
+#[test]
+fn an_order_carries_its_repos_timeouts_to_the_runner() {
+    let setup = Setup::new("order-timeouts");
+    let order = CheckOrder {
+        check: "true".to_string(),
+        check_tests: None,
+        base_branch: "develop".to_string(),
+        check_timeout_ms: 5_400_000,
+        check_env: Vec::new(),
+        base_timeout_ms: Some(600_000),
+        failed_test_pattern: None,
+    };
+    let runner = LiveJobRunner::new(setup.config().with_check(&order));
+    assert_eq!(runner.check_order(), order);
+    // An older order without a base timeout takes the check's.
+    let older = CheckOrder {
+        base_timeout_ms: None,
+        ..order
+    };
+    let runner = LiveJobRunner::new(setup.config().with_check(&older));
+    assert_eq!(runner.check_order().base_timeout_ms, Some(5_400_000));
 }
 
 #[test]
@@ -3171,9 +3338,7 @@ fn a_late_supervisor_for_a_base_run_stopped_after_its_checkout_is_made_runs_noth
 
     runner.stop(key).unwrap();
     let shell = ["-c".to_string(), "true".to_string()];
-    let late = runner
-        .check_command(&base, &dir, &checkout, &shell)
-        .unwrap();
+    let late = runner.base_command(&base, &dir, &checkout, &shell).unwrap();
     runner.spawn_supervisor(&dir, late).unwrap();
 
     assert_eq!(fs::read_to_string(dir.join("lock")).unwrap(), STOPPED);

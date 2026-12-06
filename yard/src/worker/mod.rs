@@ -284,6 +284,8 @@ impl WorkerConfig {
             check_tmp: self.check_tmp.clone(),
             check_env: Vec::new(),
             check_timeout: Duration::ZERO,
+            base_timeout: Duration::ZERO,
+            failed_test_pattern: None,
             job_timeout: None,
             harness: Harnesses {
                 refuse: self.refuse_harness.clone(),
