@@ -1641,12 +1641,20 @@ test("in Direct a role's reply shows no quote line, the owner's Reply does", asy
 test("the owner's post shows a grey tick, a filled blue one when picked up by all, and a label naming each role and time", async () => {
   const page = await at("#w/fiber-cutover/topic/30");
   const html = page.el("#thread").innerHTML, tickOf = id => html.match(new RegExp(`id="post-${id}"[^]*?<span class="meta">[^]*?</span></div>`))[0];
-  assert.match(tickOf(30), /class="tick read" role="img" aria-label="Picked up by surveyor, \d\d:\d\d"/);
-  assert.match(tickOf(38), /class="tick" role="img" aria-label="Sent\. Picked up by flywheel, \d\d:\d\d"/);
+  const hm = ms => page.run(`hm(${ms})`);   // the page's own clock format, so the test holds under any locale
+  assert.ok(tickOf(30).includes(`class="tick read" role="img" aria-label="Picked up by surveyor, ${hm(1796205610000)}"`));
+  assert.ok(tickOf(38).includes(`class="tick" role="img" aria-label="Sent. Picked up by flywheel, ${hm(1796208730000)}"`));
   assert.doesNotMatch(html, /id="post-32"[^]*?class="tick[^]*?id="post-33"/, "a role's post has no tick");
   const both = page.run(`tickHtml({ picked_up: [{ role: "design", at: 1796210470000 }, { role: "switchyard", at: 1796210500000 }], picked_up_by_all: true })`);
-  assert.match(both, /title="Picked up by design, \d\d:\d\d\nPicked up by switchyard, \d\d:\d\d"/, "one line per role");
+  assert.ok(both.includes(`title="Picked up by design, ${hm(1796210470000)}\nPicked up by switchyard, ${hm(1796210500000)}"`), "one line per role");
   assert.match(page.run(`tickHtml({ picked_up: [], picked_up_by_all: false })`), /class="tick" role="img" aria-label="Sent"/);
+});
+
+test("the owner's closing post carries a grey tick; a role's closing post carries none", async () => {
+  const page = await at("#w/identities/topic/80");
+  const closed = page.el("#thread").innerHTML.match(/<p class="event" id="post-82">[^]*?<\/p>/)[0];
+  assert.match(closed, /You archived this thread at [^.]*\.<span class="tick" role="img" aria-label="Sent"/);
+  assert.doesNotMatch(page.run(`postHtml({ id: 9, at: 1, sender: "flywheel", kind: "closed", text: "", tags: [], cc: [], picked_up: [], picked_up_by_all: false }, threadCtx({ id: 1, posts: [] }))`), /tick/);
 });
 
 test("the activity line: the indicator, then the names in the list's order, at the foot of the thread and on its row", async () => {

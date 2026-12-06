@@ -37,6 +37,26 @@ const look = () => {
 f.addEventListener("load", look);
 </script>`;
 
+/* The activity indicator as Chrome computes it: one thread with a role working, one where roles only hold the post. */
+const activityHarness = `<!doctype html><meta charset="utf-8"><body>
+<iframe id="a" style="width:390px;height:900px" src="index.html?fixtures=1#w/fiber-cutover/topic/30"></iframe>
+<iframe id="b" style="width:390px;height:900px" src="index.html?fixtures=1#w/identities/topic/85"></iframe>
+<pre id="result"></pre><script>
+let tries = 0;
+const read = f => {
+  const d = f.contentDocument, ind = d && d.querySelector("#activity .ind");
+  if (!ind) return null;
+  const s = getComputedStyle(ind);
+  return { moving: ind.parentElement.classList.contains("moving"), animation: s.animationName, fill: s.backgroundColor, border: s.borderTopColor, borderWidth: s.borderTopWidth };
+};
+const look = () => {
+  const a = read(document.getElementById("a")), b = read(document.getElementById("b"));
+  if ((!a || !b) && ++tries < 100) return setTimeout(look, 50);
+  document.getElementById("result").textContent = JSON.stringify({ working: a, holding: b });
+};
+setTimeout(look, 100);
+</script>`;
+
 (async () => {
   const far = await serve((req, res) => { farLog.push(req.url); res.writeHead(404).end(); });
   const farLog = [];
@@ -46,6 +66,7 @@ f.addEventListener("load", look);
     const url = new URL(req.url, "http://x");
     nearLog.push(url.pathname);
     if (url.pathname === "/harness.html") return res.writeHead(200, { "content-type": "text/html" }).end(harness);
+    if (url.pathname === "/activity.html") return res.writeHead(200, { "content-type": "text/html" }).end(activityHarness);
     const file = path.join(__dirname, path.normalize(url.pathname).replace(/^(\.\.[\\/])+/, ""));
     if (!file.startsWith(__dirname) || !fs.existsSync(file) || fs.statSync(file).isDirectory()) return res.writeHead(404).end();
     const type = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".json": "application/json" }[path.extname(file)] || "application/octet-stream";
@@ -66,7 +87,7 @@ f.addEventListener("load", look);
   });
   const base = `http://127.0.0.1:${near.address().port}`;
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), "yard-chrome-"));
-  const dump = url => new Promise((resolve, reject) => execFile(chrome, ["--headless=new", "--disable-gpu", "--no-sandbox", "--no-first-run", `--user-data-dir=${profile}`, "--virtual-time-budget=8000", "--dump-dom", url],
+  const dump = (url, ...flags) => new Promise((resolve, reject) => execFile(chrome, ["--headless=new", "--disable-gpu", "--no-sandbox", "--no-first-run", `--user-data-dir=${profile}`, "--virtual-time-budget=8000", ...flags, "--dump-dom", url],
     { timeout: 60000, maxBuffer: 1 << 24 }, (e, out) => e ? reject(e) : resolve(out)));
   let failed = null;
   try {
@@ -97,6 +118,28 @@ f.addEventListener("load", look);
     for (const e of r.tables.concat(r.pres)) assert.ok(e.right <= 390, "a post's table or code ends inside the 390px page: " + JSON.stringify(e));
     assert.ok(r.page.scroll <= r.page.client && r.body <= r.page.client, "the page does not scroll sideways: " + JSON.stringify(r));
     assert.ok(r.thread.scroll <= r.thread.client, "the thread does not scroll sideways: " + JSON.stringify(r.thread));
+    // The activity indicator: a filled, pulsing dot while a role works and a still ring while roles only hold the post;
+    // with reduced motion the working dot is filled and does not pulse, the holding one is still a ring.
+    const indicators = async flags => {
+      const o = await dump(`${base}/activity.html`, ...flags);
+      const m = /<pre id="result">([\s\S]*?)<\/pre>/.exec(o);
+      assert.ok(m, "the activity harness wrote a result");
+      const v = JSON.parse(m[1].replace(/&quot;/g, '"').replace(/&amp;/g, "&"));
+      assert.ok(v.working && v.holding, "both indicators are on the page: " + m[1]);
+      return v;
+    };
+    const clear = "rgba(0, 0, 0, 0)";
+    for (const [name, flags, pulses] of [["with motion", [], true], ["with reduced motion", ["--force-prefers-reduced-motion"], false]]) {
+      const { working, holding } = await indicators(flags);
+      assert.ok(working.moving && !holding.moving, name + ": only the working thread moves");
+      assert.notEqual(working.fill, clear, name + ": the working indicator is a filled dot: " + JSON.stringify(working));
+      assert.equal(holding.fill, clear, name + ": the holding indicator is a ring, not filled: " + JSON.stringify(holding));
+      assert.notEqual(holding.border, clear, name + ": the ring has an outline");
+      assert.equal(holding.animation, "none", name + ": the ring is still");
+      if (pulses) assert.equal(working.animation, "act-pulse", name + ": the working dot pulses");
+      else assert.equal(working.animation, "none", name + ": the working dot does not pulse");
+    }
+    console.log("ok   headless Chrome: the activity indicator pulses while a role works, is a filled dot under reduced motion, and a ring while roles hold the post");
     console.log("ok   headless Chrome: no request leaves the origin; the wide table and code scroll inside the post at 390px");
   } catch (e) { failed = e; }
   near.close(); far.close();
