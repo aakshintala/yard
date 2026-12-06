@@ -259,6 +259,11 @@ function toast(msg) {
   const t = $("#toast"); t.textContent = ""; t.textContent = msg;   // always rendered: a region that appears with its text is not announced
   clearTimeout(toast.h); toast.h = setTimeout(() => { t.textContent = ""; }, 2600);
 }
+/* A line at the foot with one action, for 8 seconds: Done's Undo (Amendment 2026-12-06 (10)). */
+function toastUndo(msg, id) {
+  const t = $("#toast"); t.textContent = ""; t.innerHTML = `${esc(msg)} <button type="button" class="undo" data-undo="${esc(id)}">Undo</button>`;
+  clearTimeout(toast.h); toast.h = setTimeout(() => { t.textContent = ""; }, 8000);
+}
 let footErr = false;
 function renderFoot() {
   const f = $("#foot");
@@ -370,10 +375,10 @@ function threadRow(t, inWork) {
       <span class="title">${esc(t.title)}${t.muted ? '<span class="mlabel">muted</span>' : ""}</span><time>${when(t.last_at)}</time>
       <span class="last">${ask ? `<span class="needs-tag">Needs you.</span> ` : ""}${esc(who)}${asks}: ${esc(t.headline || t.last)}</span>
       <span class="in">${esc(rowWhere(t, inWork))}${unread(t) ? SR(". New posts") : ""}</span></button>
-    ${t.state === "open" ? `<span class="rowacts">${muteButton(t)}${archiveButton(t)}</span>${swipeActs(t)}` : ""}</div>`;
+    ${t.state === "open" ? `<span class="rowacts">${muteButton(t)}${archiveButton(t)}</span><button type="button" class="rowmenu" data-rowmenu="${esc(t.id)}" aria-haspopup="dialog">Actions for ${esc(t.title)}</button>${swipeActs(t)}` : ""}</div>`;
 }
 /* Under 900px a row has no buttons of its own: a swipe uncovers these, and a long press offers both in a sheet, which
-   is also how a screen reader reaches them. Hidden from 900px, where the row's hover controls stand. */
+   is also how a screen reader reaches them (the "Actions" button, drawn only when it has focus). Hidden from 900px, where the row's hover controls stand. */
 const swipeActs = t => `<span class="swipe" aria-hidden="true"><button type="button" class="sw mute" tabindex="-1" data-mute="${esc(t.id)}" data-muted="${t.muted}">${t.muted ? "Unmute" : "Mute"}</button><button type="button" class="sw done" tabindex="-1" data-done="${esc(t.id)}"><span>✓</span> Done</button></span>`;
 /* Rows that need the owner first, then the rest, then muted ones under "Muted"; newest first in each. */
 function sortRows(ts) {
@@ -603,7 +608,9 @@ function composerTop(c) {
       <button type="button" class="pick${state.nt.roles.length ? " set" : ""}" data-menu="role" aria-haspopup="true" aria-expanded="${state.picker === "role"}">${esc(roleChip(state.nt.roles))}</button></div>`;
   const sel = state.sel != null && (t ? t.posts : c.direct ? dmPosts(data[listSource()]) : []).find(p => p.id === state.sel);
   if (sel) h += `<div class="quote quoting"><span>Replying to ${esc(quoteLine(sel))}</span><button type="button" class="x" data-unsel aria-label="Stop quoting">×</button></div>`;
-  h += `<div class="chips" role="group" aria-label="Roles this post brings in">${state.tags.map(n => `<span class="chip">@${esc(n)}<button type="button" data-untag="${esc(n)}" aria-label="Don't tag ${esc(n)}">×</button></span>`).join("")}${state.cc.map(n => `<span class="chip cc">${esc(n)}, copied<button type="button" data-untag="${esc(n)}" aria-label="Don't copy ${esc(n)}">×</button></span>`).join("")}</div>`;
+  if (!c.isNew) h += `<div class="picks" role="group" aria-label="Roles this post brings in">
+      <button type="button" class="pick${state.tags.length ? " set" : ""}" data-menu="tag" aria-haspopup="true" aria-expanded="${state.picker === "tag"}">${esc(roleChip(state.tags))}</button></div>`;
+  h += `<div class="chips" role="group" aria-label="${c.isNew ? "Roles this post brings in" : "Roles copied in"}">${c.isNew ? state.tags.map(n => `<span class="chip">@${esc(n)}<button type="button" data-untag="${esc(n)}" aria-label="Don't tag ${esc(n)}">×</button></span>`).join("") : ""}${state.cc.map(n => `<span class="chip cc">${esc(n)}, copied<button type="button" data-untag="${esc(n)}" aria-label="Don't copy ${esc(n)}">×</button></span>`).join("")}</div>`;
   return h + pickerHtml();
 }
 /* The role control reads the roles picked: "Role: Design", "Roles: Design and Flywheel", past two "3 roles". */
@@ -1003,7 +1010,7 @@ function renameSheet(id) {
 async function done(id) {
   if ($("#sheet").open) $("#sheet").close();
   const sent = await send(`topics/${id}/close`, {}, "Done");
-  if (sent) draft.set(String(id), "");
+  if (sent) { draft.set(String(id), ""); toastUndo("Done", id); }
 }
 function moveSheet(id) {
   const t = data[`topics/${id}`];
@@ -1139,7 +1146,7 @@ document.addEventListener("change", e => {
 function addName(list, other, n) {
   state[other] = state[other].filter(x => x !== n);
   if (!state[list].includes(n)) state[list].push(n);
-  state.picker = null;
+  if (list !== "tags") state.picker = null;   // the tag list is a set of toggles and stays open
   const ta = $("#reply-text");
   if (ta && /@$/.test(ta.value.slice(0, ta.selectionStart ?? ta.value.length))) {   // the @ that opened the picker becomes @name
     const at = ta.selectionStart ?? ta.value.length;
@@ -1165,7 +1172,9 @@ document.addEventListener("click", async e => {
   if (d.open) { navigate(state.view, { kind: d.open, id: d.id }); return; }
   if (d.mute) { const m = d.muted === "true"; if ($("#sheet").open) $("#sheet").close(); await send(`topics/${d.mute}/mute`, { muted: !m }, m ? "Unmuted" : "Muted"); return; }
   if (d.done) { await done(d.done); return; }
+  if (d.undo) { $("#toast").textContent = ""; await send(`topics/${d.undo}/reopen`, {}, "Reopened"); return; }
   if (d.more) { moreSheet(d.more); return; }
+  if (d.rowmenu) { rowSheet(d.rowmenu); return; }
   if (d.rename) { renameSheet(d.rename); return; }
   if (d.archive) { archiveSheet(d.archive); return; }
   if (d.move) { moveSheet(d.move); return; }
@@ -1334,7 +1343,14 @@ document.addEventListener("touchend", e => {
   else if (act === "mute") send(`topics/${g.id}/mute`, { muted: !t.muted }, t.muted ? "Unmuted" : "Muted");
   else if (act) { g.row.dataset.swiped = act.slice(5); slide(g.row, act === "show-done" ? -SWIPE.open : SWIPE.open); }
 }, { passive: false });
-document.addEventListener("touchcancel", () => { if (gesture) clearTimeout(gesture.timer); gesture = null; });
+document.addEventListener("touchcancel", () => {   // an interrupted swipe leaves the row as it stood before it
+  const g = gesture;
+  gesture = null;
+  if (!g) return;
+  clearTimeout(g.timer);
+  const w = g.row.dataset.swiped;
+  slide(g.row, w === "done" ? -SWIPE.open : w === "mute" ? SWIPE.open : 0);
+});
 
 /* ---------- keys ----------
    What a key press does, or null. While a text field has focus only Esc and Enter in a composer do anything, so typing and

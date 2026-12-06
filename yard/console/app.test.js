@@ -9,7 +9,7 @@ const src = fs.readFileSync(path.join(__dirname, "app.js"), "utf8");
 const markdownSrc = fs.readFileSync(path.join(__dirname, "vendor", "markdown-it.min.js"), "utf8");
 
 /* A page whose elements are made on first use, one per selector. `touch`: a coarse pointer, as a phone has. */
-function boot({ fixtures, fetch, get, hash = "", wide = false, touch = false }) {
+function boot({ fixtures, fetch, get, hash = "", wide = false, touch = false, now = null }) {
   const els = {}, listeners = {}, winListeners = {}, store = new Map(), timeouts = [];   // timeouts: each AbortSignal.timeout asked for, to fire by hand
   let isWide = wide;
   const classes = () => { const set = new Set(); return { set, toggle(c, on) { (on === undefined ? !set.has(c) : on) ? set.add(c) : set.delete(c); }, contains: c => set.has(c) }; };
@@ -24,7 +24,7 @@ function boot({ fixtures, fetch, get, hash = "", wide = false, touch = false }) 
     addEventListener: (n, f) => { listeners[n] = f; }
   };
   const ctx = vm.createContext({
-    document, URLSearchParams, JSON, Promise, Date, setTimeout, clearTimeout, console, TextEncoder,
+    document, URLSearchParams, JSON, Promise, Date: now == null ? Date : class extends Date { constructor(...a) { super(...(a.length ? a : [now])); } static now() { return now; } }, setTimeout, clearTimeout, console, TextEncoder,
     location: { search: fixtures ? "?fixtures=1" : "", hash, href: "https://yard.example/" },
     window: { addEventListener: (n, f) => { winListeners[n] = f; }, scrollTo() {}, matchMedia: q => ({ matches: /pointer/.test(q) ? touch : isWide }) },
     setInterval() {}, fetch, URL, btoa, AbortSignal: { timeout: ms => { const c = new AbortController(); timeouts.push({ ms, abort: () => c.abort(new Error("timed out")) }); return c.signal; } },
@@ -819,7 +819,7 @@ test("typing @ opens the picker; tags show who will start before Send and go out
   assert.match(page.el(".ctop").innerHTML, /<ul class="picker" aria-label="Bring a role in">[\s\S]*data-tag="design"[\s\S]*data-cc="design"/);
   await page.click({ dataset: { tag: "design" } });
   assert.equal(ta.value, "@design ");
-  assert.doesNotMatch(page.el(".ctop").innerHTML, /class="picker"/);
+  assert.match(page.el(".ctop").innerHTML, /class="picker"[\s\S]*data-tag="design" aria-pressed="true"/, "the list stays open: each row is a toggle");
   assert.match(page.el(".cfoot").innerHTML, /Sending starts a session for Design\./);
   await page.click({ dataset: { tag: "flywheel" } });
   await page.click({ dataset: { cc: "switchyard" } });
@@ -1649,8 +1649,10 @@ const phoneCss = () => { const css = fs.readFileSync(path.join(__dirname, "app.c
 test("at 390px a thread's header holds Back, the title and More; More's sheet holds the five actions and each works", async () => {
   const [, phone] = phoneCss();
   assert.match(phone, /\.thread > header \.tools \{ display: none; \}/, "the header's controls are hidden under 900px");
-  assert.match(phone, /\.more \{ display: inline-flex;/, "More shows under 900px");
-  assert.match(phoneCss()[0], /\.more, \.swipe \{ display: none; \}/, "and not from 900px");
+  assert.match(phone, /\.sum\.more \{ display: inline-flex;/, "More shows under 900px");
+  assert.match(phoneCss()[0], /\.sum\.more, \.swipe, \.rowmenu \{ display: none; \}/, "and not from 900px");
+  const hidden = [...fs.readFileSync(path.join(__dirname, "app.css"), "utf8").matchAll(/([^{}]+)\{[^}]*display: none/g)].flatMap(m => m[1].split(",").map(x => x.trim()));
+  assert.ok(!hidden.includes(".more"), "no rule hides every .more: the detail's \"Show the detail\" label is one");
   const posts = [];
   const page = await phoneAt("#needs/topic/10", posts);
   const head = page.el("#thread").innerHTML.match(/<header>[\s\S]*?<\/header>/)[0];
@@ -1685,7 +1687,17 @@ test("at 390px a thread's header holds Back, the title and More; More's sheet ho
     assert.equal(page.el("#sheet").open, false, JSON.stringify(ds));
     assert.deepEqual(posts.splice(0), [want]);
   }
-  assert.equal(page.el("#toast").textContent, "done");
+  // Done leaves a line with Undo for 8 seconds; Undo reopens.
+  const waits = [], realSet = page.ctx.setTimeout;
+  page.ctx.setTimeout = (f, ms) => { waits.push(ms); return 1; };
+  await more();
+  await page.click({ dataset: { done: "10" } });
+  posts.splice(0);
+  assert.match(page.el("#toast").innerHTML, /^Done <button type="button" class="undo" data-undo="10">Undo<\/button>$/);
+  assert.equal(waits[waits.length - 1], 8000);
+  page.ctx.setTimeout = realSet;
+  await page.click({ dataset: { undo: "10" } });
+  assert.deepEqual(posts.splice(0), [["api/topics/10/reopen", {}, false]]);
 });
 
 test("answer buttons are in the question's card and nothing is pinned above the reply box; an answered card shows the answer", async () => {
@@ -1736,11 +1748,32 @@ test("under 900px a row has no buttons of its own: it swipes left to Done and ri
   assert.equal(v.dataset.swiped, undefined);
   assert.ok(!vs.moves[1].prevented && !vs.end.prevented);
   assert.deepEqual(posts, []);
+  // Under 900px the row's actions are also one button a keyboard or screen reader reaches; it opens the same sheet.
+  assert.match(row10, /<button type="button" class="rowmenu" data-rowmenu="10" aria-haspopup="dialog">Actions for [^<]+<\/button><span class="swipe"/);
+  assert.match(phone, /\.rowmenu \{ display: block;[^}]*clip-path: inset\(50%\);/, "clipped away, not display: none, so it can take focus");
+  assert.match(phone, /\.rowmenu:focus \{[^}]*clip-path: none;/, "and drawn while it has focus");
+  await page.click({ dataset: { rowmenu: "10" } });
+  assert.equal(page.el("#sheet").open, true);
+  assert.match(page.el("#sheet-body").innerHTML, /data-mute="10" data-muted="false">Mute<\/button><button type="button" class="new" data-done="10">/);
+  page.el("#sheet").close();
+  // A phone that interrupts a swipe puts the row back where it was.
+  const cancelled = row(10), cs = { closest: sel => sel === ".trow" ? cancelled : null };
+  page.fire("touchstart", { target: cs, touches: [{ clientX: 200, clientY: 100 }] });
+  page.fire("touchmove", { target: cs, touches: [{ clientX: 150, clientY: 100 }] });
+  page.fire("touchmove", { target: cs, touches: [{ clientX: 100, clientY: 100 }] });
+  assert.equal(cancelled.t.style.transform, "translateX(-100px)");
+  page.fire("touchcancel", {});
+  assert.equal(cancelled.t.style.transform, "", "no stray offset");
+  assert.equal(cancelled.dataset.swiped, undefined);
   // A long press opens both actions as a sheet, and the lifted finger opens nothing.
   page.run("SWIPE.hold = 1");
   const target = { closest: sel => sel === ".trow" ? row(10) : null };
+  const timers = [], realSet = page.ctx.setTimeout;
+  page.ctx.setTimeout = (f, ms) => { timers.push([f, ms]); return timers.length; };
   page.fire("touchstart", { target, touches: [{ clientX: 200, clientY: 100 }] });
-  await new Promise(res => setTimeout(res, 20));
+  page.ctx.setTimeout = realSet;
+  assert.equal(page.el("#sheet").open, false, "nothing opens before the hold time");
+  timers.find(([, ms]) => ms === 1)[0]();   // the hold timer, run by hand
   assert.equal(page.el("#sheet").open, true);
   assert.match(page.el("#sheet-body").innerHTML, /data-mute="10" data-muted="false">Mute<\/button><button type="button" class="new" data-done="10"><span aria-hidden="true">✓<\/span> Done<\/button>/);
   assert.ok(page.fire("touchend", { target }).prevented);
@@ -1781,12 +1814,29 @@ test("the role control toggles rows, reads the roles picked and sends each of th
   box(page, "new", "Just you");
   await page.click({ dataset: { send: "new" }, disabled: false });
   assert.deepEqual(posts.splice(0).map(p => p[1].to), ["coordinator"]);
-  // On a reply, the role list's rows are toggles too.
+  // On a reply, the same control opens the list, its rows are toggles that stay open, and it reads the names picked.
+  page.go("needs/topic/10"); await settle();
+  assert.match(page.el("#thread").innerHTML, /<button type="button" class="pick" data-menu="tag" aria-haspopup="true" aria-expanded="false">Role<\/button>/);
+  await page.click({ dataset: { menu: "tag" } });
+  assert.match(picker(), /<ul class="picker" aria-label="Bring a role in">/);
+  const tagChip = () => picker().match(/data-menu="tag"[^>]*>([^<]*)</)[1];
+  await page.click({ dataset: { tag: "design" } });
+  await page.click({ dataset: { tag: "flywheel" } });
+  assert.match(picker(), /<ul class="picker"/, "the list stays open while roles are picked");
+  assert.match(picker(), /data-tag="flywheel" aria-pressed="true"[\s\S]*data-tag="design" aria-pressed="true"/);
+  assert.equal(tagChip(), "Roles: Design and Flywheel");
+  await page.click({ dataset: { tag: "surveyor" } });
+  assert.equal(tagChip(), "3 roles");
+  await page.click({ dataset: { tag: "surveyor" } });
+  assert.match(picker(), /data-tag="surveyor" aria-pressed="false"/, "a second press unselects");
+  box(page, 10, "Both of you");
+  await page.click({ dataset: { send: "10" }, disabled: false });
+  assert.deepEqual(posts.splice(0).map(p => p[1].tags), [["design", "flywheel"]], "every role picked is sent");
+  // Typing @ still opens the list.
   page.go("needs/topic/10"); await settle();
   page.input(box(page, 10, "@"), "@");
   await page.click({ dataset: { tag: "design" } });
-  page.input(box(page, 10, "@design @"), "@");
-  assert.match(page.el(".ctop").innerHTML, /data-tag="design" aria-pressed="true"/);
+  assert.match(picker(), /data-tag="design" aria-pressed="true"/);
   await page.click({ dataset: { tag: "design" } });
   assert.equal(page.run("state.tags.length"), 0);
 });
@@ -1820,7 +1870,7 @@ test("a time from an earlier day shows the weekday, then the date, then the year
   assert.equal(when(2026, 0, 3, 4, 10), "3 Jan 04:10", "no leading zero");
   assert.equal(when(2025, 10, 28, 4, 10), "28 Nov 2025");
   assert.equal(when(2025, 11, 31, 23, 0, new Date(2026, 0, 1, 1, 0).getTime()), "Wed 23:00", "yesterday across the new year");
-  const p = await at("#needs/topic/10");
+  const p = await at("#needs/topic/10", { now: Date.UTC(2026, 11, 5, 12, 0) });   // a clock fixed after every fixture time, so the day shown does not depend on today's date
   assert.match(p.el("#thread").innerHTML, /<b>Design<\/b> [A-Z][a-z]{2} \d\d:\d\d|<b>Design<\/b> \d{1,2} [A-Z][a-z]{2} \d\d:\d\d/, "a post from an earlier day shows its day");
   assert.match(p.el("#list").innerHTML, /<time>([A-Z][a-z]{2} |\d{1,2} [A-Z][a-z]{2} )\d\d:\d\d<\/time>/, "and so does a row");
 });

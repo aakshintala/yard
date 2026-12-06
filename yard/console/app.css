@@ -90,7 +90,7 @@ a { color: var(--owner); }
 .thread .where { color: var(--quiet); font-size: 14px; margin: 3px 0 0; }
 .thread > header > div { flex: 1 1 260px; min-width: 0; }
 .thread .tools { display: flex; gap: 8px; flex: none; justify-content: flex-end; align-items: center; flex-wrap: wrap; }
-.more, .swipe { display: none; }   /* phone only: More in a thread's header, and the actions a swipe uncovers on a row */
+.sum.more, .swipe, .rowmenu { display: none; }   /* phone only: More in a thread's header, and the actions a swipe uncovers on a row */
 .back { display: none; background: none; border: 0; padding: 0 8px 0 0; font-size: 16px; color: var(--owner); font-weight: 700; }
 .sum { background: none; border: 1px solid var(--ink); border-radius: 8px; padding: 6px 12px; font-size: 14px; white-space: nowrap; }
 .posts { flex: 1; overflow: auto; padding: 22px 28px 8px; overflow-wrap: anywhere; }
@@ -273,6 +273,7 @@ dl.keys { grid-template-columns: max-content 1fr; gap: 8px 14px; }
 .toast { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); z-index: 40; background: var(--ink); color: var(--sheet); padding: 10px 16px; border-radius: 10px; font-size: 14px; max-width: 92%; }
 /* Always rendered: a live region that appears already holding its text is not announced. Empty, it is invisible. */
 .toast:empty { opacity: 0; pointer-events: none; }
+.toast .undo { background: none; border: 0; color: inherit; font: inherit; font-weight: 700; text-decoration: underline; margin-left: 8px; min-height: 44px; padding: 0 8px; }
 #foot { position: fixed; right: 8px; bottom: 4px; font-size: 12px; color: var(--quiet); }
 #foot.err { color: var(--red); background: var(--sheet); padding: 2px 6px; border-radius: 6px; }
 
@@ -295,7 +296,7 @@ dl.keys { grid-template-columns: max-content 1fr; gap: 8px 14px; }
   .thread > header { flex-wrap: nowrap; align-items: center; }
   .thread > header > div { flex: 1 1 0; }
   .thread > header .tools { display: none; }
-  .more { display: inline-flex; align-items: center; flex: none; }
+  .sum.more { display: inline-flex; align-items: center; flex: none; }
   /* A role's post reads at the owner's size, the phone's reading size; code keeps the size it had (.88 of 15px). */
   .post .head, .post .body { font-size: 17px; }
   .post .body .md code { font-size: 13.2px; }
@@ -309,6 +310,9 @@ dl.keys { grid-template-columns: max-content 1fr; gap: 8px 14px; }
   .ico { min-width: 44px; height: 44px; }
   /* A row holds no buttons: a swipe slides it aside to uncover Mute on the left and Done on the right. */
   .rowacts { display: none; }
+  /* The way in for a keyboard or a screen reader: clipped away until it has focus. */
+  .rowmenu { display: block; position: absolute; z-index: 2; right: 8px; top: 8px; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; padding: 0; }
+  .rowmenu:focus { width: auto; height: auto; clip-path: none; padding: 6px 10px; min-height: 44px; background: var(--sheet); border: 1px solid var(--ink); border-radius: 8px; }
   .t .in { padding-right: 0; }
   .trow { overflow: hidden; -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; }
   .trow .t { background: #F2F4EF; z-index: 1; touch-action: pan-y; }
