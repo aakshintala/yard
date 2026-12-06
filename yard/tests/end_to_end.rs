@@ -2945,6 +2945,7 @@ fn running_build(world: &World) -> (TicketId, String) {
     let job = world.store.new_job(run, ticket, JobKind::Build).unwrap();
     let spec = JobSpec {
         quota: Default::default(),
+        not_harness: Vec::new(),
         head: None,
         token: None,
         ticket,
@@ -4840,6 +4841,7 @@ fn with_check_left_running(world: &World, ticket: TicketId) -> yard::store::Job 
     world.store.set_job_commit(left.id, &sha("c1")).unwrap();
     let spec = JobSpec {
         quota: Default::default(),
+        not_harness: Vec::new(),
         token: None,
         ticket,
         ticket_kind: yard::store::TicketKind::Task,
@@ -5628,6 +5630,7 @@ fn a_pass_that_died_while_the_repair_ran_waits_on_that_job_and_starts_no_second(
     let left = world.store.new_job(run, ticket, JobKind::Build).unwrap();
     let spec = JobSpec {
         quota: Default::default(),
+        not_harness: Vec::new(),
         head: None,
         token: None,
         ticket,
@@ -6017,6 +6020,7 @@ fn a_verify_already_running_cannot_undo_a_settlement() {
         .script(JobKind::Verify, JobState::Succeeded, stale);
     let spec = JobSpec {
         quota: Default::default(),
+        not_harness: Vec::new(),
         head: None,
         token: None,
         ticket,
@@ -6466,6 +6470,7 @@ fn a_job_records_its_model_and_a_review_is_sent_the_authors() {
 /// An entry of `family` named `model` on provider `p-<family>`.
 fn entry(model: &str, family: &str) -> yard::ports::job_runner::live::Model {
     yard::ports::job_runner::live::Model {
+        harness: None,
         model: model.to_string(),
         effort: None,
         family: family.to_string(),
@@ -6689,6 +6694,352 @@ fn a_list_the_family_rules_leave_empty_is_a_wait_not_a_park() {
             .iter()
             .any(|spec| spec.kind == JobKind::Review)
     );
+}
+
+/// An entry of `family` named `model` whose `harness` is `harness`.
+fn on_harness(model: &str, family: &str, harness: &str) -> yard::ports::job_runner::live::Model {
+    yard::ports::job_runner::live::Model {
+        harness: Some(harness.to_string()),
+        ..entry(model, family)
+    }
+}
+
+/// move.md section 9: every job of a ticket marked `not-harness:<name>`,
+/// its review included, skips that harness's entries; with none left the
+/// ticket waits, the wait naming the mark, and nothing parks.
+#[test]
+fn a_not_harness_mark_keeps_every_job_off_that_harness_and_waits_with_none_left() {
+    let world = World::new();
+    world.jobs.use_list(
+        JobKind::Build,
+        Tier::Normal,
+        vec![
+            on_harness("a-1", "a", "fiber"),
+            on_harness("b-1", "b", "codex"),
+        ],
+    );
+    world.jobs.use_list(
+        JobKind::Review,
+        Tier::Normal,
+        vec![
+            on_harness("c-1", "c", "fiber"),
+            on_harness("d-1", "d", "codex"),
+        ],
+    );
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    world
+        .store
+        .set_not_harness(ticket, "fiber", false, "surveyor")
+        .unwrap();
+
+    assert_eq!(drive(&world, ticket), Outcome::Done);
+    assert_eq!(
+        model_of(&world, ticket, JobKind::Build).as_deref(),
+        Some("b-1")
+    );
+    assert_eq!(
+        model_of(&world, ticket, JobKind::Review).as_deref(),
+        Some("d-1")
+    );
+
+    let both = world.ticket(TicketKind::Task, &[]);
+    for harness in ["fiber", "codex"] {
+        world
+            .store
+            .set_not_harness(both, harness, false, "surveyor")
+            .unwrap();
+    }
+    let outcome = drive(&world, both);
+    let Outcome::Wait {
+        on: Wait::NoModel(why),
+        ..
+    } = &outcome
+    else {
+        panic!("{outcome:?}");
+    };
+    assert!(
+        why.contains("a-1 (the ticket is marked not-harness:fiber)"),
+        "{why}"
+    );
+    assert!(!world.record(both).contains(&"parked".to_string()));
+    // No host's wait: the host refuses nothing.
+    assert!(world.store.open_conditions().unwrap().is_empty());
+}
+
+/// D-164-1: two tickets marked for a host that can run no harness entry of
+/// their step open one `host:<name>:harness` wait, which alerts once after
+/// the wait and clears when an entry appears for one and the other's host
+/// mark is removed.
+#[test]
+fn a_host_with_no_harness_entry_for_its_marked_tickets_opens_one_wait() {
+    let world = World::new();
+    world.jobs.use_list(
+        JobKind::Build,
+        Tier::Normal,
+        vec![
+            on_harness("a-1", "a", "claude"),
+            on_harness("b-1", "b", "fiber"),
+        ],
+    );
+    world.jobs.refuse_harness(&["claude"]);
+    let lane = world.conductor("run@mac");
+    let name = yard::store::harness_condition("mac");
+    let (a, b) = (
+        world.ticket(TicketKind::Task, &[]),
+        world.ticket(TicketKind::Task, &[]),
+    );
+    for ticket in [a, b] {
+        world
+            .store
+            .set_host_mark(ticket, Some("mac"), "surveyor")
+            .unwrap();
+        world
+            .store
+            .set_not_harness(ticket, "fiber", false, "surveyor")
+            .unwrap();
+        let outcome = drive_with(&world, &lane, ticket);
+        assert!(
+            matches!(
+                &outcome,
+                Outcome::Wait {
+                    on: Wait::NoModel(_),
+                    ..
+                }
+            ),
+            "{outcome:?}"
+        );
+    }
+    // Again: still one condition, with both tickets.
+    drive_with(&world, &lane, a);
+    let open = world.store.open_conditions().unwrap();
+    assert_eq!(open.len(), 1, "{open:?}");
+    assert_eq!(
+        (open[0].name.as_str(), open[0].tickets.as_slice()),
+        (name.as_str(), &[a, b][..])
+    );
+    assert_eq!(
+        open[0].detail.as_deref(),
+        Some(format!("{a} at build; {b} at build").as_str())
+    );
+    assert!(!world.record(a).contains(&"parked".to_string()));
+
+    assert_eq!(world.store.alert_due_conditions(30).unwrap(), 0);
+    world.clock.advance(std::time::Duration::from_secs(31 * 60));
+    assert_eq!(world.store.alert_due_conditions(30).unwrap(), 1);
+    assert_eq!(world.store.alert_due_conditions(30).unwrap(), 0);
+
+    // An entry the host can run appears: `a`'s next pass lets go.
+    world
+        .store
+        .set_not_harness(a, "fiber", true, "surveyor")
+        .unwrap();
+    drive_with(&world, &lane, a);
+    let jobs = world.store.jobs(a).unwrap();
+    assert!(
+        jobs.iter()
+            .any(|job| job.kind == JobKind::Build && job.model.as_deref() == Some("b-1")),
+        "{jobs:?}"
+    );
+    let open = world.store.open_conditions().unwrap();
+    assert_eq!(open[0].tickets, [b]);
+    // `b`'s host mark is removed: it waits still, on no host, and the
+    // condition closes.
+    world.store.set_host_mark(b, None, "surveyor").unwrap();
+    drive_with(&world, &lane, b);
+    assert!(world.store.open_conditions().unwrap().is_empty());
+}
+
+/// D-164-1: a ticket marked for a host whose marks pass over every entry of
+/// its step holds the host's harness wait though the host refuses none.
+#[test]
+fn a_host_marked_ticket_with_every_entry_marked_off_opens_the_wait() {
+    let world = World::new();
+    world.jobs.use_list(
+        JobKind::Build,
+        Tier::Normal,
+        vec![
+            on_harness("a-1", "a", "fiber"),
+            on_harness("b-1", "b", "codex"),
+        ],
+    );
+    let lane = world.conductor("run@mac");
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    world
+        .store
+        .set_host_mark(ticket, Some("mac"), "surveyor")
+        .unwrap();
+    for harness in ["fiber", "codex"] {
+        world
+            .store
+            .set_not_harness(ticket, harness, false, "surveyor")
+            .unwrap();
+    }
+    let outcome = drive_with(&world, &lane, ticket);
+    assert!(
+        matches!(
+            &outcome,
+            Outcome::Wait {
+                on: Wait::NoModel(_),
+                ..
+            }
+        ),
+        "{outcome:?}"
+    );
+    let open = world.store.open_conditions().unwrap();
+    assert_eq!(open.len(), 1, "{open:?}");
+    assert_eq!(open[0].name, yard::store::harness_condition("mac"));
+    assert_eq!(open[0].tickets, [ticket]);
+}
+
+/// A job a pass started on an entry and left with its inputs written, before
+/// any supervisor took them, is discarded once the ticket is marked off that
+/// entry's harness: the next pass reserves another job on an entry the mark
+/// allows, not the saved order.
+#[test]
+fn a_saved_launch_order_on_a_harness_now_marked_off_is_discarded() {
+    let world = World::new();
+    world.jobs.use_list(
+        JobKind::Questions,
+        Tier::Normal,
+        vec![
+            on_harness("a-1", "a", "fiber"),
+            on_harness("b-1", "b", "codex"),
+        ],
+    );
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    // The pass picks a-1, writes its start, and dies before the runner
+    // takes the job.
+    world.jobs.fail_next_start(false);
+    assert!(world.conductor("lane-a").run(ticket).is_err());
+    let left = world.store.jobs(ticket).unwrap();
+    assert_eq!(left.len(), 1);
+    assert_eq!(left[0].model.as_deref(), Some("a-1"));
+
+    world
+        .store
+        .set_not_harness(ticket, "fiber", false, "surveyor")
+        .unwrap();
+    assert_eq!(world.run(ticket), done());
+    let jobs = world.store.jobs(ticket).unwrap();
+    assert_eq!(jobs[0].state, Some(JobState::Failed), "{jobs:?}");
+    assert!(
+        jobs[0]
+            .log
+            .as_deref()
+            .is_some_and(|log| log.contains("discarded")),
+        "{jobs:?}"
+    );
+    let questions: Vec<_> = jobs
+        .iter()
+        .filter(|job| job.kind == JobKind::Questions)
+        .collect();
+    assert_eq!(questions.len(), 2, "{jobs:?}");
+    assert_ne!(questions[0].key, questions[1].key);
+    assert_eq!(questions[1].model.as_deref(), Some("b-1"));
+}
+
+/// The saved order's entry may sit after the one the new pick takes: the
+/// list is [codex, fiber]; a pass picks fiber while codex is marked off and
+/// dies, then codex is cleared and fiber marked. The new pick takes codex and
+/// passes over nothing before it, yet the saved fiber order is discarded.
+#[test]
+fn a_saved_launch_order_after_the_entry_now_chosen_is_discarded_when_marked_off() {
+    let world = World::new();
+    world.jobs.use_list(
+        JobKind::Questions,
+        Tier::Normal,
+        vec![
+            on_harness("a-1", "a", "codex"),
+            on_harness("b-1", "b", "fiber"),
+        ],
+    );
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    world
+        .store
+        .set_not_harness(ticket, "codex", false, "surveyor")
+        .unwrap();
+    world.jobs.fail_next_start(false);
+    assert!(world.conductor("lane-a").run(ticket).is_err());
+    let left = world.store.jobs(ticket).unwrap();
+    assert_eq!(left.len(), 1);
+    assert_eq!(left[0].model.as_deref(), Some("b-1"));
+
+    world
+        .store
+        .set_not_harness(ticket, "codex", true, "surveyor")
+        .unwrap();
+    world
+        .store
+        .set_not_harness(ticket, "fiber", false, "surveyor")
+        .unwrap();
+    assert_eq!(world.run(ticket), done());
+    let jobs = world.store.jobs(ticket).unwrap();
+    assert_eq!(jobs[0].state, Some(JobState::Failed), "{jobs:?}");
+    assert!(
+        jobs[0]
+            .log
+            .as_deref()
+            .is_some_and(|log| log.contains("discarded")),
+        "{jobs:?}"
+    );
+    let questions: Vec<_> = jobs
+        .iter()
+        .filter(|job| job.kind == JobKind::Questions)
+        .collect();
+    assert_eq!(questions.len(), 2, "{jobs:?}");
+    assert_eq!(questions[1].model.as_deref(), Some("a-1"));
+}
+
+/// A mark set after the pass read the ticket's marks and before the job's
+/// start is recorded is read again in the start's transaction: the job is not
+/// started on the harness the mark bars; the next pick takes the other entry.
+#[test]
+fn a_mark_set_between_the_pick_and_the_start_keeps_the_job_off_that_harness() {
+    let world = World::new();
+    world.jobs.use_list(
+        JobKind::Questions,
+        Tier::Normal,
+        vec![
+            on_harness("a-1", "a", "fiber"),
+            on_harness("b-1", "b", "codex"),
+        ],
+    );
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let marked = Cell::new(false);
+    let before = |kind: JobKind| {
+        if kind == JobKind::Questions && !marked.replace(true) {
+            world
+                .store
+                .set_not_harness(ticket, "fiber", false, "surveyor")
+                .unwrap();
+        }
+    };
+    let jobs = EditAtPick {
+        inner: &world.jobs,
+        before: &before,
+        die_at_start: &Cell::new(None),
+    };
+    let conductor = Conductor {
+        jobs: &jobs,
+        ..world.conductor("lane-a")
+    };
+    assert_eq!(conductor.run(ticket).unwrap(), done());
+    assert!(marked.get());
+    let jobs = world.store.jobs(ticket).unwrap();
+    let questions: Vec<_> = jobs
+        .iter()
+        .filter(|job| job.kind == JobKind::Questions)
+        .collect();
+    assert_eq!(questions.len(), 2, "{jobs:?}");
+    assert_eq!(questions[0].state, Some(JobState::Failed), "{jobs:?}");
+    assert_eq!(questions[1].model.as_deref(), Some("b-1"));
+    let started = world.jobs.started();
+    let questions: Vec<_> = started
+        .iter()
+        .filter(|spec| spec.kind == JobKind::Questions)
+        .collect();
+    assert_eq!(questions.len(), 1, "{questions:?}");
+    assert_eq!(questions[0].not_harness, ["fiber"]);
 }
 
 /// A ticket at the CI wait on `c1`, its PR now conflicting with main.
@@ -8159,6 +8510,7 @@ fn a_check_left_behind_on_an_earlier_commit_is_discarded_and_the_new_head_checke
     world.store.set_job_commit(stale.id, &sha("A")).unwrap();
     let spec = JobSpec {
         quota: Default::default(),
+        not_harness: Vec::new(),
         head: None,
         token: None,
         ticket,
@@ -9068,6 +9420,7 @@ fn a_verify_left_behind_before_an_adoption_does_not_close_the_adopted_heads_find
     world.store.set_job_commit(left.id, &sha("c2")).unwrap();
     let spec = JobSpec {
         quota: Default::default(),
+        not_harness: Vec::new(),
         head: None,
         token: None,
         ticket,
@@ -11627,7 +11980,27 @@ mod workflow_edit {
         let post = world.store.post(question).unwrap();
         assert_eq!(post.addressee, "owner");
         assert_eq!(post.kind, PostKind::Question);
-        assert!(QuestionBody::parse(&post.body).unwrap().keep_list);
+        let body = QuestionBody::parse(&post.body).unwrap();
+        assert!(body.keep_list);
+        // The card shows the change against the base branch's file: the
+        // job's new block, the scope in words, and the diff.
+        assert!(
+            body.title
+                .ends_with(&format!("({ticket}): a workflow's permissions change")),
+            "{}",
+            body.title
+        );
+        let file = &body.context[0];
+        assert!(
+            file.contains("jobs:\n  test:\n    permissions:\n      issues: write\n"),
+            "{file}"
+        );
+        assert!(file.contains("- issues is added with write"), "{file}");
+        assert!(file.contains("- contents is removed"), "{file}");
+        assert_eq!(body.context[1], "Widens: issues.");
+        assert!(body.options.iter().all(|option| !option.recommended));
+        assert_eq!(body.diffs[0].path, PATH);
+        assert!(body.diffs[0].text.contains("+      issues: write\n"));
 
         // A ratified team decision, a role's note: neither is the owner's.
         world
@@ -12363,6 +12736,7 @@ fn a_single_entry_with_no_provider_that_hits_a_limit_waits_and_fails_no_second_j
         effort: None,
         family: "a".to_string(),
         provider: "model:m-1".to_string(),
+        harness: None,
     };
     world
         .jobs
@@ -12752,6 +13126,7 @@ fn a_review_left_behind_from_before_trust_on_is_discarded_and_sent_to_the_review
         merge_review: None,
         activation: None,
         docs: String::new(),
+        not_harness: Vec::new(),
     };
     let handle = world.jobs.start(&stale.key, &spec).unwrap();
     world.store.set_job_handle(stale.id, &handle.0).unwrap();

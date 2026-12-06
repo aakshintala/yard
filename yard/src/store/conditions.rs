@@ -11,6 +11,7 @@
 //! | `host:<name>` | the host's worker not connected | switchyard |
 //! | `host:<name>:disk` | the host's disk under its floor, with work waiting | switchyard |
 //! | `host:<name>:memory` | the host's memory under its floor, with work waiting | switchyard |
+//! | `host:<name>:harness` | a ticket marked for the host whose step has no harness entry the host can run (D-164-1) | switchyard |
 //! | `main:<repo>` | the repo's main red | flywheel |
 //! | `ci:<repo>` | a ticket's head checks past `[waits] ci_minutes` | switchyard |
 //! | `ci-queued:<repo>` | a required check queued past `ci_minutes` | owner |
@@ -23,7 +24,8 @@ use rusqlite::{OptionalExtension, params};
 
 use super::posts::{NewPost, PostKind};
 use super::{Store, StoreError};
-use crate::types::{TicketId, Timestamp};
+use crate::ports::job_runner::JobKind;
+use crate::types::{TicketId, Tier, Timestamp};
 
 /// An open wait condition, as `yard status` and a brief show it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -52,6 +54,17 @@ pub fn condition_roles(name: &str) -> (&'static str, &'static [&'static str]) {
     }
 }
 
+/// The condition a ticket marked `host:<host>` waits on when its step has no
+/// harness entry that host can run (D-164-1).
+pub fn harness_condition(host: &str) -> String {
+    format!("host:{host}:harness")
+}
+
+/// The host of a `host:<name>:harness` condition, or `None` for any other.
+pub fn harness_host(name: &str) -> Option<&str> {
+    name.strip_prefix("host:")?.strip_suffix(":harness")
+}
+
 /// Minutes from `since` to `now`, never below zero.
 fn minutes(since: i64, now: i64) -> i64 {
     (now - since).max(0) / 60_000
@@ -69,6 +82,10 @@ fn alert_body(name: &str, minutes: i64, tickets: usize, detail: Option<&str>) ->
              {tickets} tickets wait."
         ),
         "host" => match what.rsplit_once(':') {
+            Some((host, "harness")) => format!(
+                "{host} can run no harness entry of the step a ticket marked for it is at, \
+                 for {minutes} minutes; {tickets} tickets wait on it. Steps with no entry:"
+            ),
             Some((host, limit)) => format!(
                 "{host} has been past its {limit} floor for {minutes} minutes, \
                  taking no ticket and starting no build; {tickets} tickets wait on it."
@@ -105,6 +122,9 @@ fn clearing_note(name: &str, minutes: i64) -> String {
         "github" if what.is_empty() => "The GitHub outage".to_string(),
         "github" => format!("The GitHub outage on {what}"),
         "host" => match what.rsplit_once(':') {
+            Some((host, "harness")) => {
+                format!("Every ticket marked for {host} has a harness entry it can run: the wait")
+            }
             Some((host, limit)) => format!("{host} is back within its {limit} floor: the wait"),
             None => format!("The worker for {what} is connected again: its absence"),
         },
@@ -183,6 +203,129 @@ impl Store {
             tx.commit()?;
         }
         Ok(opened)
+    }
+
+    /// Record that `ticket` waits on harness condition `name` at the step
+    /// whose job is `kind`: held as [`Self::condition_hold`] holds, and the
+    /// detail its alert names is one `<ticket> at <kind>` per holder.
+    pub fn harness_hold(
+        &self,
+        name: &str,
+        ticket: TicketId,
+        kind: &str,
+        tier: Tier,
+        skipped: &[String],
+    ) -> Result<(), StoreError> {
+        let tx = self.join()?;
+        self.condition_hold(name, ticket)?;
+        self.conn.execute(
+            "UPDATE condition_holders SET kind = ?3, tier = ?4, skipped = ?5 \
+             WHERE key = ?1 AND ticket = ?2",
+            params![
+                self.condition_key(name)?,
+                ticket.0,
+                kind,
+                tier.to_string(),
+                serde_json::to_string(skipped)?
+            ],
+        )?;
+        self.harness_detail(name, Some((ticket, kind)))?;
+        if let Some(tx) = tx {
+            tx.commit()?;
+        }
+        Ok(())
+    }
+
+    /// Each holder of harness condition `name` with the kind of job and the
+    /// tier it waits at, oldest ticket first. A holder with none recorded is
+    /// left out.
+    pub fn harness_holders(
+        &self,
+        name: &str,
+    ) -> Result<Vec<(TicketId, JobKind, Tier)>, StoreError> {
+        let key = self.condition_key(name)?;
+        let rows: Vec<(i64, Option<String>, Option<String>)> = self
+            .conn
+            .prepare(
+                "SELECT ticket, kind, tier FROM condition_holders WHERE key = ?1 ORDER BY ticket",
+            )?
+            .query_map([&key], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
+            .collect::<Result<_, _>>()?;
+        fn word<T: serde::de::DeserializeOwned>(text: String) -> serde_json::Result<T> {
+            serde_json::from_value(serde_json::Value::String(text))
+        }
+        let mut holders = Vec::new();
+        for (ticket, kind, tier) in rows {
+            if let (Some(kind), Some(tier)) = (kind, tier) {
+                holders.push((TicketId(ticket), word(kind)?, word(tier)?));
+            }
+        }
+        Ok(holders)
+    }
+
+    /// Each holder of harness condition `name` whose ticket has lost a
+    /// `not-harness` mark since the wait began: the mark it was held under is
+    /// gone, so the gap may be too. Read from yardd's own state, so it holds
+    /// while the host's worker is not connected.
+    pub fn harness_unmarked(&self, name: &str) -> Result<Vec<TicketId>, StoreError> {
+        let key = self.condition_key(name)?;
+        let rows: Vec<(i64, Option<String>)> = self
+            .conn
+            .prepare("SELECT ticket, skipped FROM condition_holders WHERE key = ?1")?
+            .query_map([&key], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<Result<_, _>>()?;
+        let mut lost = Vec::new();
+        for (id, skipped) in rows {
+            let skipped: Vec<String> = match skipped {
+                Some(text) => serde_json::from_str(&text)?,
+                None => continue,
+            };
+            let now = self.ticket(TicketId(id))?.not_harness;
+            if skipped.iter().any(|name| !now.contains(name)) {
+                lost.push(TicketId(id));
+            }
+        }
+        Ok(lost)
+    }
+
+    /// Rewrite harness condition `name`'s detail: the line of each ticket
+    /// that still holds it, with `add`'s line in place of that ticket's own.
+    fn harness_detail(&self, name: &str, add: Option<(TicketId, &str)>) -> Result<(), StoreError> {
+        let key = self.condition_key(name)?;
+        let Some(stored) = self
+            .conn
+            .query_row(
+                "SELECT detail FROM conditions WHERE key = ?1",
+                [&key],
+                |row| row.get::<_, Option<String>>(0),
+            )
+            .optional()?
+        else {
+            return Ok(());
+        };
+        let holders: Vec<TicketId> = self
+            .conn
+            .prepare("SELECT ticket FROM condition_holders WHERE key = ?1 ORDER BY ticket")?
+            .query_map([&key], |row| row.get(0).map(TicketId))?
+            .collect::<Result<_, _>>()?;
+        let mut lines: std::collections::BTreeMap<TicketId, String> = stored
+            .iter()
+            .flat_map(|detail| detail.split("; "))
+            .filter_map(|line| {
+                let (id, _) = line.split_once(' ')?;
+                Some((id.parse().ok()?, line.to_string()))
+            })
+            .filter(|(id, _)| holders.contains(id))
+            .collect();
+        if let Some((ticket, kind)) = add {
+            lines.insert(ticket, format!("{ticket} at {kind}"));
+        }
+        let detail = lines.into_values().collect::<Vec<_>>().join("; ");
+        self.conn.execute(
+            "UPDATE conditions SET detail = ?2 WHERE key = ?1",
+            params![key, (!detail.is_empty()).then_some(detail)],
+        )?;
+        Ok(())
     }
 
     /// Open the row `key` for condition `name` when it is not open; return
@@ -326,9 +469,19 @@ impl Store {
     /// a condition no pass comes back to (a host that is down) still
     /// alerts. Returns how many it wrote.
     pub fn alert_due_conditions(&self, after_minutes: u32) -> Result<usize, StoreError> {
+        self.alert_due_conditions_except(after_minutes, &|_| false)
+    }
+
+    /// [`Self::alert_due_conditions`], leaving out each condition `skip`
+    /// names: one whose cause cannot be read now.
+    pub fn alert_due_conditions_except(
+        &self,
+        after_minutes: u32,
+        skip: &dyn Fn(&str) -> bool,
+    ) -> Result<usize, StoreError> {
         let mut written = 0;
         for open in self.open_conditions()? {
-            if open.alerted {
+            if open.alerted || skip(&open.name) {
                 continue;
             }
             let after = match open.name.split_once(':') {
@@ -359,6 +512,9 @@ impl Store {
             |row| row.get(0),
         )?;
         let closed = left == 0 && self.close_condition(&key, name)?;
+        if !closed && harness_host(name).is_some() {
+            self.harness_detail(name, None)?;
+        }
         // Other holders remain: this holder's removal still commits.
         if let Some(tx) = tx {
             tx.commit()?;
@@ -670,6 +826,65 @@ mod tests {
         assert_eq!(posts.len(), 2);
         assert!(
             posts[1].body.contains("cleared after 31 minutes"),
+            "{}",
+            posts[1].body
+        );
+    }
+
+    /// D-164-1: a host's harness wait names each holder's step, alerts
+    /// switchyard once with the host, the steps and the count, drops a
+    /// holder's line when it lets go, and clears with a note.
+    #[test]
+    fn a_harness_wait_names_each_tickets_step_and_alerts_switchyard_once() {
+        let (store, clock) = store();
+        let a = ticket(&store, "a", &[]).id;
+        let b = ticket(&store, "b", &[]).id;
+        let name = harness_condition("mac");
+        assert_eq!(harness_host(&name), Some("mac"));
+        assert_eq!(harness_host("host:mac:disk"), None);
+        store
+            .harness_hold(&name, a, "build", Tier::Normal, &[])
+            .unwrap();
+        store
+            .harness_hold(&name, b, "review", Tier::Deep, &[])
+            .unwrap();
+        store
+            .harness_hold(&name, a, "build", Tier::Normal, &[])
+            .unwrap();
+        let open = store.open_conditions().unwrap();
+        assert_eq!(open.len(), 1, "{open:?}");
+        assert_eq!(open[0].tickets, [a, b]);
+        assert_eq!(open[0].role, "switchyard");
+        assert_eq!(
+            open[0].detail.as_deref(),
+            Some(format!("{a} at build; {b} at review").as_str())
+        );
+        clock.advance(std::time::Duration::from_secs(31 * 60));
+        assert_eq!(store.alert_due_conditions(30).unwrap(), 1);
+        assert_eq!(store.alert_due_conditions(30).unwrap(), 0);
+        let alert = &posts_to(&store, "switchyard")[0];
+        for part in [
+            "Wait host:mac:harness: mac can run no harness entry",
+            "2 tickets wait on it",
+            &format!("{a} at build; {b} at review"),
+        ] {
+            assert!(alert.body.contains(part), "{part}: {}", alert.body);
+        }
+        // One lets go: its line goes, and the condition stays open.
+        assert!(!store.condition_release(&name, a).unwrap());
+        let open = store.open_conditions().unwrap();
+        assert_eq!(
+            open[0].detail.as_deref(),
+            Some(format!("{b} at review").as_str())
+        );
+        assert!(store.condition_release(&name, b).unwrap());
+        let posts = posts_to(&store, "switchyard");
+        assert_eq!(posts.len(), 2);
+        assert_eq!(posts[1].reply_to, Some(posts[0].id));
+        assert!(
+            posts[1]
+                .body
+                .contains("Every ticket marked for mac has a harness entry it can run"),
             "{}",
             posts[1].body
         );

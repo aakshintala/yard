@@ -44,6 +44,7 @@ mod tools;
 pub use tools::{JobOnTools, ToolsMove, ToolsWanted};
 mod triage;
 mod workflow_edits;
+mod workflow_question;
 mod works;
 
 use std::path::Path;
@@ -70,7 +71,7 @@ pub use commitments::{
     Commitment, CommitmentState, TEXT_MAX_BYTES, TRIGGER_FORMS, Trigger, YARDD, format_at,
     parse_day, stamp_before,
 };
-pub use conditions::{OpenCondition, condition_roles};
+pub use conditions::{OpenCondition, condition_roles, harness_condition, harness_host};
 pub use decisions::{
     Decision, DecisionKind, Proof, RoleDecision, Standing, round_limit_acknowledgement,
 };
@@ -100,9 +101,9 @@ pub use pause::Pause;
 pub use pickups::Pickup;
 pub use posts::{
     HEADLINE_MAX, MAIN_GREEN_HEADLINE, MAIN_RED_HEADLINE, NewPost, OWNER, Post, PostActivation,
-    PostFilter, PostKind, QuestionBody, QuestionOption, Topic, Unstarted, check_headline,
-    check_title, closed_headline, fit_headline, outside_comments_headline, post_activations,
-    post_headline, red_main_title, replaced_text_headline,
+    PostFilter, PostKind, QuestionBody, QuestionDiff, QuestionOption, Topic, Unstarted,
+    check_headline, check_title, closed_headline, fit_headline, outside_comments_headline,
+    post_activations, post_headline, red_main_title, replaced_text_headline,
 };
 pub use quota::{QuotaReading, quota_detail};
 pub use reach::{NewReach, Reach, ReachKind, RepoDecision, RepoDecisionState};
@@ -120,8 +121,8 @@ pub use service::{
 pub use slots::Caps;
 pub use tickets::{
     Effective, Hold, Milestones, Moved, NewTicket, PRIORITY_WHY_MAX, RETURNED, TICKET_BODY_CHANGED,
-    TICKET_EDITED, TICKET_FIXES_MAIN, TICKET_MARKED, TICKET_RETURNED, Ticket, TicketEdit,
-    TicketKind, TicketState, UNKNOWN_FILER, mark_bar,
+    TICKET_EDITED, TICKET_FIXES_MAIN, TICKET_MARKED, TICKET_NOT_HARNESS, TICKET_RETURNED, Ticket,
+    TicketEdit, TicketKind, TicketState, UNKNOWN_FILER, mark_bar,
 };
 pub use tokens::{NewToken, Revoke, Token};
 pub use triage::{TriageFacts, Untriaged, WorkFacts};

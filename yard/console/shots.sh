@@ -53,4 +53,6 @@ for size in 1440x900 900x900 390x844; do
   shot console "/console/index.html?fixtures=1#needs/topic/10" "$w" "$h"
   shot sketch "/docs/design/console-sketch.html" "$w" "$h"
 done
+# A thread with a grey tick, a blue tick and the activity line, tall enough to hold its foot.
+shot thread "/console/index.html?fixtures=1#w/fiber-cutover/topic/30" 390 3200
 echo "shots.sh: wrote $(ls "$out"/*.png | wc -l | tr -d ' ') screenshots to $out"

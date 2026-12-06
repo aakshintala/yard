@@ -1395,6 +1395,7 @@ impl Conductor<'_> {
         let job_on = |kind, worktree: &Worktree, brief, findings, on: Option<&CommitSha>| {
             let spec = JobSpec {
                 quota: Default::default(),
+                not_harness: Vec::new(),
                 head: None,
                 token: None,
                 ticket: ticket.id,
@@ -1648,6 +1649,7 @@ impl Conductor<'_> {
                 }
                 let spec = JobSpec {
                     quota: Default::default(),
+                    not_harness: Vec::new(),
                     head: None,
                     token: None,
                     ticket: ticket.id,
@@ -1724,7 +1726,7 @@ impl Conductor<'_> {
                 {
                     let edits = super::WorkflowEdits {
                         paths,
-                        permissions: Vec::new(),
+                        ..Default::default()
                     };
                     let branch = pr_branch(ticket, worktree);
                     self.store
@@ -2014,6 +2016,7 @@ impl Conductor<'_> {
                         }
                         let spec = JobSpec {
                             quota: Default::default(),
+                            not_harness: Vec::new(),
                             head: None,
                             token: None,
                             ticket: ticket.id,
@@ -2917,6 +2920,7 @@ impl Conductor<'_> {
         let brief = self.with_answered_park(ticket.id, facts, brief)?;
         let spec = JobSpec {
             quota: Default::default(),
+            not_harness: Vec::new(),
             head: None,
             token: None,
             ticket: ticket.id,
@@ -3048,6 +3052,7 @@ impl Conductor<'_> {
                 let brief = self.with_answered_park(ticket.id, facts, brief)?;
                 let spec = JobSpec {
                     quota: Default::default(),
+                    not_harness: Vec::new(),
                     head: None,
                     token: None,
                     ticket: ticket.id,
@@ -3743,14 +3748,29 @@ impl Conductor<'_> {
     /// the start, so an edit lands wholly before the brief or wholly after the
     /// start. Returns `None`, with nothing appended, when the job's inputs
     /// were written for another revision by a pass that died before the
-    /// supervisor took them: the caller discards the job and reserves another.
+    /// supervisor took them, for an entry the ticket's `not-harness:`
+    /// marks pass over now, or when those marks changed since the pick: the
+    /// caller discards the job and reserves another.
     fn pick(
         &self,
         step: Step,
         job: &crate::store::Job,
         spec: &JobSpec,
     ) -> Result<Option<JobSpec>, Halt> {
-        let model = match self.jobs.pick(spec) {
+        // The ticket's `not-harness:` marks as they stand now (move.md
+        // section 9): every job kind, reviews and verifies included.
+        let ticket = self.store.ticket(spec.ticket)?;
+        let spec = &JobSpec {
+            not_harness: ticket.not_harness.clone(),
+            ..spec.clone()
+        };
+        let picked = self.jobs.pick(spec);
+        self.track_harness(&ticket, spec.kind, spec.tier, picked.as_ref())?;
+        // Every entry of the list the ticket's marks pass over now, past the
+        // one chosen too: the entry an earlier pass left a job's inputs
+        // written for may sit after the one this pick takes.
+        let mut barred: Vec<String> = Vec::new();
+        let model = match picked {
             Some(crate::ports::job_runner::Pick {
                 chosen: None,
                 skipped,
@@ -3788,17 +3808,29 @@ impl Conductor<'_> {
                 chosen: Some(model),
                 skipped,
                 list,
+                marked,
+                ..
             }) => {
                 self.store.set_job_model(job.id, &model, spec.tier)?;
+                barred = marked;
                 Some((model, skipped, list))
             }
             None => None,
         };
+        // A job that an earlier pass started on an entry in `barred`, and
+        // left with its inputs written, is discarded as it is for another
+        // revision, since the supervisor would take those inputs as they are.
         let started = self
             .store
             .append_held_at_start(self.held(spec.ticket), |ticket, rows| {
                 let started = self.rebrief(spec, ticket)?;
-                if started_at(rows, job.id).is_some_and(|had| had != started.revision) {
+                // The marks are read again here, in the transaction: a mark
+                // set since the pick above leaves the job unstarted, and the
+                // next pick reads it.
+                if started_at(rows, job.id).is_some_and(|had| had != started.revision)
+                    || ticket.not_harness != spec.not_harness
+                    || picked_model(rows, job.id).is_some_and(|was| barred.contains(&was))
+                {
                     return Ok((None, None));
                 }
                 let event = match model {
@@ -3825,6 +3857,40 @@ impl Conductor<'_> {
                 Ok((Some(started), Some(row)))
             })?;
         Ok(started)
+    }
+
+    /// Keep `host:<name>:harness` (D-164-1): a ticket marked `host:<name>`
+    /// whose `kind` job finds no harness entry that host can run holds it,
+    /// naming the step; a pick that finds one, or a ticket with no host
+    /// mark, lets go of any it held. Nothing parks and no lane is held: the
+    /// pass waits as for any job with no usable entry.
+    fn track_harness(
+        &self,
+        ticket: &Ticket,
+        kind: JobKind,
+        tier: Tier,
+        picked: Option<&crate::ports::job_runner::Pick>,
+    ) -> Result<(), StoreError> {
+        let gap = picked.is_some_and(|pick| pick.harness_gap);
+        let holds = match (&ticket.host_mark, gap) {
+            (Some(host), true) => Some(crate::store::harness_condition(host)),
+            _ => None,
+        };
+        for held in self.store.conditions_held(ticket.id)? {
+            if held.ends_with(":harness") && Some(&held) != holds.as_ref() {
+                self.store.condition_release(&held, ticket.id)?;
+            }
+        }
+        if let Some(name) = holds {
+            self.store.harness_hold(
+                &name,
+                ticket.id,
+                &kind.to_string(),
+                tier,
+                &ticket.not_harness,
+            )?;
+        }
+        Ok(())
     }
 
     /// The `{{docs}}` section of a `kind` job on `ticket`: the files the
@@ -3999,12 +4065,13 @@ impl Conductor<'_> {
                     let Some(started) = self.pick(step, &job, spec)? else {
                         // Its inputs, written before the pass died, hold
                         // an older brief than the one the start would
-                        // record: no supervisor ever took them, so the
+                        // record, or an entry the marks bar: no supervisor
+                        // ever took them, so the
                         // job is stopped and another is started in its
                         // place.
                         self.jobs.stop(&job.key)?;
-                        let log =
-                            "discarded: its inputs were written for another revision of the ticket";
+                        let log = "discarded: its inputs were written for another revision of the ticket, \
+                             or for an entry its not-harness marks pass over";
                         self.store.finish_job(job.id, JobState::Failed, log, None)?;
                         continue;
                     };
@@ -4716,6 +4783,20 @@ fn started_at(rows: &[crate::store::EventRow], job: JobId) -> Option<i64> {
             Event::JobStarted { job: id, revision } if id == job => Some(revision),
             _ => None,
         })
+}
+
+/// The model the latest start of `job` in `rows` picked, `None` when it picked
+/// none or no start is recorded.
+fn picked_model(rows: &[crate::store::EventRow], job: JobId) -> Option<String> {
+    rows.iter()
+        .rev()
+        .filter_map(|row| Event::from_row(row).ok())
+        .find_map(|event| match event {
+            Event::JobModelPicked { job: id, model, .. } if id == job => Some(Some(model)),
+            Event::JobStarted { job: id, .. } if id == job => Some(None),
+            _ => None,
+        })
+        .flatten()
 }
 
 /// The ticket's text a brief begins with: its title, then its body.

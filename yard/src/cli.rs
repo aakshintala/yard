@@ -1154,14 +1154,24 @@ pub enum TicketCommand {
     /// only tickets marked for it whose text came from inside the team. A
     /// host not in [hosts], one that does not list the ticket's repo, and an
     /// `outside` ticket for an `only_marked` host are refused.
+    ///
+    /// `not-harness:<name>` keeps every job of the ticket, reviews and
+    /// verifies included, off the model list entries whose `harness` is that
+    /// name; with none left the ticket waits. A name no entry carries is
+    /// refused. `--clear` removes it from the ticket, and `--clear
+    /// not-harness:<name> --all <repo>` from every ticket of the repo.
     Mark {
-        #[arg(value_parser = parse_ticket)]
-        ticket: TicketId,
-        /// `host:<name>`, or `host` with --clear.
-        mark: String,
-        /// Remove the ticket's host mark.
+        /// The ticket, then the mark: `host:<name>`, `host` with --clear, or
+        /// `not-harness:<name>`. With --all, the mark alone.
+        #[arg(required = true, num_args = 1..=2, value_names = ["TICKET", "MARK"])]
+        args: Vec<String>,
+        /// Remove the mark.
         #[arg(long)]
         clear: bool,
+        /// With --clear and a `not-harness:` mark: remove it from every
+        /// ticket of this repo.
+        #[arg(long, requires = "clear", value_name = "REPO")]
+        all: Option<String>,
         /// The role setting it. Checked against the caller's token: it must be the caller's own name.
         /// Default: the caller.
         #[arg(long)]
@@ -1691,7 +1701,7 @@ fn parse_since(text: &str) -> Result<i64, String> {
         .ok_or_else(bad)
 }
 
-fn parse_ticket(text: &str) -> Result<TicketId, BadTicketId> {
+pub(crate) fn parse_ticket(text: &str) -> Result<TicketId, BadTicketId> {
     text.parse()
         .or_else(|error| format!("t-{text}").parse().map_err(|_| error))
 }
@@ -2246,6 +2256,7 @@ fn models(models: &crate::config::Models) -> HashMap<(JobKind, Tier), Vec<live_j
         effort: model.effort.clone(),
         family: model.family.clone(),
         provider: model.provider(),
+        harness: model.harness.clone(),
     };
     let steps = [
         (JobKind::Diagnose, &models.diagnose),
@@ -4498,6 +4509,9 @@ fn show(store: &Store, id: TicketId) -> Result<Output, CliError> {
     if let Some(host) = &ticket.host_mark {
         text += &format!("\nmarked: host:{host}");
     }
+    for harness in &ticket.not_harness {
+        text += &format!("\nmarked: not-harness:{harness}");
+    }
     let holds = store.holds(id)?;
     for hold in &holds {
         text += &format!("\nheld {}", hold_line(hold));
@@ -5940,6 +5954,7 @@ mod tests {
         let list = list
             .iter()
             .map(|entry| crate::ports::job_runner::live::Model {
+                harness: None,
                 model: entry.model.clone(),
                 effort: entry.effort.clone(),
                 family: "family-a".to_string(),
@@ -7588,6 +7603,7 @@ mod tests {
                 "imported_label": null,
                 "outside": false,
                 "host_mark": null,
+                "not_harness": [],
             })
         );
         let body = world.dir.join("body.md");
@@ -8432,6 +8448,7 @@ esac
         assert_eq!(repo.check_timeout_secs, Some(5400));
         let spec = JobSpec {
             quota: Default::default(),
+            not_harness: Vec::new(),
             token: None,
             ticket: TicketId(1),
             ticket_kind: crate::store::TicketKind::Task,
@@ -10113,6 +10130,95 @@ esac
                 at: Timestamp(1_000)
             }]
         );
+    }
+
+    /// The owner's reply to a keep-list question from `yardd` is posted as
+    /// the console's reply is, and the store gives it the role that reads
+    /// it (console-api.md Amendment 14, "A reply to yardd").
+    fn owner_replies_to_yardds_question(store: &Store, ticket: TicketId) -> (Post, Post) {
+        let body = r#"{"topic": "yard", "keep_list": true, "title": "Build the app (t-1): a workflow's permissions change", "context": [], "options": [{"key": "A", "label": "Approve the push", "recommended": false, "for": [], "against": []}], "recommendation": "R"}"#;
+        let question = store
+            .new_post(&NewPost {
+                sender: "yardd".to_string(),
+                addressee: Some("owner".to_string()),
+                kind: PostKind::Question,
+                ticket: Some(ticket),
+                reply_to: None,
+                body: body.to_string(),
+            })
+            .unwrap();
+        let reply = store
+            .new_post_tagged(
+                &NewPost {
+                    sender: "owner".to_string(),
+                    addressee: None,
+                    kind: PostKind::Reply,
+                    ticket: None,
+                    reply_to: Some(question.id),
+                    body: "This doesn't tell me what the change is!".to_string(),
+                },
+                &[],
+                &[],
+            )
+            .unwrap();
+        (question, reply)
+    }
+
+    #[test]
+    fn an_owner_reply_to_a_keep_list_question_wakes_yard_wait_for_the_configured_role() {
+        let (store, clock) = crate::store::testing::store();
+        let mut roles: Vec<String> = crate::config::DEFAULT_ROLES.map(String::from).to_vec();
+        roles.push("coordinator".to_string());
+        let store = store.with_routing(crate::store::ParkRouting {
+            roles,
+            yardd_replies_to: Some("coordinator".to_string()),
+            ..Default::default()
+        });
+        let pace = Pace {
+            clock: clock.as_ref(),
+            sleep: &|_| {},
+        };
+        let ticket = crate::store::testing::ticket(&store, "Build the app", &[]).id;
+        let (question, reply) = owner_replies_to_yardds_question(&store, ticket);
+        assert_eq!(reply.addressee, "coordinator");
+        assert_eq!(reply.tags, ["coordinator"]);
+        let woke = wait_output(
+            &store,
+            &pace,
+            "coordinator",
+            question.id,
+            Some(0),
+            &mut || false,
+        )
+        .unwrap();
+        assert_eq!(woke.value[0]["id"], reply.id, "{}", woke.value);
+        let topic = store.topic(question.id).unwrap();
+        assert!(topic.owed_by("coordinator"));
+        // A reply in words does not answer the question.
+        assert!(topic.open);
+        assert!(
+            !topic
+                .replies
+                .iter()
+                .any(|post| post.kind == PostKind::Answer)
+        );
+    }
+
+    #[test]
+    fn an_owner_reply_to_yardd_goes_to_the_parks_taker_else_the_unknown_filer() {
+        let (store, _) = crate::store::testing::store();
+        // No park and no setting: the role `unknown_filer` names.
+        let ticket = crate::store::testing::ticket(&store, "Build the app", &[]).id;
+        let (_, reply) = owner_replies_to_yardds_question(&store, ticket);
+        assert_eq!(reply.addressee, "surveyor");
+        // A `workflow_edit` park goes to switchyard, which reads the reply.
+        let parked = crate::store::testing::ticket(&store, "Edit a workflow", &[]).id;
+        let payload =
+            serde_json::json!({"step": "push", "reason": "workflow_edit", "seen": "s", "logs": []});
+        store.append_event(parked, "parked", &payload).unwrap();
+        let (_, reply) = owner_replies_to_yardds_question(&store, parked);
+        assert_eq!(reply.addressee, "switchyard");
+        assert_eq!(reply.tags, ["switchyard"]);
     }
 
     #[test]

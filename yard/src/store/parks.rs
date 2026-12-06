@@ -58,7 +58,8 @@ pub fn open_stop(events: &[EventRow]) -> Option<usize> {
 /// who takes a park, a retraction (`decision.retracted`) withdraws an owner
 /// answer, an edit (`ticket.edited`) changes the ticket's text, a mark
 /// (`ticket.fixes_main`) says it fixes a red main, a host mark
-/// (`ticket.marked`) names where it runs, and a wip save records
+/// (`ticket.marked`) names where it runs, a harness mark
+/// (`ticket.not_harness`) names where it does not, and a wip save records
 /// where a job's work is kept; none is the ticket doing anything.
 pub fn is_annotation(name: &str) -> bool {
     [
@@ -68,6 +69,7 @@ pub fn is_annotation(name: &str) -> bool {
         super::TICKET_BODY_CHANGED,
         super::TICKET_FIXES_MAIN,
         super::TICKET_MARKED,
+        super::TICKET_NOT_HARNESS,
         WIP_SAVED,
         WIP_FAILED,
     ]
@@ -95,6 +97,13 @@ pub struct ParkRouting {
     /// note of a ticket whose filer is not a configured role
     /// (`docs/design/descriptions.md`, section 3).
     pub unknown_filer: String,
+    /// The role that reads the owner's reply to a post from `yardd` when no
+    /// role takes the ticket's open park: `[console] yardd_replies_to`, and
+    /// when that is not set `unknown_filer` (console-api.md Amendment 14).
+    pub yardd_replies_to: Option<String>,
+    /// `[console] workflow_diff_max_lines`: the lines of a workflow file's
+    /// diff a permissions question draws first.
+    pub workflow_diff_max_lines: usize,
     /// Roles with `activations` on and no `max_tokens_per_day`: a role's
     /// tag of one is refused (console-api.md, "Changes to the board"), and
     /// a role's post to one starts no activation (console-api.md, ticket 21).
@@ -123,6 +132,8 @@ impl Default for ParkRouting {
             parks: BTreeMap::new(),
             workflows: vec!["switchyard".to_string()],
             unknown_filer: "surveyor".to_string(),
+            yardd_replies_to: None,
+            workflow_diff_max_lines: crate::config::DEFAULT_WORKFLOW_DIFF_MAX_LINES,
             unbudgeted: Vec::new(),
             budgeted: Vec::new(),
             starting: Vec::new(),

@@ -713,6 +713,22 @@ pub struct Console {
     /// streams and places threads beside the owner. Default `surveyor`.
     #[serde(default = "triage")]
     pub triage: String,
+    /// The role that reads the owner's reply to a post from `yardd` when
+    /// the thread's ticket has no open park taken by a role (console-api.md
+    /// Amendment 14). Absent, the role `[tickets] unknown_filer` names.
+    #[serde(default)]
+    pub yardd_replies_to: Option<String>,
+    /// Lines of a workflow file's diff a permissions question draws first;
+    /// the rest opens in place. At least 20.
+    #[serde(default = "workflow_diff_max_lines")]
+    pub workflow_diff_max_lines: usize,
+}
+
+/// `[console] workflow_diff_max_lines` when none is given.
+pub const DEFAULT_WORKFLOW_DIFF_MAX_LINES: usize = 200;
+
+fn workflow_diff_max_lines() -> usize {
+    DEFAULT_WORKFLOW_DIFF_MAX_LINES
 }
 
 /// `[console] triage` when none is given.
@@ -1686,6 +1702,18 @@ impl Models {
         })
     }
 
+    /// Whether an entry of any step's list, at any tier, carries `harness`:
+    /// a `not-harness:` mark naming no such entry is refused (move.md
+    /// section 9).
+    pub fn carries_harness(&self, harness: &str) -> bool {
+        self.steps().iter().any(|(_, step)| {
+            Tier::ALL
+                .iter()
+                .flat_map(|tier| step.get(*tier))
+                .any(|entry| entry.harness.as_deref() == Some(harness))
+        })
+    }
+
     /// Every step, by its key.
     fn steps(&self) -> [(&'static str, &Step); 7] {
         [
@@ -1826,7 +1854,7 @@ pub struct Model {
     #[serde(default)]
     pub display: Option<String>,
     /// The program the job's model runs in, `[a-z][a-z0-9-]*`. Read by the
-    /// `not-harness:<name>` mark only (move.md), which is not built yet.
+    /// `not-harness:<name>` mark only (move.md section 9).
     #[serde(default, deserialize_with = "harness_name")]
     pub harness: Option<String>,
 }
@@ -1997,6 +2025,16 @@ impl Config {
             parks,
             workflows,
             unknown_filer: self.tickets.unknown_filer.clone(),
+            yardd_replies_to: self
+                .console
+                .as_ref()
+                .and_then(|console| console.yardd_replies_to.clone()),
+            workflow_diff_max_lines: self
+                .console
+                .as_ref()
+                .map_or(DEFAULT_WORKFLOW_DIFF_MAX_LINES, |console| {
+                    console.workflow_diff_max_lines
+                }),
             activating: self
                 .activating_roles()
                 .into_iter()
@@ -2318,6 +2356,21 @@ impl Config {
                  instructions and the roles' charters",
                 config.triage()
             )));
+        }
+        if let Some(console) = &config.console {
+            if let Some(role) = &console.yardd_replies_to
+                && !config.role_names().contains(&role.as_str())
+            {
+                return Err(serde::de::Error::custom(format!(
+                    "[console] yardd_replies_to = {role:?} names no configured role"
+                )));
+            }
+            if console.workflow_diff_max_lines < 20 {
+                return Err(serde::de::Error::custom(format!(
+                    "[console] workflow_diff_max_lines is {}: it is at least 20",
+                    console.workflow_diff_max_lines
+                )));
+            }
         }
         let filer = &config.tickets.unknown_filer;
         if filer.is_empty() {
@@ -3744,6 +3797,28 @@ mod tests {
                 .contains("triage \"nobody\" is not a configured role"),
             "{error}"
         );
+    }
+
+    #[test]
+    fn yardd_replies_to_names_a_role_and_the_diff_cut_is_at_least_20_lines() {
+        let text = testing::text("yard.db");
+        let routing = Config::parse(&text, Path::new("")).unwrap().park_routing();
+        assert_eq!(routing.yardd_replies_to, None);
+        assert_eq!(routing.workflow_diff_max_lines, 200);
+        let console =
+            |more: &str| format!("{text}\n[console]\nlisten = \"127.0.0.1:7878\"\n{more}");
+        let set = console("yardd_replies_to = \"flywheel\"\nworkflow_diff_max_lines = 20\n");
+        let routing = Config::parse(&set, Path::new("")).unwrap().park_routing();
+        assert_eq!(routing.yardd_replies_to.as_deref(), Some("flywheel"));
+        assert_eq!(routing.workflow_diff_max_lines, 20);
+        let error = Config::parse(&console("yardd_replies_to = \"nobody\"\n"), Path::new(""))
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("[console] yardd_replies_to"), "{error}");
+        let error = Config::parse(&console("workflow_diff_max_lines = 19\n"), Path::new(""))
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("workflow_diff_max_lines"), "{error}");
     }
 
     #[test]

@@ -304,6 +304,7 @@ fn a_build_that_never_ends_parks_with_job_failed_after_the_timeout() {
     });
     std::fs::write(bin.join("questions.json"), record.to_string()).unwrap();
     let model = Model {
+        harness: None,
         model: "example/builder".to_string(),
         effort: None,
         family: "example".to_string(),
