@@ -66,7 +66,7 @@
       "at": 1796210040000,
       "sender": "design",
       "kind": "reply",
-      "text": "The prompt proves your device made one approval. The roles' sessions run as the same user that owns yard's records, so a session that set out to forge an answer would not go through the console at all.\n\nSign-in by passkey stays. <img src=\"https://example.invalid/x.png\"> <script>alert(1)</script> is how a page would try to load more, and this one does not.",
+      "text": "The prompt proves your device made one approval. The roles' sessions run as the same user that owns yard's records, so a session that set out to forge an answer would not go through the console at all.\n\nSign-in by passkey stays. <img src=\"https://example.invalid/x.png\"> <script>alert(1)</script> is how a page would try to load more, and this one does not. Nor do ![a diagram](https://example.invalid/d.png), [run it](javascript:alert(1)) or [open it](data:text/html,hi).",
       "headline": "The touch only stops an agent on your Mac from approving its own request, and those agents could write the record directly anyway. I'd drop it.",
       "tags": [],
       "cc": [],
@@ -94,7 +94,7 @@
       "at": 1796211600000,
       "sender": "design",
       "kind": "reply",
-      "text": "Written up as a design change. I've asked switchyard, flywheel and coordinator one question each.",
+      "text": "Written up as a design change. I've asked switchyard, flywheel and coordinator one question each.\n\n| Role | Asked | Why it matters to the change |\n|---|---|---|\n| switchyard | Can an agent drive a browser that is signed in to the console? | It runs the machines the agents use, and knows which of them keep a signed-in browser open through a working day |\n| flywheel | Should Resume ask again after a paused reason? | It runs the pause and resume buttons every day |\n| coordinator | Can the merge wait for your answer? | It holds the merge |\n\n- Changed\n  - identities.md, section 4\n  - the console's answer path\n- Unchanged: sign-in by passkey\n\n```\nyard decision record --owner-said D-118-2 --text \"Keep the touch off for answers; keep it for sign-in and for every keep-list action\"\n```\n\nThe change: https://example.com/pull/118",
       "headline": "Written up as a design change. I've asked switchyard, flywheel and coordinator one question each.",
       "tags": [
         "switchyard",

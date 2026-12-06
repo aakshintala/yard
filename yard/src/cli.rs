@@ -2033,6 +2033,10 @@ pub fn live_ports(
         base_branch: "main".to_string(),
         check: "false".to_string(),
         check_tests: None,
+        check_timeout_secs: None,
+        base_timeout_secs: None,
+        check_env: None,
+        failed_test_pattern: None,
         deep_paths: Vec::new(),
         ci_start_minutes: crate::config::DEFAULT_CI_START_MINUTES,
         required_checks: Vec::new(),
@@ -2071,11 +2075,13 @@ pub fn live_ports(
         base_branch: repo.base_branch.clone(),
         clones: config.clones.clone(),
         worktrees: config.worktrees.clone(),
-        check: repo.check,
-        check_tests: repo.check_tests,
+        check_env: config.repo_check_env(&repo),
+        check: repo.check.clone(),
+        check_tests: repo.check_tests.clone(),
         check_tmp: config.jobs.check_tmp.clone(),
-        check_env: config.jobs.check_env.clone(),
-        check_timeout: config.check_timeout(),
+        check_timeout: config.repo_check_timeout(&repo),
+        base_timeout: config.repo_base_timeout(&repo),
+        failed_test_pattern: repo.failed_test_pattern.clone(),
         job_timeout: Some(config.job_timeout()),
         lease: None,
         harness: live_jobs::Harnesses {
@@ -8119,6 +8125,63 @@ esac
         assert_eq!(wired("yardd"), Some(bin.join("yard")));
         assert_eq!(wired("yard"), Some(bin.join("yard")));
         let _ = std::fs::remove_file(&key);
+    }
+
+    /// A repo's own check settings reach the check's order; unset, the
+    /// global ones do.
+    #[test]
+    fn a_repos_check_timeout_reaches_its_check() {
+        let dir = temp_dir("repo-check-timeout");
+        let text = testing::text(dir.join("yard.db").to_str().unwrap()).replacen(
+            "check = \"cargo test\"\n",
+            "check = \"cargo test\"\ncheck_timeout_secs = 5400\ncheck_env = [\"CI\"]\n\
+             failed_test_pattern = '^FAIL (\\S+)$'\n",
+            1,
+        );
+        let config = Config::parse(&text, &dir).unwrap();
+        let repo = &config.repos["example/widgets"];
+        assert_eq!(repo.check_timeout_secs, Some(5400));
+        let spec = JobSpec {
+            token: None,
+            ticket: TicketId(1),
+            ticket_kind: crate::store::TicketKind::Task,
+            kind: crate::ports::job_runner::JobKind::Check,
+            worktree: dir.join("worktree"),
+            brief: String::new(),
+            revision: 1,
+            findings: Vec::new(),
+            authors: Vec::new(),
+            builder: None,
+            tier: crate::types::Tier::Normal,
+            repair: None,
+            conflict: None,
+            merge_review: None,
+            activation: None,
+            docs: String::new(),
+        };
+        let order = |config: &Config| {
+            let live = live_ports(
+                config,
+                &yard_binary(),
+                Some("example/widgets"),
+                &Default::default(),
+            )
+            .unwrap();
+            live.jobs.prepare(&spec).unwrap().check.unwrap()
+        };
+        let check = order(&config);
+        assert_eq!(check.check_timeout_ms, 5_400_000);
+        assert_eq!(check.base_timeout_ms, Some(5_400_000));
+        assert_eq!(check.check_env, ["CI"]);
+        assert_eq!(check.failed_test_pattern.as_deref(), Some("^FAIL (\\S+)$"));
+
+        let global =
+            Config::parse(&testing::text(dir.join("yard.db").to_str().unwrap()), &dir).unwrap();
+        let check = order(&global);
+        assert_eq!(check.check_timeout_ms, 1_800_000);
+        assert_eq!(check.base_timeout_ms, Some(1_800_000));
+        assert_eq!(check.failed_test_pattern, None);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Adapters wired twice from one cache make one token between them.
