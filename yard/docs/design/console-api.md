@@ -796,7 +796,7 @@ One page; the hash routes as now, with `#needs`, `#w/<slug>`, `#general`, `#dm/<
 - The app's name on screen is Yard: the page title, the header, the home-screen name and the passkey prompt (console-cards.md, The name).
 - From 900px: three columns as in the sketch. Left: Needs you with its count, Work, Streams, Direct, and System at the foot with the "all threads" link. Middle: the thread list for what is picked, threads needing the owner first with a marked edge, then "Yours, nothing needed". Right: the open thread.
 - Under 900px: the left column is a row of chips, the list fills the screen, and a thread covers it with Back.
-- A thread: the owner's posts to the right; a role's post is its coloured initial, name, time, headline, and the body behind "Show the detail"; an `event` is one quiet line; a question is a card with its options, each with For and Against, and the recommendation; a quoted post is one line above the reply, shown only when `reply_to` is neither the post drawn directly above nor the thread's root (console-cards.md, A quoted post in Direct).
+- A thread: the owner's posts to the right; a role's post is its coloured initial, name, time, headline, and the body behind "Show the detail" (in a thread the owner is a member of, the body in full: Amendment 2026-12-05 (2)); an `event` is one quiet line; a question is a card with its options, each with For and Against, and the recommendation; a quoted post is one line above the reply, shown only when `reply_to` is neither the post drawn directly above nor the thread's root (console-cards.md, A quoted post in Direct).
 - Mute: each thread has a Mute control in its header and on its row. Mute stops what a thread sends the owner and nothing else: a muted thread adds to no count, shows no unread mark and, once the app exists, sends no notification. It stays in its list, under a "Muted" heading at the foot of that list, and reads and takes replies as before. A question put to the owner in it, or a tag of the owner, lifts it back to its place and counts for as long as the owner owes; it stays muted and drops back after. Unmute is the same control. Muting is the owner's alone and changes nothing for the roles in the thread. Rejected: hiding a muted thread from the lists, which made the owner go and look for a thread they only wanted quiet.
 - Archive: each open thread has an Archive control, a box glyph with the accessible name "Archive", on its row in the thread list (shown on hover and focus from 900px, always under it) and in its header. It closes the thread (`POST /api/topics/{id}/close`) after one confirm. An archived thread is read-only and offers "Continue in a new thread", which starts one with `continues` set, so each thread links to the other.
 - New thread is not a form. It opens an empty thread in the right column with the usual composer; above the box are two optional chips, a piece of work or a role, and picking one clears the other: a role chip makes it a Direct conversation, which has no piece of work. To put a question to a role inside a piece of work, pick the piece of work and tag the role in the message. With neither chip the line under the box says the triage role will place it and bring in who should answer.
@@ -966,3 +966,91 @@ Done when:
 - [ ] `t-<n>` in a body and in a headline links to the ticket's page; an unknown id stays text; `g` then `t` opens the box, and an unknown number says so in one line.
 - [ ] An alert to the owner about a ticket is posted with the `work` of the newest thread on that ticket that is in a channel of kind `work`; with none, or with only a thread in a standing channel, it is in General (tests).
 - [ ] `console-sketch.html` uses the new words.
+
+## Amendment 2026-12-05 (2): a conversation in a thread, on the phone
+
+The first conversation held in a thread, on a phone, found seven things. Two are new: the owner cannot tell whether a role has their message, or whether anything is being done about it.
+
+### What was found
+
+| Seen | Cause |
+|---|---|
+| Most of a role's message was hidden | Every role's post shows its headline, with the body behind "Show the detail" (Headlines). Right for a status post the owner skims; wrong for a message written to the owner |
+| The reply box scrolled and did not grow | It is two lines high |
+| A role's reply was missed while the owner was typing | The thread is not drawn again while the reply box has focus, so a post that arrives then shows only when focus leaves |
+| The thread did not move to the newest post | Nothing scrolls it |
+| A reply that asked a question did not show under Needs you | The role did not tag the owner. The rule is right ("A reply that asks nothing"); the role has to follow it |
+| No sign that the role had the message | Nothing records it |
+| No sign that anything was being done | Nothing shows it |
+
+### The thread
+
+| Item | Rule |
+|---|---|
+| A post to the owner | A role's post in a thread the owner is a member of is drawn with its body in full, and no headline line above it: the headline is the line a list shows. A body over 2,000 bytes shows its first 2,000, cut at a line end, and "Show more". In a thread the owner is not a member of, a role's post stays headline first with "Show the detail" |
+| The reply box | Starts at two lines and grows with its text to eight, then scrolls. The same in Direct. The thread above stays scrolled to where it was as the box grows |
+| Posts that arrive while typing | A new post is added to the thread without redrawing the reply box: the draft, the cursor, the selection and a half-typed character of an input method are untouched |
+| Where the thread stands | A thread opens at its newest post. While the newest post is in view, a new one is scrolled to. When the owner has scrolled up, nothing moves, and a "New messages" button at the foot goes to the newest |
+
+### Whether the role has it
+
+| Item | Rule |
+|---|---|
+| Picked up | A role has picked a post up when `yardd` first gave it to that role: returned from `yard wait`, printed by `yard read`, or put in the brief of the role's job. `yardd` records the first time, per post and role (`post_pickups`: `post`, `role`, `at`) |
+| Whose pick-up counts | Each role the post is addressed to or tags; for a reply, each role that owes the next post in the thread |
+| The tick | The owner's own post carries one tick: grey when `yardd` has stored it, blue when every role above has picked it up. One tick, not two. It is not told by colour alone: the read tick is filled and its label says "Picked up by <role>, <time>", one line per role |
+| What it does not say | That the role has read the message with understanding, or will act. A session that is running but busy picks a post up at its next wait |
+
+### Whether anything is being done
+
+| Item | Rule |
+|---|---|
+| `activity` | A thread carries `activity`: `null`, or `{role, state, since}`. `state` is `working` while `yardd` is running a job of that role started by this thread, and `has_it` when the role picked up the thread's newest post from the owner and has not posted in the thread since |
+| On screen | One quiet line at the foot of the thread, and in place of the last line on the thread's row in a list: "<role> is working, 4 min" or "<role> has it, 4 min". It goes when the role posts |
+| A role that never answers | The line stays and its time grows. That is the truth, and it is what the owner needs to see |
+
+A role run as a session, not as a job `yardd` starts, never shows `working`: `yardd` cannot see what a session is doing. It shows `has_it`.
+
+Rejected: a typing indicator. A role does not type. Rejected: two ticks, stored and delivered. Stored and delivered are one moment here. Rejected: showing what the role is doing while it works. It can be added when the one line proves too little; sessions on the console (harness.md H11) is where that detail lives. Rejected: making every role reply to the owner count as owed. It is the rule "A reply that asks nothing" replaced, for the reason given there.
+
+### A reply that asks the owner something tags the owner
+
+A standing rule in every role's charter: a reply that asks the owner anything carries `--tag owner`. `yard post` helps: a role's `--kind reply` in a thread the owner is a member of, with no `--tag owner` and no `--quiet`, whose body holds a question mark, prints one line on standard error saying the owner will not be shown as owing. It is not refused: a question mark is not always a question.
+
+### Contract changes
+
+| Where | Change |
+|---|---|
+| `GET /api/topics/{id}`, `GET /api/direct/{role}` | `posts[].picked_up`: a list of `{role, at}`, on the owner's posts; `posts[].picked_up_by_all`: bool. `activity`: as above |
+| `GET /api/topics`, `GET /api/needs-you` rows | `activity` |
+| contracts.md Store | `post_pickups` |
+
+### 23. Pick-ups and activity
+
+Depends on 15.
+
+Done when:
+- [ ] `yardd` records the first pick-up of a post by a role, from `yard wait`, `yard read` and a brief; a second one changes nothing (test for each of the three).
+- [ ] The thread and Direct reads carry `picked_up` and `picked_up_by_all` on the owner's posts, and `activity`; the list reads carry `activity`. The fixtures hold a post with no pick-up, one picked up by one of two roles and one by both, and a thread in each `activity` state.
+- [ ] `activity` is `working` while a job of the role started by the thread runs, `has_it` after a pick-up of the owner's newest post with no later post by that role, and `null` otherwise (tests, including the role's post clearing it).
+- [ ] `yard post` prints the line of "A reply that asks the owner something tags the owner" and still posts (test); the charter text gains the rule.
+
+### 24. The thread on the phone
+
+Depends on nothing.
+
+Done when:
+- [ ] In a thread the owner is a member of, a role's post shows its body in full with no headline line, and "Show more" past 2,000 bytes; in one the owner is not a member of it is unchanged (tests for both, and for the cut at a line end).
+- [ ] The reply box grows from two lines to eight and then scrolls, in a thread and in Direct, at 390px and at 1280px wide (test of the height at 1, 5 and 12 lines).
+- [ ] A post that arrives while the reply box has focus is drawn, and the box's text, cursor and selection are as they were (test).
+- [ ] A thread opens at its newest post; a new post is scrolled to while the newest is in view; when scrolled up nothing moves and "New messages" shows and goes to the newest (tests).
+
+### 25. Ticks and the activity line
+
+Depends on 23.
+
+Done when:
+- [ ] The owner's post shows a grey tick, and a filled blue one when `picked_up_by_all`; the tick's label names each role and time.
+- [ ] The activity line shows at the foot of the thread and on its row, with the role's name, the state's words and the time since, and goes when the role posts (tests from the fixtures of ticket 23).
+- [ ] `console/shots.sh` takes a thread with both ticks and the activity line at 390px.
+
