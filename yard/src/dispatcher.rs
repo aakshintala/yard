@@ -251,15 +251,20 @@ impl Dispatcher {
 
     /// Sync each repo's issues and tickets, polling the issues every
     /// `[github] issue_poll_secs` (`docs/design/move.md`, section 5). A
-    /// poll that fails is tried again when the next one is due.
+    /// poll that fails is tried again when the next one is due. While
+    /// launching is paused nothing is polled, so no ticket is made from an
+    /// issue before the switch's import maps it (INSTALL.md, "The switch");
+    /// the first poll after a resume reads what changed since the last.
     fn sync_issues(&mut self) {
         let every = Duration::from_secs(self.config.github.issue_poll_secs);
         let now = self.clock.monotonic();
+        let paused = self.shared.lock().paused;
         for repo in self.config.repos.keys() {
-            let poll = self
-                .last_poll
-                .get(repo)
-                .is_none_or(|last| now >= *last + every);
+            let poll = !paused
+                && self
+                    .last_poll
+                    .get(repo)
+                    .is_none_or(|last| now >= *last + every);
             if poll {
                 self.last_poll.insert(repo.clone(), now);
             }
@@ -2942,6 +2947,60 @@ mod tests {
         ) -> Result<Vec<crate::store::EventRow>, ConductorError> {
             unreachable!("no adoption in this test")
         }
+    }
+
+    /// Records each repo's `sync_issues` call and whether it polled.
+    struct Syncing {
+        calls: Mutex<Vec<bool>>,
+    }
+
+    impl Lanes for Syncing {
+        fn pass(&self, _: TicketId, _: &Shared) -> Result<Report, ConductorError> {
+            unreachable!("no ticket to launch")
+        }
+
+        fn main_ci(&self, _: &str) -> Result<BaseCi, ConductorError> {
+            Ok(BaseCi::Green)
+        }
+
+        fn sync_issues(&self, _: &str, poll: bool) -> Result<(), ConductorError> {
+            self.calls.lock().unwrap().push(poll);
+            Ok(())
+        }
+
+        fn adopt(
+            &self,
+            _: TicketId,
+            _: &str,
+            _: &str,
+        ) -> Result<Vec<crate::store::EventRow>, ConductorError> {
+            unreachable!("no adoption in this test")
+        }
+    }
+
+    /// The switch pauses launching and restarts `yardd` with the fence off
+    /// before its import (INSTALL.md, "The switch"): a tick while paused
+    /// must not poll, or the poll makes the tickets the import then skips.
+    #[test]
+    fn no_issue_is_polled_while_launching_is_paused() {
+        let config = config("paused-poll");
+        let fake = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
+        let clock: Arc<dyn Clock> = fake.clone();
+        let lanes = Arc::new(Syncing {
+            calls: Mutex::new(Vec::new()),
+        });
+        let shared = Arc::new(Shared::new(1));
+        shared.lock().paused = true;
+        let mut dispatcher =
+            Dispatcher::new(config.clone(), clock, lanes.clone(), shared.clone()).unwrap();
+        dispatcher.tick().unwrap();
+        fake.advance(Duration::from_secs(config.github.issue_poll_secs + 1));
+        dispatcher.tick().unwrap();
+        assert_eq!(*lanes.calls.lock().unwrap(), [false, false]);
+        // A resume lets the first tick poll, as the first tick of a start does.
+        shared.lock().paused = false;
+        dispatcher.tick().unwrap();
+        assert_eq!(lanes.calls.lock().unwrap().last(), Some(&true));
     }
 
     /// A dispatcher over `config` whose main reads as `main` says, and the

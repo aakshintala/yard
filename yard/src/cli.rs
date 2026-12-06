@@ -10979,6 +10979,38 @@ mod brief_posts {
         }
     }
 
+    /// The rehearsal's two post commands (INSTALL.md, "Rehearsing the
+    /// switch") pass the parser and the headline rules, with a body that
+    /// runs past one line, and the first opens a topic the second replies
+    /// to: a `report` opens none, and a reply to it is refused.
+    #[test]
+    fn the_install_documents_rehearsal_posts_pass_the_parser_and_open_a_topic() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("deploy/INSTALL.md");
+        let text = std::fs::read_to_string(path).unwrap();
+        let lines: Vec<String> = post_lines(&text)
+            .into_iter()
+            .map(|line| {
+                line.replace("<role>", "surveyor")
+                    .replace("<owner>/<name>", "example/widgets")
+                    .replace("<ticket>", "t-167")
+                    .replace("<post id>", "7")
+                    .replace("$scratch", "/tmp/scratch")
+            })
+            .collect();
+        assert_eq!(lines.len(), 2, "{lines:#?}");
+        for line in &lines {
+            if let Err(why) = check(line) {
+                panic!("{line}\n{why}");
+            }
+        }
+        assert!(lines[0].contains("--kind note"), "{}", lines[0]);
+        assert!(
+            lines[1].contains("--kind reply --reply-to 7"),
+            "{}",
+            lines[1]
+        );
+    }
+
     #[test]
     fn the_activation_preamble_says_how_to_ratify_cite_a_commit_and_ask_the_owner() {
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs/activation.md");
