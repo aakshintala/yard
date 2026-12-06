@@ -619,9 +619,16 @@ impl Server {
                 wait_output(&store, &pace, for_name, *after, *timeout, gone)
             }
             command => {
-                let store = Store::open_configured(&self.config, self.clock.clone())?
+                let mut store = Store::open_configured(&self.config, self.clock.clone())?
                     .with_held_tokens(self.shared.tokens.clone())
                     .with_branch_heads(super::branch_heads(self.lanes.clone()));
+                // A post an activation writes names it (D-170-1, 1).
+                if let Presented::Valid(token) = &caller.token
+                    && let Some(activation) = token.activation_id
+                {
+                    let role = actor::role_of(&token.identity).unwrap_or(&token.identity);
+                    store = store.with_activation(activation, role);
+                }
                 // The table's answer can depend on the ticket's record and
                 // claim. The write asks again inside its own transaction, so
                 // a record that changed since `admit` refuses it.
