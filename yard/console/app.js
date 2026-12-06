@@ -461,15 +461,9 @@ function questionHtml(p, t, ctx) {
 /* A Direct post of an archived thread takes no reply. */
 const replyButton = p => p.state === "closed" ? "" : `<button type="button" class="reply" data-sel="${esc(p.id)}" aria-pressed="${state.sel === p.id}" aria-label="Reply to ${esc(nameOf(p.sender))}, ${esc(hm(p.at))}">Reply</button>`;
 function quoteLine(p) { return p ? `${nameOf(p.sender)}: ${headOf(p)}` : "the post it answers"; }
-/* A quote line only when it adds something: not for the post drawn directly above (event lines skipped, D-259-1), nor the thread's root. */
+/* A quote line only when the writer chose to quote: the owner's Reply control sets reply_to; a role's reply_to names what it answers and draws nothing. */
 function quotes(p, ctx) {
-  if (p.reply_to == null || p.kind === "question" || p.kind === "answer") return null;
-  const root = ctx.thread ? ctx.thread.id : p.topic;
-  if (p.reply_to === root) return null;
-  const i = ctx.posts.indexOf(p);
-  let j = i - 1;
-  while (j >= 0 && ctx.posts[j].kind === "event") j--;
-  if (j >= 0 && ctx.posts[j].id === p.reply_to) return null;
+  if (p.sender !== "owner" || p.reply_to == null || p.kind === "question" || p.kind === "answer") return null;
   return ctx.posts.find(x => x.id === p.reply_to) || null;
 }
 function postHtml(p, ctx) {

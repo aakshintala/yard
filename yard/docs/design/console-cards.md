@@ -217,7 +217,7 @@ The ticket's page shows `pr_url` today. It gains a second link, "Changes", to th
 
 `console-api.md`, Screen, says a quoted post is one line above the reply. A role's reply always names a post in `reply_to`, so in a Direct conversation every message carries a quote line of the message just above it.
 
-The quote is shown only when it adds something: not when `reply_to` is the post drawn directly above, and not when it is the thread's root. The owner's own Reply control is unchanged.
+A quote is drawn only when the writer chose to quote. A role's reply shows no quote line, whatever its `reply_to`. The owner's reply written with the Reply control shows its quote line, wherever the quoted post sits. A role's own `--quote` comes in a later ticket.
 
 ## The name
 

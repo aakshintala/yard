@@ -1474,38 +1474,39 @@ test("System shows each role's misses by the role and by others, over its last 7
   assert.match(html, /<td>Surveyor<\/td><td>0<\/td><td>0<\/td>/);
 });
 
-/* ---------- the quote line (console-cards.md, A quoted post in Direct; D-259-1) ---------- */
+/* ---------- the quote line (console-cards.md, A quoted post in Direct; P-781) ---------- */
 const quoted = html => (html.match(/<div class="quote">[^<]*<\/div>/g) || []);
 
-test("a thread reply quotes only a post that is neither the one drawn above nor the root", async () => {
+test("a role's thread reply shows no quote line, the owner's Reply does, wherever the target sits", async () => {
   const page = await at("#w/fiber-cutover/topic/30");
   const t = { id: 60, posts: [
     post({ id: 60, kind: "note", sender: "owner", text: "Root note" }),
-    post({ id: 61, headline: "First", text: "First", reply_to: 60 }),                 // the root, also directly above
-    post({ id: 62, headline: "Second", text: "Second", reply_to: 61 }),               // directly above
+    post({ id: 61, headline: "First", text: "First", reply_to: 60 }),                 // role, the root
+    post({ id: 62, headline: "Second", text: "Second", reply_to: 61 }),               // role, directly above
     post({ id: 63, kind: "event", sender: "yardd", text: "flywheel added by design" }),
-    post({ id: 64, headline: "Third", text: "Third", reply_to: 62 }),                 // above, past an event line
-    post({ id: 65, headline: "Fourth", text: "Fourth", reply_to: 60 }),               // the root, far up
-    post({ id: 66, headline: "Fifth", text: "Fifth", reply_to: 62 }),                 // earlier, real posts between
+    post({ id: 64, headline: "Third", text: "Third", reply_to: 62 }),                 // role, above past an event
+    post({ id: 65, headline: "Fourth", text: "Fourth", reply_to: 62 }),               // role, earlier, a real post between
+    post({ id: 66, sender: "owner", text: "Mine", reply_to: 60 }),                    // owner, the root
+    post({ id: 67, sender: "owner", text: "Mine too", reply_to: 66 }),                // owner, directly above
+    post({ id: 68, sender: "owner", text: "Mine again", reply_to: 62 }),              // owner, earlier
   ] };
   const html = id => page.run(`(() => { const t = ${JSON.stringify(t)}; return postHtml(t.posts.find(p => p.id === ${id}), threadCtx(t)); })()`);
   for (const id of [61, 62, 64, 65]) assert.deepEqual(quoted(html(id)), [], `post ${id} shows no quote`);
-  assert.deepEqual(quoted(html(66)), ['<div class="quote">Design: Second</div>']);
+  assert.deepEqual(quoted(html(66)), ['<div class="quote">You: Root note</div>']);
+  assert.deepEqual(quoted(html(67)), ['<div class="quote">You: Mine</div>']);
+  assert.deepEqual(quoted(html(68)), ['<div class="quote">Design: Second</div>']);
 });
 
-test("a Direct reply quotes only a post that is neither the one drawn above nor its thread's root", async () => {
+test("in Direct a role's reply shows no quote line, the owner's Reply does", async () => {
   const page = await liveAt("#dm/coordinator", []);
   const dm = (o) => post({ topic: 70, state: "open", sender: "coordinator", ...o });
   const posts = [
     dm({ id: 70, kind: "note", sender: "owner", text: "Root" }),
-    dm({ id: 71, headline: "Above", text: "Above", reply_to: 70 }),                  // its root
-    dm({ id: 72, sender: "owner", text: "Mine", reply_to: 71 }),                     // directly above
-    dm({ id: 73, kind: "event", sender: "yardd", text: "an event" }),
-    dm({ id: 74, headline: "Past event", text: "Past event", reply_to: 72 }),        // above, past an event line
-    dm({ id: 80, topic: 80, kind: "note", sender: "owner", text: "Other root" }),
-    dm({ id: 81, topic: 80, headline: "Other", text: "Other", reply_to: 80 }),       // its own root, not directly above
-    dm({ id: 82, headline: "Back", text: "Back", reply_to: 74 }),                    // earlier, real posts between
+    dm({ id: 71, headline: "Above", text: "Above", reply_to: 70 }),                  // role, its root
+    dm({ id: 72, sender: "owner", text: "Mine", reply_to: 70 }),                     // owner, the root
+    dm({ id: 73, headline: "Later", text: "Later", reply_to: 71 }),                  // role, earlier
+    dm({ id: 74, sender: "owner", text: "Mine too", reply_to: 73 }),                 // owner, directly above
   ];
   page.run(`data["direct/coordinator"] = { ...data["direct/coordinator"], posts: ${JSON.stringify(posts)} }; renderPane()`);
-  assert.deepEqual(quoted(page.el("#dm-posts").innerHTML), ['<div class="quote">Coordinator: Past event</div>']);
+  assert.deepEqual(quoted(page.el("#dm-posts").innerHTML), ['<div class="quote">You: Root</div>', '<div class="quote">Coordinator: Later</div>']);
 });
