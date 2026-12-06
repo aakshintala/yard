@@ -30,6 +30,7 @@ mod pickups;
 mod posts;
 mod reach;
 mod receipts;
+mod review_trust;
 mod reviews;
 mod roles;
 mod rounds;
@@ -102,6 +103,9 @@ pub use posts::{
 };
 pub use reach::{NewReach, Reach, ReachKind, RepoDecision, RepoDecisionState};
 pub use receipts::{ReceiptKey, command_hash};
+pub use review_trust::{
+    REVIEW_WORKER, Trust, counting, is_review_record, may_write_review_record, record_actor,
+};
 pub use reviews::{Cause, Causes, Finding, FindingState, ReviewKind, Verdict};
 pub use roles::RoleStatus;
 pub use rounds::RoundsReport;

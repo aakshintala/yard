@@ -26,6 +26,9 @@ pub trait Facts {
     fn merged(&self, ticket: TicketId) -> Result<bool, StoreError>;
     /// The ticket's repo, `owner/name`.
     fn repo(&self, ticket: TicketId) -> Result<String, StoreError>;
+    /// Whether, with review trust on, yardd has a review or verify job
+    /// running on a ticket of `repo`: what it sent the review worker.
+    fn review_launched(&self, repo: &str) -> Result<bool, StoreError>;
     /// The role that owns a commitment.
     fn commitment_role(&self, id: i64) -> Result<String, StoreError>;
     /// The role that owns a lesson, live or retired.
@@ -53,6 +56,10 @@ impl Facts for Store {
 
     fn repo(&self, ticket: TicketId) -> Result<String, StoreError> {
         Ok(self.ticket(ticket)?.repo)
+    }
+
+    fn review_launched(&self, repo: &str) -> Result<bool, StoreError> {
+        Store::review_launched(self, repo)
     }
 
     fn commitment_role(&self, id: i64) -> Result<String, StoreError> {
@@ -370,6 +377,11 @@ pub fn authorize(
             _ if role => Ok(()),
             _ => refuse("forget a host"),
         },
+        // Turning review trust on is admin's alone (identities.md ticket 6).
+        Command::Review { .. } => match who {
+            Admin => Ok(()),
+            _ => refuse("turn review trust on: only admin does"),
+        },
         // The CLI forms of the console's restart and stop-lane buttons.
         Command::Restart { .. } | Command::Lane { .. } => match who {
             Owner | Admin => Ok(()),
@@ -499,8 +511,9 @@ pub fn authorize(
                 facts.repo(own).map(|own| own == *repo),
                 "get a GitHub token for a repo other than its ticket's",
             ),
-            ReviewWorker => refuse(
-                "get a GitHub token yet: yardd does not record what it sent the review worker",
+            ReviewWorker => check(
+                facts.review_launched(repo),
+                "get a GitHub token for a repo it was sent no review or verify job of",
             ),
             _ => refuse("get a GitHub token"),
         },
@@ -543,7 +556,9 @@ pub fn gh_token_permissions(
             Some(set)
         }
         (_, true) => None,
-        (Who::Lane(_), false) => Some(serde_json::json!({ "contents": "read" })),
+        (Who::Lane(_) | Who::ReviewWorker, false) => {
+            Some(serde_json::json!({ "contents": "read" }))
+        }
         (Who::Admin | Who::Worker(_), false) => Some(conductor),
         _ => None,
     }
@@ -604,6 +619,7 @@ pub fn always_applied(command: &Command) -> bool {
             | Command::Owner { .. }
             | Command::Job { .. }
             | Command::Host { .. }
+            | Command::Review { .. }
             | Command::Check { .. }
             | Command::Restart { .. }
             | Command::Lane { .. }
@@ -655,6 +671,8 @@ mod tests {
         park: Option<ParkReason>,
         merged: bool,
         broken: bool,
+        /// Whether yardd sent the review worker a job on `o/r`.
+        review: bool,
     }
 
     impl Fixed {
@@ -679,6 +697,10 @@ mod tests {
         fn repo(&self, _: TicketId) -> Result<String, StoreError> {
             self.get("o/r".to_string())
         }
+        fn review_launched(&self, repo: &str) -> Result<bool, StoreError> {
+            self.get(self.review && repo == "o/r")
+        }
+
         // Every commitment and lesson is surveyor's.
         fn commitment_role(&self, _: i64) -> Result<String, StoreError> {
             self.get("surveyor".to_string())
@@ -739,6 +761,7 @@ mod tests {
             park: Some(ParkReason::CiFailed),
             merged: true,
             broken: false,
+            review: false,
         }
     }
 
@@ -1182,6 +1205,9 @@ mod tests {
         row(&["gh-token", "--repo", "o/other"], &facts, "-y----y--");
         row(&["credential", "get"], &facts, "---------");
         assert!(always_applied(&command(&["gh-token", "--repo", "o/r"])));
+        // Identities 6: turning review trust on is admin's alone.
+        row(&["review", "trust-on"], &facts, "-y-------");
+        assert!(always_applied(&command(&["review", "trust-on"])));
         let lane = Actor::Identity("lane:t-1".to_string());
         let worker = Actor::Identity("worker:mac".to_string());
         let review = Actor::Identity("worker:review".to_string());
@@ -1197,8 +1223,24 @@ mod tests {
         assert_eq!(conductor["statuses"], "read");
         assert!(conductor.get("workflows").is_none());
         assert!(conductor.get("administration").is_none());
-        assert_eq!(perms(&review), None);
+        assert_eq!(
+            perms(&review),
+            Some(serde_json::json!({ "contents": "read" }))
+        );
         assert_eq!(perms(&Actor::Identity("surveyor".to_string())), None);
+    }
+
+    /// D-63-1, item 5: the review worker gets a token only for a repo
+    /// yardd sent it a review or verify job of.
+    #[test]
+    fn a_review_worker_gets_a_github_token_only_for_what_it_was_sent() {
+        let facts = Fixed {
+            review: true,
+            ..holding()
+        };
+        //                                                      oasfslwru
+        row(&["gh-token", "--repo", "o/r"], &facts, "-y---yyy-");
+        row(&["gh-token", "--repo", "o/other"], &facts, "-y----y--");
     }
 
     /// D-161-1: `gh-token --workflows` gives the conductor's set plus

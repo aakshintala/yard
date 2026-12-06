@@ -401,10 +401,31 @@ pub struct Order {
     /// `YARD_TOKEN` and never written to the job dir.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub token: Option<LaneToken>,
+    /// For a review, behaviour or verify job sent to the review worker
+    /// (identities.md ticket 6): what its runner fetches into a checkout of
+    /// its own, which the job then runs in. `None` for every other job.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review: Option<ReviewOrder>,
     /// A model job's harness. `None` in older orders, and for a model no
     /// configured harness serves: such a job runs through `delegate`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub harness: Option<HarnessOrder>,
+}
+
+/// The commit a review runner fetches, and from where.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReviewOrder {
+    /// The repo, `owner/name`.
+    pub repo: String,
+    /// The pushed head the job judges.
+    pub commit: crate::types::CommitSha,
+    /// The repo's base branch, fetched beside it for the diff.
+    pub base_branch: String,
+    /// A 1-hour `contents` read token the review worker asked `yardd` for
+    /// and adds as it forwards the launch: set only in the `git fetch`'s
+    /// environment, and never written to disk.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fetch_token: Option<LaneToken>,
 }
 
 /// How long an order `yardd` sends stays valid.
@@ -1263,7 +1284,7 @@ impl LiveJobRunner {
     }
 
     /// The check settings this runner's config gives.
-    fn check_order(&self) -> CheckOrder {
+    pub(crate) fn check_order(&self) -> CheckOrder {
         let config = &self.config;
         CheckOrder {
             check: config.check.clone(),
@@ -1311,6 +1332,7 @@ impl LiveJobRunner {
             env: Vec::new(),
             start_within_secs: Some(START_WITHIN_SECS),
             token: spec.token.clone(),
+            review: None,
             harness: None,
         };
         if spec.kind == JobKind::Check {
@@ -1591,6 +1613,10 @@ fn fill_inputs(temp: &Path, order: &Order) -> Result<(), PortError> {
     }
     let order = &Order {
         token: None,
+        review: order.review.clone().map(|review| ReviewOrder {
+            fetch_token: None,
+            ..review
+        }),
         ..order.clone()
     };
     let text = serde_json::to_string(order).map_err(|e| failed(format!("an order: {e}")))?;
