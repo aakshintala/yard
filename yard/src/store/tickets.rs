@@ -505,6 +505,7 @@ impl Store {
         if !ticket.internal && ticket.github_issue.is_none() {
             self.want_issue(ticket.id)?;
         }
+        self.fire_on_new_ticket(&ticket)?;
         self.activate_on_new_ticket(&ticket)?;
         Ok(ticket)
     }

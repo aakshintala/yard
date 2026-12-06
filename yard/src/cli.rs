@@ -834,12 +834,19 @@ pub enum CommitmentCommand {
         /// ticket:<id>:closed, ticket:<id>:merged, ticket:<id>:parked,
         /// ticket:<id>:parked:<reason>, post:<kind>, post:<kind>:<ticket>,
         /// topic:<id>:closed, at:<YYYY-MM-DDTHH:MMZ> (UTC), or in:<n>m,
-        /// in:<n>h, in:<n>d (stored as at:).
+        /// in:<n>h, in:<n>d (stored as at:). With --repeat: ticket:*:new,
+        /// ticket:*:closed, ticket:*:merged, ticket:*:parked[:<reason>],
+        /// post:<kind> (not post:due), every:<n>h or every:<n>d.
         #[arg(long)]
         when: String,
         /// What to do when it fires, at most 400 bytes.
         #[arg(long)]
         then: String,
+        /// Fire on every match and stay open until dropped. Needs the
+        /// role's max_tokens_per_day; every: is at least 1 hour; at most
+        /// 10 per role.
+        #[arg(long)]
+        repeat: bool,
     },
     /// Print commitments, oldest first. Default: open and fired.
     List {
@@ -3738,9 +3745,24 @@ fn commitment_command(
     config: &Config,
 ) -> Result<Output, CliError> {
     let commitment = match command {
-        CommitmentCommand::Add { role, when, then } => {
-            let cap = config.role(role).commitments_cap;
-            store.add_commitment(role, when, then, cap)?
+        CommitmentCommand::Add {
+            role,
+            when,
+            then,
+            repeat,
+        } => {
+            let role_config = config.role(role);
+            let cap = role_config.commitments_cap;
+            match repeat {
+                true => store.add_repeating_commitment(
+                    role,
+                    when,
+                    then,
+                    cap,
+                    role_config.max_tokens_per_day,
+                )?,
+                false => store.add_commitment(role, when, then, cap)?,
+            }
         }
         CommitmentCommand::List { role, state } => {
             let states: &[CommitmentState] = match state.as_deref() {
@@ -3779,13 +3801,17 @@ fn commitment_command(
 }
 
 /// One commitment: `C-<id>`, role, state, trigger and the text escaped,
-/// tab-separated.
+/// tab-separated. A repeating one's state reads `open, repeats, fired <n>`.
 fn commitment_line(commitment: &Commitment) -> String {
+    let mut state = word(&commitment.state).unwrap_or_default();
+    if commitment.repeat {
+        state = format!("{state}, repeats, fired {}", commitment.fires);
+    }
     format!(
         "{}\t{}\t{}\t{}\t{}",
         commitment.name(),
         commitment.role,
-        word(&commitment.state).unwrap_or_default(),
+        state,
         commitment.trigger,
         escape(&commitment.text)
     )
@@ -8984,6 +9010,45 @@ esac
         assert_eq!(all.value.as_array().unwrap().len(), 3);
         let live = world.yard(&["commitment", "list"]).unwrap();
         assert_eq!(live.value.as_array().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn add_repeat_reads_the_roles_budget_and_list_shows_its_fires() {
+        let mut world = World::new("repeat");
+        world.config.roles.get_or_insert_default().insert(
+            "flywheel".to_string(),
+            crate::config::Role {
+                max_tokens_per_day: Some(1_000_000),
+                ..crate::config::Role::default()
+            },
+        );
+        let add = |role: &str| {
+            world.yard(&[
+                "commitment",
+                "add",
+                "--role",
+                role,
+                "--when",
+                "ticket:*:new",
+                "--then",
+                "triage it",
+                "--repeat",
+            ])
+        };
+        let refused = add("surveyor").unwrap_err();
+        assert!(
+            refused.to_string().contains("no max_tokens_per_day"),
+            "{refused}"
+        );
+        add("flywheel").unwrap();
+        world.new_ticket("one", &[]);
+        let listed = world.yard(&["commitment", "list"]).unwrap();
+        assert_eq!(
+            listed.text,
+            "C-1\tflywheel\topen, repeats, fired 1\tticket:*:new\ttriage it"
+        );
+        let done = world.yard(&["commitment", "done", "C-1"]).unwrap_err();
+        assert!(done.to_string().contains("commitment drop"), "{done}");
     }
 
     #[test]
