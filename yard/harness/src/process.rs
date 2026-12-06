@@ -9,7 +9,7 @@
 
 use crate::claude::{self, Parser, Session};
 use crate::{Driver, Ended, Event, Handle, Outcome, Spec};
-use std::io::{BufRead, BufReader, Read};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::process::CommandExt;
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex, mpsc};
@@ -41,10 +41,12 @@ pub(crate) fn attempt(spec: &Spec, handle: &Handle, on: &mut dyn FnMut(&Event)) 
     };
     let mut parser = Parser::new(spec.resume.is_some());
     let spawned = Command::new(&spec.program)
-        .args(claude::argv(&spec.model, session, &spec.prompt))
+        .args(claude::argv(&spec.model, spec.effort.as_deref(), session))
         .current_dir(&spec.cwd)
         .envs(spec.env.iter().map(|(k, v)| (k, v)))
-        .stdin(Stdio::null())
+        // The prompt goes in on stdin: a brief can be longer than the
+        // operating system lets one argument be.
+        .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         // Its own group, so a stop also ends the commands the model started.
@@ -59,11 +61,19 @@ pub(crate) fn attempt(spec: &Spec, handle: &Handle, on: &mut dyn FnMut(&Event)) 
         }
     };
     let pid = child.id() as libc::pid_t;
+    if let Some(mut stdin) = child.stdin.take() {
+        let prompt = spec.prompt.clone();
+        // A thread, so a prompt larger than the pipe never holds the
+        // watchdog; the pipe closes when it is written.
+        std::thread::spawn(move || {
+            let _ = stdin.write_all(prompt.as_bytes());
+        });
+    }
     let (tx, rx) = mpsc::channel();
     let stdout = child.stdout.take().expect("piped stdout");
     let stderr = child.stderr.take().expect("piped stderr");
     let out_tx = tx.clone();
-    let reader = std::thread::spawn(move || {
+    std::thread::spawn(move || {
         for line in BufReader::new(stdout).lines() {
             let Ok(line) = line else { break };
             if out_tx.send(Pipe::Line(line)).is_err() {
@@ -73,10 +83,10 @@ pub(crate) fn attempt(spec: &Spec, handle: &Handle, on: &mut dyn FnMut(&Event)) 
     });
     // Shared rather than returned: a pipe can stay open after the harness
     // exits (another process may hold a copy of its write end), so the
-    // readers are not joined once the harness is gone.
+    // readers are never joined.
     let kept = Arc::new(Mutex::new(Vec::<u8>::new()));
     let err_kept = Arc::clone(&kept);
-    let err_reader = std::thread::spawn(move || {
+    std::thread::spawn(move || {
         let mut stderr = stderr;
         let mut buf = [0u8; 4096];
         while let Ok(n) = stderr.read(&mut buf) {
@@ -99,8 +109,18 @@ pub(crate) fn attempt(spec: &Spec, handle: &Handle, on: &mut dyn FnMut(&Event)) 
     let mut killed: Option<Instant> = None;
     let mut exited = false;
     let mut drained = true;
+    // False once both pipes have closed. The harness may close them and
+    // run on, so the windows and the stop flag are still checked, once a
+    // tick, until it exits.
+    let mut open = true;
     loop {
-        match rx.recv_timeout(TICK) {
+        let got = if open {
+            rx.recv_timeout(TICK)
+        } else {
+            std::thread::sleep(TICK);
+            Err(mpsc::RecvTimeoutError::Timeout)
+        };
+        match got {
             Ok(Pipe::Line(line)) => {
                 last = Instant::now();
                 for ev in parser.line(&line) {
@@ -116,7 +136,7 @@ pub(crate) fn attempt(spec: &Spec, handle: &Handle, on: &mut dyn FnMut(&Event)) 
                     break;
                 }
             }
-            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            Err(mpsc::RecvTimeoutError::Disconnected) => open = false,
         }
         if !exited {
             if has_exited(pid) {
@@ -161,10 +181,6 @@ pub(crate) fn attempt(spec: &Spec, handle: &Handle, on: &mut dyn FnMut(&Event)) 
             }
             Some(_) => {}
         }
-    }
-    if !exited {
-        let _ = reader.join();
-        let _ = err_reader.join();
     }
     // The group may outlive its leader: anything it started goes too. The
     // leader is not reaped yet, so its id still names this group.

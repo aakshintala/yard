@@ -5,8 +5,10 @@
 //! In the job dir, beside what every supervisor writes:
 //! - `session`: the harness's session id, written when the stream first
 //!   shows it. A resume reads it from the job it continues.
-//! - `events.jsonl`: one line per event. Until H7 only `usage`, one per turn
-//!   of the model, and `end`, with the outcome alone.
+//! - `events.jsonl`: one line per event. Until H7 only `usage`, what each
+//!   turn of the model added (its first count, then the growth of a repeat
+//!   of its message, so the lines sum to the run's usage), and `end`, with
+//!   the outcome alone.
 //! - `record.json`: the result, in the shape of `delegate`'s record, so the
 //!   runner reads both paths alike, with the run's harness facts under
 //!   `/yard`.
@@ -82,6 +84,7 @@ pub fn run(dir: &Path, lease: Option<&Path>, job_timeout: Option<Duration>) -> i
         program: picked.program.clone(),
         cwd: order.worktree.clone(),
         model: picked.model.clone(),
+        effort: picked.effort.clone(),
         prompt: fs::read_to_string(dir.join("prompt.md"))?,
         env: vec![
             ("DELEGATE_JOB_ID".into(), key.clone()),
@@ -118,14 +121,22 @@ pub fn run(dir: &Path, lease: Option<&Path>, job_timeout: Option<Duration>) -> i
     listen(dir, &handle);
 
     let session = dir.join(SESSION);
+    // The first write that failed, such as for a full disk: the run goes on
+    // so its usage is kept, but it does not end as a success, since a
+    // resume would find no session or an account short of turns.
+    let mut unwritten: Option<io::Error> = None;
     let finished = harness::run(&spec, &handle, &mut |event| match event {
         Event::Session(id) => {
-            let _ = supervise::write_atomic(&session, id);
+            if let Err(error) = supervise::write_atomic(&session, id) {
+                unwritten.get_or_insert(error);
+            }
         }
         Event::Usage(usage) => {
             let line = json!({"kind": "usage", "input": usage.input, "output": usage.output,
                 "cache_read": usage.cache_read, "cache_write": usage.cache_write});
-            let _ = writeln!(events, "{line}");
+            if let Err(error) = writeln!(events, "{line}") {
+                unwritten.get_or_insert(error);
+            }
         }
         // Kept from H7, with the rest of the session log.
         Event::Compacted { .. } => {}
@@ -164,8 +175,10 @@ pub fn run(dir: &Path, lease: Option<&Path>, job_timeout: Option<Duration>) -> i
     )?;
     let end = json!({"kind": "end", "status": finished.status, "ended": ended_name(finished.last.ended),
         "limit": finished.last.limit, "retries": finished.retries});
-    let _ = writeln!(events, "{end}");
-    Ok(match finished.last.ended {
+    if let Err(error) = writeln!(events, "{end}") {
+        unwritten.get_or_insert(error);
+    }
+    let ended = match finished.last.ended {
         Ended::Stopped if lost => LOST.to_string(),
         Ended::Stopped => STOPPED.to_string(),
         Ended::TimedOut => {
@@ -174,7 +187,14 @@ pub fn run(dir: &Path, lease: Option<&Path>, job_timeout: Option<Duration>) -> i
             TIMED_OUT.to_string()
         }
         _ => "0".to_string(),
-    })
+    };
+    match unwritten {
+        Some(error) if ended == "0" => Err(io::Error::new(
+            error.kind(),
+            format!("the job's own files could not be written: {error}"),
+        )),
+        _ => Ok(ended),
+    }
 }
 
 fn ended_name(ended: Ended) -> &'static str {

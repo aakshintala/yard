@@ -14,8 +14,9 @@ use serde_json::Value;
 pub const NO_RESULT: &str = "no result line";
 
 /// Argv for a run, without the program. Every job runs with writes enabled:
-/// `--permission-mode auto`. A fresh run gets the id `session` names.
-pub fn argv(model: &str, session: Session<'_>, prompt: &str) -> Vec<String> {
+/// `--permission-mode auto`. A fresh run gets the id `session` names. The
+/// prompt is not in it: `-p` with none reads it from stdin.
+pub fn argv(model: &str, effort: Option<&str>, session: Session<'_>) -> Vec<String> {
     let mut args: Vec<String> = [
         "-p",
         "--output-format",
@@ -28,11 +29,13 @@ pub fn argv(model: &str, session: Session<'_>, prompt: &str) -> Vec<String> {
     ]
     .map(String::from)
     .to_vec();
+    if let Some(effort) = effort {
+        args.extend(["--effort".into(), effort.into()]);
+    }
     match session {
         Session::Fresh(id) => args.extend(["--session-id".into(), id.into()]),
         Session::Resume(id) => args.extend(["--resume".into(), id.into()]),
     }
-    args.extend(["--".into(), prompt.into()]);
     args
 }
 
@@ -50,7 +53,8 @@ pub struct Parser {
     session: Option<String>,
     version: Option<String>,
     model: Option<String>,
-    in_tool: bool,
+    /// Tool calls the model made that have no result yet.
+    tools: u32,
     /// Each turn's message id and its latest usage. The stream repeats a
     /// message with a growing output count.
     turns: Vec<(String, Usage)>,
@@ -68,10 +72,11 @@ impl Parser {
         }
     }
 
-    /// True while the model's last action was a tool call that has not
-    /// been followed by text: the tool idle window applies.
+    /// True while a tool call the model made has no result: the tool idle
+    /// window applies. A result ends it, so a model that stalls after one is
+    /// held to the plain idle window.
     pub fn in_tool(&self) -> bool {
-        self.in_tool
+        self.tools > 0
     }
 
     /// Parse one stdout line into the events it shows.
@@ -108,8 +113,8 @@ impl Parser {
                     .flatten()
                 {
                     match str_at(item, "/type") {
-                        Some("tool_use") => self.in_tool = true,
-                        Some("text") => self.in_tool = false,
+                        Some("tool_use") => self.tools += 1,
+                        Some("text") => self.tools = 0,
                         _ => {}
                     }
                 }
@@ -118,11 +123,33 @@ impl Parser {
                     ev.pointer("/message/usage").map(usage_of),
                 ) {
                     match self.turns.iter_mut().find(|(t, _)| t == id) {
-                        Some((_, seen)) => *seen = seen.most(&usage),
+                        Some((_, seen)) => {
+                            // A repeat of the message with more counted:
+                            // the growth is the event, so the events sum to
+                            // the final count.
+                            let latest = seen.most(&usage);
+                            let grew = latest.minus(seen);
+                            *seen = latest;
+                            if grew != Usage::default() {
+                                events.push(Event::Usage(grew));
+                            }
+                        }
                         None => {
                             self.turns.push((id.to_string(), usage));
                             events.push(Event::Usage(usage));
                         }
+                    }
+                }
+            }
+            (Some("user"), _) => {
+                for item in ev
+                    .pointer("/message/content")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                {
+                    if str_at(item, "/type") == Some("tool_result") {
+                        self.tools = self.tools.saturating_sub(1);
                     }
                 }
             }
@@ -243,7 +270,7 @@ mod tests {
 
     #[test]
     fn argv_starts_or_resumes_with_writes_enabled() {
-        let fresh = argv("claude-sonnet-5-5", Session::Fresh("sid"), "hi");
+        let fresh = argv("claude-sonnet-5-5", None, Session::Fresh("sid"));
         assert_eq!(
             fresh,
             [
@@ -256,12 +283,11 @@ mod tests {
                 "--permission-mode",
                 "auto",
                 "--session-id",
-                "sid",
-                "--",
-                "hi"
+                "sid"
             ]
         );
-        let resume = argv("m", Session::Resume("sid"), "go");
+        let resume = argv("m", Some("high"), Session::Resume("sid"));
+        assert!(resume.windows(2).any(|w| w == ["--effort", "high"]));
         assert!(resume.windows(2).any(|w| w == ["--resume", "sid"]));
         assert!(!resume.iter().any(|a| a == "--session-id"));
     }
@@ -274,11 +300,31 @@ mod tests {
                 r#"{{"type":"assistant","message":{{"id":"m1","usage":{{"input_tokens":3,"output_tokens":{out}}}}}}}"#
             )
         };
-        assert_eq!(p.line(&turn(1)).len(), 1);
-        assert!(p.line(&turn(9)).is_empty());
+        let mut events = p.line(&turn(1));
+        events.extend(p.line(&turn(9)));
+        // A repeat with nothing more counted adds no event.
+        events.extend(p.line(&turn(9)));
+        let sum = events.iter().fold(Usage::default(), |mut sum, e| {
+            if let Event::Usage(u) = e {
+                sum.add(u);
+            }
+            sum
+        });
+        assert_eq!((events.len(), sum.input, sum.output), (2, 3, 9));
         let out = p.finish(false, String::new(), None);
         assert_eq!(out.usage.output, 9);
         assert_eq!(out.error.as_deref(), Some(NO_RESULT));
+    }
+
+    #[test]
+    fn a_tool_result_ends_the_tool_window() {
+        let mut p = Parser::new(false);
+        p.line(r#"{"type":"assistant","message":{"id":"m","content":[{"type":"tool_use","id":"t1"}]}}"#);
+        assert!(p.in_tool());
+        p.line(
+            r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t1"}]}}"#,
+        );
+        assert!(!p.in_tool());
     }
 
     #[test]

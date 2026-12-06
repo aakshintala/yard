@@ -37,6 +37,16 @@ impl Usage {
         self.cache_write += other.cache_write;
     }
 
+    /// Each count less `other`'s, none below zero.
+    pub fn minus(&self, other: &Usage) -> Usage {
+        Usage {
+            input: self.input.saturating_sub(other.input),
+            output: self.output.saturating_sub(other.output),
+            cache_read: self.cache_read.saturating_sub(other.cache_read),
+            cache_write: self.cache_write.saturating_sub(other.cache_write),
+        }
+    }
+
     /// The larger of each count.
     pub fn most(&self, other: &Usage) -> Usage {
         Usage {
@@ -53,7 +63,9 @@ impl Usage {
 pub enum Event {
     /// The harness's session id, the first time the stream shows it.
     Session(String),
-    /// A new turn of the model and its usage when first seen.
+    /// What a turn of the model added to the run's usage: its counts when
+    /// first seen, then the growth of each repeat of its message. The events
+    /// sum to the run's usage.
     Usage(Usage),
     /// The harness compacted the session's context.
     Compacted { before: u64, after: u64 },
@@ -140,6 +152,9 @@ pub struct Spec {
     pub program: String,
     pub cwd: PathBuf,
     pub model: String,
+    /// `low`, `medium`, `high`, `xhigh` or `max`; the model's default when
+    /// absent.
+    pub effort: Option<String>,
     /// The brief. The status instruction is added to it.
     pub prompt: String,
     /// Added to the inherited environment.

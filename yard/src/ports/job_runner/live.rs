@@ -309,14 +309,17 @@ pub struct Harnesses {
 }
 
 impl Harnesses {
-    /// The harness that serves `model`, a model name with no effort.
-    fn serving(&self, model: &str) -> Option<HarnessOrder> {
+    /// The harness that serves `entry`, a model name with its effort when
+    /// it has one.
+    fn serving(&self, entry: &str) -> Option<HarnessOrder> {
+        let (model, effort) = split_effort(entry);
         let (name, harness) = self.table.iter().find(|(_, h)| h.serves(model))?;
         Some(HarnessOrder {
             name: name.clone(),
             program: harness.program.clone(),
             builtin: harness.via == Via::Builtin,
             model: model.to_string(),
+            effort: effort.map(String::from),
             idle_secs: self.idle_secs,
             tool_idle_secs: self.tool_idle_secs,
         })
@@ -333,17 +336,20 @@ pub struct HarnessOrder {
     pub builtin: bool,
     /// The model, without its effort.
     pub model: String,
+    /// The entry's effort, which the harness is started with.
+    #[serde(default)]
+    pub effort: Option<String>,
     pub idle_secs: u64,
     pub tool_idle_secs: u64,
 }
 
-/// A `--model` argument without the `:<effort>` an entry may add.
-fn bare_model(name: &str) -> &str {
+/// A `--model` argument as the model and the `:<effort>` an entry may add.
+fn split_effort(name: &str) -> (&str, Option<&str>) {
     match name.rsplit_once(':') {
         Some((model, effort)) if ["low", "medium", "high", "xhigh", "max"].contains(&effort) => {
-            model
+            (model, Some(effort))
         }
-        _ => name,
+        _ => (name, None),
     }
 }
 
@@ -1247,7 +1253,7 @@ impl LiveJobRunner {
     pub fn prepare_refusing(&self, spec: &JobSpec, refused: &[String]) -> Result<Order, PortError> {
         let mut order = self.prepare_order(spec, refused)?;
         if let Some(model) = &order.model {
-            order.harness = self.config.harness.serving(bare_model(model));
+            order.harness = self.config.harness.serving(model);
         }
         refuse(&order, refused, "the job")?;
         Ok(order)
@@ -2648,7 +2654,18 @@ impl JobRunner for LiveJobRunner {
         }
         let watched = match self.ended_record(key, Duration::ZERO)? {
             None => return Err(failed(format!("job {key} has not ended"))),
-            Some(Err(_)) => return Ok(failed_launch("stderr")),
+            Some(Err(_)) => {
+                let mut result = failed_launch("stderr");
+                // A stopped, timed out or lease-lost builtin job still has
+                // the turns it ran: its supervisor kept them in the record.
+                if self.builtin(key)?
+                    && let Some(record) = builtin::read_record(&dir)
+                {
+                    result.tokens = tokens(&record).ok().flatten();
+                    result.usage = usage(&record);
+                }
+                return Ok(result);
+            }
             Some(Ok(watched)) => watched,
         };
         let timed_out = read(&dir.join(TIMED_OUT))?;
