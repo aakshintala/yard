@@ -113,7 +113,7 @@ A device that holds both the installed page and the app would be sent each notif
 
 ## Tickets
 
-A screen ticket does not wait for the console ticket that builds its reads and writes, or for the screen that leads to it. It is built against fixtures: one file per read, holding the answer `console-api.md` gives for that read, and a write is tested against the request the document gives. A screen that opens another whose ticket has not merged opens a stub that names it, and its test checks the route, not the other screen. Ticket 24 makes room for this, and ticket 25 checks the fixtures against a running `yardd`. So tickets 4, 5, 6, 7, 12, 22 and 23 can be built at once.
+A screen ticket does not wait for the console ticket that builds its reads and writes, or for the screen that leads to it. It is built against fixtures: one file per read, holding the answer `console-api.md` gives for that read, and a write is tested against the request the document gives. Fixtures are what a screen's tests feed it; the screen itself reads through the client from the console, and shows its failed state while the console does not have the read. A screen that opens another whose ticket has not merged opens a stub that names it, and its test checks the route, not the other screen. Ticket 24 makes room for this, and ticket 25 checks the fixtures against a running `yardd`. So tickets 4, 5, 6, 7, 12, 22 and 23 can be built at once.
 
 Rejected: each screen after the one before it and after its console ticket, as this document first had it. It put ten tickets in one line before the app could be used, for an order the code does not need.
 
@@ -286,6 +286,7 @@ Depends on 1. Done when:
 Depends on 3, 4, 5, 6, 7, and console tickets 29, 30, 31, 33, 34, 35 and 38 and cards ticket 3. Done when:
 - [ ] A test starts `yardd` on a store filled to match the fixtures and compares each fixture with the server's answer to the same read: the same keys and the same values, leaving out the fields one list in the test names as changing from run to run (times and generated ids), which are compared by kind. It fails on a difference, and lists as unchecked a fixture whose read the server does not have yet.
 - [ ] The same test sends each write of tickets 4 to 7 through the client and reads the result back.
+- [ ] Home, a channel, a thread and a card each draw what the running `yardd` holds: a test changes the store and sees the change on each screen, and no screen reads a fixture outside its tests.
 - [ ] Every difference found for Home, a channel, a thread and cards is fixed here, in the app.
 - [ ] Owner step: Home, a channel, a thread and a card on the iPhone and the Mac, signed in. **The owner starts using the app here.**
 
