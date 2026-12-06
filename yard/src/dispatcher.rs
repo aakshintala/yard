@@ -171,9 +171,17 @@ impl Dispatcher {
         self.read_main();
         self.sync_issues();
         self.read_hosts();
+        // A harness wait on a host whose worker is not connected cannot be
+        // told from a gap: that host's own wait alerts (D-164-2).
+        let unread = |name: &str| {
+            crate::store::harness_host(name).is_some_and(|host| {
+                !connected(&self.config, &self.shared, host)
+                    || self.shared.lock().awaiting.contains(host)
+            })
+        };
         if let Err(error) = self
             .store
-            .alert_due_conditions(self.config.waits.alert_after_minutes)
+            .alert_due_conditions_except(self.config.waits.alert_after_minutes, &unread)
         {
             eprintln!("yardd: alerting wait conditions: {error}");
         }
@@ -482,7 +490,8 @@ impl Dispatcher {
     /// marks as they stand, and a holder with a harness entry to run lets go
     /// on this tick, whatever keeps its pass from starting (a pause, a
     /// backoff, a full host). A host that is not connected, or whose reading
-    /// fails, leaves its holders as they are. A holder that let go needs a
+    /// fails, leaves its holders as they are, but for one whose ticket lost a
+    /// `not-harness` mark it waited under (D-164-2). A holder that let go needs a
     /// lane again: its admission checks the cap as a start does.
     fn end_harness_waits(&self) -> Result<(), StoreError> {
         for open in self.store.open_conditions()? {
@@ -492,6 +501,12 @@ impl Dispatcher {
             let known = connected(&self.config, &self.shared, host)
                 && !self.shared.lock().awaiting.contains(host);
             if !known {
+                // The host's worker cannot read an entry, but a mark taken
+                // off is in yardd's own state: that wait ends now (D-164-2).
+                for id in self.store.harness_unmarked(&open.name)? {
+                    self.store.condition_release(&open.name, id)?;
+                    self.shared.lock().harness_resumed.insert(id);
+                }
                 continue;
             }
             for (id, kind, tier) in self.store.harness_holders(&open.name)? {
@@ -3362,7 +3377,7 @@ mod tests {
         shared.lock().paused = true;
         let name = crate::store::harness_condition(&host);
         store
-            .harness_hold(&name, id, "build", crate::types::Tier::Normal)
+            .harness_hold(&name, id, "build", crate::types::Tier::Normal, &[])
             .unwrap();
         dispatcher.tick().unwrap();
         let open = store.open_conditions().unwrap();
@@ -3433,7 +3448,7 @@ mod tests {
         shared.lock().paused = true;
         let name = crate::store::harness_condition(&host);
         store
-            .harness_hold(&name, id, "build", crate::types::Tier::Normal)
+            .harness_hold(&name, id, "build", crate::types::Tier::Normal, &[])
             .unwrap();
         (dispatcher, shared, store, fake, id, name)
     }
@@ -3474,6 +3489,113 @@ mod tests {
         );
         // It is to be admitted against the lane cap again as it starts.
         assert!(shared.lock().harness_resumed.contains(&id));
+    }
+
+    /// A ticket marked for the first host, which is a remote host with no
+    /// worker connected, holding its harness wait at a build under the mark
+    /// `not-harness:claude`, on a paused dispatcher.
+    fn disconnected_waiter(
+        name: &str,
+    ) -> (
+        Dispatcher,
+        Arc<Shared>,
+        Store,
+        Arc<crate::ports::clock::fake::FakeClock>,
+        TicketId,
+        String,
+    ) {
+        let mut config = config(name);
+        let repo = config.repos.keys().next().unwrap().clone();
+        let host = config.hosts.keys().next().unwrap().clone();
+        config.hosts.get_mut(&host).unwrap().worker_token = Some(PathBuf::from("token"));
+        let fake = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
+        let clock: Arc<dyn Clock> = fake.clone();
+        let store = Store::open(&config.database, clock.clone()).unwrap();
+        let mut new = crate::store::testing::new_ticket("marked", &[]);
+        new.repo = repo;
+        let id = store.new_ticket(&new).unwrap().id;
+        store.set_host_mark(id, Some(&host), "surveyor").unwrap();
+        store
+            .set_not_harness(id, "claude", false, "surveyor")
+            .unwrap();
+        let lanes = Arc::new(Gap(Mutex::new(None)));
+        let shared = Arc::new(Shared::new(1));
+        let dispatcher = Dispatcher::new(config, clock, lanes, shared.clone()).unwrap();
+        shared.lock().paused = true;
+        let name = crate::store::harness_condition(&host);
+        store
+            .harness_hold(
+                &name,
+                id,
+                "build",
+                crate::types::Tier::Normal,
+                &["claude".to_string()],
+            )
+            .unwrap();
+        (dispatcher, shared, store, fake, id, name)
+    }
+
+    fn harness_alerts(store: &Store) -> usize {
+        store
+            .read_posts(&crate::store::PostFilter {
+                addressee: "switchyard",
+                after: 0,
+                kind: None,
+                open_questions: false,
+            })
+            .unwrap()
+            .iter()
+            .filter(|post| post.body.contains("can run no harness"))
+            .count()
+    }
+
+    /// D-164-2: with the host's worker not connected, clearing the
+    /// `not-harness` mark ends the wait on the next tick, and no harness
+    /// alert goes out while the entries cannot be read.
+    #[test]
+    fn a_harness_wait_ends_when_the_not_harness_mark_clears_with_the_worker_gone() {
+        let (mut dispatcher, shared, store, fake, id, name) = disconnected_waiter("harness-gone");
+        fake.advance(Duration::from_secs(3600 * 24));
+        dispatcher.tick().unwrap();
+        assert!(
+            store
+                .open_conditions()
+                .unwrap()
+                .iter()
+                .any(|open| open.name == name),
+            "the mark is still on: the wait stays"
+        );
+        assert_eq!(harness_alerts(&store), 0);
+        store
+            .set_not_harness(id, "claude", true, "surveyor")
+            .unwrap();
+        dispatcher.tick().unwrap();
+        assert!(
+            store
+                .open_conditions()
+                .unwrap()
+                .iter()
+                .all(|open| open.name != name)
+        );
+        assert!(shared.lock().harness_resumed.contains(&id));
+        assert_eq!(harness_alerts(&store), 0);
+    }
+
+    /// D-164-2: with the worker not connected, removing the host mark ends
+    /// the wait on the next tick too.
+    #[test]
+    fn a_harness_wait_ends_when_the_host_mark_goes_with_the_worker_gone() {
+        let (mut dispatcher, _, store, _, id, name) = disconnected_waiter("harness-gone-host");
+        dispatcher.tick().unwrap();
+        store.set_host_mark(id, None, "surveyor").unwrap();
+        dispatcher.tick().unwrap();
+        assert!(
+            store
+                .open_conditions()
+                .unwrap()
+                .iter()
+                .all(|open| open.name != name)
+        );
     }
 
     /// D-164-1: a ticket that waits on a harness holds no lane, so with a
@@ -3520,7 +3642,7 @@ mod tests {
             .set_host_mark(second, Some(&host), "surveyor")
             .unwrap();
         store
-            .harness_hold(&name, second, "build", crate::types::Tier::Normal)
+            .harness_hold(&name, second, "build", crate::types::Tier::Normal, &[])
             .unwrap();
         for id in [first, second] {
             store

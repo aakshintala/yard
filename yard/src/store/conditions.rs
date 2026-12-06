@@ -208,12 +208,20 @@ impl Store {
         ticket: TicketId,
         kind: &str,
         tier: Tier,
+        skipped: &[String],
     ) -> Result<(), StoreError> {
         let tx = self.join()?;
         self.condition_hold(name, ticket)?;
         self.conn.execute(
-            "UPDATE condition_holders SET kind = ?3, tier = ?4 WHERE key = ?1 AND ticket = ?2",
-            params![self.condition_key(name)?, ticket.0, kind, tier.to_string()],
+            "UPDATE condition_holders SET kind = ?3, tier = ?4, skipped = ?5 \
+             WHERE key = ?1 AND ticket = ?2",
+            params![
+                self.condition_key(name)?,
+                ticket.0,
+                kind,
+                tier.to_string(),
+                serde_json::to_string(skipped)?
+            ],
         )?;
         self.harness_detail(name, Some((ticket, kind)))?;
         if let Some(tx) = tx {
@@ -247,6 +255,31 @@ impl Store {
             }
         }
         Ok(holders)
+    }
+
+    /// Each holder of harness condition `name` whose ticket has lost a
+    /// `not-harness` mark since the wait began: the mark it was held under is
+    /// gone, so the gap may be too. Read from yardd's own state, so it holds
+    /// while the host's worker is not connected.
+    pub fn harness_unmarked(&self, name: &str) -> Result<Vec<TicketId>, StoreError> {
+        let key = self.condition_key(name)?;
+        let rows: Vec<(i64, Option<String>)> = self
+            .conn
+            .prepare("SELECT ticket, skipped FROM condition_holders WHERE key = ?1")?
+            .query_map([&key], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<Result<_, _>>()?;
+        let mut lost = Vec::new();
+        for (id, skipped) in rows {
+            let skipped: Vec<String> = match skipped {
+                Some(text) => serde_json::from_str(&text)?,
+                None => continue,
+            };
+            let now = self.ticket(TicketId(id))?.not_harness;
+            if skipped.iter().any(|name| !now.contains(name)) {
+                lost.push(TicketId(id));
+            }
+        }
+        Ok(lost)
     }
 
     /// Rewrite harness condition `name`'s detail: the line of each ticket
@@ -391,9 +424,19 @@ impl Store {
     /// a condition no pass comes back to (a host that is down) still
     /// alerts. Returns how many it wrote.
     pub fn alert_due_conditions(&self, after_minutes: u32) -> Result<usize, StoreError> {
+        self.alert_due_conditions_except(after_minutes, &|_| false)
+    }
+
+    /// [`Self::alert_due_conditions`], leaving out each condition `skip`
+    /// names: one whose cause cannot be read now.
+    pub fn alert_due_conditions_except(
+        &self,
+        after_minutes: u32,
+        skip: &dyn Fn(&str) -> bool,
+    ) -> Result<usize, StoreError> {
         let mut written = 0;
         for open in self.open_conditions()? {
-            if open.alerted {
+            if open.alerted || skip(&open.name) {
                 continue;
             }
             let after = match open.name.split_once(':') {
@@ -754,9 +797,15 @@ mod tests {
         let name = harness_condition("mac");
         assert_eq!(harness_host(&name), Some("mac"));
         assert_eq!(harness_host("host:mac:disk"), None);
-        store.harness_hold(&name, a, "build", Tier::Normal).unwrap();
-        store.harness_hold(&name, b, "review", Tier::Deep).unwrap();
-        store.harness_hold(&name, a, "build", Tier::Normal).unwrap();
+        store
+            .harness_hold(&name, a, "build", Tier::Normal, &[])
+            .unwrap();
+        store
+            .harness_hold(&name, b, "review", Tier::Deep, &[])
+            .unwrap();
+        store
+            .harness_hold(&name, a, "build", Tier::Normal, &[])
+            .unwrap();
         let open = store.open_conditions().unwrap();
         assert_eq!(open.len(), 1, "{open:?}");
         assert_eq!(open[0].tickets, [a, b]);

@@ -3806,8 +3806,13 @@ impl Conductor<'_> {
             }
         }
         if let Some(name) = holds {
-            self.store
-                .harness_hold(&name, ticket.id, &kind.to_string(), tier)?;
+            self.store.harness_hold(
+                &name,
+                ticket.id,
+                &kind.to_string(),
+                tier,
+                &ticket.not_harness,
+            )?;
         }
         Ok(())
     }
