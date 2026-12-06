@@ -260,7 +260,7 @@ impl Store {
             .query_row(
                 &format!("SELECT {COLUMNS}, hash FROM tokens WHERE hash = ?1"),
                 [hash],
-                |row| Ok((token_from(row)?, row.get::<_, String>(13)?)),
+                |row| Ok((token_from(row)?, row.get::<_, String>(14)?)),
             )
             .optional()?;
         Ok(found
