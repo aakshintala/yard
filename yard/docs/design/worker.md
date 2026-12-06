@@ -193,7 +193,7 @@ The reasons are a closed list in code. A refusal `yardd` gains later gets a name
 | Reason | The limit | Today's source |
 |---|---|---|
 | `lane_cap` | Every lane on the host was taken for the whole tick. `detail` says `placed` for a ticket resuming and `unplaced` for a new one | admission |
-| `outranked` | A lane or job slot was free or came free in this tick and went to a ticket ranked above this one. `detail` names that ticket and the rule that ranked it: `priority`, `main_fix`, `placed` or `waited_longer` | admission |
+| `outranked` | A lane or job slot was free or came free in this tick and went to a ticket ranked above this one. `detail` names that ticket and the key that ranked it, one per key of order.md section 3 and section 6a: `priority`, `main_fix`, `urgent_time`, `placed`, `waited_longer`, `milestone` or `id` | admission |
 | `repo_lanes` | The repo is at its lane ceiling | admission |
 | `job_cap` | Every job slot on the host was taken for the whole tick (section 6a). `detail` as for `lane_cap` | admission |
 | `build_slot` | No build slot: full, the repo's share, a guard, memory or disk, named in `detail` | `HeldBack` |
@@ -204,8 +204,8 @@ The reasons are a closed list in code. A refusal `yardd` gains later gets a name
 | `sweep` | A sweep ticket holds the repo, or this one is the sweep and lanes are busy | admission |
 | `spend` | The spend brake | admission |
 | `backoff` | `yardd` is waiting before it retries a failed launch | `not_before` |
-| `ci` | Checks are running | `Wait::ChecksPending`, `Rerun`, `FailedRunNotDone`, when not `ci_queued` |
-| `ci_queued` | A required check is waiting for a runner, from the first read that shows it, not from the alert's threshold. It is read as `yardd` reads the queue's clock today (`queue_clock`): a `ci.queued_seen` for the head and step the pass is on, with no `ci.queued_gone` after it; an event for an earlier head or step does not count | the same variants, with that event |
+| `ci` | Checks are running, or a run is being started again or has not finished failing | `Wait::ChecksPending` when not `ci_queued`; `Rerun`, `FailedRunNotDone` |
+| `ci_queued` | A required check is waiting for a runner, from the first read that shows it, not from the alert's threshold. It is read as `yardd` reads the queue's clock today (`queue_clock`): a `ci.queued_seen` for the head and step the pass is on, with no `ci.queued_gone` after it; an event for an earlier head or step does not count. `yardd` records a queued sighting only on `ChecksPending`, and this reason follows it: it is not given for the other two | `Wait::ChecksPending`, with that event |
 | `github` | GitHub refused, limited or did not answer a call, or its read of the pull request is stale | `Wait::RateLimited`, `Pr`, `PrNotRead`, `StaleConflict` |
 | `main_red` | A merge held while main is red | `Wait::MainRed` |
 | `merge` | GitHub refused the merge for another reason | `Wait::MergeRefused` |
@@ -525,7 +525,7 @@ Section 6b.
 Done when:
 - [ ] `ticket_waits` exists as section 6b gives it, with at most one open row per ticket, and the dispatcher opens, changes and ends rows as the "When it is written" row says (tests: a ticket refused for a lane, then for a job slot, then started, has two closed rows whose times meet; a tick that finds the same reason writes nothing).
 - [ ] Every refusal in admission and placement and every `Wait` maps to one reason of the section's list, by a match with no catch-all arm, so a new refusal does not compile until it is named (test over each variant).
-- [ ] A slot that frees in a tick and goes to a higher-ranked ticket gives the others waiting on it an `outranked` row naming that ticket and the rule; a tick in which no slot was free or freed gives `lane_cap` or `job_cap`, with `placed` or `unplaced` in `detail` (tests for each rule, and one where two tickets meet one slot already free: the loser is `outranked`).
+- [ ] A slot that frees in a tick and goes to a higher-ranked ticket gives the others waiting on it an `outranked` row naming that ticket and the rule; a tick in which no slot was free or freed gives `lane_cap` or `job_cap`, with `placed` or `unplaced` in `detail` (a test for each of the seven keys, and one where two tickets meet one slot already free: the loser is `outranked`).
 - [ ] A ready ticket with no job and no refusal has a `tick` row (test).
 - [ ] Rows record `holds_lane`; `held[]` rows carry `lane_secs`; the read carries `held_down_secs`, summed from `yardd_runs` (tests: a placed ticket refused for a job slot counts in `lane_secs`; two restarts inside the window both count).
 - [ ] `Wait::Held` names its limit, and a full job cap is recorded as `job_cap`, a merge held on a red main as `main_red` (tests).
