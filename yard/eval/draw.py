@@ -16,6 +16,7 @@ import argparse
 import hashlib
 import json
 import os
+import shutil
 import subprocess
 import sys
 
@@ -25,6 +26,8 @@ TYPES = ("bug", "test", "enhancement")
 FIRST_RESERVE_PAIR = 11
 LAST_RESERVE_PAIR = 14
 SETUP_FAULT = 3
+# Section 4 keeps trying seed plus one; the bound only stops a pool no seed can satisfy.
+DEFAULT_TRIES = 100000
 # Section 4's left-out rules that an issue breaks on its own, by the pool's field.
 LEFT_OUT = {
     "started": "a lane has started it",
@@ -111,13 +114,17 @@ def draw_seed(pool, seed):
     eligible = {s: order(seed, [i for i in pool["issues"] if i["size"] == s and not own_faults(pool, i)]) for s in STRATA}
     taken, ten, skipped = [], [], []
 
-    def take(s, want):
+    def take(s, want, accept=None):
         got = []
         while eligible[s] and len(got) < want:
             i = eligible[s].pop(0)
             clash = overlaps(i, taken)
             if clash:
                 skipped.append({"issue": i["number"], "stratum": s, "why": "its expected files overlap issues %s" % clash})
+                continue
+            why = accept(i) if accept else None
+            if why:
+                skipped.append({"issue": i["number"], "stratum": s, "why": why})
                 continue
             taken.append(i)
             got.append(i)
@@ -133,19 +140,39 @@ def draw_seed(pool, seed):
         return ten, {}, skipped, reason
     reserves = {}
     for s in STRATA:
-        got = take(s, RESERVES)
+        got = take(s, RESERVES, lambda i, s=s: reserve_type_fault(ten, s, i))
         if len(got) < RESERVES:
             return ten, reserves, skipped, "stratum %s cannot fill its reserves: %d of %d" % (s, len(got), RESERVES)
         reserves[s] = got
     return ten, reserves, skipped, None
 
 
-def reserve_check(pool, reserve, chosen):
+def substitutions(ten, stratum, reserve):
+    """For each pair of the stratum a reserve may replace: (pair number, the type check
+    of the 10 with the reserve in its place). `ten` is [(stratum, issue)] in pair order."""
+    out = []
+    for n, (st, i) in enumerate(ten, 1):
+        if st == stratum:
+            swapped = [reserve if k == n - 1 else j for k, (_, j) in enumerate(ten)]
+            out.append(("%02d" % n, type_check(swapped)))
+    return out
+
+
+def reserve_type_fault(ten, stratum, reserve):
+    """Why a reserve cannot stand in for some pair of its stratum without breaking the
+    type check, or None."""
+    bad = ["pair %s: %s" % (n, why) for n, why in substitutions(ten, stratum, reserve) if why]
+    return "as a reserve it breaks the type check in place of %s" % "; ".join(bad) if bad else None
+
+
+def reserve_check(pool, reserve, chosen, ten, stratum):
     """A reserve against section 4's rules: each rule and whether it holds."""
     checks = {"filed after the cutoff %s" % pool["cutoff"]: reserve["filed"] > pool["cutoff"]}
     checks.update({"not: " + why: not reserve[k] for k, why in LEFT_OUT.items()})
     others = [o for o in chosen if o["number"] != reserve["number"]]
     checks["no expected file shared with the 10 or the other reserves (%s)" % ", ".join(str(o["number"]) for o in others)] = not overlaps(reserve, others)
+    for n, why in substitutions(ten, stratum, reserve):
+        checks["the type check holds with it in place of pair %s" % n] = why is None
     return checks
 
 
@@ -169,7 +196,7 @@ def draw(pool, seed, tries):
         "seeds": seeds,
         "pool": pool,
         "pairs": pairs,
-        "reserves": {st: [{"issue": i["number"], "title": i["title"], "checks": reserve_check(pool, i, chosen)} for i in rs] for st, rs in reserves.items()},
+        "reserves": {st: [{"issue": i["number"], "title": i["title"], "checks": reserve_check(pool, i, chosen, ten, st)} for i in rs] for st, rs in reserves.items()},
         "used": [],
     }
 
@@ -264,8 +291,10 @@ def cmd_use_reserve(args):
     dropped["dropped"] = True
     out["pairs"][nn] = {"issue": r["issue"], "title": r["title"], "stratum": stratum, "replaces": args.replaces}
     out["used"].append({"pair": nn, "issue": r["issue"], "stratum": stratum, "replaces": args.replaces})
-    os.replace(src, os.path.join(args.dir, "%s.md" % nn))
+    # Copy, record, then remove the source: an interruption leaves a state a rerun finishes.
+    shutil.copyfile(src, os.path.join(args.dir, "%s.md" % nn))
     save_draw(args.dir, out)
+    os.remove(src)
     print(json.dumps({"pair": nn, "issue": r["issue"], "stratum": stratum}))
 
 
@@ -281,25 +310,31 @@ def gh(*args, stdin=None):
     return run.stdout
 
 
-def labels(product, n):
-    return {l["name"] for l in json.loads(gh("issue", "view", str(n), "-R", product, "--json", "labels"))["labels"]}
+def issue_state(product, n):
+    """(label names, comment bodies) of a product issue."""
+    got = json.loads(gh("issue", "view", str(n), "-R", product, "--json", "labels,comments"))
+    return {l["name"] for l in got["labels"]}, [c["body"] for c in got.get("comments", [])]
 
 
 def cmd_hold(args):
-    """Marks each held issue blocked with one comment naming the eval. An issue already
-    marked is left as it is, so holding again comments nothing more."""
+    """Marks each held issue blocked with one comment naming the eval. The label and the
+    comment are each checked on their own, so a hold cut off between them is finished by
+    running it again, and holding twice comments nothing more."""
     for n in held(load_draw(args.dir)):
-        if args.label in labels(args.product, n):
-            print("#%s: already held" % n)
-            continue
-        gh("issue", "edit", str(n), "-R", args.product, "--add-label", args.label)
-        gh("issue", "comment", str(n), "-R", args.product, "--body-file", "-", stdin=COMMENT)
-        print("#%s: held" % n)
+        have, comments = issue_state(args.product, n)
+        did = []
+        if args.label not in have:
+            gh("issue", "edit", str(n), "-R", args.product, "--add-label", args.label)
+            did.append("labelled")
+        if COMMENT not in [c.strip() for c in comments]:
+            gh("issue", "comment", str(n), "-R", args.product, "--body-file", "-", stdin=COMMENT)
+            did.append("commented")
+        print("#%s: %s" % (n, " and ".join(did) if did else "already held"))
 
 
 def cmd_release(args):
     for n in held(load_draw(args.dir)):
-        if args.label in labels(args.product, n):
+        if args.label in issue_state(args.product, n)[0]:
             gh("issue", "edit", str(n), "-R", args.product, "--remove-label", args.label)
         print("#%s: released" % n)
 
@@ -313,7 +348,7 @@ def main(argv=None):
         if name == "draw":
             s.add_argument("--pool", required=True, help="the triage role's sized pool (JSON)")
             s.add_argument("--seed", required=True, type=int)
-            s.add_argument("--tries", type=int, default=100, help="seeds to try before giving up")
+            s.add_argument("--tries", type=int, default=DEFAULT_TRIES, help="seeds to try before giving up")
         if name == "use-reserve":
             s.add_argument("--replaces", required=True, help="the dropped pair, two digits")
         if name in ("hold", "release"):

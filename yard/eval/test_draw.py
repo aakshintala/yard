@@ -87,7 +87,7 @@ class Draw(Base):
             self.assertEqual(len(out["reserves"][s]), 2)
             for r in out["reserves"][s]:
                 self.assertEqual(by[r["issue"]]["size"], s)
-                self.assertEqual(len(r["checks"]), 2 + len(m.LEFT_OUT))
+                self.assertEqual(len(r["checks"]), 2 + len(m.LEFT_OUT) + m.STRATA[s])
                 self.assertTrue(all(r["checks"].values()), r["checks"])
         self.assertEqual(out["used"], [])
 
@@ -118,16 +118,17 @@ class Draw(Base):
 
     def test_a_failed_type_check_draws_again_with_the_seed_plus_one_and_every_seed_is_recorded(self):
         # Small holds only bugs and needs-plan only enhancements, so the draw turns on
-        # how many tests medium gives: some seeds fail the type check.
+        # how many tests medium gives: some seeds fail the type check (or leave a reserve that
+        # would break it).
         issues, n = [], 100
         for k in range(6):
             issues.append(issue(n, "small", "bug", user_visible=True)); n += 1
-        for t in ("test", "test", "enhancement", "enhancement", "enhancement", "enhancement"):
+        for t in ("test", "test", "test", "enhancement", "enhancement", "enhancement"):
             issues.append(issue(n, "medium", t)); n += 1
         for k in range(4):
             issues.append(issue(n, "needs-plan", "enhancement")); n += 1
         p = pool(issues)
-        seed = next(s for s in range(200) if m.draw_seed(p, s)[3] and m.draw_seed(p, s + 1)[3] is None)
+        seed = next(s for s in range(200) if (m.draw_seed(p, s)[3] or "").startswith("type check failed") and m.draw_seed(p, s + 1)[3] is None)
         out = self.make(p, seed)
         self.assertEqual([(s["seed"], s["result"].split(":")[0]) for s in out["seeds"]], [(seed, "type check failed"), (seed + 1, "stands")])
         by = {i["number"]: i for i in issues}
@@ -197,6 +198,77 @@ class Draw(Base):
         self.assertEqual(code, m.SETUP_FAULT)
         self.assertIn("fifth reserve", err)
 
+    def test_a_reserve_that_breaks_the_type_check_in_place_of_a_pair_is_never_taken(self):
+        # Small holds 2 bugs, 2 tests and 2 enhancements; the others only enhancements. A ten
+        # that stands has exactly 2 bugs and 2 tests from small, so an enhancement reserve
+        # would leave the ten short of a bug or a test once it replaced one of them.
+        issues, n = [], 100
+        for t in ("bug", "bug", "test", "test", "enhancement", "enhancement"):
+            issues.append(issue(n, "small", t, user_visible=(t == "bug"))); n += 1
+        for s, k in (("medium", 6), ("needs-plan", 4)):
+            for _ in range(k):
+                issues.append(issue(n, s, "enhancement")); n += 1
+        p = pool(issues)
+        seed = next(s for s in range(500) if m.draw_seed(p, s)[3] and "reserves" in m.draw_seed(p, s)[3])
+        ten, reserves, skipped, reason = m.draw_seed(p, seed)
+        self.assertIn("cannot fill its reserves", reason)
+        self.assertTrue(any("breaks the type check" in s["why"] for s in skipped))
+        with self.assertRaises(m.ShortPool):
+            m.draw(p, 0, 300)
+        # The check itself, on a hand-built ten.
+        by = {i["number"]: i for i in issues}
+        stands = [("small", by[100])] * 4 + [("medium", by[102]), ("medium", by[103]), ("medium", by[106]), ("medium", by[106])] + [("needs-plan", by[112])] * 2
+        self.assertIsNone(m.type_check([i for _, i in stands]))
+        self.assertIsNone(m.reserve_type_fault(stands, "medium", by[102]))
+        self.assertIn("pair 05", m.reserve_type_fault(stands, "medium", by[106]))
+        self.assertNotIn("pair 07", m.reserve_type_fault(stands, "medium", by[106]))
+
+    def test_every_reserve_records_the_type_check_for_each_pair_it_may_replace(self):
+        out = self.make(wide_pool())
+        for st, rs in out["reserves"].items():
+            for r in rs:
+                typed = {k: v for k, v in r["checks"].items() if k.startswith("the type check holds")}
+                self.assertEqual(len(typed), m.STRATA[st])
+                self.assertTrue(all(typed.values()), r)
+
+    def test_the_draw_keeps_trying_seeds_past_100_by_default(self):
+        # Medium holds 3 tests. A ten that stands has all 3 (with 2, a reserve would have to
+        # be the one test left, and there are 2 reserves), about 1 seed in 1000.
+        issues, n = [], 100
+        for _ in range(30):
+            issues.append(issue(n, "small", "bug", user_visible=True)); n += 1
+        for k in range(30):
+            issues.append(issue(n, "medium", "test" if k < 3 else "enhancement")); n += 1
+        for _ in range(6):
+            issues.append(issue(n, "needs-plan", "enhancement")); n += 1
+        p = pool(issues)
+        first = next(s for s in range(100000) if m.draw_seed(p, s)[3] is None)
+        self.assertGreaterEqual(first, 100)
+        path = os.path.join(self.tmp.name, "pool.json")
+        with open(path, "w") as f:
+            json.dump(p, f)
+        code, _, err = self.run_cmd("draw", "--pool", path, "--seed", "0", "--dir", self.dir)
+        self.assertEqual(code, 0, err)
+        out = m.load_draw(self.dir)
+        self.assertEqual(out["seeds"][-1]["seed"], first)
+        self.assertEqual(len(out["seeds"]), first + 1)
+
+    def test_an_interrupted_use_reserve_is_finished_by_running_it_again(self):
+        out = self.make(wide_pool())
+        self.write_texts(out)
+        real = m.save_draw
+        with mock.patch.object(m, "save_draw", side_effect=KeyboardInterrupt):
+            with self.assertRaises(KeyboardInterrupt):
+                self.run_cmd("use-reserve", "--dir", self.dir, "--replaces", "03")
+        # The record is as it was and the reserve's text is still where the draw looks for it.
+        self.assertEqual(m.load_draw(self.dir)["used"], [])
+        self.assertEqual(self.run_cmd("check", "--dir", self.dir)[0], 0)
+        code, got, err = self.run_cmd("use-reserve", "--dir", self.dir, "--replaces", "03")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(json.loads(got)["pair"], "11")
+        self.assertEqual(self.run_cmd("check", "--dir", self.dir)[0], 0)
+        self.assertTrue(os.path.exists(os.path.join(self.dir, "11.md")))
+
     def test_a_third_reserve_in_one_stratum_is_a_setup_fault(self):
         self.write_texts(self.make(wide_pool()))
         for replaces in ("01", "02"):
@@ -210,18 +282,21 @@ class Draw(Base):
 class FakeGh:
     def __init__(self):
         self.labels, self.comments, self.calls = {}, {}, []
+        self.fail_comment = False
 
     def __call__(self, *args, stdin=None):
         self.calls.append(args)
         n = int(args[2])
         self.assertProduct(args)
         if args[:2] == ("issue", "view"):
-            return json.dumps({"labels": [{"name": l} for l in sorted(self.labels.get(n, ()))]})
+            return json.dumps({"labels": [{"name": l} for l in sorted(self.labels.get(n, ()))], "comments": [{"body": b} for b in self.comments.get(n, ())]})
         if args[:2] == ("issue", "edit") and "--add-label" in args:
             self.labels.setdefault(n, set()).add(args[args.index("--add-label") + 1])
         elif args[:2] == ("issue", "edit") and "--remove-label" in args:
             self.labels[n].discard(args[args.index("--remove-label") + 1])
         elif args[:2] == ("issue", "comment"):
+            if self.fail_comment:
+                raise RuntimeError("gh issue comment: network down")
             self.comments.setdefault(n, []).append(stdin)
         return ""
 
@@ -246,6 +321,33 @@ class Hold(Base):
             self.assertTrue(all(len(c) == 1 for c in fake.comments.values()))
             self.assertEqual(self.run_cmd("release", "--dir", self.dir, "--product", "acme/widget")[0], 0)
             self.assertFalse(any(fake.labels.values()))
+
+
+    def hold_cmd(self):
+        return self.run_cmd("hold", "--dir", self.dir, "--product", "acme/widget")
+
+    def test_a_label_without_the_comment_is_finished_by_the_next_hold(self):
+        out = self.make(wide_pool())
+        fake = FakeGh()
+        first = m.held(out)[0]
+        fake.labels[first] = {"blocked"}
+        with mock.patch.object(m, "gh", fake):
+            self.assertEqual(self.hold_cmd()[0], 0)
+        self.assertEqual(fake.comments[first], [m.COMMENT])
+
+    def test_a_hold_cut_off_between_the_label_and_the_comment_is_finished_by_the_next(self):
+        out = self.make(wide_pool())
+        fake = FakeGh()
+        fake.fail_comment = True
+        with mock.patch.object(m, "gh", fake):
+            with self.assertRaises(RuntimeError):
+                self.hold_cmd()
+            fake.fail_comment = False
+            self.assertEqual(self.hold_cmd()[0], 0)
+            self.assertEqual(set(fake.comments), set(m.held(out)))
+            self.assertTrue(all(c == [m.COMMENT] for c in fake.comments.values()))
+            self.hold_cmd()
+            self.assertTrue(all(len(c) == 1 for c in fake.comments.values()))
 
 
 if __name__ == "__main__":

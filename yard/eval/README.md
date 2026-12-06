@@ -31,10 +31,10 @@ The agents and reviewer Apps are installed on the `yard` mirror by hand: an App 
 
 | Command | Does |
 |---|---|
-| `python3 -I eval/draw.py draw --pool <pool> --seed 7 --dir eval/<run>` | Draws 4 small, 4 medium and 2 needs-plan, skipping an issue that breaks a left-out rule or shares an expected file with one already taken; tries the seed plus one until the type check holds. Writes the pool, every seed tried (with the issues it skipped and why), pairs 01 to 10 by stratum then draw order, and each stratum's two reserves in order with each rule checked. A short pool exits 2 and writes nothing |
+| `python3 -I eval/draw.py draw --pool <pool> --seed 7 --dir eval/<run>` | Draws 4 small, 4 medium and 2 needs-plan, skipping an issue that breaks a left-out rule or shares an expected file with one already taken; tries the seed plus one (up to `--tries`, default 100000) until the type check holds and every reserve could stand in for any pair of its stratum without breaking it. Writes the pool, every seed tried (with the issues it skipped and why), pairs 01 to 10 by stratum then draw order, and each stratum's two reserves in order with each rule checked. A short pool exits 2 and writes nothing |
 | `python3 -I eval/draw.py check --dir eval/<run>` | Passes when the triage role has written every frozen text: `NN.md` for each pair and `reserve-<issue>.md` for each unused reserve, title on the first line |
 | `python3 -I eval/draw.py use-reserve --dir eval/<run> --replaces 03` | The next reserve of pair 03's stratum takes the next pair, 11 to 14, in the order used; its text becomes `NN.md`. A fifth reserve, or a third in a stratum, is a setup fault |
-| `python3 -I eval/draw.py hold --dir eval/<run> --product <owner/name>` | Labels the 10 and every reserve `blocked` on the product repo, with one comment naming the eval |
+| `python3 -I eval/draw.py hold --dir eval/<run> --product <owner/name>` | Labels the 10 and every reserve `blocked` on the product repo, with one comment naming the eval. The label and the comment are checked apart, so running it again finishes a hold that was cut off |
 | `python3 -I eval/draw.py release --dir eval/<run> --product <owner/name>` | Removes that label; E5 ends with it |
 
 Tests: `python3 -m unittest discover -s eval` from `yard/`.
