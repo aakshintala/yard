@@ -474,10 +474,16 @@ impl Server {
                     && state.paused_by.as_deref() == Some(actor.as_str());
                 let store = Store::open_configured(&self.config, self.clock.clone())?
                     .with_held_tokens(self.shared.tokens.clone());
-                if !same {
-                    store.action_post(&actor, None, &super::pause_line(reason.as_deref()))?;
-                }
-                state.pause_stored(&store, actor, reason, self.clock.now())?;
+                let line = super::pause_line(reason.as_deref());
+                // The post and the stored pause commit together; memory
+                // follows once they have.
+                state.pause_stored(
+                    &store,
+                    actor,
+                    reason,
+                    self.clock.now(),
+                    (!same).then_some(line.as_str()),
+                )?;
                 drop(state);
                 self.status()
             }
@@ -492,21 +498,27 @@ impl Server {
                     let paused_by = state.paused_by.clone().unwrap_or_default();
                     let line = resume_line(&name, &paused_by, role, why)?;
                     let store = Store::open_configured(&self.config, self.clock.clone())?;
-                    store.action_post(&name, None, &line)?;
-                    if paused_by != name && self.config.role_names().contains(&paused_by.as_str()) {
-                        store.new_post(&crate::store::NewPost {
-                            sender: name.clone(),
-                            addressee: Some(paused_by.clone()),
-                            kind: crate::store::PostKind::Report,
-                            ticket: None,
-                            reply_to: None,
-                            body: format!(
-                                "{name} resumed the launching you paused: {}",
-                                why.unwrap_or_default()
-                            ),
-                        })?;
-                    }
-                    store.clear_pause()?;
+                    // The posts and the cleared pause commit together; memory
+                    // follows once they have.
+                    store.joined(|| {
+                        store.action_post(&name, None, &line)?;
+                        if paused_by != name
+                            && self.config.role_names().contains(&paused_by.as_str())
+                        {
+                            store.new_post(&crate::store::NewPost {
+                                sender: name.clone(),
+                                addressee: Some(paused_by.clone()),
+                                kind: crate::store::PostKind::Report,
+                                ticket: None,
+                                reply_to: None,
+                                body: format!(
+                                    "{name} resumed the launching you paused: {}",
+                                    why.unwrap_or_default()
+                                ),
+                            })?;
+                        }
+                        store.clear_pause()
+                    })?;
                 }
                 state.resume();
                 drop(state);

@@ -1012,9 +1012,12 @@ fn a_pause_outlives_a_restart_until_resume() {
     // A repeat keeps the first pause's since.
     world.ask(&["pause", "--by", "flywheel", "--reason", "box upgrade"]);
 
-    // A restart: a new process's state, read from the same store.
-    let restarted = Shared::new(1);
-    restarted.lock().restore_pause(&world.store).unwrap();
+    // A restart: `yardd`'s own start-up, on a reopened store.
+    let start = || {
+        let store = Store::open(&world.config().database, world.clock.clone()).unwrap();
+        yard::service::started(world.config(), &store, Vec::new()).unwrap()
+    };
+    let restarted = start();
     {
         let state = restarted.lock();
         assert!(state.paused);
@@ -1023,14 +1026,70 @@ fn a_pause_outlives_a_restart_until_resume() {
         assert_eq!(state.paused_since, Some(since));
     }
 
-    world.ask(&["resume", "--why", "upgrade done"]);
-    let restarted = Shared::new(1);
-    restarted.lock().restore_pause(&world.store).unwrap();
-    let state = restarted.lock();
+    // `yard resume`, sent to the restarted service.
+    let cli =
+        Cli::try_parse_from(["yard", "--config", "c", "resume", "--why", "upgrade done"]).unwrap();
+    let request = Request {
+        command: cli.command,
+        stdin: String::new(),
+        token: None,
+    };
+    let server = Server {
+        shared: restarted,
+        ..world.server()
+    };
+    assert!(matches!(server.answer(&request), Response::Ok(_)));
+
+    let again = start();
+    let state = again.lock();
     assert!(!state.paused);
     assert_eq!(state.paused_by, None);
     assert_eq!(state.pause_reason, None);
     assert_eq!(state.paused_since, None);
+}
+
+/// A pause or resume whose stored change fails writes no post and leaves
+/// launching as it was: the post and the stored pause commit together.
+#[test]
+fn a_cli_pause_and_resume_write_their_post_and_the_stored_pause_together() {
+    let world = World::new("pause-atomic");
+    let posts = || {
+        world
+            .store
+            .posts_since(Timestamp(0))
+            .unwrap()
+            .into_iter()
+            .filter(|post| post.kind == yard::store::PostKind::Action)
+            .count()
+    };
+    let db = rusqlite::Connection::open(&world.config().database).unwrap();
+    db.execute_batch("ALTER TABLE pause RENAME TO pause_away")
+        .unwrap();
+    let cli = |args: &[&str]| {
+        let cli = Cli::try_parse_from(["yard", "--config", "c"].iter().chain(args)).unwrap();
+        Request {
+            command: cli.command,
+            stdin: String::new(),
+            token: None,
+        }
+    };
+    let refused = world.server().answer(&cli(&["pause", "--by", "flywheel"]));
+    assert!(matches!(refused, Response::Error(_)));
+    assert_eq!(posts(), 0);
+    assert!(!world.shared.lock().paused);
+
+    db.execute_batch("ALTER TABLE pause_away RENAME TO pause")
+        .unwrap();
+    world.ask(&["pause", "--by", "flywheel"]);
+    assert_eq!(posts(), 1);
+    db.execute_batch("ALTER TABLE pause RENAME TO pause_away")
+        .unwrap();
+    let refused = world
+        .server()
+        .answer(&cli(&["resume", "--why", "the box is back"]));
+    assert!(matches!(refused, Response::Error(_)));
+    assert_eq!(posts(), 1);
+    assert!(world.shared.lock().paused);
 }
 
 #[test]
