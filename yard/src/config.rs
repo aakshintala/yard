@@ -870,6 +870,14 @@ pub struct Repo {
     /// of this repo starts, in GB: one cold build directory's size.
     #[serde(default)]
     pub build_free_gb: u64,
+    /// How many days a passed check's receipt answers a later check of the
+    /// same tree on the same host (pipeline.md section 5). 0 uses none.
+    #[serde(default = "default_receipt_days")]
+    pub receipt_days: u32,
+}
+
+fn default_receipt_days() -> u32 {
+    3
 }
 
 /// `[repos.<repo>.import]` (move.md section 3).
@@ -2519,6 +2527,7 @@ mod tests {
             builds: None,
             build_mem_gb: 0,
             build_free_gb: 0,
+            receipt_days: 3,
         };
         let touches = |paths: &[&str]| {
             let paths: Vec<String> = paths.iter().map(|path| path.to_string()).collect();

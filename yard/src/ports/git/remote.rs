@@ -149,6 +149,11 @@ impl Git for RemoteGit {
         self.in_worktree(worktree, |worktree| GitCall::Reset { worktree, to })
     }
 
+    fn tree(&self, worktree: &Worktree, commit: &CommitSha) -> Result<String, PortError> {
+        let commit = commit.clone();
+        self.in_worktree(worktree, |worktree| GitCall::Tree { worktree, commit })
+    }
+
     fn parents(
         &self,
         worktree: &Worktree,

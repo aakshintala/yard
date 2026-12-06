@@ -640,6 +640,22 @@ pub enum Command {
         #[command(subcommand)]
         command: PipelineCommand,
     },
+    /// The local check's receipts (`docs/design/pipeline.md`, section 5).
+    Check {
+        #[command(subcommand)]
+        command: CheckCommand,
+    },
+}
+
+#[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CheckCommand {
+    /// Delete the receipts a ticket's passed checks left, so no later check
+    /// of the same tree is taken as passed without running. A role's.
+    Forget {
+        #[arg(value_parser = parse_ticket)]
+        ticket: TicketId,
+    },
 }
 
 #[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
@@ -1297,6 +1313,16 @@ pub enum ActivationCommand {
         #[arg(value_parser = parse_activation)]
         id: i64,
     },
+    /// Per role and UTC day: the activations' tokens, wall time and cost,
+    /// the count of unprompted notes, and the long session's recorded day
+    /// beside them.
+    Cost {
+        #[arg(long)]
+        role: Option<String>,
+        /// How many days back, today included. Default: 7.
+        #[arg(long, default_value_t = 7)]
+        days: u32,
+    },
 }
 
 /// An activation id: `A-<n>` or `<n>`.
@@ -1307,6 +1333,44 @@ fn parse_activation(text: &str) -> Result<i64, String> {
         .ok()
         .filter(|id| *id > 0)
         .ok_or_else(|| format!("`{text}` is not an activation: write A-<n>"))
+}
+
+/// One line of `yard activation cost`: the activations' figures, then the
+/// long session's recorded day. An unknown figure prints as `-`.
+fn cost_line(day: &crate::store::CostDay) -> String {
+    let n = |figure: Option<i64>| figure.map_or("-".to_string(), |figure| figure.to_string());
+    let usd = |cost: Option<f64>| cost.map_or("-".to_string(), |cost| format!("${cost:.2}"));
+    let session = match &day.session {
+        Some(session) => format!(
+            "in {} cache read {} cache write {} out {} wall {} ms {} turns cost {}",
+            session.tokens_in,
+            session.cache_read,
+            session.cache_write,
+            session.tokens_out,
+            session.wall_ms,
+            session.turns,
+            usd(session.cost_usd)
+        ),
+        None => "none recorded".to_string(),
+    };
+    format!(
+        "{} {}\tactivations {}\tin {} cache read {} cache write {} out {} wall {} ms\t\
+         cost {} ({} with no cost)\tunprompted notes {}\tmisses {} by itself, {} by others\t\
+         long session: {session}",
+        day.role,
+        day.day,
+        day.activations,
+        n(day.tokens_in),
+        n(day.cache_read),
+        n(day.cache_write),
+        n(day.tokens_out),
+        n(day.wall_ms),
+        usd(day.cost_usd),
+        day.cost_missing,
+        day.unprompted_notes,
+        day.misses_by_role,
+        day.misses_by_others,
+    )
 }
 
 /// One line of `yard activation list`.
@@ -1347,6 +1411,15 @@ fn activation_command(
                 .map(activation_line)
                 .collect::<Vec<_>>()
                 .join("\n");
+            return Output::new(rows, text);
+        }
+        ActivationCommand::Cost { role, days } => {
+            let roles = match role {
+                Some(role) => vec![role.as_str()],
+                None => config.role_names(),
+            };
+            let rows = store.cost_days(&roles, *days)?;
+            let text = rows.iter().map(cost_line).collect::<Vec<_>>().join("\n");
             return Output::new(rows, text);
         }
         ActivationCommand::Show { id } => {
@@ -1905,6 +1978,7 @@ pub fn live_ports(
         builds: None,
         build_mem_gb: 0,
         build_free_gb: 0,
+        receipt_days: 3,
     });
     let mut git = LiveGit::new(&config.clones, &config.worktrees);
     git.main = repo.base_branch.clone();
@@ -2156,6 +2230,16 @@ pub fn execute_store_on(
             "credential is git's helper and runs in the client".to_string(),
         )),
         Command::Pipeline { command } => pipeline_command(command),
+        Command::Check {
+            command: CheckCommand::Forget { ticket },
+        } => {
+            let forgotten = store.forget_receipts(*ticket)?;
+            let text = format!("{ticket}: {forgotten} check receipts deleted");
+            Output::new(
+                serde_json::json!({"ticket": ticket, "forgotten": forgotten}),
+                text,
+            )
+        }
         Command::Post {
             from,
             to,
@@ -3817,6 +3901,11 @@ fn run_pass(
             environment_hints,
             docs,
             merge,
+            receipt_days: env
+                .config
+                .repos
+                .get(&repo)
+                .map_or(0, |repo| repo.receipt_days),
         },
     };
     outcome(&conductor.run(ticket)?)
@@ -7501,6 +7590,32 @@ mod tests {
     }
 
     #[test]
+    fn check_forget_deletes_the_ticket_s_receipts() {
+        let world = World::new("check-forget");
+        world.new_ticket("Work", &[]);
+        let ticket = TicketId(1);
+        let run = world.store.start_run(ticket, "a").unwrap();
+        let job = world
+            .store
+            .new_job(run, ticket, crate::ports::job_runner::JobKind::Check)
+            .unwrap()
+            .id;
+        let key = crate::store::ReceiptKey {
+            repo: "example/widgets".to_string(),
+            tree: "t1".to_string(),
+            command_hash: crate::store::command_hash(&["cargo test".to_string()]),
+            tools: String::new(),
+            host: "a".to_string(),
+        };
+        world.store.write_receipt(&key, job).unwrap();
+        let forgot = world.yard(&["check", "forget", "t-1"]).unwrap();
+        assert_eq!(forgot.value, json!({"ticket": "t-1", "forgotten": 1}));
+        assert_eq!(forgot.text, "t-1: 1 check receipts deleted");
+        let day = std::time::Duration::from_secs(24 * 60 * 60);
+        assert_eq!(world.store.receipt(&key, day).unwrap(), None);
+    }
+
+    #[test]
     fn claim_prints_the_claim_and_takes_the_ticket_off_the_ready_list() {
         let world = World::new("claim");
         world.new_ticket("Work", &[]);
@@ -9009,6 +9124,40 @@ esac
                 .turns,
             11
         );
+    }
+
+    /// The command roles.md section 6 documents records a day's cost with
+    /// `--cost`.
+    #[test]
+    fn a_session_day_records_its_cost_with_the_documented_cost_flag() {
+        let world = World::new("session-cost");
+        let rec = world
+            .yard(&[
+                "session",
+                "record",
+                "--role",
+                "coordinator",
+                "--day",
+                "2026-12-01",
+                "--in",
+                "1",
+                "--cache-read",
+                "2",
+                "--cache-write",
+                "3",
+                "--out",
+                "4",
+                "--wall-ms",
+                "5",
+                "--turns",
+                "6",
+                "--cost",
+                "1.25",
+                "--by",
+                "admin",
+            ])
+            .unwrap();
+        assert_eq!(rec.value["cost_usd"], 1.25);
     }
 
     #[test]

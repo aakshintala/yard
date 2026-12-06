@@ -61,6 +61,8 @@ pub struct Capacity {
     pub lanes: Option<u32>,
     pub builds: Option<u32>,
     pub repos: Vec<String>,
+    /// The host's `worker.toml` `check_env`, as configured.
+    pub check_env: Vec<String>,
 }
 
 impl Connection {
@@ -161,11 +163,13 @@ impl Connection {
                 lanes,
                 builds,
                 repos,
+                check_env,
             } => {
                 let capacity = Capacity {
                     lanes: *lanes,
                     builds: *builds,
                     repos: repos.clone(),
+                    check_env: check_env.clone(),
                 };
                 *self.capacity.lock().unwrap_or_else(PoisonError::into_inner) = Some(capacity);
                 return;
@@ -524,6 +528,22 @@ impl RemoteJobRunner {
 impl JobRunner for RemoteJobRunner {
     fn pick(&self, spec: &JobSpec) -> Option<Pick> {
         JobRunner::pick(&self.policy, spec)
+    }
+
+    /// yardd's check settings, then the host's own `check_env`, which the
+    /// worker appends to each check it runs. Unknown until the worker's
+    /// first `capacity`.
+    fn check_command(&self) -> Option<Vec<String>> {
+        let host = self.connection().ok()?.capacity()?.check_env;
+        let mut command = self.policy.check_command()?;
+        // The worker appends only the entries the repo's list lacks
+        // (`Runner::with_host_env`), so a repeat is not part of what runs.
+        for entry in host {
+            if !command[1..].contains(&entry) {
+                command.push(entry);
+            }
+        }
+        Some(command)
     }
 
     fn start(&self, key: &str, spec: &JobSpec) -> Result<JobHandle, PortError> {

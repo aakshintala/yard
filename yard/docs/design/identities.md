@@ -47,8 +47,9 @@ Rejected: one token per host shared by its lanes (a lane could then post as any 
 | `caps` (repos.md) | | yes | yes | yes | yes | | | |
 | `cache clear` (repos.md) | | yes | yes | yes | yes | | | |
 | `slot run` (repos.md) | | | | | | own, on its host | held | |
-| `commitment add`, `done`, `drop`, `list` (roles.md) | | yes | own role | own role | own role | | | |
-| `lesson add`, `rescope`, `retire` (roles.md) | | | own role | own role | own role | | | |
+| `commitment add`, `done`, `drop` (roles.md) | | yes | own role | own role | own role | | | |
+| `lesson add`, `rescope`, `retire` (roles.md) | | yes | own role | own role | own role | | | |
+| `commitment list`, `lesson list` (roles.md) | yes | yes | yes | yes | yes | yes | yes | yes |
 | `miss` (roles.md) | yes | yes | yes | yes | yes | | | |
 | `claim` | | yes | | | | | holder `run@<host>` only | |
 | `run` | | yes | yes | yes | yes | own | held | |
@@ -60,6 +61,7 @@ Rejected: one token per host shared by its lanes (a lane could then post as any 
 | Owner answer (decision kind `owner`) | yes, with passkey | | | | | | | |
 | `pause`, `resume` | yes, with passkey | yes | yes | yes | yes | | | |
 | `post`, `read`, `wait` (board, stage 2) | note or answer, with passkey | yes | yes | yes | yes | `read` and `wait` only | | |
+| `close` (a thread on the board) | yes | yes | yes | yes | yes | | | |
 | Ratify a team decision (stage 2) | | | yes, not its own | yes, not its own | yes, not its own | | | |
 | Append conductor events | | yes | | | | | held, not `review.done` or `verify.done` | `review.done`, `verify.done` for tickets yardd sent it |
 | `gh-token` (agents App installation token) | | yes | with the `workflows` grant: a configured repo, with `workflows` (section 5) | the same | the same; held by default | own repo, `contents` read | any configured repo, conductor permission set | repo of a ticket yardd sent it, `contents` read |
@@ -296,6 +298,7 @@ The `workflows` permission: roles, not lanes.
 - A `gh-token` carries `workflows` only for a role whose config grants it (`may = ["workflows"]`, section 1), and only when asked for: `yard gh-token --repo <r> --workflows`. A grant holder gets the conductor's set plus `workflows`; anyone else sending the flag is refused; without the flag nobody gets `workflows`. Conductor and lane tokens never carry it.
 - A ticket whose push changes a workflow parks at push with the new reason `workflow_edit`, for the roles holding the grant. One of them pushes the branch with its own token and unparks; the change then goes through the PR, CI and review like any other.
 - What counts as a workflow change: a path under `.github/workflows/` whose content at the head to be pushed differs from both its content at the remote branch's head and its content at the newest commit of the base branch that is an ancestor of the head to be pushed. Blobs are compared, not commit lists. That leaves out what is already pushed and what came in with a merge of the base branch, and still catches a merge commit whose resolution changes a workflow, because that content matches neither side. A path absent on one side differs from a path present. Rejected: every workflow path in the branch's whole diff, which re-parks each fix round. Rejected: trusting that a merge commit carries only the base branch's changes. One case passes the compare and may still fail at GitHub: a branch that puts a workflow it changed earlier back to the base branch's content. The content is the base branch's, `permissions:` included, so nothing is asked, of a role or of the owner: the branch ends with the workflow the base branch already runs, which grants nothing the repo does not grant today; if GitHub refuses the conductor's push for want of `workflows`, the ticket parks `workflow_edit` all the same.
+- Two cases have their own rules in parks.md section 3b: a ruling that sends the workflow change back to the lane when nothing was pushed, and closing a ticket whose saved work changes a workflow.
 - On unpark, `yardd` reads the remote branch's head with its own token. If it equals the head recorded on the park, `yardd` records `Pushed` and goes on. It takes no sha from the caller and adds no flag. If they differ the park stays, and the refusal names both shas.
 - A change to `permissions:` gives two things: the `workflow_edit` park to the grant holder, and a question topic to `owner`. The unpark is refused until an approving answer to that question from the owner is recorded (section 4). A decision of the roles, ratified or not, never satisfies it, and nothing records one as the owner's answer. The grant holder does not push before that answer either, since a pushed workflow may run at once; `yardd` cannot stop a push made with a token already issued, so this half is the role's rule and the unpark is what `yardd` holds.
 - A `permissions:` change is the key added, changed or removed at any level of a workflow file (read as YAML, so a key inside a flow mapping counts), measured against the file at the remote branch's head, or at the base branch's commit when the remote branch has no such file; or a new workflow file with no top-level `permissions:` key, since that file takes the repo's default token permissions. A fix round that keeps the permissions the remote branch already holds asks nothing; one that puts the base branch's permissions back over a changed remote asks. `yardd` does not try to tell a narrowing from a widening; every change asks. That asks the owner about some narrowings too, which is accepted: the check stays exact, and these pushes are rare. A workflow file deleted whole is not a `permissions:` change.
@@ -483,6 +486,8 @@ Done when:
 ### 13. Rows for the commands the later designs added
 
 Depends on: 10; each row is enforced when its command is built.
+
+Settled by D-163-1: this ticket adds rows only for commands the code has. `ticket mark`, `slot run`, `cache clear`, and the `unpark` flags other than `--note`, get their rows and tests from the tickets that build them. Admin keeps `lesson add`, `rescope` and `retire`. A role is refused `commitment add --role <other>`, `done` and `drop` on another role's commitment, `lesson add --role <other>`, and `rescope` and `retire` on another role's lesson; both lists stay open to all. A lane's thread `close` is refused with its `post`.
 
 Done when:
 - [ ] The permission table's rows for `ticket mark`, `note`, `park move`, the `unpark` flags, `job cancel`, `caps`, `cache clear`, `slot run`, `commitment`, `lesson` and `miss` are enforced as written; `own role` is checked against the caller's token. (`park move` and the `unpark` flags are any role's since ticket 17; no check against the park's `for`.)

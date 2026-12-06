@@ -2847,6 +2847,7 @@ fn full_usage() -> Usage {
         cache_write_tokens: Some(173_988),
         cost_usd: Some(4.23),
         cost_estimated: Some(false),
+        ..Usage::default()
     }
 }
 
@@ -4091,6 +4092,7 @@ pub fn fake_worker_with_lanes(
         lanes,
         builds: None,
         repos: repos.iter().map(ToString::to_string).collect(),
+        check_env: Vec::new(),
     });
     assert!(shared.workers.insert(connection));
     peer
@@ -4742,7 +4744,10 @@ fn a_role_is_still_refused_tokens_passkeys_and_another_roles_rows() {
         "--text",
         "x",
     ]);
-    assert!(error.contains("flywheel"), "{error}");
+    assert!(
+        error.contains("may not add a lesson for another role"),
+        "{error}"
+    );
     let error = refused(&[
         "commitment",
         "add",
@@ -4753,7 +4758,139 @@ fn a_role_is_still_refused_tokens_passkeys_and_another_roles_rows() {
         "--then",
         "T",
     ]);
-    assert!(error.contains("flywheel"), "{error}");
+    assert!(
+        error.contains("may not add a commitment for another role"),
+        "{error}"
+    );
+}
+
+/// Identities ticket 13: a lane reads the board and posts nothing; a role
+/// acts only on its own commitments and lessons; a role that is not a
+/// park's taker moves it and unparks it, and the record names that role.
+#[test]
+fn the_rows_the_later_designs_added_hold_by_the_callers_token() {
+    let world = enforcing("on-later-rows", "on");
+    let a = world.ticket("a", TicketKind::Task);
+    let as_role = |role: &str, args: &[&str]| {
+        let token = role_token(&world, role);
+        ask_as(&world, args, role_uid(), Some(&token))
+    };
+    let ok = |role: &str, args: &[&str]| match as_role(role, args) {
+        Response::Ok(output) => output,
+        Response::Error(error) => panic!("{role} {args:?}: {error}"),
+    };
+
+    // A lane reads and waits, and is refused a post and a close.
+    let lane = lane_token(&world, a);
+    let as_lane = |args: &[&str]| ask_as(&world, args, own() + 3, Some(&lane));
+    let post = |from: &str| {
+        [
+            "post", "--from", from, "--to", "flywheel", "--kind", "note", "--text", "hi",
+        ]
+        .map(String::from)
+    };
+    let args = post("lane:t-1");
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let error = refusal(as_lane(&args));
+    assert!(error.contains("may not post"), "{error}");
+    let args = post("surveyor");
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let root = ok("surveyor", &args).value["id"].as_i64().unwrap();
+    let root = root.to_string();
+    let error = refusal(as_lane(&["close", &root, "--by", "lane:t-1"]));
+    assert!(error.contains("close a thread"), "{error}");
+    match as_lane(&["read", "--for", "flywheel"]) {
+        Response::Ok(read) => assert!(read.text.contains("hi"), "{}", read.text),
+        Response::Error(error) => panic!("a lane reads: {error}"),
+    }
+
+    // Commitments: surveyor's own, which flywheel may not drop or finish.
+    let added = ok(
+        "surveyor",
+        &[
+            "commitment",
+            "add",
+            "--role",
+            "surveyor",
+            "--when",
+            "ticket:1:closed",
+            "--then",
+            "T",
+        ],
+    );
+    let id = format!("C-{}", added.value["id"].as_i64().unwrap());
+    let error = refusal(as_role(
+        "flywheel",
+        &["commitment", "drop", &id, "--why", "W"],
+    ));
+    assert!(error.contains("another role's commitment"), "{error}");
+    let error = refusal(as_role("flywheel", &["commitment", "done", &id]));
+    assert!(error.contains("another role's commitment"), "{error}");
+    ok("flywheel", &["commitment", "list", "--role", "surveyor"]);
+    ok("surveyor", &["commitment", "drop", &id, "--why", "W"]);
+    // Admin adds one for a role, through the service: the name it gives is
+    // the role's, not its own.
+    let admin = |args: &[&str]| ask_as(&world, args, own(), None);
+    match admin(&[
+        "commitment",
+        "add",
+        "--role",
+        "surveyor",
+        "--when",
+        "ticket:1:closed",
+        "--then",
+        "T",
+    ]) {
+        Response::Ok(_) => {}
+        Response::Error(error) => panic!("admin adds a commitment for a role: {error}"),
+    }
+
+    // Lessons: flywheel may not add one for surveyor or retire surveyor's.
+    let lesson = |role: &str| {
+        [
+            "lesson",
+            "add",
+            "--role",
+            role,
+            "--kind",
+            "fact",
+            "--scope",
+            "always",
+            "--evidence",
+            &format!("P-{root}"),
+            "--text",
+            "x",
+        ]
+        .map(String::from)
+    };
+    let args = lesson("surveyor");
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let error = refusal(as_role("flywheel", &args));
+    assert!(error.contains("lesson for another role"), "{error}");
+    match admin(&args) {
+        Response::Ok(_) => {}
+        Response::Error(error) => panic!("admin adds a lesson for a role: {error}"),
+    }
+    let added = ok("surveyor", &args);
+    let id = format!("L-{}", added.value["id"].as_i64().unwrap());
+    let error = refusal(as_role(
+        "flywheel",
+        &["lesson", "retire", &id, "--why", "W"],
+    ));
+    assert!(error.contains("another role's lesson"), "{error}");
+    ok("flywheel", &["lesson", "list", "--role", "surveyor"]);
+    ok("surveyor", &["lesson", "retire", &id, "--why", "W"]);
+
+    // A park for flywheel: surveyor moves it to switchyard, then unparks it
+    // with a note, and both records name surveyor.
+    park(&world, a, "job_failed");
+    ok(
+        "surveyor",
+        &["park", "move", "t-1", "--to", "switchyard", "--why", "W"],
+    );
+    assert_eq!(last_by(&world, a), ("park.moved".into(), "surveyor".into()));
+    ok("surveyor", &["unpark", "t-1", "--note", "go on"]);
+    assert_eq!(last_by(&world, a), ("unparked".into(), "surveyor".into()));
 }
 
 #[test]
@@ -6179,6 +6316,7 @@ fn a_connected_worker_that_has_sent_no_capacity_has_no_caps_until_it_does() {
         lanes: Some(1),
         builds: None,
         repos: Vec::new(),
+        check_env: Vec::new(),
     });
     assert_eq!(
         caps(),
@@ -6203,6 +6341,7 @@ fn a_cap_over_a_workers_capacity_takes_effect_at_the_capacity() {
         lanes: Some(2),
         builds: Some(3),
         repos: vec!["example/widgets".to_string()],
+        check_env: Vec::new(),
     });
     assert!(world.shared.workers.insert(connection));
 
@@ -6294,6 +6433,7 @@ fn a_close_runs_though_its_hosts_lane_ceiling_fell_to_zero() {
         lanes: Some(0),
         builds: None,
         repos: vec!["example/widgets".to_string()],
+        check_env: Vec::new(),
     });
     assert!(world.shared.workers.insert(connection));
     let a = world.ticket("a", TicketKind::Task);
@@ -6399,6 +6539,7 @@ fn worker_with_ceiling(
         lanes: None,
         builds,
         repos: vec!["example/widgets".to_string()],
+        check_env: Vec::new(),
     });
     assert!(shared.workers.insert(connection.clone()));
     (connection, peer)
@@ -6454,6 +6595,7 @@ fn a_build_ceiling_lowered_between_ticks_holds_for_the_next_build_a_running_pass
                 lanes: None,
                 builds: Some(1),
                 repos: vec!["example/widgets".to_string()],
+                check_env: Vec::new(),
             });
         },
     );
@@ -6570,6 +6712,7 @@ fn a_hosts_caps_are_the_lower_of_yardds_and_its_workers_ceiling() {
         lanes,
         builds,
         repos: Vec::new(),
+        check_env: Vec::new(),
     };
     connection.receive(ceiling(Some(0), None));
     assert_eq!(
@@ -6878,6 +7021,71 @@ fn a_lane_token_is_refused_placing_a_thread_and_a_non_keeper_role_places_it() {
         panic!("a role places")
     };
     assert_eq!(placed.text, "Moved from Flakes to Console by switchyard");
+}
+
+/// Roles ticket R6, D-170-1: a post written with a running activation's
+/// token is stamped with that activation, and `yard activation cost`
+/// counts the role's stamped notes that reply to nothing.
+#[test]
+fn a_post_with_an_activation_token_is_stamped_and_counted_as_an_unprompted_note() {
+    let charter =
+        std::env::temp_dir().join(format!("yard-stamp-charter-{}.md", std::process::id()));
+    std::fs::write(&charter, "# Coordinator\n\nCoordinate.\n").unwrap();
+    let world = enforcing_with(
+        "stamp",
+        &format!(
+            "\n[roles.coordinator]\ncharter = {:?}\nmax_tokens_per_day = 1000000\n\
+             model = {{ model = \"model-a\", effort = \"medium\", family = \"family-a\" }}\n",
+            charter.display().to_string()
+        ),
+    );
+    let store = Store::open(&world.config().database, world.clock.clone())
+        .unwrap()
+        .with_routing(world.config().park_routing());
+    let subject = yard::store::Subject::parse("improve").unwrap();
+    let id = store
+        .start_activation("coordinator", subject, "admin")
+        .unwrap()
+        .id;
+    let started = yard::store::Started {
+        key: "act-1".to_string(),
+        model: None,
+        family: None,
+        brief_bytes: 0,
+        stable_bytes: 0,
+        stable_hash: "0".repeat(16),
+        lessons_applied: vec![],
+        lessons_left_out: vec![],
+    };
+    store.mark_running(id, &started).unwrap();
+    let hash = yard::service::actor::hash("yard_activation_1");
+    store
+        .issue_activation_token(id, "coordinator", &hash, Timestamp(i64::MAX))
+        .unwrap();
+    let role = role_token(&world, "coordinator");
+    let post = |token: &str, reply_to: Option<&str>| {
+        let mut args = vec!["post", "--from", "coordinator", "--text", "status"];
+        match reply_to {
+            Some(root) => args.extend(["--kind", "reply", "--reply-to", root]),
+            None => args.extend(["--kind", "note", "--to", "surveyor"]),
+        }
+        match ask_as(&world, &args, role_uid(), Some(token)) {
+            Response::Ok(output) => output.text,
+            refused => panic!("{refused:?}"),
+        }
+    };
+    let stamped = post("yard_activation_1", None);
+    post("yard_activation_1", Some(&stamped));
+    post(&role, None);
+
+    let output = world.ask(&["activation", "cost", "--role", "coordinator", "--days", "1"]);
+    assert_eq!(output.value[0]["unprompted_notes"], 1, "{}", output.value);
+    assert!(
+        output.text.contains("unprompted notes 1"),
+        "{}",
+        output.text
+    );
+    let _ = std::fs::remove_file(&charter);
 }
 
 /// A lane token minted under `holder`'s claim on `ticket`, as the conductor

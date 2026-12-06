@@ -660,6 +660,10 @@ impl JobRunner for Gated<'_> {
         self.jobs.pick(spec)
     }
 
+    fn check_command(&self) -> Option<Vec<String>> {
+        self.jobs.check_command()
+    }
+
     fn start(&self, key: &str, spec: &JobSpec) -> Result<JobHandle, PortError> {
         self.launch(key, spec, |spec| self.jobs.start(key, spec))
     }

@@ -131,6 +131,10 @@ pub enum GitCall {
         worktree: Worktree,
         commit: CommitSha,
     },
+    Tree {
+        worktree: Worktree,
+        commit: CommitSha,
+    },
     ConflictMarkers {
         worktree: Worktree,
         paths: Vec<String>,
@@ -219,6 +223,7 @@ impl GitCall {
             | GitCall::AbortMerge { worktree }
             | GitCall::Reset { worktree, .. }
             | GitCall::Parents { worktree, .. }
+            | GitCall::Tree { worktree, .. }
             | GitCall::ConflictMarkers { worktree, .. }
             | GitCall::IsMainMerge { worktree, .. }
             | GitCall::ReproducesMerge { worktree, .. }
@@ -337,6 +342,10 @@ pub enum Message {
         lanes: Option<u32>,
         builds: Option<u32>,
         repos: Vec<String>,
+        /// The host's `check_env`, as `worker.toml` gives it: part of each
+        /// check receipt's command (pipeline.md section 5).
+        #[serde(default)]
+        check_env: Vec<String>,
     },
     /// yardd: the worker is not accepted, and the connection closes.
     Refused {
@@ -770,6 +779,7 @@ mod tests {
             lanes: Some(2),
             builds: None,
             repos: vec!["owner/name".to_string()],
+            check_env: vec!["CARGO_BUILD_JOBS=2".to_string()],
         };
         round_trip(message, "capacity");
     }

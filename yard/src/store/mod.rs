@@ -25,6 +25,7 @@ mod owner_said;
 mod parks;
 mod posts;
 mod reach;
+mod receipts;
 mod review_trust;
 mod reviews;
 mod roles;
@@ -67,7 +68,7 @@ pub use decisions::{
     Decision, DecisionKind, Proof, RoleDecision, Standing, round_limit_acknowledgement,
 };
 pub use events::EventRow;
-pub use experiment::{Miss, MissKind, SessionDay, SpecGapMiss};
+pub use experiment::{CostDay, Miss, MissKind, SessionDay, SpecGapMiss};
 pub use github_calls::GithubCall;
 pub use import::{FromLabels, GATE_BODY, IMPORT_BY, ImportedText, ImportedTicket, TicketNote};
 pub use lessons::{
@@ -92,6 +93,7 @@ pub use posts::{
     closed_headline, fit_headline, post_activations, post_headline, red_main_title,
 };
 pub use reach::{NewReach, Reach, ReachKind, RepoDecision, RepoDecisionState};
+pub use receipts::{ReceiptKey, command_hash};
 pub use review_trust::{
     REVIEW_WORKER, Trust, counting, is_review_record, may_write_review_record, record_actor,
 };
@@ -334,6 +336,9 @@ pub struct Store {
     /// How yardd reads a remote branch's head with its own token, to
     /// release a `workflow_edit` park: none in a store opened elsewhere.
     branch_heads: Option<workflow_edits::BranchHeads>,
+    /// The activation whose token this request carries, and its role: the
+    /// posts that role writes are stamped with it (D-170-1, 1).
+    activation: Option<(i64, String)>,
 }
 
 impl Store {
@@ -428,6 +433,7 @@ impl Store {
             redactor: None,
             held: None,
             branch_heads: None,
+            activation: None,
         };
         store.migrate()?;
         Ok(store)
@@ -777,6 +783,67 @@ pub(crate) mod testing {
         out
     }
 
+    /// An ended, settled activation of `role` on a ticketless post subject,
+    /// started at `started` and ended at `ended` (ms), with `figures` as
+    /// its tokens in, cache read, cache write, tokens out and wall time,
+    /// and `hash` as its stable part's hash. Returns its id.
+    pub(crate) fn ended_activation(
+        store: &Store,
+        role: &str,
+        (started, ended): (i64, i64),
+        figures: [Option<i64>; 5],
+        hash: &str,
+    ) -> i64 {
+        let [tokens_in, cache_read, cache_write, tokens_out, wall_ms] = figures;
+        store
+            .conn
+            .query_row(
+                "INSERT INTO activations (role, subject_kind, subject_id, state, end_reason,
+                     queued_at, started_at, ended_at, tokens_in, cache_read, cache_write,
+                     tokens_out, wall_ms, stable_hash)
+                 VALUES (?1, 'improve', NULL, 'ended', 'settled', ?2, ?2, ?3, ?4, ?5, ?6, ?7,
+                     ?8, ?9)
+                 RETURNING id",
+                rusqlite::params![
+                    role,
+                    started,
+                    ended,
+                    tokens_in,
+                    cache_read,
+                    cache_write,
+                    tokens_out,
+                    wall_ms,
+                    hash
+                ],
+                |row| row.get(0),
+            )
+            .unwrap()
+    }
+
+    /// Mark activation `id` as resuming `resumes`'s harness session, as a
+    /// resume (`docs/design/roles.md`, section 10) will.
+    pub(crate) fn set_resumed(store: &Store, id: i64, resumes: i64) {
+        store
+            .conn
+            .execute(
+                "UPDATE activations SET resumes = ?2, resumed = 1 WHERE id = ?1",
+                rusqlite::params![id, resumes],
+            )
+            .unwrap();
+    }
+
+    /// Mark activation `id` as following `earlier` without resuming its
+    /// harness session: a fresh conversation.
+    pub(crate) fn set_follows(store: &Store, id: i64, earlier: i64) {
+        store
+            .conn
+            .execute(
+                "UPDATE activations SET resumes = ?2, resumed = 0 WHERE id = ?1",
+                rusqlite::params![id, earlier],
+            )
+            .unwrap();
+    }
+
     /// Mark lesson `id` as last loaded into a brief at `at`, as an
     /// activation's start will.
     pub(crate) fn set_applied(store: &Store, id: i64, at: i64) {
@@ -928,6 +995,7 @@ mod tests {
             redactor: None,
             held: None,
             branch_heads: None,
+            activation: None,
         };
         store
             .conn
@@ -1250,6 +1318,7 @@ mod tests {
             redactor: None,
             held: None,
             branch_heads: None,
+            activation: None,
         };
         let list = [
             ("0001_a", "CREATE TABLE a (x INTEGER);"),

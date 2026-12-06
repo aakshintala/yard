@@ -227,6 +227,47 @@ When the merge finds current main already in the branch (nothing to merge), the 
 
 A PR closed without merging parks `pr_closed` first, as any closed PR does; the owed merge does not run. The ruling is recorded as a decision either way, so the next job's brief carries it. The base rerun is unchanged: whether it should compare against the branch's merge base is its own ticket.
 
+### 3b. A `workflow_edit` park: sending the change back, and closing the ticket
+
+identities.md gives a `workflow_edit` park one way out: a grant holder pushes the branch and unparks. Two cases had none.
+
+The change should not be made. The taker reads the workflow edit and rules that the ticket must not change the workflow, or must change it differently. Nothing has been pushed, so the unpark is refused today (the remote head is not the park's head), and the ticket can only be closed.
+
+| Unpark of a `workflow_edit` park | The remote branch's head | What happens |
+|---|---|---|
+| Plain, or with a ruling | Equals the head the park recorded | As identities.md: `yardd` records `Pushed` and goes on. A ruling is recorded as a decision |
+| With `--ruling` | Is what it was when the ticket parked (nothing pushed) | A fix job starts on the job that made the head, with the ruling and the park's `paths` in its brief. Its commit goes to the local check and then to the push step, which compares again: no workflow change pushes as any head does, and a workflow change parks `workflow_edit` again |
+| Plain | Is what it was when the ticket parked | Refused, naming both shas, as today |
+| Either | Anything else | Refused, naming the three shas: someone pushed a commit that is not the parked head |
+
+- `push.held` gains `remote`: the remote branch's head as `yardd` read it for the compare, or null when the branch was absent. "What it was when the ticket parked" is that value, so the rule survives a restart and sees a push made between the park and the unpark. A `push.held` from before this field is read as unknown: a ruling on it is refused, saying to close the ticket or push.
+- The ruling may come from any taker. It needs no `workflows` token, because it pushes nothing. When the owner is the taker, the owner moves the park to a role with the reason, as for any ruling (section 2).
+- The fix job is one round on its own grant. It does not count against the review's round limit: no review asked for it.
+- A `permissions:` question to the owner that the park opened stays open while the park does. When the next push of that ticket holds no `permissions:` change, `yardd` closes the question with a `closed` post saying the change was withdrawn. An approving answer recorded before that is not carried to a later park: a later `permissions:` change asks again.
+
+Rejected: the taker edits the branch by hand and pushes. It works, and it is how a holder fixes a one-line mistake. But a role with no grant cannot push at all, and a role's hand edit skips the local check.
+
+Closing the ticket. `ticket close` saves the worktree to `refs/yard/closed/<ticket>` before anything is removed (identities.md, ticket 17). GitHub refuses a push that adds a workflow change to any ref, that one included, from a token without `workflows`. So a ticket parked `workflow_edit` could not be closed: the save failed, and the ticket parked `job_failed` for the closer, who cannot fix it.
+
+| Step | Rule |
+|---|---|
+| Before the save's push | `yardd` runs the push step's compare on the commit to be saved, against the remote branch's head and the base branch |
+| No workflow change | The save is pushed as today |
+| A workflow change | `yardd` does not try the push. The ticket parks `workflow_edit` for that reason's taker, with `seen` naming `refs/yard/closed/<ticket>`, the commit and the paths. The close request stands |
+| The taker's move | Push the commit `seen` names to that ref with a `workflows` token, then `yard unpark`. `yardd` then saves again with its own token, as any retried close does: once the workflow change is on the remote, GitHub accepts a later commit that holds the same change from a token without `workflows`, so the save need not be the commit the taker pushed. An accepted save appends `close.saved` and the close goes on. A refused one leaves the park, with GitHub's message |
+| A refusal GitHub gives anyway | A save refused for want of `workflows` that the compare did not foresee parks the same way, with GitHub's message in `seen` |
+
+- A `permissions:` change asks the owner nothing here. A ref under `refs/yard/closed/` is not a branch, starts no workflow and merges nowhere.
+- Getting the commit. The commit a taker must push may exist on the lane's host only: the job-end save was refused for the same reason, and a close's commit holds uncommitted files. A role does not run git in a lane's clone (identities.md section 5). So `yard park bundle <ticket> --out <file>`, for the taker of a `workflow_edit` park, has the runner write a git bundle holding one ref, the park's commit (the held head, or the close's saved commit), as the push step does for the worker (identities.md, ticket 16). The taker fetches the bundle into its own clone and pushes from there. The command prints the commit and the ref to push it to. This serves the plain `workflow_edit` park too, where the held head has the same problem.
+- Seen on the first such close: the push to `refs/yard/closed/` was refused in the words GitHub uses for a branch, and after one push of the change by a holder of `workflows`, the App's push of a later commit holding the same change was accepted. Not tried: a later commit that edits the workflow again; a fresh refusal is expected, and parks as the last row says.
+- The job-end save to `refs/yard/wip/<branch>` is unchanged: a refused save appends `wip.failed` and the ticket goes on. A ticket with a workflow change therefore cannot move hosts until the branch is pushed, which the refused move already says.
+
+Rejected: dropping the workflow paths from the saved commit, always or by a flag on `ticket close`. Always loses work without anyone choosing to. A flag would let an install with no grant holder close such a ticket without the owner's push; that install is the temporary one, and the flag would outlive it.
+
+Rejected: keeping the save in `yardd`'s clone only. A ref on one host is lost with the host, which is what the save is for.
+
+Where roles share `yardd`'s account. A role's session that runs under `yardd`'s own uid is `admin` to `yardd`, and `admin` never carries `workflows` (identities.md section 5). On such an install no role is given the grant, every `workflow_edit` park goes to the owner, and the pushes above that need a `workflows` token are the owner's. The grant is configured once each role runs under its own user.
+
 ## 4. A park nobody acts on
 
 | Rule | Detail |
@@ -268,6 +309,10 @@ A PR closed without merging parks `pr_closed` first, as any closed PR does; the 
 | worker.md section 5 | A ticket runs on the host its newest `placed` or `placement.moved` names |
 | briefs | `build.md`, `fix.md`, `merge.md`, `check-repair.md`, `diagnose.md` gain the `STATUS: BLOCKED` forms of section 2 |
 | console-api.md | `POST /api/tickets/{id}/unpark`, `POST /api/tickets/{id}/park-move` |
+| contracts.md Events, `push.held` | Adds `remote` |
+| contracts.md CLI | `yard park bundle <ticket> --out <file>` |
+| contracts.md Conductor | `yard unpark --ruling` on a `workflow_edit` park with nothing pushed starts a fix job; a close whose saved commit changes a workflow parks `workflow_edit` |
+| identities.md section 5, the `workflows` permission | Points here for the two cases |
 | roles.md section 1, `parks` | A reason on no role's list takes the default of section 2; two roles listing one reason fail config load |
 
 ## Tickets
@@ -329,3 +374,16 @@ Done when:
 - [ ] Tests: a note replaced by a second appears once in the next brief; a ticket marked for another host starts its next job from the head saved under `refs/yard/wip/`, and no CI run starts for a job-end push on the fake `GitHub`; a `blocked` result of each kind parks to switchyard and starts no fix job.
 - [ ] By hand on the scratch repo, before the saved ref is relied on, with the result written into this document: the agents App's installation token pushes `refs/yard/wip/<branch>`; `git/matching-refs/yard/wip/` lists it; no workflow run exists for its commit, with one workflow in the repo that has a bare `on: push`.
 - [ ] `yard ticket mark <ticket> host:<name>` on a placed ticket follows the table "Moving a placed ticket". Tests: refused while a job runs; refused after `wip.failed`, refused when the last job's end has no `wip.saved` after it (a crash after the push), refused when the only `wip.saved` is older than the last job, and each allowed with `--from-branch`; after a move the old host is offered nothing for the ticket and its late job result is dropped; the new host starts from the saved head.
+
+### P6. A `workflow_edit` park can send the change back, and its ticket can close
+
+Depends on: identities.md ticket 11 (merged) and ticket 17's close save (merged).
+
+Done when:
+- [ ] `yard unpark --ruling` on a `workflow_edit` park follows the first table of section 3b. Tests: each of its four rows; the fix job's brief holds the ruling and the paths; a fix that removes the change pushes with the conductor's token; a fix that keeps it parks again; the round is not counted against the review's limit.
+- [ ] `push.held` records `remote`. Tests: after a restart a ruling still starts the fix job; a commit pushed between the park and the unpark that is not the held head is refused naming three shas; a branch absent at the park and still absent counts as nothing pushed; a `push.held` without the field refuses a ruling.
+- [ ] `yard park bundle <ticket> --out <file>` writes a bundle with one ref at the park's commit, for the park's taker only, for a held push and for a held close; it works when no remote ref holds the commit and when the close's commit includes an untracked file; a ticket not parked `workflow_edit` is refused (tests).
+- [ ] A `permissions:` question the park opened is closed by `yardd` when the ticket's next push holds no `permissions:` change, and an earlier approving answer does not satisfy a later park (tests).
+- [ ] `ticket close` on a ticket whose saved commit changes a workflow parks `workflow_edit` without trying the push; an unpark after the taker's push to `refs/yard/closed/<ticket>` saves again with `yardd`'s token, records `close.saved` and finishes the close, when the worktree changed since the taker's push included; an unpark whose save is refused leaves the park with the refusal in `seen` (tests on the fake `GitHub`, which refuses a workflow change the remote does not hold and accepts one it does).
+- [ ] A save GitHub refuses for want of `workflows` parks `workflow_edit` with the message in `seen` (test).
+- [ ] contracts.md and identities.md are amended in the same PR.

@@ -1070,6 +1070,8 @@ fn the_record_fields_read_are_these_and_the_documented_record_has_them() {
             "/result/usage/cacheWriteTokens",
             "/result/costUsd",
             "/result/costEstimated",
+            "/result/backend",
+            "/result/durationMs",
             "/progress/tokensSoFar"
         ]
     );
@@ -1126,7 +1128,21 @@ fn the_record_fields_read_are_these_and_the_documented_record_has_them() {
             cache_write_tokens: Some(0),
             cost_usd: Some(0.0148),
             cost_estimated: Some(true),
+            cost_per_session: Some(false),
+            duration_ms: Some(84_213),
         }
+    );
+
+    // Claude Code reports a resumed session's cost so far (P-467).
+    let claude = documented.replace(r#""backend":"cursor""#, r#""backend":"claude""#);
+    fs::write(setup.bin("record.json"), claude).unwrap();
+    let job = runner
+        .start("t-3-build-1-3", &setup.spec(JobKind::Build))
+        .unwrap();
+    runner.wait_for(&job, MINUTE).unwrap();
+    assert_eq!(
+        runner.result(&job).unwrap().usage.cost_per_session,
+        Some(true)
     );
 }
 
@@ -2641,6 +2657,7 @@ fn a_questions_job_ending_needing_context_parks_by_what_it_wrote() {
                 environment_hints: Vec::new(),
                 docs: Default::default(),
                 merge: Default::default(),
+                receipt_days: 0,
             },
         };
         let Outcome::Park(report) = conductor.run(ticket).unwrap().outcome else {
