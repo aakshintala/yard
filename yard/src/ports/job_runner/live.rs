@@ -246,6 +246,9 @@ pub struct Model {
     pub family: String,
     /// The subscription the model draws on.
     pub provider: String,
+    /// The entry's `harness` key: a ticket marked `not-harness:` with it
+    /// skips the entry (move.md section 9).
+    pub harness: Option<String>,
 }
 
 impl Model {
@@ -685,27 +688,10 @@ impl LiveJobRunner {
     /// whose harness it refuses is passed over, with that reason.
     pub fn pick_refusing(&self, spec: &JobSpec, refused: &[String]) -> Option<Pick> {
         let list = self.config.models.get(&(spec.kind, spec.tier))?;
-        let refuses = |entry: &Model| {
+        Some(pick_refused(list, spec, |entry| {
             let harness = self.config.harness.serving(&entry.model)?;
             refused.contains(&harness.name).then_some(harness.name)
-        };
-        let usable: Vec<Model> = list
-            .iter()
-            .filter(|entry| refuses(entry).is_none())
-            .cloned()
-            .collect();
-        let mut pick = pick_from(&usable, spec);
-        for entry in list {
-            if let Some(name) = refuses(entry) {
-                let why = format!("this host refuses harness {name}");
-                pick.skipped.push((entry.name(), why));
-            }
-        }
-        pick.list = list
-            .iter()
-            .map(|entry| (entry.model.clone(), entry.provider.clone()))
-            .collect();
-        Some(pick)
+        }))
     }
 
     /// The `--model` argument for `spec`'s job: the picked entry, or why
@@ -2578,7 +2564,9 @@ fn record_state(kind: JobKind, record: Option<&Value>, sent: &[FindingId]) -> Jo
 }
 
 /// Walk `list` in order and take the first entry the family rules allow
-/// (`docs/design/models.md`, section 3): a review, behaviour or verify job
+/// (`docs/design/models.md`, section 3), passing over an entry whose
+/// `harness` the ticket is marked `not-harness:` for (move.md section 9):
+/// a review, behaviour or verify job
 /// never runs on a family recorded on the ticket's build and fix jobs; a fix
 /// job takes the build's family when the list has an entry of it.
 pub fn pick_from(list: &[Model], spec: &JobSpec) -> Pick {
@@ -2586,11 +2574,14 @@ pub fn pick_from(list: &[Model], spec: &JobSpec) -> Pick {
         spec.kind,
         JobKind::Review | JobKind::Behaviour | JobKind::Verify
     );
+    // The build's family counts only when the list has an entry of it the
+    // ticket's marks leave: an entry passed over for its harness is not one
+    // the fix could take.
     let builder = match spec.kind {
-        JobKind::Fix => spec
-            .builder
-            .as_ref()
-            .filter(|family| list.iter().any(|entry| &entry.family == *family)),
+        JobKind::Fix => spec.builder.as_ref().filter(|family| {
+            list.iter()
+                .any(|entry| &entry.family == *family && !marked_off(entry, spec))
+        }),
         _ => None,
     };
     let mut skipped = Vec::new();
@@ -2598,8 +2589,17 @@ pub fn pick_from(list: &[Model], spec: &JobSpec) -> Pick {
         .iter()
         .map(|entry| (entry.model.clone(), entry.provider.clone()))
         .collect();
+    let marked: Vec<String> = list
+        .iter()
+        .filter(|entry| marked_off(entry, spec))
+        .map(Model::name)
+        .collect();
     for entry in list {
         let why = match builder {
+            _ if marked_off(entry, spec) => format!(
+                "{MARKED_OFF}{}",
+                entry.harness.as_deref().unwrap_or_default()
+            ),
             _ if reviews && spec.authors.contains(&entry.family) => {
                 format!("family {} wrote the change", entry.family)
             }
@@ -2614,6 +2614,8 @@ pub fn pick_from(list: &[Model], spec: &JobSpec) -> Pick {
                     chosen: Some(chosen),
                     skipped,
                     list: listed,
+                    marked,
+                    harness_gap: false,
                 };
             }
         };
@@ -2623,7 +2625,57 @@ pub fn pick_from(list: &[Model], spec: &JobSpec) -> Pick {
         chosen: None,
         skipped,
         list: listed,
+        marked,
+        harness_gap: false,
     }
+}
+
+/// What a pick says of an entry passed over for its harness, before the
+/// harness's name.
+pub const MARKED_OFF: &str = "the ticket is marked not-harness:";
+
+/// Whether the ticket's `not-harness:` marks pass `entry` over.
+fn marked_off(entry: &Model, spec: &JobSpec) -> bool {
+    entry
+        .harness
+        .as_ref()
+        .is_some_and(|harness| spec.not_harness.contains(harness))
+}
+
+/// [`pick_from`] over `list` on a host that refuses the harness `refuses`
+/// names for an entry: such an entry is passed over, with that reason, and
+/// the pick is a harness gap when no entry is chosen and the ticket's
+/// `not-harness` marks pass over each entry the host leaves (D-164-1).
+pub fn pick_refused(
+    list: &[Model],
+    spec: &JobSpec,
+    refuses: impl Fn(&Model) -> Option<String>,
+) -> Pick {
+    let usable: Vec<Model> = list
+        .iter()
+        .filter(|entry| refuses(entry).is_none())
+        .cloned()
+        .collect();
+    let mut pick = pick_from(&usable, spec);
+    pick.harness_gap = pick.chosen.is_none()
+        && !list.is_empty()
+        && usable.iter().all(|entry| marked_off(entry, spec));
+    for entry in list {
+        if let Some(name) = refuses(entry) {
+            let why = format!("this host refuses harness {name}");
+            pick.skipped.push((entry.name(), why));
+        }
+    }
+    pick.list = list
+        .iter()
+        .map(|entry| (entry.model.clone(), entry.provider.clone()))
+        .collect();
+    pick.marked = list
+        .iter()
+        .filter(|entry| marked_off(entry, spec))
+        .map(Model::name)
+        .collect();
+    pick
 }
 
 /// Why no entry of a step's list may run: each entry and the rule that

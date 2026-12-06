@@ -368,7 +368,7 @@ Done when:
 Depends on: models.md M1; identities marks ticket, parks P2. Replaces V4c.
 
 Done when:
-- [ ] `not-harness:<name>` is a mark; every job on a marked ticket, reviews and verifies included, skips that harness's entries and waits when none is left; `yard ticket mark --clear not-harness:<name> --all <repo>` removes it from every ticket of the repo.
+- [x] `not-harness:<name>` is a mark; every job on a marked ticket, reviews and verifies included, skips that harness's entries and waits when none is left; `yard ticket mark --clear not-harness:<name> --all <repo>` removes it from every ticket of the repo.
 - [ ] A park whose text matches an `environment_hints` pattern carries the hint in `seen`, for any reason; tests for `job_failed` and a failed check, and that a second park of the same ticket does not double the hint.
 
 ### V5. Issues in, tickets out
