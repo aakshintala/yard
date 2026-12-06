@@ -201,6 +201,17 @@ fn the_install_steps_set_up_the_worker_and_the_runner() {
     ] {
         assert!(text.contains(needed), "INSTALL.md lacks {needed:?}");
     }
+    // `useradd -g yard-review` gives the runner user no group of its own, so
+    // the directories it owns are installed in `yard-review`.
+    assert!(
+        text.contains("--shell /usr/sbin/nologin -g yard-review yard-review-run"),
+        "the runner user's group changed"
+    );
+    assert!(
+        text.contains("install -d -o yard-review-run -g yard-review -m 0700")
+            && !text.contains("-g yard-review-run"),
+        "INSTALL.md names a group `yard-review-run` that no command creates"
+    );
 }
 
 /// On the box the socket is 0660 in `yard-clients`, in a `/run/yard` a
@@ -410,4 +421,49 @@ fn walk(dir: &Path) -> Vec<std::path::PathBuf> {
         }
     }
     found
+}
+
+/// The review worker runs as `yard-review` with its 0600 token file, and its
+/// runner as `yard-review-run` with no token (identities.md ticket 6).
+#[test]
+fn the_review_worker_and_its_runner_run_as_their_own_users() {
+    let unit = section_of("yard-review-worker.service", "Unit");
+    assert!(
+        unit.contains(&"Requires=yard-review-runner.service".to_string()),
+        "{unit:?}"
+    );
+    let worker = section_of("yard-review-worker.service", "Service");
+    for line in [
+        "User=yard-review",
+        "Environment=YARD_WORKER_CONFIG=/etc/yard/review-worker.toml",
+        "ExecStart=/usr/local/bin/yard worker",
+    ] {
+        assert!(worker.contains(&line.to_string()), "no {line}: {worker:?}");
+    }
+    let runner = section_of("yard-review-runner.service", "Service");
+    for line in [
+        "User=yard-review-run",
+        "Group=yard-review",
+        "RuntimeDirectory=yard-review-runner",
+        "ExecStart=/usr/local/bin/yard runner --confined",
+    ] {
+        assert!(runner.contains(&line.to_string()), "no {line}: {runner:?}");
+    }
+    assert!(
+        !runner
+            .iter()
+            .any(|line| line.contains("TOKEN") || line.contains("token")),
+        "{runner:?}"
+    );
+    let text =
+        std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("deploy/INSTALL.md"))
+            .unwrap();
+    for needed in [
+        "yard review trust-on",
+        "yard token issue --identity worker:review",
+        "install -m 600 -o yard-review -g yard-review <token-file> /etc/yard/review.token",
+        "runner = \"/run/yard-review-runner/runner.sock\"",
+    ] {
+        assert!(text.contains(needed), "INSTALL.md lacks {needed:?}");
+    }
 }

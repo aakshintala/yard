@@ -1,0 +1,33 @@
+# The review runner: fetches each pushed head into a checkout it owns (0700)
+# and runs review, review-behaviour and verify jobs there, as
+# yard-review-run, with no yard token of its own. Install steps:
+# deploy/INSTALL.md section 12. See docs/design/identities.md section 3.
+[Unit]
+Description=yard review runner
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=yard-review-run
+# The socket is 0660, owner yard-review-run, group yard-review: the review
+# worker reaches it and nobody else does.
+Group=yard-review
+# Not in yard-clients: a review job holds no yard token and has no need of
+# yardd's socket.
+Slice=yard-lanes.slice
+Environment=YARD_WORKER_CONFIG=/etc/yard/review-worker.toml
+Environment=PATH=/var/lib/yard-review-run/.cargo/bin:/usr/local/bin:/usr/bin:/bin
+# Not /run/yard-runner: that is the lane runner's.
+RuntimeDirectory=yard-review-runner
+RuntimeDirectoryMode=0750
+# --confined: the runner refuses to start while it can read the review
+# worker's token file or write its lease.
+ExecStart=/usr/local/bin/yard runner --confined
+Restart=always
+RestartSec=5
+KillMode=process
+OOMPolicy=continue
+
+[Install]
+WantedBy=multi-user.target

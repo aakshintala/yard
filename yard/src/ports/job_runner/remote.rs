@@ -16,9 +16,10 @@ use std::time::{Duration, Instant};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 
-use super::live::{LiveJobRunner, check_key};
+use super::live::{LiveJobRunner, Order, ReviewOrder, check_key};
 use super::{JobHandle, JobKind, JobOutput, JobResult, JobRunner, JobSpec, JobState, Pick};
 use crate::ports::PortError;
+use crate::store::{REVIEW_WORKER, Store, StoreError};
 use crate::types::TicketId;
 use crate::worker::key_kind;
 use crate::worker::protocol::{Ended, FILES, Fetched, JobFile, Message};
@@ -388,6 +389,152 @@ pub struct RemoteJobRunner {
     pub lane_token: LaneToken,
     /// Picks models and fills briefs; never launches.
     pub policy: LiveJobRunner,
+    /// For the review worker (identities.md ticket 6): the repo whose
+    /// pushed head each order names, for its runner to fetch into a
+    /// checkout of its own. `None` for a lane host's worker.
+    pub review: Option<String>,
+}
+
+/// Whether a job of `kind` is the review worker's once trust is on: a
+/// review, behaviour or verify job.
+pub fn reviews(kind: JobKind) -> bool {
+    matches!(kind, JobKind::Review | JobKind::Behaviour | JobKind::Verify)
+}
+
+/// A pass's jobs: review, behaviour and verify jobs go to the review worker
+/// once review trust is on, every other job to the ticket's host.
+///
+/// The store decides each call, so a `trust-on` that runs during a pass takes
+/// effect at its next launch with no drain: a new review or verify is sent to
+/// the review worker, while a job started before it is found, waited on and
+/// stopped where it runs (identities.md ticket 6, D-63-1).
+pub struct ReviewRouter<'a> {
+    pub lanes: &'a dyn JobRunner,
+    pub review: RemoteJobRunner,
+    pub store: &'a Store,
+}
+
+impl ReviewRouter<'_> {
+    /// Whether review trust is on. A store that cannot be read answers as
+    /// on, which never runs a review where a lane could shape it.
+    fn trusted(&self) -> bool {
+        self.store.review_trusted().unwrap_or(true)
+    }
+
+    /// Where a new `kind` job goes.
+    fn by_kind(&self, kind: Option<JobKind>) -> &dyn JobRunner {
+        match kind {
+            Some(kind) if reviews(kind) && self.trusted() => &self.review,
+            _ => self.lanes,
+        }
+    }
+
+    /// Send the launch of a `kind` job under `key` through `send`. A job for
+    /// the review worker is marked as sent before the call, as the worker may
+    /// ask for its fetch token before the call returns, and the mark is
+    /// cleared again when the launch does not go out (the worker down, or a
+    /// send error), unless an earlier launch had set it. Read once, so the
+    /// marking and the route agree whatever `trust-on` does meanwhile.
+    fn launch(
+        &self,
+        key: &str,
+        kind: JobKind,
+        send: impl FnOnce(&dyn JobRunner) -> Result<JobHandle, PortError>,
+    ) -> Result<JobHandle, PortError> {
+        if !reviews(kind) || !self.trusted() {
+            return send(self.lanes);
+        }
+        let marking = |error: StoreError| {
+            failed(format!(
+                "marking the launch of {key} to the review worker: {error}"
+            ))
+        };
+        let before = self.store.review_sent(key).map_err(marking)?;
+        self.store.mark_review_sent(key).map_err(marking)?;
+        let sent = send(&self.review);
+        if sent.is_err() && !before {
+            self.store.clear_review_sent(key).map_err(marking)?;
+        }
+        sent
+    }
+
+    /// Where the job under `key` runs: the review worker when yardd marked
+    /// its launch as sent there, else where it started.
+    fn by_key(&self, key: &str) -> &dyn JobRunner {
+        match key_kind(key) {
+            Some(kind) if reviews(kind) && self.store.review_sent(key).unwrap_or(true) => {
+                &self.review
+            }
+            _ => self.lanes,
+        }
+    }
+}
+
+impl JobRunner for ReviewRouter<'_> {
+    /// Whether a model job ends through `yard job end` is the lane runner's
+    /// to say: the conductor's no-result retry for a build depends on it,
+    /// and the trait's default would turn it off for every pass.
+    fn ends_through_tool(&self) -> bool {
+        self.lanes.ends_through_tool()
+    }
+
+    /// A check runs on the ticket's host, so its receipt key is the lane
+    /// runner's: isolating reviews leaves check receipts as they were.
+    fn check_command(&self) -> Option<Vec<String>> {
+        self.lanes.check_command()
+    }
+
+    fn pick(&self, spec: &JobSpec) -> Option<Pick> {
+        self.by_kind(Some(spec.kind)).pick(spec)
+    }
+
+    fn start(&self, key: &str, spec: &JobSpec) -> Result<JobHandle, PortError> {
+        self.launch(key, spec.kind, |runner| runner.start(key, spec))
+    }
+
+    fn find(&self, key: &str) -> Result<Option<JobHandle>, PortError> {
+        self.by_key(key).find(key)
+    }
+
+    fn stop(&self, key: &str) -> Result<(), PortError> {
+        self.by_key(key).stop(key)
+    }
+
+    fn wait(&self, job: &JobHandle) -> Result<JobState, PortError> {
+        self.by_key(&job.0).wait(job)
+    }
+
+    fn wait_for(&self, job: &JobHandle, timeout: Duration) -> Result<Option<JobState>, PortError> {
+        self.by_key(&job.0).wait_for(job, timeout)
+    }
+
+    fn result(&self, job: &JobHandle) -> Result<JobResult, PortError> {
+        self.by_key(&job.0).result(job)
+    }
+
+    fn reported_tokens(&self, job: &JobHandle) -> Result<Option<u64>, PortError> {
+        self.by_key(&job.0).reported_tokens(job)
+    }
+
+    fn can_resume(&self, job: &JobHandle) -> bool {
+        self.by_key(&job.0).can_resume(job)
+    }
+
+    fn recorded_by(&self, kind: JobKind) -> Option<String> {
+        self.by_kind(Some(kind)).recorded_by(kind)
+    }
+
+    fn resume(
+        &self,
+        key: &str,
+        from: &JobHandle,
+        spec: &JobSpec,
+        prompt: &str,
+    ) -> Result<JobHandle, PortError> {
+        self.launch(key, spec.kind, |runner| {
+            runner.resume(key, from, spec, prompt)
+        })
+    }
 }
 
 impl RemoteJobRunner {
@@ -399,6 +546,49 @@ impl RemoteJobRunner {
             })
     }
 
+    /// `order` as the review worker takes it: the head it fetches, and no
+    /// lane token or lane worktree. Unchanged for a lane host's worker.
+    fn for_review(&self, order: &mut Order, spec: &JobSpec) -> Result<(), PortError> {
+        let Some(repo) = &self.review else {
+            return Ok(());
+        };
+        let commit = spec.head.clone().ok_or_else(|| {
+            failed(format!(
+                "a {:?} job of {} names no head to fetch",
+                spec.kind, spec.ticket
+            ))
+        })?;
+        order.token = None;
+        order.worktree = std::path::PathBuf::new();
+        order.review = Some(ReviewOrder {
+            repo: repo.clone(),
+            commit,
+            base_branch: self.policy.check_order().base_branch,
+            fetch_token: None,
+        });
+        Ok(())
+    }
+
+    /// The lane token a launch carries: none to the review worker, whose
+    /// jobs write nothing as the lane.
+    /// Otherwise the job's own token, which names it, when the gate minted
+    /// one, and the ticket's lane token when it did not.
+    fn launch_token(&self, spec: &JobSpec) -> Result<Option<String>, PortError> {
+        if self.review.is_some() {
+            return Ok(None);
+        }
+        match &spec.token {
+            Some(token) => Ok(Some(token.0.clone())),
+            None => (self.lane_token)(spec.ticket),
+        }
+    }
+
+    /// The harnesses the host refuses, as its latest `capacity` said; none
+    /// while it is down or has sent none.
+    fn refused(&self) -> Vec<String> {
+        self.connection().map(|c| refused(&c)).unwrap_or_default()
+    }
+
     /// The connection to launch a job on. Until yardd has read this
     /// connection's first `capacity`, the host's own ceiling is unknown: a
     /// build slot taken on the caps of a moment before (the host down, or
@@ -406,12 +596,6 @@ impl RemoteJobRunner {
     /// and fails as a down host does, and the pass waits and asks again on
     /// the caps the `capacity` sets. A worker sends `capacity` as its first
     /// line after `registered`, so the wait is short.
-    /// The harnesses the host refuses, as its latest `capacity` said; none
-    /// while it is down or has sent none.
-    fn refused(&self) -> Vec<String> {
-        self.connection().map(|c| refused(&c)).unwrap_or_default()
-    }
-
     fn ready(&self) -> Result<Arc<Connection>, PortError> {
         let connection = self.connection()?;
         match connection.capacity() {
@@ -459,13 +643,10 @@ impl JobRunner for RemoteJobRunner {
         if let Some(handle) = self.find(key)? {
             return Ok(handle);
         }
-        let order = self.policy.prepare_refusing(spec, &refused(&connection))?;
+        let mut order = self.policy.prepare_refusing(spec, &refused(&connection))?;
+        self.for_review(&mut order, spec)?;
         let key = key.to_string();
-        // The job's own token, which names it, when the gate minted one.
-        let token = match &spec.token {
-            Some(token) => Some(token.0.clone()),
-            None => (self.lane_token)(spec.ticket)?,
-        };
+        let token = self.launch_token(spec)?;
         match connection.call(|id| Message::Launch {
             id,
             key,
@@ -475,6 +656,10 @@ impl JobRunner for RemoteJobRunner {
             Message::Started { handle, .. } => Ok(JobHandle(handle)),
             other => Err(failed(format!("unexpected reply to launch: {other:?}"))),
         }
+    }
+
+    fn recorded_by(&self, kind: JobKind) -> Option<String> {
+        (self.review.is_some() && reviews(kind)).then(|| REVIEW_WORKER.to_string())
     }
 
     /// A model job's session lives on its worker, which says at launch
@@ -502,12 +687,9 @@ impl JobRunner for RemoteJobRunner {
         let mut order = self.policy.prepare_refusing(spec, &refused(&connection))?;
         order.prompt = Some(prompt.to_string());
         order.resume = Some(from.0.clone());
+        self.for_review(&mut order, spec)?;
         let key = key.to_string();
-        // The job's own token, which names it, when the gate minted one.
-        let token = match &spec.token {
-            Some(token) => Some(token.0.clone()),
-            None => (self.lane_token)(spec.ticket)?,
-        };
+        let token = self.launch_token(spec)?;
         match connection.call(|id| Message::Launch {
             id,
             key,

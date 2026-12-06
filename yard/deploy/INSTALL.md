@@ -331,6 +331,70 @@ To restart the worker, stop it with Ctrl-C and run the same command again. Each 
 
 On the Mac a job runs as the worker's user and can write the lease file, so the lease is a timer for an honest job and not a control. The box's two users make it binding there.
 
+## 12. The review worker and its runner
+
+Reviews run out of lanes' reach (`docs/design/identities.md`, section 3, ticket 6): a review worker holds `worker:review`'s token, and its runner fetches the pushed head into a checkout of its own. Until `yard review trust-on`, nothing here is needed: reviews run and post as before. After it, `yardd` posts `yard/review` only from `worker:review`'s records, so start the review worker before a ticket reaches review, or the conductor waits on it as on a down host.
+
+Users. Neither is in `yard-worker` or `yard-lane`, and `yard-lane` is in neither of theirs. Only `yard-review` joins `yard-clients`; the runner and its jobs hold no yard token and do not reach the socket:
+
+```sh
+sudo useradd --system --create-home --home-dir /var/lib/yard-review --shell /usr/sbin/nologin yard-review
+sudo useradd --system --create-home --home-dir /var/lib/yard-review-run --shell /usr/sbin/nologin -g yard-review yard-review-run
+sudo chmod 700 /var/lib/yard-review-run
+sudo chmod 750 /var/lib/yard-review
+sudo usermod -aG yard-clients yard-review
+sudo install -d -o yard-review-run -g yard-review -m 0700 \
+  /var/lib/yard-review-run/clones /var/lib/yard-review-run/worktrees /var/lib/yard-review-run/jobs \
+  /var/lib/yard-review-run/tmp
+```
+
+Then, as `yard-review-run`, set up the toolchain and harness logins (section 4), as for `yard-lane`. It needs no clone and no push credential: each job's checkout is fetched with a 1-hour `contents` read token the worker gets from `yardd` and passes in git's environment only.
+
+Trust-on first, then the token. `yard review trust-on` is refused while `[identity] enforce` is not `"on"`, while any host runs its jobs in `yardd` (no `worker_token`), and while the store holds any `worker:review` token or record. After it, `yardd` refuses to start with either of the first two. As admin:
+
+```sh
+sudo -u yard YARD_CONFIG=/etc/yard/yard.toml yard review trust-on
+sudo -u yard YARD_CONFIG=/etc/yard/yard.toml yard token issue --identity worker:review
+```
+
+Put the printed token in `/etc/yard/review.token`, owner `yard-review`, mode 0600:
+
+```sh
+sudo install -m 600 -o yard-review -g yard-review <token-file> /etc/yard/review.token
+```
+
+Config. Copy `worker.example.toml` to `/etc/yard/review-worker.toml` (owner root, group `yard-review`, mode 0640) and set:
+
+| Key | Value |
+| --- | --- |
+| `yardd` | yardd's `worker_listen` address |
+| `host` | `worker:review` |
+| `token_file` | `/etc/yard/review.token` |
+| `socket` | yardd's socket (`[service] socket`), which the worker asks for each fetch token; `yard-review` reaches it through `yard-clients`. Set `url` instead only where the worker is on another host |
+| `state` | `/var/lib/yard-review-run/jobs` |
+| `check_tmp` | `/var/lib/yard-review-run/tmp` |
+| `clones` | `/var/lib/yard-review-run/clones`, left empty |
+| `worktrees` | `/var/lib/yard-review-run/worktrees` |
+
+and add:
+
+```toml
+review = true
+runner = "/run/yard-review-runner/runner.sock"
+lease = "/var/lib/yard-review/lease"
+```
+
+Start both units:
+
+```sh
+sudo install -m 644 deploy/systemd/yard-review-runner.service \
+  deploy/systemd/yard-review-worker.service /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now yard-review-runner yard-review-worker
+sudo -u yard-review-run cat /etc/yard/review.token    # Permission denied
+sudo -u yard-lane ls /var/lib/yard-review-run/worktrees  # Permission denied
+```
+
 ## Logs
 
 - yardd: `journalctl -u yardd`.

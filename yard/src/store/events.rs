@@ -43,6 +43,13 @@ impl Store {
         payload: &Value,
     ) -> Result<EventRow, StoreError> {
         self.ticket(ticket)?;
+        // A review record carries its real actor, and only the review worker,
+        // or admin for a record that never counts, may write one (identities.md
+        // ticket 6).
+        if super::is_review_record(name) {
+            super::may_write_review_record(super::record_actor(payload))
+                .map_err(|reason| StoreError::Refused { ticket, reason })?;
+        }
         // A park gets its taker in `for`, and its topic, here: every park,
         // whoever writes it, has one (`docs/design/parks.md`, section 2).
         let mut payload = payload.clone();

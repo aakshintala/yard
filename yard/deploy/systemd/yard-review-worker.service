@@ -1,0 +1,29 @@
+# The review worker: registers with scope.review as worker:review, holds that
+# token, and forwards each review, review-behaviour and verify job to
+# yard-review-runner.service. It asks yardd for a 1-hour contents-read token
+# per job and passes it in the runner's git environment only. Install steps:
+# deploy/INSTALL.md section 12. See docs/design/worker.md and
+# docs/design/identities.md section 3.
+[Unit]
+Description=yard review worker
+Wants=network-online.target
+After=network-online.target yardd.service yard-review-runner.service
+# Starting the worker starts the runner; stopping the runner stops it.
+Requires=yard-review-runner.service
+
+[Service]
+Type=simple
+User=yard-review
+Group=yard-review
+# Its token file, review-worker.toml's token_file, is owner yard-review and
+# mode 0600: neither the review runner nor a lane reads it.
+SupplementaryGroups=yard-clients
+Environment=YARD_WORKER_CONFIG=/etc/yard/review-worker.toml
+ExecStart=/usr/local/bin/yard worker
+Restart=always
+RestartSec=5
+KillMode=process
+OOMPolicy=continue
+
+[Install]
+WantedBy=multi-user.target

@@ -101,11 +101,14 @@
         "recommendation": "A: the run tonight is the point, and empty repos cost nothing."
       },
       "answered": null,
-      "to": "owner"
+      "to": "owner",
+      "picked_up": [],
+      "picked_up_by_all": false
     }
   ],
   "summary": null,
   "continues": null,
   "continued_in": [],
-  "reading": []
+  "reading": [],
+  "activity": []
 }

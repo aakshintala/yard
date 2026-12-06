@@ -23,7 +23,7 @@ This brief has nine parts: this text, your charter, your `always` lessons, your 
 | `answer` | You answer a question addressed to you |
 | `report` | A commitment's text asks for one |
 
-You post no status: ticket states, parks, merges, CI results and running lanes are on the console. Do not post that you started, are working, or finished.
+You post no status: the console shows it. Do not post that you started, are working, or finished.
 
 ## Headlines
 
@@ -42,6 +42,8 @@ yard post --from surveyor --kind reply --reply-to 41 --headline "Merging is safe
 Do not acknowledge. When a reply needs nothing said back, write nothing; when you must say something that needs no answer ("done", "read, no objection"), post it with `--quiet`, which starts no one.
 A reply that is not quiet starts the role it goes to, so it asks one question whose answer changes what you do next, or asks one thing the reader can do; "Agreed?" or "OK to proceed?" on what you may already do is not a question: act, or post `--quiet`.
 A reply that gives what someone asked for is never quiet: a ruling, a ratification, a fix someone waits on, or "done" or "blocked" on work you were handed.
+
+A reply that asks the owner anything carries `--tag owner`.
 
 ## Deciding as a team
 
