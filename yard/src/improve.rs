@@ -5,7 +5,9 @@
 //! all. Also what an `improve` activation's token may run.
 
 use crate::brief::{Brief, Part, fit, hold, whole};
-use crate::cli::{ActivationCommand, Command, CommitmentCommand, LessonCommand, TicketCommand};
+use crate::cli::{
+    ActivationCommand, Command, CommitmentCommand, JournalCommand, LessonCommand, TicketCommand,
+};
 use crate::config::Role;
 use crate::store::{ImprovePeriod, OWNER, PostKind, Store, StoreError};
 
@@ -30,8 +32,7 @@ const fn input(name: &'static str, title: &'static str, budget: usize) -> Input 
     }
 }
 
-/// The brief's inputs in brief order. The journal's (section 10) joins
-/// once the journal exists (ticket R14).
+/// The brief's inputs in brief order.
 pub const INPUTS: &[Input] = &[
     input(
         "preamble",
@@ -55,6 +56,7 @@ pub const INPUTS: &[Input] = &[
     input("cross", "Cross-subject", 14_000),
     input("reach", "Reach", 4_000),
     input("lessons", "Live lessons", 16_000),
+    input("journal", "Journal", 8_000),
     input("report", "The last run's report", 4_000),
 ];
 
@@ -101,6 +103,7 @@ fn rendered(
         "cross" => Rendered::Items(store.improve_cross(role, period)?),
         "reach" => Rendered::Items(store.improve_reach(role, period)?),
         "lessons" => Rendered::Items(store.improve_lessons(role, period)?),
+        "journal" => Rendered::Items(store.improve_journal(role, period)?),
         "cost" => Rendered::Fixed(store.improve_cost(role, period)?),
         "report" => Rendered::Items(vec![report_item(period)]),
         // The preamble and the charter are fixed texts, not inputs.
@@ -194,7 +197,7 @@ pub fn input_text(store: &Store, role: &str, input: &str) -> Result<String, Stri
 
 /// Why an `improve` activation of `role` may not run `command`, if it may
 /// not (section 4): it reads, writes its own lessons (a retire only with
-/// evidence), files tickets, keeps its commitments, marks misses on its own
+/// evidence) and journal lines, files tickets, keeps its commitments, marks misses on its own
 /// posts, opens a topic to `owner` and posts its report to itself, and
 /// nothing else.
 pub fn refusal(store: &Store, role: &str, command: &Command) -> Option<String> {
@@ -215,6 +218,10 @@ pub fn refusal(store: &Store, role: &str, command: &Command) -> Option<String> {
                 | LessonCommand::Retire {
                     evidence: Some(_), ..
                 },
+        }
+        // Its own journal: lines of this run's own, for the next (section 10).
+        | Command::Journal {
+            command: JournalCommand::Add { .. } | JournalCommand::List { .. } | JournalCommand::Show { .. },
         }
         | Command::Commitment {
             command:
@@ -379,11 +386,83 @@ mod tests {
         assert!(whole.contains(&body), "{}", whole.len());
     }
 
+    /// Roles ticket R14: the improve brief carries the role's journal lines
+    /// of the period, open and closed, newest first, within 8,000 bytes,
+    /// with the left-out line; a line before the period or of another role
+    /// is not in it, and `yard improve inputs --input journal` prints all.
+    #[test]
+    fn the_journal_input_holds_the_periods_lines_within_its_budget() {
+        let (store, clock) = crate::store::testing::store();
+        let now = 10 * DAY_MS;
+        clock.step(Timestamp(now));
+        execute(
+            &store,
+            "INSERT INTO activations (role, subject_kind, state, end_reason, queued_at,
+                 started_at, ended_at, tokens)
+             VALUES (?1, 'improve', 'ended', 'settled', ?2, ?2, ?2, 0)",
+            params![ROLE, now - DAY_MS],
+        );
+        let line = |role: &str, at: i64, text: String, closed_by: Option<i64>| {
+            execute(
+                &store,
+                "INSERT INTO journal (role, activation, session_id, text, at, closed_by)
+                 VALUES (?1, 1, 'activation:1', ?2, ?3, ?4)",
+                params![role, text, at, closed_by],
+            );
+        };
+        line(
+            ROLE,
+            now - 2 * DAY_MS,
+            "before the period".to_string(),
+            None,
+        );
+        line("surveyor", now - 1000, "another role's".to_string(), None);
+        for i in 0..100_i64 {
+            let closed = (i == 1).then_some(3);
+            line(
+                ROLE,
+                now - 10_000 + i,
+                format!("note {i} {}", "j".repeat(380)),
+                closed,
+            );
+        }
+        let brief = build(&store, ROLE, &Role::default(), &preamble(), "# Flywheel\n").unwrap();
+        let part = brief
+            .parts
+            .iter()
+            .find(|part| part.name == "Journal")
+            .unwrap();
+        assert!(part.text.len() <= 8000, "{}", part.text.len());
+        assert!(part.text.contains("note 99"), "{}", part.text);
+        assert!(!part.text.contains("before the period"), "{}", part.text);
+        assert!(!part.text.contains("another role"), "{}", part.text);
+        let kept = part.text.matches("- J-").count();
+        assert!(
+            part.text.contains(&left_out(100 - kept, ROLE, "journal")),
+            "{}",
+            part.text
+        );
+        let all = input_text(&store, ROLE, "journal").unwrap();
+        assert_eq!(all.matches("- J-").count(), 100);
+        assert!(all.contains("(closed by J-3)"), "{all}");
+    }
+
+    #[test]
+    fn an_improve_activation_may_run_the_journal_commands() {
+        for args in [
+            &["journal", "add", "--text", "x"][..],
+            &["journal", "list"],
+            &["journal", "show", "J-1"],
+        ] {
+            assert_eq!(refused(args), None, "{args:?}");
+        }
+    }
+
     #[test]
     fn the_default_budgets_sum_within_the_cap() {
         let role = Role::default();
         let sum: usize = role.improve_budgets().iter().map(|(_, bytes)| bytes).sum();
-        assert_eq!(sum, 118_000 + role.charter_max_bytes);
+        assert_eq!(sum, 126_000 + role.charter_max_bytes);
         assert!(sum <= role.improve_brief_max_bytes);
     }
 

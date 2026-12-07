@@ -23,6 +23,22 @@
   ],
   "description_notes": [],
   "park_moves": [],
+  "parks": [
+    {
+      "count": 1,
+      "median_secs": 1200,
+      "p90_secs": 1200,
+      "reason": "ci_failed",
+      "repeat_share": 0
+    },
+    {
+      "count": 1,
+      "median_secs": 1800,
+      "p90_secs": 1800,
+      "reason": "questions",
+      "repeat_share": 0
+    }
+  ],
   "per_ticket": [
     {
       "rounds": "0",
@@ -45,5 +61,24 @@
       "tickets": 0
     }
   ],
-  "tickets": 3
+  "tickets": 3,
+  "unassisted": {
+    "count": 2,
+    "total": 3
+  },
+  "waits": [
+    {
+      "condition": "github",
+      "open_secs": 900,
+      "opened": 1,
+      "peak_tickets": 1
+    },
+    {
+      "condition": "host:box",
+      "open_secs": 900,
+      "opened": 1,
+      "peak_tickets": 2
+    }
+  ],
+  "waits_from": 90400000
 }

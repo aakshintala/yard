@@ -37,8 +37,10 @@ mod archive;
 pub mod check_perms;
 pub mod doctor;
 mod file;
+mod journal;
 mod lessons;
 pub use archive::ArchiveCommand;
+pub use journal::JournalCommand;
 pub use lessons::{LessonCommand, SessionCommand};
 
 /// Exit codes of `yard run`, one per outcome.
@@ -597,6 +599,12 @@ pub enum Command {
     Session {
         #[command(subcommand)]
         command: SessionCommand,
+    },
+    /// Write and read a role's journal: short lines a session leaves for
+    /// the role's other sessions (roles.md, section 10).
+    Journal {
+        #[command(subcommand)]
+        command: JournalCommand,
     },
     /// A role's activations. `brief` prints the brief one would get.
     Activation {
@@ -1727,9 +1735,14 @@ fn cost_line(day: &crate::store::CostDay) -> String {
         ),
         None => "none recorded".to_string(),
     };
+    let per = match day.activations {
+        0 => "-".to_string(),
+        n => format!("{:.1}", day.journal_lines as f64 / n as f64),
+    };
     format!(
         "{} {}\tactivations {}\tin {} cache read {} cache write {} out {} wall {} ms\t\
          cost {} ({} with no cost)\tunprompted notes {}\tmisses {} by itself, {} by others\t\
+         journal {} lines, {per} per activation, {} activations wrote none\t\
          long session: {session}",
         day.role,
         day.day,
@@ -1744,6 +1757,8 @@ fn cost_line(day: &crate::store::CostDay) -> String {
         day.unprompted_notes,
         day.misses_by_role,
         day.misses_by_others,
+        day.journal_lines,
+        day.journal_none,
     )
 }
 
@@ -1896,7 +1911,7 @@ fn parse_commitment(text: &str) -> Result<i64, String> {
 
 /// A ticket id, written `t-<n>` or `<n>`.
 /// `<n>h` or `<n>d`, with `n` at least 1, as milliseconds.
-fn parse_since(text: &str) -> Result<i64, String> {
+pub(crate) fn parse_since(text: &str) -> Result<i64, String> {
     let bad = || format!("\"{text}\" is not a span: write <n>h or <n>d");
     let (digits, unit) = match text.char_indices().last() {
         Some((at, 'h')) => (&text[..at], 3_600_000),
@@ -2783,6 +2798,7 @@ pub fn execute_store_on(
         } => lessons::miss(store, *post, kind, named(by)?, why),
         Command::Session { command } => lessons::session_command(command, store),
         Command::File { command } => file::file_command(command, store, config, stdin),
+        Command::Journal { command } => journal::journal_command(command, store),
         Command::Activation { command } => activation_command(command, store, config),
         Command::Improve {
             command: ImproveCommand::Inputs { role, input },
@@ -4408,7 +4424,7 @@ fn open_topic_line(topic: &Topic, name: &str) -> String {
 
 /// A body on one line: backslash, newline, tab and carriage return become
 /// `\\`, `\n`, `\t` and `\r`, so the line reverses to the body.
-fn escape(body: &str) -> String {
+pub(crate) fn escape(body: &str) -> String {
     let mut escaped = String::with_capacity(body.len());
     for c in body.chars() {
         match c {
