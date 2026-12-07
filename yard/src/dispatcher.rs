@@ -911,10 +911,6 @@ impl Dispatcher {
             }
             starting.push(id);
         }
-        // Every pass of the tick is expected at its host's job slots before
-        // any starts, so the first to reach a slot finds the others and
-        // defers to the one ranked above it (worker.md section 6a).
-        self.expect_jobs(&starting)?;
         for id in starting {
             if self.start(id) {
                 launched.push(id);
@@ -929,28 +925,6 @@ impl Dispatcher {
         }
         state.unplaced = unplaced;
         Ok(launched)
-    }
-
-    /// Note each ticket in `starting`, whose pass is about to start, at the
-    /// job slots of its host and of the review worker, as one that may ask
-    /// for a job slot there.
-    fn expect_jobs(&self, starting: &[TicketId]) -> Result<(), StoreError> {
-        if starting.is_empty() {
-            return Ok(());
-        }
-        let effective = self.store.effective_priorities()?;
-        for id in starting {
-            let Some((ask, rank)) = crate::service::gate::job_ask_in(&self.store, *id, &effective)?
-            else {
-                continue;
-            };
-            let host = self.shared.lock().on_host.get(id).cloned();
-            let review = crate::store::REVIEW_WORKER;
-            for host in host.iter().map(String::as_str).chain([review]) {
-                self.shared.slots(host).expect_job(rank, ask.clone());
-            }
-        }
-        Ok(())
     }
 
     /// `waiting`, the tickets that need a lane to start, in the order lanes
@@ -2025,16 +1999,28 @@ pub fn pass(
         | Err(_) => Some(wait),
         Ok(_) => None,
     };
-    // The pass is over: its ticket no longer waits to ask for a job slot,
-    // unless a job of it asked and found none, which keeps its place for the
-    // retry.
+    // The pass is over: a ticket whose job asked for a job slot in it and
+    // found none keeps its place for the retry; any other (it parked, was
+    // held, lost its lane or closed) waits for none (worker.md section 6a).
+    // Another pass at work is the one that ends it, not this.
+    let other_pass = matches!(
+        &result,
+        Ok(Report {
+            outcome: Outcome::Wait {
+                on: Wait::PassRunning,
+                ..
+            },
+            ..
+        })
+    );
     let on = shared.lock().on_host.get(&id).cloned();
     for host in on
         .iter()
         .map(String::as_str)
         .chain([crate::store::REVIEW_WORKER])
+        .filter(|_| !other_pass)
     {
-        shared.slots(host).drop_expected(id);
+        shared.slots(host).end_pass(id);
     }
     let now = clock.monotonic();
     let mut state = shared.lock();
@@ -4952,6 +4938,88 @@ mod tests {
         let seen = park.payload["seen"].as_str().unwrap();
         assert!(seen.contains("a pass that panics"), "seen: {seen}");
         assert!(!shared.lock().running.contains(&id));
+    }
+
+    /// Every pass ends in a park; main is green.
+    struct Parking;
+
+    impl Lanes for Parking {
+        fn pass(&self, _: TicketId, _: &Shared) -> Result<Report, ConductorError> {
+            Ok(Report {
+                outcome: Outcome::Park(ParkReport {
+                    step: Step::Build,
+                    reason: ParkReason::JobFailed,
+                    seen: String::new(),
+                    logs: Vec::new(),
+                }),
+                alerts: Vec::new(),
+            })
+        }
+
+        fn main_ci(&self, _: &str) -> Result<BaseCi, ConductorError> {
+            Ok(BaseCi::Green)
+        }
+
+        fn adopt(
+            &self,
+            _: TicketId,
+            _: &str,
+            _: &str,
+        ) -> Result<Vec<crate::store::EventRow>, ConductorError> {
+            unreachable!("no adoption in this test")
+        }
+    }
+
+    /// A ticket whose job was refused a job slot waits for one until its next
+    /// pass ends without asking again: a pass that parks it ends the wait, so
+    /// it keeps no slot from a ticket that will ask (D-340-2).
+    #[test]
+    fn a_pass_that_parks_ends_its_tickets_wait_for_a_job_slot() {
+        use crate::service::gate::{JobAsk, Rank};
+        let config = config("park-ends-job-wait");
+        let clock: Arc<dyn Clock> =
+            Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
+        let store = Store::open(&config.database, clock.clone()).unwrap();
+        let id = ticket(&store, "a", &[]).id;
+        let shared = Shared::new(1);
+        shared.lock().on_host.insert(id, "lane-host".to_string());
+        let slots = shared.slots("lane-host");
+        slots.set_job_caps(Some(1), Some(1));
+        slots.reserve_job(
+            "x",
+            None,
+            JobAsk {
+                ticket: None,
+                repo: "example/other".to_string(),
+                fix: false,
+            },
+        );
+        let ask = JobAsk {
+            ticket: Some(id),
+            repo: "example/widgets".to_string(),
+            fix: false,
+        };
+        let rank = Rank {
+            level: crate::types::Priority::Normal,
+            not_fix: true,
+            fixes_main_at: None,
+            urgent_at: None,
+            unclaimed: false,
+            claimed_at: None,
+            ticket: id,
+        };
+        // The job was refused in a pass that ends as a wait: the place is kept.
+        assert!(
+            slots
+                .take_job("k", &ask, rank, &Default::default())
+                .is_err()
+        );
+        slots.end_pass(id);
+        assert_eq!(slots.job_waiting(), vec![id]);
+        // The next pass parks the ticket without asking.
+        shared.lock().running.insert(id);
+        pass(&Parking, &shared, &clock, &config, id).unwrap();
+        assert!(slots.job_waiting().is_empty());
     }
 
     /// A clock that, once armed, blocks each read until the test lets it

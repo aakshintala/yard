@@ -9006,12 +9006,11 @@ fn the_job_cap_falls_back_for_each_unset_source() {
     assert_eq!(entry["job_slots"], json!({"in_use": 0, "cap": 2}));
 }
 
-/// worker.md section 6a: after a restart no job has been refused yet, and
-/// the dispatcher tries the held tickets in ticket-id order. A free job slot
-/// still goes to the urgent ticket, though the older normal one is tried
-/// first and its pass reaches the gate before the urgent one's.
+/// worker.md section 6a (D-340-2): `yardd` keeps the waiting set in memory,
+/// so after a restart it is empty and a free job slot goes to the first
+/// ticket to ask, though an urgent one that has not asked yet ranks above it.
 #[test]
-fn after_a_restart_a_free_job_slot_goes_to_the_urgent_ticket_whose_pass_comes_second() {
+fn after_a_restart_the_first_ticket_to_ask_gets_the_free_job_slot() {
     let mut world = job_world("restart-order", 2, Some(1));
     world.pending_ci();
     let [older, urgent] = ["older", "urgent"].map(|title| world.ticket(title, TicketKind::Task));
@@ -9023,8 +9022,7 @@ fn after_a_restart_a_free_job_slot_goes_to_the_urgent_ticket_whose_pass_comes_se
             .unwrap();
     }
     assert_eq!(world.tick(), [older, urgent]);
-    assert!(!world.started_a_job(older), "the slot is the urgent one's");
-    assert!(world.started_a_job(urgent));
+    assert!(world.started_a_job(older), "the first to ask has the slot");
 }
 
 /// worker.md section 6a: a review worker connected that has sent no
@@ -9059,13 +9057,10 @@ fn a_review_worker_that_has_sent_no_capacity_admits_no_job() {
         ticket: TicketId(ticket),
     };
     let take = |ticket: i64, key: &str| {
-        world.shared.slots(review).take_job(
-            key,
-            &ask(ticket),
-            rank(ticket),
-            Duration::from_secs(90),
-            &Default::default(),
-        )
+        world
+            .shared
+            .slots(review)
+            .take_job(key, &ask(ticket), rank(ticket), &Default::default())
     };
     // The job from before the restart holds a slot.
     world.shared.slots(review).reserve_job("old", None, ask(1));
@@ -9386,13 +9381,7 @@ fn after_a_restart_a_fix_over_the_role_cap_keeps_its_repos_exemption() {
     assert!(ask.fix);
     assert!(
         slots
-            .take_job(
-                "second-fix",
-                &ask,
-                rank,
-                Duration::from_secs(60),
-                &Default::default()
-            )
+            .take_job("second-fix", &ask, rank, &Default::default())
             .is_err(),
         "one fix per repo over the cap"
     );
