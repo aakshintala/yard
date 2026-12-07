@@ -174,7 +174,7 @@ Rules:
   - `yard commitment add --repeat` is refused for a role with no `max_tokens_per_day`. The owner sets that number; it caps what the role's wakes can spend.
   - `every:` is at least one hour, so a role cannot rebuild a polling loop (Evidence: 34% of the scheduling role's calls were polls).
   - A role holds at most 10 repeating commitments. The eleventh `add` is refused, naming them.
-  - Each one shows on the role sheet with its fire count and tokens, and the self-improvement run sees the same with the count of fires that ended with no write (section 4), and drops the ones that do nothing.
+  - Each one shows on the role sheet with its fire count and tokens, and the self-improvement run sees, for each, the activations it started, their tokens and how many ended with no write (section 4), and drops the ones that do nothing. It counts activations, not fires: a fire folded into an activation already queued costs nothing more, and a retried activation is a second cost (D-173-3).
 - Rejected: standing wakes in config only. It kept the wake rate with the owner, but the daily budget already caps the spend, and a role that cannot schedule itself waits on the owner for each change.
 - A ticket or post trigger fires in the same transaction as the write that matches it. The match runs inside the store call that appends the event or the post, so no write is missed and none fires twice.
 - `add` is refused when the trigger can no longer happen: the ticket is closed, the topic is closed, or the time is past. The error names the reason, so the role acts now instead.
@@ -1063,7 +1063,7 @@ Done when:
 - [ ] `briefs/improve.md` exists and states the inputs, the writes allowed, the evidence rule, that a defect becomes a ticket and not a lesson, and that a charter change is only proposed.
 - [ ] Every `improve_every_hours`, `yardd` starts one `improve` activation per moved role, with the inputs, order, budgets and "left out" lines of section 4.
 - [ ] Test: a period with 300 activations, 100 refusals, 60 owner notes and 200 lessons gives an `improve` brief within `improve_brief_max_bytes`, each input within its budget, with the right "left out" counts.
-- [ ] The inputs include the role's repeating commitments, each with its fire count, tokens and fires that ended with no write; and the role may run `yard miss` on its own posts, recorded with itself as `by`.
+- [ ] The inputs include the role's repeating commitments, each with the activations it started in the period, their tokens and how many of them ended with no write; and the role may run `yard miss` on its own posts, recorded with itself as `by`.
 - [ ] The inputs include the role's live `repo` decisions, same-document pairs of `repo` decisions and the recurring `ticket` decisions of section 4, input "Reach".
 - [ ] Test: two owner notes with the same text in the 7-day window both appear; overlapping no-ticket decisions of the role are listed; two `repo` decisions naming the same document are listed as a pair; two `ticket` decisions on different tickets sharing 8 words are listed and two sharing 7 are not.
 - [ ] A ticket filed by an `improve` activation records the activation and shows the label `improve` in `yard ticket list` and on the console.
