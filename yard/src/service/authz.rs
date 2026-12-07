@@ -545,6 +545,24 @@ pub fn authorize(
             _ if role => Ok(()),
             _ => refuse("read the journal: only a role, the owner or admin may"),
         },
+        // A role's sessions are read by the roles, the owner and admin; a
+        // reset is the session's role's or the owner's, which the store
+        // checks by `--by` (roles.md, section 10).
+        Command::Session {
+            command:
+                crate::cli::SessionCommand::List { .. } | crate::cli::SessionCommand::Show { .. },
+        } => match who {
+            Owner | Admin => Ok(()),
+            _ if role => Ok(()),
+            _ => refuse("read a role's sessions: only a role, the owner or admin may"),
+        },
+        Command::Session {
+            command: crate::cli::SessionCommand::Reset { .. },
+        } => match who {
+            Owner | Admin => Ok(()),
+            _ if role => Ok(()),
+            _ => refuse("reset a role's session: only a role, the owner or admin may"),
+        },
         Command::Session { .. } => match who {
             Admin => Ok(()),
             _ if role => Ok(()),
@@ -721,6 +739,12 @@ pub fn always_applied(command: &Command) -> bool {
             // New with the journal (roles.md, section 10): a lane or a
             // stranger never reads a role's lines, whatever `enforce`.
             | Command::Journal { .. }
+            // New with sessions (roles.md, section 10, R15).
+            | Command::Session {
+                command: crate::cli::SessionCommand::List { .. }
+                    | crate::cli::SessionCommand::Show { .. }
+                    | crate::cli::SessionCommand::Reset { .. }
+            }
             | Command::Activation {
                 command: ActivationCommand::Start { .. } | ActivationCommand::Stop { .. }
             }
