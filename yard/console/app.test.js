@@ -2005,6 +2005,58 @@ test("a quote in a Direct thread outside the first page loads back to it: it lan
   assert.match(page.el("#dm-posts").innerHTML, /data-id="5"/, "Back finds it");
 });
 
+/* Thread 5, a page past Direct's first, where post 9 quotes post 7; `direct` answers each Direct request. */
+function olderDirect(direct) {
+  const mk = id => ({ ...fixture("direct/coordinator.json").topics[0], id, title: `thread ${id}` });
+  const pageOf = before => before === "90" ? { role: "coordinator", topics: [mk(5), mk(6)], next_before: null }
+    : { role: "coordinator", topics: [mk(90), mk(91)], next_before: 90 };
+  const five = { ...fixture("threads/90.json"), id: 5, posts: [
+    post({ id: 5, kind: "note", sender: "owner", text: "When does the queue move?" }),
+    post({ id: 7, sender: "coordinator", headline: "Monday", text: "Monday", reply_to: 5 }),
+    post({ id: 9, sender: "coordinator", headline: "As I said", text: "As I said", reply_to: 5, quote: { id: 7, sender: "coordinator", line: "Monday" } }),
+  ] };
+  const fetched = [], base = live([]);
+  const fetch = async (u, o) => {
+    u = String(u); fetched.push(u.replace("https://yard.example/", ""));
+    const d = /direct\/coordinator(?:\?before=(\d+))?$/.exec(u);
+    if (d) return direct(d[1], () => ({ ok: true, status: 200, text: async () => JSON.stringify(pageOf(d[1])) }));
+    if (/api\/topics\/5$/.test(u)) return { ok: true, status: 200, text: async () => JSON.stringify(five) };
+    return base(u, o);
+  };
+  return { fetched, page: boot({ fixtures: false, wide: true, hash: "#dm/coordinator/topic/5", fetch }) };
+}
+const rowIds = page => page.run("dmTopics(data['direct/coordinator']).map(t => t.id)");
+
+test("two quick presses on a quote fetch Direct's older page once and add its rows once", async () => {
+  let release;
+  const held = new Promise(r => { release = r; });
+  const { page, fetched } = olderDirect(async (before, ok) => { if (before === "90") await held; return ok(); });
+  await settle();
+  await page.click({ dataset: { quote: "7" } });
+  await page.click({ dataset: { quote: "7" } });
+  release();
+  await settle(); await tick(); await settle();
+  assert.equal(fetched.filter(u => u === "api/direct/coordinator?before=90").length, 1);
+  assert.deepEqual(rowIds(page), [5, 6, 90, 91], "each row once");
+  assert.equal(page.run("dmOlder.next"), null);
+});
+
+test("a quote pressed while the Direct list failed to load loads the thread's row once a poll brings the list", async () => {
+  let up = false;
+  const { page } = olderDirect(async (before, ok) => up ? ok() : { ok: false, status: 500, text: async () => "" });
+  await settle();
+  assert.equal(page.run("data['direct/coordinator']"), undefined, "the list failed");
+  let scrolled = 0;
+  page.el("#post-7").scrollIntoView = () => { scrolled++; };
+  await page.click({ dataset: { quote: "7" } });
+  await settle();
+  assert.equal(scrolled, 1, "it lands on the post all the same");
+  up = true;
+  await page.run("refresh()"); await settle(); await tick(); await settle();
+  assert.ok(rowIds(page).includes(5), "the next poll loads the row back");
+  assert.equal(page.run("dmBack"), null);
+});
+
 /* ---------- Console 28: the thread and its rows on the phone ---------- */
 async function phoneAt(hash, posts) {
   const page = boot({ fixtures: false, fetch: live(posts), hash, wide: false, touch: true });

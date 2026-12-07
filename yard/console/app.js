@@ -145,6 +145,7 @@ async function refresh() {
       for (const n of Object.keys(errors)) if (!names.has(n)) delete errors[n];   // an endpoint no longer on screen is not polled, so its error would never clear
       if (await syncOlder()) changed.push(true);
       if (await syncDmOlder()) changed.push(true);
+      if (dmBack) await loadBack();   // a quote press whose row could not load yet
       if (![...names].some(n => errors[n])) updatedAt = Date.now();
       markSeen();
       if (changed.some(Boolean)) { render(); renderOpen(false); }
@@ -679,18 +680,28 @@ function landJump(t) {
   state.jump = null;
   loadBackDirect(t);
 }
-const loadBackDirect = t => { if (state.view.startsWith("dm/")) loadBackTo(state.view.slice(3), t.id); };
-async function loadBackTo(role, root) {
-  const view = state.view, first = data[listSource()];
-  if (!first) return;
-  let next = dmOlder.next === undefined ? first.next_before : dmOlder.next;
-  try {
-    while (next != null && !dmTopics(first).some(t => String(t.id) === String(root))) {
-      const j = await directPage(role, next);
-      if (state.view !== view) return;
-      dmOlder.topics = j.topics.concat(dmOlder.topics); dmOlder.next = next = j.next_before;
-    }
-  } catch (err) { toast(`Could not load older threads: ${err.message}`); }
+/* The Direct row a quote press still has to load back to: { view, root }. It is kept until the row is among the rows or
+   no older page is left, so a list that failed to load is tried again by the next poll. One load runs at a time, and a
+   page is kept only while the cursor it was asked with is still the current one, so two presses never prepend it twice. */
+let dmBack = null, dmBacking = null;
+const loadBackDirect = t => { if (state.view.startsWith("dm/")) { dmBack = { view: state.view, root: String(t.id) }; loadBack(); } };
+function loadBack() {
+  if (!dmBacking) dmBacking = loadBackTo().finally(() => { dmBacking = null; });
+  return dmBacking;
+}
+async function loadBackTo() {
+  const cursor = first => dmOlder.next === undefined ? first.next_before : dmOlder.next;
+  while (dmBack) {
+    if (state.view !== dmBack.view) { dmBack = null; return; }
+    const first = data[listSource()];
+    if (!first) return;   // the list has not loaded: the next poll tries again
+    const next = cursor(first);
+    if (dmTopics(first).some(t => String(t.id) === dmBack.root) || next == null) { dmBack = null; return; }
+    let j;
+    try { j = await directPage(dmBack.view.slice(3), next); } catch { return; }   // kept for the next poll
+    if (!dmBack || state.view !== dmBack.view || data[listSource()] !== first || cursor(first) !== next) continue;   // the list moved meanwhile: ask again from where it is now
+    dmOlder.topics = j.topics.concat(dmOlder.topics); dmOlder.next = j.next_before;
+  }
 }
 /* The owner's post carries one tick, beside its time: grey once stored, filled blue once every role that owes the next post has picked it up. */
 function tickHtml(p) {

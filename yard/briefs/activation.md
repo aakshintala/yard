@@ -59,7 +59,7 @@ That role ratifies with a reply whose first line is exactly `RATIFIED <decision 
 yard post --from flywheel --kind reply --reply-to 88 --text "RATIFIED P-88"
 ```
 
-The decider writes neither: a role never ratifies its own decision, and a lane never ratifies. An objection leaves it unratified until the decider answers and a `RATIFIED` follows.
+Only a role other than the decider writes either: a role never ratifies its own decision, and a lane never ratifies. An objection leaves it unratified until the decider answers and a `RATIFIED` follows.
 
 A decision's first line is `Read at <sha>.`, the first 12 hex characters of the commit you read: the ticket branch's head for its code, main's head for a document or main. Write a path read at another commit as `path@<sha>`. A decision that read no code or document says `Read at: none.`
 

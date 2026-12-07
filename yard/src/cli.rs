@@ -11637,6 +11637,7 @@ mod brief_posts {
             "`RATIFIED <decision id>`",
             "`OBJECTION <decision id>`",
             "a role never ratifies its own decision, and a lane never ratifies",
+            "Only a role other than the decider writes either",
             "`Read at <sha>.`, the first 12 hex characters",
             "`path@<sha>`",
             "`Read at: none.`",
