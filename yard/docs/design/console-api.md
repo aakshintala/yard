@@ -2157,3 +2157,63 @@ Done when:
 - [ ] Reply on a whole post keeps what is in the box (test).
 - [ ] A quote longer than 2,000 bytes as written is cut to at most 2,000 bytes ending `> …`: at a line end, or, for one long line, at a whole character, never splitting one (tests of both, with multi-byte text).
 - [ ] The menu key and a right click offer Quote from 900px (test by keyboard).
+
+## Amendment 2026-12-07 (18): the thread fills a centered column
+
+On a wide screen the thread sat in a 72-character strip at the pane's left, about 580 px wide. On a 4K monitor two thirds of the pane stayed empty. The event lines centred themselves across the whole pane, far from the posts, and the reply box ran the full width under them.
+
+| Item | Rule |
+|---|---|
+| The column | An open thread is laid out in one column, at most 1,000 CSS px wide and centred in the pane. A narrower pane fills it, with today's 28 px padding at each side. The column holds the header row's contents (title and controls), the title block, every post, the day lines, the event lines, the activity line and the box with its Send. These all share the column's left and right edges |
+| What fills it | A post's text, a card, a question, a table and a code block may use the column's full width. A quote line keeps its 52-character cut. A question card is as wide as the column |
+| Event lines | Left-aligned with the posts' text, not centred across the pane |
+| What stays | The left column, the thread list, System, Settings, the ticket screen and forms keep their own widths. Below 900px nothing changes |
+| What it replaces | Where these differ for an open thread: "Measure" (the 72-character cap on the right pane) and Amendment 10's "Prose in the main column keeps the 72-character measure" |
+
+At 1,000 px a line of the 16 px face holds about 115 characters, more than the 60 to 80 characters typesetting advice gives. The posts here are short paragraphs, lists and cards, and the column is the agreed trade between line length and empty screen.
+
+Rejected: filling the pane with no cap. On a 4K monitor a line would run past 200 characters. Rejected: a 1,000 px column on the pane's left. All of the extra width would be empty on one side, which is the problem this amendment fixes. Rejected: keeping 72 characters.
+
+### Tickets
+
+### 55. The thread's column
+
+Depends on: nothing.
+
+Done when:
+- [ ] At a pane 2,400 px wide, the posts, the header's title and controls, the event lines and the box each span the same 1,000 px, with equal space at the left and right of the column. In a window 1,280 px wide, whose pane is narrower than 1,000 px plus padding, they fill the pane less 28 px at each side (rendered tests at both widths).
+- [ ] An owed question card is as wide as the column at both widths (test).
+- [ ] An event line's left edge is the posts' text's left edge (test).
+- [ ] The 390px layout, the System tab and the ticket screen render as before (existing tests pass unchanged).
+- [ ] `console-sketch.html` shows the column.
+
+## Amendment 2026-12-07 (19): one quiet bar names the thread, its place and its people
+
+Amendment 16 put the title in the pinned bar and again, in full, as the first block of the thread, so at the top of every thread the title showed twice. The first block also held one line mixing three things: the piece of work, the members and who is next. "Who is next" said nothing the owner acted on. The bar's outlined buttons and the rule under it made the top of the thread look boxed in.
+
+| Item | Rule |
+|---|---|
+| The bar, from 900px | One row, pinned: the place, then the title, then the members, then one ⋯ control. The place is the thread's piece of work, or General, followed by " / ", and is a link to it. The title is on one line, cut with an ellipsis. The members are drawn as their marks, overlapping, the owner's mark first, followed by their count. Hovering or focusing them names every member, and pressing them opens that list |
+| The bar, below 900px | Back, the title cut to one line, and ⋯. The place and the members are the first lines of the ⋯ sheet |
+| ⋯ | The one control for the thread's actions, at every width. It opens the menu that is More's sheet below 900px: Rename, Move, Summarise, Mute (Unmute when muted) and Archive, each named as today. It has the accessible name "Thread actions" |
+| The whole title | Pressing the title in the bar shows the whole title, wrapped, in a panel under the bar. Pressing it again, Escape or scrolling closes the panel. The title is also the bar's tooltip |
+| How the bar looks | No rule under the bar and no outline on its controls. A soft shadow under it appears once the thread is scrolled from its top |
+| The thread's first block | It holds only "About <ticket>." and the "Continues" and "Continued in" lines, when the thread has them. It holds no title, no members and no "is next" |
+| What it replaces | Amendment 16's "The header" row and its ticket 51's criterion on the first block. Amendment 4's "Thread header" (the controls in the header from 900px; More's sheet is now ⋯ at every width). In "Mute" and "Archive", "in its header" now reads "in the ⋯ menu". Amendment 4's "Wording" row on "You're next" no longer applies in a thread |
+
+Rejected: the bar's title fading in once the large title has scrolled away. It removes the duplicate but keeps a block the owner reads past on every thread. Rejected: the members as names in the bar. A thread of five or six roles fills the row and pushes the title into its ellipsis. Rejected: Mute and Archive as icons beside ⋯. They are one click quicker, but the bar is quieter with one control. Rejected: a second line in the bar for the place and the members, which makes the pinned bar twice as tall.
+
+### Tickets
+
+### 56. The thread's bar: place, title, members, ⋯
+
+Depends on: ticket 55.
+
+Done when:
+- [ ] From 900px the bar is one row holding the place link, the title cut to one line, the member marks with their count, and ⋯, in that order. Below 900px it holds Back, the title and ⋯ (rendered tests at 390px and 1280px, with a title of 120 bytes and six members).
+- [ ] ⋯ opens Rename, Move, Summarise, Mute or Unmute, and Archive at both widths, and each does what its control does today (tests). Below 900px the sheet's first lines are the place, as a link, and the members.
+- [ ] Hovering or focusing the marks names every member, and pressing them lists the members (test by keyboard).
+- [ ] Pressing the title shows the whole title wrapped under the bar; pressing it again, Escape and scrolling close it (tests).
+- [ ] The bar has no rule under it and no outlined controls; its shadow shows only once the thread is scrolled (rendered tests at the top and scrolled).
+- [ ] The first block shows no title, members or "is next", and shows the ticket and continuation lines when the thread has them (tests of a thread with and without).
+- [ ] `console-sketch.html` shows the bar.
