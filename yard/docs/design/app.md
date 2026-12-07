@@ -154,11 +154,11 @@ Depends on 24 and 26. Done when:
 
 Depends on 24. Done when:
 - [ ] One entry per thread with its reply line, the "needs you" tag and the button for threads with new replies (rendered tests). A done thread is drawn as console ticket 38 gives it.
-- [ ] The box at the foot starts a thread. It has no role control (console-api.md, Amendment 2026-12-07 (16)). Naming a role with `@` is ticket 6's, which adds the panel to this box and the reply box alike; until then a thread started here goes to the triage role.
+- [ ] The box at the foot starts a thread. It has no role control (console-api.md, Amendment 2026-12-07 (16)). Naming a role with `@` is ticket 6's, which adds the panel to this box and the reply box alike; until then a thread started here goes where its page sends it: to the role on a role's page, to the piece of work in its channel, and to the triage role elsewhere.
 
 ### 6. A thread
 
-Depends on 24. Done when:
+Depends on 5 and 24. Done when:
 - [ ] Posts draw in the one layout, with Markdown, day lines, grouping and ticks; a wide table and a long code line scroll inside the post (rendered tests over the fixtures).
 - [ ] The view stays at the newest post while the owner is there, keeps its place while the owner reads back, and loads older posts on reaching the top (tests).
 - [ ] The reply box sends; it grows to eight lines; on iPhone it sits above the keyboard; a draft survives leaving the thread.
