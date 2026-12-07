@@ -21,7 +21,9 @@
 //!
 //! Added here: [`attempt`], which runs one turn through the hub under the
 //! idle, tool idle and deadline windows and a stop, and gives the result as
-//! an [`Outcome`]; and the reading of `compaction_completed`.
+//! an [`Outcome`]; the reading of `compaction_completed` and
+//! `fiber_started`; the job's effort as Fiber's thinking level; the usage
+//! a lost hub leaves; and `cost: null` read as an unknown cost.
 
 pub mod hub;
 
@@ -56,6 +58,10 @@ pub struct BackendResult {
     pub permission_denials: Vec<Value>,
     /// HTTP status the provider reported with an error.
     pub provider_status: Option<u16>,
+    /// Fiber's version, from `fiber_started` or the hub's hello.
+    pub version: Option<String>,
+    /// The model id `usage_recorded` gave.
+    pub model: Option<String>,
 }
 
 /// Token counts as the hub gives them.
@@ -101,6 +107,17 @@ pub fn model_reference(model: &str) -> &str {
     model.strip_prefix("fiber/").unwrap_or(model)
 }
 
+/// Fiber has no effort setting, only a thinking level, and its names are
+/// the job's (`low` to `max`; docs/model-routing.md, "Thinking"). A new
+/// session takes it as `-c thinking=<level>`; a resumed one is switched
+/// with a `model` command (see [`hub::HubRequest::thinking`]).
+fn thinking_override(effort: Option<&str>) -> Vec<String> {
+    effort
+        .filter(|e| !e.is_empty())
+        .map(|e| vec![format!("thinking={e}")])
+        .unwrap_or_default()
+}
+
 /// The hub's socket for a job: `FIBER_HOME` from the job's environment when
 /// it sets one, else the process's, else `~/.fiber`.
 pub fn socket(spec: &Spec) -> Result<PathBuf, String> {
@@ -143,7 +160,8 @@ pub(crate) fn attempt(
         model: spec.model.clone(),
         prompt: spec.prompt.clone(),
         bounds: hub::Bounds::default(),
-        overrides: Vec::new(),
+        overrides: thinking_override(spec.effort.as_deref()),
+        thinking: spec.effort.clone().filter(|e| !e.is_empty()),
         add_dirs: Vec::new(),
         resume: spec.resume.clone(),
     };
@@ -288,6 +306,8 @@ pub fn outcome(r: BackendResult, resumed: Option<&str>, ended: Ended) -> Outcome
         cost_usd: r.cost_usd,
         cost_estimated: r.cost_estimated,
         session_id: r.session_id.or_else(|| resumed.map(String::from)),
+        version: r.version,
+        model: r.model,
         clean_exit: r.clean_exit,
         stderr: r.stderr,
         ended,
@@ -387,6 +407,8 @@ pub fn parse_stdout(stdout: &str, clean_exit: bool, stderr: &str) -> BackendResu
 /// the first resolution and the first completion for an action win.
 #[derive(Debug, Default)]
 struct ActionRecord {
+    /// A `tool_call_requested` named this action.
+    requested: bool,
     action_id: Option<String>,
     tool_name: Option<String>,
     command: Option<String>,
@@ -414,7 +436,11 @@ struct FiberState {
     files_touched: Vec<String>,
     last_assistant: Option<String>,
     phase: Option<String>,
-    usage_by_generation: HashMap<String, (f64, f64)>,
+    usage_by_generation: HashMap<String, Tokens>,
+    /// Fiber's version: `fiber_started`'s, else the hub's hello.
+    version: Option<String>,
+    /// The first model id a `usage_recorded` gave.
+    model: Option<String>,
     exited: Option<serde_json::Value>,
     exited_session: Option<String>,
     actions: HashMap<String, ActionRecord>,
@@ -431,7 +457,37 @@ struct FiberState {
 
 impl FiberState {
     fn tokens_so_far(&self) -> f64 {
-        self.usage_by_generation.values().map(|(i, o)| i + o).sum()
+        self.usage_by_generation
+            .values()
+            .map(|t| t.input_tokens + t.output_tokens)
+            .sum()
+    }
+
+    /// The tokens `usage_recorded` showed so far, summed over generations;
+    /// `None` when it showed none. This is all a run has when the hub is
+    /// lost before `fiber_exited`.
+    fn observed_usage(&self) -> Option<Tokens> {
+        if self.usage_by_generation.is_empty() {
+            return None;
+        }
+        Some(
+            self.usage_by_generation
+                .values()
+                .fold(Tokens::default(), |a, t| Tokens {
+                    input_tokens: a.input_tokens + t.input_tokens,
+                    output_tokens: a.output_tokens + t.output_tokens,
+                    cache_read_tokens: a.cache_read_tokens + t.cache_read_tokens,
+                    cache_write_tokens: a.cache_write_tokens + t.cache_write_tokens,
+                }),
+        )
+    }
+
+    /// Tool calls requested and not yet completed.
+    fn open_tool_calls(&self) -> usize {
+        self.actions
+            .values()
+            .filter(|r| r.requested && r.completion.is_none())
+            .count()
     }
 
     /// The denial list, in the order each action first appeared. An action
@@ -570,6 +626,7 @@ fn action_record<'a>(ev: &serde_json::Value, state: &'a mut FiberState) -> &'a m
 
 fn record_request(ev: &serde_json::Value, state: &mut FiberState) {
     let rec = action_record(ev, state);
+    rec.requested = true;
     if rec.tool_name.is_none() {
         let payload = ev.get("payload");
         rec.tool_name = non_empty(payload, "name");
@@ -659,14 +716,20 @@ fn handle_line(line: &[u8], state: &mut FiberState) -> bool {
             if generation.is_empty() {
                 return changed;
             }
+            if state.model.is_none() {
+                state.model = non_empty(payload, "model");
+            }
             let tokens = payload.and_then(|p| p.get("tokens"));
-            let input = finite(tokens.and_then(|t| t.get("input")));
-            let output = finite(tokens.and_then(|t| t.get("output")));
-            let prev = state.usage_by_generation.get(generation).copied();
-            if prev != Some((input, output)) {
+            let seen = Tokens {
+                input_tokens: finite(tokens.and_then(|t| t.get("input"))),
+                output_tokens: finite(tokens.and_then(|t| t.get("output"))),
+                cache_read_tokens: finite(tokens.and_then(|t| t.get("cache_read"))),
+                cache_write_tokens: cache_write_tokens(tokens),
+            };
+            if state.usage_by_generation.get(generation) != Some(&seen) {
                 state
                     .usage_by_generation
-                    .insert(generation.to_string(), (input, output));
+                    .insert(generation.to_string(), seen);
                 return true;
             }
             changed
@@ -677,6 +740,18 @@ fn handle_line(line: &[u8], state: &mut FiberState) -> bool {
         }
         "tool_call_completed" => {
             record_completion(&ev, state);
+            // The model is on its own again once no call is open: a stall
+            // now is the idle window's, not the tool idle window's.
+            if state.phase.as_deref() == Some("running_tool") && state.open_tool_calls() == 0 {
+                state.phase = Some("waiting".into());
+                return true;
+            }
+            changed
+        }
+        "fiber_started" => {
+            if let Some(v) = non_empty(payload, "version") {
+                state.version = Some(v);
+            }
             changed
         }
         "turn_completed" => changed,
@@ -733,6 +808,8 @@ fn finish(
     _stdin_err: Option<String>,
 ) -> BackendResult {
     let permission_denials = state.denial_list();
+    let usage = state.observed_usage();
+    let (version, model) = (state.version, state.model);
     let session_id = state.session_id.or(state.exited_session);
     let notice_no_model = state.notice_no_model;
     let Some(exited) = state.exited else {
@@ -750,6 +827,9 @@ fn finish(
             clean_exit,
             stderr: stderr.to_string(),
             permission_denials,
+            usage,
+            version,
+            model,
             ..Default::default()
         };
     };
@@ -805,6 +885,8 @@ fn finish(
         stderr: stderr.to_string(),
         permission_denials,
         provider_status,
+        version,
+        model,
     }
 }
 
@@ -883,11 +965,13 @@ fn usage_and_cost(payload: &serde_json::Value) -> (Option<Tokens>, Option<f64>, 
     let output = finite(tokens.get("output"));
     let cache_read = finite(tokens.get("cache_read"));
     let cache_write = cache_write_tokens(Some(tokens));
+    // `cost` is null when billed calls had no known cost: the amount is
+    // unknown, not zero, so no cost is reported and the crate's pricing
+    // fills it in.
     let cost = usage
         .get("cost")
         .and_then(|c| c.as_f64())
-        .filter(|n| n.is_finite())
-        .unwrap_or(0.0);
+        .filter(|n| n.is_finite());
     let subscription = usage
         .get("subscription_cost")
         .and_then(|c| c.as_f64())
@@ -904,7 +988,7 @@ fn usage_and_cost(payload: &serde_json::Value) -> (Option<Tokens>, Option<f64>, 
             cache_read_tokens: cache_read,
             cache_write_tokens: cache_write,
         }),
-        Some(cost + subscription),
+        cost.map(|c| c + subscription),
         estimated,
     )
 }
@@ -959,6 +1043,85 @@ mod tests {
             line,
             json!({"id":"c1","command":"steer","session_id":"s1","args":{"content":[{"type":"text","text":"hi"}]}})
         );
+    }
+
+    fn fold(lines: &[Value]) -> FiberState {
+        let mut state = FiberState::default();
+        for line in lines {
+            handle_line(line.to_string().as_bytes(), &mut state);
+        }
+        state
+    }
+
+    #[test]
+    fn the_phase_leaves_running_tool_when_the_last_call_completes() {
+        let request = |id: &str| json!({"kind":"tool_call_requested","action_id":id,"payload":{"name":"shell"}});
+        let done = |id: &str| json!({"kind":"tool_call_completed","action_id":id,"payload":{"status":"completed"}});
+        let mut state = FiberState::default();
+        let line = |v: Value, state: &mut FiberState| handle_line(v.to_string().as_bytes(), state);
+        line(request("a1"), &mut state);
+        line(request("a2"), &mut state);
+        assert_eq!(state.phase.as_deref(), Some("running_tool"));
+        // One call is still open, and a repeat completion counts once.
+        assert!(!line(done("a1"), &mut state));
+        assert!(!line(done("a1"), &mut state));
+        assert_eq!(state.phase.as_deref(), Some("running_tool"));
+        // The last one ends the phase, and that is published.
+        assert!(line(done("a2"), &mut state));
+        assert_ne!(state.phase.as_deref(), Some("running_tool"));
+        // The next call starts it again.
+        line(request("a3"), &mut state);
+        assert_eq!(state.phase.as_deref(), Some("running_tool"));
+    }
+
+    #[test]
+    fn a_null_cost_is_unknown_and_a_number_is_kept() {
+        let exit = |usage: Value| {
+            json!({"kind":"fiber_exited","payload":{"exit_code":0,"text":"DONE","usage":usage}})
+                .to_string()
+        };
+        let tokens = json!({"input":1,"output":2,"cache_read":0,"cache_write":0});
+        let unknown = parse_stdout(
+            &exit(json!({"tokens":tokens,"cost":null,"subscription_cost":0})),
+            true,
+            "",
+        );
+        assert_eq!(unknown.cost_usd, None);
+        let zero = parse_stdout(
+            &exit(json!({"tokens":tokens,"cost":0,"subscription_cost":0})),
+            true,
+            "",
+        );
+        assert_eq!(zero.cost_usd, Some(0.0));
+        assert!(!zero.cost_estimated);
+        let sub = parse_stdout(
+            &exit(json!({"tokens":tokens,"cost":0.5,"subscription_cost":0.25})),
+            true,
+            "",
+        );
+        assert_eq!(sub.cost_usd, Some(0.75));
+        assert!(sub.cost_estimated);
+    }
+
+    #[test]
+    fn a_stream_with_no_exit_keeps_its_observed_usage() {
+        let state = fold(&[
+            json!({"kind":"usage_recorded","payload":{"generation_id":"g1","model":"p/m","tokens":{"input":10,"output":2,"cache_read":4,"cache_write":{"x":3}}}}),
+            json!({"kind":"usage_recorded","payload":{"generation_id":"g2","tokens":{"input":5,"output":1}}}),
+            // A repeat of a generation replaces it, never adds.
+            json!({"kind":"usage_recorded","payload":{"generation_id":"g2","tokens":{"input":6,"output":1}}}),
+        ]);
+        let r = finish(state, false, "", None);
+        assert_eq!(
+            r.usage,
+            Some(Tokens {
+                input_tokens: 16.0,
+                output_tokens: 3.0,
+                cache_read_tokens: 4.0,
+                cache_write_tokens: 3.0
+            })
+        );
+        assert_eq!(r.model.as_deref(), Some("p/m"));
     }
 
     #[test]

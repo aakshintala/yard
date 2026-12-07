@@ -157,6 +157,7 @@ fn serve(conn: UnixStream, turn: Turn, log: &Mutex<Vec<Value>>) {
                     return;
                 }
             }
+            "model" => send(&mut out, accept(json!({})), None),
             "close" if cmd["args"]["now"] == true => {
                 send(&mut out, accept(Value::Null), None);
                 send(
@@ -369,6 +370,11 @@ impl Clock for Fake {
 
 /// While a tool runs the tool window applies, and the session is closed
 /// when it runs out; a deadline that is due closes it too.
+///
+/// The clock moves on its own until the run ends, so the test does not
+/// depend on when the client reads the held tool request: whatever the
+/// order, the clock ends up past the tool window with the tool running. The
+/// idle window is out of reach, so only the tool window can end the run.
 #[test]
 fn the_windows_and_the_deadline_close_the_session() {
     let hub_ = hub(vec![Turn::Hold(stream("fiber-clean-end"))]);
@@ -377,12 +383,19 @@ fn the_windows_and_the_deadline_close_the_session() {
         ms: AtomicU64::new(0),
     };
     let mut s = spec(&hub_);
-    s.idle = Duration::from_secs(600);
+    s.idle = Duration::from_secs(100_000_000);
     s.tool_idle = Duration::from_secs(30);
-    let done = harness::run_with_clock(&s, &Handle::default(), &clock, &mut |event| {
-        if matches!(event, Event::Session(_)) {
-            clock.ms.fetch_add(31_000, Ordering::SeqCst);
-        }
+    let over = std::sync::atomic::AtomicBool::new(false);
+    let done = std::thread::scope(|scope| {
+        scope.spawn(|| {
+            while !over.load(Ordering::SeqCst) {
+                clock.ms.fetch_add(31_000, Ordering::SeqCst);
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        });
+        let done = harness::run_with_clock(&s, &Handle::default(), &clock, &mut |_| {});
+        over.store(true, Ordering::SeqCst);
+        done
     });
     assert_eq!(done.last.ended, Ended::ToolIdle);
     assert_eq!(named(&commands(&hub_), "close")[0]["args"]["now"], true);
@@ -439,4 +452,119 @@ fn no_hub_is_an_error() {
     assert_eq!(done.status, "ERROR");
     let error = done.last.error.unwrap();
     assert!(error.contains("cannot connect to hub socket"), "{error}");
+}
+
+/// `fiber_started` gives the version and `usage_recorded` the model; the
+/// hub's own version is the fallback when the history is not replayed, as
+/// on a resume.
+#[test]
+fn the_version_and_the_model_come_from_the_stream() {
+    let mut lines = stream("fiber-clean-end");
+    lines.insert(
+        0,
+        json!({"kind":"fiber_started","session_id":SESSION,"schema_version":1,
+            "payload":{"version":"0.0.7","resumed":false}})
+        .to_string(),
+    );
+    let h = hub(vec![Turn::Play(lines)]);
+    let done = harness::run(&spec(&h), &Handle::default(), &mut |_| {});
+    assert_eq!(done.last.version.as_deref(), Some("0.0.7"));
+    assert_eq!(
+        done.last.model.as_deref(),
+        Some("opencode-go/muse-spark-1.3-contributor")
+    );
+
+    let h = hub(vec![Turn::Play(stream("fiber-resumed"))]);
+    let mut s = spec(&h);
+    s.resume = Some(SESSION.into());
+    let done = harness::run(&s, &Handle::default(), &mut |_| {});
+    assert_eq!(done.last.version.as_deref(), Some("0.0.0"));
+    assert!(done.last.model.is_some());
+}
+
+/// The job's effort is Fiber's thinking level: a new session starts with it
+/// as an override, a resumed one is switched to it before the prompt.
+#[test]
+fn the_effort_is_the_thinking_level() {
+    let h = hub(vec![Turn::Play(stream("fiber-clean-end"))]);
+    let mut s = spec(&h);
+    s.effort = Some("high".into());
+    let done = harness::run(&s, &Handle::default(), &mut |_| {});
+    assert_eq!(done.status, "DONE", "{:?}", done.last);
+    let cmds = commands(&h);
+    assert_eq!(
+        named(&cmds, "start")[0]["args"]["overrides"],
+        json!(["thinking=high"])
+    );
+    assert!(named(&cmds, "model").is_empty());
+
+    let h = hub(vec![Turn::Play(stream("fiber-resumed"))]);
+    let mut s = spec(&h);
+    s.effort = Some("low".into());
+    s.resume = Some(SESSION.into());
+    let done = harness::run(&s, &Handle::default(), &mut |_| {});
+    assert_eq!(done.status, "DONE", "{:?}", done.last);
+    let cmds = commands(&h);
+    assert!(named(&cmds, "start").is_empty());
+    let kinds: Vec<&str> = cmds
+        .iter()
+        .map(|c| c["command"].as_str().unwrap())
+        .collect();
+    let model = kinds.iter().position(|k| *k == "model").unwrap();
+    let prompt = kinds.iter().position(|k| *k == "prompt").unwrap();
+    assert!(model < prompt, "{kinds:?}");
+    assert_eq!(
+        named(&cmds, "model")[0]["args"],
+        json!({"model":"opencode-go/muse-spark-1.3-contributor","thinking":"low"})
+    );
+
+    // No effort: the model's own default, nothing sent.
+    let h = hub(vec![Turn::Play(stream("fiber-clean-end"))]);
+    harness::run(&spec(&h), &Handle::default(), &mut |_| {});
+    assert!(
+        named(&commands(&h), "start")[0]["args"]
+            .get("overrides")
+            .is_none()
+    );
+}
+
+/// `cost: null` means billed calls with no known cost: the run has no
+/// reported cost, so the crate prices it, and an estimate is marked as one.
+#[test]
+fn an_unknown_cost_is_not_zero() {
+    let lines = stream("fiber-clean-end")
+        .into_iter()
+        .map(|l| {
+            l.replace(
+                "\"cost\":0.0,\"subscription_cost\":0.000603378",
+                "\"cost\":null,\"subscription_cost\":0",
+            )
+        })
+        .collect();
+    let h = hub(vec![Turn::Play(lines)]);
+    let done = harness::run(&spec(&h), &Handle::default(), &mut |_| {});
+    assert_eq!(done.status, "DONE");
+    assert_eq!(done.cost_usd, None);
+    assert!(done.cost_estimated);
+}
+
+/// The hub is lost after usage was recorded and before the run's exit: the
+/// run's usage is what the stream showed, not nothing.
+#[test]
+fn usage_seen_before_the_hub_was_lost_is_kept() {
+    let all = stream("fiber-clean-end");
+    // turn_started, usage_recorded, text_completed: the cut follows the third.
+    let lines = vec![all[0].clone(), all[3].clone(), all[1].clone()];
+    let h = hub(vec![Turn::Cut(lines)]);
+    let done = harness::run(&spec(&h), &Handle::default(), &mut |_| {});
+    assert_eq!(done.status, "ERROR");
+    assert_eq!(
+        done.usage,
+        Usage {
+            input: 5542,
+            output: 88,
+            cache_read: 0,
+            cache_write: 0
+        }
+    );
 }

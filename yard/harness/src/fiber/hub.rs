@@ -748,6 +748,8 @@ struct HubConn {
     reader: BufReader<UnixStream>,
     partial: Vec<u8>,
     shared: Arc<Shared>,
+    /// The hub's `fiber_version`, from its hello.
+    fiber_version: Option<String>,
 }
 
 /// Connect to the hub socket, read `hub_hello` and return the connection.
@@ -765,6 +767,7 @@ fn connect(socket_path: &Path, bounds: &Bounds, shared: Arc<Shared>) -> Result<H
         reader: BufReader::new(stream),
         partial: Vec::new(),
         shared,
+        fiber_version: None,
     };
     let deadline = now(&conn.shared) + clamp_bound(bounds.ack_wait);
     let raw = loop {
@@ -805,11 +808,12 @@ fn connect(socket_path: &Path, bounds: &Bounds, shared: Arc<Shared>) -> Result<H
         let seen = version
             .map(|v| v.to_string())
             .unwrap_or_else(|| "missing".to_string());
-        let fiber_version = hello_fiber_version(&hello);
+        let fiber_version = hello_fiber_version(&hello).unwrap_or("unknown");
         return Err(crash_text(format!(
             "the hub speaks schema_version {seen}; yard reads 1; fiber_version {fiber_version}"
         )));
     }
+    conn.fiber_version = hello_fiber_version(&hello).map(String::from);
     {
         let mut out = lock(&conn.shared.out);
         out.writer = Some(writer);
@@ -820,13 +824,13 @@ fn connect(socket_path: &Path, bounds: &Bounds, shared: Arc<Shared>) -> Result<H
     Ok(conn)
 }
 
-fn hello_fiber_version(hello: &serde_json::Value) -> &str {
+fn hello_fiber_version(hello: &serde_json::Value) -> Option<&str> {
     hello
         .get("payload")
         .and_then(|p| p.get("fiber_version"))
         .and_then(|v| v.as_str())
         .or_else(|| hello.get("fiber_version").and_then(|v| v.as_str()))
-        .unwrap_or("unknown")
+        .filter(|v| !v.is_empty())
 }
 
 /// `FIBER_HOME` when it is set and absolute, `<homedir>/.fiber` when it is
@@ -959,6 +963,18 @@ pub fn steer_command(id: &str, session_id: &str, prompt: &str) -> String {
 
 pub fn cancel_command(id: &str, session_id: &str) -> String {
     serde_json::json!({"id":id,"command":"cancel","session_id":session_id}).to_string()
+}
+
+/// Switches a session's thinking level at its next turn boundary
+/// (docs/invocation.md, `model`); the model is named again, unchanged.
+fn model_command(id: &str, session_id: &str, model: &str, thinking: &str) -> String {
+    serde_json::json!({
+        "id": id,
+        "command": "model",
+        "session_id": session_id,
+        "args": {"model": model, "thinking": thinking},
+    })
+    .to_string()
 }
 
 fn add_directory_command(id: &str, session_id: &str, path: &str) -> String {
@@ -1909,6 +1925,9 @@ pub struct HubRequest {
     pub bounds: Bounds,
     /// Values passed to Fiber's `start` command as CLI configuration overrides.
     pub overrides: Vec<String>,
+    /// The thinking level a resumed session is switched to before its
+    /// prompt (a new session takes it in `overrides`).
+    pub thinking: Option<String>,
     /// Directories added to a fresh session before its first prompt.
     pub add_dirs: Vec<String>,
     /// Existing session id; when set, the client skips `start`.
@@ -1991,9 +2010,10 @@ fn drive_turn(
     let model = super::model_reference(&req.model).to_string();
     let mut conn = match connect(socket, &req.bounds, Arc::clone(&shared)) {
         Ok(ok) => ok,
-        Err(text) => return crash_result(None, Vec::new(), text),
+        Err(text) => return crash_result(None, &super::FiberState::default(), text),
     };
     let mut rest = Rest::new(on, &req.bounds);
+    rest.state.version = conn.fiber_version.clone();
     let mut known = known_ids(&rest, &shared);
     let session_id = if let Some(session_id) = req.resume.as_ref() {
         session_id.clone()
@@ -2284,6 +2304,58 @@ fn drive_turn(
             )));
         }
     }
+    // A resumed session was started with its old thinking level, and `start`'s
+    // overrides cannot reach it: switch it before the prompt's turn.
+    if req.resume.is_some()
+        && let Some(level) = req.thinking.as_deref()
+    {
+        let switch_id = new_command_id();
+        let switch_send = {
+            lock(&shared.out).send_session_checked(
+                &switch_id,
+                &model_command(&switch_id, &session_id, &model, level),
+            )
+        };
+        match switch_send {
+            SendResult::Sent => match conn.await_ack_reconnecting(
+                &switch_id,
+                &mut known,
+                &mut rest,
+                &shared,
+                ack_deadline(&shared, &req.bounds, "model"),
+                true,
+                socket,
+                &req.bounds,
+                |_| None,
+            ) {
+                WaitOutcome::Ack(Ack::Accepted { .. }) => {}
+                WaitOutcome::Ack(Ack::Rejected { code, message }) => {
+                    return fail_with_cleanup(
+                        &mut conn,
+                        &mut rest,
+                        crash_text(format!("hub rejected model: {code}: {message}")),
+                    );
+                }
+                WaitOutcome::Stopped(step) => {
+                    if let Some(done) = apply_step(&mut conn, &mut rest, step) {
+                        return done;
+                    }
+                }
+                WaitOutcome::Lost => {
+                    return fail_with_cleanup(&mut conn, &mut rest, lost_text(&session_id));
+                }
+            },
+            SendResult::Failed => {
+                return fail_with_cleanup(&mut conn, &mut rest, lost_text(&session_id));
+            }
+            SendResult::Skipped if lock(&shared.out).intent == Intent::None => {
+                return fail_with_cleanup(&mut conn, &mut rest, lost_text(&session_id));
+            }
+            // A stop landed first: the prompt's own `Skipped` handling ends
+            // the run.
+            SendResult::Skipped => {}
+        }
+    }
     let prompt_id = new_command_id();
     // The prompt ack budget is one total (R17): a `turn_completed` read
     // before the ack folds and closes once but resets nothing, so the
@@ -2495,7 +2567,7 @@ impl<'a> Rest<'a> {
     }
 
     fn crash(&mut self, text: String) -> BackendResult {
-        crash_result(self.session_id.clone(), self.state.denial_list(), text)
+        crash_result(self.session_id.clone(), &self.state, text)
     }
 
     /// One tick after the line of the pass (the line first, R3): arm or end
@@ -2952,7 +3024,7 @@ impl<'a> Rest<'a> {
         };
         crash_result(
             self.session_id.clone(),
-            self.state.denial_list(),
+            &self.state,
             format!(
                 "session exited before the turn started ({reason})\nThe run ended before the turn started."
             ),
@@ -3053,9 +3125,12 @@ fn lost_text(session_id: &str) -> String {
     ))
 }
 
+/// A run that ended in error. It keeps what the stream showed before: the
+/// denials, the usage so far, the version and the model, so a lost hub does
+/// not make a run's spend vanish.
 fn crash_result(
     session_id: Option<String>,
-    permission_denials: Vec<serde_json::Value>,
+    state: &super::FiberState,
     text: String,
 ) -> BackendResult {
     BackendResult {
@@ -3063,7 +3138,10 @@ fn crash_result(
         session_id,
         is_error: Some(true),
         clean_exit: false,
-        permission_denials,
+        permission_denials: state.denial_list(),
+        usage: state.observed_usage(),
+        version: state.version.clone(),
+        model: state.model.clone(),
         ..Default::default()
     }
 }
