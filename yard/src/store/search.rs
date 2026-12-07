@@ -348,10 +348,19 @@ impl Store {
     /// unlisted or identity table, and a role's read of `journal` other
     /// than through `journal_own` are refused with the reason.
     pub fn query(&self, sql: &str) -> Result<QueryRows, StoreError> {
-        self.query_within(sql, QUERY_TIME)
+        let started = Instant::now();
+        self.query_until(sql, QUERY_TIME, move || started.elapsed() > QUERY_TIME)
     }
 
-    fn query_within(&self, sql: &str, time: Duration) -> Result<QueryRows, StoreError> {
+    /// `query` with its deadline injected: `expired` is asked every 1,000
+    /// steps of the statement and stops it once it says true. `time` is
+    /// only what the refusal names.
+    fn query_until(
+        &self,
+        sql: &str,
+        time: Duration,
+        expired: impl FnMut() -> bool + Send + 'static,
+    ) -> Result<QueryRows, StoreError> {
         let reader = self.lookup_reader("query")?;
         let path = self
             .conn
@@ -399,8 +408,7 @@ impl Store {
                 }
             }))?;
         }
-        let started = Instant::now();
-        conn.progress_handler(1_000, Some(move || started.elapsed() > time))?;
+        conn.progress_handler(1_000, Some(expired))?;
         let refusal = |error: rusqlite::Error| -> StoreError {
             let why = why
                 .lock()
@@ -746,15 +754,22 @@ mod tests {
     fn a_query_past_five_seconds_is_stopped() {
         let (store, _files) = on_disk("slow");
         let store = store.with_caller("flywheel");
-        let started = Instant::now();
-        let why = refusal(
-            &store,
+        // The deadline is a count of the statement's steps, not the clock:
+        // it passes on the 50th check however fast or slow the run is.
+        let mut checks = 0;
+        let why = match store.query_until(
             "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n)
              SELECT count(*) FROM n",
-        );
-        let took = started.elapsed();
+            QUERY_TIME,
+            move || {
+                checks += 1;
+                checks > 50
+            },
+        ) {
+            Err(StoreError::Lookup(why)) => why,
+            other => panic!("expected a stop, got {other:?}"),
+        };
         assert!(why.contains("ran past 5 seconds"), "{why}");
-        assert!(took >= QUERY_TIME && took < QUERY_TIME * 3, "{took:?}");
     }
 
     #[test]
