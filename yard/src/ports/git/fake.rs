@@ -262,7 +262,11 @@ impl FakeGit {
 
     /// The uncommitted paths the ticket's latest save held.
     pub fn saved_paths(&self, ticket: TicketId) -> Vec<String> {
-        self.saved_paths.borrow().get(&ticket).cloned().unwrap_or_default()
+        self.saved_paths
+            .borrow()
+            .get(&ticket)
+            .cloned()
+            .unwrap_or_default()
     }
 
     /// Make the next `save_closed` fail, as a refused push.
