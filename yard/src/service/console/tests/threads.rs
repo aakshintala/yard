@@ -349,7 +349,9 @@ fn a_finished_piece_of_work_is_a_hidden_row_of_nav_with_no_unread() {
     open_work(&world, "eval", None);
     let nav = json_of(&world, "/api/nav");
     assert_eq!(nav["works"][0]["hidden"], false);
-    world.clock.advance(std::time::Duration::from_secs(8 * 24 * 3600));
+    world
+        .clock
+        .advance(std::time::Duration::from_secs(8 * 24 * 3600));
     let nav = json_of(&world, "/api/nav");
     let eval = &nav["works"][0];
     assert_eq!(
