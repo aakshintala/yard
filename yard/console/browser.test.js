@@ -12,6 +12,7 @@
      from 900px, and a focused post opens Reply and Copy text by the menu key and by Shift+F10;
    - at 390px text selected in a post shows Quote below the selection, and at 1280px above it; a selection over two posts
      shows none; Quote writes the text into the box as a quote and focuses it; at 1280px the menu key offers it too;
+   - at 390px and 1280px "All threads" over 45 threads shows 20 rows, then 40 and 45 after two presses of "Show older";
    - at 390px and 1280px the box of a reply, a new thread and Direct holds the text and Send, with no role control or chip;
      typing @ opens the roles above the box, inside the page, and a press on one writes @<name>;
    - at 390px and 1280px the box of a thread and of Direct grows from two lines to eight and then scrolls, and a post that
@@ -349,6 +350,28 @@ wait("the thread", () => D().getElementById("post-14") && text(14) && text(12) &
   });
 });
 </script>`;
+/* "All threads" over 45 threads (the fixture padded): 20 rows, then 40 and 45 after two presses of "Show older", which
+   is then gone (t-379). */
+const pagingHarness = w => `<!doctype html><meta charset="utf-8"><body style="margin:0">
+<iframe id="f" style="width:${w}px;height:900px;border:0" src="index.html?fixtures=1#all"></iframe>
+<pre id="result"></pre><script>
+const f = document.getElementById("f"), D = () => f.contentDocument, out = { counts: [] };
+const rows = () => D().querySelectorAll("#list [data-row]").length, more = () => D().querySelector("#list [data-list-older]");
+const done = msg => { if (msg) out.error = msg; document.getElementById("result").textContent = JSON.stringify(out); };
+const wait = (label, ok, then, n = 0) => { let v = false; try { v = ok(); } catch (e) {} if (v) return then();
+  if (n > 300) return done("timed out waiting for " + label + " after " + JSON.stringify(out)); setTimeout(() => wait(label, ok, then, n + 1), 50); };
+const press = (want, then) => { const b = more(); if (!b) return done("no Show older before " + want); b.click(); wait(want + " rows", () => rows() >= want, () => { out.counts.push(rows()); then(); }); };
+f.addEventListener("load", () => wait("the first page", () => rows() > 0 && more(), () => {
+  out.counts.push(rows()); out.label = more().textContent.trim();
+  press(40, () => press(45, () => setTimeout(() => { out.counts.push(rows()); out.gone = !more(); done(); }, 300)));
+}));
+</script>`;
+/* The thread fixture padded to 45 threads for the paging harness: 33 more, each with its own newest post. */
+function paddedThreads(d) {
+  const t = d.topics[0];
+  for (let i = 1; d.topics.length < 45; i++) d.topics.push({ ...t, id: 5000 + i, title: `Padded thread ${i}`, owes: [], unread: false, last_id: 10000 + i, last_at: t.last_at + i * 60000 });
+  return d;
+}
 /* A long thread, or a long Direct page, for the follow harness: the fixture padded to more than a screen, plus `added`. */
 const longText = i => `Post ${i}. ` + "A line of the thread that takes some room on the page, so that the thread is longer than a screen. ".repeat(4);
 const FOLLOW = {
@@ -392,6 +415,7 @@ function olderPage(d) {
   const farLog = [];
   const farUrl = `http://127.0.0.1:${far.address().port}`;
   const nearLog = [], added = {}, older = new Set(), anchorSteps = {};
+  let pad45 = false;
   const near = await serve((req, res) => {
     const url = new URL(req.url, "http://x");
     nearLog.push(url.pathname);
@@ -400,6 +424,7 @@ function olderPage(d) {
     if (url.pathname === "/anchor-step") { const f = url.searchParams.get("f"); (anchorSteps[f] = anchorSteps[f] || []).push(url.searchParams.get("s")); return res.writeHead(204).end(); }
     if (url.pathname === "/follow-older") { older.add(url.searchParams.get("f")); return res.writeHead(204).end(); }
     if (url.pathname === "/follow-grow") { const f = url.searchParams.get("f"); added[f] = (added[f] || 0) + 1; return res.writeHead(204).end(); }
+    if (url.pathname === "/paging.html") return res.writeHead(200, { "content-type": "text/html" }).end(pagingHarness(url.searchParams.get("w")));
     if (url.pathname === "/harness.html") return res.writeHead(200, { "content-type": "text/html" }).end(harness);
     if (url.pathname === "/typing.html") return res.writeHead(200, { "content-type": "text/html" }).end(typingHarness(url.searchParams.get("w"), url.searchParams.get("hash"), url.searchParams.get("f")));
     if (url.pathname === "/box.html") return res.writeHead(200, { "content-type": "text/html" }).end(boxHarness(url.searchParams.get("w"), url.searchParams.get("hash")));
@@ -425,6 +450,7 @@ function olderPage(d) {
         text: "Fix it (t-5) is stopped: CI failed\n\nIt waits on you.", detail: "seen: " + "a_long_unbroken_log_line_".repeat(12) + "\n**not bold**" });
       body = JSON.stringify(d);
     }
+    if (pad45 && url.pathname === "/fixtures/threads.json") body = JSON.stringify(paddedThreads(JSON.parse(body)));
     if (FOLLOW[url.pathname] && older.delete(url.pathname)) body = JSON.stringify(olderPage(JSON.parse(body)));
     else if (FOLLOW[url.pathname]) body = JSON.stringify(anchored(FOLLOW[url.pathname], padded(FOLLOW[url.pathname], JSON.parse(body), added[url.pathname] || 0), anchorSteps[url.pathname] || []));
     res.writeHead(200, { "content-type": type }).end(body);
@@ -534,6 +560,19 @@ function olderPage(d) {
         }
       }
     }
+    // "All threads" pages at both widths (t-379).
+    for (const w of [390, 1280]) {
+      pad45 = true;
+      const o = await dump(`${base}/paging.html?w=${w}`, "--virtual-time-budget=20000");
+      pad45 = false;
+      const m = /<pre id="result">([\s\S]*?)<\/pre>/.exec(o);
+      assert.ok(m && m[1], `${w}px: the paging harness wrote a result`);
+      const v = JSON.parse(m[1].replace(/&quot;/g, '"').replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">")), at = `${w}px: `, show = " " + m[1];
+      assert.ok(!v.error, at + v.error + show);
+      assert.deepEqual(v.counts, [20, 40, 45, 45], at + "All threads shows 20, then 40, then 45" + show);
+      assert.equal(v.label, "Show older", at + show);
+      assert.ok(v.gone, at + "after the last page Show older is gone" + show);
+    }
     // The header and a post's menu at both widths (Amendment 2026-12-07 (16)).
     for (const w of [390, 1280]) {
       const o = await dump(`${base}/menu.html?w=${w}`, "--virtual-time-budget=20000");
@@ -576,6 +615,7 @@ function olderPage(d) {
         assert.ok(v.second.value.startsWith(v.quoted.value) && /\n\n> [^\n]+\n\n$/.test(v.second.value) && v.second.box && /^Replying to Flywheel: /.test(v.second.replying), at + "a second quote goes after the first and the reply answers it" + show);
       }
     }
+    console.log("ok   headless Chrome: at 390px and 1280px All threads over 45 threads shows 20, then 40, then 45 after two presses of Show older, which is then gone");
     console.log("ok   headless Chrome: text selected in a post shows Quote below it at 390px and above it at 1280px, none over two posts; Quote writes it into the box, and the menu key offers it from 900px");
     // The box at both widths: the text and Send, no role control or chip; @ opens the roles above it (Amendment 2026-12-07 (17)).
     for (const w of [390, 1280]) {
