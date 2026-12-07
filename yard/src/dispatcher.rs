@@ -1175,8 +1175,18 @@ fn resume_harness_wait(
     name: &str,
     id: TicketId,
 ) -> Result<(), StoreError> {
+    resume_with(shared, id, || store.condition_release(name, id))
+}
+
+/// [`resume_harness_wait`] with `release` letting the wait go, so a test can
+/// count lanes at each step of the transition.
+fn resume_with(
+    shared: &Shared,
+    id: TicketId,
+    release: impl FnOnce() -> Result<bool, StoreError>,
+) -> Result<(), StoreError> {
     let marked = shared.lock().harness_resumed.insert(id);
-    let released = store.condition_release(name, id);
+    let released = release();
     if released.is_err() && marked {
         shared.lock().harness_resumed.remove(&id);
     }
@@ -4336,44 +4346,45 @@ mod tests {
         assert_eq!(used.taking, [id]);
     }
 
-    /// t-336: a harness wait released while the console or `yard status`
-    /// counts lanes never shows its idle waiter taking a lane: the count
-    /// either sees the wait still held or finds the ticket resumed.
+    /// t-336: a lane count taken at any step of a harness wait's release
+    /// never shows the idle waiter taking a lane: before the store lets the
+    /// wait go the ticket is marked resumed, and after it the mark is still
+    /// there, so a count that reads the ticket's standing and then the mark
+    /// sees the wait held or the ticket resumed. The counts run inside the
+    /// release, between its steps, so the interleaving is fixed.
     #[test]
-    fn a_harness_wait_released_mid_count_never_shows_its_waiter_taking_a_lane() {
+    fn a_lane_count_at_each_step_of_a_harness_release_never_counts_the_waiter() {
         let lanes = Arc::new(Gap(Mutex::new(None)));
-        let (dispatcher, shared, store, _, id, name) = harness_waiter("harness-resume-race", lanes);
-        let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let releaser = {
-            let (shared, done, name) = (shared.clone(), done.clone(), name.clone());
-            let database = dispatcher.config.database.clone();
-            std::thread::spawn(move || {
-                let clock: Arc<dyn Clock> =
-                    Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
-                let store = Store::open(&database, clock).unwrap();
-                for round in 0..500 {
-                    if round > 0 {
-                        // The ticket waits again; only while it is held does
-                        // the resumed mark come off, as a pass start does.
-                        store
-                            .harness_hold(&name, id, "build", crate::types::Tier::Normal, &[])
-                            .unwrap();
-                        shared.lock().harness_resumed.remove(&id);
-                    }
-                    resume_harness_wait(&store, &shared, &name, id).unwrap();
-                }
-                done.store(true, std::sync::atomic::Ordering::SeqCst);
-            })
-        };
+        let (_, shared, store, _, id, name) = harness_waiter("harness-resume-steps", lanes);
         let running = BTreeSet::new();
-        let mut counts = 0;
-        while !done.load(std::sync::atomic::Ordering::SeqCst) {
-            let used = lanes_in_use(&store, &shared, &[id], &running, None).unwrap();
-            assert!(used.taking.is_empty(), "an idle resumed waiter took a lane");
-            counts += 1;
+        let count = || lanes_in_use(&store, &shared, &[id], &running, None).unwrap();
+        assert!(count().taking.is_empty());
+        let mut seen = Vec::new();
+        resume_with(&shared, id, || {
+            assert!(shared.lock().harness_resumed.contains(&id), "marked first");
+            seen.push(count());
+            let released = store.condition_release(&name, id);
+            seen.push(count());
+            released
+        })
+        .unwrap();
+        assert!(store.conditions_held(id).unwrap().is_empty());
+        seen.push(count());
+        for used in &seen {
+            assert!(used.taking.is_empty(), "{seen:?}");
+            assert_eq!(used.held_parked, [id]);
         }
-        releaser.join().unwrap();
-        assert!(counts > 0);
+        // A release that fails takes the mark off: the wait still holds.
+        let failed = resume_with(&shared, TicketId(id.0 + 1000), || {
+            Err(StoreError::NotWal("test".into()))
+        });
+        assert!(failed.is_err());
+        assert!(
+            !shared
+                .lock()
+                .harness_resumed
+                .contains(&TicketId(id.0 + 1000))
+        );
     }
 
     /// Every lane of `host` but `free` held by a filler ticket.
