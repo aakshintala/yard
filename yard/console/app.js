@@ -624,7 +624,8 @@ function scrollBox(el) {
   }
   return document.scrollingElement;
 }
-/* True when the newest post shows between the box's top (below a sticky header) and the composer. */
+/* True when the newest post's end shows between the box's top (below a sticky header) and the composer: a long post whose
+   top alone shows is not in view, so a reply that arrives while the owner reads it moves nothing. */
 function newestInView(posts) {
   const items = posts.querySelectorAll('[id^="post-"], .trow'), last = items[items.length - 1];
   if (!last) return true;
@@ -633,7 +634,7 @@ function newestInView(posts) {
   let top = page ? 0 : box.getBoundingClientRect().top, bottom = page ? window.innerHeight : box.getBoundingClientRect().bottom;
   if (page && head) top = Math.max(top, head.getBoundingClientRect().bottom);
   if (foot) bottom = Math.min(bottom, foot.getBoundingClientRect().top);
-  return r.bottom > top + 1 && r.top < bottom - 1;
+  return r.bottom > top + 1 && r.bottom <= bottom + 2;
 }
 function toNewest() {
   const posts = standPosts();

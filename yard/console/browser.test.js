@@ -59,10 +59,13 @@ const look = () => {
 setTimeout(look, 100);
 </script>`;
 
-/* Where the thread stands: the page opens `hash` in an iframe `w` px wide, then a post arrives (the fixture `f` grows by
-   one through /follow-grow, and the page polls) while the newest post is in view; then the box is scrolled to the top and
-   another arrives; then "New messages" is pressed. What the reader sees is measured from the page's boxes, not the app's
-   own state: the posts show between the sticky header (or the posts box's top) and the composer. */
+/* Where the thread stands: the page opens `hash` in an iframe `w` px wide. A post arrives (the fixture `f` grows by one
+   through /follow-grow, and the page polls) while the newest post is in view. Then the box is scrolled up until the
+   newest post's end sits half its height below the composer, so its top shows and its end does not, and another arrives; "New messages" is pressed. Then the box is
+   scrolled to the top, another arrives, and it is pressed again. What the reader sees is measured from the page's boxes,
+   not the app's own state: the posts show between the sticky header (or the posts box's top) and the composer. Each step
+   waits for what it measures (a post drawn, the scroll applied, the button gone), not for a fixed time: the page draws a
+   post and decides where the box stands in one pass, so once the post is there the scroll has been decided. */
 const followHarness = (w, hash, f) => `<!doctype html><meta charset="utf-8"><body style="margin:0">
 <iframe id="f" style="width:${w}px;height:800px;border:0" src="index.html?fixtures=1#${hash}"></iframe>
 <pre id="result"></pre><script>
@@ -81,21 +84,31 @@ const atNewest = () => { const r = newest().getBoundingClientRect(), v = shown()
 const button = () => { const b = D().querySelector("[data-newest]"); if (!b) return { shown: false }; const r = b.getBoundingClientRect();
   return { shown: !b.hidden && r.height > 0, inPage: r.top >= 0 && r.bottom <= W().innerHeight, aboveComposer: r.bottom <= shown().bottom + 1, label: b.textContent }; };
 const done = msg => { if (msg) out.error = msg; document.getElementById("result").textContent = JSON.stringify(out); };
-const wait = (ok, then, n = 0) => { let v = false; try { v = ok(); } catch (e) {} if (v) return setTimeout(then, 300); if (n > 200) return done("timed out after " + Object.keys(out).join(", ")); setTimeout(() => wait(ok, then, n + 1), 50); };
-const grow = then => { const n = items().length; fetch("/follow-grow?f=${f}").then(() => { W().refresh(); wait(() => items().length > n, then); }); };
-wait(() => items().length > 10, () => {
+const wait = (label, ok, then, n = 0) => { let v = false; try { v = ok(); } catch (e) {} if (v) return then();
+  if (n > 300) return done("timed out waiting for " + label + " after " + Object.keys(out).join(", ")); setTimeout(() => wait(label, ok, then, n + 1), 50); };
+const box = () => { const p = posts(); return getComputedStyle(p).overflowY === "auto" && p.scrollHeight > p.clientHeight ? p : D().scrollingElement; };
+const grow = (label, then) => { const n = items().length; fetch("/follow-grow?f=${f}").then(() => { W().refresh(); wait(label, () => items().length > n, then); }); };
+const scrollTo = (label, top, then) => { box().scrollTop = top; wait(label, () => Math.abs(box().scrollTop - Math.max(0, top)) <= 1, then); };
+/* A post arrives while the owner is scrolled up: record whether anything moved and the button, press it, wait until the
+   newest post shows and the button is gone. */
+const behind = (key, then) => {
+  const before = pos(), first = items()[0].getBoundingClientRect().top;
+  grow(key + ": the new post", () => {
+    out[key] = { moved: pos() !== before || items()[0].getBoundingClientRect().top !== first, newestInView: inView(newest()), button: button() };
+    const b = D().querySelector("[data-newest]"); if (b) b.click();
+    wait(key + ": the newest post after pressing", () => atNewest() && !button().shown, () => { out[key].pressed = true; then(); });
+  });
+};
+wait("the thread at its newest post", () => items().length > 10 && atNewest(), () => {
   out.open = { atNewest: atNewest(), scrolled: pos() > 0, button: button() };
-  grow(() => {
+  grow("the post that follows", () => {
     out.follow = { atNewest: atNewest(), button: button() };
-    posts().scrollTop = 0; D().scrollingElement.scrollTop = 0;
-    setTimeout(() => {
-      const before = pos(), first = items()[0].getBoundingClientRect().top;
-      grow(() => {
-        out.up = { moved: pos() !== before || items()[0].getBoundingClientRect().top !== first, newestInView: inView(newest()), button: button() };
-        const b = D().querySelector("[data-newest]"); if (b) b.click();
-        setTimeout(() => { out.pressed = { atNewest: atNewest(), button: button() }; done(); }, 300);
-      });
-    }, 300);
+    const r = newest().getBoundingClientRect(), up = Math.round(shown().bottom - r.bottom + r.height / 2);   // its end half its height below the foot
+    scrollTo("the newest post's end out of view", box().scrollTop - up, () => {
+      const t = newest().getBoundingClientRect().top, v = shown();
+      out.partial0 = { topShows: t >= v.top - 1 && t < v.bottom - 1, endShows: atNewest() };
+      behind("partial", () => scrollTo("the top", 0, () => behind("up", () => done())));
+    });
   });
 });
 </script>`;
@@ -217,9 +230,12 @@ function padded(kind, d, added) {
         assert.ok(v.open.scrolled && v.open.atNewest, at + "it opens at its newest post" + show);
         assert.ok(!v.open.button.shown, at + "no New messages on opening" + show);
         assert.ok(v.follow.atNewest && !v.follow.button.shown, at + "a new post is scrolled to while the newest is in view" + show);
-        assert.ok(!v.up.moved && !v.up.newestInView, at + "scrolled up, a new post moves nothing" + show);
-        assert.ok(v.up.button.shown && v.up.button.inPage && v.up.button.aboveComposer && v.up.button.label === "New messages", at + "scrolled up, New messages shows at the foot" + show);
-        assert.ok(v.pressed.atNewest && !v.pressed.button.shown, at + "pressing New messages goes to the newest post and hides it" + show);
+        assert.ok(v.partial0.topShows && !v.partial0.endShows, at + "the newest post's top shows and its end does not" + show);
+        for (const [key, how] of [["partial", "scrolled up within the long newest post"], ["up", "scrolled to the top"]]) {
+          assert.ok(!v[key].moved && !v[key].newestInView, at + how + ", a new post moves nothing" + show);
+          assert.ok(v[key].button.shown && v[key].button.inPage && v[key].button.aboveComposer && v[key].button.label === "New messages", at + how + ", New messages shows at the foot" + show);
+          assert.ok(v[key].pressed, at + how + ", pressing New messages goes to the newest post and hides it" + show);
+        }
       }
     }
     console.log("ok   headless Chrome: a thread, a thread in Direct and a Direct page open at the newest post and follow it at 390px and 1280px; scrolled up, New messages shows and goes to the newest");
