@@ -782,7 +782,7 @@ The thread list. Fixture: `fixtures/threads.json` (every thread; in fixtures mod
 | `topics[].root_text` | string | The root's text, cut at 600 bytes on a character boundary | posts.body |
 | `topics[].root_more` | bool | `root_text` was cut | posts.body |
 | `topics[].repliers` | string[] | Up to three configured roles that replied, latest first, each once | posts.sender |
-| `topics[].unread` | bool | The owner is a member, it is open and not muted, and it holds a post not the owner's newer than the owner's last look; a thread with no `reads` row is unread, even when the owner wrote its only post (D-278-1 (2)) | reads, posts |
+| `topics[].unread` | bool | The owner is a member, it is open and not muted, and it holds a post that is neither the owner's nor an `event` post newer than the owner's last look; with no `reads` row, any such post makes it unread, and a thread holding only the owner's post is not unread (D-214-4, replacing that case of D-278-1 (2)) | reads, posts |
 | `topics[].activity` | array | One entry per role that is working on the thread or has it (Whether anything is being done; D-271-1, P-809), `working` first, then the earliest `since`, a tie going to the role the owner's newest post names first; `[]` when no role is in either state | activations, post_pickups |
 | `topics[].activity[].role`, `topics[].activity[].since` | string, ms | The role, and when its state began: its job's start for `working`, its pick-up for `has_it` | as above |
 | `topics[].activity[].state` | `working` or `has_it` | `working` while a job of the role started by this thread (or by a post in its park thread) runs; else `has_it` | as above |
@@ -1026,7 +1026,7 @@ Rejected: an inbox as its own object. Two marks on threads and channels do its w
 
 | Rule | Change |
 |---|---|
-| Unread on a channel | A row in the left column is marked unread while it holds an unread thread, by the thread's own rule (Screen: its newest post is newer than the last one this device has seen in it, and is not the owner's). `GET /api/nav` gains `works[].unseen[]`, `general.unseen[]` and `direct[].unseen[]`: `topic` and `last_id` for each open thread of that row that the owner is a member of and has not muted and whose newest post, `event` posts aside, is not the owner's; every such thread, newest first, with no cap, since a cap would drop the oldest unread thread and clear the row's mark while it is still unread. Closed threads are not in it, so the list is as long as the row's open threads. The page marks the row while any entry's `last_id` is higher than the id it holds for that thread, or it holds none. Opening a thread clears that thread's mark, and the row's goes when no entry is left unread, so opening one thread never hides another. Unread adds to no count and uses no amber. Needs you stays the only count beside a row. Rejected: one highest-seen id per row, which opening the newest thread would raise past an older unread one. Rejected for now: unread held by the server, so two devices agree. It is wanted with the native app's notifications and is designed there |
+| Unread on a channel | Replaced by Amendment 5's `reads` (D-214-4): the row is marked while its `unread` count is above zero, and `unseen[]` is not built; the rest of this row is history. A row in the left column is marked unread while it holds an unread thread, by the thread's own rule (Screen: its newest post is newer than the last one this device has seen in it, and is not the owner's). `GET /api/nav` gains `works[].unseen[]`, `general.unseen[]` and `direct[].unseen[]`: `topic` and `last_id` for each open thread of that row that the owner is a member of and has not muted and whose newest post, `event` posts aside, is not the owner's; every such thread, newest first, with no cap, since a cap would drop the oldest unread thread and clear the row's mark while it is still unread. Closed threads are not in it, so the list is as long as the row's open threads. The page marks the row while any entry's `last_id` is higher than the id it holds for that thread, or it holds none. Opening a thread clears that thread's mark, and the row's goes when no entry is left unread, so opening one thread never hides another. Unread adds to no count and uses no amber. Needs you stays the only count beside a row. Rejected: one highest-seen id per row, which opening the newest thread would raise past an older unread one. Rejected for now: unread held by the server, so two devices agree. It is wanted with the native app's notifications and is designed there |
 | Members shown | A thread's header names its active members: whoever owes, whoever is in `reading[]`, and whoever wrote a post that is not an `event` in the last 7 days. The others are behind "and <n> more". The page works this out from `owes`, `reading[]`, `members[]` and `posts[]`; no field is added. Membership itself does not change: a role brought in stays a member. Rejected: a command to leave a thread. In a thread of three or more members, a role that has said its piece owes nothing and is started by nothing, since a reply there is addressed to `all` (Who owes; A reply's addressee): a reply that names one of its posts in `reply_to` and does not tag it starts nothing either. That is all leaving would give, and a later tag would have to add the role back. A thread of two members is different: each reply is addressed to the other and starts it. The way out there is a reply with `--quiet`, or closing the thread, and the activation preamble's lines on acknowledgements already say so |
 | The Direct composer | It always replies in the role's standing topic with the owner (roles.md section 10), which never closes. This replaces "replies in the newest open one, or starts a new note when none is open". Until roles.md ticket R17 opens the standing topics, the old rule holds. A thread the role split out of the standing topic still shows in the Direct conversation, and a reply to one of its posts, made with that post's Reply control, goes to that thread |
 | A ticket is a page | A ticket has no channel. `t-<n>` in a post's body or headline is a link to that ticket's page, as `#<post id>` is to a post; an id the store does not hold is left as text. The key `g` then `t` opens a box that takes a ticket number and opens its page. The page already lists the ticket's position, park, decisions and every thread whose `ticket` it is |
@@ -1038,7 +1038,7 @@ Depends on 15, 18 and 19. The Direct composer's line takes effect with roles.md 
 
 Done when:
 - [ ] The page says "Channel" and "Standing channel" wherever it said "piece of work" and "stream": headings, the two New controls, Move, the empty lines and each accessible name. No route, endpoint, field or command changes.
-- [ ] `GET /api/nav` returns `unseen[]` on each `works[]` row, on `general` and on each `direct[]` row, by the rule above, and the fixtures hold it; a muted thread, a closed one, one whose newest post is the owner's and one the owner is no member of are not in it (tests through the HTTP server).
+- [ ] Each `works[]` row, `general` and each `direct[]` row's `unread` (Amendment 5) counts a thread only when it is open, not muted, has the owner as a member, and holds a post that is neither the owner's nor an `event` post and is newer than its `reads` row (any such post when it has no row); a new thread holding only the owner's post adds nothing, and one where a role posted before the owner's reply, unseen, still counts (tests through the HTTP server). No `unseen[]` (D-214-4).
 - [ ] A row in the left column shows the unread mark while it holds an unread thread and loses it when none is; with two unread threads in a row, opening the newer leaves the row marked; a muted thread and the owner's own post never set it; the mark changes no count (tests).
 - [ ] A thread's header names the members who owe, are reading or wrote in the last 7 days, and "and <n> more" opens the rest (test with a thread of four members, two of them silent for 8 days).
 - [ ] With a standing topic for the role, the Direct composer's reply goes to it whatever other threads are open; with a post of a split-out thread selected, the reply goes to that thread; with no standing topic the old rule holds (tests).
@@ -1266,7 +1266,7 @@ Superseded in part by Amendment 2026-12-05 (6): a role may also set a picture, a
 | `GET /api/nav` | `works[]` and `general` gain `unread` (threads with unread posts) and `last_at`; `direct[]` gains `unread`, `mark` and `activity`; a new `roles` map of role to `mark` `{glyph, colour}` |
 | `GET /api/topics` rows, and `GET /api/direct/{role}`, which now gives `topics` rows of the same shape in place of `posts` | `root_text` (the root's text, to 600 bytes, and `root_more` true when cut), `repliers` (up to three roles, latest first), `unread` (boolean); `order=started` gives rows by the id of the thread's root post, the order threads started (`at` is shown and never sorted on), oldest first within the page, paged by `before` |
 | `GET /api/needs-you` rows | `asked_by`, the role whose post the owner owes; `work`, the slug of the root's piece of work or stream, or null, as `topics[].work` in the thread list, so a row names its channel (D-297-3) |
-| Reads | The owner's last look at a thread is its `reads` row (topic, newest post seen, when), written by `POST /api/topics/{id}/seen` and only moved forward. A thread with no row is unread; the migration seeds a row for each thread that exists at its newest post |
+| Reads | The owner's last look at a thread is its `reads` row (topic, newest post seen, when), written by `POST /api/topics/{id}/seen` and only moved forward. A thread is unread when it holds a post newer than its row, or any post when it has no row, that is neither the owner's nor an `event` post, so a thread holding only the owner's post is never unread (D-214-4); the migration seeds a row for each thread that exists at its newest post |
 | `yard role mark` | `--glyph`, `--colour`, `--list`; refused with the holder's name when the pair is taken |
 
 ### 29. Marks, and what home and a channel need from the reads
@@ -1802,7 +1802,7 @@ These were answered while tickets 23, 26, 27 and 29 were built, and are the cont
 
 | Where | Rule |
 |---|---|
-| The owner's last look (Amendment 5) | Kept by the server. Table `reads` (topic, last post seen, time). `POST /api/topics/{id}/seen` with `{"post": <id>}`, an owner write; the value only moves forward. The page sends it when a thread is opened and when a post arrives in the open thread. A thread with no row is unread, and the migration seeds a row for each existing thread at its newest post. The `localStorage` rule and `unseen[]` are retired |
+| The owner's last look (Amendment 5) | Kept by the server. Table `reads` (topic, last post seen, time). `POST /api/topics/{id}/seen` with `{"post": <id>}`, an owner write; the value only moves forward. The page sends it when a thread is opened and when a post arrives in the open thread. A thread with no row is unread when it holds a post that is neither the owner's nor an `event` post (D-214-4), and the migration seeds a row for each existing thread at its newest post. The `localStorage` rule and `unseen[]` are retired |
 | Role marks: the names | One file under `yard/console/` holds the 24 glyphs and 8 colours; `yardd` validates against it and the page reads it. No colour is yellow. A name that has shipped is never renamed or removed |
 | Role marks: who and how | A role sets its own, and admin any. It is not a `yard set` key. With one flag, the other part stays as it is. A pair another role holds, picked or derived, is refused. A derived mark is a fixed function of the role's name; of two unpicked roles that get the same pair, the later name takes the next free one. The owner's mark is the glyph `owner` and `yardd`'s is `yard`, both in the text colour and outside the set. A change writes `role.mark_changed` |
 | `activity` on a thread | A list, which replaces the single object of Amendment 2026-12-05 (2): one `{role, state, since}` for each role that is `working` or `has_it` in the thread, `working` first and then by the earliest `since`; empty when there is none. `since` is when the state began: the job's start, or the pick-up. A role that is both is `working` |
@@ -2142,3 +2142,63 @@ Done when:
 - [ ] Reply on a whole post keeps what is in the box (test).
 - [ ] A quote longer than 2,000 bytes as written is cut to at most 2,000 bytes ending `> …`: at a line end, or, for one long line, at a whole character, never splitting one (tests of both, with multi-byte text).
 - [ ] The menu key and a right click offer Quote from 900px (test by keyboard).
+
+## Amendment 2026-12-07 (18): the thread fills a centered column
+
+On a wide screen the thread sat in a 72-character strip at the pane's left, about 580 px wide. On a 4K monitor two thirds of the pane stayed empty. The event lines centred themselves across the whole pane, far from the posts, and the reply box ran the full width under them.
+
+| Item | Rule |
+|---|---|
+| The column | An open thread is laid out in one column, at most 1,000 CSS px wide and centred in the pane. A narrower pane fills it, with today's 28 px padding at each side. The column holds the header row's contents (title and controls), the title block, every post, the day lines, the event lines, the activity line and the box with its Send. These all share the column's left and right edges |
+| What fills it | A post's text, a card, a question, a table and a code block may use the column's full width. A quote line keeps its 52-character cut. A question card is as wide as the column |
+| Event lines | Left-aligned with the posts' text, not centred across the pane |
+| What stays | The left column, the thread list, System, Settings, the ticket screen and forms keep their own widths. Below 900px nothing changes |
+| What it replaces | Where these differ for an open thread: "Measure" (the 72-character cap on the right pane) and Amendment 10's "Prose in the main column keeps the 72-character measure" |
+
+At 1,000 px a line of the 16 px face holds about 115 characters, more than the 60 to 80 characters typesetting advice gives. The posts here are short paragraphs, lists and cards, and the column is the agreed trade between line length and empty screen.
+
+Rejected: filling the pane with no cap. On a 4K monitor a line would run past 200 characters. Rejected: a 1,000 px column on the pane's left. All of the extra width would be empty on one side, which is the problem this amendment fixes. Rejected: keeping 72 characters.
+
+### Tickets
+
+### 55. The thread's column
+
+Depends on: nothing.
+
+Done when:
+- [ ] At a pane 2,400 px wide, the posts, the header's title and controls, the event lines and the box each span the same 1,000 px, with equal space at the left and right of the column. In a window 1,280 px wide, whose pane is narrower than 1,000 px plus padding, they fill the pane less 28 px at each side (rendered tests at both widths).
+- [ ] An owed question card is as wide as the column at both widths (test).
+- [ ] An event line's left edge is the posts' text's left edge (test).
+- [ ] The 390px layout, the System tab and the ticket screen render as before (existing tests pass unchanged).
+- [ ] `console-sketch.html` shows the column.
+
+## Amendment 2026-12-07 (19): one quiet bar names the thread, its place and its people
+
+Amendment 16 put the title in the pinned bar and again, in full, as the first block of the thread, so at the top of every thread the title showed twice. The first block also held one line mixing three things: the piece of work, the members and who is next. "Who is next" said nothing the owner acted on. The bar's outlined buttons and the rule under it made the top of the thread look boxed in.
+
+| Item | Rule |
+|---|---|
+| The bar, from 900px | One row, pinned: the place, then the title, then the members, then one ⋯ control. The place is the thread's piece of work, or General, followed by " / ", and is a link to it. The title is on one line, cut with an ellipsis. The members are drawn as their marks, overlapping, the owner's mark first, followed by their count. Hovering or focusing them names every member, and pressing them opens that list |
+| The bar, below 900px | Back, the title cut to one line, and ⋯. The place and the members are the first lines of the ⋯ sheet |
+| ⋯ | The one control for the thread's actions, at every width. It opens the menu that is More's sheet below 900px: Rename, Move, Summarise, Mute (Unmute when muted) and Archive, each named as today. It has the accessible name "Thread actions" |
+| The whole title | Pressing the title in the bar shows the whole title, wrapped, in a panel under the bar. Pressing it again, Escape or scrolling closes the panel. The title is also the bar's tooltip |
+| How the bar looks | No rule under the bar and no outline on its controls. A soft shadow under it appears once the thread is scrolled from its top |
+| The thread's first block | It holds only "About <ticket>." and the "Continues" and "Continued in" lines, when the thread has them. It holds no title, no members and no "is next" |
+| What it replaces | Amendment 16's "The header" row and its ticket 51's criterion on the first block. Amendment 4's "Thread header" (the controls in the header from 900px; More's sheet is now ⋯ at every width). In "Mute" and "Archive", "in its header" now reads "in the ⋯ menu". Amendment 4's "Wording" row on "You're next" no longer applies in a thread |
+
+Rejected: the bar's title fading in once the large title has scrolled away. It removes the duplicate but keeps a block the owner reads past on every thread. Rejected: the members as names in the bar. A thread of five or six roles fills the row and pushes the title into its ellipsis. Rejected: Mute and Archive as icons beside ⋯. They are one click quicker, but the bar is quieter with one control. Rejected: a second line in the bar for the place and the members, which makes the pinned bar twice as tall.
+
+### Tickets
+
+### 56. The thread's bar: place, title, members, ⋯
+
+Depends on: ticket 55.
+
+Done when:
+- [ ] From 900px the bar is one row holding the place link, the title cut to one line, the member marks with their count, and ⋯, in that order. Below 900px it holds Back, the title and ⋯ (rendered tests at 390px and 1280px, with a title of 120 bytes and six members).
+- [ ] ⋯ opens Rename, Move, Summarise, Mute or Unmute, and Archive at both widths, and each does what its control does today (tests). Below 900px the sheet's first lines are the place, as a link, and the members.
+- [ ] Hovering or focusing the marks names every member, and pressing them lists the members (test by keyboard).
+- [ ] Pressing the title shows the whole title wrapped under the bar; pressing it again, Escape and scrolling close it (tests).
+- [ ] The bar has no rule under it and no outlined controls; its shadow shows only once the thread is scrolled (rendered tests at the top and scrolled).
+- [ ] The first block shows no title, members or "is next", and shows the ticket and continuation lines when the thread has them (tests of a thread with and without).
+- [ ] `console-sketch.html` shows the bar.
