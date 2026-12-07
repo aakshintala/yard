@@ -22,16 +22,44 @@ pub(crate) fn remove_at_exit(path: &Path) {
 }
 
 extern "C" fn remove_made() {
-    let made = match MADE.try_lock() {
-        Ok(made) => made,
-        Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
-        // A thread holds the list as the process exits: leave it.
-        Err(std::sync::TryLockError::WouldBlock) => return,
-    };
+    // Wait for the list rather than skip it: a holder only pushes one path,
+    // and other threads still run while the process exits, so it lets go.
+    let made = MADE.lock().unwrap_or_else(|e| e.into_inner());
     for path in made.iter() {
-        if std::fs::remove_dir_all(path).is_err() {
-            let _ = std::fs::remove_file(path);
-        }
+        remove(path);
+    }
+}
+
+/// Remove `path`, a dir with all it holds or a file. A test that panicked
+/// before it gave back a dir's write bit leaves a dir its own user cannot
+/// empty: give every dir under `path` back its owner's bits, and try again.
+pub(crate) fn remove(path: &Path) {
+    if std::fs::symlink_metadata(path).is_err() {
+        return;
+    }
+    if std::fs::remove_dir_all(path).is_ok() || std::fs::remove_file(path).is_ok() {
+        return;
+    }
+    let_owner_in(path);
+    let _ = std::fs::remove_dir_all(path);
+}
+
+/// Set rwx for the owner on `dir` and every dir under it, following no link.
+fn let_owner_in(dir: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    let Ok(meta) = std::fs::symlink_metadata(dir) else {
+        return;
+    };
+    if !meta.is_dir() {
+        return;
+    }
+    let mode = meta.permissions().mode() | 0o700;
+    let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(mode));
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let_owner_in(&entry.path());
     }
 }
 
@@ -80,7 +108,7 @@ impl AsRef<std::ffi::OsStr> for TempDir {
 
 impl Drop for TempDir {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
+        remove(&self.0);
     }
 }
 
@@ -105,6 +133,32 @@ mod tests {
             let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 let _held = dir;
                 panic!("the test fails");
+            }));
+            path
+        })
+        .join()
+        .unwrap();
+        assert!(!path.exists());
+    }
+
+    /// A test that panics with a dir it made read-only still leaves nothing:
+    /// the guard gives the dir back its write bit before removing it.
+    #[test]
+    fn a_dir_left_read_only_by_a_panic_is_still_removed() {
+        use std::os::unix::fs::PermissionsExt;
+        let path = std::thread::spawn(|| {
+            let dir = TempDir::new("temp-guard", "read-only");
+            let path = dir.to_path_buf();
+            let inner = dir.join("inner");
+            std::fs::create_dir_all(inner.join("deep")).unwrap();
+            std::fs::write(inner.join("deep/file"), "x").unwrap();
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let _held = dir;
+                for locked in [inner.join("deep"), inner.clone()] {
+                    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o575))
+                        .unwrap();
+                }
+                panic!("the test fails before it restores the modes");
             }));
             path
         })

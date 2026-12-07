@@ -328,12 +328,9 @@ fn remove_at_exit(path: &std::path::Path) {
 }
 
 extern "C" fn remove_written() {
-    let written = match WRITTEN.try_lock() {
-        Ok(written) => written,
-        Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
-        // A thread holds the list as the process exits: leave it.
-        Err(std::sync::TryLockError::WouldBlock) => return,
-    };
+    // Wait for the list rather than skip it: a holder only pushes one path,
+    // and other threads still run while the process exits, so it lets go.
+    let written = WRITTEN.lock().unwrap_or_else(|e| e.into_inner());
     for path in written.iter() {
         let _ = std::fs::remove_file(path);
     }
