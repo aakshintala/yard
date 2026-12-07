@@ -142,13 +142,13 @@ Gaps 1, 2 and 4 are the coordination layer's line with apps. Gap 3 is mostly Fib
 
 ## 8. What this says about the line
 
-The four parts of section 3 were enough to describe the one-person Work OS. Nothing in it needed a change to how threads, cards, roles, decisions or sessions work. The shared case does need changes there: a thread and a session seen by one person only, and a card that one, either or both people must answer (gaps 8 and 9). What it needed was hooks: for events in (gap 1), for the app's own kinds of work (gap 2), and for the app's own permission rules (gap 3, held in Fiber). The line between coordination and the factory is in the right place. The work is to make those hooks, to widen threads, cards and sessions from one person to several, then to write the factory itself in the four parts, which proves the line by moving the ticket pipeline from coordination's core into an app.
+The four parts of section 3 were enough to describe the one-person Work OS. Nothing in it needed a change to how threads, roles, decisions or sessions work, and cards gain one kind, the edited draft (gap 6). The shared case does need changes there: a thread and a session seen by one person only, and a card that one, either or both people must answer (gaps 8 and 9). What it needed was hooks: for events in (gap 1), for the app's own kinds of work (gap 2), and for the app's own permission rules (gap 3, held in Fiber). The line between coordination and the factory is in the right place. The work is to make those hooks, to widen threads, cards and sessions from one person to several, then to write the factory itself in the four parts, which proves the line by moving the ticket pipeline from coordination's core into an app.
 
 Rejected: treating the Work OS as a second factory with different ticket kinds. A request is not a ticket with a different label: it has no build step, its check is outside any repo, and its actions go to people.
 
 ## Tickets
 
-None from this document. Coordination is proven in yard first and built again in Fiber later, to Fiber's standards, once it has shown what it must be. Each piece below is its own design document with its tickets.
+None from this document. Coordination is proven in yard first and built again in Fiber later, to Fiber's standards, once it has shown what it must be. Each row below is one design document with its tickets; a row that covers several gaps does so because they change the same parts and are built together.
 
 | Order | Design document | Gaps | Where |
 |---|---|---|---|
@@ -156,7 +156,7 @@ None from this document. Coordination is proven in yard first and built again in
 | 2 | Pieces of work of an app's kinds, with states, checks and date wakes | 2, 4 | yard |
 | 3 | Events in: an app's connectors post to keyed threads | 1 | yard |
 | 4 | People as records, with each app's notes | 7 | yard |
-| 5 | A card that sends an edited draft | 6 (the card) | yard |
+| 5 | Fiber's asks as cards: an ask becomes a card, the answer becomes Fiber's reply, and a card that sends an edited draft | 3 (the bridge), 6 (the card) | yard |
 | 6 | Two deployments on one host: state directory, socket and port per config, tested | 5 (coordination's half) | yard |
 | - | Grants scoped by a tool's arguments; a reply to an ask with edited arguments | 3, 6 (the reply) | Fiber tickets, not designs here |
 
