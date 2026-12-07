@@ -367,7 +367,7 @@ impl Listener {
     }
 
     /// Send `remove_worktree` for each ticket `yard host forget` took from
-    /// `host`, each answered before the next, ahead of any other call. A
+    /// `host` and each that `yard ticket mark` moved off it, each answered before the next, ahead of any other call. A
     /// heartbeat is acked; any other line is returned, for the connection
     /// once it is in place. A failed removal ends the registration, so the
     /// worker connects again and the removal is retried: the connection is
@@ -380,7 +380,12 @@ impl Listener {
     ) -> Result<Vec<Message>, String> {
         let store = Store::open_configured(&self.config, Arc::new(SystemClock))
             .map_err(|e| e.to_string())?;
-        let tickets = super::hosts::forgotten_on(&store, host).map_err(|e| e.to_string())?;
+        let mut tickets = super::hosts::forgotten_on(&store, host).map_err(|e| e.to_string())?;
+        for ticket in super::hosts::moved_from(&store, host).map_err(|e| e.to_string())? {
+            if !tickets.contains(&ticket) {
+                tickets.push(ticket);
+            }
+        }
         let mut early = Vec::new();
         for ticket in tickets {
             let repo = store.ticket(ticket).map_err(|e| e.to_string())?.repo;
