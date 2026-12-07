@@ -113,12 +113,16 @@
     "recommendation": "A. The unit is reversible in one step, and the risk it removes (a reboot stopping the factory) is the larger one."
   },
   "reading": [],
+  "repliers": [],
   "replies": 0,
+  "root_more": false,
+  "root_text": "May I install yardd as a systemd service on the box, so it starts at boot with no login?",
   "sightings_7d": null,
   "state": "open",
   "summary": null,
   "ticket": null,
   "title": "May I install yardd as a systemd service on the box, so it starts at boot with no login?",
   "to": "owner",
+  "unread": true,
   "work": null
 }

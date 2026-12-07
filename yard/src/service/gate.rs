@@ -1355,12 +1355,14 @@ mod tests {
                 tokens: None,
                 usage: Default::default(),
                 output: JobOutput::None,
+                errors: None,
             })
         }
     }
 
     fn spec(kind: JobKind) -> JobSpec {
         JobSpec {
+            quota: Default::default(),
             not_harness: Vec::new(),
             head: None,
             token: None,

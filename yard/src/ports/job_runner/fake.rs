@@ -21,6 +21,10 @@ type OnStart = Box<dyn FnOnce(&str) + Send>;
 /// scripted that kind's next job with [`FakeJobRunner::script`].
 pub struct FakeJobRunner {
     scripted: RefCell<HashMap<JobKind, VecDeque<Scripted>>>,
+    /// The next job of a kind's error output, as a test scripted it, and
+    /// where each started job's is.
+    errors: RefCell<HashMap<JobKind, VecDeque<(String, bool)>>>,
+    error_files: RefCell<HashMap<String, String>>,
     jobs: RefCell<Vec<(JobSpec, Scripted)>>,
     keys: RefCell<Vec<String>>,
     stopped: RefCell<Vec<String>>,
@@ -55,6 +59,8 @@ impl FakeJobRunner {
         FakeJobRunner {
             through_tool: std::cell::Cell::new(false),
             scripted: RefCell::new(HashMap::new()),
+            errors: RefCell::new(HashMap::new()),
+            error_files: RefCell::new(HashMap::new()),
             jobs: RefCell::new(Vec::new()),
             keys: RefCell::new(Vec::new()),
             stopped: RefCell::new(Vec::new()),
@@ -142,6 +148,26 @@ impl FakeJobRunner {
             .push_back((state, output, Some(text.to_string())));
     }
 
+    /// Give the next job of `kind` this error output, as a builtin harness
+    /// writes its limit message to `stderr` and not to the job's text.
+    pub fn script_errors(&self, kind: JobKind, errors: &str) {
+        self.errors
+            .borrow_mut()
+            .entry(kind)
+            .or_default()
+            .push_back((errors.to_string(), false));
+    }
+
+    /// [`FakeJobRunner::script_errors`] with the error output at `path`,
+    /// which a test may make one that cannot be read.
+    pub fn script_errors_at(&self, kind: JobKind, path: &str) {
+        self.errors
+            .borrow_mut()
+            .entry(kind)
+            .or_default()
+            .push_back((path.to_string(), true));
+    }
+
     /// Run `hook` with the key of the next job of `kind` as it starts, before
     /// it ends: what the job itself does while it runs.
     pub fn on_start(&self, kind: JobKind, hook: impl FnOnce(&str) + Send + 'static) {
@@ -216,9 +242,23 @@ impl FakeJobRunner {
         if let Some(hook) = hook {
             hook(key);
         }
+        let errors = self
+            .errors
+            .borrow_mut()
+            .get_mut(&spec.kind)
+            .and_then(VecDeque::pop_front);
+        let errors = match errors {
+            Some((path, true)) => Some(path),
+            Some((text, false)) => Some(write_text(&text)?),
+            None => None,
+        };
         let mut jobs = self.jobs.borrow_mut();
         jobs.push((spec.clone(), (state, output, log)));
-        Ok(JobHandle(format!("job-{}", jobs.len())))
+        let handle = format!("job-{}", jobs.len());
+        if let Some(errors) = errors {
+            self.error_files.borrow_mut().insert(handle.clone(), errors);
+        }
+        Ok(JobHandle(handle))
     }
 
     fn job(&self, handle: &JobHandle) -> Result<(JobState, JobOutput, Option<String>), PortError> {
@@ -407,6 +447,7 @@ impl JobRunner for FakeJobRunner {
             tokens: self.tokens.get(),
             usage: self.usage.borrow().clone(),
             output,
+            errors: self.error_files.borrow().get(&job.0).cloned(),
         })
     }
 }

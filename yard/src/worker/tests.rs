@@ -829,6 +829,7 @@ fn a_job_of_a_remote_worker_clones_through_the_helper_and_its_push_is_refused() 
     // The job: started through the real runner, with the token the store
     // issued for this claim.
     let spec = JobSpec {
+        quota: Default::default(),
         not_harness: Vec::new(),
         head: None,
         ticket: lane.ticket,
@@ -961,6 +962,7 @@ fn a_launch_whose_lane_token_cannot_be_issued_is_not_sent() {
     let error = worktree.unwrap_err().to_string();
     assert!(error.contains("no token for t-1"), "{error}");
     let spec = JobSpec {
+        quota: Default::default(),
         not_harness: Vec::new(),
         head: None,
         ticket: lane.ticket,
@@ -3030,6 +3032,7 @@ fn a_worker_never_gets_a_file_it_names_read_back_in_a_prompt() {
     assert!(error.to_string().contains("is not a job file"), "{error}");
 
     let spec = JobSpec {
+        quota: Default::default(),
         not_harness: Vec::new(),
         head: None,
         token: None,
@@ -3388,6 +3391,7 @@ fn a_worker_with_no_builds_that_connects_as_a_build_starts_launches_nothing() {
             retry: Duration::from_secs(60),
         };
         let spec = crate::ports::job_runner::JobSpec {
+            quota: Default::default(),
             not_harness: Vec::new(),
             head: None,
             token: None,
@@ -6419,6 +6423,7 @@ fn a_launch_says_whether_yardd_has_tools_and_tools_of_asks_the_worker() {
         review: None,
     };
     let spec = JobSpec {
+        quota: Default::default(),
         head: None,
         token: None,
         ticket: TicketId(1),
@@ -6854,6 +6859,7 @@ fn a_trust_on_during_a_pass_sends_the_next_review_to_the_review_worker() {
         store: &store,
     };
     let spec = JobSpec {
+        quota: Default::default(),
         head: Some(crate::types::CommitSha("0123456789abcdef".to_string())),
         ticket: id,
         ticket_kind: crate::store::TicketKind::Task,
@@ -6939,6 +6945,7 @@ fn once_trust_is_on_review_jobs_go_to_the_review_worker() {
         store: &store,
     };
     let spec = |kind: JobKind| JobSpec {
+        quota: Default::default(),
         head: Some(crate::types::CommitSha("0123456789abcdef".to_string())),
         ticket: TicketId(1),
         ticket_kind: crate::store::TicketKind::Task,
@@ -7145,6 +7152,7 @@ fn a_host_refusing_a_harness_is_offered_none_of_its_jobs() {
         review: None,
     };
     let spec = JobSpec {
+        quota: Default::default(),
         not_harness: Vec::new(),
         head: None,
         token: None,

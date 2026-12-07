@@ -412,6 +412,168 @@ sudo -u yard-review-run cat /etc/yard/review.token    # Permission denied
 sudo -u yard-lane ls /var/lib/yard-review-run/worktrees  # Permission denied
 ```
 
+## 13. Moving a repo's tickets onto yard
+
+A repo whose tickets live as GitHub issues run by older tools moves onto yard in one evening of ordered steps (`docs/design/move.md`, section 7). First the steps are rehearsed against a copy: the repo's real issues read into a scratch store with `--dry-run`. `<owner>/<name>` is the repo, `<role>` the name of the role running a command, and `<ticket>` the ticket the move is worked under.
+
+### Rehearsing the switch
+
+The rehearsal reads the real repo and writes nothing to it. It makes no other call against the repo, and it uses a scratch store and a scratch config, `deploy/rehearsal.toml`, never the running store or its config. A lane's token reads only its own ticket's repo, so a role runs it, not a lane. The role reads the repo with a read-only rehearsal App, not the agents App: the agents App's key is readable by `yardd` alone (section 5), and a role is never given it.
+
+1. Check that a dry run makes no write to GitHub, from the `yard/` directory of a checkout at the release the box runs:
+
+   ```sh
+   cargo test --lib a_dry_run_makes_no_write_to_github
+   ```
+
+   It runs a dry run against the fake `GitHub` and fails on any write call: a label, an issue, a comment or a publish.
+
+2. Make the scratch directory and copy the config into it:
+
+   ```sh
+   scratch=$(mktemp -d)
+   cp deploy/rehearsal.toml "$scratch/"
+   ```
+
+   The owner makes the rehearsal App once, installs it on the repo and gives its key file to the role that runs the rehearsal, mode 0600. It has `Issues: read` and `Metadata: read` and no other permission, so a dry run that wrote to GitHub would be refused by GitHub as well as by the test of step 1. In `$scratch/rehearsal.toml`, replace `<owner>/<name>` with the repo, fill `team_logins`, and set `app_id` and `key_path` to the rehearsal App's id and key file in both `[github.agents]` and `[github.reviewer]`. The key is read at use and never copied. The file has no `only_label`, so the dry run shows every open issue of the repo.
+
+3. Run the dry run. `--direct` opens the scratch database itself, so no `yardd` is asked and no `yardd` runs on the scratch config:
+
+   ```sh
+   (cd "$scratch" && yard --direct --config rehearsal.toml import github <owner>/<name> --dry-run > dry-run.txt)
+   ```
+
+   The subshell leaves the shell in the checkout, so a second run of steps 2 and 3 finds `deploy/rehearsal.toml` again. The scratch `rehearsal.db` holds only the adapter's call log. A copy has no lanes to drain, so the rehearsal has no park files and no `--parks`.
+
+4. Post the output on the ticket's topic:
+
+   ```sh
+   yard post --from <role> --to all --kind note --ticket <ticket> --headline "Dry run of <owner>/<name>: read it, reply with each difference" --text-file "$scratch/dry-run.txt"
+   ```
+
+   A `note` opens the topic; a `report` opens none, so the others could not reply to it. The report is many lines, so the post needs `--headline`. `yard post` prints the post's line; its first field is the post id the replies name.
+
+5. Each of the three roles reads it and replies on that topic with what it found, naming each difference by issue number:
+
+   ```sh
+   yard post --from <role> --kind reply --reply-to <post id> --headline "<role>'s read: <n> differences" --text-file read.md
+   ```
+
+6. Fix each difference in the import tables of `deploy/rehearsal.toml`, by a PR, before the move's PR merges, then run steps 2 and 3 again until every role's read finds none. A dry run writes no ticket, so a second one starts from the same empty store.
+
+7. Remove the scratch directory:
+
+   ```sh
+   rm -rf "$scratch"
+   ```
+
+### The switch
+
+Steps 2, 3 and 8 are the old tools' own, and the rehearsal does not run them: a copy has no lanes to drain. For the first repo the old tools are the `switchyard` repo's, and their documents are:
+
+- Step 2: `bin/lib/yard-off.sh`, which defines the marker (the repo label `yard-off`; the repo is off while it exists), and the `tkt-start`, `tkt-job` and `ship-pr` rows of `skills/implement/SKILL.md`, which show the refusals it causes.
+- Step 3: `skills/autonomous-flywheel/SKILL.md` (the frontier, merging within the confirmed terms, the round report) and the park rule of `skills/implement/SKILL.md`.
+- Step 8: `docs/agents/triage-labels.md`, the process labels to remove.
+
+Another repo's tools have their own.
+
+| # | Step | Who | Command |
+| --- | --- | --- | --- |
+| 0 | The go: the trial's bars and the preconditions of `move.md` section 7 hold, and the owner chooses the evening | Owner | None |
+| 1 | Check the preconditions | Coordinator | `sudo -u yard YARD_CONFIG=/etc/yard/yard.toml yard doctor` exits 0, and `yard status` |
+| 2 | Turn the old tools off for the repo. For the first repo's tools this is the `yard-off` label | Tooling role | The documents listed above for step 2 |
+| 3 | Drain: park every running lane with its reason, pushing its branch, or let it merge | Scheduler role | The documents listed above for step 3 |
+| 4 | Write one park file per parked ticket, below | Scheduler role | None |
+| 4a | Stop launches and the issue poll, before anything else changes. A paused `yardd` polls no issue, so no ticket is made before the import maps it, and the pause survives the restart of 4b | Coordinator | `yard pause --reason "switch of <owner>/<name>"`, then `yard status` shows launching paused |
+| 4b | Take the fence off the repo, as its own step: in `/etc/yard/yard.toml`, remove `only_label` from `[repos."<owner>/<name>"]`, copy the rehearsed import and export tables into it, and make the table's `labels`, `ci_labels` and `team_logins` equal the rehearsed ones, so the import marks the same authors `outside` and carries the same labels as the dry run you read. Keep the running `check`: the rehearsal's `check = "false"` is a scratch value and is not copied. Then restart | Coordinator | `sudo systemctl restart yardd`, then `sudo -u yard YARD_CONFIG=/etc/yard/yard.toml yard doctor` |
+| 5 | The dry run on the running store; the three roles read it and fix labels, park files or tables until it is right | Roles | `yard import github <owner>/<name> --parks <dir> --dry-run` |
+| 6 | The real import | Coordinator | `yard import github <owner>/<name> --parks <dir>` |
+| 7 | Start the roles on yard: their activations (`[roles.<name>] activations`, default on) and the dispatcher's launches | Coordinator | `yard resume`, then `yard status` and `yard activation list` |
+| 8 | Remove the `yard` trial label and the process labels from every issue | Coordinator | The documents listed above for step 8 |
+
+`<dir>` is the directory of park files, one per parked ticket, named `<issue number>.md`; any other name fails the run, naming it. The lines up to the first blank line are keys, in any order; the rest is what the ticket waits on:
+
+```text
+for: owner
+round: 2
+branch: fix/parser-tabs
+
+Waits on the owner's answer to the question in the last ruling.
+```
+
+`for:` is a role's name or `owner` (default the scheduler role), `round:` the fix rounds the ticket used, and `branch:` the branch its work is on. A run with a file for an issue it does not import prints a warning and goes on.
+
+To back out within 14 days, follow `move.md` section 8: `yard pause`, then `yard export github <owner>/<name>`, then remove the old tools' marker.
+
+### The import tables, as rehearsed
+
+The tables of `deploy/rehearsal.toml`, with every difference the three roles' reads found fixed. They are the first repo's, with its logins left as placeholders; another repo's labels differ. A test fails when this block and the file differ.
+
+```toml
+[repos."<owner>/<name>"]
+base_branch = "main"
+# Nothing runs a check in a rehearsal.
+check = "false"
+# The labels the import carries onto a ticket and yard keeps on the issue.
+labels = ["area:*", "bug", "enhancement", "test-only", "red-main"]
+# Labels a workflow of the repo reads; each must be carried.
+ci_labels = ["bug"]
+# No `only_label`: the dry run shows every open issue of the repo. The real
+# switch removes the key from the running config before its import.
+# The owner's login, the yard Apps' (`<slug>[bot]`) and the roles'. Any
+# other author makes a ticket `outside`.
+team_logins = ["<owner login>", "<agents App slug>[bot]", "<reviewer App slug>[bot]"]
+
+[repos."<owner>/<name>".import]
+kind = { "bug" = "bug", "enhancement" = "task", "test-only" = "task" }
+diagnose_first = [{ title_prefix = "Flaky tests:" }]
+skip_labels = ["security"]
+low_labels = ["after-0.1.0", "future-candidate"]
+fixes_main_labels = ["red-main"]
+default_kind = "task"
+triage = "surveyor"
+scheduler = "flywheel"
+# A ruling is `RULING-<issue>-<n>` or a ratified `DECISION-<issue>-<n>` at
+# the start of a line, after any markdown emphasis. A line that starts
+# `RATIFIED DECISION-...` is a reply, not a ruling. `D-<ticket>-<n>` is
+# yard's own id: an export (INSTALL.md, "Backing out") writes it, and is
+# refused when this pattern does not match what it writes.
+ruling_pattern = '(?m)^[*_>\s]*((?:RULING|DECISION|D)-\d+-\d+)\b'
+# The old tools post a plan as comments headed `<!-- post-plan i/n -->`.
+plan_pattern = '(?m)^<!-- post-plan '
+
+[repos."<owner>/<name>".import.state]
+"ready-for-agent" = "ready"
+"needs-plan" = "ready"
+"blocked" = "blocked"
+"ready-for-human" = { park = "owner" }
+"needs-owner" = { park = "owner" }
+"needs-triage" = { park = "surveyor" }
+
+# The process label a back-out puts on an issue whose ticket's state has
+# changed since the import.
+[repos."<owner>/<name>".export.state]
+ready = "ready-for-agent"
+blocked = "blocked"
+parked = "needs-triage"
+
+[[repos."<owner>/<name>".import.blockers]]
+pattern = '(?i)next (CI )?sighting'
+then = { hold = "sighting" }
+
+[[repos."<owner>/<name>".import.blockers]]
+pattern = '(?i)on or after (\d{4}-\d{2}-\d{2})'
+then = { hold = "date" }
+
+[[repos."<owner>/<name>".import.blockers]]
+pattern = '(?i)v0\.0\.1 cut|after release'
+then = { gate = "Release v0.0.1 is cut" }
+
+[[repos."<owner>/<name>".import.blockers]]
+pattern = '(?i)owner (decision|answer)'
+then = { park = "owner" }
+```
+
 ## Logs
 
 - yardd: `journalctl -u yardd`.

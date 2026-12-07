@@ -15,6 +15,7 @@
 //! | `main:<repo>` | the repo's main red | flywheel |
 //! | `ci:<repo>` | a ticket's head checks past `[waits] ci_minutes` | switchyard |
 //! | `ci-queued:<repo>` | a required check queued past `ci_minutes` | owner |
+//! | `quota:<step>` | no entry of the step's model list may run on quota | flywheel |
 //!
 //! A row from before roles were stored has none; its `ci:<repo>` key is the
 //! GitHub outage, read as `github:<repo>`. No migration rewrites it.
@@ -48,7 +49,7 @@ pub fn condition_roles(name: &str) -> (&'static str, &'static [&'static str]) {
     match name.split_once(':').map_or(name, |(kind, _)| kind) {
         "github" if name == "github" => ("switchyard", &["flywheel"]),
         "host" | "ci" => ("switchyard", &[]),
-        "main" => ("flywheel", &[]),
+        "main" | "quota" => ("flywheel", &[]),
         _ => ("owner", &[]),
     }
 }
@@ -98,6 +99,10 @@ fn alert_body(name: &str, minutes: i64, tickets: usize, detail: Option<&str>) ->
             "Main of {what} has been red for {minutes} minutes; {tickets} tickets wait on it."
         ),
         "ci" => format!("{tickets} tickets of {what} wait past the limit on one head's checks."),
+        "quota" => format!(
+            "No entry of the {what} model list has quota to run, for {minutes} minutes; \
+             {tickets} tickets wait."
+        ),
         _ => String::new(),
     };
     let detail = detail.filter(|detail| !detail.is_empty());
@@ -126,6 +131,7 @@ fn clearing_note(name: &str, minutes: i64) -> String {
         "main" => format!("Main of {what} is green again: the red main"),
         "ci" => format!("The CI wait on {what}"),
         "ci-queued" => format!("The queued CI job on {what}"),
+        "quota" => format!("The quota wait on the {what} list"),
         _ => name.to_string(),
     };
     format!("Wait {name}: {what} cleared after {minutes} minutes.")
@@ -368,6 +374,90 @@ impl Store {
         Ok(())
     }
 
+    /// Keep quota condition `name` (`docs/design/models.md`, section 4) for
+    /// a reader that sees only some of its holders, in one transaction that
+    /// reads the holders it keeps: those now holding it for which `keeps` is
+    /// true, and the tickets of `add`, each with the reasons it waits, which
+    /// replace any it had. What the condition names is then every holder's
+    /// reasons ([`Self::quota_detail`]). A pass that holds the condition
+    /// while this runs is read in the transaction or writes after it, so its
+    /// hold is never replaced with a stale snapshot; no holder left closes
+    /// it. Nothing is opened for no holder.
+    pub fn quota_keep(
+        &self,
+        name: &str,
+        add: &[(TicketId, Vec<String>)],
+        keeps: impl Fn(TicketId) -> bool,
+    ) -> Result<(), StoreError> {
+        self.joined(|| {
+            let key = self.condition_key(name)?;
+            let mut holders: std::collections::BTreeMap<TicketId, Vec<String>> = self
+                .quota_reasons(&key)?
+                .into_iter()
+                .filter(|(id, _)| keeps(*id))
+                .collect();
+            holders.extend(add.iter().cloned());
+            if holders.is_empty() {
+                self.condition_close(name)?;
+                return Ok(());
+            }
+            let tickets: Vec<TicketId> = holders.keys().copied().collect();
+            self.condition_set(name, &tickets, None)?;
+            let key = self.condition_key(name)?;
+            for (id, reasons) in &holders {
+                self.conn.execute(
+                    "UPDATE condition_holders SET reasons = ?3 WHERE key = ?1 AND ticket = ?2",
+                    params![key, id.0, serde_json::to_string(reasons)?],
+                )?;
+            }
+            self.quota_detail(name)
+        })
+    }
+
+    /// Each holder of the condition under `key` with the reasons it waits,
+    /// as the holder last gave them.
+    fn quota_reasons(
+        &self,
+        key: &str,
+    ) -> Result<std::collections::BTreeMap<TicketId, Vec<String>>, StoreError> {
+        let rows: Vec<(i64, Option<String>)> = self
+            .conn
+            .prepare("SELECT ticket, reasons FROM condition_holders WHERE key = ?1")?
+            .query_map([key], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<Result<_, _>>()?;
+        let mut holders = std::collections::BTreeMap::new();
+        for (ticket, reasons) in rows {
+            let reasons = match reasons {
+                Some(text) => serde_json::from_str(&text)?,
+                None => Vec::new(),
+            };
+            holders.insert(TicketId(ticket), reasons);
+        }
+        Ok(holders)
+    }
+
+    /// Rewrite quota condition `name`'s detail: the reasons of the tickets
+    /// that hold it now, each once. A reason that names a provider stays
+    /// while the provider is out; one a family rule gives stays while its
+    /// holder does. `None` for no reason.
+    fn quota_detail(&self, name: &str) -> Result<(), StoreError> {
+        let key = self.condition_key(name)?;
+        let out = self.quota_view()?.out;
+        let mut named: Vec<String> = Vec::new();
+        for why in self.quota_reasons(&key)?.into_values().flatten() {
+            let kept = why.ends_with(" wrote the change") || out.values().any(|out| *out == why);
+            if kept && !named.contains(&why) {
+                named.push(why);
+            }
+        }
+        let detail = (!named.is_empty()).then(|| format!("Out: {}.", named.join("; ")));
+        self.conn.execute(
+            "UPDATE conditions SET detail = ?2 WHERE key = ?1",
+            params![key, detail],
+        )?;
+        Ok(())
+    }
+
     /// Write condition `name`'s alert, once, when it has been open
     /// `after_minutes`: the check and the write are one transaction, so two
     /// passes cannot both write it. `detail`, when given, is stored as what
@@ -469,6 +559,10 @@ impl Store {
         let closed = left == 0 && self.close_condition(&key, name)?;
         if !closed && harness_host(name).is_some() {
             self.harness_detail(name, None)?;
+        }
+        // The holder's reasons go with it.
+        if !closed && name.starts_with("quota:") {
+            self.quota_detail(name)?;
         }
         // Other holders remain: this holder's removal still commits.
         if let Some(tx) = tx {
@@ -914,5 +1008,38 @@ mod tests {
         assert!(store.condition_clear("github", a).unwrap());
         assert!(store.open_conditions().unwrap().is_empty());
         assert_eq!(posts_to(&store, "switchyard").len(), 2);
+    }
+
+    /// F-1245: a reason a holder gave goes with the holder: a family reason
+    /// stays while its ticket holds the condition and not after it lets go.
+    #[test]
+    fn a_quota_condition_names_only_the_reasons_of_the_tickets_that_hold_it() {
+        let (store, _) = store();
+        let a = ticket(&store, "a", &[]).id;
+        let b = ticket(&store, "b", &[]).id;
+        store.quota_depleted("p-x", Timestamp(10_000_000)).unwrap();
+        let out = store.quota_view().unwrap().out["p-x"].clone();
+        let family = "family f wrote the change".to_string();
+        let name = "quota:review";
+        store
+            .quota_keep(name, &[(a, vec![family.clone()])], |_| true)
+            .unwrap();
+        store
+            .quota_keep(name, &[(b, vec![out.clone()])], |_| true)
+            .unwrap();
+        let detail = |store: &Store| {
+            let open = store.open_conditions().unwrap();
+            open[0].detail.clone().unwrap_or_default()
+        };
+        assert!(detail(&store).contains(&family), "{}", detail(&store));
+        assert!(detail(&store).contains(&out), "{}", detail(&store));
+
+        assert!(!store.condition_release(name, a).unwrap());
+
+        assert!(!detail(&store).contains("family f"), "{}", detail(&store));
+        assert!(detail(&store).contains(&out), "{}", detail(&store));
+        // A pass that waits again replaces its own reasons only.
+        store.quota_keep(name, &[(b, vec![])], |_| true).unwrap();
+        assert_eq!(detail(&store), "");
     }
 }

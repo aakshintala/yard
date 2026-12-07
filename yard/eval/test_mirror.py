@@ -184,14 +184,10 @@ class Mirrors(unittest.TestCase):
         self.assertEqual(code, 0, err)
         return json.loads(out)
 
-    def issue_file(self, title):
-        path = os.path.join(self.tmp.name, "issue.md")
-        with open(path, "w") as f:
-            f.write("# %s\n\nThe frozen text.\n" % title)
-        return path
-
     def file(self, pair, title):
-        return self.run_cmd("file", "--product", PRODUCT, "--pair", pair, "--issue", self.issue_file(title))
+        with open(os.path.join(self.tmp.name, "%s.md" % pair), "w") as f:
+            f.write("# %s\n\nThe frozen text.\n" % title)
+        return self.run_cmd("file", "--product", PRODUCT, "--pair", pair, "--dir", self.tmp.name)
 
     def test_pair_07s_first_open_issue_is_7_on_both_after_six_closed_placeholders(self):
         made = self.make("07")

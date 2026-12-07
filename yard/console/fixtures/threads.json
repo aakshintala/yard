@@ -30,6 +30,10 @@
       "last_id": 1,
       "last_from": "coordinator",
       "closed_post": null,
+      "root_text": "Create the 22 eval repos now?",
+      "root_more": false,
+      "repliers": [],
+      "unread": true,
       "activity": []
     },
     {
@@ -66,6 +70,14 @@
       "last_id": 18,
       "last_from": "design",
       "closed_post": null,
+      "root_text": "Touch ID needed for every decision I send is ridiculous. What's the threat model?",
+      "root_more": false,
+      "repliers": [
+        "design",
+        "switchyard",
+        "flywheel"
+      ],
+      "unread": true,
       "activity": []
     },
     {
@@ -103,6 +115,14 @@
       "last_id": 38,
       "last_from": "owner",
       "closed_post": null,
+      "root_text": "Can the merge queue run on the box now, or is the box still too small?",
+      "root_more": false,
+      "repliers": [
+        "coordinator",
+        "switchyard",
+        "flywheel"
+      ],
+      "unread": false,
       "activity": [
         {
           "role": "flywheel",
@@ -144,6 +164,13 @@
       "last_id": 52,
       "last_from": "switchyard",
       "closed_post": null,
+      "root_text": "The test makes its socket under the run folder, which on the box sits 19 characters deeper than on the Mac.",
+      "root_more": false,
+      "repliers": [
+        "switchyard",
+        "flywheel"
+      ],
+      "unread": false,
       "activity": []
     },
     {
@@ -173,6 +200,10 @@
       "last_id": 55,
       "last_from": "flywheel",
       "closed_post": null,
+      "root_text": "One sighting so far. Watching it.",
+      "root_more": false,
+      "repliers": [],
+      "unread": false,
       "activity": []
     },
     {
@@ -202,6 +233,10 @@
       "last_id": 58,
       "last_from": "coordinator",
       "closed_post": null,
+      "root_text": "Fixed by pinning the time zone.",
+      "root_more": false,
+      "repliers": [],
+      "unread": false,
       "activity": []
     },
     {
@@ -236,6 +271,12 @@
       "last_id": 62,
       "last_from": "flywheel",
       "closed_post": null,
+      "root_text": "The failing check is the socket test on Linux. It started with the merge at 15:37.",
+      "root_more": false,
+      "repliers": [
+        "flywheel"
+      ],
+      "unread": false,
       "activity": []
     },
     {
@@ -267,6 +308,12 @@
       "last_id": 71,
       "last_from": "flywheel",
       "closed_post": null,
+      "root_text": "Nothing has merged since noon. What's stuck?",
+      "root_more": false,
+      "repliers": [
+        "flywheel"
+      ],
+      "unread": true,
       "activity": []
     },
     {
@@ -297,6 +344,12 @@
       "last_id": 77,
       "last_from": "owner",
       "closed_post": null,
+      "root_text": "If I answer in two places, which counts?",
+      "root_more": false,
+      "repliers": [
+        "coordinator"
+      ],
+      "unread": false,
       "activity": []
     },
     {
@@ -327,6 +380,12 @@
       "last_id": 82,
       "last_from": "owner",
       "closed_post": 82,
+      "root_text": "The sign-in page reads like a legal notice.",
+      "root_more": false,
+      "repliers": [
+        "design"
+      ],
+      "unread": false,
       "activity": []
     },
     {
@@ -359,6 +418,10 @@
       "last_id": 85,
       "last_from": "owner",
       "closed_post": null,
+      "root_text": "The page on localhost still talks about passkeys that can't work there.",
+      "root_more": false,
+      "repliers": [],
+      "unread": false,
       "activity": [
         {
           "role": "design",
@@ -395,6 +458,12 @@
       "last_id": 91,
       "last_from": "coordinator",
       "closed_post": null,
+      "root_text": "How long until the Touch ID prompt is gone?",
+      "root_more": false,
+      "repliers": [
+        "coordinator"
+      ],
+      "unread": true,
       "activity": [
         {
           "role": "coordinator",
