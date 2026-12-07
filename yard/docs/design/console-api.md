@@ -2052,7 +2052,7 @@ Every box that writes, a reply, a new thread and Direct, carried controls beside
 | The role control | Removed from every box. A box holds the text, the attach control and Send. The empty text reads "Message, or @ a role" in a thread and "Message, # a channel, or @ a role" in a new thread |
 | `@` | Typing `@` opens a panel of roles above the box. Letters typed after the `@` narrow it. A press, Enter on the marked row, or typing a role's whole name and then a space picks one role, writes `@<name>` and a space into the text, and closes the panel. Escape, a space straight after the `@`, or deleting the `@` closes it and picks nothing |
 | Several roles | A second `@` opens the panel again. It picks one role at a time, and that is how several are named |
-| What is a tag | A tag comes from a pick and from nothing else. The box remembers each pick; on Send a picked role is a tag while its `@<name>` is still whole in the text. Editing other text does not lose a pick; deleting or changing the name does. A name typed after Escape, or pasted, is plain text and tags nobody. A draft keeps its picks: each is saved with the draft's text, as the role and where its name stands, and restored with it after leaving the thread or reloading the page. The text is never read again for names |
+| What is a tag | A tag comes from a pick and from nothing else. The box remembers each pick; on Send a picked role is a tag while its `@<name>` is still whole in the text. Editing other text does not lose a pick; deleting or changing the name does. A name typed after Escape, or pasted, is plain text and tags nobody. A draft keeps its picks, roles and a channel alike: each is saved with the draft's text, as what was picked and where its name stands, and restored with it after leaving the thread or reloading the page. The text is never read again for names |
 | Copying a role in | Each row of the panel ends in a "Copy" control, reachable by Tab from the row. Picking it writes `cc @<name>` and sends that role in `cc` and not in `tags`, by the same rule of picks: the role is shown the thread and owes nothing |
 
 ### Naming a channel
@@ -2107,7 +2107,7 @@ Done when:
 - [ ] A row's Copy control writes `cc @<name>` and the send carries the role in `cc` and not in `tags` (test).
 - [ ] In a new thread `#` opens the channel panel; a hidden channel is listed only once letters are typed; a second channel pick replaces the first; `#` in a reply box opens nothing (tests).
 - [ ] A new thread started in a channel opens with its `#<slug>` picked, one on a role's page with `@<role>` picked, and one from home empty (tests).
-- [ ] A draft with a picked role, restored after leaving the thread and after a reload, still tags that role; a draft with the same name pasted does not (tests).
+- [ ] A draft with a picked role and a picked channel, restored after leaving the thread and after a reload, still tags that role and goes to that channel; a draft with the same names pasted does neither (tests).
 - [ ] `#general` with a tagged role sends no `work` and the role in `tags` (test).
 - [ ] Each row of "Where a new thread goes" sends the `work`, `to`, `tags` and `cc` it gives, a thread that only copies a role among them (one test per row).
 - [ ] `console/check.sh` and the fixtures are updated.
