@@ -302,14 +302,15 @@ impl FakeJobRunner {
         let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let path =
             std::env::temp_dir().join(format!("yard-fake-job-{}-{n}.txt", std::process::id()));
+        // Owned before it is written: a write that fails part way, or a
+        // process that exits as it writes, still leaves nothing.
+        remove_at_exit(&path);
+        self.written.borrow_mut().push(path.clone());
         std::fs::write(&path, text).map_err(|error| PortError::Failed {
             port: "job_runner",
             message: format!("{}: {error}", path.display()),
         })?;
-        let shown = path.display().to_string();
-        remove_at_exit(&path);
-        self.written.borrow_mut().push(path);
-        Ok(shown)
+        Ok(path.display().to_string())
     }
 }
 

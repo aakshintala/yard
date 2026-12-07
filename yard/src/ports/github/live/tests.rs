@@ -47,8 +47,10 @@ fn key() -> &'static (String, Vec<u8>) {
 pub(crate) fn key_file(test: &str) -> KeyFile {
     let path =
         std::env::temp_dir().join(format!("yard-github-key-{}-{test}.pem", std::process::id()));
-    std::fs::write(&path, &key().0).unwrap();
-    KeyFile(path)
+    // The guard first: a write that fails part way still leaves nothing.
+    let file = KeyFile(path);
+    std::fs::write(&file.0, &key().0).unwrap();
+    file
 }
 
 /// A key file [`key_file`] wrote, removed on drop.

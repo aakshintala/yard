@@ -1384,7 +1384,11 @@ fn a_worker_hosts_unfinished_job_is_reserved_once_its_worker_registers() {
         .unwrap();
     let run = store.start_run(ticket, "lane-host").unwrap();
     let job = store.new_job(run, ticket, JobKind::Build).unwrap();
-    let worker = worker_config(&dir, &addr, RIGHT);
+    // Through a relay, so the test can end the connection and join the
+    // worker's thread before its dir goes: a worker left serving renews its
+    // lease, and would make the dir again after the guard removed it.
+    let relay = Relay::new(&addr);
+    let worker = worker_config(&dir, &relay.addr, RIGHT);
     let job_dir = worker.state.join(&job.key);
     fs::create_dir_all(&job_dir).unwrap();
     fs::write(job_dir.join("kind"), "build").unwrap();
@@ -1429,12 +1433,13 @@ fn a_worker_hosts_unfinished_job_is_reserved_once_its_worker_registers() {
     assert_eq!(shared.slots("lane-host").in_use(), 0);
 
     let worker = Arc::new(Worker::new(worker).unwrap());
-    std::thread::spawn(move || worker.connect_once());
+    let serving = std::thread::spawn(move || worker.connect_once());
     wait_until("the reserve", || shared.lock().awaiting.is_empty());
     assert_eq!(shared.slots("lane-host").in_use(), 1);
     let unfinished = store.unfinished_jobs_on("lane-host").unwrap();
     assert_eq!(unfinished.len(), 1, "{unfinished:?}");
-    let _ = fs::remove_dir_all(&dir);
+    relay.cut(None);
+    let _ = serving.join();
 }
 
 /// A fake `delegate`. `run` prints a job id by the prompt it is given: a
