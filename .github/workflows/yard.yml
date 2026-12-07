@@ -11,7 +11,7 @@ permissions:
 jobs:
   check:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
     defaults:
       run:
         working-directory: yard
@@ -51,6 +51,16 @@ jobs:
         run: cargo clippy --all-targets -- -D warnings
       - if: steps.scope.outputs.docs_only != 'true'
         run: cargo test
+      # Containers and cloud builders run the tests as root, which a file mode
+      # does not stop. Run them as root too, then give the build back to this
+      # job's user so the cache step can save it.
+      - if: steps.scope.outputs.docs_only != 'true'
+        run: |
+          me="$(id -un)"
+          status=0
+          sudo -E env "PATH=$PATH" cargo test || status=$?
+          sudo chown -R "$me" target
+          exit "$status"
       # tests/lane_uid.rs (identities.md ticket 5) needs a lane user, a
       # socket group this job's user is in, and a user only in that group.
       # Make them, then run it from a fresh login of this user, so the new
