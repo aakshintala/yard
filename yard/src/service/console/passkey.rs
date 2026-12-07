@@ -291,6 +291,7 @@ impl Console {
                 | Target::Open
                 | Target::Place(_)
                 | Target::Mute(_)
+                | Target::Seen(_)
                 | Target::Title(_),
             ) => return Ok(false),
             // A body that does not parse is left to the write to refuse.

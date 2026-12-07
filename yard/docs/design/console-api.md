@@ -50,6 +50,7 @@ Open topics in which the owner owes the next post, then alerts. Fixture: `fixtur
 | `topics[].owes` | string or null | Who writes next while open; `null` once closed | contracts.md, Board |
 | `topics[].replies` | integer | Posts after the root | posts with topic = id |
 | `topics[].last` | string | First line of the newest post | posts.body |
+| `topics[].asked_by` | string | Who wrote the oldest post the owner still owes in it: the role that asked or tagged, the parked role, or `yardd` for its own alert (Amendment 2026-12-05 (5)) | posts.sender |
 | `topics[].closed_at` | ms or null | When it was closed | the `answer` or `closed` post |
 | `topics[].closed_by` | string or null | Who closed it | that post's sender |
 | `topics[].activity` | array | One entry per role that is working on the thread or has it (Whether anything is being done; D-271-1, P-809), `working` first, then the earliest `since`, a tie going to the role the owner's newest post names first; `[]` when no role is in either state | activations, post_pickups |
@@ -703,11 +704,18 @@ The left column. Fixture: `fixtures/nav.json`.
 | `works[].keeper` | string or null | A stream's keeper; `null` for a piece of work | works.keeper |
 | `works[].open`, `works[].needs_you` | integer | Open threads in it; those in which the owner owes | topics |
 | `works[].waiting` | bool | True when it has open threads and every one waits on the owner or on nobody; `false` with no open thread | topics |
+| `works[].unread` | integer | Its threads with unread posts (Amendment 2026-12-05 (5), Unread) | topics, reads |
+| `works[].last_at` | ms or null | The newest post in any of its threads; `null` with none | posts |
 | `general.open`, `general.needs_you` | integer | The same for threads with no piece of work that are not Direct | topics |
+| `general.unread`, `general.last_at` | integer, ms or null | As for a piece of work | topics, reads |
 | `direct[].role`, `direct[].needs_you` | | One row per role | config, topics |
 | `direct[].reading` | bool | An activation or live session of the role is running on one of its Direct threads. Always `false` until the tickets that build `reading[]` land | as `reading[]` below |
 | `works[].unseen[].topic`, `general.unseen[].topic`, `direct[].unseen[].topic` | integer | An open thread of that row that the owner is a member of and has not muted, and whose newest post, `event` posts aside, is not the owner's; every such thread, newest first, uncapped (amendment 2026-12-05, "Unread on a channel") | topics, topic_members |
 | `works[].unseen[].last_id`, `general.unseen[].last_id`, `direct[].unseen[].last_id` | integer | Its newest post's id, `event` posts aside; the page marks the row while any entry's is above the id it last saw in that thread, or it saw none | posts.id |
+| `direct[].unread` | integer | The owner's Direct threads with the role that hold unread posts | topics, reads |
+| `direct[].mark` | object | The role's mark, `glyph` and `colour` | role_marks, else derived |
+| `direct[].activity` | `working`, `has_it` or null | The role's own state among its open Direct threads with the owner, the set `unread` counts: `working` before `has_it`, then the newest `since` (D-278-1); `null` when it is in neither | activations, post_pickups |
+| `roles` | object | Each configured role's name to `{"mark": {"glyph", "colour"}}`, for the marks drawn beside a sender | role_marks, else derived |
 | `system.state` | `running`, `paused`, `trouble` | The dot beside System: `trouble` while `yardd` has an open alert topic or any open `conditions[]` entry (an alert that is not a root is history and does not count), else `paused` while paused, else `running` | memory, open `yardd` alert roots, conditions |
 
 ### GET /api/topics (threads)
@@ -726,10 +734,16 @@ The thread list. Fixture: `fixtures/threads.json` (every thread; in fixtures mod
 | `topics[].sightings_7d` | integer or null | For a thread in a stream with a key, its root and replies from configured roles in the last 7 days (a reply carries no key; the owner's posts, a root included, and `yardd`'s events are not counted); `null` elsewhere | posts |
 | `topics[].last_id` | integer | The newest post's id | posts.id |
 | `topics[].last_from` | string | The newest post's sender | posts.sender |
+| `topics[].root_text` | string | The root's text, cut at 600 bytes on a character boundary | posts.body |
+| `topics[].root_more` | bool | `root_text` was cut | posts.body |
+| `topics[].repliers` | string[] | Up to three configured roles that replied, latest first, each once | posts.sender |
+| `topics[].unread` | bool | The owner is a member, it is open and not muted, and it holds a post not the owner's newer than the owner's last look; a thread with no `reads` row is unread, even when the owner wrote its only post (D-278-1 (2)) | reads, posts |
 | `topics[].activity` | array | One entry per role that is working on the thread or has it (Whether anything is being done; D-271-1, P-809), `working` first, then the earliest `since`, a tie going to the role the owner's newest post names first; `[]` when no role is in either state | activations, post_pickups |
 | `topics[].activity[].role`, `topics[].activity[].since` | string, ms | The role, and when its state began: its job's start for `working`, its pick-up for `has_it` | as above |
 | `topics[].activity[].state` | `working` or `has_it` | `working` while a job of the role started by this thread (or by a post in its park thread) runs; else `has_it` | as above |
-| `next_before` | integer or null | As in `GET /api/topics` | as there |
+| `next_before` | integer or null | As in `GET /api/topics`. With `order=started`, the smallest root id on the page while older threads remain | as there |
+
+`order=started` lists rows by when the thread started, 30 to a page: the newest 30 roots below `before` (a root id), oldest first within the page. A thread's place is its root id, which is the order the roots were made and the cursor `before` takes; a clock that steps back gives a later root an earlier `at` and does not move it, so no page skips or repeats a thread. Any other `order` is refused with 400.
 
 The row reads "Seen <n> times in 7 days" from `sightings_7d`, and "Seen once in 7 days" for 1.
 
@@ -771,17 +785,11 @@ Fixture: `fixtures/direct/*.json`.
 |---|---|---|---|
 | `role` | string | The role | the path |
 | `standing` | integer or null | The role's standing topic with the owner (roles.md section 10), which the composer always replies in; `null` while the role has none, as every role has until roles.md R17 | posts |
-| `posts[].id`, `posts[].at`, `posts[].sender`, `posts[].kind`, `posts[].text`, `posts[].tags`, `posts[].cc` | | As in a thread | posts |
-| `posts[].headline`, `posts[].reply_to` | each or null | As in a thread | posts |
-| `posts[].question`, `posts[].answered`, `posts[].to` | each or null | As in a thread | posts |
-| `posts[].topic` | integer | The thread it is in | posts |
-| `posts[].state` | `open` or `closed` | That thread's state | topics |
-| `posts[].picked_up[].role`, `posts[].picked_up[].at` | string, ms | On the owner's post, each role that picked it up and when, oldest first; `[]` on every other post (Whether the role has it) | post_pickups |
-| `posts[].picked_up_by_all` | bool | Every role whose pick-up counts has picked the owner's post up; `false` on every other post | post_pickups |
-| `next_before` | integer or null | Pass as `before` for the next page of 50; `null` on the last | posts.id |
+| `topics[].id`, `topics[].title`, `topics[].state`, `topics[].at`, `topics[].last_at`, `topics[].last_id`, `topics[].last_from`, `topics[].members`, `topics[].owes`, `topics[].root_text`, `topics[].root_more`, `topics[].repliers`, `topics[].unread` | | A thread row, as in `GET /api/topics`, for each thread between the owner and the role that has no piece of work, open or closed | topics |
 | `activity` | array | The entries of the `activity` of the role's Direct threads, one per role: `working` first, then the newest `since` (D-278-1), so the row shows the latest; `[]` when none | as a thread's |
 | `activity[].role`, `activity[].since` | string, ms | As a thread's | as a thread's |
 | `activity[].state` | `working` or `has_it` | As a thread's | as a thread's |
+| `next_before` | integer or null | Pass as `before` for the next page; `null` on the last. Rows come as `order=started` gives them, 30 to a page | posts.id |
 
 ### What the thread reads change
 
@@ -791,7 +799,7 @@ A muted topic stays in every list it would be in, with `muted: true`, and is lef
 
 `GET /api/topics/{id}` gains, per post, `headline`, `tags[]`, `cc[]`, `reply_to`, and for a question inside the thread its `question` object, `answered` (the answer's post id or null) and `to` (who it is put to); `kind` may be `event`, `alert` or `park`. Per topic it gains `work`, `members[]`, `summary` (`text`, `upto`, `at`, `pending`) or null, and `continues` (the `id` and `title` of the topic its root points at, or null), `continued_in[]` (the same for each topic whose root points at this one), and `reading[]`: `role` and `since` for each activation now running whose subject is this topic, and for an attached live session. `live_session` is dropped in favour of `reading`. A topic the owner is no member of answers 200, not 404.
 
-`GET /api/direct/{role}` (table above): the posts of every thread between the owner and that role that has no piece of work, oldest first, 50 to a page with `before=<id>`, each post with its `topic` and the topic's `state`. The composer there replies in the newest open one, or starts a new note when none is open.
+`GET /api/direct/{role}` (table above): a row for every thread between the owner and that role that has no piece of work, by when it started, 30 to a page with `before=<id>` (Amendment 2026-12-05 (5) replaced the running list of posts). The composer there starts a new thread with the role.
 
 ### Writes
 
@@ -804,12 +812,13 @@ A muted topic stays in every list it would be in, with `muted: true`, and is lef
 | `POST /api/topics/{id}/reply` | `{"text": "...", "reply_to": <post id> or null, "tags": [], "cc": []}` | As above; `reply_to` names the post the reply quotes, a post in the same thread, else 400 |
 | `POST /api/questions/{id}/answer` | `{"option": "A", "text": "..."}` | As above; `text` is optional and stored after the option's key and label. `{id}` may be a question inside a thread |
 | `POST /api/topics/{id}/mute` | `{"muted": true}` or `false` | Sets `topic_members.muted` on the owner's row, making the owner a member when not one. A session write |
+| `POST /api/topics/{id}/seen` | `{"post": <post id>}` | Records the owner's last look at the thread in `reads`. The value only moves forward: a lower id is accepted and changes nothing. 400 for a post not in the thread, 404 for no such thread. A session write (Amendment 2026-12-05 (5), ticket 29) |
 
 Tiers (identities.md section 4):
 
 | Tier | Writes | Why |
 |---|---|---|
-| Session | `POST /api/topics`, `POST /api/works` for a piece of work, a reply with `tags` or `cc`, `POST /api/topics/{id}/place`, `POST /api/topics/{id}/summary` | Words on the board and a label on a thread, as a note and a reply are. What each can spend is capped (the role's daily budget, the summary cap), and a placement is undone by placing again |
+| Session | `POST /api/topics`, `POST /api/works` for a piece of work, a reply with `tags` or `cc`, `POST /api/topics/{id}/place`, `POST /api/topics/{id}/summary`, `POST /api/topics/{id}/seen` | Words on the board and a label on a thread, as a note and a reply are. What each can spend is capped (the role's daily budget, the summary cap), and a placement is undone by placing again |
 | Action | `POST /api/works` with `stream` true | A stream takes its threads out of the default lists and is never removed. Each takes the one-use challenge, and with `[console] signed_writes` on a fresh assertion, as the action buttons do |
 
 ### Screen
@@ -828,7 +837,7 @@ One page; the hash routes as now, with `#needs`, `#w/<slug>`, `#general`, `#dm/<
 - Typing `@` in a composer opens the role picker at once.
 - An answer needs no confirm sheet: selecting an option and pressing Send answer are the two steps. Sheets are for archive, move, pause, resume when it warns, unpark and park-move. Pressing the selected option again deselects it, and the button reads Send. A question to the owner with `keep_list` set fetches the one-use challenge on that press.
 - Each post has a visible Reply control, reachable by keyboard. Pressing it selects the post: the composer shows it quoted as its sender and headline, and the reply carries `reply_to`.
-- Unread is the page's own: the last post id seen per thread, in `localStorage`, so it is per device. No server field holds it and no count uses it. A thread is unread when its newest post is newer than that and is not the owner's; opening it clears the mark, and a thread with no last-seen id on this device is unread until it is opened; a muted thread never shows it.
+- Unread is yardd's: a row shows it when `unread` is true (Amendment 2026-12-05 (5)). The page sends `POST /api/topics/{id}/seen` with the newest post it shows when a thread opens and when a post arrives in the open thread, and the open thread's row shows no mark meanwhile. Nothing about it is kept in the browser. Role marks are drawn from `console/marks.json`, which yardd serves at `/marks.json`.
 - Move, New piece of work and New stream are built as the sketch shows them.
 - The composer: for an open question to the owner, a button per option, then a text box, then Send. Below it, who is reading (`reading[]`), or "Replies take a few minutes" when nobody is. Text entry and drafts keep the rules above.
 - System: today's merges, each repo's main, workers, tickets waiting on someone with who holds each, subscription use, and Pause. A paused yard and `lanes_held_parked` over zero are stated at the top. Dashboards added later are cards on this page. A card or line whose field is not served is left out.
@@ -1211,7 +1220,7 @@ Superseded in part by Amendment 2026-12-05 (6): a role may also set a picture, a
 | `GET /api/nav` | `works[]` and `general` gain `unread` (threads with unread posts) and `last_at`; `direct[]` gains `unread`, `mark` and `activity`; a new `roles` map of role to `mark` `{glyph, colour}` |
 | `GET /api/topics` rows, and `GET /api/direct/{role}`, which now gives `topics` rows of the same shape in place of `posts` | `root_text` (the root's text, to 600 bytes, and `root_more` true when cut), `repliers` (up to three roles, latest first), `unread` (boolean); `order=started` gives rows by the id of the thread's root post, the order threads started (`at` is shown and never sorted on), oldest first within the page, paged by `before` |
 | `GET /api/needs-you` rows | `asked_by`, the role whose post the owner owes |
-| Reads | The owner's last look at a thread is the `reads` row the console already writes on opening one |
+| Reads | The owner's last look at a thread is its `reads` row (topic, newest post seen, when), written by `POST /api/topics/{id}/seen` and only moved forward. A thread with no row is unread; the migration seeds a row for each thread that exists at its newest post |
 | `yard role mark` | `--glyph`, `--colour`, `--list`; refused with the holder's name when the pair is taken |
 
 ### 29. Marks, and what home and a channel need from the reads
