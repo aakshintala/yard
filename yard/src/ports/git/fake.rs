@@ -96,6 +96,8 @@ pub struct FakeGit {
     conflicted: RefCell<HashMap<CommitSha, Vec<String>>>,
     /// The paths `state` names as uncommitted.
     uncommitted: RefCell<Vec<String>>,
+    /// The uncommitted paths each ticket's latest save held, by ticket.
+    saved_paths: RefCell<HashMap<TicketId, Vec<String>>>,
     /// Each closed ticket's saved commit, by ticket, while its ref lives.
     closed: RefCell<HashMap<TicketId, CommitSha>>,
     /// The next `save_closed` fails, as a refused push.
@@ -197,6 +199,7 @@ impl FakeGit {
             tracking: RefCell::new(HashMap::new()),
             conflicted: RefCell::new(HashMap::new()),
             uncommitted: RefCell::new(Vec::new()),
+            saved_paths: RefCell::new(HashMap::new()),
             closed: RefCell::new(HashMap::new()),
             fail_save: Cell::new(false),
             saves: Cell::new(0),
@@ -255,6 +258,11 @@ impl FakeGit {
     /// What `state` names as uncommitted from now on.
     pub fn set_uncommitted(&self, paths: &[&str]) {
         *self.uncommitted.borrow_mut() = paths.iter().map(|path| path.to_string()).collect();
+    }
+
+    /// The uncommitted paths the ticket's latest save held.
+    pub fn saved_paths(&self, ticket: TicketId) -> Vec<String> {
+        self.saved_paths.borrow().get(&ticket).cloned().unwrap_or_default()
     }
 
     /// Make the next `save_closed` fail, as a refused push.
@@ -1104,6 +1112,9 @@ impl Git for FakeGit {
         }
         drop(held);
         let commit = CommitSha(format!("saved-{ticket}"));
+        self.saved_paths
+            .borrow_mut()
+            .insert(ticket, self.uncommitted.borrow().clone());
         let parent = self.branch_head();
         self.parents.borrow_mut().insert(commit.clone(), parent);
         self.closed.borrow_mut().insert(ticket, commit.clone());

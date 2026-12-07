@@ -12599,6 +12599,8 @@ mod workflow_edit {
         world.git.set_uncommitted(&["src/late.rs"]);
         world.store.unpark(ticket, "switchyard", || Ok(())).unwrap();
         world.run(ticket);
+        // The save is of the worktree as it is now, not the taker's snapshot.
+        assert_eq!(world.git.saved_paths(ticket), vec!["src/late.rs"]);
         let record = world.record(ticket);
         let unparked = record.iter().rposition(|name| name == "unparked").unwrap();
         assert!(

@@ -200,20 +200,22 @@ impl LiveGit {
         let written = {
             let _clone = self.lock_clone_of(&worktree)?;
             self.git(path, &["update-ref", &name, &commit.0])?;
-            let file = super::path_text(&file)?;
-            let mut args = vec!["bundle", "create", "--quiet", file, name.as_str()];
+            let file_text = super::path_text(&file)?;
+            let mut args = vec!["bundle", "create", "--quiet", file_text, name.as_str()];
             if have {
                 args.extend(["--not", base.as_str()]);
             }
             let written = self.git(path, &args);
             let deleted = self.git(path, &["update-ref", "-d", &name]);
-            written.and(deleted)
+            // Read and remove the file under the lock too: the next request
+            // for this ticket writes the same file.
+            let read = written.and(deleted).and_then(|_| {
+                fs::read(&file).map_err(|error| failed(format!("{}: {error}", file.display())))
+            });
+            let _ = fs::remove_file(&file);
+            read
         };
-        let read = written.and_then(|_| {
-            fs::read(&file).map_err(|error| failed(format!("{}: {error}", file.display())))
-        });
-        let _ = fs::remove_file(&file);
-        read
+        written
     }
 
     /// The worker's half, on an adapter whose `clones` root is the worker's
