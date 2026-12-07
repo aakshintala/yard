@@ -722,6 +722,12 @@ pub struct Console {
     /// the rest opens in place. At least 20.
     #[serde(default = "workflow_diff_max_lines")]
     pub workflow_diff_max_lines: usize,
+    /// The time zone, an IANA name such as `Europe/Berlin`, that the times
+    /// on a card from `yardd` are written in (console-api.md Amendment 14).
+    /// Absent, the time zone of the host `yardd` runs on. `yardd` refuses to
+    /// start on a name the system's zone database does not hold.
+    #[serde(default)]
+    pub time_zone: Option<String>,
     /// The app identifiers `GET /.well-known/apple-app-site-association`
     /// lists under `webcredentials`, so a device lets the Yard app use the
     /// console's passkey (app.md, Sign-in). Empty, that path is 404.
@@ -3845,6 +3851,25 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(error.contains("workflow_diff_max_lines"), "{error}");
+    }
+
+    #[test]
+    fn the_owners_time_zone_is_a_name_or_absent() {
+        let text = testing::text("yard.db");
+        let console =
+            |more: &str| format!("{text}\n[console]\nlisten = \"127.0.0.1:7878\"\n{more}");
+        let zone = |line: &str| {
+            Config::parse(&console(line), Path::new(""))
+                .unwrap()
+                .console
+                .unwrap()
+                .time_zone
+        };
+        assert_eq!(zone(""), None);
+        assert_eq!(
+            zone("time_zone = \"Europe/Berlin\"\n").as_deref(),
+            Some("Europe/Berlin")
+        );
     }
 
     #[test]

@@ -4069,8 +4069,17 @@ fn session_answer_line(answer: &crate::store::SessionAnswer) -> String {
     )
 }
 
+/// A post's text as the CLI prints it: the body, then a blank line and the
+/// detail when it has one.
+fn post_text(post: &Post) -> String {
+    match post.detail.as_deref().filter(|detail| !detail.is_empty()) {
+        Some(detail) => format!("{}\n\n{detail}", post.body),
+        None => post.body.clone(),
+    }
+}
+
 /// One post: id, at, sender, addressee, kind, ticket or `-`, reply_to or `-`,
-/// and the body escaped, tab-separated.
+/// and the body and detail ([`post_text`]) escaped, tab-separated.
 fn post_line(post: &Post) -> String {
     let ticket = post
         .ticket
@@ -4083,7 +4092,7 @@ fn post_line(post: &Post) -> String {
         post.sender,
         post.addressee,
         post.kind.word(),
-        escape(&post.body)
+        escape(&post_text(post))
     )
 }
 
@@ -4814,6 +4823,9 @@ fn show(store: &Store, id: TicketId) -> Result<Output, CliError> {
     }
     if !ticket.body.is_empty() {
         text += &format!("\n\n{}", ticket.body);
+    }
+    if let Some(park) = store.open_park(id)? {
+        text += &format!("\n\n{}", post_text(&park));
     }
     let note = store.ticket_note(id)?;
     if let Some(note) = &note {
@@ -8013,6 +8025,60 @@ mod tests {
     }
 
     #[test]
+    fn show_and_read_print_a_parks_text_then_a_blank_line_then_its_detail() {
+        let world = World::new("park-detail");
+        world.new_ticket("Typo", &["--by", "surveyor"]);
+        let payload =
+            json!({"step": "build", "reason": "job_failed", "seen": "error: boom", "logs": []});
+        world
+            .store
+            .append_event(TicketId(1), "parked", &payload)
+            .unwrap();
+        let park = world.store.open_park(TicketId(1)).unwrap().unwrap();
+        let detail = park.detail.clone().expect("a park carries its detail");
+        assert!(detail.contains("error: boom"), "{detail}");
+        let shown = world.yard(&["ticket", "show", "t-1"]).unwrap();
+        assert!(
+            shown
+                .text
+                .ends_with(&format!("\n\n{}\n\n{detail}", park.body)),
+            "{}",
+            shown.text
+        );
+        let line = post_line(&park);
+        let text = unescape(line.split('\t').nth(7).unwrap());
+        assert_eq!(text, format!("{}\n\n{detail}", park.body));
+    }
+
+    #[test]
+    fn wait_returns_a_park_with_its_blank_line_and_detail_in_the_text_field() {
+        let world = World::new("park-wait-detail");
+        world.new_ticket("Typo", &["--by", "surveyor"]);
+        let payload =
+            json!({"step": "build", "reason": "job_failed", "seen": "error: boom", "logs": []});
+        world
+            .store
+            .append_event(TicketId(1), "parked", &payload)
+            .unwrap();
+        let park = world.store.open_park(TicketId(1)).unwrap().unwrap();
+        let detail = park.detail.clone().unwrap();
+        let taker = park.addressee.clone();
+        let out = world
+            .yard(&["wait", "--for", &taker, "--after", "0", "--timeout", "1"])
+            .unwrap();
+        let row = out
+            .text
+            .lines()
+            .find(|line| line.starts_with(&format!("{}\t", park.id)))
+            .unwrap_or_else(|| panic!("{}", out.text));
+        // A row is one line: the field reverses to the body, a blank line, the detail.
+        assert_eq!(
+            unescape(row.split('\t').nth(7).unwrap()),
+            format!("{}\n\n{detail}", park.body)
+        );
+    }
+
+    #[test]
     fn show_puts_the_filer_after_the_whole_tier_line() {
         let world = World::new("raised-filer");
         world.new_ticket("Typo", &["--by", "surveyor"]);
@@ -9661,6 +9727,7 @@ esac
             cc: Vec::new(),
             headline: None,
             quiet: false,
+            detail: None,
         };
         let line = post_line(&post);
         let fields: Vec<&str> = line.split('\t').collect();

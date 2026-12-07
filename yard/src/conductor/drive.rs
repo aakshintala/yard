@@ -497,7 +497,7 @@ impl Conductor<'_> {
         report: &ParkReport,
         facts: &Facts,
         pr: Option<&PrRead>,
-    ) -> Option<(String, String)> {
+    ) -> Option<(String, crate::store::cards::Card)> {
         if report.reason != ParkReason::CiFailed {
             return None;
         }
@@ -526,12 +526,33 @@ impl Conductor<'_> {
         if (fresh || stale) && !report.seen.contains(RERUN_REFUSED) {
             return None;
         }
-        let key = format!("head {}", head.0);
-        let body = format!(
-            "{} PR #{} can merge only past a red check ({key}): {}",
-            ticket.id, number.0, report.seen
+        let key = crate::store::cards::red_check_key(ticket.id, &head.0);
+        let checks: Vec<crate::store::cards::FailedCheck> = red
+            .iter()
+            .map(|check| crate::store::cards::FailedCheck {
+                name: check.name.clone(),
+                url: check.run.map(|run| {
+                    format!(
+                        "https://github.com/{}/actions/runs/{}",
+                        ticket.repo, run.run
+                    )
+                }),
+            })
+            .collect();
+        let url = format!("https://github.com/{}/pull/{}", ticket.repo, number.0);
+        let role = self
+            .store
+            .park_taker("ci_failed", ticket.id)
+            .unwrap_or_else(|_| "flywheel".to_string());
+        let card = crate::store::cards::red_check_card(
+            &ticket.title,
+            ticket.id,
+            (number.0, &url),
+            &checks,
+            &role,
+            &format!("head {}\n{}", head.0, report.seen),
         );
-        Some((key, body))
+        Some((key, card))
     }
 
     /// Keep the wait conditions a pass sees (`docs/design/parks.md`, section
@@ -712,7 +733,8 @@ impl Conductor<'_> {
                     ticket.id,
                     minutes(since)
                 );
-                self.store.condition_alert(&queued, 0, Some(&detail))?;
+                self.store
+                    .condition_alert_since(&queued, 0, Some(&detail), Some(since))?;
             }
             _ => {
                 self.store.condition_release(&queued, ticket.id)?;
@@ -1022,8 +1044,14 @@ impl Conductor<'_> {
                     return Ok(None);
                 }
             }
-            if let Some((key, body)) = &alert {
-                self.store.alert_owner_once(Some(ticket.id), key, body)?;
+            if let Some((key, card)) = &alert {
+                self.store.card_once(
+                    PostKind::Alert,
+                    crate::store::OWNER,
+                    Some(ticket.id),
+                    key,
+                    card.clone(),
+                )?;
             }
             self.spec_gap_alert(ticket, report)?;
             Ok(Some((name, payload)))

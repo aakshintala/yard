@@ -100,6 +100,11 @@ pub struct Post {
     /// it makes no one owe and starts no activation.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub quiet: bool,
+    /// What `yardd` puts under "Show the detail", apart from the text it
+    /// composes: a park's `seen`, commands, log names. None on every post
+    /// but `yardd`'s, and on posts from before the column.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -754,10 +759,10 @@ pub fn closed_headline(by: &str, text: Option<&str>) -> String {
 /// The owner's name on the board.
 pub const OWNER: &str = "owner";
 
-pub(super) const COLUMNS: &str = "id, at, sender, addressee, kind, ticket, reply_to, body, topic, tags, cc, headline, reach, repo, doc, doc_ticket, replaces, quiet";
+pub(super) const COLUMNS: &str = "id, at, sender, addressee, kind, ticket, reply_to, body, topic, tags, cc, headline, reach, repo, doc, doc_ticket, replaces, quiet, detail";
 
 /// How many columns [`COLUMNS`] names, so a query may select more after.
-pub(super) const COLUMN_COUNT: usize = 18;
+pub(super) const COLUMN_COUNT: usize = 19;
 
 pub(super) fn row_post(row: &Row<'_>) -> rusqlite::Result<Post> {
     let kind: PostKind = parsed(row, 4)?;
@@ -786,6 +791,7 @@ pub(super) fn row_post(row: &Row<'_>) -> rusqlite::Result<Post> {
         headline: row.get(11)?,
         decision: super::reach::row_reach(row, 12, kind == PostKind::Decision)?,
         quiet: row.get(17)?,
+        detail: row.get(18)?,
     })
 }
 
@@ -1052,6 +1058,7 @@ impl Store {
             decision: reach,
             headline,
             quiet,
+            detail: None,
         })?;
         let post = self.file_doc_ticket(post)?;
         if let Some(root) = topic {
@@ -1325,6 +1332,7 @@ impl Store {
             decision: None,
             headline: Some(fit_headline(&format!("{name} added by {by}"))),
             quiet: false,
+            detail: None,
         })?;
         Ok(())
     }
@@ -1462,6 +1470,7 @@ impl Store {
             cc: Vec::new(),
             decision: None,
             quiet: false,
+            detail: None,
         })
     }
 
@@ -1531,6 +1540,7 @@ impl Store {
             decision: None,
             headline: Some(closed_headline(by, text)),
             quiet: false,
+            detail: None,
         })?;
         self.detach_closed(root.id)?;
         self.fire_on_post(&post)?;
@@ -1986,6 +1996,7 @@ impl Store {
             decision: None,
             headline: Some(line.to_string()),
             quiet: false,
+            detail: None,
         })?;
         if let Some(tx) = tx {
             tx.commit()?;
@@ -2114,13 +2125,16 @@ impl Store {
                 .headline
                 .as_deref()
                 .map(|headline| self.redacted(headline)),
+            detail: post.detail.as_deref().map(|detail| self.redacted(detail)),
             ..post
         };
         let decision = post.decision.as_ref();
         let id: i64 = self.conn.query_row(
             "INSERT INTO posts (at, sender, addressee, kind, ticket, reply_to, body, topic, tags, cc,
-                                headline, reach, repo, doc, doc_ticket, replaces, quiet, activation)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)
+                                headline, reach, repo, doc, doc_ticket, replaces, quiet, activation,
+                                detail)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18,
+                     ?19)
              RETURNING id",
             params![
                 post.at.0,
@@ -2143,7 +2157,8 @@ impl Store {
                 self.activation
                     .as_ref()
                     .filter(|(_, role)| *role == post.sender)
-                    .map(|(id, _)| *id)
+                    .map(|(id, _)| *id),
+                post.detail,
             ],
             |row| row.get(0),
         )?;
@@ -2207,7 +2222,7 @@ impl Store {
         let mut statement = self.conn.prepare(&format!(
             "SELECT p.id, p.at, p.sender, p.addressee, p.kind, p.ticket, p.reply_to, p.body, p.topic,
                     p.tags, p.cc, p.headline, p.reach, p.repo, p.doc, p.doc_ticket, p.replaces,
-                    p.quiet
+                    p.quiet, p.detail
              FROM posts p
              WHERE (p.addressee = ?1 OR p.addressee = 'all') AND p.id > ?2
                AND (?3 IS NULL OR p.kind = ?3)

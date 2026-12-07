@@ -133,8 +133,9 @@ test("a park topic the owner owes offers unpark and move; each is a signed write
     return { ok: true, status: 200, json: async () => ({ ok: true, text: "done" }) };
   } });
   await tick();
-  assert.match(shown(page), /data-unpark="7"/);
-  assert.match(shown(page), /data-parkmove="7"/);
+  assert.match(shown(page), /data-unpark="7">Let it continue</);
+  assert.match(shown(page), /data-parkmove="7">Hand to a role</);
+  assert.match(shown(page), /Let it continue: it runs again from where it stopped[^<]*Hand to a role: the stop and this thread go to the role you pick/);
   assert.doesNotMatch(page.run(`topicView(Object.assign(${park}, { owes: ["flywheel"] }))`), /data-unpark/);
   assert.doesNotMatch(page.run(`topicView(Object.assign(${park}, { kind: "note" }))`), /data-unpark/);
   page.run(`data["topics/7"] = ${park}; data.roles = { roles: [{ name: "surveyor" }, { name: "flywheel" }] }`);
@@ -726,7 +727,7 @@ test("Markdown keeps a single newline as a break and links a bare URL and #<id>,
   assert.match(code, /<code>#50<\/code>/);
   assert.doesNotMatch(md("a#50 and [x #50](https://example.com/)", [50]), /data-post/, "not inside a word or a link");
   assert.match(md("~~gone~~ **bold**\n\n> quoted\n\n# Head\n\n---"), /<s>gone<\/s> <strong>bold<\/strong>[\s\S]*<blockquote>[\s\S]*<h1>Head<\/h1>\s*<hr>/);
-  assert.doesNotMatch(md("<mailto:a@example.com> www.example.com a@example.com [x](/relative) [y](#here)"), /<a /, "only http and https are links");
+  assert.doesNotMatch(md("<mailto:a@example.com> www.example.com a@example.com [x](/relative)"), /<a /, "only http and https and # routes are links");
 });
 
 test("a #<id> inside emphasis links, judged by the visible text before it", async () => {
@@ -1316,6 +1317,84 @@ test("a post with no headline shows its first line and keeps the rest behind the
   assert.match(html, /<details>.*Important second line/s);
   const one = page.run(`postHtml(${JSON.stringify(post({ text: "Only a line" }))}, { posts: [], ids: new Set() })`);
   assert.doesNotMatch(one, /<details>/);
+});
+
+test("a card shows its text open and its detail closed under Show the detail, as written and never as Markdown", async () => {
+  const page = await at("#needs");
+  const card = post({ sender: "yardd", kind: "park", card: true, headline: "Fix it (t-5) is stopped: CI failed",
+    text: "Fix it (t-5) is stopped: CI failed\n\nIt waits on **you**.", detail: "reason: ci_failed\nseen: *not* <b>bold</b>" });
+  const html = page.run(`postHtml(${JSON.stringify(card)}, { posts: [], ids: new Set() })`);
+  assert.match(html, /<p class="head">Fix it \(t-5\) is stopped: CI failed<\/p>/);
+  assert.match(html, /<div class="body"><div class="md"><p>It waits on <strong>you<\/strong>\.<\/p>/, "the text is open, in Markdown");
+  assert.doesNotMatch(html, /<div class="body">[^]*is stopped: CI failed/, "the first line is not drawn twice");
+  assert.match(html, /<details><summary><span class="more">Show the detail<\/span>[^]*<pre class="detail">reason: ci_failed\nseen: \*not\* &lt;b&gt;bold&lt;\/b&gt;<\/pre><\/details>/);
+  assert.doesNotMatch(html, /<details open/);
+  const none = page.run(`postHtml(${JSON.stringify({ ...card, detail: null })}, { posts: [], ids: new Set() })`);
+  assert.doesNotMatch(none, /<details>/);
+  assert.match(none, /<div class="body"><div class="md"><p>It waits on <strong>you<\/strong>\./, "a card with no detail still reads its text open");
+});
+
+test("a card with no detail, such as a GitHub outage, shows what it means and that nothing is needed, not a closed disclosure", async () => {
+  const page = await at("#needs");
+  const text = "GitHub has not answered for o/r for 45 minutes\n\n2 tickets wait.\n\nNothing is needed from you: Yard carries on when it answers.";
+  const card = post({ sender: "yardd", kind: "alert", card: true, headline: "GitHub has not answered for o/r for 45 minutes", text, detail: null });
+  const html = page.run(`postHtml(${JSON.stringify(card)}, { posts: [], ids: new Set() })`);
+  assert.match(html, /<div class="body"><div class="md"><p>2 tickets wait\.<\/p>\n?<p>Nothing is needed from you/);
+  assert.doesNotMatch(html, /<details/);
+  // A post from before cards, with the same shape and no card flag, keeps the rest behind the disclosure.
+  const old = page.run(`postHtml(${JSON.stringify({ ...card, card: false })}, { posts: [], ids: new Set() })`);
+  assert.match(old, /<details>/);
+  assert.doesNotMatch(old, /<div class="body"><div class="md"><p>2 tickets wait/);
+});
+
+test("a card's [max_tokens_per_day](#settings) draws as a same-page link, with no new tab and no button", async () => {
+  const page = await at("#needs");
+  const text = "Builder has used its tokens for today\n\nIts work waits until 05:00.\n\nThe cap is the setting [max_tokens_per_day](#settings).\n\nAsk builder: starts a thread to builder with this card quoted";
+  const card = post({ sender: "yardd", kind: "alert", card: true, headline: "Builder has used its tokens for today", text, detail: null });
+  const html = page.run(`postHtml(${JSON.stringify(card)}, { posts: [], ids: new Set() })`);
+  assert.match(html, /<a href="#settings">max_tokens_per_day<\/a>/);
+  assert.doesNotMatch(html, /\]\(#|data-go="settings"|Open Settings/);
+  assert.match(html, /data-ask="builder"/);
+});
+
+test("Markdown accepts a # route of letters, digits, - _ and /, and still refuses other # addresses and other schemes", async () => {
+  const page = boot({ fixtures: true, fetch: down });
+  await tick();
+  const md = text => page.run(`mdHtml(${JSON.stringify(text)}, new Set())`);
+  assert.match(md("[a](#settings)"), /<a href="#settings">a<\/a>/);
+  assert.match(md("[a](#w/eval-2_x)"), /<a href="#w\/eval-2_x">a<\/a>/);
+  assert.doesNotMatch(md("[a](#set tings) [b](#a.b) [c](#a?b) [d](#)"), /<a /);
+  assert.doesNotMatch(md("[a](#x\"onclick=1) [b](#a%20b) [c](#a:b)"), /<a /);
+  assert.doesNotMatch(md("[a](javascript:alert(1)) [b](data:text/html,hi) [c](vbscript:x) [d](JaVaScRiPt:alert(1))"), /<a /);
+});
+
+test("a card naming a role to ask offers Ask <role>, which starts a thread to it with the card quoted", async () => {
+  const page = await at("#needs");
+  const card = post({ sender: "yardd", kind: "alert", headline: "Builder failed twice on Fix it (t-5) and was not restarted",
+    text: "Builder failed twice on Fix it (t-5) and was not restarted\n\nFlywheel looks at why.\n\nAsk flywheel: starts a thread to flywheel with this card quoted", detail: null });
+  const html = page.run(`postHtml(${JSON.stringify(card)}, { posts: [], ids: new Set() })`);
+  assert.match(html, /data-ask="flywheel" data-asked="Builder failed twice on Fix it \(t-5\) and was not restarted">Ask flywheel</);
+  assert.doesNotMatch(page.run(`postHtml(${JSON.stringify({ ...card, sender: "surveyor" })}, { posts: [], ids: new Set() })`), /data-ask=/);
+  await page.click({ dataset: { ask: "flywheel", asked: "Builder failed twice" } });
+  page.go(page.ctx.location.hash); await settle();
+  assert.deepEqual([...page.run("state.nt.roles")], ["flywheel"]);
+  assert.equal(page.run(`draft.get("new")`), "> Builder failed twice\n\n");
+  assert.match(page.ctx.location.hash, /new\/thread$/);
+});
+
+test("Ask <role> shows for every configured role name, and keeps an unfinished new-thread draft", async () => {
+  const page = await at("#needs");
+  for (const role of ["2nd-reviewer", "_infra", "-odd", "flywheel"]) {
+    const card = post({ sender: "yardd", kind: "alert", headline: "A card", text: `A card\n\nIt means.\n\nAsk ${role}: starts a thread to ${role} with this card quoted`, detail: null });
+    const html = page.run(`postHtml(${JSON.stringify(card)}, { posts: [], ids: new Set() })`);
+    assert.match(html, new RegExp(`data-ask="${role}"`), role);
+  }
+  page.run(`draft.set("new", "half a thought")`);
+  await page.click({ dataset: { ask: "flywheel", asked: "A card" } });
+  page.go(page.ctx.location.hash); await settle();
+  assert.equal(page.run(`draft.get("new")`), "> A card\n\nhalf a thought");
+  await page.click({ dataset: { ask: "flywheel", asked: "A card" } });
+  assert.equal(page.run(`draft.get("new")`), "> A card\n\nhalf a thought", "a second press does not quote twice");
 });
 
 test("opening a thread tells yardd the newest post seen, once per post, and again when a post arrives", async () => {

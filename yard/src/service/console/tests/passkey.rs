@@ -949,6 +949,7 @@ fn the_relying_party_needs_a_secure_origin_that_matches_its_id() {
         triage: "surveyor".to_string(),
         yardd_replies_to: None,
         workflow_diff_max_lines: crate::config::DEFAULT_WORKFLOW_DIFF_MAX_LINES,
+        time_zone: None,
         app_ids: Vec::new(),
     };
     assert!(relying_party(&console(None, None)).unwrap().is_none());

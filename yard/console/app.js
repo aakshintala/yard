@@ -353,14 +353,16 @@ function renderFoot() {
 }
 /* Markdown (console-cards.md, Markdown in the page): the vendored parser, HTML off, so raw HTML is drawn as its
    characters. A single newline stays a line break. Only http and https become links, each opening in a new tab with
-   no referrer; an image is drawn as its link and any other link as text, so nothing a post names is loaded.
+   no referrer; a link that starts with # and holds only letters, digits, -, _ and / is a route of this page, drawn as a
+   same-page link with no new tab; an image is drawn as its link and any other link as text, so nothing a post names is loaded.
    #<post id> outside code jumps to that post: in this thread when it is here, else to its thread. */
 const md = markdownit({ html: false, breaks: true, linkify: true });
 md.disable("image");
 md.linkify.set({ fuzzyLink: false, fuzzyEmail: false });
-md.validateLink = url => /^https?:\/\//i.test(url);
+const pageRoute = url => /^#[A-Za-z0-9_\/-]+$/.test(url);
+md.validateLink = url => /^https?:\/\//i.test(url) || pageRoute(url);
 md.renderer.rules.link_open = (tokens, i, opts, env, self) => {
-  if (!tokens[i].attrGet("data-post")) { tokens[i].attrSet("target", "_blank"); tokens[i].attrSet("rel", "noopener noreferrer"); }
+  if (!tokens[i].attrGet("data-post") && !pageRoute(tokens[i].attrGet("href") || "")) { tokens[i].attrSet("target", "_blank"); tokens[i].attrSet("rel", "noopener noreferrer"); }
   return self.renderToken(tokens, i, opts);
 };
 md.core.ruler.push("post_ref", s => {
@@ -761,6 +763,11 @@ function postHtml(p, ctx, prev) {
   const who = `<div class="who">${cont ? SR(name) : `<b>${name}</b>`} <time>${when(p.at)}</time>${own ? tickHtml(p) : ""}${tagged ? `<span class="tags">, ${tagged}</span>` : ""}</div>`;
   let text;
   if (p.question) text = "";   // a question's text is its title, which heads its card
+  else if (p.card) {
+    // A card from yardd: its text is read open, below the headline its first line repeats; its detail, when it has one, is kept apart, closed, as written.
+    const t = String(p.text || ""), rest = firstLine(t) === headOf(p) ? t.slice(firstLine(t).length).trim() : t;
+    text = `<p class="head">${esc(headOf(p))}</p>${rest ? `<div class="body">${mdHtml(rest, ctx.ids)}</div>` : ""}${p.detail ? `<details><summary><span class="more">Show the detail</span><span class="less">Hide the detail</span></summary><pre class="detail">${esc(p.detail)}</pre></details>` : ""}`;
+  }
   else if (own) text = mdHtml(p.text, ctx.ids, "text");
   else if (ctx.thread && Array.isArray(ctx.thread.members) && ctx.thread.members.includes("owner")) text = longText(p.text, ctx.ids);
   else {
@@ -770,7 +777,13 @@ function postHtml(p, ctx, prev) {
   }
   const card = p.question ? questionHtml(p, ctx.thread || { id: null }, ctx) : "";
   return `<article class="post${cont ? " cont" : ""}" id="post-${esc(p.id)}" data-sender="${esc(p.sender)}">${cont ? `<span class="gap" aria-hidden="true"></span>` : mark(p.sender)}<div>
-    ${who}${quote}${text}${card}${replyButton(p)}</div></article>`;
+    ${who}${quote}${text}${card}${replyButton(p)}${askButton(p)}</div></article>`;
+}
+/* A card from yardd draws the controls its text names: "Ask <role>", a button that starts a thread to that role with the card's first line quoted. */
+function askButton(p) {
+  if (p.sender !== "yardd") return "";
+  const text = String(p.text || ""), m = /^Ask ([a-z0-9_-]+): /m.exec(text);
+  return m ? ` <button type="button" class="new" data-ask="${esc(m[1])}" data-asked="${esc(headOf(p))}">Ask ${esc(m[1])}</button>` : "";
 }
 /* A line for each day: before the first post, and between two posts on different calendar days of the device. */
 const dayKey = ms => { const d = new Date(ms); return `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`; };
@@ -904,8 +917,8 @@ const BACK = `<button type="button" class="back" data-back aria-label="Back">Bac
    when the park is moved or ended elsewhere. */
 function parkBar(t) {
   if (t.kind !== "park" || !t.ticket || t.state !== "open" || !t.owes.includes("owner")) return "";
-  return `<div class="archbar"><p>${esc(t.ticket)} is parked. Unpark lets it run again; Move hands the park to a role, with your reason.</p>
-    <span><button type="button" class="new" data-parkmove="${esc(t.id)}">Move the park</button> <button type="button" class="send" data-unpark="${esc(t.id)}">Unpark ${esc(t.ticket)}</button></span></div>`;
+  return `<div class="archbar"><p>${esc(t.ticket)} is stopped. Let it continue: it runs again from where it stopped, with your note if you give one. Hand to a role: the stop and this thread go to the role you pick, with your reason.</p>
+    <span><button type="button" class="new" data-parkmove="${esc(t.id)}">Hand to a role</button> <button type="button" class="send" data-unpark="${esc(t.id)}">Let it continue</button></span></div>`;
 }
 /* The summary when shown, the posts with their day lines, then the activity line after the last post. */
 const threadPosts = t => summaryHtml(t) + postsHtml(threadCtx(t)) + activityFoot(t.activity);
@@ -1034,6 +1047,7 @@ function resetComposer(open) {
   if (open && open.kind === "new") {
     state.nt = { work: state.view.startsWith("w/") && (workOf(state.view.slice(2)) || {}).kind !== "stream" ? state.view.slice(2) : (state.continues && state.continues.work) || null,
       roles: state.view.startsWith("dm/") ? [state.view.slice(3)] : [] };
+    if (state.ask) { state.nt.roles = [state.ask]; state.ask = null; }
     if (state.nt.roles.length) state.nt.work = null;
   } else state.continues = null;
 }
@@ -1559,6 +1573,13 @@ document.addEventListener("click", async e => {
     if ($("#sheet").open) $("#sheet").close();
     renderOpen(false); return;
   }
+  if (d.ask) {
+    // The quote goes in front of an unfinished draft; it does not replace it.
+    const quote = `> ${d.asked}\n\n`, kept = draft.get("new");
+    draft.set("new", kept.startsWith(quote) ? kept : quote + kept);
+    state.ask = d.ask; state.continues = null;
+    navigate(state.view, { kind: "new", id: "thread" }); return;
+  }
   if (d.continue) {
     const t = data[`topics/${d.continue}`];
     state.continues = t ? { id: t.id, title: t.title, work: t.work } : { id: Number(d.continue), title: "", work: null };
@@ -1638,7 +1659,7 @@ document.addEventListener("click", async e => {
     if (!data.roles) await load("roles");
     if (!data.roles) { toast("Could not load roles"); return; }
     const takers = data.roles.roles.map(r => r.name).filter(n => n !== "owner" && n !== t.to);
-    openSheet(`<h3 id="sheet-title">Move the park on ${esc(t.ticket)}</h3><p class="q">${esc(t.title)}</p><p>The park and its thread go to the role you pick, with your reason.</p>
+    openSheet(`<h3 id="sheet-title">Hand ${esc(t.ticket)} to a role</h3><p class="q">${esc(t.title)}</p><p>The stop and this thread go to the role you pick, with your reason.</p>
       ${picker(takers.map(n => [n, ""]))}
       <div class="field"><label for="park-why">Why</label><textarea id="park-why" rows="3" placeholder="What the role should decide"></textarea></div>`,
       to => send(`tickets/${encodeURIComponent(t.ticket)}/park-move`, { to, why: $("#park-why").value.trim(), topic: t.id }, `Park moved to ${to}`, true),

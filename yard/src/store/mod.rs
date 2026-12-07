@@ -6,6 +6,7 @@
 mod activations;
 mod archive;
 mod brief_facts;
+pub mod cards;
 mod claims;
 mod commitments;
 mod conditions;
