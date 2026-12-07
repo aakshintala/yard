@@ -28,6 +28,8 @@ pub enum Target {
     Place(String),
     /// `POST /api/topics/{id}/mute`.
     Mute(String),
+    /// `POST /api/topics/{id}/seen`: the owner's last look.
+    Seen(String),
     /// `POST /api/topics/{id}/title`: rename the thread.
     Title(String),
     Reply(String),
@@ -60,6 +62,7 @@ impl Target {
             ("topics", "reply") => Some(Target::Reply(id)),
             ("topics", "place") => Some(Target::Place(id)),
             ("topics", "mute") => Some(Target::Mute(id)),
+            ("topics", "seen") => Some(Target::Seen(id)),
             ("topics", "title") => Some(Target::Title(id)),
             ("topics", "close") => Some(Target::Close(id)),
             ("topics", "reopen") => Some(Target::Reopen(id)),
@@ -131,6 +134,25 @@ impl Refusal {
 impl From<serde_json::Error> for Refusal {
     fn from(error: serde_json::Error) -> Refusal {
         Refusal::from(StoreError::Json(error))
+    }
+}
+
+/// Whether post `post` is in the topic of root `root`. A post that is
+/// missing or in no topic is `false`; a database error is the caller's to
+/// report as the server failure it is, not as a bad request.
+fn in_topic(store: &Store, root: i64, post: i64) -> Result<bool, StoreError> {
+    in_root(store.topic(post), root)
+}
+
+/// [`in_topic`] for the answer of the lookup.
+pub(super) fn in_root(
+    found: Result<crate::store::Topic, StoreError>,
+    root: i64,
+) -> Result<bool, StoreError> {
+    match found {
+        Ok(topic) => Ok(topic.root.id == root),
+        Err(StoreError::NoPost(_) | StoreError::NotInTopic(_)) => Ok(false),
+        Err(error) => Err(error),
     }
 }
 
@@ -228,6 +250,12 @@ pub(super) struct Works {
 #[serde(deny_unknown_fields)]
 struct Mute {
     muted: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Seen {
+    post: i64,
 }
 
 #[derive(Deserialize)]
@@ -554,6 +582,20 @@ pub fn run(
             };
             Ok((json!({ "ok": true, "text": text }), None))
         }
+        Target::Seen(id) => {
+            let Seen { post } = parse(body)?;
+            let root = store.topic(post_id(id)?)?.root.id;
+            // The post must be in the thread; a lower id than the one held
+            // is accepted and changes nothing.
+            if !in_topic(store, root, post)? {
+                return Err(Refusal::new(
+                    400,
+                    format!("post {post} is not in topic {root}"),
+                ));
+            }
+            store.mark_read(root, post)?;
+            Ok((json!({ "ok": true, "text": "Seen" }), None))
+        }
         Target::Reply(id) => {
             let Reply {
                 text,
@@ -566,15 +608,13 @@ pub fn run(
                 None => id,
                 Some(quoted) => {
                     let root = store.topic(id)?.root.id;
-                    match store.topic(quoted) {
-                        Ok(topic) if topic.root.id == root => quoted,
-                        _ => {
-                            return Err(Refusal::new(
-                                400,
-                                format!("post {quoted} is not in topic {root}"),
-                            ));
-                        }
+                    if !in_topic(store, root, quoted)? {
+                        return Err(Refusal::new(
+                            400,
+                            format!("post {quoted} is not in topic {root}"),
+                        ));
                     }
+                    quoted
                 }
             };
             let post = store.new_post_tagged(

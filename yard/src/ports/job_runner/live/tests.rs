@@ -283,6 +283,7 @@ impl Setup {
             cause: Cause::TestGap,
         };
         JobSpec {
+            quota: Default::default(),
             not_harness: Vec::new(),
             head: None,
             token: None,
@@ -2515,6 +2516,98 @@ fn a_fix_takes_the_builds_family_when_it_is_second_on_the_list() {
     );
 }
 
+/// F-1208, F-1212: the build's family is a preference only while the list
+/// has an entry of it that may run. With every entry of it out (or already
+/// tried by this job), a fix takes another family's entry that may run.
+#[test]
+fn a_fix_takes_another_family_when_every_entry_of_the_builds_is_out() {
+    let setup = Setup::new("pick-fix-out");
+    let mut config = setup.config();
+    let list = vec![entry("a-1", "a"), entry("b-1", "b")];
+    config.models.insert((JobKind::Fix, Tier::Normal), list);
+    let runner = LiveJobRunner::new(config);
+    let mut spec = setup.spec(JobKind::Fix);
+    spec.builder = Some("a".to_string());
+    let pick = |spec: &JobSpec| {
+        JobRunner::pick(&runner, spec)
+            .unwrap()
+            .chosen
+            .map(|chosen| chosen.model)
+    };
+    // The build's family has room: it is taken, though it is not alone.
+    assert_eq!(pick(&spec).as_deref(), Some("a-1"));
+    // Its provider is out: the other family runs.
+    spec.quota
+        .out
+        .insert("p-a".to_string(), "p-a depleted".to_string());
+    assert_eq!(pick(&spec).as_deref(), Some("b-1"));
+    // The same when its entry failed on a limit in this pass, whatever the
+    // reading says.
+    spec.quota.out.clear();
+    spec.quota.tried.insert("a-1".to_string());
+    assert_eq!(pick(&spec).as_deref(), Some("b-1"));
+    // Both out: no entry, and each says why.
+    spec.quota
+        .out
+        .insert("p-b".to_string(), "p-b depleted".to_string());
+    let none = JobRunner::pick(&runner, &spec).unwrap();
+    assert_eq!(none.chosen, None);
+    assert_eq!(
+        none.skipped,
+        [
+            (
+                "a-1".to_string(),
+                "a-1 hit its limit on this job".to_string()
+            ),
+            ("b-1".to_string(), "p-b depleted".to_string()),
+        ]
+    );
+}
+
+/// F-1209, F-1213: an entry this job already hit a limit on is not taken
+/// again, though its reading no longer says it is out.
+#[test]
+fn a_quota_retry_never_takes_an_entry_it_has_tried() {
+    let setup = Setup::new("pick-tried");
+    let mut config = setup.config();
+    let list = vec![entry("a-1", "a"), entry("b-1", "b")];
+    config.models.insert((JobKind::Build, Tier::Normal), list);
+    let runner = LiveJobRunner::new(config);
+    let mut spec = setup.spec(JobKind::Build);
+    spec.quota.tried.insert("a-1".to_string());
+    let pick = JobRunner::pick(&runner, &spec).unwrap();
+    assert_eq!(pick.chosen.unwrap().model, "b-1");
+    spec.quota.tried.insert("b-1".to_string());
+    assert_eq!(JobRunner::pick(&runner, &spec).unwrap().chosen, None);
+}
+
+/// F-1240, F-1243: the retry of a job that never reached a model stays on
+/// the entry that job ran on, though its provider has since been marked
+/// out and an entry before it has come back; an entry the ticket's marks
+/// pass over is not kept.
+#[test]
+fn a_retry_that_never_reached_a_model_stays_on_its_entry() {
+    let setup = Setup::new("pick-same");
+    let mut config = setup.config();
+    let mut marked = entry("a-1", "a");
+    marked.harness = Some("claude".to_string());
+    let list = vec![entry("a-0", "a"), marked, entry("b-1", "b")];
+    config.models.insert((JobKind::Build, Tier::Normal), list);
+    let runner = LiveJobRunner::new(config);
+    let mut spec = setup.spec(JobKind::Build);
+    spec.quota.same = Some("b-1".to_string());
+    spec.quota
+        .out
+        .insert("p-b".to_string(), "p-b depleted".to_string());
+    let pick = JobRunner::pick(&runner, &spec).unwrap();
+    assert_eq!(pick.chosen.unwrap().model, "b-1");
+    // Its own rules still apply: a mark set since moves it along.
+    spec.quota.same = Some("a-1".to_string());
+    spec.not_harness = vec!["claude".to_string()];
+    let pick = JobRunner::pick(&runner, &spec).unwrap();
+    assert_eq!(pick.chosen.unwrap().model, "a-0");
+}
+
 /// A verify may close a finding as older than the change; it must be one it
 /// was sent, and not also left open.
 #[test]
@@ -2857,6 +2950,7 @@ fn a_questions_job_ending_needing_context_parks_by_what_it_wrote() {
             jobs: &runner,
             git: &git,
             config: Config {
+                quota: Default::default(),
                 holder: "lane-a".to_string(),
                 host: "test-host".to_string(),
                 lease: Duration::from_secs(600),

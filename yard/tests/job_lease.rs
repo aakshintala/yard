@@ -134,6 +134,7 @@ impl World {
             jobs,
             git: &self.git,
             config: Config {
+                quota: Default::default(),
                 holder: self.holder.to_string(),
                 host: "test-host".to_string(),
                 lease: LEASE,

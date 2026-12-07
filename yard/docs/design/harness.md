@@ -306,6 +306,8 @@ Each ticket is done when its boxes are. H1 comes first; the edges are in each he
 
 ### H2. A second harness (after H1)
 
+A deployment whose review lists name the harness of H3 has no H2: one harness is built once, by H3, and H2's second box is H3's. That is the case where this repo is built, so H2's ticket closed into H3's. The boxes below stand for a deployment whose review lists name a harness that runs as a child process.
+
 - [ ] The harness the review lists name, by the same boxes as H1's third to fifth.
 - [ ] A test of its mid-run channel against the real program: a message sent during a tool call is read in that run, or the harness is `held`. The result is written in its row of section 2's table. When H5 has not landed, this box moves to H5.
 
@@ -325,6 +327,7 @@ Each ticket is done when its boxes are. H1 comes first; the edges are in each he
 - [ ] The worker writes `send` to `ctl` and passes the answer back (worker.md section 2). The supervisor takes a `send` only from a uid that is not its own and counts a refused one; on a host where the worker is the jobs' user the worker starts the supervisor to take one from its own uid. `[hosts.<name>] send_mid_run` false turns sending off. Tests: where the users differ, a `send` from the job's own uid is refused and no message reaches the session; where they are one, a decision reaches the running session; with `send_mid_run` false a decision is answered `ended` and is in the next brief.
 - [ ] Tests with a fake harness: a message during a tool call is in the stream after that call's result; two messages keep their order; a message to an ended job answers `ended`; a `held` message is read in one more turn and the result comes after it; a message that arrives during that turn is read in a further one; a `send` after the queue was found empty answers `ended`.
 - [ ] One live test on the first harness, on the model the build list names first, repeating the run in Evidence. Its result replaces the UNVERIFIED mark on the first harness's row or fails the ticket. H1 carries no such test because the channel does not exist until this ticket.
+- [ ] The mid-run tests that H2 and H3 moved here, because they landed first: the review lists' harness is tested against the real program and the daemon harness's steer request against the real daemon, each as its own ticket words the test. Each result is written in that harness's row of section 2's table, and a harness that passes answers `sent` in place of `held`.
 
 ### H6. What is sent (after H5)
 

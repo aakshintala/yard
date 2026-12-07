@@ -1209,8 +1209,13 @@ mod tests {
 
     use super::*;
     use crate::ports::github::fake::FakeGitHub;
+    use crate::ports::github::{
+        BaseCi, CommentWrite, FailedLog, IssueClose, IssueWrite, NewIssue, PolledIssue, PrSnapshot,
+        Rerun, Reruns, ReviewStatus,
+    };
     use crate::store::testing::{dump, store};
     use crate::store::{GATE_BODY, parse_day};
+    use crate::types::{CommitSha, PrNumber};
 
     const REPO: &str = "example/widgets";
 
@@ -2348,5 +2353,238 @@ then = { park = "owner" }
             issue_refs("#1, (#22) and x#3 #4a &#5; #6."),
             [IssueNumber(1), IssueNumber(22), IssueNumber(6)]
         );
+    }
+
+    /// The fake `GitHub` for reading only: every read is the fake's, and
+    /// every call that writes to GitHub panics, naming the call. What the
+    /// rehearsal of the switch runs against the real repo is a dry run, so a
+    /// dry run must make no write (move.md section 7, V7).
+    struct ReadsOnly<'a>(&'a FakeGitHub);
+
+    fn wrote(call: &str) -> ! {
+        panic!("a dry run wrote to GitHub: {call}")
+    }
+
+    impl GitHub for ReadsOnly<'_> {
+        fn open_pr(&self, _: &crate::ports::github::OpenPr) -> Result<PrNumber, PortError> {
+            wrote("open_pr")
+        }
+        fn find_pr(&self, repo: &str, branch: &str) -> Result<Option<PrNumber>, PortError> {
+            self.0.find_pr(repo, branch)
+        }
+        fn fetch_pr(&self, repo: &str, pr: PrNumber) -> Result<PrSnapshot, PortError> {
+            self.0.fetch_pr(repo, pr)
+        }
+        fn post_status(&self, _: &str, _: &CommitSha, _: ReviewStatus) -> Result<(), PortError> {
+            wrote("post_status")
+        }
+        fn set_pr_body(&self, _: &str, _: PrNumber, _: &str) -> Result<(), PortError> {
+            wrote("set_pr_body")
+        }
+        fn set_pr_title(&self, _: &str, _: PrNumber, _: &str) -> Result<(), PortError> {
+            wrote("set_pr_title")
+        }
+        fn merge(&self, _: &str, _: PrNumber, _: &CommitSha) -> Result<CommitSha, PortError> {
+            wrote("merge")
+        }
+        fn post_resolution(
+            &self,
+            _: &str,
+            _: IssueNumber,
+            _: &str,
+            _: &str,
+        ) -> Result<(), PortError> {
+            wrote("post_resolution")
+        }
+        fn close_issue(&self, _: &str, _: IssueNumber, _: IssueClose) -> Result<(), PortError> {
+            wrote("close_issue")
+        }
+        fn close_pr(&self, _: &str, _: PrNumber, _: &str, _: &str) -> Result<(), PortError> {
+            wrote("close_pr")
+        }
+        fn rerun_failed(&self, _: &str, _: &CommitSha) -> Result<Rerun, PortError> {
+            wrote("rerun_failed")
+        }
+        fn past_reruns(&self, repo: &str, commit: &CommitSha) -> Result<Reruns, PortError> {
+            self.0.past_reruns(repo, commit)
+        }
+        fn failed_logs(&self, repo: &str, commit: &CommitSha) -> Result<Vec<FailedLog>, PortError> {
+            self.0.failed_logs(repo, commit)
+        }
+        fn base_ci(&self, repo: &str) -> Result<BaseCi, PortError> {
+            self.0.base_ci(repo)
+        }
+        fn open_issues(&self, repo: &str) -> Result<Vec<Issue>, PortError> {
+            self.0.open_issues(repo)
+        }
+        fn closed_issues(&self, repo: &str) -> Result<Vec<Issue>, PortError> {
+            GitHub::closed_issues(self.0, repo)
+        }
+        fn issue_comments(
+            &self,
+            repo: &str,
+            issue: IssueNumber,
+        ) -> Result<Vec<IssueComment>, PortError> {
+            self.0.issue_comments(repo, issue)
+        }
+        fn issue_state(&self, repo: &str, issue: IssueNumber) -> Result<IssueState, PortError> {
+            self.0.issue_state(repo, issue)
+        }
+        fn issues_since(
+            &self,
+            repo: &str,
+            since: Option<&str>,
+        ) -> Result<Vec<PolledIssue>, PortError> {
+            self.0.issues_since(repo, since)
+        }
+        fn own_login(&self, repo: &str) -> Result<String, PortError> {
+            self.0.own_login(repo)
+        }
+        fn polled_issue(&self, repo: &str, issue: IssueNumber) -> Result<PolledIssue, PortError> {
+            self.0.polled_issue(repo, issue)
+        }
+        fn create_issue(&self, _: &NewIssue) -> Result<IssueNumber, PortError> {
+            wrote("create_issue")
+        }
+        fn write_issue(&self, _: &str, _: IssueNumber, _: &IssueWrite) -> Result<(), PortError> {
+            wrote("write_issue")
+        }
+        fn upsert_comment(
+            &self,
+            _: &str,
+            _: IssueNumber,
+            _: &str,
+            _: &str,
+        ) -> Result<CommentWrite, PortError> {
+            wrote("upsert_comment")
+        }
+        fn add_label(&self, _: &str, _: IssueNumber, _: &str) -> Result<(), PortError> {
+            wrote("add_label")
+        }
+        fn remove_label(&self, _: &str, _: IssueNumber, _: &str) -> Result<(), PortError> {
+            wrote("remove_label")
+        }
+    }
+
+    /// Before the rehearsal reads the real repo: a dry run, park files and
+    /// all, makes no write to GitHub (no label, issue, comment or publish),
+    /// leaves the fake's issues and comments as they were, and writes
+    /// nothing to the store.
+    #[test]
+    fn a_dry_run_makes_no_write_to_github() {
+        let (store, _) = store();
+        let fake = github();
+        let issues_before: Vec<Option<Issue>> =
+            (1..=60).map(|n| fake.issue(IssueNumber(n))).collect();
+        let before = dump(&store);
+        let parks = [
+            file("4.md", "round: 2\nbranch: fix/four\nfor: owner\n\nWaits."),
+            file("77.md", "No such issue."),
+        ];
+        let report = super::github(
+            &store,
+            &config(),
+            &ReadsOnly(&fake),
+            REPO,
+            &parks,
+            true,
+            "surveyor",
+        )
+        .unwrap();
+        assert!(report.made.is_empty());
+        assert!(report.text.contains("#4 "), "{}", report.text);
+        assert_eq!(dump(&store), before);
+        assert!(fake.issue_writes().is_empty());
+        assert!(fake.comments().is_empty());
+        assert!(fake.closed_issues().is_empty());
+        assert!(fake.opened().is_empty());
+        let issues_after: Vec<Option<Issue>> =
+            (1..=60).map(|n| fake.issue(IssueNumber(n))).collect();
+        assert_eq!(issues_after, issues_before);
+    }
+
+    /// The rehearsal's scratch config (`deploy/rehearsal.toml`) loads with
+    /// the repo named, sets no `only_label`, and its maps read the first
+    /// repo's labels, rulings and plans as the step list says.
+    #[test]
+    fn the_rehearsal_config_loads_and_its_maps_read_rulings_and_plans() {
+        let text = include_str!("../deploy/rehearsal.toml")
+            .replace("<owner>/<name>", REPO)
+            .replace("<owner login>", "owner-login")
+            .replace("<agents App slug>", "agents")
+            .replace("<reviewer App slug>", "reviewer");
+        // The install document's worked example is the file's tables.
+        let file = include_str!("../deploy/rehearsal.toml");
+        let start = file.find("[repos.").unwrap();
+        let end = file.find("[hosts.rehearsal]").unwrap();
+        let tables = file[start..end].trim_end();
+        assert!(
+            include_str!("../deploy/INSTALL.md").contains(&format!("```toml\n{tables}\n```")),
+            "deploy/INSTALL.md section 13 differs from deploy/rehearsal.toml's tables"
+        );
+        let config = Config::parse(&text, Path::new("scratch")).unwrap();
+        let repo = &config.repos[REPO];
+        assert_eq!(repo.only_label, None);
+        let fake = FakeGitHub::new();
+        let plain = |number: i64, labels: &[&str], body: &str| Issue {
+            number: IssueNumber(number),
+            title: format!("Issue {number}"),
+            body: body.to_string(),
+            labels: labels.iter().map(|l| l.to_string()).collect(),
+            milestone: None,
+            author: "owner-login".to_string(),
+        };
+        fake.add_issue(plain(1, &["ready-for-agent", "bug", "area:tui"], "Do it."));
+        fake.add_comment(
+            IssueNumber(1),
+            comment(1, "owner-login", "**RULING-1-2** Use the TUI crate."),
+        );
+        fake.add_comment(
+            IssueNumber(1),
+            comment(2, "agents[bot]", "RATIFIED DECISION-1-1"),
+        );
+        fake.add_comment(
+            IssueNumber(1),
+            comment(3, "agents[bot]", "<!-- post-plan 1/1 run=r1 -->\nThe plan."),
+        );
+        fake.add_issue(plain(2, &["blocked"], "Blocked on #1."));
+        fake.add_issue(plain(3, &["ready-for-human"], "Which one?"));
+        fake.add_issue(plain(
+            4,
+            &["blocked"],
+            "Blocked until the next CI sighting.",
+        ));
+        fake.add_issue(plain(5, &["security"], "A hole."));
+        let (store, _) = store();
+        let report = super::github(
+            &store,
+            &config,
+            &ReadsOnly(&fake),
+            REPO,
+            &[],
+            true,
+            "surveyor",
+        )
+        .unwrap();
+        let one = section(&report.text, 1).join("\n");
+        assert!(one.contains("decisions: RULING-1-2"), "{one}");
+        assert!(!one.contains("DECISION-1-1"), "{one}");
+        assert!(one.contains("note"), "{one}");
+        assert!(
+            section(&report.text, 2).join("\n").contains("#1"),
+            "{}",
+            report.text
+        );
+        assert!(
+            section(&report.text, 3).join("\n").contains("owner"),
+            "{}",
+            report.text
+        );
+        assert!(
+            section(&report.text, 4).join("\n").contains("sighting"),
+            "{}",
+            report.text
+        );
+        assert!(section(&report.text, 5).is_empty(), "{}", report.text);
     }
 }

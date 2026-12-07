@@ -217,6 +217,7 @@ fn start(
         )
         .map_err(|error| error.to_string())?;
     let spec = JobSpec {
+        quota: Default::default(),
         not_harness: Vec::new(),
         head: None,
         // No ticket: the key and order name ticket 0 (`Activation::job_key`).
