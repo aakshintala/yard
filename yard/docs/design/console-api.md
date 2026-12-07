@@ -2053,7 +2053,7 @@ Every box that writes, a reply, a new thread and Direct, carried controls beside
 | `@` | Typing `@` opens a panel of roles above the box. Letters typed after the `@` narrow it. A press, Enter on the marked row, or typing a role's whole name and then a space picks one role, writes `@<name>` and a space into the text, and closes the panel. Escape, a space straight after the `@`, or deleting the `@` closes it and picks nothing |
 | Several roles | A second `@` opens the panel again. It picks one role at a time, and that is how several are named |
 | What is a tag | A tag comes from a pick and from nothing else. The box remembers each pick; on Send a picked role is a tag while its `@<name>` is still whole in the text. Editing other text does not lose a pick; deleting or changing the name does. A name typed after Escape, or pasted, is plain text and tags nobody. A draft keeps its picks, roles and a channel alike: each is saved with the draft's text, as what was picked and where its name stands, and restored with it after leaving the thread or reloading the page. The text is never read again for names |
-| Copying a role in | Each row of the panel ends in a "Copy" control, reachable by Tab from the row. Picking it writes `cc @<name>` and sends that role in `cc` and not in `tags`, by the same rule of picks: the role is shown the thread and owes nothing |
+| Copying a role in | Each row of the panel ends in a "Copy" control, reachable by Tab from the row. Picking it writes `cc @<name>` and sends that role in `cc` and not in `tags`, by the same rule of picks: the role is shown the thread and owes nothing. A role is tagged or copied, never both: picking it the other way replaces the first pick and its text |
 
 ### Naming a channel
 
@@ -2109,7 +2109,7 @@ Done when:
 - [ ] In a new thread `#` opens the channel panel; a hidden channel is listed only once letters are typed; a second channel pick replaces the first; `#` in a reply box opens nothing (tests).
 - [ ] A new thread started in a channel opens with its `#<slug>` picked, one on a role's page with `@<role>` picked, and one from home empty (tests).
 - [ ] A draft with a picked role and a picked channel, restored after leaving the thread and after a reload, still tags that role and goes to that channel; a draft with the same names pasted does neither (tests).
-- [ ] Picking the General row sends no `work`; picking a piece of work whose slug is `general` sends its `work`; one tagged role with a copied role sends `to` and `cc` (tests).
+- [ ] Picking the General row sends no `work`; picking a piece of work whose slug is `general` sends its `work`; one tagged role with another role copied sends `to` and `cc`; copying a tagged role makes it copied only (tests).
 - [ ] Each row of "Where a new thread goes" sends the `work`, `to`, `tags` and `cc` it gives, a thread that only copies a role among them (one test per row).
 - [ ] `console/check.sh` and the fixtures are updated.
 
@@ -2118,7 +2118,7 @@ Done when:
 Depends on: ticket 51.
 
 Done when:
-- [ ] Selecting text in one post shows Quote, below the selection at 390px and above it at 1280px; a selection over two posts shows none (tests).
+- [ ] Selecting text in one post shows Quote (in Direct, on a post of the thread the box replies to), below the selection at 390px and above it at 1280px; a selection over two posts shows none (tests).
 - [ ] Quote writes the text as `> ` lines and an empty line after what is already in the box, focuses the box and sets `reply_to` to that post; two quotes from two posts give one reply holding both, with `reply_to` the second (tests).
 - [ ] Reply on a whole post keeps what is in the box (test).
 - [ ] A quote longer than 2,000 bytes as written is cut to at most 2,000 bytes ending `> …`: at a line end, or, for one long line, at a whole character, never splitting one (tests of both, with multi-byte text).
