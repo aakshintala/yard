@@ -854,13 +854,15 @@ The journal is what a session writes down, as it goes, for the role's other sess
 | Write | `yard journal add --text <s> [--closes J-<id>]`, at most 400 bytes. It needs nothing but the activation's own token. `yardd` stamps the role, the activation, the session, its ticket or topic and the time |
 | What a line holds | The why, or the thing held open. `briefs/activation.md` says: never restate what the store already shows; a line with no reason and nothing held is not worth writing |
 | When | During the work, at the moments `briefs/activation.md` names: the session rejects an option it was handed; it goes against another role's recommendation; it leaves something open and waits on someone; it finds a trap in a procedure. There is no automatic entry at the end of an activation or at a compaction |
-| Closing | A line that held something open is closed by a later line with `--closes`. A closed line leaves every brief and stays searchable. Something held that has a trigger or a time is a commitment (section 2a), not a journal line |
-| Read | `yard journal list [--role <r>] [--ticket <id>] [--session <id>] [--since <n>h|d]`, `yard journal show <id>`, and `yard search` (below). A role reads only its own journal; the owner reads any |
+| Closing | A line that held something open is closed by a later line with `--closes`. The close is the column `closed_by`, the closing line's id, set in the transaction that inserts the closing line; it is NULL while the line is open. `--closes` is refused, and no line is written, when it names a line that does not exist, a line of another role, or a line already closed. A closing line is an ordinary line and stays open until another line closes it (D-205-1). A closed line leaves every brief and stays searchable. Something held that has a trigger or a time is a commitment (section 2a), not a journal line |
+| Read | `yard journal list [--role <r>] [--ticket <id>] [--session <id>] [--since <n>h|d] [--all]` prints open lines; `--all` adds closed lines, each marked `closed by J-<id>`. `yard journal show <id>` prints any line, open or closed, and names the line that closed it. `yard search` (below) finds both (D-205-1). A role reads only its own journal; the owner reads any |
 | In a full brief | The newest lines of the role, whole, to `journal_max_bytes` (default 4,000), each with its age; then the newest lines written on this session that are not already shown, to `journal_session_max_bytes` (default 2,000). Then "<n> lines left out; `yard journal list --role <r>`" |
 | Lifetime | Nothing is deleted and no session tidies it. A line leaves the brief when newer lines fill the budget. It stays searchable |
 | Promotion | The self-improvement run reads the period's lines (section 4) and turns what recurs into a lesson or a commitment |
 
-Table `journal`: `id` (shown as `J-<id>`), `role`, `activation`, `session_id`, `ticket`, `topic`, `text`, `at`.
+Table `journal`: `id` (shown as `J-<id>`), `role`, `activation`, `session_id`, `ticket`, `topic`, `text`, `at`, `closed_by`.
+
+Until sessions exist (R15), `session_id` is a key for the session the subject would have: `ticket:<id>`, `topic:<id>`, `post:<id>`, or `activation:<id>` for a subject that is its own session.
 
 The journal is a layer of pointers, not a summary. A line's stamps lead to the verbatim source: the session in the store, or that session's log.
 

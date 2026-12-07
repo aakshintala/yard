@@ -293,6 +293,13 @@ pub struct Role {
     /// Budget for the decisions, brief part 7.
     #[serde(default = "default_decisions_max_bytes")]
     pub decisions_max_bytes: usize,
+    /// Budget for the role's newest journal lines in a brief (section 10).
+    #[serde(default = "default_journal_max_bytes")]
+    pub journal_max_bytes: usize,
+    /// Budget for the journal lines written on the brief's own session that
+    /// the newest lines leave out (section 10).
+    #[serde(default = "default_journal_session_max_bytes")]
+    pub journal_session_max_bytes: usize,
     /// Budget for the factory's state, brief part 8.
     #[serde(default = "default_factory_max_bytes")]
     pub factory_max_bytes: usize,
@@ -378,6 +385,8 @@ impl Default for Role {
             commitments_max_bytes: default_part_max_bytes(),
             subject_max_bytes: default_subject_max_bytes(),
             decisions_max_bytes: default_decisions_max_bytes(),
+            journal_max_bytes: default_journal_max_bytes(),
+            journal_session_max_bytes: default_journal_session_max_bytes(),
             factory_max_bytes: default_factory_max_bytes(),
             brief_max_bytes: default_brief_max_bytes(),
             parks: Vec::new(),
@@ -472,7 +481,7 @@ pub const MAX_REPO_BYTES: usize = 140;
 
 impl Role {
     /// Each part budget of a brief, by name, in brief order.
-    pub fn part_budgets(&self) -> [(&'static str, usize); 9] {
+    pub fn part_budgets(&self) -> [(&'static str, usize); 11] {
         [
             ("briefs/activation.md", PREAMBLE_MAX_BYTES),
             ("charter_max_bytes", self.charter_max_bytes),
@@ -481,6 +490,8 @@ impl Role {
             ("lessons_matched_max_bytes", self.lessons_matched_max_bytes),
             ("subject_max_bytes", self.subject_max_bytes),
             ("decisions_max_bytes", self.decisions_max_bytes),
+            ("journal_max_bytes", self.journal_max_bytes),
+            ("journal_session_max_bytes", self.journal_session_max_bytes),
             ("factory_max_bytes", self.factory_max_bytes),
             ("the ask", ASK_MAX_BYTES),
         ]
@@ -501,6 +512,8 @@ impl Role {
             ("lessons_matched_max_bytes", self.lessons_matched_max_bytes),
             ("subject_max_bytes", self.subject_max_bytes),
             ("decisions_max_bytes", self.decisions_max_bytes),
+            ("journal_max_bytes", self.journal_max_bytes),
+            ("journal_session_max_bytes", self.journal_session_max_bytes),
             ("factory_max_bytes", self.factory_max_bytes),
         ];
         if let Some((key, bytes)) = variable.iter().find(|(_, bytes)| *bytes < MIN_PART_BYTES) {
@@ -571,8 +584,16 @@ fn default_factory_max_bytes() -> usize {
     4000
 }
 
+fn default_journal_max_bytes() -> usize {
+    4000
+}
+
+fn default_journal_session_max_bytes() -> usize {
+    2000
+}
+
 fn default_brief_max_bytes() -> usize {
-    81920
+    98304
 }
 
 fn default_commitments_cap() -> u32 {
@@ -3459,7 +3480,7 @@ mod tests {
         assert_eq!(role.charter, Some(dir.path().join("charter.md")));
         assert_eq!(
             (role.decisions_max_bytes, role.brief_max_bytes),
-            (6000, 81920)
+            (6000, 98304)
         );
         // The cap holds the rendered part: the file and its 14-byte heading.
         let error = Config::parse(&table("charter_max_bytes = 114\n"), dir.path()).unwrap_err();
@@ -3475,6 +3496,8 @@ mod tests {
             "commitments_max_bytes",
             "decisions_max_bytes",
             "factory_max_bytes",
+            "journal_max_bytes",
+            "journal_session_max_bytes",
             "lessons_matched_max_bytes",
             "lessons_always_max_bytes",
         ] {
@@ -3484,15 +3507,16 @@ mod tests {
                 assert!(error.contains(&format!("{key} is {small}")), "{error}");
             }
         }
-        let error = Config::parse(&table("subject_max_bytes = 29000\n"), dir.path()).unwrap_err();
+        let error = Config::parse(&table("subject_max_bytes = 39400\n"), dir.path()).unwrap_err();
         let error = error.to_string();
-        assert!(error.contains("subject_max_bytes 29000"), "{error}");
+        assert!(error.contains("subject_max_bytes 39400"), "{error}");
         assert!(error.contains("decisions_max_bytes 6000"), "{error}");
+        assert!(error.contains("journal_max_bytes 4000"), "{error}");
         assert!(
-            error.contains("sum to 82000, more than brief_max_bytes 81920"),
+            error.contains("sum to 98400, more than brief_max_bytes 98304"),
             "{error}"
         );
-        let raised = table("subject_max_bytes = 29000\nbrief_max_bytes = 82000\n");
+        let raised = table("subject_max_bytes = 39400\nbrief_max_bytes = 98400\n");
         assert!(Config::parse(&raised, dir.path()).is_ok());
         // Two budgets at the largest integer a config holds refuse, naming
         // the budgets and the sum, rather than overflow the sum.

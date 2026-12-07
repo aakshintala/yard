@@ -1715,6 +1715,27 @@ mod tests {
         assert_eq!((today.cost_usd, today.cost_missing), (Some(0.10), 1));
     }
 
+    /// Section 9, journal use: lines per activation, and the activations
+    /// that wrote none, by the day they ended.
+    #[test]
+    fn the_cost_table_counts_journal_lines_and_the_activations_that_wrote_none() {
+        let mut h = harness("");
+        let wrote = settled_run(&h, Usage::default());
+        settled_run(&h, Usage::default());
+        let (spare, _) = crate::store::testing::store();
+        let store = std::mem::replace(&mut h.store, spare);
+        h.store = store.with_activation(wrote, ROLE);
+        h.store
+            .add_journal("held: surveyor owes the scope", None)
+            .unwrap();
+        h.store.add_journal("rejected the retry", None).unwrap();
+        let [today] = h.store.cost_days(&[ROLE], 1).unwrap().try_into().unwrap();
+        assert_eq!(
+            (today.activations, today.journal_lines, today.journal_none),
+            (2, 2, 1)
+        );
+    }
+
     #[test]
     fn the_cost_table_counts_stamped_unprompted_notes_splits_misses_and_shows_the_session_day() {
         let mut h = harness("");
