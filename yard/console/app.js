@@ -1085,6 +1085,8 @@ function ticketView(t, [openTs, closedTs]) {
   if (t.steps.length) h += `<details class="card" data-part="steps"${t.park ? " open" : ""}><summary>Steps</summary><ol class="tl">${t.steps.map(s => `<li class="${s.state === "done" ? "" : esc(s.state)}"><span class="t">${hm(s.at)}</span><span class="dot" aria-hidden="true"></span><span class="what">${esc(s.text)}${s.state === "now" ? ' <span class="sr">(current)</span>' : ""}</span></li>`).join("")}</ol></details>`;
   const links = [];
   if (httpsOnly(t.pr_url)) links.push(`<a href="${esc(t.pr_url)}" target="_blank" rel="noopener noreferrer" data-ext="PR #${esc(t.pr)}">PR #${esc(t.pr)}</a>`);
+  /* The pull request's files view (console-cards.md, Changes on a ticket's page); a diff drawn here waits for the app. */
+  if (httpsOnly(t.pr_url)) links.push(`<a href="${esc(t.pr_url.replace(/\/+$/, ""))}/files" target="_blank" rel="noopener noreferrer" data-ext="the changes in PR #${esc(t.pr)}">Changes</a>`);
   if (httpsOnly(t.issue_url)) links.push(`<a href="${esc(t.issue_url)}" target="_blank" rel="noopener noreferrer" data-ext="issue #${esc(t.issue)}">Issue #${esc(t.issue)}</a>`);
   if (links.length) h += `<div class="card"><h3>Links</h3><div class="linkrow">${links.join("")}</div></div>`;
   if (t.group === "flight" || t.group === "parked") h += `<button type="button" class="btn danger" data-action="stop-lane" data-lane="${esc(t.id)}">Stop this lane</button>`;
