@@ -11,12 +11,13 @@ use std::ops::Range;
 
 use rune::{El, Key, KeyEvent, TextEdit, col, row, text};
 use rune_kit::{Button, ButtonVariant, Kit, TextArea};
+use serde::{Deserialize, Serialize};
 
 use crate::client::nav::Nav;
 use crate::client::topics::{NewThread, To};
 
 /// What a pick names.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Named {
     /// A role tagged: `@<name>`.
     Tag(String),
@@ -44,7 +45,7 @@ impl Named {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct Pick {
     named: Named,
     /// The byte where its token starts.
@@ -63,6 +64,16 @@ pub struct Panel {
     pub sign: char,
     pub at: usize,
     pub marked: usize,
+    /// Something was pasted after the sign: a name written so is plain text, not a pick.
+    pub pasted: bool,
+}
+
+/// A draft as it is kept between visits and launches: its text and what was picked in it, with
+/// where each name stands.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Saved {
+    text: String,
+    picks: Vec<Pick>,
 }
 
 /// One row of a panel.
@@ -147,22 +158,63 @@ impl Draft {
         d
     }
 
+    /// What the draft keeps: its text and the picks whose names are whole in it.
+    pub fn saved(&self) -> Saved {
+        Saved {
+            text: self.edit.text.clone(),
+            picks: self.live().into_iter().cloned().collect(),
+        }
+    }
+
+    /// A box holding `saved`, the caret at its end. A pick whose name is no longer whole where
+    /// it was kept is dropped.
+    pub fn restored(saved: Saved) -> Draft {
+        let mut d = Draft::new();
+        d.edit = TextEdit::new(saved.text.clone());
+        d.edit.anchor = saved.text.len();
+        d.edit.focus = saved.text.len();
+        d.last = saved.text;
+        d.picks = saved.picks;
+        d.picks = d.live().into_iter().cloned().collect();
+        d
+    }
+
     pub fn text(&self) -> &str {
         &self.edit.text
     }
 
-    /// The picks whose names are still whole in the text, in the order they stand.
-    fn live(&self) -> Vec<&Pick> {
-        let t = &self.edit.text;
-        let mut out: Vec<&Pick> = self
-            .picks
-            .iter()
-            .filter(|p| {
-                let span = p.span();
-                t.get(span.clone()) == Some(p.named.token().as_str())
-                    && !t[span.end..].chars().next().is_some_and(word)
+    /// Nothing is written but the names picked: Send has no message to send.
+    pub fn blank(&self) -> bool {
+        let mut t = self.edit.text.clone();
+        let mut spans: Vec<Range<usize>> = self
+            .live()
+            .into_iter()
+            .map(|p| {
+                let mut span = p.span();
+                if matches!(p.named, Named::Copy(_)) && t[..span.start].ends_with("cc ") {
+                    span.start -= 3;
+                }
+                span
             })
             .collect();
+        spans.sort_by_key(|s| std::cmp::Reverse(s.start));
+        for span in spans {
+            t.replace_range(span, "");
+        }
+        t.trim().is_empty()
+    }
+
+    /// Whether `p`'s name is whole where it stands: spelled as picked, and not run on.
+    fn whole(&self, p: &Pick) -> bool {
+        let t = &self.edit.text;
+        let span = p.span();
+        t.get(span.clone()) == Some(p.named.token().as_str())
+            && !t[span.end..].chars().next().is_some_and(word)
+    }
+
+    /// The picks whose names are still whole in the text, in the order they stand.
+    fn live(&self) -> Vec<&Pick> {
+        let mut out: Vec<&Pick> = self.picks.iter().filter(|p| self.whole(p)).collect();
         out.sort_by_key(|p| p.at);
         out
     }
@@ -183,6 +235,14 @@ impl Draft {
         let old = std::mem::replace(&mut self.last, now.clone());
         let (start, old_end, new_end) = diff(&old, &now);
         self.shift(start, old_end, new_end);
+        // A name changed is unpicked for good: spelling it back does not bring the pick back.
+        let kept: Vec<Pick> = self
+            .picks
+            .iter()
+            .filter(|p| self.whole(p))
+            .cloned()
+            .collect();
+        self.picks = kept;
         let inserted = &now[start..new_end];
         if self.panel.is_none() && old_end == start && (inserted == "@" || inserted == "#") {
             let sign = inserted.chars().next().unwrap_or('@');
@@ -191,12 +251,19 @@ impl Draft {
                     sign,
                     at: start,
                     marked: 0,
+                    pasted: false,
                 });
             }
             return;
         }
         self.follow_caret();
-        // A whole name typed and then a space picks it.
+        if inserted.chars().count() > 1
+            && let Some(panel) = &mut self.panel
+        {
+            panel.pasted = true;
+        }
+        // A whole name typed and then a space picks it. A pasted one does not.
+        let typed_space = inserted == " " && old_end == start;
         let (Some(at), Some(query)) = (
             self.panel.as_ref().map(|p| p.at),
             self.query().map(str::to_owned),
@@ -204,6 +271,8 @@ impl Draft {
             return;
         };
         if let Some(name) = query.strip_suffix(' ')
+            && typed_space
+            && self.panel.as_ref().is_some_and(|p| !p.pasted)
             && !name.is_empty()
             && !name.contains(char::is_whitespace)
             && let Some(c) = self
@@ -547,7 +616,6 @@ pub fn panel<S: 'static>(
                     .variant(ButtonVariant::Ghost)
                     .on_press(move |st: &mut S| pick(st, copy.clone()))
                     .build(k)
-                    .focusable(false)
                     .key(format!("copy-{role}")),
             );
         }
@@ -561,13 +629,14 @@ pub fn panel<S: 'static>(
 pub fn view<S: 'static>(
     draft: &Draft,
     sending: bool,
+    checking: bool,
     edit: fn(&mut S) -> &mut TextEdit,
     changed: fn(&mut S),
     key: fn(&mut S, &KeyEvent) -> bool,
     send: fn(&mut S),
     k: &Kit,
 ) -> El {
-    let empty = draft.text().trim().is_empty();
+    let empty = draft.blank();
     row()
         .key("compose")
         .w_full()
@@ -588,12 +657,16 @@ pub fn view<S: 'static>(
                 .key("compose-text"),
         ))
         .child(
-            Button::new(if sending { "Sending" } else { "Send" })
-                .variant(ButtonVariant::Contrast)
-                .disabled(sending || empty)
-                .on_press(move |st: &mut S| send(st))
-                .build(k)
-                .key("compose-send"),
+            Button::new(match (sending, checking) {
+                (true, _) => "Sending",
+                (_, true) => "Checking",
+                _ => "Send",
+            })
+            .variant(ButtonVariant::Contrast)
+            .disabled(sending || checking || empty)
+            .on_press(move |st: &mut S| send(st))
+            .build(k)
+            .key("compose-send"),
         )
 }
 
@@ -887,6 +960,73 @@ mod tests {
             Some(To::Many(vec!["surveyor".into(), "flywheel".into()]))
         );
         assert!(n.tags.is_empty() && n.work.is_none());
+    }
+
+    #[test]
+    fn a_name_run_on_and_then_cut_back_stays_unpicked() {
+        let mut d = Draft::new();
+        typed(&mut d, "@surveyor ", false);
+        backspace(&mut d, 1);
+        typed(&mut d, "x", false);
+        assert!(d.named().is_empty());
+        backspace(&mut d, 1);
+        assert_eq!(d.text(), "@surveyor");
+        assert!(d.named().is_empty(), "the pick does not come back");
+        assert!(d.new_thread().to.is_none());
+    }
+
+    #[test]
+    fn a_name_pasted_after_the_sign_with_the_panel_open_is_plain_text() {
+        let mut d = Draft::new();
+        typed(&mut d, "@", false);
+        assert!(d.panel.is_some());
+        pasted(&mut d, "surveyor ");
+        assert_eq!(d.text(), "@surveyor ");
+        assert!(d.panel.is_none() && d.named().is_empty());
+        assert!(d.new_thread().to.is_none());
+        // Typing the rest after a pasted start is no pick either.
+        let mut d = Draft::new();
+        typed(&mut d, "@", false);
+        pasted(&mut d, "surveyor");
+        typed(&mut d, " ", false);
+        assert!(d.named().is_empty());
+    }
+
+    #[test]
+    fn a_box_holding_only_its_picks_has_no_message() {
+        let d = Draft::picked(Named::Channel(Some("eval".into())));
+        assert!(d.blank());
+        let mut d = Draft::picked(Named::Tag("surveyor".into()));
+        assert!(d.blank());
+        typed(&mut d, "@", true);
+        d.pick(Named::Copy("flywheel".into()));
+        assert!(d.blank(), "a copied role is a name too");
+        typed(&mut d, "hi", true);
+        assert!(!d.blank());
+        // A name that is only typed is text.
+        let mut d = Draft::new();
+        pasted(&mut d, "@surveyor");
+        assert!(!d.blank());
+    }
+
+    #[test]
+    fn a_saved_draft_comes_back_with_its_picks_and_a_pasted_one_does_not() {
+        let mut d = Draft::picked(Named::Channel(Some("eval".into())));
+        typed(&mut d, "@surveyor @", true);
+        d.pick(Named::Copy("flywheel".into()));
+        typed(&mut d, "look", true);
+        let json = serde_json::to_string(&d.saved()).unwrap();
+        let back = Draft::restored(serde_json::from_str(&json).unwrap());
+        assert_eq!(back.text(), d.text());
+        assert_eq!(back.new_thread(), d.new_thread());
+        assert_eq!(back.new_thread().work.as_deref(), Some("eval"));
+
+        let mut pasted_in = Draft::new();
+        pasted(&mut pasted_in, "#eval @surveyor hi");
+        let back = Draft::restored(pasted_in.saved());
+        assert_eq!(back.text(), "#eval @surveyor hi");
+        let n = back.new_thread();
+        assert!(n.work.is_none() && n.to.is_none());
     }
 
     #[test]

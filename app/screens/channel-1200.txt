@@ -70,5 +70,5 @@ mark-owner "" 316 382 28 28 bg=#e0e0e0 ink=#202020
 compose "" 312 755 876 34 bg=#e0e0e0 ink=#202020
 compose-text "" 312 755 812 34 bg=#e0e0e0 ink=#202020
 - "#identities " 320 763 796 18 bg=#e0e0e0 ink=#202020 label="New thread"
-compose-send "" 1132 759 56 24 bg=#e0e0e0 ink=#202020 label="Send"
-- "Send" 1144 761 32 20 bg=#e0e0e0 ink=#202020
+compose-send "" 1132 759 56 24 bg=#e0e0e0 ink=#a0a0a0 label="Send"
+- "Send" 1144 761 32 20 bg=#e0e0e0 ink=#a0a0a0

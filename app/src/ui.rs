@@ -261,6 +261,7 @@ fn poll(st: &mut State, now: f64, tx: &mut Tx) -> bool {
             // With no Home to read for (the address screen), the deadline still moves on.
             st.due = Some(now + home::EVERY);
             changed |= home::tick(st);
+            changed |= channel::tick(st);
         }
         None => st.due = Some(now + home::EVERY),
         Some(_) => {}

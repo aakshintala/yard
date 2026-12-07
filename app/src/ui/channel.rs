@@ -9,7 +9,7 @@ use std::sync::Arc;
 use rune::{El, KeyEvent, ScrollSpec, TextEdit, Tx, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, Kit};
 
-use super::compose::{self, Draft, Named, Names};
+use super::compose::{self, Draft, Named, Names, Saved};
 use super::stub::Stub;
 use super::{Screen, State, home, mark, settings};
 use crate::client::nav::Nav;
@@ -33,6 +33,15 @@ impl Place {
         }
     }
 
+    /// Where the box's draft is kept between visits and launches.
+    fn key(&self) -> String {
+        match self {
+            Place::Channel(topics::Channel::General, _) => "draft:general".into(),
+            Place::Channel(topics::Channel::Work(slug), _) => format!("draft:work:{slug}"),
+            Place::Role(role) => format!("draft:role:{role}"),
+        }
+    }
+
     /// What its box starts with: the channel's `#<slug>`, or the role's `@<role>`.
     fn start(&self) -> Named {
         match self {
@@ -47,6 +56,44 @@ pub enum Read {
     Loading,
     Ready,
     Failed,
+}
+
+/// Whether a send that got no answer went through, as the read after it says.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Check {
+    /// No read has ended yet.
+    Reading,
+    /// The last read failed; the next refresh reads again.
+    Failed,
+    /// A read found no such thread: the draft may be sent again.
+    Missing,
+}
+
+/// A send that got no answer: what was sent, when it started, and what the read after it found
+/// (D-298-1).
+struct Unsure {
+    text: String,
+    /// When the send started, in milliseconds since 1970 UTC.
+    since: i64,
+    /// The read of the list that is out to check it.
+    read: Option<u64>,
+    check: Check,
+}
+
+impl Unsure {
+    /// `r` is the thread this send started: the owner's, at or after the send, with its text.
+    fn sent(&self, r: &Row) -> bool {
+        r.from.as_deref().is_none_or(|f| f == "owner")
+            && r.at >= self.since
+            && (r.root_text == self.text || r.root_more && self.text.starts_with(&r.root_text))
+    }
+}
+
+/// Now, in milliseconds since 1970 UTC.
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as i64)
 }
 
 pub struct Channel {
@@ -65,6 +112,12 @@ pub struct Channel {
     pub sending: bool,
     /// Why the last send failed.
     pub line: Option<String>,
+    /// The send that got no answer, until a read says whether it went through.
+    unsure: Option<Unsure>,
+    /// Bumped by every read of the newest page; an answer to an older one changes nothing.
+    round: u64,
+    /// The read of the newest page that is out.
+    fresh: Option<u64>,
     /// Where the list's viewport and each entry are, in window points, as last laid out.
     view: Option<[f32; 4]>,
     rects: HashMap<u64, [f32; 4]>,
@@ -76,9 +129,12 @@ pub struct Channel {
 }
 
 impl Channel {
-    pub fn new(place: Place, nav: Option<Nav>) -> Channel {
+    pub fn new(place: Place, nav: Option<Nav>, saved: Option<Saved>) -> Channel {
         let names = nav.as_ref().map(Names::of).unwrap_or_default();
-        let draft = Draft::picked(place.start());
+        let draft = match saved {
+            Some(saved) => Draft::restored(saved),
+            None => Draft::picked(place.start()),
+        };
         Channel {
             place,
             read: Read::Loading,
@@ -90,10 +146,27 @@ impl Channel {
             draft,
             sending: false,
             line: None,
+            unsure: None,
+            round: 0,
+            fresh: None,
             view: None,
             rects: HashMap::new(),
             stepped: None,
             laid: 0,
+        }
+    }
+
+    /// A send got no answer and no read has yet found that it did not go through.
+    fn checking(&self) -> bool {
+        self.unsure.as_ref().is_some_and(|u| u.check != Check::Missing)
+    }
+
+    /// The line under the page's list: why the last send failed, or that one may not have gone.
+    fn said(&self) -> Option<String> {
+        match &self.unsure {
+            Some(u) if u.check == Check::Reading => None,
+            Some(_) => Some("This may not have sent.".into()),
+            None => self.line.clone(),
         }
     }
 
@@ -130,8 +203,35 @@ fn find(st: &mut State) -> Option<&mut Channel> {
 /// Opens `place` from Home, and reads its threads.
 pub fn open(st: &mut State, place: Place) {
     let nav = home::nav(st).cloned();
-    super::open_place(st, Screen::Channel(Channel::new(place, nav)));
+    let saved = st.prefs.get::<Saved>(&place.key());
+    super::open_place(st, Screen::Channel(Channel::new(place, nav, saved)));
     load(st, None);
+}
+
+/// Reads the newest page again on the page's schedule, unless a read of it is out. Returns
+/// whether a read started.
+pub(super) fn tick(st: &mut State) -> bool {
+    match find(st) {
+        Some(c) if c.fresh.is_none() => {
+            load(st, None);
+            true
+        }
+        _ => false,
+    }
+}
+
+/// Keeps the box's draft for the next visit, or forgets it when it is as a new box starts.
+fn keep(st: &mut State) {
+    let Some(c) = find(st) else {
+        return;
+    };
+    let key = c.place.key();
+    let saved = c.draft.saved();
+    let _ = if saved == Draft::picked(c.place.start()).saved() {
+        st.prefs.remove(&key)
+    } else {
+        st.prefs.set(&key, &saved)
+    };
 }
 
 /// Reads a page of threads: the newest with no `before`, else the page older than it.
@@ -146,6 +246,15 @@ fn load(st: &mut State, before: Option<i64>) {
     if before.is_some() {
         c.older = true;
     }
+    if before.is_none() {
+        c.round += 1;
+        c.fresh = Some(c.round);
+        // A read that starts after a send with no answer is the one that checks it.
+        if let Some(u) = c.unsure.as_mut().filter(|u| u.check != Check::Missing) {
+            u.read = Some(c.round);
+        }
+    }
+    let round = c.round;
     let fetch = Arc::clone(&st.fetch);
     let asked = place.clone();
     let spawned = rune::task::spawn("channel", move || {
@@ -153,14 +262,20 @@ fn load(st: &mut State, before: Option<i64>) {
             Place::Channel(channel, _) => topics::get(&*fetch, &origin, channel, before),
             Place::Role(role) => direct::get(&*fetch, &origin, role, before),
         };
-        handle.update(move |st, _| landed(st, &asked, before, answer));
+        handle.update(move |st, _| landed(st, &asked, before, round, answer));
     });
     if spawned.is_err() {
-        landed(st, &place, before, Err(ReadError::NoAnswer));
+        landed(st, &place, before, round, Err(ReadError::NoAnswer));
     }
 }
 
-fn landed(st: &mut State, asked: &Place, before: Option<i64>, answer: Result<Page, ReadError>) {
+fn landed(
+    st: &mut State,
+    asked: &Place,
+    before: Option<i64>,
+    round: u64,
+    answer: Result<Page, ReadError>,
+) {
     #[cfg(test)]
     {
         st.landed += 1;
@@ -168,14 +283,59 @@ fn landed(st: &mut State, asked: &Place, before: Option<i64>, answer: Result<Pag
     let Some(c) = find(st).filter(|c| c.place == *asked) else {
         return;
     };
-    c.laid = 0;
+    let mut sent = false;
+    if before.is_none() {
+        // A read superseded by a newer one is out of date, and may predate a thread just sent.
+        if c.round != round {
+            return;
+        }
+        c.fresh = None;
+        if let Some(u) = c.unsure.as_mut().filter(|u| u.read == Some(round)) {
+            u.read = None;
+            match &answer {
+                Err(_) => u.check = Check::Failed,
+                Ok(page) if page.topics.iter().any(|r| u.sent(r)) => sent = true,
+                Ok(_) => u.check = Check::Missing,
+            }
+        }
+    }
+    if sent && let Some(u) = c.unsure.take() {
+        // The thread is there: the draft that sent it is done with, unless it was edited since.
+        if c.draft.new_thread().text == u.text {
+            c.draft = Draft::picked(c.place.start());
+        }
+        keep(st);
+    }
+    let Some(c) = find(st).filter(|c| c.place == *asked) else {
+        return;
+    };
     match (answer, before) {
         (Ok(page), None) => {
-            c.rows = page.topics;
-            c.next_before = page.next_before;
+            // Older threads already read stay, below the newest page.
+            let oldest = page.topics.first().map(|r| r.at);
+            let mut rows: Vec<Row> = c
+                .rows
+                .iter()
+                .filter(|o| oldest.is_some_and(|a| o.at < a))
+                .filter(|o| page.topics.iter().all(|r| r.id != o.id))
+                .cloned()
+                .collect();
+            let next = if rows.is_empty() {
+                page.next_before
+            } else {
+                c.next_before
+            };
+            rows.extend(page.topics);
+            // Nothing is redrawn, or placed again, for a read that found nothing new.
+            if rows != c.rows || next != c.next_before || !matches!(c.read, Read::Ready) {
+                c.rows = rows;
+                c.next_before = next;
+                c.laid = 0;
+            }
             c.read = Read::Ready;
         }
         (Ok(page), Some(_)) => {
+            c.laid = 0;
             let mut rows = page.topics;
             rows.retain(|r| c.rows.iter().all(|o| o.id != r.id));
             rows.append(&mut c.rows);
@@ -184,7 +344,10 @@ fn landed(st: &mut State, asked: &Place, before: Option<i64>, answer: Result<Pag
             c.older = false;
         }
         // Older threads that fail to read stay unread; reaching the top again asks again.
-        (Err(_), Some(_)) => c.older = false,
+        (Err(_), Some(_)) => {
+            c.laid = 0;
+            c.older = false
+        }
         // A read again that fails keeps what is drawn.
         (Err(_), None) if matches!(c.read, Read::Ready) => {}
         (Err(_), None) => c.read = Read::Failed,
@@ -234,6 +397,7 @@ fn changed(st: &mut State) {
         let names = c.names.clone();
         c.draft.changed(&names, true);
     }
+    keep(st);
 }
 
 fn key(st: &mut State, ev: &KeyEvent) -> bool {
@@ -241,13 +405,18 @@ fn key(st: &mut State, ev: &KeyEvent) -> bool {
         return false;
     };
     let names = c.names.clone();
-    c.draft.key(&names, ev)
+    let taken = c.draft.key(&names, ev);
+    if taken {
+        keep(st);
+    }
+    taken
 }
 
 fn pick(st: &mut State, named: Named) {
     if let Some(c) = find(st) {
         c.draft.pick(named);
     }
+    keep(st);
 }
 
 /// Sends the box: starts the thread its picks give, then reads the list again.
@@ -258,28 +427,40 @@ fn send(st: &mut State) {
     let Some(c) = find(st) else {
         return;
     };
-    let new = c.draft.new_thread();
-    if c.sending || new.text.is_empty() {
+    // With nothing written but the names picked, there is no message; after a send with no
+    // answer, Send waits for a read to say whether it went through.
+    if c.sending || c.draft.blank() || c.checking() {
         return;
     }
+    let new = c.draft.new_thread();
     c.sending = true;
     c.line = None;
+    c.unsure = None;
     c.draft.panel = None;
     let place = c.place.clone();
+    let since = now_ms();
     let fetch = Arc::clone(&st.fetch);
+    let text = new.text.clone();
     let spawned = rune::task::spawn("new-thread", move || {
         let sent = topics::start(&*fetch, &origin, &new);
-        handle.update(move |st, _| sent_landed(st, &place, sent));
+        handle.update(move |st, _| sent_landed(st, &place, text, since, sent));
     });
     if spawned.is_err() {
-        let place = find(st).map(|c| c.place.clone());
-        if let Some(place) = place {
-            sent_landed(st, &place, Err(WriteError::NoAnswer));
+        // The box is read-only while it sends, so it still holds what was to be sent.
+        let held = find(st).map(|c| (c.place.clone(), c.draft.new_thread().text));
+        if let Some((place, text)) = held {
+            sent_landed(st, &place, text, since, Err(WriteError::NoAnswer));
         }
     }
 }
 
-fn sent_landed(st: &mut State, place: &Place, sent: Result<(), WriteError>) {
+fn sent_landed(
+    st: &mut State,
+    place: &Place,
+    text: String,
+    since: i64,
+    sent: Result<(), WriteError>,
+) {
     let Some(c) = find(st).filter(|c| c.place == *place) else {
         return;
     };
@@ -287,6 +468,17 @@ fn sent_landed(st: &mut State, place: &Place, sent: Result<(), WriteError>) {
     match sent {
         Ok(()) => {
             c.draft = Draft::picked(place.start());
+            keep(st);
+            load(st, None);
+        }
+        // Nothing answered: the thread may be stored. Read the list to see (D-298-1).
+        Err(WriteError::NoAnswer) => {
+            c.unsure = Some(Unsure {
+                text,
+                since,
+                read: None,
+                check: Check::Reading,
+            });
             load(st, None);
         }
         Err(e) => c.line = Some(e.line()),
@@ -555,9 +747,9 @@ fn foot(c: &Channel, k: &Kit) -> El {
             ),
         );
     }
-    if let Some(line) = &c.line {
+    if let Some(line) = c.said() {
         out = out.child(
-            text(line.clone())
+            text(line)
                 .font(k.ty.small)
                 .color(k.c.text_base)
                 .wrap()
@@ -568,7 +760,14 @@ fn foot(c: &Channel, k: &Kit) -> El {
         out = out.child(panel);
     }
     out.child(compose::view(
-        &c.draft, c.sending, edit, changed, key, send, k,
+        &c.draft,
+        c.sending,
+        c.checking(),
+        edit,
+        changed,
+        key,
+        send,
+        k,
     ))
 }
 
@@ -816,6 +1015,9 @@ mod tests {
         rt.click("compose-send");
         until(&mut rt, |st| matches!(st.top(), Screen::Channel(c) if c.line.is_some()));
         assert!(texts(&rt).contains(&"Not sent: sign in to Yard first".to_owned()));
+        // yardd answered: the refusal is certain, so there is nothing to check and Send stays.
+        assert!(!texts(&rt).contains(&"This may not have sent.".to_owned()));
+        assert!(!channel(&mut rt, |c| c.checking()));
         assert_eq!(
             channel(&mut rt, |c| c.draft.text().to_owned()),
             "#identities hi"
@@ -886,13 +1088,441 @@ mod tests {
         );
         let mut rt = opened(&fake, PHONE, "channel-eval");
         assert_eq!(channel(&mut rt, |c| c.rows.len()), 30);
+        assert!(!fake.asked().iter().any(|u| u.ends_with("before=6")));
+        // The owner scrolls up through the list: reaching the top asks for the older page.
+        let start = std::time::Instant::now();
+        while channel(&mut rt, |c| c.rows.len()) < 35 {
+            rt.wheel(195.0, 400.0, 600.0);
+            for _ in 0..4 {
+                rt.frame(1.0 / 60.0);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            assert!(start.elapsed().as_secs() < 20, "the top was never reached");
+        }
+        assert!(fake.asked().iter().any(|u| u.ends_with("before=6")));
+        let ids = channel(&mut rt, |c| c.rows.iter().map(|r| r.id).collect::<Vec<_>>());
+        assert_eq!(ids, (1..=35).collect::<Vec<u64>>());
+    }
+
+    /// The thread `text` as the owner's list would read it, started at `at`.
+    fn started(id: i64, text: &str, at: i64) -> Value {
+        let mut t: Value = serde_json::from_str::<Value>(crate::fixtures::topics::THREADS).unwrap()
+            ["topics"][0]
+            .clone();
+        t["id"] = id.into();
+        t["title"] = text.into();
+        t["root_text"] = text.into();
+        t["root_more"] = false.into();
+        t["from"] = "owner".into();
+        t["at"] = at.into();
+        t["last_at"] = at.into();
+        t["replies"] = 0.into();
+        t["owes"] = json!([]);
+        t["unread"] = false.into();
+        t
+    }
+
+    const EVAL: &str = "/api/topics?work=eval&state=any&order=started";
+
+    fn serve_eval(fake: &Fake, rows: Vec<Value>) {
+        let body = json!({ "topics": rows }).to_string();
+        fake.serve(EVAL, crate::fixtures::topics::page(&body, "work=eval"));
+    }
+
+    /// Types `text` in the box of an open page and presses Send.
+    fn compose_and_send(rt: &mut Runtime<State>, text: &str) {
+        rt.click("compose-text");
+        rt.frame(1.0 / 60.0);
+        press(rt, Key::End);
+        typed(rt, text);
+        rt.click("compose-send");
+    }
+
+    fn eval_page(fake: &Arc<Fake>) -> Runtime<State> {
+        serve_eval(fake, vec![]);
+        opened(fake, PHONE, "channel-eval")
+    }
+
+    #[test]
+    fn the_page_reads_again_every_ten_seconds_and_shows_a_reply_that_came() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = opened(&fake, PHONE, "channel-identities");
+        assert!(texts(&rt).contains(&"8 replies".to_owned()));
+        // A reply to thread 10 arrives while the page is open.
+        let mut body: Value = serde_json::from_str(&crate::fixtures::topics::page(
+            crate::fixtures::topics::THREADS,
+            "work=identities",
+        ))
+        .unwrap();
+        for t in body["topics"].as_array_mut().unwrap() {
+            if t["id"] == 10 {
+                t["replies"] = 9.into();
+            }
+        }
+        fake.serve(
+            "/api/topics?work=identities&state=any&order=started",
+            body.to_string(),
+        );
+        let reads = |f: &Fake| {
+            f.asked()
+                .iter()
+                .filter(|u| u.contains("work=identities"))
+                .count()
+        };
+        let before = reads(&fake);
+        rt.frame(5.0);
+        assert_eq!(reads(&fake), before, "not before ten seconds");
+        rt.frame(5.5);
+        until(&mut rt, |_| reads(&fake) > before);
+        until(&mut rt, |st| {
+            st.screens.iter().any(|(_, s)| {
+                matches!(s, Screen::Channel(c) if c.rows.iter().any(|r| r.id == 10 && r.replies == 9))
+            })
+        });
+        rt.frame(1.0 / 60.0);
+        assert!(texts(&rt).contains(&"9 replies".to_owned()));
+    }
+
+    #[test]
+    fn a_read_that_found_nothing_new_changes_nothing_and_keeps_older_threads() {
+        let fake = Arc::new(Fake::console());
+        let threads = many(35);
+        fake.serve(
+            EVAL,
+            crate::fixtures::topics::page(&threads, "work=eval"),
+        );
+        fake.serve(
+            "/api/topics?work=eval&state=any&order=started&before=6",
+            crate::fixtures::topics::page(&threads, "work=eval&before=6"),
+        );
+        let mut rt = opened(&fake, PHONE, "channel-eval");
         rt.update(|st, _| top_shown(st));
         until(&mut rt, |st| {
             st.screens
                 .iter()
                 .any(|(_, s)| matches!(s, Screen::Channel(c) if c.rows.len() == 35))
         });
+        let laid = channel(&mut rt, |c| c.laid);
+        rt.update(|st, _| {
+            tick(st);
+        });
+        until(&mut rt, |st| {
+            st.screens
+                .iter()
+                .any(|(_, s)| matches!(s, Screen::Channel(c) if c.fresh.is_none()))
+        });
+        assert_eq!(channel(&mut rt, |c| c.rows.len()), 35, "older threads stay");
+        assert!(channel(&mut rt, |c| c.laid) >= laid, "not placed again");
+        assert_eq!(channel(&mut rt, |c| c.next_before), None);
+    }
+
+    #[test]
+    fn an_answer_to_a_read_before_the_send_does_not_hide_the_thread_it_started() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = eval_page(&fake);
+        let place = channel(&mut rt, |c| c.place.clone());
+        // A read of the newest page starts; a thread is sent, and the page is read again; then
+        // the first read lands, with the page as it was before the send.
+        let old = channel(&mut rt, |c| c.round);
+        let new = old + 1;
+        rt.update(|st, _| find(st).unwrap().round = new);
+        let sent = Page {
+            topics: vec![
+                serde_json::from_value(started(500, "hi", 1_900_000_000_000)).unwrap(),
+            ],
+            next_before: None,
+        };
+        rt.update(|st, _| {
+            landed(st, &place, None, new, Ok(sent.clone()));
+            landed(st, &place, None, old, Ok(Page { topics: vec![], next_before: None }));
+        });
         let ids = channel(&mut rt, |c| c.rows.iter().map(|r| r.id).collect::<Vec<_>>());
-        assert_eq!(ids, (1..=35).collect::<Vec<u64>>());
+        assert_eq!(ids, [500]);
+    }
+
+    fn pick_role(rt: &mut Runtime<State>, letters: &str, role: &str) {
+        typed(rt, &format!("@{letters}"));
+        rt.click(&format!("choice-{role}"));
+        rt.frame(1.0 / 60.0);
+    }
+
+    fn copy_role(rt: &mut Runtime<State>, letters: &str, role: &str) {
+        typed(rt, &format!("@{letters}"));
+        rt.click(&format!("copy-{role}"));
+        rt.frame(1.0 / 60.0);
+    }
+
+    /// Opens `row`, writes into its box with `write`, sends it, and gives what was sent.
+    fn sends(row: &str, write: impl FnOnce(&mut Runtime<State>)) -> Value {
+        let fake = Arc::new(Fake::console());
+        let mut rt = opened(&fake, PHONE, row);
+        rt.click("compose-text");
+        rt.frame(1.0 / 60.0);
+        press(&mut rt, Key::End);
+        write(&mut rt);
+        typed(&mut rt, "look");
+        rt.click("compose-send");
+        until(&mut rt, |st| matches!(st.top(), Screen::Channel(c) if !c.sending));
+        let mut all = sent(&fake);
+        assert_eq!(all.len(), 1, "{all:?}");
+        all.remove(0)
+    }
+
+    // "Where a new thread goes": the request sent for each row.
+
+    #[test]
+    fn a_piece_of_work_sends_work_with_tags_and_cc_and_no_to() {
+        let body = sends("channel-identities", |rt| {
+            pick_role(rt, "sur", "surveyor");
+            copy_role(rt, "fly", "flywheel");
+        });
+        assert_eq!(
+            body,
+            json!({
+                "text": "#identities @surveyor cc @flywheel look",
+                "work": "identities", "to": null, "tags": ["surveyor"], "cc": ["flywheel"],
+            })
+        );
+    }
+
+    #[test]
+    fn general_and_no_tagged_role_sends_only_cc() {
+        let body = sends("channel-general", |rt| copy_role(rt, "fly", "flywheel"));
+        assert_eq!(
+            body,
+            json!({
+                "text": "#general cc @flywheel look",
+                "work": null, "to": null, "tags": [], "cc": ["flywheel"],
+            })
+        );
+    }
+
+    #[test]
+    fn general_and_one_tagged_role_sends_to_that_role() {
+        let body = sends("channel-general", |rt| pick_role(rt, "sur", "surveyor"));
+        assert_eq!(
+            body,
+            json!({
+                "text": "#general @surveyor look",
+                "work": null, "to": "surveyor", "tags": [], "cc": [],
+            })
+        );
+    }
+
+    #[test]
+    fn one_tagged_role_and_a_copy_sends_to_and_cc() {
+        let body = sends("role-surveyor", |rt| copy_role(rt, "fly", "flywheel"));
+        assert_eq!(
+            body,
+            json!({
+                "text": "@surveyor cc @flywheel look",
+                "work": null, "to": "surveyor", "tags": [], "cc": ["flywheel"],
+            })
+        );
+    }
+
+    #[test]
+    fn general_and_several_tagged_roles_sends_to_as_a_list() {
+        let body = sends("channel-general", |rt| {
+            pick_role(rt, "sur", "surveyor");
+            pick_role(rt, "fly", "flywheel");
+        });
+        assert_eq!(
+            body,
+            json!({
+                "text": "#general @surveyor @flywheel look",
+                "work": null, "to": ["surveyor", "flywheel"], "tags": [], "cc": [],
+            })
+        );
+    }
+
+    #[test]
+    fn a_box_with_only_its_prefilled_name_sends_nothing() {
+        let fake = Arc::new(Fake::console());
+        for row in ["channel-identities", "role-surveyor"] {
+            let mut rt = opened(&fake, PHONE, row);
+            rt.click("compose-text");
+            rt.frame(1.0 / 60.0);
+            press(&mut rt, Key::End);
+            press(&mut rt, Key::Enter);
+            rt.click("compose-send");
+            rt.frame(1.0 / 60.0);
+            assert!(!channel(&mut rt, |c| c.sending));
+        }
+        assert!(sent(&fake).is_empty(), "{:?}", sent(&fake));
+    }
+
+    #[test]
+    fn copy_is_reached_by_tab_and_pressed_by_space() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = opened(&fake, PHONE, "channel-identities");
+        rt.set_full_keyboard_access(true);
+        rt.click("compose-text");
+        rt.frame(1.0 / 60.0);
+        press(&mut rt, Key::End);
+        typed(&mut rt, "@sur");
+        assert!(has(&rt, "copy-surveyor"));
+        let mut reached = false;
+        for _ in 0..8 {
+            press(&mut rt, Key::Tab);
+            let on = rt.elements().into_iter().find(|e| e.focused).and_then(|e| e.key);
+            if on.as_deref() == Some("copy-surveyor") {
+                reached = true;
+                break;
+            }
+        }
+        assert!(reached, "Tab never reached Copy");
+        // A focused button is pressed by Space.
+        press(&mut rt, Key::Text(" ".into()));
+        rt.frame(1.0 / 60.0);
+        assert_eq!(
+            channel(&mut rt, |c| c.draft.text().to_owned()),
+            "#identities cc @surveyor "
+        );
+    }
+
+    #[test]
+    fn a_draft_is_kept_with_its_picks_after_leaving_the_page_and_after_a_relaunch() {
+        let fake = Arc::new(Fake::console());
+        let dir = std::env::temp_dir().join(format!("yard-draft-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("prefs.json");
+        let mut prefs = rune::prefs::Prefs::at(&file);
+        prefs.set("origin", KEPT).unwrap();
+        let mut rt = runtime(&fake, prefs, PHONE);
+        rt.update(|st, _| home::refresh(st));
+        until(&mut rt, home_settled);
+        rt.click("channel-identities");
+        rt.frame(1.0 / 60.0);
+        until(&mut rt, ready);
+        rt.click("compose-text");
+        rt.frame(1.0 / 60.0);
+        press(&mut rt, Key::End);
+        pick_role(&mut rt, "sur", "surveyor");
+        typed(&mut rt, "not yet");
+        let want = |c: &Channel| (c.draft.text().to_owned(), c.draft.new_thread());
+        let before = channel(&mut rt, want);
+        assert_eq!(before.0, "#identities @surveyor not yet");
+
+        // Leaving the page and coming back.
+        rt.click("back");
+        rt.frame(1.0 / 60.0);
+        assert!(!has(&rt, "channel"));
+        rt.click("channel-identities");
+        rt.frame(1.0 / 60.0);
+        until(&mut rt, ready);
+        assert_eq!(channel(&mut rt, want), before);
+        assert_eq!(before.1.tags, ["surveyor"]);
+        assert_eq!(before.1.work.as_deref(), Some("identities"));
+
+        // Another place keeps its own.
+        rt.click("back");
+        rt.frame(1.0 / 60.0);
+        rt.click("channel-general");
+        rt.frame(1.0 / 60.0);
+        until(&mut rt, ready);
+        assert_eq!(channel(&mut rt, |c| c.draft.text().to_owned()), "#general ");
+        drop(rt);
+
+        // A new launch.
+        let mut rt = runtime(&fake, rune::prefs::Prefs::at(&file), PHONE);
+        rt.update(|st, _| home::refresh(st));
+        until(&mut rt, home_settled);
+        rt.click("channel-identities");
+        rt.frame(1.0 / 60.0);
+        until(&mut rt, ready);
+        assert_eq!(channel(&mut rt, want), before);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    // A send that got no answer (D-298-1).
+
+    /// Sends "hi" from the eval page with the answer to the write lost.
+    fn lost_send(stored: bool, list: Vec<Value>) -> (Arc<Fake>, Runtime<State>) {
+        let fake = Arc::new(Fake::console());
+        let mut rt = eval_page(&fake);
+        fake.lose_writes(stored);
+        if stored {
+            let body = json!({ "topics": list }).to_string();
+            fake.after_write(EVAL, crate::fixtures::topics::page(&body, "work=eval"));
+        } else {
+            serve_eval(&fake, list);
+        }
+        compose_and_send(&mut rt, "hi");
+        (fake, rt)
+    }
+
+    fn settled(st: &State) -> bool {
+        st.screens.iter().any(|(_, s)| {
+            matches!(s, Screen::Channel(c) if !c.sending && !c.checking())
+        })
+    }
+
+    #[test]
+    fn a_send_lost_after_yardd_stored_it_clears_the_draft_and_shows_one_post() {
+        let at = now_ms() + 60_000;
+        let (fake, mut rt) = lost_send(true, vec![started(500, "#eval hi", at)]);
+        until(&mut rt, |st| {
+            settled(st)
+                && st.screens.iter().any(|(_, s)| {
+                    matches!(s, Screen::Channel(c) if c.rows.iter().any(|r| r.id == 500))
+                })
+        });
+        assert_eq!(channel(&mut rt, |c| c.draft.text().to_owned()), "#eval ");
+        assert!(!texts(&rt).contains(&"This may not have sent.".to_owned()));
+        assert_eq!(channel(&mut rt, |c| c.rows.len()), 1);
+        assert_eq!(sent(&fake).len(), 1, "nothing is sent again");
+    }
+
+    #[test]
+    fn a_send_lost_before_yardd_stored_it_keeps_the_draft_under_a_line_and_sends_again_on_a_press() {
+        let (fake, mut rt) = lost_send(false, vec![]);
+        until(&mut rt, settled);
+        assert!(texts(&rt).contains(&"This may not have sent.".to_owned()));
+        assert_eq!(channel(&mut rt, |c| c.draft.text().to_owned()), "#eval hi");
+        assert!(sent(&fake).is_empty());
+        // Send is offered again, and only a press sends.
+        fake.answer_writes(200, r#"{"ok":true}"#);
+        rt.click("compose-send");
+        until(&mut rt, settled);
+        assert_eq!(sent(&fake).len(), 1);
+        assert_eq!(channel(&mut rt, |c| c.draft.text().to_owned()), "#eval ");
+        assert!(!texts(&rt).contains(&"This may not have sent.".to_owned()));
+    }
+
+    #[test]
+    fn an_identical_post_from_before_the_send_does_not_count() {
+        let (_fake, mut rt) = lost_send(false, vec![started(400, "#eval hi", 1_000_000_000_000)]);
+        until(&mut rt, settled);
+        assert!(texts(&rt).contains(&"This may not have sent.".to_owned()));
+        assert_eq!(channel(&mut rt, |c| c.draft.text().to_owned()), "#eval hi");
+    }
+
+    #[test]
+    fn a_read_back_that_fails_keeps_the_draft_without_send_and_tries_on_the_next_refresh() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = eval_page(&fake);
+        fake.fall_silent();
+        compose_and_send(&mut rt, "hi");
+        until(&mut rt, |st| {
+            st.screens.iter().any(|(_, s)| {
+                matches!(s, Screen::Channel(c) if !c.sending && c.fresh.is_none() && c.unsure.is_some())
+            })
+        });
+        assert!(texts(&rt).contains(&"This may not have sent.".to_owned()));
+        assert!(channel(&mut rt, |c| c.checking()), "Send is not offered");
+        assert!(texts(&rt).contains(&"Checking".to_owned()));
+        rt.click("compose-send");
+        rt.frame(1.0 / 60.0);
+        assert!(!channel(&mut rt, |c| c.sending), "a press does nothing");
+        // yardd answers again; the next refresh reads back.
+        fake.come_back();
+        rt.update(|st, _| {
+            tick(st);
+        });
+        until(&mut rt, settled);
+        assert!(texts(&rt).contains(&"Send".to_owned()));
+        assert_eq!(channel(&mut rt, |c| c.draft.text().to_owned()), "#eval hi");
+        assert!(sent(&fake).is_empty(), "nothing is sent without a press");
     }
 }
