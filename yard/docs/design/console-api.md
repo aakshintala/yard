@@ -51,6 +51,7 @@ Open topics in which the owner owes the next post, then alerts. Fixture: `fixtur
 | `topics[].replies` | integer | Posts after the root | posts with topic = id |
 | `topics[].last` | string | First line of the newest post | posts.body |
 | `topics[].asked_by` | string | Who wrote the oldest post the owner still owes in it: the role that asked or tagged, the parked role, or `yardd` for its own alert (Amendment 2026-12-05 (5)) | posts.sender |
+| `topics[].work` | string or null | The slug of the piece of work or stream the topic's root is placed in; `null` for General. As `topics[].work` in the thread list (D-297-3) | works, posts.work |
 | `topics[].closed_at` | ms or null | When it was closed | the `answer` or `closed` post |
 | `topics[].closed_by` | string or null | Who closed it | that post's sender |
 | `topics[].activity` | array | One entry per role that is working on the thread or has it (Whether anything is being done; D-271-1, P-809), `working` first, then the earliest `since`, a tie going to the role the owner's newest post names first; `[]` when no role is in either state | activations, post_pickups |
@@ -741,6 +742,7 @@ The left column. Fixture: `fixtures/nav.json`.
 | `direct[].role`, `direct[].needs_you` | | One row per role | config, topics |
 | `direct[].reading` | bool | An activation or live session of the role is running on one of its Direct threads. Always `false` until the tickets that build `reading[]` land | as `reading[]` below |
 | `direct[].unread` | integer | The owner's Direct threads with the role that hold unread posts | topics, reads |
+| `direct[].last_at` | ms or null | The newest post in any Direct thread with the role, open or closed; `null` when the owner has no Direct thread with it. Home lists the roles with `null` last (Home, Roles) | topics |
 | `direct[].mark` | object | The role's mark, `glyph` and `colour` | role_marks, else derived |
 | `direct[].activity` | `working`, `has_it` or null | The role's own state among its open Direct threads with the owner, the set `unread` counts: `working` before `has_it`, then the newest `since` (D-278-1); `null` when it is in neither | activations, post_pickups |
 | `roles` | object | Each configured role's name to `{"mark": {"glyph", "colour"}, "picture"}`, for the marks drawn beside a sender; `picture` is the content hash of the role's picture, or `null` (Amendment 2026-12-05 (6)) | role_marks, else derived; pictures |

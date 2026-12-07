@@ -2086,3 +2086,65 @@ fn a_card_from_yardd_says_it_is_a_card_whether_or_not_it_has_a_detail() {
     assert_eq!(note["card"], false, "{note}");
     assert_eq!(note["detail"], Value::Null, "{note}");
 }
+
+/// A needs-you row names its channel (D-297-3), and a nav `direct` row
+/// says when the owner last had a thread with the role, `null` with none.
+#[test]
+fn needs_you_rows_name_their_work_and_direct_rows_their_last_post() {
+    let (world, _phone) = enrolled_with("threads-needs-work", false);
+    open_work(&world, "eval", None);
+    open_work(&world, "flaky-tests", Some("switchyard"));
+    let asked = |work: Option<&str>, key: Option<&str>, title: &str| {
+        world
+            .store
+            .new_post_placed(
+                &post(
+                    "surveyor",
+                    "owner",
+                    PostKind::Question,
+                    None,
+                    &question(title),
+                ),
+                &[],
+                &[],
+                work,
+                key,
+            )
+            .unwrap()
+            .id
+    };
+    let in_work = asked(Some("eval"), None, "In a piece of work?");
+    let in_stream = asked(Some("flaky-tests"), Some("t1"), "In a stream?");
+    let in_general = asked(None, None, "In General?");
+    let needs = json_of(&world, "/api/needs-you");
+    let work_of = |id: i64| {
+        needs["topics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["id"] == id)
+            .unwrap_or_else(|| panic!("{id} is owed: {needs}"))["work"]
+            .clone()
+    };
+    assert_eq!(work_of(in_work), "eval");
+    assert_eq!(work_of(in_stream), "flaky-tests");
+    assert_eq!(work_of(in_general), Value::Null);
+
+    // The surveyor's questions to the owner outside any work are Direct
+    // threads; the flywheel has none.
+    let nav = json_of(&world, "/api/nav");
+    let last_at = |role: &str| {
+        nav["direct"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["role"] == role)
+            .unwrap()["last_at"]
+            .clone()
+    };
+    assert!(last_at("surveyor").is_i64(), "{nav}");
+    assert_eq!(last_at("flywheel"), Value::Null);
+    let direct = json_of(&world, "/api/direct/surveyor");
+    let newest = direct["topics"][0]["last_at"].clone();
+    assert_eq!(last_at("surveyor"), newest, "{direct}");
+}

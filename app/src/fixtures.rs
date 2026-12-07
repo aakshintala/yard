@@ -29,6 +29,8 @@ macro_rules! reads {
 
 reads! {
     nav,
+    needs_you,
+    system,
     thread,
 }
 
