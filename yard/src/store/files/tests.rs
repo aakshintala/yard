@@ -319,15 +319,19 @@ fn a_chunked_upload_is_checked_as_a_whole_upload_is() {
         .unwrap();
     // Out of order, or another's, is refused.
     assert_eq!(
-        code(store.upload_chunk(id, "surveyor", 5, &bytes[..5])),
+        code(store.upload_chunk(id, "surveyor", 5, &bytes[..5], &limits())),
         "files"
     );
     assert_eq!(
-        code(store.upload_chunk(id, "flywheel", 0, &bytes[..5])),
+        code(store.upload_chunk(id, "flywheel", 0, &bytes[..5], &limits())),
         "files"
     );
-    store.upload_chunk(id, "surveyor", 0, &bytes[..5]).unwrap();
-    store.upload_chunk(id, "surveyor", 5, &bytes[5..]).unwrap();
+    store
+        .upload_chunk(id, "surveyor", 0, &bytes[..5], &limits())
+        .unwrap();
+    store
+        .upload_chunk(id, "surveyor", 5, &bytes[5..], &limits())
+        .unwrap();
     let wrong = "0".repeat(64);
     assert_eq!(
         code(store.end_upload(id, "surveyor", &wrong, &limits())),
@@ -336,7 +340,9 @@ fn a_chunked_upload_is_checked_as_a_whole_upload_is() {
     let id = store
         .begin_upload("p.html", bytes.len() as u64, "surveyor", &limits())
         .unwrap();
-    store.upload_chunk(id, "surveyor", 0, &bytes).unwrap();
+    store
+        .upload_chunk(id, "surveyor", 0, &bytes, &limits())
+        .unwrap();
     let row = store
         .end_upload(id, "surveyor", &sha256_hex(&bytes), &limits())
         .unwrap();
@@ -352,7 +358,9 @@ fn a_chunked_upload_is_checked_as_a_whole_upload_is() {
     let id = store
         .begin_upload("a.txt", 3, "surveyor", &limits())
         .unwrap();
-    store.upload_chunk(id, "surveyor", 0, b"a\0b").unwrap();
+    store
+        .upload_chunk(id, "surveyor", 0, b"a\0b", &limits())
+        .unwrap();
     assert_eq!(
         code(store.end_upload(id, "surveyor", &sha256_hex(b"a\0b"), &limits())),
         "kind"
@@ -362,7 +370,10 @@ fn a_chunked_upload_is_checked_as_a_whole_upload_is() {
         .begin_upload("late.txt", 1, "surveyor", &limits())
         .unwrap();
     world.clock.advance(Duration::from_secs(61 * 60));
-    assert_eq!(code(store.upload_chunk(id, "surveyor", 0, b"x")), "files");
+    assert_eq!(
+        code(store.upload_chunk(id, "surveyor", 0, b"x", &limits())),
+        "files"
+    );
     assert!(
         !store
             .files_dir()
@@ -401,4 +412,57 @@ fn sync_copies_new_hashes_and_removes_gone_ones() {
     sync_files(&live, &copy).unwrap();
     assert!(!copy.join(&a.hash).exists());
     assert!(copy.join(&b.hash).is_file());
+}
+
+#[test]
+fn staged_uploads_count_against_the_total_and_the_floor_before_a_byte_is_written() {
+    let world = world("staged");
+    let store = &world.store;
+    let total = FileLimits {
+        max_total: 15,
+        ..limits()
+    };
+    // Begun and never ended: the second begin sees the first's 10 bytes.
+    let first = store.begin_upload("a.txt", 10, "r", &total).unwrap();
+    assert_eq!(code(store.begin_upload("b.txt", 10, "r", &total)), "size");
+    store
+        .upload_chunk(first, "r", 0, b"0123456789", &total)
+        .unwrap();
+    // The floor: a chunk is refused when the disk has no room above it.
+    let floor = FileLimits {
+        floor_bytes: u64::MAX,
+        ..limits()
+    };
+    assert_eq!(code(store.begin_upload("d.txt", 1, "r", &floor)), "size");
+    let second = store.begin_upload("e.txt", 2, "r", &limits()).unwrap();
+    assert_eq!(
+        code(store.upload_chunk(second, "r", 0, b"x", &floor)),
+        "size"
+    );
+    let staged = store
+        .files_dir()
+        .unwrap()
+        .join(".uploads")
+        .join(second.to_string());
+    assert_eq!(std::fs::metadata(staged).unwrap().len(), 0);
+}
+
+#[test]
+fn a_waiting_upload_past_its_hour_cannot_be_read_even_before_a_sweep() {
+    let world = world("expired-read");
+    let store = &world.store;
+    let file = store
+        .add_file("a.txt", b"a", "surveyor", &limits())
+        .unwrap();
+    store.readable_file(file.id, "surveyor").unwrap();
+    world.clock.advance(Duration::from_secs(61 * 60));
+    assert_eq!(code(store.readable_file(file.id, "surveyor")), "missing");
+    assert_eq!(code(store.readable_file(file.id, "owner")), "missing");
+    // On a post, no hour applies.
+    let kept = store
+        .add_file("b.txt", b"b", "surveyor", &limits())
+        .unwrap();
+    post_of(store, "surveyor", kept.id);
+    world.clock.advance(Duration::from_secs(61 * 60));
+    store.readable_file(kept.id, "surveyor").unwrap();
 }

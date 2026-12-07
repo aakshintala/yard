@@ -5250,6 +5250,20 @@ mod tests {
         file::get(id, &out, None, &mut ask).unwrap();
         assert_eq!(std::fs::read(&out).unwrap(), bytes);
         assert_eq!(posted.value["sender"], json!("surveyor"));
+
+        // Bytes cut after the row was made are an error, and the output
+        // keeps what it held.
+        let hash = world.store.file(id).unwrap().unwrap().hash;
+        let stored = world.store.files_dir().unwrap().join(hash);
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&stored)
+            .unwrap()
+            .set_len(1_000)
+            .unwrap();
+        let error = file::get(id, &out, None, &mut ask).unwrap_err().to_string();
+        assert!(error.contains("1000 bytes of the 1200000"), "{error}");
+        assert_eq!(std::fs::read(&out).unwrap(), bytes);
     }
 
     /// A temp directory with a config file and its database, the fakes, and

@@ -166,6 +166,9 @@ impl Dispatcher {
         if let Err(error) = self.store.idle_close(self.config.idle_close_days()) {
             eprintln!("yardd: closing idle topics: {error}");
         }
+        if let Err(error) = self.store.sweep_uploads() {
+            eprintln!("yardd: dropping uploads left an hour: {error}");
+        }
         if let Err(error) = self.store.close_token_caps() {
             eprintln!("yardd: closing token-cap cards of past days: {error}");
         }
@@ -2605,6 +2608,35 @@ mod tests {
         ) -> Result<Vec<crate::store::EventRow>, ConductorError> {
             unreachable!("no adoption in this test")
         }
+    }
+
+    #[test]
+    fn a_tick_drops_an_upload_left_an_hour() {
+        let (config, _dir) = config("upload-sweep");
+        let fake = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(
+            1_000_000,
+        )));
+        let clock: Arc<dyn Clock> = fake.clone();
+        let store = Store::open(&config.database, clock.clone()).unwrap();
+        let limits = crate::store::FileLimits {
+            floor_bytes: 0,
+            ..Default::default()
+        };
+        let file = store.add_file("a.txt", b"a", "surveyor", &limits).unwrap();
+        let upload = store.begin_upload("b.txt", 1, "surveyor", &limits).unwrap();
+        let shared = Arc::new(Shared::new(1));
+        let mut dispatcher = Dispatcher::new(
+            config.clone(),
+            clock,
+            Arc::new(Limited(Duration::ZERO)),
+            shared,
+        )
+        .unwrap();
+        fake.advance(Duration::from_secs(61 * 60));
+        dispatcher.tick().unwrap();
+        assert!(store.file(file.id).unwrap().is_none());
+        let kept = store.files_dir().unwrap().join(".uploads");
+        assert!(!kept.join(upload.to_string()).exists());
     }
 
     #[test]

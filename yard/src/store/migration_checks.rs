@@ -62,11 +62,6 @@ const SHARED_VERSIONS: &[(&str, &[&str], &str)] = &[
         &["job_tier", "topic_members"],
         "one changes jobs, the other rebuilds posts and creates topic_members",
     ),
-    (
-        "202612070100",
-        &["refusals", "sends_refused"],
-        "one creates refusals and adds columns to tickets, lessons, commitments and misses, the other adds a column to jobs",
-    ),
 ];
 
 #[test]

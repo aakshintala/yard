@@ -526,9 +526,13 @@ fn the_doctor_lists_missing_and_unused_file_hashes() {
     fs::remove_file(store.files_dir().unwrap().join(&gone_hash)).unwrap();
     assert_eq!(gone.size, 4);
 
-    let (problem, _) = files(&all_checks(&config));
+    // Both are found at once: the missing one fails and the stray one is
+    // still listed.
+    let (problem, note) = files(&all_checks(&config));
     let problem = problem.unwrap();
     assert!(problem.contains(&gone_hash), "{problem}");
+    let note = note.unwrap();
+    assert!(note.contains(&stray), "{note}");
     fs::write(store.files_dir().unwrap().join(&gone_hash), b"gone").unwrap();
     let (problem, note) = files(&all_checks(&config));
     assert_eq!(problem, None);

@@ -36,6 +36,14 @@ pub(super) fn file_command(
         FileCommand::Get { id, out, by } => {
             let row = store.readable_file(*id, named(by)?)?;
             let bytes = store.file_bytes(&row)?;
+            if (bytes.len() as u64) < row.size {
+                return Err(CliError::Service(format!(
+                    "file {id} holds {} bytes of the {} recorded; nothing was written to {}",
+                    bytes.len(),
+                    row.size,
+                    out.display()
+                )));
+            }
             std::fs::write(out, &bytes).map_err(CliError::Body)?;
             got(&row, out)
         }
@@ -67,7 +75,8 @@ pub(super) fn file_command(
             let bytes = base64()
                 .decode(text.trim())
                 .map_err(|error| CliError::Usage(format!("a chunk is base64: {error}")))?;
-            let held = store.upload_chunk(*upload, named(by)?, *offset, &bytes)?;
+            let held =
+                store.upload_chunk(*upload, named(by)?, *offset, &bytes, &config.file_limits())?;
             Output::new(json!({ "upload": upload, "held": held }), held.to_string())
         }
         FileCommand::End { upload, hash, by } => {
@@ -166,8 +175,17 @@ pub(super) fn get(
                 CliError::Service(format!("yardd sent a part that is not base64: {error}"))
             })?;
         bytes.extend_from_slice(&chunk);
-        if chunk.is_empty() || bytes.len() as u64 >= size {
+        if bytes.len() as u64 >= size {
             break size;
+        }
+        // Short of the recorded size and nothing more to read: the stored
+        // bytes were cut after the row was made.
+        if chunk.is_empty() {
+            return Err(CliError::Service(format!(
+                "file {id} holds {} bytes of the {size} recorded; nothing was written to {}",
+                bytes.len(),
+                out.display()
+            )));
         }
     };
     std::fs::write(out, &bytes).map_err(CliError::Body)?;

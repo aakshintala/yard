@@ -471,6 +471,51 @@ impl Store {
         Ok(())
     }
 
+    /// Whether `extra` more bytes fit: with what `files/` holds and what the
+    /// open uploads declared, under the total; with what they have still to
+    /// write, over the disk's floor. Refused, coded `size`. A chunked upload
+    /// checks this before it writes, not only at its end.
+    fn check_room(&self, limits: &FileLimits, extra: u64) -> Result<(), StoreError> {
+        let dir = self.files_dir()?;
+        let held: u64 = stored(&dir)?.values().sum();
+        let mut declared = 0u64;
+        let mut unwritten = 0u64;
+        let mut statement = self.conn.prepare("SELECT id, size FROM file_uploads")?;
+        let open =
+            statement.query_map([], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)))?;
+        for open in open {
+            let (id, size) = open?;
+            let written = std::fs::metadata(dir.join(UPLOADS).join(id.to_string()))
+                .map_or(0, |meta| meta.len());
+            declared += size as u64;
+            unwritten += (size as u64).saturating_sub(written);
+        }
+        if held + declared + extra > limits.max_total {
+            return Err(refused(
+                "size",
+                format!(
+                    "files hold {} MB with {} MB uploading; this file would pass the most, {} MB",
+                    held / 1_000_000,
+                    declared / 1_000_000,
+                    limits.max_total / 1_000_000
+                ),
+            ));
+        }
+        std::fs::create_dir_all(&dir).map_err(|error| io(&dir, error))?;
+        let free = crate::gauges::free_bytes(&dir).unwrap_or(0);
+        if free.saturating_sub(unwritten + extra) < limits.floor_bytes {
+            return Err(refused(
+                "size",
+                format!(
+                    "the disk has {} MB free; this file would take it under its floor of {} MB",
+                    free / 1_000_000,
+                    limits.floor_bytes / 1_000_000
+                ),
+            ));
+        }
+        Ok(())
+    }
+
     /// Store `bytes` named `name` as an upload by `by`, waiting for its post.
     /// Refused, coded `kind` or `size`, for what `limits` does not take.
     pub fn add_file(
@@ -633,12 +678,17 @@ impl Store {
     }
 
     /// The file `id` for `by` to read: one on a post and not removed, or
-    /// `by`'s own upload. Refused for anything else, and when its bytes are
-    /// gone.
+    /// `by`'s own upload still within its hour. Refused for anything else,
+    /// and when its bytes are gone.
     pub fn readable_file(&self, id: i64, by: &str) -> Result<FileRow, StoreError> {
         let unknown = || refused("missing", format!("no file {id}"));
         let row = self.file(id)?.ok_or_else(unknown)?;
         if row.removed || (row.post.is_none() && row.by != by && !owns_all(by)) {
+            return Err(unknown());
+        }
+        // A waiting upload past its hour is as good as dropped, whether or
+        // not a sweep has run yet.
+        if row.post.is_none() && row.at < self.now().0 - UPLOAD_WAIT_MS {
             return Err(unknown());
         }
         if row.missing {
@@ -794,6 +844,7 @@ impl Store {
             return Err(too_large(size, limits.max_bytes));
         }
         self.sweep_uploads()?;
+        self.check_room(limits, size)?;
         let dir = self.files_dir()?.join(UPLOADS);
         std::fs::create_dir_all(&dir).map_err(|error| io(&dir, error))?;
         self.conn.execute(
@@ -827,13 +878,15 @@ impl Store {
     }
 
     /// Add `bytes` at `offset` to upload `id`, as `by`. Chunks come in
-    /// order, each at most [`CHUNK_MAX_BYTES`], never past the size begun.
+    /// order, each at most [`CHUNK_MAX_BYTES`], never past the size begun,
+    /// and only while `limits` still has room for it.
     pub fn upload_chunk(
         &self,
         id: i64,
         by: &str,
         offset: u64,
         bytes: &[u8],
+        limits: &FileLimits,
     ) -> Result<u64, StoreError> {
         let (_, size, path) = self.upload(id, by)?;
         if bytes.len() > CHUNK_MAX_BYTES {
@@ -854,6 +907,7 @@ impl Store {
         if held + bytes.len() as u64 > size {
             return Err(too_large(held + bytes.len() as u64, size));
         }
+        self.check_room(limits, 0)?;
         let mut file = std::fs::OpenOptions::new()
             .append(true)
             .open(&path)

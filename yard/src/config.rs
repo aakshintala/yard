@@ -2289,13 +2289,15 @@ impl Config {
 
     /// What an upload may be: `[console]`'s file settings, or their
     /// defaults with no console, and the floor of the disk `files/` is on:
-    /// the `[[disks]]` entry of a host whose path holds the database, else
-    /// the lanes disk's floor.
+    /// the `[[disks]]` entry, of a host that runs in `yardd` (no
+    /// `worker_token`), whose path holds the database, else the lanes disk's
+    /// floor. A worker host's disks are another machine's.
     pub fn file_limits(&self) -> crate::store::FileLimits {
         let dir = self.database.parent().unwrap_or(Path::new(""));
         let floor_gb = self
             .hosts
             .values()
+            .filter(|host| host.worker_token.is_none())
             .flat_map(|host| &host.disks)
             .filter(|disk| dir.starts_with(&disk.path))
             .max_by_key(|disk| disk.path.components().count())
@@ -4126,6 +4128,25 @@ mod tests {
         assert!(check_host_name(&long).is_err());
         let longest = vec!["a".repeat(63); 4].join(".");
         assert!(check_host_name(&longest).is_err(), "255 characters");
+    }
+
+    #[test]
+    fn the_upload_floor_is_the_service_hosts_not_a_workers() {
+        let mut config = Config::parse(&testing::text("/data/yard.db"), Path::new("")).unwrap();
+        let disk = |gb| crate::gauges::DiskFloor {
+            path: PathBuf::from("/data"),
+            min_free_gb: gb,
+        };
+        let host = |token: Option<&str>, gb| Host {
+            worker_token: token.map(PathBuf::from),
+            disks: vec![disk(gb)],
+            ..config.hosts["lane-host"].clone()
+        };
+        let service = host(None, 20);
+        let worker = host(Some("keys/other.token"), 0);
+        config.hosts.insert("a-service".into(), service);
+        config.hosts.insert("z-worker".into(), worker);
+        assert_eq!(config.file_limits().floor_bytes, 20_000_000_000);
     }
 
     #[test]

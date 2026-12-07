@@ -5,7 +5,7 @@
 
 use super::passkey::enrolled_with;
 use super::*;
-use crate::store::picture_samples::png;
+use crate::store::picture_samples::{gif, jpeg, png, webp_lossy};
 
 const HTML: &[u8] = b"<!doctype html><title>t</title><script>document.title='ran'</script>";
 
@@ -257,11 +257,48 @@ fn each_kind_is_served_with_its_headers_and_a_text_kind_only_framed() {
         b"<svg xmlns='http://www.w3.org/2000/svg'/>",
     );
     let csv = uploaded(&world, s, "d.csv", b"a,b\n1,2\n");
+    let markdown = uploaded(&world, s, "n.md", b"# n\n");
+    let json = uploaded(&world, s, "d.json", b"{\"a\":1}");
+    let jpeg_file = uploaded(&world, s, "p.jpg", &jpeg(8, 8));
+    let webp_file = uploaded(&world, s, "p.webp", &webp_lossy(8, 8));
+    let gif_file = uploaded(&world, s, "p.gif", &gif());
     thread(
         &world,
         s,
-        &[image_named_html, html_named_png, pdf, html, svg, csv],
+        &[
+            image_named_html,
+            html_named_png,
+            pdf,
+            html,
+            svg,
+            csv,
+            markdown,
+            json,
+            jpeg_file,
+        ],
     );
+    thread(&world, s, &[webp_file, gif_file]);
+
+    // Every image kind: its own type, inline, under the image policy.
+    for (id, mime, name) in [
+        (jpeg_file, "image/jpeg", "p.jpg"),
+        (webp_file, "image/webp", "p.webp"),
+        (gif_file, "image/gif", "p.gif"),
+    ] {
+        let (head, _) = fetch(&world, Some(s), id, false);
+        assert_eq!(status(&head), "200", "{head}");
+        assert_eq!(header(&head, "content-type"), Some(mime));
+        assert_eq!(
+            header(&head, "content-disposition"),
+            Some(format!("inline; filename=\"{name}\"; filename*=UTF-8''{name}").as_str())
+        );
+        assert_eq!(
+            header(&head, "content-security-policy"),
+            Some("default-src 'none'; sandbox")
+        );
+        assert_eq!(header(&head, "x-content-type-options"), Some("nosniff"));
+        assert_eq!(header(&head, "cache-control"), Some("private, immutable"));
+    }
 
     let (head, body) = fetch(&world, Some(s), image_named_html, false);
     assert_eq!(status(&head), "200", "{head}");
@@ -298,6 +335,8 @@ fn each_kind_is_served_with_its_headers_and_a_text_kind_only_framed() {
         (html, "text/html"),
         (svg, "image/svg+xml"),
         (csv, "text/plain; charset=utf-8"),
+        (markdown, "text/plain; charset=utf-8"),
+        (json, "text/plain; charset=utf-8"),
         // HTML named a.png is never served as an image.
         (html_named_png, "text/plain; charset=utf-8"),
     ] {
@@ -445,6 +484,11 @@ fn a_blocked_load_is_taken_without_origin_or_session_once_a_minute_for_a_file() 
     assert_eq!(status(&post(&large)), "413");
     assert_eq!(status(&post("{not json")), "400");
     assert_eq!(status(&post(&report("inline"))), "400");
+    // An address that is not whole: a port that is no number.
+    assert_eq!(
+        status(&post(&report("https://evil.example:invalid/x"))),
+        "400"
+    );
     assert_eq!(blocked().len(), 2);
 }
 
@@ -471,11 +515,15 @@ Promise.all([
   try {{ r.open = window.open("http://far.example/open") ? "opened" : "refused"; }} catch (e) {{ r.open = "refused"; }}
   const s = document.createElement("script");
   s.src = "https://cdnjs.cloudflare.com/report.js?" + encodeURIComponent(JSON.stringify(r));
-  s.onload = s.onerror = () => setTimeout(() => {{
+  s.onload = s.onerror = () => {{
     try {{ document.getElementById("far").submit(); }} catch (e) {{}}
     try {{ document.getElementById("write").submit(); }} catch (e) {{}}
     {leave}
-  }}, 100);
+    // The attempts are made: tell the harness, from the listed host.
+    const done = document.createElement("script");
+    done.src = "https://cdnjs.cloudflare.com/attempted.js";
+    document.body.appendChild(done);
+  }};
   document.body.appendChild(s);
 }});
 </script>"#
@@ -488,7 +536,9 @@ Promise.all([
 /// writes nothing, loads a script from a listed host, and reaches no
 /// unlisted host by script, fetch, image, form, new window, link, or the
 /// frame's or the top window's address; its blocked loads are reported.
-/// Skipped, with a line saying so, without Chrome or node.
+/// Needs headless Chrome (`CHROME` names it, else a usual place) and `node`;
+/// without them it fails, and only `YARD_SKIP_BROWSER_TEST=1` skips it, with
+/// a line saying so.
 #[test]
 fn an_html_file_runs_in_the_viewer_and_reaches_nothing() {
     let chrome = [
@@ -502,29 +552,36 @@ fn an_html_file_runs_in_the_viewer_and_reaches_nothing() {
     .find(|path| !path.is_empty() && Path::new(path).exists());
     let node = std::process::Command::new("node").arg("--version").output();
     let (Some(chrome), Ok(_)) = (chrome, node) else {
-        eprintln!(
-            "an_html_file_runs_in_the_viewer_and_reaches_nothing: no Chrome or node, skipping"
+        let name = "an_html_file_runs_in_the_viewer_and_reaches_nothing";
+        assert!(
+            std::env::var("YARD_SKIP_BROWSER_TEST").is_ok_and(|skip| skip == "1"),
+            "{name} needs headless Chrome (set CHROME) and node; \
+             YARD_SKIP_BROWSER_TEST=1 skips it"
         );
+        eprintln!("{name}: no Chrome or node, skipped on request");
         return;
     };
     let (world, phone) = enrolled_with("files-browser", false);
     let session = phone.session.clone();
-    let ids: Vec<String> = [
-        "try { top.location = 'http://far.example/top'; } catch (e) {}",
-        "document.getElementById('link').click();",
-        "location.href = 'http://far.example/self';",
-    ]
-    .iter()
-    .enumerate()
-    .map(|(n, leave)| {
-        uploaded(&world, &session, &format!("probe{n}.html"), &probe(leave)).to_string()
-    })
-    .collect();
-    thread(
-        &world,
-        &session,
-        &ids.iter().map(|id| id.parse().unwrap()).collect::<Vec<_>>(),
-    );
+    let ways = [
+        (
+            "top",
+            "try { top.location = 'http://far.example/top'; } catch (e) {}",
+        ),
+        ("frame", "document.getElementById('link').click();"),
+        ("frame", "location.href = 'http://far.example/self';"),
+    ];
+    let ids: Vec<i64> = ways
+        .iter()
+        .enumerate()
+        .map(|(n, (_, leave))| uploaded(&world, &session, &format!("probe{n}.html"), &probe(leave)))
+        .collect();
+    thread(&world, &session, &ids);
+    let files: Vec<String> = ids
+        .iter()
+        .zip(ways)
+        .map(|(id, (way, _))| format!("{id}:{way}"))
+        .collect();
     let before = topics_count(&world);
 
     let work = world.dir.join("browser");
@@ -538,7 +595,7 @@ fn an_html_file_runs_in_the_viewer_and_reaches_nothing() {
             &chrome,
             &base,
             &session,
-            &ids.join(","),
+            &files.join(","),
             work.to_str().unwrap(),
         ])
         .output()

@@ -105,27 +105,31 @@ pub fn start_checks(config: &Config) -> Vec<Check> {
 /// `files/` against the database (console-api.md, Amendment 2026-12-06
 /// (12)): a row whose bytes are gone fails, as after a move that left
 /// `files/` behind; hashes no row uses are a note, for `yard file purge`.
+/// Both are listed when both are found.
 fn files_check(database: &Path) -> Check {
-    match crate::store::files_report(database) {
-        Err(error) => Check::new("files", Err(error.to_string())),
-        Ok((missing, _)) if !missing.is_empty() => Check::new(
-            "files",
-            Err(format!(
-                "{} stored files are missing, their posts show them as missing: {}",
-                missing.len(),
-                missing.join(" ")
-            )),
-        ),
-        Ok((_, unused)) if !unused.is_empty() => Check {
-            note: Some(format!(
-                "{} hashes no file uses, {} bytes; `yard file purge` lists them: {}",
-                unused.len(),
-                unused.values().sum::<u64>(),
-                unused.keys().cloned().collect::<Vec<_>>().join(" ")
-            )),
-            ..Check::new("files", Ok(()))
-        },
-        Ok(_) => Check::new("files", Ok(())),
+    let (missing, unused) = match crate::store::files_report(database) {
+        Ok(report) => report,
+        Err(error) => return Check::new("files", Err(error.to_string())),
+    };
+    let result = match missing.is_empty() {
+        true => Ok(()),
+        false => Err(format!(
+            "{} stored files are missing, their posts show them as missing: {}",
+            missing.len(),
+            missing.join(" ")
+        )),
+    };
+    let note = (!unused.is_empty()).then(|| {
+        format!(
+            "{} hashes no file uses, {} bytes; `yard file purge` lists them: {}",
+            unused.len(),
+            unused.values().sum::<u64>(),
+            unused.keys().cloned().collect::<Vec<_>>().join(" ")
+        )
+    });
+    Check {
+        note,
+        ..Check::new("files", result)
     }
 }
 
@@ -491,7 +495,13 @@ pub fn cli(args: impl IntoIterator<Item = OsString>) -> u8 {
                 None => writeln!(out, "ok   {}", check.name),
                 Some(note) => writeln!(out, "ok   {}: {note}", check.name),
             },
-            Some(problem) => writeln!(out, "FAIL {}: {problem}", check.name),
+            Some(problem) => {
+                let _ = writeln!(out, "FAIL {}: {problem}", check.name);
+                match &check.note {
+                    None => Ok(()),
+                    Some(note) => writeln!(out, "     {}: {note}", check.name),
+                }
+            }
         };
     }
     u8::from(checks.iter().any(|check| check.problem.is_some()))

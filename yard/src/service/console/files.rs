@@ -329,30 +329,20 @@ pub(super) fn blocked_report(body: &[u8]) -> Option<(i64, String)> {
 }
 
 /// The host of an absolute `http`, `https`, `ws` or `wss` address, in
-/// lower case, without its port.
+/// lower case, without its port. An address that does not parse, a port that
+/// is not a number and a host that is empty give `None`.
 fn url_host(url: &str) -> Option<String> {
-    let (scheme, rest) = url.split_once("://")?;
-    if !matches!(scheme, "http" | "https" | "ws" | "wss") {
+    let parsed = url::Url::parse(url).ok()?;
+    if !matches!(parsed.scheme(), "http" | "https" | "ws" | "wss") {
         return None;
     }
-    let authority = rest.split(['/', '?', '#']).next()?;
-    let authority = authority.rsplit('@').next()?;
-    let host = match authority.strip_prefix('[') {
-        Some(v6) => format!("[{}]", v6.split(']').next()?),
-        None => authority.split(':').next()?.to_string(),
-    };
-    let valid = !host.is_empty()
-        && host
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"-.[]:".contains(&b));
-    valid.then(|| host.to_ascii_lowercase())
+    parsed.host_str().map(str::to_ascii_lowercase)
 }
 
 /// The path of an absolute address, without query or fragment.
-fn url_path(url: &str) -> Option<&str> {
-    let (_, rest) = url.split_once("://")?;
-    let at = rest.find('/')?;
-    rest[at..].split(['?', '#']).next()
+fn url_path(url: &str) -> Option<String> {
+    let parsed = url::Url::parse(url).ok()?;
+    parsed.has_host().then(|| parsed.path().to_string())
 }
 
 #[cfg(test)]
@@ -380,6 +370,17 @@ mod tests {
             ("https://evil.example/x", "http://localhost/files/12"),
             ("https://evil.example/x", "http://localhost/api/files/x"),
             ("data:text/plain,hi", "http://localhost/api/files/12"),
+            // A port that is not a number or out of range, and a document address
+            // that does not parse.
+            (
+                "https://evil.example:invalid/x",
+                "http://localhost/api/files/12",
+            ),
+            (
+                "https://evil.example:99999/x",
+                "http://localhost/api/files/12",
+            ),
+            ("https://evil.example/x", "http://local host:x/api/files/12"),
         ] {
             assert_eq!(blocked_report(report(blocked, document).as_bytes()), None);
         }
