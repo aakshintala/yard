@@ -2098,7 +2098,13 @@ fn needs_you_rows_name_their_work_and_direct_rows_their_last_post() {
         world
             .store
             .new_post_placed(
-                &post("surveyor", "owner", PostKind::Question, None, &question(title)),
+                &post(
+                    "surveyor",
+                    "owner",
+                    PostKind::Question,
+                    None,
+                    &question(title),
+                ),
                 &[],
                 &[],
                 work,
