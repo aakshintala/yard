@@ -1433,13 +1433,35 @@ fn a_worker_hosts_unfinished_job_is_reserved_once_its_worker_registers() {
     assert_eq!(shared.slots("lane-host").in_use(), 0);
 
     let worker = Arc::new(Worker::new(worker).unwrap());
-    let serving = std::thread::spawn(move || worker.connect_once());
+    // Declared after `dir`, so it drops first, pass or fail: the worker's
+    // connection is cut and its thread joined before the dir is removed.
+    let _serving = Serving {
+        relay,
+        thread: Some(std::thread::spawn(move || {
+            let _ = worker.connect_once();
+        })),
+    };
     wait_until("the reserve", || shared.lock().awaiting.is_empty());
     assert_eq!(shared.slots("lane-host").in_use(), 1);
     let unfinished = store.unfinished_jobs_on("lane-host").unwrap();
     assert_eq!(unfinished.len(), 1, "{unfinished:?}");
-    relay.cut(None);
-    let _ = serving.join();
+}
+
+/// A worker serving through a relay on a thread of its own. On drop it cuts
+/// the relay, so the worker's connection ends, and joins the thread: no
+/// worker is left to write into a test dir after the dir's guard drops.
+struct Serving {
+    relay: Relay,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Drop for Serving {
+    fn drop(&mut self) {
+        self.relay.cut(None);
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
 }
 
 /// A fake `delegate`. `run` prints a job id by the prompt it is given: a
