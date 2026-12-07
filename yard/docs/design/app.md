@@ -154,7 +154,7 @@ Depends on 24 and 26. Done when:
 
 Depends on 24. Done when:
 - [ ] One entry per thread with its reply line, the "needs you" tag and the button for threads with new replies (rendered tests). A done thread is drawn as console ticket 38 gives it.
-- [ ] The box at the foot starts a thread. It has no role control: a role is named by typing `@`, as in a thread (ticket 6; console-api.md, Amendment 2026-12-07 (16)).
+- [ ] The box at the foot starts a thread. It has no role control (console-api.md, Amendment 2026-12-07 (16)). Naming a role with `@` is ticket 6's, which adds the panel to this box and the reply box alike; until then a thread started here goes to the triage role.
 
 ### 6. A thread
 
@@ -162,7 +162,7 @@ Depends on 24. Done when:
 - [ ] Posts draw in the one layout, with Markdown, day lines, grouping and ticks; a wide table and a long code line scroll inside the post (rendered tests over the fixtures).
 - [ ] The view stays at the newest post while the owner is there, keeps its place while the owner reads back, and loads older posts on reaching the top (tests).
 - [ ] The reply box sends; it grows to eight lines; on iPhone it sits above the keyboard; a draft survives leaving the thread.
-- [ ] The header is one row with the title cut to one line; the whole title and the members are the first block of the thread's scroll (console-api.md, Amendment 2026-12-07 (16)). No box has a role control: typing `@` opens a panel of roles, a pick writes `@<name>`, closes it and is tagged, and a second role is a second `@`. A role's post is drawn in full in every thread (rendered tests).
+- [ ] The header is one row with the title cut to one line; the whole title and the members are the first block of the thread's scroll (console-api.md, Amendment 2026-12-07 (16)). No box has a role control, the new-thread box of ticket 5 included: typing `@` opens a panel of roles, a pick writes `@<name>`, closes it and is tagged, and a second role is a second `@`; a name typed and not picked is plain text. A role's post is drawn in full in every thread (rendered tests).
 - [ ] On the Mac the thread opens in the rail beside the channel and keeps its place while another channel is picked; under 1100 points wide it covers the main column (rendered tests at 1200 and 1000).
 - [ ] Owner step: typing, autocorrect and dictation in the reply box on the iPhone and the Mac.
 
