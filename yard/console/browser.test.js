@@ -7,6 +7,8 @@
      post moves nothing and "New messages" shows and goes to the newest; scrolled up, a row added at the top, the bottom
      row removed, or a row above the screen growing leaves the first row on screen where it was;
    - at 390px a card's detail is closed under "Show the detail", in the fixed-width face, and scrolls inside the post;
+   - at 390px and 1280px a long post and a code excerpt, opened, end with "Show less" and have no control above the opened
+     text; "Show less" brings the opening control fully into view and focuses it, scrolling only when it is not in view;
    - at 390px and 1280px a thread's header is one row with a 120-byte title cut to one line, the whole title is the posts'
      first block and pressing the header's title scrolls to it; a post's Reply is hidden under 900px and shows on focus
      from 900px, and a focused post opens Reply and Copy text by the menu key and by Shift+F10;
@@ -298,6 +300,58 @@ wait("the thread", () => D().getElementById("post-14") && text(14) && text(12) &
   });
 });
 </script>`;
+/* Text cut short, at width w (D-362-1): in thread 75, post 76 is a long post whose rest is three lines, post 78 a
+   question whose code excerpt shows 3 of 30 lines, and post 79, the newest, a long post whose rest is taller than the
+   screen. Posts follow the first two, so closing them cannot meet the end of the thread, where the browser itself would
+   pull the thread down. For each:
+   closed, its opening control follows the first part and the rest is hidden; Enter on it is left to the button, and
+   pressed, "Show less" is after the last line of the rest, with no control above the opened text, and has focus. Then
+   "Show less" is pressed where it stands at the foot: the post folds and its opening control is fully between the sticky
+   header and the composer, with focus; when it already was, nothing scrolled. */
+const foldHarness = w => `<!doctype html><meta charset="utf-8"><body style="margin:0">
+<iframe id="f" style="width:${w}px;height:800px;border:0" src="index.html?fixtures=1#needs/topic/75"></iframe>
+<pre id="result"></pre><script>
+const f = document.getElementById("f"), out = {};
+const D = () => f.contentDocument, W = () => f.contentWindow;
+const done = msg => { if (msg) out.error = msg; document.getElementById("result").textContent = JSON.stringify(out); };
+window.onerror = m => done("the harness threw: " + m);
+const wait = (label, ok, then, n = 0) => { let v = false; try { v = ok(); } catch (e) {} if (v) return then();
+  if (n > 300) return done("timed out waiting for " + label + " after " + Object.keys(out).join(", ")); setTimeout(() => wait(label, ok, then, n + 1), 50); };
+const R = e => e.getBoundingClientRect();
+const posts = () => D().querySelector("#thread #posts");
+const pos = () => posts().scrollTop + D().scrollingElement.scrollTop;
+const clear = () => {
+  const p = R(posts()), head = D().querySelector("#thread > header"), foot = D().querySelector("#thread .composer, #thread > .archbar");
+  return { top: Math.max(p.top, 0, head ? R(head).bottom : 0), bottom: Math.min(p.bottom, W().innerHeight, foot ? R(foot).top : Infinity) };
+};
+const fully = e => { const r = R(e), v = clear(); return r.height > 0 && r.top >= v.top - 1 && r.bottom <= v.bottom + 1; };
+const seen = e => !!e && e.checkVisibility();
+const ctl = e => ({ tag: e.tagName, type: e.type, tab: e.tabIndex, disabled: e.disabled, expanded: e.getAttribute("aria-expanded"), label: e.textContent.trim() });
+const one = (id, then) => {
+  const post = D().getElementById("post-" + id), fold = post.querySelector(".fold"), more = fold.querySelector('[data-fold-to="open"]');
+  const rest = fold.querySelector(".foldrest"), less = rest.querySelector('[data-fold-to="close"]'), o = out[id] = {};
+  const before = fold.previousElementSibling;
+  o.closed = { more: ctl(more), moreShown: seen(more), restShown: seen(rest), lessShown: seen(less), afterFirstPart: !!before && R(more).top >= R(before).bottom - 1 };
+  more.scrollIntoView({ block: "center" });
+  more.focus();
+  const enter = new (W().KeyboardEvent)("keydown", { key: "Enter", bubbles: true, cancelable: true }), space = new (W().KeyboardEvent)("keydown", { key: " ", bubbles: true, cancelable: true });
+  more.dispatchEvent(enter); more.dispatchEvent(space);
+  o.keys = { focused: D().activeElement === more, enterLeft: !enter.defaultPrevented, spaceLeft: !space.defaultPrevented };
+  more.click();
+  const last = less.previousElementSibling, above = [...post.querySelectorAll(".foldbtn, summary")].filter(b => seen(b) && R(b).top < R(rest).top);
+  o.open = { less: ctl(less), moreShown: seen(more), lessShown: seen(less), lessLast: rest.lastElementChild === less, afterLastLine: !!last && R(less).top >= R(last).bottom - 1,
+    above: above.length, focus: D().activeElement === less, restTaller: R(rest).height > clear().bottom - clear().top };
+  less.scrollIntoView({ block: "center" });
+  const v = clear(), r = R(less);
+  if (r.top < v.top || r.bottom > v.bottom) { const b = getComputedStyle(posts()).overflowY === "auto" ? posts() : D().scrollingElement; b.scrollTop += r.bottom - v.bottom + 4; }
+  const at = pos(), moreWouldShow = R(rest).top >= clear().top;   // where Show more comes back
+  o.atFoot = { lessInView: fully(less) };
+  less.focus(); less.click();
+  o.after = { moreShown: seen(more), restShown: seen(rest), moreInView: fully(more), focus: D().activeElement === more, moved: pos() !== at, needed: !moreWouldShow };
+  then();
+};
+wait("the thread", () => [76, 78, 79].every(id => D().querySelector("#post-" + id + " .fold")) && posts(), () => one(79, () => one(76, () => one(78, () => done()))));
+</script>`;
 /* A long thread, or a long Direct page, for the follow harness: the fixture padded to more than a screen, plus `added`. */
 const longText = i => `Post ${i}. ` + "A line of the thread that takes some room on the page, so that the thread is longer than a screen. ".repeat(4);
 const FOLLOW = {
@@ -353,6 +407,7 @@ function olderPage(d) {
     if (url.pathname === "/box.html") return res.writeHead(200, { "content-type": "text/html" }).end(boxHarness(url.searchParams.get("w"), url.searchParams.get("hash")));
     if (url.pathname === "/menu.html") return res.writeHead(200, { "content-type": "text/html" }).end(menuHarness(url.searchParams.get("w")));
     if (url.pathname === "/quote.html") return res.writeHead(200, { "content-type": "text/html" }).end(quoteHarness(Number(url.searchParams.get("w"))));
+    if (url.pathname === "/fold.html") return res.writeHead(200, { "content-type": "text/html" }).end(foldHarness(Number(url.searchParams.get("w"))));
     if (url.pathname === "/activity.html") return res.writeHead(200, { "content-type": "text/html" }).end(activityHarness);
     const file = path.join(__dirname, path.normalize(url.pathname).replace(/^(\.\.[\\/])+/, ""));
     if (!file.startsWith(__dirname) || !fs.existsSync(file) || fs.statSync(file).isDirectory()) return res.writeHead(404).end();
@@ -371,6 +426,15 @@ function olderPage(d) {
       d.posts.push({ ...d.posts.find(p => p.id === 14), id: 99, text: `A wide table and a long code line.\n\n${wide}\n\n${longCode}`, headline: "A wide table and a long code line." });
       d.posts.push({ ...d.posts.find(p => p.id === 14), id: 98, sender: "yardd", kind: "alert", card: true, headline: "Fix it (t-5) is stopped: CI failed",
         text: "Fix it (t-5) is stopped: CI failed\n\nIt waits on you.", detail: "seen: " + "a_long_unbroken_log_line_".repeat(12) + "\n**not bold**" });
+      body = JSON.stringify(d);
+    }
+    if (url.pathname === "/fixtures/threads/75.json") {   // the fold harness: a long post that fits, a code excerpt, then a long post taller than the screen
+      const d = JSON.parse(body), base = d.posts.find(p => p.id === 76), lines = (n, w) => Array.from({ length: n }, (_, i) => `line ${i} ` + "x".repeat(w)).join("\n");
+      base.text = lines(41, 40) + "\n\nThe end, in three lines.\nSecond.\nThird."; base.headline = "line 0";
+      d.posts.push({ ...base, id: 78, at: base.at + 120000, kind: "question", to: "owner", text: "Push this?", headline: "Push this?",
+          question: { context: [], options: [], recommendation: "Push it.", diffs: [{ path: ".github/workflows/a.yml", text: lines(30, 20).replace(/^/gm, "+") + "\n", shown: 3 }] } },
+        { ...base, id: 79, at: base.at + 180000, text: lines(100, 40) });
+      d.last_id = 79;
       body = JSON.stringify(d);
     }
     if (FOLLOW[url.pathname] && older.delete(url.pathname)) body = JSON.stringify(olderPage(JSON.parse(body)));
@@ -505,6 +569,28 @@ function olderPage(d) {
       assert.match(v.quoted, /^Replying to Design: /, at + "Reply quotes the post" + show);
       assert.equal(v.box, "reply-text", at + "and puts the cursor in the box" + show);
     }
+    // Text cut short at both widths (D-362-1): "Show less" at the foot of what it opened; closing brings "Show more" into view.
+    for (const w of [390, 1280]) {
+      const o = await dump(`${base}/fold.html?w=${w}`, "--virtual-time-budget=20000");
+      const m = /<pre id="result">([\s\S]*?)<\/pre>/.exec(o);
+      assert.ok(m && m[1], `${w}px: the fold harness wrote a result`);
+      const v = JSON.parse(m[1].replace(/&quot;/g, '"').replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">")), show = " " + m[1];
+      assert.ok(!v.error, `${w}px: ` + v.error + show);
+      for (const [id, what, label] of [[79, "a long post taller than the screen", "Show more"], [76, "a long post that fits", "Show more"], [78, "a code excerpt", "27 more lines"]]) {
+        const x = v[id], at = `${what} at ${w}px: `;
+        assert.deepEqual(x.closed.more, { tag: "BUTTON", type: "button", tab: 0, disabled: false, expanded: "false", label }, at + "closed, a button that Tab reaches, aria-expanded false" + show);
+        assert.ok(x.closed.moreShown && !x.closed.restShown && !x.closed.lessShown && x.closed.afterFirstPart, at + "closed, the control follows the first part and the rest is hidden" + show);
+        assert.ok(x.keys.focused && x.keys.enterLeft && x.keys.spaceLeft, at + "it takes focus and Enter and Space are left to the button" + show);
+        assert.deepEqual(x.open.less, { tag: "BUTTON", type: "button", tab: 0, disabled: false, expanded: "true", label: "Show less" }, at + "open, Show less, aria-expanded true" + show);
+        assert.ok(!x.open.moreShown && x.open.lessShown && x.open.lessLast && x.open.afterLastLine && x.open.above === 0, at + "Show less sits after the last line and no control is above the opened text" + show);
+        assert.ok(x.open.focus, at + "Show less has focus once opened" + show);
+        assert.ok(x.atFoot.lessInView, at + "Show less is pressed where it stands" + show);
+        assert.ok(x.after.moreShown && !x.after.restShown && x.after.moreInView && x.after.focus, at + "closed again, its control is fully in view and has focus" + show);
+      }
+      assert.ok(v[79].open.restTaller && v[79].after.needed && v[79].after.moved, `${w}px: the tall post's Show more would be above the screen, so it scrolls` + show);
+      for (const id of [76, 78]) assert.ok(!v[id].after.needed && !v[id].after.moved, `${w}px: post ${id}'s control is already in view, so nothing scrolls` + show);
+    }
+    console.log("ok   headless Chrome: at 390px and 1280px a long post and a code excerpt open with Show less after their last line, and Show less brings Show more into view, scrolling only when it is not");
     // Quoting a part of a post at both widths (Amendment 2026-12-07 (17)).
     for (const w of [390, 1280]) {
       const o = await dump(`${base}/quote.html?w=${w}`, "--virtual-time-budget=20000");
