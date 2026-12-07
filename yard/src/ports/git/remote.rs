@@ -332,4 +332,16 @@ impl Git for RemoteGit {
         let repo = repo.to_string();
         self.call(ticket, GitCall::DeleteClosed { repo })
     }
+
+    /// The worker hands a `bundle` call to its runner, which writes the
+    /// bundle with the lane's token; it pushes nothing.
+    fn park_bundle(
+        &self,
+        repo: &str,
+        ticket: TicketId,
+        outgoing: super::live::bundle::Outgoing,
+    ) -> Result<Option<super::live::bundle::Bundled>, PortError> {
+        let repo = repo.to_string();
+        self.call(ticket, GitCall::Bundle { repo, outgoing })
+    }
 }

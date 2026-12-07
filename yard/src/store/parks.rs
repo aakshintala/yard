@@ -17,6 +17,10 @@ use crate::types::{TicketId, Timestamp};
 /// The event a role appends to hand a park to another taker.
 pub const PARK_MOVED: &str = "park.moved";
 
+/// The event `yard park bundle` appends: `commit` (the commit the bundle
+/// holds), `ref` (where the taker pushes it) and `by` (the caller).
+pub const PARK_BUNDLED: &str = "park.bundled";
+
 /// The events the conductor appends after each job's wip save
 /// (parks.md section 3): `{commit, after_job}` or `{error, after_job}`.
 pub const WIP_SAVED: &str = "wip.saved";
@@ -55,7 +59,8 @@ pub fn open_stop(events: &[EventRow]) -> Option<usize> {
 }
 
 /// Whether a record only annotates what the ticket last did: a move changes
-/// who takes a park, a retraction (`decision.retracted`) withdraws an owner
+/// who takes a park, a bundle (`park.bundled`) hands its commit to the
+/// taker, a retraction (`decision.retracted`) withdraws an owner
 /// answer, an edit (`ticket.edited`) changes the ticket's text, a mark
 /// (`ticket.fixes_main`) says it fixes a red main, a host mark
 /// (`ticket.marked`) names where it runs, a placement move
@@ -65,6 +70,7 @@ pub fn open_stop(events: &[EventRow]) -> Option<usize> {
 pub fn is_annotation(name: &str) -> bool {
     [
         PARK_MOVED,
+        PARK_BUNDLED,
         super::DECISION_RETRACTED,
         super::TICKET_EDITED,
         super::TICKET_BODY_CHANGED,
@@ -1908,5 +1914,110 @@ mod tests {
             .unwrap()
             .expect("the old alert closes");
         assert!(!store.topic(old.id).unwrap().open);
+    }
+
+    /// `yard park bundle` (section 3b): only a `workflow_edit` park's
+    /// taker gets its commit, which is the held head or what a close saves.
+    #[test]
+    fn a_park_bundle_is_for_the_taker_of_an_open_workflow_edit_park_only() {
+        use crate::ports::git::live::bundle::Outgoing;
+        let (store, _) = store();
+        let store = store.with_routing(routing(&["switchyard", "flywheel"], &["switchyard"], &[]));
+        let refused =
+            |result: Result<crate::store::ParkCommit, StoreError>| result.unwrap_err().to_string();
+
+        let id = ticket(&store, "Edit the workflow", &[]).id;
+        let error = refused(store.park_commit(id, "switchyard", false));
+        assert!(error.contains("it is not parked"), "{error}");
+
+        // Another reason, even for its own taker.
+        park(&store, id, "ci_failed", "ci red");
+        let error = refused(store.park_commit(id, "flywheel", false));
+        assert!(error.contains("it is parked ci_failed"), "{error}");
+        assert!(error.contains("only a workflow_edit park"), "{error}");
+        store
+            .append_event(id, crate::dispatcher::UNPARKED, &json!({}))
+            .unwrap();
+
+        // A held push: its head, to the branch it was going to.
+        let held = json!({"commit": "c1", "branch": "yard/t-1", "paths": [], "permissions": [], "question": null});
+        store
+            .append_event(id, crate::store::PUSH_HELD, &held)
+            .unwrap();
+        let payload = json!({"step": "push", "reason": "workflow_edit", "seen": "s", "logs": []});
+        store.append_event(id, "parked", &payload).unwrap();
+        let got = store.park_commit(id, "switchyard", false).unwrap();
+        assert_eq!(got.outgoing, Outgoing::Head);
+        assert_eq!(got.held, Some(crate::types::CommitSha("c1".to_string())));
+        assert_eq!(got.reference, "refs/heads/yard/t-1");
+        for caller in ["flywheel", "owner"] {
+            let error = refused(store.park_commit(id, caller, false));
+            assert!(
+                error.contains("the park's taker is switchyard, not"),
+                "{error}"
+            );
+        }
+        // Admin is the owner over SSH, not switchyard.
+        let error = refused(store.park_commit(id, "admin", true));
+        assert!(error.contains("the park's taker is switchyard"), "{error}");
+
+        // A moved park is its new taker's.
+        store
+            .move_park(
+                id,
+                "flywheel",
+                "switchyard",
+                "flywheel holds it now",
+                || Ok(()),
+            )
+            .unwrap();
+        assert!(store.park_commit(id, "flywheel", false).is_ok());
+        assert!(store.park_commit(id, "switchyard", false).is_err());
+        let row = store
+            .record_park_bundle(
+                id,
+                &crate::types::CommitSha("c1".to_string()),
+                "refs/heads/yard/t-1",
+                "flywheel",
+            )
+            .unwrap();
+        assert_eq!(row.name, PARK_BUNDLED);
+        // An annotation: the park stays the last record.
+        assert!(store.parked(id).unwrap());
+        assert_eq!(
+            last_record(&store.events(id).unwrap()).unwrap().name,
+            "parked"
+        );
+
+        // Once released, there is nothing to bundle or record.
+        store
+            .append_event(id, crate::dispatcher::UNPARKED, &json!({}))
+            .unwrap();
+        let error = refused(store.park_commit(id, "flywheel", false));
+        assert!(error.contains("it is not parked"), "{error}");
+        let error = store
+            .record_park_bundle(
+                id,
+                &crate::types::CommitSha("c1".to_string()),
+                "r",
+                "flywheel",
+            )
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("no longer parked workflow_edit"), "{error}");
+
+        // A close's park: what the close saves, for its ref. With no grant
+        // holder the owner takes it, and admin is the owner over SSH.
+        let store = store.with_routing(routing(&["flywheel"], &[], &[]));
+        let closing = ticket(&store, "Close it", &[]).id;
+        let payload =
+            json!({"step": "after_merge", "reason": "workflow_edit", "seen": "s", "logs": []});
+        store.append_event(closing, "parked", &payload).unwrap();
+        let got = store.park_commit(closing, "admin", true).unwrap();
+        assert_eq!(got.taker, "owner");
+        assert_eq!(got.outgoing, Outgoing::Closed);
+        assert_eq!(got.held, None);
+        assert_eq!(got.reference, format!("refs/yard/closed/{closing}"));
+        assert!(store.park_commit(closing, "flywheel", false).is_err());
     }
 }

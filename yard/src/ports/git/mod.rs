@@ -428,4 +428,22 @@ pub trait Git {
             message: "this git adapter cannot push a saved head".to_string(),
         })
     }
+
+    /// `yard park bundle` (parks.md section 3b): the commit `outgoing` names
+    /// in the ticket's worktree on its host, written by the runner as a git
+    /// bundle holding the one ref [`live::bundle::bundle_ref`], as the
+    /// worker's push step has it written (identities.md, ticket 16). Writes
+    /// no other ref and pushes nothing. `None` only for
+    /// [`live::bundle::Outgoing::Closed`] with no worktree.
+    fn park_bundle(
+        &self,
+        _repo: &str,
+        ticket: TicketId,
+        _outgoing: live::bundle::Outgoing,
+    ) -> Result<Option<live::bundle::Bundled>, PortError> {
+        Err(PortError::Failed {
+            port: "git",
+            message: format!("this git adapter cannot bundle {ticket}'s commit"),
+        })
+    }
 }
