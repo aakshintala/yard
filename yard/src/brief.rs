@@ -394,7 +394,7 @@ pub fn resume_prompt(
         &corrected,
     )?)
     .text;
-    let mut new_decisions: std::collections::BTreeSet<(u8, i64)> = written
+    let new_decisions: std::collections::BTreeSet<(u8, i64)> = written
         .iter()
         .filter_map(|(kind, id, _)| match kind.as_str() {
             "post" => Some((0, *id)),

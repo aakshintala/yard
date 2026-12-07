@@ -2591,12 +2591,22 @@ mod tests {
                 .write_post(&new, tags, cc, Some("talk"), (None, None), None, false)
                 .unwrap()
         };
-        reply("surveyor", "copy".to_string(), &[], &["switchyard".to_string()]);
+        reply(
+            "surveyor",
+            "copy".to_string(),
+            &[],
+            &["switchyard".to_string()],
+        );
         let mut tagged = Vec::new();
         for n in 0..12 {
             for m in 0..4 {
                 let sender = if m % 2 == 0 { "surveyor" } else { "switchyard" };
-                reply(sender, format!("between us {n} {m} {}", "y".repeat(100)), &[], &[]);
+                reply(
+                    sender,
+                    format!("between us {n} {m} {}", "y".repeat(100)),
+                    &[],
+                    &[],
+                );
             }
             tagged.push(reply(
                 "switchyard",
