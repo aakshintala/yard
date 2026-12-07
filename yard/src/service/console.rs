@@ -429,8 +429,13 @@ impl Console {
         } = *request;
         let api = path.starts_with("/api/");
         let read = method == "GET" || method == "HEAD";
-        // Every write passes here before anything else about it is looked
-        // at, but its tier: its target, its route, its content type.
+        // A write to a path with no route is 404 before any tier: refused
+        // as wanting a session or a challenge, it reads as a broken sign-in.
+        if api && !read && !routed(path) {
+            return writes::Refusal::new(404, "not_found").answer();
+        }
+        // Every other write passes here before anything else about it is
+        // looked at, but its tier: its target, its route, its content type.
         let by = match api && !read {
             true => match self.admit(request) {
                 Ok(by) => Some(by),
@@ -1016,6 +1021,41 @@ fn bearer(authorization: Option<&str>) -> Option<&str> {
     scheme
         .eq_ignore_ascii_case("bearer")
         .then_some(token.trim())
+}
+
+/// Whether [`Console::route`] answers anything at `/api/` path `path`, by
+/// its shape alone: a write, or a read a write to which is 405.
+fn routed(path: &str) -> bool {
+    const READS: [&str; 9] = [
+        "/api/system",
+        "/api/status",
+        "/api/activity",
+        "/api/tickets",
+        "/api/roles",
+        "/api/rounds",
+        "/api/needs-you",
+        "/api/topics",
+        "/api/nav",
+    ];
+    #[cfg(test)]
+    if path == TEST_WRITE {
+        return true;
+    }
+    writes::Target::of(path).is_some()
+        || path == PICTURE
+        || READS.contains(&path)
+        || path
+            .strip_prefix("/api/actions/")
+            .is_some_and(|action| actions::ACTIONS.contains(&action))
+        || path
+            .strip_prefix("/api/tickets/")
+            .is_some_and(|id| id.parse::<TicketId>().is_ok())
+        || path
+            .strip_prefix("/api/topics/")
+            .is_some_and(|id| id.parse::<i64>().is_ok())
+        || path.starts_with("/api/roles/")
+        || path.starts_with("/api/direct/")
+        || path.starts_with(PICTURES)
 }
 
 /// The query string of a request target: what follows `?`, before `#`.

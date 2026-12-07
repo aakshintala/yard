@@ -764,12 +764,7 @@ fn every_method_but_get_and_head_under_api_needs_a_session() {
     let (world, phone) = enrolled("methods");
     let s = Some(phone.session.as_str());
     for method in ["POST", "PUT", "PATCH", "DELETE", "OPTIONS", "post"] {
-        for path in [
-            TEST_WRITE,
-            "/api/system",
-            "/api/topics/1/reply",
-            "/api/nothing",
-        ] {
+        for path in [TEST_WRITE, "/api/system", "/api/topics/1/reply"] {
             let answer = request(world.addr, None, method, path, "{}", None);
             refused_with(&answer, "sign_in", "sign in");
             assert_eq!(header(&answer, "cache-control"), Some("no-store"));
@@ -801,6 +796,36 @@ fn every_method_but_get_and_head_under_api_needs_a_session() {
     let assertion = sign(world.addr, &phone, "/api/system", "{}");
     let answer = request(world.addr, s, "POST", "/api/system", "{}", Some(&assertion));
     assert_eq!(status(&answer), "405", "{answer}");
+}
+
+/// A write to a path with no route is 404 `not_found` with a session and
+/// without one, and with no challenge: it is not refused as wanting the
+/// owner's passkey (t-366). `/api/topics/{id}/summary` has no route until
+/// Console 17 (t-120) builds it.
+#[test]
+fn an_unrouted_write_with_a_session_is_not_found_not_an_auth_error() {
+    let (world, phone) = enrolled("unrouted");
+    for session in [Some(phone.session.as_str()), None] {
+        for path in [
+            "/api/topics/1/summary",
+            "/api/nothing",
+            "/api/topics/1/nothing",
+        ] {
+            for method in ["POST", "DELETE"] {
+                let answer = request(world.addr, session, method, path, "{}", None);
+                assert_eq!(status(&answer), "404", "{method} {path}: {answer}");
+                let value: Value = serde_json::from_str(body(&answer)).unwrap();
+                assert_eq!(value["error"], json!("not_found"), "{answer}");
+                assert_eq!(value["ok"], json!(false), "{answer}");
+            }
+        }
+    }
+    // A path that has a route still meets its tier first.
+    refused_with(
+        &request(world.addr, None, "POST", "/api/topics/1/reply", "{}", None),
+        "sign_in",
+        "sign in",
+    );
 }
 
 #[test]

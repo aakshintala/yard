@@ -848,18 +848,13 @@ function whereHtml(t) {
     + t.continued_in.map(c => `<p class="where">Continued in <a href="#${esc(state.view)}/topic/${esc(c.id)}">${esc(c.title)}</a>.</p>`).join("");
   return `<p class="where">${esc(placeOf(t))}. ${esc(who)}.${next}${ticket}</p>${links}`;
 }
-function sumButton(t) {
-  const s = t.summary, pending = s && s.pending && !s.text, on = state.shown.has(t.id);
-  const label = pending && on ? "Summarising…" : on ? "Hide summary" : "Summarise";
-  return `<button type="button" class="sum" data-sum="${esc(t.id)}" ${pending && on ? "disabled" : ""}>${label}</button>`;
-}
 /* The header is one row at every width (Amendment 2026-12-07 (16)): Back under 900px, the title on one line cut with an
    ellipsis, and the controls, which from 900px sit in the header and under it are in More's sheet. Pressing the title
    goes to the thread's first block, which holds the whole title and the members. */
 function threadHead(t, back) {
   const open = t.state === "open";
   return `<header class="one"><div><h2>${back}<button type="button" class="ttl" id="thread-title" data-totop title="${esc(t.title)}">${esc(t.title)}</button></h2></div>
-    <span class="tools">${open ? `<button type="button" class="sum" data-rename="${esc(t.id)}">Rename</button><button type="button" class="sum" data-move="${esc(t.id)}" aria-label="Move to a piece of work">Move</button>` : ""}${sumButton(t)}${open ? muteButton(t) + archiveButton(t) : ""}</span>
+    <span class="tools">${open ? `<button type="button" class="sum" data-rename="${esc(t.id)}">Rename</button><button type="button" class="sum" data-move="${esc(t.id)}" aria-label="Move to a piece of work">Move</button>` : ""}${open ? muteButton(t) + archiveButton(t) : ""}</span>
     <button type="button" class="sum more" data-more="${esc(t.id)}" aria-haspopup="dialog">More</button></header>`;
 }
 /* Who the next post would start, and who is reading now. */
@@ -1391,12 +1386,11 @@ const muteLabel = t => `<button type="button" class="new" data-mute="${esc(t.id)
 function moreSheet(id) {
   const t = data[`topics/${id}`];
   if (!t) return;
-  const s = t.summary, on = state.shown.has(t.id), pending = s && s.pending && !s.text;
-  const sum = `<button type="button" class="new" data-sum="${esc(t.id)}" ${pending && on ? "disabled" : ""}>${pending && on ? "Summarising…" : on ? "Hide summary" : "Summarise"}</button>`;
+  // No Summarise until yardd has its route (Console 17, t-120): a press would send a write nothing answers.
   const pic = `<button type="button" class="new" data-picture="sheet">Your picture</button>`;
   actionSheet(t.title, t.state === "open"
-    ? `<button type="button" class="new" data-rename="${esc(t.id)}">Rename</button><button type="button" class="new" data-move="${esc(t.id)}">Move</button>${sum}${muteLabel(t)}${doneButton(t.id)}${pic}`
-    : sum + pic);
+    ? `<button type="button" class="new" data-rename="${esc(t.id)}">Rename</button><button type="button" class="new" data-move="${esc(t.id)}">Move</button>${muteLabel(t)}${doneButton(t.id)}${pic}`
+    : pic);
 }
 /* A long press on a row: the two actions a swipe gives. */
 function rowSheet(id) {
