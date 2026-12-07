@@ -130,8 +130,8 @@ pub enum Command {
         /// the briefs and the PR body carry, naming the open `spec_gap`
         /// findings it answers. Required on a `spec_gap` park. On a
         /// `surveyor` or `spec_gap` park it closes the open UNDECIDED
-        /// findings, those held for surveyor, as `yard settle` does; other
-        /// open findings stay open. At most 2,000 characters. `--note` is
+        /// findings held for surveyor (text starting `UNDECIDED:`), as `yard
+        /// settle` does; other open findings stay open. At most 2,000 characters. `--note` is
         /// its older name.
         #[arg(long, visible_alias = "note", conflicts_with = "ruling_file")]
         ruling: Option<String>,
@@ -5348,11 +5348,13 @@ mod tests {
 
     /// A ticket whose verify held its one finding for surveyor, driven to the
     /// `surveyor` park.
-    fn parked_on_surveyor(name: &str) -> World {
+    /// A ticket whose one finding, with text `body`, the verify held for
+    /// surveyor, parked `surveyor`.
+    fn parked_on_surveyor(name: &str, body: &str) -> World {
         let world = World::new(name);
         world.new_ticket("Work", &[]);
         let review = JobOutput::Review {
-            findings: vec![("doc line a user sees".to_string(), Cause::Implementation)],
+            findings: vec![(body.to_string(), Cause::Implementation)],
         };
         world
             .jobs
@@ -5376,6 +5378,9 @@ mod tests {
         world
     }
 
+    /// A finding the review left undecided.
+    const UNDECIDED_FINDING: &str = "UNDECIDED: doc line a user sees";
+
     fn fix_briefs(world: &World) -> Vec<String> {
         let started = world.jobs.started().into_iter();
         started
@@ -5394,7 +5399,7 @@ mod tests {
             ("surveyor-ruling", "--ruling"),
             ("surveyor-ruling-file", "--ruling-file"),
         ] {
-            let world = parked_on_surveyor(name);
+            let world = parked_on_surveyor(name, UNDECIDED_FINDING);
             assert_eq!(fix_briefs(&world).len(), 1);
             let path = world.dir.join("ruling.txt");
             std::fs::write(&path, NOTE).unwrap();
@@ -5432,11 +5437,53 @@ mod tests {
         }
     }
 
+    /// A ruling on a `surveyor` park whose held finding is a plain one, not
+    /// `UNDECIDED`, does not close it: the finding leaves the hold and one
+    /// fix round runs, whose brief names the park and the ruling (D-239-4,
+    /// t-263).
+    #[test]
+    fn a_ruling_on_a_plain_held_finding_runs_a_fix_with_the_ruling() {
+        let world = parked_on_surveyor("surveyor-ruling-plain", "doc line a user sees");
+        assert_eq!(fix_briefs(&world).len(), 1);
+        let unpark = ["unpark", "t-1", "--by", "surveyor", "--ruling", NOTE];
+        world.yard(&unpark).unwrap();
+        assert_eq!(world.store.open_findings(TicketId(1)).unwrap().len(), 1);
+        let record = world.store.events(TicketId(1)).unwrap();
+        let unparked = &record.last().unwrap().payload;
+        assert_eq!(unparked["ruling"], "D-1-1");
+        assert_eq!(unparked["findings"], json!([1]));
+
+        let done = drive(&world);
+        assert_eq!(done.code, EXIT_DONE, "{}", done.text);
+        let briefs = fix_briefs(&world);
+        assert_eq!(briefs.len(), 2);
+        let brief = &briefs[1];
+        assert!(brief.contains("parked `surveyor`"), "{brief}");
+        assert!(
+            brief.contains(&format!("released with ruling D-1-1: {NOTE}")),
+            "{brief}"
+        );
+        let mut sent = world
+            .jobs
+            .started()
+            .into_iter()
+            .filter(|spec| spec.kind == JobKind::Fix);
+        let sent: Vec<FindingId> = sent
+            .next_back()
+            .unwrap()
+            .findings
+            .iter()
+            .map(|f| f.id)
+            .collect();
+        assert_eq!(sent, [FindingId(1)]);
+        assert!(world.store.open_findings(TicketId(1)).unwrap().is_empty());
+    }
+
     /// A plain unpark of a `surveyor` park is unchanged: the held finding
     /// stays open and the next pass parks on it again.
     #[test]
     fn a_plain_unpark_of_a_surveyor_park_parks_again() {
-        let world = parked_on_surveyor("surveyor-plain");
+        let world = parked_on_surveyor("surveyor-plain", UNDECIDED_FINDING);
         world.yard(&["unpark", "t-1", "--by", "surveyor"]).unwrap();
         assert_eq!(world.store.open_findings(TicketId(1)).unwrap().len(), 1);
         let park = drive(&world);
@@ -5449,7 +5496,7 @@ mod tests {
     /// no fix: it stays the path for a finding that is wrong.
     #[test]
     fn settling_a_finding_held_for_surveyor_closes_it_with_no_fix() {
-        let world = parked_on_surveyor("surveyor-settle");
+        let world = parked_on_surveyor("surveyor-settle", UNDECIDED_FINDING);
         let settle = [
             "settle",
             "t-1",

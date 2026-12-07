@@ -61,6 +61,10 @@ fn open_park(rows: &[EventRow]) -> Option<ParkReason> {
     }
 }
 
+/// The prefix that makes a finding `UNDECIDED`: one a ruling on a
+/// `surveyor` or `spec_gap` park closes (contracts.md, Reviews; t-263).
+const UNDECIDED: &str = "UNDECIDED:";
+
 /// Refuse a bare unpark of a park that only a ruling releases.
 fn ruling_needed(ticket: TicketId, rows: &[EventRow]) -> Result<(), StoreError> {
     match open_park(rows) {
@@ -304,12 +308,15 @@ impl Store {
     /// finding takes cause `implementation`, `unparked` carries `not_a_gap`
     /// and `causes`, and the one miss per finding is against `review`.
     ///
-    /// On a `surveyor` or `spec_gap` park the open `UNDECIDED` findings,
-    /// those the last verify held for surveyor, are closed with the ruling
+    /// On a `surveyor` or `spec_gap` park the open `UNDECIDED` findings
+    /// (text starting `UNDECIDED:`) the last verify held for surveyor are
+    /// closed with the ruling
     /// as `yard settle` closes them: `findings.settled` by `by` with cause
     /// `disputed`, before `unparked`, which no longer names them. The ticket
     /// goes on with them closed, so the next pass does not park on them
-    /// again. Open findings that are not `UNDECIDED` stay open (t-263).
+    /// again. Open findings that are not `UNDECIDED` stay open (t-263); a
+    /// plain one held for surveyor is named in `findings` and one fix
+    /// round runs on it with the ruling in its brief (D-239-4).
     ///
     /// On a `no_ci_job` park `proof` is required, and `unparked` carries
     /// its `ci_job` or `waive_proof`; on any other park it is refused
@@ -384,17 +391,23 @@ impl Store {
         // findings held for surveyor, the `UNDECIDED` ones, as `yard settle`
         // closes them: the ruling is in hand, so the ticket goes on with no
         // second round trip (t-263).
+        // A verify may hold any open finding; only one whose text starts
+        // `UNDECIDED:` is closed. A plain finding held for surveyor stays
+        // open for a fix job.
         let undecided: Vec<FindingId> = match open_park(&rows) {
-            Some(ParkReason::Surveyor | ParkReason::SpecGap) => facts
-                .surveyor
-                .iter()
-                .copied()
-                .filter(|id| facts.open_findings.contains(id))
+            Some(ParkReason::Surveyor | ParkReason::SpecGap) => self
+                .open_findings(ticket)?
+                .into_iter()
+                .filter(|finding| facts.surveyor.contains(&finding.id))
+                .filter(|finding| finding.body.trim_start().starts_with(UNDECIDED))
+                .map(|finding| finding.id)
                 .collect(),
             _ => Vec::new(),
         };
+        // On a `surveyor` park the held findings left are plain ones: they
+        // leave the hold and one fix round runs on them (D-239-4).
         let findings: Vec<FindingId> = match open_park(&rows) {
-            Some(ParkReason::Surveyor) => Vec::new(),
+            Some(ParkReason::Surveyor) => facts.surveyor.clone(),
             _ if facts.environment_findings().is_empty() => facts.spec_gaps(),
             _ => Vec::new(),
         }
@@ -870,10 +883,10 @@ mod tests {
         );
     }
 
-    /// On a `spec_gap` park a ruling closes the open finding the last verify
-    /// held for surveyor, the `UNDECIDED` one, as `yard settle` does:
+    /// On a `spec_gap` park the last verify held both findings for surveyor;
+    /// a ruling closes the `UNDECIDED` one as `yard settle` does:
     /// `findings.settled` with cause `disputed` before `unparked`, which
-    /// names only the gap it answers. The finding not held stays open
+    /// names only the gap it answers. The plain held finding stays open
     /// (t-263).
     #[test]
     fn a_ruling_settles_the_undecided_findings_and_leaves_the_rest_open() {
@@ -887,9 +900,16 @@ mod tests {
             job: JobId(9),
             commit: CommitSha("c1".to_string()),
             open: findings.clone(),
-            surveyor: vec![findings[0]],
+            surveyor: findings.clone(),
             causes: Default::default(),
         };
+        store
+            .conn
+            .execute(
+                "UPDATE findings SET body = 'UNDECIDED: which unit?' WHERE id = ?1",
+                params![findings[0].0],
+            )
+            .unwrap();
         let (name, payload) = verified.to_row().unwrap();
         store.append_event(id, &name, &payload).unwrap();
         let decision = rule(&store, id, "flywheel");
