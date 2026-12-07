@@ -117,6 +117,7 @@ Every open ticket plus the tickets closed today. Fixture: `fixtures/tickets.json
 | `tickets[].group` | `flight`, `parked`, `ready`, `done` | The tab's segment | `done`: tickets.state `closed` with `after_merge.done` or `close.requested` today. `parked`: live claim and last record `parked` or `spend.stopped`. `flight`: live claim otherwise. `ready`: `ready_list` |
 | `tickets[].position` | string | Where it is, in a few words | `position()` over events, plus the last event's payload; for `done`, `merge.done`.pr |
 | `tickets[].tone` | `normal`, `warn`, `bad`, `good` | Colour of the position | `bad`: parked for a reason other than an edge wait; `warn`: parked on an edge (questions, surveyor); `good`: done |
+| `tickets[].labels` | string array | The ticket's labels; `improve` marks one a self-improvement run filed (roles.md section 4) | tickets.labels |
 
 An open ticket that is blocked and unclaimed is in none of the groups and is left out.
 
@@ -126,7 +127,7 @@ One ticket. Fixture: `fixtures/tickets/*.json`. Unknown id: 404. Every ticket th
 
 | Field | Type | Meaning | Source |
 |---|---|---|---|
-| `id`, `repo`, `title`, `group`, `position`, `tone` | | As in the list | As in the list |
+| `id`, `repo`, `title`, `group`, `position`, `tone`, `labels` | | As in the list | As in the list |
 | `host` | string or null | Host running it | runs.host of the newest run |
 | `pr` | integer or null | PR number | `open_pr.done`.pr |
 | `pr_url` | string or null | PR link | built from tickets.repo and `pr` |

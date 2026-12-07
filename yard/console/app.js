@@ -1154,7 +1154,7 @@ function spendCard(s) {
 /* The ticket page, in the order the owner reads it: what it is and where it is, what it is for, what done means,
    how review went, what its jobs spent, what was decided, the threads, then the steps (closed unless parked), then the links. */
 function ticketView(t, [openTs, closedTs]) {
-  let h = `<div class="l1"><span class="id">${esc(t.id)}</span> <span class="tag plain">${esc(t.repo)}</span>${t.host ? ` <span class="meta">on the ${esc(t.host)}</span>` : ""}</div>
+  let h = `<div class="l1"><span class="id">${esc(t.id)}</span> <span class="tag plain">${esc(t.repo)}</span>${(t.labels || []).map(l => ` <span class="tag">${esc(l)}</span>`).join("")}${t.host ? ` <span class="meta">on the ${esc(t.host)}</span>` : ""}</div>
     <div class="qtitle">${esc(t.title)}</div><div class="pos ${TONE[t.tone] || ""}">${esc(t.position)}</div>`;
   if (t.group === "ready") h += `<div class="card"><h3>Position</h3><p>On the ready list. Nothing blocks it.${t.note ? " " + esc(t.note) : ""}</p></div>`;
   if (t.park) h += `<div class="card"><h3>Parked</h3><dl class="kv"><dt>Reason</dt><dd>${esc(t.park.reason)}</dd><dt>Seen</dt><dd>${esc(t.park.seen)}</dd><dt>Who has it</dt><dd>${esc(t.park.who || "not known")}</dd></dl>

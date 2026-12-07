@@ -343,6 +343,14 @@ pub struct Role {
     /// is detached (section 8).
     #[serde(default = "default_attach_stale_secs")]
     pub attach_stale_secs: u64,
+    /// The self-improvement run's period, in hours (section 4): a run is
+    /// due at each hour since the epoch this divides. `0` turns it off.
+    #[serde(default = "default_improve_every_hours")]
+    pub improve_every_hours: u64,
+    /// Hard cap on a self-improvement run's brief: its input budgets must
+    /// sum within it.
+    #[serde(default = "default_improve_brief_max_bytes")]
+    pub improve_brief_max_bytes: usize,
 }
 
 /// Any value: the key is there.
@@ -364,6 +372,14 @@ fn default_activation_max_minutes() -> u64 {
 
 fn default_attach_stale_secs() -> u64 {
     crate::store::ATTACH_STALE_SECS
+}
+
+fn default_improve_every_hours() -> u64 {
+    24
+}
+
+fn default_improve_brief_max_bytes() -> usize {
+    147_456
 }
 
 impl Default for Role {
@@ -390,6 +406,8 @@ impl Default for Role {
             max_parallel: default_max_parallel(),
             activation_max_minutes: default_activation_max_minutes(),
             attach_stale_secs: default_attach_stale_secs(),
+            improve_every_hours: default_improve_every_hours(),
+            improve_brief_max_bytes: default_improve_brief_max_bytes(),
         }
     }
 }
@@ -486,6 +504,15 @@ impl Role {
         ]
     }
 
+    /// Each input budget of a self-improvement run's brief, by name, in
+    /// brief order (section 4).
+    pub fn improve_budgets(&self) -> Vec<(&'static str, usize)> {
+        crate::improve::INPUTS
+            .iter()
+            .map(|input| (input.name, input.budget.unwrap_or(self.charter_max_bytes)))
+            .collect()
+    }
+
     /// Why the role's budgets or charter do not hold, if they do not.
     fn check(&self, name: &str) -> Result<(), String> {
         if self.effort_set {
@@ -522,6 +549,20 @@ impl Role {
                 "[roles.{name}]: the brief's part budgets ({listed}) sum to {sum}, \
                  more than brief_max_bytes {}",
                 self.brief_max_bytes
+            ));
+        }
+        let improve = self.improve_budgets();
+        let sum: u128 = improve.iter().map(|(_, bytes)| *bytes as u128).sum();
+        if sum > self.improve_brief_max_bytes as u128 {
+            let listed = improve
+                .iter()
+                .map(|(budget, bytes)| format!("{budget} {bytes}"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            return Err(format!(
+                "[roles.{name}]: the improve brief's input budgets ({listed}) sum to {sum}, \
+                 more than improve_brief_max_bytes {}",
+                self.improve_brief_max_bytes
             ));
         }
         for written in &self.wake_on {
@@ -2085,6 +2126,7 @@ impl Config {
                         max_parallel: role.max_parallel,
                         max_minutes: role.activation_max_minutes,
                         max_tokens_per_day: role.max_tokens_per_day,
+                        improve_every_hours: role.improve_every_hours,
                     };
                     (name.to_string(), activating)
                 })
@@ -3508,6 +3550,19 @@ mod tests {
         );
         let raised = table("subject_max_bytes = 29000\nbrief_max_bytes = 82000\n");
         assert!(Config::parse(&raised, dir.path()).is_ok());
+        // The improve brief's input budgets, the charter's among them,
+        // hold to improve_brief_max_bytes (roles.md section 4).
+        let low = table("improve_brief_max_bytes = 129999\n");
+        let error = Config::parse(&low, dir.path()).unwrap_err().to_string();
+        assert!(error.contains("owner 16000"), "{error}");
+        assert!(error.contains("charter 12000"), "{error}");
+        assert!(
+            error.contains("sum to 130000, more than improve_brief_max_bytes 129999"),
+            "{error}"
+        );
+        let exact = table("improve_brief_max_bytes = 130000\nimprove_every_hours = 0\n");
+        let parsed = Config::parse(&exact, dir.path()).unwrap();
+        assert_eq!(parsed.role("coordinator").improve_every_hours, 0);
         // Two budgets at the largest integer a config holds refuse, naming
         // the budgets and the sum, rather than overflow the sum.
         let huge = i64::MAX;
