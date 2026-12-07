@@ -10,7 +10,9 @@
      first block and pressing the header's title scrolls to it; a post's Reply is hidden under 900px and shows on focus
      from 900px, and a focused post opens Reply and Copy text by the menu key and by Shift+F10;
    - at 390px text selected in a post shows Quote below the selection, and at 1280px above it; a selection over two posts
-     shows none; Quote writes the text into the box as a quote and focuses it; at 1280px the menu key offers it too. */
+     shows none; Quote writes the text into the box as a quote and focuses it; at 1280px the menu key offers it too;
+   - at 390px and 1280px the box of a reply, a new thread and Direct holds the text and Send, with no role control or chip;
+     typing @ opens the roles above the box, inside the page, and a press on one writes @<name>. */
 const http = require("node:http");
 const fs = require("node:fs");
 const os = require("node:os");
@@ -138,6 +140,35 @@ wait("the thread at its newest post", () => items().length > 10 && atNewest(), (
 </script>`;
 /* The thread's header and a post's menu at width w (Amendment 2026-12-07 (16)). Thread 10 is served with a 120-byte title. */
 const TITLE = "A title of exactly one hundred and twenty bytes, written to be longer than one line of the header at any width of it, ok";
+/* The box of a reply, a new thread or Direct, at one width (Amendment 2026-12-07 (17)). */
+const boxHarness = (w, hash) => `<!doctype html><meta charset="utf-8"><body style="margin:0">
+<iframe id="f" style="width:${w}px;height:800px;border:0" src="index.html?fixtures=1#${hash}"></iframe>
+<pre id="result"></pre><script>
+const f = document.getElementById("f"), out = {};
+const D = () => f.contentDocument, W = () => f.contentWindow;
+const done = msg => { if (msg) out.error = msg; document.getElementById("result").textContent = JSON.stringify(out); };
+window.onerror = m => done("the harness threw: " + m);
+const wait = (label, ok, then, n = 0) => { let v = false; try { v = ok(); } catch (e) {} if (v) return then();
+  if (n > 300) return done("timed out waiting for " + label); setTimeout(() => wait(label, ok, then, n + 1), 50); };
+const R = e => e.getBoundingClientRect();
+wait("the box and the roles", () => D().querySelector("#thread .composer textarea") && D().querySelector("#nav [data-go^='dm/']"), () => {
+  const form = D().querySelector("#thread .composer"), ta = form.querySelector("textarea");
+  out.controls = [...form.querySelectorAll("button, input, select, [role=button]")].filter(e => e.checkVisibility() && R(e).width > 0).map(e => e.textContent.trim());
+  out.chips = form.querySelectorAll(".chip, .chips, .pick, [data-menu], [aria-haspopup]").length;
+  out.placeholder = ta.placeholder;
+  ta.focus(); ta.value += "@"; ta.setSelectionRange(ta.value.length, ta.value.length);
+  ta.dispatchEvent(new (W().InputEvent)("input", { data: "@", inputType: "insertText", bubbles: true }));
+  wait("the panel", () => form.querySelector(".picker [data-tag='design']"), () => {
+    const panel = form.querySelector(".picker"), de = D().documentElement;
+    out.panel = { shown: panel.checkVisibility(), above: R(panel).bottom <= R(ta).top + 1, left: R(panel).left, right: R(panel).right, width: de.clientWidth, scroll: de.scrollWidth,
+      rows: [...panel.querySelectorAll("[data-tag]")].map(b => b.dataset.tag), copy: [...panel.querySelectorAll("[data-cc]")].map(b => b.textContent.trim()) };
+    panel.querySelector("[data-tag='design']").click();
+    out.after = { text: ta.value, panel: !!form.querySelector(".picker") };
+    done();
+  });
+});
+</script>`;
+
 const menuHarness = w => `<!doctype html><meta charset="utf-8"><body style="margin:0">
 <iframe id="f" style="width:${w}px;height:800px;border:0" src="index.html?fixtures=1#needs/topic/10"></iframe>
 <pre id="result"></pre><script>
@@ -274,6 +305,7 @@ function olderPage(d) {
     if (url.pathname === "/follow-older") { older.add(url.searchParams.get("f")); return res.writeHead(204).end(); }
     if (url.pathname === "/follow-grow") { const f = url.searchParams.get("f"); added[f] = (added[f] || 0) + 1; return res.writeHead(204).end(); }
     if (url.pathname === "/harness.html") return res.writeHead(200, { "content-type": "text/html" }).end(harness);
+    if (url.pathname === "/box.html") return res.writeHead(200, { "content-type": "text/html" }).end(boxHarness(url.searchParams.get("w"), url.searchParams.get("hash")));
     if (url.pathname === "/menu.html") return res.writeHead(200, { "content-type": "text/html" }).end(menuHarness(url.searchParams.get("w")));
     if (url.pathname === "/quote.html") return res.writeHead(200, { "content-type": "text/html" }).end(quoteHarness(Number(url.searchParams.get("w"))));
     if (url.pathname === "/activity.html") return res.writeHead(200, { "content-type": "text/html" }).end(activityHarness);
@@ -430,6 +462,24 @@ function olderPage(d) {
       }
     }
     console.log("ok   headless Chrome: text selected in a post shows Quote below it at 390px and above it at 1280px, none over two posts; Quote writes it into the box, and the menu key offers it from 900px");
+    // The box at both widths: the text and Send, no role control or chip; @ opens the roles above it (Amendment 2026-12-07 (17)).
+    for (const w of [390, 1280]) {
+      for (const [what, hash, holder] of [["a reply", "needs/topic/10", "Message, or @ a role"], ["a new thread", "needs/new/thread", "Message, # a channel, or @ a role"], ["Direct", "dm/coordinator", "Message, or @ a role"]]) {
+        const o = await dump(`${base}/box.html?w=${w}&hash=${encodeURIComponent(hash)}`, "--virtual-time-budget=20000");
+        const m = /<pre id="result">([\s\S]*?)<\/pre>/.exec(o);
+        assert.ok(m, `${what} at ${w}px: the box harness wrote a result`);
+        const v = JSON.parse(m[1].replace(/&quot;/g, '"').replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">")), at = `${what} at ${w}px: `, show = " " + m[1];
+        assert.ok(!v.error, at + v.error + show);
+        assert.deepEqual(v.controls, ["Send"], at + "the box holds the text and Send" + show);
+        assert.equal(v.chips, 0, at + "no role control or chip" + show);
+        assert.equal(v.placeholder, holder, at + show);
+        assert.ok(v.panel.shown && v.panel.above, at + "@ opens the roles above the box" + show);
+        assert.ok(v.panel.left >= 0 && v.panel.right <= v.panel.width && v.panel.scroll <= v.panel.width, at + "inside the page" + show);
+        assert.ok(v.panel.rows.includes("design") && v.panel.copy.every(c => c === "Copy"), at + "each row ends in Copy" + show);
+        assert.ok(v.after.text.endsWith("@design ") && !v.after.panel, at + "a press writes @design and closes the panel" + show);
+      }
+    }
+    console.log("ok   headless Chrome: at 390px and 1280px a reply, a new thread and Direct hold the text and Send with no role control or chip, and @ opens the roles above the box");
     console.log("ok   headless Chrome: at 390px and 1280px the header is one row with a 120-byte title cut to one line, the title goes to the first block, and a focused post opens Reply and Copy text by the menu key and Shift+F10");
     console.log("ok   headless Chrome: a thread, a thread in Direct and a Direct page open at the newest post and follow it at 390px and 1280px; scrolled up, New messages shows and goes to the newest");
     console.log("ok   headless Chrome: the activity indicator pulses while a role works, is a filled dot under reduced motion, and a ring while roles hold the post");

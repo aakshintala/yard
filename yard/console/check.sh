@@ -3,7 +3,8 @@
 #   - app.js parses, and app.test.js runs it against a stub page (when node is installed);
 #   - browser.test.js runs the page in headless Chrome: no request leaves the origin, and a wide table and long code
 #     scroll inside the post at 390px, and a thread opens at and follows its newest post at 390px and 1280px
-#     (skipped, with a line saying so, when no Chrome is found);
+#     and the box of a reply, a new thread and Direct holds the text and Send, with no role control or chip, and @ opens
+#     the roles above it, at 390px and 1280px (skipped, with a line saying so, when no Chrome is found);
 #   - every fixture parses and has every field docs/design/console-api.md names;
 #   - every ticket, role and topic in a list has its detail fixture;
 #   - a null appears only where the contract says "or null";
