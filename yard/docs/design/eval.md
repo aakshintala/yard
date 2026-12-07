@@ -314,4 +314,5 @@ Changes E2's and E4's tools to the pool of section 4. Done when:
 - [ ] The draw takes the closed pool as section 4 gives it: the cutoff applies to the closing date, an issue whose lane started is not rejected, and the check of file overlap is removed. Tests draw from a closed pool that fills the strata.
 - [ ] The mirror script takes each pair's pin from the draw, so pairs have different pins, and the pin of a pair that is not drawn (E2's smoke pair, section 8.2's check pair) from `eval/config`, where the triage role writes a commit of the base branch (test).
 - [ ] One command checks a frozen text against section 4's rule and names each string it rejects. A test covers a ruling id, an issue number, a pull request number, a commit after the pin and a lane branch name.
+- [ ] One command passes over a drawn issue or reserve whose frozen text failed the check, before either arm starts: it takes the next issue in the seed's order that meets every rule, checks the draw again, and logs the one passed over (test).
 - [ ] The commands that mark issues on the product repo and remove the mark are deleted, with their tests and their steps in the README in `eval/`.
