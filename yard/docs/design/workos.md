@@ -105,24 +105,24 @@ A Work OS holds an employer's data. It runs as its own deployment: its own store
 
 What the Work OS needs that the coordination layer does not give today. Each names where yard has it tangled with the factory, or does not have it.
 
-| # | Gap | Where yard stands |
-|---|---|---|
-| 1 | A place for an app to bring events in as posts, with a key so one outside thing (a mail thread, a meeting) maps to one board thread | Only GitHub, built into `yardd`. Streams with keyed threads (console-api.md, "Streams") are the nearest part |
-| 2 | Pieces of work of kinds the app names, with the app's states and check, and threads linked to them | "Piece of work" exists (`works` table) with no states; tickets carry states but are the factory's. A post's `ticket` field names one kind |
-| 3 | Permission rules per kind of action and per recipient, with a standing "may" the owner can turn on for one thread | Rules are per command and per role. Cards ask, but no rule says when a role must ask |
-| 4 | A role wakes on a date stored in a piece of work ("30 days before"; "Thursday morning") | Wakes on posts and conditions; the clock is used only by the self-improvement run's interval |
-| 5 | More than one deployment on one machine | One state directory and one socket per config; untested twice on one host. Eval E5 runs a second `yardd`, the nearest test |
-| 6 | A card whose answer is an edited text ("Send, with my edits") | Cards carry choices and free text; an edit of a draft that then goes out is not a card kind |
-| 7 | Memory of people: who someone is, what they asked before, what was promised them | The journal holds a role's commitments; nothing is keyed by a person outside the team |
+| # | Gap | Where yard stands | Where it belongs |
+|---|---|---|---|
+| 1 | A place for an app to bring events in as posts, with a key so one outside thing (a mail thread, a meeting) maps to one board thread | Only GitHub, built into `yardd`. Streams with keyed threads (console-api.md, "Streams") are the nearest part | Coordination |
+| 2 | Pieces of work of kinds the app names, with the app's states and check, and threads linked to them | "Piece of work" exists (`works` table) with no states; tickets carry states but are the factory's. A post's `ticket` field names one kind | Coordination |
+| 3 | Permission rules per kind of action and per recipient, with a standing "may" the owner can turn on for one thread | Rules are per command and per role. Cards ask, but no rule says when a role must ask | Fiber holds the rule: it already stops a tool call before it runs, asks, takes the reply and keeps a grant for the session. It lacks grants scoped by a tool's arguments, such as a recipient. Coordination only turns Fiber's ask into a card and the owner's answer into Fiber's reply |
+| 4 | A role wakes on a date stored in a piece of work ("30 days before"; "Thursday morning") | Wakes on posts and conditions; the clock is used only by the self-improvement run's interval | Coordination |
+| 5 | More than one deployment on one machine | One state directory and one socket per config; untested twice on one host. Eval E5 runs a second `yardd`, the nearest test | Fiber's side is met: each deployment sets its own Fiber home. A Unix socket path on macOS is limited to 103 bytes, so each home's path is kept short. Coordination's side is open |
+| 6 | A card whose answer is an edited text ("Send, with my edits") | Cards carry choices and free text; an edit of a draft that then goes out is not a card kind | Fiber takes edited arguments in its reply to an ask, so its log holds what was sent. Coordination adds the card kind |
+| 7 | Memory of people: who someone is, what they asked before, what was promised them | The journal holds a role's commitments; nothing is keyed by a person outside the team | Partly met: Fiber gives each deployment its own memory store. Keying it by person is the app's or coordination's |
 
-Gaps 1 to 4 are the coordination layer's line with apps. Gaps 5 to 7 are smaller and could be built for the factory first, since the factory gains from each.
+Gaps 1, 2 and 4 are the coordination layer's line with apps. Gap 3 is mostly Fiber's, and needs one addition there: grants scoped by arguments. Gaps 5 to 7 are smaller and could be built for the factory first, since the factory gains from each.
 
 ## 8. What this says about the line
 
-The four parts of section 3 were enough to describe the Work OS. Nothing in it needed a change to how threads, cards, roles, decisions or sessions work. What it needed was hooks: for events in (gap 1), for the app's own kinds of work (gap 2), and for the app's own permission rules (gap 3). The line between coordination and the factory is in the right place. The work is to make those three hooks, then to write the factory itself in the four parts, which proves the line by moving the ticket pipeline from coordination's core into an app.
+The four parts of section 3 were enough to describe the Work OS. Nothing in it needed a change to how threads, cards, roles, decisions or sessions work. What it needed was hooks: for events in (gap 1), for the app's own kinds of work (gap 2), and for the app's own permission rules (gap 3, held in Fiber). The line between coordination and the factory is in the right place. The work is to make those hooks, then to write the factory itself in the four parts, which proves the line by moving the ticket pipeline from coordination's core into an app.
 
 Rejected: treating the Work OS as a second factory with different ticket kinds. A request is not a ticket with a different label: it has no build step, its check is outside any repo, and its actions go to people.
 
 ## Tickets
 
-None. Which repo builds the coordination layer next is an open question. When it is settled, gaps 1 to 4 become one ticket each there, and gaps 5 to 7 become yard tickets if they are built for the factory first.
+None. Which repo builds the coordination layer next is an open question. When it is settled, gaps 1, 2 and 4 become one ticket each there; gap 3's argument-scoped grants and gap 6's edited reply are Fiber tickets; and the coordination halves of gaps 5 to 7 become yard tickets if they are built for the factory first.
