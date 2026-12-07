@@ -292,7 +292,8 @@ impl Console {
                 | Target::Place(_)
                 | Target::Mute(_)
                 | Target::Seen(_)
-                | Target::Title(_),
+                | Target::Title(_)
+                | Target::Picture,
             ) => return Ok(false),
             // A body that does not parse is left to the write to refuse.
             Some(Target::Works) => {
