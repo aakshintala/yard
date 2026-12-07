@@ -654,6 +654,17 @@ test("a thread draws each kind of post: whole text, events, a quote, tags and co
   assert.match(html, /<a href="#w\/fiber-cutover\/topic\/50" data-post="50">#50<\/a>/);
 });
 
+test("a thread draws no Summarise until yardd has its route (t-120), open or archived, in the header and in More", async () => {
+  for (const id of ["10", "80"]) {
+    const page = await at(`#needs/topic/${id}`);
+    const html = page.el("#thread").innerHTML;
+    assert.match(html, /<header class="one">/, id);
+    assert.doesNotMatch(html, /data-sum=|Summarise/, id);
+    await page.click({ dataset: { more: id } });
+    assert.doesNotMatch(page.el("#sheet-body").innerHTML, /data-sum=|Summarise/, id);
+  }
+});
+
 test("a post body holding <img> and <script> renders as those characters and causes no request", async () => {
   const urls = [];
   const page = boot({ fixtures: true, fetch: async url => { urls.push(String(url)); return fromFixtures(url); }, hash: "#needs/topic/10", wide: true });
@@ -2258,7 +2269,7 @@ async function phoneAt(hash, posts) {
 }
 const phoneCss = () => { const css = fs.readFileSync(path.join(__dirname, "app.css"), "utf8"); return [css.slice(0, css.indexOf("@media (max-width: 899px)")), css.slice(css.indexOf("@media (max-width: 899px)"))]; };
 
-test("at 390px a thread's header holds Back, the title and More; More's sheet holds the five actions and each works", async () => {
+test("at 390px a thread's header holds Back, the title and More; More's sheet holds the four actions and each works", async () => {
   const [, phone] = phoneCss();
   assert.match(phone, /\.thread > header \.tools \{ display: none; \}/, "the header's controls are hidden under 900px");
   assert.match(phone, /\.sum\.more \{ display: inline-flex;/, "More shows under 900px");
@@ -2272,7 +2283,7 @@ test("at 390px a thread's header holds Back, the title and More; More's sheet ho
   const more = async () => { await page.click({ dataset: { more: "10" } }); assert.equal(page.el("#sheet").open, true); return page.el("#sheet-body").innerHTML; };
   const sheet = await more();
   const actions = [...sheet.matchAll(/<button [^>]*>([\s\S]*?)<\/button>/g)].map(m => m[1].replace(/<[^>]+>/g, "").replace("✓", "").trim());
-  assert.deepEqual(actions, ["Rename", "Move", "Summarise", "Mute", "Done", "Your picture", "Cancel"]);   // the owner's picture is a sixth entry (Amendment 2026-12-05 (6))
+  assert.deepEqual(actions, ["Rename", "Move", "Mute", "Done", "Your picture", "Cancel"]);   // no Summarise until t-120 builds its route   // the owner's picture is a sixth entry (Amendment 2026-12-05 (6))
   // Rename: a sheet with the title, sent as one line.
   await page.click({ dataset: { rename: "10" } });
   assert.match(page.el("#sheet-body").innerHTML, /<label for="rn-title">Title<\/label><input type="text" id="rn-title" value="Touch ID/);
@@ -2292,8 +2303,8 @@ test("at 390px a thread's header holds Back, the title and More; More's sheet ho
   page.el('input[name="pick"]:checked').value = "eval";
   await page.click({ dataset: { sheet: "ok" }, disabled: false });
   assert.deepEqual(posts.splice(0), [["api/topics/10/place", { work: "eval" }, false]]);
-  // Summarise, Mute and Done: one press each, and the sheet closes.
-  for (const [ds, want] of [[{ sum: "10" }, ["api/topics/10/summary", {}, false]], [{ mute: "10", muted: "false" }, ["api/topics/10/mute", { muted: true }, false]], [{ done: "10" }, ["api/topics/10/close", {}, false]]]) {
+  // Mute and Done: one press each, and the sheet closes.
+  for (const [ds, want] of [[{ mute: "10", muted: "false" }, ["api/topics/10/mute", { muted: true }, false]], [{ done: "10" }, ["api/topics/10/close", {}, false]]]) {
     await more();
     await page.click({ dataset: ds });
     assert.equal(page.el("#sheet").open, false, JSON.stringify(ds));

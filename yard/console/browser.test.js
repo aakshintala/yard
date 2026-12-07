@@ -461,7 +461,7 @@ function olderPage(d) {
       assert.ok(v.header.cut && v.header.ellipsis === "ellipsis" && v.header.titleHeight <= v.header.line * 1.5, at + "the header's title is one line, cut with an ellipsis" + show);
       assert.ok(v.header.oneRow && v.header.height < 90, at + "the header is one row" + show);
       if (w < 900) assert.deepEqual(v.header.parts, ["Back", TITLE, "More"], at + "Back, the title and More" + show);
-      else assert.ok(v.header.parts[0] === TITLE && ["Rename", "Move", "Summarise"].every(x => v.header.parts.includes(x)) && !v.header.parts.includes("More"), at + "the title and the controls" + show);
+      else assert.ok(v.header.parts[0] === TITLE && ["Rename", "Move"].every(x => v.header.parts.includes(x)) && !v.header.parts.includes("Summarise") && !v.header.parts.includes("More"), at + "the title and the controls" + show);
       assert.ok(v.header.pageScroll, at + "the page does not scroll sideways" + show);
       assert.ok(v.intro.first && v.intro.title === TITLE && /You, /.test(v.intro.members), at + "the whole title and the members are the first block of the posts" + show);
       if (w < 900) assert.ok(v.intro.lines >= 2, at + "the whole title wraps" + show);
