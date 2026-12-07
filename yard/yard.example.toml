@@ -175,7 +175,7 @@ check_env = []
 # its name, or a prefix of it, is in that harness's models.
 # via: "delegate" (the default) runs the job through `delegate run`;
 # "builtin" has `yard supervise` start and hold the harness itself, which
-# yard can do for "claude" only. Before you set via = "builtin", write the
+# yard can do for "claude" and "fiber" only. Before you set via = "builtin", write the
 # harnesses each lane host must not run into that host's worker.toml
 # refuse_harness (deploy/INSTALL.md): a builtin job does not pass through
 # delegate's own refusals.
@@ -190,6 +190,14 @@ via = "delegate"
 [harness.example-agent]
 program = "example-agent"
 models = ["model-a", "model-b"]
+
+# Fiber's sessions run in its hub, a daemon reached over a socket
+# ($FIBER_HOME/run/hub), so they do not get the job's environment.
+[harness.fiber]
+program = "fiber"
+models = ["fiber/"]
+via = "delegate"
+carries_env = false
 
 # The models per model job kind, as `delegate models` ids, with an optional
 # effort (low, medium, high, xhigh or max) and the model's family. A step is

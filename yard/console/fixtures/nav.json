@@ -134,31 +134,39 @@
       "mark": {
         "glyph": "key",
         "colour": "green"
-      }
+      },
+      "picture": null
     },
     "flywheel": {
       "mark": {
         "glyph": "crown",
         "colour": "rose"
-      }
+      },
+      "picture": null
     },
     "switchyard": {
       "mark": {
         "glyph": "pill",
         "colour": "teal"
-      }
+      },
+      "picture": null
     },
     "coordinator": {
       "mark": {
         "glyph": "flag",
         "colour": "rose"
-      }
+      },
+      "picture": null
     },
     "design": {
       "mark": {
         "glyph": "arrow",
         "colour": "slate"
-      }
+      },
+      "picture": null
     }
+  },
+  "owner": {
+    "picture": null
   }
 }

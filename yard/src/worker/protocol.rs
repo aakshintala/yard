@@ -130,6 +130,10 @@ pub enum GitCall {
         recorded: Worktree,
         #[serde(default)]
         branch: Option<String>,
+        /// A move gave the saved work up (`--from-branch`): start from the
+        /// branch's head, not the wip ref. Absent from a yardd before it.
+        #[serde(default)]
+        given_up: bool,
     },
     WorktreeOn {
         repo: String,
@@ -958,6 +962,7 @@ mod tests {
             repo: "example/widgets".to_string(),
             recorded,
             branch: None,
+            given_up: false,
         };
         let message = Message::Git {
             id: 5,
