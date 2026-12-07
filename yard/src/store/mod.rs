@@ -86,7 +86,9 @@ pub use decisions::{
     Decision, DecisionKind, Proof, RoleDecision, Standing, round_limit_acknowledgement,
 };
 pub use events::EventRow;
-pub use experiment::{CostDay, Miss, MissDay, MissKind, SessionDay, SpecGapMiss};
+pub use experiment::{
+    CostDay, Miss, MissDay, MissKind, QualityDay, RulingRounds, SessionDay, SpecGapMiss,
+};
 pub use flakes::{CAPTURE_FILED, ISSUE_REOPENED, QUIET, SightingHeld, TICKET_REOPENED};
 pub use github_calls::GithubCall;
 pub use handoffs::{AUTHOR_NODES, Handoff, JOB_ENDED, form, node_of};
