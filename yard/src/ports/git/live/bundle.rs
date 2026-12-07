@@ -167,6 +167,55 @@ impl LiveGit {
         }))
     }
 
+    /// [`Git::bundle_commit`]: `commit`, which the ticket's worktree of
+    /// `repo` must hold, as a bundle with the one ref [`bundle_ref`] at it,
+    /// leaving out what the base branch held when the clone last fetched
+    /// it. Nothing is pushed: the taker of a `workflow_edit` park fetches
+    /// it into its own clone (parks.md section 3b).
+    pub fn bundle_of(
+        &self,
+        repo: &str,
+        ticket: TicketId,
+        commit: &CommitSha,
+    ) -> Result<Vec<u8>, PortError> {
+        let worktree = self.located(&repo_path(repo)?, ticket);
+        let path = &worktree.path;
+        if !path.exists() {
+            return Err(failed(format!("{ticket} has no worktree on this host")));
+        }
+        if commit.0.is_empty()
+            || !commit.0.chars().all(|c| c.is_ascii_hexdigit())
+            || !self.exists(path, &commit.0)?
+        {
+            return Err(failed(format!(
+                "{ticket}'s worktree does not hold commit {}",
+                commit.0
+            )));
+        }
+        let base = format!("refs/remotes/{REMOTE}/{}", self.main);
+        let have = self.exists(path, &base)? && !self.contains(path, &commit.0, &base)?;
+        let git_dir = PathBuf::from(self.git(path, &["rev-parse", "--absolute-git-dir"])?);
+        let file = git_dir.join("yard-park-bundle");
+        let name = bundle_ref(ticket);
+        let written = {
+            let _clone = self.lock_clone_of(&worktree)?;
+            self.git(path, &["update-ref", &name, &commit.0])?;
+            let file = super::path_text(&file)?;
+            let mut args = vec!["bundle", "create", "--quiet", file, name.as_str()];
+            if have {
+                args.extend(["--not", base.as_str()]);
+            }
+            let written = self.git(path, &args);
+            let deleted = self.git(path, &["update-ref", "-d", &name]);
+            written.and(deleted)
+        };
+        let read = written.and_then(|_| {
+            fs::read(&file).map_err(|error| failed(format!("{}: {error}", file.display())))
+        });
+        let _ = fs::remove_file(&file);
+        read
+    }
+
     /// The worker's half, on an adapter whose `clones` root is the worker's
     /// own root of bare repositories and whose token is the worker's. Under
     /// the bare repository's lock, which a delete of the ticket's branch

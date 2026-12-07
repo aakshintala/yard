@@ -141,7 +141,7 @@ pub use tickets::{
 };
 pub use tokens::{NewToken, Revoke, Token};
 pub use triage::{TriageFacts, Untriaged, WorkFacts};
-pub use workflow_edits::{BranchHeads, PUSH_HELD};
+pub use workflow_edits::{BranchHeads, CLOSE_HELD, PUSH_HELD};
 pub use works::{NewWork, Work, WorkKind};
 
 /// Every migration as `(name, sql)`, in name order: each file in

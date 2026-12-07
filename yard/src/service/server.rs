@@ -456,6 +456,17 @@ impl Server {
             Command::Adopt { ticket, by, note } => {
                 adopted(&self.lanes.adopt(*ticket, named(by)?, note)?)
             }
+            // Written by the git of the ticket's host; the caller's `yard`
+            // writes it to `--out` (parks.md section 3b).
+            Command::Park {
+                command: crate::cli::ParkCommand::Bundle { ticket, by, .. },
+            } => {
+                let store = Store::open_configured(&self.config, self.clock.clone())?;
+                let (commit, to) = store.bundle_commit(*ticket, named(by)?)?;
+                drop(store);
+                let bytes = self.lanes.park_bundle(*ticket, &commit)?;
+                crate::cli::park_bundle(*ticket, &commit, &to, &bytes)
+            }
             Command::Import { command } => {
                 let store = Store::open_configured(&self.config, self.clock.clone())?;
                 let github = crate::cli::live_github(&self.config, "main", &self.shared.tokens)?;

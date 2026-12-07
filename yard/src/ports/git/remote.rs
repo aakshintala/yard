@@ -8,7 +8,8 @@ use std::sync::Arc;
 use serde::de::DeserializeOwned;
 
 use super::{
-    Git, Located, MergeMain, MergeTree, Resolution, WorkflowFile, Worktree, WorktreeState,
+    ClosedWorkflows, Git, Located, MergeMain, MergeTree, Resolution, WorkflowFiles, Worktree,
+    WorktreeState,
 };
 use crate::ports::PortError;
 use crate::ports::job_runner::remote::{LaneToken, Workers};
@@ -241,7 +242,7 @@ impl Git for RemoteGit {
         self.in_worktree(worktree, |worktree| GitCall::Workflows { worktree })
     }
 
-    fn workflow_files(&self, worktree: &Worktree) -> Result<Vec<WorkflowFile>, PortError> {
+    fn workflow_files(&self, worktree: &Worktree) -> Result<WorkflowFiles, PortError> {
         self.in_worktree(worktree, |worktree| GitCall::WorkflowFiles { worktree })
     }
 
@@ -331,5 +332,30 @@ impl Git for RemoteGit {
     fn delete_closed(&self, repo: &str, ticket: TicketId) -> Result<(), PortError> {
         let repo = repo.to_string();
         self.call(ticket, GitCall::DeleteClosed { repo })
+    }
+
+    fn closed_workflows(
+        &self,
+        repo: &str,
+        ticket: TicketId,
+    ) -> Result<Option<ClosedWorkflows>, PortError> {
+        let repo = repo.to_string();
+        self.call(ticket, GitCall::ClosedWorkflows { repo })
+    }
+
+    /// The runner writes it; the bytes come back as base64.
+    fn bundle_commit(
+        &self,
+        repo: &str,
+        ticket: TicketId,
+        commit: &CommitSha,
+    ) -> Result<Vec<u8>, PortError> {
+        use base64::Engine as _;
+        let repo = repo.to_string();
+        let commit = commit.clone();
+        let text: String = self.call(ticket, GitCall::BundleCommit { repo, commit })?;
+        base64::engine::general_purpose::STANDARD
+            .decode(text)
+            .map_err(|e| failed(format!("the runner's bundle: {e}")))
     }
 }

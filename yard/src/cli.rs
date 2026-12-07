@@ -1467,6 +1467,21 @@ pub enum ParkCommand {
         #[arg(long)]
         by: Option<String>,
     },
+    /// Write the commit a `workflow_edit` park holds (the held head, or the
+    /// commit a close would save) to a git bundle with one ref, for the
+    /// park's taker to fetch into its own clone and push with a `workflows`
+    /// token. Prints the commit and the ref to push it to.
+    Bundle {
+        #[arg(value_parser = parse_ticket)]
+        ticket: TicketId,
+        /// The file the bundle is written to, on the caller's host.
+        #[arg(long)]
+        out: PathBuf,
+        /// The park's taker. Checked against the caller's token: it must be the caller's own name.
+        /// Default: the caller.
+        #[arg(long)]
+        by: Option<String>,
+    },
 }
 
 #[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
@@ -1924,12 +1939,12 @@ pub fn run(cli: &Cli) -> Result<Output, CliError> {
     }
     if cli.direct {
         let yard = std::env::current_exe().map_err(CliError::Exe)?;
-        return run_live(cli, &yard);
+        return write_bundle(&cli.command, run_live(cli, &yard)?);
     }
     let config = cli.config.as_deref().map(Config::load).transpose()?;
     let mut request = request(&cli.command)?;
     request.token = token(config.as_ref(), &env_token)?;
-    send(config.as_ref(), &request)
+    write_bundle(&cli.command, send(config.as_ref(), &request)?)
 }
 
 /// Send `request` to `yardd`: to the network API at [`api_url`], else on the
@@ -2278,6 +2293,9 @@ fn live_repo(command: &Command, store: &Store) -> Result<Option<String>, CliErro
     Ok(match command {
         Command::Run { ticket, .. }
         | Command::Adopt { ticket, .. }
+        | Command::Park {
+            command: ParkCommand::Bundle { ticket, .. },
+        }
         | Command::Unpark { ticket, .. } => Some(store.ticket(*ticket)?.repo),
         _ => None,
     })
@@ -2448,6 +2466,17 @@ pub fn execute(command: &Command, env: &Env<'_>, stdin: &mut dyn Read) -> Result
             let by = named(by)?;
             let rows = conductor::adopt(env.store, env.git, env.github, *ticket, by, note)?;
             adopted(&rows)
+        }
+        Command::Park {
+            command: ParkCommand::Bundle { ticket, by, .. },
+        } => {
+            let (commit, to) = env.store.bundle_commit(*ticket, named(by)?)?;
+            let repo = env.store.ticket(*ticket)?.repo;
+            let bytes = env
+                .git
+                .bundle_commit(&repo, *ticket, &commit)
+                .map_err(ConductorError::from)?;
+            park_bundle(*ticket, &commit, &to, &bytes)
         }
         Command::Import { command } => {
             import_command(command, env.store, env.config, env.github, stdin)
@@ -3139,6 +3168,9 @@ pub fn execute_store_on(
             Output::new(post, text)
         }
         Command::Park {
+            command: ParkCommand::Bundle { .. },
+        } => Err(CliError::NeedsService("park bundle")),
+        Command::Park {
             command:
                 ParkCommand::Move {
                     ticket,
@@ -3695,6 +3727,55 @@ fn doc_path(doc: &str) -> Result<(), CliError> {
 /// The longest ruling `yard unpark --ruling` takes, in characters.
 pub(crate) const NOTE_MAX: usize = 2_000;
 
+/// What `yard park bundle` gets back from where the bundle is written: the
+/// commit, the ref to push it to and the bundle as base64. [`run`] writes
+/// the bundle to `--out` on the caller's host and prints the rest.
+pub(crate) fn park_bundle(
+    ticket: TicketId,
+    commit: &crate::types::CommitSha,
+    to: &str,
+    bytes: &[u8],
+) -> Result<Output, CliError> {
+    use base64::Engine as _;
+    let bundle = base64::engine::general_purpose::STANDARD.encode(bytes);
+    let reference = crate::ports::git::live::bundle::bundle_ref(ticket);
+    let text = format!(
+        "{ticket}: commit {commit} is in the bundle as {reference}. In a clone of the repo, \
+         `git fetch <file> {reference}`, then push {commit} to {to} with `yard gh-token \
+         --workflows`, and `yard unpark {ticket}`",
+        commit = commit.0
+    );
+    Output::new(
+        json!({ "ticket": ticket, "commit": commit, "to": to, "ref": reference, "bundle": bundle }),
+        text,
+    )
+}
+
+/// `yard park bundle`: write the bundle `output` carries to `out`, and keep
+/// it out of what is printed.
+fn write_bundle(command: &Command, mut output: Output) -> Result<Output, CliError> {
+    use base64::Engine as _;
+    let Command::Park {
+        command: ParkCommand::Bundle { out, .. },
+    } = command
+    else {
+        return Ok(output);
+    };
+    let Some(Value::String(bundle)) = output
+        .value
+        .as_object_mut()
+        .and_then(|v| v.remove("bundle"))
+    else {
+        return Err(CliError::Service("yardd sent no bundle".to_string()));
+    };
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(bundle)
+        .map_err(|error| CliError::Service(format!("the bundle yardd sent: {error}")))?;
+    std::fs::write(out, bytes).map_err(CliError::Body)?;
+    output.value["out"] = json!(out);
+    Ok(output)
+}
+
 /// What `yard adopt` prints: the rows it appended.
 pub(crate) fn adopted(rows: &[EventRow]) -> Result<Output, CliError> {
     let text = rows.iter().map(event_line).collect::<Vec<_>>().join("\n");
@@ -3756,7 +3837,7 @@ pub fn by_of(command: &mut Command) -> Option<&mut Option<String>> {
                 | TicketCommand::Mark { by, .. },
         }
         | Command::Park {
-            command: ParkCommand::Move { by, .. },
+            command: ParkCommand::Move { by, .. } | ParkCommand::Bundle { by, .. },
         }
         | Command::Diagnose {
             command: DiagnoseCommand::Again { by, .. },
@@ -10988,6 +11069,66 @@ esac
                 .replies
                 .iter()
                 .any(|post| post.kind == PostKind::Answer)
+        );
+    }
+
+    /// `yard park bundle` (parks.md section 3b): the park's taker gets the
+    /// held commit as a bundle written to `--out`, with the commit and the
+    /// ref to push it to printed; anyone else, and a ticket not parked
+    /// `workflow_edit`, is refused.
+    #[test]
+    fn a_park_bundle_is_written_to_out_for_the_parks_taker() {
+        let world = World::new("park-bundle");
+        world.new_ticket("a", &[]);
+        let (store, id) = (&world.store, TicketId(1));
+        let repo = store.ticket(id).unwrap().repo;
+        world.git.worktree(&repo, id).unwrap();
+        let out = world.dir.join("t-1.bundle");
+        let out_text = out.to_str().unwrap().to_string();
+        let bundle = |by: &str| -> Result<Output, CliError> {
+            let args = ["park", "bundle", "t-1", "--out", &out_text, "--by", by];
+            let output = world.yard(&args)?;
+            let cli = Cli::try_parse_from(["yard", "--config", "c"].iter().chain(&args)).unwrap();
+            write_bundle(&cli.command, output)
+        };
+        let refused = bundle("switchyard").unwrap_err().to_string();
+        assert!(refused.contains("not parked workflow_edit"), "{refused}");
+
+        let held = json!({
+            "commit": "c1", "branch": "yard/t-1", "remote": null, "paths": [".github/workflows/ci.yml"],
+            "permissions": [], "question": null,
+        });
+        store.append_event(id, "push.held", &held).unwrap();
+        let park = json!({"step": "push", "reason": "workflow_edit", "seen": "s", "logs": []});
+        store.append_event(id, "parked", &park).unwrap();
+        let taker = store.open_park(id).unwrap().unwrap().addressee;
+        let other = if taker == "flywheel" {
+            "surveyor"
+        } else {
+            "flywheel"
+        };
+        let refused = bundle(other).unwrap_err().to_string();
+        assert!(refused.contains("only its taker"), "{refused}");
+        assert!(!out.exists());
+
+        let output = bundle(&taker).unwrap();
+        assert_eq!(std::fs::read_to_string(&out).unwrap(), "bundle t-1 c1");
+        assert_eq!(output.value["commit"], "c1");
+        assert_eq!(output.value["to"], "refs/heads/yard/t-1");
+        assert!(output.value.get("bundle").is_none(), "{}", output.value);
+        assert!(
+            output.text.contains("refs/yard/bundle/t-1"),
+            "{}",
+            output.text
+        );
+        assert!(
+            output.text.contains("refs/heads/yard/t-1"),
+            "{}",
+            output.text
+        );
+        assert_eq!(
+            world.git.bundles(),
+            [(id, crate::types::CommitSha("c1".to_string()))]
         );
     }
 

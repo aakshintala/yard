@@ -3,8 +3,8 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 
 use super::{
-    Git, Located, MergeMain, MergeTree, Remerged, Resolution, Undone, WorkflowFile, Worktree,
-    WorktreeState,
+    ClosedWorkflows, Git, Located, MergeMain, MergeTree, Remerged, Resolution, Undone,
+    WorkflowFile, WorkflowFiles, Worktree, WorktreeState,
 };
 use crate::ports::PortError;
 use crate::types::{CommitSha, TicketId};
@@ -52,6 +52,18 @@ pub struct FakeGit {
     workflows: RefCell<Vec<String>>,
     /// What `workflow_files` returns.
     workflow_files: RefCell<Vec<WorkflowFile>>,
+    /// The remote branch's head `workflow_files` read: `None`, no branch.
+    remote_head: RefCell<Option<CommitSha>>,
+    /// The workflow paths a close's saved commit changes. GitHub refuses
+    /// the save of each one the closed ref does not hold yet.
+    closed_workflows: RefCell<Vec<String>>,
+    /// The workflow paths a holder of `workflows` pushed to the closed ref.
+    closed_held: RefCell<Vec<String>>,
+    /// Each bundle `bundle_commit` wrote: the ticket and the commit.
+    bundles: RefCell<Vec<(TicketId, CommitSha)>>,
+    /// The next `save_closed` is refused for want of `workflows`, though
+    /// no compare saw a workflow change.
+    refuse_save_workflows: Cell<bool>,
     /// Paths `on_main` leaves out: every other path is at main.
     not_on_main: RefCell<Vec<String>>,
     /// Lines `has_line` finds in no file: every other non-empty line is
@@ -166,6 +178,11 @@ impl FakeGit {
             changed_paths: RefCell::new(Vec::new()),
             workflows: RefCell::new(Vec::new()),
             workflow_files: RefCell::new(Vec::new()),
+            remote_head: RefCell::new(None),
+            closed_workflows: RefCell::new(Vec::new()),
+            closed_held: RefCell::new(Vec::new()),
+            bundles: RefCell::new(Vec::new()),
+            refuse_save_workflows: Cell::new(false),
             not_on_main: RefCell::new(Vec::new()),
             absent_lines: RefCell::new(Vec::new()),
             moves_on_ancestor: RefCell::new(None),
@@ -323,6 +340,39 @@ impl FakeGit {
     /// What `workflow_files` returns from now on.
     pub fn set_workflow_files(&self, files: &[WorkflowFile]) {
         *self.workflow_files.borrow_mut() = files.to_vec();
+    }
+
+    /// The remote branch's head `workflow_files` reads from now on; `None`
+    /// for a branch not on the remote.
+    pub fn set_remote_head(&self, head: Option<&str>) {
+        *self.remote_head.borrow_mut() = head.map(|head| CommitSha(head.to_string()));
+    }
+
+    /// The workflow paths a close's saved commit changes from now on.
+    pub fn set_closed_workflows(&self, paths: &[&str]) {
+        *self.closed_workflows.borrow_mut() = paths.iter().map(|path| path.to_string()).collect();
+    }
+
+    /// A holder of `workflows` pushed the close's commit, holding `paths`,
+    /// to the closed ref: GitHub accepts a later save of the same change.
+    pub fn push_closed_by_hand(&self, ticket: TicketId, paths: &[&str]) {
+        self.closed_held
+            .borrow_mut()
+            .extend(paths.iter().map(|path| path.to_string()));
+        self.closed
+            .borrow_mut()
+            .insert(ticket, CommitSha(format!("saved-{ticket}")));
+    }
+
+    /// Make the next `save_closed` fail as GitHub refuses a workflow change
+    /// the compare did not see.
+    pub fn refuse_next_save_for_workflows(&self) {
+        self.refuse_save_workflows.set(true);
+    }
+
+    /// Every bundle `bundle_commit` wrote, oldest first.
+    pub fn bundles(&self) -> Vec<(TicketId, CommitSha)> {
+        self.bundles.borrow().clone()
     }
 
     /// What `workflows` returns from now on: the text of each workflow file.
@@ -711,8 +761,11 @@ impl Git for FakeGit {
         Ok(self.workflows.borrow().clone())
     }
 
-    fn workflow_files(&self, _worktree: &Worktree) -> Result<Vec<WorkflowFile>, PortError> {
-        Ok(self.workflow_files.borrow().clone())
+    fn workflow_files(&self, _worktree: &Worktree) -> Result<WorkflowFiles, PortError> {
+        Ok(WorkflowFiles {
+            remote: self.remote_head.borrow().clone(),
+            files: self.workflow_files.borrow().clone(),
+        })
     }
 
     fn on_main(&self, _worktree: &Worktree, paths: &[String]) -> Result<Vec<String>, PortError> {
@@ -1027,6 +1080,29 @@ impl Git for FakeGit {
                 message: "push refs/yard/closed: refused by the fake remote".to_string(),
             });
         }
+        // As GitHub: a workflow change the ref does not hold yet is refused
+        // to a token without `workflows`; one it holds is accepted.
+        let held = self.closed_held.borrow();
+        let anyway = self
+            .refuse_save_workflows
+            .replace(false)
+            .then(|| ".github/workflows/ci.yml".to_string());
+        let unheld = self
+            .closed_workflows
+            .borrow()
+            .iter()
+            .find(|path| !held.contains(path))
+            .cloned();
+        if let Some(path) = anyway.or(unheld) {
+            return Err(PortError::Failed {
+                port: "git",
+                message: format!(
+                    "git push failed: remote: refusing to allow a GitHub App to create or \
+                     update workflow `{path}` without `workflows` permission"
+                ),
+            });
+        }
+        drop(held);
         let commit = CommitSha(format!("saved-{ticket}"));
         let parent = self.branch_head();
         self.parents.borrow_mut().insert(commit.clone(), parent);
@@ -1037,6 +1113,51 @@ impl Git for FakeGit {
     fn delete_closed(&self, _repo: &str, ticket: TicketId) -> Result<(), PortError> {
         self.closed.borrow_mut().remove(&ticket);
         Ok(())
+    }
+
+    /// The commit is `saved-<ticket>`, as `save_closed` names it; each path
+    /// of [`FakeGit::set_closed_workflows`] differs from the remote branch
+    /// and the base.
+    fn closed_workflows(
+        &self,
+        _repo: &str,
+        ticket: TicketId,
+    ) -> Result<Option<ClosedWorkflows>, PortError> {
+        if !self.has_worktree(ticket) {
+            return Ok(None);
+        }
+        let files = self
+            .closed_workflows
+            .borrow()
+            .iter()
+            .map(|path| WorkflowFile {
+                path: path.clone(),
+                head: Some("on: push\njobs: {changed: {runs-on: x}}\n".to_string()),
+                remote: None,
+                base: Some("on: push\njobs: {base: {runs-on: x}}\n".to_string()),
+            })
+            .collect();
+        Ok(Some(ClosedWorkflows {
+            commit: CommitSha(format!("saved-{ticket}")),
+            files,
+        }))
+    }
+
+    /// The bundle's bytes are `bundle <ticket> <commit>`.
+    fn bundle_commit(
+        &self,
+        _repo: &str,
+        ticket: TicketId,
+        commit: &CommitSha,
+    ) -> Result<Vec<u8>, PortError> {
+        if !self.has_worktree(ticket) {
+            return Err(PortError::Failed {
+                port: "git",
+                message: format!("{ticket} has no worktree on this host"),
+            });
+        }
+        self.bundles.borrow_mut().push((ticket, commit.clone()));
+        Ok(format!("bundle {ticket} {}", commit.0).into_bytes())
     }
 }
 

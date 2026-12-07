@@ -1081,6 +1081,15 @@ impl Runner {
                 GitCall::Bundle { repo, outgoing } => {
                     json(serde_json::to_value(git.bundle(&repo, ticket, outgoing)?))
                 }
+                GitCall::ClosedWorkflows { repo } => {
+                    json(serde_json::to_value(git.closed_workflows(&repo, ticket)?))
+                }
+                GitCall::BundleCommit { repo, commit } => {
+                    use base64::Engine as _;
+                    let bytes = git.bundle_commit(&repo, ticket, &commit)?;
+                    let text = base64::engine::general_purpose::STANDARD.encode(bytes);
+                    json(serde_json::to_value(text))
+                }
                 // Every write to the remote goes from the worker's own
                 // repository, never from here, where a lane can write.
                 GitCall::Push { .. }

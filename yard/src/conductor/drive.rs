@@ -1764,12 +1764,18 @@ impl Conductor<'_> {
                 // No lane or conductor token may push a workflow edit: the
                 // push is held for a role with the `workflows` grant, and a
                 // `permissions:` change asks the owner too.
-                let edits = super::workflow_edits(&self.git.workflow_files(worktree)?);
+                let read = self.git.workflow_files(worktree)?;
+                let remote = read.remote.as_ref();
+                let edits = super::workflow_edits(&read.files);
                 if !edits.paths.is_empty() {
                     let branch = pr_branch(ticket, worktree);
-                    let question =
-                        self.store
-                            .hold_push(self.held(ticket.id), head, &branch, &edits)?;
+                    let question = self.store.hold_push(
+                        self.held(ticket.id),
+                        head,
+                        &branch,
+                        remote,
+                        &edits,
+                    )?;
                     return Err(Halt::Park(workflow_edit(step, head, &edits, question)));
                 }
                 // An open PR's body is written again at every push: the
@@ -1795,7 +1801,7 @@ impl Conductor<'_> {
                     };
                     let branch = pr_branch(ticket, worktree);
                     self.store
-                        .hold_push(self.held(ticket.id), head, &branch, &edits)?;
+                        .hold_push(self.held(ticket.id), head, &branch, remote, &edits)?;
                     return Err(Halt::Park(workflow_edit(step, head, &edits, None)));
                 }
                 let commit = match (pushed, &ticket.branch) {
@@ -1804,6 +1810,10 @@ impl Conductor<'_> {
                     }
                     (pushed, _) => pushed?,
                 };
+                // The push holds no workflow change, so none of
+                // `permissions:`: a question a held push asked the owner is
+                // closed as withdrawn (parks.md section 3b).
+                self.store.withdraw_permissions(ticket.id)?;
                 Event::Pushed { commit }
             }
             Step::OpenPr => {
@@ -2147,12 +2157,21 @@ impl Conductor<'_> {
                         let logs = github.failed_logs(&ticket.repo, commit)?;
                         format!("{brief}\n\n{}", ci_failure(commit, &logs))
                     }
+                    // A ruling sent a held workflow change back: the fix
+                    // acts on the ruling, on the paths the park named, and
+                    // is sent no finding (parks.md section 3b).
+                    Some(ParkReason::WorkflowEdit) => {
+                        findings.clear();
+                        let paths = self.held_paths(ticket.id)?;
+                        format!("{brief}\n\n{}", workflow_sent_back(&paths))
+                    }
                     _ => brief,
                 };
                 // A ruling on a `surveyor` park: the fix acts on it.
                 let brief = self.with_answered_park(ticket.id, facts, brief)?;
                 let round = facts.fixes + 1;
                 let sent: Vec<FindingId> = findings.iter().map(|finding| finding.id).collect();
+                let workflow = facts.fix_owed == Some(ParkReason::WorkflowEdit);
                 let (job, result) = job(JobKind::Fix, worktree, brief, findings)?;
                 // The head is where the worktree is, not what the record says:
                 // a crash after the commit leaves nothing to commit on the
@@ -2161,7 +2180,10 @@ impl Conductor<'_> {
                 // stays and the verify judges the refutations on the report.
                 let commit = match self.git.changed(worktree)? {
                     true => {
-                        let message = format!("{}: fix review findings, round {round}", ticket.id);
+                        let message = match workflow {
+                            true => format!("{}: the workflow change, as ruled", ticket.id),
+                            false => format!("{}: fix review findings, round {round}", ticket.id),
+                        };
                         self.commit_job_work(ticket.id, job, worktree, &message)?
                     }
                     false => self.git.current_head(worktree)?,
@@ -3274,6 +3296,24 @@ impl Conductor<'_> {
         }))
     }
 
+    /// The workflow paths the ticket's last held push changes.
+    fn held_paths(&self, ticket: TicketId) -> Result<Vec<String>, StoreError> {
+        let rows = self.store.events(ticket)?;
+        let held = rows
+            .iter()
+            .rev()
+            .find(|row| row.name == crate::store::PUSH_HELD);
+        Ok(held
+            .and_then(|row| row.payload["paths"].as_array())
+            .map(|paths| {
+                paths
+                    .iter()
+                    .filter_map(|path| path.as_str().map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default())
+    }
+
     /// `brief` with, for a repair a ruling started (`facts.answering`), the
     /// park that ruling released, by its `seq`, and the ruling's text.
     fn with_answered_park(
@@ -3602,8 +3642,44 @@ impl Conductor<'_> {
     /// Save the closed ticket's worktree under its ref and record it; park
     /// for the closer when the commit or the push fails. A host that is down
     /// is a wait, as anywhere else.
+    ///
+    /// The push step's compare runs first, on the commit the save would push
+    /// (parks.md section 3b): a workflow change is not pushed, and the ticket
+    /// parks `workflow_edit` for that reason's taker, the close standing.
+    /// Once an unpark released that park, the taker has pushed the change to
+    /// the ref, and the save is pushed with no compare. A save GitHub refuses
+    /// for want of `workflows` parks the same way, with its message.
     fn save_closed(&self, ticket: &Ticket, facts: &Facts) -> Result<(), Halt> {
         let reference = crate::ports::git::closed_ref(ticket.id);
+        let held = |commit: Option<CommitSha>, paths: Vec<String>, refusal: Option<&str>| {
+            let commit = commit.unwrap_or_else(|| CommitSha("the worktree as it stands".into()));
+            self.store
+                .hold_close(self.held(ticket.id), &commit, &reference, &paths)?;
+            let mut report = ParkReport {
+                step: Step::AfterMerge,
+                reason: ParkReason::WorkflowEdit,
+                seen: close_workflow_seen(ticket.id, &reference, &commit, &paths, refusal),
+                logs: Vec::new(),
+            };
+            let (name, payload) = self.parked_row(&mut report)?;
+            self.store
+                .append_held(self.held(ticket.id), &name, &payload)?;
+            Err(Halt::Parked(report))
+        };
+        let compared = match self.git.closed_workflows(&ticket.repo, ticket.id) {
+            Ok(compared) => compared,
+            Err(error @ PortError::HostDown { .. }) => return Err(error.into()),
+            Err(error) => return self.save_failed(ticket, facts, &reference, error),
+        };
+        let Some(compared) = compared else {
+            return Ok(());
+        };
+        if !facts.close_save_released {
+            let edits = super::workflow_edits(&compared.files);
+            if !edits.paths.is_empty() {
+                return held(Some(compared.commit), edits.paths, None);
+            }
+        }
         let error = match self.git.save_closed(&ticket.repo, ticket.id) {
             Ok(Some(commit)) => {
                 self.append(ticket.id, &Event::CloseSaved { reference, commit })?;
@@ -3613,6 +3689,23 @@ impl Conductor<'_> {
             Err(error @ PortError::HostDown { .. }) => return Err(error.into()),
             Err(error) => error,
         };
+        if let PortError::Failed { message, .. } = &error
+            && let Some(paths) = super::refused_for_workflows(message)
+        {
+            return held(Some(compared.commit), paths, Some(message));
+        }
+        self.save_failed(ticket, facts, &reference, error)
+    }
+
+    /// The close's save failed for a reason no role's push fixes: park
+    /// `job_failed` for the closer with git's error.
+    fn save_failed(
+        &self,
+        ticket: &Ticket,
+        facts: &Facts,
+        reference: &str,
+        error: PortError,
+    ) -> Result<(), Halt> {
         let mut report = ParkReport {
             step: Step::AfterMerge,
             reason: ParkReason::JobFailed,
@@ -5300,7 +5393,47 @@ fn undone_section(ticket: &Ticket, resolution: &Resolution) -> String {
     text
 }
 
-/// The remote branch the ticket's PR is from: its `branch`, else the lane's.
+/// What a fix job a ruling on a `workflow_edit` park started is told, past
+/// the park and the ruling `with_answered_park` gives it.
+fn workflow_sent_back(paths: &[String]) -> String {
+    let paths = match paths.is_empty() {
+        true => "a workflow file".to_string(),
+        false => paths.join(", "),
+    };
+    format!(
+        "## The workflow change was sent back\n\nThe push of this branch was held because it \
+         changes {paths} under `.github/workflows/`, and the ruling above sends that change \
+         back. Change those paths as the ruling says. A push that still changes a workflow \
+         parks again for a holder of `workflows`.\n"
+    )
+}
+
+/// The `seen` of the `workflow_edit` park a close's save opens: the ref, the
+/// commit and the paths, and what the taker does.
+fn close_workflow_seen(
+    ticket: TicketId,
+    reference: &str,
+    commit: &CommitSha,
+    paths: &[String],
+    refusal: Option<&str>,
+) -> String {
+    let paths = match paths.is_empty() {
+        true => "a workflow".to_string(),
+        false => paths.join(", "),
+    };
+    let mut seen = format!(
+        "The close saves the worktree to {reference}, and commit {} edits {paths}, which no \
+         token without `workflows` may push. Get it with `yard park bundle {ticket} --out \
+         <file>`, push it to {reference} with `yard gh-token --workflows`, then `yard unpark \
+         {ticket}`: yardd saves the worktree again and the close goes on.",
+        commit.0
+    );
+    if let Some(refusal) = refusal {
+        seen.push_str(&format!("\nGitHub refused the save: {refusal}"));
+    }
+    seen
+}
+
 /// The park of a push held because it edits a workflow: what the taker
 /// pushes and how it releases it.
 fn workflow_edit(
@@ -5333,6 +5466,7 @@ fn workflow_edit(
     }
 }
 
+/// The remote branch the ticket's PR is from: its `branch`, else the lane's.
 fn pr_branch(ticket: &Ticket, lane: &Worktree) -> String {
     ticket.branch.clone().unwrap_or_else(|| lane.branch.clone())
 }
