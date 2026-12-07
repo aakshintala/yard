@@ -45,6 +45,8 @@ mod roles;
 mod rounds;
 mod runs;
 mod service;
+mod sessions;
+pub use sessions::{Correction, RoleSession, Write, WriteKind};
 mod slots;
 mod tickets;
 mod tokens;
@@ -77,7 +79,7 @@ pub use brief_facts::EarlierActivation;
 pub use claims::{Claim, Held};
 pub use commitments::{
     Commitment, CommitmentState, TEXT_MAX_BYTES, TRIGGER_FORMS, Trigger, YARDD, age_words,
-    format_at, format_stamp, parse_day, parse_stamp, stamp_before,
+    format_at, format_stamp, parse_at, parse_day, parse_stamp, stamp_before,
 };
 pub use conditions::{OpenCondition, WaitStat, condition_roles, harness_condition, harness_host};
 pub use decisions::{
@@ -337,6 +339,8 @@ pub enum StoreError {
     NoParkEvent(i64),
     #[error("no activation A-{0}")]
     NoActivation(i64),
+    #[error("no session S-{0}")]
+    NoSession(i64),
     #[error("journal line J-{0} does not exist")]
     NoJournalLine(i64),
     /// A journal rule refused the call (roles.md, section 10).

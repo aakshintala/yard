@@ -1762,7 +1762,7 @@ fn claimed_name(command: &Command) -> Option<&str> {
         } => Some(role),
         Command::Miss { by, .. }
         | Command::Session {
-            command: SessionCommand::Record { by, .. },
+            command: SessionCommand::Record { by, .. } | SessionCommand::Reset { by, .. },
         } => by.as_deref(),
         _ => None,
     }
