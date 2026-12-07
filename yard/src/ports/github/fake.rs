@@ -945,6 +945,15 @@ impl GitHub for FakeGitHub {
         Ok(())
     }
 
+    fn issue_labels(&self, _repo: &str, issue: IssueNumber) -> Result<Vec<String>, PortError> {
+        self.issues
+            .borrow()
+            .iter()
+            .find(|found| found.number == issue)
+            .map(|found| found.labels.clone())
+            .ok_or_else(|| failed(format!("#{issue}: no such issue")))
+    }
+
     fn base_runs_since(&self, _repo: &str, since: Timestamp) -> Result<u32, PortError> {
         self.base_runs_asked.borrow_mut().push(since);
         self.base_runs

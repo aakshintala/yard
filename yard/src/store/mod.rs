@@ -71,7 +71,7 @@ pub use brief_facts::EarlierActivation;
 pub use claims::{Claim, Held};
 pub use commitments::{
     Commitment, CommitmentState, TEXT_MAX_BYTES, TRIGGER_FORMS, Trigger, YARDD, format_at,
-    parse_day, stamp_before,
+    format_stamp, parse_day, parse_stamp, stamp_before,
 };
 pub use conditions::{OpenCondition, condition_roles, harness_condition, harness_host};
 pub use decisions::{

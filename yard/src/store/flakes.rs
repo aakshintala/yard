@@ -113,13 +113,26 @@ impl Store {
         Ok(())
     }
 
-    /// Ask for `ticket` to close [`QUIET`], by `yardd`, when it is open and
-    /// still holds its `sighting` hold, in one transaction. Returns whether
-    /// it asked.
-    pub fn close_quiet(&self, ticket: TicketId) -> Result<bool, StoreError> {
+    /// Ask for `ticket` to close [`QUIET`], by `yardd`, in one transaction,
+    /// when it is open, its `sighting` hold is the one set at `since` (the
+    /// hold whose age and runs were judged: a hold set again is another) and
+    /// no close request of any reason is open. A close already asked for is
+    /// left alone, so a close of another reason keeps its reason and a
+    /// request is made once. Returns whether it asked.
+    pub fn close_quiet(&self, ticket: TicketId, since: Timestamp) -> Result<bool, StoreError> {
         let tx = self.transaction()?;
-        let held = self.holds(ticket)?.contains(&Hold::Sighting);
-        if !held || self.ticket(ticket)?.state == TicketState::Closed {
+        let set_at: Option<i64> = self
+            .conn
+            .query_row(
+                "SELECT set_at FROM holds WHERE ticket_id = ?1 AND kind = 'sighting'",
+                [ticket.0],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if set_at != Some(since.0)
+            || self.ticket(ticket)?.state == TicketState::Closed
+            || self.close_requested()?.contains(&ticket)
+        {
             return Ok(false);
         }
         let close = json!({ "reason": QUIET, "by": super::YARDD });
@@ -127,6 +140,34 @@ impl Store {
         tx.execute("DELETE FROM claims WHERE ticket_id = ?1", [ticket.0])?;
         tx.commit()?;
         Ok(true)
+    }
+
+    /// When `ticket`'s `sighting` hold was set, when it has one.
+    pub fn sighting_set_at(&self, ticket: TicketId) -> Result<Option<Timestamp>, StoreError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT set_at FROM holds WHERE ticket_id = ?1 AND kind = 'sighting'",
+                [ticket.0],
+                |row| row.get(0).map(Timestamp),
+            )
+            .optional()?)
+    }
+
+    /// When the close of `ticket` was asked for, if it is closed and that
+    /// close was [`QUIET`]: a comment posted after it is a sighting that
+    /// opens the ticket again, whether or not the poll saw it before the
+    /// close finished.
+    pub fn quiet_closed_at(&self, ticket: TicketId) -> Result<Option<Timestamp>, StoreError> {
+        if !self.closed_quiet(ticket)? {
+            return Ok(None);
+        }
+        Ok(self
+            .events(ticket)?
+            .iter()
+            .rev()
+            .find(|event| event.name == "close.requested")
+            .map(|event| event.at))
     }
 
     /// Whether `ticket` is closed and its last close was [`QUIET`].
@@ -137,9 +178,10 @@ impl Store {
         Ok(last_close_reason(&self.events(ticket)?).as_deref() == Some(QUIET))
     }
 
-    /// Open again a ticket closed [`QUIET`]: state `open` and
-    /// `ticket.reopened` by `by`, in the caller's transaction or its own.
-    /// Any other ticket is left as it is. Returns whether it opened it.
+    /// Open again a ticket closed [`QUIET`]: state `open`, no hold of any
+    /// kind (so it is ready) and `ticket.reopened` by `by`, in the caller's
+    /// transaction or its own. Any other ticket is left as it is. Returns
+    /// whether it opened it.
     pub fn reopen_quiet(&self, ticket: TicketId, by: &str) -> Result<bool, StoreError> {
         self.joined(|| {
             if !self.closed_quiet(ticket)? {
@@ -149,6 +191,7 @@ impl Store {
                 "UPDATE tickets SET state = ?2 WHERE id = ?1",
                 params![ticket.0, super::text(&TicketState::Open)?],
             )?;
+            self.clear_hold(ticket, None)?;
             self.append_event(ticket, TICKET_REOPENED, &json!({ "by": by }))?;
             Ok(true)
         })

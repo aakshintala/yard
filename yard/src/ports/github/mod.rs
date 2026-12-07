@@ -269,6 +269,8 @@ pub struct IssueComment {
     pub author: String,
     pub body: String,
     pub url: String,
+    /// When it was posted.
+    pub created_at: Timestamp,
 }
 
 /// Whether an issue is open. A deleted issue (410) reads as closed: there is
@@ -461,6 +463,11 @@ pub trait GitHub {
 
     /// Whether the issue is open or closed.
     fn issue_state(&self, _repo: &str, _issue: IssueNumber) -> Result<IssueState, PortError> {
+        Err(reads_no_issues())
+    }
+
+    /// The labels the issue carries now.
+    fn issue_labels(&self, _repo: &str, _issue: IssueNumber) -> Result<Vec<String>, PortError> {
         Err(reads_no_issues())
     }
 
@@ -716,6 +723,10 @@ impl GitHub for ForTicket<'_> {
 
     fn issue_state(&self, repo: &str, issue: IssueNumber) -> Result<IssueState, PortError> {
         self.scoped(|github| github.issue_state(repo, issue))
+    }
+
+    fn issue_labels(&self, repo: &str, issue: IssueNumber) -> Result<Vec<String>, PortError> {
+        self.scoped(|github| github.issue_labels(repo, issue))
     }
 
     fn reopen_issue(&self, repo: &str, issue: IssueNumber) -> Result<(), PortError> {

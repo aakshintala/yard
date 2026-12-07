@@ -24,7 +24,7 @@ use crate::store::{
     ArchiveRow, Hold, NewPost, PostKind, Published, Store, StoreError, Ticket, TicketEdit,
     TicketState, YARDD, outside_comments_headline, replaced_text_headline,
 };
-use crate::types::{IssueNumber, TicketId};
+use crate::types::{IssueNumber, TicketId, Timestamp};
 
 #[derive(Debug, thiserror::Error)]
 pub enum SyncError {
@@ -134,7 +134,8 @@ pub fn poll(
 /// set: a sighting ends the hold, so none on the issue is newer while it
 /// stands. GitHub is asked for the runs only for a ticket whose days are
 /// met, at most once a day a ticket; when an ask fails nothing closes on
-/// this pass.
+/// this pass. A ticket with a close already asked for, and one whose issue
+/// is outside the fence or skipped, is left alone.
 pub fn quiet_close(
     store: &Store,
     settings: &Repo,
@@ -146,10 +147,24 @@ pub fn quiet_close(
         return Ok(Vec::new());
     };
     let now = store.now();
+    let pending = store.close_requested()?;
     let mut due = Vec::new();
     for held in store.sighting_held(repo)? {
         if now.0.saturating_sub(held.since.0).div_euclid(DAY_MS) < i64::from(rule.days) {
             continue;
+        }
+        // A close already asked for runs as asked.
+        if pending.contains(&held.ticket) {
+            continue;
+        }
+        // An issue the poll leaves alone, outside the fence or skipped, is
+        // not yard's to close.
+        let ticket = store.ticket(held.ticket)?;
+        if let Some(issue) = ticket.github_issue.filter(|_| !ticket.internal) {
+            let labels = github.issue_labels(repo, issue)?;
+            if skipped(settings, &labels) || !fenced(settings, &labels) {
+                continue;
+            }
         }
         if rule.base_runs > 0 {
             if held
@@ -163,11 +178,13 @@ pub fn quiet_close(
                 continue;
             }
         }
-        due.push(held.ticket);
+        due.push((held.ticket, held.since));
     }
     let mut closed = Vec::new();
-    for ticket in due {
-        if store.close_quiet(ticket)? {
+    for (ticket, since) in due {
+        // Only the hold judged is closed on: one set again meanwhile starts
+        // its clock over.
+        if store.close_quiet(ticket, since)? {
             closed.push(ticket);
         }
     }
@@ -191,6 +208,13 @@ fn ticketed(
     // together: a stop between them would leave the comments seen and the
     // other two never done.
     let topic = store.atomically(|| -> Result<Option<i64>, SyncError> {
+        let sighted = |comment: &&IssueComment, after: Timestamp, or_at: bool| {
+            settings.sighting_logins.contains(&comment.author)
+                && match or_at {
+                    true => comment.created_at >= after,
+                    false => comment.created_at > after,
+                }
+        };
         let added: BTreeSet<String> = store
             .archive_new(&archive_rows(repo, issue, false, &comments))?
             .into_iter()
@@ -200,13 +224,23 @@ fn ticketed(
             .iter()
             .filter(|comment| added.contains(&comment.url))
             .collect();
-        if new
-            .iter()
-            .any(|comment| settings.sighting_logins.contains(&comment.author))
+        // A sighting ends the hold only when it was posted after the hold
+        // was set: one posted before is old news the poll reached late.
+        if let Some(set) = store.sighting_set_at(id)?
+            && new.iter().any(|comment| sighted(comment, set, true))
         {
             store.clear_hold(id, Some(&Hold::Sighting))?;
-            // A sighting opens a ticket closed `quiet` again, its record
-            // intact (move.md, section 4a); no other close.
+        }
+        // A sighting after a `quiet` close was asked for opens the ticket
+        // again, its record intact (move.md, section 4a); no other close
+        // does. It counts even when the poll saw it before the close
+        // finished: the close then stands, and this opens the ticket once
+        // it has.
+        if let Some(closed) = store.quiet_closed_at(id)?
+            && comments
+                .iter()
+                .any(|comment| sighted(&comment, closed, false))
+        {
             store.reopen_quiet(id, YARDD)?;
         }
         outside_topic(store, settings, &store.ticket(id)?, issue, &new)
@@ -407,8 +441,15 @@ fn new_word() -> Result<String, SyncError> {
 fn close_from_github(store: &Store, id: TicketId, found: &PolledIssue) -> Result<(), SyncError> {
     // A request that parked, and was unparked, is not under way: only the
     // dispatcher's own list of requests still open counts.
+    // Only the ticket's latest run counts: a ticket a sighting opened again
+    // keeps the merge and the close of its earlier one.
+    let events = store.events(id)?;
+    let current = events
+        .iter()
+        .rposition(|event| event.name == crate::store::TICKET_REOPENED)
+        .map_or(0, |at| at + 1);
     let under_way = store.close_requested()?.contains(&id)
-        || store.events(id)?.iter().any(|event| {
+        || events[current..].iter().any(|event| {
             matches!(
                 event.name.as_str(),
                 "merge.done" | "after_merge.issue_closed"

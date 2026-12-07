@@ -158,6 +158,10 @@ impl GitHub for HoldMerges<'_> {
         self.github.issue_state(repo, issue)
     }
 
+    fn issue_labels(&self, repo: &str, issue: IssueNumber) -> Result<Vec<String>, PortError> {
+        self.github.issue_labels(repo, issue)
+    }
+
     fn reopen_issue(&self, repo: &str, issue: IssueNumber) -> Result<(), PortError> {
         self.github.reopen_issue(repo, issue)
     }

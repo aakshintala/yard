@@ -11,6 +11,9 @@ use crate::store::{NewTicket, Subject, TicketKind};
 use crate::types::{IssueNumber, Tier};
 
 const REPO: &str = "example/widgets";
+/// A time after any a test's clock reaches: a comment made then is newer
+/// than every hold.
+const LATER: crate::types::Timestamp = crate::types::Timestamp(i64::MAX / 2);
 const SECRET: &str = "the widget leaks when the lid is open";
 
 fn config() -> Config {
@@ -56,6 +59,15 @@ fn comment(n: i64, author: &str, body: &str) -> IssueComment {
         author: author.to_string(),
         body: body.to_string(),
         url: format!("https://github.com/{REPO}/issues/1#issuecomment-{n}"),
+        created_at: LATER,
+    }
+}
+
+/// [`comment`], posted at `at`.
+fn comment_at(n: i64, author: &str, body: &str, at: crate::types::Timestamp) -> IssueComment {
+    IssueComment {
+        created_at: at,
+        ..comment(n, author, body)
     }
 }
 
@@ -1411,6 +1423,9 @@ fn finish_close(store: &Store, github: &FakeGitHub, id: TicketId) {
     store
         .append_event(id, "after_merge.issue_closed", &json!({}))
         .unwrap();
+    store
+        .append_event(id, "after_merge.done", &json!({}))
+        .unwrap();
     store.close_ticket(id).unwrap();
 }
 
@@ -1546,4 +1561,217 @@ fn quiet_close_requires_days() {
         1,
     );
     assert!(Config::parse(&text, Path::new("etc")).is_err());
+}
+
+/// A ticket closed `quiet` and opened again by a sighting.
+fn reopened_by_a_sighting(
+    store: &Store,
+    clock: &crate::ports::clock::fake::FakeClock,
+    github: &FakeGitHub,
+) -> TicketId {
+    let id = sighting_held(store, github);
+    clock.advance(DAY);
+    quiet_poll(store, github, "{ days = 1 }").unwrap();
+    finish_close(store, github, id);
+    github.add_comment(IssueNumber(1), comment(1, "tester", "Back again."));
+    run_poll(store, github);
+    assert_eq!(store.ticket(id).unwrap().state, TicketState::Open);
+    id
+}
+
+#[test]
+fn saved_work_of_a_ticket_closed_again_keeps_its_days_from_the_latest_close() {
+    let (store, clock) = store();
+    let github = FakeGitHub::new();
+    let id = reopened_by_a_sighting(&store, &clock, &github);
+    // The first close saved work; the second saved more, a month later.
+    clock.advance(31 * DAY);
+    store
+        .append_event(
+            id,
+            "close.requested",
+            &json!({"reason": "done", "by": "surveyor"}),
+        )
+        .unwrap();
+    store.append_event(id, "close.saved", &json!({})).unwrap();
+    finish_close(&store, &github, id);
+    let month_ago =
+        |store: &Store| crate::types::Timestamp(store.now().0 - 30 * DAY.as_millis() as i64);
+    assert!(
+        store
+            .closed_saves_before(month_ago(&store))
+            .unwrap()
+            .is_empty()
+    );
+    clock.advance(31 * DAY);
+    assert_eq!(
+        store.closed_saves_before(month_ago(&store)).unwrap(),
+        vec![id]
+    );
+}
+
+#[test]
+fn a_ticket_whose_issue_left_the_fence_or_was_skipped_is_not_closed_quiet() {
+    let (store, clock) = store();
+    let github = FakeGitHub::new();
+    let id = sighting_held(&store, &github);
+    clock.advance(DAY);
+    github.edit_issue(IssueNumber(1), |issue| issue.labels.clear());
+    assert!(
+        quiet_poll(&store, &github, "{ days = 1 }")
+            .unwrap()
+            .quiet
+            .is_empty()
+    );
+    assert!(close_reasons(&store, id).is_empty());
+    // Back in the fence but skipped.
+    github.edit_issue(IssueNumber(1), |issue| {
+        issue.labels = vec!["yard".into(), "wontfix".into()];
+    });
+    let skipping = config_import(
+        "[\"bug\"]\nquiet_close = { days = 1 }",
+        Some("yard"),
+        "surveyor",
+        "skip_labels = [\"wontfix\"]\n",
+    );
+    let polled = poll(&store, &skipping, &github, REPO, &same).unwrap();
+    assert!(polled.quiet.is_empty() && close_reasons(&store, id).is_empty());
+    // Unskipped, it closes.
+    github.edit_issue(IssueNumber(1), |issue| issue.labels = vec!["yard".into()]);
+    assert_eq!(
+        quiet_poll(&store, &github, "{ days = 1 }").unwrap().quiet,
+        vec![id]
+    );
+}
+
+#[test]
+fn a_quiet_close_leaves_a_close_already_asked_for_alone() {
+    let (store, clock) = store();
+    let github = FakeGitHub::new();
+    let id = sighting_held(&store, &github);
+    store
+        .append_event(
+            id,
+            "close.requested",
+            &json!({"reason": "abandoned", "by": "surveyor"}),
+        )
+        .unwrap();
+    clock.advance(DAY);
+    assert!(
+        quiet_poll(&store, &github, "{ days = 1 }")
+            .unwrap()
+            .quiet
+            .is_empty()
+    );
+    assert_eq!(close_reasons(&store, id), vec!["abandoned"]);
+    finish_close(&store, &github, id);
+    github.add_comment(IssueNumber(1), comment(1, "tester", "Back again."));
+    run_poll(&store, &github);
+    assert_eq!(store.ticket(id).unwrap().state, TicketState::Closed);
+    assert!(named(&store, id, "ticket.reopened").is_empty());
+}
+
+#[test]
+fn days_alone_ask_for_the_quiet_close_once_a_ticket() {
+    let (store, clock) = store();
+    let github = FakeGitHub::new();
+    let id = sighting_held(&store, &github);
+    clock.advance(DAY);
+    assert_eq!(
+        quiet_poll(&store, &github, "{ days = 1 }").unwrap().quiet,
+        vec![id]
+    );
+    clock.advance(DAY);
+    assert!(
+        quiet_poll(&store, &github, "{ days = 1 }")
+            .unwrap()
+            .quiet
+            .is_empty()
+    );
+    assert_eq!(close_reasons(&store, id), vec![crate::store::QUIET]);
+}
+
+#[test]
+fn a_hold_set_again_while_the_runs_were_asked_is_not_closed_on_the_old_ones() {
+    let (store, clock) = store();
+    let github = FakeGitHub::new();
+    let id = sighting_held(&store, &github);
+    let judged = store.sighting_set_at(id).unwrap().unwrap();
+    clock.advance(2 * DAY);
+    store.clear_hold(id, Some(&Hold::Sighting)).unwrap();
+    store.hold(id, &Hold::Sighting).unwrap();
+    assert!(!store.close_quiet(id, judged).unwrap());
+    assert!(close_reasons(&store, id).is_empty());
+    let current = store.sighting_set_at(id).unwrap().unwrap();
+    assert!(store.close_quiet(id, current).unwrap());
+}
+
+#[test]
+fn a_reopened_ticket_has_no_hold_left() {
+    let (store, clock) = store();
+    let github = FakeGitHub::new();
+    let id = sighting_held(&store, &github);
+    store
+        .hold(
+            id,
+            &Hold::Date {
+                until: crate::types::Timestamp(i64::MAX / 2),
+            },
+        )
+        .unwrap();
+    clock.advance(DAY);
+    quiet_poll(&store, &github, "{ days = 1 }").unwrap();
+    finish_close(&store, &github, id);
+    github.add_comment(IssueNumber(1), comment(1, "tester", "Back again."));
+    run_poll(&store, &github);
+    assert_eq!(store.ticket(id).unwrap().state, TicketState::Open);
+    assert!(store.holds(id).unwrap().is_empty());
+}
+
+#[test]
+fn an_issue_closed_by_hand_after_a_reopening_is_a_close_request() {
+    let (store, clock) = store();
+    let github = FakeGitHub::new();
+    let id = reopened_by_a_sighting(&store, &clock, &github);
+    assert!(store.close_requested().unwrap().is_empty());
+    github.close_by(IssueNumber(1), "maintainer");
+    run_poll(&store, &github);
+    assert_eq!(store.close_requested().unwrap(), vec![id]);
+}
+
+#[test]
+fn a_sighting_during_a_quiet_close_opens_the_ticket_once_it_has_closed() {
+    let (store, clock) = store();
+    let github = FakeGitHub::new();
+    let id = sighting_held(&store, &github);
+    clock.advance(DAY);
+    quiet_poll(&store, &github, "{ days = 1 }").unwrap();
+    clock.advance(DAY);
+    github.add_comment(IssueNumber(1), comment_at(1, "tester", "Again.", LATER));
+    run_poll(&store, &github);
+    // Still open and closing; the hold is gone.
+    assert_eq!(store.ticket(id).unwrap().state, TicketState::Open);
+    assert!(store.holds(id).unwrap().is_empty());
+    finish_close(&store, &github, id);
+    run_poll(&store, &github);
+    assert_eq!(store.ticket(id).unwrap().state, TicketState::Open);
+    assert_eq!(named(&store, id, "ticket.reopened").len(), 1);
+    assert_eq!(github.reopened(), vec![IssueNumber(1)]);
+}
+
+#[test]
+fn a_sighting_posted_before_the_hold_was_set_does_not_end_it() {
+    let (store, clock) = store();
+    let github = FakeGitHub::new();
+    github.add_issue(issue(1, "member", &["yard"]));
+    let id = run_poll(&store, &github).made[0];
+    let before = store.now();
+    clock.advance(DAY);
+    store.hold(id, &Hold::Sighting).unwrap();
+    github.add_comment(IssueNumber(1), comment_at(1, "tester", "Old.", before));
+    run_poll(&store, &github);
+    assert_eq!(store.holds(id).unwrap(), vec![Hold::Sighting]);
+    github.add_comment(IssueNumber(1), comment_at(2, "tester", "New.", LATER));
+    run_poll(&store, &github);
+    assert!(store.holds(id).unwrap().is_empty());
 }

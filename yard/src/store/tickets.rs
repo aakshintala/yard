@@ -1344,17 +1344,21 @@ impl Store {
         Ok(ids)
     }
 
-    /// Closed tickets whose work a close saved to a ref, and whose close
-    /// (`after_merge.done`) was before `before`, with the ref not deleted
-    /// since its last save: yardd deletes these. The 30 days run from the
-    /// close, not from the save, which can come days earlier.
+    /// Closed tickets whose work a close saved to a ref, and whose latest
+    /// close (`after_merge.done`) was before `before`, with the ref not
+    /// deleted since its last save: yardd deletes these. The 30 days run
+    /// from the close, not from the save, which can come days earlier, and
+    /// from the latest close: a ticket reopened and closed again has the
+    /// whole time again for the work it saved the second time.
     pub fn closed_saves_before(&self, before: Timestamp) -> Result<Vec<TicketId>, StoreError> {
         let mut statement = self.conn.prepare(
             "SELECT tickets.id FROM tickets
              WHERE tickets.state = ?1
                AND EXISTS (SELECT 1 FROM events c
                    WHERE c.ticket_id = tickets.id AND c.name = 'after_merge.done'
-                     AND c.at < ?2)
+                     AND c.at < ?2
+                     AND c.seq = (SELECT MAX(seq) FROM events
+                         WHERE ticket_id = tickets.id AND name = 'after_merge.done'))
                AND (SELECT MAX(seq) FROM events s
                     WHERE s.ticket_id = tickets.id AND s.name = 'close.saved')
                    > COALESCE((SELECT MAX(seq) FROM events d

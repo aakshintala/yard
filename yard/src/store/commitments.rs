@@ -339,6 +339,31 @@ pub fn stamp_before(text: &str, seconds: i64) -> Option<String> {
     ))
 }
 
+/// A GitHub timestamp (`YYYY-MM-DDTHH:MM:SSZ`) as a time, or `None` for text
+/// that is not one.
+pub fn parse_stamp(text: &str) -> Option<Timestamp> {
+    let minute = text.get(..16)?;
+    let (seconds, tail) = (text.get(17..19)?, text.get(19..)?);
+    if tail != "Z" || text.as_bytes().get(16) != Some(&b':') {
+        return None;
+    }
+    let seconds: i64 = seconds
+        .bytes()
+        .all(|b| b.is_ascii_digit())
+        .then(|| seconds.parse().ok())
+        .flatten()
+        .filter(|seconds| *seconds < 60)?;
+    let at = parse_at(&format!("{minute}Z"))?;
+    Some(Timestamp(at.0 + seconds * 1_000))
+}
+
+/// `at` as GitHub's `YYYY-MM-DDTHH:MM:SSZ`, UTC, milliseconds dropped.
+pub fn format_stamp(at: Timestamp) -> String {
+    let seconds = at.0.rem_euclid(DAY_MS) / 1_000 % 60;
+    let minute = format_at(at);
+    format!("{}:{seconds:02}Z", minute.trim_end_matches('Z'))
+}
+
 /// `at` as `YYYYMMDDTHHMMSSZ`, UTC: a timestamp for a file name, which
 /// sorts by time.
 pub(super) fn file_stamp(at: Timestamp) -> String {
