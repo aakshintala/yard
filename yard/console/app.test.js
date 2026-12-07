@@ -1861,15 +1861,19 @@ test("System shows fix rounds by cause over the last 7 days, and says so with no
 });
 
 test("System shows unassisted merges, parks by reason and wait conditions over the last 7 days", async () => {
-  const page = await liveAt("#system", []);
+  // The clock is fixed at the window's start plus 7 days, so the fixture's `waits_from` is exactly the window's start.
+  const now = 90400000 + 7 * 864e5;
+  const page = boot({ fixtures: false, fetch: live([]), hash: "#system", wide: true, now });
+  await settle();
   const html = page.el("#thread").innerHTML;
   assert.match(html, /<h3>Merged with no help, last 7 days: 2 of 3<\/h3>/);
   assert.match(html, /<h3>Parks, last 7 days<\/h3><table><thead><tr><th>Reason<\/th><th>Parks<\/th><th>Median<\/th><th>90th percentile<\/th><th>Repeated<\/th><\/tr><\/thead>/);
   assert.match(html, /<td>ci failed<\/td><td>1<\/td><td>20 min<\/td><td>20 min<\/td><td>0%<\/td>/);
   assert.match(html, /<h3>Wait conditions, last 7 days<\/h3><table>/);
   assert.match(html, /<td>host:box<\/td><td>1<\/td><td>15 min<\/td><td>2<\/td>/);
+  assert.doesNotMatch(html, /Wait conditions, last 7 days \(since/);
   // Empty lists say so; a record that starts inside the window says since when.
-  page.run(`data["rounds?days=7"] = { ...data["rounds?days=7"], parks: [], waits: [], waits_from: Date.now() - 864e5, unassisted: { count: 0, total: 1 } }`);
+  page.run(`data["rounds?days=7"] = { ...data["rounds?days=7"], parks: [], waits: [], waits_from: ${now - 864e5}, unassisted: { count: 0, total: 1 } }`);
   const empty = page.run("systemHtml(data.system)");
   assert.match(empty, /last 7 days: 0 of 1/);
   assert.match(empty, /<h3>Parks, last 7 days<\/h3><p>None\.<\/p>/);

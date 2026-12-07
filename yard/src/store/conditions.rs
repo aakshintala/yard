@@ -737,8 +737,15 @@ impl Store {
             [SPANS_MIGRATION],
             |row| row.get(0),
         )?;
-        let from = since.0.max(added);
+        let cut: i64 = self
+            .conn
+            .query_row("SELECT cut_at FROM condition_spans_cut", [], |row| {
+                row.get(0)
+            })
+            .unwrap_or(0);
+        let from = since.0.max(added).max(cut);
         let now = self.now().0;
+        let held_now = self.open_conditions()?;
         let mut statement = self.conn.prepare(
             "SELECT condition, opened_at, closed_at, peak_tickets FROM condition_spans
              WHERE closed_at IS NULL OR closed_at > ?1 ORDER BY id",
@@ -768,6 +775,18 @@ impl Store {
             };
             let (wait, ms) = &mut waits[index];
             wait.opened += u32::from(opened >= from);
+            // The record keeps one peak for a whole span, so a span cut by
+            // the window's start gives no peak but the tickets it holds now.
+            let peak = if opened >= from {
+                peak
+            } else if closed.is_none() {
+                held_now
+                    .iter()
+                    .find(|open| open.name == wait.condition)
+                    .map_or(0, |open| open.tickets.len() as u32)
+            } else {
+                0
+            };
             wait.peak_tickets = wait.peak_tickets.max(peak);
             *ms += open_ms;
         }
@@ -785,6 +804,24 @@ impl Store {
                 .then(a.condition.cmp(&b.condition))
         });
         Ok((waits, Timestamp(from)))
+    }
+
+    /// The daily delete of `condition_spans` (D-158-1): closed rows that
+    /// closed before `before` go, and the cut moves forward to `before`,
+    /// never back. Returns the rows deleted.
+    pub fn prune_condition_spans(&self, before: Timestamp) -> Result<usize, StoreError> {
+        let tx = self.transaction()?;
+        let deleted = self.conn.execute(
+            "DELETE FROM condition_spans WHERE closed_at IS NOT NULL AND closed_at < ?1",
+            [before.0],
+        )?;
+        self.conn.execute(
+            "INSERT INTO condition_spans_cut (id, cut_at) VALUES (1, ?1)
+             ON CONFLICT (id) DO UPDATE SET cut_at = MAX(cut_at, excluded.cut_at)",
+            [before.0],
+        )?;
+        tx.commit()?;
+        Ok(deleted)
     }
 
     /// The names of the conditions `ticket` holds.

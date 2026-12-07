@@ -81,6 +81,10 @@ pub const MAX_ERRORS: u32 = 3;
 /// How long the ref a close saved unmerged work to is kept: 30 days.
 pub const SAVED_WORK_KEPT: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 
+/// How long a closed row of `condition_spans` is kept: the 90 days of
+/// `[store] wait_days` (settings.md), which is not yet a setting.
+pub const WAIT_KEPT: Duration = Duration::from_secs(90 * 24 * 60 * 60);
+
 pub struct Dispatcher {
     config: Config,
     store: Store,
@@ -90,6 +94,8 @@ pub struct Dispatcher {
     passes: Vec<JoinHandle<()>>,
     /// When the last backup was made, on the clock's monotonic reading.
     last_backup: Option<Duration>,
+    /// When the closed wait spans were last deleted, on the same clock.
+    last_span_delete: Option<Duration>,
     /// When each repo's issues were last polled, on the same clock.
     last_poll: HashMap<String, Duration>,
     /// Where the once-per-ticket "placed nowhere" line goes; stderr unless a
@@ -124,6 +130,7 @@ impl Dispatcher {
             shared,
             passes: Vec::new(),
             last_backup: None,
+            last_span_delete: None,
             last_poll: HashMap::new(),
             unplaced_log: Box::new(|line| eprintln!("{line}")),
         })
@@ -193,6 +200,7 @@ impl Dispatcher {
         let down_now = crate::ports::job_runner::remote::now_ms();
         crate::service::hosts::alert_down(&self.store, &self.config, &self.shared, down_now);
         self.delete_old_saves(now);
+        self.delete_old_spans(now);
         self.stop_again();
         self.read_local_gauges();
         let launched = self.launch();
@@ -219,6 +227,21 @@ impl Dispatcher {
             });
         if let Err(error) = result {
             eprintln!("yardd: activations: {error}");
+        }
+    }
+
+    /// Once a day, delete the closed rows of `condition_spans` older than
+    /// [`WAIT_KEPT`] and move the report's cut forward (D-158-1).
+    fn delete_old_spans(&mut self, now: Timestamp) {
+        let day = Duration::from_secs(24 * 60 * 60);
+        let since = self.clock.monotonic();
+        if self.last_span_delete.is_some_and(|last| since < last + day) {
+            return;
+        }
+        let before = Timestamp(now.0.saturating_sub(WAIT_KEPT.as_millis() as i64));
+        match self.store.prune_condition_spans(before) {
+            Ok(_) => self.last_span_delete = Some(since),
+            Err(error) => eprintln!("yardd: deleting old wait spans: {error}"),
         }
     }
 

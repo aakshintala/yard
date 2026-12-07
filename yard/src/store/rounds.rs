@@ -46,7 +46,8 @@ pub struct ParkStat {
 /// `placement.moved`, `ticket.fixes_main`, `role.mark_changed` and
 /// `rounds.acknowledged`. A priority, a block or unblock, and a reply in a
 /// topic write no event on the ticket, nor does a hold, which a running
-/// ticket refuses.
+/// ticket refuses. A decision post on the ticket that a role wrote
+/// (`yard note`) writes no event either; [`Store::unassisted`] counts it.
 pub const ASSISTED: &[&str] = &[
     "parked",
     crate::dispatcher::SPEND_STOPPED,
@@ -73,18 +74,17 @@ fn nearest_rank(sorted: &[i64], p: usize) -> i64 {
 impl Store {
     /// `parks[]` of `GET /api/rounds` (parks.md section 5, D-158-1): every
     /// park that began since `since`, on a merged ticket or not, per
-    /// reason, most first. A park runs from the `parked` or `spend.stopped`
-    /// record that stops the ticket to its `unparked` or `close.requested`,
-    /// or to now while it is open; a stop while the ticket is already
-    /// stopped is the same park, under its first reason.
+    /// reason, most first. A park runs from the `parked` record that stops
+    /// the ticket to its `unparked`, `close.requested` or `after_merge.done`
+    /// (a ticket may close while parked), or to now while it is open; a
+    /// `parked` record while the ticket is already parked is the same park.
+    /// A `spend.stopped` is no park here: `unassisted` counts it.
     pub fn park_report(&self, since: Timestamp) -> Result<Vec<ParkStat>, StoreError> {
-        let mut statement = self.conn.prepare(
-            "SELECT DISTINCT ticket_id FROM events WHERE name IN ('parked', ?1) AND at >= ?2",
-        )?;
+        let mut statement = self
+            .conn
+            .prepare("SELECT DISTINCT ticket_id FROM events WHERE name = 'parked' AND at >= ?1")?;
         let tickets: Vec<i64> = statement
-            .query_map(params![crate::dispatcher::SPEND_STOPPED, since.0], |row| {
-                row.get(0)
-            })?
+            .query_map(params![since.0], |row| row.get(0))?
             .collect::<Result<_, _>>()?;
         let now = self.now().0;
         // Per reason: each park's length in ms, and how many were repeats.
@@ -107,11 +107,12 @@ impl Store {
             let mut ended: Vec<String> = Vec::new();
             let mut open: Option<(String, i64)> = None;
             for event in self.events(TicketId(ticket))? {
-                if let Some(reason) = super::parks::stop_reason(&event.name, &event.payload) {
-                    open.get_or_insert((reason, event.at.0));
+                if event.name == "parked" {
+                    let reason = event.payload["reason"].as_str().unwrap_or_default();
+                    open.get_or_insert((reason.to_string(), event.at.0));
                 } else if matches!(
                     event.name.as_str(),
-                    crate::dispatcher::UNPARKED | "close.requested"
+                    crate::dispatcher::UNPARKED | "close.requested" | "after_merge.done"
                 ) && let Some((reason, start)) = open.take()
                 {
                     count(&reason, start, event.at.0, ended.contains(&reason));
@@ -162,9 +163,23 @@ impl Store {
                 .iter()
                 .rposition(|event| event.name == "merge.done")
                 .unwrap_or(events.len());
-            let assisted = events[claim..merge]
-                .iter()
-                .any(|event| ASSISTED.contains(&event.name.as_str()));
+            let (from, to) = match (events.get(claim), events.get(merge)) {
+                (Some(claim), Some(merge)) => (claim.at.0, merge.at.0),
+                _ => (0, i64::MAX),
+            };
+            // `yard note` writes a decision post and no event, and the next
+            // brief carries it: a hand, as a ruling on the ticket is.
+            let noted: bool = self.conn.query_row(
+                "SELECT EXISTS (SELECT 1 FROM posts WHERE kind = 'decision' AND ticket = ?1
+                     AND sender <> ?2 AND (reach IS NULL OR reach = 'ticket')
+                     AND at BETWEEN ?3 AND ?4)",
+                params![ticket, super::commitments::YARDD, from, to],
+                |row| row.get(0),
+            )?;
+            let assisted = noted
+                || events[claim..merge]
+                    .iter()
+                    .any(|event| ASSISTED.contains(&event.name.as_str()));
             unassisted += u32::from(!assisted);
         }
         Ok((unassisted, merged.len() as u32))
@@ -391,33 +406,132 @@ mod tests {
         store
             .append_event(b, "close.requested", &json!({}))
             .unwrap();
-        // `a` is stopped for spend and still is: it runs to now.
+        // `a` is stopped for spend and still is: no park, as no `parked`
+        // record began it.
         store.append_event(a, "spend.stopped", &json!({})).unwrap();
         clock.advance(3 * minute);
         let parks = store.park_report(since).unwrap();
         assert_eq!(
             parks,
-            vec![
-                ParkStat {
-                    reason: "ci_failed".to_string(),
-                    count: 2,
-                    median_secs: 120,
-                    p90_secs: 600,
-                    repeat_share: 50,
-                },
-                ParkStat {
-                    reason: "spend.stopped".to_string(),
-                    count: 1,
-                    median_secs: 180,
-                    p90_secs: 180,
-                    repeat_share: 0,
-                },
-            ]
+            vec![ParkStat {
+                reason: "ci_failed".to_string(),
+                count: 2,
+                median_secs: 120,
+                p90_secs: 600,
+                repeat_share: 50,
+            },]
         );
         // From the start the old park counts too, and `a`'s second is still
         // a repeat.
         let all = store.park_report(Timestamp(0)).unwrap();
         assert_eq!((all[0].count, all[0].repeat_share), (3, 33));
+    }
+
+    #[test]
+    fn a_ticket_that_closes_while_parked_ends_its_park_at_the_close() {
+        use crate::store::Held;
+
+        let (store, clock) = store();
+        let minute = Duration::from_secs(60);
+        let lease = Duration::from_secs(600);
+        let id = ticket(&store, "a", &[]).id;
+        store.claim(id, "lane-a", lease).unwrap();
+        store
+            .append_event(id, "parked", &json!({"reason": "round_limit"}))
+            .unwrap();
+        clock.advance(2 * minute);
+        let held = Held {
+            ticket: id,
+            holder: "lane-a",
+            lease,
+        };
+        store
+            .finish_ticket(held, |_| Ok(("after_merge.done".to_string(), json!({}))))
+            .unwrap();
+        // Time after the close does not lengthen the park.
+        clock.advance(60 * minute);
+        let parks = store.park_report(Timestamp(0)).unwrap();
+        assert_eq!(parks.len(), 1);
+        assert_eq!((parks[0].count, parks[0].median_secs), (1, 120));
+    }
+
+    #[test]
+    fn a_role_s_note_between_claim_and_merge_assists_one_before_the_claim_does_not() {
+        let (store, clock) = store();
+        let step = Duration::from_secs(1);
+        let before = ticket(&store, "before", &[]).id;
+        let during = ticket(&store, "during", &[]).id;
+        store
+            .note(before, "flywheel", "use the cache", None)
+            .unwrap();
+        clock.advance(step);
+        for id in [before, during] {
+            store.append_event(id, "claim.done", &json!({})).unwrap();
+        }
+        clock.advance(step);
+        store
+            .note(during, "flywheel", "use the cache", None)
+            .unwrap();
+        clock.advance(step);
+        for id in [before, during] {
+            store.append_event(id, "merge.done", &json!({})).unwrap();
+        }
+        assert_eq!(store.unassisted(Timestamp(0)).unwrap(), (1, 2));
+    }
+
+    #[test]
+    fn a_wait_span_cut_by_the_window_reports_only_the_tickets_it_holds_now() {
+        let (store, clock) = store();
+        let minute = Duration::from_secs(60);
+        let a = ticket(&store, "a", &[]).id;
+        let b = ticket(&store, "b", &[]).id;
+        let c = ticket(&store, "c", &[]).id;
+        // `github` held three tickets before the window and one in it.
+        for id in [a, b, c] {
+            store.condition_hold("github", id).unwrap();
+        }
+        // `host:box` was held by two before the window and closed in it.
+        store.condition_set("host:box", &[a, b], None).unwrap();
+        clock.advance(10 * minute);
+        let since = store.now();
+        clock.advance(minute);
+        store.condition_release("github", b).unwrap();
+        store.condition_release("github", c).unwrap();
+        store.condition_close("host:box").unwrap();
+        let (waits, _) = store.wait_report(since).unwrap();
+        let peak = |name: &str| {
+            waits
+                .iter()
+                .find(|wait| wait.condition == name)
+                .map(|wait| wait.peak_tickets)
+        };
+        assert_eq!((peak("github"), peak("host:box")), (Some(1), Some(0)));
+    }
+
+    #[test]
+    fn the_daily_delete_drops_closed_spans_and_the_cut_only_moves_forward() {
+        let (store, clock) = store();
+        let minute = Duration::from_secs(60);
+        let a = ticket(&store, "a", &[]).id;
+        store.condition_hold("old", a).unwrap();
+        clock.advance(minute);
+        store.condition_close("old").unwrap();
+        clock.advance(10 * minute);
+        store.condition_hold("open", a).unwrap();
+        store.condition_hold("new", a).unwrap();
+        clock.advance(minute);
+        store.condition_close("new").unwrap();
+        clock.advance(minute);
+        let cut = Timestamp(store.now().0 - 2 * 60_000 + 1);
+        // Only `old` closed before the cut; `open` is not closed.
+        assert_eq!(store.prune_condition_spans(cut).unwrap(), 1);
+        let (waits, from) = store.wait_report(Timestamp(0)).unwrap();
+        assert_eq!(from, cut);
+        let names: Vec<_> = waits.iter().map(|w| w.condition.as_str()).collect();
+        assert_eq!(names, ["open", "new"]);
+        // An earlier cut deletes nothing and does not move it back.
+        assert_eq!(store.prune_condition_spans(Timestamp(5)).unwrap(), 0);
+        assert_eq!(store.wait_report(Timestamp(0)).unwrap().1, cut);
     }
 
     #[test]
