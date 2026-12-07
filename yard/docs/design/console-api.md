@@ -363,8 +363,22 @@ Fix rounds and their causes over the tickets whose `merge.done` is in the last `
 | `by_cause[].share` | integer | The cause's share of every fix round in the window, in whole percent. A round sent no findings (a CI fix) counts in the whole and in no cause, so the shares may sum to less than 100 | as above |
 | `description_notes[]` | `{filer, notes}` | Missing-part notes sent in the window, per filer, most first (descriptions.md, section 3); by note time, not by merge | posts |
 | `park_moves[]` | `{reason, from, to, moves}` | `yard park move` per reason and pair of roles in the window, most first (parks.md, section 5) | `park.moved` |
+| `parks[].reason` | string | A park reason, `spend.stopped` included. Most parks first (parks.md, section 5, D-158-1) | `parked`.reason, `spend.stopped` |
+| `parks[].count` | integer | Parks with the reason that began in the window, on a merged ticket or not; by park time, as `description_notes`. A second stop while the ticket is stopped is the same park | as above |
+| `parks[].median_secs` | integer | Median length, whole seconds, nearest rank: from the stop to its `unparked` or `close.requested`; an open park runs to now | `unparked`, `close.requested` |
+| `parks[].p90_secs` | integer | 90th percentile length, as above | as above |
+| `parks[].repeat_share` | integer | Repeats over `count`, whole percent as `by_cause[].share`: a repeat is a park whose ticket had an earlier, ended park with the same reason, at any time | events |
+| `waits[].condition` | string | A wait condition (parks.md, section 1). Longest open first | condition_spans.condition |
+| `waits[].opened` | integer | Times it opened in the window | condition_spans.opened_at |
+| `waits[].open_secs` | integer | Seconds it was open in the window, whole seconds; an open one counts to now | condition_spans |
+| `waits[].peak_tickets` | integer | The most tickets it held at once, over the times it was open in the window | condition_spans.peak_tickets |
+| `waits_from` | ms | Where the wait record starts for this window: the later of the window's start and the time `condition_spans` was added. No wait time before it is counted | migrations.applied_at |
+| `unassisted.count` | integer | Tickets merged in the window with no park and no hand between claim and merge (parks.md, section 5 lists the records that count as a hand) | events between the first `claim.done` and `merge.done` |
+| `unassisted.total` | integer | Tickets merged in the window, as `tickets` | `merge.done` in the window |
 
-System shows `by_cause` over the last 7 days as one table, "Fix rounds by cause, last 7 days": cause, rounds, share; with no fix round in the window (every `per_ticket` bucket but `0` empty) it says "No fix rounds in the last 7 days."; with rounds but an empty `by_cause` (each was a CI fix sent no finding) it says how many tickets needed fix rounds and that none has a cause
+System shows `by_cause` over the last 7 days as one table, "Fix rounds by cause, last 7 days": cause, rounds, share; with no fix round in the window (every `per_ticket` bucket but `0` empty) it says "No fix rounds in the last 7 days."; with rounds but an empty `by_cause` (each was a CI fix sent no finding) it says how many tickets needed fix rounds and that none has a cause.
+
+System puts "Merged with no help, last 7 days: <count> of <total>" beside that table (parks.md, section 5), then "Parks, last 7 days" (reason, parks, median, 90th percentile, repeated) and "Wait conditions, last 7 days" (condition, opened, time open, most tickets), each "None." when empty. Durations print as minutes or hours. When `waits_from` is later than the window's start, the waits table says "since <date>".
 
 ## Write endpoints
 
