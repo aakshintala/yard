@@ -70,10 +70,11 @@ fn epoch_ms(at: SystemTime) -> u128 {
 }
 
 /// `worker.toml`. Every key but `url`, `lanes`, `builds`, `only_marked`,
-/// `runner`, `lease`, `bare`, `disks`, `min_avail_mem_pct`,
-/// `max_mem_pressure`, `check_env` and `refuse_harness` is required and an
-/// unknown key is an error. A relative path is read against the file's
-/// directory.
+/// `runner`, `lease`, `tools`, `bare`, `disks`, `min_avail_mem_pct`,
+/// `max_mem_pressure`, `check_env`, `refuse_harness`, `review`, `socket`,
+/// `remote` and `[skills]` is optional, each with the default its field
+/// names; the rest are required and an unknown key is an error. A relative
+/// path is read against the file's directory.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WorkerConfig {

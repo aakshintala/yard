@@ -386,6 +386,40 @@ fn worker_toml_requires_every_key_refuses_unknown_ones_and_reads_paths_against_t
     );
 }
 
+#[test]
+fn worker_toml_needs_only_the_keys_its_doc_does_not_call_optional() {
+    // Only the required keys: every other key the doc on `WorkerConfig`
+    // names as optional takes its default.
+    let text = r#"
+yardd = "127.0.0.1:7879"
+host = "lane-host"
+token_file = "worker.token"
+yard = "/usr/local/bin/yard"
+delegate = "delegate"
+state = "worker-jobs"
+check_tmp = "tmp"
+clones = "clones"
+worktrees = "worktrees"
+"#;
+    let config = WorkerConfig::parse(text, Path::new("/etc/yard")).unwrap();
+    assert_eq!(config.url, None);
+    assert_eq!((config.lanes, config.builds), (None, None));
+    assert!(!config.only_marked);
+    assert_eq!(config.runner, PathBuf::from(RUNNER_SOCKET));
+    assert_eq!(config.lease, None);
+    assert_eq!(config.tools, None);
+    assert_eq!(config.bare, None);
+    assert!(config.disks.is_empty());
+    assert_eq!(config.min_avail_mem_pct, 10);
+    assert_eq!(config.max_mem_pressure, None);
+    assert!(config.check_env.is_empty());
+    assert!(config.refuse_harness.is_empty());
+    assert!(!config.review);
+    assert_eq!(config.socket, None);
+    assert_eq!(config.remote, None);
+    assert!(config.skills.is_empty());
+}
+
 /// A yardd listener for `dir`, serving on a fresh loopback port.
 fn listen(dir: &Path, shared: Arc<Shared>) -> (Config, String) {
     listen_with(dir, shared, crate::service::workers::SILENCE)
