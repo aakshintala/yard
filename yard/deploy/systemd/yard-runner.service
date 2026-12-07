@@ -27,6 +27,10 @@ Environment=PATH=/var/lib/yard-lane/.cargo/bin:/usr/local/bin:/usr/bin:/bin
 # other when either stops.
 RuntimeDirectory=yard-runner
 RuntimeDirectoryMode=0750
+# systemd's default soft limit of 1024 open files is too low for a repo's
+# check: yard's own store and worker tests fail with "Too many open files"
+# (INSTALL.md section 9). Every job and check inherits this.
+LimitNOFILE=65536:524288
 # --confined: the runner refuses to start while it can read the worker's
 # token file or write the worker's lease.
 ExecStart=/usr/local/bin/yard runner --confined

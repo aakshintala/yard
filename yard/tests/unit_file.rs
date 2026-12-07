@@ -138,7 +138,8 @@ fn the_worker_unit_requires_the_runner_and_starts_after_it() {
         "{service:?}"
     );
     assert!(service.contains(&"ExecStart=/usr/local/bin/yard worker".to_string()));
-    // Its bare repositories' git asks `yard credential`, which reads this.
+    // On yardd's own host its bare repositories' git asks `yard credential`,
+    // which reads this; with `url` set in worker.toml nothing does.
     assert!(
         service.contains(&"Environment=YARD_CONFIG=/etc/yard/yard.toml".to_string()),
         "{service:?}"
@@ -466,4 +467,72 @@ fn the_review_worker_and_its_runner_run_as_their_own_users() {
     ] {
         assert!(text.contains(needed), "INSTALL.md lacks {needed:?}");
     }
+}
+
+/// A check opens more files than systemd's default soft limit of 1024: yard's
+/// own store and worker tests fail with "Too many open files" under it.
+#[test]
+fn the_worker_and_the_runner_raise_the_open_file_limit() {
+    for unit in ["yard-worker.service", "yard-runner.service"] {
+        let service = section_of(unit, "Service");
+        assert!(
+            service.contains(&"LimitNOFILE=65536:524288".to_string()),
+            "{unit}: {service:?}"
+        );
+    }
+}
+
+/// A lane host whose `yardd` is elsewhere has no `yard.toml`: the section
+/// for it issues the worker's token through `yardd`, keeps the socket group
+/// empty, gives the worker a git identity, opens the lane home to the
+/// worker's group for `statvfs`, clones with a read token passed on stdin,
+/// and checks by hand.
+#[test]
+fn a_lane_host_with_yardd_elsewhere_is_installed_in_one_place() {
+    let text =
+        std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("deploy/INSTALL.md"))
+            .unwrap();
+    let from = text
+        .find("### A lane host with `yardd` elsewhere")
+        .expect("INSTALL.md has no section for a lane host with yardd elsewhere");
+    let section = &text[from..];
+    let section = &section[..section.find("\n## ").unwrap_or(section.len())];
+    let at = |needle: &str| {
+        section
+            .find(needle)
+            .unwrap_or_else(|| panic!("the section lacks {needle:?}"))
+    };
+    for needed in [
+        "sudo groupadd --system yard-clients",
+        "sudo -u \"$user\" -H git config --global user.name",
+        "sudo chmod 710 /var/lib/yard-lane",
+        "--shell /bin/bash yard-lane",
+        "sudo passwd -l yard-lane",
+        "Environment=TMPDIR=",
+        "check_env",
+        "stat -f /var/lib/yard-lane/worktrees",
+        "ls /var/lib/yard-lane/clones",
+    ] {
+        at(needed);
+    }
+    assert!(
+        !section.contains("usermod -aG yard-clients"),
+        "the group stays empty"
+    );
+    // Issue, write both files, start the worker, then revoke the old id.
+    assert!(at("yard token issue --identity worker:<host>") < at("/etc/yard/<host>-worker.token"));
+    assert!(at("/etc/yard/<host>-worker.token") < at("/etc/yard/worker.token"));
+    assert!(at("/etc/yard/worker.token") < at("systemctl enable --now yard-runner yard-worker"));
+    // The read token is minted as the worker and read from stdin by the lane
+    // user's shell, never put in argv.
+    let mint = at("yard gh-token --read-only --repo owner/name");
+    let read = at("read -r YARD_GIT_TOKEN");
+    assert!(mint < read);
+    assert!(section[mint..read].contains('|'), "the token is not piped");
+    assert!(!section.contains("credential.helper=!yard --config"));
+    // Section 10's table takes the lane home's mode.
+    assert!(text.contains(
+        "| `/var/lib/yard-lane`: the lane user's home | the lane user's home (section 2) | `yard-lane`, group `yard-worker` | 0710 |"
+    ));
+    assert!(!text.contains("chmod 700 /var/lib/yard /var/lib/yard-lane"));
 }
