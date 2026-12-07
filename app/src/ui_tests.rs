@@ -150,6 +150,15 @@ fn drawing(rt: &mut Runtime<State>) -> String {
         "stub",
         "back",
         "stub-name",
+        "home-title",
+        "home-status",
+        "home-list",
+        "home-bar",
+        "needs-more",
+        "needs",
+        "main",
+        "rail",
+        "side-system",
     ];
     let screen = rt
         .elements()
@@ -230,13 +239,14 @@ fn a_good_origin_is_kept_and_home_shows() {
         until(&mut rt, field_settled);
         assert_eq!(read(&mut rt, State::kept).as_deref(), Some(KEPT));
         assert!(has(&rt, "home"), "{:?}", texts(&rt));
-        assert!(texts(&rt).contains(&"Needs you: 3".to_owned()));
+        // Home reads Needs you and System after the field's check.
+        until(&mut rt, |st| st.landed == 2);
+        assert!(has(&rt, "needs-you") && has(&rt, "owed-2"));
         compare(&mut rt, name);
     }
+    let lists = ["nav", "needs-you", "system"].map(|r| format!("{KEPT}/api/{r}"));
     assert!(
-        fake.asked()
-            .iter()
-            .all(|url| url == "https://yard.example.ts.net/api/nav"),
+        fake.asked().iter().all(|url| lists.contains(url)),
         "{:?}",
         fake.asked()
     );
@@ -399,7 +409,8 @@ fn an_answer_to_an_older_read_does_not_replace_a_newer_one() {
     // Let the older read, which found no answer, land after it.
     gate.let_through();
     until(&mut rt, |st| st.landed == 2);
-    assert_eq!(gate.reads(), 2);
+    // The gated read failed at the nav; the newer one read the nav, Needs you and System.
+    assert_eq!(gate.reads(), 4);
     assert!(has(&rt, "needs-you"), "{:?}", texts(&rt));
     assert!(!has(&rt, "home-error"));
 }
@@ -548,4 +559,268 @@ fn a_stub_with_nothing_under_it_has_no_back() {
     assert!(has(&rt, "stub") && !has(&rt, "back"));
     assert!(texts(&rt).contains(&"Settings".to_owned()));
     assert!(texts(&rt).contains(&"Not built yet".to_owned()));
+}
+
+/// A console that owes `n` threads, ids 1 to `n`, and serves the fixtures for the rest.
+struct Owing(usize);
+
+impl Fetch for Owing {
+    fn get(&self, url: &str) -> Result<Answer, NoAnswer> {
+        if !url.ends_with("/api/needs-you") {
+            return Fake::console().get(url);
+        }
+        let mut body: serde_json::Value =
+            serde_json::from_str(crate::fixtures::needs_you::NEEDS_YOU).unwrap();
+        let first = body["topics"][0].clone();
+        body["topics"] = (1..=self.0)
+            .map(|i| {
+                let mut t = first.clone();
+                t["id"] = i.into();
+                t["title"] = format!("Owed thread {i}").into();
+                t
+            })
+            .collect();
+        Ok(Answer {
+            status: 200,
+            body: body.to_string(),
+        })
+    }
+}
+
+fn home_owing(n: usize, size: (f32, f32)) -> Runtime<State> {
+    let mut rt =
+        ui::app(Arc::new(Owing(n)) as _, kept(KEPT)).headless_runtime(size, Env::new(false, 2.0));
+    rt.frame(0.0);
+    rt.update(|st, _| ui::home::refresh(st));
+    until(&mut rt, home_settled);
+    rt
+}
+
+const WIDE: (f32, f32) = (1200.0, 800.0);
+
+#[test]
+fn home_draws_the_card_roles_and_channels_at_390_and_1200() {
+    let mut rt = home_ready(PHONE);
+    for key in [
+        "home-status",
+        "needs-you",
+        "owed-2",
+        "role-surveyor",
+        "channel-general",
+    ] {
+        assert!(has(&rt, key), "{key}");
+    }
+    assert!(has(&rt, "home-bar") && !has(&rt, "main"));
+    // The status line is the first trouble line, in place of lanes and mains.
+    assert!(
+        texts(&rt).contains(
+            &"Design has no daily budget: 3 posts to it since 09:50 started nothing.".to_owned()
+        ),
+        "{:?}",
+        texts(&rt)
+    );
+    compare(&mut rt, "home-phone");
+
+    let mut rt = home_ready(WIDE);
+    assert!(has(&rt, "main") && has(&rt, "needs") && !has(&rt, "home-bar"));
+    assert!(has(&rt, "side-system") && !has(&rt, "rail"));
+    compare(&mut rt, "home-1200");
+}
+
+#[test]
+fn width_decides_the_layout_at_899_and_900() {
+    let mut rt = home_ready((899.0, 800.0));
+    assert!(has(&rt, "home-bar") && !has(&rt, "main"));
+    compare(&mut rt, "home-899");
+    let mut rt = home_ready((900.0, 800.0));
+    assert!(has(&rt, "main") && !has(&rt, "home-bar"));
+    compare(&mut rt, "home-900");
+}
+
+#[test]
+fn the_status_line_reads_lanes_and_mains_with_no_trouble() {
+    let mut s: crate::client::system::System =
+        serde_json::from_str(crate::fixtures::system::SYSTEM).unwrap();
+    s.trouble.clear();
+    assert_eq!(
+        ui::home::status(&s),
+        "4 of 6 lanes busy · fiber green · yard green"
+    );
+}
+
+#[test]
+fn a_mark_is_drawn_for_each_role() {
+    let rt = home_ready(PHONE);
+    for role in [
+        "surveyor",
+        "flywheel",
+        "switchyard",
+        "coordinator",
+        "design",
+    ] {
+        assert!(has(&rt, &format!("mark-{role}")), "{role}");
+    }
+    // No role in the fixture has a session running.
+    assert!(!has(&rt, "running-surveyor"));
+}
+
+#[test]
+fn a_row_opens_its_channel_role_page_or_thread() {
+    let mut rt = home_ready(PHONE);
+    for (key, name) in [
+        ("channel-general", "General"),
+        ("channel-eval", "eval"),
+        ("role-surveyor", "Surveyor"),
+        ("bar-system", "System"),
+        ("bar-new", "New thread"),
+    ] {
+        rt.click(key);
+        rt.frame(1.0 / 60.0);
+        let shown = shown_stub(&mut rt).unwrap_or_default();
+        assert!(shown.eq_ignore_ascii_case(name), "{key} opened {shown}");
+        assert_eq!(read(&mut rt, State::depth), 2);
+        rt.click("back");
+        rt.frame(1.0 / 60.0);
+        assert!(has(&rt, "home"));
+    }
+    rt.click("owed-2");
+    rt.frame(1.0 / 60.0);
+    let thread = read(&mut rt, |st| match st.top() {
+        Screen::Stub(s) => s.thread,
+        _ => None,
+    });
+    assert_eq!(thread, Some(2));
+}
+
+#[test]
+fn the_card_holds_five_and_more_opens_every_owed_thread() {
+    let mut rt = home_owing(7, PHONE);
+    assert!(has(&rt, "owed-5") && !has(&rt, "owed-6"));
+    assert!(texts(&rt).contains(&"2 more".to_owned()));
+    rt.click("needs-more");
+    rt.frame(1.0 / 60.0);
+    assert!(has(&rt, "needs") && !has(&rt, "home"));
+    assert!(has(&rt, "owed-1") && has(&rt, "owed-7"));
+    rt.click("owed-7");
+    rt.frame(1.0 / 60.0);
+    assert!(texts(&rt).contains(&"Owed thread 7".to_owned()));
+    assert_eq!(read(&mut rt, State::depth), 3);
+
+    // On the Mac the Needs you row opens the same list in the main column.
+    let mut rt = home_owing(7, WIDE);
+    rt.click("channel-general");
+    rt.frame(1.0 / 60.0);
+    assert!(!has(&rt, "needs"));
+    rt.click("needs-you");
+    rt.frame(1.0 / 60.0);
+    assert!(has(&rt, "needs") && has(&rt, "owed-7"));
+}
+
+#[test]
+fn nothing_owed_reads_nothing_needs_you() {
+    let rt = home_owing(0, PHONE);
+    assert!(texts(&rt).contains(&"Nothing needs you".to_owned()));
+}
+
+/// The rectangle of the element keyed `key`.
+fn rect(rt: &Runtime<State>, key: &str) -> [f32; 4] {
+    rt.elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some(key))
+        .unwrap_or_else(|| panic!("no {key}"))
+        .rect
+}
+
+#[test]
+fn the_mac_keeps_the_list_beside_the_thread() {
+    let mut rt = home_ready(WIDE);
+    rt.click("owed-2");
+    rt.frame(1.0 / 60.0);
+    assert!(has(&rt, "rail") && has(&rt, "home") && has(&rt, "needs"));
+    assert_eq!(rect(&rt, "rail")[2], 440.0);
+    compare(&mut rt, "home-1200-rail");
+
+    // Another place picked on the left keeps the thread in the rail.
+    rt.click("channel-general");
+    rt.frame(1.0 / 60.0);
+    assert!(has(&rt, "rail") && has(&rt, "home") && !has(&rt, "needs"));
+    assert!(texts(&rt).contains(&"General".to_owned()));
+    // Another thread takes the rail's place.
+    rt.click("needs-you");
+    rt.frame(1.0 / 60.0);
+    rt.click("owed-1");
+    rt.frame(1.0 / 60.0);
+    let threads = read(&mut rt, |st| st.depth());
+    assert_eq!(threads, 3, "Home, Needs you and one thread");
+    // The rail's Back closes it, and the main column takes the width back.
+    rt.click("back");
+    rt.frame(1.0 / 60.0);
+    assert!(!has(&rt, "rail") && has(&rt, "needs"));
+}
+
+#[test]
+fn under_1100_the_rail_covers_the_main_column() {
+    let mut rt = home_ready((1000.0, 800.0));
+    rt.click("owed-2");
+    rt.frame(1.0 / 60.0);
+    let [x, _, w, _] = rect(&rt, "rail");
+    let main = rect(&rt, "main");
+    assert_eq!((x, w), (main[0], main[2]));
+    assert!(has(&rt, "home"), "the left column stays");
+}
+
+#[test]
+fn a_replayed_edge_swipe_pops_one_screen() {
+    let mut rt = home_ready(PHONE);
+    open_stub(&mut rt, "A channel");
+    open_stub(&mut rt, "A thread");
+    // From the left edge across half the width, as Rune's own swipe test.
+    rt.touch(1, rune::TouchPhase::Started, 5.0, 320.0, 0.0);
+    rt.touch(1, rune::TouchPhase::Moved, 105.0, 320.0, 0.4);
+    rt.frame(0.4);
+    rt.touch(1, rune::TouchPhase::Moved, 205.0, 320.0, 0.8);
+    rt.frame(0.4);
+    rt.touch(1, rune::TouchPhase::Ended, 205.0, 320.0, 1.0);
+    rt.frame(0.2);
+    assert_eq!(shown_stub(&mut rt).as_deref(), Some("A channel"));
+    assert_eq!(read(&mut rt, State::depth), 2);
+}
+
+#[test]
+fn the_lists_are_read_again_every_ten_seconds() {
+    let fake = Arc::new(Fake::console());
+    let mut rt = runtime(&fake, kept(KEPT), PHONE);
+    rt.update(|st, _| ui::home::refresh(st));
+    until(&mut rt, home_settled);
+    let before = fake.asked().len();
+    assert_eq!(before, 3);
+    rt.frame(5.0);
+    assert_eq!(fake.asked().len(), before, "not before ten seconds");
+    rt.frame(5.5);
+    until(&mut rt, |st| st.landed == 2);
+    assert_eq!(fake.asked().len(), before + 3);
+}
+
+#[test]
+fn a_pull_past_the_top_reads_again() {
+    let fake = Arc::new(Fake::console());
+    let mut rt = runtime(&fake, kept(KEPT), PHONE);
+    rt.update(|st, _| ui::home::refresh(st));
+    until(&mut rt, home_settled);
+    let before = fake.asked().len();
+    let t = 1.0;
+    rt.touch(1, rune::TouchPhase::Started, 200.0, 200.0, t);
+    for i in 1..=12 {
+        rt.touch(
+            1,
+            rune::TouchPhase::Moved,
+            200.0,
+            200.0 + 30.0 * i as f32,
+            t + 0.02 * i as f64,
+        );
+        rt.frame(1.0 / 60.0);
+    }
+    rt.touch(1, rune::TouchPhase::Ended, 200.0, 560.0, t + 0.3);
+    until(&mut rt, |st| st.landed == 2);
+    assert_eq!(fake.asked().len(), before + 3, "one pull reads once");
 }
