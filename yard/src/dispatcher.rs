@@ -1589,13 +1589,16 @@ pub struct LaneUse {
 /// (the passes running on it), less
 /// `exclude`, the ticket `admit` is judging. Only a ticket that takes a lane
 /// counts against the cap and shares its repo with a sweep: a parked ticket
-/// gave its lane up, and an unparked one has not taken one again. The
-/// console and `yard status` count lanes here; `admit` and placement count
-/// them with [`in_flight`], which judges each ticket the same way.
+/// gave its lane up, and an unparked one has not taken one again. A ticket in
+/// `resumed` (`harness_resumed`: let go of a harness wait, not yet admitted)
+/// takes no lane until its pass runs. The console and `yard status` count
+/// lanes here; `admit` and placement count them with [`in_flight`], which
+/// judges each ticket the same way.
 pub fn lanes_in_use(
     store: &Store,
     held: &[TicketId],
     running: &BTreeSet<TicketId>,
+    resumed: &BTreeSet<TicketId>,
     exclude: Option<TicketId>,
 ) -> Result<LaneUse, StoreError> {
     let mut lanes = LaneUse::default();
@@ -1606,7 +1609,9 @@ pub fn lanes_in_use(
         {
             continue;
         }
-        if running.contains(other) || standing(store, *other)? == Standing::Taking {
+        if running.contains(other)
+            || (!resumed.contains(other) && standing(store, *other)? == Standing::Taking)
+        {
             lanes.taking.push(*other);
         } else {
             lanes.held_parked.push(*other);
@@ -2347,7 +2352,8 @@ mod tests {
         while !done.load(std::sync::atomic::Ordering::SeqCst) {
             let (held, running) =
                 held_and_running(&store, &config, &shared, &config.service.host).unwrap();
-            let lanes = lanes_in_use(&store, &held, &running, None).unwrap();
+            let resumed = shared.lock().harness_resumed.clone();
+            let lanes = lanes_in_use(&store, &held, &running, &resumed, None).unwrap();
             most = most.max(lanes.taking.len());
         }
         handover.join().unwrap();
@@ -4286,11 +4292,29 @@ mod tests {
         let lanes = Arc::new(Gap(Mutex::new(None)));
         let (_, _, store, _, id, name) = harness_waiter("harness-lane", lanes);
         let running = BTreeSet::new();
-        let used = lanes_in_use(&store, &[id], &running, None).unwrap();
+        let resumed = BTreeSet::new();
+        let used = lanes_in_use(&store, &[id], &running, &resumed, None).unwrap();
         assert!(used.taking.is_empty(), "{used:?}");
         assert!(!takes_lane(&store, id).unwrap());
         store.condition_release(&name, id).unwrap();
-        let used = lanes_in_use(&store, &[id], &running, None).unwrap();
+        let used = lanes_in_use(&store, &[id], &running, &resumed, None).unwrap();
+        assert_eq!(used.taking, [id]);
+    }
+
+    /// t-336: a ticket let go of a harness wait but not yet admitted takes
+    /// no lane in the console and status count, as in [`in_flight`]; once
+    /// its pass runs it takes one.
+    #[test]
+    fn a_resumed_harness_waiter_takes_no_lane_until_its_pass_runs() {
+        let lanes = Arc::new(Gap(Mutex::new(None)));
+        let (_, _, store, _, id, name) = harness_waiter("harness-resumed-lane", lanes);
+        store.condition_release(&name, id).unwrap();
+        let resumed = BTreeSet::from([id]);
+        let used = lanes_in_use(&store, &[id], &BTreeSet::new(), &resumed, None).unwrap();
+        assert!(used.taking.is_empty(), "{used:?}");
+        assert_eq!(used.held_parked, [id]);
+        let running = BTreeSet::from([id]);
+        let used = lanes_in_use(&store, &[id], &running, &resumed, None).unwrap();
         assert_eq!(used.taking, [id]);
     }
 

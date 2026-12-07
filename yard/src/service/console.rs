@@ -856,7 +856,7 @@ impl Console {
             let builds_busy = slots.in_use();
             let guards = slots.gauges_json();
             let (held, running) = held_and_running(&store, &self.config, &self.shared, name)?;
-            let lanes = lanes_in_use(&store, &held, &running, None)?;
+            let lanes = lanes_in_use(&store, &held, &running, &state.harness_resumed, None)?;
             hosts.push(json!({
                 "name": name,
                 "lanes": caps.lanes,
