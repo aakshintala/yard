@@ -278,9 +278,9 @@ fn only_the_console_assets_are_served_with_cache_control_no_cache() {
 #[test]
 fn the_served_pages_name_the_app_yard() {
     let world = world("name", Duration::from_secs(5));
-    let index = body(&get(world.addr, "/"));
+    let index = body(&get(world.addr, "/")).to_string();
     assert!(index.contains("<title>Yard</title>"), "{index}");
-    let enrol = body(&get(world.addr, "/enrol"));
+    let enrol = body(&get(world.addr, "/enrol")).to_string();
     assert!(
         enrol.contains("<title>Yard: register a passkey</title>"),
         "{enrol}"
@@ -290,7 +290,7 @@ fn the_served_pages_name_the_app_yard() {
         assert!(!page.to_lowercase().contains("console"), "{page}");
     }
     // The header is drawn by the script into the nav column.
-    let script = body(&get(world.addr, "/app.js"));
+    let script = body(&get(world.addr, "/app.js")).to_string();
     assert!(script.contains(r##"$("#nav").innerHTML = `<h1>Yard</h1>"##));
     assert!(script.contains(r#"document.title = n ? `(${n}) Yard` : "Yard";"#));
 }
