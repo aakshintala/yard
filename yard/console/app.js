@@ -599,21 +599,26 @@ function renderPane() {
     posts.innerHTML = directPostsHtml(d);
     syncComposer();
     restoreFocus(key, regions);
-    standAfter(`dm:${state.view}`, newestDm(d), was);
+    standAfter(`dm:${state.view}`, dmSnap(d), was);
     return;
   }
   col.dataset.pane = d && direct ? state.view : ""; col.dataset.topic = "";
   col.innerHTML = !d ? failed(name) : state.view === "system" ? `<div class="screen">${systemHtml(d)}</div>` : directHtml(d);
-  if (d && direct) standAfter(`dm:${state.view}`, newestDm(d), was);
+  if (d && direct) standAfter(`dm:${state.view}`, dmSnap(d), was);
 }
 /* ---------- where the thread stands ----------
    A thread, and a Direct page, opens at its newest post. While the newest post is in view a new one is scrolled to; when
    the owner has scrolled up nothing moves, and "New messages" at the foot goes to the newest (Amendment 2026-12-05 (2)).
-   `stand.key` names what is on screen ("topic:<id>" or "dm:<view>"), `last` the newest post id drawn, `behind` whether a
-   newer post arrived while the owner was scrolled up. A Direct page's posts are its threads, the newest last. */
-const stand = { key: null, last: 0, behind: false };
-const newestDm = d => Math.max(0, ...dmTopics(d).map(t => Number(t.last_id) || 0));
-const newestTopic = t => Math.max(Number(t.last_id) || 0, ...t.posts.map(p => Number(p.id) || 0));
+   `stand.key` names what is on screen ("topic:<id>" or "dm:<view>"), `seen` the newest post id drawn in each thread on it,
+   `behind` whether a newer post arrived while the owner was scrolled up. A Direct page's posts are its threads, the newest
+   last; it pages by when a thread started, so a thread "Show older" brings in may hold a post newer than any shown. A post
+   arrived when a thread already seen holds a newer one, or a thread not seen before is on the newest page (it just started),
+   never because an older page was loaded. A snapshot maps a thread's id to { last, first }: its newest post id, and
+   whether it is on the newest page. */
+const stand = { key: null, seen: new Map(), behind: false };
+const topicSnap = t => new Map([[String(t.id), { last: Math.max(Number(t.last_id) || 0, ...t.posts.map(p => Number(p.id) || 0)), first: true }]]);
+const dmSnap = d => new Map([...dmOlder.topics.map(t => [t, false]), ...d.topics.map(t => [t, true])].map(([t, first]) => [String(t.id), { last: Number(t.last_id) || 0, first }]));
+const arrived = (seen, snap) => [...snap].some(([id, r]) => seen.has(id) ? r.last > seen.get(id).last : r.first);
 const standPosts = () => document.querySelector("#thread #posts, #thread #dm-posts");
 const canMeasure = () => typeof window.getComputedStyle === "function" && !!document.scrollingElement;
 /* The element that scrolls the posts: the posts box from 900px, the page under it. */
@@ -652,12 +657,12 @@ function standBefore(key) {
 }
 /* After a redraw: a first drawing goes to the newest post; a newer post follows the owner or shows "New messages"; else
    the box stays where it stood. Nothing is measured while the posts are not shown (the phone's thread before it covers the list). */
-function standAfter(key, newest, was) {
+function standAfter(key, snap, was) {
   const posts = standPosts();
   if (!posts || !canMeasure() || !posts.getClientRects().length) return;
-  if (stand.key !== key) { stand.key = key; stand.last = newest; toNewest(); return; }
-  const newer = newest > stand.last;
-  stand.last = Math.max(stand.last, newest);
+  if (stand.key !== key) { stand.key = key; stand.seen = snap; toNewest(); return; }
+  const newer = arrived(stand.seen, snap);
+  for (const [id, r] of snap) { const o = stand.seen.get(id); if (!o || r.last > o.last) stand.seen.set(id, r); }
   if (newer && (!was || was.inView)) { toNewest(); return; }
   if (newer) stand.behind = true;
   if (was) scrollBox(posts).scrollTop = was.top;
@@ -962,14 +967,14 @@ function renderOpen(full) {
       if (bar) bar.innerHTML = parkBar(v);
       syncComposer();
       restoreFocus(key, [col]);
-      standAfter(skey, newestTopic(v), was);
+      standAfter(skey, topicSnap(v), was);
       return;
     }
     const typing = [...document.querySelectorAll("#thread textarea")].some(x => x === document.activeElement);
     if (!full && typing && v && col.dataset.state === v.state) return;
     col.dataset.state = v ? v.state : ""; col.dataset.topic = v ? String(v.id) : "";
     col.innerHTML = v ? topicView(v) : `<header><div><h2>${BACK}Thread</h2></div></header>${failed(name)}`;
-    if (v) standAfter(skey, newestTopic(v), was);
+    if (v) standAfter(skey, topicSnap(v), was);
     return;
   }
   const regions = [col], key = focusKey(regions);
@@ -1018,7 +1023,7 @@ function applyRoute({ view, open }) {
     if (open) col.scrollTop = 0;
     if (open && !wide()) { const b = col.querySelector("[data-back]"); if (b) b.focus({ preventScroll: true }); }
     const v = open && open.kind === "topic" ? data[`topics/${open.id}`] : null;
-    if (v) standAfter(`topic:${open.id}`, newestTopic(v), null);   // now that the thread is shown, open it at its newest post
+    if (v) standAfter(`topic:${open.id}`, topicSnap(v), null);   // now that the thread is shown, open it at its newest post
   }
   if (viewChanged || !same) { render(); refresh(); }
   if (!open && pane()) renderPane();

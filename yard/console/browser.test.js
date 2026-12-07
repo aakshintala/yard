@@ -84,6 +84,8 @@ const atNewest = () => { const r = newest().getBoundingClientRect(), v = shown()
 const button = () => { const b = D().querySelector("[data-newest]"); if (!b) return { shown: false }; const r = b.getBoundingClientRect();
   return { shown: !b.hidden && r.height > 0, inPage: r.top >= 0 && r.bottom <= W().innerHeight, aboveComposer: r.bottom <= shown().bottom + 1, label: b.textContent }; };
 const done = msg => { if (msg) out.error = msg; document.getElementById("result").textContent = JSON.stringify(out); };
+window.onerror = m => done("the harness threw: " + m);
+window.onunhandledrejection = e => done("the harness threw: " + (e.reason && e.reason.message || e.reason));
 const wait = (label, ok, then, n = 0) => { let v = false; try { v = ok(); } catch (e) {} if (v) return then();
   if (n > 300) return done("timed out waiting for " + label + " after " + Object.keys(out).join(", ")); setTimeout(() => wait(label, ok, then, n + 1), 50); };
 const box = () => { const p = posts(); return getComputedStyle(p).overflowY === "auto" && p.scrollHeight > p.clientHeight ? p : D().scrollingElement; };
@@ -99,6 +101,17 @@ const behind = (key, then) => {
     wait(key + ": the newest post after pressing", () => atNewest() && !button().shown, () => { out[key].pressed = true; then(); });
   });
 };
+/* A Direct page pages by when a thread started: "Show older", pressed while scrolled up, brings in threads whose newest
+   post is newer than any shown. No post arrived, so "New messages" stays hidden. The page is then unloaded: in fixtures
+   mode every page of a Direct list is the same file, so a poll's re-read of the older pages would never reach the end. */
+const older = () => scrollTo("the top before Show older", 0, () => fetch("/follow-older?f=${f}").then(() => {
+  const n = items().length;
+  D().querySelector("[data-dm-older]").click();
+  wait("the older threads", () => items().length > n, () => {
+    out.older = { button: button() };
+    f.src = "about:blank"; done();
+  });
+}));
 wait("the thread at its newest post", () => items().length > 10 && atNewest(), () => {
   out.open = { atNewest: atNewest(), scrolled: pos() > 0, button: button() };
   grow("the post that follows", () => {
@@ -107,7 +120,7 @@ wait("the thread at its newest post", () => items().length > 10 && atNewest(), (
     scrollTo("the newest post's end out of view", box().scrollTop - up, () => {
       const t = newest().getBoundingClientRect().top, v = shown();
       out.partial0 = { topShows: t >= v.top - 1 && t < v.bottom - 1, endShows: atNewest() };
-      behind("partial", () => scrollTo("the top", 0, () => behind("up", () => done())));
+      behind("partial", () => scrollTo("the top", 0, () => behind("up", () => ${JSON.stringify(f)}.includes("/direct/") ? older() : done())));
     });
   });
 });
@@ -129,18 +142,26 @@ function padded(kind, d, added) {
   }
   const t = d.topics[d.topics.length - 1];
   for (let i = 1; i <= 24 + added; i++) d.topics.push({ ...t, id: 2000 + i, title: `Thread ${i}`, last: longText(i), last_id: t.last_id + i, last_at: t.last_at + i * 60000 });
+  d.next_before = t.id;   // "Show older" is offered
   return d;
+}
+/* The page before a Direct page's first, served once after /follow-older: threads that started earlier, each holding a
+   post newer than any on the first page. */
+function olderPage(d) {
+  const t = d.topics[0];
+  return { ...d, topics: [1, 2, 3].map(i => ({ ...t, id: 10 + i, title: `Older thread ${i}`, last_id: 900000 + i })), next_before: null };
 }
 
 (async () => {
   const far = await serve((req, res) => { farLog.push(req.url); res.writeHead(404).end(); });
   const farLog = [];
   const farUrl = `http://127.0.0.1:${far.address().port}`;
-  const nearLog = [], added = {};
+  const nearLog = [], added = {}, older = new Set();
   const near = await serve((req, res) => {
     const url = new URL(req.url, "http://x");
     nearLog.push(url.pathname);
     if (url.pathname === "/follow.html") return res.writeHead(200, { "content-type": "text/html" }).end(followHarness(url.searchParams.get("w"), url.searchParams.get("hash"), url.searchParams.get("f")));
+    if (url.pathname === "/follow-older") { older.add(url.searchParams.get("f")); return res.writeHead(204).end(); }
     if (url.pathname === "/follow-grow") { const f = url.searchParams.get("f"); added[f] = (added[f] || 0) + 1; return res.writeHead(204).end(); }
     if (url.pathname === "/harness.html") return res.writeHead(200, { "content-type": "text/html" }).end(harness);
     if (url.pathname === "/activity.html") return res.writeHead(200, { "content-type": "text/html" }).end(activityHarness);
@@ -160,7 +181,8 @@ function padded(kind, d, added) {
       d.posts.push({ ...d.posts.find(p => p.id === 14), id: 99, text: `A wide table and a long code line.\n\n${wide}\n\n${longCode}`, headline: "A wide table and a long code line." });
       body = JSON.stringify(d);
     }
-    if (FOLLOW[url.pathname]) body = JSON.stringify(padded(FOLLOW[url.pathname], JSON.parse(body), added[url.pathname] || 0));
+    if (FOLLOW[url.pathname] && older.delete(url.pathname)) body = JSON.stringify(olderPage(JSON.parse(body)));
+    else if (FOLLOW[url.pathname]) body = JSON.stringify(padded(FOLLOW[url.pathname], JSON.parse(body), added[url.pathname] || 0));
     res.writeHead(200, { "content-type": type }).end(body);
   });
   const base = `http://127.0.0.1:${near.address().port}`;
@@ -221,6 +243,7 @@ function padded(kind, d, added) {
     for (const w of [390, 1280]) {
       for (const [what, hash, f] of [["a thread", "needs/topic/70", "/fixtures/threads/70.json"], ["a thread in Direct", "dm/coordinator/topic/90", "/fixtures/threads/90.json"], ["the Direct page", "dm/coordinator", "/fixtures/direct/coordinator.json"]]) {
         for (const k of Object.keys(added)) delete added[k];
+        older.clear();
         const o = await dump(`${base}/follow.html?w=${w}&hash=${encodeURIComponent(hash)}&f=${encodeURIComponent(f)}`, "--virtual-time-budget=30000");
         const m = /<pre id="result">([\s\S]*?)<\/pre>/.exec(o);
         assert.ok(m, `${what} at ${w}px: the follow harness wrote a result`);
@@ -236,6 +259,7 @@ function padded(kind, d, added) {
           assert.ok(v[key].button.shown && v[key].button.inPage && v[key].button.aboveComposer && v[key].button.label === "New messages", at + how + ", New messages shows at the foot" + show);
           assert.ok(v[key].pressed, at + how + ", pressing New messages goes to the newest post and hides it" + show);
         }
+        if (f.includes("/direct/")) assert.ok(v.older && !v.older.button.shown, at + "Show older, with newer posts in older threads, shows no New messages" + show);
       }
     }
     console.log("ok   headless Chrome: a thread, a thread in Direct and a Direct page open at the newest post and follow it at 390px and 1280px; scrolled up, New messages shows and goes to the newest");
