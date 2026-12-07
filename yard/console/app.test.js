@@ -642,7 +642,7 @@ test("a row is unread when yardd says so; opening a thread clears its own", asyn
 
 test("a stream lists its keyed threads with how often each was seen", async () => {
   const page = await at("#w/flaky-tests");
-  const html = page.el("#list").innerHTML;
+  const html = page.el("#thread").innerHTML;
   assert.match(html, /3 open, kept by switchyard/);
   assert.match(html, /Seen 2 times in 7 days/);
   assert.match(html, /Seen once in 7 days/);
@@ -1258,12 +1258,12 @@ test("empty lists say what is true in one line, and an empty piece of work offer
   await settle();
   assert.match(needs.el("#list").innerHTML, /<p class="empty">Nothing needs you\.<\/p>/);
   const work = await at("#w/release-notes");
-  const html = work.el("#list").innerHTML;
+  const html = work.el("#thread").innerHTML;
   assert.match(html, /No threads here yet\./);
   assert.match(html, /data-go="w\/release-notes\/new\/thread">New thread<\/button>/);
   const general = boot({ fixtures: true, fetch: empty, hash: "#general", wide: true });
   await settle();
-  assert.match(general.el("#list").innerHTML, /<p class="empty">No threads here yet\.<\/p>/);
+  assert.match(general.el("#thread").innerHTML, /<p class="empty">No threads here yet\.<\/p>/);
   const dm = await at("#dm/design");
   assert.match(dm.el("#thread").innerHTML, /Nothing between you and design yet\./);
 });
@@ -1494,8 +1494,8 @@ test("Direct: a thread that starts after Show older does not drop the one that l
   } });
   await settle();
   const first = page.run(`data["direct/coordinator"].next_before`);
-  await page.click({ dataset: { dmOlder: String(first) } });
-  const shownIds = () => new Set(page.run(`dmTopics(data["direct/coordinator"]).concat(data["direct/coordinator"].topics).map(t => t.id)`));
+  await page.click({ dataset: { chatOlder: String(first) } });
+  const shownIds = () => new Set(page.run(`chatTopics(data["direct/coordinator"]).concat(data["direct/coordinator"].topics).map(t => t.id)`));
   assert.equal(shownIds().size, 30);
   ids = [...ids, 31];   // a thread starts: the newest page now begins one higher
   await page.run("refresh()"); await settle();
@@ -1514,12 +1514,12 @@ test("Direct: an older thread read or replied to elsewhere is refreshed by the n
     return m ? { ok: true, status: 200, text: async () => JSON.stringify(pageOf(m[1])) } : base(u, o);
   } });
   await settle();
-  await page.click({ dataset: { dmOlder: "7" } });
-  assert.match(page.el("#dm-posts").innerHTML, /class="t unread"[^>]*data-id="5"/);
+  await page.click({ dataset: { chatOlder: "7" } });
+  assert.match(page.el("#chat-posts").innerHTML, /class="t e unread"[^>]*data-id="5"/);
   unreadOlder = false;   // read on another device: the newest page's cursor does not move
   await page.run("refresh()"); await settle();
-  assert.doesNotMatch(page.el("#dm-posts").innerHTML, /class="t unread"[^>]*data-id="5"/);
-  assert.match(page.el("#dm-posts").innerHTML, /data-id="5"/);
+  assert.doesNotMatch(page.el("#chat-posts").innerHTML, /class="t e unread"[^>]*data-id="5"/);
+  assert.match(page.el("#chat-posts").innerHTML, /data-id="5"/);
 });
 
 test("a question not put to the owner is not an owner card, and is labelled with who it was put to", async () => {
@@ -1535,7 +1535,7 @@ test("a question not put to the owner is not an owner card, and is labelled with
 test("Direct lists the threads with the role as rows, and writing there starts a thread with it", async () => {
   const posts = [];
   const page = await liveAt("#dm/coordinator", posts);
-  assert.match(page.el("#dm-posts").innerHTML, /data-open="topic" data-id="90"/);
+  assert.match(page.el("#chat-posts").innerHTML, /data-open="topic" data-id="90"/);
   box(page, "dm.coordinator", "hello");
   await page.click({ dataset: { send: "dm.coordinator" }, disabled: false });
   assert.deepEqual(posts.pop(), ["api/topics", { text: "hello", work: null, to: "coordinator", tags: [], cc: [], continues: null }, false]);
@@ -1544,22 +1544,22 @@ test("Direct lists the threads with the role as rows, and writing there starts a
 test("a Direct poll redraws the rows and leaves the composer alone", async () => {
   const page = await liveAt("#dm/coordinator", []);
   const writes = countWrites(page.el("#thread"));
-  page.run(`data["direct/coordinator"] = { ...data["direct/coordinator"], topics: data["direct/coordinator"].topics.concat([{ ...data["direct/coordinator"].topics[0], id: 99, title: "Newest" }]) }; renderPane()`);
+  page.run(`data["direct/coordinator"] = { ...data["direct/coordinator"], topics: data["direct/coordinator"].topics.concat([{ ...data["direct/coordinator"].topics[0], id: 99, title: "Newest", root_text: "Newest" }]) }; renderPane()`);
   assert.equal(writes(), 0);
-  assert.match(page.el("#dm-posts").innerHTML, /Newest/);
+  assert.match(page.el("#chat-posts").innerHTML, /Newest/);
 });
 
 test("Direct shows Show older when a page has next_before, and prepends what it fetches", async () => {
-  const base = live([]), old = { ...fixture("direct/coordinator.json").topics[0], id: 40, title: "from long ago", state: "closed" };
+  const base = live([]), old = { ...fixture("direct/coordinator.json").topics[0], id: 40, title: "from long ago", root_text: "from long ago", state: "closed" };
   const reply = body => ({ ok: true, status: 200, text: async () => JSON.stringify(body) });
   const page = boot({ fixtures: false, wide: true, hash: "#dm/coordinator", fetch: async (u, o) =>
     /direct\/coordinator\?before=90$/.test(u) ? reply({ role: "coordinator", topics: [old], next_before: null })
       : /direct\/coordinator$/.test(u) ? reply({ ...fixture("direct/coordinator.json"), next_before: 90 }) : base(u, o) });
   await settle();
-  assert.match(page.el("#thread").innerHTML, /data-dm-older="90"/);
-  await page.click({ dataset: { dmOlder: "90" } });
-  assert.match(page.el("#dm-posts").innerHTML, /from long ago/);
-  assert.doesNotMatch(page.el("#dm-posts").innerHTML, /data-dm-older/);
+  assert.match(page.el("#thread").innerHTML, /data-chat-older="90"/);
+  await page.click({ dataset: { chatOlder: "90" } });
+  assert.match(page.el("#chat-posts").innerHTML, /from long ago/);
+  assert.doesNotMatch(page.el("#chat-posts").innerHTML, /data-chat-older/);
 });
 
 test("a poll leaves the New piece of work form as typed", async () => {
@@ -2820,7 +2820,7 @@ test("the activity line: the indicator, then the names in the list's order, at t
   assert.match(foot, /^><span class="activity moving"><span class="ind" aria-hidden="true"><\/span><span aria-hidden="true">flywheel, surveyor<\/span><span class="sr">flywheel, surveyor working<\/span>/);
   assert.doesNotMatch(foot, /is working|has it|min/);
   const row = page.el("#list").innerHTML.split('data-row="30"')[1].split("</div>")[0];
-  assert.match(row, /<span class="last"><span class="activity moving">[^]*flywheel, surveyor working<\/span><\/span><\/span>/, "in place of the last line");
+  assert.match(row, /<span class="eact"><span class="activity moving">[^]*flywheel, surveyor working<\/span><\/span><\/span>/, "on its entry, after the reply line");
   page.go("w/identities/topic/85"); await settle();
   assert.match(page.el("#thread").innerHTML, /<span class="activity"><span class="ind"[^>]*><\/span><span aria-hidden="true">design<\/span><span class="sr">design has this<\/span>/);
   assert.match(page.run(`activityHtml([{ role: "design", state: "has_it", since: 1 }, { role: "surveyor", state: "has_it", since: 2 }])`), /<span class="activity">[^]*design, surveyor have this/);
@@ -2837,7 +2837,7 @@ test("the activity line goes when the role posts, and Direct draws it too", asyn
   assert.match(page.el("#posts").innerHTML, /Moved\./);
   assert.doesNotMatch(page.el("#posts").innerHTML, /id="activity"/);
   const dm = await liveAt("#dm/coordinator", []);
-  assert.match(dm.el("#dm-posts").innerHTML, /class="activity moving"[^]*coordinator working/);
+  assert.match(dm.el("#chat-posts").innerHTML, /class="activity moving"[^]*coordinator working/);
 });
 
 /* ---------- one layout for every post (console-api.md, Amendment 2026-12-05 (7), ticket 33) ---------- */
@@ -3343,4 +3343,212 @@ test("a finished (hidden) channel is in the # panel only once letters are typed,
   assert.equal(ta.value, "#old-thing ");
   typeIn(page, ta, "x");
   assert.deepEqual((await sentBy(page, posts, "new")).map(b => b.work), ["old-thing"]);
+});
+
+/* ---------- a channel as a chat (console-api.md ticket 31) ---------- */
+/* The page's boxes, measured: an 800px window whose page scrolls, a header to 60px and the box from 700px. `entries` are
+   the chat's entries, each { top, bottom, unread }. */
+function measured(page, entries = []) {
+  page.ctx.window.getComputedStyle = () => ({ overflowY: "visible" });
+  page.ctx.window.innerHeight = 800;
+  const se = { scrollTop: 0, scrollHeight: 5000, clientHeight: 800 };
+  page.document.scrollingElement = se;
+  for (const sel of ["#thread > header"]) page.el(sel).getBoundingClientRect = () => ({ top: 0, bottom: 60 });
+  for (const sel of ["#thread .composer", "#thread .composer, #thread > .archbar"]) page.el(sel).getBoundingClientRect = () => ({ top: 700, bottom: 800 });
+  const rows = entries.map((e, i) => {
+    const t = { focused: 0, focus() { this.focused++; } };
+    return { ...e, id: "", dataset: { row: String(i) }, scrolled: 0, t, scrollIntoView() { this.scrolled++; },
+      getBoundingClientRect() { return { top: this.top, bottom: this.bottom, height: this.bottom - this.top }; },
+      querySelector(sel) { return sel === ".t.unread" ? (this.unread ? t : null) : sel === ".t" ? t : null; } };
+  });
+  for (const sel of ["#thread #chat-posts", "#thread #posts, #thread #chat-posts"]) {   // the stub page holds one element per selector
+    const posts = page.el(sel);
+    posts.getClientRects = () => [1];
+    posts.querySelectorAll = () => rows;
+    posts.querySelector = q => q === ".trow, .empty" ? rows[0] || null : null;
+  }
+  return { se, rows };
+}
+/* The chat's entries as last drawn: a whole drawing writes the column, a redraw only the entries. */
+const chatNow = page => page.el("#chat-posts").innerHTML || page.el("#thread").innerHTML;
+const entryOf = (html, id) => (html.match(new RegExp(`<div class="trow entry[^"]*" data-row="${id}">[\\s\\S]*?</div>`)) || [""])[0];
+const listOf = (id, extra = {}) => ({ ...fixture("threads.json").topics.find(t => t.id === id), ...extra });
+
+test("fixtures in started order page 30 roots at a time below before, oldest first within the page", async () => {
+  const page = boot({ fixtures: true, fetch: down });
+  const all = JSON.stringify({ topics: Array.from({ length: 45 }, (_, i) => ({ ...listOf(10), id: 100 + i, state: i % 3 ? "open" : "closed", work: "identities" })) });
+  const first = JSON.parse(page.run(`fixtureThreads("topics?work=identities&state=any&order=started", ${JSON.stringify(all)})`));
+  assert.equal(first.topics.length, 30);
+  assert.deepEqual(first.topics.map(t => t.id), Array.from({ length: 30 }, (_, i) => 115 + i), "the newest 30, oldest first");
+  assert.equal(first.next_before, 115);
+  const second = JSON.parse(page.run(`fixtureThreads("topics?work=identities&state=any&order=started&before=115", ${JSON.stringify(all)})`));
+  assert.deepEqual(second.topics.map(t => t.id), Array.from({ length: 15 }, (_, i) => 100 + i));
+  assert.equal(second.next_before, null);
+  assert.ok(first.topics.concat(second.topics).some(t => t.state === "closed"), "done threads are listed too");
+});
+
+test("a channel and a role's page show one entry per thread, open or done, in started order with day lines, and open at the newest", async () => {
+  const urls = [];
+  const page = boot({ fixtures: true, wide: true, hash: "#w/identities", fetch: async url => { urls.push(String(url)); return fromFixtures(url); } });
+  const { se } = measured(page);
+  await settle();
+  assert.equal(page.run("listSource()"), "topics?work=identities&state=any&order=started");
+  assert.equal(page.el("#app").dataset.view, "pane", "the chat takes the list and thread columns");
+  const html = page.el("#thread").innerHTML;
+  assert.deepEqual([...html.matchAll(/<div class="trow entry[^"]*" data-row="(\d+)"/g)].map(m => Number(m[1])), [10, 75, 80, 85], "every thread of the channel, by its root's id");
+  assert.match(entryOf(html, 80), /class="trow entry is-done"/);
+  assert.match(entryOf(html, 80), /<span class="etag done">Done<\/span>/);
+  const days = [...html.matchAll(/<p class="day" role="separator">([^<]+)<\/p>/g)].map(m => m[1]);
+  assert.equal(days.length, 1 + [10, 75, 80, 85].map(id => listOf(id).at).filter((at, i, a) => i && page.run(`dayKey(${at}) !== dayKey(${a[i - 1]})`)).length, "a line before the first entry and wherever the day changes");
+  assert.equal(days[0], page.run(`dayLabel(${listOf(10).at})`));
+  assert.ok(html.indexOf('<p class="day"') < html.indexOf('data-row="10"'));
+  assert.equal(se.scrollTop, se.scrollHeight, "it opens at the newest");
+  assert.match(html, /<form class="composer" data-composer="chan\.identities"/, "the box at the foot");
+  // A role's page is a channel of the same shape.
+  const dm = boot({ fixtures: true, wide: true, hash: "#dm/coordinator", fetch: fromFixtures });
+  const m = measured(dm);
+  await settle();
+  assert.match(entryOf(dm.el("#thread").innerHTML, 90), /<b>You<\/b> <time>[^<]+<\/time>/);
+  assert.equal(m.se.scrollTop, m.se.scrollHeight);
+  // General is one too.
+  const general = await at("#general");
+  assert.equal(general.run("listSource()"), "topics?general=1&state=any&order=started");
+  assert.match(general.el("#thread").innerHTML, /data-row="70"/);
+});
+
+test("from 900px a channel's entries stand in the list column beside its open thread, the open one marked", async () => {
+  const page = await at("#w/identities/topic/10");
+  assert.equal(page.el("#app").dataset.view, "threads");
+  const list = page.el("#list").innerHTML;
+  assert.match(list, /<h2 id="list-title">Identities<\/h2>/);
+  assert.match(list, /data-open="topic" data-id="10" aria-current="true"/);
+  assert.match(list, /data-row="80"/);
+  assert.match(page.el("#thread").innerHTML, /id="post-/, "the thread on the right");
+});
+
+test("an entry shows the root text, cut with Show more, and the reply line with count, marks and last time", async () => {
+  const page = await at("#w/identities");
+  const html = page.el("#thread").innerHTML, t10 = listOf(10), t85 = listOf(85);
+  const e10 = entryOf(html, 10);
+  assert.ok(e10.includes(`<b>${page.run(`nameOf(${JSON.stringify(t10.from)})`)}</b> <time>${page.run(`when(${t10.at})`)}</time>`), "who started it and when");
+  assert.ok(e10.includes(`data-role="${t10.from}"`), "with its mark");
+  assert.ok(e10.includes(`<span class="etext">${page.run(`esc(${JSON.stringify(t10.root_text)})`)}</span>`), "the root's text");
+  const line = e10.match(/<span class="rl[^"]*">[\s\S]*?<\/span><\/span>(?=<\/span>|<i|<span class="eact")/)[0];
+  assert.deepEqual([...line.matchAll(/data-role="([a-z]+)"/g)].map(m => m[1]), t10.repliers, "the marks of the roles that replied, latest first");
+  assert.match(line, /<span class="rn">8 replies<\/span> <span class="rt">last [^<]+<\/span>/);
+  assert.ok(line.includes(`last ${page.run(`when(${t10.last_at})`)}`), "the time of the last reply");
+  assert.match(entryOf(html, 75), /<span class="rn">2 replies<\/span>/);
+  assert.doesNotMatch(entryOf(html, 85), /class="rl/, "a thread with no reply has no reply line");
+  // Cut at 600 bytes, with Show more; Show more shows the whole root from the thread's read, and Show less cuts it again.
+  const e85 = entryOf(html, 85);
+  assert.ok(t85.root_more && Buffer.byteLength(t85.root_text) <= 600);
+  assert.match(e85, /…<\/span>/);
+  assert.match(e85, /<button type="button" class="showmore" data-whole="85" aria-expanded="false">Show more<\/button>/);
+  await page.click({ dataset: { whole: "85" } });
+  const whole = entryOf(chatNow(page), 85), full = fixture("threads/85.json").posts[0].text;
+  assert.ok(whole.includes(page.run(`esc(${JSON.stringify(full)})`)), "the whole root");
+  assert.match(whole, /aria-expanded="true">Show less</);
+  await page.click({ dataset: { whole: "85" } });
+  assert.match(entryOf(chatNow(page), 85), />Show more</);
+  assert.doesNotMatch(e10, /showmore/, "a root that was not cut has no Show more");
+});
+
+test("the needs you tag and the bold reply line follow the reads; a done entry has neither", async () => {
+  const page = await at("#w/identities");
+  const html = () => chatNow(page), redraw = js => page.run(`${js}; renderPane()`);
+  assert.match(entryOf(html(), 10), /<span class="etag ask">needs you<\/span>/, "the owner owes in 10");
+  assert.doesNotMatch(entryOf(html(), 85), /needs you/, "design owes in 85");
+  assert.match(entryOf(html(), 10), /<span class="rl new">[\s\S]*<i class="udot" aria-hidden="true"><\/i><span class="sr">\. New replies<\/span>/, "10 is unread");
+  assert.match(entryOf(html(), 75), /<span class="rl">/, "75 is read");
+  const d = `data["topics?work=identities&state=any&order=started"].topics`;
+  redraw(`${d}.find(t => t.id === 10).owes = ["design"]; ${d}.find(t => t.id === 10).unread = false; ${d}.find(t => t.id === 75).unread = true`);
+  assert.doesNotMatch(entryOf(html(), 10), /needs you|rl new|udot/);
+  assert.match(entryOf(html(), 75), /<span class="rl new">/);
+  redraw(`Object.assign(${d}.find(t => t.id === 80), { owes: ["owner"], unread: true })`);
+  assert.doesNotMatch(entryOf(html(), 80), /needs you|rl new|udot/, "a done entry is never unread or tagged");
+  // A thread with no reply that holds an unread root shows the dot by the name.
+  redraw(`${d}.find(t => t.id === 85).unread = true`);
+  assert.match(entryOf(html(), 85), /<span class="eh">[\s\S]*<i class="udot" aria-hidden="true"><\/i><span class="sr">\. New<\/span><\/span>/);
+});
+
+test("the new-replies button counts unread entries off screen and steps to each in turn", async () => {
+  const page = boot({ fixtures: true, wide: true, hash: "#w/identities", fetch: fromFixtures });
+  const { rows } = measured(page, [
+    { top: -900, bottom: -800, unread: true }, { top: -500, bottom: -400, unread: true }, { top: -300, bottom: -200, unread: false },
+    { top: 200, bottom: 300, unread: true }, { top: 900, bottom: 1000, unread: true }]);
+  await settle();
+  const b = page.el("#thread [data-unread-step]");
+  page.run("syncNewReplies()");
+  assert.equal(b.hidden, false);
+  assert.equal(b.textContent, "3 threads with new replies", "two above the screen and one below; the one on screen does not count");
+  await page.click({ dataset: { unreadStep: "" } });
+  assert.deepEqual(rows.map(r => r.scrolled), [0, 1, 0, 0, 0], "the nearest above first");
+  assert.equal(rows[1].t.focused, 1);
+  Object.assign(rows[1], { top: 300, bottom: 400 });   // it is now on screen
+  await page.click({ dataset: { unreadStep: "" } });
+  assert.deepEqual(rows.map(r => r.scrolled), [1, 1, 0, 0, 0], "then the next above");
+  Object.assign(rows[0], { top: 100, bottom: 200 });
+  page.run("syncNewReplies()");
+  assert.equal(b.textContent, "1 thread with new replies");
+  await page.click({ dataset: { unreadStep: "" } });
+  assert.deepEqual(rows.map(r => r.scrolled), [1, 1, 0, 0, 1], "then the one below");
+  Object.assign(rows[4], { top: 500, bottom: 600 });
+  page.run("syncNewReplies()");
+  assert.equal(b.hidden, true, "none off screen: no button");
+});
+
+test("the box at the foot starts a thread in that channel, in General, or with that role", async () => {
+  const posts = [], store = new Map();
+  const page = await liveAt("#w/identities", posts, undefined, { store });
+  assert.match(page.el("#thread").innerHTML, /aria-label="Start a thread in Identities"/);
+  box(page, "chan.identities", "hello");
+  await page.click({ dataset: { send: "chan.identities" }, disabled: false });
+  assert.deepEqual(posts.pop(), ["api/topics", { text: "hello", work: "identities", to: null, tags: [], cc: [], continues: null }, false]);
+  // A role picked with @ is tagged in the channel's thread; `to` stays unset with `work`.
+  store.set("yard.picks.chan.identities", JSON.stringify([{ kind: "tag", name: "design", at: 0 }]));
+  box(page, "chan.identities", "@design look at this");
+  await page.click({ dataset: { send: "chan.identities" }, disabled: false });
+  assert.deepEqual(posts.pop()[1], { text: "@design look at this", work: "identities", to: null, tags: ["design"], cc: [], continues: null });
+  const general = await liveAt("#general", posts, undefined, { store });
+  box(general, "chan.general", "where does this go?");
+  await general.click({ dataset: { send: "chan.general" }, disabled: false });
+  assert.deepEqual(posts.pop()[1], { text: "where does this go?", work: null, to: null, tags: [], cc: [], continues: null });
+  store.set("yard.picks.chan.general", JSON.stringify([{ kind: "tag", name: "design", at: 0 }]));
+  box(general, "chan.general", "@design one thing");
+  await general.click({ dataset: { send: "chan.general" }, disabled: false });
+  assert.deepEqual(posts.pop()[1], { text: "@design one thing", work: null, to: "design", tags: [], cc: [], continues: null }, "one tagged role in General: to that role");
+  const dm = await liveAt("#dm/design", posts, undefined, { store });
+  box(dm, "dm.design", "just you");
+  await dm.click({ dataset: { send: "dm.design" }, disabled: false });
+  assert.deepEqual(posts.pop()[1], { text: "just you", work: null, to: "design", tags: [], cc: [], continues: null });
+});
+
+test("older entries load on scroll up, and a scroll far from the top loads nothing", async () => {
+  const base = live([]), asked = [];
+  const mk = (id, extra = {}) => ({ ...listOf(10), id, title: `thread ${id}`, root_text: `root ${id}`, unread: false, ...extra });
+  const reply = body => ({ ok: true, status: 200, text: async () => JSON.stringify(body) });
+  const page = boot({ fixtures: false, wide: true, hash: "#w/identities", fetch: async (u, o) => {
+    const m = /api\/topics\?work=identities&state=any&order=started(?:&before=(\d+))?$/.exec(String(u));
+    if (!m) return base(u, o);
+    asked.push(m[1] || "first");
+    return m[1] === "200" ? reply({ topics: [mk(150), mk(160)], next_before: null }) : reply({ topics: [mk(200), mk(210)], next_before: 200 });
+  } });
+  const far = { top: -3000, bottom: -2900 };
+  const { rows } = measured(page, [far]);
+  await settle();
+  assert.match(page.el("#thread").innerHTML, /data-chat-older="200">Load older threads</);
+  page.fire("scroll", {});
+  await settle();
+  assert.ok(asked.every(a => a === "first"), "far from the top: nothing older is asked");
+  Object.assign(rows[0], { top: 0, bottom: 100 });   // the owner scrolled up to the first entry
+  page.fire("scroll", {});
+  await settle();
+  assert.ok(asked.includes("200"), "near the top: the page before");
+  const html = chatNow(page);
+  assert.deepEqual([...html.matchAll(/data-row="(\d+)"/g)].map(m => Number(m[1])), [150, 160, 200, 210], "older entries above, in started order");
+  assert.doesNotMatch(html, /data-chat-older/, "the oldest page reached");
+  const n = asked.filter(a => a !== "first").length;
+  page.fire("scroll", {});
+  await settle();
+  assert.equal(asked.filter(a => a !== "first").length, n, "at the oldest page a scroll asks for nothing older");
 });

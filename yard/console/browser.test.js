@@ -85,7 +85,7 @@ const followHarness = (w, hash, f) => `<!doctype html><meta charset="utf-8"><bod
 <pre id="result"></pre><script>
 const f = document.getElementById("f"), out = {};
 const D = () => f.contentDocument, W = () => f.contentWindow;
-const posts = () => D() && D().querySelector("#thread #posts, #thread #dm-posts");
+const posts = () => D() && D().querySelector("#thread #posts, #thread #chat-posts");
 const items = () => posts() ? [...posts().querySelectorAll('[id^="post-"], .trow')] : [];
 const newest = () => items()[items().length - 1];
 const pos = () => posts().scrollTop + D().scrollingElement.scrollTop;
@@ -115,17 +115,17 @@ const behind = (key, then) => {
     wait(key + ": the newest post after pressing", () => atNewest() && !button().shown, () => { out[key].pressed = true; then(); });
   });
 };
-/* A Direct page pages by when a thread started: "Show older", pressed while scrolled up, brings in threads whose newest
+/* A Direct page pages by when a thread started: "Load older threads", pressed while scrolled up (or the scroll to the top itself), brings in threads whose newest
    post is newer than any shown. No post arrived, so "New messages" stays hidden. The page is then unloaded: in fixtures
    mode every page of a Direct list is the same file, so a poll's re-read of the older pages would never reach the end. */
-const older = () => scrollTo("the top before Show older", 0, () => fetch("/follow-older?f=${f}").then(() => {
-  const n = items().length;
-  D().querySelector("[data-dm-older]").click();
+const older = () => scrollTo("the top before Show older", 0, () => { const n = items().length; fetch("/follow-older?f=${f}").then(() => {
+  const b = D().querySelector("[data-chat-older]");
+  if (b) b.click();   // else scrolling to the top has already asked for the page before
   wait("the older threads", () => items().length > n, () => {
     out.older = { button: button() };
     f.src = "about:blank"; done();
   });
-}));
+}); });
 wait("the thread at its newest post", () => items().length > 10 && atNewest(), () => {
   out.open = { atNewest: atNewest(), scrolled: pos() > 0, button: button() };
   grow("the post that follows", () => {
@@ -147,7 +147,7 @@ const anchorHarness = (w, hash, f) => `<!doctype html><meta charset="utf-8"><bod
 <pre id="result"></pre><script>
 const f = document.getElementById("f"), out = {};
 const D = () => f.contentDocument, W = () => f.contentWindow;
-const posts = () => D() && D().querySelector("#thread #posts, #thread #dm-posts");
+const posts = () => D() && D().querySelector("#thread #posts, #thread #chat-posts");
 const items = () => posts() ? [...posts().querySelectorAll('[id^="post-"], .trow')] : [];
 const done = msg => { if (msg) out.error = msg; document.getElementById("result").textContent = JSON.stringify(out); };
 window.onerror = m => done("the harness threw: " + m);
@@ -314,7 +314,7 @@ function padded(kind, d, added) {
     return d;
   }
   const t = d.topics[d.topics.length - 1];
-  for (let i = 1; i <= 24 + added; i++) d.topics.push({ ...t, id: 2000 + i, title: `Thread ${i}`, last: longText(i), last_id: t.last_id + i, last_at: t.last_at + i * 60000 });
+  for (let i = 1; i <= 24 + added; i++) d.topics.push({ ...t, id: 2000 + i, title: `Thread ${i}`, last: longText(i), root_text: longText(i), last_id: t.last_id + i, last_at: t.last_at + i * 60000 });
   d.next_before = t.id;   // "Show older" is offered
   return d;
 }
@@ -325,7 +325,7 @@ function anchored(kind, d, done) {
   for (const s of done) {
     if (s === "top") rows.unshift(kind === "thread" ? { ...rows[0], id: rows[0].id - 1 } : { ...rows[0], id: 1, title: "Older than any" });
     if (s === "bottom") rows.pop();
-    if (s === "grow") rows[1] = kind === "thread" ? { ...rows[1], text: rows[1].text + "\n\n" + longText(40).repeat(6) } : { ...rows[1], title: "long ".repeat(200) };
+    if (s === "grow") rows[1] = kind === "thread" ? { ...rows[1], text: rows[1].text + "\n\n" + longText(40).repeat(6) } : { ...rows[1], title: "long ".repeat(200), root_text: "long ".repeat(200) };
   }
   return d;
 }
