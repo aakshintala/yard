@@ -85,6 +85,7 @@ impl Git for RemoteGit {
         ticket: TicketId,
         recorded: &Worktree,
         branch: Option<&str>,
+        from_saved: bool,
     ) -> Result<Located, PortError> {
         let repo = repo.to_string();
         let recorded = recorded.clone();
@@ -95,6 +96,7 @@ impl Git for RemoteGit {
                 repo,
                 recorded,
                 branch,
+                given_up: !from_saved,
             },
         )
     }

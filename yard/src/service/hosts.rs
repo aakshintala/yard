@@ -46,6 +46,24 @@ pub fn forgotten_on(store: &Store, host: &str) -> Result<Vec<TicketId>, StoreErr
     Ok(found)
 }
 
+/// Every ticket, open or closed, that `yard ticket mark` moved off `host` and
+/// that is not placed on it now: its worktree there is left over and not the
+/// ticket's (parks.md section 3, "The old host"). A ticket moved back is
+/// placed on `host` again, and the conductor replaces its worktree there.
+pub fn moved_from(store: &Store, host: &str) -> Result<Vec<TicketId>, StoreError> {
+    let mut found = Vec::new();
+    for ticket in store.list_tickets()? {
+        let events = store.events(ticket.id)?;
+        let left = events.iter().any(|event| {
+            event.name == dispatcher::PLACEMENT_MOVED && event.payload["from"] == host
+        });
+        if left && dispatcher::placed(&events) != Some(host) {
+            found.push(ticket.id);
+        }
+    }
+    Ok(found)
+}
+
 /// When `host` went down, in ms since the epoch. `None` for a connected or
 /// in-process host. A host whose worker has not connected since `yardd`
 /// started counts as down from that start when a ticket is placed on it,

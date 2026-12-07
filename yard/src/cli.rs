@@ -1173,6 +1173,10 @@ pub enum TicketCommand {
         /// Remove the mark.
         #[arg(long)]
         clear: bool,
+        /// On a placed ticket: move it even though its last job's work is not
+        /// saved, giving that work up and starting from the branch's head.
+        #[arg(long, conflicts_with = "clear")]
+        from_branch: bool,
         /// With --clear and a `not-harness:` mark: remove it from every
         /// ticket of this repo.
         #[arg(long, requires = "clear", value_name = "REPO")]
