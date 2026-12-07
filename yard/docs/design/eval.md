@@ -48,7 +48,7 @@ One role triages all 10 once, before either arm starts, and writes each issue's 
 
 | Rule | Detail |
 |---|---|
-| Pool | Issues of the product repo closed as completed after a cutoff date the triage role names, each fixed by exactly one merged pull request that closes only that issue. The first run's cutoff is 2026-11-15. The triage role lists each issue it leaves out of the pool, with the rule that left it out, in `eval/` before the draw |
+| Pool | Issues of the product repo closed as completed after a cutoff date the triage role names, each fixed by exactly one merged pull request that closes only that issue, opened by a lane of the old tools. An issue that another merged pull request also names is left out, since part of its fix may have landed there. The first run's cutoff is 2026-11-15. The triage role lists each issue it leaves out of the pool, with the rule that left it out, in `eval/` before the draw |
 | Pin | Each pair's mirrors are made at the parent of its fix's squash commit on the base branch: one commit that passed CI on the base branch, holding everything else that had merged by then. Pairs have different pins |
 | Sizes | A script sizes every pool issue from its merged diff before the draw, and the assignment is written into `eval/` with the seed: small is a diff of at most 100 lines in at most 3 files; medium is anything larger; needs-plan is an issue that carried the needs-plan label when its work started, read from the record of when work started, not from its labels today. A size judged after the draw is not random |
 | Strata | By size only: 4 small, 4 medium, 2 that need a plan |
@@ -310,7 +310,7 @@ Done when:
 
 Changes E2's and E4's tools to the pool of section 4. Done when:
 
-- [ ] One command builds the pool file from the product repo's issues closed as completed after a cutoff: it keeps an issue only when exactly one merged pull request closes it and that pull request closes no other issue, applies section 4's left-out rules, writes each issue left out with its rule, and gives each issue its pin, its size from the merged diff and its needs-plan from the work-started record. Tests run against the fake `GitHub` and cover each left-out rule, an issue closed by two pull requests and a pull request that closes two issues.
+- [ ] One command builds the pool file from the product repo's issues closed as completed after a cutoff: it keeps an issue only when exactly one merged pull request closes it, that pull request closes no other issue and came from a lane of the old tools, and no other merged pull request names the issue, applies section 4's left-out rules, writes each issue left out with its rule, and gives each issue its pin, its size from the merged diff and its needs-plan from the work-started record. Tests run against the fake `GitHub` and cover each left-out rule, an issue closed by two pull requests, a pull request that closes two issues, an issue another merged pull request names, and a fix not opened by a lane.
 - [ ] The mirror script takes each pair's pin from the draw, so pairs have different pins (test).
 - [ ] One command checks a frozen text against section 4's rule and names each string it rejects. A test covers a ruling id, an issue number, a pull request number, a commit after the pin and a lane branch name.
 - [ ] The commands that mark issues on the product repo and remove the mark are deleted, with their tests and their steps in the README in `eval/`.
