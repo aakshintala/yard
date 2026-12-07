@@ -339,6 +339,31 @@ pub fn stamp_before(text: &str, seconds: i64) -> Option<String> {
     ))
 }
 
+/// A GitHub timestamp (`YYYY-MM-DDTHH:MM:SSZ`) as a time, or `None` for text
+/// that is not one.
+pub fn parse_stamp(text: &str) -> Option<Timestamp> {
+    let minute = text.get(..16)?;
+    let (seconds, tail) = (text.get(17..19)?, text.get(19..)?);
+    if tail != "Z" || text.as_bytes().get(16) != Some(&b':') {
+        return None;
+    }
+    let seconds: i64 = seconds
+        .bytes()
+        .all(|b| b.is_ascii_digit())
+        .then(|| seconds.parse().ok())
+        .flatten()
+        .filter(|seconds| *seconds < 60)?;
+    let at = parse_at(&format!("{minute}Z"))?;
+    Some(Timestamp(at.0 + seconds * 1_000))
+}
+
+/// `at` as GitHub's `YYYY-MM-DDTHH:MM:SSZ`, UTC, milliseconds dropped.
+pub fn format_stamp(at: Timestamp) -> String {
+    let seconds = at.0.rem_euclid(DAY_MS) / 1_000 % 60;
+    let minute = format_at(at);
+    format!("{}:{seconds:02}Z", minute.trim_end_matches('Z'))
+}
+
 /// `at` as `YYYYMMDDTHHMMSSZ`, UTC: a timestamp for a file name, which
 /// sorts by time.
 pub(super) fn file_stamp(at: Timestamp) -> String {
@@ -550,8 +575,8 @@ impl Store {
         self.check_cap(role, cap)?;
         let id: i64 = tx.query_row(
             "INSERT INTO commitments
-             (role, trigger, ticket, fire_at, text, state, created_at, created_by)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?1) RETURNING id",
+             (role, trigger, ticket, fire_at, text, state, created_at, created_by, activation)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?1, ?8) RETURNING id",
             params![
                 role,
                 written,
@@ -559,7 +584,8 @@ impl Store {
                 fire_at,
                 text,
                 text_of(CommitmentState::Open)?,
-                now.0
+                now.0,
+                self.activation_of(role)
             ],
             |row| row.get(0),
         )?;
@@ -612,15 +638,16 @@ impl Store {
         self.check_cap(role, cap)?;
         let id: i64 = tx.query_row(
             "INSERT INTO commitments
-             (role, trigger, fire_at, text, state, created_at, created_by, repeat)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?1, 1) RETURNING id",
+             (role, trigger, fire_at, text, state, created_at, created_by, repeat, activation)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?1, 1, ?7) RETURNING id",
             params![
                 role,
                 trigger,
                 fire_at,
                 text,
                 text_of(CommitmentState::Open)?,
-                self.now().0
+                self.now().0,
+                self.activation_of(role)
             ],
             |row| row.get(0),
         )?;
@@ -758,9 +785,16 @@ impl Store {
             )));
         }
         tx.execute(
-            "UPDATE commitments SET state = ?2, closed_at = ?3, closed_by = role, closed_text = ?4
+            "UPDATE commitments SET state = ?2, closed_at = ?3, closed_by = role, closed_text = ?4,
+                 closed_activation = ?5
              WHERE id = ?1",
-            params![id, text_of(state)?, self.now().0, text],
+            params![
+                id,
+                text_of(state)?,
+                self.now().0,
+                text,
+                self.activation_of(&commitment.role)
+            ],
         )?;
         let commitment = self.commitment(id)?;
         tx.commit()?;
@@ -944,6 +978,7 @@ impl Store {
                 age_words(at.0 - commitment.created_at.0)
             ))),
             quiet: false,
+            detail: None,
         })?;
         let state = match commitment.repeat {
             true => CommitmentState::Open,

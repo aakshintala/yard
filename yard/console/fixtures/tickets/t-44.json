@@ -136,5 +136,50 @@
     }
   ],
   "title": "Replay a Mac lane's events after a network break",
-  "tone": "normal"
+  "tone": "normal",
+  "rounds": 1,
+  "findings": [
+    {
+      "id": 41,
+      "cause": "implementation",
+      "state": "closed",
+      "text": "src/copy.rs:17: the selection ends one cell short",
+      "raised": 0,
+      "closed": 1
+    },
+    {
+      "id": 42,
+      "cause": "test_gap",
+      "state": "closed",
+      "text": "tests/copy.rs: no test copies a wrapped line",
+      "raised": 0,
+      "closed": 1
+    },
+    {
+      "id": 43,
+      "cause": "spec_gap",
+      "state": "open",
+      "text": "docs/copy.md does not say whether a copy keeps trailing spaces",
+      "raised": 1,
+      "closed": null
+    }
+  ],
+  "round_causes": [
+    {
+      "round": 1,
+      "causes": [
+        {
+          "cause": "implementation",
+          "share": 0.5
+        },
+        {
+          "cause": "test_gap",
+          "share": 0.5
+        }
+      ]
+    }
+  ],
+  "labels": [
+    "improve"
+  ]
 }

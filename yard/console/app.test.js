@@ -9,7 +9,7 @@ const src = fs.readFileSync(path.join(__dirname, "app.js"), "utf8");
 const markdownSrc = fs.readFileSync(path.join(__dirname, "vendor", "markdown-it.min.js"), "utf8");
 
 /* A page whose elements are made on first use, one per selector. `touch`: a coarse pointer, as a phone has. */
-function boot({ fixtures, fetch, get, hash = "", wide = false, touch = false, now = null }) {
+function boot({ fixtures, fetch, get, hash = "", wide = false, touch = false, now = null, globals = {}, createElement = () => ({}) }) {
   const els = {}, listeners = {}, winListeners = {}, store = new Map(), timeouts = [];   // timeouts: each AbortSignal.timeout asked for, to fire by hand
   let isWide = wide;
   const classes = () => { const set = new Set(); return { set, toggle(c, on) { (on === undefined ? !set.has(c) : on) ? set.add(c) : set.delete(c); }, contains: c => set.has(c) }; };
@@ -20,7 +20,7 @@ function boot({ fixtures, fetch, get, hash = "", wide = false, touch = false, no
   });
   const document = {
     title: "", hidden: false, activeElement: null, body: { style: {}, classList: classes() },
-    querySelector: el, querySelectorAll: () => [], contains: () => true,
+    querySelector: el, querySelectorAll: () => [], contains: () => true, createElement,
     addEventListener: (n, f) => { listeners[n] = f; }
   };
   const ctx = vm.createContext({
@@ -31,7 +31,8 @@ function boot({ fixtures, fetch, get, hash = "", wide = false, touch = false, no
     /* A browser with a passkey: `get` stands in for the device's prompt. */
     PublicKeyCredential: { parseRequestOptionsFromJSON: o => o },
     navigator: { credentials: { get: get || (async () => ({ toJSON: () => ({ id: "cred" }) })) } },
-    localStorage: { getItem: k => store.get(k) ?? null, setItem: (k, v) => store.set(k, v), removeItem: k => store.delete(k) }
+    localStorage: { getItem: k => store.get(k) ?? null, setItem: (k, v) => store.set(k, v), removeItem: k => store.delete(k) },
+    ...globals
   });
   vm.runInContext(markdownSrc, ctx);   // index.html loads it before app.js
   vm.runInContext(src, ctx);
@@ -132,8 +133,9 @@ test("a park topic the owner owes offers unpark and move; each is a signed write
     return { ok: true, status: 200, json: async () => ({ ok: true, text: "done" }) };
   } });
   await tick();
-  assert.match(shown(page), /data-unpark="7"/);
-  assert.match(shown(page), /data-parkmove="7"/);
+  assert.match(shown(page), /data-unpark="7">Let it continue</);
+  assert.match(shown(page), /data-parkmove="7">Hand to a role</);
+  assert.match(shown(page), /Let it continue: it runs again from where it stopped[^<]*Hand to a role: the stop and this thread go to the role you pick/);
   assert.doesNotMatch(page.run(`topicView(Object.assign(${park}, { owes: ["flywheel"] }))`), /data-unpark/);
   assert.doesNotMatch(page.run(`topicView(Object.assign(${park}, { kind: "note" }))`), /data-unpark/);
   page.run(`data["topics/7"] = ${park}; data.roles = { roles: [{ name: "surveyor" }, { name: "flywheel" }] }`);
@@ -574,6 +576,48 @@ test("Needs you: rows that need the owner first, then yours, then Muted at the f
   assert.equal(page.document.title, "(3) Yard");
 });
 
+/* The app is called Yard wherever a name is shown, and no screen calls it the console (console-cards.md, The name). */
+test("the header, the tab and the home-screen name read Yard, and no screen calls the app the console", async () => {
+  for (const hash of ["#needs", "#needs/topic/10", "#system", "#w/flaky-tests"]) {
+    const page = await at(hash);
+    assert.match(page.el("#nav").innerHTML, /^<h1>Yard<\/h1>/);
+    assert.match(page.document.title, /^(\(\d+\) )?Yard$/);
+    // The thread column holds the roles' own posts, which may speak of the console; the scan of the scripts below covers its frame.
+    for (const sel of ["#nav", "#list"]) assert.doesNotMatch(page.el(sel).innerHTML, /console/i, `${hash} ${sel}`);
+  }
+  for (const file of ["index.html", "enrol.html"]) {
+    const html = fs.readFileSync(path.join(__dirname, file), "utf8");
+    assert.match(html, /<meta name="apple-mobile-web-app-title" content="Yard">/, file);
+    assert.match(html, /<title>Yard(: [^<]+)?<\/title>/, file);
+    assert.doesNotMatch(html.replace(/<!--[\s\S]*?-->/g, ""), /console/i, file);
+  }
+  // Text the scripts put on screen: every string literal, double, single or backtick quoted, read in one pass with the
+  // comments so a quote in a comment or a "//" in a string does not throw it off.
+  const literals = src => (src.match(/\/\*[\s\S]*?\*\/|\/\/[^\n]*|"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|`(?:[^`\\]|\\.)*`/g) || []).filter(t => !t.startsWith("/"));
+  assert.deepEqual(literals(`// it's "x"\nf('open the console', "a//b", \`c\`) /* 'd' */`), ["'open the console'", '"a//b"', "`c`"]);
+  for (const file of ["app.js", "enrol.js", "origin.js"]) {
+    const strings = literals(fs.readFileSync(path.join(__dirname, file), "utf8"));
+    assert.ok(strings.length > 10 || file !== "app.js", file);
+    for (const lit of strings) assert.doesNotMatch(lit, /\bconsole\b/i, `${file}: ${lit}`);
+  }
+});
+
+/* The enrol page shows yardd's error as it is, so the name in that error is what the owner reads. */
+test("the enrol page shows yardd's refusal as sent, which names the app Yard", async () => {
+  const enrolSrc = fs.readFileSync(path.join(__dirname, "enrol.js"), "utf8");
+  const els = {}, el = sel => els[sel] || (els[sel] = { textContent: "", value: "abc", disabled: false, reset() {}, addEventListener(n, f) { this[n] = f; } });
+  const error = "Yard has no passkey set up: [console] rp_id and origin are not set";
+  const ctx = vm.createContext({
+    document: { querySelector: el }, JSON, Promise, Error,
+    window: { PublicKeyCredential: {} }, PublicKeyCredential: { parseCreationOptionsFromJSON: () => ({}) },
+    fetch: async () => ({ ok: false, status: 404, json: async () => ({ ok: false, error }) })
+  });
+  vm.runInContext(enrolSrc, ctx);
+  await el("#enrol").submit({ preventDefault() {} });
+  assert.equal(el("#status").textContent, `Not registered: ${error}`);
+  assert.doesNotMatch(el("#status").textContent.replace("[console]", ""), /console/i);
+});
+
 test("a row is unread when yardd says so; opening a thread clears its own", async () => {
   const page = await at("#needs");
   page.run(`data[listSource()].topics.find(t => t.id === 70).unread = true; render()`);
@@ -593,16 +637,16 @@ test("a stream lists its keyed threads with how often each was seen", async () =
   assert.match(html, /Seen once in 7 days/);
 });
 
-test("a thread draws each kind of post: headline and detail, events, a quote, tags and copies, a question card", async () => {
+test("a thread draws each kind of post: whole text, events, a quote, tags and copies, a question card", async () => {
   const page = await at("#w/fiber-cutover/topic/30");
   const html = page.el("#thread").innerHTML;
   assert.match(html, /<p class="event" id="post-31">Surveyor put this in Fiber cutover and added flywheel\.<\/p>/);
   assert.match(html, /<p class="event" id="post-33">Flywheel recorded your answer: &quot;Install it on the box\.\nThen restart[^<]*within the hour, stop it\.&quot;<\/p>/, "an event shows its whole text, not its cut headline");
-  assert.match(html, /<p class="head">The box can take the queue/);
-  assert.match(html, /<summary><span class="more">Show the detail<\/span>/);
+  assert.match(html, /id="post-32"[^]*?<div class="text md"><p>Most of a merge is waiting on tests/, "a role's post in the owner's thread is drawn whole");
+  assert.doesNotMatch(html, /Show the detail/);
   assert.match(html, /<div class="quote">Flywheel: The box can take the queue/);
   assert.match(html, /tagged flywheel and coordinator, copied design/);
-  assert.match(html, /<b>Flywheel<\/b> asked switchyard/);
+  assert.match(html, /<b>Flywheel<\/b> <time>[^<]*<\/time>[^]*?<div class="qlabel">Switchyard answered /);
   assert.match(html, /class="opt chosen"><span class="k">A<\/span>[\s\S]*?Switchyard's answer/);
   assert.match(html, /Flywheel is reading now\./);
   assert.match(html, /<a href="#w\/fiber-cutover\/topic\/50" data-post="50">#50<\/a>/);
@@ -644,11 +688,11 @@ test("every request the page makes goes to its own origin", async () => {
 /* ---------- Markdown in the page (console-cards.md) ---------- */
 const postOf = (html, id) => { const at = html.indexOf(`id="post-${id}"`); return html.slice(at, html.indexOf('id="post-', at + 10)); };
 
-test("a post's detail draws Markdown: a table, a nested list, a fenced block and a link", async () => {
+test("a post's text draws Markdown: a table, a nested list, a fenced block and a link", async () => {
   const page = await at("#needs/topic/10");
   const p = postOf(page.el("#thread").innerHTML, 14);
-  assert.match(p, /<p class="head">Written up as a design change\./, "the headline stays plain text");
-  assert.match(p, /<div class="body"><div class="md">[\s\S]*<table>\s*<thead>\s*<tr>\s*<th>Role<\/th>/);
+  assert.match(p, /<div class="text md"><p>Written up as a design change\./);
+  assert.match(p, /<div class="text md">[\s\S]*<table>\s*<thead>\s*<tr>\s*<th>Role<\/th>/);
   assert.match(p, /<ul>\s*<li>Changed\s*<ul>\s*<li>identities\.md, section 4<\/li>/);
   assert.match(p, /<pre><code>yard decision record --owner-said D-118-2 --text &quot;Keep the touch off/);
   assert.match(p, /<a href="https:\/\/example\.com\/pull\/118" target="_blank" rel="noopener noreferrer">https:\/\/example\.com\/pull\/118<\/a>/);
@@ -683,7 +727,7 @@ test("Markdown keeps a single newline as a break and links a bare URL and #<id>,
   assert.match(code, /<code>#50<\/code>/);
   assert.doesNotMatch(md("a#50 and [x #50](https://example.com/)", [50]), /data-post/, "not inside a word or a link");
   assert.match(md("~~gone~~ **bold**\n\n> quoted\n\n# Head\n\n---"), /<s>gone<\/s> <strong>bold<\/strong>[\s\S]*<blockquote>[\s\S]*<h1>Head<\/h1>\s*<hr>/);
-  assert.doesNotMatch(md("<mailto:a@example.com> www.example.com a@example.com [x](/relative) [y](#here)"), /<a /, "only http and https are links");
+  assert.doesNotMatch(md("<mailto:a@example.com> www.example.com a@example.com [x](/relative)"), /<a /, "only http and https and # routes are links");
 });
 
 test("a #<id> inside emphasis links, judged by the visible text before it", async () => {
@@ -750,7 +794,7 @@ test("on a question with a whole change, the answer buttons follow the change", 
     question: { context: [], recommendation: "R", options: [opt("A"), opt("B")], diffs: [{ path: "w.yml", text: "+a\n", shown: 1 }] } };
   const t = { state: "open", owes: ["owner"], posts: [p] };
   const html = page.run(`questionHtml(${JSON.stringify(p)}, ${JSON.stringify(t)}, { thread: ${JSON.stringify(t)}, posts: [], ids: new Set() })`);
-  assert.match(html, /The whole change[\s\S]*<div class="picks"[\s\S]*<button type="button" class="reply"/, "the change, then the buttons, then Reply");
+  assert.match(html, /The whole change[\s\S]*<div class="picks"[\s\S]*<\/section>$/, "the change, then the buttons, closing the card");
 });
 
 test("the owner's post, a ticket's body and every full decision text draw Markdown; a title and an event line do not", async () => {
@@ -758,7 +802,7 @@ test("the owner's post, a ticket's body and every full decision text draw Markdo
   await tick();
   const ctx = `{ posts: [], ids: new Set() }`;
   const post = extra => JSON.stringify({ id: 9, at: 1, sender: "owner", kind: "reply", text: "**yes**\nnow", headline: null, tags: [], cc: [], reply_to: null, question: null, answered: null, to: null, ...extra });
-  assert.match(page.run(`postHtml(${post()}, ${ctx})`), /<div class="bubble"><div class="md"><p><strong>yes<\/strong><br>\s*now<\/p>/);
+  assert.match(page.run(`postHtml(${post()}, ${ctx})`), /<div class="text md"><p><strong>yes<\/strong><br>\s*now<\/p>/);
   assert.match(page.run(`postHtml(${post({ sender: "yardd", kind: "event" })}, ${ctx})`), /<p class="event" id="post-9">\*\*yes\*\*\nnow<\/p>/);
   assert.match(page.run(`postHtml(${post({ kind: "closed" })}, ${ctx})`), /“\*\*yes\*\*\nnow”/);
   page.run(`state.open = { kind: "t", id: "t-44" }`);
@@ -815,7 +859,7 @@ test("a question card answers with one press and a confirm; the selected option 
 test("a question inside a thread is answered by its own id", async () => {
   const posts = [];
   const page = await liveAt("#needs/topic/10", posts);
-  assert.match(page.el("#thread").innerHTML, /<b>Design<\/b> asks you/);
+  assert.match(page.el("#thread").innerHTML, /<b>Design<\/b> <time>[^<]*<\/time><\/div><section class="question owed"[^>]*>\s*<div class="qlabel">Asks you<\/div>/);
   await page.click({ dataset: { pick: "A", q: "18" } });
   box(page, 10, "");
   await page.click({ dataset: { send: "10" }, disabled: false });
@@ -1275,6 +1319,84 @@ test("a post with no headline shows its first line and keeps the rest behind the
   assert.doesNotMatch(one, /<details>/);
 });
 
+test("a card shows its text open and its detail closed under Show the detail, as written and never as Markdown", async () => {
+  const page = await at("#needs");
+  const card = post({ sender: "yardd", kind: "park", card: true, headline: "Fix it (t-5) is stopped: CI failed",
+    text: "Fix it (t-5) is stopped: CI failed\n\nIt waits on **you**.", detail: "reason: ci_failed\nseen: *not* <b>bold</b>" });
+  const html = page.run(`postHtml(${JSON.stringify(card)}, { posts: [], ids: new Set() })`);
+  assert.match(html, /<p class="head">Fix it \(t-5\) is stopped: CI failed<\/p>/);
+  assert.match(html, /<div class="body"><div class="md"><p>It waits on <strong>you<\/strong>\.<\/p>/, "the text is open, in Markdown");
+  assert.doesNotMatch(html, /<div class="body">[^]*is stopped: CI failed/, "the first line is not drawn twice");
+  assert.match(html, /<details><summary><span class="more">Show the detail<\/span>[^]*<pre class="detail">reason: ci_failed\nseen: \*not\* &lt;b&gt;bold&lt;\/b&gt;<\/pre><\/details>/);
+  assert.doesNotMatch(html, /<details open/);
+  const none = page.run(`postHtml(${JSON.stringify({ ...card, detail: null })}, { posts: [], ids: new Set() })`);
+  assert.doesNotMatch(none, /<details>/);
+  assert.match(none, /<div class="body"><div class="md"><p>It waits on <strong>you<\/strong>\./, "a card with no detail still reads its text open");
+});
+
+test("a card with no detail, such as a GitHub outage, shows what it means and that nothing is needed, not a closed disclosure", async () => {
+  const page = await at("#needs");
+  const text = "GitHub has not answered for o/r for 45 minutes\n\n2 tickets wait.\n\nNothing is needed from you: Yard carries on when it answers.";
+  const card = post({ sender: "yardd", kind: "alert", card: true, headline: "GitHub has not answered for o/r for 45 minutes", text, detail: null });
+  const html = page.run(`postHtml(${JSON.stringify(card)}, { posts: [], ids: new Set() })`);
+  assert.match(html, /<div class="body"><div class="md"><p>2 tickets wait\.<\/p>\n?<p>Nothing is needed from you/);
+  assert.doesNotMatch(html, /<details/);
+  // A post from before cards, with the same shape and no card flag, keeps the rest behind the disclosure.
+  const old = page.run(`postHtml(${JSON.stringify({ ...card, card: false })}, { posts: [], ids: new Set() })`);
+  assert.match(old, /<details>/);
+  assert.doesNotMatch(old, /<div class="body"><div class="md"><p>2 tickets wait/);
+});
+
+test("a card's [max_tokens_per_day](#settings) draws as a same-page link, with no new tab and no button", async () => {
+  const page = await at("#needs");
+  const text = "Builder has used its tokens for today\n\nIts work waits until 05:00.\n\nThe cap is the setting [max_tokens_per_day](#settings).\n\nAsk builder: starts a thread to builder with this card quoted";
+  const card = post({ sender: "yardd", kind: "alert", card: true, headline: "Builder has used its tokens for today", text, detail: null });
+  const html = page.run(`postHtml(${JSON.stringify(card)}, { posts: [], ids: new Set() })`);
+  assert.match(html, /<a href="#settings">max_tokens_per_day<\/a>/);
+  assert.doesNotMatch(html, /\]\(#|data-go="settings"|Open Settings/);
+  assert.match(html, /data-ask="builder"/);
+});
+
+test("Markdown accepts a # route of letters, digits, - _ and /, and still refuses other # addresses and other schemes", async () => {
+  const page = boot({ fixtures: true, fetch: down });
+  await tick();
+  const md = text => page.run(`mdHtml(${JSON.stringify(text)}, new Set())`);
+  assert.match(md("[a](#settings)"), /<a href="#settings">a<\/a>/);
+  assert.match(md("[a](#w/eval-2_x)"), /<a href="#w\/eval-2_x">a<\/a>/);
+  assert.doesNotMatch(md("[a](#set tings) [b](#a.b) [c](#a?b) [d](#)"), /<a /);
+  assert.doesNotMatch(md("[a](#x\"onclick=1) [b](#a%20b) [c](#a:b)"), /<a /);
+  assert.doesNotMatch(md("[a](javascript:alert(1)) [b](data:text/html,hi) [c](vbscript:x) [d](JaVaScRiPt:alert(1))"), /<a /);
+});
+
+test("a card naming a role to ask offers Ask <role>, which starts a thread to it with the card quoted", async () => {
+  const page = await at("#needs");
+  const card = post({ sender: "yardd", kind: "alert", headline: "Builder failed twice on Fix it (t-5) and was not restarted",
+    text: "Builder failed twice on Fix it (t-5) and was not restarted\n\nFlywheel looks at why.\n\nAsk flywheel: starts a thread to flywheel with this card quoted", detail: null });
+  const html = page.run(`postHtml(${JSON.stringify(card)}, { posts: [], ids: new Set() })`);
+  assert.match(html, /data-ask="flywheel" data-asked="Builder failed twice on Fix it \(t-5\) and was not restarted">Ask flywheel</);
+  assert.doesNotMatch(page.run(`postHtml(${JSON.stringify({ ...card, sender: "surveyor" })}, { posts: [], ids: new Set() })`), /data-ask=/);
+  await page.click({ dataset: { ask: "flywheel", asked: "Builder failed twice" } });
+  page.go(page.ctx.location.hash); await settle();
+  assert.deepEqual([...page.run("state.nt.roles")], ["flywheel"]);
+  assert.equal(page.run(`draft.get("new")`), "> Builder failed twice\n\n");
+  assert.match(page.ctx.location.hash, /new\/thread$/);
+});
+
+test("Ask <role> shows for every configured role name, and keeps an unfinished new-thread draft", async () => {
+  const page = await at("#needs");
+  for (const role of ["2nd-reviewer", "_infra", "-odd", "flywheel"]) {
+    const card = post({ sender: "yardd", kind: "alert", headline: "A card", text: `A card\n\nIt means.\n\nAsk ${role}: starts a thread to ${role} with this card quoted`, detail: null });
+    const html = page.run(`postHtml(${JSON.stringify(card)}, { posts: [], ids: new Set() })`);
+    assert.match(html, new RegExp(`data-ask="${role}"`), role);
+  }
+  page.run(`draft.set("new", "half a thought")`);
+  await page.click({ dataset: { ask: "flywheel", asked: "A card" } });
+  page.go(page.ctx.location.hash); await settle();
+  assert.equal(page.run(`draft.get("new")`), "> A card\n\nhalf a thought");
+  await page.click({ dataset: { ask: "flywheel", asked: "A card" } });
+  assert.equal(page.run(`draft.get("new")`), "> A card\n\nhalf a thought", "a second press does not quote twice");
+});
+
 test("opening a thread tells yardd the newest post seen, once per post, and again when a post arrives", async () => {
   const posts = [];
   const page = await liveAt("#needs/topic/70", posts);
@@ -1319,8 +1441,8 @@ test("a seen write refused with sign_in signs in and goes again; the row keeps i
 test("marks: a role is drawn with the glyph and colour nav gives it, the owner and yardd with their fixed glyphs", async () => {
   const page = await liveAt("#needs", []);
   const file = JSON.parse(fs.readFileSync(path.join(__dirname, "marks.json"), "utf8"));
-  const surveyor = page.run(`mark("surveyor")`), want = file.colours.find(c => c.name === "green").light;
-  assert.match(surveyor, new RegExp(`style="--role:${want}"`));
+  const surveyor = page.run(`mark("surveyor")`), green = file.colours.find(c => c.name === "green");
+  assert.match(surveyor, new RegExp(`style="--role:${green.light};--role-dark:${green.dark}"`), "the light value, and the dark one for a dark device");
   assert.ok(surveyor.includes(`d="${file.glyphs.find(g => g.name === "key").path}"`), "the key glyph");
   assert.doesNotMatch(surveyor, />S</);
   const owner = page.run(`mark("owner")`), yard = page.run(`mark("yardd")`);
@@ -1337,7 +1459,7 @@ test("marks: a role is drawn with the glyph and colour nav gives it, the owner a
   assert.ok(yardRole.includes(file.glyphs.find(g => g.name === "star").path) && !yardRole.includes(" fixed"));
   assert.match(yardRole, new RegExp(`--role:${file.colours.find(c => c.name === "teal").light}`));
   // The Direct list's dot carries the colour too.
-  assert.match(page.el("#nav").innerHTML, /<i class="dot" data-role="coordinator" style="--role:#[0-9a-f]{6}"/i);
+  assert.match(page.el("#nav").innerHTML, /<i class="dot" data-role="coordinator" style="--role:#[0-9a-f]{6};--role-dark:#[0-9a-f]{6}"/i);
 });
 
 test("Direct: a thread that starts after Show older does not drop the one that leaves the newest page", async () => {
@@ -1388,8 +1510,8 @@ test("a question not put to the owner is not an owner card, and is labelled with
   page.run(`data["topics/10"].posts.find(p => p.id === 18).to = "flywheel"`);
   assert.equal(page.run(`openQuestion(data["topics/10"])`), null);
   const html = page.run(`questionHtml(data["topics/10"].posts.find(p => p.id === 18), data["topics/10"], threadCtx(data["topics/10"]))`);
-  assert.match(html, /asked flywheel/);
-  assert.match(html, /class="question quiet"/);
+  assert.match(html, /<div class="qlabel">Asked flywheel<\/div>/);
+  assert.match(html, /<section class="question" /, "no yellow edge: the owner does not owe it");
 });
 
 test("Direct lists the threads with the role as rows, and writing there starts a thread with it", async () => {
@@ -1559,6 +1681,18 @@ test("a decision row puts its text first, then who and when; a replaced one wait
   assert.match(hidden, /<summary>Show replaced \(1\)<\/summary>[\s\S]*one batch per 200 events[\s\S]*replaced by D-44-3/);
 });
 
+test("a ticket with a pr_url links Changes to the pull request's files view; one without has no Changes", async () => {
+  const page = boot({ fixtures: true, fetch: down });
+  await tick();
+  page.run(`state.open = { kind: "t", id: "t-44" }`);
+  const view = t => page.run(`ticketView(${JSON.stringify(t)}, [{ topics: [] }, { topics: [], next_before: null }])`);
+  const t44 = fixture("tickets/t-44.json");
+  assert.match(view(t44), /<a href="https:\/\/github\.com\/example\/yard\/pull\/49\/files" target="_blank" rel="noopener noreferrer" data-ext="the changes in PR #49">Changes<\/a>/);
+  assert.match(view({ ...t44, pr_url: "https://github.com/example/yard/pull/49/" }), /href="https:\/\/github\.com\/example\/yard\/pull\/49\/files"/);
+  assert.doesNotMatch(view({ ...t44, pr: null, pr_url: null }), />Changes</);
+  assert.doesNotMatch(view({ ...t44, pr_url: "javascript:alert(1)" }), />Changes</);
+});
+
 /* Activity has no screen since Console 18; GET /api/activity stays served, and its fixtures follow the quieter feed. */
 test("System spans both right columns as a set of cards; the activity fixture has no CI rows and ?all=1 has them", async () => {
   const page = await at("#system");
@@ -1605,7 +1739,7 @@ test("the origin notice shows only on a loopback page whose origin is another ho
   assert.equal(where("https://box.tail.ts.net/", "https://box.tail.ts.net"), null);
   await tick();
   assert.equal(notice.hidden, false);
-  assert.match(notice.textContent, /Passkeys work only at the console's own address/);
+  assert.match(notice.textContent, /Passkeys work only at Yard's own address/);
   assert.equal(notice.children[0].href, "https://box.tail.ts.net/");
   assert.equal(notice.children[0].textContent, "https://box.tail.ts.net");
 });
@@ -1722,7 +1856,7 @@ test("the owner's picture sheet at 390px sets a picture from a file as its bytes
   await page.click({ dataset: { picture: "sheet" } });
   assert.equal(page.el("#sheet").open, true);
   const sheet = page.el("#sheet-body").innerHTML;
-  assert.match(sheet, /<label for="pic-file">Picture<\/label><input type="file" id="pic-file" accept="image\/png,image\/jpeg,image\/webp">/);
+  assert.match(sheet, /<label for="pic-file">Picture<\/label><input type="file" id="pic-file" accept="image\/png,image\/jpeg,image\/webp,image\/heic,image\/heif">/);
   assert.doesNotMatch(sheet, /data-picture="clear"/, "nothing to remove");
   page.el("#pic-file").files = [];
   await page.click({ dataset: { picture: "set" } });
@@ -1746,6 +1880,203 @@ test("the owner's picture sheet at 390px sets a picture from a file as its bytes
   assert.deepEqual(writes[2], ["DELETE", undefined, undefined]);
   assert.equal(page.el("#sheet").open, false);
   assert.match(page.el("#toast").textContent, /Your picture is cleared/);
+});
+
+/* A browser's decoder and canvas, stubbed (t-367). A file is { w, h, size, type, orient }: `orient` 6 is a phone photo
+   stored on its side, which the decoder stands up only when asked for "from-image". `size(type, q, w, h)` is what the
+   canvas's encoder gives; `webp: false` is a browser that gives its PNG when asked for WebP. Records each draw and encode. */
+function pictureBrowser({ size = () => 100 * 1024, webp = true, gate = null, noContext = false, fails = () => false } = {}) {
+  const log = { opts: [], encodes: [], draws: [], fills: 0, closed: 0 };
+  const globals = { createImageBitmap: async (f, opt) => {
+    log.opts.push(opt);
+    if (gate) await gate;
+    if (f.unreadable) throw new Error("The source image could not be decoded.");
+    const turn = f.orient === 6 && opt && opt.imageOrientation === "from-image";
+    return { width: turn ? f.h : f.w, height: turn ? f.w : f.h, close() { log.closed++; } };
+  } };
+  const createElement = tag => {
+    assert.equal(tag, "canvas");
+    const canvas = { width: 0, height: 0,
+      getContext: () => (noContext ? null : { fillRect() { log.fills++; }, drawImage: (b, x, y, w, h) => log.draws.push([w, h]) }),
+      toBlob(cb, type, q) {
+        const got = type === "image/webp" && !webp ? "image/png" : type;
+        log.encodes.push([got, q, canvas.width, canvas.height]);
+        if (fails(got, q)) { setTimeout(() => cb(null), 0); return; }
+        setTimeout(() => cb({ type: got, size: size(got, q, canvas.width, canvas.height), w: canvas.width, h: canvas.height }), 0);
+      } };
+    return canvas;
+  };
+  return { log, globals, createElement };
+}
+/* A picked file as the stub decoder reads it, with the leading bytes of its real format (or none). */
+const MAGIC = { png: [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a], jpeg: [0xff, 0xd8, 0xff, 0xe0], webp: [..."RIFF"].map(c => c.charCodeAt(0)).concat([0, 0, 0, 0], [..."WEBP"].map(c => c.charCodeAt(0))), heic: [0, 0, 0, 0x18, 0x66, 0x74, 0x79, 0x70, 0x68, 0x65, 0x69, 0x63] };
+const picked = (kind, props) => ({ ...props, slice: (a, b) => ({ arrayBuffer: async () => new Uint8Array(MAGIC[kind] || []).slice(a, b).buffer }) });
+async function pickPicture(b, file, answer = () => ({ status: 200, j: { ok: true, text: "Your picture is set" } })) {
+  const writes = [];
+  const page = boot({ fixtures: false, fetch: livePictures(writes, answer), hash: "#system", wide: false, globals: b.globals, createElement: b.createElement });
+  await settle();
+  await page.click({ dataset: { picture: "sheet" } });
+  page.el("#pic-file").files = [file];
+  await page.click({ dataset: { picture: "set" } });
+  return { page, writes };
+}
+const KB = 1024;
+
+test("the picture sheet says large photos are made smaller and takes HEIC and HEIF", async () => {
+  const page = boot({ fixtures: false, fetch: livePictures([]), hash: "#system", wide: false });
+  await settle();
+  await page.click({ dataset: { picture: "sheet" } });
+  const sheet = page.el("#sheet-body").innerHTML;
+  assert.match(sheet, /Large photos are made smaller to fit\./);
+  assert.match(sheet, /accept="image\/png,image\/jpeg,image\/webp,image\/heic,image\/heif"/);
+});
+
+test("a 4000×3000 phone photo is sent as a 1024×768 WebP under 512 KB, the right way up", async () => {
+  const b = pictureBrowser();
+  const photo = picked("jpeg", { name: "IMG.jpg", type: "image/jpeg", w: 4000, h: 3000, size: 4 * 1024 * KB });
+  const { page, writes } = await pickPicture(b, photo);
+  assert.equal(writes.length, 1);
+  const [method, ct, body] = writes[0];
+  assert.equal(method, "POST"); assert.equal(ct, "application/octet-stream");
+  assert.deepEqual([body.type, body.w, body.h], ["image/webp", 1024, 768]);
+  assert.ok(body.size <= 512 * KB);
+  assert.deepEqual(b.log.encodes, [["image/webp", 0.85, 1024, 768]], "the first quality that fits is kept");
+  assert.deepEqual(JSON.parse(JSON.stringify(b.log.opts)), [{ imageOrientation: "from-image" }]);
+  assert.equal(b.log.closed, 1, "the decoded bitmap is let go");
+  assert.equal(page.el("#sheet").open, false);
+  // Stored on its side, as a phone keeps a portrait photo: it stands up, 768×1024.
+  const b2 = pictureBrowser();
+  const { writes: w2 } = await pickPicture(b2, picked("jpeg", { ...photo, orient: 6 }));
+  assert.deepEqual([w2[0][2].w, w2[0][2].h], [768, 1024]);
+  assert.deepEqual(b2.log.draws, [[768, 1024]]);
+});
+
+test("a picture within every limit is sent byte for byte; one under 64 pixels a side is refused", async () => {
+  const b = pictureBrowser();
+  const small = picked("png", { name: "face.png", type: "image/png", w: 256, h: 256, size: 40 * KB });
+  const { writes } = await pickPicture(b, small);
+  assert.equal(writes[0][2], small, "the file itself, not a copy");
+  assert.equal(b.log.encodes.length, 0);
+  for (const f of [picked("webp", { name: "1024.webp", type: "image/webp", w: 1024, h: 64, size: 512 * KB }), picked("jpeg", { name: "a.jpg", type: "image/jpeg", w: 64, h: 1024, size: 10 * KB }), picked("png", { name: "unlabelled", type: "", w: 300, h: 200, size: 50 * KB })]) {
+    const { writes: w } = await pickPicture(pictureBrowser(), f);
+    assert.equal(w[0][2], f, `${f.name} is at the limits and is sent as it is`);
+  }
+  for (const f of [picked("png", { name: "tiny.png", type: "image/png", w: 63, h: 200, size: KB }), picked("jpeg", { name: "strip.jpg", type: "image/jpeg", w: 4000, h: 200, size: 2 * 1024 * KB })]) {
+    const t = pictureBrowser();
+    const { page, writes: w } = await pickPicture(t, f);
+    assert.equal(w.length, 0, `${f.name} is not sent`);
+    assert.match(page.el("#toast").textContent, /Not sent: A picture must be 64 to 1024 pixels a side/);
+    assert.equal(page.el("#sheet").open, true);
+    assert.equal(t.log.encodes.length, 0);
+  }
+});
+
+test("a picture's quality steps down from 0.85 to 0.5 until it fits, with JPEG where the browser has no WebP", async () => {
+  // Big at every quality above 0.6: the first under 512 KB is sent.
+  const b = pictureBrowser({ size: (t, q) => (q > 0.6 ? 600 : 300) * KB });
+  const { writes } = await pickPicture(b, picked("png", { name: "big.png", type: "image/png", w: 900, h: 900, size: 2 * 1024 * KB }));
+  const qs = b.log.encodes.map(e => e[1]);
+  assert.deepEqual(qs, [0.85, 0.75, 0.65, 0.55]);
+  assert.ok(qs.every((q, i) => i === 0 || q < qs[i - 1]));
+  assert.deepEqual([writes[0][2].type, writes[0][2].w, writes[0][2].size], ["image/webp", 900, 300 * KB], "within the sides: not scaled, only encoded");
+  // No WebP encoder: JPEG, over white, at the same qualities.
+  const j = pictureBrowser({ webp: false, size: (t, q) => (t === "image/png" ? 900 : q > 0.8 ? 520 : 500) * KB });
+  const { writes: wj } = await pickPicture(j, picked("heic", { name: "IMG.heic", type: "image/heic", w: 3024, h: 4032, size: 2 * 1024 * KB }));
+  assert.deepEqual(j.log.encodes.map(e => e.slice(0, 2)), [["image/png", 0.85], ["image/jpeg", 0.85], ["image/jpeg", 0.75]]);
+  assert.deepEqual([wj[0][2].type, wj[0][2].w, wj[0][2].h], ["image/jpeg", 768, 1024]);
+  assert.equal(j.log.fills, 1);
+});
+
+test("a picture still over 512 KB at quality 0.5 is refused and nothing is sent; one the browser cannot read is refused", async () => {
+  const b = pictureBrowser({ size: () => 513 * KB });
+  const { page, writes } = await pickPicture(b, picked("png", { name: "noise.png", type: "image/png", w: 3000, h: 3000, size: 9 * 1024 * KB }));
+  assert.equal(writes.length, 0);
+  assert.deepEqual(b.log.encodes.map(e => e[1]), [0.85, 0.75, 0.65, 0.55, 0.5]);
+  assert.match(page.el("#toast").textContent, /Not sent: this picture is still over 512 KB once made smaller/);
+  assert.equal(page.el("#sheet").open, true);
+  const u = pictureBrowser();
+  const { page: p2, writes: w2 } = await pickPicture(u, picked("heic", { name: "IMG.heic", type: "image/heic", unreadable: true, size: 2 * 1024 * KB }));
+  assert.equal(w2.length, 0);
+  assert.equal(p2.el("#toast").textContent, "This picture's format can't be read here; try a JPEG or PNG.");
+});
+
+test("a picture's format is read from its bytes: a small HEIC labelled JPEG is re-encoded, not sent as it is", async () => {
+  const b = pictureBrowser();
+  const heic = picked("heic", { name: "IMG.jpg", type: "image/jpeg", w: 800, h: 600, size: 200 * KB });
+  const { writes } = await pickPicture(b, heic);
+  assert.notEqual(writes[0][2], heic);
+  assert.deepEqual([writes[0][2].type, writes[0][2].w, writes[0][2].h], ["image/webp", 800, 600]);
+});
+
+test("a canvas that cannot be had or cannot encode refuses with a reason, not a size", async () => {
+  const big = () => picked("jpeg", { name: "IMG.jpg", type: "image/jpeg", w: 4000, h: 3000, size: 4 * 1024 * KB });
+  const unmade = /Not sent: this browser couldn't make the picture smaller/;
+  const n = pictureBrowser({ noContext: true });
+  const { page, writes } = await pickPicture(n, big());
+  assert.equal(writes.length, 0);
+  assert.match(page.el("#toast").textContent, unmade);
+  assert.equal(n.log.closed, 1);
+  // WebP fails to encode: JPEG is tried instead, and sent.
+  const w = pictureBrowser({ fails: t => t === "image/webp" });
+  const { writes: ww } = await pickPicture(w, big());
+  assert.deepEqual(w.log.encodes.map(e => e[0]), ["image/webp", "image/jpeg"]);
+  assert.equal(ww[0][2].type, "image/jpeg");
+  // Nothing encodes: one try of each, then the reason; no quality ladder, no claim about its size.
+  const x = pictureBrowser({ fails: () => true });
+  const { page: px, writes: wx } = await pickPicture(x, big());
+  assert.equal(wx.length, 0);
+  assert.deepEqual(x.log.encodes.map(e => e.slice(0, 2)), [["image/webp", 0.85], ["image/jpeg", 0.85]]);
+  assert.match(px.el("#toast").textContent, unmade);
+});
+
+test("a fit the owner moved on from sends nothing; one picture write at a time", async () => {
+  const big = () => picked("jpeg", { name: "IMG.jpg", type: "image/jpeg", w: 4000, h: 3000, size: 4 * 1024 * KB });
+  const setUp = async () => {
+    let open; const gate = new Promise(r => { open = r; });
+    const b = pictureBrowser({ gate }), writes = [];
+    const page = boot({ fixtures: false, fetch: livePictures(writes), hash: "#system", wide: false, globals: b.globals, createElement: b.createElement });
+    await settle();
+    await page.click({ dataset: { picture: "sheet" } });
+    page.el("#pic-file").files = [big()];
+    const pending = page.click({ dataset: { picture: "set" } });
+    await tick();
+    return { page, writes, open, pending };
+  };
+  // Cancelled while it was being fitted.
+  let t = await setUp();
+  t.page.el("#sheet").close();
+  t.open(); await t.pending;
+  assert.equal(t.writes.length, 0, "a cancelled sheet sends nothing");
+  // Another file chosen.
+  t = await setUp();
+  t.page.el("#pic-file").files = [big()];
+  t.open(); await t.pending;
+  assert.equal(t.writes.length, 0, "a changed choice sends nothing");
+  // The sheet opened again.
+  t = await setUp();
+  await t.page.click({ dataset: { picture: "sheet" } });
+  t.open(); await t.pending;
+  assert.equal(t.writes.length, 0, "a fit from an earlier sheet sends nothing");
+  // Removed while it was being fitted: only the removal is sent.
+  t = await setUp();
+  await t.page.click({ dataset: { picture: "clear" } });
+  t.open(); await t.pending;
+  assert.deepEqual(t.writes.map(w => w[0]), ["DELETE"]);
+  // A second write while one is being sent is refused.
+  let answer; const held = new Promise(r => { answer = r; });
+  const writes = [], base = livePictures(writes);
+  const page = boot({ fixtures: false, hash: "#system", wide: false, fetch: async (url, opt) => {
+    if (/api\/picture$/.test(String(url))) { await held; }
+    return base(url, opt);
+  } });
+  await settle();
+  await page.click({ dataset: { picture: "sheet" } });
+  const first = page.click({ dataset: { picture: "clear" } });
+  await tick();
+  await page.click({ dataset: { picture: "clear" } });
+  assert.match(page.el("#toast").textContent, /Your picture is still being sent/);
+  answer(); await first;
+  assert.equal(writes.length, 1);
 });
 
 test("a picture that failed for want of a session is asked for again after sign-in; More holds Your picture at 390px", async () => {
@@ -1844,6 +2175,36 @@ test("System shows each role's misses by the role and by others, over its last 7
   assert.match(html, /<td>Surveyor<\/td><td>0<\/td><td>0<\/td>/);
 });
 
+test("System shows fix rounds by cause over the last 7 days, and says so with none", async () => {
+  const page = await liveAt("#system", []);
+  const html = page.el("#thread").innerHTML;
+  assert.match(html, /<h3>Fix rounds by cause, last 7 days<\/h3><table><thead><tr><th>Cause<\/th><th>Rounds<\/th><th>Share<\/th><\/tr><\/thead>/);
+  assert.match(html, /<td>spec gap<\/td><td>2\.0<\/td><td>50%<\/td>/);
+  assert.match(html, /<td>implementation<\/td><td>0\.7<\/td><td>17%<\/td>/);
+  assert.match(html, /Over 3 tickets merged\./);
+  page.run(`data["rounds?days=7"] = { tickets: 0, per_ticket: [], by_cause: [], description_notes: [], park_moves: [] }`);
+  assert.match(page.run("systemHtml(data.system)"), /No fix rounds in the last 7 days\./);
+  // Fix rounds that were sent no finding (CI fixes) have no cause, but they ran.
+  page.run(`data["rounds?days=7"] = { tickets: 1, per_ticket: [{ rounds: "0", tickets: 0 }, { rounds: "1", tickets: 1 }], by_cause: [], description_notes: [], park_moves: [] }`);
+  const ci = page.run("systemHtml(data.system)");
+  assert.doesNotMatch(ci, /No fix rounds/);
+  assert.match(ci, /1 ticket needed fix rounds in the last 7 days; none was sent a finding/);
+});
+
+test("the ticket's review lists each finding with its cause and rounds", async () => {
+  const page = boot({ fixtures: true, fetch: down });
+  await tick();
+  page.run(`state.open = { kind: "t", id: "t-44" }`);
+  const html = page.run(`ticketView(${JSON.stringify(fixture("tickets/t-44.json"))}, [{ topics: [] }, { topics: [], next_before: null }])`);
+  assert.match(html, /<li>src\/copy\.rs:17: the selection ends one cell short <span class="meta">implementation · found in the first review · closed in round 1<\/span><\/li>/);
+  assert.match(html, /<li>docs\/copy\.md does not say whether a copy keeps trailing spaces <span class="meta">spec gap · found in round 1 · open<\/span><\/li>/);
+  // The fix-round count is its own sentence, apart from review.round (the first review is round 1): t-44 has one fix round.
+  assert.match(html, /Round 2\. 1 fix round so far\./);
+  assert.match(page.run(`ticketView(${JSON.stringify({ ...fixture("tickets/t-44.json"), rounds: 9 })}, [{ topics: [] }, { topics: [], next_before: null }])`), /9 fix rounds so far\./);
+  const none = page.run(`ticketView(${JSON.stringify(fixture("tickets/t-41.json"))}, [{ topics: [] }, { topics: [], next_before: null }])`);
+  assert.doesNotMatch(none, /class="findings"/);
+});
+
 /* ---------- the quote line (console-cards.md, A quoted post in Direct; P-781) ---------- */
 const quoted = html => (html.match(/<div class="quote">[^<]*<\/div>/g) || []);
 
@@ -1932,7 +2293,7 @@ test("at 390px a thread's header holds Back, the title and More; More's sheet ho
 test("answer buttons are in the question's card and nothing is pinned above the reply box; an answered card shows the answer", async () => {
   const page = await phoneAt("#needs/topic/10", []);
   const html = page.el("#thread").innerHTML, card = html.match(/<section class="question[\s\S]*?<\/section>/)[0];
-  assert.match(card, /<\/div><div class="picks" role="group" aria-label="Your answer"><button type="button" class="pick" data-pick="A" data-q="18"[\s\S]*data-pick="B" data-q="18"[\s\S]*<\/div><button type="button" class="reply"/, "after the card's last line");
+  assert.match(card, /<\/div><div class="picks" role="group" aria-label="Your answer"><button type="button" class="pick" data-pick="A" data-q="18"[\s\S]*data-pick="B" data-q="18"[\s\S]*<\/div><\/section>$/, "after the card's last line");
   const ctop = html.match(/<div class="ctop">([\s\S]*?)<\/div>\s*<div class="row">/)[1];
   assert.doesNotMatch(ctop, /data-pick|Answer/, "nothing above the reply box");
   await page.click({ dataset: { pick: "B", q: "18" } });
@@ -2080,10 +2441,10 @@ test("wording: You're next, and no line saying replies take minutes", async () =
 
 test("under 900px a role's post and the owner's post read at one size, and code keeps its size", () => {
   const [wideCss, phone] = phoneCss();
-  assert.match(wideCss, /\.mine \.bubble \{[^}]*font-size: 17px;/);
-  assert.match(phone, /\.post \.head, \.post \.body \{ font-size: 17px; \}/);
+  assert.match(wideCss, /\.post \.text \{[^}]*font-size: 16px;/, "one class draws every post's text");
+  assert.match(phone, /\.post \.text, \.post \.head, \.post \.body \{ font-size: 17px; \}/);
   assert.match(phone, /\.post \.body \.md code \{ font-size: 13\.2px; \}/, ".88 of the 15px body it had");
-  assert.match(wideCss, /\.head \{ margin: 1px 0 0; font-size: 18px;/, "from 900px nothing changes");
+  assert.match(wideCss, /\.head \{ margin: 1px 0 0; font-size: 18px;/, "from 900px a headline keeps its size");
 });
 
 test("a time from an earlier day shows the weekday, then the date, then the year: calendar days, not hours", async () => {
@@ -2100,13 +2461,13 @@ test("a time from an earlier day shows the weekday, then the date, then the year
   assert.equal(when(2025, 10, 28, 4, 10), "28 Nov 2025");
   assert.equal(when(2025, 11, 31, 23, 0, new Date(2026, 0, 1, 1, 0).getTime()), "Wed 23:00", "yesterday across the new year");
   const p = await at("#needs/topic/10", { now: Date.UTC(2026, 11, 5, 12, 0) });   // a clock fixed after every fixture time, so the day shown does not depend on today's date
-  assert.match(p.el("#thread").innerHTML, /<b>Design<\/b> [A-Z][a-z]{2} \d\d:\d\d|<b>Design<\/b> \d{1,2} [A-Z][a-z]{2} \d\d:\d\d/, "a post from an earlier day shows its day");
+  assert.match(p.el("#thread").innerHTML, /<b>Design<\/b> <time>([A-Z][a-z]{2} |\d{1,2} [A-Z][a-z]{2} )\d\d:\d\d<\/time>/, "a post from an earlier day shows its day");
   assert.match(p.el("#list").innerHTML, /<time>([A-Z][a-z]{2} |\d{1,2} [A-Z][a-z]{2} )\d\d:\d\d<\/time>/, "and so does a row");
 });
 
 test("the owner's post shows a grey tick, a filled blue one when picked up by all, and a label naming each role and time", async () => {
   const page = await at("#w/fiber-cutover/topic/30");
-  const html = page.el("#thread").innerHTML, tickOf = id => html.match(new RegExp(`id="post-${id}"[^]*?<span class="meta">[^]*?</span></div>`))[0];
+  const html = page.el("#thread").innerHTML, tickOf = id => html.match(new RegExp(`id="post-${id}"[^]*?<div class="who">[^]*?</div>`))[0];
   const hm = ms => page.run(`hm(${ms})`);   // the page's own clock format, so the test holds under any locale
   assert.ok(tickOf(30).includes(`class="tick read" role="img" aria-label="Picked up by surveyor, ${hm(1796205610000)}"`));
   assert.ok(tickOf(38).includes(`class="tick" role="img" aria-label="Sent. Picked up by flywheel, ${hm(1796208730000)}"`));
@@ -2147,4 +2508,131 @@ test("the activity line goes when the role posts, and Direct draws it too", asyn
   assert.doesNotMatch(page.el("#posts").innerHTML, /id="activity"/);
   const dm = await liveAt("#dm/coordinator", []);
   assert.match(dm.el("#dm-posts").innerHTML, /class="activity moving"[^]*coordinator working/);
+});
+
+/* ---------- one layout for every post (console-api.md, Amendment 2026-12-05 (7), ticket 33) ---------- */
+const MIN = 60 * 1000;
+const mkPost = (id, sender, at, extra = {}) => ({ id, at, sender, kind: sender === "owner" ? "reply" : "reply", text: `Post ${id} *text*`, headline: null, tags: [], cc: [], reply_to: null,
+  question: null, answered: null, to: null, ...(sender === "owner" ? { picked_up: [], picked_up_by_all: false } : {}), ...extra });
+const thread = (posts, extra = {}) => ({ id: posts[0].id, state: "open", owes: [], members: ["owner", "design", "flywheel"], posts, activity: [], ...extra });
+
+test("the owner's post and a role's post are drawn by one code path: mark, name, time, then the text at full width", async () => {
+  const page = await liveAt("#needs", []);
+  const t = thread([mkPost(1, "design", 1000), mkPost(2, "owner", 1000 + 20 * MIN)]);
+  const html = page.run(`postsHtml(threadCtx(${JSON.stringify(t)}))`);
+  const post = id => postOf(html, id);
+  for (const [id, sender, name] of [[1, "design", "Design"], [2, "owner", "You"]]) {
+    const p = post(id);
+    assert.match(p, new RegExp(`^id="post-${id}" data-sender="${sender}"><span class="mark[^"]*" data-role="${sender}"`), `${sender}: an article with the writer's mark`);
+    assert.match(p, new RegExp(`<div class="who"><b>${name}</b> <time>[^<]+</time>`), `${sender}: the name, then the time`);
+    assert.match(p, new RegExp(`<div class="text md"><p>Post ${id} <em>text</em></p>`), `${sender}: the whole text, as Markdown`);
+  }
+  assert.ok(html.split('<article class="post"').length === 3, "both are the same element");
+  assert.doesNotMatch(html, /bubble|class="mine"/, "no bubble for the owner");
+  assert.doesNotMatch(src, /class="mine"|class="bubble"/);
+});
+
+test("posts by one writer within five minutes show the mark and name once", async () => {
+  const page = await liveAt("#needs", []);
+  const t0 = new Date(2026, 11, 7, 10, 0).getTime();
+  const t = thread([
+    mkPost(1, "design", t0), mkPost(2, "design", t0 + 2 * MIN), mkPost(3, "design", t0 + 7 * MIN + 1),   // 3 is over five minutes after 2
+    mkPost(4, "owner", t0 + 8 * MIN), mkPost(5, "owner", t0 + 9 * MIN),
+    { ...mkPost(6, "yardd", t0 + 9 * MIN), kind: "event", text: "Design copied in flywheel." }, mkPost(7, "owner", t0 + 10 * MIN),   // an event ends the run
+    mkPost(8, "flywheel", t0 + 11 * MIN), mkPost(9, "owner", t0 + 12 * MIN)
+  ]);
+  const html = page.run(`postsHtml(threadCtx(${JSON.stringify(t)}))`);
+  const cont = [...html.matchAll(/<article class="post( cont)?" id="post-(\d+)"/g)].filter(m => m[1]).map(m => Number(m[2]));
+  assert.deepEqual(cont, [2, 5]);
+  const two = postOf(html, 2);
+  assert.match(two, /<span class="gap" aria-hidden="true"><\/span>/, "no mark");
+  assert.doesNotMatch(two, /<b>Design<\/b>|class="mark/, "no name");
+  assert.match(two, /<div class="who"><span class="sr">Design<\/span> <time>/, "a screen reader still hears who wrote it");
+  assert.match(postOf(html, 5), /<time>[^<]+<\/time><span class="tick"/, "a grouped post of the owner's keeps its time and tick");
+  // Five minutes decides, not the calendar: a run crosses a day line.
+  const late = new Date(2026, 11, 6, 23, 58).getTime();
+  const across = page.run(`postsHtml(threadCtx(${JSON.stringify(thread([mkPost(1, "design", late), mkPost(2, "design", late + 4 * MIN)]))}))`);
+  assert.match(across, /class="post cont" id="post-2"/);
+});
+
+test("a role's long post to the owner is cut at a line end past 2,000 bytes with Show more; short ones are whole", async () => {
+  const page = await liveAt("#needs", []);
+  const t0 = new Date(2026, 11, 7, 10, 0).getTime();
+  const lines = Array.from({ length: 60 }, (_, i) => `line ${i} ` + "x".repeat(40)).join("\n");
+  const t = thread([{ ...mkPost(1, "design", t0), text: lines }, { ...mkPost(2, "design", t0 + 9 * MIN), text: "short" }]);
+  const html = page.run(`postsHtml(threadCtx(${JSON.stringify(t)}))`);
+  const m = postOf(html, 1).match(/<div class="text md">([^]*?)<\/div><details class="longtext"><summary><span class="more">Show more/);
+  assert.ok(m, "cut with Show more");
+  const shown = m[1].replace(/<[^>]+>/g, "").replace(/\n/g, " ");
+  assert.ok(Buffer.byteLength(shown) <= 2000 + 60);
+  assert.match(shown, /line \d+ x{40} ?$/, "ends at a whole line");
+  assert.doesNotMatch(postOf(html, 2), /longtext/);
+});
+
+test("every unanswered question to the owner in an open thread owed to them is edged in yellow", async () => {
+  const page = await at("#needs/topic/10");
+  const t = JSON.parse(JSON.stringify(page.run(`data["topics/10"]`)));
+  const q = t.posts.find(p => p.id === 18), q2 = { ...JSON.parse(JSON.stringify(q)), id: 99, at: q.at + 1000 };
+  t.posts.push(q2);
+  const html = page.run(`postsHtml(threadCtx(${JSON.stringify(t)}))`);
+  assert.match(postOf(html, 18), /question owed/);
+  assert.match(postOf(html, 99), /question owed/);
+});
+
+test("the tick sits beside the time on the owner's posts, grey when stored and blue when picked up by all", async () => {
+  const page = await at("#w/fiber-cutover/topic/30");
+  const html = page.el("#thread").innerHTML, who = id => postOf(html, id).match(/<div class="who">[^]*?<\/div>/)[0];
+  assert.match(who(30), /^<div class="who"><b>You<\/b> <time>[^<]+<\/time><span class="tick read" role="img"/, "picked up by every role that owes: filled blue, after the time");
+  assert.match(who(38), /^<div class="who"><b>You<\/b> <time>[^<]+<\/time><span class="tick" role="img" aria-label="Sent\. Picked up by flywheel/, "stored: grey, after the time");
+  assert.doesNotMatch(who(32), /tick/, "a role's post has none");
+  const css = fs.readFileSync(path.join(__dirname, "app.css"), "utf8");
+  assert.match(css, /\.tick\.read svg circle \{ fill: var\(--tick\); stroke: var\(--tick\); \}/);
+  assert.match(css, /\.tick svg \{[^}]*stroke: var\(--quiet\);/);
+});
+
+test("a question's card sits under the asking post, edged in yellow while owed, and shows the answer chosen after", async () => {
+  const owed = await at("#needs/topic/10");
+  const q = postOf(owed.el("#thread").innerHTML, 18);
+  assert.match(q, /^id="post-18" data-sender="design"><span class="mark[^]*?<div class="who"><b>Design<\/b> <time>[^<]+<\/time><\/div><section class="question owed"/, "the post's mark, name and time, then the card");
+  assert.match(q, /<div class="qlabel">Asks you<\/div><p class="head">Keep the touch off, given the browser gap\?<\/p>/);
+  assert.match(q, /<div class="recw md">[^]*<div class="picks" role="group" aria-label="Your answer">[^]*data-pick="A"[^]*<\/section>/, "the recommendation, then the answers as buttons");
+  const answered = postOf((await at("#w/fiber-cutover/topic/30")).el("#thread").innerHTML, 34);
+  assert.match(answered, /<section class="question done"/, "answered: no yellow edge");
+  assert.doesNotMatch(answered, /question owed|data-pick/);
+  assert.match(answered, /<div class="qlabel">Switchyard answered [^<]+<\/div>/);
+  assert.match(answered, /<p class="answered"><b>Switchyard's answer:<\/b> A, Move now with 2 workers<\/p>/);
+  // A question to the owner in a closed thread is owed by nobody: no edge.
+  owed.run(`data["topics/10"].state = "closed"`);
+  assert.doesNotMatch(owed.run(`postHtml(data["topics/10"].posts.find(p => p.id === 18), threadCtx(data["topics/10"]))`), /question owed/);
+  const css = fs.readFileSync(path.join(__dirname, "app.css"), "utf8");
+  const rule = sel => css.match(new RegExp(`\\n${sel.replace(/\./g, "\\.")} \\{[^}]*\\}`))[0];
+  assert.match(rule(".question.owed"), /var\(--lamp\)/, "yellow while owed");
+  assert.doesNotMatch(rule(".question"), /lamp/, "and only then");
+});
+
+test("day lines, the header line and the activity line are placed as ruled; an event line is centred", async () => {
+  const now = new Date(2026, 11, 7, 12, 0).getTime();   // Monday 7 Dec 2026
+  const page = boot({ fixtures: true, fetch: fromFixtures, hash: "#needs", wide: true, now });
+  await settle();
+  const d = (day, h) => new Date(2026, 11, day, h, 0).getTime();
+  const t = thread([mkPost(1, "owner", d(3, 9)), mkPost(2, "design", d(6, 9)), mkPost(3, "design", d(6, 23)), { ...mkPost(4, "yardd", d(7, 8)), kind: "event", text: "Design copied in flywheel." }, mkPost(5, "owner", d(7, 9))],
+    { activity: [{ role: "design", state: "working", since: d(7, 9) }] });
+  const html = page.run(`threadPosts(${JSON.stringify(t)})`);
+  const seq = [...html.matchAll(/<p class="day" role="separator">([^<]+)<\/p>|id="post-(\d+)"|id="activity"/g)].map(m => m[1] || (m[2] ? `#${m[2]}` : "activity"));
+  assert.deepEqual(seq, ["Thu 3 Dec", "#1", "Yesterday", "#2", "#3", "Today", "#4", "#5", "activity"], "a line for each day, the activity line after the last post");
+  assert.equal(page.run(`dayLabel(${new Date(2025, 10, 28, 9).getTime()})`), "Fri 28 Nov 2025", "an earlier year shows its year");
+  // The header: Back, the title, a line with the channel and the members, then More.
+  const head = (await at("#w/fiber-cutover/topic/30")).el("#thread").innerHTML.match(/<header>[^]*?<\/header>/)[0];
+  const at_ = s => head.indexOf(s);
+  assert.ok(at_('class="back"') < at_('id="thread-title"') && at_('id="thread-title"') < at_('class="where"') && at_('class="where"') < at_("data-more="), head);
+  assert.match(head, /<p class="where">Fiber cutover\. You, surveyor, flywheel, switchyard, coordinator and design\./);
+  const css = fs.readFileSync(path.join(__dirname, "app.css"), "utf8");
+  assert.match(css, /\n\.event \{[^}]*text-align: center;/);
+  assert.match(css, /\n\.day \{[^}]*text-align: center;/);
+});
+
+test("the dark text overrides come after the light rules they override", () => {
+  const css = fs.readFileSync(path.join(__dirname, "app.css"), "utf8");
+  const dark = css.lastIndexOf("@media (prefers-color-scheme: dark)"), dk = css.indexOf(".body, .opt .pro, .opt .con { color: var(--ink); }", dark);
+  assert.ok(dk > dark && dark > css.lastIndexOf("\n.opt .pro, .opt .con {") && dark > css.lastIndexOf("\n.body {"));
 });

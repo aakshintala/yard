@@ -22,7 +22,8 @@
 
 use rusqlite::{OptionalExtension, params};
 
-use super::posts::{NewPost, PostKind};
+use super::cards::{Card, github_card, queued_card, wait_cleared};
+use super::posts::{NewPost, OWNER, PostKind};
 use super::{Store, StoreError};
 use crate::ports::job_runner::JobKind;
 use crate::types::{TicketId, Tier, Timestamp};
@@ -71,6 +72,15 @@ fn minutes(since: i64, now: i64) -> i64 {
 }
 
 /// The alert for condition `name`, open `minutes` with `tickets` waiting.
+/// Whether quota reason `why` says `provider` is out: as
+/// [`crate::store::quota`] writes it, `<provider> depleted`, with or without
+/// ` until <reset>`, whatever the reset.
+fn names_out(why: &str, provider: &str) -> bool {
+    why.strip_prefix(provider)
+        .and_then(|rest| rest.strip_prefix(" depleted"))
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with(" until "))
+}
+
 fn alert_body(name: &str, minutes: i64, tickets: usize, detail: Option<&str>) -> String {
     let (kind, what) = name.split_once(':').unwrap_or((name, ""));
     let head = match kind {
@@ -436,21 +446,42 @@ impl Store {
         Ok(holders)
     }
 
-    /// Rewrite quota condition `name`'s detail: the reasons of the tickets
-    /// that hold it now, each once. A reason that names a provider stays
-    /// while the provider is out; one a family rule gives stays while its
+    /// Rewrite quota condition `name`'s detail: the union of the reasons of
+    /// the tickets that hold it now, each once, with the tickets waiting on
+    /// it (t-352). A reason that names a provider stays while the provider
+    /// is out, matched by provider and written with the reset it has now,
+    /// not the one the holder read; one a family rule gives stays while its
     /// holder does. `None` for no reason.
     fn quota_detail(&self, name: &str) -> Result<(), StoreError> {
         let key = self.condition_key(name)?;
         let out = self.quota_view()?.out;
-        let mut named: Vec<String> = Vec::new();
-        for why in self.quota_reasons(&key)?.into_values().flatten() {
-            let kept = why.ends_with(" wrote the change") || out.values().any(|out| *out == why);
-            if kept && !named.contains(&why) {
-                named.push(why);
+        let mut named: Vec<(String, Vec<TicketId>)> = Vec::new();
+        for (id, reasons) in self.quota_reasons(&key)? {
+            for why in reasons {
+                let why = match why.ends_with(" wrote the change") {
+                    true => why,
+                    false => match out.iter().find(|(provider, _)| names_out(&why, provider)) {
+                        Some((_, now)) => now.clone(),
+                        None => continue,
+                    },
+                };
+                match named.iter_mut().find(|(named, _)| *named == why) {
+                    Some((_, waiting)) if waiting.contains(&id) => {}
+                    Some((_, waiting)) => waiting.push(id),
+                    None => named.push((why, vec![id])),
+                }
             }
         }
-        let detail = (!named.is_empty()).then(|| format!("Out: {}.", named.join("; ")));
+        let detail = (!named.is_empty()).then(|| {
+            let named: Vec<String> = named
+                .iter()
+                .map(|(why, waiting)| {
+                    let waiting: Vec<String> = waiting.iter().map(ToString::to_string).collect();
+                    format!("{why} ({})", waiting.join(", "))
+                })
+                .collect();
+            format!("Out: {}.", named.join("; "))
+        });
         self.conn.execute(
             "UPDATE conditions SET detail = ?2 WHERE key = ?1",
             params![key, detail],
@@ -467,6 +498,19 @@ impl Store {
         name: &str,
         after_minutes: u32,
         detail: Option<&str>,
+    ) -> Result<bool, StoreError> {
+        self.condition_alert_since(name, after_minutes, detail, None)
+    }
+
+    /// [`Self::condition_alert`], with `since` the time the wait began
+    /// when it began before the condition opened: a queued check's own
+    /// clock. The owner's card gives how long since then.
+    pub fn condition_alert_since(
+        &self,
+        name: &str,
+        after_minutes: u32,
+        detail: Option<&str>,
+        since: Option<Timestamp>,
     ) -> Result<bool, StoreError> {
         let tx = self.join()?;
         let key = self.condition_key(name)?;
@@ -485,6 +529,20 @@ impl Store {
         if open < i64::from(after_minutes) {
             return Ok(false);
         }
+        // A quota alert names the readings as they stand when it is posted,
+        // not as the last `quota_keep` read them: a reset moved since is
+        // written in this transaction (t-352).
+        let stored = match name.starts_with("quota:") {
+            true => {
+                self.quota_detail(name)?;
+                self.conn.query_row(
+                    "SELECT detail FROM conditions WHERE key = ?1",
+                    [&key],
+                    |row| row.get(0),
+                )?
+            }
+            false => stored,
+        };
         let detail = detail.map(str::to_string).or(stored);
         // A red main's alert names its failed checks: with none read yet, it
         // waits for the read, which the dispatcher retries every tick.
@@ -496,8 +554,17 @@ impl Store {
             [&key],
             |row| row.get(0),
         )?;
-        let body = alert_body(name, open, tickets as usize, detail.as_deref());
-        let post = self.condition_post(name, PostKind::Alert, None, &body)?;
+        let began = since.map_or(opened, |since| since.0.min(opened));
+        let post = match self.owner_card(name, &key, began, tickets as usize, detail.as_deref())? {
+            Some(card) => {
+                self.write_card(PostKind::Alert, OWNER, None, None, &card)?
+                    .id
+            }
+            None => {
+                let body = alert_body(name, open, tickets as usize, detail.as_deref());
+                self.condition_post(name, PostKind::Alert, None, &body)?
+            }
+        };
         self.conn.execute(
             "UPDATE conditions SET alert = ?2, detail = ?3 WHERE key = ?1",
             params![key, post, detail],
@@ -634,7 +701,11 @@ impl Store {
         self.conn
             .execute("DELETE FROM conditions WHERE key = ?1", [key])?;
         if let Some(alert) = alert {
-            let body = clearing_note(name, minutes(opened, self.now().0));
+            let open_ms = (self.now().0 - opened).max(0);
+            let body = match condition_roles(name).0 {
+                OWNER => wait_cleared(name, open_ms),
+                _ => clearing_note(name, minutes(opened, self.now().0)),
+            };
             self.condition_post(name, PostKind::Note, Some(alert), &body)?;
         }
         Ok(true)
@@ -722,6 +793,42 @@ impl Store {
         Ok(first)
     }
 
+    /// The card for condition `name`, stored under `key` and open since
+    /// `opened`, when its role is the owner (console-api.md Amendment 14).
+    fn owner_card(
+        &self,
+        name: &str,
+        key: &str,
+        opened: i64,
+        waiting: usize,
+        detail: Option<&str>,
+    ) -> Result<Option<Card>, StoreError> {
+        if condition_roles(name).0 != OWNER {
+            return Ok(None);
+        }
+        let open_ms = (self.now().0 - opened).max(0);
+        let (kind, what) = name.split_once(':').unwrap_or((name, ""));
+        let card = match kind {
+            "github" => github_card(what, open_ms, waiting, detail),
+            "ci-queued" => {
+                let first: Option<i64> = self
+                    .conn
+                    .query_row(
+                        "SELECT ticket FROM condition_holders WHERE key = ?1 ORDER BY ticket",
+                        [key],
+                        |row| row.get(0),
+                    )
+                    .optional()?;
+                match first.map(|id| self.ticket(TicketId(id))).transpose()? {
+                    Some(ticket) => queued_card(&ticket.title, ticket.id, open_ms, waiting, detail),
+                    None => return Ok(None),
+                }
+            }
+            _ => return Ok(None),
+        };
+        Ok(Some(card))
+    }
+
     /// The copy of alert `alert` that `to` was sent with it.
     fn alert_copy(&self, alert: i64, to: &str) -> Result<Option<i64>, StoreError> {
         Ok(self
@@ -780,7 +887,10 @@ mod tests {
         assert_eq!(posts.len(), 2);
         assert_eq!(posts[1].kind, PostKind::Note);
         assert_eq!(posts[1].reply_to, Some(posts[0].id));
-        assert!(posts[1].body.contains("queued CI job"), "{}", posts[1].body);
+        assert_eq!(
+            posts[1].body,
+            "Yard is no longer waiting on the queued CI for r"
+        );
         // A later occurrence is a new condition and alerts again.
         store.condition_hold("ci-queued:r", a).unwrap();
         assert!(
@@ -1041,5 +1151,99 @@ mod tests {
         // A pass that waits again replaces its own reasons only.
         store.quota_keep(name, &[(b, vec![])], |_| true).unwrap();
         assert_eq!(detail(&store), "");
+    }
+
+    /// t-352: two holders waiting on different providers. The alert names
+    /// each provider with its reset and the ticket waiting on it, and the
+    /// condition still names both after either one's pass runs again.
+    #[test]
+    fn a_quota_alert_names_every_holders_providers_whichever_pass_runs_last() {
+        let (store, clock) = store();
+        let small = ticket(&store, "small", &[]).id;
+        let deep = ticket(&store, "deep", &[]).id;
+        store.quota_depleted("p-x", Timestamp(10_000_000)).unwrap();
+        store.quota_depleted("p-y", Timestamp(20_000_000)).unwrap();
+        let out = store.quota_view().unwrap().out;
+        let (x, y) = (out["p-x"].clone(), out["p-y"].clone());
+        let name = "quota:build";
+        let both = format!("Out: {x} ({small}); {y} ({deep}).");
+        let detail = |store: &Store| store.open_conditions().unwrap()[0].detail.clone();
+
+        store
+            .quota_keep(name, &[(small, vec![x.clone()])], |_| true)
+            .unwrap();
+        store
+            .quota_keep(name, &[(deep, vec![y.clone()])], |_| true)
+            .unwrap();
+        assert_eq!(detail(&store).as_deref(), Some(both.as_str()));
+
+        clock.advance(std::time::Duration::from_secs(40 * 60));
+        assert!(store.condition_alert(name, 30, None).unwrap());
+        let alerts = posts_to(&store, "flywheel");
+        let body = &alerts.last().unwrap().body;
+        for named in [&x, &y, "until", &small.to_string(), &deep.to_string()] {
+            assert!(body.contains(named), "{body}");
+        }
+
+        for (id, why) in [(small, &x), (deep, &y), (small, &x)] {
+            store
+                .quota_keep(name, &[(id, vec![why.clone()])], |_| true)
+                .unwrap();
+            assert_eq!(detail(&store).as_deref(), Some(both.as_str()));
+        }
+    }
+
+    /// t-352 review: a reset moved after the last pass and before the alert
+    /// is posted is the one the alert names.
+    #[test]
+    fn a_quota_alert_names_the_reset_as_it_stands_when_posted() {
+        let (store, clock) = store();
+        let small = ticket(&store, "small", &[]).id;
+        store.quota_depleted("p-x", Timestamp(10_000_000)).unwrap();
+        let old = store.quota_view().unwrap().out["p-x"].clone();
+        let name = "quota:build";
+        store
+            .quota_keep(name, &[(small, vec![old.clone()])], |_| true)
+            .unwrap();
+        store.quota_depleted("p-x", Timestamp(30_000_000)).unwrap();
+        let now = store.quota_view().unwrap().out["p-x"].clone();
+        assert_ne!(now, old);
+
+        clock.advance(std::time::Duration::from_secs(40 * 60));
+        assert!(store.condition_alert(name, 30, None).unwrap());
+
+        let alerts = posts_to(&store, "flywheel");
+        let body = &alerts.last().unwrap().body;
+        assert!(body.contains(&format!("{now} ({small})")), "{body}");
+        assert!(!body.contains(&old), "{body}");
+    }
+
+    /// t-352 review: a provider still out with a new reset keeps its holder
+    /// in the detail, written with the reset it has now; a provider whose
+    /// name begins another's is not taken for it.
+    #[test]
+    fn a_quota_detail_keeps_a_holder_whose_provider_reset_moved() {
+        let (store, _) = store();
+        let small = ticket(&store, "small", &[]).id;
+        let deep = ticket(&store, "deep", &[]).id;
+        store.quota_depleted("p", Timestamp(10_000_000)).unwrap();
+        store.quota_depleted("p-y", Timestamp(20_000_000)).unwrap();
+        let out = store.quota_view().unwrap().out;
+        let name = "quota:build";
+        store
+            .quota_keep(name, &[(small, vec![out["p"].clone()])], |_| true)
+            .unwrap();
+        store.quota_depleted("p", Timestamp(30_000_000)).unwrap();
+        store
+            .quota_keep(name, &[(deep, vec![out["p-y"].clone()])], |_| true)
+            .unwrap();
+
+        let now = store.quota_view().unwrap().out;
+        assert_ne!(now["p"], out["p"]);
+        let detail = store.open_conditions().unwrap()[0].detail.clone();
+        assert_eq!(
+            detail.as_deref(),
+            Some(format!("Out: {} ({small}); {} ({deep}).", now["p"], now["p-y"]).as_str())
+        );
     }
 }

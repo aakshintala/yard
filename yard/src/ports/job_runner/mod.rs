@@ -346,6 +346,10 @@ pub struct Usage {
     /// summed over the attempts.
     #[serde(default)]
     pub retries: Option<u32>,
+    /// How many messages the job's supervisor refused because they came
+    /// from the job's own user (`docs/design/harness.md` section 2).
+    #[serde(default)]
+    pub sends_refused: Option<u32>,
     /// Whether `cost_usd` is the harness session's total rather than this
     /// run's own: a resumed job on Claude Code reports the session's cost
     /// so far (`docs/design/roles.md`, section 10; P-467). `None` when the
@@ -656,6 +660,18 @@ pub trait JobRunner {
     fn reported_tokens(&self, job: &JobHandle) -> Result<Option<u64>, PortError> {
         let _ = job;
         Ok(None)
+    }
+
+    /// Give the running session of `job` the message `text`
+    /// (`docs/design/harness.md` section 2) and return the answer once its
+    /// supervisor gives one: `Sent` when the model was given it mid-run,
+    /// `Held` when it is given in one more turn before the job's end, and
+    /// `Ended` when the job takes no more messages. A runner that reaches no
+    /// running session answers `Ended`, and the message goes to the next
+    /// brief.
+    fn send(&self, job: &JobHandle, text: &str) -> Result<harness::Sent, PortError> {
+        let _ = (job, text);
+        Ok(harness::Sent::Ended)
     }
 
     /// The tools version the started job `job` runs with, and the harnesses

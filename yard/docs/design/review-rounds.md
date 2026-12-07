@@ -263,7 +263,7 @@ Rejected for now: a third verdict that names a test to be written, or a `--cause
 | Item | Value |
 |---|---|
 | Park reason | `cause_not_found`, new in `ParkReason` |
-| When | The last `diagnose.done` has verdict `not_found` and no `unparked` with a `ruling` or `diagnose.again` follows it |
+| When | The last `diagnose.done` has verdict `not_found` and no `unparked` with a `ruling`, no `diagnose.again` and no `capture.filed` follows it |
 | Step | `diagnose` |
 | `seen` | `no cause found; ruled out: <ruled_out joined by " \| ">` |
 | Who | The roles whose `parks` list holds `cause_not_found`; surveyor when none does |
@@ -274,6 +274,7 @@ The role's moves:
 |---|---|---|
 | Answer with the cause | `yard unpark <ticket> --ruling "<file>:<line>: <cause>; reproduce with <test or command>"` | Records the `role` decision and `unparked` with `ruling`. The position takes the ruling as the diagnosis and goes to build; the build brief carries it in its Amendments |
 | Run the diagnosis once more on the deep list | `yard diagnose again <ticket> --by <role>` | Appends `diagnose.again` {`by`} and `unparked` in one transaction. The position runs `diagnose` again; `drive.rs` picks the model from the `deep` tier's list of the `diagnose` step, walked by models.md section 3. Refused, writing nothing, when the record already holds a `diagnose.again`. Also refused, writing nothing, when `diagnose` is one list for every tier or its `deep` list equals the list the first job used; the refusal says that no deep diagnose list is configured and names the two ways on: configure `[models.diagnose]` by tier, or use one of the park's other two moves. A second `not_found` parks again, and then only the other two moves remain (D-155-1) |
+| Capture more evidence | `yard ticket capture <ticket> --title <text> --body-file <path> --by <role>` | Files an internal capture ticket and holds this one until the next sighting, then diagnoses again on the list the first diagnosis used (move.md section 4a, D-168-1). Does not use up `diagnose.again` |
 | Close | `yard ticket close <ticket> --reason <why>` | As today |
 
 Spec 4.4 says the conductor "does not go up a rung on failure (#2)". That stays: the conductor never raises a model by itself. `diagnose.again` is a role's move, once per ticket.

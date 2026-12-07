@@ -6,6 +6,7 @@
 mod activations;
 mod archive;
 mod brief_facts;
+pub mod cards;
 mod claims;
 mod commitments;
 mod conditions;
@@ -14,9 +15,12 @@ mod descriptions;
 mod events;
 mod experiment;
 mod filings;
+mod flakes;
 mod github_calls;
 mod handoffs;
 mod import;
+mod improve;
+pub use improve::{IMPROVE_LABEL, ImprovePeriod, SHARED_WORDS, normal_words, shared_run};
 mod issue_sync;
 mod lessons;
 mod marks;
@@ -71,7 +75,7 @@ pub use brief_facts::EarlierActivation;
 pub use claims::{Claim, Held};
 pub use commitments::{
     Commitment, CommitmentState, TEXT_MAX_BYTES, TRIGGER_FORMS, Trigger, YARDD, format_at,
-    parse_day, stamp_before,
+    format_stamp, parse_day, parse_stamp, stamp_before,
 };
 pub use conditions::{OpenCondition, condition_roles, harness_condition, harness_host};
 pub use decisions::{
@@ -79,6 +83,7 @@ pub use decisions::{
 };
 pub use events::EventRow;
 pub use experiment::{CostDay, Miss, MissDay, MissKind, SessionDay, SpecGapMiss};
+pub use flakes::{CAPTURE_FILED, ISSUE_REOPENED, QUIET, SightingHeld, TICKET_REOPENED};
 pub use github_calls::GithubCall;
 pub use handoffs::{AUTHOR_NODES, Handoff, JOB_ENDED, form, node_of};
 pub use import::{FromLabels, GATE_BODY, IMPORT_BY, ImportedText, ImportedTicket, TicketNote};
@@ -285,7 +290,10 @@ pub enum StoreError {
     NoScope,
     #[error("the scope always cannot be combined with another scope")]
     AlwaysWithOthers,
-    #[error("\"{0}\" is not evidence: name a post P-<id>, an event E-<seq> or a miss M-<id>")]
+    #[error(
+        "\"{0}\" is not evidence: name a post P-<id>, an event E-<seq>, a miss M-<id>, an \
+         activation A-<id>, a journal line J-<id> or a refusal R-<id>"
+    )]
     BadEvidence(String),
     #[error("evidence {0} does not exist")]
     NoEvidence(String),
@@ -901,6 +909,11 @@ pub(crate) mod testing {
                 rusqlite::params![id, earlier],
             )
             .unwrap();
+    }
+
+    /// Run `sql` on the store's connection: a fixture no command writes.
+    pub(crate) fn execute(store: &Store, sql: &str, params: impl rusqlite::Params) {
+        store.conn.execute(sql, params).unwrap();
     }
 
     /// Mark lesson `id` as last loaded into a brief at `at`, as an

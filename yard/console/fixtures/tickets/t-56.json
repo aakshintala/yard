@@ -48,5 +48,9 @@
   },
   "steps": [],
   "title": "Show a version skew between the box and a Mac lane host",
-  "tone": "normal"
+  "tone": "normal",
+  "rounds": 0,
+  "findings": [],
+  "round_causes": [],
+  "labels": []
 }

@@ -77,5 +77,9 @@
     }
   ],
   "title": "Scrollback search keeps the current match in view",
-  "tone": "normal"
+  "tone": "normal",
+  "rounds": 0,
+  "findings": [],
+  "round_causes": [],
+  "labels": []
 }

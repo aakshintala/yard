@@ -586,6 +586,11 @@ pub enum Command {
         #[command(subcommand)]
         command: ActivationCommand,
     },
+    /// The self-improvement run's inputs.
+    Improve {
+        #[command(subcommand)]
+        command: ImproveCommand,
+    },
     /// Stop a ticket's running jobs, move a job to other tools, or show a
     /// job. yardd only.
     Job {
@@ -1051,6 +1056,28 @@ pub enum TicketCommand {
         #[arg(long)]
         clear: bool,
     },
+    /// Rule on a `cause_not_found` park that more evidence is needed
+    /// (`docs/design/move.md`, section 4a): file an internal task for the
+    /// change that captures it, whose PR says `Refs` the ticket's issue and
+    /// closes none, and hold the ticket until the next sighting, when it
+    /// diagnoses again. Refused, writing nothing, unless the ticket's open
+    /// park is `cause_not_found`.
+    Capture {
+        #[arg(value_parser = parse_ticket)]
+        ticket: TicketId,
+        /// The capture ticket's title.
+        #[arg(long)]
+        title: String,
+        /// A file holding the capture ticket's body, or `-` for stdin: what
+        /// to capture and why. yardd adds the ticket's id, `Refs #<issue>`
+        /// and what the diagnoses ruled out.
+        #[arg(long, required = true)]
+        body_file: Option<PathBuf>,
+        /// The role ruling. Checked against the caller's token: it must be
+        /// the caller's own name. Default: the caller.
+        #[arg(long)]
+        by: Option<String>,
+    },
     /// Print the ready list: open tickets with no open blocker and no live claim.
     Ready,
     /// Send a ticket back to the old tools (`docs/design/move.md`, section
@@ -1505,13 +1532,28 @@ fn parse_post_kind(text: &str) -> Result<PostKind, serde_json::Error> {
 
 #[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+pub enum ImproveCommand {
+    /// Print one input of the role's self-improvement run for the current
+    /// period, whole, with no budget: what a "left out" line leaves out.
+    Inputs {
+        #[arg(long)]
+        role: String,
+        /// owner, misses, parks, retries, refusals, cost, activations,
+        /// repeating, commitments, cross, reach, lessons or report.
+        #[arg(long)]
+        input: String,
+    },
+}
+
+#[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum ActivationCommand {
     /// Print the brief an activation of the role would get for the subject,
     /// starting nothing and recording nothing.
     Brief {
         #[arg(long)]
         role: String,
-        /// topic:<root>, post:<id>, park:<event seq> or due:<commitment>.
+        /// topic:<root>, post:<id>, park:<event seq>, due:<commitment> or improve.
         #[arg(long)]
         subject: String,
     },
@@ -1694,9 +1736,23 @@ fn activation_command(
         std::fs::read_to_string(path)
             .map_err(|error| CliError::Usage(format!("{}: {error}", path.display())))
     };
-    let preamble = read(&config.jobs.briefs.join(crate::brief::PREAMBLE_FILE))?;
     let charter = read(charter_path)?;
     let subject = crate::store::Subject::parse(subject)?;
+    if subject.kind == crate::store::SubjectKind::Improve {
+        let preamble = read(&config.jobs.briefs.join(crate::improve::PREAMBLE_FILE))?;
+        let brief = crate::improve::build(store, role, &settings, &preamble, &charter)
+            .map_err(CliError::Usage)?;
+        let text = brief.text();
+        let value = json!({
+            "brief": text,
+            "brief_bytes": text.len(),
+            "stable_bytes": brief.stable_bytes,
+            "lessons_applied": brief.lessons_applied,
+            "lessons_left_out": brief.lessons_left_out,
+        });
+        return Output::raw(value, text);
+    }
+    let preamble = read(&config.jobs.briefs.join(crate::brief::PREAMBLE_FILE))?;
     let triage = crate::brief::triage_for(store, config, role, subject).map_err(CliError::Usage)?;
     let brief = crate::brief::build(
         store, role, &settings, subject, &preamble, &charter, &triage,
@@ -2131,7 +2187,8 @@ pub(crate) fn request(command: &Command) -> Result<Request, CliError> {
             command: TicketCommand::New(new),
         } => Some(&mut new.body_file),
         Command::Ticket {
-            command: TicketCommand::Edit { body_file, .. },
+            command:
+                TicketCommand::Edit { body_file, .. } | TicketCommand::Capture { body_file, .. },
         } => Some(body_file),
         Command::Answer { text_file, .. } | Command::Post { text_file, .. } => Some(text_file),
         Command::Job {
@@ -2260,6 +2317,7 @@ pub fn live_ports(
         only_label: None,
         team_logins: Vec::new(),
         sighting_logins: Vec::new(),
+        quiet_close: None,
         milestones: Vec::new(),
         import: crate::config::Import::default(),
         export: crate::config::Export::default(),
@@ -2302,6 +2360,9 @@ pub fn live_ports(
         credential_config: config.source.clone(),
         url: None,
         token: None,
+        // yardd runs these jobs itself, as their own user: a one-user host.
+        own_uid_sends: true,
+        send_dir: None,
     });
     Ok(LivePorts { git, github, jobs })
 }
@@ -2571,6 +2632,12 @@ pub fn execute_store_on(
         } => lessons::miss(store, *post, kind, named(by)?, why),
         Command::Session { command } => lessons::session_command(command, store),
         Command::Activation { command } => activation_command(command, store, config),
+        Command::Improve {
+            command: ImproveCommand::Inputs { role, input },
+        } => {
+            let text = crate::improve::input_text(store, role, input).map_err(CliError::Usage)?;
+            Output::raw(json!({ "role": role, "input": input, "text": text }), text)
+        }
         Command::Job {
             command: JobCommand::Stop { .. },
         } => Err(CliError::NeedsService("job stop")),
@@ -3370,6 +3437,39 @@ pub fn execute_store_on(
     }
 }
 
+/// The body of a capture ticket: the taker's `body`, then the parent's id,
+/// `Refs #<issue>` and what its diagnoses ruled out (move.md, section 4a).
+fn capture_body(body: &str, parent: &Ticket, ruled_out: &[String]) -> String {
+    let mut text = format!(
+        "{}\n\nCaptures evidence for {}.",
+        body.trim_end(),
+        parent.id
+    );
+    if let Some(issue) = parent.github_issue {
+        text.push_str(&format!("\n\nRefs #{issue}"));
+    }
+    text.push_str("\n\nRuled out by its diagnoses:");
+    if ruled_out.is_empty() {
+        text.push_str(" nothing recorded.");
+    }
+    for cause in ruled_out {
+        text.push_str(&format!("\n- {cause}"));
+    }
+    text
+}
+
+/// `Ok` when `ticket`'s open park, in its record `rows`, is
+/// `cause_not_found`.
+fn cause_not_found_parked(ticket: TicketId, rows: &[EventRow]) -> Result<(), String> {
+    match crate::store::open_stop(rows).map(|at| Event::from_row(&rows[at])) {
+        Some(Ok(Event::Parked(report))) if report.reason == ParkReason::CauseNotFound => Ok(()),
+        _ => Err(format!(
+            "{ticket} is not parked `cause_not_found`: a capture rules on a diagnosis that \
+             found no cause"
+        )),
+    }
+}
+
 /// Why `yard diagnose again` may not run on `ticket`, whose record is
 /// `rows`: its last record is not a `cause_not_found` park, the record holds a
 /// `diagnose.again` already, or the `diagnose` step's `deep` list is the list
@@ -3387,11 +3487,7 @@ fn diagnose_again_refusal(
         .collect::<Result<Vec<_>, _>>()
         .map_err(|error| format!("{ticket}'s record: {error}"))?;
     // The latest stop nothing released: a tier change after it leaves it open.
-    let parked = match crate::store::open_stop(rows).map(|at| Event::from_row(&rows[at])) {
-        Some(Ok(Event::Parked(report))) => report.reason == ParkReason::CauseNotFound,
-        _ => false,
-    };
-    if !parked {
+    if cause_not_found_parked(ticket, rows).is_err() {
         return Err(format!(
             "{ticket} is not parked `cause_not_found`: only a diagnosis that found no cause runs again"
         ));
@@ -3609,6 +3705,7 @@ pub fn by_of(command: &mut Command) -> Option<&mut Option<String>> {
                 | TicketCommand::Return { by, .. }
                 | TicketCommand::Tier { by, .. }
                 | TicketCommand::Edit { by, .. }
+                | TicketCommand::Capture { by, .. }
                 | TicketCommand::Priority { by, .. }
                 | TicketCommand::FixesMain { by, .. }
                 | TicketCommand::Mark { by, .. },
@@ -4020,8 +4117,17 @@ fn session_answer_line(answer: &crate::store::SessionAnswer) -> String {
     )
 }
 
+/// A post's text as the CLI prints it: the body, then a blank line and the
+/// detail when it has one.
+fn post_text(post: &Post) -> String {
+    match post.detail.as_deref().filter(|detail| !detail.is_empty()) {
+        Some(detail) => format!("{}\n\n{detail}", post.body),
+        None => post.body.clone(),
+    }
+}
+
 /// One post: id, at, sender, addressee, kind, ticket or `-`, reply_to or `-`,
-/// and the body escaped, tab-separated.
+/// and the body and detail ([`post_text`]) escaped, tab-separated.
 fn post_line(post: &Post) -> String {
     let ticket = post
         .ticket
@@ -4034,7 +4140,7 @@ fn post_line(post: &Post) -> String {
         post.sender,
         post.addressee,
         post.kind.word(),
-        escape(&post.body)
+        escape(&post_text(post))
     )
 }
 
@@ -4330,6 +4436,50 @@ fn ticket_command(
         } => {
             hold(store, *ticket, until.as_deref(), *sighting, issue, *clear)?;
             show(store, *ticket)
+        }
+        TicketCommand::Capture {
+            ticket,
+            title,
+            body_file,
+            by,
+        } => {
+            let by = named(by)?;
+            if title.trim().is_empty() {
+                return Err(CliError::Usage("the title is blank".to_string()));
+            }
+            let body = read_body(body_file.as_deref(), stdin)?.unwrap_or_default();
+            if body.trim().is_empty() {
+                return Err(CliError::Usage("the body is blank".to_string()));
+            }
+            let parent = store.ticket(*ticket)?;
+            let events = store
+                .events(*ticket)?
+                .iter()
+                .map(Event::from_row)
+                .collect::<Result<Vec<_>, _>>()?;
+            let ruled_out = conductor::Facts::fold(&events).ruled_out;
+            let fields = NewTicket {
+                github_issue: None,
+                repo: parent.repo.clone(),
+                title: title.trim().to_string(),
+                body: capture_body(&body, &parent, &ruled_out),
+                kind: TicketKind::Task,
+                internal: true,
+                blocked_by: Vec::new(),
+                tier: Tier::Normal,
+            };
+            let check = |rows: &[EventRow]| {
+                guard()?;
+                cause_not_found_parked(*ticket, rows)
+            };
+            let (capture, rows) = store.capture(*ticket, &fields, by, check)?;
+            let text = format!(
+                "{} filed to capture evidence for {ticket}; {ticket} holds until the next \
+                 sighting, then diagnoses again; {}",
+                capture.id,
+                rows.iter().map(event_line).collect::<Vec<_>>().join("; ")
+            );
+            Output::new(capture, text)
         }
         TicketCommand::Ready => ready(store.ready_ordered(&config.milestones())?),
         TicketCommand::Return { .. } => Err(CliError::NeedsService("ticket return")),
@@ -4722,6 +4872,9 @@ fn show(store: &Store, id: TicketId) -> Result<Output, CliError> {
     if !ticket.body.is_empty() {
         text += &format!("\n\n{}", ticket.body);
     }
+    if let Some(park) = store.open_park(id)? {
+        text += &format!("\n\n{}", post_text(&park));
+    }
     let note = store.ticket_note(id)?;
     if let Some(note) = &note {
         text += &format!(
@@ -4793,10 +4946,19 @@ fn priority_text(ticket: &Ticket, effective: &Effective) -> String {
     text
 }
 
+/// `yard ticket list`: a line per ticket, with its labels when it has any,
+/// so a ticket a self-improvement run filed shows `improve`.
 fn tickets(tickets: Vec<Ticket>) -> Result<Output, CliError> {
     let text = tickets
         .iter()
-        .map(ticket_line)
+        .map(|ticket| match ticket.labels.is_empty() {
+            true => ticket_line(ticket),
+            false => format!(
+                "{}\tlabels: {}",
+                ticket_line(ticket),
+                ticket.labels.join(",")
+            ),
+        })
         .collect::<Vec<_>>()
         .join("\n");
     Output::new(tickets, text)
@@ -4849,6 +5011,7 @@ mod tests {
     use crate::ports::job_runner::fake::FakeJobRunner;
     use crate::ports::job_runner::{JobHandle, JobOutput, JobResult, JobSpec, JobState, Pick};
     use crate::store::Cause;
+    use crate::testing::TempDir;
     use crate::types::Timestamp;
 
     /// A quote of a line that still shows each of `open`, as a Verifier
@@ -4869,7 +5032,7 @@ mod tests {
     /// A temp directory with a config file and its database, the fakes, and
     /// a clock the test controls.
     struct World {
-        dir: PathBuf,
+        dir: TempDir,
         config: Config,
         store: Store,
         github: FakeGitHub,
@@ -4947,16 +5110,9 @@ mod tests {
         }
     }
 
-    impl Drop for World {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.dir);
-        }
-    }
-
-    fn temp_dir(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("yard-cli-{}-{name}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+    /// A dir of the test's own, removed when the guard drops, pass or fail.
+    fn temp_dir(name: &str) -> TempDir {
+        let dir = TempDir::new("cli", name);
         // A check run under `dir` must not start the machine's sccache.
         crate::ports::job_runner::live::no_rustc_wrapper(&dir);
         dir
@@ -5250,20 +5406,28 @@ mod tests {
     /// Run passes until the ticket stops at something other than GitHub
     /// catching up with a push: each pushed commit's checks go green.
     fn drive(world: &World) -> Output {
+        drive_ticket(world, TicketId(1))
+    }
+
+    /// [`drive`] for `ticket`.
+    fn drive_ticket(world: &World, ticket: TicketId) -> Output {
         use crate::ports::github::CheckState;
         use crate::types::{CommitSha, PrNumber};
 
+        let name = ticket.to_string();
         for _ in 0..20 {
-            let args = ["run", "t-1", "--host", "lane-host", "--holder", "lane-a"];
+            let args = ["run", &name, "--host", "lane-host", "--holder", "lane-a"];
             let output = world.yard(&args).unwrap();
             if output.code != EXIT_WAIT || output.value["step"] != "wait_ci" {
                 return output;
             }
-            let events = world.store.events(TicketId(1)).unwrap();
+            let events = world.store.events(ticket).unwrap();
             let pushed = events.iter().rev().find(|e| e.name == "push.done").unwrap();
             let commit = CommitSha(pushed.payload["commit"].as_str().unwrap().to_string());
+            let opened = events.iter().rev().find(|e| e.name == "open_pr.done");
+            let pr = opened.map_or(1, |e| e.payload["pr"].as_i64().unwrap());
             let green = FakeGitHub::snapshot(&commit, CheckState::Passed);
-            world.github.set_pr(PrNumber(1), green).unwrap();
+            world.github.set_pr(PrNumber(pr), green).unwrap();
         }
         panic!("the ticket did not stop in twenty passes");
     }
@@ -6208,6 +6372,134 @@ mod tests {
             .unwrap_err();
         assert!(error.to_string().contains("already ran again"), "{error}");
         assert_eq!(world.store.events(TicketId(1)).unwrap().len(), before);
+    }
+
+    /// `yard ticket capture` on t-1 with `body`, by surveyor.
+    fn capture(world: &World, body: &str) -> Result<Output, CliError> {
+        let args = [
+            "ticket",
+            "capture",
+            "t-1",
+            "--title",
+            "Log the widget state",
+            "--body-file",
+            "-",
+            "--by",
+            "surveyor",
+        ];
+        world.yard_with_stdin(&args, body)
+    }
+
+    /// move.md section 4a: a capture is refused, writing nothing, unless
+    /// the ticket is parked `cause_not_found`, and refused for a blank body.
+    #[test]
+    fn a_capture_is_refused_unless_parked_cause_not_found_or_with_a_blank_body() {
+        let world = World::new("capture-refused");
+        world.new_ticket("Drops an item", &["--kind", "bug"]);
+        let error = capture(&world, "Log it.").unwrap_err().to_string();
+        assert!(error.contains("not parked `cause_not_found`"), "{error}");
+        world.jobs.script(
+            JobKind::Diagnose,
+            JobState::Succeeded,
+            not_found("the parser"),
+        );
+        assert_eq!(drive(&world).value["report"]["reason"], "cause_not_found");
+        let before = world.store.events(TicketId(1)).unwrap().len();
+        assert!(matches!(capture(&world, " \n "), Err(CliError::Usage(_))));
+        assert_eq!(world.store.events(TicketId(1)).unwrap().len(), before);
+        assert!(world.store.ticket(TicketId(2)).is_err());
+        assert!(world.store.holds(TicketId(1)).unwrap().is_empty());
+        // A capture ends the park: a second is refused.
+        capture(&world, "Log it.").unwrap();
+        let error = capture(&world, "Log it.").unwrap_err().to_string();
+        assert!(error.contains("not parked `cause_not_found`"), "{error}");
+        assert!(world.store.ticket(TicketId(3)).is_err());
+    }
+
+    /// move.md section 4a, one issue throughout: a diagnosis finds no
+    /// cause; a capture ticket is filed, its PR refers to the issue and its
+    /// merge closes none; a sighting ends the parent's hold; the second
+    /// diagnosis, on the first list with the capture and what was ruled out
+    /// in its brief, confirms a cause; the fix merges and closes the issue.
+    #[test]
+    fn a_flake_is_captured_seen_again_diagnosed_and_fixed() {
+        use crate::types::PrNumber;
+
+        let world = World::new("capture-flow");
+        world.new_ticket("Drops an item", &["--kind", "bug"]);
+        world.jobs.script(
+            JobKind::Diagnose,
+            JobState::Succeeded,
+            not_found("the parser"),
+        );
+        assert_eq!(drive(&world).value["report"]["reason"], "cause_not_found");
+
+        let filed = capture(&world, "Log the widget's state on a drop.").unwrap();
+        assert_eq!(filed.value["id"], "t-2", "{}", filed.text);
+        let child = world.store.ticket(TicketId(2)).unwrap();
+        assert!(child.internal);
+        assert_eq!(child.kind, TicketKind::Task);
+        assert_eq!(child.tier, Tier::Normal);
+        assert_eq!(child.repo, "example/widgets");
+        for part in ["Log the widget's state", "t-1", "Refs #1", "- the parser"] {
+            assert!(child.body.contains(part), "{part}: {}", child.body);
+        }
+        let record = world.store.events(TicketId(1)).unwrap();
+        let names: Vec<&str> = record.iter().map(|e| e.name.as_str()).collect();
+        assert_eq!(names[names.len() - 2..], ["capture.filed", "unparked"]);
+        assert_eq!(
+            record[record.len() - 2].payload,
+            json!({"capture": "t-2", "by": "surveyor"})
+        );
+        assert_eq!(world.store.holds(TicketId(1)).unwrap(), [Hold::Sighting]);
+
+        let merged = drive_ticket(&world, TicketId(2));
+        assert_eq!(merged.code, EXIT_DONE, "{}", merged.text);
+        let body = world.github.body(PrNumber(1)).unwrap();
+        assert!(body.starts_with("Refs #1"), "{body}");
+        assert!(!body.contains("Closes"), "{body}");
+        assert!(world.github.closing_references(PrNumber(1)).is_empty());
+        assert!(world.github.closed_issues().is_empty());
+
+        // The sighting ends the hold; the diagnosis runs again.
+        world
+            .store
+            .clear_hold(TicketId(1), Some(&Hold::Sighting))
+            .unwrap();
+        let confirmed = crate::ports::job_runner::Diagnosis::Confirmed {
+            file: "src/widget.rs".to_string(),
+            line: 42,
+            test: Some("widget::drops_fourth_item".to_string()),
+            command: None,
+            local: true,
+            ci_job: None,
+        };
+        world.jobs.script(
+            JobKind::Diagnose,
+            JobState::Succeeded,
+            JobOutput::Diagnosis(confirmed),
+        );
+        let done = drive(&world);
+        assert_eq!(done.code, EXIT_DONE, "{}", done.text);
+        let diagnoses: Vec<JobSpec> = world
+            .jobs
+            .started()
+            .into_iter()
+            .filter(|spec| spec.kind == JobKind::Diagnose)
+            .collect();
+        assert_eq!(diagnoses.len(), 2);
+        assert_eq!(diagnoses[1].tier, Tier::Normal);
+        let brief = &diagnoses[1].brief;
+        assert!(brief.contains("## Earlier diagnoses"), "{brief}");
+        assert!(brief.contains("- the parser"), "{brief}");
+        assert!(brief.contains("- t-2 (PR #1)"), "{brief}");
+        assert!(!diagnoses[0].brief.contains("Earlier diagnoses"));
+        let fix = world.github.body(PrNumber(2)).unwrap();
+        assert!(fix.starts_with("Closes #1"), "{fix}");
+        assert_eq!(
+            world.github.closing_references(PrNumber(2)),
+            [IssueNumber(1)]
+        );
     }
 
     /// D-155-1: with one `diagnose` list for every tier, `yard diagnose
@@ -7787,6 +8079,60 @@ mod tests {
         let shown = world.yard(&["ticket", "show", "t-1"]).unwrap();
         assert!(!shown.text.contains("saved work"), "{}", shown.text);
         assert_eq!(shown.value["saved_work"], Value::Null);
+    }
+
+    #[test]
+    fn show_and_read_print_a_parks_text_then_a_blank_line_then_its_detail() {
+        let world = World::new("park-detail");
+        world.new_ticket("Typo", &["--by", "surveyor"]);
+        let payload =
+            json!({"step": "build", "reason": "job_failed", "seen": "error: boom", "logs": []});
+        world
+            .store
+            .append_event(TicketId(1), "parked", &payload)
+            .unwrap();
+        let park = world.store.open_park(TicketId(1)).unwrap().unwrap();
+        let detail = park.detail.clone().expect("a park carries its detail");
+        assert!(detail.contains("error: boom"), "{detail}");
+        let shown = world.yard(&["ticket", "show", "t-1"]).unwrap();
+        assert!(
+            shown
+                .text
+                .ends_with(&format!("\n\n{}\n\n{detail}", park.body)),
+            "{}",
+            shown.text
+        );
+        let line = post_line(&park);
+        let text = unescape(line.split('\t').nth(7).unwrap());
+        assert_eq!(text, format!("{}\n\n{detail}", park.body));
+    }
+
+    #[test]
+    fn wait_returns_a_park_with_its_blank_line_and_detail_in_the_text_field() {
+        let world = World::new("park-wait-detail");
+        world.new_ticket("Typo", &["--by", "surveyor"]);
+        let payload =
+            json!({"step": "build", "reason": "job_failed", "seen": "error: boom", "logs": []});
+        world
+            .store
+            .append_event(TicketId(1), "parked", &payload)
+            .unwrap();
+        let park = world.store.open_park(TicketId(1)).unwrap().unwrap();
+        let detail = park.detail.clone().unwrap();
+        let taker = park.addressee.clone();
+        let out = world
+            .yard(&["wait", "--for", &taker, "--after", "0", "--timeout", "1"])
+            .unwrap();
+        let row = out
+            .text
+            .lines()
+            .find(|line| line.starts_with(&format!("{}\t", park.id)))
+            .unwrap_or_else(|| panic!("{}", out.text));
+        // A row is one line: the field reverses to the body, a blank line, the detail.
+        assert_eq!(
+            unescape(row.split('\t').nth(7).unwrap()),
+            format!("{}\n\n{detail}", park.body)
+        );
     }
 
     #[test]
@@ -9438,6 +9784,7 @@ esac
             cc: Vec::new(),
             headline: None,
             quiet: false,
+            detail: None,
         };
         let line = post_line(&post);
         let fields: Vec<&str> = line.split('\t').collect();

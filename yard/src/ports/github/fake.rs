@@ -6,7 +6,7 @@ use super::{
     ReviewStatus, RunAttempt,
 };
 use crate::ports::PortError;
-use crate::types::{CommitSha, IssueNumber, PrNumber};
+use crate::types::{CommitSha, IssueNumber, PrNumber, Timestamp};
 
 /// The login the fake's own issues carry.
 pub const OWN_LOGIN: &str = "yard-agents[bot]";
@@ -57,6 +57,12 @@ pub struct FakeGitHub {
     issue_writes: RefCell<Vec<(IssueNumber, IssueWrite)>>,
     /// What [`GitHub::held_tokens`] answers.
     held: RefCell<Vec<String>>,
+    /// The issues [`GitHub::reopen_issue`] opened, in order.
+    reopened: RefCell<Vec<IssueNumber>>,
+    /// What [`GitHub::base_runs_since`] answers; `None` fails.
+    base_runs: Cell<Option<u32>>,
+    /// Each `since` [`GitHub::base_runs_since`] was asked with.
+    base_runs_asked: RefCell<Vec<Timestamp>>,
 }
 
 fn failed(message: String) -> PortError {
@@ -102,7 +108,25 @@ impl FakeGitHub {
             changes: Cell::new(0),
             issue_writes: RefCell::new(Vec::new()),
             held: RefCell::new(Vec::new()),
+            reopened: RefCell::new(Vec::new()),
+            base_runs: Cell::new(Some(0)),
+            base_runs_asked: RefCell::new(Vec::new()),
         }
+    }
+
+    /// The issues yard opened again, in order.
+    pub fn reopened(&self) -> Vec<IssueNumber> {
+        self.reopened.borrow().clone()
+    }
+
+    /// What `base_runs_since` answers from now on; `None` fails.
+    pub fn set_base_runs(&self, runs: Option<u32>) {
+        self.base_runs.set(runs);
+    }
+
+    /// Each `since` `base_runs_since` was asked with, in order.
+    pub fn base_runs_asked(&self) -> Vec<Timestamp> {
+        self.base_runs_asked.borrow().clone()
     }
 
     /// Mark `issue` changed now, as GitHub moves its `updated_at`.
@@ -909,6 +933,32 @@ impl GitHub for FakeGitHub {
             return Err(failed(format!("#{issue}: removing {label} failed")));
         }
         self.relabel(issue, |labels| labels.retain(|known| known != label))
+    }
+
+    fn reopen_issue(&self, _repo: &str, issue: IssueNumber) -> Result<(), PortError> {
+        if self.issue(issue).is_none() {
+            return Err(failed(format!("#{issue}: GitHub answered 404")));
+        }
+        self.closed.borrow_mut().retain(|(n, _)| *n != issue);
+        self.set_issue_state(issue, IssueState::Open);
+        self.reopened.borrow_mut().push(issue);
+        Ok(())
+    }
+
+    fn issue_labels(&self, _repo: &str, issue: IssueNumber) -> Result<Vec<String>, PortError> {
+        self.issues
+            .borrow()
+            .iter()
+            .find(|found| found.number == issue)
+            .map(|found| found.labels.clone())
+            .ok_or_else(|| failed(format!("#{issue}: no such issue")))
+    }
+
+    fn base_runs_since(&self, _repo: &str, since: Timestamp) -> Result<u32, PortError> {
+        self.base_runs_asked.borrow_mut().push(since);
+        self.base_runs
+            .get()
+            .ok_or_else(|| failed("listing the base branch's runs failed".to_string()))
     }
 
     fn issue_state(&self, _repo: &str, issue: IssueNumber) -> Result<IssueState, PortError> {

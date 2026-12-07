@@ -2,7 +2,8 @@
 # Checks the console without a browser or a dependency:
 #   - app.js parses, and app.test.js runs it against a stub page (when node is installed);
 #   - browser.test.js runs the page in headless Chrome: no request leaves the origin, and a wide table and long code
-#     scroll inside the post at 390px (skipped, with a line saying so, when no Chrome is found);
+#     scroll inside the post at 390px, and a thread opens at and follows its newest post at 390px and 1280px
+#     (skipped, with a line saying so, when no Chrome is found);
 #   - every fixture parses and has every field docs/design/console-api.md names;
 #   - every ticket, role and topic in a list has its detail fixture;
 #   - a null appears only where the contract says "or null";
@@ -229,6 +230,10 @@ def selftest(root, doc):
         ("repo_decisions[].doc missing", "roles/flywheel.json", lambda d: d["repo_decisions"][0].pop("doc"), "repo_decisions[].doc"),
         ("lessons_changed_7d missing", "roles/flywheel.json", lambda d: d.pop("lessons_changed_7d"), "lessons_changed_7d"),
         ("home dir /home/bob", "topics/1.json", lambda d: d["question"]["context"].append("see /home/bob"), "home directory"),
+        ("findings[].cause missing", "tickets/t-44.json", lambda d: d["findings"][0].pop("cause"), "findings[].cause"),
+        ("findings[].raised null", "tickets/t-44.json", lambda d: d["findings"][0].update(raised=None), "findings[].raised"),
+        ("round_causes[].causes not a list", "tickets/t-44.json", lambda d: d["round_causes"][0].update(causes=None), "round_causes[].causes"),
+        ("by_cause[].share missing", "rounds.json", lambda d: d["by_cause"][0].pop("share"), "by_cause[].share"),
     ]
     for label, fix, mutate, want in cases:
         errs = set_at(fix, mutate)

@@ -229,6 +229,14 @@ pub fn authorize(
                 _ if role => Ok(()),
                 _ => refuse("set a ticket's labels or milestone"),
             },
+            // move.md section 4a: a capture is a role's ruling on a
+            // `cause_not_found` park; identities.md section 1 gives it to
+            // every role.
+            TicketCommand::Capture { .. } => match who {
+                Admin => Ok(()),
+                _ if role => Ok(()),
+                _ => refuse("file a capture ticket"),
+            },
             // move.md section 3: a role can set a hold on any ticket that is
             // not running; switchyard is a role.
             TicketCommand::Hold { .. } => match who {
@@ -519,7 +527,7 @@ pub fn authorize(
             _ => refuse("read the archive: only a role, the owner or admin may"),
         },
         // A read of what a role's activation would be told.
-        Command::Activation { .. } => match who {
+        Command::Activation { .. } | Command::Improve { .. } => match who {
             Owner | Admin => Ok(()),
             _ if role => Ok(()),
             _ => refuse("print, list, start or stop activations"),
@@ -995,6 +1003,20 @@ mod tests {
             "-yyyy----",
         );
         row(&["ticket", "hold", "t-1", "--clear"], &facts, "-yyyy----");
+        // move.md section 4a: every role files a capture; no lane or worker.
+        row(
+            &[
+                "ticket",
+                "capture",
+                "t-1",
+                "--title",
+                "T",
+                "--body-file",
+                "-",
+            ],
+            &facts,
+            "-yyyy----",
+        );
         row(
             &["ticket", "milestone", "t-1", "--clear"],
             &facts,

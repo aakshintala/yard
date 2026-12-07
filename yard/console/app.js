@@ -95,11 +95,13 @@ function openSources() {
   if (o.kind === "r") return [`roles/${id}`, `topics?state=open&role=${id}`, `roles/${id}/activations?days=7`];
   return [`topics/${id}`];
 }
+/* System's fix rounds by cause over the last 7 days (review-rounds.md section 1e). */
+const ROUNDS = "rounds?days=7";
 /* System's misses table (roles.md section 9): the role list, then each role's last 7 days. */
 const missSource = name => `roles/${encodeURIComponent(name)}/activations?days=7`;
 function systemSources() {
   if (state.view !== "system") return [];
-  return ["roles", ...(data.roles ? data.roles.roles.filter(r => r.name !== "owner").map(r => missSource(r.name)) : [])];
+  return ["roles", ROUNDS, ...(data.roles ? data.roles.roles.filter(r => r.name !== "owner").map(r => missSource(r.name)) : [])];
 }
 /* The open thread is read as soon as it is on screen: the page tells yardd the newest post it shows, when the
    thread opens and when a post arrives in it (console-api.md, Amendment 5). yardd keeps the highest.
@@ -173,7 +175,7 @@ async function postJSON(path, body) {
   return [r, await r.json().catch(() => ({}))];
 }
 async function passkey(publicKey) {
-  if (typeof PublicKeyCredential === "undefined" || !PublicKeyCredential.parseRequestOptionsFromJSON) throw new Error("this browser has no passkeys here: open the console over https");
+  if (typeof PublicKeyCredential === "undefined" || !PublicKeyCredential.parseRequestOptionsFromJSON) throw new Error("this browser has no passkeys here: open Yard over https");
   return (await navigator.credentials.get({ publicKey: PublicKeyCredential.parseRequestOptionsFromJSON(publicKey) })).toJSON();
 }
 /* Passkeys work only at the console's own address. On a loopback page whose origin is another host, say so in
@@ -182,9 +184,9 @@ async function signIn() {
   const target = typeof originTarget === "undefined" ? null : await originTarget();
   if (target) {
     const s = $("#signin");
-    $("#signin-body").innerHTML = `Passkeys work only at the console's own address: <a href="${esc(target)}">${esc(new URL(target).origin)}</a>. Open it there and sign in. Text you have not sent stays in this page: copy it first.`;
+    $("#signin-body").innerHTML = `Passkeys work only at Yard's own address: <a href="${esc(target)}">${esc(new URL(target).origin)}</a>. Open it there and sign in. Text you have not sent stays in this page: copy it first.`;
     if (!s.open) s.showModal();
-    throw new Error("passkeys work only at the console's own address");
+    throw new Error("passkeys work only at Yard's own address");
   }
   let [r, j] = await postJSON("auth/login/options", {});
   if (!r.ok) throw new Error(why(j, r));
@@ -294,9 +296,10 @@ function markDraw(n) {
   const m = markOf(n), f = marksFile;
   if (!m || !f) return null;
   const g = f.glyphs.concat(f.fixed).find(x => x.name === m.glyph), c = m.colour ? f.colours.find(x => x.name === m.colour) : null;
-  return g ? { path: g.path, colour: c ? c.light : null } : null;   // the page has one light theme: the light value
+  return g ? { path: g.path, colour: c ? c.light : null, dark: c ? c.dark : null } : null;
 }
-const roleStyle = n => { const d = markDraw(n); return d && d.colour ? ` style="--role:${esc(d.colour)}"` : ""; };
+/* The light value, and the dark one that app.css swaps in when the device is dark. */
+const roleStyle = n => { const d = markDraw(n); return d && d.colour ? ` style="--role:${esc(d.colour)}${d.dark ? `;--role-dark:${esc(d.dark)}` : ""}"` : ""; };
 /* Pictures (Amendment 2026-12-05 (6)): nav gives the content hash of a role's or the owner's picture. It is drawn in a
    circle over the mark, which shows while it loads and stays when it fails: a picture that fails is not asked for again
    until its hash changes, the owner signs in, a refresh succeeds, or the page comes back to the front
@@ -350,14 +353,16 @@ function renderFoot() {
 }
 /* Markdown (console-cards.md, Markdown in the page): the vendored parser, HTML off, so raw HTML is drawn as its
    characters. A single newline stays a line break. Only http and https become links, each opening in a new tab with
-   no referrer; an image is drawn as its link and any other link as text, so nothing a post names is loaded.
+   no referrer; a link that starts with # and holds only letters, digits, -, _ and / is a route of this page, drawn as a
+   same-page link with no new tab; an image is drawn as its link and any other link as text, so nothing a post names is loaded.
    #<post id> outside code jumps to that post: in this thread when it is here, else to its thread. */
 const md = markdownit({ html: false, breaks: true, linkify: true });
 md.disable("image");
 md.linkify.set({ fuzzyLink: false, fuzzyEmail: false });
-md.validateLink = url => /^https?:\/\//i.test(url);
+const pageRoute = url => /^#[A-Za-z0-9_\/-]+$/.test(url);
+md.validateLink = url => /^https?:\/\//i.test(url) || pageRoute(url);
 md.renderer.rules.link_open = (tokens, i, opts, env, self) => {
-  if (!tokens[i].attrGet("data-post")) { tokens[i].attrSet("target", "_blank"); tokens[i].attrSet("rel", "noopener noreferrer"); }
+  if (!tokens[i].attrGet("data-post") && !pageRoute(tokens[i].attrGet("href") || "")) { tokens[i].attrSet("target", "_blank"); tokens[i].attrSet("rel", "noopener noreferrer"); }
   return self.renderToken(tokens, i, opts);
 };
 md.core.ruler.push("post_ref", s => {
@@ -590,16 +595,85 @@ function render() {
 function renderPane() {
   const name = listSource(), d = data[name], col = $("#thread");
   const direct = state.view.startsWith("dm/"), posts = col.querySelector("#dm-posts");
+  const was = direct ? standBefore(`dm:${state.view}`) : null;
   if (d && direct && col.dataset.pane === state.view && posts) {   // a poll redraws the posts and the composer's parts, never the box
     const regions = [posts], key = focusKey(regions);
     posts.innerHTML = directPostsHtml(d);
     syncComposer();
     restoreFocus(key, regions);
+    standAfter(`dm:${state.view}`, dmSnap(d), was);
     return;
   }
   col.dataset.pane = d && direct ? state.view : ""; col.dataset.topic = "";
   col.innerHTML = !d ? failed(name) : state.view === "system" ? `<div class="screen">${systemHtml(d)}</div>` : directHtml(d);
+  if (d && direct) standAfter(`dm:${state.view}`, dmSnap(d), was);
 }
+/* ---------- where the thread stands ----------
+   A thread, and a Direct page, opens at its newest post. While the newest post is in view a new one is scrolled to; when
+   the owner has scrolled up nothing moves, and "New messages" at the foot goes to the newest (Amendment 2026-12-05 (2)).
+   `stand.key` names what is on screen ("topic:<id>" or "dm:<view>"), `seen` the newest post id drawn in each thread on it,
+   `behind` whether a newer post arrived while the owner was scrolled up. A Direct page's posts are its threads, the newest
+   last; it pages by when a thread started, so a thread "Show older" brings in may hold a post newer than any shown. A post
+   arrived when a thread already seen holds a newer one, or a thread not seen before is on the newest page (it just started),
+   never because an older page was loaded. A snapshot maps a thread's id to { last, first }: its newest post id, and
+   whether it is on the newest page. */
+const stand = { key: null, seen: new Map(), behind: false };
+const topicSnap = t => new Map([[String(t.id), { last: Math.max(Number(t.last_id) || 0, ...t.posts.map(p => Number(p.id) || 0)), first: true }]]);
+const dmSnap = d => new Map([...dmOlder.topics.map(t => [t, false]), ...d.topics.map(t => [t, true])].map(([t, first]) => [String(t.id), { last: Number(t.last_id) || 0, first }]));
+const arrived = (seen, snap) => [...snap].some(([id, r]) => seen.has(id) ? r.last > seen.get(id).last : r.first);
+const standPosts = () => document.querySelector("#thread #posts, #thread #dm-posts");
+const canMeasure = () => typeof window.getComputedStyle === "function" && !!document.scrollingElement;
+/* The element that scrolls the posts: the posts box from 900px, the page under it. */
+function scrollBox(el) {
+  for (let e = el; e && e !== document.body && e !== document.documentElement; e = e.parentElement) {
+    const s = window.getComputedStyle(e).overflowY;
+    if ((s === "auto" || s === "scroll") && e.scrollHeight > e.clientHeight) return e;
+  }
+  return document.scrollingElement;
+}
+/* True when the newest post's end shows between the box's top (below a sticky header) and the composer: a long post whose
+   top alone shows is not in view, so a reply that arrives while the owner reads it moves nothing. */
+function newestInView(posts) {
+  const items = posts.querySelectorAll('[id^="post-"], .trow'), last = items[items.length - 1];
+  if (!last) return true;
+  const box = scrollBox(posts), page = box === document.scrollingElement;
+  const r = last.getBoundingClientRect(), foot = document.querySelector("#thread .composer, #thread > .archbar"), head = document.querySelector("#thread > header");
+  let top = page ? 0 : box.getBoundingClientRect().top, bottom = page ? window.innerHeight : box.getBoundingClientRect().bottom;
+  if (page && head) top = Math.max(top, head.getBoundingClientRect().bottom);
+  if (foot) bottom = Math.min(bottom, foot.getBoundingClientRect().top);
+  return r.bottom > top + 1 && r.bottom <= bottom + 2;
+}
+function toNewest() {
+  const posts = standPosts();
+  if (posts && canMeasure()) { const box = scrollBox(posts); box.scrollTop = box.scrollHeight; }
+  stand.behind = false; syncNewButton();
+}
+function syncNewButton() { const b = document.querySelector("#thread [data-newest]"); if (b) b.hidden = !stand.behind; }
+const newButton = () => `<button type="button" class="newmsg" data-newest hidden>New messages</button>`;
+/* Before a redraw: whether the newest post is in view and where the box stands, when the same posts are on screen. */
+function standBefore(key) {
+  const posts = standPosts();
+  if (stand.key !== key || !posts || !canMeasure()) return null;
+  const box = scrollBox(posts);
+  return { inView: newestInView(posts), box, top: box.scrollTop };
+}
+/* After a redraw: a first drawing goes to the newest post; a newer post follows the owner or shows "New messages"; else
+   the box stays where it stood. Nothing is measured while the posts are not shown (the phone's thread before it covers the list). */
+function standAfter(key, snap, was) {
+  const posts = standPosts();
+  if (!posts || !canMeasure() || !posts.getClientRects().length) return;
+  if (stand.key !== key) { stand.key = key; stand.seen = snap; toNewest(); return; }
+  const newer = arrived(stand.seen, snap);
+  for (const [id, r] of snap) { const o = stand.seen.get(id); if (!o || r.last > o.last) stand.seen.set(id, r); }
+  if (newer && (!was || was.inView)) { toNewest(); return; }
+  if (newer) stand.behind = true;
+  if (was) scrollBox(posts).scrollTop = was.top;
+  syncNewButton();
+}
+document.addEventListener("scroll", () => {   // the owner scrolled down to the newest post: the button has done its work
+  const posts = standPosts();
+  if (stand.behind && posts && canMeasure() && newestInView(posts)) { stand.behind = false; syncNewButton(); }
+}, true);
 /* The phone's thread covers the list, so the page must not scroll under it and the covered columns are inert. */
 function syncLock() {
   const covered = !!state.open && !wide();
@@ -611,25 +685,29 @@ window.addEventListener("resize", syncLock);
 const step = (n, i, dir) => !n ? -1 : i < 0 ? (dir > 0 ? 0 : n - 1) : Math.max(0, Math.min(n - 1, i + dir));
 
 /* ---------- the open thread ---------- */
+/* A question's card, under the asking post's text: the question, its context and options, the recommendation, then the
+   answer buttons while the owner owes it. Edged in yellow only while owed; answered, the edge goes and the card shows the
+   answer chosen. The writer's mark, name and time are the post's, above the card. */
 function questionHtml(p, t, ctx) {
   const q = p.question, ans = p.answered != null ? ctx.posts.find(x => x.id === p.answered) : null;
   const toOwner = p.kind === "question" && p.to === "owner", addressee = p.to || "a role";
   const chose = ans ? firstLine(ans.text).split(".")[0].trim() : null;
-  const asked = toOwner ? (ans ? `<b>${esc(nameOf(p.sender))}</b> asked you, ${when(p.at)}. You answered at ${when(ans.at)}.` : `<b>${esc(nameOf(p.sender))}</b> asks you, ${when(p.at)}`)
-    : `<b>${esc(nameOf(p.sender))}</b> asked ${esc(addressee)}, ${when(p.at)}`;
+  const label = ans ? `${ans.sender === "owner" ? "You answered" : `${esc(nameOf(ans.sender))} answered`} ${when(ans.at)}` : toOwner ? "Asks you" : `Asked ${esc(addressee)}`;
   const opts = q.options.map(o => `<div class="opt${o.key === chose ? " chosen" : ""}"><span class="k">${esc(o.key)}</span><div>
       <p><b>${esc(o.label)}</b>${o.key === chose ? `<span class="chose">${ans.sender === "owner" ? "Your answer" : `${esc(nameOf(ans.sender))}'s answer`}</span>` : ""}</p>
       ${o.for.map(x => labelled("For:", x, ctx.ids, "pro")).join("")}${o.against.map(x => labelled("Against:", x, ctx.ids, "con")).join("")}
       ${o.recommended ? `<p class="rec">${esc(nameOf(p.sender))} recommends this.</p>` : ""}</div></div>`).join("");
   // The answer buttons sit in the card, after its last line, and only on the question the owner owes; an answered card shows the answer there.
   const open = ctx.thread && ctx.thread.posts ? openQuestion(ctx.thread) : null, picked = q.options.find(o => o.key === chose);
-  const answer = open && open.id === p.id ? `<div class="picks" role="group" aria-label="Your answer">${q.options.map(o =>
+  const latest = !!open && open.id === p.id;
+  const owed = toOwner && p.answered == null && p.sender !== "owner" && !!ctx.thread && ctx.thread.state === "open" && Array.isArray(ctx.thread.owes) && ctx.thread.owes.includes("owner");
+  const answer = latest ? `<div class="picks" role="group" aria-label="Your answer">${q.options.map(o =>
       `<button type="button" class="pick" data-pick="${esc(o.key)}" data-q="${esc(p.id)}" aria-pressed="${!!state.pick && state.pick.post === p.id && state.pick.key === o.key}">${esc(o.key)}, ${esc(o.label)}</button>`).join("")}</div>`
     : picked ? `<p class="answered"><b>${ans.sender === "owner" ? "Your answer" : `${esc(nameOf(ans.sender))}'s answer`}:</b> ${esc(picked.key)}, ${esc(picked.label)}</p>` : "";
-  return `<section class="question ${toOwner && !ans ? "yours" : "quiet"}" id="post-${esc(p.id)}" aria-label="Question for ${toOwner ? "you" : esc(addressee)}">
-    <div class="who">${asked}</div><p class="head">${esc(headOf(p))}</p>
+  return `<section class="question${owed ? " owed" : ""}${ans ? " done" : ""}" aria-label="Question for ${toOwner ? "you" : esc(addressee)}">
+    <div class="qlabel">${label}</div><p class="head">${esc(headOf(p))}</p>
     ${q.context.length ? `<ul class="ctx">${q.context.map(c => `<li>${mdHtml(c, ctx.ids)}</li>`).join("")}</ul>` : ""}${opts}
-    ${mdHtml(q.recommendation, ctx.ids, "recw")}${wholeChange(q.diffs || [])}${answer}${replyButton(p)}</section>`;
+    ${mdHtml(q.recommendation, ctx.ids, "recw")}${wholeChange(q.diffs || [])}${answer}</section>`;
 }
 /* A question's diffs under "The whole change": each file's first `shown` lines, the rest opening in place. */
 function wholeChange(diffs) {
@@ -648,31 +726,82 @@ function quotes(p, ctx) {
   if (p.sender !== "owner" || p.reply_to == null || p.kind === "question" || p.kind === "answer") return null;
   return ctx.posts.find(x => x.id === p.reply_to) || null;
 }
-/* The owner's post carries one tick: grey once stored, filled blue once every role that owes the next post has picked it up. */
+/* The owner's post carries one tick, beside its time: grey once stored, filled blue once every role that owes the next post has picked it up. */
 function tickHtml(p) {
   if (!Array.isArray(p.picked_up)) return "";
   const all = !!p.picked_up_by_all, lines = p.picked_up.map(x => `Picked up by ${x.role}, ${hm(x.at)}`);
   const label = (all ? lines : ["Sent", ...lines]).join("\n");
   return `<span class="tick${all ? " read" : ""}" role="img" aria-label="${esc(label.replace(/\n/g, ". "))}" title="${esc(label)}"><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><circle cx="8" cy="8" r="6.5"/><path d="M5 8.2l2 2 4-4.4"/></svg></span>`;
 }
-function postHtml(p, ctx) {
-  const q = quotes(p, ctx);
-  const quote = q ? `<div class="quote">${esc(quoteLine(q))}</div>` : "";
-  const tagged = [p.tags.length ? `tagged ${andList(p.tags.map(esc))}` : "", p.cc.length ? `copied ${andList(p.cc.map(esc))}` : ""].filter(Boolean).join(", ");
+/* A role's post to the owner is drawn whole; past 2,000 bytes it shows the first 2,000, cut at a line end, and "Show more". */
+const TEXT_CUT = 2000, utf8 = s => new TextEncoder().encode(s).length;
+function longText(text, ids) {
+  text = String(text || "");
+  if (utf8(text) <= TEXT_CUT) return mdHtml(text, ids, "text");
+  let n = 0;
+  while (n < text.length && utf8(text.slice(0, n + 1)) <= TEXT_CUT) n++;
+  const nl = text.lastIndexOf("\n", n - 1), cut = nl > 0 && text[n] !== "\n" ? nl : n;
+  const head = text.slice(0, cut).replace(/\s+$/, ""), rest = text.slice(cut).replace(/^\s+/, "");
+  return `${mdHtml(head, ids, "text")}<details class="longtext"><summary><span class="more">Show more</span><span class="less">Show less</span></summary>${mdHtml(rest, ids, "text")}</details>`;
+}
+/* Event lines: small, grey and centred. They are not posts, so they also end a run of one writer's posts. */
+const isLine = p => p.kind === "event" || p.kind === "closed";
+const GROUP_MS = 5 * 60 * 1000;
+/* Whether p continues the run of the post before it: one writer, within five minutes, nothing between. */
+const inRun = (p, prev) => !!prev && !isLine(prev) && !isLine(p) && prev.sender === p.sender && p.at - prev.at >= 0 && p.at - prev.at <= GROUP_MS;
+/* Every post, the owner's and a role's alike: the writer's mark, the name ("You" for the owner), the time, the tick on the
+   owner's own, then the text at full width, and a question's card under it. A post that continues its writer's run
+   shows its time but not the mark and name again. In a thread the owner is not in, a role's post stays headline first
+   with the rest behind "Show the detail"; everywhere else the text is drawn whole. */
+function postHtml(p, ctx, prev) {
   if (p.kind === "event") return `<p class="event" id="post-${esc(p.id)}">${esc(p.text || headOf(p))}</p>`;
   if (p.kind === "closed") return `<p class="event" id="post-${esc(p.id)}">${p.sender === "owner" ? "You archived this thread" : `${esc(nameOf(p.sender))} closed this thread`} at ${when(p.at)}.${p.text ? ` “${esc(p.text)}”` : ""}${p.sender === "owner" ? tickHtml(p) : ""}</p>`;
-  if (p.question) return questionHtml(p, ctx.thread || { id: null }, ctx);
-  if (p.sender === "owner") {
-    return `<div class="mine" id="post-${esc(p.id)}">${quote}<div class="bubble">${mdHtml(p.text, ctx.ids)}</div>
-      <span class="meta"><time>${when(p.at)}</time>${tickHtml(p)}${tagged ? `, ${tagged}` : ""} ${replyButton(p)}</span></div>`;
+  const q = quotes(p, ctx), cont = inRun(p, prev), own = p.sender === "owner";
+  const quote = q ? `<div class="quote">${esc(quoteLine(q))}</div>` : "";
+  const tagged = [p.tags.length ? `tagged ${andList(p.tags.map(esc))}` : "", p.cc.length ? `copied ${andList(p.cc.map(esc))}` : ""].filter(Boolean).join(", ");
+  const name = `${esc(nameOf(p.sender))}${p.kind === "answer" ? " answered" : ""}`;
+  const who = `<div class="who">${cont ? SR(name) : `<b>${name}</b>`} <time>${when(p.at)}</time>${own ? tickHtml(p) : ""}${tagged ? `<span class="tags">, ${tagged}</span>` : ""}</div>`;
+  let text;
+  if (p.question) text = "";   // a question's text is its title, which heads its card
+  else if (p.card) {
+    // A card from yardd: its text is read open, below the headline its first line repeats; its detail, when it has one, is kept apart, closed, as written.
+    const t = String(p.text || ""), rest = firstLine(t) === headOf(p) ? t.slice(firstLine(t).length).trim() : t;
+    text = `<p class="head">${esc(headOf(p))}</p>${rest ? `<div class="body">${mdHtml(rest, ctx.ids)}</div>` : ""}${p.detail ? `<details><summary><span class="more">Show the detail</span><span class="less">Hide the detail</span></summary><pre class="detail">${esc(p.detail)}</pre></details>` : ""}`;
   }
-  // A post from before the headline column has none: its first line is the headline and the rest is the detail.
-  const detail = p.headline ? (p.text && p.text !== p.headline ? p.text : "") : String(p.text || "").slice(firstLine(p.text).length).trim();
-  return `<article class="post" id="post-${esc(p.id)}">${mark(p.sender)}<div>
-    <div class="who"><b>${esc(nameOf(p.sender))}</b>${p.kind === "answer" ? " answered" : ""} ${when(p.at)}${tagged ? `, ${tagged}` : ""}</div>${quote}
-    <p class="head">${esc(headOf(p))}</p>
-    ${detail ? `<details><summary><span class="more">Show the detail</span><span class="less">Hide the detail</span></summary><div class="body">${mdHtml(detail, ctx.ids)}</div></details>` : ""}
-    ${replyButton(p)}</div></article>`;
+  else if (own) text = mdHtml(p.text, ctx.ids, "text");
+  else if (ctx.thread && Array.isArray(ctx.thread.members) && ctx.thread.members.includes("owner")) text = longText(p.text, ctx.ids);
+  else {
+    // A post from before the headline column has none: its first line is the headline and the rest is the detail.
+    const detail = p.headline ? (p.text && p.text !== p.headline ? p.text : "") : String(p.text || "").slice(firstLine(p.text).length).trim();
+    text = `<p class="head">${esc(headOf(p))}</p>${detail ? `<details><summary><span class="more">Show the detail</span><span class="less">Hide the detail</span></summary><div class="body">${mdHtml(detail, ctx.ids)}</div></details>` : ""}`;
+  }
+  const card = p.question ? questionHtml(p, ctx.thread || { id: null }, ctx) : "";
+  return `<article class="post${cont ? " cont" : ""}" id="post-${esc(p.id)}" data-sender="${esc(p.sender)}">${cont ? `<span class="gap" aria-hidden="true"></span>` : mark(p.sender)}<div>
+    ${who}${quote}${text}${card}${replyButton(p)}${askButton(p)}</div></article>`;
+}
+/* A card from yardd draws the controls its text names: "Ask <role>", a button that starts a thread to that role with the card's first line quoted. */
+function askButton(p) {
+  if (p.sender !== "yardd") return "";
+  const text = String(p.text || ""), m = /^Ask ([a-z0-9_-]+): /m.exec(text);
+  return m ? ` <button type="button" class="new" data-ask="${esc(m[1])}" data-asked="${esc(headOf(p))}">Ask ${esc(m[1])}</button>` : "";
+}
+/* A line for each day: before the first post, and between two posts on different calendar days of the device. */
+const dayKey = ms => { const d = new Date(ms); return `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`; };
+function dayLabel(ms, now = Date.now()) {
+  const d = new Date(ms), n = new Date(now);
+  const days = Math.round((new Date(n.getFullYear(), n.getMonth(), n.getDate()) - new Date(d.getFullYear(), d.getMonth(), d.getDate())) / 864e5);
+  if (days <= 0) return "Today";
+  if (days === 1) return "Yesterday";
+  return `${WEEKDAY[d.getDay()]} ${d.getDate()} ${MONTH[d.getMonth()]}${d.getFullYear() === n.getFullYear() ? "" : ` ${d.getFullYear()}`}`;
+}
+function postsHtml(ctx) {
+  let h = "", prev = null;
+  for (const p of ctx.posts) {
+    if (!prev || dayKey(p.at) !== dayKey(prev.at)) h += `<p class="day" role="separator">${esc(dayLabel(p.at))}</p>`;
+    h += postHtml(p, ctx, prev);
+    prev = p;
+  }
+  return h;
 }
 /* The question in a thread the owner still owes an answer to, if any. */
 function openQuestion(t) {
@@ -763,7 +892,7 @@ const sendLabel = () => state.pick ? "Send answer" : "Send";
 function composerHtml(c) {
   const notice = c.thread && !c.thread.members.includes("owner") ? `<p class="notice">Writing here adds you to this thread.</p>` : "";
   const label = c.isNew ? "The first message" : c.thread && !c.thread.members.includes("owner") ? "Write in this thread, which adds you to it" : c.direct ? `Write to ${nameOf(c.direct)}` : "Write in this thread";
-  return `<form class="composer" data-composer="${esc(c.id)}" onsubmit="return false">${notice}<div class="ctop">${composerTop(c)}</div>
+  return `<form class="composer" data-composer="${esc(c.id)}" onsubmit="return false">${c.isNew ? "" : newButton()}${notice}<div class="ctop">${composerTop(c)}</div>
     <div class="row"><textarea id="reply-text" rows="2" data-draft="${esc(c.id)}" aria-label="${esc(label)}" aria-describedby="cfoot" placeholder="${c.isNew ? "Write the first message." : "Write in this thread."} @ brings a role in.">${esc(draft.get(c.id))}</textarea>
     <button type="button" class="send" data-send="${esc(c.id)}">${sendLabel()}</button></div><div class="cfoot" id="cfoot" aria-live="polite">${composerFoot(c)}</div></form>`;
 }
@@ -788,14 +917,15 @@ const BACK = `<button type="button" class="back" data-back aria-label="Back">Bac
    when the park is moved or ended elsewhere. */
 function parkBar(t) {
   if (t.kind !== "park" || !t.ticket || t.state !== "open" || !t.owes.includes("owner")) return "";
-  return `<div class="archbar"><p>${esc(t.ticket)} is parked. Unpark lets it run again; Move hands the park to a role, with your reason.</p>
-    <span><button type="button" class="new" data-parkmove="${esc(t.id)}">Move the park</button> <button type="button" class="send" data-unpark="${esc(t.id)}">Unpark ${esc(t.ticket)}</button></span></div>`;
+  return `<div class="archbar"><p>${esc(t.ticket)} is stopped. Let it continue: it runs again from where it stopped, with your note if you give one. Hand to a role: the stop and this thread go to the role you pick, with your reason.</p>
+    <span><button type="button" class="new" data-parkmove="${esc(t.id)}">Hand to a role</button> <button type="button" class="send" data-unpark="${esc(t.id)}">Let it continue</button></span></div>`;
 }
-const threadPosts = t => { const ctx = threadCtx(t); return summaryHtml(t) + t.posts.map(p => postHtml(p, ctx)).join("") + activityFoot(t.activity); };
+/* The summary when shown, the posts with their day lines, then the activity line after the last post. */
+const threadPosts = t => summaryHtml(t) + postsHtml(threadCtx(t)) + activityFoot(t.activity);
 function topicView(t) {
   const posts = threadPosts(t);
   const foot = t.state === "open" ? composerHtml({ id: String(t.id), thread: t })
-    : `<div class="archbar"><p>This thread is archived.</p><button type="button" class="send" data-continue="${esc(t.id)}">Continue in a new thread</button></div>`;
+    : `<div class="archbar">${newButton()}<p>This thread is archived.</p><button type="button" class="send" data-continue="${esc(t.id)}">Continue in a new thread</button></div>`;
   return `${threadHead(t, BACK)}<div class="posts" id="posts">${posts}</div><div id="parkbar">${parkBar(t)}</div>${foot}`;
 }
 const newWhere = () => `${state.nt.work ? esc((workOf(state.nt.work) || {}).name || state.nt.work) + ". " : ""}${state.nt.roles.length ? `You and ${esc(andList(state.nt.roles.map(nameOf)))}.` : "Only you so far."}`;
@@ -841,7 +971,7 @@ function renderOpen(full) {
   const [name, ...more] = openSources(), v = data[name];
   if (o.kind === "topic") {
     markSeen();
-    const shown = col.querySelector("#posts"), box = col.querySelector("#reply-text");
+    const shown = col.querySelector("#posts"), box = col.querySelector("#reply-text"), skey = `topic:${o.id}`, was = standBefore(skey);
     if (!full && v && shown && box && col.dataset.state === v.state && col.dataset.topic === String(v.id)) {
       const regions = [col.querySelector("header"), shown], key = focusKey(regions);
       col.querySelector("header").outerHTML = threadHead(v, BACK);
@@ -850,12 +980,14 @@ function renderOpen(full) {
       if (bar) bar.innerHTML = parkBar(v);
       syncComposer();
       restoreFocus(key, [col]);
+      standAfter(skey, topicSnap(v), was);
       return;
     }
     const typing = [...document.querySelectorAll("#thread textarea")].some(x => x === document.activeElement);
     if (!full && typing && v && col.dataset.state === v.state) return;
     col.dataset.state = v ? v.state : ""; col.dataset.topic = v ? String(v.id) : "";
     col.innerHTML = v ? topicView(v) : `<header><div><h2>${BACK}Thread</h2></div></header>${failed(name)}`;
+    if (v) standAfter(skey, topicSnap(v), was);
     return;
   }
   const regions = [col], key = focusKey(regions);
@@ -891,6 +1023,7 @@ function applyRoute({ view, open }) {
   const viewChanged = view !== state.view;
   if (viewChanged) { state.view = view; window.scrollTo(0, 0); dmOlder.topics = []; dmOlder.next = undefined; }
   const o = state.open, same = open && o && o.kind === open.kind && String(o.id) === String(open.id);
+  if (viewChanged || !same) { stand.key = null; stand.behind = false; }
   if (!same) {
     const had = o;
     state.open = open;
@@ -901,7 +1034,9 @@ function applyRoute({ view, open }) {
     syncLock();
     const col = $("#thread");
     if (open) col.scrollTop = 0;
-    if (open && !wide()) { const b = col.querySelector("[data-back]"); if (b) b.focus(); }
+    if (open && !wide()) { const b = col.querySelector("[data-back]"); if (b) b.focus({ preventScroll: true }); }
+    const v = open && open.kind === "topic" ? data[`topics/${open.id}`] : null;
+    if (v) standAfter(`topic:${open.id}`, topicSnap(v), null);   // now that the thread is shown, open it at its newest post
   }
   if (viewChanged || !same) { render(); refresh(); }
   if (!open && pane()) renderPane();
@@ -912,6 +1047,7 @@ function resetComposer(open) {
   if (open && open.kind === "new") {
     state.nt = { work: state.view.startsWith("w/") && (workOf(state.view.slice(2)) || {}).kind !== "stream" ? state.view.slice(2) : (state.continues && state.continues.work) || null,
       roles: state.view.startsWith("dm/") ? [state.view.slice(3)] : [] };
+    if (state.ask) { state.nt.roles = [state.ask]; state.ask = null; }
     if (state.nt.roles.length) state.nt.work = null;
   } else state.continues = null;
 }
@@ -947,6 +1083,8 @@ function systemHtml(d) {
   cards.push(`<div><h3>Waits that clear by themselves</h3>${waits.length ? `<ul class="waits">${waits.map(c => `<li>${esc(c.name)}: ${plural(c.tickets.length, "ticket waits", "tickets wait")} since ${hm(c.since)}; ${c.alerted ? `${esc(cap(c.role))} was told` : "no alert yet"}.${c.detail ? ` ${esc(c.detail)}` : ""}</li>`).join("")}</ul>` : "<p>None.</p>"}</div>`);
   const misses = missRows();
   if (misses.length) cards.push(`<div><h3>Misses marked, last 7 days</h3><table><thead><tr><th>Role</th><th>By the role</th><th>By others</th></tr></thead><tbody>${misses.map(m => `<tr><td>${esc(nameOf(m.role))}</td><td>${m.by_role}</td><td>${m.by_others}</td></tr>`).join("")}</tbody></table></div>`);
+  const rounds = data[ROUNDS];
+  if (rounds) cards.push(`<div><h3>Fix rounds by cause, last 7 days</h3>${rounds.by_cause.length ? `<table><thead><tr><th>Cause</th><th>Rounds</th><th>Share</th></tr></thead><tbody>${rounds.by_cause.map(c => `<tr><td>${esc(causeWords(c.cause))}</td><td>${Number(c.rounds).toFixed(1)}</td><td>${Number(c.share)}%</td></tr>`).join("")}</tbody></table>` : `<p>${noCauses(rounds)}</p>`}<p class="note">Over ${plural(rounds.tickets, "ticket", "tickets")} merged.</p></div>`);
   cards.push(`<div><h3>Subscriptions</h3>${d.quota.length ? d.quota.map(q => `<p>${esc(q.name)}: ${Number(q.left)}% left. ${esc(q.reset)}</p>`).join("") : "<p>Not known.</p>"}</div>`);
   cards.push(`<div><h3>Store</h3><p>${d.backup.last_at ? `Last backup ${hm(d.backup.last_at)} to ${esc(d.backup.target)}.` : "No backup yet."}</p></div>`);
   cards.push(`<div class="wide"><h3>Answers recorded for you</h3><p>What roles recorded in your name in the last 30 days. Nothing here needs you; press "Not what I said" if one is wrong.</p>
@@ -986,6 +1124,18 @@ function reviewSentence(r) {
   const found = n ? `${n} finding${n === 1 ? "" : "s"}, ${r.findings_closed} fixed, ${r.findings_open} open` : "no findings";
   return `Reviewed${who} (${r.tier_words}): ${found}. Round ${r.round}.`;
 }
+/* Why by_cause is empty: no ticket needed a fix round, or each round that ran was sent no finding, so no cause. */
+const noCauses = r => {
+  const n = (r.per_ticket || []).filter(b => b.rounds !== "0").reduce((sum, b) => sum + b.tickets, 0);
+  return n ? `${plural(n, "ticket", "tickets")} needed fix rounds in the last 7 days; none was sent a finding, so none has a cause.` : "No fix rounds in the last 7 days.";
+};
+const causeWords = c => String(c).replace(/_/g, " ");
+/* Each finding's first line, then its cause, the round it was found in and the round it closed in. */
+function findingRow(f) {
+  const found = f.raised === 0 ? "found in the first review" : `found in round ${f.raised}`;
+  const end = f.state === "open" ? "open" : f.closed != null ? `closed in round ${f.closed}` : "closed";
+  return `<li>${esc(f.text)} <span class="meta">${esc(causeWords(f.cause))} · ${found} · ${end}</span></li>`;
+}
 const day = ms => new Date(ms).toLocaleDateString([], { day: "numeric", month: "short" });
 function decisionRow(d) {
   const by = d.kind === "owner" ? "You" : d.decided_by || d.kind;
@@ -1004,7 +1154,7 @@ function spendCard(s) {
 /* The ticket page, in the order the owner reads it: what it is and where it is, what it is for, what done means,
    how review went, what its jobs spent, what was decided, the threads, then the steps (closed unless parked), then the links. */
 function ticketView(t, [openTs, closedTs]) {
-  let h = `<div class="l1"><span class="id">${esc(t.id)}</span> <span class="tag plain">${esc(t.repo)}</span>${t.host ? ` <span class="meta">on the ${esc(t.host)}</span>` : ""}</div>
+  let h = `<div class="l1"><span class="id">${esc(t.id)}</span> <span class="tag plain">${esc(t.repo)}</span>${(t.labels || []).map(l => ` <span class="tag">${esc(l)}</span>`).join("")}${t.host ? ` <span class="meta">on the ${esc(t.host)}</span>` : ""}</div>
     <div class="qtitle">${esc(t.title)}</div><div class="pos ${TONE[t.tone] || ""}">${esc(t.position)}</div>`;
   if (t.group === "ready") h += `<div class="card"><h3>Position</h3><p>On the ready list. Nothing blocks it.${t.note ? " " + esc(t.note) : ""}</p></div>`;
   if (t.park) h += `<div class="card"><h3>Parked</h3><dl class="kv"><dt>Reason</dt><dd>${esc(t.park.reason)}</dd><dt>Seen</dt><dd>${esc(t.park.seen)}</dd><dt>Who has it</dt><dd>${esc(t.park.who || "not known")}</dd></dl>
@@ -1013,7 +1163,8 @@ function ticketView(t, [openTs, closedTs]) {
   if (t.after != null) h += `<div class="card" data-part="after"><h3>After this</h3>${mdHtml(t.after)}</div>`;
   if (t.problem == null && t.after == null) h += `<div class="card" data-part="intro"><h3>What it is for</h3>${t.intro ? mdHtml(t.intro) : `<p class="meta">This ticket does not say what it is for.</p>`}</div>`;
   if (t.done_when.length) h += `<div class="card" data-part="done-when"><h3>Done when</h3><ul>${t.done_when.map(x => `<li>${mdHtml(x)}</li>`).join("")}</ul></div>`;
-  h += `<div class="card" data-part="review"><h3>Review</h3><p>${esc(reviewSentence(t.review))}</p></div>`;
+  const findings = t.findings || [];
+  h += `<div class="card" data-part="review"><h3>Review</h3><p>${esc(reviewSentence(t.review))}${typeof t.rounds === "number" ? ` ${esc(plural(t.rounds, "fix round", "fix rounds"))} so far.` : ""}</p>${findings.length ? `<ul class="findings">${findings.map(findingRow).join("")}</ul>` : ""}</div>`;
   if (t.spend && t.spend.jobs) h += spendCard(t.spend);
   const live = t.decisions.filter(d => !d.replaced_by), replaced = t.decisions.filter(d => d.replaced_by);
   h += `<div class="card" data-part="decisions"><h3>Decisions</h3>${live.length ? `<div class="list">${live.map(decisionRow).join("")}</div>` : `<p class="meta">None recorded.</p>`}
@@ -1022,6 +1173,8 @@ function ticketView(t, [openTs, closedTs]) {
   if (t.steps.length) h += `<details class="card" data-part="steps"${t.park ? " open" : ""}><summary>Steps</summary><ol class="tl">${t.steps.map(s => `<li class="${s.state === "done" ? "" : esc(s.state)}"><span class="t">${hm(s.at)}</span><span class="dot" aria-hidden="true"></span><span class="what">${esc(s.text)}${s.state === "now" ? ' <span class="sr">(current)</span>' : ""}</span></li>`).join("")}</ol></details>`;
   const links = [];
   if (httpsOnly(t.pr_url)) links.push(`<a href="${esc(t.pr_url)}" target="_blank" rel="noopener noreferrer" data-ext="PR #${esc(t.pr)}">PR #${esc(t.pr)}</a>`);
+  /* The pull request's files view (console-cards.md, Changes on a ticket's page); a diff drawn here waits for the app. */
+  if (httpsOnly(t.pr_url)) links.push(`<a href="${esc(t.pr_url.replace(/\/+$/, ""))}/files" target="_blank" rel="noopener noreferrer" data-ext="the changes in PR #${esc(t.pr)}">Changes</a>`);
   if (httpsOnly(t.issue_url)) links.push(`<a href="${esc(t.issue_url)}" target="_blank" rel="noopener noreferrer" data-ext="issue #${esc(t.issue)}">Issue #${esc(t.issue)}</a>`);
   if (links.length) h += `<div class="card"><h3>Links</h3><div class="linkrow">${links.join("")}</div></div>`;
   if (t.group === "flight" || t.group === "parked") h += `<button type="button" class="btn danger" data-action="stop-lane" data-lane="${esc(t.id)}">Stop this lane</button>`;
@@ -1109,20 +1262,89 @@ function actionSheet(title, buttons) {
 }
 /* Your picture: a file or the camera roll, sent as its bytes; Remove clears it. yardd reads the type from the bytes. */
 function pictureSheet() {
+  picTurn++;   // a fit from an earlier sheet is dropped
   const has = ownPicture();
-  actionSheet("Your picture", `<p class="q">A PNG, JPEG or WebP, at most 512 KB and 64 to 1024 pixels a side. It is shown in a circle wherever your mark is.</p>
+  actionSheet("Your picture", `<p class="q">A PNG, JPEG or WebP, at most 512 KB and 64 to 1024 pixels a side. Large photos are made smaller to fit. It is shown in a circle wherever your mark is.</p>
     <p class="picrow">${mark("owner")}<span>${has ? "Your picture now." : "No picture: your mark is shown."}</span></p>
-    <div class="field"><label for="pic-file">Picture</label><input type="file" id="pic-file" accept="image/png,image/jpeg,image/webp"></div>
+    <div class="field"><label for="pic-file">Picture</label><input type="file" id="pic-file" accept="image/png,image/jpeg,image/webp,image/heic,image/heif"></div>
     <button type="button" class="send" data-picture="set">Use this picture</button>${has ? `<button type="button" class="new danger" data-picture="clear">Remove your picture</button>` : ""}`);
 }
+/* Each picture write takes a turn. A fit still running when the sheet is opened again, cancelled or closed, the file
+   changed, or another write started is dropped and sends nothing; and one write is sent at a time, so a later choice
+   is never overwritten by an earlier one. */
+let picTurn = 0, picSending = false;
 async function pictureWrite(how) {
+  if (picSending) { toast("Your picture is still being sent"); return; }
+  const turn = ++picTurn;
+  let body = null, f = null;
   if (how === "set") {
-    const i = $("#pic-file"), f = i && i.files && i.files[0];
+    const i = $("#pic-file");
+    f = i && i.files && i.files[0];
     if (!f) { toast("Pick a picture first"); return; }
-    if (await sendBytes("POST", "picture", f, "Your picture is set") && $("#sheet").open) $("#sheet").close();
-    return;
+    const fit = await fitPicture(f);
+    const still = turn === picTurn && $("#sheet").open && (($("#pic-file") || {}).files || [])[0] === f;
+    if (!still) return;   // the owner moved on while it was being fitted
+    if (!fit.ok) { toast(fit.why); return; }
+    body = fit.blob;
   }
-  if (await sendBytes("DELETE", "picture", null, "Your picture is cleared") && $("#sheet").open) $("#sheet").close();
+  picSending = true;
+  try {
+    const done = await sendBytes(how === "set" ? "POST" : "DELETE", "picture", body, how === "set" ? "Your picture is set" : "Your picture is cleared");
+    if (done && turn === picTurn && $("#sheet").open) $("#sheet").close();
+  } finally { picSending = false; }
+}
+/* Fitting a picture to yardd's limits before it is sent (t-367), with the browser's own decoder and canvas. yardd still
+   checks every picture: this only saves the owner a refusal. A picture already within every limit goes byte for byte;
+   one too big is scaled to PIC.side on its longest side, the right way up, and encoded as WebP (JPEG where the browser
+   cannot encode WebP), the quality stepping down until it fits. The type is read from the leading bytes, as yardd
+   reads it, not from the browser's label. */
+const PIC = { side: 1024, min: 64, bytes: 512 * 1024, qualities: [0.85, 0.75, 0.65, 0.55, 0.5] };
+const PIC_LIMITS = "A picture must be 64 to 1024 pixels a side";
+const PIC_UNREADABLE = "This picture's format can't be read here; try a JPEG or PNG.";
+const PIC_UNMADE = "Not sent: this browser couldn't make the picture smaller; try a JPEG or PNG under 512 KB and 1024 pixels a side.";
+async function pictureType(f) {
+  let b;
+  try { b = new Uint8Array(await f.slice(0, 12).arrayBuffer()); } catch (e) { return null; }
+  const at = (i, bytes) => bytes.every((x, k) => b[i + k] === x), ascii = t => [...t].map(c => c.charCodeAt(0));
+  if (at(0, [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])) return "image/png";
+  if (at(0, [0xff, 0xd8, 0xff])) return "image/jpeg";
+  if (at(0, ascii("RIFF")) && at(8, ascii("WEBP"))) return "image/webp";
+  return null;
+}
+/* The canvas's encoding, or null when it fails (toBlob gives null, or throws). */
+const canvasBlob = (canvas, type, q) => new Promise(res => { try { canvas.toBlob(res, type, q); } catch (e) { res(null); } });
+async function fitPicture(f) {
+  if (typeof createImageBitmap !== "function") return { ok: true, blob: f };   // no decoder here: yardd decides
+  let bmp;
+  try { bmp = await createImageBitmap(f, { imageOrientation: "from-image" }); }
+  catch (e) { return { ok: false, why: PIC_UNREADABLE }; }
+  try {
+    const w = bmp.width, h = bmp.height, long = Math.max(w, h);
+    if (Math.min(w, h) < PIC.min) return { ok: false, why: `Not sent: ${PIC_LIMITS}; this one is ${w}×${h}.` };
+    if (long <= PIC.side && f.size <= PIC.bytes && await pictureType(f)) return { ok: true, blob: f };
+    const k = Math.min(1, PIC.side / long), cw = Math.round(w * k), ch = Math.round(h * k);
+    if (Math.min(cw, ch) < PIC.min) return { ok: false, why: `Not sent: ${PIC_LIMITS}; this one would be ${cw}×${ch} once made smaller.` };
+    const canvas = document.createElement("canvas");
+    canvas.width = cw; canvas.height = ch;
+    const g = canvas.getContext("2d");
+    if (!g) return { ok: false, why: PIC_UNMADE };   // no canvas memory to be had
+    const draw = fill => { if (fill) { g.fillStyle = "#fff"; g.fillRect(0, 0, cw, ch); } g.drawImage(bmp, 0, 0, cw, ch); };
+    draw(false);
+    let type = "image/webp";
+    for (const q of PIC.qualities) {
+      let blob = await canvasBlob(canvas, type, q);
+      if (type === "image/webp" && (!blob || blob.type !== "image/webp")) {   // no WebP encoder (the browser gave PNG) or it failed
+        type = "image/jpeg";
+        draw(true);   // JPEG has no transparency: white, not black, under a clear PNG
+        blob = await canvasBlob(canvas, type, q);
+      }
+      if (!blob) return { ok: false, why: PIC_UNMADE };   // nothing was encoded: not a size to report
+      if (blob.size <= PIC.bytes) return { ok: true, blob };
+    }
+    return { ok: false, why: "Not sent: this picture is still over 512 KB once made smaller; try a smaller one." };
+  } catch (e) {
+    return { ok: false, why: PIC_UNMADE };   // a drawing that failed: the canvas could not be had or used
+  } finally { if (bmp.close) bmp.close(); }
 }
 /* A write whose body is bytes, not JSON: the session alone, signing in once when yardd asks, as send does. */
 async function sendBytes(method, path, body, done) {
@@ -1329,6 +1551,7 @@ document.addEventListener("click", async e => {
     navigate(d.go, null); return;
   }
   if (d.back !== undefined) { navigate(state.view, null); return; }
+  if (d.newest !== undefined) { toNewest(); return; }
   if (d.ext && FIXTURES) { e.preventDefault(); toast(`Opens ${d.ext} on GitHub`); return; }
   if (d.post && b.getAttribute("href").startsWith("#post-")) { e.preventDefault(); const p = $(`#post-${d.post}`); if (p) { p.scrollIntoView({ block: "center" }); } return; }
   if (d.open) { navigate(state.view, { kind: d.open, id: d.id }); return; }
@@ -1349,6 +1572,13 @@ document.addEventListener("click", async e => {
     }
     if ($("#sheet").open) $("#sheet").close();
     renderOpen(false); return;
+  }
+  if (d.ask) {
+    // The quote goes in front of an unfinished draft; it does not replace it.
+    const quote = `> ${d.asked}\n\n`, kept = draft.get("new");
+    draft.set("new", kept.startsWith(quote) ? kept : quote + kept);
+    state.ask = d.ask; state.continues = null;
+    navigate(state.view, { kind: "new", id: "thread" }); return;
   }
   if (d.continue) {
     const t = data[`topics/${d.continue}`];
@@ -1429,7 +1659,7 @@ document.addEventListener("click", async e => {
     if (!data.roles) await load("roles");
     if (!data.roles) { toast("Could not load roles"); return; }
     const takers = data.roles.roles.map(r => r.name).filter(n => n !== "owner" && n !== t.to);
-    openSheet(`<h3 id="sheet-title">Move the park on ${esc(t.ticket)}</h3><p class="q">${esc(t.title)}</p><p>The park and its thread go to the role you pick, with your reason.</p>
+    openSheet(`<h3 id="sheet-title">Hand ${esc(t.ticket)} to a role</h3><p class="q">${esc(t.title)}</p><p>The stop and this thread go to the role you pick, with your reason.</p>
       ${picker(takers.map(n => [n, ""]))}
       <div class="field"><label for="park-why">Why</label><textarea id="park-why" rows="3" placeholder="What the role should decide"></textarea></div>`,
       to => send(`tickets/${encodeURIComponent(t.ticket)}/park-move`, { to, why: $("#park-why").value.trim(), topic: t.id }, `Park moved to ${to}`, true),

@@ -480,6 +480,18 @@ pub enum Message {
         id: u64,
         key: String,
     },
+    /// yardd: give the running session of the job under `key` the message
+    /// `text` (`docs/design/harness.md` section 2). The worker writes it to
+    /// the job's supervisor itself, on its `ctl` socket, and never through
+    /// the runner: the supervisor takes a message only from a user other
+    /// than the jobs'. The reply is `"sent"`, `"held"` or `"ended"`, once
+    /// the supervisor answers; a job with no supervisor listening has
+    /// ended.
+    Send {
+        id: u64,
+        key: String,
+        text: String,
+    },
     /// yardd: up to `max` bytes of the job file `file`, one of [`FILES`],
     /// from `offset`. The reply carries a [`Fetched`].
     Fetch {
@@ -628,6 +640,7 @@ impl Message {
             | Message::Result { id, .. }
             | Message::ToolsOf { id, .. }
             | Message::Tokens { id, .. }
+            | Message::Send { id, .. }
             | Message::Fetch { id, .. }
             | Message::Cancel { id, .. }
             | Message::Git { id, .. }
@@ -651,6 +664,7 @@ impl Message {
             | Message::Result { id, .. }
             | Message::ToolsOf { id, .. }
             | Message::Tokens { id, .. }
+            | Message::Send { id, .. }
             | Message::Fetch { id, .. }
             | Message::Cancel { id, .. }
             | Message::Git { id, .. }
@@ -879,6 +893,18 @@ mod tests {
         round_trip(Message::Result { id: 4, key }, "result");
         let ok = serde_json::to_value(ended()).unwrap();
         round_trip(Message::Reply { id: 4, ok }, "reply");
+    }
+
+    #[test]
+    fn send_round_trips() {
+        round_trip(
+            Message::Send {
+                id: 9,
+                key: "t-1-build-1-1".to_string(),
+                text: "[yard] decision".to_string(),
+            },
+            "send",
+        );
     }
 
     #[test]

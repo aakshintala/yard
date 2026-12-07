@@ -1280,6 +1280,7 @@ then = { park = "owner" }
             author: author.to_string(),
             body: body.to_string(),
             url: format!("https://github.com/example/widgets/issues/1#issuecomment-{n}"),
+            created_at: crate::types::Timestamp(0),
         }
     }
 

@@ -68,13 +68,36 @@ pub(crate) fn attempt(
         }
     };
     let pid = child.id() as libc::pid_t;
-    if let Some(mut stdin) = child.stdin.take() {
-        let prompt = spec.prompt.clone();
+    // Standard input stays open while a turn runs: it is the channel a
+    // message reaches the session by, one stream-json line each. It closes
+    // at a turn's end with nothing waiting, which ends the run.
+    let stdin = Arc::new(Mutex::new(child.stdin.take()));
+    {
+        let stdin = Arc::clone(&stdin);
+        let prompt = claude::user_line(&spec.prompt);
         // A thread, so a prompt larger than the pipe never holds the
-        // watchdog; the pipe closes when it is written.
+        // watchdog. It holds the pipe while it writes, so no message is
+        // written into the middle of the prompt.
+        let (locked, holds) = mpsc::channel();
         std::thread::spawn(move || {
-            let _ = stdin.write_all(prompt.as_bytes());
+            let mut stdin = stdin.lock().unwrap_or_else(|e| e.into_inner());
+            let _ = locked.send(());
+            if let Some(pipe) = stdin.as_mut() {
+                let _ = pipe
+                    .write_all(prompt.as_bytes())
+                    .and_then(|()| pipe.flush());
+            }
         });
+        let _ = holds.recv();
+    }
+    {
+        let stdin = Arc::clone(&stdin);
+        handle.inbox.attach(Box::new(move |text| {
+            let mut stdin = stdin.lock().unwrap_or_else(|e| e.into_inner());
+            let pipe = stdin.as_mut().ok_or(std::io::ErrorKind::BrokenPipe)?;
+            pipe.write_all(claude::user_line(text).as_bytes())?;
+            pipe.flush()
+        }));
     }
     let (tx, rx) = mpsc::channel();
     let stdout = child.stdout.take().expect("piped stdout");
@@ -133,6 +156,12 @@ pub(crate) fn attempt(
                 for ev in parser.line(&line) {
                     on(&ev);
                 }
+                for text in parser.take_given() {
+                    handle.inbox.given(&text);
+                }
+                if parser.take_turn_end() && !handle.inbox.turn_ended(parser.may_resume()) {
+                    stdin.lock().unwrap_or_else(|e| e.into_inner()).take();
+                }
             }
             Ok(Pipe::Stderr) => last = clock.now(),
             Err(mpsc::RecvTimeoutError::Timeout) => {
@@ -190,6 +219,7 @@ pub(crate) fn attempt(
     if killed.is_some() {
         signal(pid, libc::SIGKILL);
     }
+    stdin.lock().unwrap_or_else(|e| e.into_inner()).take();
     let clean = child.wait().map(|s| s.success()).unwrap_or(false);
     let stderr = {
         let kept = kept.lock().unwrap_or_else(|e| e.into_inner());
