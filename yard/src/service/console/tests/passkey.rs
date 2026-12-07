@@ -1162,6 +1162,65 @@ fn a_bearer_token_is_the_session_wherever_the_cookie_is_and_skips_the_origin_rul
 }
 
 #[test]
+fn a_bearer_signed_write_needs_an_assertion_bound_to_the_bearer_session() {
+    let (world, phone) = enrolled("bearer-signed");
+    let addr = world.addr;
+    let token = token_for(addr, &phone);
+    let bearer = format!("Authorization: Bearer {token}\r\n");
+    let foreign = format!("{bearer}{FOREIGN}");
+    let body = r#"{"text": "héllo"}"#;
+
+    // No assertion: refused, with or without an Origin.
+    for head in [&bearer, &foreign] {
+        refused(
+            &raw(addr, "POST", TEST_WRITE, head, body),
+            "needs your passkey",
+        );
+    }
+
+    // A challenge asked for with the bearer, signed by the passkey.
+    let ask_with_bearer = |head: &str| {
+        let asked = json!({"method": "POST", "path": TEST_WRITE, "body": body}).to_string();
+        let options = raw(addr, "POST", "/auth/challenge", head, &asked);
+        assert_eq!(status(&options), "200", "{options}");
+        phone.get(&json_body(&options), &origin(addr))
+    };
+    let assertion = ask_with_bearer(&foreign);
+    let with = format!("{foreign}X-Yard-Assertion: {assertion}\r\n");
+    let answer = raw(addr, "POST", TEST_WRITE, &with, body);
+    assert_eq!(status(&answer), "200", "{answer}");
+    assert_eq!(
+        json_body(&answer),
+        json!({"ok": true, "by": "phone", "signed": true})
+    );
+    // Replayed: the challenge was consumed.
+    refused(
+        &raw(addr, "POST", TEST_WRITE, &with, body),
+        "expired or was used",
+    );
+
+    // A challenge issued to the cookie session is not the bearer's.
+    let assertion = sign(addr, &phone, TEST_WRITE, body);
+    let with = format!("{bearer}X-Yard-Assertion: {assertion}\r\n");
+    let answer = raw(addr, "POST", TEST_WRITE, &with, body);
+    assert_eq!(status(&answer), "401", "{answer}");
+    assert_eq!(json_body(&answer)["error"], "assertion_required");
+
+    // And the reverse: the bearer's challenge does not run on the cookie.
+    let assertion = ask_with_bearer(&bearer);
+    let answer = request(
+        addr,
+        Some(&phone.session),
+        "POST",
+        TEST_WRITE,
+        body,
+        Some(&assertion),
+    );
+    assert_eq!(status(&answer), "401", "{answer}");
+    assert_eq!(json_body(&answer)["error"], "assertion_required");
+}
+
+#[test]
 fn a_role_or_worker_token_is_no_console_session_and_a_session_is_no_command_token() {
     use clap::Parser;
     let (world, phone) = enrolled("bearer-kinds");
