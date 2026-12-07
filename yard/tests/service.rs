@@ -8073,6 +8073,7 @@ fn a_post_with_an_activation_token_is_stamped_and_counted_as_an_unprompted_note(
         stable_hash: "0".repeat(16),
         lessons_applied: vec![],
         lessons_left_out: vec![],
+        resumes: None,
     };
     store.mark_running(id, &started).unwrap();
     let hash = yard::service::actor::hash("yard_activation_1");
@@ -8105,6 +8106,83 @@ fn a_post_with_an_activation_token_is_stamped_and_counted_as_an_unprompted_note(
     let _ = std::fs::remove_file(&charter);
 }
 
+/// Roles ticket R14: a journal line is written only with an activation's
+/// token and stamped from it; a role's token reads only its own lines, and
+/// admin reads any.
+#[test]
+fn a_journal_line_needs_an_activation_token_and_a_role_reads_only_its_own() {
+    let charter =
+        std::env::temp_dir().join(format!("yard-journal-charter-{}.md", std::process::id()));
+    std::fs::write(&charter, "# Coordinator\n\nCoordinate.\n").unwrap();
+    let world = enforcing_with(
+        "journal",
+        &format!(
+            "\n[roles.coordinator]\ncharter = {:?}\nmax_tokens_per_day = 1000000\n\
+             model = {{ model = \"model-a\", effort = \"medium\", family = \"family-a\" }}\n",
+            charter.display().to_string()
+        ),
+    );
+    let store = Store::open(&world.config().database, world.clock.clone())
+        .unwrap()
+        .with_routing(world.config().park_routing());
+    let opener = role_token(&world, "surveyor");
+    let open = [
+        "post", "--from", "surveyor", "--to", "owner", "--kind", "note", "--text", "look",
+    ];
+    let Response::Ok(root) = ask_as(&world, &open, role_uid(), Some(&opener)) else {
+        panic!("the topic was not opened");
+    };
+    let subject = yard::store::Subject::parse(&format!("post:{}", root.text)).unwrap();
+    let id = store
+        .start_activation("coordinator", subject, "admin")
+        .unwrap()
+        .id;
+    let started = yard::store::Started {
+        key: "act-1".to_string(),
+        stable_hash: "0".repeat(16),
+        ..yard::store::Started::default()
+    };
+    store.mark_running(id, &started).unwrap();
+    let hash = yard::service::actor::hash("yard_activation_1");
+    store
+        .issue_activation_token(id, "coordinator", &hash, Timestamp(i64::MAX))
+        .unwrap();
+    let coordinator = role_token(&world, "coordinator");
+    let surveyor = role_token(&world, "surveyor");
+    let add = ["journal", "add", "--text", "held: surveyor owes the scope"];
+    let written = ask_as(&world, &add, role_uid(), Some("yard_activation_1"));
+    let Response::Ok(written) = written else {
+        panic!("{written:?}")
+    };
+    assert_eq!(written.text, "J-1");
+    assert_eq!(written.value["activation"], id);
+    assert_eq!(written.value["session_id"], format!("post:{}", root.text));
+    assert!(
+        refusal(ask_as(&world, &add, role_uid(), Some(&coordinator)))
+            .contains("only from an activation")
+    );
+    let list = |token: &str, args: &[&str]| ask_as(&world, args, role_uid(), Some(token));
+    match list(&coordinator, &["journal", "list"]) {
+        Response::Ok(output) => assert_eq!(output.value.as_array().unwrap().len(), 1),
+        refused => panic!("{refused:?}"),
+    }
+    match list(&surveyor, &["journal", "list"]) {
+        Response::Ok(output) => assert_eq!(output.value, serde_json::json!([])),
+        refused => panic!("{refused:?}"),
+    }
+    assert!(
+        refusal(list(
+            &surveyor,
+            &["journal", "list", "--role", "coordinator"]
+        ))
+        .contains("only its own")
+    );
+    assert!(refusal(list(&surveyor, &["journal", "show", "J-1"])).contains("only its own"));
+    let shown = world.ask(&["journal", "show", "J-1"]);
+    assert!(shown.text.starts_with("J-1 coordinator"), "{}", shown.text);
+    let _ = std::fs::remove_file(&charter);
+}
+
 /// Roles ticket R8: under identities enforcement an `improve` activation's
 /// token runs only the run's writes. `unpark` is refused, a topic to
 /// `owner` is opened and a topic to another role is refused; each refusal
@@ -8133,13 +8211,8 @@ fn an_improve_token_runs_only_the_runs_writes_and_its_refusals_are_recorded() {
         .id;
     let started = yard::store::Started {
         key: "act-1".to_string(),
-        model: None,
-        family: None,
-        brief_bytes: 0,
-        stable_bytes: 0,
         stable_hash: "0".repeat(16),
-        lessons_applied: vec![],
-        lessons_left_out: vec![],
+        ..yard::store::Started::default()
     };
     store.mark_running(id, &started).unwrap();
     let hash = yard::service::actor::hash("yard_activation_1");
@@ -8169,6 +8242,15 @@ fn an_improve_token_runs_only_the_runs_writes_and_its_refusals_are_recorded() {
     assert!(matches!(opened, Response::Ok(_)), "{opened:?}");
     let error = refusal(topic("surveyor"));
     assert!(error.contains("improve activation posts only"), "{error}");
+    // Its own journal (roles.md, section 10): a line, the list and a show.
+    let added = ask(&["journal", "add", "--text", "held: owner owes the scope"]);
+    assert!(matches!(added, Response::Ok(_)), "{added:?}");
+    match ask(&["journal", "list"]) {
+        Response::Ok(output) => assert_eq!(output.value.as_array().unwrap().len(), 1),
+        refused => panic!("{refused:?}"),
+    }
+    let shown = ask(&["journal", "show", "J-1"]);
+    assert!(matches!(shown, Response::Ok(_)), "{shown:?}");
 
     let period = store.improve_period("coordinator").unwrap();
     let groups = store.improve_refusals("coordinator", &period).unwrap();

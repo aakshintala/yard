@@ -756,6 +756,39 @@ impl Store {
         Ok(entries)
     }
 
+    /// `role`'s journal lines written in the period, open and closed,
+    /// newest first (section 4): a line that recurs can become a lesson or
+    /// a commitment.
+    pub fn improve_journal(
+        &self,
+        role: &str,
+        period: &ImprovePeriod,
+    ) -> Result<Vec<String>, StoreError> {
+        let lines = self.journal_lines(&super::JournalFilter {
+            role: Some(role.to_string()),
+            since: Some(period.since),
+            all: true,
+            ..Default::default()
+        })?;
+        Ok(lines
+            .iter()
+            .filter(|line| line.at <= period.now)
+            .map(|line| {
+                let closed = line
+                    .closed_by
+                    .map_or(String::new(), |by| format!(" (closed by J-{by})"));
+                format!(
+                    "- {} A-{} {}, {}{closed}: {}\n",
+                    line.name(),
+                    line.activation,
+                    line.session_id,
+                    when(line.at),
+                    one_line(&line.text)
+                )
+            })
+            .collect())
+    }
+
     /// `role`'s live lessons, most left out in the period first, then
     /// oldest last applied first (never applied first of all).
     pub fn improve_lessons(

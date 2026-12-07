@@ -7,11 +7,24 @@ use rune_kit::{Button, ButtonVariant, Kit};
 pub struct Stub {
     /// The name of the screen it stands for.
     pub name: String,
+    /// The thread it stands for, when it is one: on the Mac it opens in the rail.
+    pub thread: Option<u64>,
 }
 
 impl Stub {
     pub fn new(name: impl Into<String>) -> Stub {
-        Stub { name: name.into() }
+        Stub {
+            name: name.into(),
+            thread: None,
+        }
+    }
+
+    /// A thread, by its id, named by its title.
+    pub fn thread(id: u64, title: impl Into<String>) -> Stub {
+        Stub {
+            name: title.into(),
+            thread: Some(id),
+        }
     }
 }
 
@@ -32,6 +45,8 @@ pub fn view(stub: &Stub, k: &Kit, back: bool) -> El {
             .font(k.ty.body_medium)
             .color(k.c.text_base)
             .grow(1.0)
+            .min_w(0.0)
+            .truncate()
             .key("stub-name"),
     );
     col().key("stub").w_full().h_full().child(bar).child(

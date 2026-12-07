@@ -12,10 +12,11 @@ A native client of the console for the Mac and the iPhone, in one Rust codebase 
 | `rust-toolchain.toml` | The Rust version Rune names at that commit |
 | `src/address.rs` | The address typed at the field, read down to its origin |
 | `src/client.rs` | The `Fetch` seam every read goes through, the real HTTP client with its 10 second limit, and the list of reads |
-| `src/client/<read>.rs` | One read each: its `get` and the fields the app draws (`nav.rs`, `thread.rs`) |
+| `src/client/<read>.rs` | One read each: its `get` and the fields the app draws (`nav.rs`, `needs_you.rs`, `system.rs`, `thread.rs`) |
 | `src/time.rs` | Times in the device's zone |
-| `src/ui.rs` | The list of screens, the choice of which to draw, and the stack of open ones: `push` opens a screen over the one drawn, `back` returns to the one that opened it |
-| `src/ui/<screen>.rs` | One screen each: the address field, Home, and the stub that stands for a screen not built yet |
+| `src/ui.rs` | The list of screens, the choice of which to draw, and the stack of open ones on Rune's `NavigationStack`: `push` opens a screen over the one drawn, `back` returns to the one that opened it, and the edge swipe pops one. Under 900 points wide one screen is drawn; from 900, Home's left column, the main column and the rail for a thread (`open_place`, `open_thread`) |
+| `src/ui/<screen>.rs` | One screen each: the address field, Home, Needs you, and the stub that stands for a screen not built yet |
+| `src/ui/mark.rs` | A role's mark, drawn from the console's `marks.json` |
 | `src/main.rs` | Starts the app |
 | `src/fixtures.rs` | Tests only: a fake console serving the console's fixtures (`yard/console/fixtures/`), and the list of reads it serves |
 | `src/fixtures/<read>.rs` | Tests only: one read's fixtures and the path it answers |

@@ -237,6 +237,8 @@ pub fn build(
     parts.push(hold(lessons));
     parts.push(subject_part);
     parts.push(hold(decisions(store, role, &about)?));
+    let session = crate::store::session_of(about.ticket, subject.kind, subject.id);
+    parts.push(hold(journal(store, name, role, session.as_deref())?));
     parts.push(hold(factory(store, name, role, &about)?));
     parts.push(match note {
         Some(_) => triage_ask(subject),
@@ -260,6 +262,139 @@ pub fn build(
     })
 }
 
+/// The session a resumed activation goes on from (roles.md section 3,
+/// "Resume").
+pub struct Resuming {
+    pub id: i64,
+    pub end_reason: String,
+    pub started_at: Timestamp,
+    pub ended_at: Timestamp,
+    /// The stable part's hash as that activation's brief had it, if recorded.
+    pub stable_hash: Option<String>,
+}
+
+/// The prompt a resumed session gets in place of `brief` (roles.md section
+/// 3, "Resume"): how long ago it last ran and the line to read again what it
+/// read before; what is new on its subject (a topic's posts since the
+/// session's last activation ended, and the posts to the role that arrived
+/// while it ran and that it never picked up; else the subject part, the
+/// park included); then the lessons matching the subject, the brief's
+/// decisions, the factory now and the ask. The fixed part comes first, whole
+/// and marked as replacing the earlier one, when it changed since that
+/// activation's brief. No
+/// cap on the session's own context applies: only this prompt is budgeted,
+/// part by part as the brief is.
+pub fn resume_prompt(
+    store: &Store,
+    name: &str,
+    role: &Role,
+    brief: &Brief,
+    subject: Subject,
+    last: &Resuming,
+) -> Result<String, BriefError> {
+    let part = |name: &str| {
+        brief
+            .parts
+            .iter()
+            .find(|part| part.name == name)
+            .map_or("", |part| part.text.as_str())
+    };
+    let ago = store.now().0.saturating_sub(last.ended_at.0) / 60_000;
+    let mut text = format!(
+        "This session last ran {}h {}m ago: A-{} ended {} at {}. Read a file or document again \
+         before you rely on what you read earlier.\n\n",
+        ago / 60,
+        ago % 60,
+        last.id,
+        last.end_reason,
+        when(last.ended_at)
+    );
+    if last.stable_hash.is_some() && last.stable_hash.as_deref() != Some(&brief.stable_hash()) {
+        text += "The fixed part of your brief changed. It replaces the earlier one:\n\n";
+        text += &brief.text()[..brief.stable_bytes];
+    }
+    let new_posts = match (subject.kind, subject.id) {
+        (SubjectKind::Topic, Some(id)) => {
+            let topic = store.topic(id)?;
+            // A post that arrived while the session ran reached it only if it
+            // picked the post up, so one it did not is new as well.
+            let picked = store.pickups_in(topic.root.id)?;
+            let unseen = |post: &Post| {
+                post.at >= last.started_at
+                    && post.sender != name
+                    && !picked
+                        .get(&post.id)
+                        .is_some_and(|by| by.iter().any(|pickup| pickup.role == name))
+            };
+            let entries: Vec<String> = std::iter::once(&topic.root)
+                .chain(&topic.replies)
+                .filter(|post| post.at >= last.ended_at || unseen(post))
+                .map(|post| post_entry(post, Some(last.ended_at)))
+                .collect();
+            (!entries.is_empty()).then(|| {
+                let head = heading("What is new");
+                let room = role.subject_max_bytes.saturating_sub(head.len() + 1);
+                let left_out = format!("new posts left out; `yard read --topic {}`", topic.root.id);
+                format!("{head}{}\n", first_and_newest(&entries, room, &left_out))
+            })
+        }
+        _ => None,
+    };
+    match new_posts {
+        Some(posts) => text += &posts,
+        None => text += part("Subject"),
+    }
+    for part_name in [
+        "Lessons for this subject",
+        "Decisions",
+        "The factory now",
+        "The ask",
+    ] {
+        text += part(part_name);
+    }
+    Ok(text)
+}
+
+/// `entries`, each ending in a blank line, within `room` bytes: the first
+/// and the newest ones, and in place of the middle a line counting the posts
+/// left out with `left_out` (section 6). The newest is cut before it is left
+/// out, so what came last always shows.
+fn first_and_newest(entries: &[String], room: usize, left_out: &str) -> String {
+    let total: usize = entries.iter().map(String::len).sum();
+    if total <= room {
+        return entries.concat();
+    }
+    let n = entries.len();
+    let line = |left: usize| match left {
+        0 => String::new(),
+        left => format!("{left} {left_out}\n\n"),
+    };
+    let free = room.saturating_sub(if n > 1 { line(n).len() } else { 0 });
+    let first = cut_entry(&entries[0], if n > 1 { free / 2 } else { free });
+    let mut used = first.len();
+    let mut newest: Vec<String> = Vec::new();
+    for entry in entries[1..].iter().rev() {
+        let remaining = free.saturating_sub(used);
+        if entry.len() <= remaining {
+            used += entry.len();
+            newest.push(entry.clone());
+        } else {
+            let piece = cut_entry(entry, remaining);
+            if newest.is_empty() && !piece.is_empty() {
+                newest.push(piece);
+            }
+            break;
+        }
+    }
+    let shown = usize::from(!first.is_empty()) + newest.len();
+    let mut text = first;
+    if n > 1 {
+        text += &line(n - shown);
+    }
+    newest.iter().rev().for_each(|entry| text.push_str(entry));
+    text
+}
+
 /// `text` with each line that opens `### P-` marked with a backslash, so
 /// text written outside the team (a post body, an activation's final text)
 /// cannot pass for the head of a post entry: [`shown_posts`] counts a post
@@ -279,7 +414,7 @@ pub(crate) fn plain(text: &str) -> String {
 /// `### P-<id> `, the head [`post_entry`] writes and a cut entry keeps.
 /// Free text is passed through [`plain`] first, so only a head [`post_entry`]
 /// wrote opens a line this way.
-fn shown_posts(text: &str) -> Vec<i64> {
+pub fn shown_posts(text: &str) -> Vec<i64> {
     text.lines()
         .filter_map(|line| line.strip_prefix("### P-")?.split(' ').next()?.parse().ok())
         .collect()
@@ -611,6 +746,14 @@ fn returning(earlier: &[EarlierActivation]) -> String {
         newest.id,
         cut(&plain(&newest.final_text), FINAL_TEXT_MAX)
     );
+    // A resume that failed shows the text of the session it tried to go on.
+    if let Some((id, final_text)) = &newest.resumed_text {
+        text += &format!(
+            "A-{id}'s final text, which A-{} tried to resume:\n{}\n\n",
+            newest.id,
+            cut(&plain(final_text), FINAL_TEXT_MAX)
+        );
+    }
     text
 }
 
@@ -657,12 +800,10 @@ fn subject_part(
 ) -> Result<Part, BriefError> {
     let budget = role.subject_max_bytes;
     let id = subject.id.unwrap_or_default();
-    let by_ticket = matches!(subject.kind, SubjectKind::Park | SubjectKind::Due);
-    let earlier = store.earlier_activations(
-        name,
-        Some(&subject.to_string()),
-        if by_ticket { about.ticket } else { None },
-    )?;
+    // The earlier activations are the session's: those of the role on the
+    // subject's ticket when it has one, whatever their subject, which is
+    // what `Store::session_before` follows.
+    let earlier = store.earlier_activations(name, Some(&subject.to_string()), about.ticket)?;
     let block = returning(&earlier);
     let since = earlier.first().map(|activation| activation.ended_at);
     let title = "Subject";
@@ -1137,6 +1278,25 @@ pub fn repo_decision_lines(store: &Store, repo: &str) -> Result<Vec<String>, Sto
         .collect())
 }
 
+/// The `repo` decisions recorded since an activation last read decisions,
+/// in any repo, each marked new and naming its repo: what every form of
+/// `yard read --decisions` prints first for an activation (roles.md
+/// section 5).
+pub fn new_repo_decision_lines(decisions: &[RepoDecision]) -> Vec<String> {
+    decisions
+        .iter()
+        .map(|decision| {
+            let repo = decision
+                .post
+                .decision
+                .as_ref()
+                .and_then(|reach| reach.repo.as_deref())
+                .unwrap_or("?");
+            format!("new: in {repo}: {}", repo_entry(decision))
+        })
+        .collect()
+}
+
 pub(crate) fn repo_entry(decision: &RepoDecision) -> String {
     let post = &decision.post;
     let reach = post.decision.as_ref();
@@ -1279,6 +1439,86 @@ fn decisions(store: &Store, role: &Role, about: &About) -> Result<Part, BriefErr
     text.push_str(&left_out(&entries[..kept], budget.saturating_sub(used)));
     text.push('\n');
     Ok(Part { name, text, budget })
+}
+
+/// One journal line as a brief shows it: its id, the activation and
+/// session that lead to its source, its age, and its text on one line.
+fn journal_entry(line: &crate::store::JournalLine, now: Timestamp) -> String {
+    format!(
+        "- {} A-{} {}, {} ago: {}\n",
+        line.name(),
+        line.activation,
+        line.session_id,
+        crate::store::age_words(now.0 - line.at.0),
+        crate::cli::escape(&line.text)
+    )
+}
+
+/// The journal part (section 10): the role's newest open lines, whole,
+/// within `journal_max_bytes`, heading included; then the newest open lines
+/// written on `session` that the first list left out, within
+/// `journal_session_max_bytes`, which also holds the left-out line.
+fn journal(
+    store: &Store,
+    name: &str,
+    role: &Role,
+    session: Option<&str>,
+) -> Result<Part, BriefError> {
+    let part = "Your journal";
+    let now = store.now();
+    let lines = store.open_journal(name)?;
+    let mut text = heading(part);
+    if lines.is_empty() {
+        text.push_str("None.\n\n");
+        return Ok(Part {
+            name: part,
+            text,
+            budget: role.journal_max_bytes + role.journal_session_max_bytes,
+        });
+    }
+    let mut shown = vec![false; lines.len()];
+    for (index, line) in lines.iter().enumerate() {
+        let entry = journal_entry(line, now);
+        if text.len() + entry.len() > role.journal_max_bytes {
+            break;
+        }
+        text.push_str(&entry);
+        shown[index] = true;
+    }
+    let left_out = |n: usize| match n {
+        0 => String::new(),
+        n => format!("{n} lines left out; `yard journal list --role {name}`\n"),
+    };
+    // The left-out line, at its longest, is reserved before any line of
+    // the session's own list.
+    let reserve = left_out(lines.len()).len();
+    let room = role.journal_session_max_bytes.saturating_sub(reserve + 1);
+    if let Some(session) = session {
+        let head = "### Also on this session\n";
+        let mut own = String::new();
+        for (index, line) in lines.iter().enumerate() {
+            if shown[index] || line.session_id != session {
+                continue;
+            }
+            let entry = journal_entry(line, now);
+            if head.len() + own.len() + entry.len() > room {
+                break;
+            }
+            own.push_str(&entry);
+            shown[index] = true;
+        }
+        if !own.is_empty() {
+            text.push_str(head);
+            text.push_str(&own);
+        }
+    }
+    text.push_str(&left_out(shown.iter().filter(|shown| !**shown).count()));
+    text.push('\n');
+    Ok(Part {
+        name: part,
+        text,
+        budget: role.journal_max_bytes + role.journal_session_max_bytes,
+    })
 }
 
 fn factory(store: &Store, name: &str, role: &Role, about: &About) -> Result<Part, BriefError> {
@@ -2628,10 +2868,19 @@ mod tests {
             commitments_max_bytes: min,
             subject_max_bytes: min,
             decisions_max_bytes: min,
+            journal_max_bytes: min,
+            journal_session_max_bytes: min,
             factory_max_bytes: min,
             ..Role::default()
         };
         let root = write(&store, PostKind::Note, Some(t1), &"r".repeat(5000));
+        let a = crate::store::journal_tests::running(&store, ROLE, "park:1", Some(t1.0));
+        let store = store.with_activation(a, ROLE);
+        for n in 0..20 {
+            store
+                .add_journal(&format!("line {n} {}", "j".repeat(300)), None)
+                .unwrap();
+        }
         for n in 0..30 {
             reply(&store, &root, &format!("reply {n} {}", "x".repeat(300)));
         }
@@ -2668,6 +2917,151 @@ mod tests {
             )
             .contains("commitments left out")
         );
+    }
+
+    /// A store writing as an activation of `role` on `ticket`.
+    fn journaling(store: Store, role: &str, ticket: TicketId) -> Store {
+        let a = crate::store::journal_tests::running(&store, role, "park:1", Some(ticket.0));
+        store.with_activation(a, role)
+    }
+
+    #[test]
+    fn a_journal_line_reaches_the_roles_next_brief_on_another_session_and_no_other_roles() {
+        let (store, _) = store();
+        let (t1, t2) = (ticket(&store, "one", &[]).id, ticket(&store, "two", &[]).id);
+        let other = write(&store, PostKind::Note, Some(t2), "on the other ticket");
+        let store = journaling(store, ROLE, t1);
+        let line = store
+            .add_journal("rejected the retry: the flake is in the fixture", None)
+            .unwrap();
+        let built = brief(&store, &format!("topic:{}", other.id));
+        let journal = part(&built, "Your journal");
+        assert!(
+            journal.contains(&format!(
+                "- J-{} A-{} ticket:{}, 1 minute ago: rejected the retry",
+                line.id, line.activation, t1.0
+            )),
+            "{journal}"
+        );
+        let theirs = build(
+            &store,
+            "surveyor",
+            &Role::default(),
+            Subject::parse(&format!("topic:{}", other.id)).unwrap(),
+            PREAMBLE,
+            CHARTER,
+            &Triage::default(),
+        )
+        .unwrap();
+        assert_eq!(
+            part(&theirs, "Your journal"),
+            "## Your journal\n\nNone.\n\n"
+        );
+        // A closed line is in no brief.
+        let closing = store.add_journal("retry done", Some(line.id)).unwrap();
+        let journal = part(
+            &brief(&store, &format!("topic:{}", other.id)),
+            "Your journal",
+        )
+        .to_string();
+        assert!(
+            !journal.contains(&format!("- {} ", line.name())),
+            "{journal}"
+        );
+        assert!(
+            journal.contains(&format!("- {} ", closing.name())),
+            "{journal}"
+        );
+    }
+
+    #[test]
+    fn two_hundred_journal_lines_stay_within_both_budgets_with_the_left_out_count() {
+        let (store, _) = store();
+        let (t1, t2) = (ticket(&store, "one", &[]).id, ticket(&store, "two", &[]).id);
+        let root = write(&store, PostKind::Note, Some(t1), "subject");
+        let store = journaling(store, ROLE, t1);
+        for n in 0..100 {
+            store
+                .add_journal(&format!("on this session {n} {}", "s".repeat(n)), None)
+                .unwrap();
+        }
+        let store = journaling(store, ROLE, t2);
+        for n in 0..100 {
+            store
+                .add_journal(&format!("elsewhere {n} {}", "e".repeat(n)), None)
+                .unwrap();
+        }
+        let role = Role::default();
+        let built = brief_with(&store, &role, &format!("topic:{}", root.id));
+        fits(&built);
+        let journal = part(&built, "Your journal");
+        let (newest, rest) = journal.split_once("### Also on this session\n").unwrap();
+        assert!(newest.len() <= role.journal_max_bytes, "{}", newest.len());
+        assert!(
+            rest.len() <= role.journal_session_max_bytes,
+            "{}",
+            rest.len()
+        );
+        let entries = journal
+            .lines()
+            .filter(|line| line.starts_with("- J-"))
+            .count();
+        assert!(
+            rest.lines()
+                .filter(|line| line.starts_with("- J-"))
+                .all(|line| line.contains(&format!("ticket:{}", t1.0)))
+        );
+        assert!(
+            journal.ends_with(&format!(
+                "{} lines left out; `yard journal list --role {ROLE}`\n\n",
+                200 - entries
+            )),
+            "{journal}"
+        );
+    }
+
+    #[test]
+    fn an_old_line_on_this_session_shows_in_the_second_list_when_the_first_is_full() {
+        let (store, clock) = store();
+        let (t1, t2) = (ticket(&store, "one", &[]).id, ticket(&store, "two", &[]).id);
+        let root = write(&store, PostKind::Note, Some(t1), "subject");
+        let store = journaling(store, ROLE, t1);
+        let old = store
+            .add_journal("holding: surveyor owes the scope ruling", None)
+            .unwrap();
+        clock.advance(Duration::from_secs(3 * 24 * 3600));
+        let store = journaling(store, ROLE, t2);
+        for n in 0..40 {
+            store
+                .add_journal(&format!("newer elsewhere {n} {}", "n".repeat(150)), None)
+                .unwrap();
+        }
+        let role = Role::default();
+        let journal = part(
+            &brief_with(&store, &role, &format!("topic:{}", root.id)),
+            "Your journal",
+        )
+        .to_string();
+        let (newest, rest) = journal.split_once("### Also on this session\n").unwrap();
+        let entry = format!("- {} ", old.name());
+        assert!(!newest.contains(&entry), "{newest}");
+        assert!(
+            rest.starts_with(&format!(
+                "- {} A-{} ticket:{}, 3 days ago: holding: surveyor owes",
+                old.name(),
+                old.activation,
+                t1.0
+            )),
+            "{rest}"
+        );
+        // Another ticket's brief leaves the old line out.
+        let other = write(&store, PostKind::Note, Some(t2), "the other");
+        let journal = part(
+            &brief_with(&store, &role, &format!("topic:{}", other.id)),
+            "Your journal",
+        )
+        .to_string();
+        assert!(!journal.contains(&entry), "{journal}");
     }
 
     #[test]

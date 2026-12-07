@@ -18,6 +18,7 @@ After this text and your charter, for the period since your last run's start (at
 - Cross-subject: no-ticket decisions made by overlapping activations, `repo` decisions naming the same document, questions and alerts.
 - Reach: your live `repo` decisions, then pairs of your `ticket` decisions on different tickets sharing 8 or more words.
 - Live lessons, with how often each was left out of a brief.
+- Your journal lines of the period, newest first, closed ones marked.
 - Your last run's report.
 
 An input cut at its budget ends "<n> left out; `yard improve inputs --role <r> --input <name>`". Run that command to read the rest.

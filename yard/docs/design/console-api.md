@@ -51,6 +51,7 @@ Open topics in which the owner owes the next post, then alerts. Fixture: `fixtur
 | `topics[].replies` | integer | Posts after the root | posts with topic = id |
 | `topics[].last` | string | First line of the newest post | posts.body |
 | `topics[].asked_by` | string | Who wrote the oldest post the owner still owes in it: the role that asked or tagged, the parked role, or `yardd` for its own alert (Amendment 2026-12-05 (5)) | posts.sender |
+| `topics[].work` | string or null | The slug of the piece of work or stream the topic's root is placed in; `null` for General. As `topics[].work` in the thread list (D-297-3) | works, posts.work |
 | `topics[].closed_at` | ms or null | When it was closed | the `answer` or `closed` post |
 | `topics[].closed_by` | string or null | Who closed it | that post's sender |
 | `topics[].activity` | array | One entry per role that is working on the thread or has it (Whether anything is being done; D-271-1, P-809), `working` first, then the earliest `since`, a tie going to the role the owner's newest post names first; `[]` when no role is in either state | activations, post_pickups |
@@ -364,8 +365,22 @@ Fix rounds and their causes over the tickets whose `merge.done` is in the last `
 | `by_cause[].share` | integer | The cause's share of every fix round in the window, in whole percent. A round sent no findings (a CI fix) counts in the whole and in no cause, so the shares may sum to less than 100 | as above |
 | `description_notes[]` | `{filer, notes}` | Missing-part notes sent in the window, per filer, most first (descriptions.md, section 3); by note time, not by merge | posts |
 | `park_moves[]` | `{reason, from, to, moves}` | `yard park move` per reason and pair of roles in the window, most first (parks.md, section 5) | `park.moved` |
+| `parks[].reason` | string | A park reason. Most parks first (parks.md, section 5, D-158-1). A `spend.stopped` is no park here | `parked`.reason |
+| `parks[].count` | integer | Parks with the reason that began in the window, on a merged ticket or not; by park time, as `description_notes`. A second `parked` record while the ticket is parked is the same park | as above |
+| `parks[].median_secs` | integer | Median length, whole seconds, nearest rank: from the `parked` record to its `unparked`, `close.requested` or `after_merge.done`; an open park runs to now | `unparked`, `close.requested`, `after_merge.done` |
+| `parks[].p90_secs` | integer | 90th percentile length, as above | as above |
+| `parks[].repeat_share` | integer | Repeats over `count`, whole percent as `by_cause[].share`: a repeat is a park whose ticket had an earlier, ended park with the same reason, at any time | events |
+| `waits[].condition` | string | A wait condition (parks.md, section 1). Longest open first | condition_spans.condition |
+| `waits[].opened` | integer | Times it opened in the window; a span counts whole in the window it opened in, one that opened before the window is not counted (parks.md, section 5, D-158-4) | condition_spans.opened_at |
+| `waits[].open_secs` | integer | Whole seconds the spans that opened in the window were open, each to its close or, if open, to now, even past the window's end; nothing is clipped | condition_spans |
+| `waits[].peak_tickets` | integer | The most tickets it held at once, over the spans that opened in the window, each its own peak; never a peak from before the window | condition_spans.peak_tickets |
+| `waits_from` | ms | Where the wait record starts for this window: the latest of the window's start, the time `condition_spans` was added and the time the daily delete last cut at. No wait time before it is counted | migrations.applied_at, condition_spans_cut |
+| `unassisted.count` | integer | Tickets merged in the window with no park and no hand between claim and merge (parks.md, section 5 lists the records that count as a hand, a role's decision post among them) | events and decision posts between the first `claim.done` and `merge.done` |
+| `unassisted.total` | integer | Tickets merged in the window, as `tickets` | `merge.done` in the window |
 
-System shows `by_cause` over the last 7 days as one table, "Fix rounds by cause, last 7 days": cause, rounds, share; with no fix round in the window (every `per_ticket` bucket but `0` empty) it says "No fix rounds in the last 7 days."; with rounds but an empty `by_cause` (each was a CI fix sent no finding) it says how many tickets needed fix rounds and that none has a cause
+System shows `by_cause` over the last 7 days as one table, "Fix rounds by cause, last 7 days": cause, rounds, share; with no fix round in the window (every `per_ticket` bucket but `0` empty) it says "No fix rounds in the last 7 days."; with rounds but an empty `by_cause` (each was a CI fix sent no finding) it says how many tickets needed fix rounds and that none has a cause.
+
+System puts "Merged with no help, last 7 days: <count> of <total>" beside that table (parks.md, section 5), then "Parks, last 7 days" (reason, parks, median, 90th percentile, repeated) and "Wait conditions, last 7 days" (condition, opened, time open, most tickets), each "None." when empty. Durations print as minutes or hours. When `waits_from` is later than the window's start, the waits table says "since <date>".
 
 ## Write endpoints
 
@@ -741,6 +756,7 @@ The left column. Fixture: `fixtures/nav.json`.
 | `direct[].role`, `direct[].needs_you` | | One row per role | config, topics |
 | `direct[].reading` | bool | An activation or live session of the role is running on one of its Direct threads. Always `false` until the tickets that build `reading[]` land | as `reading[]` below |
 | `direct[].unread` | integer | The owner's Direct threads with the role that hold unread posts | topics, reads |
+| `direct[].last_at` | ms or null | The newest post in any Direct thread with the role, open or closed; `null` when the owner has no Direct thread with it. Home lists the roles with `null` last (Home, Roles) | topics |
 | `direct[].mark` | object | The role's mark, `glyph` and `colour` | role_marks, else derived |
 | `direct[].activity` | `working`, `has_it` or null | The role's own state among its open Direct threads with the owner, the set `unread` counts: `working` before `has_it`, then the newest `since` (D-278-1); `null` when it is in neither | activations, post_pickups |
 | `roles` | object | Each configured role's name to `{"mark": {"glyph", "colour"}, "picture"}`, for the marks drawn beside a sender; `picture` is the content hash of the role's picture, or `null` (Amendment 2026-12-05 (6)) | role_marks, else derived; pictures |
@@ -1249,7 +1265,7 @@ Superseded in part by Amendment 2026-12-05 (6): a role may also set a picture, a
 |---|---|
 | `GET /api/nav` | `works[]` and `general` gain `unread` (threads with unread posts) and `last_at`; `direct[]` gains `unread`, `mark` and `activity`; a new `roles` map of role to `mark` `{glyph, colour}` |
 | `GET /api/topics` rows, and `GET /api/direct/{role}`, which now gives `topics` rows of the same shape in place of `posts` | `root_text` (the root's text, to 600 bytes, and `root_more` true when cut), `repliers` (up to three roles, latest first), `unread` (boolean); `order=started` gives rows by the id of the thread's root post, the order threads started (`at` is shown and never sorted on), oldest first within the page, paged by `before` |
-| `GET /api/needs-you` rows | `asked_by`, the role whose post the owner owes |
+| `GET /api/needs-you` rows | `asked_by`, the role whose post the owner owes; `work`, the slug of the root's piece of work or stream, or null, as `topics[].work` in the thread list, so a row names its channel (D-297-3) |
 | Reads | The owner's last look at a thread is its `reads` row (topic, newest post seen, when), written by `POST /api/topics/{id}/seen` and only moved forward. A thread with no row is unread; the migration seeds a row for each thread that exists at its newest post |
 | `yard role mark` | `--glyph`, `--colour`, `--list`; refused with the holder's name when the pair is taken |
 
@@ -1739,7 +1755,7 @@ Each row opens a screen of its own.
 | Group | Rows |
 |---|---|
 | This device and your others | One row per passkey: its label and when it was last used. "Add a device", the flow "Add another passkey" runs today. A passkey's screen renames it and removes it; the last one cannot be removed. A kind that is `unknown` is not drawn |
-| What you see | "Notifications": the sheet of Amendment (9). "Hidden channels": the list of Amendment (10), which also stays reachable where that amendment put it |
+| What you see | "Notifications": the sheet of Amendment (9). "Hidden channels": the list of Amendment (10), which also stays reachable where that amendment put it. "Your picture": the sheet of Amendment (6), which moves here from More (D-305-1) |
 | How Yard runs | "Models", "Limits and timeouts": the operating settings (settings.md), each with its value, its default, who set it and why. "Files": space used of `files_max_total_bytes`, the kinds and the script hosts. "Roles": each role, opening its sheet |
 | The record | "Answers recorded for you": the list System held, with "Not what I said". "Backups": the last one, the nightly one, and where they go |
 | Stopping things | "Restart a role", "Stop a lane", "Restart the workers", with the sheets they have today. The last two are drawn in red |

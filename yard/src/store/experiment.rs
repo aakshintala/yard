@@ -117,6 +117,10 @@ pub struct CostDay {
     /// anyone else.
     pub misses_by_role: i64,
     pub misses_by_others: i64,
+    /// Journal lines written by the activations that ended that day, and
+    /// how many of those activations wrote none (section 9, journal use).
+    pub journal_lines: i64,
+    pub journal_none: i64,
     /// The long session's recorded day, if any.
     pub session: Option<SessionDay>,
 }
@@ -383,6 +387,8 @@ impl Store {
                     unprompted_notes: 0,
                     misses_by_role: 0,
                     misses_by_others: 0,
+                    journal_lines: 0,
+                    journal_none: 0,
                     session: self.session_day(role, day)?,
                 });
             }
@@ -469,6 +475,23 @@ impl Store {
             if let Some(at) = find(&mut out, &role, &day) {
                 out[at].misses_by_role = row.get(2)?;
                 out[at].misses_by_others = row.get(3)?;
+            }
+        }
+        let mut statement = self.conn.prepare(
+            "SELECT a.role, date(a.ended_at / 1000, 'unixepoch') AS day,
+                    coalesce(SUM(j.n), 0), SUM(j.n IS NULL)
+             FROM activations a
+             LEFT JOIN (SELECT activation, count(*) AS n FROM journal GROUP BY activation) j
+               ON j.activation = a.id
+             WHERE a.state = 'ended' AND date(a.ended_at / 1000, 'unixepoch') >= ?1
+             GROUP BY a.role, day",
+        )?;
+        let mut rows = statement.query(params![first])?;
+        while let Some(row) = rows.next()? {
+            let (role, day): (String, String) = (row.get(0)?, row.get(1)?);
+            if let Some(at) = find(&mut out, &role, &day) {
+                out[at].journal_lines = row.get(2)?;
+                out[at].journal_none = row.get(3)?;
             }
         }
         Ok(out)

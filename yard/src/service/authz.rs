@@ -3,8 +3,8 @@
 
 use super::actor::{Actor, role_of};
 use crate::cli::{
-    ActivationCommand, Command, CommitmentCommand, JobCommand, LessonCommand, RoleCommand,
-    TicketCommand, TokenCommand, WorkCommand,
+    ActivationCommand, Command, CommitmentCommand, JobCommand, JournalCommand, LessonCommand,
+    RoleCommand, TicketCommand, TokenCommand, WorkCommand,
 };
 use crate::conductor::{Event, ParkReason};
 use crate::config::Config;
@@ -539,6 +539,19 @@ pub fn authorize(
             _ if role => Ok(()),
             _ => refuse("print, list, start or stop activations"),
         },
+        // A role's journal is its own (roles.md, section 10): only a role
+        // writes a line, from its activation, which the store checks; a
+        // role reads its own lines, which the store holds it to by the
+        // caller's name, and the owner and admin read any.
+        Command::Journal { command } => match (command, who) {
+            (JournalCommand::Add { .. }, _) if role => Ok(()),
+            (JournalCommand::Add { .. }, _) => {
+                refuse("write a journal line: only a role's activation does")
+            }
+            (_, Owner | Admin) => Ok(()),
+            _ if role => Ok(()),
+            _ => refuse("read the journal: only a role, the owner or admin may"),
+        },
         Command::Session { .. } => match who {
             Admin => Ok(()),
             _ if role => Ok(()),
@@ -713,6 +726,9 @@ pub fn always_applied(command: &Command) -> bool {
             }
             // New with marks: its row holds under every `enforce` value.
             | Command::Role { .. }
+            // New with the journal (roles.md, section 10): a lane or a
+            // stranger never reads a role's lines, whatever `enforce`.
+            | Command::Journal { .. }
             | Command::Activation {
                 command: ActivationCommand::Start { .. } | ActivationCommand::Stop { .. }
             }

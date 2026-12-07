@@ -50,6 +50,22 @@ pub struct OpenCondition {
     pub detail: Option<String>,
 }
 
+/// The migration that added `condition_spans`: the report counts no wait
+/// time before it ran.
+const SPANS_MIGRATION: &str = "202612071200_condition_spans";
+
+/// One condition's line of `waits[]` (parks.md section 5).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WaitStat {
+    pub condition: String,
+    /// Times it opened in the window.
+    pub opened: u32,
+    /// Seconds it was open in the window, an open one counted to now.
+    pub open_secs: i64,
+    /// The most tickets it held at once, over its spans in the window.
+    pub peak_tickets: u32,
+}
+
 /// Who hears of condition `name` where no setting says: the role its
 /// alert and clearing line go to, and the other roles sent the same. The
 /// roles `[alerts]` names come from [`Store::condition_role`].
@@ -233,6 +249,7 @@ impl Store {
             "INSERT OR IGNORE INTO condition_holders (key, ticket) VALUES (?1, ?2)",
             params![key, ticket.0],
         )?;
+        self.raise_peak(&key, name)?;
         if let Some(tx) = tx {
             tx.commit()?;
         }
@@ -362,13 +379,19 @@ impl Store {
         Ok(())
     }
 
-    /// Open the row `key` for condition `name` when it is not open; return
-    /// when it opened.
+    /// Open the row `key` for condition `name` when it is not open, with a
+    /// new row of `condition_spans`; return when it opened.
     fn open_condition(&self, key: &str, name: &str) -> Result<Timestamp, StoreError> {
-        self.conn.execute(
+        let inserted = self.conn.execute(
             "INSERT OR IGNORE INTO conditions (key, opened_at, role) VALUES (?1, ?2, ?3)",
             params![key, self.now().0, self.condition_role(name)],
         )?;
+        if inserted == 1 {
+            self.conn.execute(
+                "INSERT INTO condition_spans (condition, opened_at) VALUES (?1, ?2)",
+                params![name, self.now().0],
+            )?;
+        }
         let opened = self.conn.query_row(
             "SELECT opened_at FROM conditions WHERE key = ?1",
             [key],
@@ -398,6 +421,7 @@ impl Store {
                 params![key, ticket.0],
             )?;
         }
+        self.raise_peak(&key, name)?;
         self.conn.execute(
             "UPDATE conditions SET detail = ?2 WHERE key = ?1",
             params![key, detail],
@@ -739,6 +763,10 @@ impl Store {
             .execute("DELETE FROM condition_holders WHERE key = ?1", [key])?;
         self.conn
             .execute("DELETE FROM conditions WHERE key = ?1", [key])?;
+        self.conn.execute(
+            "UPDATE condition_spans SET closed_at = ?2 WHERE condition = ?1 AND closed_at IS NULL",
+            params![name, self.now().0],
+        )?;
         let open_ms = (self.now().0 - opened).max(0);
         if alert_kind(name).is_some() && self.end_alerts(name, &wait_cleared(name, open_ms))? > 0 {
             return Ok(true);
@@ -800,6 +828,106 @@ impl Store {
     /// [`Self::condition_role`] and the other roles sent the same.
     fn condition_roles_now(&self, name: &str) -> (String, &'static [&'static str]) {
         (self.condition_role(name), condition_roles(name).1)
+    }
+
+    /// Raise the open span of condition `name` to the tickets holding the
+    /// row `key` now, when that is more than its peak so far.
+    fn raise_peak(&self, key: &str, name: &str) -> Result<(), StoreError> {
+        self.conn.execute(
+            "UPDATE condition_spans SET peak_tickets = MAX(peak_tickets,
+                 (SELECT COUNT(*) FROM condition_holders WHERE key = ?1))
+             WHERE condition = ?2 AND closed_at IS NULL",
+            params![key, name],
+        )?;
+        Ok(())
+    }
+
+    /// `waits[]` of `GET /api/rounds` (parks.md section 5, D-158-1) over the
+    /// window from `since` to now, and where the record starts for it: the
+    /// later of `since` and the time `condition_spans` was added, before
+    /// which nothing was recorded. Per condition: the spans that opened in
+    /// the window, counted whole (D-158-4): the seconds each was open, to its
+    /// close or now, and the most tickets one of them held at once. A span
+    /// that opened before the window is not counted and nothing is clipped.
+    /// Longest open first.
+    pub fn wait_report(&self, since: Timestamp) -> Result<(Vec<WaitStat>, Timestamp), StoreError> {
+        let added: i64 = self.conn.query_row(
+            "SELECT applied_at FROM migrations WHERE name = ?1",
+            [SPANS_MIGRATION],
+            |row| row.get(0),
+        )?;
+        let cut: i64 = self
+            .conn
+            .query_row("SELECT cut_at FROM condition_spans_cut", [], |row| {
+                row.get(0)
+            })
+            .unwrap_or(0);
+        let from = since.0.max(added).max(cut);
+        let now = self.now().0;
+        let mut statement = self.conn.prepare(
+            "SELECT condition, opened_at, closed_at, peak_tickets FROM condition_spans
+             WHERE opened_at >= ?1 ORDER BY id",
+        )?;
+        let rows: Vec<(String, i64, Option<i64>, u32)> = statement
+            .query_map([from], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+            })?
+            .collect::<Result<_, _>>()?;
+        let mut waits: Vec<(WaitStat, i64)> = Vec::new();
+        for (condition, opened, closed, peak) in rows {
+            let open_ms = (closed.unwrap_or(now).min(now) - opened).max(0);
+            let index = match waits.iter().position(|(w, _)| w.condition == condition) {
+                Some(index) => index,
+                None => {
+                    waits.push((
+                        WaitStat {
+                            condition,
+                            opened: 0,
+                            open_secs: 0,
+                            peak_tickets: 0,
+                        },
+                        0,
+                    ));
+                    waits.len() - 1
+                }
+            };
+            let (wait, ms) = &mut waits[index];
+            wait.opened += 1;
+            wait.peak_tickets = wait.peak_tickets.max(peak);
+            *ms += open_ms;
+        }
+        let mut waits: Vec<WaitStat> = waits
+            .into_iter()
+            .map(|(mut wait, ms)| {
+                wait.open_secs = ms / 1000;
+                wait
+            })
+            .collect();
+        waits.sort_by(|a, b| {
+            b.open_secs
+                .cmp(&a.open_secs)
+                .then(b.opened.cmp(&a.opened))
+                .then(a.condition.cmp(&b.condition))
+        });
+        Ok((waits, Timestamp(from)))
+    }
+
+    /// The daily delete of `condition_spans` (D-158-1): closed rows that
+    /// closed before `before` go, and the cut moves forward to `before`,
+    /// never back. Returns the rows deleted.
+    pub fn prune_condition_spans(&self, before: Timestamp) -> Result<usize, StoreError> {
+        let tx = self.transaction()?;
+        let deleted = self.conn.execute(
+            "DELETE FROM condition_spans WHERE closed_at IS NOT NULL AND closed_at < ?1",
+            [before.0],
+        )?;
+        self.conn.execute(
+            "INSERT INTO condition_spans_cut (id, cut_at) VALUES (1, ?1)
+             ON CONFLICT (id) DO UPDATE SET cut_at = MAX(cut_at, excluded.cut_at)",
+            [before.0],
+        )?;
+        tx.commit()?;
+        Ok(deleted)
     }
 
     /// The names of the conditions `ticket` holds.
