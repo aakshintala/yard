@@ -589,12 +589,31 @@ test("the header, the tab and the home-screen name read Yard, and no screen call
     assert.match(html, /<title>Yard(: [^<]+)?<\/title>/, file);
     assert.doesNotMatch(html.replace(/<!--[\s\S]*?-->/g, ""), /console/i, file);
   }
-  // Text the scripts put on screen: every string literal, with comments and calls on the console object left out.
+  // Text the scripts put on screen: every string literal, double, single or backtick quoted, read in one pass with the
+  // comments so a quote in a comment or a "//" in a string does not throw it off.
+  const literals = src => (src.match(/\/\*[\s\S]*?\*\/|\/\/[^\n]*|"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|`(?:[^`\\]|\\.)*`/g) || []).filter(t => !t.startsWith("/"));
+  assert.deepEqual(literals(`// it's "x"\nf('open the console', "a//b", \`c\`) /* 'd' */`), ["'open the console'", '"a//b"', "`c`"]);
   for (const file of ["app.js", "enrol.js", "origin.js"]) {
-    const code = fs.readFileSync(path.join(__dirname, file), "utf8").replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/.*$/gm, "");
-    const strings = code.match(/"(?:[^"\\\n]|\\.)*"|`(?:[^`\\]|\\.)*`/g) || [];
+    const strings = literals(fs.readFileSync(path.join(__dirname, file), "utf8"));
+    assert.ok(strings.length > 10 || file !== "app.js", file);
     for (const lit of strings) assert.doesNotMatch(lit, /\bconsole\b/i, `${file}: ${lit}`);
   }
+});
+
+/* The enrol page shows yardd's error as it is, so the name in that error is what the owner reads. */
+test("the enrol page shows yardd's refusal as sent, which names the app Yard", async () => {
+  const enrolSrc = fs.readFileSync(path.join(__dirname, "enrol.js"), "utf8");
+  const els = {}, el = sel => els[sel] || (els[sel] = { textContent: "", value: "abc", disabled: false, reset() {}, addEventListener(n, f) { this[n] = f; } });
+  const error = "Yard has no passkey set up: [console] rp_id and origin are not set";
+  const ctx = vm.createContext({
+    document: { querySelector: el }, JSON, Promise, Error,
+    window: { PublicKeyCredential: {} }, PublicKeyCredential: { parseCreationOptionsFromJSON: () => ({}) },
+    fetch: async () => ({ ok: false, status: 404, json: async () => ({ ok: false, error }) })
+  });
+  vm.runInContext(enrolSrc, ctx);
+  await el("#enrol").submit({ preventDefault() {} });
+  assert.equal(el("#status").textContent, `Not registered: ${error}`);
+  assert.doesNotMatch(el("#status").textContent.replace("[console]", ""), /console/i);
 });
 
 test("a row is unread when yardd says so; opening a thread clears its own", async () => {

@@ -860,6 +860,17 @@ fn a_console_with_no_relying_party_takes_no_writes_and_enrols_nothing() {
     code(&world, "code", "phone");
     let answer = post(world.addr, "/auth/enrol/options", &json!({"code": "code"}));
     assert_eq!(status(&answer), "404", "{answer}");
+    // The enrol page shows this error as it is: it names the app Yard, and
+    // "console" only as the config section to set (console-cards.md, The name).
+    let error = json_body(&answer)["error"].as_str().unwrap().to_string();
+    assert!(error.starts_with("Yard has no passkey set up"), "{error}");
+    assert!(
+        !error.replace("[console]", "").contains("console"),
+        "{error}"
+    );
+    let write = request(world.addr, None, "POST", TEST_WRITE, "{}", None);
+    let error = json_body(&write)["detail"].as_str().unwrap().to_string();
+    assert!(error.starts_with("Yard has no passkey set up"), "{error}");
     let answer = post(world.addr, "/auth/login/options", &json!({}));
     assert_eq!(status(&answer), "404", "{answer}");
 }
