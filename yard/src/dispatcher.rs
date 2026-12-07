@@ -483,11 +483,12 @@ impl Dispatcher {
                         && !closing.contains(&id)
                         && (self.store.is_held(id)? || !self.store.open_blockers(id)?.is_empty()));
                 if idle {
-                    self.store.condition_release(&open.name, id)?;
                     // A ticket let go of a harness wait needs a lane again,
                     // as one whose gap ended does (`end_harness_waits`).
                     if unmarked && ticket.state != TicketState::Closed {
-                        self.shared.lock().harness_resumed.insert(id);
+                        resume_harness_wait(&self.store, &self.shared, &open.name, id)?;
+                    } else {
+                        self.store.condition_release(&open.name, id)?;
                     }
                 }
             }
@@ -514,15 +515,13 @@ impl Dispatcher {
                 // The host's worker cannot read an entry, but a mark taken
                 // off is in yardd's own state: that wait ends now (D-164-2).
                 for id in self.store.harness_unmarked(&open.name)? {
-                    self.store.condition_release(&open.name, id)?;
-                    self.shared.lock().harness_resumed.insert(id);
+                    resume_harness_wait(&self.store, &self.shared, &open.name, id)?;
                 }
                 continue;
             }
             for (id, kind, tier) in self.store.harness_holders(&open.name)? {
                 if self.lanes.harness_gap(id, host, kind, tier) == Some(false) {
-                    self.store.condition_release(&open.name, id)?;
-                    self.shared.lock().harness_resumed.insert(id);
+                    resume_harness_wait(&self.store, &self.shared, &open.name, id)?;
                 }
             }
         }
@@ -1165,6 +1164,25 @@ pub fn pinned(events: &[EventRow], config: &Config) -> Option<String> {
         .then(|| config.service.host.clone())
 }
 
+/// Let `id` go of the harness wait `name` and mark it `harness_resumed`: it
+/// takes no lane until `admit` lets it in. The mark goes on before the
+/// release, so a lane count that sees the condition gone and then reads
+/// `harness_resumed` ([`lanes_in_use`]) always finds the ticket there, or
+/// running once admitted (t-336). A release that fails takes the mark off.
+fn resume_harness_wait(
+    store: &Store,
+    shared: &Shared,
+    name: &str,
+    id: TicketId,
+) -> Result<(), StoreError> {
+    let marked = shared.lock().harness_resumed.insert(id);
+    let released = store.condition_release(name, id);
+    if released.is_err() && marked {
+        shared.lock().harness_resumed.remove(&id);
+    }
+    released.map(|_| ())
+}
+
 /// The tickets taking a lane now, each with its host: held ones that are
 /// not stopped or waiting on an unpark, and every running pass.
 pub fn in_flight(
@@ -1590,15 +1608,17 @@ pub struct LaneUse {
 /// `exclude`, the ticket `admit` is judging. Only a ticket that takes a lane
 /// counts against the cap and shares its repo with a sweep: a parked ticket
 /// gave its lane up, and an unparked one has not taken one again. A ticket in
-/// `resumed` (`harness_resumed`: let go of a harness wait, not yet admitted)
-/// takes no lane until its pass runs. The console and `yard status` count
-/// lanes here; `admit` and placement count them with [`in_flight`], which
-/// judges each ticket the same way.
+/// `harness_resumed` (let go of a harness wait, not yet admitted) takes no
+/// lane until its pass runs; the set is read after the ticket's standing,
+/// so a wait released between the two reads is never counted (t-336, see
+/// [`resume_harness_wait`]). The console and `yard status` count lanes
+/// here; `admit` and placement count them with [`in_flight`], which judges
+/// each ticket the same way.
 pub fn lanes_in_use(
     store: &Store,
+    shared: &Shared,
     held: &[TicketId],
     running: &BTreeSet<TicketId>,
-    resumed: &BTreeSet<TicketId>,
     exclude: Option<TicketId>,
 ) -> Result<LaneUse, StoreError> {
     let mut lanes = LaneUse::default();
@@ -1610,7 +1630,8 @@ pub fn lanes_in_use(
             continue;
         }
         if running.contains(other)
-            || (!resumed.contains(other) && standing(store, *other)? == Standing::Taking)
+            || (standing(store, *other)? == Standing::Taking
+                && !shared.lock().harness_resumed.contains(other))
         {
             lanes.taking.push(*other);
         } else {
@@ -2352,8 +2373,7 @@ mod tests {
         while !done.load(std::sync::atomic::Ordering::SeqCst) {
             let (held, running) =
                 held_and_running(&store, &config, &shared, &config.service.host).unwrap();
-            let resumed = shared.lock().harness_resumed.clone();
-            let lanes = lanes_in_use(&store, &held, &running, &resumed, None).unwrap();
+            let lanes = lanes_in_use(&store, &shared, &held, &running, None).unwrap();
             most = most.max(lanes.taking.len());
         }
         handover.join().unwrap();
@@ -4290,14 +4310,13 @@ mod tests {
     #[test]
     fn a_ticket_that_waits_for_a_harness_takes_no_lane() {
         let lanes = Arc::new(Gap(Mutex::new(None)));
-        let (_, _, store, _, id, name) = harness_waiter("harness-lane", lanes);
+        let (_, shared, store, _, id, name) = harness_waiter("harness-lane", lanes);
         let running = BTreeSet::new();
-        let resumed = BTreeSet::new();
-        let used = lanes_in_use(&store, &[id], &running, &resumed, None).unwrap();
+        let used = lanes_in_use(&store, &shared, &[id], &running, None).unwrap();
         assert!(used.taking.is_empty(), "{used:?}");
         assert!(!takes_lane(&store, id).unwrap());
         store.condition_release(&name, id).unwrap();
-        let used = lanes_in_use(&store, &[id], &running, &resumed, None).unwrap();
+        let used = lanes_in_use(&store, &shared, &[id], &running, None).unwrap();
         assert_eq!(used.taking, [id]);
     }
 
@@ -4307,15 +4326,54 @@ mod tests {
     #[test]
     fn a_resumed_harness_waiter_takes_no_lane_until_its_pass_runs() {
         let lanes = Arc::new(Gap(Mutex::new(None)));
-        let (_, _, store, _, id, name) = harness_waiter("harness-resumed-lane", lanes);
-        store.condition_release(&name, id).unwrap();
-        let resumed = BTreeSet::from([id]);
-        let used = lanes_in_use(&store, &[id], &BTreeSet::new(), &resumed, None).unwrap();
+        let (_, shared, store, _, id, name) = harness_waiter("harness-resumed-lane", lanes);
+        resume_harness_wait(&store, &shared, &name, id).unwrap();
+        let used = lanes_in_use(&store, &shared, &[id], &BTreeSet::new(), None).unwrap();
         assert!(used.taking.is_empty(), "{used:?}");
         assert_eq!(used.held_parked, [id]);
         let running = BTreeSet::from([id]);
-        let used = lanes_in_use(&store, &[id], &running, &resumed, None).unwrap();
+        let used = lanes_in_use(&store, &shared, &[id], &running, None).unwrap();
         assert_eq!(used.taking, [id]);
+    }
+
+    /// t-336: a harness wait released while the console or `yard status`
+    /// counts lanes never shows its idle waiter taking a lane: the count
+    /// either sees the wait still held or finds the ticket resumed.
+    #[test]
+    fn a_harness_wait_released_mid_count_never_shows_its_waiter_taking_a_lane() {
+        let lanes = Arc::new(Gap(Mutex::new(None)));
+        let (dispatcher, shared, store, _, id, name) = harness_waiter("harness-resume-race", lanes);
+        let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let releaser = {
+            let (shared, done, name) = (shared.clone(), done.clone(), name.clone());
+            let database = dispatcher.config.database.clone();
+            std::thread::spawn(move || {
+                let clock: Arc<dyn Clock> =
+                    Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
+                let store = Store::open(&database, clock).unwrap();
+                for round in 0..500 {
+                    if round > 0 {
+                        // The ticket waits again; only while it is held does
+                        // the resumed mark come off, as a pass start does.
+                        store
+                            .harness_hold(&name, id, "build", crate::types::Tier::Normal, &[])
+                            .unwrap();
+                        shared.lock().harness_resumed.remove(&id);
+                    }
+                    resume_harness_wait(&store, &shared, &name, id).unwrap();
+                }
+                done.store(true, std::sync::atomic::Ordering::SeqCst);
+            })
+        };
+        let running = BTreeSet::new();
+        let mut counts = 0;
+        while !done.load(std::sync::atomic::Ordering::SeqCst) {
+            let used = lanes_in_use(&store, &shared, &[id], &running, None).unwrap();
+            assert!(used.taking.is_empty(), "an idle resumed waiter took a lane");
+            counts += 1;
+        }
+        releaser.join().unwrap();
+        assert!(counts > 0);
     }
 
     /// Every lane of `host` but `free` held by a filler ticket.
