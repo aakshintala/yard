@@ -559,8 +559,11 @@ impl Runner {
                 None => order.clone(),
             };
             let order = self.with_host_env(&order);
+            // A runner that is not confined runs as the worker's user, so
+            // the worker's `send` comes from the jobs' own uid.
             let config = LiveConfig {
                 token,
+                own_uid_sends: !self.confined,
                 ..self.config.live()
             };
             let config = match &order.check {

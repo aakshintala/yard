@@ -370,7 +370,7 @@ fn first_and_newest(entries: &[String], room: usize, left_out: &str) -> String {
 /// text written outside the team (a post body, an activation's final text)
 /// cannot pass for the head of a post entry: [`shown_posts`] counts a post
 /// as shown by that head alone.
-fn plain(text: &str) -> String {
+pub(crate) fn plain(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for line in text.split_inclusive('\n') {
         if line.starts_with("### P-") {
@@ -395,7 +395,7 @@ pub fn shown_posts(text: &str) -> Vec<i64> {
 /// holds: the brief's cap is hard. Config load keeps every budget above
 /// what a part's heading and left-out lines need, so this cuts nothing in
 /// practice.
-fn hold(mut part: Part) -> Part {
+pub(crate) fn hold(mut part: Part) -> Part {
     if part.text.len() > part.budget {
         let mut end = part.budget;
         while !part.text.is_char_boundary(end) {
@@ -445,13 +445,13 @@ fn park_event(store: &Store, seq: i64) -> Result<crate::store::EventRow, BriefEr
         .ok_or_else(|| StoreError::NoParkEvent(seq).into())
 }
 
-fn heading(name: &str) -> String {
+pub(crate) fn heading(name: &str) -> String {
     format!("## {name}\n\n")
 }
 
 /// A fixed text part: the heading and the text, cut at `budget` only by
 /// the caller's check.
-fn whole(name: &'static str, body: &str, budget: usize) -> Part {
+pub(crate) fn whole(name: &'static str, body: &str, budget: usize) -> Part {
     let mut text = heading(name);
     text.push_str(body.trim_end());
     text.push_str("\n\n");
@@ -461,7 +461,7 @@ fn whole(name: &'static str, body: &str, budget: usize) -> Part {
 /// Entries kept whole, in order, while they and the left-out line for the
 /// rest fit `budget` bytes with the heading. Returns the text and how many
 /// entries were kept.
-fn fit(
+pub(crate) fn fit(
     name: &'static str,
     entries: &[String],
     budget: usize,
@@ -499,7 +499,7 @@ fn fit(
 
 /// `text` cut to at most `max` bytes at a character boundary, marked when
 /// cut.
-fn cut(text: &str, max: usize) -> String {
+pub(crate) fn cut(text: &str, max: usize) -> String {
     if text.len() <= max {
         return text.to_string();
     }
@@ -662,7 +662,7 @@ pub fn matched_lessons(
     Ok(matched(store, name, role, subject, &rendered.text)?.1)
 }
 
-fn when(at: Timestamp) -> String {
+pub(crate) fn when(at: Timestamp) -> String {
     crate::store::format_at(at)
 }
 
@@ -1259,7 +1259,7 @@ pub fn new_repo_decision_lines(decisions: &[RepoDecision]) -> Vec<String> {
         .collect()
 }
 
-fn repo_entry(decision: &RepoDecision) -> String {
+pub(crate) fn repo_entry(decision: &RepoDecision) -> String {
     let post = &decision.post;
     let reach = post.decision.as_ref();
     let doc = reach.and_then(|reach| reach.doc.as_deref()).unwrap_or("-");
