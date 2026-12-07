@@ -2142,3 +2142,32 @@ Done when:
 - [ ] Reply on a whole post keeps what is in the box (test).
 - [ ] A quote longer than 2,000 bytes as written is cut to at most 2,000 bytes ending `> …`: at a line end, or, for one long line, at a whole character, never splitting one (tests of both, with multi-byte text).
 - [ ] The menu key and a right click offer Quote from 900px (test by keyboard).
+
+## Amendment 2026-12-07 (18): the thread fills a centered column
+
+On a wide screen the thread sat in a 72-character strip at the pane's left, about 580 px wide. On a 4K monitor two thirds of the pane stayed empty. The event lines centred themselves across the whole pane, far from the posts, and the reply box ran the full width under them.
+
+| Item | Rule |
+|---|---|
+| The column | An open thread is laid out in one column, at most 1,000 CSS px wide and centred in the pane. A narrower pane fills it, with today's 28 px padding at each side. The column holds the header row's contents (title and controls), the title block, every post, the day lines, the event lines, the activity line and the box with its Send. These all share the column's left and right edges |
+| What fills it | A post's text, a card, a question, a table and a code block may use the column's full width. A quote line keeps its 52-character cut. A question card is as wide as the column |
+| Event lines | Left-aligned with the posts' text, not centred across the pane |
+| What stays | The left column, the thread list, System, Settings, the ticket screen and forms keep their own widths. Below 900px nothing changes |
+| What it replaces | Where these differ for an open thread: "Measure" (the 72-character cap on the right pane) and Amendment 10's "Prose in the main column keeps the 72-character measure" |
+
+At 1,000 px a line of the 16 px face holds about 115 characters, more than the 60 to 80 characters typesetting advice gives. The posts here are short paragraphs, lists and cards, and the column is the agreed trade between line length and empty screen.
+
+Rejected: filling the pane with no cap. On a 4K monitor a line would run past 200 characters. Rejected: a 1,000 px column on the pane's left. All of the extra width would be empty on one side, which is the problem this amendment fixes. Rejected: keeping 72 characters.
+
+### Tickets
+
+### 55. The thread's column
+
+Depends on: nothing.
+
+Done when:
+- [ ] At a pane 2,400 px wide, the posts, the header's title and controls, the event lines and the box each span the same 1,000 px, with equal space at the left and right of the column. In a window 1,280 px wide, whose pane is narrower than 1,000 px plus padding, they fill the pane less 28 px at each side (rendered tests at both widths).
+- [ ] An owed question card is as wide as the column at both widths (test).
+- [ ] An event line's left edge is the posts' text's left edge (test).
+- [ ] The 390px layout, the System tab and the ticket screen render as before (existing tests pass unchanged).
+- [ ] `console-sketch.html` shows the column.
