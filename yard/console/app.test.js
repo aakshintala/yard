@@ -1563,6 +1563,26 @@ test("a Direct poll redraws the rows and leaves the composer alone", async () =>
   assert.match(page.el("#dm-posts").innerHTML, /Newest/);
 });
 
+test("Direct with only closed threads on its newest page replies in an open thread on an older page, loaded or not", async () => {
+  const posts = [], base = live(posts), t0 = fixture("direct/coordinator.json").topics[0];
+  const reply = body => ({ ok: true, status: 200, text: async () => JSON.stringify(body) });
+  const mk = (id, state) => ({ ...t0, id, state });
+  const mount = () => boot({ fixtures: false, wide: true, hash: "#dm/coordinator", fetch: async (u, o) =>
+    /direct\/coordinator\?before=90$/.test(u) ? reply({ role: "coordinator", topics: [mk(40, "closed"), mk(41, "open")], next_before: 30 })
+      : /direct\/coordinator\?before=30$/.test(u) ? reply({ role: "coordinator", topics: [mk(10, "open")], next_before: null })
+      : /direct\/coordinator$/.test(u) ? reply({ role: "coordinator", topics: [mk(95, "closed"), mk(96, "closed")], next_before: 90 }) : base(u, o) });
+  let page = mount(); await settle();
+  box(page, "dm.coordinator", "hello");
+  await page.click({ dataset: { send: "dm.coordinator" }, disabled: false });
+  assert.equal(posts.pop()[0], "api/topics/41/reply", "an older page not loaded");
+  page = mount(); await settle();
+  await page.click({ dataset: { dmOlder: "90" } });
+  page.run(`dmOlder.topics = dmOlder.topics.map(t => ({ ...t, state: "open" }))`);
+  box(page, "dm.coordinator", "again");
+  await page.click({ dataset: { send: "dm.coordinator" }, disabled: false });
+  assert.equal(posts.pop()[0], "api/topics/41/reply", "an older page loaded");
+});
+
 test("Direct shows Show older when a page has next_before, and prepends what it fetches", async () => {
   const base = live([]), old = { ...fixture("direct/coordinator.json").topics[0], id: 40, title: "from long ago", state: "closed" };
   const reply = body => ({ ok: true, status: 200, text: async () => JSON.stringify(body) });
