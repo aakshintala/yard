@@ -713,7 +713,8 @@ The left column. Fixture: `fixtures/nav.json`.
 | `direct[].unread` | integer | The owner's Direct threads with the role that hold unread posts | topics, reads |
 | `direct[].mark` | object | The role's mark, `glyph` and `colour` | role_marks, else derived |
 | `direct[].activity` | `working`, `has_it` or null | The role's own state among its open Direct threads with the owner, the set `unread` counts: `working` before `has_it`, then the newest `since` (D-278-1); `null` when it is in neither | activations, post_pickups |
-| `roles` | object | Each configured role's name to `{"mark": {"glyph", "colour"}}`, for the marks drawn beside a sender | role_marks, else derived |
+| `roles` | object | Each configured role's name to `{"mark": {"glyph", "colour"}, "picture"}`, for the marks drawn beside a sender; `picture` is the content hash of the role's picture, or `null` (Amendment 2026-12-05 (6)) | role_marks, else derived; pictures |
+| `owner.picture` | string or null | The content hash of the owner's picture; `null` without one | pictures |
 | `system.state` | `running`, `paused`, `trouble` | The dot beside System: `trouble` while `yardd` has an open alert topic or any open `conditions[]` entry (an alert that is not a root is history and does not count), else `paused` while paused, else `running` | memory, open `yardd` alert roots, conditions |
 
 ### GET /api/topics (threads)

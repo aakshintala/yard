@@ -1304,6 +1304,22 @@ pub enum RoleCommand {
         #[arg(long)]
         by: Option<String>,
     },
+    /// Set the caller's own picture from a PNG, JPEG or WebP file, or clear
+    /// it with `--clear`. The file is told by its leading bytes, not its
+    /// name; at most 512 KB, 64 to 1024 pixels a side. The console draws it
+    /// in place of the mark.
+    #[command(group(clap::ArgGroup::new("picture").required(true).args(["file", "clear"])))]
+    Picture {
+        /// The picture file; `-` reads it from stdin.
+        file: Option<PathBuf>,
+        /// Clear the picture: the console draws the mark again.
+        #[arg(long)]
+        clear: bool,
+        /// Whose picture: the caller's own name, checked against its token.
+        /// Default: the caller.
+        #[arg(long)]
+        by: Option<String>,
+    },
 }
 
 #[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
@@ -2075,6 +2091,31 @@ pub(crate) fn request(command: &Command) -> Result<Request, CliError> {
         *parks = Some(PathBuf::from("-"));
         let files = crate::import::read_park_dir(&dir)?;
         stdin = serde_json::to_string(&files)?;
+    }
+    // A picture is bytes, not text: it goes as base64, refused here when it
+    // is over the limit, so it never outgrows the request.
+    if let Command::Role {
+        command: RoleCommand::Picture {
+            file: Some(path), ..
+        },
+    } = &mut command
+    {
+        use base64::Engine as _;
+        let bytes = match path.as_os_str() == "-" {
+            true => {
+                let mut bytes = Vec::new();
+                std::io::stdin()
+                    .read_to_end(&mut bytes)
+                    .map_err(CliError::Body)?;
+                bytes
+            }
+            false => std::fs::read(&*path).map_err(CliError::Body)?,
+        };
+        if bytes.len() > crate::store::PICTURE_MAX_BYTES {
+            crate::store::check_picture(&bytes)?;
+        }
+        *path = PathBuf::from("-");
+        stdin = base64::engine::general_purpose::STANDARD.encode(bytes);
     }
     let file = match &mut command {
         Command::Ticket {
@@ -2855,6 +2896,9 @@ pub fn execute_store_on(
             *list,
             by.as_deref(),
         ),
+        Command::Role {
+            command: RoleCommand::Picture { file, clear, by },
+        } => role_picture(store, config, file.as_deref(), *clear, by.as_deref(), stdin),
         Command::Work {
             command: WorkCommand::List,
         } => {
@@ -3582,7 +3626,7 @@ pub fn by_of(command: &mut Command) -> Option<&mut Option<String>> {
             command: ActivationCommand::Start { by, .. },
         }
         | Command::Role {
-            command: RoleCommand::Mark { by, .. },
+            command: RoleCommand::Mark { by, .. } | RoleCommand::Picture { by, .. },
         } => Some(by),
         Command::Ticket {
             command: TicketCommand::New(new),
@@ -3631,6 +3675,53 @@ fn role_mark(
         change.role, change.new.colour, change.new.glyph, change.old.colour, change.old.glyph
     );
     Output::new(change, text)
+}
+
+/// `yard role picture`: set `by`'s own picture from `file`, or clear it.
+/// `-` is the file as [`request`] sends it: its bytes in base64 on stdin.
+fn role_picture(
+    store: &Store,
+    config: &Config,
+    file: Option<&Path>,
+    clear: bool,
+    by: Option<&str>,
+    stdin: &mut dyn Read,
+) -> Result<Output, CliError> {
+    let name = by.ok_or_else(|| CliError::Usage("give --by".to_string()))?;
+    if !config.role_names().contains(&name) {
+        return Err(CliError::Usage(format!(
+            "{name} is not a configured role: a role sets its own picture, the owner theirs on the console"
+        )));
+    }
+    if clear {
+        let had = store.clear_picture(name, name)?;
+        let text = match had {
+            true => format!("{name}: picture cleared"),
+            false => format!("{name} has no picture"),
+        };
+        return Output::new(serde_json::json!({ "name": name, "cleared": had }), text);
+    }
+    let path = file.ok_or_else(|| CliError::Usage("give a file or --clear".to_string()))?;
+    let bytes = match path.as_os_str() == "-" {
+        true => {
+            use base64::Engine as _;
+            let mut text = String::new();
+            stdin.read_to_string(&mut text).map_err(CliError::Body)?;
+            base64::engine::general_purpose::STANDARD
+                .decode(text.trim())
+                .map_err(|_| CliError::Usage("stdin is not the picture in base64".to_string()))?
+        }
+        false => std::fs::read(path).map_err(CliError::Body)?,
+    };
+    let set = store.set_picture(name, &bytes, name)?;
+    let text = format!(
+        "{name}: picture set, {} {} by {} pixels, {} KB",
+        set.mime,
+        set.width,
+        set.height,
+        set.size.div_ceil(1024)
+    );
+    Output::new(set, text)
 }
 
 /// Who a `yard job stop` reports to: the role a `stopped` park is for.
@@ -4960,6 +5051,83 @@ mod tests {
                 .to_string();
             assert!(refused.contains(flag[1]), "{refused}");
         }
+    }
+
+    /// `yard role picture`: a file is told by its bytes, not its name; a
+    /// wrong type, an SVG, a file over 512 KB and one outside the pixel
+    /// bounds are refused and store nothing; `--clear` clears; only a
+    /// configured role's own name.
+    #[test]
+    fn role_picture_sets_by_the_bytes_and_refuses_a_bad_file_storing_nothing() {
+        use crate::store::picture_samples::{SVG, gif, jpeg, png};
+        let world = World::new("role-picture");
+        let role = world.config.role_names()[0].to_string();
+        let file = |name: &str, bytes: &[u8]| {
+            let path = world.dir.join(name);
+            std::fs::write(&path, bytes).unwrap();
+            path.to_str().unwrap().to_string()
+        };
+        let picture = |path: &str| world.yard(&["role", "picture", path, "--by", &role]);
+        // A PNG named .gif is a PNG.
+        let set = picture(&file("face.gif", &png(128, 128))).unwrap();
+        assert_eq!(set.value["type"], "image/png", "{}", set.text);
+        let stored = world.store.picture(&role).unwrap().unwrap();
+        let mut large = png(200, 200);
+        large.resize(crate::store::PICTURE_MAX_BYTES + 1, 0);
+        for (name, bytes, why) in [
+            ("face.png", gif(), "PNG, JPEG or WebP"),
+            ("face.png", SVG.to_vec(), "SVG"),
+            ("face.svg", SVG.to_vec(), "SVG"),
+            ("big.png", large, "512 KB"),
+            ("small.jpg", jpeg(40, 40), "40 by 40"),
+            ("wide.png", png(1500, 300), "1500 by 300"),
+        ] {
+            let refused = picture(&file(name, &bytes)).unwrap_err().to_string();
+            assert!(refused.contains(why), "{name}: {refused}");
+            assert_eq!(world.store.picture(&role).unwrap().as_ref(), Some(&stored));
+        }
+        // The bytes as the socket carries them: base64 on stdin.
+        let path = file("face.jpg", &jpeg(100, 100));
+        let cli = Cli::try_parse_from(["yard", "role", "picture", &path, "--by", &role]).unwrap();
+        let sent = request(&cli.command).unwrap();
+        assert!(matches!(
+            &sent.command,
+            Command::Role { command: RoleCommand::Picture { file: Some(file), .. } } if file.as_os_str() == "-"
+        ));
+        world
+            .yard_with_stdin(&["role", "picture", "-", "--by", &role], &sent.stdin)
+            .unwrap();
+        assert_eq!(
+            world.store.picture(&role).unwrap().unwrap().bytes,
+            jpeg(100, 100)
+        );
+        // A file over the limit is refused before it is sent.
+        let mut large = jpeg(100, 100);
+        large.resize(crate::store::PICTURE_MAX_BYTES + 1, 0);
+        let path = file("large.jpg", &large);
+        let cli = Cli::try_parse_from(["yard", "role", "picture", &path, "--by", &role]).unwrap();
+        assert!(
+            request(&cli.command)
+                .unwrap_err()
+                .to_string()
+                .contains("512 KB")
+        );
+        // A name that is no role, the owner's included, sets nothing.
+        for name in ["owner", "nobody"] {
+            let refused = world
+                .yard(&["role", "picture", &path, "--by", name])
+                .unwrap_err()
+                .to_string();
+            assert!(refused.contains("not a configured role"), "{refused}");
+            assert_eq!(world.store.picture(name).unwrap(), None);
+        }
+        let cleared = world
+            .yard(&["role", "picture", "--clear", "--by", &role])
+            .unwrap();
+        assert_eq!(cleared.value["cleared"], true);
+        assert_eq!(world.store.picture(&role).unwrap(), None);
+        let args = ["yard", "--config", "unused.toml", "role", "picture"];
+        assert!(Cli::try_parse_from(args).is_err(), "a file or --clear");
     }
 
     #[test]

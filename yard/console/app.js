@@ -295,11 +295,31 @@ function markDraw(n) {
   return g ? { path: g.path, colour: c ? c.light : null } : null;   // the page has one light theme: the light value
 }
 const roleStyle = n => { const d = markDraw(n); return d && d.colour ? ` style="--role:${esc(d.colour)}"` : ""; };
+/* Pictures (Amendment 2026-12-05 (6)): nav gives the content hash of a role's or the owner's picture. It is drawn in a
+   circle over the mark, which shows while it loads and stays when it fails: a picture that fails is not asked for again
+   until its hash changes. */
+const brokenPictures = new Set();
+const ownPicture = () => !!((data.nav || {}).owner || {}).picture;
+function pictureUrl(n) {
+  const nav = data.nav || {}, hash = n === "owner" ? (nav.owner || {}).picture : n === "yardd" ? null : ((nav.roles || {})[n] || {}).picture;
+  const url = hash ? `api/pictures/${encodeURIComponent(n)}?v=${encodeURIComponent(hash)}` : null;
+  return url && !brokenPictures.has(url) ? url : null;
+}
 const mark = (n, sm) => {
-  const d = markDraw(n), cls = `mark${sm ? " sm" : ""}`;
-  if (!d) return `<span class="${cls}" data-role="${esc(n)}" aria-hidden="true">${esc(nameOf(n)[0])}</span>`;
-  return `<span class="${cls} glyph${d.colour ? "" : " fixed"}" data-role="${esc(n)}"${roleStyle(n)} aria-hidden="true"><svg viewBox="0 0 24 24" fill-rule="evenodd"><path d="${esc(d.path)}"/></svg></span>`;
+  const d = markDraw(n), cls = `mark${sm ? " sm" : ""}`, url = pictureUrl(n);
+  const pic = url ? `<img class="pic" src="${esc(url)}" alt="" decoding="async">` : "";
+  if (!d) return `<span class="${cls}" data-role="${esc(n)}" aria-hidden="true">${esc(nameOf(n)[0])}${pic}</span>`;
+  return `<span class="${cls} glyph${d.colour ? "" : " fixed"}" data-role="${esc(n)}"${roleStyle(n)} aria-hidden="true"><svg viewBox="0 0 24 24" fill-rule="evenodd"><path d="${esc(d.path)}"/></svg>${pic}</span>`;
 };
+/* Load and error do not bubble: caught on the way down. A loaded picture hides the mark under it; a failed one goes. */
+document.addEventListener("load", e => { const t = e.target; if (t && t.classList && t.classList.contains("pic")) t.parentNode.classList.add("pic-on"); }, true);
+document.addEventListener("error", e => {
+  const t = e.target;
+  if (!t || !t.classList || !t.classList.contains("pic")) return;
+  brokenPictures.add(t.getAttribute("src"));
+  t.parentNode.classList.remove("pic-on");
+  t.remove();
+}, true);
 
 function toast(msg) {
   const t = $("#toast"); t.textContent = ""; t.textContent = msg;   // always rendered: a region that appears with its text is not announced
@@ -926,6 +946,8 @@ function systemHtml(d) {
       ${a.retracted ? "" : `<button type="button" class="new" data-retract="${esc(a.decision)}" aria-label="Not what I said: ${esc(a.text)}">Not what I said</button>`}</li>`).join("")}</ul>` : "<p>None in the last 30 days.</p>"}</div>`);
   cards.push(`<div><h3>Passkeys</h3>${(d.passkeys || []).length ? `<dl>${d.passkeys.map(k => `<dt>${esc(k.label)}<br><span class="note">${PASSKEY_KIND[k.kind] || PASSKEY_KIND.unknown}</span></dt><dd>${k.last_used_at ? `used ${hm(k.last_used_at)}` : "not used yet"}</dd>`).join("")}</dl>
     <a class="btn" href="enrol">Add another passkey</a>` : `<p>None registered. Run <code>yard owner enroll</code> on the yardd host, then open <a href="enrol">Register a passkey</a>.</p>`}</div>`);
+  cards.push(`<div><h3>Your picture</h3><p class="picrow">${mark("owner")}<span>${ownPicture() ? "Shown beside your posts in place of your mark." : "None: your mark is shown."}</span></p>
+    <button type="button" class="new" data-picture="sheet">Your picture</button></div>`);
   cards.push(`<div><h3>Controls</h3><p>${on ? "Pause stops new work from starting. Work in flight finishes." : pausedBy(l)}</p><div class="linkrow">${[["pause", "Pause yard"], ["resume", "Resume yard"], ["restart-role", "Restart a role"], ["restart-workers", "Restart yardd's workers"], ["stop-lane", "Stop a lane"]].map(([k, t]) =>
     `<button type="button" class="new${k === "stop-lane" || k === "restart-workers" ? " danger" : ""}" data-action="${k}" ${(k === "pause" && !on) || (k === "resume" && on) ? "disabled" : ""}>${t}</button>`).join("")}</div></div>`);
   const banner = on ? "" : `<div class="banner" role="status"><div><p><b>Yard is paused.</b> ${pausedBy(l)}</p><p class="q">New work waits. Work already running finishes.</p></div>
@@ -1076,6 +1098,40 @@ function actionSheet(title, buttons) {
   $("#sheet-body").innerHTML = `<h3 id="sheet-title">${esc(title)}</h3><div class="acts list-acts">${buttons}<button type="button" class="new" data-sheet="cancel">Cancel</button></div>`;
   s._ok = null; s._check = null;
   if (!s.open) s.showModal();
+}
+/* Your picture: a file or the camera roll, sent as its bytes; Remove clears it. yardd reads the type from the bytes. */
+function pictureSheet() {
+  const has = ownPicture();
+  actionSheet("Your picture", `<p class="q">A PNG, JPEG or WebP, at most 512 KB and 64 to 1024 pixels a side. It is shown in a circle wherever your mark is.</p>
+    <p class="picrow">${mark("owner")}<span>${has ? "Your picture now." : "No picture: your mark is shown."}</span></p>
+    <div class="field"><label for="pic-file">Picture</label><input type="file" id="pic-file" accept="image/png,image/jpeg,image/webp"></div>
+    <button type="button" class="send" data-picture="set">Use this picture</button>${has ? `<button type="button" class="new danger" data-picture="clear">Remove your picture</button>` : ""}`);
+}
+async function pictureWrite(how) {
+  if (how === "set") {
+    const i = $("#pic-file"), f = i && i.files && i.files[0];
+    if (!f) { toast("Pick a picture first"); return; }
+    if (await sendBytes("POST", "picture", f, "Your picture is set") && $("#sheet").open) $("#sheet").close();
+    return;
+  }
+  if (await sendBytes("DELETE", "picture", null, "Your picture is cleared") && $("#sheet").open) $("#sheet").close();
+}
+/* A write whose body is bytes, not JSON: the session alone, signing in once when yardd asks, as send does. */
+async function sendBytes(method, path, body, done) {
+  if (FIXTURES) { toast("fixtures: nothing was sent"); return false; }
+  try {
+    for (let tried = false; ; tried = true) {
+      const opt = { method, headers: { Accept: "application/json" } };
+      if (body) { opt.headers["Content-Type"] = "application/octet-stream"; opt.body = body; }
+      const r = await fetch(new URL(`api/${path}`, location.href), opt);
+      const j = await r.json().catch(() => ({}));
+      if (needsSignIn(r, j) && !tried) { await signIn(); continue; }
+      if (!r.ok || !j.ok) { toast(`Not sent: ${why(j, r)}`); return false; }
+      toast(j.text || done);
+      refresh();
+      return j;
+    }
+  } catch (e) { toast(`Not sent: ${e.message}`); return false; }
 }
 const doneButton = id => `<button type="button" class="new" data-done="${esc(id)}"><span aria-hidden="true">✓</span> Done</button>`;
 const muteLabel = t => `<button type="button" class="new" data-mute="${esc(t.id)}" data-muted="${t.muted}">${t.muted ? "Unmute" : "Mute"}</button>`;
@@ -1315,6 +1371,7 @@ document.addEventListener("click", async e => {
     return;
   }
   if (d.retract) { retractSheet(d.retract); return; }
+  if (d.picture) { if (d.picture === "sheet") pictureSheet(); else await pictureWrite(d.picture); return; }
   if (d.action) { sheetForAction(d.action, d.lane); return; }
   if (d.dmOlder) {
     if (b.disabled) return;
