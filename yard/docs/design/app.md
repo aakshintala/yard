@@ -164,7 +164,6 @@ Depends on 24. Done when:
 - [ ] The reply box sends; it grows to eight lines; on iPhone it sits above the keyboard; a draft survives leaving the thread.
 - [ ] The header is one row with the title cut to one line; the whole title and the members are the first block of the thread's scroll, and a role's post is drawn in full in every thread (console-api.md, Amendment 2026-12-07 (16); rendered tests).
 - [ ] On the Mac the thread opens in the rail beside the channel and keeps its place while another channel is picked; under 1100 points wide it covers the main column (rendered tests at 1200 and 1000).
-- [ ] A post opened with Show more has Show less at its foot. A reply to the thread's root, or to the post just above it, has no quote row, and the root has no Reply control, as on the page (rendered tests).
 - [ ] Owner step: typing, autocorrect and dictation in the reply box on the iPhone and the Mac.
 
 ### 7. Cards

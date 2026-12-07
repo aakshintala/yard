@@ -2070,7 +2070,7 @@ The text decides, by its picks, in this order:
 
 | Picks | The thread |
 |---|---|
-| A channel | Is in that channel, with every tagged role tagged and every copied role copied (`work` set, `to` not, as today). `#general` sends no `work`: the thread is in General, as one started there today, with its tags and copies |
+| A channel | Is in that channel, with every tagged role tagged and every copied role copied (`work` set, `to` not, as today). The pick, not the text, says which channel: picking the General row sends no `work`, and the thread is in General as one started there today, with its tags and copies. A piece of work sends its own `work`, even one whose slug is `general` |
 | No channel, one tagged role | Is the Direct conversation with that role, as the role chip made it |
 | No channel, several tagged roles | Follows "Several roles on a new thread" (Amendment 10) |
 | No channel, no tagged role | Is in General, and the triage role places it, as today. Copied roles are copied |
@@ -2085,7 +2085,7 @@ The text decides, by its picks, in this order:
 | What Quote does | Writes the selected text into the box as a Markdown quote, each line starting `> `, followed by an empty line, and puts the cursor after it. Text already in the box stays: the quote goes after it, with an empty line between, so several quotes build one reply. The box takes focus; the selection is cleared |
 | What the reply answers | The reply's `reply_to` is the post of the last part quoted. Reply on a whole post (Amendment 16) does the same and also keeps what is in the box |
 | Size | A quote as written into the box, its `> ` marks and any last line counted, is at most 2,000 bytes. A longer one is cut at the last line end that leaves room for a last line `> …`; where no line end does, it is cut at the last whole character that does. The cut never splits a character |
-| Where | In a thread and in Direct. A new thread has no posts to quote |
+| Where | In a thread and in Direct. A new thread has no posts to quote. In Direct, Quote is offered only on posts of the thread the box replies to; a post of another thread is quoted from that thread, opened |
 
 Rejected: a picker that stays open to choose several roles at once. It is the list of toggles again, and it covered the text while the owner typed. Rejected: keeping a chip for the piece of work. A channel is the piece of work's place, and `#` names it the way `@` names a role. Rejected: adding Quote to the system's own selection menu on a phone. A web page cannot add to it.
 
@@ -2108,7 +2108,7 @@ Done when:
 - [ ] In a new thread `#` opens the channel panel; a hidden channel is listed only once letters are typed; a second channel pick replaces the first; `#` in a reply box opens nothing (tests).
 - [ ] A new thread started in a channel opens with its `#<slug>` picked, one on a role's page with `@<role>` picked, and one from home empty (tests).
 - [ ] A draft with a picked role and a picked channel, restored after leaving the thread and after a reload, still tags that role and goes to that channel; a draft with the same names pasted does neither (tests).
-- [ ] `#general` with a tagged role sends no `work` and the role in `tags` (test).
+- [ ] Picking the General row with a tagged role sends no `work` and the role in `tags`; picking a piece of work whose slug is `general` sends its `work` (tests).
 - [ ] Each row of "Where a new thread goes" sends the `work`, `to`, `tags` and `cc` it gives, a thread that only copies a role among them (one test per row).
 - [ ] `console/check.sh` and the fixtures are updated.
 
