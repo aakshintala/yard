@@ -9058,10 +9058,20 @@ fn a_role_posts_reads_and_removes_its_files_on_the_socket() {
     let error = refusal(ask_role(&world, &flywheel, &["file", "purge"], ""));
     assert!(error.contains("purge"), "{error}");
 
-    // Its sender removes it: the read drops it and it is no longer served.
+    // Its sender removes it: the read still lists it, marked removed, and it
+    // is no longer served.
     answered(ask_role(&world, &surveyor, &["file", "rm", &id], ""));
     let read = answered(ask_role(&world, &flywheel, &["read", "--id", &post], ""));
-    assert!(read.value.get("files").is_none(), "{}", read.value);
+    assert_eq!(read.value["files"][0]["id"], json!(notes));
+    assert_eq!(read.value["files"][0]["removed"], json!(true));
+    assert!(
+        read.notes
+            .iter()
+            .any(|line| line.starts_with(&format!("file\t{id}\tmarkdown\t"))
+                && line.ends_with("\tremoved")),
+        "{:?}",
+        read.notes
+    );
     let error = refusal(ask_role(
         &world,
         &flywheel,
@@ -9069,6 +9079,19 @@ fn a_role_posts_reads_and_removes_its_files_on_the_socket() {
         "",
     ));
     assert!(error.contains("no file"), "{error}");
+
+    // A post with no file carries an empty `files`.
+    let bare = answered(ask_role(
+        &world,
+        &surveyor,
+        &[
+            "post", "--from", "surveyor", "--to", "owner", "--kind", "note", "--text", "bare",
+        ],
+        "",
+    ));
+    let bare = bare.value["id"].as_i64().unwrap().to_string();
+    let read = answered(ask_role(&world, &flywheel, &["read", "--id", &bare], ""));
+    assert_eq!(read.value["files"], json!([]), "{}", read.value);
 }
 
 /// An eleventh file, an unknown id or a used one refuses the whole post.

@@ -195,33 +195,41 @@ pub(super) fn get(
 
 /// One file under its post in `yard read`'s lines: `file`, id, kind, size
 /// and the name escaped, tab-separated.
+/// A removed file ends its line with `removed`, one whose bytes are gone
+/// with `missing`.
 fn file_line(row: &FileRow) -> String {
-    format!(
+    let mut line = format!(
         "file\t{}\t{}\t{}\t{}",
         row.id,
         row.kind.word(),
         row.size,
         escape(&row.name)
-    )
+    );
+    if row.removed {
+        line.push_str("\tremoved");
+    } else if row.missing {
+        line.push_str("\tmissing");
+    }
+    line
 }
 
-/// `output` of a read of `posts`, with each post's files that are not
-/// removed: `files` on the post in JSON, and a line each after the post's
-/// line, or for a body printed as it is, in the notes.
+/// `output` of a read of `posts`, with each post's files, removed ones
+/// included and marked, as the console's reads give them (`[]` for a post
+/// with none): `files` on the post in JSON, and a line each after the
+/// post's line, or for a body printed as it is, in the notes.
 pub(super) fn with_files(
     store: &Store,
     mut output: Output,
     posts: &[i64],
 ) -> Result<Output, CliError> {
     let mut files = store.post_files(posts)?;
-    files.retain(|_, rows| {
-        rows.retain(|row| !row.removed);
-        !rows.is_empty()
-    });
-    if files.is_empty() {
-        return Ok(output);
+    for post in posts {
+        files.entry(*post).or_default();
     }
     add_files(&mut output.value, &files);
+    if files.values().all(Vec::is_empty) {
+        return Ok(output);
+    }
     if output.raw {
         output.notes.extend(files.values().flatten().map(file_line));
         return Ok(output);
@@ -252,7 +260,12 @@ fn add_files(value: &mut Value, files: &BTreeMap<i64, Vec<FileRow>>) {
             if map.contains_key("sender")
                 && let Some(on) = id.and_then(|id| files.get(&id))
             {
-                map.insert("files".into(), on.iter().map(listed).collect());
+                map.insert(
+                    "files".into(),
+                    on.iter()
+                        .map(|row| serde_json::to_value(row).unwrap_or(Value::Null))
+                        .collect(),
+                );
             }
             for (key, inner) in map.iter_mut() {
                 if key != "files" {

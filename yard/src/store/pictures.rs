@@ -369,11 +369,13 @@ pub mod samples {
         out
     }
 
-    /// A GIF of a fine size: a wrong type.
+    /// A GIF of a fine size, with no image data: a wrong type.
     pub fn gif() -> Vec<u8> {
         let mut out = b"GIF89a".to_vec();
         out.extend(200u16.to_le_bytes());
         out.extend(200u16.to_le_bytes());
+        // The rest of the screen descriptor, then the trailer.
+        out.extend([0, 0, 0, 0x3b]);
         out
     }
 

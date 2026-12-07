@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -89,6 +89,17 @@ fn an_image_or_pdf_is_told_by_its_bytes_and_text_by_its_name() {
         let row = add(name, b"x").unwrap();
         assert_eq!((row.kind, row.width), (kind, None), "{name}");
     }
+    // A signature with no image behind it is not an image, and nothing
+    // else is made of bytes that are not text.
+    assert_eq!(code(add("a.png", b"\x89PNG\r\n\x1a\nnot a png")), "kind");
+    assert_eq!(code(add("a.jpg", &[0xff, 0xd8, 0xff, 0x00, 0x01])), "kind");
+    assert_eq!(code(add("a.webp", b"RIFF\0\0\0\0WEBPnot a webp")), "kind");
+    assert_eq!(code(add("a.png", &picture_samples::png(0, 5))), "kind");
+    // A GIF's header is ASCII, so ASCII text under it reads as text.
+    assert_eq!(
+        add("a.md", b"GIF89a hello").unwrap().kind,
+        FileKind::Markdown
+    );
     // Text with a NUL byte, and bytes that are not UTF-8, are refused.
     assert_eq!(code(add("a.txt", b"one\0two")), "kind");
     assert_eq!(code(add("a.txt", &[0xff, 0xfe, 0x00])), "kind");
@@ -465,4 +476,166 @@ fn a_waiting_upload_past_its_hour_cannot_be_read_even_before_a_sweep() {
     post_of(store, "surveyor", kept.id);
     world.clock.advance(Duration::from_secs(61 * 60));
     store.readable_file(kept.id, "surveyor").unwrap();
+}
+
+/// Two ends of the same room: an upload by the console counts what a role's
+/// open upload has reserved, and the reverse.
+#[test]
+fn a_whole_upload_counts_what_an_open_upload_reserved() {
+    let world = world("shared-room");
+    let store = &world.store;
+    let total = FileLimits {
+        max_total: 15,
+        ..limits()
+    };
+    let open = store.begin_upload("a.txt", 10, "r", &total).unwrap();
+    // 10 + 10 > 15: the console's upload is refused while the role's is open.
+    assert_eq!(
+        code(store.add_file("b.txt", &[b'b'; 10], "owner", &total)),
+        "size"
+    );
+    // The disk floor counts the bytes the open upload has still to write.
+    let free = crate::gauges::free_bytes(&store.files_dir().unwrap()).unwrap();
+    let tight = FileLimits {
+        floor_bytes: free - 5,
+        ..limits()
+    };
+    assert_eq!(
+        code(store.add_file("c.txt", b"0123456789", "owner", &tight)),
+        "size"
+    );
+    // The upload that is ended is not counted against itself.
+    store
+        .upload_chunk(open, "r", 0, b"0123456789", &total)
+        .unwrap();
+    let row = store
+        .end_upload(open, "r", &sha256_hex(b"0123456789"), &total)
+        .unwrap();
+    assert_eq!(row.size, 10);
+    // Ended, it is a file: the total still holds it.
+    assert_eq!(
+        code(store.add_file("b.txt", &[b'b'; 10], "owner", &total)),
+        "size"
+    );
+}
+
+/// A connection of its own, as each request of `yardd` opens one; a store
+/// is not `Send`, so each thread opens its own.
+fn handle(db: &Path, clock: &Arc<FakeClock>) -> Store {
+    Store::open(db, clock.clone()).unwrap()
+}
+
+#[test]
+fn concurrent_begins_cannot_both_take_the_room_one_of_them_needs() {
+    let world = world("begin-race");
+    let (db, clock) = (world.dir.join("yard.db"), world.clock.clone());
+    let total = FileLimits {
+        max_total: 15,
+        ..limits()
+    };
+    for round in 0..10 {
+        let barrier = std::sync::Barrier::new(6);
+        let taken: Vec<_> = std::thread::scope(|scope| {
+            let jobs: Vec<_> = (0..6)
+                .map(|_| {
+                    scope.spawn(|| {
+                        let store = handle(&db, &clock);
+                        barrier.wait();
+                        store.begin_upload("a.txt", 10, "r", &total)
+                    })
+                })
+                .collect();
+            jobs.into_iter().map(|job| job.join().unwrap()).collect()
+        });
+        let begun: Vec<i64> = taken
+            .iter()
+            .filter_map(|id| id.as_ref().ok())
+            .copied()
+            .collect();
+        assert_eq!(begun.len(), 1, "round {round}: {taken:?}");
+        // The one that began can send its chunk and end.
+        let store = &world.store;
+        store
+            .upload_chunk(begun[0], "r", 0, b"0123456789", &total)
+            .unwrap();
+        let row = store
+            .end_upload(begun[0], "r", &sha256_hex(b"0123456789"), &total)
+            .unwrap();
+        store.remove_file(row.id, "owner").unwrap();
+        store.purge_files(true).unwrap();
+    }
+}
+
+#[test]
+fn a_purge_never_deletes_the_bytes_of_an_upload_that_reuses_them() {
+    let world = world("purge-race");
+    let (db, clock) = (world.dir.join("yard.db"), world.clock.clone());
+    let store = &world.store;
+    // Many unused hashes make the purge take a while; the one reused sorts
+    // last, so it is deleted last.
+    let mut hashes: Vec<(String, String)> = (0..5000)
+        .map(|n| {
+            (
+                sha256_hex(format!("unused {n}").as_bytes()),
+                format!("unused {n}"),
+            )
+        })
+        .collect();
+    hashes.sort();
+    let (reused_hash, reused) = hashes.pop().unwrap();
+    let dir = store.files_dir().unwrap();
+    std::fs::create_dir_all(&dir).unwrap();
+    for (hash, text) in &hashes {
+        std::fs::write(dir.join(hash), text).unwrap();
+    }
+    let row = store
+        .add_file("a.txt", reused.as_bytes(), "r", &limits())
+        .unwrap();
+    assert_eq!(row.hash, reused_hash);
+    store.remove_file(row.id, "owner").unwrap();
+    let barrier = std::sync::Barrier::new(2);
+    let added = std::thread::scope(|scope| {
+        let purge = scope.spawn(|| {
+            let store = handle(&db, &clock);
+            barrier.wait();
+            store.purge_files(true).unwrap();
+        });
+        let store = handle(&db, &clock);
+        barrier.wait();
+        // Let the purge pick its hashes; it then has thousands to delete.
+        std::thread::sleep(Duration::from_millis(15));
+        let added = store.add_file("again.txt", reused.as_bytes(), "r", &limits());
+        purge.join().unwrap();
+        added.unwrap()
+    });
+    let again = store.file(added.id).unwrap().unwrap();
+    assert!(!again.missing, "the new upload's bytes were purged");
+}
+
+#[test]
+fn an_id_is_never_given_twice() {
+    let world = world("ids");
+    let store = &world.store;
+    let old = store
+        .add_file("old.html", HTML, "surveyor", &limits())
+        .unwrap();
+    world.clock.advance(Duration::from_secs(61 * 60));
+    let new = store
+        .add_file("new.html", b"<p>new", "surveyor", &limits())
+        .unwrap();
+    assert_ne!(old.id, new.id);
+    let post = post(store, "surveyor");
+    assert_eq!(
+        code(store.attach_files(post, &[old.id], "surveyor")),
+        "files"
+    );
+    // The same for a role's open uploads.
+    let first = store.begin_upload("a.txt", 1, "r", &limits()).unwrap();
+    world.clock.advance(Duration::from_secs(61 * 60));
+    let second = store.begin_upload("b.txt", 1, "r", &limits()).unwrap();
+    assert_ne!(first, second);
+    assert_eq!(
+        code(store.upload_chunk(first, "r", 0, b"a", &limits())),
+        "files"
+    );
 }

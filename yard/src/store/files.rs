@@ -223,19 +223,34 @@ pub fn clean_name(name: &str) -> String {
     }
 }
 
+/// An image or PDF by its leading bytes. An image counts only when its
+/// header also gives a size in pixels, so a signature followed by anything
+/// else is not an image and is never served as one.
 fn sniff(bytes: &[u8]) -> Option<FileKind> {
-    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
-        Some(FileKind::Png)
+    let kind = if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        // The first chunk is IHDR, 13 bytes long.
+        if bytes.get(8..12) != Some(&[0, 0, 0, 13]) {
+            return None;
+        }
+        FileKind::Png
     } else if bytes.starts_with(&[0xff, 0xd8, 0xff]) {
-        Some(FileKind::Jpeg)
+        FileKind::Jpeg
     } else if bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
-        Some(FileKind::Webp)
+        FileKind::Webp
     } else if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
-        Some(FileKind::Gif)
+        // A GIF's header is ASCII: its trailer byte tells it from text.
+        if bytes.last() != Some(&0x3b) {
+            return None;
+        }
+        FileKind::Gif
     } else if bytes.starts_with(b"%PDF-") {
-        Some(FileKind::Pdf)
+        return Some(FileKind::Pdf);
     } else {
-        None
+        return None;
+    };
+    match image_size(kind, bytes) {
+        Some((width, height)) if width > 0 && height > 0 => Some(kind),
+        _ => None,
     }
 }
 
@@ -474,8 +489,16 @@ impl Store {
     /// Whether `extra` more bytes fit: with what `files/` holds and what the
     /// open uploads declared, under the total; with what they have still to
     /// write, over the disk's floor. Refused, coded `size`. A chunked upload
-    /// checks this before it writes, not only at its end.
-    fn check_room(&self, limits: &FileLimits, extra: u64) -> Result<(), StoreError> {
+    /// checks this before it writes, not only at its end. `own` is an open
+    /// upload being finalized: its reservation is not counted twice. Call it
+    /// inside the transaction that then writes, so a check and the write it
+    /// allows are one step.
+    fn check_room(
+        &self,
+        limits: &FileLimits,
+        extra: u64,
+        own: Option<i64>,
+    ) -> Result<(), StoreError> {
         let dir = self.files_dir()?;
         let held: u64 = stored(&dir)?.values().sum();
         let mut declared = 0u64;
@@ -485,6 +508,9 @@ impl Store {
             statement.query_map([], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)))?;
         for open in open {
             let (id, size) = open?;
+            if own == Some(id) {
+                continue;
+            }
             let written = std::fs::metadata(dir.join(UPLOADS).join(id.to_string()))
                 .map_or(0, |meta| meta.len());
             declared += size as u64;
@@ -525,6 +551,20 @@ impl Store {
         by: &str,
         limits: &FileLimits,
     ) -> Result<FileRow, StoreError> {
+        self.store_file(name, bytes, by, limits, None)
+    }
+
+    /// [`Store::add_file`], for the bytes of open upload `own` when it is
+    /// being ended. One transaction: the room check, the bytes and the row
+    /// are one step against other uploads and `yard file purge`.
+    fn store_file(
+        &self,
+        name: &str,
+        bytes: &[u8],
+        by: &str,
+        limits: &FileLimits,
+        own: Option<i64>,
+    ) -> Result<FileRow, StoreError> {
         let size = bytes.len() as u64;
         if size > limits.max_bytes {
             return Err(too_large(size, limits.max_bytes));
@@ -532,61 +572,42 @@ impl Store {
         let name = clean_name(name);
         let kind = kind_of(&name, bytes, &limits.kinds)?;
         let dir = self.files_dir()?;
-        self.sweep_uploads()?;
-        let hash = sha256_hex(bytes);
-        let path = dir.join(&hash);
-        if !path.is_file() {
-            let held: u64 = stored(&dir)?.values().sum();
-            if held + size > limits.max_total {
-                return Err(refused(
-                    "size",
-                    format!(
-                        "files hold {} MB; this file would pass the most, {} MB",
-                        held / 1_000_000,
-                        limits.max_total / 1_000_000
-                    ),
-                ));
+        self.joined(|| {
+            self.sweep_uploads()?;
+            let hash = sha256_hex(bytes);
+            let path = dir.join(&hash);
+            if !path.is_file() {
+                self.check_room(limits, size, own)?;
+                let partial = dir.join(format!(".{hash}"));
+                let mut file =
+                    std::fs::File::create(&partial).map_err(|error| io(&partial, error))?;
+                file.write_all(bytes)
+                    .and_then(|()| file.sync_all())
+                    .map_err(|error| io(&partial, error))?;
+                std::fs::rename(&partial, &path).map_err(|error| io(&path, error))?;
             }
-            std::fs::create_dir_all(&dir).map_err(|error| io(&dir, error))?;
-            let free = crate::gauges::free_bytes(&dir).unwrap_or(0);
-            if free.saturating_sub(size) < limits.floor_bytes {
-                return Err(refused(
-                    "size",
-                    format!(
-                        "the disk has {} MB free; this file would take it under its floor of {} MB",
-                        free / 1_000_000,
-                        limits.floor_bytes / 1_000_000
-                    ),
-                ));
-            }
-            let partial = dir.join(format!(".{hash}"));
-            let mut file = std::fs::File::create(&partial).map_err(|error| io(&partial, error))?;
-            file.write_all(bytes)
-                .and_then(|()| file.sync_all())
-                .map_err(|error| io(&partial, error))?;
-            std::fs::rename(&partial, &path).map_err(|error| io(&path, error))?;
-        }
-        let (width, height) = image_size(kind, bytes).unzip();
-        let at = self.now().0;
-        self.conn.execute(
-            "INSERT INTO files (post, name, kind, size, hash, width, height, by, at)
-             VALUES (NULL, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-            params![name, kind.word(), size as i64, hash, width, height, by, at],
-        )?;
-        let id = self.conn.last_insert_rowid();
-        Ok(FileRow {
-            id,
-            post: None,
-            name,
-            kind,
-            size,
-            width,
-            height,
-            removed: false,
-            missing: false,
-            hash,
-            by: by.to_string(),
-            at,
+            let (width, height) = image_size(kind, bytes).unzip();
+            let at = self.now().0;
+            self.conn.execute(
+                "INSERT INTO files (post, name, kind, size, hash, width, height, by, at)
+                 VALUES (NULL, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                params![name, kind.word(), size as i64, hash, width, height, by, at],
+            )?;
+            let id = self.conn.last_insert_rowid();
+            Ok(FileRow {
+                id,
+                post: None,
+                name,
+                kind,
+                size,
+                width,
+                height,
+                removed: false,
+                missing: false,
+                hash,
+                by: by.to_string(),
+                at,
+            })
         })
     }
 
@@ -791,18 +812,24 @@ impl Store {
     }
 
     /// `yard file purge`: the hashes no row uses, deleted when `yes`.
+    ///
+    /// The scan and the deletes are one transaction, so an upload that
+    /// reuses a hash waits for the purge and then stores it again, or got
+    /// its row in first and keeps the bytes.
     pub fn purge_files(&self, yes: bool) -> Result<Purge, StoreError> {
-        let unused = self.unused_hashes()?;
-        let dir = self.files_dir()?;
-        if yes {
-            for hash in unused.keys() {
-                std::fs::remove_file(dir.join(hash)).map_err(|error| io(&dir, error))?;
+        self.joined(|| {
+            let unused = self.unused_hashes()?;
+            let dir = self.files_dir()?;
+            if yes {
+                for hash in unused.keys() {
+                    std::fs::remove_file(dir.join(hash)).map_err(|error| io(&dir, error))?;
+                }
             }
-        }
-        Ok(Purge {
-            bytes: unused.values().sum(),
-            hashes: unused.into_keys().collect(),
-            deleted: yes,
+            Ok(Purge {
+                bytes: unused.values().sum(),
+                hashes: unused.into_keys().collect(),
+                deleted: yes,
+            })
         })
     }
 
@@ -843,18 +870,22 @@ impl Store {
         if size > limits.max_bytes {
             return Err(too_large(size, limits.max_bytes));
         }
-        self.sweep_uploads()?;
-        self.check_room(limits, size)?;
-        let dir = self.files_dir()?.join(UPLOADS);
-        std::fs::create_dir_all(&dir).map_err(|error| io(&dir, error))?;
-        self.conn.execute(
-            "INSERT INTO file_uploads (by, name, size, at) VALUES (?1, ?2, ?3, ?4)",
-            params![by, name, size as i64, self.now().0],
-        )?;
-        let id = self.conn.last_insert_rowid();
-        let path = dir.join(id.to_string());
-        std::fs::File::create(&path).map_err(|error| io(&path, error))?;
-        Ok(id)
+        // The room check and the reservation are one step: two begins
+        // cannot both see the room one of them takes.
+        self.joined(|| {
+            self.sweep_uploads()?;
+            self.check_room(limits, size, None)?;
+            let dir = self.files_dir()?.join(UPLOADS);
+            std::fs::create_dir_all(&dir).map_err(|error| io(&dir, error))?;
+            self.conn.execute(
+                "INSERT INTO file_uploads (by, name, size, at) VALUES (?1, ?2, ?3, ?4)",
+                params![by, name, size as i64, self.now().0],
+            )?;
+            let id = self.conn.last_insert_rowid();
+            let path = dir.join(id.to_string());
+            std::fs::File::create(&path).map_err(|error| io(&path, error))?;
+            Ok(id)
+        })
     }
 
     fn upload(&self, id: i64, by: &str) -> Result<(String, u64, PathBuf), StoreError> {
@@ -907,7 +938,7 @@ impl Store {
         if held + bytes.len() as u64 > size {
             return Err(too_large(held + bytes.len() as u64, size));
         }
-        self.check_room(limits, 0)?;
+        self.check_room(limits, 0, None)?;
         let mut file = std::fs::OpenOptions::new()
             .append(true)
             .open(&path)
@@ -925,34 +956,38 @@ impl Store {
         hash: &str,
         limits: &FileLimits,
     ) -> Result<FileRow, StoreError> {
-        let (name, size, path) = self.upload(id, by)?;
-        let bytes = std::fs::read(&path).map_err(|error| io(&path, error))?;
-        let drop = || -> Result<(), StoreError> {
-            let _ = std::fs::remove_file(&path);
-            self.conn
-                .execute("DELETE FROM file_uploads WHERE id = ?1", [id])?;
-            Ok(())
-        };
-        if bytes.len() as u64 != size {
+        self.joined::<_, StoreError>(|| {
+            let (name, size, path) = self.upload(id, by)?;
+            let bytes = std::fs::read(&path).map_err(|error| io(&path, error))?;
+            let drop = || -> Result<(), StoreError> {
+                let _ = std::fs::remove_file(&path);
+                self.conn
+                    .execute("DELETE FROM file_uploads WHERE id = ?1", [id])?;
+                Ok(())
+            };
+            // A refusal drops the upload too, so the closure returns it as
+            // a value: an `Err` would roll the drop back.
+            if bytes.len() as u64 != size {
+                drop()?;
+                return Ok(Err(refused(
+                    "size",
+                    format!(
+                        "upload {id} holds {} bytes, not the {size} begun",
+                        bytes.len()
+                    ),
+                )));
+            }
+            if sha256_hex(&bytes) != hash.to_ascii_lowercase() {
+                drop()?;
+                return Ok(Err(refused(
+                    "files",
+                    format!("upload {id}'s bytes do not match its hash"),
+                )));
+            }
+            let added = self.store_file(&name, &bytes, by, limits, Some(id));
             drop()?;
-            return Err(refused(
-                "size",
-                format!(
-                    "upload {id} holds {} bytes, not the {size} begun",
-                    bytes.len()
-                ),
-            ));
-        }
-        if sha256_hex(&bytes) != hash.to_ascii_lowercase() {
-            drop()?;
-            return Err(refused(
-                "files",
-                format!("upload {id}'s bytes do not match its hash"),
-            ));
-        }
-        let added = self.add_file(&name, &bytes, by, limits);
-        drop()?;
-        added
+            Ok(added)
+        })?
     }
 }
 

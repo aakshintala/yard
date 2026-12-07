@@ -3,9 +3,11 @@
 -- their SHA-256; a row holds the post, the name kept for show, the kind,
 -- the size, the hash and, for an image, its size in pixels. A row with no
 -- post is an upload waiting for its post: it is dropped after an hour.
--- Removing keeps the row, marked, and the bytes.
+-- Removing keeps the row, marked, and the bytes. An id is never given
+-- twice (AUTOINCREMENT): a post that names an expired upload's id must not
+-- find another file under it.
 CREATE TABLE files (
-    id      INTEGER PRIMARY KEY,
+    id      INTEGER PRIMARY KEY AUTOINCREMENT,
     post    INTEGER REFERENCES posts (id),
     name    TEXT    NOT NULL,
     kind    TEXT    NOT NULL,
@@ -25,7 +27,7 @@ CREATE INDEX files_hash ON files (hash);
 -- The bytes so far are in `files/.uploads/<id>`. One not ended within an
 -- hour is dropped.
 CREATE TABLE file_uploads (
-    id   INTEGER PRIMARY KEY,
+    id   INTEGER PRIMARY KEY AUTOINCREMENT,
     by   TEXT    NOT NULL,
     name TEXT    NOT NULL,
     size INTEGER NOT NULL,
