@@ -2005,7 +2005,7 @@ Rejected: a header that shrinks as the thread scrolls. One fixed row does the sa
 | Where | "Between roles" is a row at the foot of Channels, above "Hidden channels". It opens a list drawn as a channel is, loading the next page when its end is reached: one entry per thread, the roles in it, its title and its latest post's headline |
 | Counts | It adds to no count, shows no unread mark and sends no notification. A thread in it never appears in Needs you |
 | Opening one | It opens as any thread, with every post in full. The owner's reply makes the owner a member, as today: the thread leaves this list and joins the owner's own |
-| A thread of a piece of work | Stays listed in its channel too, as `work=<slug>` gives today |
+| A thread of a piece of work | Is in this list like any other. Its channel is unchanged: a stream's channel lists every thread, the owner a member or not, and any other channel lists the owner's threads only, as `GET /api/topics` gives today. The entry here names its piece of work |
 | A role that wants the owner to see a thread | Names the owner as a copy, `--cc owner`, which makes the owner a member. This list is for what a role did not think to copy |
 
 Rejected: listing these threads in the owner's own lists. They are the roles' working talk, several an hour, and would bury the threads that ask for the owner. Rejected: bringing back "all threads", which mixed the owner's threads with these.
