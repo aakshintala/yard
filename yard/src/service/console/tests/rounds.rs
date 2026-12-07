@@ -345,3 +345,77 @@ fn a_ticket_shows_its_rounds_each_findings_cause_and_each_rounds_causes() {
         ]})
     );
 }
+
+/// A verify is sent every finding open when it starts, not only the ones the
+/// last fix named: a retried verify closes the regression the first one added,
+/// and that closure shows in the round it happened in (1336, 1339).
+#[test]
+fn a_retried_verify_closes_the_regression_the_first_one_added() {
+    use super::tickets::{LEASE, sha};
+    use crate::store::{Cause, Verdict};
+
+    let world = world("ticket-retried-verify", Duration::from_secs(5));
+    let id = filed(&world, "surveyor", "Retried");
+    let found = reviewed(&world, id, &[Cause::Implementation]);
+    let fixed = Event::Fixed {
+        job: JobId(1),
+        commit: sha("b"),
+        round: 1,
+        report: None,
+        findings: found.clone(),
+        unclaimed: Vec::new(),
+        evidence_notes: Vec::new(),
+    };
+    append(&world, id, &[fixed]);
+    let holder = holder("box");
+    let held = crate::store::Held {
+        ticket: id,
+        holder: &holder,
+        lease: LEASE,
+    };
+    let run = world.store.start_run(id, "box").unwrap();
+    let verify = |sent: &[crate::types::FindingId], open: &[crate::types::FindingId], new: &[String]| {
+        let job = world
+            .store
+            .new_job(run, id, crate::ports::job_runner::JobKind::Verify)
+            .unwrap()
+            .id;
+        let verdict = Verdict {
+            commit: &sha("b"),
+            job,
+            sent,
+            open,
+            surveyor: &[],
+            new,
+            preexisting: &[],
+            causes: &[],
+            elsewhere: &[],
+        };
+        world
+            .store
+            .record_verify(held, verdict, |open, _, causes| {
+                Event::Verified {
+                    job,
+                    commit: sha("b"),
+                    open: open.to_vec(),
+                    surveyor: Vec::new(),
+                    causes: causes.clone(),
+                    reading: None,
+                    unquoted: Vec::new(),
+                    node: None,
+                }
+                .to_row()
+            })
+            .unwrap()
+    };
+    // The first verify keeps the finding and adds a regression; the retry,
+    // sent both, closes the regression and keeps the finding.
+    let added = verify(&found, &found, &["src/a.rs:9: a leak".to_string()]);
+    verify(&[found[0], added[0]], &found, &[]);
+
+    let one = json_of(&world, &format!("/api/tickets/{id}"));
+    assert_eq!(one["findings"][1]["id"], added[0].0);
+    assert_eq!(one["findings"][1]["state"], "closed");
+    assert_eq!(one["findings"][1]["closed"], 1);
+    assert_eq!(one["findings"][0]["closed"], Value::Null);
+}

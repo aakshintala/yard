@@ -149,7 +149,7 @@ One ticket. Fixture: `fixtures/tickets/*.json`. Unknown id: 404. Every ticket th
 | `findings[].state` | `open`, `closed` | | findings.state |
 | `findings[].text` | string | First line of the finding | findings.body |
 | `findings[].raised` | integer | Round it was raised in: 0 for a finding of a review before any fix, `n` for one the verify of round `n` added | the first `review.done` or `verify.done` that names it |
-| `findings[].closed` | integer or null | Round whose verify closed it, or the round in which a settle closed it; `null` while open | `verify.done`, `findings.settled` |
+| `findings[].closed` | integer or null | Round whose verify closed it (a verify is sent every finding open when it starts, so a retried verify can close one an earlier verify added), or the round in which a settle closed it; `null` while open | `verify.done`, `findings.settled` |
 | `round_causes[].round` | integer | The fix round, from 1 | `fix.done`, in order |
 | `round_causes[].causes[]` | `{cause, share}` | Each cause of the findings the round's fix was sent, with the fraction of the round it takes: 1/`n` per finding of `n`, by the cause the store holds now. The shares of a round sum to 1; a round sent no findings (a CI fix) has none | `fix.done`.findings, findings.cause |
 | `note` | string or null | Why a ready ticket waits, such as a hold | not stored yet (a hold is a flywheel post today); `null` until it is |
@@ -179,7 +179,7 @@ One ticket. Fixture: `fixtures/tickets/*.json`. Unknown id: 404. Every ticket th
 | `spend.tokens[].total` | integer | Tokens of that kind | jobs.input_tokens, output_tokens, cache_read_tokens, cache_write_tokens |
 | `spend.tokens[].jobs` | integer | How many of `spend.jobs` gave that kind; fewer means the total is partial | that column not NULL |
 
-The ticket's page reads, in order: title; position, and the park when parked; Problem; After this (or the intro when the body has neither); Done when; Review, with each finding's first line, its cause and the round it was raised in, and the round it closed in or "open"; Spend; Decisions, one a row, a replaced one behind "Show replaced"; Topics; then Steps, a `<details>` closed except while the ticket is parked. It lists its topics with the owner, open first, from `GET /api/topics?state=open&ticket=<id>` and then `GET /api/topics?state=closed&ticket=<id>`; with none, the Topics section and its heading are absent.
+The ticket's page reads, in order: title; position, and the park when parked; Problem; After this (or the intro when the body has neither); Done when; Review, with the fix-round count (`rounds`, apart from the review round) and each finding's first line, its cause and the round it was raised in, and the round it closed in or "open"; Spend; Decisions, one a row, a replaced one behind "Show replaced"; Topics; then Steps, a `<details>` closed except while the ticket is parked. It lists its topics with the owner, open first, from `GET /api/topics?state=open&ticket=<id>` and then `GET /api/topics?state=closed&ticket=<id>`; with none, the Topics section and its heading are absent.
 
 ### GET /api/roles
 
@@ -364,7 +364,7 @@ Fix rounds and their causes over the tickets whose `merge.done` is in the last `
 | `description_notes[]` | `{filer, notes}` | Missing-part notes sent in the window, per filer, most first (descriptions.md, section 3); by note time, not by merge | posts |
 | `park_moves[]` | `{reason, from, to, moves}` | `yard park move` per reason and pair of roles in the window, most first (parks.md, section 5) | `park.moved` |
 
-System shows `by_cause` over the last 7 days as one table, "Fix rounds by cause, last 7 days": cause, rounds, share; with no fix round in the window it says "No fix rounds in the last 7 days."
+System shows `by_cause` over the last 7 days as one table, "Fix rounds by cause, last 7 days": cause, rounds, share; with no fix round in the window (every `per_ticket` bucket but `0` empty) it says "No fix rounds in the last 7 days."; with rounds but an empty `by_cause` (each was a CI fix sent no finding) it says how many tickets needed fix rounds and that none has a cause
 
 ## Write endpoints
 

@@ -1730,6 +1730,11 @@ test("System shows fix rounds by cause over the last 7 days, and says so with no
   assert.match(html, /Over 3 tickets merged\./);
   page.run(`data["rounds?days=7"] = { tickets: 0, per_ticket: [], by_cause: [], description_notes: [], park_moves: [] }`);
   assert.match(page.run("systemHtml(data.system)"), /No fix rounds in the last 7 days\./);
+  // Fix rounds that were sent no finding (CI fixes) have no cause, but they ran.
+  page.run(`data["rounds?days=7"] = { tickets: 1, per_ticket: [{ rounds: "0", tickets: 0 }, { rounds: "1", tickets: 1 }], by_cause: [], description_notes: [], park_moves: [] }`);
+  const ci = page.run("systemHtml(data.system)");
+  assert.doesNotMatch(ci, /No fix rounds/);
+  assert.match(ci, /1 ticket needed fix rounds in the last 7 days; none was sent a finding/);
 });
 
 test("the ticket's review lists each finding with its cause and rounds", async () => {
@@ -1739,6 +1744,9 @@ test("the ticket's review lists each finding with its cause and rounds", async (
   const html = page.run(`ticketView(${JSON.stringify(fixture("tickets/t-44.json"))}, [{ topics: [] }, { topics: [], next_before: null }])`);
   assert.match(html, /<li>src\/copy\.rs:17: the selection ends one cell short <span class="meta">implementation · found in the first review · closed in round 1<\/span><\/li>/);
   assert.match(html, /<li>docs\/copy\.md does not say whether a copy keeps trailing spaces <span class="meta">spec gap · found in round 1 · open<\/span><\/li>/);
+  // The fix-round count is its own sentence, apart from review.round (the first review is round 1): t-44 has one fix round.
+  assert.match(html, /Round 2\. 1 fix round so far\./);
+  assert.match(page.run(`ticketView(${JSON.stringify({ ...fixture("tickets/t-44.json"), rounds: 9 })}, [{ topics: [] }, { topics: [], next_before: null }])`), /9 fix rounds so far\./);
   const none = page.run(`ticketView(${JSON.stringify(fixture("tickets/t-41.json"))}, [{ topics: [] }, { topics: [], next_before: null }])`);
   assert.doesNotMatch(none, /class="findings"/);
 });

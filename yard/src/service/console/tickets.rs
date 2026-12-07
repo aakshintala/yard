@@ -398,21 +398,18 @@ fn rounds(store: &Store, read: &Read) -> Result<(Value, Value), StoreError> {
             }
             Event::Fixed { findings, .. } => sent_by_round.push(findings.clone()),
             Event::Verified { open, .. } => {
-                for id in open {
-                    raised.entry(*id).or_insert(round);
-                }
-                // Older records name no findings on `fix.done`: the verify
-                // was sent every finding not closed yet.
-                let sent: Vec<FindingId> = match sent_by_round.last() {
-                    Some(sent) if !sent.is_empty() => sent.clone(),
-                    _ => raised
-                        .keys()
-                        .filter(|id| !closed.contains_key(id))
-                        .copied()
-                        .collect(),
-                };
+                // A verify is sent every finding open when it starts: those
+                // raised and not closed yet, and not the ones it adds.
+                let sent: Vec<FindingId> = raised
+                    .keys()
+                    .filter(|id| !closed.contains_key(id))
+                    .copied()
+                    .collect();
                 for id in sent.iter().filter(|id| !open.contains(id)) {
                     closed.entry(*id).or_insert(round);
+                }
+                for id in open {
+                    raised.entry(*id).or_insert(round);
                 }
             }
             Event::FindingsSettled { findings, .. } => {
