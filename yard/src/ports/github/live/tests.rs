@@ -2,7 +2,7 @@
 //! adapter reads, in the shapes GitHub's REST reference documents.
 
 use std::cell::RefCell;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
@@ -42,12 +42,72 @@ fn key() -> &'static (String, Vec<u8>) {
     })
 }
 
-/// The key written to a file of the test's own, as config names it.
-pub(crate) fn key_file(test: &str) -> PathBuf {
+/// The key written to a file of the test's own, as config names it. The file
+/// goes when the guard drops, pass or fail: hold it while the key is read.
+pub(crate) fn key_file(test: &str) -> KeyFile {
+    key_file_with(test, |file| {
+        std::io::Write::write_all(file, key().0.as_bytes())
+    })
+}
+
+/// [`key_file`] with the write itself handed in, so a test can make it fail
+/// part way.
+fn key_file_with(
+    test: &str,
+    write: impl FnOnce(&mut std::fs::File) -> std::io::Result<()>,
+) -> KeyFile {
     let path =
         std::env::temp_dir().join(format!("yard-github-key-{}-{test}.pem", std::process::id()));
-    std::fs::write(&path, &key().0).unwrap();
-    path
+    // The guard first, so the path is owned before the write begins; a write
+    // that fails part way removes its partial file before the test fails.
+    let file = KeyFile(path);
+    crate::ports::job_runner::fake::write_or_remove(&file.0, write).unwrap();
+    file
+}
+
+/// A key write that fails part way, as on a full disk, fails the test and
+/// leaves no partial key file behind.
+#[test]
+fn a_failed_key_write_leaves_no_partial_file() {
+    let path =
+        std::env::temp_dir().join(format!("yard-github-key-{}-failed.pem", std::process::id()));
+    let failed = std::panic::catch_unwind(|| {
+        key_file_with("failed", |file| {
+            std::io::Write::write_all(file, b"-----BEGIN RSA PRIV")?;
+            Err(std::io::Error::from_raw_os_error(libc::ENOSPC))
+        })
+    });
+    assert!(failed.is_err(), "a failed write fails the test");
+    assert!(!path.exists(), "{} was left", path.display());
+}
+
+/// A key file [`key_file`] wrote, removed on drop.
+pub(crate) struct KeyFile(PathBuf);
+
+impl std::ops::Deref for KeyFile {
+    type Target = PathBuf;
+    fn deref(&self) -> &PathBuf {
+        &self.0
+    }
+}
+
+impl AsRef<Path> for KeyFile {
+    fn as_ref(&self) -> &Path {
+        &self.0
+    }
+}
+
+/// As the path's: a test writes `{key:?}` into a config as a quoted path.
+impl std::fmt::Debug for KeyFile {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+impl Drop for KeyFile {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
 }
 
 struct Harness {
@@ -55,6 +115,8 @@ struct Harness {
     store: Rc<Store>,
     clock: Arc<FakeClock>,
     slept: Rc<RefCell<Vec<Duration>>>,
+    /// The Apps' key file, removed when the harness drops.
+    key: KeyFile,
 }
 
 fn harness(stub: &Stub, test: &str) -> Harness {
@@ -88,7 +150,8 @@ fn harness_on(stub: &Stub, test: &str, store: Store, clock: Arc<FakeClock>) -> H
     let logger = store.clone();
     let slept = Rc::new(RefCell::new(Vec::new()));
     let sleeps = slept.clone();
-    let config = live_config(stub, key_file(test));
+    let key = key_file(test);
+    let config = live_config(stub, key.to_path_buf());
     let github = LiveGitHub::new(
         config,
         clock.clone(),
@@ -100,6 +163,7 @@ fn harness_on(stub: &Stub, test: &str, store: Store, clock: Arc<FakeClock>) -> H
         store,
         clock,
         slept,
+        key,
     }
 }
 
@@ -1261,7 +1325,7 @@ fn a_call_log_that_cannot_be_written_does_not_fail_the_call_and_is_reported_once
     let warned = Rc::new(RefCell::new(Vec::new()));
     let warnings = warned.clone();
     let github = LiveGitHub::new(
-        live_config(&stub, key_file("log-down")),
+        live_config(&stub, h.key.to_path_buf()),
         h.clock.clone(),
         Box::new(|_| Err(StoreError::NoTicket(TicketId(1)))),
     )
@@ -1324,6 +1388,7 @@ fn one_ticket_from_open_pr_to_merge_logs_twenty_one_calls() {
         .unwrap()
         .id;
     let (git, jobs) = (FakeGit::new(), FakeJobRunner::new());
+    let passes = crate::testing::TempDir::new("gh-passes", "conductor");
     let conductor = Conductor {
         store: &h.store,
         github: &h.github,
@@ -1334,7 +1399,7 @@ fn one_ticket_from_open_pr_to_merge_logs_twenty_one_calls() {
             holder: "lane-a".to_string(),
             host: "test-host".to_string(),
             lease: Duration::from_secs(600),
-            passes: std::env::temp_dir().join(format!("yard-gh-passes-{}", std::process::id())),
+            passes: passes.to_path_buf(),
             deep_paths: Vec::new(),
             ci_start: Duration::from_secs(15 * 60),
             required_checks: Vec::new(),
@@ -1777,8 +1842,9 @@ fn a_scoped_token_names_its_one_repo_and_permissions_and_is_logged_with_the_acto
     let (store, clock) = store();
     let store = Rc::new(store);
     let logger = store.clone();
+    let key = key_file("scoped");
     let github = LiveGitHub::new(
-        live_config(&stub, key_file("scoped")),
+        live_config(&stub, key.to_path_buf()),
         clock,
         Box::new(move |call| logger.record_github_call(call)),
     )
@@ -1816,7 +1882,7 @@ fn a_scoped_token_whose_calls_cannot_be_logged_is_withheld() {
     let stub = Stub::start(vec![installation(), token(1)]);
     let h = harness(&stub, "scoped-unlogged");
     let github = LiveGitHub::new(
-        live_config(&stub, key_file("scoped-unlogged")),
+        live_config(&stub, h.key.to_path_buf()),
         h.clock.clone(),
         Box::new(|_| Err(StoreError::NoTicket(TicketId(1)))),
     )
@@ -1847,7 +1913,8 @@ fn a_worker_s_adapter_takes_its_agents_tokens_from_gh_token_and_signs_nothing() 
     let (store, clock) = store();
     let asked = Rc::new(RefCell::new(Vec::new()));
     let fetched = asked.clone();
-    let mut config = live_config(&stub, key_file("gh-token"));
+    let key = key_file("gh-token");
+    let mut config = live_config(&stub, key.to_path_buf());
     config.agents = TokenSource::GhToken {
         fetch: Box::new(move |repo| {
             fetched.borrow_mut().push(repo.to_string());
