@@ -1532,10 +1532,24 @@ test("a question not put to the owner is not an owner card, and is labelled with
   assert.match(html, /<section class="question" /, "no yellow edge: the owner does not owe it");
 });
 
-test("Direct lists the threads with the role as rows, and writing there starts a thread with it", async () => {
+test("Direct with an open thread and no standing topic replies in the newest open thread", async () => {
   const posts = [];
   const page = await liveAt("#dm/coordinator", posts);
   assert.match(page.el("#dm-posts").innerHTML, /data-open="topic" data-id="90"/);
+  box(page, "dm.coordinator", "hello");
+  await page.click({ dataset: { send: "dm.coordinator" }, disabled: false });
+  assert.deepEqual(posts.pop(), ["api/topics/90/reply", { text: "hello", reply_to: null, tags: [], cc: [] }, false]);
+  // Of several open threads, the one started last; a closed thread started later is passed over.
+  page.run(`const t0 = data["direct/coordinator"].topics[0]; data["direct/coordinator"] = { ...data["direct/coordinator"], topics: [{ ...t0, id: 120, state: "closed" }, { ...t0, id: 95 }, t0] }`);
+  box(page, "dm.coordinator", "again");
+  await page.click({ dataset: { send: "dm.coordinator" }, disabled: false });
+  assert.deepEqual(posts.pop(), ["api/topics/95/reply", { text: "again", reply_to: null, tags: [], cc: [] }, false]);
+});
+
+test("Direct with no open thread starts a note with the role", async () => {
+  const posts = [];
+  const page = await liveAt("#dm/coordinator", posts);
+  page.run(`data["direct/coordinator"] = { ...data["direct/coordinator"], topics: data["direct/coordinator"].topics.map(t => ({ ...t, state: "closed" })) }`);
   box(page, "dm.coordinator", "hello");
   await page.click({ dataset: { send: "dm.coordinator" }, disabled: false });
   assert.deepEqual(posts.pop(), ["api/topics", { text: "hello", work: null, to: "coordinator", tags: [], cc: [], continues: null }, false]);
@@ -1547,6 +1561,26 @@ test("a Direct poll redraws the rows and leaves the composer alone", async () =>
   page.run(`data["direct/coordinator"] = { ...data["direct/coordinator"], topics: data["direct/coordinator"].topics.concat([{ ...data["direct/coordinator"].topics[0], id: 99, title: "Newest" }]) }; renderPane()`);
   assert.equal(writes(), 0);
   assert.match(page.el("#dm-posts").innerHTML, /Newest/);
+});
+
+test("Direct with only closed threads on its newest page replies in an open thread on an older page, loaded or not", async () => {
+  const posts = [], base = live(posts), t0 = fixture("direct/coordinator.json").topics[0];
+  const reply = body => ({ ok: true, status: 200, text: async () => JSON.stringify(body) });
+  const mk = (id, state) => ({ ...t0, id, state });
+  const mount = () => boot({ fixtures: false, wide: true, hash: "#dm/coordinator", fetch: async (u, o) =>
+    /direct\/coordinator\?before=90$/.test(u) ? reply({ role: "coordinator", topics: [mk(40, "closed"), mk(41, "open")], next_before: 30 })
+      : /direct\/coordinator\?before=30$/.test(u) ? reply({ role: "coordinator", topics: [mk(10, "open")], next_before: null })
+      : /direct\/coordinator$/.test(u) ? reply({ role: "coordinator", topics: [mk(95, "closed"), mk(96, "closed")], next_before: 90 }) : base(u, o) });
+  let page = mount(); await settle();
+  box(page, "dm.coordinator", "hello");
+  await page.click({ dataset: { send: "dm.coordinator" }, disabled: false });
+  assert.equal(posts.pop()[0], "api/topics/41/reply", "an older page not loaded");
+  page = mount(); await settle();
+  await page.click({ dataset: { dmOlder: "90" } });
+  page.run(`dmOlder.topics = dmOlder.topics.map(t => ({ ...t, state: "open" }))`);
+  box(page, "dm.coordinator", "again");
+  await page.click({ dataset: { send: "dm.coordinator" }, disabled: false });
+  assert.equal(posts.pop()[0], "api/topics/41/reply", "an older page loaded");
 });
 
 test("Direct shows Show older when a page has next_before, and prepends what it fetches", async () => {
