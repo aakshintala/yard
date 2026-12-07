@@ -1639,6 +1639,7 @@ impl Lane {
             host: "lane-host".to_string(),
             policy: live.jobs,
             review: None,
+            send_mid_run: true,
         };
         Lane {
             worker,
@@ -2014,6 +2015,7 @@ fn runner_whose_result_is(answer: fn(u64) -> Message) -> RemoteJobRunner {
         host: "lane-host".to_string(),
         policy: LiveJobRunner::new(worker_config(&dir, "127.0.0.1:1", RIGHT).live()),
         review: None,
+        send_mid_run: true,
     }
 }
 
@@ -2056,6 +2058,7 @@ fn a_remote_runner_asks_the_worker_for_a_running_jobs_tokens() {
         lane_token: crate::ports::job_runner::remote::no_lane_token(),
         policy: LiveJobRunner::new(worker_config(&dir, "127.0.0.1:1", RIGHT).live()),
         review: None,
+        send_mid_run: true,
     };
     let job = |key: &str| JobHandle(key.to_string());
     assert_eq!(
@@ -2082,6 +2085,7 @@ fn with_no_worker_connected_a_wait_lasts_its_timeout_and_a_connection_ends_it() 
         host: "lane-host".to_string(),
         policy: LiveJobRunner::new(worker_config(&dir, "127.0.0.1:1", RIGHT).live()),
         review: None,
+        send_mid_run: true,
     };
     let started = Instant::now();
     assert_eq!(absent.wait_for(&job, Duration::from_secs(2)).unwrap(), None);
@@ -2226,6 +2230,7 @@ fn runner_with_files(
         host: "lane-host".to_string(),
         policy: LiveJobRunner::new(config.live()),
         review: None,
+        send_mid_run: true,
     };
     (runner, dir)
 }
@@ -3022,6 +3027,7 @@ fn a_worker_never_gets_a_file_it_names_read_back_in_a_prompt() {
         host: "lane-host".to_string(),
         policy: LiveJobRunner::new(config),
         review: None,
+        send_mid_run: true,
     };
 
     let error = runner
@@ -3131,6 +3137,7 @@ impl crate::service::Lanes for DroppingLanes {
             host: "lane-host".to_string(),
             policy: live.jobs,
             review: None,
+            send_mid_run: true,
         };
         let git = crate::ports::git::remote::RemoteGit {
             lane_token: no_lane_token(),
@@ -3352,6 +3359,7 @@ fn a_worker_with_no_builds_that_connects_as_a_build_starts_launches_nothing() {
             host: "lane-host".to_string(),
             policy: LiveJobRunner::new(worker_config(&dir, &addr, RIGHT).live()),
             review: None,
+            send_mid_run: true,
         };
         let jobs = ConnectAtStart {
             jobs: &remote,
@@ -3459,6 +3467,7 @@ fn a_call_to_a_worker_that_is_gone_or_drops_under_it_fails_with_host_down() {
         host: "lane-host".to_string(),
         policy: LiveJobRunner::new(worker_config(&dir, "127.0.0.1:1", RIGHT).live()),
         review: None,
+        send_mid_run: true,
     };
     let down = PortError::HostDown {
         host: "lane-host".to_string(),
@@ -4546,6 +4555,7 @@ fn a_yardd_restarted_mid_build_leaves_the_build_recorded_once() {
         host: "lane-host".to_string(),
         policy: live.jobs,
         review: None,
+        send_mid_run: true,
     };
     let git = crate::ports::git::remote::RemoteGit {
         lane_token: no_lane_token(),
@@ -6424,6 +6434,7 @@ fn a_launch_says_whether_yardd_has_tools_and_tools_of_asks_the_worker() {
         lane_token: crate::ports::job_runner::remote::no_lane_token(),
         policy: LiveJobRunner::new(worker_config(&dir, "127.0.0.1:1", RIGHT).live()),
         review: None,
+        send_mid_run: true,
     };
     let spec = JobSpec {
         quota: Default::default(),
@@ -6550,6 +6561,7 @@ fn the_receipt_command_holds_the_host_env_as_the_worker_appends_it() {
                     .with_check(&check),
             ),
             review: None,
+            send_mid_run: true,
         }
         .check_command()
         .unwrap()
@@ -6788,6 +6800,7 @@ fn the_review_router_reads_the_check_command_from_its_lane_runner() {
             lane_token: Arc::new(|_| Ok(None)),
             policy,
             review: Some("example/widgets".to_string()),
+            send_mid_run: true,
         },
         store: &store,
     };
@@ -6820,6 +6833,7 @@ fn the_review_router_forwards_ends_through_tool_to_its_lane_runner() {
             lane_token: Arc::new(|_| Ok(None)),
             policy,
             review: Some("example/widgets".to_string()),
+            send_mid_run: true,
         },
         store: &store,
     };
@@ -6857,6 +6871,7 @@ fn a_trust_on_during_a_pass_sends_the_next_review_to_the_review_worker() {
             lane_token: Arc::new(|_| Ok(None)),
             policy,
             review: Some("example/widgets".to_string()),
+            send_mid_run: true,
         },
         store: &store,
     };
@@ -6943,6 +6958,7 @@ fn once_trust_is_on_review_jobs_go_to_the_review_worker() {
             lane_token: Arc::new(|_| Ok(Some("a-lane-token".to_string()))),
             policy,
             review: Some("example/widgets".to_string()),
+            send_mid_run: true,
         },
         store: &store,
     };
@@ -7150,6 +7166,7 @@ fn a_host_refusing_a_harness_is_offered_none_of_its_jobs() {
         host: "lane-host".to_string(),
         policy: LiveJobRunner::new(config),
         review: None,
+        send_mid_run: true,
     };
     let spec = JobSpec {
         quota: Default::default(),

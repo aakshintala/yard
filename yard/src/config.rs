@@ -1512,9 +1512,21 @@ pub struct Host {
     /// The ceiling on memory pressure, Linux only. Default none.
     #[serde(default)]
     pub max_mem_pressure: Option<u32>,
+    /// Optional: whether a running job on this host is given messages
+    /// (`docs/design/harness.md` section 2, "The path"). False answers each
+    /// `ended`, so a decision or a note reaches the next brief instead.
+    /// Default true.
+    #[serde(default = "yes")]
+    pub send_mid_run: bool,
 }
 
 impl Host {
+    /// `host`'s `send_mid_run`; true for a host the config does not list,
+    /// such as the review worker's.
+    pub fn sends_mid_run(config: &Config, host: &str) -> bool {
+        config.hosts.get(host).is_none_or(|h| h.send_mid_run)
+    }
+
     /// The guards yardd keeps for this host when it runs in process.
     pub fn guards(&self) -> crate::gauges::Guards {
         crate::gauges::Guards {
@@ -2690,6 +2702,7 @@ mod tests {
                 disks: Vec::new(),
                 min_avail_mem_pct: 10,
                 max_mem_pressure: None,
+                send_mid_run: true,
             }
         );
         assert_eq!(config.github.api, "https://api.github.com");

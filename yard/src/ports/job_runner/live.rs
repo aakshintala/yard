@@ -321,6 +321,11 @@ pub struct LiveConfig {
     /// The lane's token, which jobs and git get as `YARD_TOKEN` beside
     /// `url`. Never written to disk.
     pub token: Option<String>,
+    /// A builtin job's supervisor takes a `send` on its `ctl` from its own
+    /// user too (`yard supervise --own-uid-sends`): the worker that writes
+    /// to it is the jobs' user, as under a runner that is not confined
+    /// (`docs/design/harness.md` section 2, "The path").
+    pub own_uid_sends: bool,
 }
 
 /// `[harness]` as config sets it, the idle windows of a `builtin` one, and
@@ -789,6 +794,9 @@ impl LiveJobRunner {
                 self.resumable_id(from, true)?;
             }
             command.arg("--builtin");
+            if self.config.own_uid_sends {
+                command.arg("--own-uid-sends");
+            }
         } else {
             // What watches and cancels the job is never its pinned version
             // (`docs/design/worker.md`, section 9): the supervisor holds the
@@ -2532,6 +2540,10 @@ fn usage(record: &Value) -> Usage {
             .pointer("/yard/retries")
             .and_then(Value::as_u64)
             .and_then(|n| u32::try_from(n).ok()),
+        sends_refused: record
+            .pointer("/yard/sendsRefused")
+            .and_then(Value::as_u64)
+            .and_then(|n| u32::try_from(n).ok()),
         // Claude Code reports a resumed session's cost so far; every other
         // harness `delegate` runs reports the run's own (P-467, read from
         // the job records of resumed sessions).
@@ -2882,6 +2894,17 @@ impl JobRunner for LiveJobRunner {
     /// on its timeout exit while the job runs, or the final one when it has
     /// ended. `None` for a check, a job with no `delegate` id yet and a
     /// record that gives none.
+    /// A builtin job's supervisor is reached on its `ctl`; a job through
+    /// `delegate` takes no message mid-run.
+    fn send(&self, job: &JobHandle, text: &str) -> Result<harness::Sent, PortError> {
+        let key = job.0.as_str();
+        check_key(key)?;
+        if !self.builtin(key)? {
+            return Ok(harness::Sent::Ended);
+        }
+        builtin::send(&self.dir(key), text).map_err(|e| failed(format!("send to {key}: {e}")))
+    }
+
     fn reported_tokens(&self, job: &JobHandle) -> Result<Option<u64>, PortError> {
         let key = job.0.as_str();
         check_key(key)?;

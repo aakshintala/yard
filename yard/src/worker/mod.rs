@@ -318,6 +318,7 @@ impl WorkerConfig {
             credential_config: None,
             url: self.url.clone(),
             token: None,
+            own_uid_sends: false,
         }
     }
 
@@ -903,6 +904,13 @@ impl Worker {
             }
             let worker = self.clone();
             let link = link.clone();
+            // A send's answer can wait on a tool call for as long as it
+            // runs, so a restart does not wait for one: its answer is lost
+            // with the connection, and yardd counts it not delivered.
+            if matches!(message, Message::Send { .. }) {
+                std::thread::spawn(move || worker.call(number, &link, message, arrived));
+                continue;
+            }
             self.in_flight.fetch_add(1, Ordering::SeqCst);
             std::thread::spawn(move || {
                 worker.call(number, &link, message, arrived);
@@ -1200,6 +1208,16 @@ impl Worker {
                 }
                 reply
             }
+            Message::Send { id, key, text } => match self.send_to_job(&key, &text) {
+                Ok(sent) => Message::Reply {
+                    id,
+                    ok: serde_json::Value::from(sent),
+                },
+                Err(error) => Message::Error {
+                    id,
+                    error: CallError::from_port(&error),
+                },
+            },
             call @ (Message::Find { .. }
             | Message::ToolsOf { .. }
             | Message::Result { .. }
@@ -1214,6 +1232,20 @@ impl Worker {
             }
         };
         self.answer(number, message);
+    }
+
+    /// Give the running job `key` the message `text` through its
+    /// supervisor's `ctl`, as this worker's own user: `sent`, `held` or
+    /// `ended`.
+    fn send_to_job(&self, key: &str, text: &str) -> Result<&'static str, PortError> {
+        crate::ports::job_runner::live::check_key(key)?;
+        let dir = self.config.state.join(key);
+        match crate::ports::job_runner::builtin::send(&dir, text) {
+            Ok(harness::Sent::Sent) => Ok("sent"),
+            Ok(harness::Sent::Held) => Ok("held"),
+            Ok(harness::Sent::Ended) => Ok("ended"),
+            Err(error) => Err(failed(format!("send to {key}: {error}"))),
+        }
     }
 
     /// A reply goes back on the connection that carried the call.

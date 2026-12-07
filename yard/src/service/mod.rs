@@ -829,6 +829,7 @@ impl Lanes for LiveLanes {
                     lane_token: self.lane_token(),
                     policy: live.jobs,
                     review: None,
+                    send_mid_run: crate::config::Host::sends_mid_run(&self.config, host),
                 };
                 (&remote_jobs, &remote_git)
             }
@@ -1142,6 +1143,7 @@ impl LiveLanes {
             lane_token: crate::ports::job_runner::remote::no_lane_token(),
             policy: live_ports(&self.config, &self.yard, Some(repo), &self.tokens)?.jobs,
             review: Some(repo.to_string()),
+            send_mid_run: true,
         })
     }
 
@@ -1172,6 +1174,7 @@ impl LiveLanes {
                 lane_token: self.lane_token(),
                 policy: live,
                 review: None,
+                send_mid_run: crate::config::Host::sends_mid_run(&self.config, host),
             }),
             false => Box::new(live),
         })

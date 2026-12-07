@@ -11,6 +11,7 @@
 
 pub mod claude;
 pub mod fiber;
+mod inbox;
 pub mod pricing;
 mod process;
 pub mod status;
@@ -20,6 +21,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
+
+pub(crate) use inbox::Inbox;
 
 /// A run's token counts.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -179,10 +182,18 @@ pub struct Spec {
 }
 
 /// Steers a run from another thread: stop it, or give it a message.
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub struct Handle {
     stop: Arc<AtomicBool>,
-    ended: Arc<AtomicBool>,
+    pub(crate) inbox: Arc<Inbox>,
+}
+
+impl std::fmt::Debug for Handle {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Handle")
+            .field("stopping", &self.stopping())
+            .finish_non_exhaustive()
+    }
 }
 
 impl Handle {
@@ -196,17 +207,26 @@ impl Handle {
         self.stop.load(Ordering::SeqCst)
     }
 
-    /// Give the running session a message. Claude Code run with `-p` takes
-    /// no input after its start, so a message is held until the turn ends.
-    /// Fiber's hub takes a steer request (`fiber::hub::steer_command`), but
-    /// it is not sent from here until H5 designs `send`: held too.
-    pub fn send(&self, _message: &str) -> Sent {
-        if self.ended.load(Ordering::SeqCst) {
-            Sent::Ended
-        } else {
-            Sent::Held
-        }
+    /// Give the running session a message, and block until it is answered.
+    /// Claude Code takes it on its standard input while a turn runs: `sent`
+    /// once the stream shows the model was given it, `held` when the
+    /// attempt ends first. Fiber takes it as the hub's steer request while
+    /// its turn runs: `sent` once the hub applies it, else `held`. A held
+    /// message is given in one more turn before the run's end. `ended` once the run was found with nothing waiting, or is over.
+    pub fn send(&self, message: &str) -> Sent {
+        self.inbox.send(message)
     }
+}
+
+/// The prompt of the turn that gives held messages: each as it was sent,
+/// then the status instruction, so the turn's text is the run's result.
+pub fn held_prompt(messages: &[String]) -> String {
+    let mut prompt = messages.join("\n\n");
+    prompt.push_str(
+        "\n\nThese messages arrived after your last turn began. Act on them, then end as \
+         before: your final message is your whole report again.",
+    );
+    status::with_instruction(&prompt)
 }
 
 /// A run's result over all its attempts.
@@ -280,11 +300,14 @@ pub fn run_with_clock(
     let mut estimated = false;
     let mut retries = 0;
     let mut retried_401 = false;
+    let mut session = None;
     let last = loop {
         let out = process::attempt(&attempt, handle, clock, on);
+        handle.inbox.detach();
         usage.add(&out.usage);
         reported = reported.zip(out.cost_usd).map(|(a, b)| a + b);
         estimated |= out.cost_estimated;
+        session = out.session_id.clone().or(session);
         if retries < MAX_RETRIES && !handle.stopping() && retryable(&out, retried_401) {
             retried_401 |= out.api_error_status == Some(401);
             retries += 1;
@@ -292,9 +315,21 @@ pub fn run_with_clock(
             attempt.prompt = status::with_instruction(RETRY_PROMPT);
             continue;
         }
+        // Messages the session has not read are given in one more turn, and
+        // again while any wait; with none the inbox closes in this step.
+        if out.ended == Ended::Exited
+            && out.error.is_none()
+            && !handle.stopping()
+            && let Some(id) = session.clone()
+            && let Some(messages) = handle.inbox.take_waiting()
+        {
+            attempt.resume = Some(id);
+            attempt.prompt = held_prompt(&messages);
+            continue;
+        }
         break out;
     };
-    handle.ended.store(true, Ordering::SeqCst);
+    handle.inbox.close();
     let (cost_usd, cost_estimated) = match reported {
         Some(c) => (Some(c), estimated),
         None => (pricing::cost(&spec.model, &usage), true),

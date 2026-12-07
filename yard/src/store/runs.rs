@@ -178,7 +178,8 @@ const JOB_COLUMNS: &str = "jobs.id, run_id, kind, key, handle, state, log, token
                            jobs.started_at, jobs.ended_at, model, family, commit_sha,
                            provider, input_tokens, output_tokens, cache_read_tokens,
                            cache_write_tokens, cost_usd, cost_estimated, jobs.tier,
-                           session_id, harness, harness_version, model_reported, retries";
+                           session_id, harness, harness_version, model_reported, retries,
+                           sends_refused";
 
 fn job_from(row: &Row<'_>) -> rusqlite::Result<Job> {
     Ok(Job {
@@ -211,6 +212,7 @@ fn job_from(row: &Row<'_>) -> rusqlite::Result<Job> {
             harness_version: row.get(23)?,
             model_reported: row.get(24)?,
             retries: row.get(25)?,
+            sends_refused: row.get(26)?,
             // The jobs table keeps neither: a ticket's spend sums its jobs.
             cost_per_session: None,
             duration_ms: None,
@@ -558,7 +560,7 @@ impl Store {
                  input_tokens = ?6, output_tokens = ?7, cache_read_tokens = ?8,
                  cache_write_tokens = ?9, cost_usd = ?10, cost_estimated = ?11,
                  session_id = ?12, harness = ?13, harness_version = ?14,
-                 model_reported = ?15, retries = ?16
+                 model_reported = ?15, retries = ?16, sends_refused = ?17
              WHERE id = ?1",
             params![
                 job.0,
@@ -577,6 +579,7 @@ impl Store {
                 usage.harness_version,
                 usage.model_reported,
                 usage.retries,
+                usage.sends_refused,
             ],
         )?;
         Ok(())

@@ -92,6 +92,8 @@ pub enum HubEvent {
     Progress(ProgressSnapshotRaw),
     Stderr,
     Activity,
+    /// The hub applied the steer the client sent with this id.
+    Steered(String),
 }
 
 pub type EventFn<'a> = &'a (dyn Fn(HubEvent) + Sync);
@@ -166,6 +168,22 @@ pub(crate) fn attempt(
         resume: spec.resume.clone(),
     };
     let hub::HubRun { control, drive } = hub::spawn_turn(request, socket);
+    // A message is sent to the running turn as a steer, and is given once
+    // the hub applies it (harness.md section 2).
+    let steers: Arc<Mutex<Vec<(String, String)>>> = Arc::default();
+    {
+        let (control, steers) = (control.clone(), Arc::clone(&steers));
+        handle.inbox.attach(Box::new(move |text| {
+            let id = control
+                .steer(text)
+                .ok_or_else(|| std::io::Error::other("no turn to steer"))?;
+            steers
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push((id, text.to_string()));
+            Ok(())
+        }));
+    }
     // What the driver thread saw: when a line last arrived, whether a tool
     // is running, and the session id once shown.
     let seen = Arc::new(Mutex::new(Seen {
@@ -180,10 +198,18 @@ pub(crate) fn attempt(
     let mut shown: Option<String> = None;
     let result = std::thread::scope(|scope| {
         let (seen_d, done_d) = (Arc::clone(&seen), Arc::clone(&done));
+        let (inbox, steers) = (Arc::clone(&handle.inbox), Arc::clone(&steers));
         let driver = scope.spawn(move || {
             let on_hub = move |event: HubEvent| {
                 let mut s = seen_d.lock().unwrap_or_else(|e| e.into_inner());
                 match event {
+                    HubEvent::Steered(id) => {
+                        s.last = clock.now();
+                        let steers = steers.lock().unwrap_or_else(|e| e.into_inner());
+                        if let Some((_, text)) = steers.iter().find(|(sent, _)| *sent == id) {
+                            inbox.given(text);
+                        }
+                    }
                     HubEvent::Activity | HubEvent::Stderr => s.last = clock.now(),
                     HubEvent::Progress(p) => {
                         s.last = clock.now();

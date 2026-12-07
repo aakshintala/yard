@@ -5858,4 +5858,89 @@ mod tests {
         assert_eq!(text.matches("crate.").count(), 1, "{text}");
         assert!(text.contains("Use the new crate."), "{text}");
     }
+
+    /// harness.md section 2: on a host with `send_mid_run` false a decision
+    /// is answered `ended` without reaching the worker, and the next brief's
+    /// Amendments carry it. With it true the same send reaches the worker.
+    #[test]
+    fn with_send_mid_run_off_a_decision_is_answered_ended_and_is_in_the_next_brief() {
+        use crate::ports::job_runner::live::LiveJobRunner;
+        use crate::ports::job_runner::remote::{
+            Connection, RemoteJobRunner, Workers, no_lane_token,
+        };
+        use crate::ports::job_runner::{JobHandle, JobRunner};
+        use crate::store::testing::{store, ticket};
+        use crate::store::{NewPost, PostKind};
+        use crate::worker::protocol::Message;
+        use crate::worker::tests::{RIGHT, temp_dir, worker_config};
+        use std::io::{BufReader, Write};
+        use std::net::{TcpListener, TcpStream};
+        use std::sync::{Arc, Mutex};
+
+        let (store, _) = store();
+        let id = ticket(&store, "one", &[]).id;
+        store
+            .new_post(&NewPost {
+                sender: "surveyor".to_string(),
+                addressee: Some("flywheel".to_string()),
+                kind: PostKind::Decision,
+                ticket: Some(id),
+                reply_to: None,
+                body: "Use the new crate.".to_string(),
+            })
+            .unwrap();
+        let line = amendments(&store, id).unwrap();
+
+        // A worker that answers every send `sent` and keeps its text.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (server, _) = listener.accept().unwrap();
+        let connection = Arc::new(Connection::new("lane-host", client.try_clone().unwrap()));
+        let receiving = connection.clone();
+        std::thread::spawn(move || {
+            let mut reader = BufReader::new(client);
+            while let Ok(Some(message)) = crate::worker::read(&mut reader) {
+                receiving.receive(message);
+            }
+        });
+        let seen = Arc::new(Mutex::new(Vec::<String>::new()));
+        let kept = seen.clone();
+        let mut replies = server.try_clone().unwrap();
+        std::thread::spawn(move || {
+            let mut reader = BufReader::new(server);
+            while let Ok(Some(Message::Send { id, text, .. })) = crate::worker::read(&mut reader) {
+                kept.lock().unwrap().push(text);
+                let ok = serde_json::json!("sent");
+                replies
+                    .write_all(Message::Reply { id, ok }.line().as_bytes())
+                    .unwrap();
+            }
+        });
+        let workers = Arc::new(Workers::default());
+        assert!(workers.insert(connection));
+        let dir = temp_dir("send-mid-run");
+        let runner = |send_mid_run| RemoteJobRunner {
+            workers: workers.clone(),
+            host: "lane-host".to_string(),
+            lane_token: no_lane_token(),
+            policy: LiveJobRunner::new(worker_config(&dir, "127.0.0.1:1", RIGHT).live()),
+            review: None,
+            send_mid_run,
+        };
+        let job = JobHandle(format!("t-{}-build-1000-1", id.0));
+
+        assert_eq!(
+            runner(false).send(&job, &line).unwrap(),
+            harness::Sent::Ended
+        );
+        assert!(seen.lock().unwrap().is_empty());
+        assert!(
+            amendments(&store, id)
+                .unwrap()
+                .contains("Use the new crate.")
+        );
+
+        assert_eq!(runner(true).send(&job, &line).unwrap(), harness::Sent::Sent);
+        assert_eq!(*seen.lock().unwrap(), [line]);
+    }
 }
