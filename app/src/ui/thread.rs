@@ -1,0 +1,929 @@
+//! A thread (app.md, ticket 6): a one-row header, then one scroll holding the whole title and
+//! the members, and every post in one layout (console-api.md, Amendments 2026-12-05 (2) and (7),
+//! and 2026-12-07 (16)); the reply box under it. On the Mac it opens in the rail.
+//!
+//! The whole thread is read with `GET /api/topics/{id}` and shown in windows (D-299-1): the
+//! newest [`WINDOW`] posts, and the next [`WINDOW`] above each time the top is reached.
+
+use std::cell::Cell;
+use std::collections::HashSet;
+use std::rc::Rc;
+
+use rune::{Align, El, LocalTime, ScrollPos, ScrollSpec, TextEdit, Tx, col, el, row, text};
+use rune_kit::markdown::MissingImage;
+use rune_kit::{Button, ButtonVariant, Kit, Markdown, TextArea};
+
+use super::{Screen, State, home, mark};
+use crate::client::nav::Nav;
+use crate::client::picture::WriteError;
+use crate::client::thread::{self as client, Post};
+
+/// Posts shown at once, and revealed per reach of the top (D-299-1).
+pub const WINDOW: usize = 100;
+/// Posts by one writer this close together show the mark and name once (Amendment (7)).
+const GROUP_MS: i64 = 5 * 60 * 1000;
+/// A body longer than this shows its first part and "Show more" (Amendment (2)).
+const LONG: usize = 2000;
+/// How far above the bottom the view must stand to count as reading back.
+const AWAY: f32 = 80.0;
+
+pub struct Thread {
+    pub origin: String,
+    pub id: u64,
+    /// The title the row that opened it gave, until the read lands.
+    title: String,
+    pub read: Read,
+    /// The marks and pictures, from Home's nav when the thread opened.
+    nav: Option<Nav>,
+    /// The oldest post in the window: it runs from here to the newest. Kept across refreshes.
+    first: Option<u64>,
+    pub draft: TextEdit,
+    pub sending: bool,
+    /// Why the last reply was not sent.
+    error: Option<String>,
+    /// Bumped by each read of this thread; an older answer changes nothing.
+    seq: u64,
+    reading: bool,
+    scroll: Rc<Cell<ScrollPos>>,
+    /// Whether reaching the top may reveal more: not again until the view has left the top,
+    /// since the frame after a reveal still reports the old place.
+    armed: bool,
+    /// Whether the owner has scrolled up from the newest post.
+    away: bool,
+    /// The newest post seen at the foot: a newer one while away shows "New messages".
+    seen: u64,
+    /// Long posts opened with "Show more".
+    more: HashSet<u64>,
+    /// Cards whose detail is open.
+    detail: HashSet<u64>,
+}
+
+pub enum Read {
+    Loading,
+    Ready(client::Thread),
+    Failed,
+}
+
+/// The thread's open screen, wherever it is in the stack.
+fn find(st: &mut State, id: u64) -> Option<&mut Thread> {
+    st.screens.iter_mut().find_map(|(_, s)| match s {
+        Screen::Thread(t) if t.id == id => Some(t),
+        _ => None,
+    })
+}
+
+/// Opens thread `id` of the console at `origin`, named `title` until its read lands, with the
+/// draft it was left with.
+pub fn open(st: &mut State, origin: String, id: u64, title: String) {
+    if matches!(st.top(), Screen::Thread(t) if t.id == id) {
+        return;
+    }
+    let draft = TextEdit::new(st.drafts.get(&id).cloned().unwrap_or_default());
+    let thread = Thread {
+        origin,
+        id,
+        title,
+        read: Read::Loading,
+        nav: home::nav(st).cloned(),
+        first: None,
+        draft,
+        sending: false,
+        error: None,
+        seq: 0,
+        reading: false,
+        scroll: Rc::default(),
+        armed: true,
+        away: false,
+        seen: 0,
+        more: HashSet::new(),
+        detail: HashSet::new(),
+    };
+    super::open_thread(st, Screen::Thread(thread));
+    refresh(st, id);
+}
+
+/// Reads the thread again. What is drawn stays until the answer lands.
+pub fn refresh(st: &mut State, id: u64) {
+    let Some(t) = find(st, id) else {
+        return;
+    };
+    t.seq += 1;
+    t.reading = true;
+    let (seq, origin) = (t.seq, t.origin.clone());
+    let work = move |fetch: &dyn crate::client::Fetch| client::get(fetch, &origin, id);
+    let started = super::run(st, work, move |st, answer, _| {
+        if let Some(t) = find(st, id).filter(|t| t.seq == seq) {
+            t.reading = false;
+            take(t, answer.ok());
+        }
+    });
+    if !started && let Some(t) = find(st, id) {
+        t.reading = false;
+        take(t, None);
+    }
+}
+
+/// The answer to a read, or `None` for none. A failed read after one that landed keeps what is
+/// drawn.
+fn take(t: &mut Thread, answer: Option<client::Thread>) {
+    match answer {
+        Some(thread) => land(t, thread),
+        None if matches!(t.read, Read::Ready(_)) => {}
+        None => t.read = Read::Failed,
+    }
+}
+
+/// A read that landed: the posts are replaced, and the window and the place kept (D-299-1).
+fn land(t: &mut Thread, thread: client::Thread) {
+    let posts = &thread.posts;
+    if t.first.is_none() {
+        t.first = posts.get(posts.len().saturating_sub(WINDOW)).map(|p| p.id);
+    }
+    let newest = posts.last().map_or(0, |p| p.id);
+    if !t.away || t.seen == 0 {
+        t.seen = newest;
+    }
+    t.title = thread.title.clone();
+    t.read = Read::Ready(thread);
+}
+
+/// Reads every open thread again on Home's schedule, unless its last read has not landed.
+pub(super) fn tick(st: &mut State) -> bool {
+    let ids: Vec<u64> = st
+        .screens
+        .iter()
+        .filter_map(|(_, s)| match s {
+            Screen::Thread(t) if !t.reading => Some(t.id),
+            _ => None,
+        })
+        .collect();
+    for id in &ids {
+        refresh(st, *id);
+    }
+    !ids.is_empty()
+}
+
+/// The posts in the window.
+fn window<'a>(t: &Thread, posts: &'a [Post]) -> &'a [Post] {
+    let from = t
+        .first
+        .and_then(|f| posts.iter().position(|p| p.id >= f))
+        .unwrap_or(0);
+    &posts[from..]
+}
+
+/// Runs each frame: when the thread drawn is scrolled to its top and older posts are left,
+/// shows the next [`WINDOW`] above and keeps the post that was at the top where it is.
+pub(super) fn reveal(st: &mut State, tx: &mut Tx) -> bool {
+    let Screen::Thread(t) = st.top_mut() else {
+        return false;
+    };
+    let Read::Ready(thread) = &t.read else {
+        return false;
+    };
+    let at = t.scroll.get();
+    if at.offset[1] > 1.0 {
+        t.armed = true;
+        return false;
+    }
+    if !t.armed || at.max[1] <= 0.0 {
+        return false;
+    }
+    let shown = window(t, &thread.posts);
+    let from = thread.posts.len() - shown.len();
+    if from == 0 {
+        return false;
+    }
+    let top = shown.first().map(|p| p.id);
+    t.first = Some(thread.posts[from.saturating_sub(WINDOW)].id);
+    t.armed = false;
+    if let Some(top) = top {
+        tx.keep_on_screen(format!("post-{top}"));
+    }
+    true
+}
+
+fn away(st: &mut State, id: u64, far: bool) {
+    let Some(t) = find(st, id) else {
+        return;
+    };
+    t.away = far;
+    if !far && let Read::Ready(thread) = &t.read {
+        t.seen = thread.posts.last().map_or(0, |p| p.id);
+    }
+}
+
+fn newest(st: &mut State, id: u64, tx: &mut Tx) {
+    away(st, id, false);
+    tx.scroll_to_bottom("thread-posts");
+}
+
+/// Sends the draft as a reply. The draft stays until the console takes it.
+pub fn send(st: &mut State, id: u64) {
+    let Some(t) = find(st, id) else {
+        return;
+    };
+    let words = t.draft.text.trim().to_owned();
+    if words.is_empty() || t.sending {
+        return;
+    }
+    t.sending = true;
+    t.error = None;
+    let origin = t.origin.clone();
+    let work =
+        move |fetch: &dyn crate::client::Fetch| client::reply(fetch, &origin, id, &words);
+    let started = super::run(st, work, move |st, answer, tx| {
+        let Some(t) = find(st, id) else {
+            return;
+        };
+        t.sending = false;
+        match answer {
+            Ok(()) => {
+                t.draft = TextEdit::default();
+                st.drafts.remove(&id);
+                newest(st, id, tx);
+                refresh(st, id);
+            }
+            Err(e) => t.error = Some(e.line()),
+        }
+    });
+    if !started && let Some(t) = find(st, id) {
+        t.sending = false;
+        t.error = Some(WriteError::NoAnswer.line());
+    }
+}
+
+/// The draft of thread `id`, or a spare one when the thread has closed under an edit.
+fn draft(st: &mut State, id: u64) -> &mut TextEdit {
+    let State { screens, spare, .. } = st;
+    screens
+        .iter_mut()
+        .find_map(|(_, s)| match s {
+            Screen::Thread(t) if t.id == id => Some(&mut t.draft),
+            _ => None,
+        })
+        .unwrap_or(spare)
+}
+
+/// [`draft`] for the reply box, which wants a closure over any borrow of the state.
+fn edits(id: u64) -> impl for<'a> Fn(&'a mut State) -> &'a mut TextEdit + 'static {
+    move |st| draft(st, id)
+}
+
+/// Keeps the draft in the app's state, so leaving the thread does not lose it.
+fn keep_draft(st: &mut State, id: u64) {
+    let Some(t) = find(st, id) else {
+        return;
+    };
+    let words = t.draft.text.clone();
+    if words.is_empty() {
+        st.drafts.remove(&id);
+    } else {
+        st.drafts.insert(id, words);
+    }
+}
+
+/// The time on a post, "12:10"; the day is on the day line above it.
+fn hm(at: i64) -> String {
+    let t = super::local(at);
+    format!("{:02}:{:02}", t.hour, t.minute)
+}
+
+/// The calendar day of `at` in the device's zone, as a number of days.
+fn day(at: i64) -> i64 {
+    let t: LocalTime = super::local(at);
+    (at / 1000 + t.offset as i64).div_euclid(86_400)
+}
+
+/// A day line: "Wed 2 Dec 2026".
+fn day_line(at: i64) -> String {
+    const DAYS: [&str; 7] = ["Thu", "Fri", "Sat", "Sun", "Mon", "Tue", "Wed"];
+    let t = super::local(at);
+    let stamp = crate::time::format_local(t);
+    let date = stamp.rsplit_once(' ').map_or(stamp.as_str(), |(d, _)| d);
+    format!(
+        "{} {date} {}",
+        DAYS[day(at).rem_euclid(7) as usize],
+        t.year
+    )
+}
+
+/// The first part of a long body: up to [`LONG`] bytes, cut at a line end.
+fn cut(body: &str) -> Option<&str> {
+    if body.len() <= LONG {
+        return None;
+    }
+    let mut end = LONG;
+    while !body.is_char_boundary(end) {
+        end -= 1;
+    }
+    let head = &body[..end];
+    Some(head.rfind('\n').map_or(head, |n| &head[..n]))
+}
+
+fn toggle(set: impl Fn(&mut Thread) -> &mut HashSet<u64> + 'static, id: u64, post: u64) -> impl Fn(&mut State) + 'static {
+    move |st: &mut State| {
+        if let Some(t) = find(st, id) {
+            let open = set(t);
+            if !open.remove(&post) {
+                open.insert(post);
+            }
+        }
+    }
+}
+
+fn body(t: &Thread, p: &Post, k: &Kit) -> El {
+    let open = t.more.contains(&p.id);
+    let shown = match cut(&p.text) {
+        Some(head) if !open => head,
+        _ => p.text.as_str(),
+    };
+    let markdown = Markdown::new(shown)
+        .scroll_wide(true)
+        .html_as_text(true)
+        .missing_image(MissingImage::AltText)
+        .selectable(true)
+        .on_link_tx(|_: &mut State, url: &str, tx: &mut Tx| {
+            // Only a web or mail link opens; anything else is refused there.
+            let _ = tx.open_url(url);
+        })
+        .build(k);
+    let mut out = col()
+        .w_full()
+        .min_w(0.0)
+        .gap(4.0)
+        .child(el().key(format!("body-{}", p.id)).w_full().min_w(0.0).child(markdown));
+    if cut(&p.text).is_some() {
+        out = out.child(
+            row().child(
+                Button::new(if open { "Show less" } else { "Show more" })
+                    .variant(ButtonVariant::Ghost)
+                    .on_press(toggle(|t| &mut t.more, t.id, p.id))
+                    .build(k)
+                    .key(format!("more-{}", p.id)),
+            ),
+        );
+    }
+    if let (true, Some(detail)) = (p.card, &p.detail) {
+        let open = t.detail.contains(&p.id);
+        out = out.child(
+            row().child(
+                Button::new(if open { "Hide the detail" } else { "Show the detail" })
+                    .variant(ButtonVariant::Ghost)
+                    .on_press(toggle(|t| &mut t.detail, t.id, p.id))
+                    .build(k)
+                    .key(format!("show-detail-{}", p.id)),
+            ),
+        );
+        if open {
+            out = out.child(
+                text(detail.clone())
+                    .font(k.ty.mono)
+                    .color(k.c.text_muted)
+                    .wrap()
+                    .key(format!("detail-{}", p.id)),
+            );
+        }
+    }
+    out
+}
+
+/// The tick on the owner's post: grey once stored, filled blue once every role that owes has
+/// picked it up, and named in words either way.
+fn tick_mark(p: &Post, k: &Kit) -> El {
+    let label = if p.picked_up.is_empty() {
+        "Sent".to_owned()
+    } else {
+        p.picked_up
+            .iter()
+            .map(|u| format!("Picked up by {}, {}", home::name(&u.role), hm(u.at)))
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    let mark = if p.picked_up_by_all {
+        el().w(14.0)
+            .h(14.0)
+            .radius(7.0)
+            .fill(k.c.info.icon)
+            .center()
+            .child(text("✓").font(k.ty.text_xsmall).color(k.c.white))
+    } else {
+        el().w(14.0)
+            .h(14.0)
+            .center()
+            .child(text("✓").font(k.ty.text_xsmall).color(k.c.text_faint))
+    };
+    mark.key(format!("tick-{}", p.id)).role("image").label(label)
+}
+
+/// One post: the writer's mark, name and time over the text, or the text alone when it follows
+/// the same writer within five minutes.
+fn post(t: &Thread, p: &Post, grouped: bool, k: &Kit) -> El {
+    let key = format!("post-{}", p.id);
+    if p.kind == "event" {
+        return col().key(key).w_full().py(4.0).child(
+            text(p.text.clone())
+                .font(k.ty.small)
+                .color(k.c.text_faint)
+                .wrap()
+                .w_full()
+                .align(Align::Center),
+        );
+    }
+    let owner = p.sender == "owner";
+    let mut out = row().key(key).w_full().gap(10.0).pt(if grouped { 2.0 } else { 10.0 });
+    let side = el().w(28.0);
+    out = match grouped {
+        true => out.child(side),
+        false => {
+            let nav = t.nav.as_ref();
+            out.child(side.child(mark::view(
+                nav.and_then(|n| n.mark(&p.sender)),
+                nav.and_then(|n| n.picture(&p.sender)),
+                &p.sender,
+                28.0,
+                false,
+                k,
+            )))
+        }
+    };
+    let mut main = col().grow(1.0).min_w(0.0).gap(2.0);
+    if !grouped {
+        let mut head = row()
+            .gap(6.0)
+            .center_y()
+            .child(
+                text(home::name(&p.sender))
+                    .font(k.ty.ui_medium)
+                    .color(k.c.text_base),
+            )
+            .child(text(hm(p.at)).font(k.ty.small).color(k.c.text_faint));
+        if owner {
+            head = head.child(tick_mark(p, k));
+        }
+        main = main.child(head);
+    }
+    let mut text_row = row().w_full().gap(6.0).child(body(t, p, k).grow(1.0));
+    if grouped && owner {
+        text_row = text_row.child(tick_mark(p, k));
+    }
+    out.child(main.child(text_row))
+}
+
+/// The posts in the window, with a line for each day and runs of one writer grouped.
+fn posts(t: &Thread, shown: &[Post], k: &Kit) -> El {
+    let mut out = col().w_full().gap(2.0);
+    let mut last: Option<&Post> = None;
+    for p in shown {
+        let new_day = last.is_none_or(|l| day(l.at) != day(p.at));
+        if new_day {
+            out = out.child(
+                row()
+                    .key(format!("day-{}", p.id))
+                    .w_full()
+                    .pt(12.0)
+                    .pb(4.0)
+                    .gap(8.0)
+                    .center_y()
+                    .child(el().grow(1.0).h(1.0).fill(k.c.border_muted).a11y_hidden())
+                    .child(text(day_line(p.at)).font(k.ty.small_medium).color(k.c.text_muted))
+                    .child(el().grow(1.0).h(1.0).fill(k.c.border_muted).a11y_hidden()),
+            );
+        }
+        let grouped = !new_day
+            && p.kind != "event"
+            && last.is_some_and(|l| {
+                l.kind != "event" && l.sender == p.sender && p.at - l.at <= GROUP_MS
+            });
+        out = out.child(post(t, p, grouped, k));
+        last = Some(p);
+    }
+    out
+}
+
+/// The first block of the scroll: the whole title, wrapped, and the members.
+fn top(t: &Thread, thread: Option<&client::Thread>, k: &Kit) -> El {
+    let mut out = col().key("thread-top").w_full().gap(4.0).pt(12.0).pb(4.0).child(
+        text(t.title.clone())
+            .font(k.ty.body_medium)
+            .color(k.c.text_base)
+            .wrap()
+            .key("thread-whole-title"),
+    );
+    if let Some(thread) = thread.filter(|th| !th.members.is_empty()) {
+        let names: Vec<String> = thread.members.iter().map(|m| home::name(m)).collect();
+        out = out.child(
+            text(names.join(", "))
+                .font(k.ty.small)
+                .color(k.c.text_muted)
+                .wrap()
+                .key("thread-members"),
+        );
+    }
+    out
+}
+
+/// The header: Back, and the title on one line.
+fn bar(t: &Thread, back: bool, k: &Kit) -> El {
+    let mut bar = row()
+        .key("thread-bar")
+        .w_full()
+        .h(48.0)
+        .px(16.0)
+        .gap(8.0)
+        .center_y();
+    if back {
+        bar = bar.child(
+            Button::new("Back")
+                .variant(ButtonVariant::Ghost)
+                .on_press(super::back)
+                .build(k)
+                .key("back"),
+        );
+    }
+    bar.child(
+        text(t.title.clone())
+            .font(k.ty.body_medium)
+            .color(k.c.text_base)
+            .grow(1.0)
+            .min_w(0.0)
+            .truncate()
+            .key("thread-title"),
+    )
+}
+
+/// The reply box: two lines growing to eight, and Send. Return sends on a hardware keyboard and
+/// makes a new line on a touch one, where Send sends.
+fn reply(t: &Thread, k: &Kit) -> El {
+    let id = t.id;
+    let field = TextArea::new(&t.draft)
+        .auto_grow(2, 8)
+        .width(None)
+        .placeholder("Reply")
+        .label("Reply")
+        .return_inserts_newline(cfg!(target_os = "ios"))
+        .on_edit(edits(id))
+        .on_change(move |st: &mut State, _: &mut Tx| keep_draft(st, id))
+        .on_submit(move |st: &mut State, _: &mut Tx| send(st, id))
+        .build(k)
+        .key("reply");
+    let mut out = col()
+        .w_full()
+        .px(16.0)
+        .py(8.0)
+        .gap(4.0)
+        .child(el().w_full().h(1.0).fill(k.c.border_muted).a11y_hidden());
+    if let Some(error) = &t.error {
+        out = out.child(
+            text(error.clone())
+                .font(k.ty.small)
+                .color(k.c.danger.fg)
+                .wrap()
+                .key("send-error"),
+        );
+    }
+    out.child(
+        row()
+            .w_full()
+            .gap(8.0)
+            .child(el().grow(1.0).min_w(0.0).child(field))
+            .child(
+                Button::new("Send")
+                    .disabled(t.sending || t.draft.text.trim().is_empty())
+                    .on_press(move |st: &mut State| send(st, id))
+                    .build(k)
+                    .key("send"),
+            ),
+    )
+}
+
+pub fn view(t: &Thread, k: &Kit, back: bool) -> El {
+    let id = t.id;
+    let ready = match &t.read {
+        Read::Ready(thread) => Some(thread),
+        _ => None,
+    };
+    let mut content = col().w_full().px(16.0).pb(12.0).child(top(t, ready, k));
+    content = match &t.read {
+        Read::Ready(thread) => content.child(posts(t, window(t, &thread.posts), k)),
+        Read::Loading => content.child(
+            text("Loading")
+                .font(k.ty.ui)
+                .color(k.c.text_muted)
+                .pt(12.0)
+                .key("thread-loading"),
+        ),
+        Read::Failed => content.child(
+            col()
+                .pt(12.0)
+                .gap(8.0)
+                .child(
+                    text("Could not read this thread")
+                        .font(k.ty.ui)
+                        .color(k.c.text_base)
+                        .key("thread-error"),
+                )
+                .child(
+                    row().child(
+                        Button::new("Try again")
+                            .on_press(move |st: &mut State| refresh(st, id))
+                            .build(k)
+                            .key("thread-try-again"),
+                    ),
+                ),
+        ),
+    };
+    let scroll = Rc::clone(&t.scroll);
+    let list = col()
+        .key("thread-posts")
+        .w_full()
+        .h_full()
+        .scroll(ScrollSpec::stick_bottom())
+        .scroll_anchor()
+        .on_scroll_offset(move |at: ScrollPos| scroll.set(at))
+        .on_scroll_tail_gap(AWAY, move |st: &mut State, far| away(st, id, far))
+        .child(content);
+    let newest_id = ready.and_then(|th| th.posts.last()).map_or(0, |p| p.id);
+    let mut middle = el().w_full().grow(1.0).min_h(0.0).child(list);
+    if t.away && newest_id > t.seen {
+        middle = middle.child(
+            row()
+                .pin(Some(0.0), None, Some(0.0), Some(12.0))
+                .child(el().grow(1.0))
+                .child(
+                    Button::new("New messages")
+                        .on_press_tx(move |st: &mut State, tx: &mut Tx| newest(st, id, tx))
+                        .build(k)
+                        .key("new-messages"),
+                )
+                .child(el().grow(1.0)),
+        );
+    }
+    col()
+        .key("thread")
+        .w_full()
+        .h_full()
+        .child(bar(t, back, k))
+        .child(middle)
+        .child(reply(t, k))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use rune::{Key, Runtime};
+
+    use super::*;
+    use crate::client::Method;
+    use crate::fixtures::Fake;
+    use crate::ui_tests::{
+        KEPT, PHONE, WIDE, compare, has, home_settled, kept, press, read, rect, runtime, texts,
+        until,
+    };
+
+    /// Home read from `fake`, with thread `id` opened over it and read.
+    fn opened(fake: &Arc<Fake>, size: (f32, f32), id: u64) -> Runtime<State> {
+        let mut rt = runtime(fake, kept(KEPT), size);
+        rt.update(|st, _| home::refresh(st));
+        until(&mut rt, home_settled);
+        rt.update(move |st, _| open(st, KEPT.into(), id, "Opened".into()));
+        until(&mut rt, |st| !matches!(shown(st).map(|t| &t.read), Some(Read::Loading)));
+        rt
+    }
+
+    fn shown(st: &State) -> Option<&Thread> {
+        match st.top() {
+            Screen::Thread(t) => Some(t),
+            _ => None,
+        }
+    }
+
+    /// A thread of `n` posts by two writers, a minute apart, ids 1 to `n`.
+    fn long(n: u64) -> String {
+        let posts: Vec<_> = (1..=n)
+            .map(|i| {
+                serde_json::json!({
+                    "id": i, "at": 1_796_209_800_000_i64 + i as i64 * 60_000,
+                    "sender": if i % 2 == 0 { "design" } else { "surveyor" },
+                    "kind": "reply", "text": format!("Post {i}"),
+                })
+            })
+            .collect();
+        serde_json::json!({"id": 500, "title": "A long thread", "state": "open",
+            "members": ["design", "surveyor"], "posts": posts})
+        .to_string()
+    }
+
+    fn at_bottom(rt: &Runtime<State>) -> bool {
+        rt.scroll_at_bottom("thread-posts") == Some(true)
+    }
+
+    /// Wheels the posts up by `dy` points.
+    fn wheel_up(rt: &mut Runtime<State>, dy: f32) {
+        let [x, y, w, h] = rect(rt, "thread-posts");
+        rt.wheel(x + w / 2.0, y + h / 2.0, dy);
+        for _ in 0..30 {
+            rt.frame(1.0 / 60.0);
+        }
+    }
+
+    fn type_reply(rt: &mut Runtime<State>, words: &str) {
+        rt.click("reply");
+        rt.frame(1.0 / 60.0);
+        for c in words.chars() {
+            press(rt, Key::Text(c.to_string()));
+        }
+    }
+
+    #[test]
+    fn thread_10_draws_markdown_day_lines_groups_and_ticks_at_390_1200_and_1000() {
+        for (size, name) in [(PHONE, "thread-390"), (WIDE, "thread-1200"), ((1000.0, 800.0), "thread-1000")] {
+            let fake = Arc::new(Fake::console());
+            let mut rt = opened(&fake, size, 10);
+            let words = texts(&rt);
+            assert!(words.contains(&"Touch ID on every answer".to_owned()));
+            assert!(words.iter().any(|w| w.starts_with("Thu 2 Dec") || w.contains("Dec 2026")), "a day line: {words:?}");
+            assert!(has(&rt, "day-10") && !has(&rt, "day-12"), "one day, one line");
+            assert!(has(&rt, "tick-10") && has(&rt, "tick-13"), "the owner's posts carry ticks");
+            assert!(!has(&rt, "tick-12"), "a role's post has none");
+            // The table and the code line scroll inside the post: the post is no wider than
+            // the column it sits in.
+            let column = rect(&rt, "thread-posts");
+            let body = rect(&rt, "body-14");
+            assert!(body[0] >= column[0] && body[0] + body[2] <= column[0] + column[2] + 0.5);
+            compare(&mut rt, name);
+        }
+    }
+
+    #[test]
+    fn the_header_is_one_row_and_the_whole_title_and_members_open_the_scroll() {
+        let fake = Arc::new(Fake::console());
+        let rt = opened(&fake, PHONE, 10);
+        assert_eq!(rect(&rt, "thread-bar")[3], 48.0);
+        assert!(rect(&rt, "thread-title")[3] < 30.0, "the title is cut to one line");
+        let top = rect(&rt, "thread-top");
+        let first = rect(&rt, "day-10");
+        assert!(top[1] < first[1], "the title and members come first");
+        let members = rt
+            .elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some("thread-members"))
+            .and_then(|e| e.text)
+            .unwrap();
+        assert!(members.contains("Surveyor") && members.contains("Design"), "{members}");
+    }
+
+    #[test]
+    fn a_role_post_is_drawn_in_full() {
+        let fake = Arc::new(Fake::console());
+        let rt = opened(&fake, PHONE, 10);
+        let words = texts(&rt).join("\n");
+        assert!(words.contains("A direct write to the record would be refused by the permission rules."));
+    }
+
+    #[test]
+    fn the_newest_hundred_show_and_reaching_the_top_reveals_a_hundred_more_in_place() {
+        let fake = Arc::new(Fake::console());
+        fake.serve("/api/topics/500", long(250));
+        let mut rt = opened(&fake, PHONE, 500);
+        assert!(has(&rt, "post-250") && has(&rt, "post-151") && !has(&rt, "post-150"));
+        assert!(at_bottom(&rt), "it opens at the newest post");
+        // Up to the top of the window.
+        // Up to the top of the window, in one long throw.
+        wheel_up(&mut rt, 100_000.0);
+        assert!(has(&rt, "post-51") && !has(&rt, "post-50"), "a hundred more");
+        // The post that was at the top stays on screen.
+        let held = rect(&rt, "post-151");
+        let view = rect(&rt, "thread-posts");
+        assert!(held[1] >= view[1] - 1.0 && held[1] < view[1] + view[3], "{held:?} in {view:?}");
+        // A refresh keeps the window.
+        rt.update(|st, _| refresh(st, 500));
+        until(&mut rt, |st| shown(st).is_some_and(|t| !t.reading));
+        assert!(has(&rt, "post-51") && !has(&rt, "post-50"));
+        // Reaching the top again shows the rest.
+        wheel_up(&mut rt, 100_000.0);
+        assert!(has(&rt, "post-1"));
+    }
+
+    #[test]
+    fn the_view_follows_new_posts_and_reading_back_keeps_the_place() {
+        let fake = Arc::new(Fake::console());
+        fake.serve("/api/topics/500", long(40));
+        let mut rt = opened(&fake, PHONE, 500);
+        assert!(at_bottom(&rt));
+        // A new post while at the bottom: the view goes with it.
+        fake.serve("/api/topics/500", long(41));
+        rt.update(|st, _| refresh(st, 500));
+        until(&mut rt, |st| shown(st).is_some_and(|t| !t.reading));
+        for _ in 0..30 {
+            rt.frame(1.0 / 60.0);
+        }
+        assert!(has(&rt, "post-41") && at_bottom(&rt));
+        // Reading back: a new post leaves the place and offers "New messages".
+        wheel_up(&mut rt, 600.0);
+        assert!(!at_bottom(&rt));
+        let before = rect(&rt, "post-20");
+        fake.serve("/api/topics/500", long(42));
+        rt.update(|st, _| refresh(st, 500));
+        until(&mut rt, |st| shown(st).is_some_and(|t| !t.reading));
+        rt.frame(1.0 / 60.0);
+        assert_eq!(rect(&rt, "post-20")[1], before[1]);
+        assert!(has(&rt, "new-messages"));
+        rt.click("new-messages");
+        for _ in 0..60 {
+            rt.frame(1.0 / 60.0);
+        }
+        assert!(at_bottom(&rt) && !has(&rt, "new-messages"));
+    }
+
+    #[test]
+    fn send_writes_the_reply_and_clears_the_draft() {
+        let fake = Arc::new(Fake::console());
+        fake.answer_writes(200, r#"{"ok":true,"text":"Sent","post":99}"#);
+        let mut rt = opened(&fake, PHONE, 10);
+        type_reply(&mut rt, "Yes");
+        rt.click("send");
+        until(&mut rt, |st| shown(st).is_some_and(|t| !t.sending && t.draft.text.is_empty()));
+        let written = fake.written();
+        assert_eq!(written.len(), 1);
+        assert_eq!(written[0].0, Method::Json);
+        assert!(written[0].1.ends_with("/api/topics/10/reply"));
+        assert!(read(&mut rt, |st| st.drafts.is_empty()));
+    }
+
+    #[test]
+    fn a_refused_reply_says_why_and_keeps_the_draft() {
+        let fake = Arc::new(Fake::console());
+        fake.answer_writes(409, r#"{"ok":false,"error":"closed"}"#);
+        let mut rt = opened(&fake, PHONE, 10);
+        type_reply(&mut rt, "Yes");
+        rt.click("send");
+        until(&mut rt, |st| shown(st).is_some_and(|t| !t.sending));
+        assert!(has(&rt, "send-error"));
+        assert_eq!(read(&mut rt, |st| shown(st).unwrap().draft.text.clone()), "Yes");
+    }
+
+    #[test]
+    fn the_draft_is_kept_when_the_owner_leaves_the_thread() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = opened(&fake, PHONE, 10);
+        type_reply(&mut rt, "Half a thought");
+        rt.click("back");
+        rt.frame(1.0 / 60.0);
+        assert!(read(&mut rt, |st| shown(st).is_none()));
+        rt.update(|st, _| open(st, KEPT.into(), 10, "Again".into()));
+        rt.frame(1.0 / 60.0);
+        assert_eq!(
+            read(&mut rt, |st| shown(st).unwrap().draft.text.clone()),
+            "Half a thought"
+        );
+    }
+
+    #[test]
+    fn the_reply_box_grows_to_eight_lines() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = opened(&fake, PHONE, 10);
+        let one = rect(&rt, "reply")[3];
+        rt.update(|st, _| {
+            if let Screen::Thread(t) = st.top_mut() {
+                t.draft = TextEdit::new("line\n".repeat(20));
+            }
+        });
+        rt.frame(1.0 / 60.0);
+        let tall = rect(&rt, "reply")[3];
+        assert!(tall > one * 2.5 && tall < one * 6.0, "{one} then {tall}");
+    }
+
+    #[test]
+    fn the_reply_box_sits_above_the_keyboard() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = opened(&fake, PHONE, 10);
+        rt.set_keyboard_inset(300.0);
+        rt.frame(1.0 / 60.0);
+        let [_, y, _, h] = rect(&rt, "reply");
+        assert!(y + h <= PHONE.1 - 300.0, "{}", y + h);
+    }
+
+    #[test]
+    fn a_long_post_shows_its_first_part_and_show_more() {
+        let fake = Arc::new(Fake::console());
+        let text = "A line of a long post.\n".repeat(150);
+        let body = serde_json::json!({"id": 500, "title": "Long", "state": "open",
+            "posts": [{"id": 1, "at": 1_796_209_800_000_i64, "sender": "design",
+                "kind": "reply", "text": text}]});
+        fake.serve("/api/topics/500", body.to_string());
+        let mut rt = opened(&fake, PHONE, 500);
+        assert!(texts(&rt).contains(&"Show more".to_owned()));
+        rt.click("more-1");
+        rt.frame(1.0 / 60.0);
+        assert!(texts(&rt).contains(&"Show less".to_owned()));
+    }
+
+    #[test]
+    fn a_long_body_is_cut_at_a_line_end() {
+        assert_eq!(cut("short"), None);
+        let body = format!("{}\n{}", "a".repeat(1990), "b".repeat(100));
+        assert_eq!(cut(&body), Some("a".repeat(1990).as_str()));
+    }
+}

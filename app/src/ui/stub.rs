@@ -7,24 +7,11 @@ use rune_kit::{Button, ButtonVariant, Kit};
 pub struct Stub {
     /// The name of the screen it stands for.
     pub name: String,
-    /// The thread it stands for, when it is one: on the Mac it opens in the rail.
-    pub thread: Option<u64>,
 }
 
 impl Stub {
     pub fn new(name: impl Into<String>) -> Stub {
-        Stub {
-            name: name.into(),
-            thread: None,
-        }
-    }
-
-    /// A thread, by its id, named by its title.
-    pub fn thread(id: u64, title: impl Into<String>) -> Stub {
-        Stub {
-            name: title.into(),
-            thread: Some(id),
-        }
+        Stub { name: name.into() }
     }
 }
 

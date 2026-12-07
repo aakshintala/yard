@@ -1,7 +1,7 @@
 //! Home (console-api.md Amendment (5), with Amendment 2026-12-06 (10)): the header, the Needs you
 //! card, Roles and Channels. Under 900 points it is a screen with the bottom bar; from 900 the
 //! same parts are the left column. A channel, a role's page, System and a new thread open as
-//! stubs until their tickets merge.
+//! stubs until their tickets merge; a thread opens as itself.
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -328,7 +328,10 @@ pub fn owed_row(t: &Owed, nav: &Nav, k: &Kit) -> El {
     let id = t.id;
     let title = t.title.clone();
     let open = move |st: &mut State| {
-        super::open_thread(st, Screen::Stub(Stub::thread(id, title.clone())))
+        let Some(origin) = find(st).map(|h| h.origin.clone()) else {
+            return;
+        };
+        super::thread::open(st, origin, id, title.clone())
     };
     press_row(format!("owed-{id}"), t.title.clone(), open)
         .center_y()

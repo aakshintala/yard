@@ -35,11 +35,13 @@ pub struct Bytes {
     pub body: Vec<u8>,
 }
 
-/// A write whose body is bytes, not JSON.
+/// How a write is sent: `Post` and `Delete` carry bytes (a picture), `Json` is a `POST` of JSON,
+/// as every topic write is (console-api.md, Writes).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Method {
     Post,
     Delete,
+    Json,
 }
 
 /// The seam every read and write goes through. [`Http`] in the app; a fake in tests.
@@ -52,8 +54,9 @@ pub trait Fetch: Send + Sync {
         Err(NoAnswer)
     }
 
-    /// Sends `body` as `application/octet-stream` with `method`, and reads the JSON answer. A
-    /// console that takes no writes never answers.
+    /// Sends `body` with `method`, as `application/json` for [`Method::Json`] and
+    /// `application/octet-stream` otherwise, and reads the JSON answer. A console that takes no
+    /// writes never answers.
     fn send(&self, _method: Method, _url: &str, _body: &[u8]) -> Result<Answer, NoAnswer> {
         Err(NoAnswer)
     }
@@ -134,10 +137,16 @@ impl Fetch for Http {
     fn send(&self, method: Method, url: &str, body: &[u8]) -> Result<Answer, NoAnswer> {
         const KIND: &str = "application/octet-stream";
         let sent = match method {
-            Method::Post => self
+            Method::Post | Method::Json => self
                 .session(self.0.post(url))
                 .header("Accept", "application/json")
-                .header("Content-Type", KIND)
+                .header(
+                    "Content-Type",
+                    match method {
+                        Method::Json => "application/json",
+                        _ => KIND,
+                    },
+                )
                 .send(body),
             Method::Delete => self
                 .session(self.0.delete(url))
@@ -216,6 +225,21 @@ mod tests {
             body.len()
         )
         .into_bytes()
+    }
+
+    #[test]
+    fn a_json_write_says_so_and_carries_the_session_token() {
+        let (origin, heads) = serve_heads(json_200("{}"));
+        let http = Http::unsigned();
+        http.set_token(Some("tok123".into()));
+        let _ = http.send(Method::Json, &format!("{origin}/api/topics/1/reply"), b"{}");
+        let head = heads.recv().unwrap().to_ascii_lowercase();
+        assert!(head.starts_with("post /api/topics/1/reply "), "{head}");
+        assert!(
+            head.contains("content-type: application/json\r\n"),
+            "{head}"
+        );
+        assert!(head.contains("authorization: bearer tok123\r\n"), "{head}");
     }
 
     #[test]

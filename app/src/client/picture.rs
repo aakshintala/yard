@@ -77,7 +77,13 @@ pub struct Written {
     pub picture: Option<String>,
 }
 
-fn write(fetch: &dyn Fetch, method: Method, url: &str, body: &[u8]) -> Result<Written, WriteError> {
+/// A write and its answer, read as every console write answers: `ok` and `text`, or `error`.
+pub(super) fn write(
+    fetch: &dyn Fetch,
+    method: Method,
+    url: &str,
+    body: &[u8],
+) -> Result<Written, WriteError> {
     let answer = fetch
         .send(method, url, body)
         .map_err(|NoAnswer| WriteError::NoAnswer)?;

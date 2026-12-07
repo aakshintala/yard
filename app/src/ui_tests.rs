@@ -13,6 +13,7 @@ use crate::client::{Answer, Fetch, NoAnswer};
 use crate::fixtures::Fake;
 use crate::ui::home::Read;
 use crate::ui::stub::Stub;
+use crate::ui::thread::Read as ThreadRead;
 use crate::ui::{self, Screen, State};
 
 pub(crate) const PHONE: (f32, f32) = (390.0, 844.0);
@@ -170,6 +171,20 @@ fn drawing(rt: &mut Runtime<State>) -> String {
         "picture-line",
         "picture-owner",
         "mark-owner",
+        "thread",
+        "thread-bar",
+        "thread-title",
+        "thread-top",
+        "thread-whole-title",
+        "thread-members",
+        "thread-posts",
+        "thread-loading",
+        "thread-error",
+        "thread-try-again",
+        "reply",
+        "send",
+        "send-error",
+        "new-messages",
     ];
     let screen = rt
         .elements()
@@ -500,7 +515,7 @@ fn a_changed_address_that_cannot_be_saved_leaves_the_kept_one() {
 }
 
 /// Home, read from the fixtures, at the bottom of the stack.
-fn home_ready(size: (f32, f32)) -> Runtime<State> {
+pub(crate) fn home_ready(size: (f32, f32)) -> Runtime<State> {
     let mut rt = runtime(&Arc::new(Fake::console()), kept(KEPT), size);
     rt.update(|st, _| ui::home::refresh(st));
     until(&mut rt, home_settled);
@@ -697,7 +712,7 @@ fn a_row_opens_its_channel_role_page_or_thread() {
     rt.click("owed-2");
     rt.frame(1.0 / 60.0);
     let thread = read(&mut rt, |st| match st.top() {
-        Screen::Stub(s) => s.thread,
+        Screen::Thread(t) => Some(t.id),
         _ => None,
     });
     assert_eq!(thread, Some(2));
@@ -734,7 +749,7 @@ fn nothing_owed_reads_nothing_needs_you() {
 }
 
 /// The rectangle of the element keyed `key`.
-fn rect(rt: &Runtime<State>, key: &str) -> [f32; 4] {
+pub(crate) fn rect(rt: &Runtime<State>, key: &str) -> [f32; 4] {
     rt.elements()
         .into_iter()
         .find(|e| e.key.as_deref() == Some(key))
@@ -745,8 +760,11 @@ fn rect(rt: &Runtime<State>, key: &str) -> [f32; 4] {
 #[test]
 fn the_mac_keeps_the_list_beside_the_thread() {
     let mut rt = home_ready(WIDE);
-    rt.click("owed-2");
-    rt.frame(1.0 / 60.0);
+    rt.click("owed-1");
+    until(
+        &mut rt,
+        |st| matches!(st.top(), Screen::Thread(t) if matches!(t.read, ThreadRead::Ready(_))),
+    );
     assert!(has(&rt, "rail") && has(&rt, "home") && has(&rt, "needs"));
     assert_eq!(rect(&rt, "rail")[2], 440.0);
     compare(&mut rt, "home-1200-rail");
@@ -759,7 +777,7 @@ fn the_mac_keeps_the_list_beside_the_thread() {
     // Another thread takes the rail's place.
     rt.click("needs-you");
     rt.frame(1.0 / 60.0);
-    rt.click("owed-1");
+    rt.click("owed-2");
     rt.frame(1.0 / 60.0);
     let threads = read(&mut rt, |st| st.depth());
     assert_eq!(threads, 3, "Home, Needs you and one thread");
@@ -772,12 +790,16 @@ fn the_mac_keeps_the_list_beside_the_thread() {
 #[test]
 fn under_1100_the_rail_covers_the_main_column() {
     let mut rt = home_ready((1000.0, 800.0));
-    rt.click("owed-2");
-    rt.frame(1.0 / 60.0);
+    rt.click("owed-1");
+    until(
+        &mut rt,
+        |st| matches!(st.top(), Screen::Thread(t) if matches!(t.read, ThreadRead::Ready(_))),
+    );
     let [x, _, w, _] = rect(&rt, "rail");
     let main = rect(&rt, "main");
     assert_eq!((x, w), (main[0], main[2]));
     assert!(has(&rt, "home"), "the left column stays");
+    compare(&mut rt, "home-1000-rail");
 }
 
 #[test]
