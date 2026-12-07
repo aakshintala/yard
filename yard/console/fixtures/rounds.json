@@ -80,19 +80,5 @@
       "peak_tickets": 2
     }
   ],
-  "waits_from": 90400000,
-  "held": [
-    {
-      "reason": "ci",
-      "host": null,
-      "tickets": 2,
-      "total_secs": 5400,
-      "lane_secs": 5400,
-      "median_secs": 2400,
-      "p90_secs": 3000,
-      "peak_tickets": 2
-    }
-  ],
-  "held_from": 90400000,
-  "unseen_secs": 600
+  "waits_from": 90400000
 }
