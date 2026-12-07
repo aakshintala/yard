@@ -8233,6 +8233,15 @@ fn an_improve_token_runs_only_the_runs_writes_and_its_refusals_are_recorded() {
     assert!(matches!(opened, Response::Ok(_)), "{opened:?}");
     let error = refusal(topic("surveyor"));
     assert!(error.contains("improve activation posts only"), "{error}");
+    // Its own journal (roles.md, section 10): a line, the list and a show.
+    let added = ask(&["journal", "add", "--text", "held: owner owes the scope"]);
+    assert!(matches!(added, Response::Ok(_)), "{added:?}");
+    match ask(&["journal", "list"]) {
+        Response::Ok(output) => assert_eq!(output.value.as_array().unwrap().len(), 1),
+        refused => panic!("{refused:?}"),
+    }
+    let shown = ask(&["journal", "show", "J-1"]);
+    assert!(matches!(shown, Response::Ok(_)), "{shown:?}");
 
     let period = store.improve_period("coordinator").unwrap();
     let groups = store.improve_refusals("coordinator", &period).unwrap();

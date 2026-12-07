@@ -3576,15 +3576,15 @@ mod tests {
         assert!(Config::parse(&raised, dir.path()).is_ok());
         // The improve brief's input budgets, the charter's among them,
         // hold to improve_brief_max_bytes (roles.md section 4).
-        let low = table("improve_brief_max_bytes = 129999\n");
+        let low = table("improve_brief_max_bytes = 137999\n");
         let error = Config::parse(&low, dir.path()).unwrap_err().to_string();
         assert!(error.contains("owner 16000"), "{error}");
         assert!(error.contains("charter 12000"), "{error}");
         assert!(
-            error.contains("sum to 130000, more than improve_brief_max_bytes 129999"),
+            error.contains("sum to 138000, more than improve_brief_max_bytes 137999"),
             "{error}"
         );
-        let exact = table("improve_brief_max_bytes = 130000\nimprove_every_hours = 0\n");
+        let exact = table("improve_brief_max_bytes = 138000\nimprove_every_hours = 0\n");
         let parsed = Config::parse(&exact, dir.path()).unwrap();
         assert_eq!(parsed.role("coordinator").improve_every_hours, 0);
         // Two budgets at the largest integer a config holds refuse, naming

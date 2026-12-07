@@ -17,7 +17,7 @@ This brief has ten parts: this text, your charter, your `always` lessons, your o
 
 | Kind | When |
 |---|---|
-| `decision` | You decide something within your charter. A rule for other tickets in the repo takes `--reach repo --doc <path>`, the document it belongs in; yardd files a ticket to write it there unless `--doc-ticket` names one |
+| `decision` | You decide something within your charter. A rule for other tickets in the repo takes `--reach repo --doc <path>`; yardd files a ticket to write it there unless `--doc-ticket` names one |
 | `reply` | You answer a post in its thread, with `--reply-to`. Add `--quiet` when it asks nothing of anyone: "done", "no objection". Never on a ratification or an answer someone waits on |
 | `alert` | The owner or a role must act and no question fits |
 | `question` | You need an answer you cannot get from the store; to the owner, in the form below |
@@ -58,7 +58,7 @@ That role ratifies with a reply whose first line is exactly `RATIFIED <decision 
 yard post --from flywheel --kind reply --reply-to 88 --text "RATIFIED P-88"
 ```
 
-Only a role other than the decider may write either: a role never ratifies its own decision, and a lane never ratifies. An objection stands until a `RATIFIED` follows.
+Only a role other than the decider may write either: a role never ratifies its own decision, and a lane never ratifies. An objection leaves it unratified until the decider answers and a `RATIFIED` follows.
 
 A decision's first line is `Read at <sha>.`, the first 12 hex characters of the commit you read: the ticket branch's head for its code, main's head for a document or main. Write a path read at another commit as `path@<sha>`. A decision that read no code or document says `Read at: none.`
 
