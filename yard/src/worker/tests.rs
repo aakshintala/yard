@@ -1447,9 +1447,10 @@ fn a_worker_hosts_unfinished_job_is_reserved_once_its_worker_registers() {
     assert_eq!(unfinished.len(), 1, "{unfinished:?}");
 }
 
-/// A worker serving through a relay on a thread of its own. On drop it cuts
-/// the relay, so the worker's connection ends, and joins the thread: no
-/// worker is left to write into a test dir after the dir's guard drops.
+/// A worker serving through a relay on a thread of its own. On drop it closes
+/// the relay, so the worker's connection ends however far it got, and joins
+/// the thread: no worker is left to write into a test dir after the dir's
+/// guard drops.
 struct Serving {
     relay: Relay,
     thread: Option<std::thread::JoinHandle<()>>,
@@ -1457,7 +1458,9 @@ struct Serving {
 
 impl Drop for Serving {
     fn drop(&mut self) {
-        self.relay.cut(None);
+        // Close, not cut: a connection the relay is still making when the
+        // test panics is shut down too, rather than left to serve or wait.
+        self.relay.close();
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }
@@ -3708,10 +3711,18 @@ fn grant_lease(config: &WorkerConfig, secs: i64) {
 /// `None` they wait unanswered, as across a partition, until a later `cut`
 /// names one. So a worker reconnects the moment the partition heals, not
 /// after however long its backoff has grown.
+/// `close` ends the relay for good: every connection through it, one still
+/// being made, and every later one is shut down.
 struct Relay {
     addr: String,
-    to: Arc<(std::sync::Mutex<Option<String>>, std::sync::Condvar)>,
+    to: Arc<(std::sync::Mutex<Route>, std::sync::Condvar)>,
     open: Arc<std::sync::Mutex<Vec<TcpStream>>>,
+}
+
+/// Where a [`Relay`] sends a new connection, and whether it is closed.
+struct Route {
+    to: Option<String>,
+    closed: bool,
 }
 
 impl Relay {
@@ -3719,7 +3730,10 @@ impl Relay {
         let tcp = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = tcp.local_addr().unwrap().to_string();
         let to = Arc::new((
-            std::sync::Mutex::new(Some(to.to_string())),
+            std::sync::Mutex::new(Route {
+                to: Some(to.to_string()),
+                closed: false,
+            }),
             std::sync::Condvar::new(),
         ));
         let open = Arc::new(std::sync::Mutex::new(Vec::new()));
@@ -3729,17 +3743,27 @@ impl Relay {
                 let (target, held) = (target.clone(), held.clone());
                 std::thread::spawn(move || {
                     let (lock, changed) = &*target;
-                    let to = changed
-                        .wait_while(lock.lock().unwrap(), |to| to.is_none())
-                        .unwrap()
-                        .clone();
-                    let Some(backend) = to.and_then(|to| TcpStream::connect(to).ok()) else {
+                    // The route stays locked until the streams are held, so
+                    // a `cut` or `close` either finds them in `open` or comes
+                    // first and is seen here: none slips between the two.
+                    let route = changed
+                        .wait_while(lock.lock().unwrap(), |route| {
+                            route.to.is_none() && !route.closed
+                        })
+                        .unwrap();
+                    let backend = match &route.to {
+                        Some(to) if !route.closed => TcpStream::connect(to).ok(),
+                        _ => None,
+                    };
+                    let Some(backend) = backend else {
                         let _ = client.shutdown(std::net::Shutdown::Both);
                         return;
                     };
                     let mut held = held.lock().unwrap();
                     held.push(client.try_clone().unwrap());
                     held.push(backend.try_clone().unwrap());
+                    drop(held);
+                    drop(route);
                     for (mut from, mut into) in [
                         (client.try_clone().unwrap(), backend.try_clone().unwrap()),
                         (backend.try_clone().unwrap(), client.try_clone().unwrap()),
@@ -3757,16 +3781,70 @@ impl Relay {
 
     /// Where new connections go now.
     fn target(&self) -> Option<String> {
-        self.to.0.lock().unwrap().clone()
+        self.to.0.lock().unwrap().to.clone()
     }
 
     /// Close every connection through the relay; later ones go to `to`.
     fn cut(&self, to: Option<&str>) {
-        *self.to.0.lock().unwrap() = to.map(str::to_string);
+        let mut route = self.to.0.lock().unwrap();
+        route.to = to.map(str::to_string);
+        self.end_open(route);
+    }
+
+    /// Close every connection through the relay, and every one still
+    /// waiting for a route or made later.
+    fn close(&self) {
+        let mut route = self.to.0.lock().unwrap();
+        route.closed = true;
+        self.end_open(route);
+    }
+
+    /// Wake the connections waiting for a route and shut down the open ones,
+    /// with the route still locked so no connection is held in between.
+    fn end_open(&self, route: std::sync::MutexGuard<'_, Route>) {
         self.to.1.notify_all();
         for stream in self.open.lock().unwrap().drain(..) {
             let _ = stream.shutdown(std::net::Shutdown::Both);
         }
+        drop(route);
+    }
+}
+
+/// A closed relay shuts down a connection that was waiting for a route and
+/// one made after the close, as well as an open one: the reserve test's
+/// guard can always join its worker.
+#[test]
+fn a_closed_relay_ends_open_waiting_and_later_connections() {
+    use std::io::Read;
+    let backend = TcpListener::bind("127.0.0.1:0").unwrap();
+    let relay = Relay::new(&backend.local_addr().unwrap().to_string());
+    let mut open = TcpStream::connect(&relay.addr).unwrap();
+    let _served = backend.accept().unwrap();
+    wait_until("the open connection is held", || {
+        !relay.open.lock().unwrap().is_empty()
+    });
+    relay.cut(None);
+    let mut waiting = TcpStream::connect(&relay.addr).unwrap();
+    relay.close();
+    let mut later = TcpStream::connect(&relay.addr).unwrap();
+    for (name, stream) in [
+        ("open", &mut open),
+        ("waiting", &mut waiting),
+        ("later", &mut later),
+    ] {
+        stream
+            .set_read_timeout(Some(std::time::Duration::from_secs(10)))
+            .unwrap();
+        let mut byte = [0u8; 1];
+        let read = stream.read(&mut byte);
+        assert!(
+            matches!(read, Ok(0))
+                || read
+                    .as_ref()
+                    .is_err_and(|e| e.kind() != std::io::ErrorKind::WouldBlock
+                        && e.kind() != std::io::ErrorKind::TimedOut),
+            "{name}: {read:?}"
+        );
     }
 }
 
