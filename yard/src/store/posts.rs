@@ -4838,8 +4838,7 @@ mod quiet_tests {
 
     #[test]
     fn a_failed_forgetting_is_an_error_not_a_budget_that_forgot() {
-        let dir = std::env::temp_dir().join(format!("yard-forget-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::testing::TempDir::new("forget", "routing");
         let path = dir.join("yard.db");
         let _ = std::fs::remove_file(&path);
         let clock =

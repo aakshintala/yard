@@ -23,8 +23,9 @@ pub(crate) const RIGHT: &str = "right-token-of-at-least-32-bytes";
 
 /// A test's scratch directory. It owns the in-process runner [`runner_for`]
 /// started for it: dropping it stops that runner and closes its socket, so a
-/// finished test leaves no listener behind.
-pub(crate) struct TempDir(PathBuf);
+/// finished test leaves no listener behind, then removes the directory, so
+/// it leaves nothing in the temp dir either, pass or fail.
+pub(crate) struct TempDir(crate::testing::TempDir);
 
 impl std::ops::Deref for TempDir {
     type Target = Path;
@@ -42,17 +43,14 @@ impl AsRef<Path> for TempDir {
 impl Drop for TempDir {
     fn drop(&mut self) {
         stop_runner(&runner_socket_for(&self.0));
+        // The inner guard removes the dir as it drops, after this.
     }
 }
 
 pub(crate) fn temp_dir(name: &str) -> TempDir {
-    // A counter, so two tests that pick the same name never share a
-    // directory or the runner socket derived from it.
-    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-    let n = NEXT.fetch_add(1, Ordering::SeqCst);
-    let dir = std::env::temp_dir().join(format!("yard-worker-{}-{n}-{name}", std::process::id()));
-    let _ = fs::remove_dir_all(&dir);
-    fs::create_dir_all(&dir).unwrap();
+    // The guard's counter keeps two tests that pick the same name from
+    // sharing a directory or the runner socket derived from it.
+    let dir = crate::testing::TempDir::new("worker", name);
     // A check run under `dir` must not start the machine's sccache.
     crate::ports::job_runner::live::no_rustc_wrapper(&dir);
     TempDir(dir)
@@ -1386,7 +1384,11 @@ fn a_worker_hosts_unfinished_job_is_reserved_once_its_worker_registers() {
         .unwrap();
     let run = store.start_run(ticket, "lane-host").unwrap();
     let job = store.new_job(run, ticket, JobKind::Build).unwrap();
-    let worker = worker_config(&dir, &addr, RIGHT);
+    // Through a relay, so the test can end the connection and join the
+    // worker's thread before its dir goes: a worker left serving renews its
+    // lease, and would make the dir again after the guard removed it.
+    let relay = Relay::new(&addr);
+    let worker = worker_config(&dir, &relay.addr, RIGHT);
     let job_dir = worker.state.join(&job.key);
     fs::create_dir_all(&job_dir).unwrap();
     fs::write(job_dir.join("kind"), "build").unwrap();
@@ -1431,12 +1433,13 @@ fn a_worker_hosts_unfinished_job_is_reserved_once_its_worker_registers() {
     assert_eq!(shared.slots("lane-host").in_use(), 0);
 
     let worker = Arc::new(Worker::new(worker).unwrap());
-    std::thread::spawn(move || worker.connect_once());
+    let serving = std::thread::spawn(move || worker.connect_once());
     wait_until("the reserve", || shared.lock().awaiting.is_empty());
     assert_eq!(shared.slots("lane-host").in_use(), 1);
     let unfinished = store.unfinished_jobs_on("lane-host").unwrap();
     assert_eq!(unfinished.len(), 1, "{unfinished:?}");
-    let _ = fs::remove_dir_all(&dir);
+    relay.cut(None);
+    let _ = serving.join();
 }
 
 /// A fake `delegate`. `run` prints a job id by the prompt it is given: a

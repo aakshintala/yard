@@ -8,7 +8,7 @@ pub mod redact;
 use serde::{Deserialize, Serialize};
 
 use super::PortError;
-use crate::types::{CommitSha, IssueNumber, PrNumber, TicketId};
+use crate::types::{CommitSha, IssueNumber, PrNumber, TicketId, Timestamp};
 
 /// A request to open a PR for a pushed branch.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -269,6 +269,8 @@ pub struct IssueComment {
     pub author: String,
     pub body: String,
     pub url: String,
+    /// When it was posted.
+    pub created_at: Timestamp,
 }
 
 /// Whether an issue is open. A deleted issue (410) reads as closed: there is
@@ -461,6 +463,24 @@ pub trait GitHub {
 
     /// Whether the issue is open or closed.
     fn issue_state(&self, _repo: &str, _issue: IssueNumber) -> Result<IssueState, PortError> {
+        Err(reads_no_issues())
+    }
+
+    /// The labels the issue carries now.
+    fn issue_labels(&self, _repo: &str, _issue: IssueNumber) -> Result<Vec<String>, PortError> {
+        Err(reads_no_issues())
+    }
+
+    /// Open a closed issue again. Opening an open one succeeds.
+    fn reopen_issue(&self, _repo: &str, _issue: IssueNumber) -> Result<(), PortError> {
+        Err(writes_no_issues())
+    }
+
+    /// How many different commits of the base branch have at least one
+    /// workflow run on that branch, created at or after `since`, that
+    /// finished `success` or `failure`: what a quiet close counts
+    /// (`docs/design/move.md`, section 4a).
+    fn base_runs_since(&self, _repo: &str, _since: Timestamp) -> Result<u32, PortError> {
         Err(reads_no_issues())
     }
 
@@ -703,6 +723,18 @@ impl GitHub for ForTicket<'_> {
 
     fn issue_state(&self, repo: &str, issue: IssueNumber) -> Result<IssueState, PortError> {
         self.scoped(|github| github.issue_state(repo, issue))
+    }
+
+    fn issue_labels(&self, repo: &str, issue: IssueNumber) -> Result<Vec<String>, PortError> {
+        self.scoped(|github| github.issue_labels(repo, issue))
+    }
+
+    fn reopen_issue(&self, repo: &str, issue: IssueNumber) -> Result<(), PortError> {
+        self.scoped(|github| github.reopen_issue(repo, issue))
+    }
+
+    fn base_runs_since(&self, repo: &str, since: Timestamp) -> Result<u32, PortError> {
+        self.scoped(|github| github.base_runs_since(repo, since))
     }
 
     fn issues_since(&self, repo: &str, since: Option<&str>) -> Result<Vec<PolledIssue>, PortError> {

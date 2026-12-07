@@ -5,13 +5,13 @@
     "The notice fades after 10 s",
     "docs/tui.md states it"
   ],
+  "findings": [],
   "group": "done",
   "host": "box",
   "id": "t-39",
   "intro": "Why.",
   "issue": null,
   "issue_url": null,
-  "revision": 1,
   "note": null,
   "park": null,
   "position": "merged, PR #48",
@@ -30,6 +30,9 @@
     "tier": "standard",
     "tier_words": "standard"
   },
+  "revision": 1,
+  "round_causes": [],
+  "rounds": 0,
   "spend": {
     "cost_jobs": 0,
     "cost_usd": 0.0,

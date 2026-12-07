@@ -5662,8 +5662,10 @@ fn a_pass_that_died_while_the_repair_ran_waits_on_that_job_and_starts_no_second(
 }
 
 /// The path of an empty report file: a build's report is read for the PR body.
-fn empty_report() -> String {
-    let path = std::env::temp_dir().join(format!("yard-e2e-empty-{}.log", std::process::id()));
+/// It is in the world's own dir, which goes when the world drops.
+fn empty_report(world: &World) -> String {
+    std::fs::create_dir_all(&world.passes).unwrap();
+    let path = world.passes.join("empty-report.log");
     std::fs::write(&path, "").unwrap();
     path.display().to_string()
 }
@@ -5677,7 +5679,7 @@ fn failed_check_awaiting_repair(world: &World, ticket: TicketId) -> yard::types:
         let state = JobState::Succeeded;
         world
             .store
-            .finish_job(job.id, state, &empty_report(), None)
+            .finish_job(job.id, state, &empty_report(world), None)
             .unwrap();
     }
     for event in [
@@ -5737,7 +5739,7 @@ fn a_pass_that_died_after_the_repair_finished_takes_its_commit_and_starts_no_sec
     let state = JobState::Succeeded;
     world
         .store
-        .finish_job(left.id, state, &empty_report(), None)
+        .finish_job(left.id, state, &empty_report(&world), None)
         .unwrap();
     world.git.set_head(sha("C"));
     world.git.leave_unchanged();
@@ -6682,7 +6684,7 @@ fn a_list_the_family_rules_leave_empty_is_a_wait_not_a_park() {
     let open = world.store.open_conditions().unwrap();
     assert_eq!(
         open[0].detail.as_deref(),
-        Some("Out: family a wrote the change.")
+        Some(format!("Out: family a wrote the change ({ticket}).").as_str())
     );
     assert!(!world.record(ticket).contains(&"parked".to_string()));
     let jobs = world.store.jobs(ticket).unwrap();
@@ -9078,7 +9080,7 @@ fn a_build_job_that_ended_with_no_done_event_is_taken_and_not_run_again() {
     for job in [asked.id, left.id] {
         world
             .store
-            .finish_job(job, state, &empty_report(), None)
+            .finish_job(job, state, &empty_report(&world), None)
             .unwrap();
     }
     world.git.set_head(sha("B"));

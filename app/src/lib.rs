@@ -8,4 +8,4 @@ pub mod ui;
 #[cfg(test)]
 mod fixtures;
 #[cfg(test)]
-mod ui_tests;
+pub(crate) mod ui_tests;

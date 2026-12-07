@@ -1,31 +1,36 @@
-//! The console's own fixtures, and a fake console that serves them.
+//! The console's own fixtures, one file per read under `src/fixtures/`, and a fake console that
+//! serves them.
 
 use std::sync::Mutex;
 
 use crate::client::{Answer, Fetch, NoAnswer};
 
+/// A file of the console's fixtures, `yard/console/fixtures/<path>`.
 macro_rules! fixture {
     ($path:literal) => {
-        include_str!(concat!("../../yard/console/fixtures/", $path))
+        include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../yard/console/fixtures/",
+            $path
+        ))
     };
 }
 
-pub const NAV: &str = fixture!("nav.json");
+/// The list of reads. Each `src/fixtures/<read>.rs` holds its fixtures and
+/// `pub fn serve(path: &str) -> Option<&'static str>`, the body the console gives for `path`.
+/// A new read adds one line here.
+macro_rules! reads {
+    ($($read:ident),* $(,)?) => {
+        $(pub mod $read;)*
 
-pub const THREADS: &[(u64, &str)] = &[
-    (1, fixture!("threads/1.json")),
-    (10, fixture!("threads/10.json")),
-    (30, fixture!("threads/30.json")),
-    (50, fixture!("threads/50.json")),
-    (55, fixture!("threads/55.json")),
-    (58, fixture!("threads/58.json")),
-    (60, fixture!("threads/60.json")),
-    (70, fixture!("threads/70.json")),
-    (75, fixture!("threads/75.json")),
-    (80, fixture!("threads/80.json")),
-    (85, fixture!("threads/85.json")),
-    (90, fixture!("threads/90.json")),
-];
+        const SERVES: &[fn(&str) -> Option<&'static str>] = &[$($read::serve),*];
+    };
+}
+
+reads! {
+    nav,
+    thread,
+}
 
 enum Mode {
     /// Serves the fixtures by path, and 404 for anything else.
@@ -92,19 +97,13 @@ impl Fetch for Fake {
                 status: *status,
                 body: body.clone(),
             }),
-            Mode::Console if path == "/api/nav" => ok(NAV),
-            Mode::Console => {
-                let id = path
-                    .strip_prefix("/api/topics/")
-                    .and_then(|id| id.parse::<u64>().ok());
-                match THREADS.iter().find(|(t, _)| Some(*t) == id) {
-                    Some((_, body)) => ok(body),
-                    None => Ok(Answer {
-                        status: 404,
-                        body: "{\"error\":\"not_found\"}".into(),
-                    }),
-                }
-            }
+            Mode::Console => match SERVES.iter().find_map(|serve| serve(&path)) {
+                Some(body) => ok(body),
+                None => Ok(Answer {
+                    status: 404,
+                    body: "{\"error\":\"not_found\"}".into(),
+                }),
+            },
         }
     }
 }

@@ -1416,10 +1416,12 @@ fn names_a_path(command: &Command) -> Option<&'static str> {
                 .as_ref()
                 .filter(|path| path.as_os_str() != "-")
                 .map(|_| "body_file"),
-            TicketCommand::Edit { body_file, .. } => body_file
-                .as_ref()
-                .filter(|path| path.as_os_str() != "-")
-                .map(|_| "body_file"),
+            TicketCommand::Edit { body_file, .. } | TicketCommand::Capture { body_file, .. } => {
+                body_file
+                    .as_ref()
+                    .filter(|path| path.as_os_str() != "-")
+                    .map(|_| "body_file")
+            }
             TicketCommand::Show { .. }
             | TicketCommand::List { .. }
             | TicketCommand::Label { .. }
@@ -1585,6 +1587,7 @@ fn claimed_name(command: &Command) -> Option<&str> {
                 | TicketCommand::Return { by, .. }
                 | TicketCommand::Tier { by, .. }
                 | TicketCommand::Edit { by, .. }
+                | TicketCommand::Capture { by, .. }
                 | TicketCommand::Priority { by, .. }
                 | TicketCommand::FixesMain { by, .. }
                 | TicketCommand::Mark { by, .. },
