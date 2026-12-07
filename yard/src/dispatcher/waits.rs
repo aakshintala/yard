@@ -1,0 +1,389 @@
+//! Why a ticket waited (`docs/design/worker.md`, section 6b): each refusal
+//! of admission or placement, and each wait a pass ends in, names the one
+//! limit that held the ticket. Every match here is exhaustive, so a refusal
+//! added later gets its reason before it builds.
+
+use std::fmt;
+
+use crate::conductor::Wait;
+use crate::gauges::Limit;
+use crate::ports::HeldBy;
+use crate::store::{Reason, Waiting};
+use crate::types::{Priority, TicketId, Timestamp};
+
+/// Why admission refuses a pass over a ticket. Its text is the one `yard
+/// run` and the logs print.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Refusal {
+    Paused,
+    PassRunning(TicketId),
+    JobNotStopped(TicketId),
+    /// Placed on a host that left `[hosts]`.
+    NotInHosts {
+        id: TicketId,
+        host: String,
+    },
+    Unregistered(String),
+    Disconnected(String),
+    PlacedElsewhere {
+        id: TicketId,
+        pinned: String,
+        asked: String,
+    },
+    HostNotInHosts(String),
+    NotListed {
+        host: String,
+        repo: String,
+    },
+    /// A host mark bars the host: the mark's own text.
+    Marked {
+        host: String,
+        bar: String,
+    },
+    Stopped {
+        id: TicketId,
+        by: String,
+    },
+    Held(TicketId),
+    Blocked {
+        id: TicketId,
+        by: Vec<TicketId>,
+    },
+    LaneCap {
+        host: String,
+        lanes: u32,
+    },
+    RepoLanes {
+        host: String,
+        repo: String,
+        most: u32,
+    },
+    Unread(String),
+    Guard {
+        host: String,
+        limit: Limit,
+        why: String,
+    },
+    Sweep {
+        host: String,
+        repo: String,
+    },
+    Spend {
+        id: TicketId,
+        host: String,
+    },
+}
+
+impl fmt::Display for Refusal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Refusal::Paused => write!(f, "launching is paused: yard resume lets passes start"),
+            Refusal::PassRunning(id) => write!(f, "a pass over {id} is running"),
+            Refusal::JobNotStopped(id) => write!(f, "a job of {id} has not stopped yet"),
+            Refusal::NotInHosts { id, host } => f.write_str(&super::not_in_hosts(*id, host)),
+            Refusal::Unregistered(host) => write!(
+                f,
+                "the worker for {host} has not registered since yardd started"
+            ),
+            Refusal::Disconnected(host) => write!(f, "the worker for {host} is not connected"),
+            Refusal::PlacedElsewhere { id, pinned, asked } => {
+                write!(f, "{id} is placed on {pinned}, not {asked}")
+            }
+            Refusal::HostNotInHosts(host) => write!(f, "host {host} is not in [hosts]"),
+            Refusal::NotListed { host, repo } => write!(f, "{host} does not list {repo}"),
+            Refusal::Marked { bar, .. } => f.write_str(bar),
+            Refusal::Stopped { id, by } => {
+                write!(f, "{id} is stopped by {by}: yard unpark it first")
+            }
+            Refusal::Held(id) => write!(f, "{id} is held: yard ticket hold {id} --clear lifts it"),
+            Refusal::Blocked { id, by } => {
+                let by: Vec<String> = by.iter().map(ToString::to_string).collect();
+                write!(
+                    f,
+                    "{id} is blocked by {}: it runs once they close",
+                    by.join(", ")
+                )
+            }
+            Refusal::LaneCap { host, lanes } => write!(f, "all {lanes} lanes on {host} are taken"),
+            Refusal::RepoLanes { host, repo, most } => {
+                write!(f, "{repo} has its {most} lanes on {host}")
+            }
+            Refusal::Unread(host) => {
+                write!(f, "{host} has sent no reading of its disks and memory yet")
+            }
+            Refusal::Guard { host, limit, why } => {
+                write!(f, "{host} is past its {} floor: {why}", limit.name())
+            }
+            Refusal::Sweep { repo, .. } => write!(f, "a sweep keeps {repo} to itself"),
+            Refusal::Spend { id, .. } => write!(f, "the spend brake stopped {id}"),
+        }
+    }
+}
+
+impl Refusal {
+    /// The limit the ticket waits on; `None` when it waits on none: it is
+    /// stopped, held or blocked, and has no row.
+    pub fn reason(&self) -> Option<Reason> {
+        match self {
+            Refusal::Paused => Some(Reason::Paused),
+            Refusal::PassRunning(_) | Refusal::JobNotStopped(_) => Some(Reason::Pass),
+            Refusal::NotInHosts { .. }
+            | Refusal::Unregistered(_)
+            | Refusal::Disconnected(_)
+            | Refusal::PlacedElsewhere { .. }
+            | Refusal::HostNotInHosts(_)
+            | Refusal::NotListed { .. }
+            | Refusal::Marked { .. }
+            | Refusal::Unread(_) => Some(Reason::Host),
+            Refusal::Stopped { .. } | Refusal::Held(_) | Refusal::Blocked { .. } => None,
+            Refusal::LaneCap { .. } => Some(Reason::LaneCap),
+            Refusal::RepoLanes { .. } => Some(Reason::RepoLanes),
+            Refusal::Guard { limit, .. } => Some(limit_reason(*limit)),
+            Refusal::Sweep { .. } => Some(Reason::Sweep),
+            Refusal::Spend { .. } => Some(Reason::Spend),
+        }
+    }
+
+    /// The host in question, when one is.
+    pub fn host(&self) -> Option<&str> {
+        match self {
+            Refusal::Paused
+            | Refusal::PassRunning(_)
+            | Refusal::JobNotStopped(_)
+            | Refusal::Stopped { .. }
+            | Refusal::Held(_)
+            | Refusal::Blocked { .. } => None,
+            Refusal::NotInHosts { host, .. }
+            | Refusal::Unregistered(host)
+            | Refusal::Disconnected(host)
+            | Refusal::HostNotInHosts(host)
+            | Refusal::NotListed { host, .. }
+            | Refusal::Marked { host, .. }
+            | Refusal::LaneCap { host, .. }
+            | Refusal::RepoLanes { host, .. }
+            | Refusal::Unread(host)
+            | Refusal::Guard { host, .. }
+            | Refusal::Sweep { host, .. }
+            | Refusal::Spend { host, .. } => Some(host),
+            Refusal::PlacedElsewhere { pinned, .. } => Some(pinned),
+        }
+    }
+}
+
+/// Why a host mark keeps a ticket off its marked host.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HeldFor {
+    NotInHosts,
+    Down,
+    NotListed(String),
+    /// The mark's own text.
+    Bar(String),
+    NoLane,
+}
+
+/// Why placement finds no host for a ready ticket. Its text is the one
+/// `yard status` prints.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Unplaced {
+    Guard {
+        host: String,
+        limit: Limit,
+        why: String,
+    },
+    HeldFor {
+        marked: String,
+        why: HeldFor,
+    },
+    OnlyMarked {
+        repo: String,
+    },
+    Unread(String),
+    NoHost {
+        repo: String,
+    },
+}
+
+impl fmt::Display for Unplaced {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Unplaced::Guard { host, limit, why } => {
+                write!(f, "{host} is past its {} floor: {why}", limit.name())
+            }
+            Unplaced::HeldFor { marked, why } => {
+                write!(f, "held for host {marked}: ")?;
+                match why {
+                    HeldFor::NotInHosts => write!(f, "it is not in [hosts]"),
+                    HeldFor::Down => write!(f, "down"),
+                    HeldFor::NotListed(repo) => write!(f, "it does not list {repo}"),
+                    HeldFor::Bar(bar) => f.write_str(bar),
+                    HeldFor::NoLane => write!(f, "no lane"),
+                }
+            }
+            Unplaced::OnlyMarked { repo } => write!(
+                f,
+                "every connected host that lists {repo} takes only tickets marked for it"
+            ),
+            Unplaced::Unread(host) => {
+                write!(f, "{host} has sent no reading of its disks and memory yet")
+            }
+            Unplaced::NoHost { repo } => write!(f, "no connected host lists {repo}"),
+        }
+    }
+}
+
+impl Unplaced {
+    /// The limit the ticket waits on.
+    pub fn reason(&self) -> Reason {
+        match self {
+            Unplaced::Guard { limit, .. } => limit_reason(*limit),
+            Unplaced::HeldFor { why, .. } => match why {
+                HeldFor::NoLane => Reason::LaneCap,
+                HeldFor::NotInHosts | HeldFor::Down | HeldFor::NotListed(_) | HeldFor::Bar(_) => {
+                    Reason::Host
+                }
+            },
+            Unplaced::OnlyMarked { .. } | Unplaced::Unread(_) | Unplaced::NoHost { .. } => {
+                Reason::Host
+            }
+        }
+    }
+
+    /// The host in question, when one is.
+    pub fn host(&self) -> Option<&str> {
+        match self {
+            Unplaced::Guard { host, .. } | Unplaced::Unread(host) => Some(host),
+            Unplaced::HeldFor { marked, .. } => Some(marked),
+            Unplaced::OnlyMarked { .. } | Unplaced::NoHost { .. } => None,
+        }
+    }
+
+    /// The row for a ticket placement found no host for.
+    pub fn waiting(&self, placed: bool) -> Waiting {
+        let mut waiting = Waiting::new(self.reason()).detail(self.to_string());
+        if let Some(host) = self.host() {
+            waiting = waiting.on(host);
+        }
+        match self.reason() {
+            Reason::LaneCap => waiting.cause(placed_word(placed)),
+            _ => waiting,
+        }
+    }
+}
+
+fn limit_reason(limit: Limit) -> Reason {
+    match limit {
+        Limit::Disk => Reason::Disk,
+        Limit::Memory => Reason::Memory,
+    }
+}
+
+/// The cause word of a `lane_cap` or `job_cap` row.
+pub fn placed_word(placed: bool) -> &'static str {
+    match placed {
+        true => "placed",
+        false => "unplaced",
+    }
+}
+
+/// Where a ticket that needs a lane stands for one (worker.md section 6a):
+/// the order is `(level, not_fix, fixes_main_at, unplaced, resumed, at)`;
+/// `urgent_at`, `milestone` and `id` are the parts of `at`, the ready
+/// list's order, that name why one went first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LaneKey {
+    pub level: Option<Priority>,
+    pub not_fix: bool,
+    pub fixes_main_at: Option<Timestamp>,
+    pub unplaced: bool,
+    pub resumed: Option<Timestamp>,
+    pub at: usize,
+    pub urgent_at: Option<Timestamp>,
+    pub milestone: usize,
+    pub id: TicketId,
+}
+
+impl LaneKey {
+    pub fn order(
+        &self,
+    ) -> (
+        Option<Priority>,
+        bool,
+        Option<Timestamp>,
+        bool,
+        Option<Timestamp>,
+        usize,
+    ) {
+        (
+            self.level,
+            self.not_fix,
+            self.fixes_main_at,
+            self.unplaced,
+            self.resumed,
+            self.at,
+        )
+    }
+
+    /// The first key on which `self`, given a lane first, went before
+    /// `behind`.
+    pub fn ahead_on(&self, behind: &LaneKey) -> &'static str {
+        if self.level != behind.level {
+            "priority"
+        } else if (self.not_fix, self.fixes_main_at) != (behind.not_fix, behind.fixes_main_at) {
+            "main_fix"
+        } else if self.unplaced != behind.unplaced {
+            "placed"
+        } else if self.resumed != behind.resumed {
+            "waited_longer"
+        } else if self.urgent_at != behind.urgent_at {
+            "urgent_time"
+        } else if self.milestone != behind.milestone {
+            "milestone"
+        } else {
+            "id"
+        }
+    }
+}
+
+/// The row a pass that ended in `wait` opens: `queued` when a required
+/// check of the pass's head and step was seen queued, `host` the host it
+/// ran on.
+pub fn wait_waiting(wait: &Wait, queued: bool, host: Option<&str>) -> Waiting {
+    let on = |waiting: Waiting| match host {
+        Some(host) => waiting.on(host),
+        None => waiting,
+    };
+    match wait {
+        Wait::Pr(_) | Wait::PrNotRead | Wait::RateLimited(_) | Wait::StaleConflict => {
+            Waiting::new(Reason::Github)
+        }
+        Wait::MergeRefused(why) => Waiting::new(Reason::Merge).detail(why.clone()),
+        Wait::ChecksPending if queued => Waiting::new(Reason::CiQueued),
+        Wait::ChecksPending | Wait::Rerun | Wait::FailedRunNotDone => Waiting::new(Reason::Ci),
+        Wait::Held(_, held_by) => match held_by {
+            HeldBy::Port => on(Waiting::new(Reason::OwnLimit)),
+            HeldBy::BuildSlot { cause, detail } => on(Waiting::new(Reason::BuildSlot)
+                .cause(*cause)
+                .detail(detail.clone())),
+            HeldBy::MainRed => Waiting::new(Reason::MainRed),
+            HeldBy::JobCap {
+                ahead: Some((ticket, key)),
+                ..
+            } => on(Waiting::new(Reason::Outranked).cause(format!("{ticket} {key}"))),
+            HeldBy::JobCap {
+                ahead: None,
+                placed,
+            } => on(Waiting::new(Reason::JobCap).cause(placed_word(*placed))),
+        },
+        Wait::HostDown(down) => Waiting::new(Reason::Host).on(down.clone()),
+        Wait::NoTools(on_host) => Waiting::new(Reason::NoTools).on(on_host.clone()),
+        Wait::PassRunning => Waiting::new(Reason::Pass),
+        Wait::NoModel(why) => Waiting::new(Reason::NoModel).detail(why.clone()),
+        Wait::Quota(kind, out) => Waiting::new(Reason::NoModel)
+            .cause(kind.to_string())
+            .detail(out.join("; ")),
+        Wait::MainRed(checks) => Waiting::new(Reason::MainRed).detail(checks.clone()),
+    }
+}
+
+#[cfg(test)]
+mod tests;

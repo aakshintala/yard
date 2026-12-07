@@ -1602,6 +1602,7 @@ fn names_a_path(command: &Command) -> Option<&'static str> {
         | Command::GhToken { .. }
         | Command::Credential { .. }
         | Command::Pipeline { .. }
+        | Command::Waits { .. }
         | Command::Check { .. } => None,
     }
 }

@@ -489,6 +489,11 @@ impl Store {
         row: &EventRow,
         after: AfterAppend,
     ) -> Result<(), StoreError> {
+        // A parked ticket waits on no limit: its stretch ends with the park
+        // (worker.md section 6b).
+        if stop_reason(&row.name, &row.payload).is_some() {
+            self.end_open_wait(row.ticket)?;
+        }
         match after {
             AfterAppend::Nothing => {
                 // A new head ends the failing-check card of the old one.

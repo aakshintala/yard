@@ -1836,6 +1836,7 @@ fn limited(on: &Cell<bool>) -> Result<(), PortError> {
             port: "github",
             wait: LIMIT_WAIT,
             message: "rate limited".to_string(),
+            held_by: yard::ports::HeldBy::Port,
         }),
         false => Ok(()),
     }

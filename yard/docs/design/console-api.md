@@ -180,6 +180,12 @@ One ticket. Fixture: `fixtures/tickets/*.json`. Unknown id: 404. Every ticket th
 | `spend.tokens[].kind` | `input`, `output`, `cache_read`, `cache_write` | Kind of token, in that order | |
 | `spend.tokens[].total` | integer | Tokens of that kind | jobs.input_tokens, output_tokens, cache_read_tokens, cache_write_tokens |
 | `spend.tokens[].jobs` | integer | How many of `spend.jobs` gave that kind; fewer means the total is partial | that column not NULL |
+| `waiting` | object or null | Why the ticket waits now: its open row of `ticket_waits` (worker.md, section 6b); null with none | ticket_waits |
+| `waiting.reason` | string | The reason | ticket_waits.reason |
+| `waiting.host` | string or null | The host in question | ticket_waits.host |
+| `waiting.cause` | string or null | What within the reason held it, such as `t-12 priority` or `memory` | ticket_waits.cause |
+| `waiting.detail` | string or null | The refusal's own words | ticket_waits.detail |
+| `waiting.since` | ms | When the row opened | ticket_waits.started_at |
 
 The ticket's page reads, in order: title; position, and the park when parked; Problem; After this (or the intro when the body has neither); Done when; Review, with the fix-round count (`rounds`, apart from the review round) and each finding's first line, its cause and the round it was raised in, and the round it closed in or "open"; Spend; Decisions, one a row, a replaced one behind "Show replaced"; Topics; then Steps, a `<details>` closed except while the ticket is parked. It lists its topics with the owner, open first, from `GET /api/topics?state=open&ticket=<id>` and then `GET /api/topics?state=closed&ticket=<id>`; with none, the Topics section and its heading are absent.
 
@@ -375,12 +381,24 @@ Fix rounds and their causes over the tickets whose `merge.done` is in the last `
 | `waits[].open_secs` | integer | Whole seconds the spans that opened in the window were open, each to its close or, if open, to now, even past the window's end; nothing is clipped | condition_spans |
 | `waits[].peak_tickets` | integer | The most tickets it held at once, over the spans that opened in the window, each its own peak; never a peak from before the window | condition_spans.peak_tickets |
 | `waits_from` | ms | Where the wait record starts for this window: the latest of the window's start, the time `condition_spans` was added and the time the daily delete last cut at. No wait time before it is counted | migrations.applied_at, condition_spans_cut |
+| `held[].reason` | string | Why tickets waited, a reason of `ticket_waits` (worker.md, section 6b). Largest `total_secs` first | ticket_waits.reason |
+| `held[].host` | string or null | The host in question; null when the reason names none | ticket_waits.host |
+| `held[].tickets` | integer | Distinct tickets that waited for it in the window | ticket_waits.ticket |
+| `held[].total_secs` | integer | Whole seconds waited, each stretch clipped to the window and an open one counted to now | ticket_waits.started_at, ended_at |
+| `held[].median_secs` | integer | Median clipped stretch, nearest rank | as above |
+| `held[].p90_secs` | integer | 90th percentile clipped stretch, nearest rank | as above |
+| `held[].peak_tickets` | integer | The most tickets waiting for it at once in the window | as above |
+| `held[].lane_secs` | integer | The part of `total_secs` spent by tickets whose claim held a lane | ticket_waits.holds_lane |
+| `unseen_secs` | integer | Whole seconds from `held_from` to now that no run of `yardd` recorded (from its first tick to the last time it was seen) | yardd_runs |
+| `held_from` | ms | Where the record of `held[]` starts for this window: the latest of the window's start, the first run's start and the time the daily delete last cut at | yardd_runs, ticket_waits_cut |
 | `unassisted.count` | integer | Tickets merged in the window with no park and no hand between claim and merge (parks.md, section 5 lists the records that count as a hand, a role's decision post among them) | events and decision posts between the first `claim.done` and `merge.done` |
 | `unassisted.total` | integer | Tickets merged in the window, as `tickets` | `merge.done` in the window |
 
 System shows `by_cause` over the last 7 days as one table, "Fix rounds by cause, last 7 days": cause, rounds, share; with no fix round in the window (every `per_ticket` bucket but `0` empty) it says "No fix rounds in the last 7 days."; with rounds but an empty `by_cause` (each was a CI fix sent no finding) it says how many tickets needed fix rounds and that none has a cause.
 
 System puts "Merged with no help, last 7 days: <count> of <total>" beside that table (parks.md, section 5), then "Parks, last 7 days" (reason, parks, median, 90th percentile, repeated) and "Wait conditions, last 7 days" (condition, opened, time open, most tickets), each "None." when empty. Durations print as minutes or hours. When `waits_from` is later than the window's start, the waits table says "since <date>".
+
+Before it, System shows "Where waiting went, last 7 days" from `held[]`: reason (with "on <host>" when it names one), tickets, total, median, 90th percentile, most at once and holding a lane, largest total first, then a last line "Not recorded" with `unseen_secs`. With `held[]` empty it says "No ticket waited in this window." and the time not recorded. When `held_from` is later than the window's start, the heading says "since <date>". A note under it links to the parks report, since parked, held and blocked tickets are not in the table.
 
 ## Write endpoints
 

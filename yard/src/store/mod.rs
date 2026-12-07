@@ -51,6 +51,7 @@ mod tokens;
 mod tools;
 pub use tools::{JobOnTools, ToolsMove, ToolsWanted};
 mod triage;
+mod waits;
 mod workflow_edits;
 mod workflow_question;
 mod works;
@@ -145,6 +146,7 @@ pub use tickets::{
 };
 pub use tokens::{NewToken, Revoke, Token};
 pub use triage::{TriageFacts, Untriaged, WorkFacts};
+pub use waits::{HeldReport, HeldStat, OpenWait, Reason, WaitRow, Waiting};
 pub use workflow_edits::{BranchHeads, PUSH_HELD};
 pub use works::{NewWork, Work, WorkKind};
 

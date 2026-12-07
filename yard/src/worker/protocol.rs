@@ -109,6 +109,7 @@ impl CallError {
                 port,
                 wait: std::time::Duration::from_secs(self.wait_secs.unwrap_or(0)),
                 message,
+                held_by: crate::ports::HeldBy::Port,
             },
             _ => PortError::Failed { port, message },
         }
@@ -1112,6 +1113,7 @@ mod tests {
                 port,
                 wait: std::time::Duration::from_secs(30),
                 message: message.clone(),
+                held_by: crate::ports::HeldBy::Port,
             },
             PortError::BranchMissing {
                 port,

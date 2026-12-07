@@ -245,8 +245,12 @@ pub fn authorize(
                 _ => refuse("set a ticket's holds"),
             },
         },
-        // pipeline.md, "Contract changes": every identity may read it.
-        Command::Events { .. } | Command::Status { .. } | Command::Pipeline { .. } => Ok(()),
+        // pipeline.md, "Contract changes": every identity may read it; so
+        // too where waiting went (worker.md section 6b).
+        Command::Events { .. }
+        | Command::Status { .. }
+        | Command::Pipeline { .. }
+        | Command::Waits { .. } => Ok(()),
         Command::Claim { holder, .. } => match who {
             Admin => Ok(()),
             Worker(_) if holder.is_some() => refuse("name a holder: --holder is admin only"),
