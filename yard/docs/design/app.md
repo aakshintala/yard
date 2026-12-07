@@ -154,7 +154,7 @@ Depends on 24 and 26. Done when:
 
 Depends on 24. Done when:
 - [ ] One entry per thread with its reply line, the "needs you" tag and the button for threads with new replies (rendered tests). A done thread is drawn as console ticket 38 gives it.
-- [ ] The box at the foot starts a thread, with the role list as a multi-select.
+- [ ] The box at the foot starts a thread. It has no role control: a role is named by typing `@`, as in a thread (ticket 6; console-api.md, Amendment 2026-12-07 (16)).
 
 ### 6. A thread
 
@@ -305,5 +305,5 @@ This bump is by hand, by the steps in Rune's README. Ticket 18's script takes ov
 ### 27. Threads between roles
 
 Depends on 5 and 6, and on console ticket 52 for the read. Done when:
-- [ ] "Between roles" is a row at the foot of Channels and lists the threads `GET /api/topics?between=roles` gives, drawn as a channel's entries are; it shows no count and no unread mark (rendered test over the fixtures).
+- [ ] "Between roles" is a row at the foot of Channels and lists the threads `GET /api/topics?between=roles` gives, drawn as a channel's entries are; it shows no count and no unread mark (rendered test over the fixtures). Reaching the end of the list loads the next page with `next_before`, until it is null (test with 120 threads, each listed once).
 - [ ] A thread opens from it with every post in full, and the owner's reply moves it to the owner's own lists (test).

@@ -2002,7 +2002,7 @@ Rejected: a header that shrinks as the thread scrolls. One fixed row does the sa
 |---|---|
 | Which | A thread the owner is not a member of that holds at least one post written by a role, other than an `event`. A park or an alert from `yardd` that no role has written in is not one |
 | The read | `GET /api/topics?between=roles`: those threads, open and done, with the fields the other lists carry. The order is by the id of each thread's latest post that is not an `event`, highest first; post ids only grow, so no two threads tie. A page is 50 threads. `before=<post id>` gives the threads whose latest post has a lower id, and the answer carries `next_before`, the latest post's id of its last thread, or null at the end. A thread that gets a post between two pages moves to the top: it is not given twice, and if it had not been reached yet it is seen when the list is next read from the top, which the screen does on each refresh. It combines with `state`. It takes no search text: search (Amendment 11) finds these threads as it finds any other, the owner a member or not |
-| Where | "Between roles" is a row at the foot of Channels, above "Hidden channels". It opens a list drawn as a channel is: one entry per thread, the roles in it, its title and its latest post's headline |
+| Where | "Between roles" is a row at the foot of Channels, above "Hidden channels". It opens a list drawn as a channel is, loading the next page when its end is reached: one entry per thread, the roles in it, its title and its latest post's headline |
 | Counts | It adds to no count, shows no unread mark and sends no notification. A thread in it never appears in Needs you |
 | Opening one | It opens as any thread, with every post in full. The owner's reply makes the owner a member, as today: the thread leaves this list and joins the owner's own |
 | A thread of a piece of work | Stays listed in its channel too, as `work=<slug>` gives today |
@@ -2035,7 +2035,7 @@ Depends on: nothing.
 
 Done when:
 - [ ] `GET /api/topics?between=roles` returns the threads the owner is not a member of that hold a post by a role, open and done, ordered by latest post, and leaves out a park or alert no role wrote in (tests for each case, and with `state`). `before` and `next_before` page it as the amendment gives: 120 threads read in three pages with none given twice, and a thread that gets a post between two pages is not repeated (tests).
-- [ ] "Between roles" is a row at the foot of Channels and opens the list; a thread in it adds to no count, has no unread mark and sends no notification (tests).
+- [ ] "Between roles" is a row at the foot of Channels and opens the list; a thread in it adds to no count, has no unread mark and sends no notification (tests). Reaching the end of the list loads the next page with `next_before`, until it is null (test with 120 threads, each listed once).
 - [ ] The owner's reply in one makes the owner a member: the thread leaves the list and is in the owner's own (test).
 - [ ] Search (Amendment 11) returns a thread between roles for a word in its title or in a post (test).
 - [ ] The fixtures hold two such threads, one done; contracts.md carries the query.
