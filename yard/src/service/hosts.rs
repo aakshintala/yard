@@ -120,7 +120,11 @@ pub fn alert_down(store: &Store, config: &Config, shared: &Shared, now: i64) {
                 continue;
             }
         };
-        if since.is_none()
+        // The card closes when a worker is there, not when `since` is empty:
+        // after a restart a host with no worker and no ticket placed on it
+        // shows `None` too, and nothing has registered.
+        let connected = !(is_review || config.remote(host)) || shared.workers.get(host).is_some();
+        if connected
             && let Err(error) = store.close_card(
                 &down_key(host),
                 Some(&host_legacy_prefix(host, is_review)),

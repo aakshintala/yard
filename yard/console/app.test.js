@@ -1334,6 +1334,21 @@ test("a card naming a role to ask offers Ask <role>, which starts a thread to it
   assert.match(page.ctx.location.hash, /new\/thread$/);
 });
 
+test("Ask <role> shows for every configured role name, and keeps an unfinished new-thread draft", async () => {
+  const page = await at("#needs");
+  for (const role of ["2nd-reviewer", "_infra", "-odd", "flywheel"]) {
+    const card = post({ sender: "yardd", kind: "alert", headline: "A card", text: `A card\n\nIt means.\n\nAsk ${role}: starts a thread to ${role} with this card quoted`, detail: null });
+    const html = page.run(`postHtml(${JSON.stringify(card)}, { posts: [], ids: new Set() })`);
+    assert.match(html, new RegExp(`data-ask="${role}"`), role);
+  }
+  page.run(`draft.set("new", "half a thought")`);
+  await page.click({ dataset: { ask: "flywheel", asked: "A card" } });
+  page.go(page.ctx.location.hash); await settle();
+  assert.equal(page.run(`draft.get("new")`), "> A card\n\nhalf a thought");
+  await page.click({ dataset: { ask: "flywheel", asked: "A card" } });
+  assert.equal(page.run(`draft.get("new")`), "> A card\n\nhalf a thought", "a second press does not quote twice");
+});
+
 test("opening a thread tells yardd the newest post seen, once per post, and again when a post arrives", async () => {
   const posts = [];
   const page = await liveAt("#needs/topic/70", posts);

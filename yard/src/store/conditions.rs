@@ -843,7 +843,10 @@ mod tests {
         assert_eq!(posts.len(), 2);
         assert_eq!(posts[1].kind, PostKind::Note);
         assert_eq!(posts[1].reply_to, Some(posts[0].id));
-        assert_eq!(posts[1].body, "CI has started on r");
+        assert_eq!(
+            posts[1].body,
+            "Yard is no longer waiting on the queued CI for r"
+        );
         // A later occurrence is a new condition and alerts again.
         store.condition_hold("ci-queued:r", a).unwrap();
         assert!(

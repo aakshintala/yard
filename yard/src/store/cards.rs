@@ -19,6 +19,10 @@ use crate::types::{TicketId, Timestamp};
 /// through the console may hold.
 pub const POST_MAX_BYTES: usize = 64 * 1024;
 
+/// What a card's text may hold: half the limit, so the detail and the key
+/// line keep the rest.
+pub const BODY_MAX_BYTES: usize = POST_MAX_BYTES / 2;
+
 /// A part of a first line: the template's own words, which are never cut
 /// (a ticket's id is one), or a part filled in from data, which may be.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -46,7 +50,11 @@ fn cut(text: &str, max: usize) -> String {
     if text.len() <= max {
         return text.to_string();
     }
-    let mut end = max.saturating_sub("…".len());
+    // No room for the ellipsis: nothing, not a mark that overruns the limit.
+    if max < "…".len() {
+        return String::new();
+    }
+    let mut end = max - "…".len();
     while !text.is_char_boundary(end) {
         end -= 1;
     }
@@ -238,17 +246,44 @@ impl Card {
     /// The post's text: the first line, what it means, the controls or the
     /// "Nothing is needed" line, then the evidence as a list, each part its
     /// own paragraph.
+    ///
+    /// The text keeps [`BODY_MAX_BYTES`], so the detail and the key keep
+    /// room: where a filled-in part (a reason, an owner's words) is too
+    /// long, the longest of the means and the evidence lines is cut first.
+    /// The first line and the controls are never cut.
     pub fn body(&self) -> String {
+        let mut means = self.means.clone();
+        let mut evidence = self.evidence.clone();
+        loop {
+            let body = self.compose(&means, &evidence);
+            let excess = body.len().saturating_sub(BODY_MAX_BYTES);
+            if excess == 0 {
+                return body;
+            }
+            let longest = evidence
+                .iter_mut()
+                .chain(std::iter::once(&mut means))
+                .max_by_key(|text| text.len())
+                .filter(|text| !text.is_empty());
+            let Some(text) = longest else {
+                // Only the first line and the controls are left.
+                return cut(&body, BODY_MAX_BYTES);
+            };
+            *text = cut(text, text.len().saturating_sub(excess));
+        }
+    }
+
+    fn compose(&self, means: &str, evidence: &[String]) -> String {
         let mut parts = vec![self.first.clone()];
-        parts.extend((!self.means.is_empty()).then(|| self.means.clone()));
+        parts.extend((!means.is_empty()).then(|| means.to_string()));
         parts.extend(self.act.iter().cloned());
-        if !self.evidence.is_empty() {
-            let list: Vec<String> = self
-                .evidence
-                .iter()
-                .map(|line| format!("- {line}"))
-                .collect();
-            parts.push(list.join("\n"));
+        let lines: Vec<String> = evidence
+            .iter()
+            .filter(|line| !line.is_empty())
+            .map(|line| format!("- {line}"))
+            .collect();
+        if !lines.is_empty() {
+            parts.push(lines.join("\n"));
         }
         parts.join("\n\n")
     }
@@ -672,8 +707,9 @@ pub fn wait_cleared(name: &str, open_ms: i64) -> String {
     let took = duration_words(open_ms);
     match kind {
         "github" => format!("GitHub answers again for {what}, after {took}"),
-        // The condition's age is not the queue's: the card gave that.
-        "ci-queued" => format!("CI has started on {what}"),
+        // The condition's age is not the queue's: the card gave that. It does
+        // not say CI started: a new head or another stop clears it too.
+        "ci-queued" => format!("Yard is no longer waiting on the queued CI for {what}"),
         _ => format!("The wait on {what} is over, after {took}"),
     }
 }
@@ -1323,6 +1359,58 @@ mod tests {
         let bare = Card::default().keyed("k");
         assert_eq!(bare.stored_detail(), "card: k");
         assert_eq!(Card::default().stored_detail(), "");
+    }
+
+    #[test]
+    fn a_long_body_is_cut_so_that_body_detail_and_key_keep_the_limit() {
+        let long = "w".repeat(POST_MAX_BYTES * 2);
+        let key = "recorded t-5";
+        let cards = [
+            // An owner's words, as the recorded-answer card holds them.
+            recorded_answer_card("builder", &long, Timestamp(0), Timestamp(0)),
+            // A park move's reason, in the means.
+            park_card(
+                "Fix it",
+                TicketId(5),
+                "the job failed",
+                OWNER,
+                Some(&Moved {
+                    by: "flywheel".into(),
+                    why: long.clone(),
+                    at: Timestamp(0),
+                }),
+                Timestamp(0),
+                long.clone(),
+            ),
+        ];
+        for card in cards {
+            let card = card.keyed(key);
+            let body = card.body();
+            let stored = card.stored_detail();
+            assert!(
+                body.len() + stored.len() <= POST_MAX_BYTES,
+                "{} + {}",
+                body.len(),
+                stored.len()
+            );
+            assert!(
+                stored.ends_with(&format!("card: {key}")),
+                "the key is whole"
+            );
+            assert!(!stored.contains('…') || stored.len() > key.len() + 7);
+            // The first line and the controls stay whole.
+            assert!(body.starts_with(&card.first), "{}", &body[..80]);
+            for control in &card.act {
+                assert!(body.contains(control.as_str()), "{control}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_body_that_fills_the_limit_leaves_no_ellipsis_in_the_detail() {
+        let body = "b".repeat(POST_MAX_BYTES);
+        assert_eq!(fit_detail(&body, "some detail", None), "");
+        assert_eq!(fit_detail(&body, "some detail", Some("k")), "card: k");
     }
 
     #[test]

@@ -5068,6 +5068,34 @@ fn the_host_card_closes_when_a_worker_for_the_host_registers() {
 }
 
 #[test]
+fn the_host_card_stands_after_a_restart_while_no_worker_has_registered() {
+    use crate::service::hosts::alert_down;
+    let dir = temp_dir("host-card-restart");
+    let shared = Shared::new(1);
+    let config = yard_config(&dir, "127.0.0.1:1");
+    let store = Store::open(&config.database, Arc::new(SystemClock)).unwrap();
+    // A card from before the restart; no ticket is placed on the host now
+    // and no worker has connected, so the host reads as not down.
+    let card = crate::store::cards::host_card(
+        "lane-host",
+        false,
+        crate::types::Timestamp(1),
+        crate::types::Timestamp(2),
+        1,
+        "switchyard",
+    )
+    .keyed("host lane-host");
+    let root = store
+        .write_card(crate::store::PostKind::Alert, "owner", None, None, &card)
+        .unwrap()
+        .id;
+    let started = shared.workers.started();
+    alert_down(&store, &config, &shared, started + 1);
+    assert!(store.topic(root).unwrap().open, "the card stands");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn a_host_alert_from_before_cards_had_a_detail_stands_and_closes_when_the_worker_registers() {
     use crate::service::hosts::alert_down;
     use crate::store::{NewPost, PostKind};

@@ -667,7 +667,7 @@ function postHtml(p, ctx) {
 /* A card from yardd draws the controls its text names: "Ask <role>", a button that starts a thread to that role with the card's first line quoted, and "Open Settings", a button that opens the Settings screen. */
 function askButton(p) {
   if (p.sender !== "yardd") return "";
-  const text = String(p.text || ""), m = /^Ask ([a-z][\w-]*): /m.exec(text);
+  const text = String(p.text || ""), m = /^Ask ([a-z0-9_-]+): /m.exec(text);
   return (m ? ` <button type="button" class="new" data-ask="${esc(m[1])}" data-asked="${esc(headOf(p))}">Ask ${esc(m[1])}</button>` : "")
     + (/^Open Settings: /m.test(text) ? ` <button type="button" class="new" data-go="settings">Open Settings</button>` : "");
 }
@@ -1312,7 +1312,9 @@ document.addEventListener("click", async e => {
     renderOpen(false); return;
   }
   if (d.ask) {
-    draft.set("new", `> ${d.asked}\n\n`);
+    // The quote goes in front of an unfinished draft; it does not replace it.
+    const quote = `> ${d.asked}\n\n`, kept = draft.get("new");
+    draft.set("new", kept.startsWith(quote) ? kept : quote + kept);
     state.ask = d.ask; state.continues = null;
     navigate(state.view, { kind: "new", id: "thread" }); return;
   }

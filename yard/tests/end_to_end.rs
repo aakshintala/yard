@@ -3243,7 +3243,10 @@ fn a_ticket_waiting_an_hour_on_checks_alerts_the_owner_once_and_a_note_clears_it
     world.run(ticket);
     let notes = owner_notes(&world);
     assert_eq!(notes.len(), 1, "{notes:?}");
-    assert!(notes[0].contains("CI has started on"), "{notes:?}");
+    assert!(
+        notes[0].contains("no longer waiting on the queued CI"),
+        "{notes:?}"
+    );
     world.run(ticket);
     assert_eq!(owner_notes(&world).len(), 1);
 }
@@ -3569,7 +3572,12 @@ fn a_push_releases_the_queued_hold_while_github_still_reports_the_old_head() {
     ));
     let notes = owner_notes(&world);
     assert_eq!(notes.len(), 1, "{notes:?}");
-    assert!(notes[0].contains("CI has started on"), "{notes:?}");
+    assert!(
+        notes[0].contains("no longer waiting on the queued CI"),
+        "{notes:?}"
+    );
+    // No check was read on the new head: the note does not say CI started.
+    assert!(!notes[0].contains("started"), "{notes:?}");
     // A second stale pass writes no second note.
     world.run(ticket);
     assert_eq!(owner_notes(&world).len(), 1);
