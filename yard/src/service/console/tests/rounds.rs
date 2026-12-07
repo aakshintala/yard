@@ -374,40 +374,41 @@ fn a_retried_verify_closes_the_regression_the_first_one_added() {
         lease: LEASE,
     };
     let run = world.store.start_run(id, "box").unwrap();
-    let verify = |sent: &[crate::types::FindingId], open: &[crate::types::FindingId], new: &[String]| {
-        let job = world
-            .store
-            .new_job(run, id, crate::ports::job_runner::JobKind::Verify)
-            .unwrap()
-            .id;
-        let verdict = Verdict {
-            commit: &sha("b"),
-            job,
-            sent,
-            open,
-            surveyor: &[],
-            new,
-            preexisting: &[],
-            causes: &[],
-            elsewhere: &[],
+    let verify =
+        |sent: &[crate::types::FindingId], open: &[crate::types::FindingId], new: &[String]| {
+            let job = world
+                .store
+                .new_job(run, id, crate::ports::job_runner::JobKind::Verify)
+                .unwrap()
+                .id;
+            let verdict = Verdict {
+                commit: &sha("b"),
+                job,
+                sent,
+                open,
+                surveyor: &[],
+                new,
+                preexisting: &[],
+                causes: &[],
+                elsewhere: &[],
+            };
+            world
+                .store
+                .record_verify(held, verdict, |open, _, causes| {
+                    Event::Verified {
+                        job,
+                        commit: sha("b"),
+                        open: open.to_vec(),
+                        surveyor: Vec::new(),
+                        causes: causes.clone(),
+                        reading: None,
+                        unquoted: Vec::new(),
+                        node: None,
+                    }
+                    .to_row()
+                })
+                .unwrap()
         };
-        world
-            .store
-            .record_verify(held, verdict, |open, _, causes| {
-                Event::Verified {
-                    job,
-                    commit: sha("b"),
-                    open: open.to_vec(),
-                    surveyor: Vec::new(),
-                    causes: causes.clone(),
-                    reading: None,
-                    unquoted: Vec::new(),
-                    node: None,
-                }
-                .to_row()
-            })
-            .unwrap()
-    };
     // The first verify keeps the finding and adds a regression; the retry,
     // sent both, closes the regression and keeps the finding.
     let added = verify(&found, &found, &["src/a.rs:9: a leak".to_string()]);
