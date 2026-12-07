@@ -329,6 +329,10 @@ worker_token_days = 30
 # rp_id = "box.example.ts.net"
 # Days a passkey sign-in lasts.
 # session_days = 7
+# The Yard app's identifiers (team id and bundle id), served in
+# /.well-known/apple-app-site-association so the app may use the passkey.
+# Default none: that path is 404.
+# app_ids = ["ABCDE12345.com.example.yard"]
 # Days with no post after which yardd closes a topic the owner started, or
 # its own alert to the owner, that holds no unanswered question.
 # idle_close_days = 14

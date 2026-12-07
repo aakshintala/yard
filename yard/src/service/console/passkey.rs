@@ -325,6 +325,18 @@ impl Console {
         }
     }
 
+    /// Whether a bearer token is a live console session: 401 `sign_in`
+    /// when it is not, whatever else it may be (a role's or a worker's
+    /// token is not one).
+    pub(super) fn live(&self, token: &str) -> Result<(), Refusal> {
+        match self.store()?.session(&sha256_hex(token.as_bytes()))? {
+            Some(_) => Ok(()),
+            None => Err(sign_in(
+                "the bearer token is not a live session: sign in again",
+            )),
+        }
+    }
+
     /// Let a write through only with what its tier needs: a live session,
     /// and for a one-use write a challenge issued to that session for
     /// exactly this request, with an assertion over it when
@@ -495,7 +507,7 @@ impl Console {
             "enrol" => self.enrol(&webauthn, &body),
             "login/options" => self.login_options(&webauthn),
             "login" => return self.login(&webauthn, &body),
-            "logout" => return self.logout(session.as_deref()),
+            "logout" => return self.logout(session.as_deref(), request.bearer),
             _ => self.challenge(&webauthn, &body, session.as_deref()),
         };
         match done {
@@ -629,10 +641,17 @@ impl Console {
         self.issue(webauthn, SIGN_IN, None)
     }
 
-    /// `{"credential"}`: check the sign-in assertion, consume its challenge
-    /// and start a session in one transaction, and set its cookie.
+    /// `{"credential", "token"?}`: check the sign-in assertion, consume its
+    /// challenge and start a session in one transaction, and set its
+    /// cookie. With `"token": true` the session is answered as `token`, with
+    /// `expires_at`, for `Authorization: Bearer`, and no cookie is set.
     fn login(&self, webauthn: &Webauthn, body: &Value) -> Answer {
-        let signed_in = || -> Result<(String, String), Refusal> {
+        let as_token = match body.get("token") {
+            None | Some(Value::Null) => false,
+            Some(Value::Bool(token)) => *token,
+            Some(_) => return bad("token as true or false").answer(),
+        };
+        let signed_in = || -> Result<(String, String, Timestamp), Refusal> {
             let assertion: PublicKeyCredential = serde_json::from_value(body["credential"].clone())
                 .map_err(|_| bad("credential"))?;
             let refuse = |detail: &str| Refusal::new(401, detail);
@@ -650,10 +669,19 @@ impl Console {
                 )?;
                 Ok::<_, Refusal>(())
             })?;
-            Ok((value, signature.credential.label))
+            Ok((value, signature.credential.label, expires))
         };
         match signed_in() {
-            Ok((value, label)) => {
+            Ok((value, label, expires)) if as_token => Answer::json(
+                200,
+                &json!({
+                    "ok": true,
+                    "text": format!("Signed in with {label}"),
+                    "token": value,
+                    "expires_at": expires.0,
+                }),
+            ),
+            Ok((value, label, _)) => {
                 let mut answer = Answer::json(
                     200,
                     &json!({ "ok": true, "text": format!("Signed in with {label}") }),
@@ -669,14 +697,18 @@ impl Console {
         }
     }
 
-    /// End the session the cookie names, and clear the cookie.
-    fn logout(&self, session: Option<&str>) -> Answer {
+    /// End the session the cookie or bearer token names, and clear the
+    /// cookie when the session came as one.
+    fn logout(&self, session: Option<&str>, bearer: bool) -> Answer {
         if let Some(hash) = session
             && let Err(error) = self.store().and_then(|store| store.end_session(hash))
         {
             return Refusal::from(error).answer();
         }
         let mut answer = Answer::json(200, &json!({ "ok": true, "text": "Signed out" }));
+        if bearer {
+            return answer;
+        }
         answer.cookie = Some(format!(
             "{SESSION_COOKIE}=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Strict"
         ));

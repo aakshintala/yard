@@ -172,6 +172,7 @@ fn world_from(
         triage: "surveyor".to_string(),
         yardd_replies_to: None,
         workflow_diff_max_lines: crate::config::DEFAULT_WORKFLOW_DIFF_MAX_LINES,
+        app_ids: Vec::new(),
     });
     let fake = Arc::new(FakeClock::new(Timestamp(1_000_000)));
     let clock: Arc<dyn Clock> = fake.clone();
@@ -192,6 +193,7 @@ fn world_from(
             triage: "surveyor".to_string(),
             yardd_replies_to: None,
             workflow_diff_max_lines: crate::config::DEFAULT_WORKFLOW_DIFF_MAX_LINES,
+            app_ids: Vec::new(),
         });
     }
     let lanes = Arc::new(Stops::default());
@@ -991,4 +993,37 @@ fn api_system_applies_the_workers_ceiling_to_the_caps() {
         check_env: Vec::new(),
     });
     assert_eq!(caps(), (json!(1), json!(0)));
+}
+
+#[test]
+fn the_app_site_association_lists_app_ids_and_is_404_while_unset() {
+    let world = world_with(
+        "aasa",
+        Duration::from_secs(5),
+        Some("https://box.example.ts.net"),
+    );
+    let path = "/.well-known/apple-app-site-association";
+    assert_eq!(status(&get(world.addr, path)), "404");
+
+    let mut config = world.config.clone();
+    let apps = [
+        "ABCDE12345.com.example.yard",
+        "ABCDE12345.com.example.other",
+    ];
+    config.console.as_mut().unwrap().app_ids = apps.map(str::to_string).to_vec();
+    let listener = bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let addr = listener.local_addr().unwrap();
+    let console = Console {
+        config,
+        clock: world.clock.clone(),
+        shared: world.shared.clone(),
+        lanes: world.lanes.clone(),
+        timeout: Duration::from_secs(5),
+    };
+    std::thread::spawn(move || console.serve(listener));
+    let answer = get(addr, path);
+    assert_eq!(status(&answer), "200", "{answer}");
+    assert_eq!(header(&answer, "content-type"), Some("application/json"));
+    let file: Value = serde_json::from_str(body(&answer)).unwrap();
+    assert_eq!(file, json!({ "webcredentials": { "apps": apps } }));
 }
