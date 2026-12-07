@@ -34,6 +34,7 @@ macro_rules! screens {
 }
 
 screens! {
+    Channel: channel,
     Field: field,
     Home: home,
     Needs: needs,
@@ -42,6 +43,7 @@ screens! {
     Stub: stub,
 }
 
+pub mod compose;
 pub mod mark;
 
 /// The app's identifier: where its settings are kept.

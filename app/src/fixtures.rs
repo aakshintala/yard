@@ -29,10 +29,12 @@ macro_rules! reads {
 }
 
 reads! {
+    direct,
     nav,
     needs_you,
     system,
     thread,
+    topics,
 }
 
 enum Mode {
