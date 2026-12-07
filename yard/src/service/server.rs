@@ -1214,9 +1214,15 @@ pub fn status(
         let caps = dispatcher::caps(&store, config, shared, name)?;
         let host_slots = shared.slots(name);
         let (held_here, running_here) = held_and_running(&store, config, shared, name)?;
-        let in_use = lanes_in_use(&store, &held_here, &running_here, &state.harness_resumed, None)?
-            .taking
-            .len();
+        let in_use = lanes_in_use(
+            &store,
+            &held_here,
+            &running_here,
+            &state.harness_resumed,
+            None,
+        )?
+        .taking
+        .len();
         let in_process = !config.remote(name);
         let connected = dispatcher::connected(config, shared, name);
         let down_since = super::hosts::down_since(&store, config, shared, name)?;
