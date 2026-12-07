@@ -402,9 +402,6 @@ pub fn resume_prompt(
             _ => None,
         })
         .collect();
-    for correction in &corrections {
-        new_decisions.remove(&(0, correction.post));
-    }
     text += &hold(decisions(store, role, &about, Some(&new_decisions))?).text;
     text += &changed_lessons(store, name, role, subject, part("Subject"), &written)?;
     for part_name in ["The factory now", "The ask"] {
@@ -436,19 +433,19 @@ fn new_on_topic(
         .map(|post| post.id)
         .collect();
     let now = store.now();
-    let mut lines = 0;
+    let mut whole_entries: Vec<String> = Vec::new();
     let entries: Vec<String> = posts
         .iter()
         .filter(|post| new_posts.contains(&post.id) && post.sender != name)
-        .map(|post| {
+        .filter_map(|post| {
             let whole = post.addressee == name
                 || post.tags.iter().any(|tag| tag == name)
                 || post.reply_to.is_some_and(|to| own.contains(&to));
             if whole {
-                post_entry(post, None)
+                whole_entries.push(post_entry(post, None));
+                None
             } else {
-                lines += 1;
-                format!(
+                Some(format!(
                     "- P-{} {} from {} to {}, {} ago: {}\n",
                     post.id,
                     post.kind.word(),
@@ -456,11 +453,12 @@ fn new_on_topic(
                     post.addressee,
                     crate::store::age_words(now.0 - post.at.0),
                     crate::cli::escape(&first_bytes(post.brief_body().trim(), HEADLINE_TEXT_MAX))
-                )
+                ))
             }
         })
         .collect();
-    if entries.is_empty() {
+    let lines = entries.len();
+    if entries.is_empty() && whole_entries.is_empty() {
         return Ok(None);
     }
     let head = heading("What is new");
@@ -471,12 +469,15 @@ fn new_on_topic(
             topic.root.id
         ),
     };
+    // A post that is addressed to the role, tags it or replies to its post
+    // is given whole, outside the budget; only the lines are cut.
+    let whole: String = whole_entries.concat();
     let room = role
         .subject_max_bytes
-        .saturating_sub(head.len() + footer.len() + 1);
+        .saturating_sub(head.len() + footer.len() + whole.len() + 1);
     let left_out = format!("new posts left out; `yard read --topic {}`", topic.root.id);
     Ok(Some(format!(
-        "{head}{}{footer}\n",
+        "{head}{whole}{}{footer}\n",
         first_and_newest(&entries, room, &left_out)
     )))
 }

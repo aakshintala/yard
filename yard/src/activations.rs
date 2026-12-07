@@ -1650,11 +1650,11 @@ mod tests {
         let shown = crate::brief::shown_posts(&prompt);
         // The root was in the first brief: what is new starts after it.
         assert!(!shown.contains(&root), "{digest:?}");
-        assert_eq!(shown.first(), Some(&ids[0]), "{digest:?}");
-        assert_eq!(shown.last(), ids.last(), "{digest:?}");
-        assert!(!shown.contains(&ids[1]), "{digest:?}");
+        // Addressed to the role: each whole, none cut or left out, whatever
+        // the subject budget (section 10; F-1510).
+        assert_eq!(shown, ids, "{digest:?}");
         let line = format!("new posts left out; `yard read --topic {root}`");
-        assert!(prompt.contains(&line), "{digest:?}");
+        assert!(!prompt.contains(&line), "{digest:?}");
     }
 
     #[test]
@@ -2566,6 +2566,60 @@ mod tests {
     }
 
     #[test]
+    fn posts_to_the_role_stay_whole_when_the_lines_overflow_the_subject_budget() {
+        let min = crate::config::MIN_PART_BYTES;
+        let h = harness(&format!("subject_max_bytes = {min}"));
+        h.jobs.resumable();
+        let root = h.post("surveyor", ROLE, PostKind::Note, None);
+        h.jobs.hold(true);
+        let [first] = h.tick().try_into().unwrap();
+        h.post(ROLE, "", PostKind::Reply, Some(root));
+        h.jobs.hold(false);
+        h.tick();
+        assert_eq!(h.row(first).end_reason, Some(EndReason::Waiting));
+        h.clock.advance(Duration::from_secs(60));
+        let reply = |sender: &str, body: String, tags: &[String], cc: &[String]| {
+            let new = NewPost {
+                sender: sender.to_string(),
+                addressee: None,
+                kind: PostKind::Reply,
+                ticket: None,
+                reply_to: Some(root),
+                body,
+            };
+            h.store
+                .write_post(&new, tags, cc, Some("talk"), (None, None), None, false)
+                .unwrap()
+        };
+        reply("surveyor", "copy".to_string(), &[], &["switchyard".to_string()]);
+        let mut tagged = Vec::new();
+        for n in 0..12 {
+            for m in 0..4 {
+                let sender = if m % 2 == 0 { "surveyor" } else { "switchyard" };
+                reply(sender, format!("between us {n} {m} {}", "y".repeat(100)), &[], &[]);
+            }
+            tagged.push(reply(
+                "switchyard",
+                format!("flywheel: question {n} {}", "q".repeat(150)),
+                &[ROLE.to_string()],
+                &[],
+            ));
+        }
+        h.jobs.hold(true);
+        h.tick();
+        let [(_, prompt)] = h.jobs.resumed().try_into().unwrap();
+        let new = section(&prompt, "What is new");
+        for post in &tagged {
+            assert!(
+                new.contains(&format!("### P-{} reply from switchyard", post.id)),
+                "{new}"
+            );
+        }
+        assert!(new.contains(&"q".repeat(150)), "{new}");
+        assert!(new.contains("new posts left out"), "{new}");
+    }
+
+    #[test]
     fn twenty_replies_to_all_are_twenty_lines_and_the_one_that_tags_the_role_is_whole() {
         let h = harness("");
         h.jobs.resumable();
@@ -2943,9 +2997,10 @@ mod tests {
         let shown = format!("Drop the old flag. {}", "z".repeat(300));
         assert!(block.contains(&shown), "{block}");
         assert!(!block.contains(&"z".repeat(400)), "{block}");
-        // Shown as a correction, not again as a new decision.
+        // Also whole among the new decisions, where it qualifies (F-1509).
         let decisions = section(&prompt, "Decisions since you last ran");
-        assert!(!decisions.contains(&format!("P-{fix}")), "{decisions}");
+        assert!(decisions.contains(&format!("P-{fix}")), "{decisions}");
+        assert!(decisions.contains(&"z".repeat(500)), "{decisions}");
         assert!(section(&prompt, crate::brief::HEADLINES).contains("writes left out"));
     }
 }
