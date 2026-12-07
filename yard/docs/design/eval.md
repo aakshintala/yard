@@ -161,12 +161,35 @@ The report leads with the measured figure. Where the two figures give different 
 | A bug in a system | A tooling bug that stops a ticket is that arm's result for that ticket. It is filed and may be fixed, but the ticket is not run again |
 | A bug in the eval's setup | A fault in a mirror's CI or in a script of E3 is fixed, and that ticket is dropped from the run in both arms. Its pair of mirrors is archived, and the next reserve of its stratum takes its place in a new pair. The ticket is not run again: an archived mirror can still be listed and read, so a lane could find the first attempt's answer, and deleting a mirror needs a credential the eval is not given. No other pair is touched. Whether a fault is the setup's or a system's is the ruling role's call, made from the fault's description with the arm removed. The ruling role is shown neither arm's state on that ticket, so the call is blind to outcomes even when the other arm has already ended. A dropped ticket's rulings are kept out of replay: a like question from another pair is answered fresh and marked as also asked in the dropped one. When a third ticket would be dropped, the run stops and its result is Not ready. The report lists every ticket dropped and why |
 | A held issue turns urgent | If an issue the eval holds becomes one the product repo cannot wait for, by any cause "Left out" names (it fixes a red main, is marked urgent, joins the next release's milestone, or an open ticket of that release comes to be blocked on it), the triage role removes its mark so a real lane can take it. The mark is only what the eval added, by the release rule of section 4: a blocked label the eval did not add, or a blocker gained during the run, stays, the log line says so, and the triage role does nothing more, since a real lane takes the issue once its own blocker clears. The cause is a fact on the product repo, and it is logged with the time. The rule is the same for one of the 10, a reserve still on the list and a reserve that has taken a place. A reserve still on the list is struck from it. A ticket that has ended in both arms keeps its result. One that has not is dropped in both arms, its pair of mirrors is archived and the next reserve of its stratum takes its place in a new pair, as for a bug in the eval's setup. When the stratum has no reserve left, nothing takes its place and the run goes on one pair short, and the same holds for a ticket dropped for a setup fault once urgent issues have used the stratum's reserves; section 9's count of pairs decides whether the result is settled. These drops are in the report with their cause, and they do not count toward the three that stop a run for setup faults, since the eval's setup did not cause them. The triage role is not shown either arm's state on the ticket |
-| Frozen systems | Before the smoke pair, the commit of each system is recorded, and neither system changes until the run ends. A system's bug found in mid-run is that arm's result for the ticket, as above, and is fixed after the run. If an arm cannot go on at all without a fix, the run stops: its result is Not ready when the arm is `yard`, and Not settled when it is `old`, and a later run starts from new recorded commits |
+| Frozen systems | Before the smoke pair, the commit of each system is recorded, and neither system changes until the run ends. For `yard` the system is the instance of section 8.2, not the `yardd` that runs the real repos, which goes on changing. A system's bug found in mid-run is that arm's result for the ticket, as above, and is fixed after the run. If an arm cannot go on at all without a fix, the run stops: its result is Not ready when the arm is `yard`, and Not settled when it is `old`, and a later run starts from new recorded commits |
 | The real repo | Untouched. The fence of move.md section 6 and the old tools' own guards stay as they are; the eval's sessions are configured for the mirrors only |
+| The run stops early | When a rule of this section stops the whole run (a third setup drop, or an arm that cannot go on without a fix), the run winds down at once (D-189-1). Tickets in flight are stopped and recorded as stopped by the run, with the step each had reached; they count for neither arm. Pairs not started are logged as not owed. The mark is removed and the real repo's issues are released at once. E5 closes with the partial table, the result's name (Not ready or Not settled) and the fault that stopped it. The table says which rows are complete pairs; no figure is computed from an incomplete pair. A later run starts from new commits and a new log; nothing of the stopped run carries into it but the fault's ticket. Rejected: letting started tickets run to their end first. The result is already fixed by this section, their numbers could not be used, and they hold the real repo's issues and lanes meanwhile |
 
 ### 8.1 A later run
 
 A run after the first takes a new draw of tickets and its own mirrors, made by the same script at a new pinned commit; the last run's mirrors are archived and not used again. The `old` arm starts from a new run directory for each mirror, a new scheduler session and a cleared inbox for the eval's role, and the scheduler session's saved memory is cleared, since it is keyed by working directory. Kept: the copy of the standing rules the eval's scheduler starts from.
+
+### 8.2 The `yard` arm's `yardd`
+
+The `yard` arm runs on a second `yardd`, started for the run, and not on the one that runs the real repos. The freeze of section 8 lasts the whole run; on one `yardd` it would hold back every merged change to yard for that long, and a restart for a deploy would break it.
+
+| Part | Rule |
+|---|---|
+| Binary | Built from the recorded commit into its own directory. The real `yardd`'s deploys do not touch it |
+| Directory | Its own directory, with its own config file. Database, clones, worktrees, job state, backups and socket are relative paths in that config, so all of them fall inside it. Nothing of it is under the real `yardd`'s directory |
+| Repos | The config names the `yard` arm's ten mirrors and no other repo |
+| Reaching it | The CLI with `--config` naming the eval's config, which reaches its socket. `[console] listen`, when set, is a loopback port the real `yardd` does not use |
+| Tokens | Its store is its own, so its role and lane tokens are issued by it and mean nothing to the real `yardd`, and the reverse. `[identity]` is set as the real `yardd`'s is at the recorded commit |
+| GitHub | The agents App and the reviewer App, which section 3 installs on the `yard` arm's mirrors. The config names the same key files as the real config; a token either App gives is for one repo |
+| Roles | The `yard` arm's roles are this instance's activations, from the charter drafts. Their parks and cards stay in its store and reach no board of the real repos |
+| Host and caps | One host, the one the pairs run on, with no worker: its jobs run inside it. `lanes = 2`, the `yard` arm's half of two pairs, and `builds = 1`. The two instances do not know of each other, so for the run's length the real `yardd`'s caps on that host are lowered by the 4 lanes of section 8 and by 1 build, with `yard caps` |
+| Quota | Both instances draw on the same subscriptions. Each reads quota for itself; the eval's spend shows to the real `yardd` only as less quota |
+| Start and end | Started before the smoke pair and stopped when the run ends. Its directory is kept until the evidence of section 3 is merged, then removed. No service is installed for it |
+| Measuring | The collection script of E3 reads this instance's store, by its config |
+
+UNVERIFIED: that two `yardd` processes of different commits run on one machine without sharing anything outside their directories. Before the smoke pair the second instance is started and `yard status` is read from both; anything the two share (a lock, a temporary path, a build cache server) is filed as a bug and fixed before the commit is recorded.
+
+Rejected: one `yardd`, frozen for the run. It keeps one board and one set of caps, and costs yard a week or more of undeployed merges while the switch is being built. Rejected: the eval's tickets in the real store with only the binary pinned. The store's schema moves with the binary, and the eval's tickets and parks would sit on the board the roles work from.
 
 ## 9. The report
 
@@ -211,7 +234,7 @@ Ten tickets show a large difference and hide a small one. The report says so, an
 | Charter drafts | move.md section 9 |
 | The old tools read their repo from one setting | E1 |
 
-Identities enforcement, the box install and parks P2 to P5 are not needed: the eval runs where yard runs today.
+Identities enforcement, the box install and parks P2 to P5 are not needed: the eval runs on the host yard runs on today, on its own `yardd` (section 8.2).
 
 ## 12. Tickets
 
@@ -258,13 +281,17 @@ A lane cannot do the draw itself: it may not mark issues on the product repo, fi
 
 ### E5. The run
 
-Blocked on E1 to E4 and on section 11. Done when:
+Blocked on E1 to E4 and on section 11. No lane does this ticket: it is a run that the role that runs `yardd` drives, with the triage role, and it has no build job. It is closed by hand with the evidence's pull request. Done when:
+
+- [ ] The second `yardd` of section 8.2 is started at the recorded commit, and `yard status` reads from both instances, before the smoke pair.
 
 - [ ] Before either arm starts, the triage role has run the draw with E4's tools, in this order: it names the cutoff, lists what the pool leaves out and sizes the pool; it draws; it writes each drawn issue's frozen text; it marks the 10 and the reserves on the product repo, and writes the frozen text of any issue that takes another's place at the mark; it files each pair's issue on both mirrors. The pool, the seeds, the draw and the frozen text are merged into `eval/` by a pull request before the first ticket of either arm is claimed.
 - [ ] The run ends by removing the mark from the product repo.
 - [ ] Each of the 10, or the reserve that took its place, has ended in both arms, merged or stopped, under section 8. A place section 8 leaves empty, because its stratum had no reserve left when its ticket was dropped for either cause, is logged and is not owed.
 - [ ] The ruling log is complete and every replay is marked.
 - [ ] Every issue whose mark was removed during the run is logged with its cause, its time and what took its place.
+
+When section 8 stops the whole run early, "each of the 10 has ended in both arms" reads as: each has ended in both arms, or the run was stopped under section 8's wind-down (D-189-1).
 
 ### E6. The report
 
