@@ -2040,3 +2040,83 @@ Done when:
 - [ ] The owner's reply in one makes the owner a member: the thread leaves the list and is in the owner's own (test).
 - [ ] Search (Amendment 11) returns a thread between roles for a word in its title or in a post (test).
 - [ ] The fixtures hold two such threads, one done; contracts.md carries the query.
+
+## Amendment 2026-12-07 (17): the box names where a message goes
+
+Every box that writes, a reply, a new thread and Direct, carried controls beside the text: a role control holding a list of toggles, and on a new thread a chip for the piece of work. The role control stayed open while the owner typed, and `@` already did what it did. This amendment takes every control but attach and Send out of the box. What a message is addressed to is written in its text: `@` names a role and `#` names a channel.
+
+### Naming a role
+
+| Item | Rule |
+|---|---|
+| The role control | Removed from every box. A box holds the text, the attach control and Send. The empty text reads "Message, or @ a role" in a thread and "Message, # a channel, or @ a role" in a new thread |
+| `@` | Typing `@` opens a panel of roles above the box. Letters typed after the `@` narrow it. A press, Enter on the marked row, or typing a role's whole name and then a space picks one role, writes `@<name>` and a space into the text, and closes the panel. Escape, a space straight after the `@`, or deleting the `@` closes it and picks nothing |
+| Several roles | A second `@` opens the panel again. It picks one role at a time, and that is how several are named |
+| What is a tag | A tag comes from a pick and from nothing else. The box remembers each pick; on Send a picked role is a tag while its `@<name>` is still whole in the text. Editing other text does not lose a pick; deleting or changing the name does. A name typed after Escape, or pasted, is plain text and tags nobody |
+| Copying a role in | Each row of the panel ends in a "Copy" control, reachable by Tab from the row. Picking it writes `cc @<name>` and sends that role in `cc` and not in `tags`, by the same rule of picks: the role is shown the thread and owes nothing |
+
+### Naming a channel
+
+| Item | Rule |
+|---|---|
+| `#` | In a new thread's box, typing `#` opens a panel of channels: pieces of work and streams that are current, then General. Letters narrow it, and once typed they also match hidden channels and finished pieces of work, listed after the rest. A pick writes `#<slug>` (`#general` for General) and closes the panel, by the same rules as `@` |
+| One channel | A thread is in one channel. Picking a second channel replaces the first `#<slug>` in the text. A `#` in a reply box is plain text: a thread is moved with More, Move |
+| Where the owner starts | A new thread started in a channel opens with `#<slug>` already picked in its box. One started on a role's page opens with `@<role>` picked. One started from home, Needs you or System opens empty. The picked name is ordinary text: deleting it unpicks it |
+| The chips | Removed. "New thread is not a form" (Screen) keeps its first sentence; its chips and the line under the box go |
+
+### Where a new thread goes
+
+The text decides, by its picks, in this order:
+
+| Picks | The thread |
+|---|---|
+| A channel | Is in that channel, with every tagged role tagged and every copied role copied (`work` set, `to` not, as today) |
+| No channel, one tagged role | Is the Direct conversation with that role, as the role chip made it |
+| No channel, several tagged roles | Follows "Several roles on a new thread" (Amendment 10) |
+| No channel, no tagged role | Is in General, and the triage role places it, as today. Copied roles are copied |
+
+`POST /api/topics` is unchanged: the page turns the picks into `work`, `to`, `tags` and `cc`.
+
+### Quoting a part of a post
+
+| Item | Rule |
+|---|---|
+| Choosing the words | Selecting text inside one post shows a "Quote" control beside the selection. On a phone it sits just below the selection, clear of the system's own selection menu; from 900px it sits above it, and the post's menu key and a right click offer it too. A selection that runs over two posts, or holds no text, shows none |
+| What Quote does | Writes the selected text into the box as a Markdown quote, each line starting `> `, followed by an empty line, and puts the cursor after it. Text already in the box stays: the quote goes after it, with an empty line between, so several quotes build one reply. The box takes focus; the selection is cleared |
+| What the reply answers | The reply's `reply_to` is the post of the last part quoted. Reply on a whole post (Amendment 16) does the same and also keeps what is in the box |
+| Size | A quote of more than 2,000 bytes is cut at the last line end within them, with `> …` as its last line |
+| Where | In a thread and in Direct. A new thread has no posts to quote |
+
+Rejected: a picker that stays open to choose several roles at once. It is the list of toggles again, and it covered the text while the owner typed. Rejected: keeping a chip for the piece of work. A channel is the piece of work's place, and `#` names it the way `@` names a role. Rejected: adding Quote to the system's own selection menu on a phone. A web page cannot add to it.
+
+### Changes to this document
+
+- Amendment (4) of 2026-12-05, "Picking roles": replaced by "Naming a role" above.
+- "Screen", "New thread is not a form": the chips and the line under the box are replaced by "Naming a channel" and "Where a new thread goes".
+- "Screen", "Typing `@` in a composer opens the role picker at once": the picker is the panel above.
+
+### Tickets
+
+### 53. The box: `@` and `#` name where a message goes; no chips
+
+Depends on: nothing.
+
+Done when:
+- [ ] No box has a role control or a chip (rendered tests of a reply, a new thread and Direct at 390px and 1280px).
+- [ ] Typing `@` opens the panel; letters narrow it; a pick writes `@<name>`, closes the panel and the send carries that role in `tags`; Escape closes it with nothing picked; two roles are named by two `@`; a whole name typed and followed by a space is a pick; `@surveyor` typed after Escape, or pasted, sends no tag; a picked name deleted or changed sends no tag, and one kept through edits elsewhere does (tests of each, by keyboard and by touch).
+- [ ] A row's Copy control writes `cc @<name>` and the send carries the role in `cc` and not in `tags` (test).
+- [ ] In a new thread `#` opens the channel panel; a hidden channel is listed only once letters are typed; a second channel pick replaces the first; `#` in a reply box opens nothing (tests).
+- [ ] A new thread started in a channel opens with its `#<slug>` picked, one on a role's page with `@<role>` picked, and one from home empty (tests).
+- [ ] Each row of "Where a new thread goes" sends the `work`, `to`, `tags` and `cc` it gives, a thread that only copies a role among them (one test per row).
+- [ ] `console/check.sh` and the fixtures are updated.
+
+### 54. Quoting a part of a post
+
+Depends on: ticket 51.
+
+Done when:
+- [ ] Selecting text in one post shows Quote, below the selection at 390px and above it at 1280px; a selection over two posts shows none (tests).
+- [ ] Quote writes the text as `> ` lines and an empty line after what is already in the box, focuses the box and sets `reply_to` to that post; two quotes from two posts give one reply holding both, with `reply_to` the second (tests).
+- [ ] Reply on a whole post keeps what is in the box (test).
+- [ ] A quote over 2,000 bytes is cut at a line end and ends `> …` (test).
+- [ ] The menu key and a right click offer Quote from 900px (test by keyboard).
