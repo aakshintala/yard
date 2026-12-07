@@ -2070,10 +2070,11 @@ The text decides, by its picks, in this order:
 
 | Picks | The thread |
 |---|---|
-| A channel | Is in that channel, with every tagged role tagged and every copied role copied (`work` set, `to` not, as today). The pick, not the text, says which channel: picking the General row sends no `work`, and the thread is in General as one started there today, with its tags and copies. A piece of work sends its own `work`, even one whose slug is `general` |
-| No channel, one tagged role | Is the Direct conversation with that role, as the role chip made it |
-| No channel, several tagged roles | Follows "Several roles on a new thread" (Amendment 10) |
-| No channel, no tagged role | Is in General, and the triage role places it, as today. Copied roles are copied |
+| A piece of work | `work` is its slug; tagged roles go in `tags` and copied roles in `cc`; no `to`, as today. The pick, not the text, gives the piece of work, so one whose slug is `general` is still that piece of work |
+| General, or no channel, and no tagged role | No `work` and no `to`; copied roles go in `cc`. The triage role is the addressee and places the thread, as today, so copying the triage role adds nothing. A thread whose only roles are the owner and the triage role reads as Direct with the triage role today, and this amendment leaves that as it is |
+| General, or no channel, and one tagged role, nothing copied | `to` is that role: the Direct conversation with it, as the role chip made it. Picking General does not change this |
+| General, or no channel, one tagged role and one or more copied | `to` is that role and the copies go in `cc`: a thread addressed to that role, not Direct, because Direct has only the owner and one role |
+| General, or no channel, several tagged roles | Follows "Several roles on a new thread" (Amendment 10) |
 
 `POST /api/topics` is unchanged: the page turns the picks into `work`, `to`, `tags` and `cc`.
 
@@ -2103,12 +2104,12 @@ Depends on: nothing.
 
 Done when:
 - [ ] No box has a role control or a chip (rendered tests of a reply, a new thread and Direct at 390px and 1280px).
-- [ ] Typing `@` opens the panel; letters narrow it; a pick writes `@<name>`, closes the panel and the send carries that role in `tags`; Escape closes it with nothing picked; two roles are named by two `@`; a whole name typed and followed by a space is a pick; `@surveyor` typed after Escape, or pasted, sends no tag; a picked name deleted or changed sends no tag, and one kept through edits elsewhere does (tests of each, by keyboard and by touch).
+- [ ] Typing `@` opens the panel; letters narrow it; a pick writes `@<name>`, closes the panel and the send names that role as "Where a new thread goes" gives it (in a reply, in `tags`); Escape closes it with nothing picked; two roles are named by two `@`; a whole name typed and followed by a space is a pick; `@surveyor` typed after Escape, or pasted, sends no tag; a picked name deleted or changed sends no tag, and one kept through edits elsewhere does (tests of each, by keyboard and by touch).
 - [ ] A row's Copy control writes `cc @<name>` and the send carries the role in `cc` and not in `tags` (test).
 - [ ] In a new thread `#` opens the channel panel; a hidden channel is listed only once letters are typed; a second channel pick replaces the first; `#` in a reply box opens nothing (tests).
 - [ ] A new thread started in a channel opens with its `#<slug>` picked, one on a role's page with `@<role>` picked, and one from home empty (tests).
 - [ ] A draft with a picked role and a picked channel, restored after leaving the thread and after a reload, still tags that role and goes to that channel; a draft with the same names pasted does neither (tests).
-- [ ] Picking the General row with a tagged role sends no `work` and the role in `tags`; picking a piece of work whose slug is `general` sends its `work` (tests).
+- [ ] Picking the General row sends no `work`; picking a piece of work whose slug is `general` sends its `work`; one tagged role with a copied role sends `to` and `cc` (tests).
 - [ ] Each row of "Where a new thread goes" sends the `work`, `to`, `tags` and `cc` it gives, a thread that only copies a role among them (one test per row).
 - [ ] `console/check.sh` and the fixtures are updated.
 
