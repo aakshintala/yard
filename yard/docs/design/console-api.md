@@ -2239,7 +2239,7 @@ A long thread gets a rail on the right of the thread pane that gathers what the 
 | Section | What it holds, in this order | Source |
 |---|---|---|
 | Summary | The thread's summary text, then "Summary as of <time>. Update", where Update runs Summarise. With no summary yet, a "Summarise" control only | `topic_summaries`, as Summarise today |
-| Waiting on you | Each question in the thread the owner has not answered, and each ticket in the two ticket sections below that is parked on the owner (parks.md). A row per item | The thread's posts; `refs[]` below |
+| Waiting on you | Each question in the thread put to the owner (its `to` is `owner`) that is not answered, and each ticket in the two ticket sections below that is parked on the owner (parks.md). A row per item | The thread's posts; `refs[]` below |
 | Decisions | Each answered question in the thread: its question, and under it the option chosen, in bold. Pressing a row scrolls the thread to the card | The thread's posts |
 | Tickets this thread made | Each ticket filed from the thread, open first, then done. Three or more done tickets fold into one row, "<n> done", that opens in place | `refs[]` with `made_here` |
 | Also mentioned | Each other ticket a post in the thread names | `refs[]` without `made_here` |
@@ -2297,7 +2297,7 @@ Rejected: the hover bar alone. A right click is the habit of every chat app, and
 | Where | Change |
 |---|---|
 | The question body | `options[]` takes `body` (string[], one string a paragraph, at least one). An option needs `body`, or both `for` and `against`; `yard post --kind question` refuses one with neither, writing nothing. `for` and `against` stay readable for the questions already stored |
-| `GET /api/topics/{id}` | `question.options[].body` when present. `refs[]`: each ticket named in the thread, once: `id`, `title`, `state`, `made_here` (bool), `waits_on_owner` (bool), and `ref`, the text to show (`t-<n>`, or `#<issue>` for a ticket with a GitHub issue). A post names a ticket by `t-<n>`, or by the address of its GitHub issue in a repo yard holds tickets for. A name the store does not hold is left out |
+| `GET /api/topics/{id}` | `question.options[].body` when present. `refs[]`: each ticket named in the thread or filed from it (its `topic` is this thread), once: `id`, `title`, `state`, `made_here` (bool, the ticket's `topic` is this thread), `waits_on_owner` (bool), and `ref`, the text to show (`t-<n>`, or `#<issue>` for a ticket with a GitHub issue). A post names a ticket by `t-<n>`, or by the address of its GitHub issue in a repo yard holds tickets for. A name the store does not hold is left out |
 | Board | A ticket gains `topic` (integer or null): the thread it was filed from. `yard ticket new --topic <id>` sets it; a ticket filed without it is never `made_here` |
 | Writes | None. The widths, the rail's hidden state and the thread-by-itself state are the device's, not the server's |
 
@@ -2339,7 +2339,8 @@ Depends on: ticket 56.
 
 Done when:
 - [ ] `tickets.topic` is added by a migration; `yard ticket new --topic <id>` sets it and refuses an id that is not a thread (tests).
-- [ ] `GET /api/topics/{id}` returns `refs[]` for `t-<n>` and for GitHub issue addresses in repos yard holds, each ticket once, with `made_here` and `waits_on_owner`; a name the store does not hold is left out (tests through the HTTP server, with a thread naming one ticket twice and an unknown one).
+- [ ] `GET /api/topics/{id}` returns `refs[]` for `t-<n>` and for GitHub issue addresses in repos yard holds, each ticket once, with `made_here` and `waits_on_owner`; a ticket filed from the thread and never named in it is listed; a name the store does not hold is left out (tests through the HTTP server, with a thread naming one ticket twice, one filed and never named, and an unknown one).
+- [ ] "Waiting on you" holds only questions put to the owner; an unanswered question to a role is not in it or in the count (test).
 - [ ] The rail draws the sections in order, leaves out an empty one, and folds three or more done tickets into one row; a thread with nothing for the rail has no rail and no control (rendered tests).
 - [ ] With the thread pane at 1,400px the rail is beside the thread and the control hides and shows it, kept after a reload; at 1,000px the rail is behind the control and drops down, closing on Escape and a click outside (tests).
 - [ ] The control's count is the number of items in "Waiting on you", and its accessible name states it (test). Below 900px "Thread details" is the first line of the ⋯ sheet and opens the rail as a sheet (test at 390px).
