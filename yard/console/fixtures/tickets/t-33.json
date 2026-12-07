@@ -63,5 +63,8 @@
     }
   ],
   "title": "Doc: how tab titles are chosen for unnamed panes",
-  "tone": "good"
+  "tone": "good",
+  "rounds": 0,
+  "findings": [],
+  "round_causes": []
 }

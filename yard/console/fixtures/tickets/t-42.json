@@ -64,5 +64,35 @@
     }
   ],
   "title": "Lane hosts connect out to yardd for launch orders",
-  "tone": "good"
+  "tone": "good",
+  "rounds": 1,
+  "findings": [
+    {
+      "id": 31,
+      "cause": "implementation",
+      "state": "closed",
+      "text": "src/notice.rs:40: the timer never restarts",
+      "raised": 0,
+      "closed": 1
+    },
+    {
+      "id": 32,
+      "cause": "implementation",
+      "state": "closed",
+      "text": "src/notice.rs:52: a second notice cancels the first",
+      "raised": 0,
+      "closed": 1
+    }
+  ],
+  "round_causes": [
+    {
+      "round": 1,
+      "causes": [
+        {
+          "cause": "implementation",
+          "share": 1.0
+        }
+      ]
+    }
+  ]
 }

@@ -95,11 +95,13 @@ function openSources() {
   if (o.kind === "r") return [`roles/${id}`, `topics?state=open&role=${id}`, `roles/${id}/activations?days=7`];
   return [`topics/${id}`];
 }
+/* System's fix rounds by cause over the last 7 days (review-rounds.md section 1e). */
+const ROUNDS = "rounds?days=7";
 /* System's misses table (roles.md section 9): the role list, then each role's last 7 days. */
 const missSource = name => `roles/${encodeURIComponent(name)}/activations?days=7`;
 function systemSources() {
   if (state.view !== "system") return [];
-  return ["roles", ...(data.roles ? data.roles.roles.filter(r => r.name !== "owner").map(r => missSource(r.name)) : [])];
+  return ["roles", ROUNDS, ...(data.roles ? data.roles.roles.filter(r => r.name !== "owner").map(r => missSource(r.name)) : [])];
 }
 /* The open thread is read as soon as it is on screen: the page tells yardd the newest post it shows, when the
    thread opens and when a post arrives in it (console-api.md, Amendment 5). yardd keeps the highest.
@@ -993,6 +995,8 @@ function systemHtml(d) {
   cards.push(`<div><h3>Waits that clear by themselves</h3>${waits.length ? `<ul class="waits">${waits.map(c => `<li>${esc(c.name)}: ${plural(c.tickets.length, "ticket waits", "tickets wait")} since ${hm(c.since)}; ${c.alerted ? `${esc(cap(c.role))} was told` : "no alert yet"}.${c.detail ? ` ${esc(c.detail)}` : ""}</li>`).join("")}</ul>` : "<p>None.</p>"}</div>`);
   const misses = missRows();
   if (misses.length) cards.push(`<div><h3>Misses marked, last 7 days</h3><table><thead><tr><th>Role</th><th>By the role</th><th>By others</th></tr></thead><tbody>${misses.map(m => `<tr><td>${esc(nameOf(m.role))}</td><td>${m.by_role}</td><td>${m.by_others}</td></tr>`).join("")}</tbody></table></div>`);
+  const rounds = data[ROUNDS];
+  if (rounds) cards.push(`<div><h3>Fix rounds by cause, last 7 days</h3>${rounds.by_cause.length ? `<table><thead><tr><th>Cause</th><th>Rounds</th><th>Share</th></tr></thead><tbody>${rounds.by_cause.map(c => `<tr><td>${esc(causeWords(c.cause))}</td><td>${Number(c.rounds).toFixed(1)}</td><td>${Number(c.share)}%</td></tr>`).join("")}</tbody></table>` : `<p>${noCauses(rounds)}</p>`}<p class="note">Over ${plural(rounds.tickets, "ticket", "tickets")} merged.</p></div>`);
   cards.push(`<div><h3>Subscriptions</h3>${d.quota.length ? d.quota.map(q => `<p>${esc(q.name)}: ${Number(q.left)}% left. ${esc(q.reset)}</p>`).join("") : "<p>Not known.</p>"}</div>`);
   cards.push(`<div><h3>Store</h3><p>${d.backup.last_at ? `Last backup ${hm(d.backup.last_at)} to ${esc(d.backup.target)}.` : "No backup yet."}</p></div>`);
   cards.push(`<div class="wide"><h3>Answers recorded for you</h3><p>What roles recorded in your name in the last 30 days. Nothing here needs you; press "Not what I said" if one is wrong.</p>
@@ -1032,6 +1036,18 @@ function reviewSentence(r) {
   const found = n ? `${n} finding${n === 1 ? "" : "s"}, ${r.findings_closed} fixed, ${r.findings_open} open` : "no findings";
   return `Reviewed${who} (${r.tier_words}): ${found}. Round ${r.round}.`;
 }
+/* Why by_cause is empty: no ticket needed a fix round, or each round that ran was sent no finding, so no cause. */
+const noCauses = r => {
+  const n = (r.per_ticket || []).filter(b => b.rounds !== "0").reduce((sum, b) => sum + b.tickets, 0);
+  return n ? `${plural(n, "ticket", "tickets")} needed fix rounds in the last 7 days; none was sent a finding, so none has a cause.` : "No fix rounds in the last 7 days.";
+};
+const causeWords = c => String(c).replace(/_/g, " ");
+/* Each finding's first line, then its cause, the round it was found in and the round it closed in. */
+function findingRow(f) {
+  const found = f.raised === 0 ? "found in the first review" : `found in round ${f.raised}`;
+  const end = f.state === "open" ? "open" : f.closed != null ? `closed in round ${f.closed}` : "closed";
+  return `<li>${esc(f.text)} <span class="meta">${esc(causeWords(f.cause))} · ${found} · ${end}</span></li>`;
+}
 const day = ms => new Date(ms).toLocaleDateString([], { day: "numeric", month: "short" });
 function decisionRow(d) {
   const by = d.kind === "owner" ? "You" : d.decided_by || d.kind;
@@ -1059,7 +1075,8 @@ function ticketView(t, [openTs, closedTs]) {
   if (t.after != null) h += `<div class="card" data-part="after"><h3>After this</h3>${mdHtml(t.after)}</div>`;
   if (t.problem == null && t.after == null) h += `<div class="card" data-part="intro"><h3>What it is for</h3>${t.intro ? mdHtml(t.intro) : `<p class="meta">This ticket does not say what it is for.</p>`}</div>`;
   if (t.done_when.length) h += `<div class="card" data-part="done-when"><h3>Done when</h3><ul>${t.done_when.map(x => `<li>${mdHtml(x)}</li>`).join("")}</ul></div>`;
-  h += `<div class="card" data-part="review"><h3>Review</h3><p>${esc(reviewSentence(t.review))}</p></div>`;
+  const findings = t.findings || [];
+  h += `<div class="card" data-part="review"><h3>Review</h3><p>${esc(reviewSentence(t.review))}${typeof t.rounds === "number" ? ` ${esc(plural(t.rounds, "fix round", "fix rounds"))} so far.` : ""}</p>${findings.length ? `<ul class="findings">${findings.map(findingRow).join("")}</ul>` : ""}</div>`;
   if (t.spend && t.spend.jobs) h += spendCard(t.spend);
   const live = t.decisions.filter(d => !d.replaced_by), replaced = t.decisions.filter(d => d.replaced_by);
   h += `<div class="card" data-part="decisions"><h3>Decisions</h3>${live.length ? `<div class="list">${live.map(decisionRow).join("")}</div>` : `<p class="meta">None recorded.</p>`}
