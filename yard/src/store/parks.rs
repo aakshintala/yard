@@ -58,7 +58,8 @@ pub fn open_stop(events: &[EventRow]) -> Option<usize> {
 /// who takes a park, a retraction (`decision.retracted`) withdraws an owner
 /// answer, an edit (`ticket.edited`) changes the ticket's text, a mark
 /// (`ticket.fixes_main`) says it fixes a red main, a host mark
-/// (`ticket.marked`) names where it runs, a harness mark
+/// (`ticket.marked`) names where it runs, a placement move
+/// (`placement.moved`) moves it there, a harness mark
 /// (`ticket.not_harness`) names where it does not, and a wip save records
 /// where a job's work is kept; none is the ticket doing anything.
 pub fn is_annotation(name: &str) -> bool {
@@ -69,6 +70,7 @@ pub fn is_annotation(name: &str) -> bool {
         super::TICKET_BODY_CHANGED,
         super::TICKET_FIXES_MAIN,
         super::TICKET_MARKED,
+        crate::dispatcher::PLACEMENT_MOVED,
         super::TICKET_NOT_HARNESS,
         WIP_SAVED,
         WIP_FAILED,
@@ -717,6 +719,129 @@ impl Store {
         Ok(row)
     }
 
+    /// `yard ticket mark <ticket> host:<to>` on a ticket placed on `from`
+    /// (parks.md section 3, "Moving a placed ticket"; D-199-1). In one
+    /// transaction: set the mark, release every claim on the ticket, append
+    /// `placement.moved` {`from`, `to`, `by`, `saved`}, and when the ticket
+    /// is parked post "Moved from <from> to <to> by <by>" in its park topic,
+    /// which stays open with its taker.
+    ///
+    /// Refused while a job of the ticket has not ended, for a park that
+    /// holds a commit on the old host (`workflow_edit`), and unless a
+    /// `wip.saved` follows the last job's end or `from_branch` gives the
+    /// unsaved work up. `saved` is the saved commit, `none` when no job has
+    /// ended, or `branch` when `from_branch` gave it up.
+    pub fn move_placement(
+        &self,
+        ticket: TicketId,
+        from: &str,
+        to: &str,
+        by: &str,
+        from_branch: bool,
+    ) -> Result<EventRow, StoreError> {
+        let refuse = |why: String| StoreError::Refused {
+            ticket,
+            reason: format!("{ticket} not moved from {from} to {to}: {why}"),
+        };
+        let tx = self.join()?;
+        if let Some(job) = self.unfinished_jobs(ticket)?.first() {
+            return Err(refuse(format!(
+                "job {} has not ended; cancel it first with `yard job cancel`",
+                job.id.0
+            )));
+        }
+        let events = self.events(ticket)?;
+        // The caller read `from` before this transaction began: a move that
+        // committed since has changed it, and this one is decided on stale
+        // state (and would delete the claim the new host took).
+        if let Some(now) = crate::dispatcher::placed(&events).filter(|now| *now != from) {
+            return Err(refuse(format!(
+                "it is placed on {now} now, not {from}; read it again and mark it once more"
+            )));
+        }
+        if let Some(stop) = open_stop(&events)
+            && stop_reason(&events[stop].name, &events[stop].payload).as_deref()
+                == Some("workflow_edit")
+        {
+            return Err(refuse(format!(
+                "it is parked workflow_edit, and the commit the park holds is on {from}; \
+                 get it with `yard park bundle {ticket} --out <file>`"
+            )));
+        }
+        let last_job = self
+            .jobs(ticket)?
+            .into_iter()
+            .filter(|job| job.state.is_some() && !job.never_started())
+            .map(|job| job.id.0)
+            .max();
+        // An earlier move gave the saved work up and no save has followed:
+        // the old `wip.saved` stays void across this move too.
+        // It is void only for the jobs that had ended by then: a job that
+        // ended since was never given up, so it needs its own save.
+        let given_up = crate::dispatcher::saved_given_up(&events)
+            && events
+                .iter()
+                .rev()
+                .find(|event| event.name == crate::dispatcher::PLACEMENT_MOVED)
+                .and_then(|event| event.payload["after_job"].as_i64())
+                .is_none_or(|after| last_job.is_some_and(|job| job <= after));
+        let saved = match last_job {
+            None => "none".to_string(),
+            Some(_) if given_up => "branch".to_string(),
+            Some(job) => {
+                let last_wip = events.iter().rev().find(|event| is_wip(&event.name));
+                let commit = last_wip
+                    .filter(|event| {
+                        event.name == WIP_SAVED && event.payload["after_job"].as_i64() == Some(job)
+                    })
+                    .and_then(|event| event.payload["commit"].as_str());
+                match (commit, from_branch) {
+                    (_, true) => "branch".to_string(),
+                    (Some(commit), false) => commit.to_string(),
+                    (None, false) => {
+                        let why = match last_wip {
+                            Some(event) if event.name == WIP_FAILED => format!(
+                                "the save after job {job} failed ({})",
+                                event.payload["error"].as_str().unwrap_or("no reason given")
+                            ),
+                            Some(_) => format!("the last save is older than job {job}"),
+                            None => format!("job {job} ended and nothing saved its work"),
+                        };
+                        return Err(refuse(format!(
+                            "{why}, so the saved work may be stale; give --from-branch to \
+                             give it up and start from the branch's head"
+                        )));
+                    }
+                }
+            }
+        };
+        self.set_host_mark(ticket, Some(to), by)?;
+        self.conn
+            .execute("DELETE FROM claims WHERE ticket_id = ?1", [ticket.0])?;
+        let mut payload = serde_json::json!({ "from": from, "to": to, "by": by, "saved": saved });
+        if saved == "branch" {
+            // The last job whose work this move gave up.
+            payload["after_job"] = serde_json::json!(last_job);
+        }
+        let row = self.append_event(ticket, crate::dispatcher::PLACEMENT_MOVED, &payload)?;
+        if open_stop(&events).is_some()
+            && let Some(root) = self.open_park(ticket)?
+        {
+            self.yardd_post(
+                Some(ticket),
+                &root.addressee,
+                PostKind::Reply,
+                Some(root.id),
+                &format!("Moved from {from} to {to} by {by}"),
+                PARK_SEEN_HEADLINE,
+            )?;
+        }
+        if let Some(tx) = tx {
+            tx.commit()?;
+        }
+        Ok(row)
+    }
+
     /// Whether `ticket` is parked: its last stop has no release after it, and
     /// its park topic is open. A `tier.set` or `park.moved` after the park
     /// leaves it parked. The check `yard park move` makes.
@@ -1168,6 +1293,35 @@ mod tests {
         let topic = store.topic(root.id).unwrap();
         assert!(topic.open);
         assert_eq!(topic.owes, None);
+    }
+
+    #[test]
+    fn a_reopened_park_is_owed_to_the_owner_from_the_post_that_tags_it_not_the_root() {
+        let (store, _) = store();
+        let id = ticket(&store, "one", &[]).id;
+        park(&store, id, "ci_failed", "ci red");
+        let root = store.open_park(id).unwrap().unwrap();
+        store
+            .append_event(id, "unparked", &json!({"by": "flywheel"}))
+            .unwrap();
+        store.reopen_topic(root.id, "owner", None).unwrap();
+        let tag = store
+            .new_post_tagged(
+                &NewPost {
+                    sender: "flywheel".to_string(),
+                    addressee: None,
+                    kind: PostKind::Reply,
+                    ticket: Some(id),
+                    reply_to: Some(root.id),
+                    body: "Your call.".to_string(),
+                },
+                &["owner".to_string()],
+                &[],
+            )
+            .unwrap();
+        let topic = store.topic(root.id).unwrap();
+        assert!(topic.owed_by("owner"));
+        assert_eq!(topic.owed_since("owner").map(|post| post.id), Some(tag.id));
     }
 
     #[test]

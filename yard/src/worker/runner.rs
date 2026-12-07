@@ -971,11 +971,13 @@ impl Runner {
                     repo,
                     recorded,
                     branch,
+                    given_up,
                 } => json(serde_json::to_value(git.locate(
                     &repo,
                     ticket,
                     &recorded,
                     branch.as_deref(),
+                    !given_up,
                 )?)),
                 GitCall::WorktreeOn { repo, branch } => json(serde_json::to_value(
                     git.worktree_on(&repo, ticket, &branch)?,
