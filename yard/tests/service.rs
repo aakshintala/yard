@@ -9213,6 +9213,82 @@ fn a_review_worker_that_has_sent_no_capacity_admits_no_job() {
     assert!(take(3, "third").is_ok());
 }
 
+/// D-340-3: a pass reading the review worker's `capacity.jobs` cannot apply
+/// that reading after a newer one was applied. The test holds the caps lock as
+/// a pass in the middle of its read-and-set does: an older pass started now
+/// must wait for it, then read the newer `capacity`.
+#[test]
+fn an_older_review_cap_reading_does_not_overwrite_a_newer_one() {
+    use std::sync::mpsc::{RecvTimeoutError, channel};
+    use yard::ports::job_runner::remote::Connection;
+    use yard::service::gate::{JobAsk, Rank};
+    use yard::worker::protocol::Message;
+    let world = World::new("review-cap-interleave");
+    let review = "worker:review";
+    let tcp = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let _peer = std::net::TcpStream::connect(tcp.local_addr().unwrap()).unwrap();
+    let connection = Arc::new(Connection::new(review, tcp.accept().unwrap().0));
+    assert!(world.shared.workers.insert(connection.clone()));
+    let capacity = |jobs| Message::Capacity {
+        lanes: None,
+        builds: None,
+        jobs: Some(jobs),
+        repos: Vec::new(),
+        only_marked: false,
+        refuse_harness: Vec::new(),
+        check_env: Vec::new(),
+    };
+    let take = |ticket: i64, key: &str| {
+        world.shared.slots(review).take_job(
+            key,
+            &JobAsk {
+                ticket: Some(TicketId(ticket)),
+                repo: "example/repo".to_string(),
+                fix: false,
+            },
+            Rank {
+                level: yard::types::Priority::Normal,
+                not_fix: true,
+                fixes_main_at: None,
+                urgent_at: None,
+                unclaimed: false,
+                claimed_at: None,
+                ticket: TicketId(ticket),
+            },
+            &Default::default(),
+        )
+    };
+    connection.receive(capacity(2));
+    yard::dispatcher::apply_review_job_cap(&world.shared);
+
+    let held = world.shared.caps_guard();
+    let (done, finished) = channel();
+    let older = {
+        let shared = world.shared.clone();
+        std::thread::spawn(move || {
+            yard::dispatcher::apply_review_job_cap(&shared);
+            done.send(()).unwrap();
+        })
+    };
+    assert_eq!(
+        finished.recv_timeout(Duration::from_millis(300)),
+        Err(RecvTimeoutError::Timeout),
+        "a pass read and set the cap while another held the caps lock"
+    );
+    // The worker lowers its ceiling and that is applied before the older
+    // pass goes on.
+    connection.receive(capacity(1));
+    world.shared.slots(review).set_job_caps(Some(1), Some(1));
+    drop(held);
+    older.join().unwrap();
+
+    assert!(take(1, "first").is_ok());
+    assert!(
+        take(2, "second").is_err(),
+        "the older reading restored jobs=2"
+    );
+}
+
 /// worker.md section 6a: after a restart the model jobs running count
 /// first; with the cap full no job is admitted.
 #[test]
