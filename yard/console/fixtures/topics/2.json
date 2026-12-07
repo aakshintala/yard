@@ -28,6 +28,8 @@
       "answered": null,
       "at": 1796190000000,
       "cc": [],
+      "detail": null,
+      "card": false,
       "headline": "May I install yardd as a systemd service on the box, so it starts at boot with no login?",
       "id": 2,
       "kind": "question",

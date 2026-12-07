@@ -9,7 +9,7 @@ const src = fs.readFileSync(path.join(__dirname, "app.js"), "utf8");
 const markdownSrc = fs.readFileSync(path.join(__dirname, "vendor", "markdown-it.min.js"), "utf8");
 
 /* A page whose elements are made on first use, one per selector. `touch`: a coarse pointer, as a phone has. */
-function boot({ fixtures, fetch, get, hash = "", wide = false, touch = false, now = null }) {
+function boot({ fixtures, fetch, get, hash = "", wide = false, touch = false, now = null, globals = {}, createElement = () => ({}) }) {
   const els = {}, listeners = {}, winListeners = {}, store = new Map(), timeouts = [];   // timeouts: each AbortSignal.timeout asked for, to fire by hand
   let isWide = wide;
   const classes = () => { const set = new Set(); return { set, toggle(c, on) { (on === undefined ? !set.has(c) : on) ? set.add(c) : set.delete(c); }, contains: c => set.has(c) }; };
@@ -20,7 +20,7 @@ function boot({ fixtures, fetch, get, hash = "", wide = false, touch = false, no
   });
   const document = {
     title: "", hidden: false, activeElement: null, body: { style: {}, classList: classes() },
-    querySelector: el, querySelectorAll: () => [], contains: () => true,
+    querySelector: el, querySelectorAll: () => [], contains: () => true, createElement,
     addEventListener: (n, f) => { listeners[n] = f; }
   };
   const ctx = vm.createContext({
@@ -31,7 +31,8 @@ function boot({ fixtures, fetch, get, hash = "", wide = false, touch = false, no
     /* A browser with a passkey: `get` stands in for the device's prompt. */
     PublicKeyCredential: { parseRequestOptionsFromJSON: o => o },
     navigator: { credentials: { get: get || (async () => ({ toJSON: () => ({ id: "cred" }) })) } },
-    localStorage: { getItem: k => store.get(k) ?? null, setItem: (k, v) => store.set(k, v), removeItem: k => store.delete(k) }
+    localStorage: { getItem: k => store.get(k) ?? null, setItem: (k, v) => store.set(k, v), removeItem: k => store.delete(k) },
+    ...globals
   });
   vm.runInContext(markdownSrc, ctx);   // index.html loads it before app.js
   vm.runInContext(src, ctx);
@@ -132,8 +133,9 @@ test("a park topic the owner owes offers unpark and move; each is a signed write
     return { ok: true, status: 200, json: async () => ({ ok: true, text: "done" }) };
   } });
   await tick();
-  assert.match(shown(page), /data-unpark="7"/);
-  assert.match(shown(page), /data-parkmove="7"/);
+  assert.match(shown(page), /data-unpark="7">Let it continue</);
+  assert.match(shown(page), /data-parkmove="7">Hand to a role</);
+  assert.match(shown(page), /Let it continue: it runs again from where it stopped[^<]*Hand to a role: the stop and this thread go to the role you pick/);
   assert.doesNotMatch(page.run(`topicView(Object.assign(${park}, { owes: ["flywheel"] }))`), /data-unpark/);
   assert.doesNotMatch(page.run(`topicView(Object.assign(${park}, { kind: "note" }))`), /data-unpark/);
   page.run(`data["topics/7"] = ${park}; data.roles = { roles: [{ name: "surveyor" }, { name: "flywheel" }] }`);
@@ -574,6 +576,48 @@ test("Needs you: rows that need the owner first, then yours, then Muted at the f
   assert.equal(page.document.title, "(3) Yard");
 });
 
+/* The app is called Yard wherever a name is shown, and no screen calls it the console (console-cards.md, The name). */
+test("the header, the tab and the home-screen name read Yard, and no screen calls the app the console", async () => {
+  for (const hash of ["#needs", "#needs/topic/10", "#system", "#w/flaky-tests"]) {
+    const page = await at(hash);
+    assert.match(page.el("#nav").innerHTML, /^<h1>Yard<\/h1>/);
+    assert.match(page.document.title, /^(\(\d+\) )?Yard$/);
+    // The thread column holds the roles' own posts, which may speak of the console; the scan of the scripts below covers its frame.
+    for (const sel of ["#nav", "#list"]) assert.doesNotMatch(page.el(sel).innerHTML, /console/i, `${hash} ${sel}`);
+  }
+  for (const file of ["index.html", "enrol.html"]) {
+    const html = fs.readFileSync(path.join(__dirname, file), "utf8");
+    assert.match(html, /<meta name="apple-mobile-web-app-title" content="Yard">/, file);
+    assert.match(html, /<title>Yard(: [^<]+)?<\/title>/, file);
+    assert.doesNotMatch(html.replace(/<!--[\s\S]*?-->/g, ""), /console/i, file);
+  }
+  // Text the scripts put on screen: every string literal, double, single or backtick quoted, read in one pass with the
+  // comments so a quote in a comment or a "//" in a string does not throw it off.
+  const literals = src => (src.match(/\/\*[\s\S]*?\*\/|\/\/[^\n]*|"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|`(?:[^`\\]|\\.)*`/g) || []).filter(t => !t.startsWith("/"));
+  assert.deepEqual(literals(`// it's "x"\nf('open the console', "a//b", \`c\`) /* 'd' */`), ["'open the console'", '"a//b"', "`c`"]);
+  for (const file of ["app.js", "enrol.js", "origin.js"]) {
+    const strings = literals(fs.readFileSync(path.join(__dirname, file), "utf8"));
+    assert.ok(strings.length > 10 || file !== "app.js", file);
+    for (const lit of strings) assert.doesNotMatch(lit, /\bconsole\b/i, `${file}: ${lit}`);
+  }
+});
+
+/* The enrol page shows yardd's error as it is, so the name in that error is what the owner reads. */
+test("the enrol page shows yardd's refusal as sent, which names the app Yard", async () => {
+  const enrolSrc = fs.readFileSync(path.join(__dirname, "enrol.js"), "utf8");
+  const els = {}, el = sel => els[sel] || (els[sel] = { textContent: "", value: "abc", disabled: false, reset() {}, addEventListener(n, f) { this[n] = f; } });
+  const error = "Yard has no passkey set up: [console] rp_id and origin are not set";
+  const ctx = vm.createContext({
+    document: { querySelector: el }, JSON, Promise, Error,
+    window: { PublicKeyCredential: {} }, PublicKeyCredential: { parseCreationOptionsFromJSON: () => ({}) },
+    fetch: async () => ({ ok: false, status: 404, json: async () => ({ ok: false, error }) })
+  });
+  vm.runInContext(enrolSrc, ctx);
+  await el("#enrol").submit({ preventDefault() {} });
+  assert.equal(el("#status").textContent, `Not registered: ${error}`);
+  assert.doesNotMatch(el("#status").textContent.replace("[console]", ""), /console/i);
+});
+
 test("a row is unread when yardd says so; opening a thread clears its own", async () => {
   const page = await at("#needs");
   page.run(`data[listSource()].topics.find(t => t.id === 70).unread = true; render()`);
@@ -683,7 +727,7 @@ test("Markdown keeps a single newline as a break and links a bare URL and #<id>,
   assert.match(code, /<code>#50<\/code>/);
   assert.doesNotMatch(md("a#50 and [x #50](https://example.com/)", [50]), /data-post/, "not inside a word or a link");
   assert.match(md("~~gone~~ **bold**\n\n> quoted\n\n# Head\n\n---"), /<s>gone<\/s> <strong>bold<\/strong>[\s\S]*<blockquote>[\s\S]*<h1>Head<\/h1>\s*<hr>/);
-  assert.doesNotMatch(md("<mailto:a@example.com> www.example.com a@example.com [x](/relative) [y](#here)"), /<a /, "only http and https are links");
+  assert.doesNotMatch(md("<mailto:a@example.com> www.example.com a@example.com [x](/relative)"), /<a /, "only http and https and # routes are links");
 });
 
 test("a #<id> inside emphasis links, judged by the visible text before it", async () => {
@@ -1275,6 +1319,84 @@ test("a post with no headline shows its first line and keeps the rest behind the
   assert.doesNotMatch(one, /<details>/);
 });
 
+test("a card shows its text open and its detail closed under Show the detail, as written and never as Markdown", async () => {
+  const page = await at("#needs");
+  const card = post({ sender: "yardd", kind: "park", card: true, headline: "Fix it (t-5) is stopped: CI failed",
+    text: "Fix it (t-5) is stopped: CI failed\n\nIt waits on **you**.", detail: "reason: ci_failed\nseen: *not* <b>bold</b>" });
+  const html = page.run(`postHtml(${JSON.stringify(card)}, { posts: [], ids: new Set() })`);
+  assert.match(html, /<p class="head">Fix it \(t-5\) is stopped: CI failed<\/p>/);
+  assert.match(html, /<div class="body"><div class="md"><p>It waits on <strong>you<\/strong>\.<\/p>/, "the text is open, in Markdown");
+  assert.doesNotMatch(html, /<div class="body">[^]*is stopped: CI failed/, "the first line is not drawn twice");
+  assert.match(html, /<details><summary><span class="more">Show the detail<\/span>[^]*<pre class="detail">reason: ci_failed\nseen: \*not\* &lt;b&gt;bold&lt;\/b&gt;<\/pre><\/details>/);
+  assert.doesNotMatch(html, /<details open/);
+  const none = page.run(`postHtml(${JSON.stringify({ ...card, detail: null })}, { posts: [], ids: new Set() })`);
+  assert.doesNotMatch(none, /<details>/);
+  assert.match(none, /<div class="body"><div class="md"><p>It waits on <strong>you<\/strong>\./, "a card with no detail still reads its text open");
+});
+
+test("a card with no detail, such as a GitHub outage, shows what it means and that nothing is needed, not a closed disclosure", async () => {
+  const page = await at("#needs");
+  const text = "GitHub has not answered for o/r for 45 minutes\n\n2 tickets wait.\n\nNothing is needed from you: Yard carries on when it answers.";
+  const card = post({ sender: "yardd", kind: "alert", card: true, headline: "GitHub has not answered for o/r for 45 minutes", text, detail: null });
+  const html = page.run(`postHtml(${JSON.stringify(card)}, { posts: [], ids: new Set() })`);
+  assert.match(html, /<div class="body"><div class="md"><p>2 tickets wait\.<\/p>\n?<p>Nothing is needed from you/);
+  assert.doesNotMatch(html, /<details/);
+  // A post from before cards, with the same shape and no card flag, keeps the rest behind the disclosure.
+  const old = page.run(`postHtml(${JSON.stringify({ ...card, card: false })}, { posts: [], ids: new Set() })`);
+  assert.match(old, /<details>/);
+  assert.doesNotMatch(old, /<div class="body"><div class="md"><p>2 tickets wait/);
+});
+
+test("a card's [max_tokens_per_day](#settings) draws as a same-page link, with no new tab and no button", async () => {
+  const page = await at("#needs");
+  const text = "Builder has used its tokens for today\n\nIts work waits until 05:00.\n\nThe cap is the setting [max_tokens_per_day](#settings).\n\nAsk builder: starts a thread to builder with this card quoted";
+  const card = post({ sender: "yardd", kind: "alert", card: true, headline: "Builder has used its tokens for today", text, detail: null });
+  const html = page.run(`postHtml(${JSON.stringify(card)}, { posts: [], ids: new Set() })`);
+  assert.match(html, /<a href="#settings">max_tokens_per_day<\/a>/);
+  assert.doesNotMatch(html, /\]\(#|data-go="settings"|Open Settings/);
+  assert.match(html, /data-ask="builder"/);
+});
+
+test("Markdown accepts a # route of letters, digits, - _ and /, and still refuses other # addresses and other schemes", async () => {
+  const page = boot({ fixtures: true, fetch: down });
+  await tick();
+  const md = text => page.run(`mdHtml(${JSON.stringify(text)}, new Set())`);
+  assert.match(md("[a](#settings)"), /<a href="#settings">a<\/a>/);
+  assert.match(md("[a](#w/eval-2_x)"), /<a href="#w\/eval-2_x">a<\/a>/);
+  assert.doesNotMatch(md("[a](#set tings) [b](#a.b) [c](#a?b) [d](#)"), /<a /);
+  assert.doesNotMatch(md("[a](#x\"onclick=1) [b](#a%20b) [c](#a:b)"), /<a /);
+  assert.doesNotMatch(md("[a](javascript:alert(1)) [b](data:text/html,hi) [c](vbscript:x) [d](JaVaScRiPt:alert(1))"), /<a /);
+});
+
+test("a card naming a role to ask offers Ask <role>, which starts a thread to it with the card quoted", async () => {
+  const page = await at("#needs");
+  const card = post({ sender: "yardd", kind: "alert", headline: "Builder failed twice on Fix it (t-5) and was not restarted",
+    text: "Builder failed twice on Fix it (t-5) and was not restarted\n\nFlywheel looks at why.\n\nAsk flywheel: starts a thread to flywheel with this card quoted", detail: null });
+  const html = page.run(`postHtml(${JSON.stringify(card)}, { posts: [], ids: new Set() })`);
+  assert.match(html, /data-ask="flywheel" data-asked="Builder failed twice on Fix it \(t-5\) and was not restarted">Ask flywheel</);
+  assert.doesNotMatch(page.run(`postHtml(${JSON.stringify({ ...card, sender: "surveyor" })}, { posts: [], ids: new Set() })`), /data-ask=/);
+  await page.click({ dataset: { ask: "flywheel", asked: "Builder failed twice" } });
+  page.go(page.ctx.location.hash); await settle();
+  assert.deepEqual([...page.run("state.nt.roles")], ["flywheel"]);
+  assert.equal(page.run(`draft.get("new")`), "> Builder failed twice\n\n");
+  assert.match(page.ctx.location.hash, /new\/thread$/);
+});
+
+test("Ask <role> shows for every configured role name, and keeps an unfinished new-thread draft", async () => {
+  const page = await at("#needs");
+  for (const role of ["2nd-reviewer", "_infra", "-odd", "flywheel"]) {
+    const card = post({ sender: "yardd", kind: "alert", headline: "A card", text: `A card\n\nIt means.\n\nAsk ${role}: starts a thread to ${role} with this card quoted`, detail: null });
+    const html = page.run(`postHtml(${JSON.stringify(card)}, { posts: [], ids: new Set() })`);
+    assert.match(html, new RegExp(`data-ask="${role}"`), role);
+  }
+  page.run(`draft.set("new", "half a thought")`);
+  await page.click({ dataset: { ask: "flywheel", asked: "A card" } });
+  page.go(page.ctx.location.hash); await settle();
+  assert.equal(page.run(`draft.get("new")`), "> A card\n\nhalf a thought");
+  await page.click({ dataset: { ask: "flywheel", asked: "A card" } });
+  assert.equal(page.run(`draft.get("new")`), "> A card\n\nhalf a thought", "a second press does not quote twice");
+});
+
 test("opening a thread tells yardd the newest post seen, once per post, and again when a post arrives", async () => {
   const posts = [];
   const page = await liveAt("#needs/topic/70", posts);
@@ -1559,6 +1681,18 @@ test("a decision row puts its text first, then who and when; a replaced one wait
   assert.match(hidden, /<summary>Show replaced \(1\)<\/summary>[\s\S]*one batch per 200 events[\s\S]*replaced by D-44-3/);
 });
 
+test("a ticket with a pr_url links Changes to the pull request's files view; one without has no Changes", async () => {
+  const page = boot({ fixtures: true, fetch: down });
+  await tick();
+  page.run(`state.open = { kind: "t", id: "t-44" }`);
+  const view = t => page.run(`ticketView(${JSON.stringify(t)}, [{ topics: [] }, { topics: [], next_before: null }])`);
+  const t44 = fixture("tickets/t-44.json");
+  assert.match(view(t44), /<a href="https:\/\/github\.com\/example\/yard\/pull\/49\/files" target="_blank" rel="noopener noreferrer" data-ext="the changes in PR #49">Changes<\/a>/);
+  assert.match(view({ ...t44, pr_url: "https://github.com/example/yard/pull/49/" }), /href="https:\/\/github\.com\/example\/yard\/pull\/49\/files"/);
+  assert.doesNotMatch(view({ ...t44, pr: null, pr_url: null }), />Changes</);
+  assert.doesNotMatch(view({ ...t44, pr_url: "javascript:alert(1)" }), />Changes</);
+});
+
 /* Activity has no screen since Console 18; GET /api/activity stays served, and its fixtures follow the quieter feed. */
 test("System spans both right columns as a set of cards; the activity fixture has no CI rows and ?all=1 has them", async () => {
   const page = await at("#system");
@@ -1605,7 +1739,7 @@ test("the origin notice shows only on a loopback page whose origin is another ho
   assert.equal(where("https://box.tail.ts.net/", "https://box.tail.ts.net"), null);
   await tick();
   assert.equal(notice.hidden, false);
-  assert.match(notice.textContent, /Passkeys work only at the console's own address/);
+  assert.match(notice.textContent, /Passkeys work only at Yard's own address/);
   assert.equal(notice.children[0].href, "https://box.tail.ts.net/");
   assert.equal(notice.children[0].textContent, "https://box.tail.ts.net");
 });
@@ -1722,7 +1856,7 @@ test("the owner's picture sheet at 390px sets a picture from a file as its bytes
   await page.click({ dataset: { picture: "sheet" } });
   assert.equal(page.el("#sheet").open, true);
   const sheet = page.el("#sheet-body").innerHTML;
-  assert.match(sheet, /<label for="pic-file">Picture<\/label><input type="file" id="pic-file" accept="image\/png,image\/jpeg,image\/webp">/);
+  assert.match(sheet, /<label for="pic-file">Picture<\/label><input type="file" id="pic-file" accept="image\/png,image\/jpeg,image\/webp,image\/heic,image\/heif">/);
   assert.doesNotMatch(sheet, /data-picture="clear"/, "nothing to remove");
   page.el("#pic-file").files = [];
   await page.click({ dataset: { picture: "set" } });
@@ -1746,6 +1880,203 @@ test("the owner's picture sheet at 390px sets a picture from a file as its bytes
   assert.deepEqual(writes[2], ["DELETE", undefined, undefined]);
   assert.equal(page.el("#sheet").open, false);
   assert.match(page.el("#toast").textContent, /Your picture is cleared/);
+});
+
+/* A browser's decoder and canvas, stubbed (t-367). A file is { w, h, size, type, orient }: `orient` 6 is a phone photo
+   stored on its side, which the decoder stands up only when asked for "from-image". `size(type, q, w, h)` is what the
+   canvas's encoder gives; `webp: false` is a browser that gives its PNG when asked for WebP. Records each draw and encode. */
+function pictureBrowser({ size = () => 100 * 1024, webp = true, gate = null, noContext = false, fails = () => false } = {}) {
+  const log = { opts: [], encodes: [], draws: [], fills: 0, closed: 0 };
+  const globals = { createImageBitmap: async (f, opt) => {
+    log.opts.push(opt);
+    if (gate) await gate;
+    if (f.unreadable) throw new Error("The source image could not be decoded.");
+    const turn = f.orient === 6 && opt && opt.imageOrientation === "from-image";
+    return { width: turn ? f.h : f.w, height: turn ? f.w : f.h, close() { log.closed++; } };
+  } };
+  const createElement = tag => {
+    assert.equal(tag, "canvas");
+    const canvas = { width: 0, height: 0,
+      getContext: () => (noContext ? null : { fillRect() { log.fills++; }, drawImage: (b, x, y, w, h) => log.draws.push([w, h]) }),
+      toBlob(cb, type, q) {
+        const got = type === "image/webp" && !webp ? "image/png" : type;
+        log.encodes.push([got, q, canvas.width, canvas.height]);
+        if (fails(got, q)) { setTimeout(() => cb(null), 0); return; }
+        setTimeout(() => cb({ type: got, size: size(got, q, canvas.width, canvas.height), w: canvas.width, h: canvas.height }), 0);
+      } };
+    return canvas;
+  };
+  return { log, globals, createElement };
+}
+/* A picked file as the stub decoder reads it, with the leading bytes of its real format (or none). */
+const MAGIC = { png: [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a], jpeg: [0xff, 0xd8, 0xff, 0xe0], webp: [..."RIFF"].map(c => c.charCodeAt(0)).concat([0, 0, 0, 0], [..."WEBP"].map(c => c.charCodeAt(0))), heic: [0, 0, 0, 0x18, 0x66, 0x74, 0x79, 0x70, 0x68, 0x65, 0x69, 0x63] };
+const picked = (kind, props) => ({ ...props, slice: (a, b) => ({ arrayBuffer: async () => new Uint8Array(MAGIC[kind] || []).slice(a, b).buffer }) });
+async function pickPicture(b, file, answer = () => ({ status: 200, j: { ok: true, text: "Your picture is set" } })) {
+  const writes = [];
+  const page = boot({ fixtures: false, fetch: livePictures(writes, answer), hash: "#system", wide: false, globals: b.globals, createElement: b.createElement });
+  await settle();
+  await page.click({ dataset: { picture: "sheet" } });
+  page.el("#pic-file").files = [file];
+  await page.click({ dataset: { picture: "set" } });
+  return { page, writes };
+}
+const KB = 1024;
+
+test("the picture sheet says large photos are made smaller and takes HEIC and HEIF", async () => {
+  const page = boot({ fixtures: false, fetch: livePictures([]), hash: "#system", wide: false });
+  await settle();
+  await page.click({ dataset: { picture: "sheet" } });
+  const sheet = page.el("#sheet-body").innerHTML;
+  assert.match(sheet, /Large photos are made smaller to fit\./);
+  assert.match(sheet, /accept="image\/png,image\/jpeg,image\/webp,image\/heic,image\/heif"/);
+});
+
+test("a 4000×3000 phone photo is sent as a 1024×768 WebP under 512 KB, the right way up", async () => {
+  const b = pictureBrowser();
+  const photo = picked("jpeg", { name: "IMG.jpg", type: "image/jpeg", w: 4000, h: 3000, size: 4 * 1024 * KB });
+  const { page, writes } = await pickPicture(b, photo);
+  assert.equal(writes.length, 1);
+  const [method, ct, body] = writes[0];
+  assert.equal(method, "POST"); assert.equal(ct, "application/octet-stream");
+  assert.deepEqual([body.type, body.w, body.h], ["image/webp", 1024, 768]);
+  assert.ok(body.size <= 512 * KB);
+  assert.deepEqual(b.log.encodes, [["image/webp", 0.85, 1024, 768]], "the first quality that fits is kept");
+  assert.deepEqual(JSON.parse(JSON.stringify(b.log.opts)), [{ imageOrientation: "from-image" }]);
+  assert.equal(b.log.closed, 1, "the decoded bitmap is let go");
+  assert.equal(page.el("#sheet").open, false);
+  // Stored on its side, as a phone keeps a portrait photo: it stands up, 768×1024.
+  const b2 = pictureBrowser();
+  const { writes: w2 } = await pickPicture(b2, picked("jpeg", { ...photo, orient: 6 }));
+  assert.deepEqual([w2[0][2].w, w2[0][2].h], [768, 1024]);
+  assert.deepEqual(b2.log.draws, [[768, 1024]]);
+});
+
+test("a picture within every limit is sent byte for byte; one under 64 pixels a side is refused", async () => {
+  const b = pictureBrowser();
+  const small = picked("png", { name: "face.png", type: "image/png", w: 256, h: 256, size: 40 * KB });
+  const { writes } = await pickPicture(b, small);
+  assert.equal(writes[0][2], small, "the file itself, not a copy");
+  assert.equal(b.log.encodes.length, 0);
+  for (const f of [picked("webp", { name: "1024.webp", type: "image/webp", w: 1024, h: 64, size: 512 * KB }), picked("jpeg", { name: "a.jpg", type: "image/jpeg", w: 64, h: 1024, size: 10 * KB }), picked("png", { name: "unlabelled", type: "", w: 300, h: 200, size: 50 * KB })]) {
+    const { writes: w } = await pickPicture(pictureBrowser(), f);
+    assert.equal(w[0][2], f, `${f.name} is at the limits and is sent as it is`);
+  }
+  for (const f of [picked("png", { name: "tiny.png", type: "image/png", w: 63, h: 200, size: KB }), picked("jpeg", { name: "strip.jpg", type: "image/jpeg", w: 4000, h: 200, size: 2 * 1024 * KB })]) {
+    const t = pictureBrowser();
+    const { page, writes: w } = await pickPicture(t, f);
+    assert.equal(w.length, 0, `${f.name} is not sent`);
+    assert.match(page.el("#toast").textContent, /Not sent: A picture must be 64 to 1024 pixels a side/);
+    assert.equal(page.el("#sheet").open, true);
+    assert.equal(t.log.encodes.length, 0);
+  }
+});
+
+test("a picture's quality steps down from 0.85 to 0.5 until it fits, with JPEG where the browser has no WebP", async () => {
+  // Big at every quality above 0.6: the first under 512 KB is sent.
+  const b = pictureBrowser({ size: (t, q) => (q > 0.6 ? 600 : 300) * KB });
+  const { writes } = await pickPicture(b, picked("png", { name: "big.png", type: "image/png", w: 900, h: 900, size: 2 * 1024 * KB }));
+  const qs = b.log.encodes.map(e => e[1]);
+  assert.deepEqual(qs, [0.85, 0.75, 0.65, 0.55]);
+  assert.ok(qs.every((q, i) => i === 0 || q < qs[i - 1]));
+  assert.deepEqual([writes[0][2].type, writes[0][2].w, writes[0][2].size], ["image/webp", 900, 300 * KB], "within the sides: not scaled, only encoded");
+  // No WebP encoder: JPEG, over white, at the same qualities.
+  const j = pictureBrowser({ webp: false, size: (t, q) => (t === "image/png" ? 900 : q > 0.8 ? 520 : 500) * KB });
+  const { writes: wj } = await pickPicture(j, picked("heic", { name: "IMG.heic", type: "image/heic", w: 3024, h: 4032, size: 2 * 1024 * KB }));
+  assert.deepEqual(j.log.encodes.map(e => e.slice(0, 2)), [["image/png", 0.85], ["image/jpeg", 0.85], ["image/jpeg", 0.75]]);
+  assert.deepEqual([wj[0][2].type, wj[0][2].w, wj[0][2].h], ["image/jpeg", 768, 1024]);
+  assert.equal(j.log.fills, 1);
+});
+
+test("a picture still over 512 KB at quality 0.5 is refused and nothing is sent; one the browser cannot read is refused", async () => {
+  const b = pictureBrowser({ size: () => 513 * KB });
+  const { page, writes } = await pickPicture(b, picked("png", { name: "noise.png", type: "image/png", w: 3000, h: 3000, size: 9 * 1024 * KB }));
+  assert.equal(writes.length, 0);
+  assert.deepEqual(b.log.encodes.map(e => e[1]), [0.85, 0.75, 0.65, 0.55, 0.5]);
+  assert.match(page.el("#toast").textContent, /Not sent: this picture is still over 512 KB once made smaller/);
+  assert.equal(page.el("#sheet").open, true);
+  const u = pictureBrowser();
+  const { page: p2, writes: w2 } = await pickPicture(u, picked("heic", { name: "IMG.heic", type: "image/heic", unreadable: true, size: 2 * 1024 * KB }));
+  assert.equal(w2.length, 0);
+  assert.equal(p2.el("#toast").textContent, "This picture's format can't be read here; try a JPEG or PNG.");
+});
+
+test("a picture's format is read from its bytes: a small HEIC labelled JPEG is re-encoded, not sent as it is", async () => {
+  const b = pictureBrowser();
+  const heic = picked("heic", { name: "IMG.jpg", type: "image/jpeg", w: 800, h: 600, size: 200 * KB });
+  const { writes } = await pickPicture(b, heic);
+  assert.notEqual(writes[0][2], heic);
+  assert.deepEqual([writes[0][2].type, writes[0][2].w, writes[0][2].h], ["image/webp", 800, 600]);
+});
+
+test("a canvas that cannot be had or cannot encode refuses with a reason, not a size", async () => {
+  const big = () => picked("jpeg", { name: "IMG.jpg", type: "image/jpeg", w: 4000, h: 3000, size: 4 * 1024 * KB });
+  const unmade = /Not sent: this browser couldn't make the picture smaller/;
+  const n = pictureBrowser({ noContext: true });
+  const { page, writes } = await pickPicture(n, big());
+  assert.equal(writes.length, 0);
+  assert.match(page.el("#toast").textContent, unmade);
+  assert.equal(n.log.closed, 1);
+  // WebP fails to encode: JPEG is tried instead, and sent.
+  const w = pictureBrowser({ fails: t => t === "image/webp" });
+  const { writes: ww } = await pickPicture(w, big());
+  assert.deepEqual(w.log.encodes.map(e => e[0]), ["image/webp", "image/jpeg"]);
+  assert.equal(ww[0][2].type, "image/jpeg");
+  // Nothing encodes: one try of each, then the reason; no quality ladder, no claim about its size.
+  const x = pictureBrowser({ fails: () => true });
+  const { page: px, writes: wx } = await pickPicture(x, big());
+  assert.equal(wx.length, 0);
+  assert.deepEqual(x.log.encodes.map(e => e.slice(0, 2)), [["image/webp", 0.85], ["image/jpeg", 0.85]]);
+  assert.match(px.el("#toast").textContent, unmade);
+});
+
+test("a fit the owner moved on from sends nothing; one picture write at a time", async () => {
+  const big = () => picked("jpeg", { name: "IMG.jpg", type: "image/jpeg", w: 4000, h: 3000, size: 4 * 1024 * KB });
+  const setUp = async () => {
+    let open; const gate = new Promise(r => { open = r; });
+    const b = pictureBrowser({ gate }), writes = [];
+    const page = boot({ fixtures: false, fetch: livePictures(writes), hash: "#system", wide: false, globals: b.globals, createElement: b.createElement });
+    await settle();
+    await page.click({ dataset: { picture: "sheet" } });
+    page.el("#pic-file").files = [big()];
+    const pending = page.click({ dataset: { picture: "set" } });
+    await tick();
+    return { page, writes, open, pending };
+  };
+  // Cancelled while it was being fitted.
+  let t = await setUp();
+  t.page.el("#sheet").close();
+  t.open(); await t.pending;
+  assert.equal(t.writes.length, 0, "a cancelled sheet sends nothing");
+  // Another file chosen.
+  t = await setUp();
+  t.page.el("#pic-file").files = [big()];
+  t.open(); await t.pending;
+  assert.equal(t.writes.length, 0, "a changed choice sends nothing");
+  // The sheet opened again.
+  t = await setUp();
+  await t.page.click({ dataset: { picture: "sheet" } });
+  t.open(); await t.pending;
+  assert.equal(t.writes.length, 0, "a fit from an earlier sheet sends nothing");
+  // Removed while it was being fitted: only the removal is sent.
+  t = await setUp();
+  await t.page.click({ dataset: { picture: "clear" } });
+  t.open(); await t.pending;
+  assert.deepEqual(t.writes.map(w => w[0]), ["DELETE"]);
+  // A second write while one is being sent is refused.
+  let answer; const held = new Promise(r => { answer = r; });
+  const writes = [], base = livePictures(writes);
+  const page = boot({ fixtures: false, hash: "#system", wide: false, fetch: async (url, opt) => {
+    if (/api\/picture$/.test(String(url))) { await held; }
+    return base(url, opt);
+  } });
+  await settle();
+  await page.click({ dataset: { picture: "sheet" } });
+  const first = page.click({ dataset: { picture: "clear" } });
+  await tick();
+  await page.click({ dataset: { picture: "clear" } });
+  assert.match(page.el("#toast").textContent, /Your picture is still being sent/);
+  answer(); await first;
+  assert.equal(writes.length, 1);
 });
 
 test("a picture that failed for want of a session is asked for again after sign-in; More holds Your picture at 390px", async () => {

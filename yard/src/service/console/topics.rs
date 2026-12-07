@@ -832,7 +832,14 @@ pub fn one(store: &Store, roles: &[&str], id: i64) -> Result<Option<Value>, Stor
     let pickups = store.pickups_in(topic.root.id)?;
     let posts: Vec<Value> = std::iter::once(&topic.root)
         .chain(&topic.replies)
-        .map(|post| post_json(post, &answers, &topic, &pickups))
+        .map(|post| {
+            let mut value = post_json(post, &answers, &topic, &pickups);
+            // A card from `yardd` stores a detail, empty when it has none:
+            // that, and not the detail, says it is a card.
+            value["detail"] = json!(post.detail.as_ref().filter(|detail| !detail.is_empty()));
+            value["card"] = json!(post.detail.is_some());
+            value
+        })
         .collect();
     let continues = match topic.root.reply_to.map(|id| store.topic(id)) {
         Some(Ok(from)) => Some(pointer(store, from.root.id)?),

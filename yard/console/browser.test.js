@@ -2,7 +2,10 @@
 /* Runs the real page in headless Chrome against fixtures, with no dependency. Run by check.sh; skipped, with a
    line saying so, when no Chrome is found (set CHROME to its path). Two things only a browser can show:
    - a post that tries to load things (raw HTML, an image, a script) makes no request, to any origin;
-   - at 390px a wide table and a long code line scroll inside the post and the page does not scroll sideways. */
+   - at 390px a wide table and a long code line scroll inside the post and the page does not scroll sideways;
+   - a thread, and a Direct page, opens at its newest post and follows new ones, at 390px and at 1280px; scrolled up, a new
+     post moves nothing and "New messages" shows and goes to the newest;
+   - at 390px a card's detail is closed under "Show the detail", in the fixed-width face, and scrolls inside the post. */
 const http = require("node:http");
 const fs = require("node:fs");
 const os = require("node:os");
@@ -24,13 +27,18 @@ const f = document.getElementById("f");
 let tries = 0;
 const look = () => {
   const d = f.contentDocument, thread = d && d.getElementById("thread");
-  const post = d && d.getElementById("post-99");
-  if (!post && ++tries < 100) return setTimeout(look, 50);
+  const post = d && d.getElementById("post-99"), card = d && d.getElementById("post-98");
+  if ((!post || !card) && ++tries < 100) return setTimeout(look, 50);
+  const det = card.querySelector("details"), pre = det && det.querySelector("pre.detail");
+  const closed = { open: det && det.open, summary: det && det.querySelector("summary").innerText.trim(), shown: pre && pre.checkVisibility(),
+    body: card.querySelector(".body") && card.querySelector(".body").getBoundingClientRect().height };
+  if (det) det.open = true;
   const de = d.documentElement;
   const over = sel => [...d.querySelectorAll(sel)].map(e => ({ scroll: e.scrollWidth, client: e.clientWidth, right: e.getBoundingClientRect().right, overflowX: getComputedStyle(e).overflowX }));
   document.getElementById("result").textContent = JSON.stringify({
     found: !!post, page: { scroll: de.scrollWidth, client: de.clientWidth }, body: d.body.scrollWidth, thread: { scroll: thread.scrollWidth, client: thread.clientWidth },
     tables: over("#post-99 .md table"), pres: over("#post-99 .md pre"),
+    card: { closed, font: pre && getComputedStyle(pre).fontFamily, md: !!(det && det.querySelector(".md")), opened: over("#post-98 pre.detail") },
     loaders: d.querySelectorAll("#thread .md img, #thread .md iframe, #thread .md script, #thread .md link, #thread .md object, #thread .md embed, #thread .md svg, #thread .md source, #thread .md video, #thread .md audio").length
   });
 };
@@ -57,14 +65,110 @@ const look = () => {
 setTimeout(look, 100);
 </script>`;
 
+/* Where the thread stands: the page opens `hash` in an iframe `w` px wide. A post arrives (the fixture `f` grows by one
+   through /follow-grow, and the page polls) while the newest post is in view. Then the box is scrolled up until the
+   newest post's end sits half its height below the composer, so its top shows and its end does not, and another arrives; "New messages" is pressed. Then the box is
+   scrolled to the top, another arrives, and it is pressed again. What the reader sees is measured from the page's boxes,
+   not the app's own state: the posts show between the sticky header (or the posts box's top) and the composer. Each step
+   waits for what it measures (a post drawn, the scroll applied, the button gone), not for a fixed time: the page draws a
+   post and decides where the box stands in one pass, so once the post is there the scroll has been decided. */
+const followHarness = (w, hash, f) => `<!doctype html><meta charset="utf-8"><body style="margin:0">
+<iframe id="f" style="width:${w}px;height:800px;border:0" src="index.html?fixtures=1#${hash}"></iframe>
+<pre id="result"></pre><script>
+const f = document.getElementById("f"), out = {};
+const D = () => f.contentDocument, W = () => f.contentWindow;
+const posts = () => D() && D().querySelector("#thread #posts, #thread #dm-posts");
+const items = () => posts() ? [...posts().querySelectorAll('[id^="post-"], .trow')] : [];
+const newest = () => items()[items().length - 1];
+const pos = () => posts().scrollTop + D().scrollingElement.scrollTop;
+const shown = () => {
+  const p = posts().getBoundingClientRect(), head = D().querySelector("#thread > header"), foot = D().querySelector("#thread .composer, #thread > .archbar");
+  return { top: Math.max(p.top, head ? head.getBoundingClientRect().bottom : 0), bottom: Math.min(p.bottom, W().innerHeight, foot ? foot.getBoundingClientRect().top : Infinity) };
+};
+const inView = e => { const r = e.getBoundingClientRect(), v = shown(); return r.bottom > v.top + 1 && r.top < v.bottom - 1; };
+const atNewest = () => { const r = newest().getBoundingClientRect(), v = shown(); return inView(newest()) && r.bottom <= v.bottom + 2; };
+const button = () => { const b = D().querySelector("[data-newest]"); if (!b) return { shown: false }; const r = b.getBoundingClientRect();
+  return { shown: !b.hidden && r.height > 0, inPage: r.top >= 0 && r.bottom <= W().innerHeight, aboveComposer: r.bottom <= shown().bottom + 1, label: b.textContent }; };
+const done = msg => { if (msg) out.error = msg; document.getElementById("result").textContent = JSON.stringify(out); };
+window.onerror = m => done("the harness threw: " + m);
+window.onunhandledrejection = e => done("the harness threw: " + (e.reason && e.reason.message || e.reason));
+const wait = (label, ok, then, n = 0) => { let v = false; try { v = ok(); } catch (e) {} if (v) return then();
+  if (n > 300) return done("timed out waiting for " + label + " after " + Object.keys(out).join(", ")); setTimeout(() => wait(label, ok, then, n + 1), 50); };
+const box = () => { const p = posts(); return getComputedStyle(p).overflowY === "auto" && p.scrollHeight > p.clientHeight ? p : D().scrollingElement; };
+const grow = (label, then) => { const n = items().length; fetch("/follow-grow?f=${f}").then(() => { W().refresh(); wait(label, () => items().length > n, then); }); };
+const scrollTo = (label, top, then) => { box().scrollTop = top; wait(label, () => Math.abs(box().scrollTop - Math.max(0, top)) <= 1, then); };
+/* A post arrives while the owner is scrolled up: record whether anything moved and the button, press it, wait until the
+   newest post shows and the button is gone. */
+const behind = (key, then) => {
+  const before = pos(), first = items()[0].getBoundingClientRect().top;
+  grow(key + ": the new post", () => {
+    out[key] = { moved: pos() !== before || items()[0].getBoundingClientRect().top !== first, newestInView: inView(newest()), button: button() };
+    const b = D().querySelector("[data-newest]"); if (b) b.click();
+    wait(key + ": the newest post after pressing", () => atNewest() && !button().shown, () => { out[key].pressed = true; then(); });
+  });
+};
+/* A Direct page pages by when a thread started: "Show older", pressed while scrolled up, brings in threads whose newest
+   post is newer than any shown. No post arrived, so "New messages" stays hidden. The page is then unloaded: in fixtures
+   mode every page of a Direct list is the same file, so a poll's re-read of the older pages would never reach the end. */
+const older = () => scrollTo("the top before Show older", 0, () => fetch("/follow-older?f=${f}").then(() => {
+  const n = items().length;
+  D().querySelector("[data-dm-older]").click();
+  wait("the older threads", () => items().length > n, () => {
+    out.older = { button: button() };
+    f.src = "about:blank"; done();
+  });
+}));
+wait("the thread at its newest post", () => items().length > 10 && atNewest(), () => {
+  out.open = { atNewest: atNewest(), scrolled: pos() > 0, button: button() };
+  grow("the post that follows", () => {
+    out.follow = { atNewest: atNewest(), button: button() };
+    const r = newest().getBoundingClientRect(), up = Math.round(shown().bottom - r.bottom + r.height / 2);   // its end half its height below the foot
+    scrollTo("the newest post's end out of view", box().scrollTop - up, () => {
+      const t = newest().getBoundingClientRect().top, v = shown();
+      out.partial0 = { topShows: t >= v.top - 1 && t < v.bottom - 1, endShows: atNewest() };
+      behind("partial", () => scrollTo("the top", 0, () => behind("up", () => ${JSON.stringify(f)}.includes("/direct/") ? older() : done())));
+    });
+  });
+});
+</script>`;
+/* A long thread, or a long Direct page, for the follow harness: the fixture padded to more than a screen, plus `added`. */
+const longText = i => `Post ${i}. ` + "A line of the thread that takes some room on the page, so that the thread is longer than a screen. ".repeat(4);
+const FOLLOW = {
+  "/fixtures/threads/70.json": "thread", "/fixtures/threads/90.json": "thread", "/fixtures/direct/coordinator.json": "dm"
+};
+function padded(kind, d, added) {
+  if (kind === "thread") {
+    const last = d.posts[d.posts.length - 1], role = d.members.find(m => m !== "owner");
+    for (let i = 1; i <= 24 + added; i++) {
+      const text = longText(i);
+      d.posts.push({ ...last, id: last.id + i, at: last.at + i * 60000, sender: role, kind: "reply", text, headline: text.slice(0, 40), tags: [], cc: [], reply_to: null, question: null, answered: null, picked_up: [], picked_up_by_all: false });
+    }
+    d.last_id = d.posts[d.posts.length - 1].id; d.last_at = d.posts[d.posts.length - 1].at;
+    return d;
+  }
+  const t = d.topics[d.topics.length - 1];
+  for (let i = 1; i <= 24 + added; i++) d.topics.push({ ...t, id: 2000 + i, title: `Thread ${i}`, last: longText(i), last_id: t.last_id + i, last_at: t.last_at + i * 60000 });
+  d.next_before = t.id;   // "Show older" is offered
+  return d;
+}
+/* The page before a Direct page's first, served once after /follow-older: threads that started earlier, each holding a
+   post newer than any on the first page. */
+function olderPage(d) {
+  const t = d.topics[0];
+  return { ...d, topics: [1, 2, 3].map(i => ({ ...t, id: 10 + i, title: `Older thread ${i}`, last_id: 900000 + i })), next_before: null };
+}
+
 (async () => {
   const far = await serve((req, res) => { farLog.push(req.url); res.writeHead(404).end(); });
   const farLog = [];
   const farUrl = `http://127.0.0.1:${far.address().port}`;
-  const nearLog = [];
+  const nearLog = [], added = {}, older = new Set();
   const near = await serve((req, res) => {
     const url = new URL(req.url, "http://x");
     nearLog.push(url.pathname);
+    if (url.pathname === "/follow.html") return res.writeHead(200, { "content-type": "text/html" }).end(followHarness(url.searchParams.get("w"), url.searchParams.get("hash"), url.searchParams.get("f")));
+    if (url.pathname === "/follow-older") { older.add(url.searchParams.get("f")); return res.writeHead(204).end(); }
+    if (url.pathname === "/follow-grow") { const f = url.searchParams.get("f"); added[f] = (added[f] || 0) + 1; return res.writeHead(204).end(); }
     if (url.pathname === "/harness.html") return res.writeHead(200, { "content-type": "text/html" }).end(harness);
     if (url.pathname === "/activity.html") return res.writeHead(200, { "content-type": "text/html" }).end(activityHarness);
     const file = path.join(__dirname, path.normalize(url.pathname).replace(/^(\.\.[\\/])+/, ""));
@@ -81,8 +185,12 @@ setTimeout(look, 100);
         `![a diagram](${farUrl}/md-img.png)`, `[run it](javascript:fetch('${farUrl}/js-link'))`, `[open it](data:text/html,<script src="${farUrl}/data-link"></script>)`].join("\n");
       d.posts.find(p => p.id === 12).text += "\n\n" + hostile;
       d.posts.push({ ...d.posts.find(p => p.id === 14), id: 99, text: `A wide table and a long code line.\n\n${wide}\n\n${longCode}`, headline: "A wide table and a long code line." });
+      d.posts.push({ ...d.posts.find(p => p.id === 14), id: 98, sender: "yardd", kind: "alert", card: true, headline: "Fix it (t-5) is stopped: CI failed",
+        text: "Fix it (t-5) is stopped: CI failed\n\nIt waits on you.", detail: "seen: " + "a_long_unbroken_log_line_".repeat(12) + "\n**not bold**" });
       body = JSON.stringify(d);
     }
+    if (FOLLOW[url.pathname] && older.delete(url.pathname)) body = JSON.stringify(olderPage(JSON.parse(body)));
+    else if (FOLLOW[url.pathname]) body = JSON.stringify(padded(FOLLOW[url.pathname], JSON.parse(body), added[url.pathname] || 0));
     res.writeHead(200, { "content-type": type }).end(body);
   });
   const base = `http://127.0.0.1:${near.address().port}`;
@@ -118,6 +226,16 @@ setTimeout(look, 100);
     for (const e of r.tables.concat(r.pres)) assert.ok(e.right <= 390, "a post's table or code ends inside the 390px page: " + JSON.stringify(e));
     assert.ok(r.page.scroll <= r.page.client && r.body <= r.page.client, "the page does not scroll sideways: " + JSON.stringify(r));
     assert.ok(r.thread.scroll <= r.thread.client, "the thread does not scroll sideways: " + JSON.stringify(r.thread));
+    // A card at 390px: its text is open, its detail closed under "Show the detail"; opened, it is fixed-width text, not
+    // Markdown, and a long line scrolls inside the post.
+    assert.equal(r.card.closed.open, false, "the detail starts closed: " + JSON.stringify(r.card));
+    assert.equal(r.card.closed.summary, "Show the detail");
+    assert.equal(r.card.closed.shown, false, "the closed detail is not shown");
+    assert.ok(r.card.closed.body > 0, "the card's text is shown open");
+    assert.match(r.card.font, /monospace|Menlo|ui-monospace/, "the detail is in the fixed-width face");
+    assert.equal(r.card.md, false, "the detail is not drawn as Markdown");
+    assert.ok(r.card.opened.length === 1 && r.card.opened[0].scroll > r.card.opened[0].client && r.card.opened[0].right <= 390,
+      "the detail's long line scrolls inside the 390px post: " + JSON.stringify(r.card.opened));
     // The activity indicator: a filled, pulsing dot while a role works and a still ring while roles only hold the post;
     // with reduced motion the working dot is filled and does not pulse, the holding one is still a ring.
     const indicators = async flags => {
@@ -139,8 +257,33 @@ setTimeout(look, 100);
       if (pulses) assert.equal(working.animation, "act-pulse", name + ": the working dot pulses");
       else assert.equal(working.animation, "none", name + ": the working dot does not pulse");
     }
+    // Where the thread stands, at both widths: a thread, a thread opened in Direct, and a Direct page.
+    for (const w of [390, 1280]) {
+      for (const [what, hash, f] of [["a thread", "needs/topic/70", "/fixtures/threads/70.json"], ["a thread in Direct", "dm/coordinator/topic/90", "/fixtures/threads/90.json"], ["the Direct page", "dm/coordinator", "/fixtures/direct/coordinator.json"]]) {
+        for (const k of Object.keys(added)) delete added[k];
+        older.clear();
+        const o = await dump(`${base}/follow.html?w=${w}&hash=${encodeURIComponent(hash)}&f=${encodeURIComponent(f)}`, "--virtual-time-budget=30000");
+        const m = /<pre id="result">([\s\S]*?)<\/pre>/.exec(o);
+        assert.ok(m, `${what} at ${w}px: the follow harness wrote a result`);
+        const v = JSON.parse(m[1].replace(/&quot;/g, '"').replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">"));
+        const at = `${what} at ${w}px: `, show = " " + m[1];
+        assert.ok(!v.error, at + v.error + show);
+        assert.ok(v.open.scrolled && v.open.atNewest, at + "it opens at its newest post" + show);
+        assert.ok(!v.open.button.shown, at + "no New messages on opening" + show);
+        assert.ok(v.follow.atNewest && !v.follow.button.shown, at + "a new post is scrolled to while the newest is in view" + show);
+        assert.ok(v.partial0.topShows && !v.partial0.endShows, at + "the newest post's top shows and its end does not" + show);
+        for (const [key, how] of [["partial", "scrolled up within the long newest post"], ["up", "scrolled to the top"]]) {
+          assert.ok(!v[key].moved && !v[key].newestInView, at + how + ", a new post moves nothing" + show);
+          assert.ok(v[key].button.shown && v[key].button.inPage && v[key].button.aboveComposer && v[key].button.label === "New messages", at + how + ", New messages shows at the foot" + show);
+          assert.ok(v[key].pressed, at + how + ", pressing New messages goes to the newest post and hides it" + show);
+        }
+        if (f.includes("/direct/")) assert.ok(v.older && !v.older.button.shown, at + "Show older, with newer posts in older threads, shows no New messages" + show);
+      }
+    }
+    console.log("ok   headless Chrome: a thread, a thread in Direct and a Direct page open at the newest post and follow it at 390px and 1280px; scrolled up, New messages shows and goes to the newest");
     console.log("ok   headless Chrome: the activity indicator pulses while a role works, is a filled dot under reduced motion, and a ring while roles hold the post");
     console.log("ok   headless Chrome: no request leaves the origin; the wide table and code scroll inside the post at 390px");
+    console.log("ok   headless Chrome: at 390px a card's detail is closed under Show the detail, fixed-width, and scrolls inside the post");
   } catch (e) { failed = e; }
   near.close(); far.close();
   fs.rmSync(profile, { recursive: true, force: true });

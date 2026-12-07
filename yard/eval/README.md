@@ -49,5 +49,6 @@ A lane cannot do these: it may not mark issues on the product repo, file on the 
 5. For a pair dropped for a setup fault: `python3 -I eval/draw.py use-reserve --dir eval/<run> --replaces NN`, then make, check and file the new pair (11 to 16) as in step 4. If it logs an empty place, there is nothing to file: the run goes on one pair short.
 5a. For a held issue that turns urgent: `python3 -I eval/draw.py release --dir eval/<run> --product <owner/name> --issue <N>`, log the cause with the time, and if it is one of the 10 run step 5 for its pair. If its output lists the issue as left blocked, do nothing more: a real lane takes it once its own blocker clears.
 6. At the run's end: `python3 -I eval/draw.py release --dir eval/<run> --product <owner/name>`, and put its `left blocked` list in the report.
+6a. If section 8 stops the whole run early: stop every ticket in flight and record it as stopped by the run with the step it had reached, log the pairs not started as not owed, and run step 6 at once (section 8, "The run stops early").
 
 Tests: `python3 -m unittest discover -s eval` from `yard/`.

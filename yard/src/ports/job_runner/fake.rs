@@ -46,6 +46,8 @@ pub struct FakeJobRunner {
     on_start: RefCell<HashMap<JobKind, VecDeque<OnStart>>>,
     check_command: RefCell<Option<Vec<String>>>,
     through_tool: std::cell::Cell<bool>,
+    /// The files this runner wrote under the temp dir, removed when it drops.
+    written: RefCell<Vec<std::path::PathBuf>>,
 }
 
 impl FakeJobRunner {
@@ -58,6 +60,7 @@ impl FakeJobRunner {
     pub fn new() -> FakeJobRunner {
         FakeJobRunner {
             through_tool: std::cell::Cell::new(false),
+            written: RefCell::new(Vec::new()),
             scripted: RefCell::new(HashMap::new()),
             errors: RefCell::new(HashMap::new()),
             error_files: RefCell::new(HashMap::new()),
@@ -231,7 +234,7 @@ impl FakeJobRunner {
         let text =
             text.or_else(|| matches!(spec.kind, JobKind::Build | JobKind::Fix).then(String::new));
         let log = match text {
-            Some(text) => Some(write_text(&text)?),
+            Some(text) => Some(self.write_text(&text)?),
             None => None,
         };
         let hook = self
@@ -249,7 +252,7 @@ impl FakeJobRunner {
             .and_then(VecDeque::pop_front);
         let errors = match errors {
             Some((path, true)) => Some(path),
-            Some((text, false)) => Some(write_text(&text)?),
+            Some((text, false)) => Some(self.write_text(&text)?),
             None => None,
         };
         let mut jobs = self.jobs.borrow_mut();
@@ -275,23 +278,88 @@ impl FakeJobRunner {
     }
 }
 
+/// A test that ends, passing or panicking, leaves none of the runner's job
+/// files behind.
+impl Drop for FakeJobRunner {
+    fn drop(&mut self) {
+        for path in self.written.get_mut().drain(..) {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
 impl Default for FakeJobRunner {
     fn default() -> FakeJobRunner {
         FakeJobRunner::new()
     }
 }
 
-/// Write a scripted job's text to a fresh file under the temp dir and return
-/// its path.
-fn write_text(text: &str) -> Result<String, PortError> {
-    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let path = std::env::temp_dir().join(format!("yard-fake-job-{}-{n}.txt", std::process::id()));
-    std::fs::write(&path, text).map_err(|error| PortError::Failed {
-        port: "job_runner",
-        message: format!("{}: {error}", path.display()),
-    })?;
-    Ok(path.display().to_string())
+impl FakeJobRunner {
+    /// Write a scripted job's text to a fresh file under the temp dir and
+    /// return its path. The runner removes the file when it drops.
+    fn write_text(&self, text: &str) -> Result<String, PortError> {
+        self.write_with(|file| std::io::Write::write_all(file, text.as_bytes()))
+    }
+
+    /// [`FakeJobRunner::write_text`] with the write itself handed in, so a
+    /// test can make it fail part way.
+    fn write_with(
+        &self,
+        write: impl FnOnce(&mut std::fs::File) -> std::io::Result<()>,
+    ) -> Result<String, PortError> {
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let path =
+            std::env::temp_dir().join(format!("yard-fake-job-{}-{n}.txt", std::process::id()));
+        // Owned before it is written: a process that exits as it writes
+        // still leaves nothing.
+        remove_at_exit(&path);
+        self.written.borrow_mut().push(path.clone());
+        write_or_remove(&path, write).map_err(|error| PortError::Failed {
+            port: "job_runner",
+            message: format!("{}: {error}", path.display()),
+        })?;
+        Ok(path.display().to_string())
+    }
+}
+
+/// Create `path` and fill it with `write`. A write that fails, as on a full
+/// disk, removes the partial file before the error goes back.
+pub(crate) fn write_or_remove(
+    path: &std::path::Path,
+    write: impl FnOnce(&mut std::fs::File) -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    let written = std::fs::File::create(path).and_then(|mut file| {
+        write(&mut file)?;
+        file.sync_all()
+    });
+    if written.is_err() {
+        let _ = std::fs::remove_file(path);
+    }
+    written
+}
+
+/// Every job file a fake runner wrote in this process, removed again as the
+/// process exits: a runner a test hands to a thread that never ends is never
+/// dropped.
+static WRITTEN: std::sync::Mutex<Vec<std::path::PathBuf>> = std::sync::Mutex::new(Vec::new());
+
+fn remove_at_exit(path: &std::path::Path) {
+    let mut written = WRITTEN.lock().unwrap_or_else(|e| e.into_inner());
+    if written.is_empty() {
+        // SAFETY: `remove_written` is an `extern "C" fn()` that does not unwind.
+        unsafe { libc::atexit(remove_written) };
+    }
+    written.push(path.to_path_buf());
+}
+
+extern "C" fn remove_written() {
+    // Wait for the list rather than skip it: a holder only pushes one path,
+    // and other threads still run while the process exits, so it lets go.
+    let written = WRITTEN.lock().unwrap_or_else(|e| e.into_inner());
+    for path in written.iter() {
+        let _ = std::fs::remove_file(path);
+    }
 }
 
 fn default_output(kind: JobKind) -> JobOutput {
@@ -449,5 +517,43 @@ impl JobRunner for FakeJobRunner {
             output,
             errors: self.error_files.borrow().get(&job.0).cloned(),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A write that fails part way, as on a full disk, leaves no partial file.
+    #[test]
+    fn a_failed_write_leaves_no_partial_file() {
+        let runner = FakeJobRunner::new();
+        let mut began = false;
+        let error = runner
+            .write_with(|file| {
+                std::io::Write::write_all(file, b"half a job")?;
+                began = file.metadata()?.len() > 0;
+                Err(std::io::Error::from_raw_os_error(libc::ENOSPC))
+            })
+            .unwrap_err();
+        assert!(began, "the write began");
+        let PortError::Failed { message, .. } = error else {
+            panic!("{error:?}");
+        };
+        let file = message.split(": ").next().unwrap();
+        assert!(file.contains("yard-fake-job-"), "{message}");
+        assert!(!std::path::Path::new(file).exists(), "{file} was left");
+        // The runner still owns the path, as it did before the write.
+        assert_eq!(runner.written.borrow().len(), 1);
+    }
+
+    /// A write that succeeds keeps its file until the runner drops.
+    #[test]
+    fn a_written_file_goes_when_the_runner_drops() {
+        let runner = FakeJobRunner::new();
+        let path = runner.write_text("a job").unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "a job");
+        drop(runner);
+        assert!(!std::path::Path::new(&path).exists());
     }
 }
