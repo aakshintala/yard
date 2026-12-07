@@ -26,6 +26,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import xml.parsers.expat
 from pathlib import Path
 
 APP_DIR = Path(__file__).resolve().parent
@@ -56,8 +57,36 @@ class Refused(Exception):
         self.problems = problems
 
 
+ESCAPES = {"b": "\b", "t": "\t", "n": "\n", "f": "\f", "r": "\r", '"': '"', "\\": "\\"}
+VALUE = r"""\s*=\s*(?:"((?:[^"\\]|\\.)*)"|'([^']*)')\s*(?:#.*)?"""
+
+
+def unescape(body: str) -> str:
+    """A TOML basic string's body with its escapes resolved; ValueError on an unknown one."""
+    out, i = [], 0
+    while i < len(body):
+        c = body[i]
+        if c != "\\":
+            out.append(c)
+            i += 1
+        elif body[i + 1] in ESCAPES:
+            out.append(ESCAPES[body[i + 1]])
+            i += 2
+        elif body[i + 1] in "uU":
+            n = 4 if body[i + 1] == "u" else 8
+            digits = body[i + 2:i + 2 + n]
+            if len(digits) != n or not re.fullmatch(r"[0-9A-Fa-f]+", digits):
+                raise ValueError(f"bad escape \\{body[i + 1]}{digits}")
+            out.append(chr(int(digits, 16)))
+            i += 2 + n
+        else:
+            raise ValueError(f"unknown escape \\{body[i + 1]}")
+    return "".join(out)
+
+
 def parse_settings(text: str) -> dict[str, dict[str, str]]:
-    """The subset of TOML the settings file uses: `[section]` lines and `key = "string"`."""
+    """The subset of TOML the settings file uses: `[section]` lines and `key = "value"` lines,
+    the value a basic string (with its escapes) or a literal one in single quotes."""
     out: dict[str, dict[str, str]] = {"": {}}
     section = ""
     problems = []
@@ -72,11 +101,16 @@ def parse_settings(text: str) -> dict[str, dict[str, str]]:
                 problems.append(f"line {n}: unknown section [{section}]")
             out.setdefault(section, {})
             continue
-        m = re.fullmatch(r'([A-Za-z_]+)\s*=\s*"([^"\\]*)"\s*(#.*)?', line)
+        m = re.fullmatch(r"([A-Za-z_]+)" + VALUE, line)
         if not m:
             problems.append(f'line {n}: not a `key = "value"` line: {line}')
             continue
-        key, value = m.group(1), m.group(2)
+        key = m.group(1)
+        try:
+            value = m.group(3) if m.group(3) is not None else unescape(m.group(2))
+        except ValueError as e:
+            problems.append(f"line {n}: {e}")
+            continue
         if section in KEYS and key not in KEYS[section]:
             where = f"[{section}]" if section else "the top"
             problems.append(f"line {n}: unknown key {key} at {where}")
@@ -93,7 +127,8 @@ def placeholders() -> set[str]:
 
 
 def load_settings(path: Path, platform: str) -> dict[str, str]:
-    """The settings for `platform`, flattened: team, bundle_id, console_host, profile (absolute),
+    """The settings for `platform`, flattened (both platforms' profiles are required, so that
+    each is checked before any build): team, bundle_id, console_host, profile (absolute),
     and identity and device when set."""
     if not path.is_file():
         raise Refused([
@@ -112,8 +147,9 @@ def load_settings(path: Path, platform: str) -> dict[str, str]:
     for key in ("team", "bundle_id", "console_host"):
         if not top.get(key):
             problems.append(f"{key} is missing at the top of the settings file")
-    if not own.get("profile"):
-        problems.append(f"[{platform}] profile is missing: the path of the {NAME[platform]}'s development profile")
+    for each in PROFILE_PLATFORM:
+        if not settings.get(each, {}).get("profile"):
+            problems.append(f"[{each}] profile is missing: the path of the {NAME[each]}'s development profile")
     team = top.get("team", "")
     if team and not re.fullmatch(r"[A-Z0-9]{10}", team):
         problems.append(f'team "{team}" is not a Team ID: ten capital letters and digits')
@@ -155,8 +191,10 @@ def check_profile(settings: dict[str, str], platform: str) -> dict:
         raise Refused([f"The {name} profile is not at {path}: download it from the developer site"])
     try:
         profile = read_profile(path)
-    except (ValueError, plistlib.InvalidFileException) as e:
+    except (ValueError, plistlib.InvalidFileException, xml.parsers.expat.ExpatError) as e:
         raise Refused([f"The {name} profile at {path} could not be read: {e}"]) from e
+    if not isinstance(profile, dict):
+        raise Refused([f"The {name} profile at {path} could not be read: its property list is not a dictionary"])
     problems = []
     platforms = profile.get("Platform", [])
     if PROFILE_PLATFORM[platform] not in platforms:
@@ -197,16 +235,15 @@ def run(*cmd: str, **kw) -> subprocess.CompletedProcess:
     return subprocess.run(cmd, check=False, text=True, capture_output=True, **kw)
 
 
-def toolchain_problems(platform: str) -> list[str]:
-    """The Rust toolchain the app pins, and for the iPhone its device and simulator targets."""
+def toolchain_problems() -> list[str]:
+    """The Rust toolchain the app pins and its iOS device and simulator targets, whichever
+    platform is installed: the first act of the script checks both."""
     if not shutil.which("rustup"):
         return ["rustup is missing: install it from https://rustup.rs"]
     pinned = re.search(r'channel\s*=\s*"([^"]+)"', (APP_DIR / "rust-toolchain.toml").read_text())
     channel = pinned.group(1) if pinned else "stable"
     if run("rustup", "run", channel, "rustc", "--version").returncode != 0:
         return [f"The Rust toolchain {channel} is missing. Add it with: rustup toolchain install {channel}"]
-    if platform != "iphone":
-        return []
     installed = run("rustup", "target", "list", "--installed", "--toolchain", channel).stdout.split()
     return [
         f"The Rust target {t} is missing. Add it with: rustup target add {t} --toolchain {channel}"
@@ -253,18 +290,17 @@ def preflight(settings_path: Path, platform: str) -> tuple[dict[str, str], dict,
     except Refused as e:
         problems += e.problems
     if settings is not None:
-        # The other platform's profile too, when the file names one: a wrong one is found now,
-        # not at the next install on that platform.
+        # The other platform's profile too: a wrong one is found now, not at the next install
+        # on that platform.
         other = "iphone" if platform == "mac" else "mac"
         try:
-            if parse_settings(settings_path.read_text()).get(other, {}).get("profile"):
-                check_profile(load_settings(settings_path, other), other)
+            check_profile(load_settings(settings_path, other), other)
         except Refused as e:
             problems += e.problems
     if sys.platform != "darwin":
         problems.append("The app is built and signed only on a Mac")
     else:
-        problems += toolchain_problems(platform)
+        problems += toolchain_problems()
         if platform == "iphone" and run("xcrun", "--find", "devicectl").returncode != 0:
             problems.append("devicectl is missing: install Xcode 15 or later, then run xcode-select -s on it")
         if profile is not None:
@@ -390,6 +426,10 @@ def install_mac(app: Path, settings: dict[str, str]) -> None:
     # copy leaves the app that works.
     new = MAC_DEST.with_name(MAC_DEST.name + ".installing")
     old = MAC_DEST.with_name(MAC_DEST.name + ".old")
+    # An earlier install that stopped between its two renames left the working app as .old and
+    # nothing in place: put it back before anything is deleted.
+    if old.exists() and not MAC_DEST.exists():
+        os.rename(old, MAC_DEST)
     for stale in (new, old):
         if stale.exists():
             shutil.rmtree(stale)

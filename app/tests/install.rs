@@ -39,17 +39,21 @@ console_host = "yard.test.internal"
 
 [mac]
 profile = "mac.provisionprofile"
+
+[iphone]
+profile = "phone.mobileprovision"
 "#;
 
-/// A profile as Apple writes one: signed bytes around a plain XML property list.
-fn profile(team: &str, app_id: &str) -> Vec<u8> {
+/// A profile as Apple writes one: signed bytes around a plain XML property list. `ends` is a
+/// fixed date, so no test depends on the clock of the host that runs it.
+fn profile_ending(platform: &str, team: &str, app_id: &str, ends: &str) -> Vec<u8> {
     let plist = format!(
         r#"<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
-  <key>Platform</key><array><string>OSX</string></array>
+  <key>Platform</key><array><string>{platform}</string></array>
   <key>TeamIdentifier</key><array><string>{team}</string></array>
-  <key>ExpirationDate</key><date>9999-12-31T00:00:00Z</date>
+  <key>ExpirationDate</key><date>{ends}</date>
   <key>Entitlements</key><dict>
     <key>com.apple.application-identifier</key><string>{app_id}</string>
     <key>com.apple.developer.aps-environment</key><string>development</string>
@@ -61,6 +65,16 @@ fn profile(team: &str, app_id: &str) -> Vec<u8> {
     bytes.extend_from_slice(plist.as_bytes());
     bytes.extend_from_slice(&[0xa0, 0x82, 0x0f, 0x00]);
     bytes
+}
+
+/// The Mac's profile, which ends in year 9999.
+fn profile(team: &str, app_id: &str) -> Vec<u8> {
+    profile_ending("OSX", team, app_id, "9999-12-31T00:00:00Z")
+}
+
+/// The iPhone's profile, which ends in year 9999.
+fn phone_profile(team: &str, app_id: &str) -> Vec<u8> {
+    profile_ending("iOS", team, app_id, "9999-12-31T00:00:00Z")
 }
 
 #[test]
@@ -126,6 +140,11 @@ fn a_profile_for_another_team_and_identifier_says_which_differs() {
         profile("ZZZZZ99999", "ZZZZZ99999.org.other.app"),
     )
     .unwrap();
+    std::fs::write(
+        dir.join("phone.mobileprovision"),
+        phone_profile("ABCDE12345", "ABCDE12345.org.test.yard"),
+    )
+    .unwrap();
     let file = dir.join("signing.toml");
     let (ok, err) = install(
         &["mac", "--check", "--settings", file.to_str().unwrap()],
@@ -156,6 +175,11 @@ fn a_matching_profile_passes_the_settings_check() {
         profile("ABCDE12345", "ABCDE12345.org.test.yard"),
     )
     .unwrap();
+    std::fs::write(
+        dir.join("phone.mobileprovision"),
+        phone_profile("ABCDE12345", "ABCDE12345.org.test.yard"),
+    )
+    .unwrap();
     let file = dir.join("signing.toml");
     let (ok, err) = install(
         &["mac", "--check", "--settings", file.to_str().unwrap()],
@@ -169,15 +193,11 @@ fn a_matching_profile_passes_the_settings_check() {
     std::fs::remove_dir_all(dir).ok();
 }
 
-/// The iPhone's profile is checked too when the file names one, whichever platform is installed.
+/// The iPhone's profile is checked too, whichever platform is installed.
 #[test]
 fn installing_on_the_mac_checks_the_iphone_profile_too() {
     let dir = scratch("other");
-    std::fs::write(
-        dir.join("signing.toml"),
-        format!("{SETTINGS}\n[iphone]\nprofile = \"phone.mobileprovision\"\n"),
-    )
-    .unwrap();
+    std::fs::write(dir.join("signing.toml"), SETTINGS).unwrap();
     std::fs::write(
         dir.join("mac.provisionprofile"),
         profile("ABCDE12345", "ABCDE12345.org.test.yard"),
@@ -185,7 +205,7 @@ fn installing_on_the_mac_checks_the_iphone_profile_too() {
     .unwrap();
     std::fs::write(
         dir.join("phone.mobileprovision"),
-        profile("ZZZZZ99999", "ZZZZZ99999.org.other.app"),
+        phone_profile("ZZZZZ99999", "ZZZZZ99999.org.other.app"),
     )
     .unwrap();
     let file = dir.join("signing.toml");
@@ -203,17 +223,9 @@ fn installing_on_the_mac_checks_the_iphone_profile_too() {
     std::fs::remove_dir_all(dir).ok();
 }
 
-/// A failed copy over an installed app leaves the installed app in place.
-#[test]
-fn a_failed_copy_leaves_the_installed_mac_app() {
-    let dir = scratch("ditto");
-    let dest = dir.join("Yard.app");
-    std::fs::create_dir_all(dest.join("Contents")).unwrap();
-    std::fs::write(
-        dest.join("Contents/Info.plist"),
-        b"<?xml version=\"1.0\"?><plist><dict><key>CFBundleIdentifier</key><string>org.test.yard</string></dict></plist>",
-    )
-    .unwrap();
+/// Runs `install.install_mac` in python with `dest` as the Mac's Applications entry and a
+/// `ditto` that fails; the script's own failure to copy is expected and swallowed.
+fn failing_install_mac(dir: &Path, dest: &Path) {
     let bin = dir.join("bin");
     std::fs::create_dir_all(&bin).unwrap();
     let ditto = bin.join("ditto");
@@ -240,10 +252,271 @@ fn a_failed_copy_leaves_the_installed_mac_app() {
         "{}",
         String::from_utf8_lossy(&out.stderr)
     );
+}
+
+fn write_app(dest: &Path) {
+    std::fs::create_dir_all(dest.join("Contents")).unwrap();
+    std::fs::write(
+        dest.join("Contents/Info.plist"),
+        b"<?xml version=\"1.0\"?><plist><dict><key>CFBundleIdentifier</key><string>org.test.yard</string></dict></plist>",
+    )
+    .unwrap();
+}
+
+/// A failed copy over an installed app leaves the installed app in place.
+#[test]
+fn a_failed_copy_leaves_the_installed_mac_app() {
+    let dir = scratch("ditto");
+    let dest = dir.join("Yard.app");
+    write_app(&dest);
+    failing_install_mac(&dir, &dest);
     assert!(
         dest.join("Contents/Info.plist").is_file(),
         "installed app was removed"
     );
     assert!(!dir.join("Yard.app.installing").exists());
     std::fs::remove_dir_all(dir).ok();
+}
+
+/// An install that stopped between its two renames left the working app as `Yard.app.old` and
+/// nothing in place; the next install, even when its copy fails, puts the working app back.
+#[test]
+fn an_install_stopped_between_its_renames_is_undone_by_the_next() {
+    let dir = scratch("stopped");
+    let dest = dir.join("Yard.app");
+    write_app(&dir.join("Yard.app.old"));
+    failing_install_mac(&dir, &dest);
+    assert!(
+        dest.join("Contents/Info.plist").is_file(),
+        "the working app was not put back"
+    );
+    assert!(!dir.join("Yard.app.old").exists());
+    std::fs::remove_dir_all(dir).ok();
+}
+
+#[test]
+fn a_settings_file_may_use_single_quotes_and_escapes() {
+    let dir = scratch("quotes");
+    std::fs::write(
+        dir.join("signing.toml"),
+        "team = 'ABCDE12345'\nbundle_id = \"org.test\\u002eyard\" # a comment\n\
+         console_host = \"yard.test.internal\"\n\
+         [mac]\nprofile = 'mac.provisionprofile'\n[iphone]\nprofile = \"phone\\x2e\"\n",
+    )
+    .unwrap();
+    // The escape \x is not TOML: that line is named, and nothing else is wrong with the file.
+    let file = dir.join("signing.toml");
+    let (ok, err) = install(
+        &["mac", "--check", "--settings", file.to_str().unwrap()],
+        &[],
+    );
+    assert!(!ok);
+    assert!(err.contains("line 7: unknown escape \\x"), "{err}");
+    assert!(
+        !err.contains("line 1:") && !err.contains("line 2:"),
+        "{err}"
+    );
+    // With it fixed, the quoted values are read as the file means them.
+    std::fs::write(
+        dir.join("signing.toml"),
+        "team = 'ABCDE12345'\nbundle_id = \"org.test\\u002eyard\" # a comment\n\
+         console_host = \"yard.test.internal\"\n\
+         [mac]\nprofile = 'mac.provisionprofile'\n[iphone]\nprofile = \"phone\\\\.mobileprovision\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("mac.provisionprofile"),
+        profile("ZZZZZ99999", "ZZZZZ99999.org.other.app"),
+    )
+    .unwrap();
+    let (ok, err) = install(
+        &["mac", "--check", "--settings", file.to_str().unwrap()],
+        &[],
+    );
+    assert!(!ok);
+    assert!(
+        err.contains("The Mac profile is for team ZZZZZ99999; the settings file says ABCDE12345"),
+        "{err}"
+    );
+    assert!(
+        err.contains(
+            "The Mac profile is for identifier org.other.app; the settings file says org.test.yard"
+        ),
+        "{err}"
+    );
+    std::fs::remove_dir_all(dir).ok();
+}
+
+/// One file holds both profiles: a file without the other platform's is refused.
+#[test]
+fn a_file_without_both_profiles_is_refused() {
+    let dir = scratch("one-profile");
+    let file = dir.join("signing.toml");
+    std::fs::write(
+        &file,
+        SETTINGS.replace("[iphone]\nprofile = \"phone.mobileprovision\"\n", ""),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("mac.provisionprofile"),
+        profile("ABCDE12345", "ABCDE12345.org.test.yard"),
+    )
+    .unwrap();
+    let (ok, err) = install(
+        &["mac", "--check", "--settings", file.to_str().unwrap()],
+        &[],
+    );
+    assert!(!ok);
+    assert!(err.contains("[iphone] profile is missing"), "{err}");
+    std::fs::remove_dir_all(dir).ok();
+}
+
+/// A profile that is broken XML is refused with a line, not a traceback.
+#[test]
+fn a_profile_with_malformed_xml_is_refused() {
+    let dir = scratch("malformed");
+    let file = dir.join("signing.toml");
+    std::fs::write(&file, SETTINGS).unwrap();
+    std::fs::write(
+        dir.join("mac.provisionprofile"),
+        b"\x30\x82<?xml version=\"1.0\"?><plist><dict><key>Platform</key></plist>\xa0",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("phone.mobileprovision"),
+        phone_profile("ABCDE12345", "ABCDE12345.org.test.yard"),
+    )
+    .unwrap();
+    let (ok, err) = install(
+        &["mac", "--check", "--settings", file.to_str().unwrap()],
+        &[],
+    );
+    assert!(!ok);
+    assert!(!err.contains("Traceback"), "{err}");
+    assert!(err.contains("The Mac profile at"), "{err}");
+    assert!(err.contains("could not be read"), "{err}");
+    std::fs::remove_dir_all(dir).ok();
+}
+
+/// A profile whose end has passed is refused, with the day it ended on; the fixture's end is a
+/// fixed past date.
+#[test]
+fn an_ended_profile_is_refused() {
+    let dir = scratch("ended");
+    let file = dir.join("signing.toml");
+    std::fs::write(&file, SETTINGS).unwrap();
+    std::fs::write(
+        dir.join("mac.provisionprofile"),
+        profile_ending(
+            "OSX",
+            "ABCDE12345",
+            "ABCDE12345.org.test.yard",
+            "2000-01-02T00:00:00Z",
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("phone.mobileprovision"),
+        phone_profile("ABCDE12345", "ABCDE12345.org.test.yard"),
+    )
+    .unwrap();
+    let (ok, err) = install(
+        &["mac", "--check", "--settings", file.to_str().unwrap()],
+        &[],
+    );
+    assert!(!ok);
+    assert!(
+        err.contains("The Mac profile ended on 02 Jan 2000"),
+        "{err}"
+    );
+    std::fs::remove_dir_all(dir).ok();
+}
+
+/// The toolchain check is the same for both platforms: a Mac install reports a missing iOS
+/// target too. `rustup` is a stand-in that has the toolchain and no target.
+#[test]
+fn the_mac_preflight_names_the_missing_ios_targets() {
+    let dir = scratch("targets");
+    let rustup = dir.join("rustup");
+    std::fs::write(&rustup, "#!/bin/sh\nexit 0\n").unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&rustup, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let code = format!(
+        "import sys\nsys.path.insert(0, {app:?})\nimport install\n\
+         print('\\n'.join(install.toolchain_problems()))\n",
+        app = app_dir().to_str().unwrap(),
+    );
+    let path = format!("{}:{}", dir.display(), std::env::var("PATH").unwrap());
+    let out = Command::new("python3")
+        .args(["-c", &code])
+        .env("PATH", path)
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        said.contains("target aarch64-apple-ios is missing"),
+        "{said}"
+    );
+    assert!(
+        said.contains("target aarch64-apple-ios-sim is missing"),
+        "{said}"
+    );
+    std::fs::remove_dir_all(dir).ok();
+}
+
+/// The scripts that build a bundle with no profile record the commit too, so About has it.
+/// Their tools are stand-ins that do nothing.
+#[test]
+fn the_run_scripts_record_the_commit_in_the_bundle() {
+    use std::os::unix::fs::PermissionsExt;
+    for (script, plist, binary) in [
+        (
+            "run-mac.sh",
+            "target/Yard.app/Contents/Info.plist",
+            "target/debug/yard-app",
+        ),
+        (
+            "run-ios.sh",
+            "target/ios/Yard.app/Info.plist",
+            "target/aarch64-apple-ios-sim/debug/yard-app",
+        ),
+    ] {
+        let dir = scratch(&format!("run-{script}"));
+        let bin = dir.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        for tool in ["cargo", "codesign", "open", "xcrun"] {
+            std::fs::write(bin.join(tool), "#!/bin/sh\nexit 0\n").unwrap();
+        }
+        std::fs::write(
+            bin.join("rustup"),
+            "#!/bin/sh\necho aarch64-apple-ios-sim\n",
+        )
+        .unwrap();
+        for tool in std::fs::read_dir(&bin).unwrap() {
+            let path = tool.unwrap().path();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        std::fs::copy(app_dir().join(script), dir.join(script)).unwrap();
+        std::fs::create_dir_all(dir.join(binary).parent().unwrap()).unwrap();
+        std::fs::write(dir.join(binary), "").unwrap();
+        let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+        let out = Command::new("bash")
+            .arg(dir.join(script))
+            .env("PATH", path)
+            .env("UDID", "stand-in")
+            .env("NO_GUI", "1")
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{script}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let info = std::fs::read_to_string(dir.join(plist)).unwrap();
+        assert!(
+            info.contains("<key>YardCommit</key><string>unknown</string>"),
+            "{script}: {info}"
+        );
+        std::fs::remove_dir_all(dir).ok();
+    }
 }

@@ -125,7 +125,7 @@ pub fn view(home: &Home, k: &Kit, _back: bool, device: &Device) -> El {
     let mut page = col().key("home").w_full().h_full().child(bar);
     // One fixed line above the rest, which cannot be dismissed: an ended profile is an app that
     // no longer launches.
-    if let Some(line) = profile::warning(device.profile, (device.now)()) {
+    if let Some(line) = profile::warning(device.profile, (device.now)(), device.zone) {
         page = page.child(
             row().w_full().px(16.0).pt(8.0).child(
                 Button::new(line)

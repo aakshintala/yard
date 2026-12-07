@@ -56,6 +56,8 @@ pub struct Device {
     pub info: Info,
     /// The clock, in milliseconds since 1970 UTC.
     pub now: fn() -> i64,
+    /// The time zone its days are read in.
+    pub zone: profile::Zone,
 }
 
 impl Device {
@@ -66,6 +68,7 @@ impl Device {
             profile: profile::embedded(),
             info: bundle::embedded(),
             now: profile::now_ms,
+            zone: profile::local,
         }
     }
 }
@@ -202,7 +205,7 @@ fn about_sheet(st: &State, k: &Kit, width: f32, layer: &mut Vec<El>) {
         ),
         "about-commit",
     ));
-    if let Some(p) = profile::about_line(st.device.profile, (st.device.now)()) {
+    if let Some(p) = profile::about_line(st.device.profile, (st.device.now)(), st.device.zone) {
         body = body.child(line(p, "about-profile"));
     }
     Dialog::new("about", "About Yard")

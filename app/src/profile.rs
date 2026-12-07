@@ -72,10 +72,24 @@ fn parse_date(s: &str) -> Option<i64> {
     let (y, m, day) = (d.next()?.ok()?, d.next()?.ok()?, d.next()?.ok()?);
     let mut t = time.splitn(3, ':').map(str::parse::<i64>);
     let (hh, mm, ss) = (t.next()?.ok()?, t.next()?.ok()?, t.next()?.ok()?);
-    if !(1..=12).contains(&m) || !(1..=31).contains(&day) || hh > 23 || mm > 59 || ss > 60 {
+    if !(1..=12).contains(&m)
+        || !(1..=days_in_month(y, m)).contains(&day)
+        || hh > 23
+        || mm > 59
+        || ss > 59
+    {
         return None;
     }
     Some(((days_from_civil(y, m, day) * 24 + hh) * 60 + mm) * 60_000 + ss * 1000)
+}
+
+fn days_in_month(y: i64, m: i64) -> i64 {
+    match m {
+        2 if y % 4 == 0 && (y % 100 != 0 || y % 400 == 0) => 29,
+        2 => 28,
+        4 | 6 | 9 | 11 => 30,
+        _ => 31,
+    }
 }
 
 /// Days since 1970-01-01 of a proleptic Gregorian date, from Howard Hinnant's
@@ -88,6 +102,14 @@ fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
     let doy = (153 * mp + 2) / 5 + d - 1;
     let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
     era * 146_097 + doe - 719_468
+}
+
+/// An instant as a clock reads it: the device's time zone, or a fixed one in a test.
+pub type Zone = fn(i64) -> LocalTime;
+
+/// The device's own time zone.
+pub fn local(ms: i64) -> LocalTime {
+    LocalTime::at(ms)
 }
 
 /// The local day of a clock reading, as days since 1970-01-01.
@@ -108,32 +130,28 @@ pub fn now_ms() -> i64 {
 }
 
 /// The About sheet's line for the profile; `None` when there is none.
-pub fn about_line(profile: Profile, now: i64) -> Option<String> {
+pub fn about_line(profile: Profile, now: i64, zone: Zone) -> Option<String> {
     match profile {
         Profile::None => None,
         Profile::Unreadable => Some("Profile: could not be read".into()),
-        Profile::Ends(end) if end <= now => Some(format!(
-            "Profile ended on {}",
-            format_day(LocalTime::at(end))
-        )),
-        Profile::Ends(end) => Some(format!(
-            "Profile ends on {}",
-            format_day(LocalTime::at(end))
-        )),
+        Profile::Ends(end) if end <= now => {
+            Some(format!("Profile ended on {}", format_day(zone(end))))
+        }
+        Profile::Ends(end) => Some(format!("Profile ends on {}", format_day(zone(end)))),
     }
 }
 
 /// Home's warning, from `WARN_DAYS` days before the profile ends; `None` before that and when
 /// there is no profile that could be read.
-pub fn warning(profile: Profile, now: i64) -> Option<String> {
+pub fn warning(profile: Profile, now: i64, zone: Zone) -> Option<String> {
     let Profile::Ends(end) = profile else {
         return None;
     };
-    let end_local = LocalTime::at(end);
+    let end_local = zone(end);
     if end <= now {
         return Some(format!("Profile ended on {}", format_day(end_local)));
     }
-    match day(end_local) - day(LocalTime::at(now)) {
+    match day(end_local) - day(zone(now)) {
         0 => Some("Profile ends today".into()),
         1 => Some("Profile ends tomorrow".into()),
         n if n <= WARN_DAYS => Some(format!("Profile ends in {n} days")),
@@ -146,9 +164,12 @@ mod tests {
     use super::*;
 
     const DAY: i64 = 86_400_000;
-    // 2026-12-02 12:00:00 UTC: noon, so a day either side of it is the same day in any zone
-    // from UTC-11 to UTC+11.
+    // 2026-12-02 12:00:00 UTC, read on a UTC clock whatever the host's time zone is.
     const NOW: i64 = 1_796_212_800_000;
+
+    fn utc(ms: i64) -> LocalTime {
+        LocalTime::at_offset(ms, 0)
+    }
 
     fn wrapped(plist: &str) -> Vec<u8> {
         let mut bytes = vec![0x30, 0x82, 0x2a, 0x1b, 0xff, 0xfe];
@@ -176,6 +197,12 @@ mod tests {
             Profile::Unreadable
         );
         assert_eq!(
+            read(&wrapped(
+                "<key>ExpirationDate</key><date>2026-02-31T12:00:00Z</date>"
+            )),
+            Profile::Unreadable
+        );
+        assert_eq!(
             read(&wrapped("<key>ExpirationDate</key><string>soon</string>")),
             Profile::Unreadable
         );
@@ -189,21 +216,35 @@ mod tests {
     }
 
     #[test]
+    fn a_date_that_does_not_exist_is_not_read() {
+        for d in [
+            "2026-02-31T12:00:00Z",
+            "2026-02-29T12:00:00Z",
+            "1900-02-29T12:00:00Z",
+            "2026-04-31T12:00:00Z",
+            "2026-12-02T12:00:60Z",
+        ] {
+            assert_eq!(parse_date(d), None, "{d}");
+        }
+        assert!(parse_date("2024-02-29T12:00:00Z").is_some());
+    }
+
+    #[test]
     fn no_warning_before_fourteen_days() {
-        assert_eq!(warning(Profile::Ends(NOW + 15 * DAY), NOW), None);
-        assert_eq!(warning(Profile::Ends(NOW + 300 * DAY), NOW), None);
-        assert_eq!(warning(Profile::None, NOW), None);
-        assert_eq!(warning(Profile::Unreadable, NOW), None);
+        assert_eq!(warning(Profile::Ends(NOW + 15 * DAY), NOW, utc), None);
+        assert_eq!(warning(Profile::Ends(NOW + 300 * DAY), NOW, utc), None);
+        assert_eq!(warning(Profile::None, NOW, utc), None);
+        assert_eq!(warning(Profile::Unreadable, NOW, utc), None);
     }
 
     #[test]
     fn the_warning_counts_down_by_the_day() {
-        let w = |days: i64| warning(Profile::Ends(NOW + days * DAY), NOW);
+        let w = |days: i64| warning(Profile::Ends(NOW + days * DAY), NOW, utc);
         assert_eq!(w(14).as_deref(), Some("Profile ends in 14 days"));
         assert_eq!(w(2).as_deref(), Some("Profile ends in 2 days"));
         assert_eq!(w(1).as_deref(), Some("Profile ends tomorrow"));
         assert_eq!(
-            warning(Profile::Ends(NOW + 1000), NOW).as_deref(),
+            warning(Profile::Ends(NOW + 1000), NOW, utc).as_deref(),
             Some("Profile ends today")
         );
         assert_eq!(w(-3).as_deref(), Some("Profile ended on 29 Nov 2026"));
@@ -211,17 +252,17 @@ mod tests {
 
     #[test]
     fn about_names_the_day_or_says_it_could_not_be_read() {
-        assert_eq!(about_line(Profile::None, NOW), None);
+        assert_eq!(about_line(Profile::None, NOW, utc), None);
         assert_eq!(
-            about_line(Profile::Unreadable, NOW).as_deref(),
+            about_line(Profile::Unreadable, NOW, utc).as_deref(),
             Some("Profile: could not be read")
         );
         assert_eq!(
-            about_line(Profile::Ends(NOW + 365 * DAY), NOW).as_deref(),
+            about_line(Profile::Ends(NOW + 365 * DAY), NOW, utc).as_deref(),
             Some("Profile ends on 2 Dec 2027")
         );
         assert_eq!(
-            about_line(Profile::Ends(NOW - DAY), NOW).as_deref(),
+            about_line(Profile::Ends(NOW - DAY), NOW, utc).as_deref(),
             Some("Profile ended on 1 Dec 2026")
         );
     }

@@ -25,6 +25,11 @@ pub(crate) const DAY: i64 = 86_400_000;
 /// The tests' clock: 2026-12-02 12:00:00 UTC.
 const NOW: i64 = 1_796_212_800_000;
 
+/// The tests' time zone, whatever the host's is.
+fn utc(ms: i64) -> rune::LocalTime {
+    rune::LocalTime::at_offset(ms, 0)
+}
+
 /// The device a size stands for, with `profile` and the tests' clock.
 fn device(size: (f32, f32), profile: Profile) -> Device {
     Device {
@@ -35,6 +40,7 @@ fn device(size: (f32, f32), profile: Profile) -> Device {
             commit: Some("abc123def456".into()),
         },
         now: || NOW,
+        zone: utc,
     }
 }
 
@@ -628,6 +634,7 @@ fn an_open_home_follows_the_clock_when_it_is_drawn_again() {
         profile: Profile::Ends(NOW + 15 * DAY),
         info: Info::unbundled(),
         now: || CLOCK.load(std::sync::atomic::Ordering::SeqCst),
+        zone: utc,
     };
     let mut rt = runtime_with(&fake, kept(KEPT), device, PHONE);
     rt.update(|st, _| ui::home::refresh(st));
