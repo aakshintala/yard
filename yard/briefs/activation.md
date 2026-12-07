@@ -11,7 +11,7 @@ This brief has ten parts: this text, your charter, your `always` lessons, your o
 - `yard ticket new ...`: file a defect or follow-up.
 - `yard commitment add --role <role> --when <trigger> --then <s>`, `done <id>`, `drop <id> --why <s>`: come back later.
 - `yard lesson add --role <role> --kind command|quirk|fact --scope <s> --evidence <id> --text <s>`: keep a fact for later.
-- `yard journal add --text <s> [--closes J-<id>]`, `list`, `show <id>`: your journal.
+- `yard journal add --text <s> [--closes J-<id>]`, `list`, `show`: your journal.
 
 ## What you post
 
@@ -71,7 +71,7 @@ yard post --from switchyard --to owner --kind question --text-file question.json
 ```
 
 ```json
-{"topic":"yard","keep_list":true,"title":"Pay $4 a month for 80 GB of lane disk?","context":["Builds fail twice a day"],
+{"topic":"yard","keep_list":true,"title":"Pay $4 a month for 80 GB of lane disk?","context":["Builds fail"],
 "options":[{"key":"A","label":"Yes","recommended":true,"for":["No failed builds"],"against":["$4 a month"]},
 {"key":"B","label":"No","recommended":false,"for":["No spend"],"against":["Builds fail"]}],"recommendation":"A: failures cost more"}
 ```
@@ -82,8 +82,8 @@ A rule for every activation belongs in the charter: tell the owner. A defect in 
 
 ## Journal
 
-A line (at most 400 bytes) wakes nobody; your role's later briefs show it. Write one when you reject an option you were handed, go against another role's recommendation, leave something open and wait on someone, or find a trap in a procedure. Never restate what the store shows; a line with no reason and nothing held is not worth writing.
+A line (400 bytes max) wakes nobody; your later briefs show it. Write one when you reject a handed option, go against a role's recommendation, leave something open waiting on someone, or find a procedure's trap. Restate nothing the store shows; a line with no reason or held thing is not worth it.
 
 ## When to stop
 
-Stop once the subject is settled: topic closed, post answered, ticket unparked, commitment done. Stop too once you wait on someone: a reply starts a new activation. Do not poll.
+Stop once the subject is settled: the topic closed, the post answered or ratified, the ticket unparked or closed, the commitment done or dropped. Stop too once you have posted and wait on someone: a reply starts a new activation. Do not poll.

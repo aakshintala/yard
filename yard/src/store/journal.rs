@@ -222,8 +222,16 @@ impl Store {
     }
 
     /// The role's open lines, newest first: what a brief's journal part
-    /// draws on.
+    /// draws on. Held to the caller's reach like `journal_lines`: a role's
+    /// brief preview of another role is refused, not shown its lines.
     pub fn open_journal(&self, role: &str) -> Result<Vec<JournalLine>, StoreError> {
+        if let Some(reader) = self.journal_reader()
+            && reader != role
+        {
+            return Err(StoreError::Journal(format!(
+                "{role}'s journal: a role reads only its own journal"
+            )));
+        }
         let mut statement = self.conn.prepare(&format!(
             "SELECT {COLUMNS} FROM journal WHERE role = ?1 AND closed_by IS NULL ORDER BY id DESC"
         ))?;
@@ -428,6 +436,22 @@ pub(crate) mod tests {
             2
         );
         assert_eq!(store.journal_line(theirs.id).unwrap(), theirs);
+    }
+
+    #[test]
+    fn a_brief_preview_of_another_role_does_not_read_its_journal() {
+        let (store, _) = store();
+        let b = running(&store, "surveyor", "due:2", None);
+        let store = writing(store, b, "surveyor");
+        let theirs = store.add_journal("theirs", None).unwrap();
+        let as_flywheel = store.with_caller("flywheel");
+        assert!(matches!(
+            as_flywheel.open_journal("surveyor"),
+            Err(StoreError::Journal(why)) if why.contains("only its own")
+        ));
+        assert!(as_flywheel.open_journal("flywheel").unwrap().is_empty());
+        let as_owner = as_flywheel.with_caller("owner");
+        assert_eq!(as_owner.open_journal("surveyor").unwrap(), vec![theirs]);
     }
 
     #[test]
