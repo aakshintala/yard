@@ -19,7 +19,7 @@ The left column holds about the parts a Work OS needs. The right column is what 
 
 ## 2. What a Work OS is for
 
-One person's work in a job that is not writing code: mail and chat that ask for things, meetings, documents to write and review, commitments to other people, projects that run for months, and recurring duties such as a weekly report. Today the person is the only thing that holds all of it. The Work OS holds it with roles, and asks the person only for what needs them.
+"Work" here means any kind: a job, a house to keep up, a family's admin. Sections 2 to 6 take one case, one person's work in a job that is not writing code; section 6a takes a second, an assistant two people share. The first case is one person's work: mail and chat that ask for things, meetings, documents to write and review, commitments to other people, projects that run for months, and recurring duties such as a weekly report. Today the person is the only thing that holds all of it. The Work OS holds it with roles, and asks the person only for what needs them.
 
 What it does, by example:
 
@@ -101,6 +101,26 @@ The ticket pipeline, GitHub sync, worktrees, checks run on a host, lanes, review
 
 A Work OS holds an employer's data. It runs as its own deployment: its own store, its own keys, its own models (at API rates, so on Fiber rather than a subscription harness), with nothing shared with the factory's deployment. The coordination layer must therefore run more than once on one machine, with nothing that assumes one deployment per user: no fixed socket path, no fixed state directory, no fixed port (gap 5).
 
+## 6a. A second case: an assistant two people share
+
+Two people who run a household together share one assistant: bills and renewals, repairs and the people who do them, the calendar of the house and of each of them, school and travel. Each also keeps things the other does not see. This case adds what the first did not have: more than one person.
+
+What it does, by example:
+
+- A renewal notice arrives. A role makes it a piece of work for both, finds two quotes, and asks whichever of the two answers first; the other sees the answer in the thread.
+- A repair needs someone home on Tuesday. A role asks both, books the slot the first one free gives, and tells the other.
+- One of them asks the assistant to plan a birthday for the other. That thread, its work and what the roles remember of it are hidden from the other person.
+- A payment above a set amount needs both to approve; below it either one may.
+
+What it adds to the four parts:
+
+| Part | What the shared case adds |
+|---|---|
+| Kinds of work | The same kinds, each with its people: both, or one of them. A piece of work for one is private to that one |
+| Connectors | Each person's own mail and calendar, plus the household's shared ones. A connector knows whose account it reads |
+| Roles | The same roles, serving two people. A role answers to whichever person it acts for, and never quotes one person's private thread to the other |
+| Permission rules | Per person and per action: what needs one person's yes, what needs both, and who may grant a standing "may" |
+
 ## 7. The gaps
 
 What the Work OS needs that the coordination layer does not give today. Each names where yard has it tangled with the factory, or does not have it.
@@ -114,8 +134,11 @@ What the Work OS needs that the coordination layer does not give today. Each nam
 | 5 | More than one deployment on one machine | One state directory and one socket per config; untested twice on one host. Eval E5 runs a second `yardd`, the nearest test | Fiber's side is met: each deployment sets its own Fiber home. A Unix socket path on macOS is limited to 103 bytes, so each home's path is kept short. Coordination's side is open |
 | 6 | A card whose answer is an edited text ("Send, with my edits") | Cards carry choices and free text; an edit of a draft that then goes out is not a card kind | A Fiber gap too: its reply to an ask carries a decision, feedback and whether to remember it, and no edited arguments. Fiber needs a reply that carries them, so its log holds what was sent. Coordination adds the card kind |
 | 7 | Memory of people: who someone is, what they asked before, what was promised them | The journal holds a role's commitments; nothing is keyed by a person outside the team | Partly met: Fiber gives each deployment its own memory store. Keying it by person is the app's or coordination's |
+| 8 | More than one person: two people each with an identity, a passkey, their own lists and notifications, and a card that one, either or both must answer | One owner. identities.md has one owner identity; the console and the app are that owner's; a card is answered by the owner | Coordination |
+| 9 | Privacy between people: a thread, a piece of work and a role's memory of it seen by one person only, and a role that never carries what it read there into the other's threads | Every thread is the owner's to read; nothing hides a thread from a person, since there is only one | Coordination for threads and work; Fiber for a session that must not mix two people's private context (one session per person, or memory scoped by person) |
+| 10 | Acting for whom: a send or an approval made on one person's behalf, with that person's account and recorded as theirs | Every outward act is the factory's own (its GitHub App); the owner's answers are recorded as the owner's | Coordination records it; the connector picks the account |
 
-Gaps 1, 2 and 4 are the coordination layer's line with apps. Gap 3 is mostly Fiber's, and needs one addition there: grants scoped by arguments. Gaps 5 to 7 are smaller and could be built for the factory first, since the factory gains from each.
+Gaps 1, 2 and 4 are the coordination layer's line with apps. Gap 3 is mostly Fiber's, and needs one addition there: grants scoped by arguments. Gaps 5 to 7 are smaller and could be built for the factory first, since the factory gains from each. Gaps 8 to 10 come from the shared case. They are the largest change: yard has assumed one person from its first design, in its identities, its console and every card.
 
 ## 8. What this says about the line
 
@@ -125,4 +148,4 @@ Rejected: treating the Work OS as a second factory with different ticket kinds. 
 
 ## Tickets
 
-None. Which repo builds the coordination layer next is an open question. When it is settled, gaps 1, 2 and 4 become one ticket each there; gap 3's argument-scoped grants and gap 6's reply with edited arguments are Fiber tickets, and gap 6's card kind is coordination's; and the coordination halves of gaps 5 to 7 become yard tickets if they are built for the factory first.
+None from this document. Coordination is proven in yard first and built again in Fiber later, to Fiber's standards, once it has shown what it must be. So the coordination gaps (1, 2, 4, and 8 to 10) are yard's to design, each as its own design document with its tickets; gap 3's argument-scoped grants and gap 6's reply with edited arguments are Fiber tickets, and gap 6's card kind is coordination's. The shared assistant of section 6a is the second app that proves the layer, and gaps 8 to 10, which it alone needs, are designed first.
