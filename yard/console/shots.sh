@@ -48,11 +48,13 @@ for _ in $(seq 50); do
   sleep 0.1
 done
 
-shot() {   # name path width height [selector to press]
+shot() {   # name path width height [selector to press] [dark]
+  scheme=()
+  if [ "${6:-}" = dark ]; then scheme=(--force-dark-mode --blink-settings=preferredColorScheme=0); fi   # prefers-color-scheme: dark
   src="$(python3 -I -c 'import sys, urllib.parse as u; print(u.quote(sys.argv[1], safe=""))' "$2")"
   frame="http://127.0.0.1:$port/frame.html?w=$3&h=$4&src=$src"
   if [ -n "${5:-}" ]; then frame="$frame&click=$(python3 -I -c 'import sys, urllib.parse as u; print(u.quote(sys.argv[1], safe=""))' "$5")"; fi
-  "$chrome" --headless=new --disable-gpu --hide-scrollbars --no-first-run --user-data-dir="$profile" \
+  "$chrome" --headless=new --disable-gpu --hide-scrollbars --no-first-run --user-data-dir="$profile" ${scheme[@]+"${scheme[@]}"} \
     --window-size="$3,$4" --virtual-time-budget=3000 --screenshot="$out/$1-$3.png" "$frame" >/dev/null 2>&1
 }
 for size in 1440x900 900x900 390x844; do
@@ -65,4 +67,8 @@ shot question "/console/index.html?fixtures=1#needs/topic/1" 390 844
 shot roles "/console/index.html?fixtures=1#general/new/thread" 390 844 '[data-menu="role"]'
 # A thread with a grey tick, a blue tick and the activity line, tall enough to hold its foot.
 shot thread "/console/index.html?fixtures=1#w/fiber-cutover/topic/30" 390 3200
+# One layout for every post (ticket 33): a thread at 390px, light and dark, with a question owed (topic 10) and one answered (topic 30).
+shot thread-light "/console/index.html?fixtures=1#needs/topic/10" 390 3200
+shot thread-dark "/console/index.html?fixtures=1#needs/topic/10" 390 3200 "" dark
+shot answered-dark "/console/index.html?fixtures=1#w/fiber-cutover/topic/30" 390 3200 "" dark
 echo "shots.sh: wrote $(ls "$out"/*.png | wc -l | tr -d ' ') screenshots to $out"

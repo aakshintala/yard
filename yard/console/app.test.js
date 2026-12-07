@@ -593,16 +593,16 @@ test("a stream lists its keyed threads with how often each was seen", async () =
   assert.match(html, /Seen once in 7 days/);
 });
 
-test("a thread draws each kind of post: headline and detail, events, a quote, tags and copies, a question card", async () => {
+test("a thread draws each kind of post: whole text, events, a quote, tags and copies, a question card", async () => {
   const page = await at("#w/fiber-cutover/topic/30");
   const html = page.el("#thread").innerHTML;
   assert.match(html, /<p class="event" id="post-31">Surveyor put this in Fiber cutover and added flywheel\.<\/p>/);
   assert.match(html, /<p class="event" id="post-33">Flywheel recorded your answer: &quot;Install it on the box\.\nThen restart[^<]*within the hour, stop it\.&quot;<\/p>/, "an event shows its whole text, not its cut headline");
-  assert.match(html, /<p class="head">The box can take the queue/);
-  assert.match(html, /<summary><span class="more">Show the detail<\/span>/);
+  assert.match(html, /id="post-32"[^]*?<div class="text md"><p>Most of a merge is waiting on tests/, "a role's post in the owner's thread is drawn whole");
+  assert.doesNotMatch(html, /Show the detail/);
   assert.match(html, /<div class="quote">Flywheel: The box can take the queue/);
   assert.match(html, /tagged flywheel and coordinator, copied design/);
-  assert.match(html, /<b>Flywheel<\/b> asked switchyard/);
+  assert.match(html, /<b>Flywheel<\/b> <time>[^<]*<\/time>[^]*?<div class="qlabel">Switchyard answered /);
   assert.match(html, /class="opt chosen"><span class="k">A<\/span>[\s\S]*?Switchyard's answer/);
   assert.match(html, /Flywheel is reading now\./);
   assert.match(html, /<a href="#w\/fiber-cutover\/topic\/50" data-post="50">#50<\/a>/);
@@ -644,11 +644,11 @@ test("every request the page makes goes to its own origin", async () => {
 /* ---------- Markdown in the page (console-cards.md) ---------- */
 const postOf = (html, id) => { const at = html.indexOf(`id="post-${id}"`); return html.slice(at, html.indexOf('id="post-', at + 10)); };
 
-test("a post's detail draws Markdown: a table, a nested list, a fenced block and a link", async () => {
+test("a post's text draws Markdown: a table, a nested list, a fenced block and a link", async () => {
   const page = await at("#needs/topic/10");
   const p = postOf(page.el("#thread").innerHTML, 14);
-  assert.match(p, /<p class="head">Written up as a design change\./, "the headline stays plain text");
-  assert.match(p, /<div class="body"><div class="md">[\s\S]*<table>\s*<thead>\s*<tr>\s*<th>Role<\/th>/);
+  assert.match(p, /<div class="text md"><p>Written up as a design change\./);
+  assert.match(p, /<div class="text md">[\s\S]*<table>\s*<thead>\s*<tr>\s*<th>Role<\/th>/);
   assert.match(p, /<ul>\s*<li>Changed\s*<ul>\s*<li>identities\.md, section 4<\/li>/);
   assert.match(p, /<pre><code>yard decision record --owner-said D-118-2 --text &quot;Keep the touch off/);
   assert.match(p, /<a href="https:\/\/example\.com\/pull\/118" target="_blank" rel="noopener noreferrer">https:\/\/example\.com\/pull\/118<\/a>/);
@@ -750,7 +750,7 @@ test("on a question with a whole change, the answer buttons follow the change", 
     question: { context: [], recommendation: "R", options: [opt("A"), opt("B")], diffs: [{ path: "w.yml", text: "+a\n", shown: 1 }] } };
   const t = { state: "open", owes: ["owner"], posts: [p] };
   const html = page.run(`questionHtml(${JSON.stringify(p)}, ${JSON.stringify(t)}, { thread: ${JSON.stringify(t)}, posts: [], ids: new Set() })`);
-  assert.match(html, /The whole change[\s\S]*<div class="picks"[\s\S]*<button type="button" class="reply"/, "the change, then the buttons, then Reply");
+  assert.match(html, /The whole change[\s\S]*<div class="picks"[\s\S]*<\/section>$/, "the change, then the buttons, closing the card");
 });
 
 test("the owner's post, a ticket's body and every full decision text draw Markdown; a title and an event line do not", async () => {
@@ -758,7 +758,7 @@ test("the owner's post, a ticket's body and every full decision text draw Markdo
   await tick();
   const ctx = `{ posts: [], ids: new Set() }`;
   const post = extra => JSON.stringify({ id: 9, at: 1, sender: "owner", kind: "reply", text: "**yes**\nnow", headline: null, tags: [], cc: [], reply_to: null, question: null, answered: null, to: null, ...extra });
-  assert.match(page.run(`postHtml(${post()}, ${ctx})`), /<div class="bubble"><div class="md"><p><strong>yes<\/strong><br>\s*now<\/p>/);
+  assert.match(page.run(`postHtml(${post()}, ${ctx})`), /<div class="text md"><p><strong>yes<\/strong><br>\s*now<\/p>/);
   assert.match(page.run(`postHtml(${post({ sender: "yardd", kind: "event" })}, ${ctx})`), /<p class="event" id="post-9">\*\*yes\*\*\nnow<\/p>/);
   assert.match(page.run(`postHtml(${post({ kind: "closed" })}, ${ctx})`), /“\*\*yes\*\*\nnow”/);
   page.run(`state.open = { kind: "t", id: "t-44" }`);
@@ -815,7 +815,7 @@ test("a question card answers with one press and a confirm; the selected option 
 test("a question inside a thread is answered by its own id", async () => {
   const posts = [];
   const page = await liveAt("#needs/topic/10", posts);
-  assert.match(page.el("#thread").innerHTML, /<b>Design<\/b> asks you/);
+  assert.match(page.el("#thread").innerHTML, /<b>Design<\/b> <time>[^<]*<\/time><\/div><section class="question owed"[^>]*>\s*<div class="qlabel">Asks you<\/div>/);
   await page.click({ dataset: { pick: "A", q: "18" } });
   box(page, 10, "");
   await page.click({ dataset: { send: "10" }, disabled: false });
@@ -1319,8 +1319,8 @@ test("a seen write refused with sign_in signs in and goes again; the row keeps i
 test("marks: a role is drawn with the glyph and colour nav gives it, the owner and yardd with their fixed glyphs", async () => {
   const page = await liveAt("#needs", []);
   const file = JSON.parse(fs.readFileSync(path.join(__dirname, "marks.json"), "utf8"));
-  const surveyor = page.run(`mark("surveyor")`), want = file.colours.find(c => c.name === "green").light;
-  assert.match(surveyor, new RegExp(`style="--role:${want}"`));
+  const surveyor = page.run(`mark("surveyor")`), green = file.colours.find(c => c.name === "green");
+  assert.match(surveyor, new RegExp(`style="--role:${green.light};--role-dark:${green.dark}"`), "the light value, and the dark one for a dark device");
   assert.ok(surveyor.includes(`d="${file.glyphs.find(g => g.name === "key").path}"`), "the key glyph");
   assert.doesNotMatch(surveyor, />S</);
   const owner = page.run(`mark("owner")`), yard = page.run(`mark("yardd")`);
@@ -1337,7 +1337,7 @@ test("marks: a role is drawn with the glyph and colour nav gives it, the owner a
   assert.ok(yardRole.includes(file.glyphs.find(g => g.name === "star").path) && !yardRole.includes(" fixed"));
   assert.match(yardRole, new RegExp(`--role:${file.colours.find(c => c.name === "teal").light}`));
   // The Direct list's dot carries the colour too.
-  assert.match(page.el("#nav").innerHTML, /<i class="dot" data-role="coordinator" style="--role:#[0-9a-f]{6}"/i);
+  assert.match(page.el("#nav").innerHTML, /<i class="dot" data-role="coordinator" style="--role:#[0-9a-f]{6};--role-dark:#[0-9a-f]{6}"/i);
 });
 
 test("Direct: a thread that starts after Show older does not drop the one that leaves the newest page", async () => {
@@ -1388,8 +1388,8 @@ test("a question not put to the owner is not an owner card, and is labelled with
   page.run(`data["topics/10"].posts.find(p => p.id === 18).to = "flywheel"`);
   assert.equal(page.run(`openQuestion(data["topics/10"])`), null);
   const html = page.run(`questionHtml(data["topics/10"].posts.find(p => p.id === 18), data["topics/10"], threadCtx(data["topics/10"]))`);
-  assert.match(html, /asked flywheel/);
-  assert.match(html, /class="question quiet"/);
+  assert.match(html, /<div class="qlabel">Asked flywheel<\/div>/);
+  assert.match(html, /<section class="question" /, "no yellow edge: the owner does not owe it");
 });
 
 test("Direct lists the threads with the role as rows, and writing there starts a thread with it", async () => {
@@ -1809,7 +1809,7 @@ test("at 390px a thread's header holds Back, the title and More; More's sheet ho
 test("answer buttons are in the question's card and nothing is pinned above the reply box; an answered card shows the answer", async () => {
   const page = await phoneAt("#needs/topic/10", []);
   const html = page.el("#thread").innerHTML, card = html.match(/<section class="question[\s\S]*?<\/section>/)[0];
-  assert.match(card, /<\/div><div class="picks" role="group" aria-label="Your answer"><button type="button" class="pick" data-pick="A" data-q="18"[\s\S]*data-pick="B" data-q="18"[\s\S]*<\/div><button type="button" class="reply"/, "after the card's last line");
+  assert.match(card, /<\/div><div class="picks" role="group" aria-label="Your answer"><button type="button" class="pick" data-pick="A" data-q="18"[\s\S]*data-pick="B" data-q="18"[\s\S]*<\/div><\/section>$/, "after the card's last line");
   const ctop = html.match(/<div class="ctop">([\s\S]*?)<\/div>\s*<div class="row">/)[1];
   assert.doesNotMatch(ctop, /data-pick|Answer/, "nothing above the reply box");
   await page.click({ dataset: { pick: "B", q: "18" } });
@@ -1957,10 +1957,10 @@ test("wording: You're next, and no line saying replies take minutes", async () =
 
 test("under 900px a role's post and the owner's post read at one size, and code keeps its size", () => {
   const [wideCss, phone] = phoneCss();
-  assert.match(wideCss, /\.mine \.bubble \{[^}]*font-size: 17px;/);
-  assert.match(phone, /\.post \.head, \.post \.body \{ font-size: 17px; \}/);
+  assert.match(wideCss, /\.post \.text \{[^}]*font-size: 16px;/, "one class draws every post's text");
+  assert.match(phone, /\.post \.text, \.post \.head, \.post \.body \{ font-size: 17px; \}/);
   assert.match(phone, /\.post \.body \.md code \{ font-size: 13\.2px; \}/, ".88 of the 15px body it had");
-  assert.match(wideCss, /\.head \{ margin: 1px 0 0; font-size: 18px;/, "from 900px nothing changes");
+  assert.match(wideCss, /\.head \{ margin: 1px 0 0; font-size: 18px;/, "from 900px a headline keeps its size");
 });
 
 test("a time from an earlier day shows the weekday, then the date, then the year: calendar days, not hours", async () => {
@@ -1977,13 +1977,13 @@ test("a time from an earlier day shows the weekday, then the date, then the year
   assert.equal(when(2025, 10, 28, 4, 10), "28 Nov 2025");
   assert.equal(when(2025, 11, 31, 23, 0, new Date(2026, 0, 1, 1, 0).getTime()), "Wed 23:00", "yesterday across the new year");
   const p = await at("#needs/topic/10", { now: Date.UTC(2026, 11, 5, 12, 0) });   // a clock fixed after every fixture time, so the day shown does not depend on today's date
-  assert.match(p.el("#thread").innerHTML, /<b>Design<\/b> [A-Z][a-z]{2} \d\d:\d\d|<b>Design<\/b> \d{1,2} [A-Z][a-z]{2} \d\d:\d\d/, "a post from an earlier day shows its day");
+  assert.match(p.el("#thread").innerHTML, /<b>Design<\/b> <time>([A-Z][a-z]{2} |\d{1,2} [A-Z][a-z]{2} )\d\d:\d\d<\/time>/, "a post from an earlier day shows its day");
   assert.match(p.el("#list").innerHTML, /<time>([A-Z][a-z]{2} |\d{1,2} [A-Z][a-z]{2} )\d\d:\d\d<\/time>/, "and so does a row");
 });
 
 test("the owner's post shows a grey tick, a filled blue one when picked up by all, and a label naming each role and time", async () => {
   const page = await at("#w/fiber-cutover/topic/30");
-  const html = page.el("#thread").innerHTML, tickOf = id => html.match(new RegExp(`id="post-${id}"[^]*?<span class="meta">[^]*?</span></div>`))[0];
+  const html = page.el("#thread").innerHTML, tickOf = id => html.match(new RegExp(`id="post-${id}"[^]*?<div class="who">[^]*?</div>`))[0];
   const hm = ms => page.run(`hm(${ms})`);   // the page's own clock format, so the test holds under any locale
   assert.ok(tickOf(30).includes(`class="tick read" role="img" aria-label="Picked up by surveyor, ${hm(1796205610000)}"`));
   assert.ok(tickOf(38).includes(`class="tick" role="img" aria-label="Sent. Picked up by flywheel, ${hm(1796208730000)}"`));
@@ -2024,4 +2024,101 @@ test("the activity line goes when the role posts, and Direct draws it too", asyn
   assert.doesNotMatch(page.el("#posts").innerHTML, /id="activity"/);
   const dm = await liveAt("#dm/coordinator", []);
   assert.match(dm.el("#dm-posts").innerHTML, /class="activity moving"[^]*coordinator working/);
+});
+
+/* ---------- one layout for every post (console-api.md, Amendment 2026-12-05 (7), ticket 33) ---------- */
+const MIN = 60 * 1000;
+const mkPost = (id, sender, at, extra = {}) => ({ id, at, sender, kind: sender === "owner" ? "reply" : "reply", text: `Post ${id} *text*`, headline: null, tags: [], cc: [], reply_to: null,
+  question: null, answered: null, to: null, ...(sender === "owner" ? { picked_up: [], picked_up_by_all: false } : {}), ...extra });
+const thread = (posts, extra = {}) => ({ id: posts[0].id, state: "open", owes: [], members: ["owner", "design", "flywheel"], posts, activity: [], ...extra });
+
+test("the owner's post and a role's post are drawn by one code path: mark, name, time, then the text at full width", async () => {
+  const page = await liveAt("#needs", []);
+  const t = thread([mkPost(1, "design", 1000), mkPost(2, "owner", 1000 + 20 * MIN)]);
+  const html = page.run(`postsHtml(threadCtx(${JSON.stringify(t)}))`);
+  const post = id => postOf(html, id);
+  for (const [id, sender, name] of [[1, "design", "Design"], [2, "owner", "You"]]) {
+    const p = post(id);
+    assert.match(p, new RegExp(`^id="post-${id}" data-sender="${sender}"><span class="mark[^"]*" data-role="${sender}"`), `${sender}: an article with the writer's mark`);
+    assert.match(p, new RegExp(`<div class="who"><b>${name}</b> <time>[^<]+</time>`), `${sender}: the name, then the time`);
+    assert.match(p, new RegExp(`<div class="text md"><p>Post ${id} <em>text</em></p>`), `${sender}: the whole text, as Markdown`);
+  }
+  assert.ok(html.split('<article class="post"').length === 3, "both are the same element");
+  assert.doesNotMatch(html, /bubble|class="mine"/, "no bubble for the owner");
+  assert.doesNotMatch(src, /class="mine"|class="bubble"/);
+});
+
+test("posts by one writer within five minutes show the mark and name once", async () => {
+  const page = await liveAt("#needs", []);
+  const t0 = new Date(2026, 11, 7, 10, 0).getTime();
+  const t = thread([
+    mkPost(1, "design", t0), mkPost(2, "design", t0 + 2 * MIN), mkPost(3, "design", t0 + 7 * MIN + 1),   // 3 is over five minutes after 2
+    mkPost(4, "owner", t0 + 8 * MIN), mkPost(5, "owner", t0 + 9 * MIN),
+    { ...mkPost(6, "yardd", t0 + 9 * MIN), kind: "event", text: "Design copied in flywheel." }, mkPost(7, "owner", t0 + 10 * MIN),   // an event ends the run
+    mkPost(8, "flywheel", t0 + 11 * MIN), mkPost(9, "owner", t0 + 12 * MIN)
+  ]);
+  const html = page.run(`postsHtml(threadCtx(${JSON.stringify(t)}))`);
+  const cont = [...html.matchAll(/<article class="post( cont)?" id="post-(\d+)"/g)].filter(m => m[1]).map(m => Number(m[2]));
+  assert.deepEqual(cont, [2, 5]);
+  const two = postOf(html, 2);
+  assert.match(two, /<span class="gap" aria-hidden="true"><\/span>/, "no mark");
+  assert.doesNotMatch(two, /<b>Design<\/b>|class="mark/, "no name");
+  assert.match(two, /<div class="who"><span class="sr">Design<\/span> <time>/, "a screen reader still hears who wrote it");
+  assert.match(postOf(html, 5), /<time>[^<]+<\/time><span class="tick"/, "a grouped post of the owner's keeps its time and tick");
+  // A run does not cross a day line.
+  const late = new Date(2026, 11, 7, 23, 58).getTime();
+  const across = page.run(`postsHtml(threadCtx(${JSON.stringify(thread([mkPost(1, "design", late), mkPost(2, "design", late + 4 * MIN)]))}))`);
+  assert.doesNotMatch(across, /class="post cont"/);
+});
+
+test("the tick sits beside the time on the owner's posts, grey when stored and blue when picked up by all", async () => {
+  const page = await at("#w/fiber-cutover/topic/30");
+  const html = page.el("#thread").innerHTML, who = id => postOf(html, id).match(/<div class="who">[^]*?<\/div>/)[0];
+  assert.match(who(30), /^<div class="who"><b>You<\/b> <time>[^<]+<\/time><span class="tick read" role="img"/, "picked up by every role that owes: filled blue, after the time");
+  assert.match(who(38), /^<div class="who"><b>You<\/b> <time>[^<]+<\/time><span class="tick" role="img" aria-label="Sent\. Picked up by flywheel/, "stored: grey, after the time");
+  assert.doesNotMatch(who(32), /tick/, "a role's post has none");
+  const css = fs.readFileSync(path.join(__dirname, "app.css"), "utf8");
+  assert.match(css, /\.tick\.read svg circle \{ fill: var\(--tick\); stroke: var\(--tick\); \}/);
+  assert.match(css, /\.tick svg \{[^}]*stroke: var\(--quiet\);/);
+});
+
+test("a question's card sits under the asking post, edged in yellow while owed, and shows the answer chosen after", async () => {
+  const owed = await at("#needs/topic/10");
+  const q = postOf(owed.el("#thread").innerHTML, 18);
+  assert.match(q, /^id="post-18" data-sender="design"><span class="mark[^]*?<div class="who"><b>Design<\/b> <time>[^<]+<\/time><\/div><section class="question owed"/, "the post's mark, name and time, then the card");
+  assert.match(q, /<div class="qlabel">Asks you<\/div><p class="head">Keep the touch off, given the browser gap\?<\/p>/);
+  assert.match(q, /<div class="recw md">[^]*<div class="picks" role="group" aria-label="Your answer">[^]*data-pick="A"[^]*<\/section>/, "the recommendation, then the answers as buttons");
+  const answered = postOf((await at("#w/fiber-cutover/topic/30")).el("#thread").innerHTML, 34);
+  assert.match(answered, /<section class="question done"/, "answered: no yellow edge");
+  assert.doesNotMatch(answered, /question owed|data-pick/);
+  assert.match(answered, /<div class="qlabel">Switchyard answered [^<]+<\/div>/);
+  assert.match(answered, /<p class="answered"><b>Switchyard's answer:<\/b> A, Move now with 2 workers<\/p>/);
+  // A question to the owner in a closed thread is owed by nobody: no edge.
+  owed.run(`data["topics/10"].state = "closed"`);
+  assert.doesNotMatch(owed.run(`postHtml(data["topics/10"].posts.find(p => p.id === 18), threadCtx(data["topics/10"]))`), /question owed/);
+  const css = fs.readFileSync(path.join(__dirname, "app.css"), "utf8");
+  const rule = sel => css.match(new RegExp(`\\n${sel.replace(/\./g, "\\.")} \\{[^}]*\\}`))[0];
+  assert.match(rule(".question.owed"), /var\(--lamp\)/, "yellow while owed");
+  assert.doesNotMatch(rule(".question"), /lamp/, "and only then");
+});
+
+test("day lines, the header line and the activity line are placed as ruled; an event line is centred", async () => {
+  const now = new Date(2026, 11, 7, 12, 0).getTime();   // Monday 7 Dec 2026
+  const page = boot({ fixtures: true, fetch: fromFixtures, hash: "#needs", wide: true, now });
+  await settle();
+  const d = (day, h) => new Date(2026, 11, day, h, 0).getTime();
+  const t = thread([mkPost(1, "owner", d(3, 9)), mkPost(2, "design", d(6, 9)), mkPost(3, "design", d(6, 23)), { ...mkPost(4, "yardd", d(7, 8)), kind: "event", text: "Design copied in flywheel." }, mkPost(5, "owner", d(7, 9))],
+    { activity: [{ role: "design", state: "working", since: d(7, 9) }] });
+  const html = page.run(`threadPosts(${JSON.stringify(t)})`);
+  const seq = [...html.matchAll(/<p class="day" role="separator">([^<]+)<\/p>|id="post-(\d+)"|id="activity"/g)].map(m => m[1] || (m[2] ? `#${m[2]}` : "activity"));
+  assert.deepEqual(seq, ["Thu 3 Dec", "#1", "Yesterday", "#2", "#3", "Today", "#4", "#5", "activity"], "a line for each day, the activity line after the last post");
+  assert.equal(page.run(`dayLabel(${new Date(2025, 10, 28, 9).getTime()})`), "Fri 28 Nov 2025", "an earlier year shows its year");
+  // The header: Back, the title, a line with the channel and the members, then More.
+  const head = (await at("#w/fiber-cutover/topic/30")).el("#thread").innerHTML.match(/<header>[^]*?<\/header>/)[0];
+  const at_ = s => head.indexOf(s);
+  assert.ok(at_('class="back"') < at_('id="thread-title"') && at_('id="thread-title"') < at_('class="where"') && at_('class="where"') < at_("data-more="), head);
+  assert.match(head, /<p class="where">Fiber cutover\. You, surveyor, flywheel, switchyard, coordinator and design\./);
+  const css = fs.readFileSync(path.join(__dirname, "app.css"), "utf8");
+  assert.match(css, /\n\.event \{[^}]*text-align: center;/);
+  assert.match(css, /\n\.day \{[^}]*text-align: center;/);
 });
