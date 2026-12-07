@@ -12,6 +12,7 @@ use rune::{Env, Key, KeyEvent, Mods, Runtime};
 use crate::client::{Answer, Fetch, NoAnswer};
 use crate::fixtures::Fake;
 use crate::profile::Profile;
+use crate::bundle::Info;
 use crate::ui::{self, Device, Read, Screen, State};
 
 const PHONE: (f32, f32) = (390.0, 844.0);
@@ -27,6 +28,10 @@ fn device(size: (f32, f32), profile: Profile) -> Device {
     Device {
         phone: size == PHONE,
         profile,
+        info: Info {
+            version: "7.8.9".into(),
+            commit: Some("abc123def456".into()),
+        },
         now: || NOW,
     }
 }
@@ -521,11 +526,11 @@ fn home_with(profile: Profile, size: (f32, f32)) -> Runtime<State> {
 }
 
 fn version_line() -> String {
-    format!("Version {}", env!("CARGO_PKG_VERSION"))
+    "Version 7.8.9".to_owned()
 }
 
 fn commit_line() -> String {
-    format!("Commit {}", ui::COMMIT.unwrap_or("not recorded"))
+    "Commit abc123def456".to_owned()
 }
 
 #[test]
@@ -598,4 +603,26 @@ fn a_press_on_the_warning_opens_about() {
     rt.click("profile-warning");
     rt.frame(1.0 / 60.0);
     assert!(texts(&rt).contains(&"Profile ends on 3 Dec 2026".to_owned()));
+}
+
+static CLOCK: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(NOW);
+
+#[test]
+fn an_open_home_follows_the_clock_when_it_is_drawn_again() {
+    let fake = Arc::new(Fake::console());
+    let device = Device {
+        phone: true,
+        profile: Profile::Ends(NOW + 15 * DAY),
+        info: Info::unbundled(),
+        now: || CLOCK.load(std::sync::atomic::Ordering::SeqCst),
+    };
+    let mut rt = runtime_with(&fake, kept(KEPT), device, PHONE);
+    rt.update(|st, _| ui::refresh(st));
+    until(&mut rt, home_settled);
+    assert!(!has(&rt, "profile-warning"));
+    CLOCK.store(NOW + DAY, std::sync::atomic::Ordering::SeqCst);
+    // What the periodic tick does: an update that changes nothing but draws again.
+    rt.update(|_, _| {});
+    rt.frame(1.0 / 60.0);
+    assert!(texts(&rt).contains(&"Profile ends in 14 days".to_owned()));
 }

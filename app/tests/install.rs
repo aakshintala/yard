@@ -49,7 +49,7 @@ fn profile(team: &str, app_id: &str) -> Vec<u8> {
 <plist version="1.0"><dict>
   <key>Platform</key><array><string>OSX</string></array>
   <key>TeamIdentifier</key><array><string>{team}</string></array>
-  <key>ExpirationDate</key><date>2099-01-01T00:00:00Z</date>
+  <key>ExpirationDate</key><date>9999-12-31T00:00:00Z</date>
   <key>Entitlements</key><dict>
     <key>com.apple.application-identifier</key><string>{app_id}</string>
     <key>com.apple.developer.aps-environment</key><string>development</string>
@@ -166,5 +166,72 @@ fn a_matching_profile_passes_the_settings_check() {
         err.trim(),
         "install.py mac: refused:\n- The app is built and signed only on a Mac"
     );
+    std::fs::remove_dir_all(dir).ok();
+}
+
+/// The iPhone's profile is checked too when the file names one, whichever platform is installed.
+#[test]
+fn installing_on_the_mac_checks_the_iphone_profile_too() {
+    let dir = scratch("other");
+    std::fs::write(
+        dir.join("signing.toml"),
+        format!("{SETTINGS}\n[iphone]\nprofile = \"phone.mobileprovision\"\n"),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("mac.provisionprofile"),
+        profile("ABCDE12345", "ABCDE12345.org.test.yard"),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("phone.mobileprovision"),
+        profile("ZZZZZ99999", "ZZZZZ99999.org.other.app"),
+    )
+    .unwrap();
+    let file = dir.join("signing.toml");
+    let (ok, err) = install(&["mac", "--check", "--settings", file.to_str().unwrap()], &[]);
+    assert!(!ok);
+    assert!(
+        err.contains("The iPhone profile is for team ZZZZZ99999; the settings file says ABCDE12345"),
+        "{err}"
+    );
+    std::fs::remove_dir_all(dir).ok();
+}
+
+/// A failed copy over an installed app leaves the installed app in place.
+#[test]
+fn a_failed_copy_leaves_the_installed_mac_app() {
+    let dir = scratch("ditto");
+    let dest = dir.join("Yard.app");
+    std::fs::create_dir_all(dest.join("Contents")).unwrap();
+    std::fs::write(
+        dest.join("Contents/Info.plist"),
+        b"<?xml version=\"1.0\"?><plist><dict><key>CFBundleIdentifier</key><string>org.test.yard</string></dict></plist>",
+    )
+    .unwrap();
+    let bin = dir.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let ditto = bin.join("ditto");
+    std::fs::write(&ditto, "#!/bin/sh\nmkdir -p \"$2\"\nexit 1\n").unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&ditto, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let code = format!(
+        "import sys, pathlib, subprocess\nsys.path.insert(0, {app:?})\nimport install\n\
+         install.MAC_DEST = pathlib.Path({dest:?})\n\
+         try:\n    install.install_mac(pathlib.Path({dir:?}), {{'bundle_id': 'org.test.yard'}})\n\
+         except subprocess.CalledProcessError:\n    pass\n",
+        app = app_dir().to_str().unwrap(),
+        dest = dest.to_str().unwrap(),
+        dir = dir.to_str().unwrap(),
+    );
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+    let out = Command::new("python3")
+        .args(["-c", &code])
+        .env("PATH", path)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(dest.join("Contents/Info.plist").is_file(), "installed app was removed");
+    assert!(!dir.join("Yard.app.installing").exists());
     std::fs::remove_dir_all(dir).ok();
 }

@@ -8,6 +8,7 @@ use rune::{App, AppHandle, AppSpec, Cx, El, MenuItem, TextEdit, Tx, col, row, te
 use rune_kit::{Button, ButtonVariant, Dialog, Kit, TextInput};
 
 use crate::address;
+use crate::bundle::{self, Info};
 use crate::client::{self, Fetch, Http, Nav, ReadError};
 use crate::profile::{self, Profile};
 
@@ -15,17 +16,17 @@ use crate::profile::{self, Profile};
 pub const APP_ID: &str = "dev.yard.app";
 /// The settings key of the kept origin.
 const ORIGIN: &str = "origin";
-/// The commit the install script built, compiled in; unset in other builds.
-pub const COMMIT: Option<&str> = option_env!("YARD_COMMIT");
 
 /// What the app knows of the device it runs on.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub struct Device {
     /// The iPhone, where About opens from a row at the foot of Home; on the Mac it opens from the
     /// app's menu.
     pub phone: bool,
     /// The profile the app was installed with.
     pub profile: Profile,
+    /// The version and commit the app's bundle records.
+    pub info: Info,
     /// The clock, in milliseconds since 1970 UTC.
     pub now: fn() -> i64,
 }
@@ -36,6 +37,7 @@ impl Device {
         Device {
             phone: cfg!(target_os = "ios"),
             profile: profile::embedded(),
+            info: bundle::embedded(),
             now: profile::now_ms,
         }
     }
@@ -379,11 +381,11 @@ fn home_view(home: &Home, device: &Device, k: &Kit) -> El {
 fn about_sheet(st: &State, k: &Kit, width: f32, layer: &mut Vec<El>) {
     let line = |s: String, key: &str| text(s).font(k.ty.ui).color(k.c.text_base).key(key);
     let mut body = col().gap(8.0).px(16.0).pb(16.0).child(line(
-        format!("Version {}", env!("CARGO_PKG_VERSION")),
+        format!("Version {}", st.device.info.version),
         "about-version",
     ));
     body = body.child(line(
-        format!("Commit {}", COMMIT.unwrap_or("not recorded")),
+        format!("Commit {}", st.device.info.commit.as_deref().unwrap_or("not recorded")),
         "about-commit",
     ));
     if let Some(p) = profile::about_line(st.device.profile, (st.device.now)()) {
@@ -429,6 +431,17 @@ fn launch() -> State {
     )
 }
 
+/// How often the app draws again with no one touching it, so that Home's profile line follows
+/// the clock: the day changing, the end passing.
+const CLOCK_TICK: std::time::Duration = std::time::Duration::from_secs(60);
+
+fn keep_clock_fresh(handle: AppHandle<State>) {
+    std::thread::spawn(move || loop {
+        std::thread::sleep(CLOCK_TICK);
+        handle.update(|_, _| {});
+    });
+}
+
 /// The app on `device`, reading through `fetch` and keeping its origin in `prefs`.
 pub fn app(fetch: Arc<dyn Fetch>, prefs: Prefs, device: Device) -> App<State> {
     let spec = AppSpec::<State> {
@@ -443,7 +456,11 @@ pub fn app(fetch: Arc<dyn Fetch>, prefs: Prefs, device: Device) -> App<State> {
     }
     let handle = app.handle();
     let ready = handle.clone();
+    let clock = handle.clone();
     app.init(move || State::new(fetch, prefs, device, Some(handle)))
         // A kept origin goes straight to Home, which reads once the first frame is up.
-        .on_ready(move |_| ready.update(|st, _| refresh(st)))
+        .on_ready(move |_| {
+            ready.update(|st, _| refresh(st));
+            keep_clock_fresh(clock.clone());
+        })
 }

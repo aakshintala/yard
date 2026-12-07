@@ -252,6 +252,15 @@ def preflight(settings_path: Path, platform: str) -> tuple[dict[str, str], dict,
         profile = check_profile(settings, platform)
     except Refused as e:
         problems += e.problems
+    if settings is not None:
+        # The other platform's profile too, when the file names one: a wrong one is found now,
+        # not at the next install on that platform.
+        other = "iphone" if platform == "mac" else "mac"
+        try:
+            if parse_settings(settings_path.read_text()).get(other, {}).get("profile"):
+                check_profile(load_settings(settings_path, other), other)
+        except Refused as e:
+            problems += e.problems
     if sys.platform != "darwin":
         problems.append("The app is built and signed only on a Mac")
     else:
@@ -272,9 +281,9 @@ def git(*args: str) -> str:
     return run("git", *args, cwd=APP_DIR).stdout.strip()
 
 
-def build(platform: str, commit: str) -> Path:
-    """The release executable, with the commit compiled in for the About sheet."""
-    env = dict(os.environ, YARD_COMMIT=commit)
+def build(platform: str) -> Path:
+    """The release executable."""
+    env = dict(os.environ)
     cmd = ["cargo", "build", "--release", "--locked"]
     if platform == "iphone":
         env["IPHONEOS_DEPLOYMENT_TARGET"] = MIN_IOS
@@ -286,7 +295,7 @@ def build(platform: str, commit: str) -> Path:
     return out
 
 
-def info_plist(platform: str, settings: dict[str, str]) -> dict:
+def info_plist(platform: str, settings: dict[str, str], commit: str) -> dict:
     version = re.search(r'^version\s*=\s*"([^"]+)"', (APP_DIR / "Cargo.toml").read_text(), re.M).group(1)
     info = {
         "CFBundleDevelopmentRegion": "en",
@@ -297,6 +306,8 @@ def info_plist(platform: str, settings: dict[str, str]) -> dict:
         "CFBundleInfoDictionaryVersion": "6.0",
         "CFBundlePackageType": "APPL",
         "CFBundleShortVersionString": version,
+        # The About sheet reads the commit from here.
+        "YardCommit": commit,
         # Rises with every commit, so the device takes each install as newer.
         "CFBundleVersion": git("rev-list", "--count", "HEAD") or "1",
     }
@@ -338,7 +349,7 @@ def entitlements(platform: str, settings: dict[str, str]) -> dict:
     }
 
 
-def bundle(platform: str, settings: dict[str, str], binary: Path, identity: str) -> Path:
+def bundle(platform: str, settings: dict[str, str], binary: Path, identity: str, commit: str) -> Path:
     """Yard.app under target/install/<platform>, with the profile embedded and signed."""
     app = APP_DIR / "target" / "install" / platform / "Yard.app"
     if app.exists():
@@ -352,7 +363,7 @@ def bundle(platform: str, settings: dict[str, str], binary: Path, identity: str)
         app.mkdir(parents=True)
         shutil.copy2(binary, app / EXECUTABLE)
         info, embedded = app / "Info.plist", app / "embedded.mobileprovision"
-    info.write_bytes(plistlib.dumps(info_plist(platform, settings)))
+    info.write_bytes(plistlib.dumps(info_plist(platform, settings, commit)))
     shutil.copy2(settings["profile"], embedded)
     with tempfile.NamedTemporaryFile("wb", suffix=".entitlements", delete=False) as f:
         f.write(plistlib.dumps(entitlements(platform, settings)))
@@ -375,8 +386,28 @@ def install_mac(app: Path, settings: dict[str, str]) -> None:
             held = None
         if held != settings["bundle_id"]:
             raise Refused([f"{MAC_DEST} is another app ({held or 'unreadable'}): move it away first"])
-        shutil.rmtree(MAC_DEST)
-    subprocess.run(["ditto", str(app), str(MAC_DEST)], check=True)
+    # Copy beside the old app and swap only once the copy is whole, so a failed or interrupted
+    # copy leaves the app that works.
+    new = MAC_DEST.with_name(MAC_DEST.name + ".installing")
+    old = MAC_DEST.with_name(MAC_DEST.name + ".old")
+    for stale in (new, old):
+        if stale.exists():
+            shutil.rmtree(stale)
+    try:
+        subprocess.run(["ditto", str(app), str(new)], check=True)
+    except BaseException:
+        shutil.rmtree(new, ignore_errors=True)
+        raise
+    if MAC_DEST.exists():
+        os.rename(MAC_DEST, old)
+    try:
+        os.rename(new, MAC_DEST)
+    except BaseException:
+        if old.exists():
+            os.rename(old, MAC_DEST)
+        raise
+    if old.exists():
+        shutil.rmtree(old)
     print(f"Installed {MAC_DEST}.")
 
 
@@ -431,7 +462,7 @@ def main(argv: list[str]) -> int:
         commit = git("rev-parse", "--short=12", "HEAD") or "unknown"
         if git("status", "--porcelain", "--", "."):
             commit += " with changes"
-        app = bundle(args.platform, settings, build(args.platform, commit), identity)
+        app = bundle(args.platform, settings, build(args.platform), identity, commit)
         if args.platform == "mac":
             install_mac(app, settings)
         else:

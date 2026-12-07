@@ -6,6 +6,6 @@ needs-you "Needs you: 3" 16 56 358 20 bg=#c0c0c0 ink=#202020
 about-row "" 16 812 61 24 bg=#c0c0c0 ink=#202020 label="About"
 - "About" 28 814 37 20 bg=#c0c0c0 ink=#202020
 - "About Yard" 47 367 278 16 bg=#e0e0e0 ink=#202020
-about-version "Version 0.1.0" 47 401 296 20 bg=#e0e0e0 ink=#202020
-about-commit "Commit not recorded" 47 429 296 20 bg=#e0e0e0 ink=#202020
+about-version "Version 7.8.9" 47 401 296 20 bg=#e0e0e0 ink=#202020
+about-commit "Commit abc123def456" 47 429 296 20 bg=#e0e0e0 ink=#202020
 about-profile "Profile ends on 20 Jun 2027" 47 457 296 20 bg=#e0e0e0 ink=#202020

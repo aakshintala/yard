@@ -94,7 +94,7 @@ python3 app/install.py iphone --check   # the preflight alone
 
 It reads `~/.config/yard/app/signing.toml`, or the file `--settings` or `YARD_APP_SIGNING` names. `signing.example.toml` lists its keys; the script refuses a file that still holds any of its values. Its first act is a preflight: the settings file, that the profile is for the file's team and identifier and allows push and associated domains, the pinned Rust toolchain and, for the iPhone, the `aarch64-apple-ios` and `aarch64-apple-ios-sim` targets, and a certificate in the keychain that the profile allows. It lists everything missing at once, with how to add it.
 
-Signing may stop on a Keychain prompt for the certificate's key, which the owner answers. The build compiles in the commit it was made from (`YARD_COMMIT`); the About sheet shows it with the version and the day the profile ends, which the app reads from the profile in its own bundle. From 14 days before that day Home shows a line saying so. A build with no profile (`run-mac.sh`, the simulator) shows neither.
+Signing may stop on a Keychain prompt for the certificate's key, which the owner answers. The build writes the commit it was made from into the bundle's `Info.plist`; the About sheet shows it and the version, read from there, with the day the profile ends, which the app reads from the profile in its own bundle. From 14 days before that day Home shows a line saying so. A build with no profile (`run-mac.sh`, the simulator) shows neither.
 
 A profile lasts a year. To renew it, make it again on the developer site, replace the file the settings name, and run the script again.
 
