@@ -3,6 +3,8 @@
 //! ended, was asked to stop or ran past `activation_max_minutes`, then
 //! starts the queued ones the store says may start: it builds each brief,
 //! records it, and starts the job as kind `activation` on `[service] host`.
+//! When one ends, the `delegate` jobs it started, tagged with its id, are
+//! stopped and their tokens recorded on its row.
 //! What starts and how one ended are the store's rules
 //! ([`Store::startable_activations`], [`Store::end_activation`]).
 
@@ -113,11 +115,19 @@ fn end_if_over(
     if matches!(exit, Exit::Stopped | Exit::Timeout) || handle.is_none() {
         jobs.stop(&key).map_err(|error| error.to_string())?;
     }
+    // The jobs it delegated end with it, and their tokens are its role's
+    // (roles.md section 3, "An activation delegates"). One that cannot be
+    // stopped or listed leaves the row running for the next tick.
+    let tag = crate::ports::job_runner::activation_tag(row.id);
+    let delegated = jobs
+        .end_delegated(&tag, handle.as_ref())
+        .map_err(|error| format!("its delegated jobs: {error}"))?;
     let ended = match (ended, &handle) {
         (Some(ended), _) => ended,
         (None, Some(handle)) => read(jobs, handle)?,
         (None, None) => Ended::default(),
     };
+    let ended = Ended { delegated, ..ended };
     store
         .end_activation(row.id, exit, &ended)
         .map_err(|error| error.to_string())?;
@@ -151,6 +161,7 @@ fn read(jobs: &dyn JobRunner, handle: &JobHandle) -> Result<Ended, String> {
         wall_ms: result.usage.duration_ms,
         cost_usd: result.usage.cost_usd,
         cost_per_session: result.usage.cost_per_session,
+        delegated: None,
     })
 }
 
@@ -2202,6 +2213,128 @@ mod tests {
         assert_eq!((today.tokens_in, today.wall_ms), (Some(8), Some(22_811)));
         // The run that gave no cost is counted, not read as zero.
         assert_eq!((today.cost_usd, today.cost_missing), (Some(0.25), 1));
+    }
+
+    /// R11: at its end an activation's delegated jobs still running are
+    /// stopped, and every job carrying its tag is counted, its own left out.
+    #[test]
+    fn the_end_stops_delegated_jobs_still_running_and_counts_their_tokens() {
+        let h = harness("");
+        let note = h.post("owner", ROLE, PostKind::Note, None);
+        let [id] = h.tick().try_into().unwrap();
+        let tag = format!("activation:{id}");
+        let running = h.jobs.delegate(&tag, Some(40), true);
+        h.jobs.delegate(&tag, Some(2), false);
+        let other = h.jobs.delegate("activation:999", Some(1_000), true);
+        h.post(ROLE, "", PostKind::Reply, Some(note));
+        h.tick();
+        assert_eq!(h.jobs.cancelled_delegated(), vec![running]);
+        assert!(!h.jobs.cancelled_delegated().contains(&other));
+        let row = h.row(id);
+        // The activation's own job (100 tokens) is in `tokens`, not here.
+        assert_eq!(row.tokens, Some(100));
+        assert_eq!(
+            (
+                row.delegated_jobs,
+                row.delegated_tokens,
+                row.delegated_unknown
+            ),
+            (Some(2), Some(42), Some(0))
+        );
+        assert_eq!(h.store.activation_tokens_today(ROLE).unwrap(), 142);
+        let [today] = h.store.cost_days(&[ROLE], 1).unwrap().try_into().unwrap();
+        assert_eq!(
+            (today.tokens, today.delegated_jobs, today.delegated_tokens),
+            (Some(100), 2, Some(42))
+        );
+    }
+
+    #[test]
+    fn an_activation_that_delegated_nothing_records_zero_jobs_and_zero_tokens() {
+        let h = harness("");
+        let row = h.row(settled_run(&h, Usage::default()));
+        assert_eq!(
+            (
+                row.delegated_jobs,
+                row.delegated_tokens,
+                row.delegated_unknown
+            ),
+            (Some(0), Some(0), Some(0))
+        );
+        let [today] = h.store.cost_days(&[ROLE], 1).unwrap().try_into().unwrap();
+        assert_eq!(
+            (
+                today.delegated_jobs,
+                today.delegated_tokens,
+                today.delegated_missing
+            ),
+            (0, Some(0), 0)
+        );
+    }
+
+    /// D-196-4 ruling 3: a delegated job with no usage adds 0 to the day's
+    /// cap and makes the activation's delegated tokens unknown.
+    #[test]
+    fn a_delegated_job_with_no_usage_makes_the_total_unknown_and_adds_zero_to_the_cap() {
+        let h = harness("");
+        let note = h.post("owner", ROLE, PostKind::Note, None);
+        let [id] = h.tick().try_into().unwrap();
+        let tag = format!("activation:{id}");
+        h.jobs.delegate(&tag, None, false);
+        h.jobs.delegate(&tag, Some(5), false);
+        h.post(ROLE, "", PostKind::Reply, Some(note));
+        h.tick();
+        let row = h.row(id);
+        assert_eq!(
+            (
+                row.delegated_jobs,
+                row.delegated_tokens,
+                row.delegated_unknown
+            ),
+            (Some(2), None, Some(1))
+        );
+        let json = serde_json::to_value(&row).unwrap();
+        assert!(json["delegated_tokens"].is_null(), "{json}");
+        assert_eq!(h.store.activation_tokens_today(ROLE).unwrap(), 105);
+        let [today] = h.store.cost_days(&[ROLE], 1).unwrap().try_into().unwrap();
+        assert_eq!(
+            (
+                today.delegated_jobs,
+                today.delegated_tokens,
+                today.delegated_missing
+            ),
+            (2, None, 1)
+        );
+    }
+
+    /// A delegated job another activation resumes keeps the first one's
+    /// tag, so its tokens count to the first activation, not the resumer.
+    #[test]
+    fn a_delegated_job_a_later_activation_resumes_counts_to_the_first() {
+        let h = harness("");
+        h.jobs.hold(true);
+        h.park(ticket(&h.store, "one", &[]).id);
+        h.park(ticket(&h.store, "two", &[]).id);
+        let [first, later] = h.tick().try_into().unwrap();
+        let first_tag = format!("activation:{first}");
+        let job = h.jobs.delegate(&first_tag, Some(10), false);
+        // The later activation resumes it.
+        let resumed = h.jobs.resume_delegated(&job, Some(7)).unwrap();
+        assert_eq!(h.jobs.delegated_tag(&resumed), Some(first_tag));
+        h.store.stop_activation(later).unwrap();
+        h.tick();
+        let later = h.row(later);
+        assert_eq!(
+            (later.delegated_jobs, later.delegated_tokens),
+            (Some(0), Some(0))
+        );
+        h.store.stop_activation(first).unwrap();
+        h.tick();
+        let first = h.row(first);
+        assert_eq!(
+            (first.delegated_jobs, first.delegated_tokens),
+            (Some(2), Some(17))
+        );
     }
 
     /// P-467: a resumed run on Claude Code reports its session's cost so

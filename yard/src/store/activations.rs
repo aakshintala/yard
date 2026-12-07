@@ -167,6 +167,14 @@ pub struct Activation {
     pub cost_usd: Option<f64>,
     /// Whether `cost_usd` is the session's total so far (P-467).
     pub cost_per_session: Option<bool>,
+    /// The jobs it delegated (section 3, "An activation delegates"), read
+    /// at its end: how many, their tokens, and how many gave no usage.
+    /// `delegated_tokens` is `None`, shown `unknown`, when any gave none
+    /// (D-196-4, 3). All `None` while it runs, and when its runner could
+    /// not list them.
+    pub delegated_jobs: Option<i64>,
+    pub delegated_tokens: Option<i64>,
+    pub delegated_unknown: Option<i64>,
     pub log: Option<String>,
     pub retry_of: Option<i64>,
     pub again: bool,
@@ -196,7 +204,8 @@ const COLUMNS: &str = "id, role, subject_kind, subject_id, ticket, state, end_re
      model, family, brief_bytes, stable_bytes, stable_hash, lessons_applied, lessons_left_out, \
      queued_at, started_at, ended_at, tokens, usage_unknown, log, retry_of, again, uncapped, \
      started_by, stop_requested_at, resumes, resumed, tokens_in, cache_read, cache_write, \
-     tokens_out, wall_ms, cost_usd, cost_per_session";
+     tokens_out, wall_ms, cost_usd, cost_per_session, delegated_jobs, delegated_tokens, \
+     delegated_unknown";
 
 fn row_activation(row: &Row<'_>) -> rusqlite::Result<Activation> {
     let kind: String = row.get(2)?;
@@ -257,6 +266,9 @@ fn row_activation(row: &Row<'_>) -> rusqlite::Result<Activation> {
         wall_ms: row.get(33)?,
         cost_usd: row.get(34)?,
         cost_per_session: row.get(35)?,
+        delegated_jobs: row.get(36)?,
+        delegated_tokens: row.get(37)?,
+        delegated_unknown: row.get(38)?,
     })
 }
 
@@ -313,10 +325,26 @@ pub struct Ended {
     pub cost_usd: Option<f64>,
     /// Whether `cost_usd` is the harness session's total so far (P-467).
     pub cost_per_session: Option<bool>,
+    /// What the jobs it delegated used; `None` when its runner cannot list
+    /// them.
+    pub delegated: Option<Delegated>,
 }
 
 // A cost is read from JSON, which has no NaN.
 impl Eq for Ended {}
+
+/// What the jobs an activation delegated used, read from the `delegate` job
+/// records tagged with its id, its own job left out (section 3, "An
+/// activation delegates").
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Delegated {
+    pub jobs: u64,
+    /// Input plus output tokens of the jobs whose record gives usage.
+    pub tokens: u64,
+    /// The jobs whose record gives no usage: each adds 0 to the day cap,
+    /// and makes the activation's `delegated_tokens` unknown.
+    pub unknown: u64,
+}
 
 impl Store {
     fn activating(&self, role: &str) -> Option<&Activating> {
@@ -787,13 +815,14 @@ impl Store {
     }
 
     /// The tokens `role`'s activations have used this UTC day: each one that
-    /// ended today, by its reported total, and each running one, by its last
+    /// ended today, by its reported total and the tokens of the jobs it
+    /// delegated that gave usage, and each running one, by its last
     /// reported figure ([`Store::record_running_tokens`]), whenever it
     /// started.
     pub fn activation_tokens_today(&self, role: &str) -> Result<u64, StoreError> {
         let day = self.now().0 - self.now().0.rem_euclid(DAY_MS);
         let used: i64 = self.conn.query_row(
-            "SELECT COALESCE(SUM(tokens), 0) FROM activations
+            "SELECT COALESCE(SUM(tokens), 0) + COALESCE(SUM(delegated_counted), 0) FROM activations
              WHERE role = ?1 AND (state = 'running' OR ended_at >= ?2)",
             params![role, day],
             |row| row.get(0),
@@ -1106,11 +1135,13 @@ impl Store {
         };
         let now = self.now();
         let figure = |value: Option<u64>| value.map(|value| value as i64);
+        let delegated = ended.delegated;
         self.conn.execute(
             "UPDATE activations SET state = 'ended', end_reason = ?2, ended_at = ?3, log = ?4,
                  tokens = ?5, usage_unknown = ?6, tokens_in = ?7, tokens_out = ?8,
                  cache_read = ?9, cache_write = ?10, wall_ms = ?11, cost_usd = ?12,
-                 cost_per_session = ?13
+                 cost_per_session = ?13, delegated_jobs = ?14, delegated_tokens = ?15,
+                 delegated_unknown = ?16, delegated_counted = ?17
              WHERE id = ?1",
             params![
                 id,
@@ -1126,6 +1157,12 @@ impl Store {
                 figure(ended.wall_ms),
                 ended.cost_usd,
                 ended.cost_per_session,
+                delegated.map(|d| d.jobs as i64),
+                delegated
+                    .filter(|d| d.unknown == 0)
+                    .map(|d| d.tokens as i64),
+                delegated.map(|d| d.unknown as i64),
+                delegated.map(|d| d.tokens as i64),
             ],
         )?;
         self.revoke_activation_tokens(id)?;

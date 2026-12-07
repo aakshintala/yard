@@ -69,8 +69,8 @@ use crate::ports::clock::Clock;
 use crate::types::{TicketId, Timestamp};
 
 pub use activations::{
-    ATTACH_STALE_SECS, Activating, Activation, ActivationState, EndReason, Ended, Exit, Started,
-    WAKE_ON_FORMS, WakeOn,
+    ATTACH_STALE_SECS, Activating, Activation, ActivationState, Delegated, EndReason, Ended, Exit,
+    Started, WAKE_ON_FORMS, WakeOn,
 };
 pub use archive::{ARCHIVE_HITS, ArchiveHit, ArchiveRow};
 pub use brief_facts::EarlierActivation;

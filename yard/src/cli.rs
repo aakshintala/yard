@@ -1641,18 +1641,25 @@ fn cost_line(day: &crate::store::CostDay) -> String {
         ),
         None => "none recorded".to_string(),
     };
+    let delegated = match day.delegated_missing {
+        0 => n(day.delegated_tokens),
+        missing => format!("unknown ({missing} jobs with no usage)"),
+    };
     let per = match day.activations {
         0 => "-".to_string(),
         n => format!("{:.1}", day.journal_lines as f64 / n as f64),
     };
     format!(
-        "{} {}\tactivations {}\tin {} cache read {} cache write {} out {} wall {} ms\t\
+        "{} {}\tactivations {}\ttokens {}, delegated {delegated} in {} jobs\t\
+         in {} cache read {} cache write {} out {} wall {} ms\t\
          cost {} ({} with no cost)\tunprompted notes {}\tmisses {} by itself, {} by others\t\
          journal {} lines, {per} per activation, {} activations wrote none\t\
          long session: {session}",
         day.role,
         day.day,
         day.activations,
+        n(day.tokens),
+        day.delegated_jobs,
         n(day.tokens_in),
         n(day.cache_read),
         n(day.cache_write),
@@ -1679,8 +1686,17 @@ fn activation_line(row: &crate::store::Activation) -> String {
         (None, Some(tokens)) => format!(" {tokens} tokens"),
         (None, None) => String::new(),
     };
+    // A count of jobs with no usage reads `unknown`, never an exact 0.
+    let delegated = match (row.delegated_jobs, row.delegated_tokens) {
+        (None | Some(0), _) => String::new(),
+        (Some(jobs), Some(tokens)) => format!(", delegated {jobs} jobs {tokens} tokens"),
+        (Some(jobs), None) => format!(
+            ", delegated {jobs} jobs tokens unknown ({} with no usage)",
+            row.delegated_unknown.unwrap_or(0)
+        ),
+    };
     format!(
-        "A-{} {} {} {}{tokens} queued {}",
+        "A-{} {} {} {}{tokens}{delegated} queued {}",
         row.id,
         row.role,
         row.subject,
@@ -1921,6 +1937,7 @@ pub struct Env<'a> {
 /// `--direct` by opening the store and wiring the live adapters here.
 pub fn run(cli: &Cli) -> Result<Output, CliError> {
     check_arguments(&cli.command)?;
+    refuse_delegated_write(&cli.command, std::env::var_os("YARD_DELEGATED"))?;
     // git runs the helper; it reads git's request and asks yardd itself.
     if let Command::Credential { action, socket } = &cli.command {
         let config = cli.config.as_deref().map(Config::load).transpose()?;
@@ -1945,6 +1962,71 @@ pub fn run(cli: &Cli) -> Result<Output, CliError> {
     let mut request = request(&cli.command)?;
     request.token = token(config.as_ref(), &env_token)?;
     send(config.as_ref(), &request)
+}
+
+/// Refuse `command` in a job an activation delegated (`YARD_DELEGATED` set
+/// and not empty) unless it only reads (roles.md section 3, "An activation
+/// delegates"): the activation makes every write itself. Checked before any
+/// token is looked for, so a write never falls back to the role user's
+/// token file, and before `--direct`, which writes the store itself.
+fn refuse_delegated_write(
+    command: &Command,
+    delegated: Option<std::ffi::OsString>,
+) -> Result<(), CliError> {
+    if delegated.is_none_or(|value| value.is_empty()) || reads_only(command) {
+        return Ok(());
+    }
+    Err(CliError::Usage(
+        "YARD_DELEGATED is set: a job an activation delegated only reads; \
+         the activation makes every write to the store itself"
+            .to_string(),
+    ))
+}
+
+/// Whether `command` writes nothing to the store. A command not listed is
+/// taken to write, so a new one is refused to a delegated job until it is
+/// listed here. A GitHub token is a read only in its read-only form. A read
+/// of the board for a role still records which posts the role picked up, as
+/// any read does.
+fn reads_only(command: &Command) -> bool {
+    matches!(
+        command,
+        Command::Ticket {
+            command: TicketCommand::Show { .. } | TicketCommand::List { .. },
+        } | Command::Events { .. }
+            | Command::Read { .. }
+            | Command::Wait { .. }
+            | Command::Status { role: None, .. }
+            | Command::Commitment {
+                command: CommitmentCommand::List { .. },
+            }
+            | Command::Lesson {
+                command: LessonCommand::List { .. },
+            }
+            | Command::Journal {
+                command: JournalCommand::List { .. } | JournalCommand::Show { .. },
+            }
+            | Command::Activation {
+                command: ActivationCommand::Brief { .. }
+                    | ActivationCommand::List { .. }
+                    | ActivationCommand::Show { .. }
+                    | ActivationCommand::Cost { .. },
+            }
+            | Command::Improve {
+                command: ImproveCommand::Inputs { .. },
+            }
+            | Command::Job {
+                command: JobCommand::Show { .. },
+            }
+            | Command::Work {
+                command: WorkCommand::List,
+            }
+            | Command::Pipeline { .. }
+            | Command::GhToken {
+                read_only: true,
+                ..
+            }
+    )
 }
 
 /// Send `request` to `yardd`: to the network API at [`api_url`], else on the
@@ -12125,6 +12207,74 @@ esac
             "{}",
             by_topic.text
         );
+    }
+
+    /// R11, D-196-4 ruling 3: `yard activation cost` shows delegated tokens
+    /// beside the activations' own, and "unknown" with the count of jobs that
+    /// gave no usage.
+    #[test]
+    fn the_cost_line_shows_delegated_tokens_beside_the_own_or_unknown() {
+        let mut day = crate::store::CostDay {
+            role: "flywheel".to_string(),
+            day: "2026-12-07".to_string(),
+            activations: 2,
+            tokens: Some(100),
+            delegated_jobs: 3,
+            delegated_tokens: Some(42),
+            delegated_missing: 0,
+            tokens_in: None,
+            cache_read: None,
+            cache_write: None,
+            tokens_out: None,
+            wall_ms: None,
+            cost_usd: None,
+            cost_missing: 0,
+            unprompted_notes: 0,
+            misses_by_role: 0,
+            misses_by_others: 0,
+            journal_lines: 0,
+            journal_none: 0,
+            session: None,
+        };
+        assert!(
+            cost_line(&day).contains("\ttokens 100, delegated 42 in 3 jobs\t"),
+            "{}",
+            cost_line(&day)
+        );
+        day.delegated_tokens = None;
+        day.delegated_missing = 1;
+        assert!(
+            cost_line(&day)
+                .contains("\ttokens 100, delegated unknown (1 jobs with no usage) in 3 jobs\t"),
+            "{}",
+            cost_line(&day)
+        );
+    }
+
+    /// A delegated job's `yard` reads and never writes.
+    #[test]
+    fn with_yard_delegated_set_the_cli_refuses_writes_and_allows_reads() {
+        let parse = |args: &[&str]| {
+            Cli::try_parse_from(std::iter::once("yard").chain(args.iter().copied()))
+                .unwrap()
+                .command
+        };
+        let set = Some(std::ffi::OsString::from("1"));
+        let write = parse(&["close", "7", "--by", "surveyor"]);
+        let error = refuse_delegated_write(&write, set.clone()).unwrap_err();
+        assert!(
+            error.to_string().contains("YARD_DELEGATED is set"),
+            "{error}"
+        );
+        for read in [
+            &["status"][..],
+            &["ticket", "list"],
+            &["activation", "cost"],
+        ] {
+            refuse_delegated_write(&parse(read), set.clone()).unwrap();
+        }
+        refuse_delegated_write(&write, None).unwrap();
+        refuse_delegated_write(&write, Some(std::ffi::OsString::new())).unwrap();
     }
 }
 

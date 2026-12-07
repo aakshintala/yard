@@ -98,6 +98,15 @@ pub struct CostDay {
     /// `YYYY-MM-DD`.
     pub day: String,
     pub activations: i64,
+    /// The activations' own input plus output tokens.
+    pub tokens: Option<i64>,
+    /// The jobs those activations delegated (section 3, "An activation
+    /// delegates"), their input plus output tokens, and how many gave no
+    /// usage. `delegated_tokens` is `None` when any gave none, or when no
+    /// activation of the day recorded its delegated jobs.
+    pub delegated_jobs: i64,
+    pub delegated_tokens: Option<i64>,
+    pub delegated_missing: i64,
     pub tokens_in: Option<i64>,
     pub cache_read: Option<i64>,
     pub cache_write: Option<i64>,
@@ -377,6 +386,10 @@ impl Store {
                     role: role.to_string(),
                     day: day.clone(),
                     activations: 0,
+                    tokens: None,
+                    delegated_jobs: 0,
+                    delegated_tokens: None,
+                    delegated_missing: 0,
                     tokens_in: None,
                     cache_read: None,
                     cache_write: None,
@@ -400,7 +413,8 @@ impl Store {
         let mut statement = self.conn.prepare(
             "SELECT a.role, date(a.ended_at / 1000, 'unixepoch') AS day, count(*),
                     SUM(a.tokens_in), SUM(a.cache_read), SUM(a.cache_write), SUM(a.tokens_out),
-                    SUM(a.wall_ms)
+                    SUM(a.wall_ms), SUM(a.tokens), coalesce(SUM(a.delegated_jobs), 0),
+                    SUM(a.delegated_counted), coalesce(SUM(a.delegated_unknown), 0)
              FROM activations a
              WHERE a.state = 'ended' AND date(a.ended_at / 1000, 'unixepoch') >= ?1
              GROUP BY a.role, day",
@@ -416,6 +430,13 @@ impl Store {
                 entry.cache_write = row.get(5)?;
                 entry.tokens_out = row.get(6)?;
                 entry.wall_ms = row.get(7)?;
+                entry.tokens = row.get(8)?;
+                entry.delegated_jobs = row.get(9)?;
+                entry.delegated_missing = row.get(11)?;
+                entry.delegated_tokens = match entry.delegated_missing {
+                    0 => row.get(10)?,
+                    _ => None,
+                };
             }
         }
         // One cost figure per session (P-467). A run whose cost is its

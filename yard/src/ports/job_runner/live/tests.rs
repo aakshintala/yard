@@ -42,6 +42,12 @@ run|resume)
     printf '%s' "${YARD_TOKEN-unset}" > "$dir/run-$n.token"
     printf '%s' "${YARD_URL-unset}" > "$dir/run-$n.url"
     printf '%s' "${YARD_CONFIG-unset}" > "$dir/run-$n.config"
+    printf '%s' "${YARD_DELEGATED-unset}" > "$dir/run-$n.delegated"
+    printf '%s' "${DELEGATE_TAG-unset}" > "$dir/run-$n.tag"
+    printf '%s' "${DELEGATE_NO_FIBER-unset}" > "$dir/run-$n.nofiber"
+    if [ -n "$DELEGATE_TAG" ]; then printf '%s' "$DELEGATE_TAG" > "$dir/job-$n.tag"; fi
+    # An activation that delegates: a bare `delegate run`, found on PATH.
+    if [ -f "$dir/nest" ]; then rm "$dir/nest"; delegate run --model nested > /dev/null; fi
     hold() {
         echo $$ > "$dir/run-started.tmp" && mv "$dir/run-started.tmp" "$dir/run-started"
         while [ ! -f "$dir/release" ] && [ -d "$dir" ]; do sleep 0.01; done
@@ -49,6 +55,14 @@ run|resume)
     if [ -f "$dir/hold" ]; then hold; fi
     echo "job-$n"
     if [ -f "$dir/hold-after" ]; then hold; fi
+    ;;
+list)
+    for f in "$dir"/job-*.tag; do
+        [ -f "$f" ] && [ "$(cat "$f")" = "$3" ] || continue
+        id=$(basename "$f" .tag)
+        if [ "$4" = "--running" ] && [ ! -f "$dir/$id.running" ]; then continue; fi
+        echo "$id"
+    done
     ;;
 cancel)
     : > "$dir/$2.cancelled"
@@ -566,6 +580,66 @@ fn an_activation_job_runs_its_brief_on_the_roles_model_with_yard_activation_set(
     assert_eq!(activation, "9\n");
     let token = fs::read_to_string(setup.bin("run-1.token")).unwrap();
     assert_eq!(token, "role-token-for-9");
+}
+
+/// R11 and D-196-4 ruling 2: an activation runs with its tag and with Fiber
+/// off, and a job it delegates with a bare `delegate run` goes through the
+/// shim, so it has the activation's id but no token and `YARD_DELEGATED=1`.
+/// At the end its jobs still running are cancelled and counted, its own not.
+#[test]
+fn an_activations_delegated_job_runs_without_its_token_and_ends_with_it() {
+    let setup = Setup::new("delegated");
+    let runner = setup.runner();
+    setup.record("DONE", "Read the diff.");
+    fs::write(setup.bin("nest"), "").unwrap();
+    let spec = JobSpec {
+        head: None,
+        kind: JobKind::Activation,
+        brief: "## How an activation works\n\nThe brief.\n".to_string(),
+        activation: Some(super::super::ActivationJob {
+            id: 9,
+            model: "example/role:high".to_string(),
+            timeout_ms: 60_000,
+            token: "role-token-for-9".to_string(),
+        }),
+        ..setup.spec(JobKind::Activation)
+    };
+    let key = "t-0-activation-1000-9";
+    let job = runner.start(key, &spec).unwrap();
+    wait_for_file(&setup.root.join(format!("state/{key}/exit")));
+    assert_eq!(
+        runner.wait_for(&job, MINUTE).unwrap(),
+        Some(JobState::Succeeded)
+    );
+    let read = |name: &str| fs::read_to_string(setup.bin(name)).unwrap();
+    // The activation itself.
+    assert_eq!(read("run-1.token"), "role-token-for-9");
+    assert_eq!(read("run-1.delegated"), "unset");
+    assert_eq!(read("run-1.tag"), "activation:9");
+    assert_eq!(read("run-1.nofiber"), "1");
+    // The job it delegated.
+    assert_eq!(read("run-2.args"), "--model nested\n");
+    assert_eq!(read("run-2.token"), "unset");
+    assert_eq!(read("run-2.delegated"), "1");
+    assert_eq!(read("run-2.activation"), "9\n");
+    assert_eq!(read("run-2.tag"), "activation:9");
+    // It still runs at the end, and another activation's job is left alone.
+    fs::write(setup.bin("job-2.running"), "").unwrap();
+    fs::write(setup.bin("job-7.tag"), "activation:10").unwrap();
+    fs::write(setup.bin("job-7.running"), "").unwrap();
+    let ended = runner.end_delegated("activation:9", Some(&job)).unwrap();
+    assert!(setup.bin("job-2.cancelled").exists());
+    assert!(!setup.bin("job-1.cancelled").exists());
+    assert!(!setup.bin("job-7.cancelled").exists());
+    let tokens = runner.result(&job).unwrap().tokens.unwrap();
+    assert_eq!(
+        ended,
+        Some(crate::store::Delegated {
+            jobs: 1,
+            tokens,
+            unknown: 0
+        })
+    );
 }
 
 #[test]

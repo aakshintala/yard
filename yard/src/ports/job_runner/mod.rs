@@ -41,6 +41,13 @@ pub enum JobKind {
     Activation,
 }
 
+/// The `DELEGATE_TAG` an activation's job runs with, so every `delegate`
+/// job it starts carries it on its record (`docs/design/roles.md`, section
+/// 3, "An activation delegates").
+pub fn activation_tag(id: i64) -> String {
+    format!("activation:{id}")
+}
+
 /// What an activation's job needs beyond its brief.
 #[derive(Clone, PartialEq, Eq)]
 pub struct ActivationJob {
@@ -655,6 +662,21 @@ pub trait JobRunner {
     /// counts it before the job ends (roles.md section 3).
     fn reported_tokens(&self, job: &JobHandle) -> Result<Option<u64>, PortError> {
         let _ = job;
+        Ok(None)
+    }
+
+    /// End the jobs an activation delegated (`docs/design/roles.md`,
+    /// section 3, "An activation delegates"): cancel each `delegate` job
+    /// carrying `tag` that still runs, then read what every job carrying it
+    /// used. `own`, the activation's own job, is left out: started through
+    /// `delegate run`, its record carries the tag too. `None` from a runner
+    /// that cannot list jobs by tag.
+    fn end_delegated(
+        &self,
+        tag: &str,
+        own: Option<&JobHandle>,
+    ) -> Result<Option<crate::store::Delegated>, PortError> {
+        let _ = (tag, own);
         Ok(None)
     }
 

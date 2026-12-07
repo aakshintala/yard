@@ -864,6 +864,92 @@ fn a_job_given_yardds_environment_ends_as_its_lane_over_the_network_api() {
     assert_eq!(handoff.outcome, "done");
 }
 
+/// R11: a job an activation delegated runs with `YARD_DELEGATED=1` and no
+/// `YARD_TOKEN`. Its `yard` refuses every write before it reads a token,
+/// though the config's token file holds a token valid for the role, and
+/// still reads.
+#[test]
+fn a_delegated_jobs_yard_refuses_a_write_with_a_valid_token_file_and_reads() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let world = world_from(
+        "command-delegated",
+        Duration::from_secs(5),
+        None,
+        None,
+        &enforced(),
+    );
+    tokens(&world);
+    let activation = crate::store::testing::running_activation(&world.store, "surveyor");
+    let token = "yard_role_delegatedjobtokenforthenetwork";
+    world
+        .store
+        .issue_activation_token(
+            activation,
+            "surveyor",
+            &actor::hash(token),
+            Timestamp(i64::MAX),
+        )
+        .unwrap();
+    let token_file = world.dir.join("surveyor.token");
+    std::fs::write(&token_file, token).unwrap();
+    std::fs::set_permissions(&token_file, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let config = world.dir.join("client.toml");
+    let text = crate::config::testing::text("yard.db").replacen(
+        "# token_file = \"surveyor.token\"",
+        &format!(
+            "token_file = {:?}\nurl = {:?}",
+            token_file.display().to_string(),
+            url(&world)
+        ),
+        1,
+    );
+    std::fs::write(&config, text).unwrap();
+    let yard = |delegated: Option<&str>, args: &[&str]| {
+        let mut command = std::process::Command::new(crate::worker::tests::yard_binary());
+        command
+            .args(args)
+            .env("YARD_CONFIG", &config)
+            .env_remove("YARD_URL")
+            .env_remove("YARD_TOKEN")
+            .env_remove("YARD_DELEGATED");
+        if let Some(delegated) = delegated {
+            command.env("YARD_DELEGATED", delegated);
+        }
+        command.output().unwrap()
+    };
+    let post = [
+        "post",
+        "--from",
+        "surveyor",
+        "--to",
+        "owner",
+        "--kind",
+        "note",
+        "--headline",
+        "Write this from a delegated job",
+        "--text",
+        "x",
+    ];
+    let out = yard(Some("1"), &post);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success(), "{stderr}");
+    assert!(stderr.contains("YARD_DELEGATED is set"), "{stderr}");
+    let out = yard(Some("1"), &["status"]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    // The token file is what the read used: without YARD_DELEGATED the same
+    // call writes.
+    let out = yard(None, &post);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
 /// An activation's job on `yardd`'s own host reaches it at the network API
 /// too, with its activation's token, which is accepted there while the
 /// activation runs. A role token of no activation stays refused there.

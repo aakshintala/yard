@@ -48,6 +48,19 @@ pub struct FakeJobRunner {
     through_tool: std::cell::Cell<bool>,
     /// The files this runner wrote under the temp dir, removed when it drops.
     written: RefCell<Vec<std::path::PathBuf>>,
+    /// `delegate` job records by tag, as `delegate list --tag` reads them.
+    delegated: RefCell<Vec<FakeDelegated>>,
+}
+
+/// One `delegate` job record that carries a tag.
+#[derive(Debug, Clone)]
+struct FakeDelegated {
+    id: String,
+    tag: String,
+    /// Input plus output tokens; `None` for a record with no usage.
+    tokens: Option<u64>,
+    running: bool,
+    cancelled: bool,
 }
 
 impl FakeJobRunner {
@@ -81,7 +94,46 @@ impl FakeJobRunner {
             tools: RefCell::new(HashMap::new()),
             on_start: RefCell::new(HashMap::new()),
             check_command: RefCell::new(None),
+            delegated: RefCell::new(Vec::new()),
         }
+    }
+
+    /// A `delegate` job an activation started with `DELEGATE_TAG=<tag>` in
+    /// its environment, using `tokens` (`None`: its record gives no usage),
+    /// still running or ended. Returns its id.
+    pub fn delegate(&self, tag: &str, tokens: Option<u64>, running: bool) -> String {
+        let mut delegated = self.delegated.borrow_mut();
+        let id = format!("delegated-{}", delegated.len() + 1);
+        delegated.push(FakeDelegated {
+            id: id.clone(),
+            tag: tag.to_string(),
+            tokens,
+            running,
+            cancelled: false,
+        });
+        id
+    }
+
+    /// `delegate resume <id>`, whatever the resumer's environment: the new
+    /// job keeps the old record's tag. Returns its id; `None` when there is
+    /// no job `id`.
+    pub fn resume_delegated(&self, id: &str, tokens: Option<u64>) -> Option<String> {
+        let tag = self.delegated_tag(id)?;
+        Some(self.delegate(&tag, tokens, false))
+    }
+
+    /// The tag on the `delegate` record `id`, when it has one.
+    pub fn delegated_tag(&self, id: &str) -> Option<String> {
+        let delegated = self.delegated.borrow();
+        let job = delegated.iter().find(|job| job.id == id)?;
+        Some(job.tag.clone())
+    }
+
+    /// The `delegate` jobs cancelled by [`JobRunner::end_delegated`], in order.
+    pub fn cancelled_delegated(&self) -> Vec<String> {
+        let delegated = self.delegated.borrow();
+        let cancelled = delegated.iter().filter(|job| job.cancelled);
+        cancelled.map(|job| job.id.clone()).collect()
     }
 
     /// Say what every job reports as its token total from now on; `None`
@@ -258,6 +310,18 @@ impl FakeJobRunner {
         let mut jobs = self.jobs.borrow_mut();
         jobs.push((spec.clone(), (state, output, log)));
         let handle = format!("job-{}", jobs.len());
+        // An activation runs through `delegate run` with its tag in the
+        // environment, so its own record carries it, as the live one's does.
+        if let Some(activation) = &spec.activation {
+            let tag = super::activation_tag(activation.id);
+            self.delegated.borrow_mut().push(FakeDelegated {
+                id: handle.clone(),
+                tag,
+                tokens: self.tokens.get(),
+                running: false,
+                cancelled: false,
+            });
+        }
         if let Some(errors) = errors {
             self.error_files.borrow_mut().insert(handle.clone(), errors);
         }
@@ -460,7 +524,42 @@ impl JobRunner for FakeJobRunner {
         self.resumed
             .borrow_mut()
             .push((from.clone(), prompt.to_string()));
-        self.begin(key, spec)
+        let handle = self.begin(key, spec)?;
+        // `delegate resume` keeps the old record's tag.
+        if let Some(tag) = self.delegated_tag(&from.0) {
+            let mut delegated = self.delegated.borrow_mut();
+            if let Some(job) = delegated.iter_mut().find(|job| job.id == handle.0) {
+                job.tag = tag;
+            }
+        }
+        Ok(handle)
+    }
+
+    /// Cancels the running jobs carrying `tag`, then sums them all, `own`
+    /// left out.
+    fn end_delegated(
+        &self,
+        tag: &str,
+        own: Option<&JobHandle>,
+    ) -> Result<Option<crate::store::Delegated>, PortError> {
+        let mut ended = crate::store::Delegated::default();
+        let mut delegated = self.delegated.borrow_mut();
+        let own = own.map(|own| own.0.as_str());
+        for job in delegated
+            .iter_mut()
+            .filter(|job| job.tag == tag && Some(job.id.as_str()) != own)
+        {
+            if job.running {
+                job.running = false;
+                job.cancelled = true;
+            }
+            ended.jobs += 1;
+            match job.tokens {
+                Some(tokens) => ended.tokens += tokens,
+                None => ended.unknown += 1,
+            }
+        }
+        Ok(Some(ended))
     }
 
     fn find(&self, key: &str) -> Result<Option<JobHandle>, PortError> {

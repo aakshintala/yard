@@ -835,10 +835,12 @@ impl LiveJobRunner {
             .ok_or_else(|| failed(format!("the order for a {kind} job names no model")))?;
         let prompt = dir.join("prompt.md");
         // A pinned job runs the `delegate` its version holds, through its
-        // link, so a retool moves it too.
-        let delegate = match &order.tools {
-            Some(_) => dir.join(TOOLS_LINK).join("bin").join("delegate"),
-            None => self.config.delegate.clone(),
+        // link, so a retool moves it too. An activation's is named by its
+        // path: its `PATH` starts with the shim.
+        let delegate = match (&order.tools, kind) {
+            (Some(_), _) => dir.join(TOOLS_LINK).join("bin").join("delegate"),
+            (None, JobKind::Activation) => self.control_delegate(),
+            (None, _) => self.config.delegate.clone(),
         };
         let mut command = self.supervisor(dir);
         if let Some(limit) = order.job_timeout_ms {
@@ -893,6 +895,9 @@ impl LiveJobRunner {
         }
         let skills = order.tools.as_ref().map_or(&[][..], |tools| &tools.skills);
         self.tools_env(&mut command, dir, skills);
+        if kind == JobKind::Activation {
+            delegate_shim(&mut command, dir, &delegate)?;
+        }
         Ok(command)
     }
 
@@ -1144,6 +1149,40 @@ impl LiveJobRunner {
         }
         let _ = supervise::append(&dir.join("stdout"), &format!("\nyard: {note}\n"));
         supervise::write_atomic(&exit, ended).map_err(io_failed(&exit))
+    }
+
+    /// The ids `delegate list --tag <tag>` prints, only the running ones
+    /// with `running`.
+    fn tagged(&self, tag: &str, running: bool) -> Result<Vec<String>, PortError> {
+        let mut args = vec!["list", "--tag", tag];
+        if running {
+            args.push("--running");
+        }
+        let out = self
+            .delegate(&args)
+            .output()
+            .map_err(io_failed(&self.config.delegate))?;
+        if !out.status.success() {
+            return Err(failed(format!(
+                "delegate list --tag {tag}: {}",
+                stderr_of(&out)
+            )));
+        }
+        let text = String::from_utf8_lossy(&out.stdout);
+        let ids = text.lines().map(str::trim).filter(|id| !id.is_empty());
+        Ok(ids.map(str::to_string).collect())
+    }
+
+    /// Input plus output tokens of the ended `delegate` job `id`, from its
+    /// record's `result.usage`: `None` when it gives none or cannot be read.
+    /// Never its cost, which reads as cumulative on a resumed job
+    /// (switchyard#2337).
+    fn delegated_tokens(&self, id: &str) -> Option<u64> {
+        let out = self.watch_once(id, "1").ok()?;
+        if out.status.code() != Some(0) {
+            return None;
+        }
+        tokens(&watched(&out.stdout).record?).ok().flatten()
     }
 
     /// Cancel the `delegate` job `id` and confirm from its record that it no
@@ -1515,9 +1554,15 @@ impl LiveJobRunner {
             order.model = Some(job.model.clone());
             order.prompt = Some(spec.brief.clone());
             order.job_timeout_ms = Some(job.timeout_ms);
+            // Every `delegate` job it starts carries its tag, and none runs
+            // on a `fiber/*` route, whose hub would not pass on the
+            // environment the shim sets (roles.md section 3, "An activation
+            // delegates").
             order.env = vec![
                 ("YARD_ACTIVATION".to_string(), job.id.to_string()),
                 ("YARD_TOKEN".to_string(), job.token.clone()),
+                ("DELEGATE_TAG".to_string(), super::activation_tag(job.id)),
+                ("DELEGATE_NO_FIBER".to_string(), "1".to_string()),
             ];
             return Ok(order);
         }
@@ -1860,6 +1905,56 @@ fn watched(stdout: &[u8]) -> Watched {
         record: serde_json::from_slice(stdout).ok(),
         raw: String::from_utf8_lossy(stdout).into_owned(),
     }
+}
+
+/// The dir in an activation's job dir that holds its `delegate` shim.
+const SHIM_DIR: &str = "delegated";
+
+/// Put a `delegate` shim first on an activation's `PATH`: it runs `real`
+/// with every argument, its exit code passed through, without `YARD_TOKEN`
+/// and with `YARD_DELEGATED=1`, so a job the activation delegates writes
+/// nothing to the store (roles.md section 3, "An activation delegates";
+/// D-196-4, 2).
+///
+/// The limit: the shim stops a forgotten prefix, not a hostile activation.
+/// An activation that runs the real `delegate` by its full path skips the
+/// shim, and the job it starts gets `YARD_TOKEN` and no `YARD_DELEGATED`,
+/// so it can write as the role. That is accepted under roles.md's "This
+/// stops a mistaken write, not a hostile job" (P-1416).
+fn delegate_shim(command: &mut Command, dir: &Path, real: &Path) -> Result<(), PortError> {
+    // A bare name would be looked up on the `PATH` the shim heads, and find
+    // the shim again.
+    if !real.is_absolute() {
+        return Err(failed(format!(
+            "an activation needs `delegate` by its path for its shim, and {} is not found on PATH",
+            real.display()
+        )));
+    }
+    let shim_dir = dir.join(SHIM_DIR);
+    fs::create_dir_all(&shim_dir).map_err(io_failed(&shim_dir))?;
+    let quoted = real.to_string_lossy().replace('\'', "'\\''");
+    let script = format!(
+        "#!/bin/sh\n\
+         # yard: a job an activation delegates writes nothing to the store.\n\
+         unset YARD_TOKEN\n\
+         YARD_DELEGATED=1\n\
+         export YARD_DELEGATED\n\
+         exec '{quoted}' \"$@\"\n"
+    );
+    let shim = shim_dir.join("delegate");
+    supervise::write_atomic(&shim, &script).map_err(io_failed(&shim))?;
+    use std::os::unix::fs::PermissionsExt as _;
+    fs::set_permissions(&shim, fs::Permissions::from_mode(0o755)).map_err(io_failed(&shim))?;
+    let path = command
+        .get_envs()
+        .find(|(name, _)| *name == "PATH")
+        .and_then(|(_, value)| value.map(OsString::from))
+        .or_else(|| std::env::var_os("PATH"))
+        .unwrap_or_default();
+    let paths = std::iter::once(shim_dir).chain(std::env::split_paths(&path));
+    let path = std::env::join_paths(paths).map_err(|error| failed(error.to_string()))?;
+    command.env("PATH", path);
+    Ok(())
 }
 
 fn stderr_of(out: &Output) -> String {
@@ -2973,6 +3068,38 @@ impl JobRunner for LiveJobRunner {
             return Ok(harness::Sent::Ended);
         }
         builtin::send(&self.dir(key), text).map_err(|e| failed(format!("send to {key}: {e}")))
+    }
+
+    /// Cancels each running job `delegate list --tag <tag> --running` names,
+    /// then sums the usage of each `delegate list --tag <tag>` names. `own`
+    /// is the activation's own job, whose `delegate run` got the tag too; a
+    /// `builtin` one ran no `delegate`.
+    fn end_delegated(
+        &self,
+        tag: &str,
+        own: Option<&JobHandle>,
+    ) -> Result<Option<crate::store::Delegated>, PortError> {
+        let own = match own {
+            Some(own) if !self.builtin(&own.0)? => self.delegate_id(&own.0)?,
+            _ => None,
+        };
+        let theirs = |ids: Vec<String>| -> Vec<String> {
+            ids.into_iter()
+                .filter(|id| Some(id) != own.as_ref())
+                .collect()
+        };
+        for id in theirs(self.tagged(tag, true)?) {
+            self.cancel(&id)?;
+        }
+        let mut ended = crate::store::Delegated::default();
+        for id in theirs(self.tagged(tag, false)?) {
+            ended.jobs += 1;
+            match self.delegated_tokens(&id) {
+                Some(tokens) => ended.tokens += tokens,
+                None => ended.unknown += 1,
+            }
+        }
+        Ok(Some(ended))
     }
 
     /// A model job's total so far, from the record `delegate watch` prints
