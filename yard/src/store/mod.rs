@@ -79,7 +79,7 @@ pub use commitments::{
     Commitment, CommitmentState, TEXT_MAX_BYTES, TRIGGER_FORMS, Trigger, YARDD, age_words,
     format_at, format_stamp, parse_day, parse_stamp, stamp_before,
 };
-pub use conditions::{OpenCondition, condition_roles, harness_condition, harness_host};
+pub use conditions::{OpenCondition, WaitStat, condition_roles, harness_condition, harness_host};
 pub use decisions::{
     Decision, DecisionKind, Proof, RoleDecision, Standing, round_limit_acknowledgement,
 };
@@ -132,7 +132,7 @@ pub use review_trust::{
 };
 pub use reviews::{Cause, Causes, Finding, FindingState, ReviewKind, Verdict};
 pub use roles::RoleStatus;
-pub use rounds::RoundsReport;
+pub use rounds::{ParkStat, RoundsReport};
 pub use runs::{Job, NOT_STARTED, Run, Spent, TokenSum};
 pub use service::{
     BrakeSpend, JobCostMedians, MainChange, MergedSpend, RepoSpends, Spend, UnfinishedJob,

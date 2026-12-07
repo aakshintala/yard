@@ -81,6 +81,10 @@ fn the_rounds_report_counts_missing_part_notes_per_filer_over_its_window() {
                 {"filer": "owner", "notes": 1},
             ],
             "park_moves": [],
+            "parks": [],
+            "waits": [],
+            "waits_from": 1_000_000 + DAY,
+            "unassisted": {"count": 1, "total": 1},
         })
     );
     // A wider window takes in the old ticket's note.
@@ -96,6 +100,12 @@ fn the_rounds_report_counts_missing_part_notes_per_filer_over_its_window() {
                 {"filer": "owner", "notes": 1},
             ],
             "park_moves": [],
+            "parks": [],
+            "waits": [],
+            // The window starts before the store did: the wait record
+            // starts when the store was made.
+            "waits_from": 1_000_000,
+            "unassisted": {"count": 1, "total": 1},
         })
     );
     for bad in ["days=0", "days=91", "days=x"] {
@@ -204,7 +214,40 @@ fn the_rounds_report_buckets_tickets_and_splits_a_round_by_its_findings_causes()
     for id in &found {
         fix(three, &[*id]);
     }
+    // `three` parked once for 20 minutes and was unparked by a role: of the
+    // three merged, two are unassisted. `stuck` is still parked, 30
+    // minutes at the read.
+    const MINUTE: i64 = 60 * 1000;
+    let start = 1_000_000 + 8 * DAY;
+    let park = |id: TicketId, reason: &str| {
+        world
+            .store
+            .append_event(id, "parked", &json!({ "reason": reason }))
+            .unwrap();
+    };
+    park(three, "ci_failed");
+    at(&world, start + 20 * MINUTE);
+    world
+        .store
+        .append_event(
+            three,
+            "unparked",
+            &json!({"by": "flywheel", "note": "rerun it"}),
+        )
+        .unwrap();
     merge(three);
+    let stuck = filed(&world, "surveyor", "Stuck");
+    park(stuck, "questions");
+    // GitHub waited on for 15 minutes by one ticket; a host still down,
+    // with two.
+    world.store.condition_hold("github", stuck).unwrap();
+    at(&world, start + 35 * MINUTE);
+    world.store.condition_close("github").unwrap();
+    world
+        .store
+        .condition_set("host:box", &[stuck, none], None)
+        .unwrap();
+    at(&world, start + 50 * MINUTE);
 
     let report = json_of(&world, "/api/rounds");
     super::tickets::rebuilt("rounds.json", &report);
@@ -227,8 +270,24 @@ fn the_rounds_report_buckets_tickets_and_splits_a_round_by_its_findings_causes()
             {"cause": "test_gap", "rounds": 0.3, "share": 8},
         ])
     );
+    assert_eq!(
+        report["parks"],
+        json!([
+            {"reason": "ci_failed", "count": 1, "median_secs": 1200, "p90_secs": 1200, "repeat_share": 0},
+            {"reason": "questions", "count": 1, "median_secs": 1800, "p90_secs": 1800, "repeat_share": 0},
+        ])
+    );
+    assert_eq!(
+        report["waits"],
+        json!([
+            {"condition": "github", "opened": 1, "open_secs": 900, "peak_tickets": 1},
+            {"condition": "host:box", "opened": 1, "open_secs": 900, "peak_tickets": 2},
+        ])
+    );
+    assert_eq!(report["unassisted"], json!({"count": 2, "total": 3}));
     // A wider window takes in the old ticket and its round.
     let wide = json_of(&world, "/api/rounds?days=9");
+    assert_eq!(wide["unassisted"], json!({"count": 3, "total": 4}));
     assert_eq!(wide["tickets"], 4);
     // Five rounds; `environment` ties `regression` and sorts first by name.
     assert_eq!(
