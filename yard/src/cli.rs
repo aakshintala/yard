@@ -4844,6 +4844,7 @@ mod tests {
     use crate::ports::job_runner::fake::FakeJobRunner;
     use crate::ports::job_runner::{JobHandle, JobOutput, JobResult, JobSpec, JobState, Pick};
     use crate::store::Cause;
+    use crate::testing::TempDir;
     use crate::types::Timestamp;
 
     /// A quote of a line that still shows each of `open`, as a Verifier
@@ -4864,7 +4865,7 @@ mod tests {
     /// A temp directory with a config file and its database, the fakes, and
     /// a clock the test controls.
     struct World {
-        dir: PathBuf,
+        dir: TempDir,
         config: Config,
         store: Store,
         github: FakeGitHub,
@@ -4942,16 +4943,9 @@ mod tests {
         }
     }
 
-    impl Drop for World {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.dir);
-        }
-    }
-
-    fn temp_dir(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("yard-cli-{}-{name}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+    /// A dir of the test's own, removed when the guard drops, pass or fail.
+    fn temp_dir(name: &str) -> TempDir {
+        let dir = TempDir::new("cli", name);
         // A check run under `dir` must not start the machine's sccache.
         crate::ports::job_runner::live::no_rustc_wrapper(&dir);
         dir

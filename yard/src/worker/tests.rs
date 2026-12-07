@@ -23,7 +23,8 @@ pub(crate) const RIGHT: &str = "right-token-of-at-least-32-bytes";
 
 /// A test's scratch directory. It owns the in-process runner [`runner_for`]
 /// started for it: dropping it stops that runner and closes its socket, so a
-/// finished test leaves no listener behind.
+/// finished test leaves no listener behind, then removes the directory, so
+/// it leaves nothing in the temp dir either, pass or fail.
 pub(crate) struct TempDir(PathBuf);
 
 impl std::ops::Deref for TempDir {
@@ -42,6 +43,7 @@ impl AsRef<Path> for TempDir {
 impl Drop for TempDir {
     fn drop(&mut self) {
         stop_runner(&runner_socket_for(&self.0));
+        let _ = fs::remove_dir_all(&self.0);
     }
 }
 

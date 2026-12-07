@@ -10,7 +10,8 @@ use crate::store::{NewTicket, TicketKind};
 use crate::types::Tier;
 
 struct World {
-    dir: PathBuf,
+    /// Removed when the world drops, pass or fail.
+    dir: crate::testing::TempDir,
     /// The console's config, for a test that calls it directly.
     config: Config,
     addr: SocketAddr,
@@ -105,12 +106,6 @@ impl Lanes for Stops {
     }
 }
 
-impl Drop for World {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.dir);
-    }
-}
-
 fn world(name: &str, timeout: Duration) -> World {
     world_at(name, timeout, None, None, "")
 }
@@ -165,9 +160,7 @@ fn world_from(
     passkeys: Option<bool>,
     text: &str,
 ) -> World {
-    let dir = std::env::temp_dir().join(format!("yard-console-{}-{name}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = crate::testing::TempDir::new("console", name);
     let mut config = Config::parse(text, &dir).unwrap();
     config.console = origin.map(|origin| crate::config::Console {
         listen: "127.0.0.1:7878".parse().unwrap(),
