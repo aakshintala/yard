@@ -2782,3 +2782,24 @@ test("a long post cut inside a fenced code block stays code on both sides of Sho
   assert.equal(page.run(`openFence("~~~~ sh\\nx\\n~~~")`).line, "~~~~ sh", "a shorter close does not close it");
   assert.equal(page.run(`openFence("\`\`\`a\`b\\nx")`), null, "a backtick fence's info has no backtick");
 });
+
+test("the cut past 2,000 bytes never splits a character, and a fence inside a blockquote stays code in the quote on both sides", async () => {
+  const { page } = await menuAt("#needs", [], true);
+  // No line end before the cut: 1,997 ASCII bytes, then an emoji (4 bytes, two UTF-16 units) across the 2,000th byte.
+  const text = "a".repeat(1997) + "😀" + " and more text after it. ".repeat(10);
+  const html = page.run(`longText(${JSON.stringify(text)}, new Set())`);
+  assert.doesNotMatch(html, /\uFFFD|[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/, "no replacement character and no lone half of a pair");
+  assert.equal((html.match(/😀/g) || []).length, 1, "the emoji is drawn once, whole");
+  const [head] = html.split('<details class="longtext">');
+  assert.doesNotMatch(head, /😀/, "it does not fit in the first 2,000 bytes, so it is after the cut");
+  // A long fenced block inside a blockquote: both halves are code inside a quote.
+  const code = Array.from({ length: 80 }, (_, i) => `> let line_${i} = ${i}; // a line of code`).join("\n");
+  const quoted = "Quoted:\n\n> ```rust\n" + code + "\n> ```\n\nAfter.";
+  const q = page.run(`longText(${JSON.stringify(quoted)}, new Set())`), [qh, qr] = q.split('<details class="longtext">');
+  assert.ok(qr, "it is cut");
+  assert.match(qh, /<blockquote>\n<pre><code class="language-rust">let line_0 = 0;[^]*<\/code><\/pre>\n<\/blockquote>/, "the shown part is code in a quote");
+  assert.match(qr, /<div class="text md"><blockquote>\n<pre><code class="language-rust">let line_\d+ = \d+;[^]*line_79 = 79;[^]*<\/code><\/pre>\n<\/blockquote>\n<p>After\.<\/p>/, "the rest is code in a quote again");
+  assert.doesNotMatch(q, /<p>let line_|<p>&gt; let/, "no code line is drawn as prose");
+  assert.equal((q.match(/let line_(\d+) =/g) || []).length, 80, "every line once");
+  assert.equal(page.run(`openFence("> \\x60\\x60\\x60\\nx\\n\\x60\\x60\\x60")`).prefix, "> ", "a fence at the top level does not close one in a quote");
+});
